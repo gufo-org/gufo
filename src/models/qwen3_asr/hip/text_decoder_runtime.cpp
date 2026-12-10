@@ -526,12 +526,6 @@ struct TextDecoderHipRuntime::Impl {
                                 hipMemcpyDeviceToDevice, stream),
                  "hipMemcpyAsync Qwen3-ASR embed_tokens");
       embedding = owned_embedding.get();
-      const std::size_t max_layer_elems = std::max(
-          std::max(q_rows * config.hidden_size, kv_rows * config.hidden_size),
-          static_cast<std::size_t>(config.intermediate_size) *
-              config.hidden_size);
-      dequant_bf16_scratch.Reset(max_layer_elems);
-      dequant_bf16_scratch_elements = max_layer_elems;
     } else {
       embedding = embed_src;
     }
@@ -551,8 +545,8 @@ struct TextDecoderHipRuntime::Impl {
     }
     const std::size_t elements = matrix.rows * matrix.columns;
     if (elements > dequant_bf16_scratch_elements) {
-      throw std::length_error(
-          "Qwen3-ASR quantized matrix exceeds prefill dequant scratch");
+      dequant_bf16_scratch.Reset(elements);
+      dequant_bf16_scratch_elements = elements;
     }
     bool ok = false;
     if (matrix.format == TextDecodeQuantMode::kQ8_0) {
@@ -638,6 +632,49 @@ struct TextDecoderHipRuntime::Impl {
     return false;
   }
 
+  bool TryLaunchQuantPrefillGemm(const WeightMatrix& weights,
+                                 const void* inputs_bfloat16, float* output,
+                                 std::size_t batch, std::size_t rows,
+                                 std::size_t columns) {
+    if (batch < 2U) {
+      return false;
+    }
+    if (weights.format == TextDecodeQuantMode::kQ8_0) {
+      return LaunchTextQ8_0PrefillGemm(weights.q8_qs.get(),
+                                       weights.q8_scales.get(), inputs_bfloat16,
+                                       output, batch, rows, columns, stream);
+    }
+    if (weights.format == TextDecodeQuantMode::kQ4_1) {
+      return LaunchTextQ4_1PrefillGemm(
+          weights.q4_qs.get(), weights.q4_scales_mins.get(), inputs_bfloat16,
+          output, batch, rows, columns, stream);
+    }
+    return false;
+  }
+
+  bool TryLaunchQuantPrefillSwiGlu(const WeightMatrix& gate_weights,
+                                   const WeightMatrix& up_weights,
+                                   const void* inputs_bfloat16,
+                                   void* output_bfloat16, std::size_t batch,
+                                   std::size_t rows, std::size_t columns) {
+    if (batch < 2U || gate_weights.format != up_weights.format) {
+      return false;
+    }
+    if (gate_weights.format == TextDecodeQuantMode::kQ8_0) {
+      return LaunchTextQ8_0PrefillSwiGluGemm(
+          gate_weights.q8_qs.get(), gate_weights.q8_scales.get(),
+          up_weights.q8_qs.get(), up_weights.q8_scales.get(), inputs_bfloat16,
+          output_bfloat16, batch, rows, columns, stream);
+    }
+    if (gate_weights.format == TextDecodeQuantMode::kQ4_1) {
+      return LaunchTextQ4_1PrefillSwiGluGemm(
+          gate_weights.q4_qs.get(), gate_weights.q4_scales_mins.get(),
+          up_weights.q4_qs.get(), up_weights.q4_scales_mins.get(),
+          inputs_bfloat16, output_bfloat16, batch, rows, columns, stream);
+    }
+    return false;
+  }
+
   void Gemm(const WeightMatrix& weights, const void* inputs_bfloat16,
             float* output, std::size_t batch, std::size_t rows,
             std::size_t columns) {
@@ -691,6 +728,11 @@ struct TextDecoderHipRuntime::Impl {
                                   stream);
         LaunchTextRowGemv(bf16_w, gemv_input.get(), projections[index].output,
                           projections[index].rows, columns, stream);
+        continue;
+      }
+      if (TryLaunchQuantPrefillGemm(matrix, inputs_bfloat16,
+                                    projections[index].output, batch,
+                                    projections[index].rows, columns)) {
         continue;
       }
       const void* bf16_w = ResolveBf16WeightsForPrefill(matrix);
@@ -1011,6 +1053,13 @@ struct TextDecoderHipRuntime::Impl {
               weights.gate, weights.up, bfloat16_scratch.get(), gate.get(), 1U,
               config.intermediate_size, config.hidden_size)) {
         Gemm(weights.down, gate.get(), feed_forward.get(), 1U,
+             config.hidden_size, config.intermediate_size);
+      } else if (tokens > 1U &&
+                 TryLaunchQuantPrefillSwiGlu(weights.gate, weights.up,
+                                             bfloat16_scratch.get(), gate.get(),
+                                             tokens, config.intermediate_size,
+                                             config.hidden_size)) {
+        Gemm(weights.down, gate.get(), feed_forward.get(), tokens,
              config.hidden_size, config.intermediate_size);
       } else {
         const std::array<GemmProjection, 2> gate_up{

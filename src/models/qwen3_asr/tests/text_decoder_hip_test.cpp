@@ -911,6 +911,158 @@ void CheckQuantizedDecodeOps() {
                "(B=1 vs B=4 bit-exact)\n";
 }
 
+void CheckQuantizedPrefillWmma() {
+  auto bf16_to_f32 = [](std::uint16_t bits) {
+    return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16U);
+  };
+  auto f32_to_bf16 = [](float v) {
+    const std::uint32_t u = std::bit_cast<std::uint32_t>(v);
+    return static_cast<std::uint16_t>((u + 0x7FFFU + ((u >> 16U) & 1U)) >> 16U);
+  };
+  auto run_case = [&](std::size_t batch, std::size_t rows, std::size_t cols,
+                      const char* label) {
+    const std::size_t groups = cols / qwen3_asr_hip::kTextQuantGroupSize;
+    auto make_mat = [&](std::size_t r, std::size_t c, int seed) {
+      std::vector<std::uint16_t> out(r * c);
+      for (std::size_t i = 0U; i < r * c; ++i) {
+        const float v =
+            0.35F * std::sin(static_cast<float>((i * 7U) + seed) * 0.013F) +
+            0.2F * std::cos(static_cast<float>((i * 3U) + seed) * 0.029F);
+        out[i] = f32_to_bf16(v);
+      }
+      return out;
+    };
+    const std::vector<std::uint16_t> w_gate = make_mat(rows, cols, 11);
+    const std::vector<std::uint16_t> w_up = make_mat(rows, cols, 37);
+    const std::vector<std::uint16_t> x = make_mat(batch, cols, 73);
+    DeviceArray<std::uint16_t> d_wg(w_gate);
+    DeviceArray<std::uint16_t> d_wu(w_up);
+    DeviceArray<std::uint16_t> d_x(x);
+
+    DeviceArray<std::int8_t> d_qg_q8(std::vector<std::int8_t>(rows * cols, 0));
+    DeviceArray<std::uint16_t> d_sg_q8(
+        std::vector<std::uint16_t>(rows * groups, 0U));
+    DeviceArray<std::int8_t> d_qu_q8(std::vector<std::int8_t>(rows * cols, 0));
+    DeviceArray<std::uint16_t> d_su_q8(
+        std::vector<std::uint16_t>(rows * groups, 0U));
+    DeviceArray<std::uint16_t> d_deq(
+        std::vector<std::uint16_t>(rows * cols, 0U));
+    DeviceArray<float> d_out_g(std::vector<float>(batch * rows, 0.0F));
+    DeviceArray<float> d_out_u(std::vector<float>(batch * rows, 0.0F));
+    DeviceArray<std::uint16_t> d_swi(
+        std::vector<std::uint16_t>(batch * rows, 0U));
+    DeviceArray<std::uint16_t> d_swi_ref(
+        std::vector<std::uint16_t>(batch * rows, 0U));
+
+    Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ8_0(
+              d_wg.data, d_qg_q8.data, d_sg_q8.data, rows, cols, nullptr),
+          "prefill quantize Q8_0 gate");
+    Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ8_0(
+              d_wu.data, d_qu_q8.data, d_su_q8.data, rows, cols, nullptr),
+          "prefill quantize Q8_0 up");
+    Check(qwen3_asr_hip::LaunchTextDequantSplitQ8_0ToBf16(
+              d_qg_q8.data, d_sg_q8.data, d_deq.data, rows, cols, nullptr),
+          "prefill dequant Q8_0 gate");
+    Check(qwen3_asr_hip::LaunchTextQ8_0PrefillGemm(d_qg_q8.data, d_sg_q8.data,
+                                                   d_x.data, d_out_g.data,
+                                                   batch, rows, cols, nullptr),
+          "Q8_0 prefill GEMM gate");
+    Check(qwen3_asr_hip::LaunchTextQ8_0PrefillGemm(d_qu_q8.data, d_su_q8.data,
+                                                   d_x.data, d_out_u.data,
+                                                   batch, rows, cols, nullptr),
+          "Q8_0 prefill GEMM up");
+    Check(qwen3_asr_hip::LaunchTextQ8_0PrefillSwiGluGemm(
+              d_qg_q8.data, d_sg_q8.data, d_qu_q8.data, d_su_q8.data, d_x.data,
+              d_swi.data, batch, rows, cols, nullptr),
+          "Q8_0 prefill paired SwiGLU");
+    qwen3_asr_hip::LaunchTextSwiGLU(d_out_g.data, d_out_u.data, d_swi_ref.data,
+                                    batch * rows, nullptr);
+    Check(d_swi.Read() == d_swi_ref.Read(),
+          "Q8_0 paired prefill SwiGLU must match unfused bit-for-bit");
+
+    const std::vector<std::uint16_t> deq_q8 = d_deq.Read();
+    const std::vector<float> got_q8 = d_out_g.Read();
+    for (std::size_t t = 0U; t < batch;
+         t += std::max<std::size_t>(1U, batch / 9U)) {
+      for (std::size_t r = 0U; r < rows;
+           r += std::max<std::size_t>(1U, rows / 17U)) {
+        float ref = 0.0F;
+        for (std::size_t k = 0U; k < cols; ++k) {
+          ref += bf16_to_f32(x[(t * cols) + k]) *
+                 bf16_to_f32(deq_q8[(r * cols) + k]);
+        }
+        const float got = got_q8[(t * rows) + r];
+        const float tol = std::max(0.02F, 0.002F * std::fabs(ref));
+        if (std::fabs(got - ref) > tol) {
+          std::cerr << "Q8_0 prefill mismatch (" << label << ") t=" << t
+                    << " r=" << r << " got=" << got << " ref=" << ref << '\n';
+          Fail("Q8_0 WMMA prefill GEMM diverged from BF16 reference");
+        }
+      }
+    }
+
+    DeviceArray<std::uint8_t> d_qg_q4(
+        std::vector<std::uint8_t>(rows * (cols / 2U), 0U));
+    DeviceArray<std::uint32_t> d_sg_q4(
+        std::vector<std::uint32_t>(rows * groups, 0U));
+    DeviceArray<std::uint8_t> d_qu_q4(
+        std::vector<std::uint8_t>(rows * (cols / 2U), 0U));
+    DeviceArray<std::uint32_t> d_su_q4(
+        std::vector<std::uint32_t>(rows * groups, 0U));
+    Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ4_1(
+              d_wg.data, d_qg_q4.data, d_sg_q4.data, rows, cols, nullptr),
+          "prefill quantize Q4_1 gate");
+    Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ4_1(
+              d_wu.data, d_qu_q4.data, d_su_q4.data, rows, cols, nullptr),
+          "prefill quantize Q4_1 up");
+    Check(qwen3_asr_hip::LaunchTextDequantSplitQ4_1ToBf16(
+              d_qg_q4.data, d_sg_q4.data, d_deq.data, rows, cols, nullptr),
+          "prefill dequant Q4_1 gate");
+    Check(qwen3_asr_hip::LaunchTextQ4_1PrefillGemm(d_qg_q4.data, d_sg_q4.data,
+                                                   d_x.data, d_out_g.data,
+                                                   batch, rows, cols, nullptr),
+          "Q4_1 prefill GEMM gate");
+    Check(qwen3_asr_hip::LaunchTextQ4_1PrefillGemm(d_qu_q4.data, d_su_q4.data,
+                                                   d_x.data, d_out_u.data,
+                                                   batch, rows, cols, nullptr),
+          "Q4_1 prefill GEMM up");
+    Check(qwen3_asr_hip::LaunchTextQ4_1PrefillSwiGluGemm(
+              d_qg_q4.data, d_sg_q4.data, d_qu_q4.data, d_su_q4.data, d_x.data,
+              d_swi.data, batch, rows, cols, nullptr),
+          "Q4_1 prefill paired SwiGLU");
+    qwen3_asr_hip::LaunchTextSwiGLU(d_out_g.data, d_out_u.data, d_swi_ref.data,
+                                    batch * rows, nullptr);
+    Check(d_swi.Read() == d_swi_ref.Read(),
+          "Q4_1 paired prefill SwiGLU must match unfused bit-for-bit");
+
+    const std::vector<std::uint16_t> deq_q4 = d_deq.Read();
+    const std::vector<float> got_q4 = d_out_g.Read();
+    for (std::size_t t = 0U; t < batch;
+         t += std::max<std::size_t>(1U, batch / 9U)) {
+      for (std::size_t r = 0U; r < rows;
+           r += std::max<std::size_t>(1U, rows / 17U)) {
+        float ref = 0.0F;
+        for (std::size_t k = 0U; k < cols; ++k) {
+          ref += bf16_to_f32(x[(t * cols) + k]) *
+                 bf16_to_f32(deq_q4[(r * cols) + k]);
+        }
+        const float got = got_q4[(t * rows) + r];
+        const float tol = std::max(0.02F, 0.002F * std::fabs(ref));
+        if (std::fabs(got - ref) > tol) {
+          std::cerr << "Q4_1 prefill mismatch (" << label << ") t=" << t
+                    << " r=" << r << " got=" << got << " ref=" << ref << '\n';
+          Fail("Q4_1 WMMA prefill GEMM diverged from BF16 reference");
+        }
+      }
+    }
+  };
+
+  run_case(37U, 135U, 96U, "BN=32 odd-groups");
+  run_case(205U, 1088U, 128U, "BN=64 large-batch");
+  std::cout << "PASS Q8_0 and Q4_1 fused WMMA prefill GEMM & paired SwiGLU "
+               "(BN=32 & BN=64 bit-exact SwiGLU)\n";
+}
+
 }  // namespace
 
 int main() {
@@ -918,6 +1070,7 @@ int main() {
   CheckAttention();
   CheckBatchedOps();
   CheckQuantizedDecodeOps();
+  CheckQuantizedPrefillWmma();
   const char* configured_model = std::getenv("QWEN3_ASR_MODEL_ROOT");
   const std::filesystem::path model_root =
       configured_model != nullptr ? configured_model

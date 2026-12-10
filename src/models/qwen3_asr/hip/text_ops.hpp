@@ -273,6 +273,36 @@ struct TextQ4_1GemvTensor {
     const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
     std::size_t rows, std::size_t columns, hipStream_t stream);
 
+/// Fused RDNA 3.5 BF16-WMMA prefill GEMM directly from split-scale Q8_0
+/// weights (`batch >= 2`, `columns % 32 == 0`), avoiding BF16 scratch dequant.
+[[nodiscard]] bool LaunchTextQ8_0PrefillGemm(
+    const std::int8_t* qs, const void* scales_fp16, const void* inputs_bfloat16,
+    float* output, std::size_t batch, std::size_t rows, std::size_t columns,
+    hipStream_t stream);
+
+/// Fused RDNA 3.5 BF16-WMMA prefill GEMM directly from split-scale Q4_1
+/// weights (`batch >= 2`, `columns % 32 == 0`), avoiding BF16 scratch dequant.
+[[nodiscard]] bool LaunchTextQ4_1PrefillGemm(
+    const std::uint8_t* qs, const void* scales_mins_half2,
+    const void* inputs_bfloat16, float* output, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Paired fused RDNA 3.5 BF16-WMMA prefill gate+up+SwiGLU GEMM from split-scale
+/// Q8_0 weights (`batch >= 2`, `columns % 32 == 0`), writing BF16 directly.
+[[nodiscard]] bool LaunchTextQ8_0PrefillSwiGluGemm(
+    const std::int8_t* gate_qs, const void* gate_scales_fp16,
+    const std::int8_t* up_qs, const void* up_scales_fp16,
+    const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Paired fused RDNA 3.5 BF16-WMMA prefill gate+up+SwiGLU GEMM from split-scale
+/// Q4_1 weights (`batch >= 2`, `columns % 32 == 0`), writing BF16 directly.
+[[nodiscard]] bool LaunchTextQ4_1PrefillSwiGluGemm(
+    const std::uint8_t* gate_qs, const void* gate_scales_mins_half2,
+    const std::uint8_t* up_qs, const void* up_scales_mins_half2,
+    const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
 }  // namespace gufo::models::qwen3_asr::hip
 #endif
 

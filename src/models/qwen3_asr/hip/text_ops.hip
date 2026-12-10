@@ -34,6 +34,23 @@ __device__ __forceinline__ void FinishNormSum(float* sums) {
   __syncthreads();
 }
 
+__device__ __forceinline__ void FinishNormMax(float* values) {
+  const auto thread = threadIdx.x;
+  for (unsigned int stride = blockDim.x / 2; stride >= 32; stride /= 2) {
+    if (thread < stride)
+      values[thread] = fmaxf(values[thread], values[thread + stride]);
+    __syncthreads();
+  }
+  if (thread < 32) {
+    float maximum = values[thread];
+    for (int offset = 16; offset != 0; offset /= 2)
+      maximum = fmaxf(maximum, __shfl_down(maximum, offset, 32));
+    if (thread == 0)
+      values[0] = maximum;
+  }
+  __syncthreads();
+}
+
 // Sixteen-byte load granule. A native vector type is used rather than HIP's
 // uint4 so the compiler emits a single global_load_dwordx4 and so the same type
 // can back the LDS staging buffer.
@@ -758,14 +775,8 @@ __launch_bounds__(kDecodeAttentionThreads) __global__
   }
   reduction[thread] = local_maximum;
   __syncthreads();
-  for (std::uint32_t offset = blockDim.x / 2U; offset > 0U; offset /= 2U) {
-    if (thread < offset) {
-      reduction[thread] = fmaxf(reduction[thread], reduction[thread + offset]);
-    }
-    __syncthreads();
-  }
+  FinishNormMax(reduction);
   const float maximum = reduction[0];
-  __syncthreads();
 
   float local_sum = 0.0F;
   for (std::size_t key = thread; key < sequence; key += blockDim.x) {
@@ -775,14 +786,8 @@ __launch_bounds__(kDecodeAttentionThreads) __global__
   }
   reduction[thread] = local_sum;
   __syncthreads();
-  for (std::uint32_t offset = blockDim.x / 2U; offset > 0U; offset /= 2U) {
-    if (thread < offset) {
-      reduction[thread] += reduction[thread + offset];
-    }
-    __syncthreads();
-  }
+  FinishNormSum(reduction);
   const float inverse_sum = 1.0F / reduction[0];
-  __syncthreads();
   for (std::size_t key = thread; key < sequence; key += blockDim.x) {
     scores[key] = static_cast<float>(hip_bfloat16(scores[key] * inverse_sum));
   }
@@ -915,14 +920,8 @@ __device__ void TextDecodeAttentionSingleSlot(
   }
   reduction[thread] = local_maximum;
   __syncthreads();
-  for (std::uint32_t offset = blockDim.x / 2U; offset > 0U; offset /= 2U) {
-    if (thread < offset) {
-      reduction[thread] = fmaxf(reduction[thread], reduction[thread + offset]);
-    }
-    __syncthreads();
-  }
+  FinishNormMax(reduction);
   const float maximum = reduction[0];
-  __syncthreads();
 
   float local_sum = 0.0F;
   for (std::size_t key = thread; key < sequence; key += blockDim.x) {
@@ -932,14 +931,8 @@ __device__ void TextDecodeAttentionSingleSlot(
   }
   reduction[thread] = local_sum;
   __syncthreads();
-  for (std::uint32_t offset = blockDim.x / 2U; offset > 0U; offset /= 2U) {
-    if (thread < offset) {
-      reduction[thread] += reduction[thread + offset];
-    }
-    __syncthreads();
-  }
+  FinishNormSum(reduction);
   const float inverse_sum = 1.0F / reduction[0];
-  __syncthreads();
   for (std::size_t key = thread; key < sequence; key += blockDim.x) {
     scores[key] = static_cast<float>(hip_bfloat16(scores[key] * inverse_sum));
   }
@@ -2280,6 +2273,294 @@ __launch_bounds__(kQuantBlockThreads, MinBlocks) __global__
   }
 }
 
+using WmmaV16Bf16 = __attribute__((ext_vector_type(16))) short;
+using WmmaV8F32 = __attribute__((__vector_size__(8 * sizeof(float)))) float;
+
+__device__ __forceinline__ WmmaV8F32 WmmaBf16(WmmaV16Bf16 a, WmmaV16Bf16 b,
+                                              WmmaV8F32 c) {
+  return __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a, b, c);
+}
+
+__device__ __forceinline__ short FloatToBf16Short(float v) {
+  const std::uint32_t u = __float_as_uint(v);
+  const std::uint32_t rounded = u + 0x7FFFU + ((u >> 16U) & 1U);
+  return static_cast<short>(rounded >> 16U);
+}
+
+__device__ __forceinline__ void StoreSwizzled16Bf16(short* dst, uint4 lo,
+                                                    uint4 hi,
+                                                    unsigned int row) {
+  const unsigned int shift = (row ^ (row >> 2U)) & 1U;
+  reinterpret_cast<uint4*>(dst)[shift] = lo;
+  reinterpret_cast<uint4*>(dst)[shift ^ 1U] = hi;
+}
+
+__device__ __forceinline__ WmmaV16Bf16 LoadSwizzled16Bf16(const short* src) {
+  union {
+    WmmaV16Bf16 f;
+    uint4 q[2];
+  } bits;
+  const unsigned int row = threadIdx.x & 15U;
+  const unsigned int shift = (row ^ (row >> 2U)) & 1U;
+  bits.q[0] = reinterpret_cast<const uint4*>(src)[shift];
+  bits.q[1] = reinterpret_cast<const uint4*>(src)[shift ^ 1U];
+  return bits.f;
+}
+
+__device__ __forceinline__ uint4 UnpackQ4Word8ToBf16(std::uint32_t word,
+                                                     float scale,
+                                                     float min_val) {
+  union {
+    short h[8];
+    uint4 u;
+  } out;
+#pragma unroll
+  for (unsigned int j = 0U; j < 8U; ++j) {
+    const float q = static_cast<float>((word >> (j * 4U)) & 0xFU);
+    out.h[j] = FloatToBf16Short(fmaf(scale, q, min_val));
+  }
+  return out.u;
+}
+
+__device__ __forceinline__ uint4 UnpackQ8TwoWords8ToBf16(std::uint32_t w0,
+                                                         std::uint32_t w1,
+                                                         float scale) {
+  union {
+    short h[8];
+    uint4 u;
+  } out;
+#pragma unroll
+  for (unsigned int j = 0U; j < 4U; ++j) {
+    const int q0 = static_cast<std::int8_t>((w0 >> (j * 8U)) & 0xFFU);
+    const int q1 = static_cast<std::int8_t>((w1 >> (j * 8U)) & 0xFFU);
+    out.h[j] = FloatToBf16Short(static_cast<float>(q0) * scale);
+    out.h[j + 4U] = FloatToBf16Short(static_cast<float>(q1) * scale);
+  }
+  return out.u;
+}
+
+// Fused split-scale Q4_1 / Q8_0 -> RDNA 3.5 BF16-WMMA prefill GEMM.
+// Each block computes BM=128 physical weight rows x BN tokens (32 or 64)
+// across K64 stages (2 quant groups of 32 = 4 K16 WMMA slices) using 8 waves
+// (WM=4 x WN=2 = 256 threads). When PairedSwiGlu is true, BM=128 interleaves
+// 64 logical Gate rows and 64 matching Up rows in adjacent 16-row fragments so
+// each wave owns both Gate and Up accumulators and writes BF16 SwiGLU directly.
+template<int BN, bool IsQ4, bool PairedSwiGlu>
+__launch_bounds__(256) __global__ void TextQuantPrefillWmmaKernel(
+    const Vec16* __restrict__ qs, const void* __restrict__ scales,
+    const Vec16* __restrict__ up_qs, const void* __restrict__ up_scales,
+    const short* __restrict__ inputs, void* __restrict__ output,
+    std::size_t batch, std::size_t rows, std::size_t columns) {
+  constexpr int kBM = 128;
+  constexpr int kWM = 4;
+  constexpr int kWN = 2;
+  constexpr int kRS = kBM / 16;    // 8
+  constexpr int kTS = BN / 16;     // 2 or 4
+  constexpr int kWRS = kRS / kWM;  // 2
+  constexpr int kWTS = kTS / kWN;  // 1 or 2
+  static_assert(BN == 32 || BN == 64);
+
+  __shared__ __attribute__((aligned(16))) short s_a[4][kRS][16][16];
+  __shared__ __attribute__((aligned(16))) short s_b[4][kTS][16][16];
+
+  const unsigned int tid = threadIdx.x;
+  const unsigned int wave = tid >> 5U;
+  const unsigned int lane = tid & 31U;
+  const unsigned int sl = lane & 15U;
+  const unsigned int hi = lane >> 4U;
+  const unsigned int wr = wave / kWN;
+  const unsigned int wt = wave % kWN;
+
+  // Group 8 adjacent row tiles to keep input activations hot in L2 cache.
+  constexpr unsigned int kGroupShift = 3U;
+  constexpr unsigned int kGroup = 1U << kGroupShift;
+  const unsigned int first_row_tile = (blockIdx.y >> kGroupShift)
+                                      << kGroupShift;
+  const unsigned int within =
+      ((blockIdx.y & (kGroup - 1U)) * gridDim.x) + blockIdx.x;
+  const unsigned int group_rows = min(kGroup, gridDim.y - first_row_tile);
+  const unsigned int row_tile = first_row_tile + (within % group_rows);
+  const unsigned int token_tile = within / group_rows;
+
+  const std::size_t r_block =
+      static_cast<std::size_t>(row_tile) * (PairedSwiGlu ? 64U : 128U);
+  const std::size_t t_block = static_cast<std::size_t>(token_tile) * BN;
+  const std::size_t groups_per_row = columns / kTextQuantGroupSize;
+
+  const unsigned int phys_row = tid >> 1U;
+  const unsigned int g_sub = tid & 1U;
+  const bool is_up = PairedSwiGlu && ((phys_row & 16U) != 0U);
+  const std::size_t logical_row =
+      r_block + (PairedSwiGlu ? (((phys_row >> 5U) << 4U) + (phys_row & 15U))
+                              : static_cast<std::size_t>(phys_row));
+  const std::size_t row_clamped =
+      logical_row < rows ? logical_row : (rows - 1U);
+
+  const Vec16* qs_src = is_up ? up_qs : qs;
+  const void* sc_src = is_up ? up_scales : scales;
+  const Vec16* w_qs_row =
+      qs_src + (row_clamped * groups_per_row * (IsQ4 ? 1U : 2U));
+  const __half2* w_q4_sm_row = IsQ4 ? (static_cast<const __half2*>(sc_src) +
+                                       (row_clamped * groups_per_row))
+                                    : nullptr;
+  const __half* w_q8_s_row = !IsQ4 ? (static_cast<const __half*>(sc_src) +
+                                      (row_clamped * groups_per_row))
+                                   : nullptr;
+
+  const unsigned int b_tok = tid >> 2U;
+  const unsigned int b_ks = tid & 3U;
+  const bool b_active = (BN == 64) || (tid < 128U);
+  const std::size_t tok_clamped =
+      (t_block + b_tok) < batch ? (t_block + b_tok) : (batch - 1U);
+  const short* x_row = inputs + (tok_clamped * columns);
+
+  WmmaV8F32 acc[kWRS][kWTS] = {};
+
+  Vec16 raw_q0{};
+  Vec16 raw_q1{};
+  __half2 raw_sm{};
+  __half raw_s{};
+  bool raw_a_valid = false;
+  uint4 rb0 = make_uint4(0U, 0U, 0U, 0U);
+  uint4 rb1 = make_uint4(0U, 0U, 0U, 0U);
+
+  const auto fetch = [&](std::size_t g0) {
+    const std::size_t g = g0 + g_sub;
+    raw_a_valid = g < groups_per_row;
+    if (raw_a_valid) {
+      if constexpr (IsQ4) {
+        raw_q0 = w_qs_row[g];
+        raw_sm = w_q4_sm_row[g];
+      } else {
+        raw_q0 = w_qs_row[g * 2U];
+        raw_q1 = w_qs_row[(g * 2U) + 1U];
+        raw_s = w_q8_s_row[g];
+      }
+    }
+    if (b_active) {
+      const std::size_t col =
+          (g0 * kTextQuantGroupSize) + (static_cast<std::size_t>(b_ks) * 16U);
+      if (col < columns) {
+        rb0 = *reinterpret_cast<const uint4*>(x_row + col);
+        rb1 = *reinterpret_cast<const uint4*>(x_row + col + 8U);
+      } else {
+        rb0 = make_uint4(0U, 0U, 0U, 0U);
+        rb1 = make_uint4(0U, 0U, 0U, 0U);
+      }
+    }
+  };
+
+  const auto commit = [&]() {
+    const unsigned int ks0 = g_sub * 2U;
+    const unsigned int ks1 = ks0 + 1U;
+    const unsigned int placed0 = phys_row ^ ks0;
+    const unsigned int placed1 = phys_row ^ ks1;
+    short* dst0 = &s_a[ks0][placed0 >> 4U][placed0 & 15U][0];
+    short* dst1 = &s_a[ks1][placed1 >> 4U][placed1 & 15U][0];
+    if (raw_a_valid) {
+      if constexpr (IsQ4) {
+        const float scale = __low2float(raw_sm);
+        const float min_val = __high2float(raw_sm);
+        StoreSwizzled16Bf16(
+            dst0, UnpackQ4Word8ToBf16(raw_q0[0], scale, min_val),
+            UnpackQ4Word8ToBf16(raw_q0[1], scale, min_val), phys_row);
+        StoreSwizzled16Bf16(
+            dst1, UnpackQ4Word8ToBf16(raw_q0[2], scale, min_val),
+            UnpackQ4Word8ToBf16(raw_q0[3], scale, min_val), phys_row);
+      } else {
+        const float scale = __half2float(raw_s);
+        StoreSwizzled16Bf16(
+            dst0, UnpackQ8TwoWords8ToBf16(raw_q0[0], raw_q0[1], scale),
+            UnpackQ8TwoWords8ToBf16(raw_q0[2], raw_q0[3], scale), phys_row);
+        StoreSwizzled16Bf16(
+            dst1, UnpackQ8TwoWords8ToBf16(raw_q1[0], raw_q1[1], scale),
+            UnpackQ8TwoWords8ToBf16(raw_q1[2], raw_q1[3], scale), phys_row);
+      }
+    } else {
+      const uint4 zero = make_uint4(0U, 0U, 0U, 0U);
+      StoreSwizzled16Bf16(dst0, zero, zero, phys_row);
+      StoreSwizzled16Bf16(dst1, zero, zero, phys_row);
+    }
+    if (b_active) {
+      const unsigned int placed_b = b_tok ^ b_ks;
+      StoreSwizzled16Bf16(&s_b[b_ks][placed_b >> 4U][placed_b & 15U][0], rb0,
+                          rb1, b_tok);
+    }
+  };
+
+  fetch(0U);
+  for (std::size_t g0 = 0U; g0 < groups_per_row; g0 += 2U) {
+    commit();
+    __syncthreads();
+    if (g0 + 2U < groups_per_row) {
+      fetch(g0 + 2U);
+    }
+#pragma unroll
+    for (unsigned int ks = 0U; ks < 4U; ++ks) {
+      struct Fragment {
+        WmmaV16Bf16 v;
+      } a[kWRS];
+#pragma unroll
+      for (int i = 0; i < kWRS; ++i) {
+        a[i].v = LoadSwizzled16Bf16(&s_a[ks][(wr * kWRS) + i][sl ^ ks][0]);
+      }
+#pragma unroll
+      for (int j = 0; j < kWTS; ++j) {
+        const WmmaV16Bf16 b =
+            LoadSwizzled16Bf16(&s_b[ks][(wt * kWTS) + j][sl ^ ks][0]);
+#pragma unroll
+        for (int i = 0; i < kWRS; ++i) {
+          acc[i][j] = WmmaBf16(b, a[i].v, acc[i][j]);
+        }
+      }
+    }
+    __syncthreads();
+  }
+
+  if constexpr (PairedSwiGlu) {
+    auto* out_bf16 = static_cast<hip_bfloat16*>(output);
+    const std::size_t row = r_block + (static_cast<std::size_t>(wr) * 16U) + sl;
+    if (row < rows) {
+#pragma unroll
+      for (int j = 0; j < kWTS; ++j) {
+        const std::size_t t0 =
+            t_block + (static_cast<std::size_t>((wt * kWTS) + j) * 16U);
+#pragma unroll
+        for (int l = 0; l < 8; ++l) {
+          const std::size_t token =
+              t0 + (static_cast<std::size_t>(l) * 2U) + hi;
+          if (token < batch) {
+            out_bf16[(token * rows) + row] =
+                ApplyTextSwiGlu(acc[0][j][l], acc[1][j][l]);
+          }
+        }
+      }
+    }
+  } else {
+    auto* out_f32 = static_cast<float*>(output);
+#pragma unroll
+    for (int i = 0; i < kWRS; ++i) {
+      const std::size_t row =
+          r_block + (static_cast<std::size_t>((wr * kWRS) + i) * 16U) + sl;
+      if (row < rows) {
+#pragma unroll
+        for (int j = 0; j < kWTS; ++j) {
+          const std::size_t t0 =
+              t_block + (static_cast<std::size_t>((wt * kWTS) + j) * 16U);
+#pragma unroll
+          for (int l = 0; l < 8; ++l) {
+            const std::size_t token =
+                t0 + (static_cast<std::size_t>(l) * 2U) + hi;
+            if (token < batch) {
+              out_f32[(token * rows) + row] = acc[i][j][l];
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
 }  // namespace
 
 bool LaunchTextQkNormRoPE(float* query, float* key, float* value,
@@ -3172,6 +3453,117 @@ bool LaunchTextQ4_1DecodeSwiGluGemv(
     default:
       return false;
   }
+}
+
+bool LaunchTextQ8_0PrefillGemm(const std::int8_t* qs, const void* scales_fp16,
+                               const void* inputs_bfloat16, float* output,
+                               std::size_t batch, std::size_t rows,
+                               std::size_t columns, hipStream_t stream) {
+  if (qs == nullptr || scales_fp16 == nullptr || inputs_bfloat16 == nullptr ||
+      output == nullptr || batch < 2U || rows == 0U || columns == 0U ||
+      (columns % kTextQuantGroupSize) != 0U) {
+    return false;
+  }
+  const auto* q_vec = reinterpret_cast<const Vec16*>(qs);
+  const auto* in_s = static_cast<const short*>(inputs_bfloat16);
+  const unsigned int grid_y = static_cast<unsigned int>((rows + 127U) / 128U);
+  if (batch <= 48U || rows <= 1024U) {
+    const dim3 grid(static_cast<unsigned int>((batch + 31U) / 32U), grid_y, 1U);
+    TextQuantPrefillWmmaKernel<32, false, false>
+        <<<grid, 256, 0, stream>>>(q_vec, scales_fp16, nullptr, nullptr, in_s,
+                                   output, batch, rows, columns);
+  } else {
+    const dim3 grid(static_cast<unsigned int>((batch + 63U) / 64U), grid_y, 1U);
+    TextQuantPrefillWmmaKernel<64, false, false>
+        <<<grid, 256, 0, stream>>>(q_vec, scales_fp16, nullptr, nullptr, in_s,
+                                   output, batch, rows, columns);
+  }
+  return true;
+}
+
+bool LaunchTextQ4_1PrefillGemm(const std::uint8_t* qs,
+                               const void* scales_mins_half2,
+                               const void* inputs_bfloat16, float* output,
+                               std::size_t batch, std::size_t rows,
+                               std::size_t columns, hipStream_t stream) {
+  if (qs == nullptr || scales_mins_half2 == nullptr ||
+      inputs_bfloat16 == nullptr || output == nullptr || batch < 2U ||
+      rows == 0U || columns == 0U || (columns % kTextQuantGroupSize) != 0U) {
+    return false;
+  }
+  const auto* q_vec = reinterpret_cast<const Vec16*>(qs);
+  const auto* in_s = static_cast<const short*>(inputs_bfloat16);
+  const unsigned int grid_y = static_cast<unsigned int>((rows + 127U) / 128U);
+  if (batch <= 48U || rows <= 1024U) {
+    const dim3 grid(static_cast<unsigned int>((batch + 31U) / 32U), grid_y, 1U);
+    TextQuantPrefillWmmaKernel<32, true, false>
+        <<<grid, 256, 0, stream>>>(q_vec, scales_mins_half2, nullptr, nullptr,
+                                   in_s, output, batch, rows, columns);
+  } else {
+    const dim3 grid(static_cast<unsigned int>((batch + 63U) / 64U), grid_y, 1U);
+    TextQuantPrefillWmmaKernel<64, true, false>
+        <<<grid, 256, 0, stream>>>(q_vec, scales_mins_half2, nullptr, nullptr,
+                                   in_s, output, batch, rows, columns);
+  }
+  return true;
+}
+
+bool LaunchTextQ8_0PrefillSwiGluGemm(
+    const std::int8_t* gate_qs, const void* gate_scales_fp16,
+    const std::int8_t* up_qs, const void* up_scales_fp16,
+    const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream) {
+  if (gate_qs == nullptr || gate_scales_fp16 == nullptr || up_qs == nullptr ||
+      up_scales_fp16 == nullptr || inputs_bfloat16 == nullptr ||
+      output_bfloat16 == nullptr || batch < 2U || rows == 0U || columns == 0U ||
+      (columns % kTextQuantGroupSize) != 0U) {
+    return false;
+  }
+  const auto* gq = reinterpret_cast<const Vec16*>(gate_qs);
+  const auto* uq = reinterpret_cast<const Vec16*>(up_qs);
+  const auto* in_s = static_cast<const short*>(inputs_bfloat16);
+  const unsigned int grid_y = static_cast<unsigned int>((rows + 63U) / 64U);
+  if (batch <= 48U) {
+    const dim3 grid(static_cast<unsigned int>((batch + 31U) / 32U), grid_y, 1U);
+    TextQuantPrefillWmmaKernel<32, false, true>
+        <<<grid, 256, 0, stream>>>(gq, gate_scales_fp16, uq, up_scales_fp16,
+                                   in_s, output_bfloat16, batch, rows, columns);
+  } else {
+    const dim3 grid(static_cast<unsigned int>((batch + 63U) / 64U), grid_y, 1U);
+    TextQuantPrefillWmmaKernel<64, false, true>
+        <<<grid, 256, 0, stream>>>(gq, gate_scales_fp16, uq, up_scales_fp16,
+                                   in_s, output_bfloat16, batch, rows, columns);
+  }
+  return true;
+}
+
+bool LaunchTextQ4_1PrefillSwiGluGemm(
+    const std::uint8_t* gate_qs, const void* gate_scales_mins_half2,
+    const std::uint8_t* up_qs, const void* up_scales_mins_half2,
+    const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream) {
+  if (gate_qs == nullptr || gate_scales_mins_half2 == nullptr ||
+      up_qs == nullptr || up_scales_mins_half2 == nullptr ||
+      inputs_bfloat16 == nullptr || output_bfloat16 == nullptr || batch < 2U ||
+      rows == 0U || columns == 0U || (columns % kTextQuantGroupSize) != 0U) {
+    return false;
+  }
+  const auto* gq = reinterpret_cast<const Vec16*>(gate_qs);
+  const auto* uq = reinterpret_cast<const Vec16*>(up_qs);
+  const auto* in_s = static_cast<const short*>(inputs_bfloat16);
+  const unsigned int grid_y = static_cast<unsigned int>((rows + 63U) / 64U);
+  if (batch <= 48U) {
+    const dim3 grid(static_cast<unsigned int>((batch + 31U) / 32U), grid_y, 1U);
+    TextQuantPrefillWmmaKernel<32, true, true><<<grid, 256, 0, stream>>>(
+        gq, gate_scales_mins_half2, uq, up_scales_mins_half2, in_s,
+        output_bfloat16, batch, rows, columns);
+  } else {
+    const dim3 grid(static_cast<unsigned int>((batch + 63U) / 64U), grid_y, 1U);
+    TextQuantPrefillWmmaKernel<64, true, true><<<grid, 256, 0, stream>>>(
+        gq, gate_scales_mins_half2, uq, up_scales_mins_half2, in_s,
+        output_bfloat16, batch, rows, columns);
+  }
+  return true;
 }
 
 }  // namespace gufo::models::qwen3_asr::hip
