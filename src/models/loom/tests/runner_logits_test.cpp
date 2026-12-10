@@ -35,7 +35,7 @@ struct Run {
 class Fixture {
 public:
   explicit Fixture(bool logits = true, std::size_t rows = 2,
-                   const std::string& chat = {}) {
+                   const std::string& chat = {}, bool speculative_off = false) {
     dir_ = std::filesystem::temp_directory_path() /
            ("loom_runner_test_" + std::to_string(gufo::platform::ProcessId()));
     std::filesystem::create_directories(dir_);
@@ -54,6 +54,7 @@ public:
     ext::TextRunnerOptions options;
     options.model_path = dir_.string();
     options.session_count = rows;
+    options.speculative.off = speculative_off;
     model = std::make_shared<LoomModel>(options);
     runner = std::make_unique<LoomRunner>(model, 0, false, 0);
     pool = std::make_shared<RowPool>();
@@ -1004,9 +1005,35 @@ void TestSpeculativeNeedsDrafter() {
   std::filesystem::remove_all(dir);
 }
 
+// --speculative off: a package with a drafter decodes undrafted epochs. The
+// fake's verify_batch always fails, so any drafted epoch would throw.
+void TestSpeculativeOff() {
+  std::cerr << "speculative off: the package's drafter stays idle\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  fake::state().draft_depth = 3;
+  Fixture drafted(false, 2);
+  CHECK(drafted.model->draft_depth() == 3, "the package's drafter by default");
+  bool threw = false;
+  try {
+    drafted.Generate(0, {}, 4);
+  } catch (const std::exception&) {
+    threw = true;
+  }
+  CHECK(threw, "by default the drafter verifies");
+  fake::state().draft_depth = 3;
+  Fixture off(false, 2, {}, true);
+  CHECK(off.model->draft_depth() == 0, "off: no drafted step");
+  const auto run = off.Generate(0, {}, 6);
+  CHECK(run.tokens.size() == 6 && run.epochs_device > 0,
+        "off: undrafted device epochs");
+  fake::reset();
+}
+
 int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
+  TestSpeculativeOff();
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();

@@ -871,6 +871,11 @@ struct TextSpeculativeConfig {
   /// The provider's draft policy (see `TextSpeculativeDefaults`); empty when
   /// the backend has no policy.
   std::string draft_policy{};
+  /// `--speculative off` was given (`backend` is then `kDisabled`). A model
+  /// that drafts without being asked, such as a Loom package with its own
+  /// drafter, decodes without drafting; without the option it keeps its
+  /// default.
+  bool off{false};
 };
 
 struct TextDiskCacheConfig {

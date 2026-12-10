@@ -658,7 +658,11 @@ bool CheckSpeculativeConfig() {
       is("mtp", "d", Backend::kMtp, "d") &&
       is("dflash2", "d", Backend::kDFlash, "d") &&
       is("dspark", "d", Backend::kDSpark, "d") &&
-      is("mtp", "", Backend::kMtp, "");
+      is("mtp", "", Backend::kMtp, "") &&
+      // Only an explicit off turns off a model's own drafter.
+      gufo::server::SpeculativeConfigFor("off", "", "", "").off &&
+      !gufo::server::SpeculativeConfigFor("", "", "", "").off &&
+      !gufo::server::SpeculativeConfigFor("mtp", "m", "", "").off;
   bool required = true;
   try {
     gufo::server::RequireDraftModel("", {}, {}, {});

@@ -35,6 +35,8 @@ Useful options:
 - `--sessions N` and `--context N`: how many requests run at once, and how
   long each can be.
 - `--cache-disk DIR`: keep the prompt cache across restarts.
+- `--speculative off`: decode without the package's drafter. A package with
+  one drafts by default.
 
 ## Platforms
 
