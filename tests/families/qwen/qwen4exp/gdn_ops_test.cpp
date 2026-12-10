@@ -122,6 +122,23 @@ constexpr double kPromptRouteTolerance = 0.1;
 /// Worst absolute difference over the reference's RMS: the chunked route
 /// rounds its operands to F16, so near-zero elements carry the row's
 /// rounding noise. A non-finite candidate element is an infinite error.
+// Measured on gfx1151 [to set from the first run]: largest split gap of a row
+// and of the recurrent state, relative to the unsplit pass's largest value.
+constexpr double kSplitRowTolerance = 5e-2;
+constexpr double kSplitStateTolerance = 5e-2;
+// The prompt route ends its 16-position chunks at pass ends and in-pass
+// checkpoints, so splitting a pass or adding a checkpoint moves chunk edges.
+double RelativeGap(const std::vector<float>& ref,
+                   const std::vector<float>& got) {
+  double peak = 1e-3;
+  double gap = 0.0;
+  for (std::size_t i = 0; i < ref.size(); ++i) {
+    peak = std::max(peak, std::abs(static_cast<double>(ref[i])));
+    gap = std::max(gap, std::abs(static_cast<double>(ref[i]) - got[i]));
+  }
+  return gap / peak;
+}
+
 double WorstOverRms(const std::vector<float>& reference,
                     const std::vector<float>& candidate) {
   double ss = 0.0;
@@ -226,6 +243,30 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
                          kKHeads, kVHeads, kDim, kKernel, route == 1, false,
                          kEps, nullptr, nullptr, checkpoint);
       };
+      // Checkpoints leave the exact route's bytes alone; on the prompt route
+      // they end a chunk, which moves later rows as a split pass would.
+      const auto check_full = [&](const std::vector<float>& out,
+                                  const std::vector<float>& final_state,
+                                  const char* what) {
+        if (route == 0) {
+          if (std::memcmp(final_state.data(), states[route].data(),
+                          kStateCount * sizeof(float)) ||
+              std::memcmp(out.data(), outs[route].data(),
+                          kOut * sizeof(float)))
+            throw std::runtime_error(std::string(what) +
+                                     " changed full-pass arithmetic");
+          return;
+        }
+        const double row_gap = RelativeGap(outs[route], out);
+        const double state_gap = RelativeGap(states[route], final_state);
+        std::cout << what << " full-pass gap (" << kTokens
+                  << " rows): output " << row_gap << ", state " << state_gap
+                  << '\n';
+        if (row_gap > kSplitRowTolerance || state_gap > kSplitStateTolerance)
+          throw std::runtime_error(std::string(what) +
+                                   " moved the full pass beyond the split "
+                                   "tolerance");
+      };
       for (const auto prefix : {1U, std::max(1U, kTokens / 2), kTokens}) {
         Upload(&checkpoint_state,
                std::vector<float>(kStateCount + kCheckpointGuard,
@@ -241,12 +282,7 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
         forward(kTokens, one);
         const auto final_state = Download(&d_state, kStateCount);
         const auto final_out = Download(&d_out, kOut);
-        if (std::memcmp(final_state.data(), states[route].data(),
-                        kStateCount * sizeof(float)) ||
-            std::memcmp(final_out.data(), outs[route].data(),
-                        kOut * sizeof(float)))
-          throw std::runtime_error(
-              "GDN checkpoint changed full-pass arithmetic");
+        check_full(final_out, final_state, "GDN checkpoint");
         const auto captured =
             Download(&checkpoint_state, kStateCount + kCheckpointGuard);
         const auto history =
@@ -254,8 +290,18 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
         forward(prefix, {});
         const auto expected_state = Download(&d_state, kStateCount);
         const auto expected_conv = Download(&d_conv_state, kConvState);
-        if (std::memcmp(captured.data(), expected_state.data(),
-                        kStateCount * sizeof(float)) ||
+        // One checkpoint ends a chunk where the shorter pass ends, so the
+        // prompt route should match too; measured rather than assumed.
+        const bool boundary_ok =
+            route == 0 ? std::memcmp(captured.data(), expected_state.data(),
+                                     kStateCount * sizeof(float)) == 0
+                       : RelativeGap(expected_state, captured) <=
+                             kSplitStateTolerance;
+        if (route == 1)
+          std::cout << "GDN checkpoint " << prefix << " of " << kTokens
+                    << " boundary state gap "
+                    << RelativeGap(expected_state, captured) << '\n';
+        if (!boundary_ok ||
             std::memcmp(history.data(), expected_conv.data(),
                         kConvState * sizeof(float)))
           throw std::runtime_error("GDN checkpoint changed boundary state");
@@ -284,17 +330,24 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
           many.tokens[many.count++] = prefix;
         }
         forward(kTokens, many);
-        if (std::memcmp(Download(&d_state, kStateCount).data(),
-                        states[route].data(), kStateCount * sizeof(float)))
-          throw std::runtime_error(
-              "GDN checkpoints changed full-pass arithmetic");
+        check_full(Download(&d_out, kOut), Download(&d_state, kStateCount),
+                   "GDN checkpoints");
         for (std::size_t i = 0; i < prefixes.size(); ++i) {
           const auto captured = Download(states_at[i].get(), kStateCount);
           const auto history = Download(convs_at[i].get(), kConvState);
           forward(prefixes[i], {});
-          if (std::memcmp(captured.data(),
-                          Download(&d_state, kStateCount).data(),
-                          kStateCount * sizeof(float)) ||
+          // Earlier checkpoints add chunk edges the shorter pass lacks.
+          const auto expected = Download(&d_state, kStateCount);
+          const bool state_ok =
+              route == 0
+                  ? std::memcmp(captured.data(), expected.data(),
+                                kStateCount * sizeof(float)) == 0
+                  : RelativeGap(expected, captured) <= kSplitStateTolerance;
+          if (route == 1)
+            std::cout << "GDN checkpoint " << prefixes[i] << " of " << kTokens
+                      << " boundary state gap "
+                      << RelativeGap(expected, captured) << '\n';
+          if (!state_ok ||
               std::memcmp(history.data(),
                           Download(&d_conv_state, kConvState).data(),
                           kConvState * sizeof(float)))
@@ -823,10 +876,6 @@ enum class SplitOutput { kF32, kHalf, kQ8 };
 constexpr std::size_t kQ8TileTokens = 16;
 constexpr std::size_t kQ8TileBytes = 576;
 constexpr std::size_t kHalfStride = kZ + 32;
-// Measured on gfx1151 [to set from the first run]: largest split gap of a row
-// and of the recurrent state, relative to the unsplit pass's largest value.
-constexpr double kSplitRowTolerance = 5e-2;
-constexpr double kSplitStateTolerance = 5e-2;
 
 // One token row of a pass's output, as bytes comparable across passes: the
 // row itself, or for Q8 its codes followed by its 192 block scales.
@@ -891,16 +940,6 @@ std::vector<float> OutputValues(const std::vector<std::uint8_t>& out,
 }
 
 /// Largest difference relative to the reference's largest magnitude.
-double RelativeGap(const std::vector<float>& ref,
-                   const std::vector<float>& got) {
-  double peak = 1e-3;
-  double gap = 0.0;
-  for (std::size_t i = 0; i < ref.size(); ++i) {
-    peak = std::max(peak, std::abs(static_cast<double>(ref[i])));
-    gap = std::max(gap, std::abs(static_cast<double>(ref[i]) - got[i]));
-  }
-  return gap / peak;
-}
 
 void CheckSplitPasses(std::uint32_t tokens, SplitOutput mode,
                       std::initializer_list<std::uint32_t> tails) {
