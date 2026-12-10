@@ -170,15 +170,28 @@ AudioBuffer ToBuffer(core::DecodedAudio audio) {
 
 bool DecodeTranscriptionAudio(std::span<const std::byte> bytes,
                               const std::function<bool()>& should_stop,
-                              AudioBuffer* output, std::string* error) {
+                              AudioBuffer* output, std::string* error,
+                              std::uint64_t maximum_seconds) {
   *output = {};
+  if (maximum_seconds == 0) {
+    SetError(error, "maximum transcription duration must be positive");
+    return false;
+  }
   const auto fail = [&](core::AudioStatus status) {
-    SetError(error, std::string(TranscriptionMessage(status)));
+    if (status == core::AudioStatus::kTooLong &&
+        maximum_seconds != kMaximumTranscriptionSeconds)
+      SetError(error, "audio must be at most " +
+                          std::to_string(maximum_seconds) + " seconds");
+    else
+      SetError(error, std::string(TranscriptionMessage(status)));
     return false;
   };
+  auto wav_limits = kTranscriptionWavLimits;
+  auto encoded_limits = kTranscriptionEncodedLimits;
+  wav_limits.max_seconds = maximum_seconds;
+  encoded_limits.max_seconds = maximum_seconds;
   try {
-    *output = ToBuffer(
-        core::DecodeAudio(bytes, kTranscriptionWavLimits, should_stop));
+    *output = ToBuffer(core::DecodeAudio(bytes, wav_limits, should_stop));
     return true;
   } catch (const core::AudioError& audio_error) {
     // Only a container, codec or sample width the strict reader does not
@@ -191,8 +204,7 @@ bool DecodeTranscriptionAudio(std::span<const std::byte> bytes,
     }
   }
   try {
-    *output = ToBuffer(
-        core::DecodeAudio(bytes, kTranscriptionEncodedLimits, should_stop));
+    *output = ToBuffer(core::DecodeAudio(bytes, encoded_limits, should_stop));
     return true;
   } catch (const core::AudioError& audio_error) {
     return fail(audio_error.status());

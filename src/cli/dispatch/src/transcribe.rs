@@ -31,7 +31,7 @@ struct Options {
 fn options(host: &impl Host, registry: &Registry) -> Options {
     let mut parser = Parser::new(
         b"gufo transcribe [OPTIONS] [AUDIO]",
-        b"Transcribe a recording with native HIP speech recognition.",
+        b"Transcribe a recording with native speech recognition.",
     );
     let indices = [
         parser.add(

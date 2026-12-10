@@ -1,0 +1,33 @@
+# Timed speaker-attributed transcription results
+
+`gufo/ext/asr.hpp` (`src/ext/asr.hpp`) lets a transcription provider return
+timed, speaker-attributed results and declare its own limits:
+- `TranscriptionSegment` and `TranscriptionWord`: `start` and `end` seconds
+  from the beginning of the supplied audio, `text` and an optional anonymous
+  `speaker` label. Rows may overlap; Gufo keeps the provider's order.
+- `TranscriptionTimestampSource` (`kNative`, `kForcedAlignment`,
+  `kChunkBounds`) names where the times came from.
+- `TranscriptionResult` appends `segments`, `words`,
+  `segment_timestamp_source` and `word_timestamp_source` (required when the
+  matching vector is non-empty), `incomplete`, `alignment_status`,
+  `unaligned_words`, `timestamp_failure_reason`, `inference_provenance` and
+  `generated_token_count`.
+- `TranscriptionInferenceProvenance` and `TranscriptionDeviceProof` carry the
+  provider's evidence of the backend and device that ran the audio encoder and
+  the text decoder. A default proof is unverified and may have fallen back to
+  the CPU.
+- `AsrRunner` gains virtual `MaximumNewTokens()` (default 512),
+  `MaximumAudioSeconds()` (default 1800, must be positive) and `BackendName()`
+  (default `native-hip`).
+
+`POST /v1/audio/transcriptions` bounds `max_tokens` and the decoded duration by
+the provider's limits and reports `BackendName()` in `X-Gufo-ASR-Backend`.
+`verbose_json`, the streamed `transcript.text.done` event and
+`gufo transcribe --format json` carry the typed fields, the exact
+`generated_tokens` count and a non-empty `decoded` as `raw_model_text`.
+`transcript.text.done` also reports `streaming_capabilities`. Gufo invents no
+times or speakers; a bound outside the audio, an empty speaker or a missing
+timestamp source fails with `invalid_transcription_result`.
+
+Additive: existing providers leave the new members empty and keep their limits,
+backend label and output after rebuilding. Binary compatibility is not promised.
