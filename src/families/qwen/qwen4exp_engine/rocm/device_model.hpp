@@ -163,14 +163,20 @@ public:
       const MtpWeights* mtp, const core::GgufReader* mtp_reader,
       std::string* error_msg = nullptr);
   /// Streams tensors from `source`'s regions; tensors with format_state go
-  /// through WeightSource::Upload.
+  /// through WeightSource::Upload. `q8_token_embd` also keeps a Q8_0 copy of
+  /// a BF16 token embedding (q8_token_embd()).
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const MtpWeights* mtp,
       ext::qwen::qwen4exp::WeightSource& source,
-      std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr, bool q8_token_embd = false);
 
   const Config& config() const noexcept { return config_; }
   const DeviceTensor& token_embd() const noexcept { return token_embd_; }
+  /// token_embd() as Q8_0 rows, which the DFlash2 drafter embeds from: the
+  /// copy Upload kept of a BF16 embedding, else token_embd() itself.
+  const DeviceTensor& q8_token_embd() const noexcept {
+    return q8_token_embd_.empty() ? token_embd_ : q8_token_embd_;
+  }
   const DeviceTensor& output() const noexcept { return output_; }
   /// The output head as the GGUF stores it when that is Q6_K, which the
   /// executor projects every head row through (output() then holds its Q8_0
@@ -276,10 +282,12 @@ private:
   static std::unique_ptr<DeviceModel> UploadShards(
       const ModelWeights& weights, const MtpWeights* mtp,
       std::vector<core::GgufMappedRegion> shards, std::uint32_t trunk_shards,
-      ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg);
+      ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg,
+      bool q8_token_embd);
 
   Config config_;
   DeviceTensor token_embd_;
+  DeviceTensor q8_token_embd_;
   DeviceTensor output_;
   DeviceTensor output_q6k_;
   std::size_t output_bytes_{0};
