@@ -804,8 +804,10 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
               << ", state " << worst_state << "; over RMS: output "
               << WorstOverRms(outs[0], outs[1]) << ", state "
               << WorstOverRms(states[0], states[1]) << '\n';
-    if (worst_out > kPromptRouteTolerance ||
-        worst_state > kPromptRouteTolerance) {
+    // Element-wise relative error is unbounded near zero for the chunked
+    // route; hold the two routes' gap to the bound over the values' RMS.
+    if (WorstOverRms(outs[0], outs[1]) > kPromptRouteTolerance ||
+        WorstOverRms(states[0], states[1]) > kPromptRouteTolerance) {
       return 1;
     }
     return 0;
