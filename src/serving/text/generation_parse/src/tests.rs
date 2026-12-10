@@ -396,6 +396,18 @@ fn a_call_glued_to_a_closing_fence_parses() {
 }
 
 #[test]
+fn a_quoted_call_after_an_accepted_call_stays_prose() {
+    let call = r#"<tool_call>{"name":"weather","arguments":{"city":"Rome"}}</tool_call>"#;
+    for quote in [format!("`{call}`"), format!("\n~~~\n{call}\n~~~\n")] {
+        let config = config(Initial::Content, ToolChoice::Auto, false);
+        let text = format!("{call} {quote} {call}");
+        let (events, error) = check(&config, &text);
+        assert_eq!(error, None);
+        assert_eq!(events.iter().filter(|e| e.starts_with("final call ")).count(), 2);
+    }
+}
+
+#[test]
 fn a_quoted_marker_stays_prose() {
     let (out, error) = check(
         &config(Initial::Content, ToolChoice::Auto, false),
