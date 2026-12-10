@@ -248,7 +248,7 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
                 return true;
               const auto free_bytes =
                   loaded ? mem::HostFreeBytes() : mem::HostAvailableBytes();
-              return free_bytes >= floor + bytes &&
+              return free_bytes >= floor && free_bytes - floor >= bytes &&
                      (!loaded || mem::CanCreatePagesWithoutReclaim(bytes)) &&
                      (ceiling >= bytes || state.OutstandingBytes() >= bytes);
             },
