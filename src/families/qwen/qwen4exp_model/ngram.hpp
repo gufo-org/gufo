@@ -92,7 +92,8 @@ using NgramRowReader =
                        std::uint8_t* dst, std::size_t row_bytes)>;
 
 /// Reads n-gram embedding rows from the model file through the OS cache, with
-/// a bounded cache of encoded rows.
+/// a bounded cache of encoded rows; or, when opened resident, reads every row
+/// into memory once and keeps no file handle afterwards.
 /// Rows are dequantized to F32 and laid out [token][head][ple_head_dim].
 class NgramTable {
 public:
@@ -102,11 +103,13 @@ public:
 
   /// Borrows the bound GGUF descriptor during Open; retains its own handle,
   /// unbuffered where the platform allows it and a buffered duplicate
-  /// otherwise.
+  /// otherwise. `resident` reads every row into memory during Open and
+  /// fails the Open when any row cannot be read; the table then serves its
+  /// gathers from RAM and keeps no file handle.
   [[nodiscard]] static std::unique_ptr<NgramTable> Open(
       platform::PlatformFile file, std::uint64_t file_offset,
       std::uint64_t rows, std::uint32_t row_dim, core::GgmlType type,
-      std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr, bool resident = false);
   /// The same reader over rows of `row_bytes` encoded bytes each, which
   /// `decoder` turns into row_dim floats. Rows lie contiguously from
   /// `file_offset` unless `read_row` is given; it then fetches each row, and
@@ -115,7 +118,7 @@ public:
       platform::PlatformFile file, std::uint64_t file_offset,
       std::uint64_t rows, std::uint32_t row_dim, std::size_t row_bytes,
       NgramRowDecoder decode, std::string* error_msg = nullptr,
-      NgramRowReader read_row = {});
+      NgramRowReader read_row = {}, bool resident = false);
 
   /// Gathers `rows.size()` rows into `out` (rows.size() * row_dim floats).
   /// Duplicate ids are read once. Returns false on any failed read.
@@ -157,7 +160,10 @@ private:
   [[nodiscard]] static std::unique_ptr<NgramTable> OpenRows(
       platform::PlatformFile file, std::uint64_t file_offset,
       std::uint64_t rows, std::uint32_t row_dim, std::size_t row_bytes,
-      core::GgmlType type, std::string* error_msg);
+      core::GgmlType type, NgramRowDecoder decode, NgramRowReader read_row,
+      bool resident, std::string* error_msg);
+  /// Reads every encoded row into resident_rows_; only called during Open.
+  bool LoadResidentRows(std::string* error_msg);
   bool ReadCached(std::uint32_t row, float* dst);
   bool ReadOne(std::uint32_t row, float* dst, std::vector<std::uint8_t>& buf,
                NgramCounters* owner);
@@ -173,6 +179,9 @@ private:
   std::unique_ptr<CacheEntry[]> cache_entries_;
   std::vector<std::uint8_t> cache_rows_;
   std::size_t cache_count_{0};
+  /// Resident mode: every encoded row, indexed by row number.
+  bool resident_{false};
+  std::vector<std::uint8_t> resident_rows_;
 
   platform::PlatformFile file_{platform::kInvalidFile};
   /// Direct I/O for KeepWarm, whose reads must reach the device.
