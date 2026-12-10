@@ -115,7 +115,7 @@ target_include_directories(qwen4exp_mtp_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_mtp_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.mtp_ops COMMAND qwen4exp_mtp_ops_test)
 set_tests_properties(qwen4exp.mtp_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_mtp_ops_test)
 
 add_executable(qwen4exp_blaslt_ops_test blaslt_ops_test.cpp)
@@ -123,7 +123,7 @@ target_include_directories(qwen4exp_blaslt_ops_test PRIVATE ${PROJECT_SOURCE_DIR
 target_link_libraries(qwen4exp_blaslt_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.blaslt_ops COMMAND qwen4exp_blaslt_ops_test)
 set_tests_properties(qwen4exp.blaslt_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_blaslt_ops_test)
 
 add_executable(qwen4exp_hc_mix_ops_test hc_mix_ops_test.cpp)
@@ -131,7 +131,7 @@ target_include_directories(qwen4exp_hc_mix_ops_test PRIVATE ${PROJECT_SOURCE_DIR
 target_link_libraries(qwen4exp_hc_mix_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.hc_mix_ops COMMAND qwen4exp_hc_mix_ops_test)
 set_tests_properties(qwen4exp.hc_mix_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_hc_mix_ops_test)
 
 add_executable(qwen4exp_hc_route_ops_test hc_route_ops_test.cpp)
@@ -139,7 +139,7 @@ target_include_directories(qwen4exp_hc_route_ops_test PRIVATE ${PROJECT_SOURCE_D
 target_link_libraries(qwen4exp_hc_route_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.hc_route_ops COMMAND qwen4exp_hc_route_ops_test)
 set_tests_properties(qwen4exp.hc_route_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_hc_route_ops_test)
 
 add_executable(qwen4exp_gdn_ops_test gdn_ops_test.cpp)
@@ -147,7 +147,7 @@ target_include_directories(qwen4exp_gdn_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_gdn_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.gdn_ops COMMAND qwen4exp_gdn_ops_test)
 set_tests_properties(qwen4exp.gdn_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_gdn_ops_test)
 
 add_executable(qwen4exp_attention_ops_test attention_ops_test.cpp)
@@ -155,7 +155,7 @@ target_include_directories(qwen4exp_attention_ops_test PRIVATE ${PROJECT_SOURCE_
 target_link_libraries(qwen4exp_attention_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.attention_ops COMMAND qwen4exp_attention_ops_test)
 set_tests_properties(qwen4exp.attention_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_attention_ops_test)
 
 add_executable(qwen4exp_moe_epilogue_ops_test moe_epilogue_ops_test.cpp)
@@ -163,7 +163,7 @@ target_include_directories(qwen4exp_moe_epilogue_ops_test PRIVATE ${PROJECT_SOUR
 target_link_libraries(qwen4exp_moe_epilogue_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.moe_epilogue_ops COMMAND qwen4exp_moe_epilogue_ops_test)
 set_tests_properties(qwen4exp.moe_epilogue_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_moe_epilogue_ops_test)
 
 add_executable(qwen4exp_moe_ids_ops_test moe_ids_ops_test.cpp)
@@ -171,7 +171,7 @@ target_include_directories(qwen4exp_moe_ids_ops_test PRIVATE ${PROJECT_SOURCE_DI
 target_link_libraries(qwen4exp_moe_ids_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.moe_ids_ops COMMAND qwen4exp_moe_ids_ops_test)
 set_tests_properties(qwen4exp.moe_ids_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_moe_ids_ops_test)
 
 add_executable(qwen4exp_projection_ops_test projection_ops_test.cpp)
@@ -179,7 +179,7 @@ target_include_directories(qwen4exp_projection_ops_test PRIVATE ${PROJECT_SOURCE
 target_link_libraries(qwen4exp_projection_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.projection_ops COMMAND qwen4exp_projection_ops_test)
 set_tests_properties(qwen4exp.projection_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_projection_ops_test)
 
 add_executable(qwen4exp_f16_projection_ops_test f16_projection_ops_test.cpp)
@@ -187,7 +187,7 @@ target_include_directories(qwen4exp_f16_projection_ops_test PRIVATE ${PROJECT_SO
 target_link_libraries(qwen4exp_f16_projection_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.f16_projection_ops COMMAND qwen4exp_f16_projection_ops_test)
 set_tests_properties(qwen4exp.f16_projection_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_f16_projection_ops_test)
 
 add_executable(qwen4exp_routed_wmma_ops_test routed_wmma_ops_test.cpp)
@@ -195,7 +195,7 @@ target_include_directories(qwen4exp_routed_wmma_ops_test PRIVATE ${PROJECT_SOURC
 target_link_libraries(qwen4exp_routed_wmma_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.routed_wmma_ops COMMAND qwen4exp_routed_wmma_ops_test)
 set_tests_properties(qwen4exp.routed_wmma_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_routed_wmma_ops_test)
 
 add_executable(qwen4exp_select_ops_test select_ops_test.cpp)
@@ -203,7 +203,7 @@ target_include_directories(qwen4exp_select_ops_test PRIVATE ${PROJECT_SOURCE_DIR
 target_link_libraries(qwen4exp_select_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.select_ops COMMAND qwen4exp_select_ops_test)
 set_tests_properties(qwen4exp.select_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_select_ops_test)
 
 add_executable(qwen4exp_snapshot_copy_test snapshot_copy_test.cpp)
@@ -211,7 +211,7 @@ target_include_directories(qwen4exp_snapshot_copy_test PRIVATE ${PROJECT_SOURCE_
 target_link_libraries(qwen4exp_snapshot_copy_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.snapshot_copy COMMAND qwen4exp_snapshot_copy_test)
 set_tests_properties(qwen4exp.snapshot_copy PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_snapshot_copy_test)
 
 add_executable(qwen4exp_verification_sampling_test verification_sampling_test.cpp)
@@ -219,7 +219,7 @@ target_include_directories(qwen4exp_verification_sampling_test PRIVATE ${PROJECT
 target_link_libraries(qwen4exp_verification_sampling_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.verification_sampling COMMAND qwen4exp_verification_sampling_test)
 set_tests_properties(qwen4exp.verification_sampling PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_verification_sampling_test)
 
 add_executable(qwen4exp_wide_verification_test wide_verification_test.cpp)
@@ -227,7 +227,7 @@ target_include_directories(qwen4exp_wide_verification_test PRIVATE ${PROJECT_SOU
 target_link_libraries(qwen4exp_wide_verification_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.wide_verification COMMAND qwen4exp_wide_verification_test)
 set_tests_properties(qwen4exp.wide_verification PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_wide_verification_test)
 
 add_executable(qwen4exp_dflash2_ops_test dflash2_ops_test.cpp)
@@ -235,7 +235,7 @@ target_include_directories(qwen4exp_dflash2_ops_test PRIVATE ${PROJECT_SOURCE_DI
 target_link_libraries(qwen4exp_dflash2_ops_test PRIVATE qwen4exp_test_hip)
 add_test(NAME qwen4exp.dflash2_ops COMMAND qwen4exp_dflash2_ops_test)
 set_tests_properties(qwen4exp.dflash2_ops PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_dflash2_ops_test)
 
 # Reuse the synthetic model fixture, with short prompts around a reduced
@@ -243,11 +243,11 @@ add_dependencies(qwen4exp_tests qwen4exp_dflash2_ops_test)
 add_test(NAME qwen4exp.decode_graph
   COMMAND qwen4exp_wide_verification_test --decode-graph-only)
 set_tests_properties(qwen4exp.decode_graph PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_test(NAME qwen4exp.invalid_expert_routing
   COMMAND qwen4exp_wide_verification_test --invalid-router-only)
 set_tests_properties(qwen4exp.invalid_expert_routing PROPERTIES
-  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 # The rope phase and RMS checks compare against the scalar CPU oracle.
 target_link_libraries(qwen4exp_attention_ops_test PRIVATE
   gufo_qwen_qwen4exp_reference)

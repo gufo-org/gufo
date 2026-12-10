@@ -20,8 +20,11 @@ glyph pair from the oracle, then runs `gufo diagnose` hermetically with stdout
 and stderr on a pty (so StderrIsTerminal passes) and compares the banner's
 glyph line byte for byte. The exact expected line is
 
-    "  (◉,◉)   Fast LLM & DiT inference · gfx1151"   (oracle: advertises UTF-8)
-    "  (o,o)   Fast LLM & DiT inference - gfx1151"   (oracle: does not)
+    "  (◉,◉)   Fast LLM & DiT inference · <device>"   (oracle: advertises UTF-8)
+    "  (o,o)   Fast LLM & DiT inference - <device>"   (oracle: does not)
+
+<device> is whatever the banner reports for the host GPU; the test compares the
+glyph prefix only, so the line stays machine-independent.
 
 with NO_COLOR=1 set so no escape sequences interleave.
 
@@ -214,15 +217,14 @@ def check_row(binary, row, root):
                           advertised))
     glyph_line = glyph_lines[0]
     if advertised:
-        expected = "  %s   %s%sgfx1151" % (
-            UNICODE_EYES, BANNER_MARK, UNICODE_SEPARATOR)
+        expected = "  %s   %s%s" % (UNICODE_EYES, BANNER_MARK,
+                                    UNICODE_SEPARATOR)
         wrong_pair = ASCII_EYES in glyph_line or ASCII_SEPARATOR in glyph_line
     else:
-        expected = "  %s   %s%sgfx1151" % (
-            ASCII_EYES, BANNER_MARK, ASCII_SEPARATOR)
+        expected = "  %s   %s%s" % (ASCII_EYES, BANNER_MARK, ASCII_SEPARATOR)
         wrong_pair = (UNICODE_EYES in glyph_line
                       or UNICODE_SEPARATOR in glyph_line)
-    ok = glyph_line == expected and not wrong_pair
+    ok = glyph_line.startswith(expected) and not wrong_pair
     return ok, ("row=%s %s=%s oracle_advertises_utf8=%s banner_line=%r "
                 "expected=%r" % (row["row"], row["var"], row["value"],
                                  advertised, glyph_line, expected))

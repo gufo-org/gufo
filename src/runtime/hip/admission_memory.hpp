@@ -8,21 +8,24 @@
 #include <string_view>
 
 #include "src/platform/os/gpu_budget.hpp"
+#include "src/runtime/hip/arch.hpp"
 
 namespace gufo::hip {
 
 /// The DXGI node index of the adapter behind a HIP device, from the device's
 /// luidDeviceNodeMask. One set bit names the node. TheRock 10.0.0 leaves the
-/// mask zero on Strix Halo, a single-node APU, so a zero mask means node 0
-/// there and on no other architecture. The architecture is the part of
-/// `gcn_arch_name` before any feature flags, as in "gfx1151:xnack-", and must
-/// be gfx1151 exactly: pass the name alone, without the NUL padding that
-/// follows it in hipDeviceProp_t::gcnArchName. Several bits, or a zero mask on
-/// another architecture, leave no node to query.
+/// mask zero on the RDNA 3.5 APUs, which are single-node parts, so a zero mask
+/// means node 0 there and on no other architecture. The architecture is the
+/// part of `gcn_arch_name` before any feature flags, as in "gfx1151:xnack-":
+/// pass the name alone, without the NUL padding that follows it in
+/// hipDeviceProp_t::gcnArchName. Several bits, or a zero mask on another
+/// architecture, leave no node to query.
 [[nodiscard]] inline std::optional<unsigned> DxgiNodeFromMask(
     unsigned node_mask, std::string_view gcn_arch_name) {
   if (node_mask == 0) {
-    if (gcn_arch_name.substr(0, gcn_arch_name.find(':')) == "gfx1151")
+    const std::string_view arch =
+        gcn_arch_name.substr(0, gcn_arch_name.find(':'));
+    if (arch == kGfx1150 || arch == kGfx1151)
       return 0u;
     return std::nullopt;
   }

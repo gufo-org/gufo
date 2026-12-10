@@ -785,7 +785,7 @@ static int GenerateDeepSeekResponse(const ext::TextPromptOptions& opt,
   session.BeginRequest();
 
   if (opt.verbose) {
-    std::cout << "[Engine]: DeepSeek V4.1 Flash ROCm (gfx1151)\n"
+    std::cout << "[Engine]: DeepSeek V4.1 Flash ROCm (RDNA 3.5)\n"
               << "Model: " << model->ModelName() << '\n'
               << "Prompt tokens: " << prompt_tokens.size() << '\n'
               << "Max tokens: " << opt.max_tokens << '\n'

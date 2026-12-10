@@ -1,6 +1,7 @@
 #include "src/runtime/diagnostics/linux_sysfs.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cstdio>
 #include <fstream>
@@ -263,7 +264,14 @@ std::vector<SysfsGpuDevice> LinuxSysfs::QueryDrmGpuDevices() const {
         if (line.starts_with("DRIVER=")) {
           gpu.driver = line.substr(7);
         } else if (line.starts_with("PCI_ID=")) {
+          // amdgpu prints the ids in upper case ("1002:150E"), HIP and the
+          // PCI database in lower case. Keep one spelling so a device id can
+          // be compared against either.
           gpu.pci_id = line.substr(7);
+          for (char& ch : gpu.pci_id) {
+            ch =
+                static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+          }
         } else if (line.starts_with("PCI_SLOT_NAME=")) {
           gpu.pci_slot = line.substr(14);
         }

@@ -1,4 +1,4 @@
-Run non-interactive system, hardware, and benchmark diagnostics for Strix Halo.
+Run non-interactive system, hardware, and benchmark diagnostics for AMD RDNA 3.5 APUs.
 
 Usage: gufo diagnose [OPTIONS]
 

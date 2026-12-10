@@ -409,7 +409,7 @@ def review(base, head, root=ROOT, repo=None, history_rev=None):
         "median_prior_fixes": fixes[len(fixes) // 2], "components": components,
         "tests": {name: sorted(t) for name, t in found.items()},
         "gpu_tests": sorted(t for ts in found.values() for t in ts
-                            if tests[t]["labels"] & {"gpu", "hip", "gfx1151"}),
+                            if tests[t]["labels"] & {"gpu", "hip", "rdna35"}),
         "crates": sorted(c for cs in crates.values() for c in cs),
         "untested": [n for n in names if n.startswith("src/") and not found.get(n)
                      and n not in crates],

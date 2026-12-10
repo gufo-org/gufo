@@ -5,6 +5,7 @@
   revision,
   rocmPackages,
   rustToolchain,
+  gpuTargets ? [ "gfx1151" ],
 }:
 
 lib.makeScope newScope (self: {
@@ -16,7 +17,7 @@ lib.makeScope newScope (self: {
   # libloom_text_embed for the loom extension (src/models/loom).
   loom-runtime = self.callPackage ./hrx/loom-runtime.nix { };
   gufo = self.callPackage ./package.nix {
-    inherit releaseVersion revision rocmPackages rustToolchain;
+    inherit releaseVersion revision rocmPackages rustToolchain gpuTargets;
     xrt = self.xrt-amdxdna;
     inherit (self) iron;
     loomRuntime = self.loom-runtime;

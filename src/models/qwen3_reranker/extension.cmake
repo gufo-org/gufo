@@ -81,7 +81,7 @@ endif()
 if(TARGET qwen3_reranker_engine_test)
   add_test(NAME qwen3_reranker.engine COMMAND qwen3_reranker_engine_test --full)
   set_tests_properties(qwen3_reranker.engine PROPERTIES
-    LABELS "gpu;hip;gfx1151;qwen3-reranker-gpu;quality;external-model"
+    LABELS "gpu;hip;rdna35;qwen3-reranker-gpu;quality;external-model"
     RESOURCE_LOCK qwen3_reranker_model
     SKIP_RETURN_CODE 77)
 endif()
