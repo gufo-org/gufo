@@ -80,14 +80,28 @@ void TestPresets() {
   warning.clear();
   CHECK(Preset(apus, "gfx1201", 32, &warning) == "chat" && !warning.empty(),
         "a package without the GPU's preset serves chat, warned");
+  // A card that names its presets for its service (Qwen4 35B-A3B's).
+  const auto vision = json::parse(
+      R"({"presets": {"vision-mtp": {}, "vision-mtp-512k": {}, "vision-mtp-32k": {}}})");
+  for (const char* target : {"gfx1151", "gfx1150", "gfx1201"}) {
+    warning.clear();
+    CHECK(Preset(vision, target, 128, &warning) == "vision-mtp" &&
+              warning.find("serving its first preset vision-mtp") !=
+                  std::string::npos,
+          std::string("no chat preset: the first one, warned, on ") + target);
+  }
+  CHECK(Preset(json::parse(R"({"presets": {"chat-r9700": {}, "x": {}}})"),
+               "gfx1151", 128) == "x",
+        "another GPU's chat- preset is never the fallback");
   bool threw = false;
   try {
-    Preset(json::parse(R"({"presets": {"a": {}, "b": {}}})"), "gfx1200", 16);
+    Preset(json::parse(R"({"presets": {"chat-r9700": {}, "chat-16gb": {}}})"),
+           "gfx1151", 128);
   } catch (const std::exception& error) {
     threw = std::string(error.what()).find("no gfx1151 preset") !=
             std::string::npos;
   }
-  CHECK(threw, "no match and no chat preset is an error");
+  CHECK(threw, "only other GPUs' presets is an error");
   const auto single =
       json::parse(R"({"presets": {"chat": {"variant": "gguf"}}})");
   CHECK(Preset(single, "gfx1201", 32).empty(), "one preset: Loom picks it");
