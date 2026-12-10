@@ -3,6 +3,7 @@
 
 #include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <span>
 #include <variant>
@@ -26,6 +27,12 @@ inline constexpr std::size_t kPrefillUnitTokens = 512;
 /// is split only by the time passes like it spent on a context as deep.
 inline constexpr std::chrono::milliseconds kTargetDecoderWait{250};
 
+/// Prompts prefill shortest remaining first, which minimises the mean time
+/// to first token. A prompt that has waited while others prefilled this many
+/// times its own remaining tokens goes before every shorter one, so a stream
+/// of shorter prompts delays it by at most that much work.
+inline constexpr std::size_t kPrefillAging = 2;
+
 struct PolicyOptions {
   /// The runner's profile; every field must be at least one.
   TextSchedulingProfile profile{};
@@ -40,6 +47,10 @@ struct PrefillingRequest {
   std::size_t remaining_tokens{0};
   /// Tokens already in its context: the depth its next pass attends over.
   std::size_t position{0};
+  /// Prompt tokens other requests prefilled since it was admitted.
+  std::size_t waited_tokens{0};
+  /// Arrival order: a lower value arrived first and wins ties.
+  std::uint64_t arrival{0};
 };
 
 struct DecodingRequest {
@@ -67,8 +78,7 @@ struct WorkQueues {
 
 /// Prefill one request of `prefilling`.
 struct PrefillWork {
-  /// Index of that request in `WorkQueues::prefilling`; the front unless a
-  /// profiled pass lets a peer that one pass finishes go first.
+  /// Index of that request in `WorkQueues::prefilling` (Policy::NextPrefill).
   std::size_t request{0};
   /// Decoders are runnable and wait for this unit.
   bool beside_decoders{false};
@@ -114,6 +124,14 @@ public:
   /// without decoders.
   [[nodiscard]] std::optional<DecodeWork> BetweenGroups(
       std::span<const DecodingRequest> decoding) const;
+
+  /// The prompt that prefills next, as an index into `prefilling` (not
+  /// empty): one a unit finishes, the shortest first; then any aged one
+  /// (kPrefillAging), the earliest arrival first; then the shortest
+  /// remaining prompt. Ties go to the earlier arrival. Only the order of
+  /// units changes with it, never how a unit is sized.
+  [[nodiscard]] std::size_t NextPrefill(
+      std::span<const PrefillingRequest> prefilling) const;
 
 private:
   [[nodiscard]] std::size_t LayerGroups(const PrefillRate& rate,
