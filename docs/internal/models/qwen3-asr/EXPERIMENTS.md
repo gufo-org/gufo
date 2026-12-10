@@ -19,6 +19,8 @@
 | Native BF16 convolutions | Retained; LDS im2col and lossless weight packing replace MIOpen. Preserve the teacher's rotated K accumulation and BF16 rounding; exact raw outputs, unchanged encoder errors, 8.2% faster encoder. |
 | Continuous batched decode and live transcription | Retained; zero-spill `B=1..8` batched decode GEMV and attention, KV slots grown on demand and freed on idle, self-batched pieces of one recording (1.65x-2.5x on 100-200 s), 1.68x-2.98x concurrent HTTP at C=2..8, and native live transcription. Transcripts equal main's. |
 | Packed multi-slot prefill | Rejected; one prefill over several prompts changes the GEMM shapes, so a piece's text depended on its batch peers (a long recording's third piece flipped one token). It was 5.6% and 10% faster at C=4 and C=8. |
+| Opt-in GPU text-decoder quantization (`--quant q8_0` / `q4_q8` / `q4_1`) | Retained as opt-in (`--quant bf16` remains default and untouched); on-device split-scale `Q8_0` and `Q4_1` quantization with 2-row/wave 8-wave/block LDS-staged decode GEMV, fused quantized SwiGLU, `B=1..8` bit-exact parity, and a shared 25.1 MiB prefill dequant scratch that frees BF16 `weight_regions`. Cuts 10 s single-request latency 1.35x (`q8_0`, exact fixture text, -1.48 GiB GTT) to 1.91x (`q4_1`, -2.18 GiB GTT, up to 2.23x on longer transcripts; `Extract.` -> `Extracted.` on the 10 s fixture). |
 
 Next: cold-weight GEMM plan selection, launch overhead and long-form quality.
-No precision reduction is qualified by these experiments.
+Exact BF16 remains the default; `--quant` modes are opt-in and trade small
+4-bit rounding drift (`q4_q8`/`q4_1`) for lower latency and memory.

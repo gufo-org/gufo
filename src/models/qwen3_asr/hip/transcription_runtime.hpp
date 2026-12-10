@@ -6,6 +6,7 @@
 #include <memory>
 #include <string>
 
+#include "src/models/qwen3_asr/hip/text_decoder_runtime.hpp"
 #include "src/models/qwen3_asr/transcription.hpp"
 
 namespace gufo::models::qwen3_asr::hip {
@@ -24,7 +25,8 @@ public:
 
   [[nodiscard]] static std::unique_ptr<TranscriptionHipRuntime> Create(
       const std::string& model_root, std::size_t maximum_context_tokens = 1024,
-      std::string* error = nullptr, bool use_npu = false);
+      std::string* error = nullptr, bool use_npu = false,
+      TextDecodeQuantMode quant_mode = TextDecodeQuantMode::kBf16);
 
   [[nodiscard]] bool Transcribe(const TranscriptionRequest& request,
                                 const CancellationCheck& is_cancelled,

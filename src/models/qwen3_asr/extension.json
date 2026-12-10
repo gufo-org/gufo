@@ -37,6 +37,18 @@
         "qwen3-asr"
       ],
       "help": "Transcribe on the XDNA NPU instead of the GPU"
+    },
+    {
+      "name": "--quant",
+      "type": "string",
+      "commands": [
+        "serve asr",
+        "transcribe"
+      ],
+      "providers": [
+        "qwen3-asr"
+      ],
+      "help": "GPU text-decoder weight quantization: bf16 (default), q8_0, q4_q8, or q4_1"
     }
   ],
   "models": [

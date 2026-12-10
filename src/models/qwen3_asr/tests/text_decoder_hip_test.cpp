@@ -580,12 +580,344 @@ double Seconds(std::chrono::steady_clock::time_point start,
   return std::chrono::duration<double>(end - start).count();
 }
 
+void CheckQuantizedDecodeOps() {
+  constexpr std::size_t kCols = 2048U;
+  constexpr std::size_t kRowsA = 73U;
+  constexpr std::size_t kRowsB = 41U;
+  constexpr std::size_t kBatch = 4U;
+  constexpr std::size_t kGroupsPerRow =
+      kCols / qwen3_asr_hip::kTextQuantGroupSize;
+
+  auto to_bf16 = [](float v) -> std::uint16_t {
+    const auto bits = std::bit_cast<std::uint32_t>(Bf16(v));
+    return static_cast<std::uint16_t>(bits >> 16U);
+  };
+  auto from_bf16 = [](std::uint16_t h) -> float {
+    return std::bit_cast<float>(static_cast<std::uint32_t>(h) << 16U);
+  };
+
+  auto make_bf16_matrix = [&](std::size_t rows, std::size_t cols, int seed) {
+    std::vector<std::uint16_t> out(rows * cols);
+    for (std::size_t r = 0U; r < rows; ++r) {
+      for (std::size_t c = 0U; c < cols; ++c) {
+        const float v =
+            std::sin(static_cast<float>((r * 31U + c * 17U + seed) % 257U) *
+                     0.05F) *
+            0.75F;
+        out[(r * cols) + c] = to_bf16(v);
+      }
+    }
+    return out;
+  };
+
+  const std::vector<std::uint16_t> w_a_bf16 =
+      make_bf16_matrix(kRowsA, kCols, 3);
+  const std::vector<std::uint16_t> w_b_bf16 =
+      make_bf16_matrix(kRowsB, kCols, 19);
+  const std::vector<std::uint16_t> w_up_bf16 =
+      make_bf16_matrix(kRowsA, kCols, 47);
+  const std::vector<std::uint16_t> x_bf16 = make_bf16_matrix(kBatch, kCols, 91);
+
+  DeviceArray<std::uint16_t> d_wa(w_a_bf16);
+  DeviceArray<std::uint16_t> d_wb(w_b_bf16);
+  DeviceArray<std::uint16_t> d_wup(w_up_bf16);
+  DeviceArray<std::uint16_t> d_x(x_bf16);
+
+  // Q8_0 quantize + dequantize + grouped GEMV (B=1 vs B=4 bit-exact) + fused
+  // SwiGLU
+  DeviceArray<std::int8_t> d_qa_q8(std::vector<std::int8_t>(kRowsA * kCols, 0));
+  DeviceArray<std::uint16_t> d_sa_q8(
+      std::vector<std::uint16_t>(kRowsA * kGroupsPerRow, 0U));
+  DeviceArray<std::int8_t> d_qb_q8(std::vector<std::int8_t>(kRowsB * kCols, 0));
+  DeviceArray<std::uint16_t> d_sb_q8(
+      std::vector<std::uint16_t>(kRowsB * kGroupsPerRow, 0U));
+  DeviceArray<std::int8_t> d_qup_q8(
+      std::vector<std::int8_t>(kRowsA * kCols, 0));
+  DeviceArray<std::uint16_t> d_sup_q8(
+      std::vector<std::uint16_t>(kRowsA * kGroupsPerRow, 0U));
+  DeviceArray<std::uint16_t> d_deq_a(
+      std::vector<std::uint16_t>(kRowsA * kCols, 0U));
+  DeviceArray<std::uint16_t> d_deq_b(
+      std::vector<std::uint16_t>(kRowsB * kCols, 0U));
+
+  Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ8_0(
+            d_wa.data, d_qa_q8.data, d_sa_q8.data, kRowsA, kCols, nullptr),
+        "quantize Q8_0 A");
+  Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ8_0(
+            d_wb.data, d_qb_q8.data, d_sb_q8.data, kRowsB, kCols, nullptr),
+        "quantize Q8_0 B");
+  Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ8_0(
+            d_wup.data, d_qup_q8.data, d_sup_q8.data, kRowsA, kCols, nullptr),
+        "quantize Q8_0 Up");
+  Check(qwen3_asr_hip::LaunchTextDequantSplitQ8_0ToBf16(
+            d_qa_q8.data, d_sa_q8.data, d_deq_a.data, kRowsA, kCols, nullptr),
+        "dequant Q8_0 A");
+  Check(qwen3_asr_hip::LaunchTextDequantSplitQ8_0ToBf16(
+            d_qb_q8.data, d_sb_q8.data, d_deq_b.data, kRowsB, kCols, nullptr),
+        "dequant Q8_0 B");
+
+  const std::vector<std::uint16_t> deq_a_q8 = d_deq_a.Read();
+  float max_q8_deq_err = 0.0F;
+  for (std::size_t i = 0U; i < deq_a_q8.size(); ++i) {
+    max_q8_deq_err =
+        std::max(max_q8_deq_err,
+                 std::fabs(from_bf16(deq_a_q8[i]) - from_bf16(w_a_bf16[i])));
+  }
+  Check(max_q8_deq_err < 0.02F, "Q8_0 dequant round-trip error too large");
+
+  DeviceArray<float> d_out_a_b(std::vector<float>(kBatch * kRowsA, 0.0F));
+  DeviceArray<float> d_out_b_b(std::vector<float>(kBatch * kRowsB, 0.0F));
+  DeviceArray<float> d_out_a_1(std::vector<float>(kRowsA, 0.0F));
+  DeviceArray<float> d_out_b_1(std::vector<float>(kRowsB, 0.0F));
+  DeviceArray<float> d_ref_a_b(std::vector<float>(kBatch * kRowsA, 0.0F));
+  DeviceArray<float> d_ref_b_b(std::vector<float>(kBatch * kRowsB, 0.0F));
+
+  const qwen3_asr_hip::TextQ8_0GemvTensor q8_batch_t[2]{
+      {.qs = d_qa_q8.data,
+       .scales_fp16 = d_sa_q8.data,
+       .output = d_out_a_b.data,
+       .rows = kRowsA},
+      {.qs = d_qb_q8.data,
+       .scales_fp16 = d_sb_q8.data,
+       .output = d_out_b_b.data,
+       .rows = kRowsB}};
+  Check(qwen3_asr_hip::LaunchTextQ8_0DecodeGemvBatched(q8_batch_t, 2U, d_x.data,
+                                                       kBatch, kCols, nullptr),
+        "Q8_0 batched GEMV");
+  const qwen3_asr_hip::TextDecodeGemvTensor bf16_ref_t[2]{
+      {.weights_bfloat16 = d_deq_a.data,
+       .output = d_ref_a_b.data,
+       .rows = kRowsA},
+      {.weights_bfloat16 = d_deq_b.data,
+       .output = d_ref_b_b.data,
+       .rows = kRowsB}};
+  Check(qwen3_asr_hip::LaunchTextDecodeGemvBatched(bf16_ref_t, 2U, d_x.data,
+                                                   kBatch, kCols, nullptr),
+        "BF16 reference GEMV for Q8_0");
+
+  const std::vector<float> out_a_b = d_out_a_b.Read();
+  const std::vector<float> out_b_b = d_out_b_b.Read();
+  const std::vector<float> ref_a_b = d_ref_a_b.Read();
+  const std::vector<float> ref_b_b = d_ref_b_b.Read();
+  float max_q8_err = 0.0F;
+  for (std::size_t b = 0U; b < kBatch; ++b) {
+    const qwen3_asr_hip::TextQ8_0GemvTensor q8_one_t[2]{
+        {.qs = d_qa_q8.data,
+         .scales_fp16 = d_sa_q8.data,
+         .output = d_out_a_1.data,
+         .rows = kRowsA},
+        {.qs = d_qb_q8.data,
+         .scales_fp16 = d_sb_q8.data,
+         .output = d_out_b_1.data,
+         .rows = kRowsB}};
+    Check(qwen3_asr_hip::LaunchTextQ8_0DecodeGemvBatched(
+              q8_one_t, 2U, d_x.data + (b * kCols), 1U, kCols, nullptr),
+          "Q8_0 B=1 GEMV");
+    const std::vector<float> one_a = d_out_a_1.Read();
+    const std::vector<float> one_b = d_out_b_1.Read();
+    for (std::size_t r = 0U; r < kRowsA; ++r) {
+      Check(std::bit_cast<std::uint32_t>(one_a[r]) ==
+                std::bit_cast<std::uint32_t>(out_a_b[(b * kRowsA) + r]),
+            "Q8_0 B=1 vs B=4 must be bit-identical (A)");
+      const float err = std::fabs(one_a[r] - ref_a_b[(b * kRowsA) + r]);
+      max_q8_err = std::max(max_q8_err, err);
+      const float tol =
+          std::max(0.05F, 0.005F * std::fabs(ref_a_b[(b * kRowsA) + r]));
+      if (err > tol) {
+        std::cerr << "Q8_0 mismatch A b=" << b << " r=" << r
+                  << " got=" << one_a[r] << " ref=" << ref_a_b[(b * kRowsA) + r]
+                  << " err=" << err << " tol=" << tol << '\n';
+        Fail("Q8_0 GEMV diverged from dequantized BF16 reference (A)");
+      }
+    }
+    for (std::size_t r = 0U; r < kRowsB; ++r) {
+      Check(std::bit_cast<std::uint32_t>(one_b[r]) ==
+                std::bit_cast<std::uint32_t>(out_b_b[(b * kRowsB) + r]),
+            "Q8_0 B=1 vs B=4 must be bit-identical (B)");
+      const float err = std::fabs(one_b[r] - ref_b_b[(b * kRowsB) + r]);
+      max_q8_err = std::max(max_q8_err, err);
+      const float tol =
+          std::max(0.05F, 0.005F * std::fabs(ref_b_b[(b * kRowsB) + r]));
+      if (err > tol) {
+        std::cerr << "Q8_0 mismatch B b=" << b << " r=" << r
+                  << " got=" << one_b[r] << " ref=" << ref_b_b[(b * kRowsB) + r]
+                  << " err=" << err << " tol=" << tol << '\n';
+        Fail("Q8_0 GEMV diverged from dequantized BF16 reference (B)");
+      }
+    }
+  }
+
+  // Q8_0 fused SwiGLU vs unfused Q8_0 gate/up + LaunchTextSwiGLU
+  DeviceArray<std::uint16_t> d_swi_b(
+      std::vector<std::uint16_t>(kBatch * kRowsA, 0U));
+  DeviceArray<std::uint16_t> d_swi_1(std::vector<std::uint16_t>(kRowsA, 0U));
+  DeviceArray<float> d_up_b(std::vector<float>(kBatch * kRowsA, 0.0F));
+  DeviceArray<std::uint16_t> d_swi_ref(
+      std::vector<std::uint16_t>(kBatch * kRowsA, 0U));
+  Check(qwen3_asr_hip::LaunchTextQ8_0DecodeSwiGluGemv(
+            d_qa_q8.data, d_sa_q8.data, d_qup_q8.data, d_sup_q8.data, d_x.data,
+            d_swi_b.data, kBatch, kRowsA, kCols, nullptr),
+        "Q8_0 batched SwiGLU");
+  const qwen3_asr_hip::TextQ8_0GemvTensor q8_up_t{.qs = d_qup_q8.data,
+                                                  .scales_fp16 = d_sup_q8.data,
+                                                  .output = d_up_b.data,
+                                                  .rows = kRowsA};
+  Check(qwen3_asr_hip::LaunchTextQ8_0DecodeGemvBatched(&q8_up_t, 1U, d_x.data,
+                                                       kBatch, kCols, nullptr),
+        "Q8_0 unfused Up");
+  qwen3_asr_hip::LaunchTextSwiGLU(d_out_a_b.data, d_up_b.data, d_swi_ref.data,
+                                  kBatch * kRowsA, nullptr);
+  const std::vector<std::uint16_t> swi_b = d_swi_b.Read();
+  const std::vector<std::uint16_t> swi_ref = d_swi_ref.Read();
+  Check(swi_b == swi_ref, "Q8_0 fused SwiGLU must match unfused bit-for-bit");
+  Check(qwen3_asr_hip::LaunchTextQ8_0DecodeSwiGluGemv(
+            d_qa_q8.data, d_sa_q8.data, d_qup_q8.data, d_sup_q8.data, d_x.data,
+            d_swi_1.data, 1U, kRowsA, kCols, nullptr),
+        "Q8_0 B=1 SwiGLU");
+  const std::vector<std::uint16_t> swi_1 = d_swi_1.Read();
+  for (std::size_t r = 0U; r < kRowsA; ++r) {
+    Check(swi_1[r] == swi_b[r],
+          "Q8_0 SwiGLU B=1 vs B=4 must match bit-for-bit");
+  }
+
+  // Q4_1 quantize + dequantize + grouped GEMV (B=1 vs B=4 bit-exact) + fused
+  // SwiGLU
+  DeviceArray<std::uint8_t> d_qa_q4(
+      std::vector<std::uint8_t>(kRowsA * (kCols / 2U), 0U));
+  DeviceArray<std::uint32_t> d_sa_q4(
+      std::vector<std::uint32_t>(kRowsA * kGroupsPerRow, 0U));
+  DeviceArray<std::uint8_t> d_qb_q4(
+      std::vector<std::uint8_t>(kRowsB * (kCols / 2U), 0U));
+  DeviceArray<std::uint32_t> d_sb_q4(
+      std::vector<std::uint32_t>(kRowsB * kGroupsPerRow, 0U));
+  DeviceArray<std::uint8_t> d_qup_q4(
+      std::vector<std::uint8_t>(kRowsA * (kCols / 2U), 0U));
+  DeviceArray<std::uint32_t> d_sup_q4(
+      std::vector<std::uint32_t>(kRowsA * kGroupsPerRow, 0U));
+
+  Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ4_1(
+            d_wa.data, d_qa_q4.data, d_sa_q4.data, kRowsA, kCols, nullptr),
+        "quantize Q4_1 A");
+  Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ4_1(
+            d_wb.data, d_qb_q4.data, d_sb_q4.data, kRowsB, kCols, nullptr),
+        "quantize Q4_1 B");
+  Check(qwen3_asr_hip::LaunchTextQuantizeBf16ToSplitQ4_1(
+            d_wup.data, d_qup_q4.data, d_sup_q4.data, kRowsA, kCols, nullptr),
+        "quantize Q4_1 Up");
+  Check(qwen3_asr_hip::LaunchTextDequantSplitQ4_1ToBf16(
+            d_qa_q4.data, d_sa_q4.data, d_deq_a.data, kRowsA, kCols, nullptr),
+        "dequant Q4_1 A");
+  Check(qwen3_asr_hip::LaunchTextDequantSplitQ4_1ToBf16(
+            d_qb_q4.data, d_sb_q4.data, d_deq_b.data, kRowsB, kCols, nullptr),
+        "dequant Q4_1 B");
+
+  const qwen3_asr_hip::TextQ4_1GemvTensor q4_batch_t[2]{
+      {.qs = d_qa_q4.data,
+       .scales_mins_half2 = d_sa_q4.data,
+       .output = d_out_a_b.data,
+       .rows = kRowsA},
+      {.qs = d_qb_q4.data,
+       .scales_mins_half2 = d_sb_q4.data,
+       .output = d_out_b_b.data,
+       .rows = kRowsB}};
+  Check(qwen3_asr_hip::LaunchTextQ4_1DecodeGemvBatched(q4_batch_t, 2U, d_x.data,
+                                                       kBatch, kCols, nullptr),
+        "Q4_1 batched GEMV");
+  Check(qwen3_asr_hip::LaunchTextDecodeGemvBatched(bf16_ref_t, 2U, d_x.data,
+                                                   kBatch, kCols, nullptr),
+        "BF16 reference GEMV for Q4_1");
+
+  const std::vector<float> q4_a_b = d_out_a_b.Read();
+  const std::vector<float> q4_b_b = d_out_b_b.Read();
+  const std::vector<float> q4_ref_a = d_ref_a_b.Read();
+  const std::vector<float> q4_ref_b = d_ref_b_b.Read();
+  float max_q4_err = 0.0F;
+  for (std::size_t b = 0U; b < kBatch; ++b) {
+    const qwen3_asr_hip::TextQ4_1GemvTensor q4_one_t[2]{
+        {.qs = d_qa_q4.data,
+         .scales_mins_half2 = d_sa_q4.data,
+         .output = d_out_a_1.data,
+         .rows = kRowsA},
+        {.qs = d_qb_q4.data,
+         .scales_mins_half2 = d_sb_q4.data,
+         .output = d_out_b_1.data,
+         .rows = kRowsB}};
+    Check(qwen3_asr_hip::LaunchTextQ4_1DecodeGemvBatched(
+              q4_one_t, 2U, d_x.data + (b * kCols), 1U, kCols, nullptr),
+          "Q4_1 B=1 GEMV");
+    const std::vector<float> one_a = d_out_a_1.Read();
+    const std::vector<float> one_b = d_out_b_1.Read();
+    for (std::size_t r = 0U; r < kRowsA; ++r) {
+      Check(std::bit_cast<std::uint32_t>(one_a[r]) ==
+                std::bit_cast<std::uint32_t>(q4_a_b[(b * kRowsA) + r]),
+            "Q4_1 B=1 vs B=4 must be bit-identical (A)");
+      const float err = std::fabs(one_a[r] - q4_ref_a[(b * kRowsA) + r]);
+      max_q4_err = std::max(max_q4_err, err);
+      const float tol =
+          std::max(0.05F, 0.005F * std::fabs(q4_ref_a[(b * kRowsA) + r]));
+      if (err > tol) {
+        std::cerr << "Q4_1 mismatch A b=" << b << " r=" << r
+                  << " got=" << one_a[r]
+                  << " ref=" << q4_ref_a[(b * kRowsA) + r] << " err=" << err
+                  << " tol=" << tol << '\n';
+        Fail("Q4_1 GEMV diverged from dequantized BF16 reference (A)");
+      }
+    }
+    for (std::size_t r = 0U; r < kRowsB; ++r) {
+      Check(std::bit_cast<std::uint32_t>(one_b[r]) ==
+                std::bit_cast<std::uint32_t>(q4_b_b[(b * kRowsB) + r]),
+            "Q4_1 B=1 vs B=4 must be bit-identical (B)");
+      const float err = std::fabs(one_b[r] - q4_ref_b[(b * kRowsB) + r]);
+      max_q4_err = std::max(max_q4_err, err);
+      const float tol =
+          std::max(0.05F, 0.005F * std::fabs(q4_ref_b[(b * kRowsB) + r]));
+      if (err > tol) {
+        std::cerr << "Q4_1 mismatch B b=" << b << " r=" << r
+                  << " got=" << one_b[r]
+                  << " ref=" << q4_ref_b[(b * kRowsB) + r] << " err=" << err
+                  << " tol=" << tol << '\n';
+        Fail("Q4_1 GEMV diverged from dequantized BF16 reference (B)");
+      }
+    }
+  }
+
+  Check(qwen3_asr_hip::LaunchTextQ4_1DecodeSwiGluGemv(
+            d_qa_q4.data, d_sa_q4.data, d_qup_q4.data, d_sup_q4.data, d_x.data,
+            d_swi_b.data, kBatch, kRowsA, kCols, nullptr),
+        "Q4_1 batched SwiGLU");
+  const qwen3_asr_hip::TextQ4_1GemvTensor q4_up_t{
+      .qs = d_qup_q4.data,
+      .scales_mins_half2 = d_sup_q4.data,
+      .output = d_up_b.data,
+      .rows = kRowsA};
+  Check(qwen3_asr_hip::LaunchTextQ4_1DecodeGemvBatched(&q4_up_t, 1U, d_x.data,
+                                                       kBatch, kCols, nullptr),
+        "Q4_1 unfused Up");
+  qwen3_asr_hip::LaunchTextSwiGLU(d_out_a_b.data, d_up_b.data, d_swi_ref.data,
+                                  kBatch * kRowsA, nullptr);
+  Check(d_swi_b.Read() == d_swi_ref.Read(),
+        "Q4_1 fused SwiGLU must match unfused bit-for-bit");
+  Check(qwen3_asr_hip::LaunchTextQ4_1DecodeSwiGluGemv(
+            d_qa_q4.data, d_sa_q4.data, d_qup_q4.data, d_sup_q4.data, d_x.data,
+            d_swi_1.data, 1U, kRowsA, kCols, nullptr),
+        "Q4_1 B=1 SwiGLU");
+  const std::vector<std::uint16_t> q4_swi_1 = d_swi_1.Read();
+  const std::vector<std::uint16_t> q4_swi_b = d_swi_b.Read();
+  for (std::size_t r = 0U; r < kRowsA; ++r) {
+    Check(q4_swi_1[r] == q4_swi_b[r],
+          "Q4_1 SwiGLU B=1 vs B=4 must match bit-for-bit");
+  }
+  std::cout << "PASS Q8_0 and Q4_1 split-scale quantize/dequant/GEMV/SwiGLU "
+               "(B=1 vs B=4 bit-exact)\n";
+}
+
 }  // namespace
 
 int main() {
   CheckArgmax();
   CheckAttention();
   CheckBatchedOps();
+  CheckQuantizedDecodeOps();
   const char* configured_model = std::getenv("QWEN3_ASR_MODEL_ROOT");
   const std::filesystem::path model_root =
       configured_model != nullptr ? configured_model

@@ -13,6 +13,14 @@
 
 namespace gufo::models::qwen3_asr::hip {
 
+/// On-the-fly GPU weight quantization mode for the Qwen3-ASR text decoder.
+enum class TextDecodeQuantMode : std::uint8_t {
+  kBf16 = 0,  ///< Exact BF16 safetensors weights (default).
+  kQ8_0 = 1,  ///< Split-scale Q8_0 across all decoder layers and lm_head.
+  kQ4Q8 = 2,  ///< Split-scale Q4_1 decoder layers with Q8_0 lm_head.
+  kQ4_1 = 3,  ///< Split-scale Q4_1 across all decoder layers and lm_head.
+};
+
 struct TextDecoderTrace {
   // Decoder output after layer 0, row-major [prompt_tokens, 2048].
   std::vector<float> layer0;
@@ -42,7 +50,8 @@ public:
 
   [[nodiscard]] static std::unique_ptr<TextDecoderHipRuntime> Create(
       const std::string& model_root, std::size_t maximum_tokens = 1024,
-      std::string* error = nullptr);
+      std::string* error = nullptr,
+      TextDecodeQuantMode quant_mode = TextDecodeQuantMode::kBf16);
 
   /// Embeds the prompt, replaces every audio-pad row with the supplied audio
   /// embeddings, and fills the causal KV cache.

@@ -150,11 +150,16 @@ struct ChunkJob {
 }  // namespace
 
 struct TranscriptionHipRuntime::Impl {
-  Impl(std::string model_root, std::size_t token_capacity, bool use_npu)
+  Impl(std::string model_root, std::size_t token_capacity, bool use_npu,
+       TextDecodeQuantMode quant_mode)
       : frontend_gate(use_npu ? 2U : 4U) {
     if (token_capacity < 32U) {
       throw std::invalid_argument(
           "Qwen3-ASR context capacity must be at least 32 tokens");
+    }
+    if (use_npu && quant_mode != TextDecodeQuantMode::kBf16) {
+      throw std::invalid_argument(
+          "Qwen3-ASR --quant is only supported on the GPU backend");
     }
     const std::optional<ModelConfig> loaded_config =
         LoadModelConfigFromPath(model_root);
@@ -179,11 +184,11 @@ struct TranscriptionHipRuntime::Impl {
       auto runtime = AudioEncoderHipRuntime::Create(model_root, &error);
       return std::pair(std::move(runtime), std::move(error));
     });
-    auto text_future =
-        std::async(std::launch::async, [model_root = root, token_capacity] {
+    auto text_future = std::async(
+        std::launch::async, [model_root = root, token_capacity, quant_mode] {
           std::string error;
-          auto runtime =
-              TextDecoderHipRuntime::Create(model_root, token_capacity, &error);
+          auto runtime = TextDecoderHipRuntime::Create(
+              model_root, token_capacity, &error, quant_mode);
           return std::pair(std::move(runtime), std::move(error));
         });
 
@@ -1508,10 +1513,11 @@ TranscriptionHipRuntime::~TranscriptionHipRuntime() = default;
 
 std::unique_ptr<TranscriptionHipRuntime> TranscriptionHipRuntime::Create(
     const std::string& model_root, std::size_t maximum_context_tokens,
-    std::string* error, bool use_npu) {
+    std::string* error, bool use_npu, TextDecodeQuantMode quant_mode) {
   try {
-    return std::unique_ptr<TranscriptionHipRuntime>(new TranscriptionHipRuntime(
-        std::make_shared<Impl>(model_root, maximum_context_tokens, use_npu)));
+    return std::unique_ptr<TranscriptionHipRuntime>(
+        new TranscriptionHipRuntime(std::make_shared<Impl>(
+            model_root, maximum_context_tokens, use_npu, quant_mode)));
   } catch (const std::exception& exception) {
     SetError(error, exception.what());
     return nullptr;
@@ -1577,7 +1583,8 @@ TranscriptionHipRuntime::TranscriptionHipRuntime(std::shared_ptr<Impl> impl)
 TranscriptionHipRuntime::~TranscriptionHipRuntime() = default;
 
 std::unique_ptr<TranscriptionHipRuntime> TranscriptionHipRuntime::Create(
-    const std::string&, std::size_t, std::string* error, bool) {
+    const std::string&, std::size_t, std::string* error, bool,
+    TextDecodeQuantMode) {
   if (error != nullptr) {
     *error = "Qwen3-ASR native transcription requires a HIP build";
   }

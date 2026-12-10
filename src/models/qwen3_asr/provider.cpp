@@ -1,7 +1,10 @@
+#include <algorithm>
+#include <cctype>
 #include <gufo/ext/asr.hpp>
 #include <gufo/ext/generated/qwen3_asr_constants.hpp>
 #include <gufo/ext/options.hpp>
 #include <gufo/ext/registry.hpp>
+#include <string_view>
 
 #include "hip/transcription_runtime.hpp"
 #include "probe.hpp"
@@ -52,6 +55,35 @@ std::unique_ptr<ext::AsrRunner> CreateQwen3AsrRunner(
   return std::make_unique<Qwen3AsrRunnerImpl>(std::move(runtime));
 }
 
+bool ParseQuantMode(std::string_view raw, hip::TextDecodeQuantMode* out,
+                    std::string* error) {
+  std::string lower(raw);
+  std::ranges::transform(lower, lower.begin(), [](unsigned char c) {
+    return static_cast<char>(std::tolower(c));
+  });
+  if (lower.empty() || lower == "bf16") {
+    *out = hip::TextDecodeQuantMode::kBf16;
+    return true;
+  }
+  if (lower == "q8_0" || lower == "q8") {
+    *out = hip::TextDecodeQuantMode::kQ8_0;
+    return true;
+  }
+  if (lower == "q4_q8") {
+    *out = hip::TextDecodeQuantMode::kQ4Q8;
+    return true;
+  }
+  if (lower == "q4_1" || lower == "q4") {
+    *out = hip::TextDecodeQuantMode::kQ4_1;
+    return true;
+  }
+  if (error != nullptr) {
+    *error = "unsupported --quant value '" + std::string(raw) +
+             "' (expected bf16, q8_0, q4_q8, or q4_1)";
+  }
+  return false;
+}
+
 std::unique_ptr<ext::AsrRunner> CreateQwen3AsrRunnerWithOptions(
     const ext::AsrRunnerOptions& options, std::string* error) {
   if (!options.projector_path.empty()) {
@@ -60,9 +92,22 @@ std::unique_ptr<ext::AsrRunner> CreateQwen3AsrRunnerWithOptions(
     return nullptr;
   }
   const bool* npu = ext::FindOption<bool>(options.provider_options, "--npu");
+  const bool use_npu = npu != nullptr && *npu;
+  hip::TextDecodeQuantMode quant = hip::TextDecodeQuantMode::kBf16;
+  if (const auto* quant_opt =
+          ext::FindOption<std::string>(options.provider_options, "--quant");
+      quant_opt != nullptr && !ParseQuantMode(*quant_opt, &quant, error)) {
+    return nullptr;
+  }
+  if (use_npu && quant != hip::TextDecodeQuantMode::kBf16) {
+    if (error != nullptr) {
+      *error = "--quant is only supported on the GPU backend (not with --npu)";
+    }
+    return nullptr;
+  }
   auto runtime = hip::TranscriptionHipRuntime::Create(
-      options.model_root, options.maximum_context_tokens, error,
-      npu != nullptr && *npu);
+      options.model_root, options.maximum_context_tokens, error, use_npu,
+      quant);
   if (!runtime) {
     return nullptr;
   }

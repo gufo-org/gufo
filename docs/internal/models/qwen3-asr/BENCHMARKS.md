@@ -102,3 +102,54 @@ On the 10 s clip the audio encoder takes 77 ms (matrix products on
 fused one-dispatch Qwen3 decoder (`src/families/qwen/npu/kernels/qwen3dec`), near the
 NPU's DRAM ceiling for 1.83 GB of Q8_0 weights per token. See
 [the NPU notes](../../npu.md).
+
+## GPU text-decoder quantization
+
+2026-12-10, Linux gfx1151, ROCm 10.1, `release` build (`cmake --preset release`).
+All modes load the same BF16 safetensors checkpoint; quantized modes quantize
+the 28 text-decoder layers and `lm_head` on-device into 16-byte-aligned
+split-scale `Q8_0` or `Q4_1` (group size 32), copy `embed_tokens`, and free the
+BF16 `weight_regions`. Prefill dequantizes one projection at a time into a
+shared 25.1 MiB BF16 scratch buffer for `hipBLASLt` GEMM so prefill, `--live`
+prefix verification, and decode read the same quantized weights.
+
+### Single request and memory (`clear-english-voice.wav`, 10 s)
+
+`gufo transcribe --warmup 1 --repeat 3 --format json` (148 prompt tokens, 26–27
+generated tokens) and `gufo serve asr` warm idle `mem_info_gtt_used` delta.
+
+| `--quant` | Median total | Text decoder | Speedup | Resident GTT | GTT saved | Fixture text |
+| --- | ---: | ---: | ---: | ---: | ---: | --- |
+| `bf16` (default) | 599.8 ms | 567.7 ms | 1.00x | +5,245 MiB | 0 MiB | exact (`Extract.`) |
+| `q8_0` | 444.3 ms | 412.9 ms | 1.35x | +3,731 MiB | -1,514 MiB | exact (`Extract.`) |
+| `q4_q8` | 322.6 ms | 293.6 ms | 1.86x | +3,143 MiB | -2,102 MiB | `Extracted.` |
+| `q4_1` | 314.5 ms | 283.3 ms | 1.91x | +3,013 MiB | -2,232 MiB | `Extracted.` |
+
+On longer decode-dominated speech (18.8 s telephony clip, 262 prompt tokens,
+86–87 generated tokens), `q4_1` runs **2.18x–2.23x** faster than `bf16` (e.g.
+1,804.6 ms -> 821.0 ms; across an 8-clip real telephony set, total warm HTTP
+time drops from 8,638.1 ms to 3,878.5 ms, with `q8_0` matching `bf16`
+word-for-word at 0 extra word errors and `q4_1` adding 2 word diffs across 274
+reference words). Warm-file-cache `load_ms` including on-device quantization is
+0.47–0.52 s.
+
+### Concurrent HTTP bursts and `--live` (`clear-english-voice.wav`, 10 s)
+
+`gufo serve asr` at defaults (`--context 1024`), one warmup and three timed
+bursts per C (medians). Every concurrent slot `C=1..8` returned text identical
+to `C=1` in all four modes, and extra KV GTT stayed identical (`+0 / +58 /
++174 / +400 MiB`). `gufo transcribe --live` matched offline text in all modes
+(`slowest_piece_ms`: 230.6 ms in `bf16`, 180.0 ms in `q8_0`, 193.1 ms in `q4_1`).
+
+| C | `bf16` | `q8_0` | `q4_q8` | `q4_1` |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 601.3 ms | 450.0 ms | 333.1 ms | 310.6 ms |
+| 2 | 701.8 ms | 598.9 ms | 490.6 ms | 467.9 ms |
+| 4 | 898.5 ms | 856.3 ms | 777.5 ms | 797.3 ms |
+| 8 | 1,474.7 ms | 1,416.9 ms | 1,488.4 ms | 1,520.8 ms |
+
+At `C=8` on a 27-token output, eight serial prefills (plus per-layer BF16
+scratch dequantization for `hipBLASLt`) dominate over one 27-step batched decode,
+so throughput converges near `bf16` while keeping the 1.48–2.18 GiB resident
+GTT savings. For `C=1..4` and longer transcripts, quantized decode wins both
+latency and memory.

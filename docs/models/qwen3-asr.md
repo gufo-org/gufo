@@ -84,6 +84,20 @@ aliases. Speech synthesis runs as a separate server, `gufo serve tts`.
 audio seconds transcribed, request latency, real-time factor, requests in
 flight and open live sessions. See [Metrics](../server.md#metrics).
 
+## GPU quantization
+
+On the GPU backend, `--quant` (`gufo serve asr` and `gufo transcribe`) quantizes
+the text decoder on load from the BF16 checkpoint, frees the resident BF16
+weight regions, and runs split-scale quantized decode GEMV and fused SwiGLU:
+
+- `bf16` (default): exact BF16 weights.
+- `q8_0`: 8-bit decoder layers and `lm_head`; saves ~1.5 GiB GTT, matches BF16 closely.
+- `q4_q8`: 4-bit (`Q4_1`) decoder layers with a `Q8_0` `lm_head`; saves ~2.1 GiB GTT.
+- `q4_1`: 4-bit (`Q4_1`) layers and `lm_head`; ~1.9×–2.2× faster decode, saves ~2.2 GiB GTT.
+
+GPU-only (rejected with `--npu`); preserves `B=1..8` parity and `--live`. See
+[quantization benchmarks](../internal/models/qwen3-asr/BENCHMARKS.md#gpu-text-decoder-quantization).
+
 ## Performance
 
 As of September 21, 2026, on Strix Halo, transcription runs at **15.27×

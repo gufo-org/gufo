@@ -199,6 +199,80 @@ void LaunchTextArgmax(const float* logits, std::uint32_t* output_token,
 /// Float count LaunchTextArgmax() needs for its grid-wide scratch.
 [[nodiscard]] std::size_t TextArgmaxScratchElements();
 
+/// Group size shared by split-scale Q8_0 and Q4_1 GPU decode quantization.
+inline constexpr std::size_t kTextQuantGroupSize = 32U;
+
+/// Quantizes a row-major `[rows, columns]` BF16 matrix on device into 16-byte
+/// aligned split-scale Q8_0 (`int8` payload + FP16 scale per 32 weights).
+[[nodiscard]] bool LaunchTextQuantizeBf16ToSplitQ8_0(
+    const void* src_bfloat16, std::int8_t* dst_qs, void* dst_scales_fp16,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Quantizes a row-major `[rows, columns]` BF16 matrix on device into 16-byte
+/// aligned asymmetric split-scale Q4_1 (packed 4-bit nibbles + packed
+/// `(scale, min)` `__half2` per 32 weights).
+[[nodiscard]] bool LaunchTextQuantizeBf16ToSplitQ4_1(
+    const void* src_bfloat16, std::uint8_t* dst_qs, void* dst_scales_mins_half2,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Dequantizes a split-scale Q8_0 matrix into a row-major BF16 scratch matrix
+/// for prefill GEMM so BF16 weight regions do not need to stay resident.
+[[nodiscard]] bool LaunchTextDequantSplitQ8_0ToBf16(
+    const std::int8_t* qs, const void* scales_fp16, void* dst_bfloat16,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Dequantizes a split-scale Q4_1 matrix into a row-major BF16 scratch matrix
+/// for prefill GEMM so BF16 weight regions do not need to stay resident.
+[[nodiscard]] bool LaunchTextDequantSplitQ4_1ToBf16(
+    const std::uint8_t* qs, const void* scales_mins_half2, void* dst_bfloat16,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// One split-scale Q8_0 weight matrix in a grouped decode GEMV dispatch.
+struct TextQ8_0GemvTensor {
+  const std::int8_t* qs{nullptr};
+  const void* scales_fp16{nullptr};
+  float* output{nullptr};
+  std::uint32_t rows{0U};
+};
+
+/// One split-scale Q4_1 weight matrix in a grouped decode GEMV dispatch.
+struct TextQ4_1GemvTensor {
+  const std::uint8_t* qs{nullptr};
+  const void* scales_mins_half2{nullptr};
+  float* output{nullptr};
+  std::uint32_t rows{0U};
+};
+
+/// LDS-staged split-scale Q8_0 decode GEMV (`1 <= batch <= kTextMaxBatchSlots`)
+/// over up to `kTextDecodeGemvMaxTensors` shared-input weight matrices.
+[[nodiscard]] bool LaunchTextQ8_0DecodeGemvBatched(
+    const TextQ8_0GemvTensor* tensors, std::uint32_t count,
+    const void* inputs_bfloat16, std::size_t batch, std::size_t columns,
+    hipStream_t stream);
+
+/// LDS-staged split-scale Q4_1 decode GEMV (`1 <= batch <= kTextMaxBatchSlots`)
+/// with precomputed per-group activation sums in LDS.
+[[nodiscard]] bool LaunchTextQ4_1DecodeGemvBatched(
+    const TextQ4_1GemvTensor* tensors, std::uint32_t count,
+    const void* inputs_bfloat16, std::size_t batch, std::size_t columns,
+    hipStream_t stream);
+
+/// Fused LDS-staged split-scale Q8_0 gate+up GEMV + BF16 SwiGLU
+/// (`1 <= batch <= kTextMaxBatchSlots`).
+[[nodiscard]] bool LaunchTextQ8_0DecodeSwiGluGemv(
+    const std::int8_t* gate_qs, const void* gate_scales_fp16,
+    const std::int8_t* up_qs, const void* up_scales_fp16,
+    const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
+/// Fused LDS-staged split-scale Q4_1 gate+up GEMV + BF16 SwiGLU
+/// (`1 <= batch <= kTextMaxBatchSlots`).
+[[nodiscard]] bool LaunchTextQ4_1DecodeSwiGluGemv(
+    const std::uint8_t* gate_qs, const void* gate_scales_mins_half2,
+    const std::uint8_t* up_qs, const void* up_scales_mins_half2,
+    const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
+    std::size_t rows, std::size_t columns, hipStream_t stream);
+
 }  // namespace gufo::models::qwen3_asr::hip
 #endif
 

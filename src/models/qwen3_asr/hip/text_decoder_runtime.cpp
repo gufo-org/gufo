@@ -247,14 +247,25 @@ std::string LayerName(std::size_t layer, std::string_view suffix) {
          std::string(suffix);
 }
 
+struct WeightMatrix {
+  const void* bf16{nullptr};
+  DeviceBuffer<std::int8_t> q8_qs;
+  DeviceBuffer<std::uint16_t> q8_scales;
+  DeviceBuffer<std::uint8_t> q4_qs;
+  DeviceBuffer<std::uint32_t> q4_scales_mins;
+  TextDecodeQuantMode format{TextDecodeQuantMode::kBf16};
+  std::size_t rows{0U};
+  std::size_t columns{0U};
+};
+
 struct LayerWeights {
-  const void* q{nullptr};
-  const void* k{nullptr};
-  const void* v{nullptr};
-  const void* o{nullptr};
-  const void* gate{nullptr};
-  const void* up{nullptr};
-  const void* down{nullptr};
+  WeightMatrix q;
+  WeightMatrix k;
+  WeightMatrix v;
+  WeightMatrix o;
+  WeightMatrix gate;
+  WeightMatrix up;
+  WeightMatrix down;
   DeviceNorm input_norm;
   DeviceNorm q_norm;
   DeviceNorm k_norm;
@@ -310,9 +321,10 @@ struct ExtraSlotCache {
 }  // namespace
 
 struct TextDecoderHipRuntime::Impl {
-  Impl(LoadResult loaded, std::size_t token_capacity)
+  Impl(LoadResult loaded, std::size_t token_capacity, TextDecodeQuantMode quant)
       : model(std::move(loaded)),
         maximum_tokens(token_capacity),
+        quant_mode(quant),
         hidden(token_capacity * model.config.text.hidden_size),
         q(token_capacity * model.config.text.num_attention_heads *
           model.config.text.head_dim),
@@ -367,13 +379,21 @@ struct TextDecoderHipRuntime::Impl {
       weight_regions.push_back(std::move(device_region));
     }
     LoadWeights();
-    // Complete any derived weight work before dropping the host pages.
+    // Complete any derived weight work before dropping the host pages (and
+    // BF16 device weight regions when quantized weights own all projections).
     RequireHip(hipStreamSynchronize(stream),
                "hipStreamSynchronize Qwen3-ASR text weights");
-    if (std::ranges::none_of(weight_regions, [](const auto& region) {
+    const bool drop_host =
+        quant_mode != TextDecodeQuantMode::kBf16 ||
+        std::ranges::none_of(weight_regions, [](const auto& region) {
           return region->host_mapped();
-        }))
+        });
+    if (quant_mode != TextDecodeQuantMode::kBf16) {
+      weight_regions.clear();
+    }
+    if (drop_host) {
       model.ReleaseHostPages();
+    }
   }
 
   ~Impl() {
@@ -392,48 +412,91 @@ struct TextDecoderHipRuntime::Impl {
     }
   }
 
+  WeightMatrix LoadMatrix(const TensorStore& store, std::string_view name,
+                          std::size_t rows, std::size_t columns,
+                          TextDecodeQuantMode target_format) {
+    WeightMatrix matrix;
+    matrix.rows = rows;
+    matrix.columns = columns;
+    const void* src = ResolveTensor(
+        store, weight_regions, name,
+        std::array<std::uint64_t, 2>{static_cast<std::uint64_t>(rows),
+                                     static_cast<std::uint64_t>(columns)});
+    if (target_format == TextDecodeQuantMode::kBf16) {
+      matrix.bf16 = src;
+      matrix.format = TextDecodeQuantMode::kBf16;
+      return matrix;
+    }
+    if (columns % kTextQuantGroupSize != 0U) {
+      throw std::invalid_argument(
+          "Qwen3-ASR quantized matrix column count must be a multiple of 32: " +
+          std::string(name));
+    }
+    const std::size_t total_groups = rows * (columns / kTextQuantGroupSize);
+    if (target_format == TextDecodeQuantMode::kQ8_0) {
+      matrix.q8_qs.Reset(rows * columns);
+      matrix.q8_scales.Reset(total_groups);
+      if (!LaunchTextQuantizeBf16ToSplitQ8_0(src, matrix.q8_qs.get(),
+                                             matrix.q8_scales.get(), rows,
+                                             columns, stream)) {
+        throw std::runtime_error(
+            "failed to quantize Qwen3-ASR tensor to Q8_0: " +
+            std::string(name));
+      }
+      matrix.format = TextDecodeQuantMode::kQ8_0;
+      return matrix;
+    }
+    if (target_format == TextDecodeQuantMode::kQ4_1) {
+      matrix.q4_qs.Reset(total_groups * (kTextQuantGroupSize / 2U));
+      matrix.q4_scales_mins.Reset(total_groups);
+      if (!LaunchTextQuantizeBf16ToSplitQ4_1(src, matrix.q4_qs.get(),
+                                             matrix.q4_scales_mins.get(), rows,
+                                             columns, stream)) {
+        throw std::runtime_error(
+            "failed to quantize Qwen3-ASR tensor to Q4_1: " +
+            std::string(name));
+      }
+      matrix.format = TextDecodeQuantMode::kQ4_1;
+      return matrix;
+    }
+    throw std::invalid_argument("unsupported Qwen3-ASR target quant format");
+  }
+
   void LoadWeights() {
     const TensorStore& store = *model.store;
     const TextConfig& config = model.config.text;
+    const TextDecodeQuantMode layer_fmt =
+        quant_mode == TextDecodeQuantMode::kBf16   ? TextDecodeQuantMode::kBf16
+        : quant_mode == TextDecodeQuantMode::kQ8_0 ? TextDecodeQuantMode::kQ8_0
+                                                   : TextDecodeQuantMode::kQ4_1;
+    const TextDecodeQuantMode lm_head_fmt =
+        quant_mode == TextDecodeQuantMode::kBf16   ? TextDecodeQuantMode::kBf16
+        : quant_mode == TextDecodeQuantMode::kQ4_1 ? TextDecodeQuantMode::kQ4_1
+                                                   : TextDecodeQuantMode::kQ8_0;
+    const std::size_t q_rows =
+        static_cast<std::size_t>(config.num_attention_heads) * config.head_dim;
+    const std::size_t kv_rows =
+        static_cast<std::size_t>(config.num_key_value_heads) * config.head_dim;
     layers.reserve(config.num_hidden_layers);
     for (std::size_t layer = 0; layer < config.num_hidden_layers; ++layer) {
       LayerWeights weights;
-      weights.q = ResolveTensor(
-          store, weight_regions, LayerName(layer, "self_attn.q_proj.weight"),
-          std::array<std::uint64_t, 2>{
-              static_cast<std::uint64_t>(config.num_attention_heads) *
-                  config.head_dim,
-              config.hidden_size});
-      weights.k = ResolveTensor(
-          store, weight_regions, LayerName(layer, "self_attn.k_proj.weight"),
-          std::array<std::uint64_t, 2>{
-              static_cast<std::uint64_t>(config.num_key_value_heads) *
-                  config.head_dim,
-              config.hidden_size});
-      weights.v = ResolveTensor(
-          store, weight_regions, LayerName(layer, "self_attn.v_proj.weight"),
-          std::array<std::uint64_t, 2>{
-              static_cast<std::uint64_t>(config.num_key_value_heads) *
-                  config.head_dim,
-              config.hidden_size});
-      weights.o = ResolveTensor(
-          store, weight_regions, LayerName(layer, "self_attn.o_proj.weight"),
-          std::array<std::uint64_t, 2>{
-              config.hidden_size,
-              static_cast<std::uint64_t>(config.num_attention_heads) *
-                  config.head_dim});
-      weights.gate = ResolveTensor(
-          store, weight_regions, LayerName(layer, "mlp.gate_proj.weight"),
-          std::array<std::uint64_t, 2>{config.intermediate_size,
-                                       config.hidden_size});
-      weights.up = ResolveTensor(
-          store, weight_regions, LayerName(layer, "mlp.up_proj.weight"),
-          std::array<std::uint64_t, 2>{config.intermediate_size,
-                                       config.hidden_size});
-      weights.down = ResolveTensor(
-          store, weight_regions, LayerName(layer, "mlp.down_proj.weight"),
-          std::array<std::uint64_t, 2>{config.hidden_size,
-                                       config.intermediate_size});
+      weights.q = LoadMatrix(store, LayerName(layer, "self_attn.q_proj.weight"),
+                             q_rows, config.hidden_size, layer_fmt);
+      weights.k = LoadMatrix(store, LayerName(layer, "self_attn.k_proj.weight"),
+                             kv_rows, config.hidden_size, layer_fmt);
+      weights.v = LoadMatrix(store, LayerName(layer, "self_attn.v_proj.weight"),
+                             kv_rows, config.hidden_size, layer_fmt);
+      weights.o = LoadMatrix(store, LayerName(layer, "self_attn.o_proj.weight"),
+                             config.hidden_size, q_rows, layer_fmt);
+      weights.gate =
+          LoadMatrix(store, LayerName(layer, "mlp.gate_proj.weight"),
+                     config.intermediate_size, config.hidden_size, layer_fmt);
+      weights.up =
+          LoadMatrix(store, LayerName(layer, "mlp.up_proj.weight"),
+                     config.intermediate_size, config.hidden_size, layer_fmt);
+      weights.down =
+          LoadMatrix(store, LayerName(layer, "mlp.down_proj.weight"),
+                     config.hidden_size, config.intermediate_size, layer_fmt);
       weights.input_norm = UploadNorm(
           store, weight_regions, LayerName(layer, "input_layernorm.weight"),
           config.hidden_size, stream);
@@ -451,24 +514,135 @@ struct TextDecoderHipRuntime::Impl {
     }
     final_norm = UploadNorm(store, weight_regions, "thinker.model.norm.weight",
                             config.hidden_size, stream);
-    embedding = ResolveTensor(
+    const void* embed_src = ResolveTensor(
         store, weight_regions, "thinker.model.embed_tokens.weight",
         std::array<std::uint64_t, 2>{config.vocab_size, config.hidden_size});
-    lm_head = ResolveTensor(
-        store, weight_regions, "thinker.lm_head.weight",
-        std::array<std::uint64_t, 2>{config.vocab_size, config.hidden_size});
+    if (quant_mode != TextDecodeQuantMode::kBf16) {
+      const std::size_t embed_elems =
+          static_cast<std::size_t>(config.vocab_size) * config.hidden_size;
+      owned_embedding.Reset(embed_elems);
+      RequireHip(hipMemcpyAsync(owned_embedding.get(), embed_src,
+                                embed_elems * sizeof(hip_bfloat16),
+                                hipMemcpyDeviceToDevice, stream),
+                 "hipMemcpyAsync Qwen3-ASR embed_tokens");
+      embedding = owned_embedding.get();
+      const std::size_t max_layer_elems = std::max(
+          std::max(q_rows * config.hidden_size, kv_rows * config.hidden_size),
+          static_cast<std::size_t>(config.intermediate_size) *
+              config.hidden_size);
+      dequant_bf16_scratch.Reset(max_layer_elems);
+      dequant_bf16_scratch_elements = max_layer_elems;
+    } else {
+      embedding = embed_src;
+    }
+    lm_head = LoadMatrix(store, "thinker.lm_head.weight", config.vocab_size,
+                         config.hidden_size, lm_head_fmt);
   }
 
   struct GemmProjection {
-    const void* weights{nullptr};
+    const WeightMatrix* weights{nullptr};
     float* output{nullptr};
     std::size_t rows{0U};
   };
 
-  void Gemm(const void* weights, const void* inputs_bfloat16, float* output,
-            std::size_t batch, std::size_t rows, std::size_t columns) {
+  const void* ResolveBf16WeightsForPrefill(const WeightMatrix& matrix) {
+    if (matrix.format == TextDecodeQuantMode::kBf16) {
+      return matrix.bf16;
+    }
+    const std::size_t elements = matrix.rows * matrix.columns;
+    if (elements > dequant_bf16_scratch_elements) {
+      throw std::length_error(
+          "Qwen3-ASR quantized matrix exceeds prefill dequant scratch");
+    }
+    bool ok = false;
+    if (matrix.format == TextDecodeQuantMode::kQ8_0) {
+      ok = LaunchTextDequantSplitQ8_0ToBf16(
+          matrix.q8_qs.get(), matrix.q8_scales.get(),
+          dequant_bf16_scratch.get(), matrix.rows, matrix.columns, stream);
+    } else if (matrix.format == TextDecodeQuantMode::kQ4_1) {
+      ok = LaunchTextDequantSplitQ4_1ToBf16(
+          matrix.q4_qs.get(), matrix.q4_scales_mins.get(),
+          dequant_bf16_scratch.get(), matrix.rows, matrix.columns, stream);
+    }
+    if (!ok) {
+      throw std::runtime_error("failed to dequantize Qwen3-ASR prefill matrix");
+    }
+    return dequant_bf16_scratch.get();
+  }
+
+  bool TryLaunchQuantDecodeGemv(const GemmProjection* projections,
+                                std::uint32_t count,
+                                const void* inputs_bfloat16, std::size_t batch,
+                                std::size_t columns) {
+    if (count == 0U || count > kTextDecodeGemvMaxTensors || batch == 0U ||
+        batch > kMaxBatchSlots) {
+      return false;
+    }
+    const TextDecodeQuantMode fmt = projections[0].weights->format;
+    if (fmt == TextDecodeQuantMode::kBf16) {
+      return false;
+    }
+    for (std::uint32_t i = 0U; i < count; ++i) {
+      if (projections[i].weights->format != fmt ||
+          projections[i].rows > std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+      }
+    }
+    if (fmt == TextDecodeQuantMode::kQ8_0) {
+      std::array<TextQ8_0GemvTensor, kTextDecodeGemvMaxTensors> tensors{};
+      for (std::uint32_t i = 0U; i < count; ++i) {
+        tensors[i] = {.qs = projections[i].weights->q8_qs.get(),
+                      .scales_fp16 = projections[i].weights->q8_scales.get(),
+                      .output = projections[i].output,
+                      .rows = static_cast<std::uint32_t>(projections[i].rows)};
+      }
+      return LaunchTextQ8_0DecodeGemvBatched(
+          tensors.data(), count, inputs_bfloat16, batch, columns, stream);
+    }
+    if (fmt == TextDecodeQuantMode::kQ4_1) {
+      std::array<TextQ4_1GemvTensor, kTextDecodeGemvMaxTensors> tensors{};
+      for (std::uint32_t i = 0U; i < count; ++i) {
+        tensors[i] = {
+            .qs = projections[i].weights->q4_qs.get(),
+            .scales_mins_half2 = projections[i].weights->q4_scales_mins.get(),
+            .output = projections[i].output,
+            .rows = static_cast<std::uint32_t>(projections[i].rows)};
+      }
+      return LaunchTextQ4_1DecodeGemvBatched(
+          tensors.data(), count, inputs_bfloat16, batch, columns, stream);
+    }
+    return false;
+  }
+
+  bool TryLaunchQuantDecodeSwiGlu(const WeightMatrix& gate_weights,
+                                  const WeightMatrix& up_weights,
+                                  const void* inputs_bfloat16,
+                                  void* output_bfloat16, std::size_t batch,
+                                  std::size_t rows, std::size_t columns) {
+    if (batch == 0U || batch > kMaxBatchSlots ||
+        gate_weights.format != up_weights.format) {
+      return false;
+    }
+    if (gate_weights.format == TextDecodeQuantMode::kQ8_0) {
+      return LaunchTextQ8_0DecodeSwiGluGemv(
+          gate_weights.q8_qs.get(), gate_weights.q8_scales.get(),
+          up_weights.q8_qs.get(), up_weights.q8_scales.get(), inputs_bfloat16,
+          output_bfloat16, batch, rows, columns, stream);
+    }
+    if (gate_weights.format == TextDecodeQuantMode::kQ4_1) {
+      return LaunchTextQ4_1DecodeSwiGluGemv(
+          gate_weights.q4_qs.get(), gate_weights.q4_scales_mins.get(),
+          up_weights.q4_qs.get(), up_weights.q4_scales_mins.get(),
+          inputs_bfloat16, output_bfloat16, batch, rows, columns, stream);
+    }
+    return false;
+  }
+
+  void Gemm(const WeightMatrix& weights, const void* inputs_bfloat16,
+            float* output, std::size_t batch, std::size_t rows,
+            std::size_t columns) {
     const GemmProjection projection{
-        .weights = weights, .output = output, .rows = rows};
+        .weights = &weights, .output = output, .rows = rows};
     GemmFused(&projection, 1U, inputs_bfloat16, batch, columns);
   }
 
@@ -480,16 +654,21 @@ struct TextDecoderHipRuntime::Impl {
                  const void* inputs_bfloat16, std::size_t batch,
                  std::size_t columns) {
     if (batch == 1U && count <= kTextDecodeGemvMaxTensors) {
+      if (TryLaunchQuantDecodeGemv(projections, count, inputs_bfloat16, 1U,
+                                   columns)) {
+        return;
+      }
       std::array<TextDecodeGemvTensor, kTextDecodeGemvMaxTensors> tensors{};
       bool representable = true;
       for (std::uint32_t index = 0U; index < count; ++index) {
-        if (projections[index].rows >
-            std::numeric_limits<std::uint32_t>::max()) {
+        if (projections[index].weights->format != TextDecodeQuantMode::kBf16 ||
+            projections[index].rows >
+                std::numeric_limits<std::uint32_t>::max()) {
           representable = false;
           break;
         }
         tensors[index] = {
-            .weights_bfloat16 = projections[index].weights,
+            .weights_bfloat16 = projections[index].weights->bf16,
             .output = projections[index].output,
             .rows = static_cast<std::uint32_t>(projections[index].rows)};
       }
@@ -500,24 +679,28 @@ struct TextDecoderHipRuntime::Impl {
       }
     }
     for (std::uint32_t index = 0U; index < count; ++index) {
+      const WeightMatrix& matrix = *projections[index].weights;
       if (batch == 1U) {
+        if (TryLaunchQuantDecodeGemv(&projections[index], 1U, inputs_bfloat16,
+                                     1U, columns)) {
+          continue;
+        }
         // Retained fallback for a geometry the fused kernel rejects.
+        const void* bf16_w = ResolveBf16WeightsForPrefill(matrix);
         LaunchTextBfloat16ToFloat(inputs_bfloat16, gemv_input.get(), columns,
                                   stream);
-        LaunchTextRowGemv(projections[index].weights, gemv_input.get(),
-                          projections[index].output, projections[index].rows,
-                          columns, stream);
+        LaunchTextRowGemv(bf16_w, gemv_input.get(), projections[index].output,
+                          projections[index].rows, columns, stream);
         continue;
       }
+      const void* bf16_w = ResolveBf16WeightsForPrefill(matrix);
       if (prefill_lt != nullptr &&
-          prefill_lt->Run(projections[index].weights, inputs_bfloat16,
-                          projections[index].output, batch,
-                          projections[index].rows, columns, stream)) {
+          prefill_lt->Run(bf16_w, inputs_bfloat16, projections[index].output,
+                          batch, projections[index].rows, columns, stream)) {
         continue;
       }
-      LaunchGemmBf16(blas, projections[index].weights, inputs_bfloat16,
-                     projections[index].output, batch, projections[index].rows,
-                     columns, stream);
+      LaunchGemmBf16(blas, bf16_w, inputs_bfloat16, projections[index].output,
+                     batch, projections[index].rows, columns, stream);
     }
   }
 
@@ -732,16 +915,21 @@ struct TextDecoderHipRuntime::Impl {
                               std::size_t batch, std::size_t columns) {
     if (batch >= 1U && batch <= kMaxBatchSlots &&
         count <= kTextDecodeGemvMaxTensors) {
+      if (TryLaunchQuantDecodeGemv(projections, count, inputs_bfloat16, batch,
+                                   columns)) {
+        return;
+      }
       std::array<TextDecodeGemvTensor, kTextDecodeGemvMaxTensors> tensors{};
       bool representable = true;
       for (std::uint32_t index = 0U; index < count; ++index) {
-        if (projections[index].rows >
-            std::numeric_limits<std::uint32_t>::max()) {
+        if (projections[index].weights->format != TextDecodeQuantMode::kBf16 ||
+            projections[index].rows >
+                std::numeric_limits<std::uint32_t>::max()) {
           representable = false;
           break;
         }
         tensors[index] = {
-            .weights_bfloat16 = projections[index].weights,
+            .weights_bfloat16 = projections[index].weights->bf16,
             .output = projections[index].output,
             .rows = static_cast<std::uint32_t>(projections[index].rows)};
       }
@@ -777,13 +965,13 @@ struct TextDecoderHipRuntime::Impl {
       }
       const LayerWeights& weights = layers[layer];
       const std::array<GemmProjection, 3> qkv{
-          GemmProjection{.weights = weights.q,
+          GemmProjection{.weights = &weights.q,
                          .output = q.get(),
                          .rows = config.num_attention_heads * config.head_dim},
-          GemmProjection{.weights = weights.k,
+          GemmProjection{.weights = &weights.k,
                          .output = k.get(),
                          .rows = config.num_key_value_heads * config.head_dim},
-          GemmProjection{.weights = weights.v,
+          GemmProjection{.weights = &weights.v,
                          .output = v.get(),
                          .rows = config.num_key_value_heads * config.head_dim}};
       GemmFused(qkv.data(), 3U, bfloat16_scratch.get(), tokens,
@@ -818,19 +1006,27 @@ struct TextDecoderHipRuntime::Impl {
           hidden.get(), projection.get(), weights.post_norm.values.get(),
           bfloat16_scratch.get(), tokens, config.hidden_size,
           config.rms_norm_eps, stream);
-      const std::array<GemmProjection, 2> gate_up{
-          GemmProjection{.weights = weights.gate,
-                         .output = gate.get(),
-                         .rows = config.intermediate_size},
-          GemmProjection{.weights = weights.up,
-                         .output = up.get(),
-                         .rows = config.intermediate_size}};
-      GemmFused(gate_up.data(), 2U, bfloat16_scratch.get(), tokens,
-                config.hidden_size);
-      LaunchTextSwiGLU(gate.get(), up.get(), bfloat16_scratch.get(),
-                       ffn_elements, stream);
-      Gemm(weights.down, bfloat16_scratch.get(), feed_forward.get(), tokens,
-           config.hidden_size, config.intermediate_size);
+      if (tokens == 1U &&
+          TryLaunchQuantDecodeSwiGlu(
+              weights.gate, weights.up, bfloat16_scratch.get(), gate.get(), 1U,
+              config.intermediate_size, config.hidden_size)) {
+        Gemm(weights.down, gate.get(), feed_forward.get(), 1U,
+             config.hidden_size, config.intermediate_size);
+      } else {
+        const std::array<GemmProjection, 2> gate_up{
+            GemmProjection{.weights = &weights.gate,
+                           .output = gate.get(),
+                           .rows = config.intermediate_size},
+            GemmProjection{.weights = &weights.up,
+                           .output = up.get(),
+                           .rows = config.intermediate_size}};
+        GemmFused(gate_up.data(), 2U, bfloat16_scratch.get(), tokens,
+                  config.hidden_size);
+        LaunchTextSwiGLU(gate.get(), up.get(), bfloat16_scratch.get(),
+                         ffn_elements, stream);
+        Gemm(weights.down, bfloat16_scratch.get(), feed_forward.get(), tokens,
+             config.hidden_size, config.intermediate_size);
+      }
       LaunchTextResidualAddRMSNorm(
           hidden.get(), feed_forward.get(),
           layer + 1U < layers.size()
@@ -847,6 +1043,30 @@ struct TextDecoderHipRuntime::Impl {
                    "hipMemcpyAsync Qwen3-ASR text layer 0");
       }
     }
+  }
+
+  bool LaunchGraphDecodeGemv(const GemmProjection* projections,
+                             std::uint32_t count, const void* input_bfloat16,
+                             std::size_t columns) {
+    if (TryLaunchQuantDecodeGemv(projections, count, input_bfloat16, 1U,
+                                 columns)) {
+      return true;
+    }
+    if (count == 0U || count > kTextDecodeGemvMaxTensors) {
+      return false;
+    }
+    std::array<TextDecodeGemvTensor, kTextDecodeGemvMaxTensors> tensors{};
+    for (std::uint32_t i = 0U; i < count; ++i) {
+      if (projections[i].weights->format != TextDecodeQuantMode::kBf16 ||
+          projections[i].rows > std::numeric_limits<std::uint32_t>::max()) {
+        return false;
+      }
+      tensors[i] = {.weights_bfloat16 = projections[i].weights->bf16,
+                    .output = projections[i].output,
+                    .rows = static_cast<std::uint32_t>(projections[i].rows)};
+    }
+    return LaunchTextDecodeGemv(tensors.data(), count, input_bfloat16, columns,
+                                stream);
   }
 
   hipGraphExec_t GetOrCaptureDecodeGraph(std::uint32_t shared_capacity) {
@@ -870,24 +1090,18 @@ struct TextDecoderHipRuntime::Impl {
                       config.rms_norm_eps, stream);
     for (std::size_t layer = 0; layer < layers.size() && ok; ++layer) {
       const LayerWeights& weights = layers[layer];
-      const std::array<TextDecodeGemvTensor, 3> qkv{
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.q,
-              .output = q.get(),
-              .rows = static_cast<std::uint32_t>(config.num_attention_heads *
-                                                 config.head_dim)},
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.k,
-              .output = k.get(),
-              .rows = static_cast<std::uint32_t>(config.num_key_value_heads *
-                                                 config.head_dim)},
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.v,
-              .output = v.get(),
-              .rows = static_cast<std::uint32_t>(config.num_key_value_heads *
-                                                 config.head_dim)}};
-      ok = LaunchTextDecodeGemv(qkv.data(), 3U, bfloat16_scratch.get(),
-                                config.hidden_size, stream) &&
+      const std::array<GemmProjection, 3> qkv{
+          GemmProjection{.weights = &weights.q,
+                         .output = q.get(),
+                         .rows = config.num_attention_heads * config.head_dim},
+          GemmProjection{.weights = &weights.k,
+                         .output = k.get(),
+                         .rows = config.num_key_value_heads * config.head_dim},
+          GemmProjection{.weights = &weights.v,
+                         .output = v.get(),
+                         .rows = config.num_key_value_heads * config.head_dim}};
+      ok = LaunchGraphDecodeGemv(qkv.data(), 3U, bfloat16_scratch.get(),
+                                 config.hidden_size) &&
            LaunchTextQkNormRoPEIndirectPos(
                q.get(), k.get(), v.get(), weights.q_norm.values.get(),
                weights.k_norm.values.get(), config.num_attention_heads,
@@ -904,13 +1118,11 @@ struct TextDecoderHipRuntime::Impl {
       if (!ok) {
         break;
       }
-      const TextDecodeGemvTensor o_proj{
-          .weights_bfloat16 = weights.o,
-          .output = projection.get(),
-          .rows = static_cast<std::uint32_t>(config.hidden_size)};
-      ok = LaunchTextDecodeGemv(&o_proj, 1U, bfloat16_scratch.get(),
-                                config.num_attention_heads * config.head_dim,
-                                stream);
+      const GemmProjection o_proj{.weights = &weights.o,
+                                  .output = projection.get(),
+                                  .rows = config.hidden_size};
+      ok = LaunchGraphDecodeGemv(&o_proj, 1U, bfloat16_scratch.get(),
+                                 config.num_attention_heads * config.head_dim);
       if (!ok) {
         break;
       }
@@ -918,28 +1130,32 @@ struct TextDecoderHipRuntime::Impl {
           hidden.get(), projection.get(), weights.post_norm.values.get(),
           bfloat16_scratch.get(), 1U, config.hidden_size, config.rms_norm_eps,
           stream);
-      const std::array<TextDecodeGemvTensor, 2> gate_up{
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.gate,
-              .output = gate.get(),
-              .rows = static_cast<std::uint32_t>(config.intermediate_size)},
-          TextDecodeGemvTensor{
-              .weights_bfloat16 = weights.up,
-              .output = up.get(),
-              .rows = static_cast<std::uint32_t>(config.intermediate_size)}};
-      ok = LaunchTextDecodeGemv(gate_up.data(), 2U, bfloat16_scratch.get(),
-                                config.hidden_size, stream);
-      if (!ok) {
-        break;
+      const void* down_input = bfloat16_scratch.get();
+      if (TryLaunchQuantDecodeSwiGlu(
+              weights.gate, weights.up, bfloat16_scratch.get(), gate.get(), 1U,
+              config.intermediate_size, config.hidden_size)) {
+        down_input = gate.get();
+      } else {
+        const std::array<GemmProjection, 2> gate_up{
+            GemmProjection{.weights = &weights.gate,
+                           .output = gate.get(),
+                           .rows = config.intermediate_size},
+            GemmProjection{.weights = &weights.up,
+                           .output = up.get(),
+                           .rows = config.intermediate_size}};
+        ok = LaunchGraphDecodeGemv(gate_up.data(), 2U, bfloat16_scratch.get(),
+                                   config.hidden_size);
+        if (!ok) {
+          break;
+        }
+        LaunchTextSwiGLU(gate.get(), up.get(), bfloat16_scratch.get(),
+                         config.intermediate_size, stream);
       }
-      LaunchTextSwiGLU(gate.get(), up.get(), bfloat16_scratch.get(),
-                       config.intermediate_size, stream);
-      const TextDecodeGemvTensor down_proj{
-          .weights_bfloat16 = weights.down,
-          .output = feed_forward.get(),
-          .rows = static_cast<std::uint32_t>(config.hidden_size)};
-      ok = LaunchTextDecodeGemv(&down_proj, 1U, bfloat16_scratch.get(),
-                                config.intermediate_size, stream);
+      const GemmProjection down_proj{.weights = &weights.down,
+                                     .output = feed_forward.get(),
+                                     .rows = config.hidden_size};
+      ok = LaunchGraphDecodeGemv(&down_proj, 1U, down_input,
+                                 config.intermediate_size);
       if (!ok) {
         break;
       }
@@ -952,12 +1168,11 @@ struct TextDecoderHipRuntime::Impl {
           stream);
     }
     if (ok) {
-      const TextDecodeGemvTensor lm_proj{
-          .weights_bfloat16 = lm_head,
-          .output = logits.get(),
-          .rows = static_cast<std::uint32_t>(config.vocab_size)};
-      ok = LaunchTextDecodeGemv(&lm_proj, 1U, bfloat16_scratch.get(),
-                                config.hidden_size, stream);
+      const GemmProjection lm_proj{.weights = &lm_head,
+                                   .output = logits.get(),
+                                   .rows = config.vocab_size};
+      ok = LaunchGraphDecodeGemv(&lm_proj, 1U, bfloat16_scratch.get(),
+                                 config.hidden_size);
     }
     if (ok) {
       LaunchTextRoundBfloat16(logits.get(), config.vocab_size, stream);
@@ -1097,7 +1312,7 @@ struct TextDecoderHipRuntime::Impl {
           bfloat16_scratch.get() + (row_start * config.hidden_size);
       float* out_logits = chunk == 1U ? logits.get() : batched_logits.get();
       const GemmProjection lm_proj{
-          .weights = lm_head, .output = out_logits, .rows = config.vocab_size};
+          .weights = &lm_head, .output = out_logits, .rows = config.vocab_size};
       GemmFusedBatchedDecode(&lm_proj, 1U, rows_in, chunk, config.hidden_size);
       LaunchTextRoundBfloat16(out_logits, chunk * config.vocab_size, stream);
       for (std::size_t row = 0U; row < chunk; ++row) {
@@ -1213,13 +1428,13 @@ struct TextDecoderHipRuntime::Impl {
       }
       const LayerWeights& weights = layers[layer];
       const std::array<GemmProjection, 3> qkv{
-          GemmProjection{.weights = weights.q,
+          GemmProjection{.weights = &weights.q,
                          .output = q.get(),
                          .rows = config.num_attention_heads * config.head_dim},
-          GemmProjection{.weights = weights.k,
+          GemmProjection{.weights = &weights.k,
                          .output = k.get(),
                          .rows = config.num_key_value_heads * config.head_dim},
-          GemmProjection{.weights = weights.v,
+          GemmProjection{.weights = &weights.v,
                          .output = v.get(),
                          .rows = config.num_key_value_heads * config.head_dim}};
       GemmFusedBatchedDecode(qkv.data(), 3U, bfloat16_scratch.get(), batch,
@@ -1260,7 +1475,7 @@ struct TextDecoderHipRuntime::Impl {
           }
         }
       }
-      const GemmProjection o_proj{.weights = weights.o,
+      const GemmProjection o_proj{.weights = &weights.o,
                                   .output = projection.get(),
                                   .rows = config.hidden_size};
       GemmFusedBatchedDecode(&o_proj, 1U, bfloat16_scratch.get(), batch,
@@ -1269,21 +1484,28 @@ struct TextDecoderHipRuntime::Impl {
           hidden.get(), projection.get(), weights.post_norm.values.get(),
           bfloat16_scratch.get(), batch, config.hidden_size,
           config.rms_norm_eps, stream);
-      const std::array<GemmProjection, 2> gate_up{
-          GemmProjection{.weights = weights.gate,
-                         .output = gate.get(),
-                         .rows = config.intermediate_size},
-          GemmProjection{.weights = weights.up,
-                         .output = up.get(),
-                         .rows = config.intermediate_size}};
-      GemmFusedBatchedDecode(gate_up.data(), 2U, bfloat16_scratch.get(), batch,
-                             config.hidden_size);
-      LaunchTextSwiGLU(gate.get(), up.get(), bfloat16_scratch.get(),
-                       ffn_elements, stream);
-      const GemmProjection down_proj{.weights = weights.down,
+      const void* down_input = bfloat16_scratch.get();
+      if (TryLaunchQuantDecodeSwiGlu(
+              weights.gate, weights.up, bfloat16_scratch.get(), gate.get(),
+              batch, config.intermediate_size, config.hidden_size)) {
+        down_input = gate.get();
+      } else {
+        const std::array<GemmProjection, 2> gate_up{
+            GemmProjection{.weights = &weights.gate,
+                           .output = gate.get(),
+                           .rows = config.intermediate_size},
+            GemmProjection{.weights = &weights.up,
+                           .output = up.get(),
+                           .rows = config.intermediate_size}};
+        GemmFusedBatchedDecode(gate_up.data(), 2U, bfloat16_scratch.get(),
+                               batch, config.hidden_size);
+        LaunchTextSwiGLU(gate.get(), up.get(), bfloat16_scratch.get(),
+                         ffn_elements, stream);
+      }
+      const GemmProjection down_proj{.weights = &weights.down,
                                      .output = feed_forward.get(),
                                      .rows = config.hidden_size};
-      GemmFusedBatchedDecode(&down_proj, 1U, bfloat16_scratch.get(), batch,
+      GemmFusedBatchedDecode(&down_proj, 1U, down_input, batch,
                              config.intermediate_size);
       LaunchTextResidualAddRMSNorm(
           hidden.get(), feed_forward.get(),
@@ -1300,7 +1522,7 @@ struct TextDecoderHipRuntime::Impl {
       out_logits = batched_logits.get();
     }
     const GemmProjection lm_proj{
-        .weights = lm_head, .output = out_logits, .rows = config.vocab_size};
+        .weights = &lm_head, .output = out_logits, .rows = config.vocab_size};
     GemmFusedBatchedDecode(&lm_proj, 1U, bfloat16_scratch.get(), batch,
                            config.hidden_size);
     LaunchTextRoundBfloat16(out_logits, batch * config.vocab_size, stream);
@@ -1381,6 +1603,7 @@ struct TextDecoderHipRuntime::Impl {
 
   LoadResult model;
   std::size_t maximum_tokens;
+  TextDecodeQuantMode quant_mode{TextDecodeQuantMode::kBf16};
   CancellationCheck cancellation;
   std::size_t cache_tokens{0U};
   std::array<std::size_t, kMaxBatchSlots> slot_cache_tokens{};
@@ -1388,8 +1611,11 @@ struct TextDecoderHipRuntime::Impl {
   std::vector<std::unique_ptr<DeviceRegion>> weight_regions;
   std::vector<LayerWeights> layers;
   DeviceNorm final_norm;
+  DeviceBuffer<hip_bfloat16> owned_embedding;
   const void* embedding{nullptr};
-  const void* lm_head{nullptr};
+  WeightMatrix lm_head;
+  DeviceBuffer<hip_bfloat16> dequant_bf16_scratch;
+  std::size_t dequant_bf16_scratch_elements{0U};
   hipStream_t stream{nullptr};
   hipblasHandle_t blas{nullptr};
   std::unique_ptr<GemmLt> prefill_lt;
@@ -1427,7 +1653,7 @@ TextDecoderHipRuntime::~TextDecoderHipRuntime() = default;
 
 std::unique_ptr<TextDecoderHipRuntime> TextDecoderHipRuntime::Create(
     const std::string& model_root, std::size_t maximum_tokens,
-    std::string* error) {
+    std::string* error, TextDecodeQuantMode quant_mode) {
   try {
     LoadResult loaded = LoadModelDirectory(model_root);
     if (!loaded.ok) {
@@ -1435,7 +1661,7 @@ std::unique_ptr<TextDecoderHipRuntime> TextDecoderHipRuntime::Create(
       return nullptr;
     }
     return std::unique_ptr<TextDecoderHipRuntime>(new TextDecoderHipRuntime(
-        std::make_unique<Impl>(std::move(loaded), maximum_tokens)));
+        std::make_unique<Impl>(std::move(loaded), maximum_tokens, quant_mode)));
   } catch (const std::exception& exception) {
     SetError(error, exception.what());
     return nullptr;
@@ -1674,7 +1900,7 @@ namespace gufo::models::qwen3_asr::hip {
 TextDecoderHipRuntime::~TextDecoderHipRuntime() = default;
 
 std::unique_ptr<TextDecoderHipRuntime> TextDecoderHipRuntime::Create(
-    const std::string&, std::size_t, std::string* error) {
+    const std::string&, std::size_t, std::string* error, TextDecodeQuantMode) {
   if (error != nullptr) {
     *error = "Qwen3-ASR text decoder requires ENGINE_ENABLE_HIP";
   }
