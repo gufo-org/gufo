@@ -95,14 +95,28 @@ pub fn parse_calls(
     host: &mut dyn Host,
 ) -> Result<(), Error> {
     let mut call_quotes = QuoteTracker::default();
-    call_quotes.reset(text, 0);
+    // Quotation can only begin at a backtick or tilde. Most calls follow
+    // plain prose or another call. Skip their bodies entirely and build
+    // the full tracker only if a quote could cover a candidate.
+    let mut origin = 0;
+    let mut checked = 0;
+    let mut tracking = false;
     let mut cursor = 0;
     loop {
         cursor = find(text, open, cursor);
         if cursor == NPOS || open.is_empty() {
             return Ok(());
         }
-        if call_quotes.quoted_at(cursor) || (partial && call_quotes.unclosed_at(cursor)) {
+        if !tracking && checked <= cursor {
+            if memchr::memchr2(b'`', b'~', &text[checked..=cursor]).is_some() {
+                call_quotes.reset(text, origin);
+                tracking = true;
+            }
+            checked = cursor + 1;
+        }
+        let quoted = tracking && call_quotes.quoted_at(cursor);
+        let unclosed = tracking && call_quotes.unclosed_at(cursor);
+        if quoted || (partial && unclosed) {
             cursor += open.len();
             continue;
         }
@@ -126,11 +140,8 @@ pub fn parse_calls(
         // An implicit end of reasoning is only tentative while the call is
         // unfinished: a declared call under the native grammar may still
         // complete.
-        let tentative = partial
-            && syntax.canonical_header
-            && schema.is_some()
-            && !require_schema
-            && !call_quotes.unclosed_at(marker_begin);
+        let tentative =
+            partial && syntax.canonical_header && schema.is_some() && !require_schema && !unclosed;
         if syntax.native {
             for parameter in &syntax.parameters {
                 // Recovery resumes after the rejected parameter, not after
@@ -197,7 +208,7 @@ pub fn parse_calls(
         if complete && !tools.is_empty() && !tools.iter().any(|tool| tool.name == call.name) {
             complete = false;
         }
-        if complete && (require_schema || call_quotes.unclosed_at(marker_begin)) {
+        if complete && (require_schema || unclosed) {
             // An unfinished quotation is ambiguous. Restore the legacy
             // fallback only for a declared call whose complete arguments
             // satisfy its schema.
@@ -222,7 +233,9 @@ pub fn parse_calls(
             // Parameter bytes belong to the call, not to prose quotation
             // state. An unmatched backtick in a file write must not quote the
             // next call.
-            call_quotes.reset(text, cursor);
+            origin = cursor;
+            checked = cursor;
+            tracking = false;
             if let Some(spans) = spans.as_deref_mut() {
                 spans.push((marker_begin, cursor));
             }
