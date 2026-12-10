@@ -1,8 +1,11 @@
 #include "src/serving/text/speculative_settings.hpp"
 
 #include <algorithm>
+#include <filesystem>
 #include <stdexcept>
 #include <vector>
+
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 
 namespace gufo::server {
 namespace {
@@ -94,6 +97,41 @@ ext::TextSpeculativeConfig SpeculativeConfigFor(
   return config;
 }
 
+std::string DefaultMtpModelPath(std::string_view backend,
+                                const core::GgufReader& reader,
+                                const std::string& model_path,
+                                const std::string& mtp_model_path) {
+  if (backend != "mtp" || !mtp_model_path.empty())
+    return mtp_model_path;
+  const auto architecture = reader.GetMetadataString("general.architecture");
+  if (!architecture || architecture->empty())
+    return mtp_model_path;
+  const std::string prefix = std::string(*architecture) + ".";
+  const auto blocks = reader.GetMetadataUint32(prefix + "block_count");
+  const auto nextn =
+      reader.GetMetadataUint32(prefix + "nextn_predict_layers").value_or(0);
+  if (!blocks || nextn == 0 || nextn >= *blocks)
+    return mtp_model_path;
+  // The MTP blocks are the last `nextn` blocks of the checkpoint.
+  const std::string first_head =
+      "blk." + std::to_string(*blocks - nextn) + ".nextn.eh_proj.weight";
+  return reader.FindTensor(first_head) != nullptr ? model_path : mtp_model_path;
+}
+
+std::string DefaultMtpModelPathForFile(std::string_view backend,
+                                       const std::string& model_path,
+                                       const std::string& mtp_model_path) {
+  if (backend != "mtp" || !mtp_model_path.empty())
+    return mtp_model_path;
+  std::error_code ec;
+  if (!std::filesystem::is_regular_file(model_path, ec))
+    return mtp_model_path;
+  const auto reader = core::GgufReader::OpenFile(model_path);
+  if (!reader)
+    return mtp_model_path;
+  return DefaultMtpModelPath(backend, *reader, model_path, mtp_model_path);
+}
+
 void RequireDraftModel(std::string_view backend,
                        const std::string& mtp_model_path,
                        const std::string& dflash_model_path,
@@ -106,9 +144,8 @@ void RequireDraftModel(std::string_view backend,
   }
   if (backend == "mtp") {
     throw std::invalid_argument(
-        "MTP requires --mtp-model PATH. For Qwen4-35B-A3B with embedded MTP "
-        "weights, use the same GGUF as --model (the first shard if split). "
-        "For other models, use the separate MTP draft GGUF.");
+        "MTP requires --mtp-model PATH: this GGUF carries no MTP block of "
+        "its own. Pass the model's separate MTP draft GGUF.");
   }
   throw std::invalid_argument(backend == "dflash2"
                                   ? "DFlash2 requires --dflash-model"

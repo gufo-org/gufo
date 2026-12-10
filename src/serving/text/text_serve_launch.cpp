@@ -209,6 +209,12 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
     std::cerr << "Error: --model <PATH> is required\n";
     return ServeResult{.exit_code = 2};
   }
+  // A GGUF that carries its own MTP block drafts from itself, as bench and
+  // prompt do. Anything that is not a readable GGUF file is left to the runner.
+  if (speculative_config.backend == TextSpeculativeBackend::kMtp) {
+    speculative_config.draft_model_path = DefaultMtpModelPathForFile(
+        "mtp", config.model, speculative_config.draft_model_path);
+  }
   std::string err;
   ModelLoadLog load_log("text", config.model);
   TextSpeculativeConfig loaded_speculative = speculative_config;

@@ -293,6 +293,10 @@ int RunPrompt(const ext::Registry& registry, TextCommandLine line,
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
+  // A checkpoint with its own MTP block drafts from itself, as under
+  // `gufo serve`.
+  opt.mtp_model_path = server::DefaultMtpModelPath(
+      opt.speculative_backend, *reader, opt.model_path, opt.mtp_model_path);
   if (!PrepareForProvider(provider_options, *provider, true, &opt)) {
     PrintModelLoadTime(model_load_start, false);
     return 2;
@@ -370,6 +374,10 @@ int RunChat(const ext::Registry& registry, TextCommandLine line,
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
+  // A checkpoint with its own MTP block drafts from itself, as under
+  // `gufo serve`.
+  opt.mtp_model_path = server::DefaultMtpModelPath(
+      opt.speculative_backend, *reader, opt.model_path, opt.mtp_model_path);
   if (!PrepareForProvider(provider_options, *provider, true, &opt)) {
     PrintModelLoadTime(model_load_start, false);
     return 2;
