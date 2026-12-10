@@ -889,10 +889,21 @@ public:
   // package has a drafter. After the epoch each row's next selection is
   // known, so a response that ends here releases its withheld output (tool
   // calls) with its last token. Requests that sample on the host (logits)
-  // run their own undrafted epoch with the host's token.
+  // run their own undrafted epoch with the host's token. Each row reports
+  // the epoch it ran in: its width is the rows that epoch submitted, so a
+  // batch split into hosted and device epochs reports each one, and a row
+  // that ran no epoch (stopped, forced, out of budget) keeps the serial
+  // default. The embed API returns no plan of its own, so this is the
+  // cohort Gufo submitted in one successful call, not a device measurement.
   [[nodiscard]] std::vector<ext::TextDecodeStep> DecodeBatch(
       std::span<const ext::TextRunnerDecode> decodes) const override {
     std::vector<ext::TextDecodeStep> steps(decodes.size());
+    const auto ran_in = [](ext::TextDecodeStep& step, std::size_t width) {
+      step.execution_plan = {.kind = width > 1
+                                         ? ext::TextExecutionPlanKind::kBatched
+                                         : ext::TextExecutionPlanKind::kSerial,
+                             .physical_width = width};
+    };
     std::lock_guard lock(model_->mutex());
     auto* embed = model_->embed();
     const std::uint32_t depth = model_->info().draft_depth;
@@ -971,6 +982,7 @@ public:
                           hosted_tokens.data()),
                       "decode");
         for (auto& h : hosted) {
+          ran_in(steps[h.index], hosted.size());
           auto& loom = Require(decodes[h.index].state.get());
           CommitLocked(loom);
           if (loom.flag)
@@ -995,6 +1007,7 @@ public:
             loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
             "decode");
         for (std::size_t k = 0; k < active.size(); ++k) {
+          ran_in(steps[active[k]], active.size());
           auto& loom = Require(decodes[active[k]].state.get());
           CommitLocked(loom);
           FinishLocked(loom, steps[active[k]], decodes[active[k]].max_tokens);
@@ -1009,6 +1022,7 @@ public:
                     "verify");
       for (std::size_t k = 0; k < active.size(); ++k) {
         auto& step = steps[active[k]];
+        ran_in(step, active.size());
         auto& loom = Require(decodes[active[k]].state.get());
         CommitLocked(loom);
         // Every output but the last entered state; the last stays pending.

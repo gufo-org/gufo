@@ -494,6 +494,97 @@ void TestBatchMix() {
         "same prompt, same greedy tokens either way");
 }
 
+// Each row reports the native epoch it ran in (issue #1643): its width is
+// the rows that epoch submitted, never the whole DecodeBatch, and a row that
+// ran no epoch keeps the serial default.
+void TestExecutionPlan() {
+  std::cerr << "batch: each row reports the epoch it ran in\n";
+  struct Row {
+    std::unique_ptr<LoomSlot> slot;
+    std::unique_ptr<LoomState> state;
+    std::unique_ptr<sampling::SamplerState> sampler;
+  };
+  // Prefills `hosted` logprobs rows then `device` plain rows on a fresh
+  // fixture; `depth` gives the package a drafter.
+  const auto run = [](std::size_t hosted, std::size_t device,
+                      std::uint32_t depth,
+                      const std::vector<std::size_t>& budgets) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    fake::state().draft_depth = depth;
+    const std::size_t n = hosted + device;
+    Fixture f(true, n);
+    std::vector<Row> rows(n);
+    for (std::uint32_t r = 0; r < n; ++r) {
+      rows[r].slot = std::make_unique<LoomSlot>(r, f.pool);
+      loom_text_embed_decoder_t* decoder = nullptr;
+      loom_text_embed_decoder_open(f.model->embed(), &decoder);
+      rows[r].state = std::make_unique<LoomState>(*rows[r].slot, decoder);
+      rows[r].state->SetStopAtEos(true);
+      auto prepared = f.runner->PreparePrompt(Fixture::DefaultRequest());
+      f.runner->SetPromptContext(*rows[r].state, prepared->context);
+      std::size_t offset = 0;
+      while (true) {
+        const auto step =
+            f.runner->Prefill(*rows[r].state, prepared->tokens, offset, 64);
+        offset += step.consumed_tokens;
+        if (step.decode_ready)
+          break;
+      }
+      sampling::SamplingConfig config;
+      if (r < hosted)
+        config.logprobs = 2;
+      rows[r].sampler = std::make_unique<sampling::SamplerState>(
+          config, std::span<const sampling::TokenId>());
+    }
+    std::vector<ext::TextRunnerDecode> decodes;
+    for (std::size_t r = 0; r < n; ++r)
+      decodes.push_back(
+          {*rows[r].state, budgets.empty() ? 4 : budgets[r], *rows[r].sampler});
+    const auto before = fake::state().epochs.size();
+    auto steps = f.runner->DecodeBatch(decodes);
+    std::vector<std::size_t> widths;
+    for (const auto& step : steps) {
+      if (step.failure)
+        std::rethrow_exception(step.failure);
+      const auto& plan = step.execution_plan;
+      CHECK((plan.kind == ext::TextExecutionPlanKind::kBatched) ==
+                (plan.physical_width > 1),
+            "batched exactly when wider than one");
+      widths.push_back(plan.physical_width);
+    }
+    // Every width is the size of a recorded epoch holding that row.
+    const auto& epochs = fake::state().epochs;
+    for (std::size_t r = 0; r < n; ++r) {
+      std::size_t in = 0;
+      for (std::size_t e = before; e < epochs.size(); ++e) {
+        if (epochs[e].prefill)
+          continue;
+        for (const auto row : epochs[e].rows)
+          if (row == r) {
+            ++in;
+            CHECK(widths[r] == epochs[e].rows.size(), "width = epoch rows");
+          }
+      }
+      CHECK(in <= 1, "one epoch per row");
+      if (in == 0)
+        CHECK(widths[r] == 1, "no epoch: serial default");
+    }
+    fake::state().draft_depth = 0;
+    return widths;
+  };
+  using W = std::vector<std::size_t>;
+  CHECK(run(0, 2, 0, {}) == W{2, 2}, "two device rows: one width-2 epoch");
+  CHECK(run(2, 0, 0, {}) == W{2, 2}, "two hosted rows: one width-2 epoch");
+  CHECK(run(2, 2, 0, {}) == W{2, 2, 2, 2},
+        "mixed: two width-2 epochs, not one of 4");
+  CHECK(run(1, 1, 0, {}) == W{1, 1}, "one of each: two serial epochs");
+  CHECK(run(0, 3, 0, {4, 0, 4}) == W{2, 1, 2},
+        "an exhausted row neither runs nor widens the others");
+  CHECK(run(0, 3, 3, {}) == W{3, 3, 3}, "drafted: width is rows, not depth");
+  CHECK(run(1, 2, 3, {}) == W{1, 2, 2}, "drafted device epoch beside a host");
+}
+
 void TestSelectAdvance() {
   std::cerr << "SelectNext/Advance: the same tokens as DecodeBatch\n";
   fake::reset();
@@ -1016,6 +1107,7 @@ int main() {
   TestLazyGrammarStaysOnDevice();
   TestDialectGating();
   TestBatchMix();
+  TestExecutionPlan();
   TestSelectAdvance();
   TestDialects();
   TestDialectRendering();
