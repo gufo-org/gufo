@@ -362,11 +362,11 @@ void AppendToolCalls(std::string& output,
     output.append(QwenToolSyntax::kCallOpen);
     output.push_back('\n');
     output.append(QwenToolSyntax::kFunctionOpen);
-    output.append(call.name);
+    AppendContent(output, content_spans, call.name);
     output.append(">\n");
     for (const auto& argument : call.arguments) {
       output.append(QwenToolSyntax::kParameterOpen);
-      output.append(argument.name);
+      AppendContent(output, content_spans, argument.name);
       output.append(">\n");
       AppendContent(output, content_spans, argument.value);
       output.push_back('\n');
