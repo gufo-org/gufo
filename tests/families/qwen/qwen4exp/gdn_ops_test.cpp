@@ -251,17 +251,15 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
         if (route == 0) {
           if (std::memcmp(final_state.data(), states[route].data(),
                           kStateCount * sizeof(float)) ||
-              std::memcmp(out.data(), outs[route].data(),
-                          kOut * sizeof(float)))
+              std::memcmp(out.data(), outs[route].data(), kOut * sizeof(float)))
             throw std::runtime_error(std::string(what) +
                                      " changed full-pass arithmetic");
           return;
         }
         const double row_gap = RelativeGap(outs[route], out);
         const double state_gap = RelativeGap(states[route], final_state);
-        std::cout << what << " full-pass gap (" << kTokens
-                  << " rows): output " << row_gap << ", state " << state_gap
-                  << '\n';
+        std::cout << what << " full-pass gap (" << kTokens << " rows): output "
+                  << row_gap << ", state " << state_gap << '\n';
         if (row_gap > kSplitRowTolerance || state_gap > kSplitStateTolerance)
           throw std::runtime_error(std::string(what) +
                                    " moved the full pass beyond the split "
