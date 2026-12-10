@@ -17,6 +17,7 @@
 #include "gufo/ext/options.hpp"
 #include "gufo/ext/registry.hpp"
 #include "src/formats/json/cpp/json.hpp"
+#include "src/serving/api/audio_asr_result.hpp"
 #include "src/serving/audio/audio_buffer.hpp"
 
 namespace gufo::cli {
@@ -258,7 +259,7 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
       expected_text = result.text;
     } else if (result.text != expected_text) {
       transcribed = false;
-      error = "repeated Qwen3-ASR transcription changed its transcript";
+      error = "repeated ASR transcription changed its transcript";
       break;
     }
     run_timings.push_back(result.timings);
@@ -275,7 +276,7 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
   }
   json::Value report = json::Value::object();
   report["schema"] = "gufo.qwen3-asr.transcription.v1";
-  report["backend"] = "native-hip";
+  report["backend"] = runtime->BackendName();
   report["language"] = result.language;
   report["text"] = result.text;
   report["audio_samples"] = result.audio_samples;
@@ -283,7 +284,8 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
   report["mel_frames"] = result.mel_frames;
   report["audio_tokens"] = result.audio_tokens;
   report["prompt_tokens"] = result.prompt_tokens;
-  report["generated_tokens"] = result.generated_ids.size();
+  report["generated_tokens"] =
+      result.generated_token_count.value_or(result.generated_ids.size());
   report["chunks"] = result.chunks;
   report["timings"] = TimingsJson(result.timings, load_ms);
   json::Value runs = json::Value::array();
@@ -299,6 +301,10 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
   benchmark["mean_total_ms"] =
       total_ms / static_cast<double>(run_timings.size());
   report["benchmark"] = std::move(benchmark);
+  if (!server::AppendTranscriptionTimestamps(result, &report, &error)) {
+    std::cerr << "Error serializing transcription: " << error << '\n';
+    return 1;
+  }
   std::cout << report.dump() << '\n';
   return 0;
 }

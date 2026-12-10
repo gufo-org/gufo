@@ -1316,6 +1316,19 @@ endfunction()
   add_test(NAME http_server_test COMMAND http_server_test)
   set_tests_properties(http_server_test PROPERTIES LABELS "cpu;server;http" TIMEOUT 30)
 
+  add_executable(audio_asr_result_test
+    tests/serving/api/audio_asr_result_test.cpp)
+  target_link_libraries(audio_asr_result_test PRIVATE gufo_http)
+  add_test(NAME audio_asr_result_test COMMAND audio_asr_result_test)
+  set_tests_properties(audio_asr_result_test PROPERTIES
+    LABELS "cpu;server;audio;asr" TIMEOUT 10)
+
+  add_executable(audio_buffer_test tests/serving/audio/audio_buffer_test.cpp)
+  target_link_libraries(audio_buffer_test PRIVATE gufo_http)
+  add_test(NAME audio_buffer_test COMMAND audio_buffer_test)
+  set_tests_properties(audio_buffer_test PROPERTIES
+    LABELS "cpu;server;audio;asr" TIMEOUT 15)
+
   add_executable(asr_metrics_test tests/serving/audio/asr_metrics_test.cpp)
   target_link_libraries(asr_metrics_test PRIVATE gufo_http)
   add_test(NAME asr_metrics_test COMMAND asr_metrics_test)
