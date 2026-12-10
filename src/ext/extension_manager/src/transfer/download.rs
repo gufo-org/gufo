@@ -462,14 +462,26 @@ impl<'a, D: Disk> Downloader<'a, D> {
             return Ok(false);
         }
         let (part, progress, size) = (job.part.clone(), job.progress.clone(), job.item.size);
-        let _ = std::fs::remove_file(&part);
-        let _ = std::fs::remove_file(&progress);
-        if std::fs::hard_link(&cached, &part).is_err()
-            && !self.disk.clone_file(&cached, &part)?
-            && (std::fs::metadata(&part).is_ok() || std::fs::copy(&cached, &part).is_err())
+        // Stage beside the resumable file. Only replace it once the
+        // complete cached candidate is available for verification.
+        let staged = part.with_extension("reuse");
+        if let Err(error) = std::fs::remove_file(&staged)
+            && error.kind() != std::io::ErrorKind::NotFound
         {
             return Ok(false);
         }
+        if std::fs::hard_link(&cached, &staged).is_err()
+            && !self.disk.clone_file(&cached, &staged).unwrap_or(false)
+            && (staged.exists() || std::fs::copy(&cached, &staged).is_err())
+        {
+            let _ = std::fs::remove_file(&staged);
+            return Ok(false);
+        }
+        if std::fs::rename(&staged, &part).is_err() {
+            let _ = std::fs::remove_file(&staged);
+            return Ok(false);
+        }
+        let _ = std::fs::remove_file(&progress);
         self.reused_files += 1;
         self.reused_bytes += size;
         self.start_hash(at);
