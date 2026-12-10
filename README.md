@@ -104,7 +104,8 @@ curl http://localhost:8080/v1/chat/completions -H "Content-Type: application/jso
 Any OpenAI client works with the base URL `http://localhost:8080/v1`: Open
 WebUI, the OpenAI SDKs, Codex and other agents. If the GPU isn't found, see
 [troubleshooting](docs/troubleshooting.md#the-gpu-isnt-found). For the Debian
-package, Nix, a source build or Windows, see [install](docs/install.md).
+or Arch Linux package, Nix, a source build or Windows, see
+[install](docs/install.md).
 
 ## Documentation
 
