@@ -2889,7 +2889,10 @@ def check_server_metrics(client, model, checks, width, context, speculative, ser
         assert rounds > 0 and proposed > 0, final
     else:
         # Without a drafter, only a constrained request's forced tokens are
-        # verified as drafts (#1774); the unconstrained replay drafts none.
+        # verified as drafts (#1774); the unconstrained requests before the
+        # live section and the replay after it draft none.
+        assert before[DRAFT_ROUNDS] == initial[DRAFT_ROUNDS], (initial, before)
+        assert before[DRAFTS] == initial[DRAFTS], (initial, before)
         assert final[DRAFT_ROUNDS] == after[DRAFT_ROUNDS], (after, final)
         assert final[DRAFTS] == after[DRAFTS], (after, final)
 

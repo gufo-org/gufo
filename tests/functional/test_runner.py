@@ -1365,10 +1365,10 @@ class FunctionalRunnerTest(unittest.TestCase):
             root = Path(directory)
             log = root / "server.log"
             records = root / "state-edges.requests.json"
-            def prepare(mode, proposed, accepted, constrained=False):
+            def prepare(mode, proposed, accepted, constrained=False, greedy=True):
                 log.write_text(f"[loader] event=load_completed kind=text speculative={mode}\n")
                 records.write_text(json.dumps({"requests": [{
-                    "constrained": constrained, "metrics": {
+                    "constrained": constrained, "greedy": greedy, "metrics": {
                         "completion_tokens": 32, "draft_tokens": proposed,
                         "draft_tokens_accepted": accepted}}]}))
             prepare("off", 0, 0)
@@ -1381,9 +1381,18 @@ class FunctionalRunnerTest(unittest.TestCase):
             prepare("off", 7, 4)
             with self.assertRaisesRegex(ValueError, "AR request"):
                 functional.execution_coverage(root, "off")
-            # Without a drafter, a constrained request verifies forced tokens.
+            # Without a drafter, a greedy constrained request verifies forced
+            # tokens; a sampled one keeps one-token steps.
             prepare("off", 7, 4, constrained=True)
             functional.execution_coverage(root, "off")
+            prepare("off", 7, 4, constrained=True, greedy=False)
+            with self.assertRaisesRegex(ValueError, "AR request"):
+                functional.execution_coverage(root, "off")
+            # A request without a temperature follows the server defaults.
+            prepare("off", 7, 4, constrained=True, greedy=None)
+            with self.assertRaisesRegex(ValueError, "AR request"):
+                functional.execution_coverage(root, "off")
+            functional.execution_coverage(root, "off", {"temperature": 0.0})
             prepare("mtp", 4, 7)
             with self.assertRaisesRegex(ValueError, "counters"):
                 functional.execution_coverage(root, "mtp")
