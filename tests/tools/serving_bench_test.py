@@ -448,6 +448,12 @@ def request_with(fake, **overrides):
         serving_bench.urllib.request.urlopen = original_urlopen
 
 
+for reported, expected in ((None, True), (False, False), (True, True)):
+    usage = {**GUFO_USAGE, "gufo": {**GUFO_USAGE["gufo"], "cache_hit": reported}}
+    observation = request_with(lambda *_args, **_kwargs: FakeResponse(usage=usage))
+    check(observation.cache_hit is expected, "cache_hit falls back to cached tokens only for null")
+
+
 def neutral_benchmark(request, timeout):
     body = json.loads(request.data)
     check(body["temperature"] == 0 and body["top_p"] == 1

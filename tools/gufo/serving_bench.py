@@ -559,7 +559,8 @@ def run_request(
             raise RuntimeError(
                 "terminal usage is missing string gufo.execution_plan"
             )
-        cache_hit = bool(metrics.get("cache_hit", cache_hit))
+        if (reported_hit := metrics.get("cache_hit")) is not None:
+            cache_hit = bool(reported_hit)
     elif timings is not None:
         # llama-server `timings`: prompt_n counts prompt tokens actually
         # evaluated, cache_n the tokens reused from its prompt cache.  When a
