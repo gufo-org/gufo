@@ -317,9 +317,9 @@ std::unique_ptr<WeightUpload> WeightUpload::Create(
   }
   for (std::size_t i = 0; i < s.slots.size(); ++i) {
     auto& slot = s.slots[i];
-    // Unaligned O_DIRECT reads can round both ends to kAlignment, adding up to
-    // 2 * kAlignment bytes to a full kChunkBytes read.
-    constexpr std::size_t bytes = kChunkBytes + 2 * kAlignment;
+    // An unaligned read starts up to kAlignment - 1 bytes early and rounds
+    // its end up, so a full kChunkBytes read needs at most one more kAlignment.
+    constexpr std::size_t bytes = kChunkBytes + kAlignment;
     std::string what = "host buffer of " + std::to_string(bytes) + " bytes";
     auto status = s.host_allocations.Allocate(&slot.buffer, bytes);
     if (status == hipSuccess) {
