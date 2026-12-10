@@ -433,6 +433,23 @@ struct HipblasLtGemm::Impl {
   std::string instance{"global"};
   void* workspace{nullptr};
   std::size_t workspace_capacity{0};
+  // Serializes this object's entry into the hipBLASLt host enqueue, and is
+  // deliberately per-Impl rather than process-wide like `g_resolve_mutex` and
+  // `g_plans_mutex`. The
+  // lazy Tensile path under hipblasLtMatmul allocates scratch on the host and
+  // a second thread entering through the same instance races it there: eight
+  // threads over 24 cold BF16 shapes for 12 rounds, 2304 dispatches in a run,
+  // abort 13 runs in 16 with `free(): unaligned chunk detected in tcache 2`.
+  // The same run with one instance per thread completes 4 in 4, that is 2304
+  // dispatches in each of 4 runs and 9216 in total, with no
+  // fault, so the state that was unsynchronized is this object's - its
+  // handle, its plan vector, its workspace - and a process-wide lock would
+  // serialize the arena against the DFlash executor to close a race that does
+  // not exist between them. Held across the enqueue only, never across a
+  // synchronization, so no kernel runs under it. Lock order, never inverted:
+  // g_resolve_mutex, then g_plans_mutex, then this one; TuneBf16 takes it
+  // while resolving, RunBf16 takes it alone and acquires nothing after it.
+  std::mutex matmul_mutex;
   detail::HipblasLtPlanDatabaseKey database_key;
   detail::HipblasLtPlanDatabase database;
   bool database_loaded{false};
@@ -586,13 +603,19 @@ bool HipblasLtGemm::RunBf16(const void* a_bf16, const void* x_bf16, float* y,
 
   const float alpha = 1.0F;
   const float beta = 0.0F;
-  const bool succeeded =
-      hipblasLtMatmul(impl_->handle, lookup.plan->operation, &alpha, a_bf16,
-                      lookup.plan->a_layout, x_bf16, lookup.plan->x_layout,
-                      &beta, y, lookup.plan->y_layout, y, lookup.plan->y_layout,
-                      &lookup.plan->algorithm, impl_->workspace,
-                      lookup.plan->workspace_bytes,
-                      stream) == HIPBLAS_STATUS_SUCCESS;
+  bool succeeded;
+  {
+    // The enqueue and nothing else: hipblasLtMatmul returns once the work is
+    // queued, so the kernel itself runs after the guard is gone.
+    const std::lock_guard<std::mutex> entering(impl_->matmul_mutex);
+    succeeded =
+        hipblasLtMatmul(impl_->handle, lookup.plan->operation, &alpha, a_bf16,
+                        lookup.plan->a_layout, x_bf16, lookup.plan->x_layout,
+                        &beta, y, lookup.plan->y_layout, y, lookup.plan->y_layout,
+                        &lookup.plan->algorithm, impl_->workspace,
+                        lookup.plan->workspace_bytes,
+                        stream) == HIPBLAS_STATUS_SUCCESS;
+  }
   if (!succeeded) {
     return false;
   }
@@ -667,14 +690,21 @@ bool HipblasLtGemm::TuneBf16(const void* a_bf16, const void* x_bf16, float* y,
   const auto measure_once =
       [&](hipblasLtMatmulAlgo_t& algorithm,
           std::size_t workspace_bytes) -> std::optional<double> {
-    if (hipEventRecord(start_event, stream) != hipSuccess ||
-        hipblasLtMatmul(impl_->handle, plan->operation, &alpha, a_bf16,
-                        plan->a_layout, x_bf16, plan->x_layout, &beta, y,
-                        plan->y_layout, y, plan->y_layout, &algorithm,
-                        impl_->workspace, workspace_bytes,
-                        stream) != HIPBLAS_STATUS_SUCCESS ||
-        hipEventRecord(stop_event, stream) != hipSuccess ||
-        hipEventSynchronize(stop_event) != hipSuccess) {
+    // The event bracket is enqueued under the lock so a peer's matmul cannot
+    // land between the two records and get timed as this candidate's;
+    // hipEventSynchronize waits outside it, so no kernel runs under the lock.
+    bool enqueued;
+    {
+      const std::lock_guard<std::mutex> entering(impl_->matmul_mutex);
+      enqueued = hipEventRecord(start_event, stream) == hipSuccess &&
+                 hipblasLtMatmul(impl_->handle, plan->operation, &alpha, a_bf16,
+                                 plan->a_layout, x_bf16, plan->x_layout, &beta, y,
+                                 plan->y_layout, y, plan->y_layout, &algorithm,
+                                 impl_->workspace, workspace_bytes,
+                                 stream) == HIPBLAS_STATUS_SUCCESS &&
+                 hipEventRecord(stop_event, stream) == hipSuccess;
+    }
+    if (!enqueued || hipEventSynchronize(stop_event) != hipSuccess) {
       return std::nullopt;
     }
     float elapsed_ms = 0.0F;
@@ -687,6 +717,7 @@ bool HipblasLtGemm::TuneBf16(const void* a_bf16, const void* x_bf16, float* y,
   const auto warm_up = [&](hipblasLtMatmulAlgo_t& algorithm,
                            std::size_t workspace_bytes, std::uint32_t warmups) {
     for (std::uint32_t warmup = 0; warmup < warmups; ++warmup) {
+      const std::lock_guard<std::mutex> entering(impl_->matmul_mutex);
       if (hipblasLtMatmul(impl_->handle, plan->operation, &alpha, a_bf16,
                           plan->a_layout, x_bf16, plan->x_layout, &beta, y,
                           plan->y_layout, y, plan->y_layout, &algorithm,

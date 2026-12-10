@@ -2370,6 +2370,16 @@ endfunction()
     set_tests_properties(hipblaslt_plan_cache_concurrency_test PROPERTIES
       LABELS "hip;gpu;hipblaslt;cache;concurrency" TIMEOUT 120)
 
+    add_executable(hipblaslt_entry_stress_test
+      tests/runtime/hip/hipblaslt_entry_stress_test.cpp)
+    target_link_libraries(hipblaslt_entry_stress_test PRIVATE
+      gufo_core ${GUFO_QWEN_FAMILY_LIBRARIES} gufo_qwen_kernels hip::host
+      Threads::Threads)
+    add_test(NAME hipblaslt_entry_stress_test
+      COMMAND hipblaslt_entry_stress_test)
+    set_tests_properties(hipblaslt_entry_stress_test PROPERTIES
+      LABELS "hip;gpu;hipblaslt;concurrency" TIMEOUT 120)
+
     if (TARGET gufo_qwen27b)
       add_executable(persistent_deltanet_test
         tests/families/qwen/persistent_deltanet_test.cpp)
