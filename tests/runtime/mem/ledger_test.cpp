@@ -246,6 +246,12 @@ void CapAndAccounts() {
 }  // namespace
 
 int main() {
+  gufo::mem::SetHostReserveBytes(UINT64_MAX);
+  assert(gufo::mem::HostReserveConfigured());
+  assert(gufo::mem::HostFreeFloorBytes() == UINT64_MAX);
+  assert(!gufo::mem::CanCreatePagesWithoutReclaim(1));
+  gufo::mem::SetHostReserveBytes(std::nullopt);
+  assert(!gufo::mem::HostReserveConfigured());
   Fit();
   CapAndAccounts();
   Lending();

@@ -88,14 +88,18 @@ std::optional<std::uint64_t> ParseBuddyinfoPageBlocks(
 
 std::uint64_t HostFreeFloorBytes() {
   static const std::uint64_t background = HostFloorBytes();
-  return background + std::max(kDefaultHostReserveBytes, HostReserveBytes());
+  const auto reserve = std::max(kDefaultHostReserveBytes, HostReserveBytes());
+  return reserve +
+         std::min(background,
+                  std::numeric_limits<std::uint64_t>::max() - reserve);
 }
 
 bool CanCreatePagesWithoutReclaim(std::uint64_t bytes) {
   const std::uint64_t floor = HostFreeFloorBytes();
   // Blocks to spare beyond the request: 512 MiB.
   constexpr std::uint64_t kMargin = std::uint64_t{256} * kPageBytes;
-  if (HostFreeBytes() < floor + bytes)
+  const auto free = HostFreeBytes();
+  if (free < floor || free - floor < bytes)
     return false;
   std::ifstream file("/proc/buddyinfo");
   if (!file)
@@ -103,7 +107,7 @@ bool CanCreatePagesWithoutReclaim(std::uint64_t bytes) {
   std::ostringstream text;
   text << file.rdbuf();
   const auto blocks = ParseBuddyinfoPageBlocks(text.str());
-  return !blocks || *blocks >= bytes + kMargin;
+  return !blocks || (*blocks >= kMargin && *blocks - kMargin >= bytes);
 }
 
 std::optional<std::uint64_t> ParseVmstatCounter(std::string_view vmstat,
