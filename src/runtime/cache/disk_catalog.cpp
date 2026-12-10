@@ -351,8 +351,7 @@ struct DiskCatalog::Impl {
       if (!record.use_dirty)
         continue;
       try {
-        if (store->TryRecordUse(
-                {id},
+        if (record.description->TryRecordUse(
                 DiskUseHistory{record.used, admitted_bytes, record.reused_at}))
           record.use_dirty = false;
         else

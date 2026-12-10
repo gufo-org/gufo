@@ -2428,17 +2428,32 @@ bool DiskStore::TryRecordUse(CheckpointId id, std::uint64_t used) {
   return TryRecordUse(id, DiskUseHistory{used, 0, {}});
 }
 bool DiskStore::TryRecordUse(CheckpointId id, const DiskUseHistory& history) {
+  return TryRecordUseAt(id, history, nullptr);
+}
+bool DiskDescription::TryRecordUse(const DiskUseHistory& history) const {
+  return store_->TryRecordUseAt(manifest_->checkpoint, history, this);
+}
+bool DiskStore::TryRecordUseAt(CheckpointId id, const DiskUseHistory& history,
+                               const DiskDescription* description) {
   if (history.reused_at && *history.reused_at > history.admitted_bytes)
     return false;
   std::unique_lock guard(impl_->mutex, std::try_to_lock);
   if (!guard.owns_lock() || impl_->recovery_required)
     return false;
   std::unique_lock index_guard(impl_->index_mutex);
-  const auto it = std::find_if(
-      impl_->entries.begin(), impl_->entries.end(), [&](const auto& e) {
-        return e.durable_ && e.available_ && e.manifest_->checkpoint == id;
-      });
-  if (it == impl_->entries.end())
+  const auto& entries = impl_->entries;
+  const auto hint = description ? description->entry_index_ : entries.size();
+  const auto matches = [&](const auto& e) {
+    return e.durable_ && e.available_ &&
+           (!description || e.epoch_ == description->epoch_) &&
+           e.manifest_->checkpoint == id;
+  };
+  // Retirement can move the entry. Validate the remembered position under
+  // the index lock and fall back to the same lookup as an ID-only caller.
+  const auto it = hint < entries.size() && matches(entries[hint])
+                      ? entries.begin() + hint
+                      : std::ranges::find_if(entries, matches);
+  if (it == entries.end())
     return false;
   const auto name = DiskFileName(it->file_);
   index_guard.unlock();
@@ -2585,6 +2600,7 @@ std::shared_ptr<const DiskDescription> DiskStore::Describe(CheckpointId id) {
     description->manifest_metadata_ = entry.metadata_;
     description->manifest_ = entry.manifest_;
     description->store_ = this;
+    description->entry_index_ = &entry - impl_->entries.data();
     description->epoch_ = entry.epoch_;
     description->token_count_ = entry.token_count_;
     description->availability_ = entry.availability_;
