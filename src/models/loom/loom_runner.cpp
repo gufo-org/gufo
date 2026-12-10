@@ -906,7 +906,7 @@ public:
     };
     std::lock_guard lock(model_->mutex());
     auto* embed = model_->embed();
-    const std::uint32_t depth = model_->info().draft_depth;
+    const std::uint32_t depth = model_->draft_depth();
     std::vector<std::size_t> active;
     std::vector<std::uint32_t> rows, limits;
     // Rows whose token the host chose: index, token, the request's sampler

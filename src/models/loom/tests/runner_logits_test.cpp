@@ -35,7 +35,7 @@ struct Run {
 class Fixture {
 public:
   explicit Fixture(bool logits = true, std::size_t rows = 2,
-                   const std::string& chat = {}) {
+                   const std::string& chat = {}, bool speculative_off = false) {
     dir_ = std::filesystem::temp_directory_path() /
            ("loom_runner_test_" + std::to_string(gufo::platform::ProcessId()));
     std::filesystem::create_directories(dir_);
@@ -54,6 +54,7 @@ public:
     ext::TextRunnerOptions options;
     options.model_path = dir_.string();
     options.session_count = rows;
+    options.speculative.off = speculative_off;
     model = std::make_shared<LoomModel>(options);
     runner = std::make_unique<LoomRunner>(model, 0, false, 0);
     pool = std::make_shared<RowPool>();
@@ -1095,9 +1096,54 @@ void TestSpeculativeNeedsDrafter() {
   std::filesystem::remove_all(dir);
 }
 
+// --speculative off: a package with a drafter decodes undrafted epochs, and
+// no step reports a draft.
+void TestSpeculativeOff() {
+  std::cerr << "speculative off: the package's drafter stays idle\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  fake::state().draft_depth = 3;
+  {
+    Fixture drafted(false, 2);
+    CHECK(drafted.model->draft_depth() == 3,
+          "the package's drafter by default");
+  }
+  fake::state().draft_depth = 3;
+  Fixture off(false, 2, {}, true);
+  CHECK(off.model->draft_depth() == 0, "off: no drafted step");
+  auto slot = std::make_unique<LoomSlot>(0, off.pool);
+  loom_text_embed_decoder_t* decoder = nullptr;
+  loom_text_embed_decoder_open(off.model->embed(), &decoder);
+  LoomState state(*slot, decoder);
+  state.SetStopAtEos(true);
+  auto prepared = off.runner->PreparePrompt(Fixture::DefaultRequest());
+  off.runner->SetPromptContext(state, prepared->context);
+  for (std::size_t offset = 0;;) {
+    const auto step = off.runner->Prefill(state, prepared->tokens, offset, 64);
+    offset += step.consumed_tokens;
+    if (step.decode_ready)
+      break;
+  }
+  sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
+  for (int i = 0; i < 4; ++i) {
+    const ext::TextRunnerDecode decode{state, 8, sampler};
+    auto steps = off.runner->DecodeBatch(std::span(&decode, 1));
+    if (steps.front().failure)
+      std::rethrow_exception(steps.front().failure);
+    CHECK(steps.front().selections.size() == 1 &&
+              steps.front().draft_rounds == 0 &&
+              steps.front().draft_tokens == 0,
+          "off: one undrafted token per step");
+    for (const auto& selection : steps.front().selections)
+      sampler.Accept(selection.token);
+  }
+  fake::reset();
+}
+
 int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
+  TestSpeculativeOff();
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();

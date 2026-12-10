@@ -183,6 +183,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   }
   if (speculative_backend.empty() || speculative_backend == "off") {
     speculative_config.backend = TextSpeculativeBackend::kDisabled;
+    speculative_config.off = speculative_backend == "off";
   } else if (speculative_backend == "dflash2") {
     speculative_config.backend = TextSpeculativeBackend::kDFlash;
   } else if (speculative_backend == "dspark") {

@@ -79,6 +79,7 @@ ext::TextSpeculativeConfig SpeculativeConfigFor(
     const std::string& dspark_model_path) {
   ext::TextSpeculativeConfig config;
   if (backend.empty() || backend == "off") {
+    config.off = backend == "off";
     return config;
   }
   if (backend == "mtp") {

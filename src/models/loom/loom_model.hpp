@@ -206,6 +206,12 @@ public:
           " needs a drafter, and this package has none; give one with " +
           DraftOption(options.speculative));
     }
+    // --speculative off decodes without the package's drafter.
+    draft_depth_ = options.speculative.off ? 0 : info_.draft_depth;
+    if (options.speculative.off && info_.draft_depth)
+      std::fprintf(stderr,
+                   "loom: --speculative off: decoding without the package's "
+                   "drafter\n");
     loom_text_embed_logits_info(embed_, &logits_);
     chat_config_ = LoadChatConfig(path);
     fingerprint_ = PackageFingerprint(path, preset);
@@ -219,6 +225,9 @@ public:
   LoomModel& operator=(const LoomModel&) = delete;
 
   [[nodiscard]] const loom_text_embed_info_t& info() const { return info_; }
+  /// Verified tokens per drafted step: the package's, or zero when the
+  /// package has no drafter or --speculative off turned it off.
+  [[nodiscard]] std::uint32_t draft_depth() const { return draft_depth_; }
   // The package's chat dialect: the "chat" object of its llm_config.json,
   // when it has one.
   [[nodiscard]] const std::optional<json::Value>& chat_config() const {
@@ -279,6 +288,7 @@ private:
   package::Resolved package_;
   loom_text_embed_t* embed_{nullptr};
   loom_text_embed_info_t info_{};
+  std::uint32_t draft_depth_{0};
   loom_text_embed_logits_info_t logits_{};
   std::optional<json::Value> chat_config_;
   mutable std::recursive_mutex mutex_;
