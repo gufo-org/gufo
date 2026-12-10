@@ -752,6 +752,12 @@ prepared_args = dict(
     cache_prompt=True, prefill_first=True, pin_slots=True,
 )
 with patch.object(serving_bench.urllib.request, "urlopen", prepared_response):
+    try:
+        serving_bench.run_corpus_benchmark(**{**prepared_args, "corpus_layout": "distinct"})
+    except ValueError as exc:
+        check("distinct" in str(exc), "explain why this selection cannot fill a distinct wave")
+    else:
+        raise AssertionError("one case cannot fill a two-request distinct wave")
     prepared_report = serving_bench.run_corpus_benchmark(**prepared_args)
 check(len(prepared_report["results"]["c2"]["samples"]) == 2,
       "preparation is excluded from timed samples")

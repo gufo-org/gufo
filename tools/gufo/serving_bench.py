@@ -1230,6 +1230,9 @@ def run_corpus_benchmark(
         raise ValueError("temperature must be between zero and two")
     if corpus_layout not in {"distinct", "homogeneous"}:
         raise ValueError("corpus layout must be distinct or homogeneous")
+    if corpus_layout == "distinct" and any(level > len(cases) for level in concurrency_levels):
+        raise ValueError("distinct layout needs at least one selected case per concurrent request; "
+                         "select more cases, lower concurrency, or use homogeneous layout")
     if endpoint_profile not in ENDPOINT_PROFILES:
         raise ValueError("endpoint profile must be gufo or openai")
     if prefill_first and cache_prompt is not True:
