@@ -27,6 +27,7 @@ struct Epoch {
   std::vector<int> tokens;
   std::vector<bool> exported;  // per row: its logit row was downloaded
   bool host_tokens{false};
+  bool prefill{false};  // a row's prompt or catch-up, not a decode epoch
 };
 
 struct State {
