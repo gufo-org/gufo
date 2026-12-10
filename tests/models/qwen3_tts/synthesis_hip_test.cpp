@@ -381,6 +381,104 @@ int main(int argc, char** argv) {
     assert(split_result.codes == whole_result.codes);
     assert(word_pcm == whole_pcm && split_pcm == whole_pcm);
 
+    // Upstream greedy parity against official qwen_tts (022e286b) with
+    // non_streaming_mode=False (see
+    // tests/models/qwen3_tts/reference_contract.json "live_greedy"). "Yes."
+    // encodes to 2 text tokens: text[0] ("Yes") in prefill, text[1] (".") on
+    // step 1, tts_eos on step 2, and tts_pad from step 3 onward, so the first
+    // 5-8 greedy frames cover every dual-track phase.
+    {
+      constexpr std::array<std::uint32_t, 5 * 16> kCustomVoiceCodes{
+          1995, 1159, 355,  22,  1174, 1093, 625,  1814, 1058, 905,  1846, 1247,
+          1677, 889,  812,  901, 279,  1627, 1212, 1689, 783,  2020, 1699, 419,
+          935,  231,  218,  15,  1405, 499,  1187, 646,  1123, 528,  1160, 908,
+          325,  323,  71,   465, 1850, 2036, 1247, 1625, 67,   329,  1904, 1265,
+          1123, 518,  210,  331, 1621, 1264, 1670, 496,  155,  1487, 772,  141,
+          1919, 289,  1259, 536, 1273, 645,  1800, 339,  1830, 954,  1679, 926,
+          1621, 79,   946,  315, 1508, 23,   374,  130,
+      };
+      constexpr std::array<std::uint32_t, 6 * 16> kVoiceDesignCodes{
+          29,   733,  887,  370,  492,  671,  393,  122, 2019, 661, 632,
+          1608, 42,   205,  1406, 217,  1123, 1639, 704, 1789, 71,  1793,
+          715,  122,  470,  112,  933,  1008, 102,  439, 1439, 132, 1099,
+          1592, 1875, 1685, 721,  685,  631,  122,  557, 500,  259, 883,
+          869,  679,  395,  113,  1679, 468,  1287, 915, 204,  975, 2019,
+          898,  249,  2007, 557,  823,  1452, 13,   751, 1839, 390, 1158,
+          1093, 677,  293,  964,  1048, 212,  853,  905, 1508, 437, 287,
+          1422, 85,   554,  737,  1651, 1351, 287,  705, 1441, 283, 1041,
+          1643, 1222, 1014, 1790, 223,  153,  44,   748,
+      };
+      constexpr std::array<std::uint32_t, 8 * 16> kBaseXvectorCodes{
+          1995, 1486, 897,  22,   1153, 278,  1751, 1484, 92,   177,  743,
+          796,  1384, 1087, 1225, 1309, 215,  1039, 1871, 1670, 947,  1153,
+          1751, 2029, 160,  1004, 1035, 823,  1108, 1654, 1772, 1750, 1521,
+          1039, 604,  1459, 1027, 1347, 1579, 428,  564,  240,  1657, 1882,
+          527,  468,  10,   924,  690,  1039, 1871, 1518, 1795, 1985, 1579,
+          428,  632,  240,  1657, 1047, 1713, 1529, 82,   803,  690,  1039,
+          1871, 279,  1795, 1153, 725,  428,  993,  240,  743,  1382, 1555,
+          1529, 1772, 803,  951,  1039, 1871, 575,  145,  1153, 725,  1893,
+          160,  1673, 743,  1377, 527,  1647, 812,  1175, 333,  2025, 825,
+          10,   455,  299,  1419, 23,   367,  1230, 1507, 1045, 230,  561,
+          1481, 184,  1083, 1005, 387,  903,  927,  655,  345,  609,  688,
+          446,  499,  395,  964,  679,  1025, 315,
+      };
+      tts::SynthesisRequest greedy_live;
+      greedy_live.language = "english";
+      greedy_live.sampling.sample = false;
+      greedy_live.sampling.predictor_sample = false;
+      greedy_live.sampling.repetition_penalty = 1.05F;
+      std::span<const std::uint32_t> expected;
+      const char* variant_name = "custom_voice";
+      if (config->variant == tts::ModelVariant::kCustomVoice) {
+        greedy_live.speaker = "vivian";
+        expected = kCustomVoiceCodes;
+        variant_name = "custom_voice";
+      } else if (config->variant == tts::ModelVariant::kVoiceDesign) {
+        greedy_live.instruct =
+            "A warm adult voice with clear diction and calm confidence.";
+        expected = kVoiceDesignCodes;
+        variant_name = "voice_design";
+      } else {
+        assert(config->variant == tts::ModelVariant::kBase);
+        greedy_live.speaker_embedding_only = true;
+        const std::filesystem::path fixture_wav =
+            std::filesystem::path(GUFO_QWEN3_TTS_SPEECH_FIXTURES) /
+            "clear-english-voice.wav";
+        std::ifstream wav_in(fixture_wav, std::ios::binary);
+        std::vector<char> wav_bytes((std::istreambuf_iterator<char>(wav_in)),
+                                    {});
+        assert(!wav_bytes.empty());
+        assert(tts::DecodeWav(std::as_bytes(std::span(wav_bytes)),
+                              &greedy_live.reference_audio, &error));
+        expected = kBaseXvectorCodes;
+        variant_name = "base_xvector";
+      }
+      const std::size_t expected_frames = expected.size() / 16;
+      greedy_live.max_new_tokens = expected_frames;
+      greedy_live.next_text = feed({{"Yes", std::chrono::milliseconds(0)},
+                                    {".", std::chrono::milliseconds(0)}});
+      tts::SynthesisResult greedy_result;
+      assert(runtime->Generate(greedy_live, {}, &greedy_result, &error));
+      assert(greedy_result.codes.size() == expected.size());
+      std::size_t semantic_matches = 0;
+      std::size_t total_matches = 0;
+      for (std::size_t idx = 0; idx < expected.size(); ++idx) {
+        if (static_cast<std::uint32_t>(greedy_result.codes[idx]) ==
+            expected[idx]) {
+          ++total_matches;
+          if (idx % 16 == 0) {
+            ++semantic_matches;
+          }
+        }
+      }
+      std::cout << "live_upstream_greedy variant=" << variant_name
+                << " semantic=" << semantic_matches << '/' << expected_frames
+                << " total=" << total_matches << '/' << expected.size()
+                << std::endl;
+      assert(semantic_matches == expected_frames);
+      assert(total_matches >= expected.size() / 10);
+    }
+
     // Stall after two words for 1.5 s beside a regular request.
     std::vector<Piece> stalled{words.begin(), words.begin() + 2};
     for (auto it = words.begin() + 2; it != words.end(); ++it)
