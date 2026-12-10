@@ -102,7 +102,7 @@ public:
   explicit ImageService(std::shared_ptr<ext::ImageRunner> runner,
                         std::string model_id = "Qwen-Image-2.1",
                         std::vector<std::string> model_aliases = {},
-                        ImageLoraOptions loras = {});
+                        ImageLoraOptions loras = {}, int steps_default = 0);
   ~ImageService();
   const std::string& model_id() const { return model_id_; }
   /// True for the primary ID or a configured alias (#957).
@@ -120,6 +120,8 @@ public:
   /// Capability and provider validation; throws `std::invalid_argument`.
   void Validate(const Request& request) const;
   const ImageLoraOptions& loras() const { return loras_; }
+  /// Steps for requests that omit them; zero keeps the checkpoint default.
+  int steps_default() const { return steps_default_; }
   /// Parallel to `loras().files`.
   std::vector<ImageLoraListing> LoraListings() const;
   bool HasLora(std::string_view name) const;
@@ -136,6 +138,7 @@ private:
   std::string model_id_;
   std::vector<std::string> model_aliases_;
   ImageLoraOptions loras_;
+  int steps_default_{0};
   std::map<std::string, ext::ImageLoraInfo, std::less<>> lora_info_;
   std::shared_ptr<ext::ImageRunner> model_;
   std::optional<ext::ImageCapabilities> capabilities_;

@@ -141,6 +141,7 @@ server::ImageServeConfig ImageOf(const GufoCliServeImage& options) {
          std::span(options.lora_defaults, options.lora_default_count))
       image.loras.defaults.push_back({Native(lora.name), lora.scale});
   }
+  Set(options.steps_default, &image.steps_default);
   return image;
 }
 

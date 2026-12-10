@@ -281,6 +281,7 @@ typedef struct GufoCliServeImage {
   size_t lora_count;
   const GufoCliServeLoraDefault* lora_defaults;
   size_t lora_default_count;
+  GufoCliUnsigned steps_default;
 } GufoCliServeImage;
 
 /* `gufo serve tts` (`tts`) or `asr`. `voices` are in command-line order;

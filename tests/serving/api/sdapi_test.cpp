@@ -38,7 +38,7 @@ server::ImageService Service(
                                            .transparent_background = true,
                                            .guidance = true,
                                            .image_to_image = true},
-    server::ImageLoraOptions loras = {}) {
+    server::ImageLoraOptions loras = {}, int steps_default = 0) {
   return server::ImageService(
       std::make_shared<server::CallbackImageRunner>(
           [&recorder](const ext::ImageRequest& request,
@@ -58,7 +58,7 @@ server::ImageService Service(
                             : std::nullopt}};
           },
           capabilities),
-      "Qwen-Image-2.1", {"qwen-image"}, std::move(loras));
+      "Qwen-Image-2.1", {"qwen-image"}, std::move(loras), steps_default);
 }
 
 server::HttpRequest Request(std::string method, std::string path,
@@ -246,6 +246,17 @@ void TestImg2Img() {
   Require(info.find("denoising_strength")->as_double() == 0.5 &&
               info.find("steps")->is_null(),
           "img2img info");
+  // --steps-default is forwarded and reported below full strength.
+  Recorder tuned_recorder;
+  auto tuned = Service(tuned_recorder,
+                       {.guidance = true, .image_to_image = true}, {}, 20);
+  response = Post(tuned, "img2img",
+                  R"({"prompt":"p","init_images":[")" + init +
+                      R"("],"denoising_strength":0.5})");
+  Require(response.status == 200 && tuned_recorder.seen.back().steps == 20,
+          response.body);
+  info = json::parse(Body(response).member_str("info"));
+  Require(info.find("steps")->as_double() == 20, "default steps in info");
 
   // Omitted or negative strength is sd.cpp's and A1111's 0.75; values
   // clamp into range.
