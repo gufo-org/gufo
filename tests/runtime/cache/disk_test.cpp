@@ -1137,11 +1137,19 @@ void RetireKeepsInheritedPayload() {
   };
   publish(7, true);
   publish(8, false);
+  const auto seven = store.Describe({7});
+  const auto eight = store.Describe({8});
   assert(store.TryRetire({7}, 0) == DiskRetireResult::kRetired);
+  assert(eight->TryRecordUse({42, 0, {}}));  // Retirement shifted its position.
+  assert(store.UseHistory({8}).last_used == 42);
+  assert(!seven->TryRecordUse({43, 0, {}}));
   assert(fs::exists(chunk_path) && fs::exists(private_path(8)));
   assert(!fs::exists(private_path(7)));
   assert(store.TryRetire({8}, 0) == DiskRetireResult::kRetired);
   assert(!fs::exists(chunk_path) && !fs::exists(private_path(8)));
+  publish(7, true);
+  assert(!seven->TryRecordUse({44, 0, {}}));  // Same ID, new publication.
+  assert(store.TryRetire({7}, 0) == DiskRetireResult::kRetired);
   store.CheckClaimsForTesting();
   assert(store.Stats().managed_bytes == 0);
 }

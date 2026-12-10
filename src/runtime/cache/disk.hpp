@@ -230,6 +230,7 @@ private:
   std::uint64_t epoch_{};
 };
 class DiskStore;
+struct DiskUseHistory;
 // Admitted immutable metadata without a dependency pin or any RAM payload.
 // Store and ledger outlive descriptions and candidates. Epochs prevent an old
 // description from acquiring a replacement publication with the same ID.
@@ -246,6 +247,8 @@ public:
   // Quarantine survives physical retirement; ordinary eviction does not poison
   // a coherent RAM copy bound to this publication. Safe on worker threads.
   [[nodiscard]] bool Quarantined() const;
+  // Records use only while this publication remains available.
+  [[nodiscard]] bool TryRecordUse(const DiskUseHistory&) const;
 
 private:
   friend class DiskStore;
@@ -255,6 +258,7 @@ private:
   std::shared_ptr<const DiskManifest> manifest_;
   std::shared_ptr<detail::DiskAvailability> availability_;
   DiskStore* store_{};
+  std::size_t entry_index_{};
   std::uint64_t epoch_{};
   std::uint64_t token_count_{};
 };
@@ -440,6 +444,9 @@ public:
 #endif
 
 private:
+  friend class DiskDescription;
+  bool TryRecordUseAt(CheckpointId, const DiskUseHistory&,
+                      const DiskDescription*);
   struct Impl;
   std::unique_ptr<Impl> impl_;
 };
