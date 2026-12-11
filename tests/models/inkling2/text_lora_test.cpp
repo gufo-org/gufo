@@ -840,6 +840,23 @@ int main(int argc, char** argv) try {
   }
   auto engine = Engine::Create(target, 512, &why);
   Check(bool(engine), why);
+  const auto undeclared = dir / "attn-k.gguf";
+  const test_fixture::FactorFixture key_factors[] = {
+      {"blk.0.attn_k.weight.lora_a", {4, 1}},
+      {"blk.0.attn_k.weight.lora_b", {1, 4}}};
+  test_fixture::WriteTextLora(
+      undeclared, test_fixture::TextLoraMetadata("inkling2_loop"), key_factors);
+  try {
+    (void)engine->RegisterLora(undeclared.string());
+    throw std::runtime_error("registered an undeclared attention input");
+  } catch (const std::invalid_argument& error) {
+    Check(
+        std::string_view(error.what())
+            .ends_with(
+                "blk.0.attn_k.weight has no declared site (this model accepts "
+                "factors only for attn_output, ffn_down_exps and token_embd)"),
+        error.what());
+  }
   std::array files{Open(*engine, a, 1.0F), Open(*engine, b, -0.5F)};
   auto embed = Open(*engine, e, 2);
   Oracle(*engine, files);

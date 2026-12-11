@@ -2923,21 +2923,9 @@ ext::TextLoraRegistration Engine::RegisterLora(const std::string& path) {
   }
   sites.push_back({"token_embd.weight", kEmbeddingSite,
                    lora::TextLayout::Embedding, c.n_vocab, c.n_embd});
-  try {
-    return ::gufo::hip::RegisterDeviceLora(
-        impl_->lora_model, path,
-        reader_->GetMetadataString("general.architecture").value_or(""), sites);
-  } catch (const std::invalid_argument& e) {
-    // Published adapters usually also target the attention inputs; name what
-    // this model accepts instead of only the first unmatched tensor.
-    if (std::string_view(e.what()).find("has no declared site") ==
-        std::string_view::npos)
-      throw;
-    throw std::invalid_argument(
-        std::string(e.what()) +
-        " (Inkling 2 Mini accepts factors only for token_embd, attn_output "
-        "and ffn_down_exps)");
-  }
+  return ::gufo::hip::RegisterDeviceLora(
+      impl_->lora_model, path,
+      reader_->GetMetadataString("general.architecture").value_or(""), sites);
 }
 
 const ::gufo::hip::DeviceLoraModel& Engine::lora_model() const {
