@@ -653,6 +653,8 @@ void CheckCancelledPrefill(const Model& model,
 struct LayerState {
   std::vector<float> x, y;
 };
+// The site's input as its projection read it and its FP32 projection, at the
+// next layer's boundary.
 LayerState Capture(const Model& model, const Site& site, Selection selection,
                    std::span<const Token> tokens, bool half) {
   Executor executor(model, 2048);
@@ -667,19 +669,19 @@ LayerState Capture(const Model& model, const Site& site, Selection selection,
       return result;
     };
     if (half) {
+      // The FP16 SwiGLU output, or the FP16 mixer output in the scratch.
       std::vector<__half> encoded(tokens.size() * site.inputs);
-      HIP_CHECK(hipMemcpy(encoded.data(), arena.d_ffn_up,
-                          encoded.size() * sizeof(__half),
-                          hipMemcpyDeviceToHost));
+      HIP_CHECK(hipMemcpy(
+          encoded.data(), site.down ? arena.d_ffn_up : arena.d_scratch_bf16,
+          encoded.size() * sizeof(__half), hipMemcpyDeviceToHost));
       for (auto h : encoded)
         result.x.push_back(__half2float(h));
-      result.y = copy(arena.d_hidden, site.outputs);
     } else {
       result.x =
           copy(site.down ? arena.d_ffn_act : arena.d_ssm_out, site.inputs);
-      result.y =
-          copy(site.down ? arena.d_ffn_out : arena.d_attn_out, site.outputs);
     }
+    result.y =
+        copy(site.down ? arena.d_ffn_out : arena.d_attn_out, site.outputs);
   });
   (void)executor.ForwardPromptBatch(tokens);
   return result;
@@ -697,19 +699,39 @@ void CheckPrefill(const Model& model, const std::vector<Site>& sites,
     });
     std::array one{
         Fixture(model, std::span(&site, 1), dir / "one.gguf", 1323, 1)};
+    // A stock half pass adds the projection into the residual in one GEMM.
+    // The half baseline installs the site at scale zero, which keeps the
+    // FP32 projection apart.
+    auto zero = std::make_shared<ext::TextLoraSelection>(*Select(one));
+    for (auto& term : *zero) {
+      term.scale = 0;
+      std::ranges::fill(term.multipliers, 0.0F);
+    }
     for (const auto rows : {64U, 1025U}) {
       const bool half = low_bit && rows >= 1024;
-      if (rows >= 1024 && (!half || !site.down))
+      if (rows >= 1024 && !half)
         continue;
       auto prompt = std::span(tokens).first(rows);
-      auto base = Capture(model, site, nullptr, prompt, half);
+      auto base = Capture(model, site, half ? zero : nullptr, prompt, half);
       auto sum = Capture(model, site, Select(one), prompt, half);
       Require(!sum.x.empty() && !base.y.empty(),
               "prefill checkpoint did not fire");
-      const double ratio = ErrorRatio(site, one, sum.x, base.y, sum.y);
-      auto control = ErrorRatio(site, one, sum.x, base.y, base.y);
+      // The FFN norm then reuses the scratch's first rows x hidden halves;
+      // the mixer rows past them, the last tile's included, still hold the
+      // input their projection read.
+      const std::size_t first =
+          half && !site.down
+              ? (rows * site.outputs + site.inputs - 1) / site.inputs
+              : 0;
+      Require(first < rows, "no prefill rows to check");
+      const auto x = std::span(sum.x).subspan(first * site.inputs);
+      const auto y = std::span(base.y).subspan(first * site.outputs);
+      const auto actual = std::span(sum.y).subspan(first * site.outputs);
+      const double ratio = ErrorRatio(site, one, x, y, actual);
+      auto control = ErrorRatio(site, one, x, y, y);
       std::cout << "prefill " << site.name << " rows=" << rows
-                << " worst=" << ratio << " omitted update=" << control << '\n';
+                << " checked from row " << first << " worst=" << ratio
+                << " omitted update=" << control << '\n';
       Require(ratio <= 1 && control > 1, "prefill projection mismatch");
     }
   }
