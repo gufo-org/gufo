@@ -335,7 +335,7 @@ if (TARGET gufo_qwen4_35b_a3b_hip)
     "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen4_35b_a3b"
     "QWEN4EXP_TEST_MODEL_ENV=\"QWEN4_35B_A3B\"")
   target_link_libraries(qwen4_35b_a3b_text_lora_test PRIVATE
-    gufo_qwen4_35b_a3b_hip qwen4exp_test_hip)
+    gufo_qwen_qwen4exp_reference gufo_qwen4_35b_a3b_hip qwen4exp_test_hip)
   add_test(NAME qwen4_35b_a3b.text_lora COMMAND qwen4_35b_a3b_text_lora_test)
   set_tests_properties(qwen4_35b_a3b.text_lora PROPERTIES
     LABELS "qwen4_35b_a3b;qwen4exp;hip;gpu;gfx1151;external-model"
