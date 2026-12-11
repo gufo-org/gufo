@@ -65,6 +65,91 @@ void TestAttentionScaleFollowsHeadDim() {
   }
 }
 
+void TestAcceleratedShapeTable() {
+  using gufo::hip::detail::AcceleratedAttentionShape;
+  using gufo::hip::detail::AttentionSupportParams;
+  using gufo::hip::detail::IsAcceleratedAttentionShape;
+  using gufo::hip::detail::IsTiledAttentionSupported;
+  using gufo::hip::detail::kAcceleratedAttentionShapes;
+
+  // The table holds exactly one triple, and it is the accelerated geometry.
+  Check(kAcceleratedAttentionShapes.size() == 1,
+        "exactly one accelerated shape is seeded");
+  constexpr AcceleratedAttentionShape kSeeded{24, 4, 256};
+  Check(
+      kAcceleratedAttentionShapes[0].num_heads == kSeeded.num_heads &&
+          kAcceleratedAttentionShapes[0].num_kv_heads == kSeeded.num_kv_heads &&
+          kAcceleratedAttentionShapes[0].head_dim == kSeeded.head_dim,
+      "the seeded row is 24 query heads, 4 KV heads, head_dim 256");
+
+  Check(IsAcceleratedAttentionShape(24, 4, 256),
+        "the seeded geometry is a table member");
+  Check(!IsAcceleratedAttentionShape(24, 4, 128),
+        "another head dimension is not a table member");
+  Check(!IsAcceleratedAttentionShape(24, 8, 256),
+        "another KV-head count is not a table member");
+  Check(!IsAcceleratedAttentionShape(32, 4, 256),
+        "another query-head count is not a table member");
+  Check(!IsAcceleratedAttentionShape(32, 8, 128),
+        "the 32/8/128 geometry is not a table member");
+  Check(!IsAcceleratedAttentionShape(16, 8, 128),
+        "the 16/8/128 geometry is not a table member");
+  Check(!IsAcceleratedAttentionShape(0, 0, 0),
+        "a zero shape is not a table member");
+
+  // The table admits exactly what the inline conjunction admitted before it:
+  // through the production predicate, a shape is supported if and only if
+  // heads == 24 && kv_heads == 4 && head_dim == 256. Adding a row to the
+  // table reddens this test, which is the point.
+  for (const std::uint32_t num_heads : {0U, 16U, 24U, 32U, 64U}) {
+    for (const std::uint32_t num_kv_heads : {0U, 1U, 4U, 8U}) {
+      for (const std::uint32_t head_dim : {0U, 64U, 128U, 256U, 512U}) {
+        const AttentionSupportParams params{.batch_size = 1024,
+                                            .start_pos = 0,
+                                            .max_context = 4096,
+                                            .num_heads = num_heads,
+                                            .num_kv_heads = num_kv_heads,
+                                            .head_dim = head_dim,
+                                            .has_k_cache_f16 = true,
+                                            .has_v_cache_f16 = true};
+        const bool accelerated =
+            num_heads == 24 && num_kv_heads == 4 && head_dim == 256;
+        Check(IsTiledAttentionSupported(params) == accelerated,
+              "the predicate admits exactly the pre-table accelerated shape");
+      }
+    }
+  }
+
+  // Every row drives the support predicate; no other triple does.
+  for (const auto& shape : kAcceleratedAttentionShapes) {
+    const AttentionSupportParams params{.batch_size = 1024,
+                                        .start_pos = 0,
+                                        .max_context = 4096,
+                                        .num_heads = shape.num_heads,
+                                        .num_kv_heads = shape.num_kv_heads,
+                                        .head_dim = shape.head_dim,
+                                        .has_k_cache_f16 = true,
+                                        .has_v_cache_f16 = true};
+    Check(IsTiledAttentionSupported(params),
+          "every table row is supported by the predicate");
+  }
+  const AcceleratedAttentionShape kNonMembers[] = {
+      {24, 4, 128}, {24, 8, 256}, {16, 4, 256}, {0, 4, 256},
+      {32, 8, 128}, {16, 8, 128}, {32, 4, 256}, {24, 4, 512}};
+  for (const auto& shape : kNonMembers) {
+    const AttentionSupportParams params{.batch_size = 1024,
+                                        .start_pos = 0,
+                                        .max_context = 4096,
+                                        .num_heads = shape.num_heads,
+                                        .num_kv_heads = shape.num_kv_heads,
+                                        .head_dim = shape.head_dim,
+                                        .has_k_cache_f16 = true,
+                                        .has_v_cache_f16 = true};
+    Check(!IsTiledAttentionSupported(params),
+          "a triple outside the table is rejected");
+  }
+}
+
 void TestBackendSupportPredicates() {
   using gufo::hip::detail::AttentionSupportParams;
   using gufo::hip::detail::IsTiledAttentionSupported;
@@ -156,6 +241,7 @@ void TestDecodeSplitPolicy() {
 int main() {
   TestDispatchThresholdAndFallbackOrder();
   TestAttentionScaleFollowsHeadDim();
+  TestAcceleratedShapeTable();
   TestBackendSupportPredicates();
   TestDecodeSplitPolicy();
   Check(gufo::hip::detail::BatchedAttentionScoresFitLds(16128),
