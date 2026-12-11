@@ -55,8 +55,7 @@ void TestAttentionScaleFollowsHeadDim() {
   float previous{0.0F};
   for (const std::uint32_t head_dim : {16U, 32U, 64U, 128U, 256U, 512U}) {
     const float scale = AttentionScale(head_dim);
-    const double reference =
-        1.0 / std::sqrt(static_cast<double>(head_dim));
+    const double reference = 1.0 / std::sqrt(static_cast<double>(head_dim));
     const double tolerance = reference * 1e-7;
     Check(std::abs(static_cast<double>(scale) - reference) <= tolerance,
           "scale matches 1/sqrt(head_dim)");
