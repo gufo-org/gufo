@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <functional>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
@@ -2434,16 +2435,16 @@ struct Engine::Impl {
       std::memcpy(step_argmax, h_amax, static_cast<std::size_t>(n) * 4);
     if (!linear.empty() && step_sampled != nullptr)
       std::memcpy(step_sampled, h_ls_out, static_cast<std::size_t>(n) * 4);
-    for (int b = 0; b < n; ++b) {
-      if constexpr (Adapted) {
-        if (status[b] == UINT32_MAX) {
-          ::gufo::hip::ReportNonfiniteLora(failures ? &failures[b] : nullptr);
-          continue;
-        }
-      }
-      sess[b]->pos_ += 1;
-    }
+    // Advance every finite lane before a failed lane without a failure slot
+    // throws, so the outcome does not depend on lane order.
+    for (int b = 0; b < n; ++b)
+      if (!Adapted || status[b] != UINT32_MAX)
+        sess[b]->pos_ += 1;
     nb = 1;
+    if constexpr (Adapted)
+      for (int b = 0; b < n; ++b)
+        if (status[b] == UINT32_MAX)
+          ::gufo::hip::ReportNonfiniteLora(failures ? &failures[b] : nullptr);
   }
 
   /// One verification step: for each of `ng` distinct sessions, counts[g]
@@ -3185,12 +3186,22 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
       outs[i] = &sessions[i]->logits_;
     impl_->DecodeN(sessions.data(), tokens.data(), outs,
                    static_cast<int>(sessions.size()), nullptr, nullptr, {},
-                   nullptr, failures.data(), selection);
+                   nullptr, failures.empty() ? nullptr : failures.data(),
+                   selection);
     return;
   }
-  for (std::size_t i = 0; i < sessions.size(); ++i)
+  // Without failure slots, every finite lane still advances before the first
+  // nonfinite lane's failure is rethrown, as in the batched path.
+  std::exception_ptr first;
+  for (std::size_t i = 0; i < sessions.size(); ++i) {
+    std::exception_ptr lane;
     impl_->Decode(*sessions[i], tokens[i], &sessions[i]->logits_,
-                  failures.empty() ? nullptr : &failures[i]);
+                  failures.empty() ? &lane : &failures[i]);
+    if (lane && !first)
+      first = lane;
+  }
+  if (first)
+    std::rethrow_exception(first);
 }
 
 void Engine::DecodeBatchRows(std::span<Session* const> sessions,
