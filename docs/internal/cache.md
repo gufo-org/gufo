@@ -130,6 +130,7 @@ identical request samples identical output. A prompt whose own tokens already
 begin a frontier is never rewritten. Only frontiers that ran the prompt's text
 adapter selection count, live, retained or on disk: another selection's
 frontier neither rewrites the prompt nor keeps its tokens.
+An adapted prompt with image positions is never rewritten: its selection's input identity covers the whole prompt, so only a context independent of the tokenization can follow a rewrite.
 
 A **snapshot** is an immutable retained checkpoint. Reusing one means restoring
 it into a session, which costs a copy.
