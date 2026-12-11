@@ -6,9 +6,9 @@
 #include <span>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 #include <vector>
 
+#include "src/families/qwen/config/hadamard_metadata.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
@@ -51,10 +51,8 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
     if (enabled.shared_down)
       declare(rocm::Executor::kLoraSharedDown, layer.shexp_down);
   }
-  static constexpr std::string_view unsupported[] = {
-      "prism.hadamard.version", "prism.hadamard.gdn_v_grouped"};
   return hip::RegisterDeviceLora(*lora_model_, path, "qwen4exp", sites,
-                                 unsupported);
+                                 qwen::kHadamardMetadataKeys);
 }
 
 bool Session::InstallLora(
