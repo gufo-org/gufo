@@ -1152,6 +1152,9 @@ template<int NW, int NTILES, int MAX_I, bool kGroups = false>
 __global__ void __launch_bounds__(NW * 32)
     k_gemv_q6k(Q4kSet set, int K, const v4i* __restrict__ qa,
                const float* __restrict__ qs, int nrows) {
+  // -ffast-math reorders the sum differently in each instance, and a row must
+  // round alike in narrow and row-invariant launches.
+#pragma clang fp reassociate(off)
   const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int c16 = lane & 15, half = lane >> 4;
   int by = blockIdx.x, mi = 0;
