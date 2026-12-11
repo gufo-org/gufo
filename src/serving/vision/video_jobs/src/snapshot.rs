@@ -3,7 +3,7 @@
 //! provenance is still read).
 
 use crate::host::HostFailed;
-use gufo_json::{Number, Numbers, Object, Value, access, dump};
+use gufo_json::{Limits, Number, Numbers, Object, Value, access, dump, parse_value};
 use std::collections::TryReserveError;
 
 pub const SCHEMA: &str = "gufo.video-job.v2";
@@ -83,6 +83,46 @@ impl Snapshot {
             }
         }
         if frames.is_empty() { Ok(None) } else { object(frames).map(Some) }
+    }
+
+    /// The provider's `parameters.json` report with the job's keyframe
+    /// provenance added as its last member, `keyframes`, in `job.json`'s
+    /// shape. The member is spliced in before the closing brace, so the
+    /// provider's bytes stay as written. A job without keyframes, or a report
+    /// that is not a JSON object, keeps the report unchanged. A provider
+    /// member of that name gives way to the job's; the report is then
+    /// rewritten, keeping its numbers as written.
+    pub fn parameters_report(&self, report: Vec<u8>) -> Result<Vec<u8>, TryReserveError> {
+        let Some(keyframes) = self.keyframes()? else {
+            return Ok(report);
+        };
+        let Ok(Value::Object(mut members)) = parse_value(&report, Limits::NONE) else {
+            return Ok(report);
+        };
+        // The parser rejects duplicate keys: one removal takes the member.
+        if members.remove("keyframes").is_some() {
+            members.push("keyframes".to_owned(), keyframes)?;
+            let mut text = dump(&Value::Object(members), Numbers::AsParsed)?.into_bytes();
+            text.try_reserve(1)?;
+            text.push(b'\n');
+            return Ok(text);
+        }
+        // A parsed object's last byte other than whitespace is its brace.
+        let Some(brace) = report.iter().rposition(|&byte| byte == b'}') else {
+            return Ok(report);
+        };
+        let body = report[..brace].trim_ascii_end();
+        let separator: &[u8] = if members.is_empty() { b"\n" } else { b",\n" };
+        let member = dump(&keyframes, Numbers::Canonical)?;
+        let mut text = Vec::new();
+        text.try_reserve(report.len() + member.len() + 20)?;
+        text.extend_from_slice(body);
+        text.extend_from_slice(separator);
+        text.extend_from_slice(b"  \"keyframes\": ");
+        text.extend_from_slice(member.as_bytes());
+        text.push(b'\n');
+        text.extend_from_slice(&report[brace..]);
+        Ok(text)
     }
 
     /// `job.json`: one line of JSON.
