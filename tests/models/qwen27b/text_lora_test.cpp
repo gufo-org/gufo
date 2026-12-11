@@ -23,8 +23,8 @@
 #include "src/models/qwen/hip/dflash.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/runner.hpp"
-#include "tests/models/qwen/hip/support/device_buffer.hpp"
 #include "tests/support/dense_lora_oracle.hpp"
+#include "tests/support/hip_device_buffer.hpp"
 #include "tests/support/lora_nonfinite.hpp"
 #include "tests/support/temporary_directory.hpp"
 
