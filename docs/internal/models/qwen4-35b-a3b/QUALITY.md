@@ -1,5 +1,29 @@
 # Qwen4 35B-A3B quality
 
+## GGUF text LoRA with F16 factors, December 12, 2026
+
+The [factor storage rule](../../../cli.md#text-models) stores all 160 rockerBOO trial-217 tensors (rank 50, F32) as F16. In 19 tensors, 25 values round to zero. Resident factors take 34,816,000 bytes, down from 69,632,000 bytes with FP32 storage. The dense oracle compares against the original GGUF values and reaches 0.0191 / 0.0191 of tolerance. Removing its factor storage allowance raises the ratios to 16.48 / 16.49. SC117 P3 (F16) is stored bit for bit, and its routed oracle reads 0.1233 / 0.9953 / 0.0640 as before.
+
+Matched tokens, UD-Q4_K_XL with trial-217 at scale 1 against the FP32-factor parent. One fixed history: `docs/models/qwen3.8-flash-next.md` at `d3765fac` (SHA-256 `86a3becd…5cae6`), the first 512 tokens of its tokenization, of which the first 256 are prefilled with `Session::Sync` and the next 255 fed one at a time with `Session::Evaluate` (the 512th is only predicted); the full-vocabulary logits after each prefix of 256 to 511 tokens (256 rows) are compared in float64 between an AR session of each build. The probe that does this is a few lines on `Model::RegisterLora`, `Session::InstallLora`, `Sync`, `Evaluate` and `Logits` and is not in the tree; `gpu_probe` cannot load an adapter. Each build reproduced its own logits bit for bit. The control is the FP32-factor build at scale 1.000001. One history on one adapter; it bounds nothing beyond it.
+
+| Against FP32 factors at scale 1 | KL mean | KL median | KL p99 | KL max | Top-1 agree | Same top-20 set | Max \|Δ logit\| |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| F16 storage, scale 1 | 0.0022 | 0.000197 | 0.0233 | 0.0648 | 252/256 | 82/256 | 2.6 |
+| FP32 factors, scale 1.000001 | 0.00253 | 0.000243 | 0.0285 | 0.0653 | 252/256 | 78/256 | 2.98 |
+| Stock (no adapter) | 0.0254 | 0.00353 | 0.245 | 0.294 | 242/256 | 8/256 | 5.4 |
+
+On this history, storage changed four top tokens, as did the scale control. The mean, median, p99 and maximum KL were all lower than the control’s.
+
+**Qwen4 OS-Software Heretic, rank 200.** The same 256 matched positions on UD-Q4_K_XL, with only the reader limit and original kernel’s shared rank capacity raised to 512 in both scratch builds. The old rule kept 65 of 80 tensors in FP32, including at least one factor of every pair. The new rule stores all 80 in F16. This isolates storage from the later split decode and tiled prefill changes.
+
+| Against the old rule at scale 1 | KL mean | KL median | KL p99 | KL max | Top-1 agree | Same top-20 set | Max \|Δ logit\| |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Relative cutoff, scale 1 | 0.000998 | 0.000166 | 0.0094 | 0.025 | 253/256 | 117/256 | 2.4 |
+| Old rule, scale 1.000001 | 0.00108 | 0.000164 | 0.00921 | 0.0505 | 252/256 | 125/256 | 2.06 |
+| Stock (no adapter) | 0.0118 | 0.00242 | 0.101 | 0.238 | 248/256 | 17/256 | 4.45 |
+
+Mean KL was slightly below the scale control. The p99 was slightly higher, and the maximum about half the control’s. Stock differed from the old rule by about 12 times as much in mean KL. These results cover one history.
+
 ## GGUF text LoRA, December 10, 2026
 
 On gfx1151 at upstream base `e771d31e`, which includes #1863 (`ab947200`), every prefill piece, however short, keeps the BF16 residual and, with Q8_0 experts, the paired expert route. The routed oracle's three-row prefill took the WMMA route on all 40 generated and all 26 SC117 routed layers of both files. On UD-Q8_K_XL that moved it from the tiled Q8_0 route (`AddIndexed`, F32 rows) to the paired Q8_0 route (`AddIndexedFp16`, F16 rows, one rounding per term); the worst F16 error over all routes was unchanged. Omitting the indexed update after the fused gate/up and down launch still failed layer 0 on both files.

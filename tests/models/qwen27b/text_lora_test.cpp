@@ -60,9 +60,9 @@ std::vector<Site> Sites(const Model& model) {
         {prefix + (recurrent ? "ssm_out.weight" : "attn_output.weight"), i,
          static_cast<std::uint32_t>(recurrent ? c.ssm_inner_size
                                               : c.AttentionSize()),
-         c.hidden_size, recurrent, false});
+         c.hidden_size, recurrent, false, 2 * i});
     sites.push_back({prefix + "ffn_down.weight", i, c.intermediate_size,
-                     c.hidden_size, false, true});
+                     c.hidden_size, false, true, 2 * i + 1});
   }
   return sites;
 }

@@ -814,7 +814,7 @@ int main(int argc, char** argv) try {
   std::shared_ptr<const core::GgufReader> target =
       core::GgufReader::OpenFile(model, &why, open);
   Check(bool(target), why);
-  const auto bad = dir / "unaligned.gguf";
+  const auto bad = dir / "unsupported-width.gguf";
   auto meta = test_fixture::TextLoraMetadata("test");
   meta.AddMetadataFloat32("adapter.lora.alpha", 1.0F);
   const test_fixture::FactorFixture factors[] = {{"a.weight.lora_a", {4, 1}},
@@ -825,15 +825,14 @@ int main(int argc, char** argv) try {
   std::array<lora::TextSite, 2> bad_sites{
       {{"a.weight", 0, lora::TextLayout::Dense, 4, 3},
        {"b.weight", 1, lora::TextLayout::Dense, 4, 4}}};
-  for (const auto width : {4ULL, 5ULL, 1ULL << 32}) {
+  for (const auto width : {5ULL, 1ULL << 32}) {
     bad_sites[0].inputs = width;
     try {
       (void)hip::RegisterDeviceLora(hip::DeviceLoraModel{}, bad.string(),
                                     "test", bad_sites);
       throw std::runtime_error("unsupported factor shape accepted");
     } catch (const std::invalid_argument& e) {
-      Check(std::string_view(e.what()).find(width == 4 ? "packed A"
-                                                       : "factor dimensions") !=
+      Check(std::string_view(e.what()).find("factor dimensions") !=
                 std::string_view::npos,
             e.what());
     }

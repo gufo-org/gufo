@@ -138,7 +138,8 @@ RequestLora::RequestLora(LoraSnapshot selection,
     return;
   auto hash = [&](std::span<const std::uint8_t> original) {
     crypto::Sha256Hasher hasher;
-    constexpr std::string_view tag = "gufo-text-lora-fp32-v1";
+    // Names the adapted numerics: F16 device factors.
+    constexpr std::string_view tag = "gufo-text-lora-f16-v1";
     hasher.Update(
         {reinterpret_cast<const std::uint8_t*>(tag.data()), tag.size()});
     std::array<std::uint8_t, 8> length{};

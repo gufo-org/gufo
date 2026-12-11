@@ -25,6 +25,7 @@
 #include <tuple>
 #include <utility>
 
+#include "src/platform/crypto/sha256.hpp"
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/cache/prefix_index.hpp"
 #include "src/runtime/cache/retention.hpp"
@@ -8198,6 +8199,28 @@ void SharedStateReserveCreditsContinuedFrontier() {
   assert(ledger.ChargedBytes() == 0);
   ledger.SetPromiseCap(0);
 }
+// The adapted cache identity names the factor numerics, so records an
+// FP32-factor build wrote never match an F16-factor selection. Stock keeps no
+// selection identity.
+void AdaptedIdentityNamesFactorNumerics() {
+  auto snapshot = std::make_shared<ResolvedLora>();
+  snapshot->terms = std::make_shared<ext::TextLoraSelection>();
+  snapshot->identity = {1, 2, 3};
+  const auto keyed = [&](std::string_view tag) {
+    crypto::Sha256Hasher hasher;
+    hasher.Update(
+        {reinterpret_cast<const std::uint8_t*>(tag.data()), tag.size()});
+    hasher.Update(std::array<std::uint8_t, 8>{});
+    hasher.Update(snapshot->identity);
+    const auto digest = hasher.Finish();
+    return std::vector<std::uint8_t>(digest.begin(), digest.end());
+  };
+  const RequestLora adapted(snapshot, nullptr), stock;
+  assert(adapted.Selection() == keyed("gufo-text-lora-f16-v1"));
+  assert(adapted.Selection() != keyed("gufo-text-lora-fp32-v1"));
+  assert(stock.Selection().empty() && stock.Inputs(nullptr) == nullptr);
+}
+
 // An adapted conversation continuing its idle live frontier over half of the
 // shared state cap gets the same credit and pin as a stock one (#1673), from
 // its own selection's tree. Stock, also with inputs that carry the
@@ -8415,4 +8438,5 @@ int main() {
   RamCacheOffRefusesCapturesWithinTheDiskStep();
   SharedStateReserveCreditsContinuedFrontier();
   SharedStateReserveCreditsAdaptedFrontier();
+  AdaptedIdentityNamesFactorNumerics();
 }

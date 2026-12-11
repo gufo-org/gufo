@@ -10,8 +10,9 @@
 #include "src/runtime/lora/text_adapter.hpp"
 
 namespace gufo::hip {
+// A pair's factors, each 16-byte aligned (see RegisterDeviceLora).
 struct DeviceLoraFactor {
-  const float *a, *b;
+  LowRankFactor a, b;
   std::uint32_t site, inputs, outputs, rank;
 };
 
@@ -22,7 +23,7 @@ struct DeviceLoraAdapter final : ext::TextLoraHandle {
   ~DeviceLoraAdapter() override;
   std::shared_ptr<const void> model;
   std::string fingerprint;
-  float* storage{};
+  void* storage{};
   std::size_t bytes{};
   std::vector<DeviceLoraFactor> pairs;
 };
@@ -31,6 +32,13 @@ ext::TextLoraRegistration RegisterDeviceLora(
     const DeviceLoraModel& model, const std::string& path,
     std::string_view architecture, std::span<const lora::TextSite> sites,
     std::span<const std::string_view> unsupported_metadata = {});
+// The second half of RegisterDeviceLora, for an adapter already read against
+// sites that passed its dimension checks: the admission check and the upload.
+// Beyond bookkeeping it allocates no host memory; half tensors are converted
+// in place in `parsed`, which is consumed.
+ext::TextLoraRegistration UploadDeviceLora(
+    const DeviceLoraModel& model, const std::string& path,
+    std::span<const lora::TextSite> sites, lora::TextAdapter parsed);
 
 // A direct caller may omit the row outcome and receive the error as an
 // exception.

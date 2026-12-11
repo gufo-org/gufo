@@ -1,5 +1,6 @@
 #pragma once
 
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
 #include <cstddef>
@@ -9,19 +10,27 @@ namespace gufo::hip {
 /// Largest rank `LaunchLowRankAdd` accepts.
 inline constexpr std::uint32_t kLowRankMaxRank = 64;
 
+/// One factor tensor in device memory, as IEEE half or float32; exactly one
+/// pointer is set. The kernels widen half values to float32.
+struct LowRankFactor {
+  const __half* half{};
+  const float* single{};
+};
+
 /// Adds a LoRA update beside a projection, for `rows` contiguous rows:
 /// y[row][o] += multiplier * sum_k b[o][k] * (sum_i a[k][i] * x[row][i]),
-/// with `a` as [rank][in] and `b` as [out][rank]. Each row is reduced in a
-/// fixed order that does not depend on `rows`, without atomics, so a row's
-/// result is bit-identical whatever the batch. Requires `in` to be a multiple
-/// of 4, 16-byte aligned `x` rows and `a` rows, and 1 <= rank <= 64.
-void LaunchLowRankAdd(const float* x, const float* a, const float* b,
+/// with `a` as [rank][in] and `b` as [out][rank], in float32 arithmetic.
+/// Each row is reduced in a fixed order that does not depend on `rows`,
+/// without atomics, so a row's result is bit-identical whatever the batch.
+/// Requires `in` to be a multiple of 4, 16-byte aligned `x` rows, `a` rows
+/// aligned to 16 bytes as float32 or 8 bytes as half, and 1 <= rank <= 64.
+void LaunchLowRankAdd(const float* x, LowRankFactor a, LowRankFactor b,
                       float multiplier, float* y, std::uint32_t rows,
                       std::uint32_t in, std::uint32_t out, std::uint32_t rank,
                       hipStream_t stream);
 
 /// `LaunchLowRankAdd` reading IEEE half inputs `x` (rows 8-byte aligned).
-void LaunchLowRankAddFp16(const void* x, const float* a, const float* b,
+void LaunchLowRankAddFp16(const void* x, LowRankFactor a, LowRankFactor b,
                           float multiplier, float* y, std::uint32_t rows,
                           std::uint32_t in, std::uint32_t out,
                           std::uint32_t rank, hipStream_t stream);
@@ -36,7 +45,7 @@ struct LowRankRoutes {
   const float* weights;
   const int* compact_to_pair;
 };
-void LaunchIndexedLowRankAdd(const float* x, const float* a, const float* b,
+void LaunchIndexedLowRankAdd(const float* x, LowRankFactor a, LowRankFactor b,
                              float multiplier, float* y, std::uint32_t rows,
                              std::uint32_t in, std::uint32_t out,
                              std::uint32_t rank, LowRankRoutes routes,
@@ -45,15 +54,15 @@ void LaunchIndexedLowRankAdd(const float* x, const float* a, const float* b,
 /// each output is widened, updated in float32 and rounded back. Like the
 /// float32 adds, a plan launches it once per selected term, so each term
 /// rounds the row.
-void LaunchIndexedLowRankAddFp16(const void* x, const float* a, const float* b,
-                                 float multiplier, void* y, std::uint32_t rows,
-                                 std::uint32_t in, std::uint32_t out,
-                                 std::uint32_t rank, LowRankRoutes routes,
-                                 hipStream_t stream);
+void LaunchIndexedLowRankAddFp16(const void* x, LowRankFactor a,
+                                 LowRankFactor b, float multiplier, void* y,
+                                 std::uint32_t rows, std::uint32_t in,
+                                 std::uint32_t out, std::uint32_t rank,
+                                 LowRankRoutes routes, hipStream_t stream);
 
 /// Adds B times the selected vocabulary row of A to each unnormalized
 /// embedding.
-void LaunchEmbeddingLowRankAdd(const int* ids, const float* a, const float* b,
+void LaunchEmbeddingLowRankAdd(const int* ids, LowRankFactor a, LowRankFactor b,
                                float multiplier, float* y, std::uint32_t rows,
                                std::uint32_t out, std::uint32_t rank,
                                hipStream_t stream);
