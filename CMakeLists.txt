@@ -2343,6 +2343,11 @@ endfunction()
       LABELS "gpu;hip;rdna35"
       ENVIRONMENT "HSA_USERPTR_FOR_PAGED_MEM=0")
 
+    add_executable(low_rank_test tests/runtime/hip/low_rank_test.cpp)
+    target_link_libraries(low_rank_test PRIVATE gufo_core)
+    add_test(NAME low_rank_test COMMAND low_rank_test)
+    set_tests_properties(low_rank_test PROPERTIES LABELS "hip;gpu;rdna35")
+
     add_executable(hip_weight_upload_test tests/runtime/hip/hip_weight_upload_test.cpp)
     target_link_libraries(hip_weight_upload_test PRIVATE gufo_core)
     add_test(NAME hip_weight_upload_test COMMAND hip_weight_upload_test)
