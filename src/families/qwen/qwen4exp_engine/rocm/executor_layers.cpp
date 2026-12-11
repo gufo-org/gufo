@@ -1187,8 +1187,10 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       AssignError(error_msg, "SSM output F16 GEMM failed");
       return false;
     }
-    if (lora)
+    if (lora) {
       pass_lora_->AddFp16(*lora, out_half, out, n_tokens, stream_);
+      ++lora_half_adds_;
+    }
     return true;
   }
   if (tiled && !lora) {
@@ -1638,9 +1640,11 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
       AssignError(error_msg, "shared expert F16 GEMM failed");
       return false;
     }
-    if (lora)
+    if (lora) {
       pass_lora_->AddFp16(*lora, s_.shexp_half, s_.shexp_out, n_tokens,
                           stream_);
+      ++lora_half_adds_;
+    }
     return true;
   }
   if (!Dense(l.shexp_down, s_.shexp_up, s_.shexp_out, n_tokens, error_msg))

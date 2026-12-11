@@ -1097,6 +1097,9 @@ private:
   /// scalar pass's MTP catch-up and draft passes inside a layer yield;
   /// LoraAt never applies it to the draft block (Layer::kMtp).
   mutable const hip::DeviceLoraPlan* pass_lora_{nullptr};
+  /// Adapted updates that read F16 projection rows (AddFp16), counted on
+  /// the host so GPU tests can report the route; passes run one at a time.
+  mutable std::uint32_t lora_half_adds_{0};
   /// Sets pass_lora_ for one target pass and restores the plan of a pass it
   /// runs inside (a decode in a layer hook).
   struct PassLora {

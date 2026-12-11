@@ -134,6 +134,10 @@ struct ExecutorTestAccess {
   static void SetPlan(Session& s, std::unique_ptr<hip::DeviceLoraPlan> plan) {
     s.lora_ = std::move(plan);
   }
+  // Adapted updates so far that read F16 projection rows.
+  static std::uint32_t LoraHalfAdds(const Executor& exec) {
+    return exec.lora_half_adds_;
+  }
   // The pass plan is the first lane's: its check flags every row.
   static void SetLogitCheck(Session& s, decltype(&hip::CheckLoraLogits) check) {
     s.lora_->check_logits = check;
@@ -346,6 +350,7 @@ void CheckHookInputs(const std::string& path) {
   Require(bool(m), error);
   const auto& c = m->config();
   const auto& weights = q::LoraTestAccess::Weights(*m);
+  const auto& exec = q::LoraTestAccess::Executor(*m);
   capture.hidden = c.hidden_size;
   struct Probe {
     std::uint32_t layer;
@@ -422,7 +427,10 @@ void CheckHookInputs(const std::string& path) {
           {{da.data(), db.data(), site, static_cast<std::uint32_t>(w.cols),
             c.hidden_size, kRank},
            kMultiplier});
+      const auto half_adds = q::rocm::ExecutorTestAccess::LoraHalfAdds(exec);
       const auto adapted = run(rows, probe.slot, std::move(plan));
+      const bool half_route =
+          q::rocm::ExecutorTestAccess::LoraHalfAdds(exec) != half_adds;
       double error_sq = 0, expected_sq = 0;
       for (std::size_t r = 0; r < rows; ++r)
         for (std::uint32_t o = 0; o < c.hidden_size; ++o) {
@@ -430,7 +438,7 @@ void CheckHookInputs(const std::string& path) {
           double expected = 0;
           for (std::uint32_t k = 0; k < kRank; ++k)
             if (target[k] == o)
-              expected =
+              expected +=
                   kMultiplier *
                   static_cast<double>(stock[r * c.hidden_size + source[k]]);
           const double delta = static_cast<double>(adapted[i]) - stock[i];
@@ -441,8 +449,9 @@ void CheckHookInputs(const std::string& path) {
       Require(std::isfinite(relative) && expected_sq > 0,
               probe.kind + " uninformative hook probe");
       std::cout << "hook " << probe.kind << " layer " << probe.layer << " type "
-                << static_cast<int>(w.type) << " rows " << rows
-                << " relative error " << relative << "\n";
+                << static_cast<int>(w.type) << " rows " << rows << " route "
+                << (half_route ? "F16" : "F32") << " relative error "
+                << relative << "\n";
       worst = std::max(worst, relative);
       Require(relative < 0.05, "hook of " + probe.kind + " at layer " +
                                    std::to_string(probe.layer) + " (" +
