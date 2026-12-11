@@ -14,7 +14,9 @@
 // AR, packed and wide verification, lane failure, forced failure cleanup,
 // a peer decoding inside an adapted prompt pass, stock graph warm-up after
 // adapted work, a checkpoint after a selection change, prefill chunk
-// invariance and the refusal of a Hadamard-marked adapter. The DFlash2 pass
+// invariance and the refusal of a Hadamard-marked adapter. A model loaded
+// with capturing stages checks that each hook reads its projection's input
+// rows on every route (1, 40 and 1,025-row passes). The DFlash2 pass
 // checks adapted DFlash2 against AR, wide verification and that a failed or
 // cancelled lane leaves its neighbours' logits and drafter context intact.
 // ADAPTER adds its own FP64 site check.
@@ -35,7 +37,10 @@
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/stages.hpp"
+#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
+#include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
 #include "tests/support/dense_lora_oracle.hpp"
 #include "tests/support/lora_nonfinite.hpp"
 #include "tests/support/temporary_directory.hpp"
@@ -73,6 +78,9 @@ struct LoraTestAccess {
     return estimates;
   }
   static auto& Executor(Model& model) { return *model.executor_; }
+  static const ModelWeights& Weights(const Model& model) {
+    return *model.weights_;
+  }
   static double StockD2Rate(const Session& session) {
     return session.d2_rate_.rate();
   }
@@ -121,6 +129,10 @@ struct ExecutorTestAccess {
   // Shapes that ran eagerly once, and captured decode graphs.
   static std::pair<std::size_t, std::size_t> Graphs(const Session& s) {
     return {s.warmed_.size(), s.graphs_.size()};
+  }
+  // A plan built in the test, outside registration (custom stages).
+  static void SetPlan(Session& s, std::unique_ptr<hip::DeviceLoraPlan> plan) {
+    s.lora_ = std::move(plan);
   }
   // The pass plan is the first lane's: its check flags every row.
   static void SetLogitCheck(Session& s, decltype(&hip::CheckLoraLogits) check) {
@@ -270,6 +282,176 @@ void CheckRecurrentBasis(q::Model& model, std::span<const Site> sites,
   const auto site =
       std::ranges::find_if(sites, [](const Site& s) { return s.recurrent; });
   CheckGdnUpdate(*plan, *site, adapters, row, gated.data());
+}
+
+// Copies one trunk layer's mixer output (after its adapter update) and
+// shared-expert output rows (before the epilogue's gate) on every pass that
+// reaches it; a later pass overwrites them.
+class CaptureStages final : public ext::qwen::qwen4exp::Stages {
+public:
+  [[nodiscard]] std::uint32_t Hooks() const override {
+    return ext::qwen::qwen4exp::kNoDecodeGraphs |
+           ext::qwen::qwen4exp::kReduceOutputs;
+  }
+  bool ReduceOutput(const ext::qwen::qwen4exp::StageContext& ctx, float* out,
+                    std::uint32_t rows, std::uint32_t cols,
+                    ext::qwen::qwen4exp::StageOutputKind kind) override {
+    if (kind == ext::qwen::qwen4exp::StageOutputKind::kMixer &&
+        ctx.layer.index() == layer)
+      Copy(mixer, out, rows, cols);
+    return true;
+  }
+  bool MoeFfn(const ext::qwen::qwen4exp::StageContext& ctx,
+              const ext::qwen::qwen4exp::MoeRouting& routing, const float* x,
+              float* out) override {
+    if (!ctx.defaults.MoeFfn(ctx, routing, x, out))
+      return false;
+    if (ctx.layer.index() == layer)
+      Copy(shared, routing.scratch.shared_out, ctx.n_tokens, hidden);
+    return true;
+  }
+  struct Rows {
+    std::vector<float> values;
+    std::uint32_t rows{0};
+  };
+  std::uint32_t layer{0}, hidden{0};
+  Rows mixer, shared;
+
+private:
+  static void Copy(Rows& to, const float* from, std::uint32_t rows,
+                   std::uint32_t cols) {
+    to.rows = rows;
+    to.values.resize(static_cast<std::size_t>(rows) * cols);
+    HIP_CHECK(hipDeviceSynchronize());
+    HIP_CHECK(hipMemcpy(to.values.data(), from,
+                        to.values.size() * sizeof(float),
+                        hipMemcpyDeviceToHost));
+  }
+};
+
+// Each hook reads the rows its projection read, on every route: a plan whose
+// factor rows are rows o' of the projection's own base weight W, written to
+// columns o, adds m * (W x)[o'] = m * stock[o'] there. The stock output is the
+// oracle for A x, so the check needs no knowledge of the buffer the hook
+// reads. One site per adapted run, at the first layer of each projection
+// kind and weight type; 1-row decode, 40-row and 1,025-row prompts cover the
+// vector, matrix and F16 epilogue routes. Upstream rows are stock, and the
+// adapted base route may differ in rounding only.
+void CheckHookInputs(const std::string& path) {
+  auto owned = std::make_unique<CaptureStages>();
+  auto& capture = *owned;
+  std::string error;
+  auto m =
+      q::Model::Load(path, Options({}, {}), std::move(owned), nullptr, &error);
+  Require(bool(m), error);
+  const auto& c = m->config();
+  const auto& weights = q::LoraTestAccess::Weights(*m);
+  capture.hidden = c.hidden_size;
+  struct Probe {
+    std::uint32_t layer;
+    Exec::LoraSlot slot;
+    const q::TensorRef* w;
+    std::string kind;
+  };
+  std::vector<Probe> probes;
+  std::vector<std::string> seen;
+  for (std::uint32_t il = 0; il < c.num_layers; ++il) {
+    const auto& l = weights.layers[il];
+    for (const auto& [slot, w, kind] :
+         {std::tuple{Exec::kLoraMixerOut, l.linear ? &l.ssm_out : &l.attn_out,
+                     std::string(l.linear ? "ssm_out" : "attn_output")},
+          std::tuple{Exec::kLoraSharedDown, &l.shexp_down,
+                     std::string("ffn_down_shexp")}}) {
+      const auto key = kind + "/" + std::to_string(static_cast<int>(w->type));
+      if (std::ranges::find(seen, key) != seen.end())
+        continue;
+      seen.push_back(key);
+      probes.push_back({il, slot, w, kind});
+    }
+  }
+  const auto text = m->Tokenize(
+      "Lanterns swung over the harbour while the night shift counted crates. ");
+  std::vector<std::int32_t> prompt;
+  while (prompt.size() < 1025)
+    prompt.insert(prompt.end(), text.begin(), text.end());
+  prompt.resize(1025);
+  constexpr std::uint32_t kRank = 8;
+  constexpr float kMultiplier = 8;
+  // Runs the case on a fresh session and returns the captured rows of
+  // `slot` at the capture layer; a plan is installed before the measured
+  // pass only.
+  const auto run = [&](std::size_t rows, Exec::LoraSlot slot,
+                       std::unique_ptr<hip::DeviceLoraPlan> plan) {
+    auto session = m->CreateSession(Mode::kAutoregressive, 2048, &error);
+    Require(bool(session), error);
+    auto& state = q::LoraTestAccess::State(*session);
+    if (rows == 1) {
+      Require(session->Sync(std::span(prompt).first(40), &error), error);
+      q::rocm::ExecutorTestAccess::SetPlan(state, std::move(plan));
+      Require(session->Evaluate(prompt[40], &error), error);
+    } else {
+      q::rocm::ExecutorTestAccess::SetPlan(state, std::move(plan));
+      Require(session->Sync(std::span(prompt).first(rows), &error), error);
+    }
+    auto& got = slot == Exec::kLoraMixerOut ? capture.mixer : capture.shared;
+    Require(got.rows == rows, "capture saw " + std::to_string(got.rows) +
+                                  " rows, expected " + std::to_string(rows));
+    return got.values;
+  };
+  double worst = 0;
+  for (const auto& probe : probes) {
+    capture.layer = probe.layer;
+    const auto& w = *probe.w;
+    Require(w.rows == c.hidden_size, probe.kind + " output width");
+    // Factor rows o'_k of W, written to columns o_k: rank kRank.
+    std::vector<float> a(kRank * w.cols), b(c.hidden_size * kRank);
+    std::array<std::uint32_t, kRank> source{}, target{};
+    for (std::uint32_t k = 0; k < kRank; ++k) {
+      source[k] = (3 + 131 * k) % c.hidden_size;
+      target[k] = (7 + 389 * k) % c.hidden_size;
+      q::cpu::DequantizeRow(w, 0, source[k], a.data() + k * w.cols);
+      b[target[k] * kRank + k] = 1;
+    }
+    DeviceBuffer<float> da(a), db(b);
+    const auto site = Exec::LoraSite(probe.layer, probe.slot);
+    for (const std::size_t rows : {1U, 40U, 1025U}) {
+      const auto stock = run(rows, probe.slot, nullptr);
+      auto plan = std::make_unique<hip::DeviceLoraPlan>();
+      plan->sites.resize(c.num_layers * Exec::kLoraSlots);
+      plan->sites[site].push_back(
+          {{da.data(), db.data(), site, static_cast<std::uint32_t>(w.cols),
+            c.hidden_size, kRank},
+           kMultiplier});
+      const auto adapted = run(rows, probe.slot, std::move(plan));
+      double error_sq = 0, expected_sq = 0;
+      for (std::size_t r = 0; r < rows; ++r)
+        for (std::uint32_t o = 0; o < c.hidden_size; ++o) {
+          const std::size_t i = r * c.hidden_size + o;
+          double expected = 0;
+          for (std::uint32_t k = 0; k < kRank; ++k)
+            if (target[k] == o)
+              expected =
+                  kMultiplier *
+                  static_cast<double>(stock[r * c.hidden_size + source[k]]);
+          const double delta = static_cast<double>(adapted[i]) - stock[i];
+          error_sq += (delta - expected) * (delta - expected);
+          expected_sq += expected * expected;
+        }
+      const double relative = std::sqrt(error_sq / expected_sq);
+      Require(std::isfinite(relative) && expected_sq > 0,
+              probe.kind + " uninformative hook probe");
+      std::cout << "hook " << probe.kind << " layer " << probe.layer << " type "
+                << static_cast<int>(w.type) << " rows " << rows
+                << " relative error " << relative << "\n";
+      worst = std::max(worst, relative);
+      Require(relative < 0.05, "hook of " + probe.kind + " at layer " +
+                                   std::to_string(probe.layer) + " (" +
+                                   std::to_string(rows) +
+                                   " rows) did not read its projection input");
+    }
+  }
+  std::cout << "hook inputs: " << probes.size() << " sites x 3 routes, worst "
+            << worst << " limit 0.05\n";
 }
 
 // Greedy tokens; `logits` collects the frontier logits after every step.
@@ -1344,6 +1526,7 @@ int main(int argc, char** argv) {
     if (write_only)
       return 0;
     constexpr std::array scales{0.75F, -0.5F};
+    CheckHookInputs(base);
     {
       auto model = q::Model::Load(base, Options(argv[2], {}), &error);
       Require(bool(model), error);

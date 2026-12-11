@@ -319,7 +319,7 @@ if (TARGET gufo_qwen38_flash_next_hip)
     "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen38_flash_next"
     "QWEN4EXP_TEST_MODEL_ENV=\"QWEN38_FLASH_NEXT\"")
   target_link_libraries(qwen38_flash_next_text_lora_test PRIVATE
-    gufo_qwen38_flash_next_hip qwen4exp_test_hip)
+    gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next_hip qwen4exp_test_hip)
   add_test(NAME qwen38_flash_next.text_lora COMMAND qwen38_flash_next_text_lora_test)
   set_tests_properties(qwen38_flash_next.text_lora PROPERTIES
     LABELS "qwen38_flash_next;qwen4exp;hip;gpu;gfx1151;external-model"
