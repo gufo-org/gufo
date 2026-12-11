@@ -7,6 +7,7 @@
 #include <thread>
 #include <vector>
 
+#include "src/platform/os/env.hpp"
 #include "src/runtime/hip/detail/hipblaslt_plan_database.hpp"
 
 namespace {
@@ -136,7 +137,8 @@ int main() {
   // An empty resolution means the persistent cache stays disabled.
   const char* const environment_path = "/tuned/from-environment.bin";
   const char* const configured_path = "/tuned/installed.bin";
-  setenv("GUFO_HIPBLASLT_PLAN_CACHE", environment_path, 1);
+  Expect(gufo::platform::SetEnv("GUFO_HIPBLASLT_PLAN_CACHE", environment_path),
+         "the test sets the environment variable");
   Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath(
              configured_path, false) == configured_path,
          "a configured database path outranks the environment variable");
@@ -148,7 +150,8 @@ int main() {
          "the environment names the database when none is configured");
   Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath("", true).empty(),
          "ignore_environment suppresses the environment variable");
-  unsetenv("GUFO_HIPBLASLT_PLAN_CACHE");
+  Expect(gufo::platform::UnsetEnv("GUFO_HIPBLASLT_PLAN_CACHE"),
+         "the test clears the environment variable");
   Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath("", false).empty(),
          "no configured path and no environment leaves the cache disabled");
 
