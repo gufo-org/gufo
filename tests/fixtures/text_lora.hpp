@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bit>
+#include <cstring>
 #include <fstream>
 #include <functional>
 #include <numeric>
