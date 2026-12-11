@@ -1,4 +1,4 @@
-#include "src/runtime/hip/device_lora.hpp"
+#include "src/runtime/lora/device_lora.hpp"
 
 #include <gufo/ext/experimental/admission_query.hpp>
 #include <gufo/ext/experimental/hip_utils.hpp>

@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/runtime/hip/device_lora.hpp"
+#include "src/runtime/lora/device_lora.hpp"

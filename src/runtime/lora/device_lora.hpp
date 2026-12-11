@@ -5,8 +5,8 @@
 #include <mutex>
 #include <vector>
 
-#include "src/runtime/hip/lora_leases.hpp"
-#include "src/runtime/hip/low_rank.hpp"
+#include "src/runtime/lora/lora_leases.hpp"
+#include "src/runtime/lora/low_rank.hpp"
 #include "src/runtime/lora/text_adapter.hpp"
 
 namespace gufo::hip {

@@ -205,13 +205,10 @@ src/runtime/hip/detail/gemv_dispatcher.hpp
 src/runtime/hip/detail/hip_graph_decode_executor.hpp
 src/runtime/hip/detail/hipblaslt_plan_database.hpp
 src/runtime/hip/device_error.hpp
-src/runtime/hip/device_lora.hpp
 src/runtime/hip/expert_stream/store.hpp
 src/runtime/hip/heap_placement.hpp
 src/runtime/hip/hip_utils.hpp
 src/runtime/hip/host_allocations.hpp
-src/runtime/hip/lora_leases.hpp
-src/runtime/hip/low_rank.hpp
 src/runtime/hip/managed_alloc.hpp
 src/runtime/hip/rocblas_gemm.hpp
 src/runtime/hip/scratch_arena.hpp
@@ -225,6 +222,9 @@ src/runtime/hip/transfer_pool.hpp
 src/runtime/hip/weight_upload.hpp
 src/runtime/logging/logging.hpp
 src/runtime/lora/adapter.hpp
+src/runtime/lora/device_lora.hpp
+src/runtime/lora/lora_leases.hpp
+src/runtime/lora/low_rank.hpp
 src/runtime/lora/text_adapter.hpp
 src/runtime/mem/account.hpp
 src/runtime/mem/ledger.hpp

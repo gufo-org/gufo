@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/runtime/hip/low_rank.hpp"
+#include "src/runtime/lora/low_rank.hpp"

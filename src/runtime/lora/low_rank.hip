@@ -6,7 +6,7 @@
 #include <cstdint>
 #include <stdexcept>
 
-#include "src/runtime/hip/low_rank.hpp"
+#include "src/runtime/lora/low_rank.hpp"
 
 namespace gufo::hip {
 namespace {

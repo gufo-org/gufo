@@ -4,7 +4,7 @@
 #include <iostream>
 #include <limits>
 
-#include "src/runtime/hip/lora_leases.hpp"
+#include "src/runtime/lora/lora_leases.hpp"
 #include "src/runtime/lora/text_adapter.hpp"
 #include "tests/support/temporary_directory.hpp"
 

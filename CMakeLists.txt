@@ -505,8 +505,8 @@ endif()
 
 if (ENGINE_ENABLE_HIP)
   target_sources(gufo_core PRIVATE
-    src/runtime/hip/device_lora.cpp
-    src/runtime/hip/low_rank.hip
+    src/runtime/lora/device_lora.cpp
+    src/runtime/lora/low_rank.hip
     src/runtime/hip/weight_upload.cpp
     src/runtime/speculative/speculative_verifier.cpp
   )
