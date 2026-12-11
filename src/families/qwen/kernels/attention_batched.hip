@@ -89,7 +89,7 @@ __global__ void BatchedAttentionKernel(
 
   const std::size_t tid = threadIdx.x;
   const std::uint32_t kv_h = h / (num_heads / num_kv_heads);
-  const float scale = 1.0F / sqrtf(static_cast<float>(head_dim));
+  const float scale = detail::AttentionScale(head_dim);
   const bool use_f16_cache = k_cache == nullptr;
   const std::size_t kv_width =
       static_cast<std::size_t>(num_kv_heads) * head_dim;
@@ -381,7 +381,7 @@ void LaunchBatchedAttentionGemm(
       static_cast<__half*>(v_cache_f16), layer_idx, start_pos, batch_size,
       max_context, num_kv_heads, head_dim);
 
-  const float attention_scale = 1.0F / sqrtf(static_cast<float>(head_dim));
+  const float attention_scale = detail::AttentionScale(head_dim);
   constexpr float one = 1.0F;
   constexpr float zero = 0.0F;
   const std::size_t head_stride =
