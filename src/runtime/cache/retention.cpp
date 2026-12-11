@@ -180,7 +180,10 @@ std::uint32_t RetentionPolicy::Priority(
   // retry copy. Unrelated cold retries must not evict it immediately merely
   // because its earlier stable prefix is also retained. Advancing the same
   // history above still permits replacement; reuse protection ages by bytes.
-  if (e.purpose == RetentionPurpose::kRetry && e.reused &&
+  // A warm turn marks its new copy reused too, but only a restore (Touch)
+  // sets frontier_used: an unrestored copy still yields to its stable
+  // boundary, which the conversation's next turn resumes from (#1932).
+  if (e.purpose == RetentionPurpose::kRetry && e.reused && e.frontier_used &&
       admitted_bytes_ - e.reused_bytes < ledger_.Limits().ram_bytes)
     return 3;
   for (std::size_t i = 0; i < limit_; ++i) {

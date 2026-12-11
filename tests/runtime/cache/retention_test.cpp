@@ -218,6 +218,40 @@ void ReusedExactRetryYieldsToItsOwnContinuation() {
   assert(f.log.events.back().checkpoint == retry);
   assert(f.Cached({1, 2, 3, 4}) == 3);
 }
+void WarmTurnRetryCopyYieldsToItsStableBoundary() {
+  // A resumed turn admits its stable boundary and a full-prompt retry copy,
+  // both marked reused. Only a restore protects the retry: otherwise the
+  // next pressure evicts the boundary the conversation's next turn resumes
+  // from and keeps the copy only an unchanged retry can use (#1932).
+  Fixture f(3);
+  const std::vector<Token> stable{1, 2, 3, 4}, prompt{1, 2, 3, 4, 5, 6};
+  for (const auto& [tokens, purpose] :
+       {std::pair{stable, RetentionPurpose::kContinuation},
+        std::pair{prompt, RetentionPurpose::kRetry}}) {
+    RetentionRequest request{tokens, {1}, {}, purpose, 4};
+    request.reused = true;
+    request.reused_tokens = 3;
+    assert(f.policy.Admit(request,
+                          [&] { return IndexCheckpoint(f.ledger, tokens); }));
+  }
+  const auto retry = f.log.events.back().checkpoint;
+  assert(f.policy.Rank(retry) == 0);
+  f.Add({9, 9});
+  f.Add({8, 8});
+  assert(f.log.events[f.log.events.size() - 2].checkpoint == retry);
+  assert(f.Cached({1, 2, 3, 4, 7}) == 4);
+  // Restoring the copy still protects it, as for an unrelated cold retry.
+  Fixture g;
+  g.Add(stable);
+  RetentionRequest request{prompt, {1}, {}, RetentionPurpose::kRetry, 4};
+  request.reused = true;
+  assert(g.policy.Admit(request,
+                        [&] { return IndexCheckpoint(g.ledger, prompt); }));
+  const auto restored = g.log.events.back().checkpoint;
+  assert(g.policy.Rank(restored) == 0);
+  g.policy.Touch(restored);
+  assert(g.policy.Rank(restored) == 3);
+}
 void SharedGridBeforeTheActualDivergenceIsAFork() {
   Fixture f;
   const std::vector<Token> root(8, 7);
@@ -1490,6 +1524,7 @@ int main() {
   RanksAndSources();
   ReusedExactRetryOutlivesAnUnrelatedColdRetry();
   ReusedExactRetryYieldsToItsOwnContinuation();
+  WarmTurnRetryCopyYieldsToItsStableBoundary();
   SharedGridBeforeTheActualDivergenceIsAFork();
   LongPrefixRelationsAfterReplacement();
   ShortPeersDoNotCoverHistory();
