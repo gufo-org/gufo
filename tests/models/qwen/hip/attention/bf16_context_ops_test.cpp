@@ -87,8 +87,8 @@ void TestBf16OnlyContextOutput(bool online, bool fp16_cache) {
       fp16_cache ? static_cast<const void*>(half_keys.data()) : keys.data(),
       cache_bytes, hipMemcpyHostToDevice));
   HIP_CHECK(hipMemcpy(
-      d_v, fp16_cache ? static_cast<const void*>(half_values.data())
-                      : values.data(),
+      d_v,
+      fp16_cache ? static_cast<const void*>(half_values.data()) : values.data(),
       cache_bytes, hipMemcpyHostToDevice));
 
   const float* const key_cache =
