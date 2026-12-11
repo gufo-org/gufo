@@ -307,10 +307,8 @@ if (TARGET gufo_qwen38_flash_next_hip)
     gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next_hip qwen4exp_test_hip)
 endif()
 
-# Request adapters under each model whose traits declare adapter sites,
-# against its GGUF (text_lora_test.cpp). Built with the model's model tests;
-# CTest reads QWEN38_FLASH_NEXT_MODEL, _MTP_MODEL and optionally
-# _DFLASH_MODEL and _TEXT_LORA, and skips without the first two.
+# CTest reads QWEN38_FLASH_NEXT_MODEL and QWEN38_FLASH_NEXT_MTP_MODEL.
+# It skips without either. _DFLASH_MODEL and _TEXT_LORA are optional.
 if (TARGET gufo_qwen38_flash_next_hip)
   add_executable(qwen38_flash_next_text_lora_test EXCLUDE_FROM_ALL text_lora_test.cpp)
   target_compile_definitions(qwen38_flash_next_text_lora_test PRIVATE
@@ -325,12 +323,10 @@ if (TARGET gufo_qwen38_flash_next_hip)
     LABELS "qwen38_flash_next;qwen4exp;hip;gpu;gfx1151;external-model"
     SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 3600)
 endif()
-# Qwen4-35B-A3B: pass the first shard as MTP for its built-in head, and
-# gufo-org/Qwen4-35B-A3B-DFlash2-GGUF's Q4_K_M file as DFLASH2 or "-" to skip the DFlash2 pass.
-# CTest reads QWEN4_35B_A3B_MODEL and QWEN4_35B_A3B_MTP_MODEL (the first
-# shard) and optionally _DFLASH_MODEL and _TEXT_LORA. Build
-# the qwen4_35b_a3b_text_lora_test target by name: no aggregate target
-# includes it.
+
+# CTest reads QWEN4_35B_A3B_MODEL and QWEN4_35B_A3B_MTP_MODEL. Set both
+# to the first shard for the built-in MTP head. _DFLASH_MODEL (gufo-org's
+# Q4_K_M drafter) and _TEXT_LORA are optional. Build the test by name.
 if (TARGET gufo_qwen4_35b_a3b_hip)
   add_executable(qwen4_35b_a3b_text_lora_test EXCLUDE_FROM_ALL text_lora_test.cpp)
   target_compile_definitions(qwen4_35b_a3b_text_lora_test PRIVATE
