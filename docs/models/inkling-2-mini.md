@@ -24,7 +24,7 @@ Pass `--mmproj PATH` to accept images. Requests name the model `inkling-2-mini`.
 
 ## Text adapters
 
-Use `--lora PATH` to register a GGUF text adapter, then select it per request with the server's `lora` field. Inkling accepts `token_embd.weight`, `blk.N.attn_output.weight` and `blk.N.ffn_down_exps.weight` for physical blocks 0–23. Core blocks use their factors on all three passes. The target applies embedding updates before normalization and substitutes projected image rows afterward. DFlash2 keeps its original weights and uses features from the selected target, which verifies its proposals.
+Use `--lora PATH` to register a GGUF text adapter, then select it per request with the server's `lora` field ([request and default scales](../internal/server.md#text-adapters)). Inkling accepts `token_embd.weight`, `blk.N.attn_output.weight` and `blk.N.ffn_down_exps.weight` for physical blocks 0–23. Core blocks use their factors on all three passes. The target applies embedding updates before normalization and substitutes projected image rows afterward. DFlash2 keeps its original weights and uses features from the selected target, which verifies its proposals.
 
 ## Decoding modes
 
