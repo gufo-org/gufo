@@ -3,8 +3,7 @@
 #include <hip/hip_runtime.h>
 
 #include <gufo/ext/experimental/device_lora.hpp>
-
-#include "src/families/qwen/kernels/ops/qwen_low_rank.hpp"
+#include <gufo/ext/experimental/low_rank.hpp>
 
 namespace gufo::hip {
 class QwenGpuModel;
