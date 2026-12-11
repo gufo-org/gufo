@@ -12,13 +12,18 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
 #include <memory>
 #include <new>
+#include <string>
+#include <system_error>
+#include <thread>
 #include <utility>
+#include <vector>
 
 #include "src/platform/os/fs.hpp"
 
@@ -339,6 +344,65 @@ void Advise(PlatformFile file, AdviseHint hint, std::uint64_t offset,
                         static_cast<off_t>(clamped), advice);
 }
 
+namespace {
+// One directory entry of a listing batch and its stat result.
+struct ListedEntry {
+  std::string name;
+  struct stat st;
+  int error;
+};
+// Entries held at once: bounds a listing's memory whatever the directory size.
+constexpr std::size_t kListBatch = 16384;
+// Below this a batch is stat'd inline: thread start-up would cost more.
+constexpr std::size_t kParallelStatMin = 1024;
+constexpr unsigned kMaxStatThreads = 8;
+
+// Stats one batch across threads. Start() returns at once, so the caller can
+// visit the previous batch meanwhile; Finish() helps and waits for the rest.
+class BatchStat {
+public:
+  explicit BatchStat(int directory) : directory_(directory) {}
+  ~BatchStat() { helpers_.clear(); }
+  std::vector<ListedEntry>& Entries() noexcept { return batch_; }
+  void Start() {
+    next_.store(0, std::memory_order_relaxed);
+    if (batch_.size() < kParallelStatMin)
+      return;
+    const auto wanted =
+        std::min(kMaxStatThreads, std::thread::hardware_concurrency());
+    try {
+      for (unsigned i = 1; i < wanted; ++i)
+        helpers_.emplace_back([this]() noexcept { Work(); });
+    } catch (const std::system_error&) {
+      // The caller's thread and any helper already started finish the batch.
+    }
+  }
+  void Finish() {
+    Work();
+    helpers_.clear();
+  }
+
+private:
+  void Work() noexcept {
+    constexpr std::size_t kStride = 128;
+    for (;;) {
+      const auto begin = next_.fetch_add(kStride, std::memory_order_relaxed);
+      if (begin >= batch_.size())
+        return;
+      const auto end = std::min(batch_.size(), begin + kStride);
+      for (auto i = begin; i < end; ++i)
+        if (::fstatat(directory_, batch_[i].name.c_str(), &batch_[i].st,
+                      AT_SYMLINK_NOFOLLOW) != 0)
+          batch_[i].error = errno;
+    }
+  }
+  int directory_;
+  std::vector<ListedEntry> batch_;
+  std::atomic<std::size_t> next_{0};
+  std::vector<std::jthread> helpers_;
+};
+}  // namespace
+
 bool ListDirectory(
     const Directory& dir,
     const std::function<void(std::string_view, const FileInfo&)>& visit,
@@ -357,25 +421,46 @@ bool ListDirectory(
     ec = Errno();
     return false;
   }
-  for (;;) {
-    errno = 0;
-    const auto* entry = readdir(stream.get());
-    if (entry == nullptr) {
-      if (errno != 0) {
-        ec = Errno();
+  // One stat per entry dominates a large listing, so entries are read in
+  // bounded batches and each batch is stat'd across threads while the caller's
+  // thread visits the batch before it. The visitor still runs on that thread
+  // alone, in directory order.
+  BatchStat stats[2] = {BatchStat(dir.fd_), BatchStat(dir.fd_)};
+  const auto visit_all = [&](std::vector<ListedEntry>& batch) {
+    for (const auto& entry : batch) {
+      if (entry.error != 0) {
+        ec = std::error_code(entry.error, std::generic_category());
         return false;
       }
-      return true;
+      visit(entry.name, FromStat(entry.st));
     }
-    const std::string_view name(entry->d_name);
-    if (name == "." || name == "..")
-      continue;
-    struct stat st{};
-    if (::fstatat(dir.fd_, entry->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-      ec = Errno();
+    batch.clear();
+    return true;
+  };
+  for (unsigned current = 0;; current ^= 1) {
+    auto& batch = stats[current].Entries();
+    while (batch.size() < kListBatch) {
+      errno = 0;
+      const auto* entry = readdir(stream.get());
+      if (entry == nullptr) {
+        if (errno != 0) {
+          ec = Errno();
+          return false;
+        }
+        break;
+      }
+      const std::string_view name(entry->d_name);
+      if (name != "." && name != "..")
+        batch.push_back({std::string(name), {}, 0});
+    }
+    const bool last = batch.size() < kListBatch;
+    stats[current].Start();
+    // The previous batch is complete: its Finish() ran last time round.
+    if (!visit_all(stats[current ^ 1].Entries()))
       return false;
-    }
-    visit(name, FromStat(st));
+    stats[current].Finish();
+    if (last)
+      return visit_all(batch);
   }
 }
 

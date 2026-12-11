@@ -974,14 +974,21 @@ or a duplicate checkpoint ID is rejected, regardless of enumeration order.
 Allocation failure aborts recovery and releases its charges and directory lock;
 it is not treated as evidence of corrupt data.
 
-`DiskStartupStats` separates decoded `dependency_references`,
-`distinct_dependency_files` and actual `dependency_stats`. These counters
-exclude the directory scans, which still inspect every managed file to account
-for referenced, temporary and orphaned bytes. Reusing dependency observations
-reduces repeated work; it does not remove the distinct-file filesystem metadata
-working set or establish a reduction in system memory use. Observations expire
-at the end of recovery. Restore still checks the opened file, identity and
-payload checksum before making state executable.
+`DiskStartupStats` separates decoded `dependency_references` from
+`distinct_dependency_files`; `dependency_stats` counts the observations taken,
+one per distinct file. Opening the store lists each managed directory once.
+That listing accounts for referenced, temporary and orphaned bytes, supplies
+every dependency's observation (there is no separate stat per dependency) and
+names the orphans. Observations expire at the end of recovery. Restore still
+checks the opened file, identity and payload checksum before making state
+executable.
+
+The first `ReclaimOrphans()` after opening removes the orphans that listing
+named, so a restart inspects each cached file once and holds the store lock
+only for the removals. The store falls back to a sweep that lists every
+directory again when the listing is no longer the whole answer: a publication
+or retirement ran first, recovery rejected a manifest for its references, or
+more than 65,536 orphans were found. Every later sweep lists the cache.
 
 ## What invalidates reuse
 
