@@ -8,10 +8,24 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace gufo::hip {
+struct LoraTags {
+  std::string_view cache, snapshot;
+};
+
+inline LoraTags PlanTags(const ext::TextLoraSelection& terms) {
+  // Steering terms have no multipliers. With no factors, keep the original
+  // cache tag and the unprefixed snapshot digest.
+  if (std::ranges::all_of(
+          terms, [](const auto& term) { return term.multipliers.empty(); }))
+    return {"gufo-text-lora-fp32-v1", ""};
+  return {"gufo-text-lora-f16-v1", "gufo-device-lora-f16-v1"};
+}
+
 // A loaded model's identity for its adapter registrations. Each registration
 // keeps it, so a model loaded later at the same address has another one.
 class DeviceLoraModel {

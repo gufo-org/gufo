@@ -1,22 +1,102 @@
 #include "src/runtime/lora/low_rank.hpp"
 
 #include <hip/hip_fp16.h>
+#if defined(__x86_64__) || defined(_M_X64)
+#include <xmmintrin.h>
+#endif
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <iostream>
 #include <limits>
+#include <memory>
+#include <new>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "src/platform/crypto/sha256.hpp"
+#include "src/runtime/lora/device_lora.hpp"
+#include "src/runtime/lora/text_adapter.hpp"
+#include "tests/fixtures/text_lora.hpp"
+#include "tests/support/dense_lora_oracle.hpp"
 #include "tests/support/hip_device_buffer.hpp"
+#include "tests/support/temporary_directory.hpp"
+
+// Live bytes from the global operator new, so a test can bound what a call
+// allocates on the host at its peak.
+std::atomic<std::size_t> live_bytes{0}, peak_bytes{0};
+constexpr std::size_t kHeader = alignof(std::max_align_t);
+void* operator new(std::size_t n) {
+  if (n > SIZE_MAX - kHeader)
+    throw std::bad_alloc();
+  auto* block = static_cast<std::byte*>(std::malloc(n + kHeader));
+  if (!block)
+    throw std::bad_alloc();
+  std::memcpy(block, &n, sizeof(n));
+  const std::size_t now = live_bytes += n;
+  for (std::size_t peak = peak_bytes;
+       now > peak && !peak_bytes.compare_exchange_weak(peak, now);)
+    ;
+  return block + kHeader;
+}
+void* operator new[](std::size_t n) {
+  return operator new(n);
+}
+void operator delete(void* p) noexcept {
+  if (!p)
+    return;
+  auto* block = static_cast<std::byte*>(p) - kHeader;
+  std::size_t n;
+  std::memcpy(&n, block, sizeof(n));
+  live_bytes -= n;
+  std::free(block);
+}
+void operator delete[](void* p) noexcept {
+  operator delete(p);
+}
+void operator delete(void* p, std::size_t) noexcept {
+  operator delete(p);
+}
+void operator delete[](void* p, std::size_t) noexcept {
+  operator delete(p);
+}
 
 namespace {
 using gufo::test::DeviceBuffer;
+
+// A factor in device storage: IEEE half, with the values rounded in place so
+// a reference sees what the kernel reads, or float32.
+struct DeviceFactor {
+  DeviceBuffer<__half> half;
+  DeviceBuffer<float> single;
+  gufo::hip::LowRankFactor view;
+};
+DeviceFactor Upload(std::vector<float>& values, bool half) {
+  DeviceFactor factor;
+  if (!half) {
+    factor.single = DeviceBuffer<float>(values);
+    factor.view.single = factor.single.data();
+    return factor;
+  }
+  std::vector<__half> stored(values.size());
+  for (std::size_t i = 0; i < values.size(); ++i) {
+    stored[i] = __float2half(values[i]);
+    values[i] = __half2float(stored[i]);
+  }
+  factor.half = DeviceBuffer<__half>(stored);
+  factor.view.half = factor.half.data();
+  return factor;
+}
 
 // Two experts at rank 5, which crosses the kernel's 4-wide rank chunk. Each
 // expert's factors differ, and A ([rank][in]) and B ([out][rank]) are not
@@ -76,14 +156,14 @@ void Expect(const std::vector<T>& got, const std::vector<double>& want,
   }
 }
 
-void CheckIndexed() {
+void CheckIndexed(bool half_factors) {
   const auto input = Factor(kRows * kIn, 3);
   std::vector<float> initial(kRows * kOut);
   for (std::size_t i = 0; i < initial.size(); ++i)
     initial[i] = 10.0F + static_cast<float>(i);
-  const auto a_host = Factor(kExperts * kRank * kIn, 1);
-  const auto b_host = Factor(kExperts * kOut * kRank, 5);
-  DeviceBuffer<float> a(a_host), b(b_host);
+  auto a_host = Factor(kExperts * kRank * kIn, 1);
+  auto b_host = Factor(kExperts * kOut * kRank, 5);
+  const auto a = Upload(a_host, half_factors), b = Upload(b_host, half_factors);
 
   // Output rows: expert 1, inactive, expert 0, expert 1.
   const std::vector<int> experts_host{1, -1, 0, 1};
@@ -97,8 +177,8 @@ void CheckIndexed() {
                                 &weights_host, &map_host);
   DeviceBuffer<float> x(input), y(initial);
   gufo::hip::LaunchIndexedLowRankAdd(
-      x.data(), a.data(), b.data(), kMultiplier, y.data(), kRows, kIn, kOut,
-      kRank, {experts.data(), weights.data(), compact_to_pair.data()}, nullptr);
+      x.data(), a.view, b.view, kMultiplier, y.data(), kRows, kIn, kOut, kRank,
+      {experts.data(), weights.data(), compact_to_pair.data()}, nullptr);
   Expect(y.CopyToHost(), mapped, 1e-5, "F32");
 
   // F32 in original order, weighted by the caller (production prefill).
@@ -106,15 +186,15 @@ void CheckIndexed() {
       Reference(input, a_host, b_host, initial, experts_host, nullptr, nullptr);
   DeviceBuffer<float> y_plain(initial);
   gufo::hip::LaunchIndexedLowRankAdd(
-      x.data(), a.data(), b.data(), kMultiplier, y_plain.data(), kRows, kIn,
-      kOut, kRank, {experts.data(), nullptr, nullptr}, nullptr);
+      x.data(), a.view, b.view, kMultiplier, y_plain.data(), kRows, kIn, kOut,
+      kRank, {experts.data(), nullptr, nullptr}, nullptr);
   Expect(y_plain.CopyToHost(), plain, 1e-5, "unmapped F32");
 
   // F16 rounds each output to half precision.
   DeviceBuffer<__half> x16(std::vector<__half>(input.begin(), input.end()));
   DeviceBuffer<__half> y16(std::vector<__half>(initial.begin(), initial.end()));
   gufo::hip::LaunchIndexedLowRankAddFp16(
-      x16.data(), a.data(), b.data(), kMultiplier, y16.data(), kRows, kIn, kOut,
+      x16.data(), a.view, b.view, kMultiplier, y16.data(), kRows, kIn, kOut,
       kRank, {experts.data(), weights.data(), compact_to_pair.data()}, nullptr);
   Expect(y16.CopyToHost(), mapped, 2e-3, "F16");
 
@@ -125,7 +205,7 @@ void CheckIndexed() {
     bool threw = false;
     try {
       gufo::hip::LaunchIndexedLowRankAdd(
-          x.data(), a.data(), b.data(), 1, y.data(), kRows, in, kOut, rank,
+          x.data(), a.view, b.view, 1, y.data(), kRows, in, kOut, rank,
           {experts.data(), nullptr, nullptr}, nullptr);
     } catch (const std::invalid_argument&) {
       threw = true;
@@ -135,11 +215,12 @@ void CheckIndexed() {
   }
 }
 
-void CheckEmbedding() {
+void CheckEmbedding(bool half_factors) {
   DeviceBuffer<int> tokens({2, 0});
-  DeviceBuffer<float> a({1, 2, 8, 8, -2, 3}), b({1, 2, -1, 3});
+  std::vector<float> a_host{1, 2, 8, 8, -2, 3}, b_host{1, 2, -1, 3};
+  const auto a = Upload(a_host, half_factors), b = Upload(b_host, half_factors);
   DeviceBuffer<float> y({10, 11, 12, 13});
-  gufo::hip::LaunchEmbeddingLowRankAdd(tokens.data(), a.data(), b.data(), 0.5F,
+  gufo::hip::LaunchEmbeddingLowRankAdd(tokens.data(), a.view, b.view, 0.5F,
                                        y.data(), 2, 2, 2, nullptr);
   if (y.CopyToHost() != std::vector<float>{12, 16.5F, 14.5F, 15.5F})
     throw std::runtime_error("incorrect embedding update");
@@ -228,7 +309,6 @@ void CheckDenseSweep() {
         v = gen.Next(1 / std::sqrt(static_cast<float>(in)));
       for (auto& v : b_host)
         v = gen.Next(0.05F);
-      DeviceBuffer<float> a(a_host), b(b_host);
       std::vector<__half> x16(x.size());
       std::vector<float> x16_values(x.size());
       for (std::size_t i = 0; i < x.size(); ++i) {
@@ -237,36 +317,339 @@ void CheckDenseSweep() {
       }
       DeviceBuffer<float> x32_device(x);
       DeviceBuffer<__half> x16_device(x16);
-      for (const bool half : {false, true}) {
-        const std::string what = shape + (half ? " F16" : " F32");
-        const auto launch = [&](std::uint32_t first, std::uint32_t count,
-                                float* y) {
-          if (half)
-            gufo::hip::LaunchLowRankAddFp16(
-                x16_device.data() + std::size_t{first} * in, a.data(), b.data(),
-                multiplier, y, count, in, out, rank, nullptr);
-          else
-            gufo::hip::LaunchLowRankAdd(
-                x32_device.data() + std::size_t{first} * in, a.data(), b.data(),
-                multiplier, y, count, in, out, rank, nullptr);
-        };
-        DeviceBuffer<float> batch(initial), single(initial);
-        launch(0, rows, batch.data());
-        for (std::uint32_t r = 0; r < rows; ++r)
-          launch(r, 1, single.data() + std::size_t{r} * out);
-        const auto got = batch.CopyToHost();
-        const auto alone = single.CopyToHost();
-        if (std::memcmp(got.data(), alone.data(), got.size() * sizeof(float)))
-          throw std::runtime_error(what + ": a row alone differs in a batch");
-        ExpectDense(half ? x16_values : x, a_host, b_host, multiplier, initial,
-                    got, rows, in, out, rank, what);
-      }
+      for (const bool half_factors : {true, false})
+        for (const bool half : {false, true}) {
+          // Rounding in Upload changes these copies only.
+          auto a_values = a_host, b_values = b_host;
+          const auto a = Upload(a_values, half_factors),
+                     b = Upload(b_values, half_factors);
+          const std::string what =
+              shape + (half ? " F16" : " F32") +
+              (half_factors ? " input, F16 factors" : " input, FP32 factors");
+          const auto launch = [&](std::uint32_t first, std::uint32_t count,
+                                  float* y) {
+            if (half)
+              gufo::hip::LaunchLowRankAddFp16(
+                  x16_device.data() + std::size_t{first} * in, a.view, b.view,
+                  multiplier, y, count, in, out, rank, nullptr);
+            else
+              gufo::hip::LaunchLowRankAdd(
+                  x32_device.data() + std::size_t{first} * in, a.view, b.view,
+                  multiplier, y, count, in, out, rank, nullptr);
+          };
+          DeviceBuffer<float> batch(initial), single(initial);
+          launch(0, rows, batch.data());
+          for (std::uint32_t r = 0; r < rows; ++r)
+            launch(r, 1, single.data() + std::size_t{r} * out);
+          const auto got = batch.CopyToHost();
+          const auto alone = single.CopyToHost();
+          if (std::memcmp(got.data(), alone.data(), got.size() * sizeof(float)))
+            throw std::runtime_error(what + ": a row alone differs in a batch");
+          ExpectDense(half ? x16_values : x, a_values, b_values, multiplier,
+                      initial, got, rows, in, out, rank, what);
+        }
     }
+}
+// Checks that `adapter` packs each factor 16-byte aligned at its stored
+// size, in pair order, and returns the pairs.
+const std::vector<gufo::hip::DeviceLoraFactor>& CheckPacking(
+    const gufo::hip::DeviceLoraAdapter& adapter) {
+  const auto* base = static_cast<const std::byte*>(adapter.storage);
+  std::size_t end = 0;
+  for (const auto& pair : adapter.pairs)
+    for (const auto [factor, count] :
+         {std::pair{pair.a, std::size_t{pair.rank} * pair.inputs},
+          std::pair{pair.b, std::size_t{pair.outputs} * pair.rank}}) {
+      const auto* data =
+          factor.half ? static_cast<const void*>(factor.half) : factor.single;
+      const std::size_t start = (end + 15) / 16 * 16;
+      if (!factor.half == !factor.single ||
+          static_cast<const std::byte*>(data) != base + start)
+        throw std::runtime_error("incorrect factor placement");
+      end = start + count * (factor.half ? sizeof(__half) : sizeof(float));
+    }
+  if (adapter.bytes != end)
+    throw std::runtime_error("incorrect resident factor bytes");
+  return adapter.pairs;
+}
+
+// Packing of F16-exact factors: 4 + 3 halves, then pair 1's A after
+// padding; 56 bytes in all.
+void CheckFactorPacking(const std::filesystem::path& dir) {
+  const auto path = dir / "packing.gguf";
+  auto metadata = gufo::test_fixture::TextLoraMetadata("test");
+  metadata.AddMetadataFloat32("adapter.lora.alpha", 1.0F);
+  const gufo::test_fixture::FactorFixture factors[] = {
+      {"a.weight.lora_a", {4, 1}},
+      {"a.weight.lora_b", {1, 3}},
+      {"b.weight.lora_a", {4, 1}},
+      {"b.weight.lora_b", {1, 4}}};
+  gufo::test_fixture::WriteTextLora(path, std::move(metadata), factors);
+  const gufo::lora::TextSite sites[] = {
+      {"a.weight", 0, gufo::lora::TextLayout::Dense, 4, 3},
+      {"b.weight", 1, gufo::lora::TextLayout::Dense, 4, 4}};
+  const auto registration = gufo::hip::RegisterDeviceLora(
+      gufo::hip::DeviceLoraModel{}, path.string(), "test", sites);
+  const auto& adapter =
+      static_cast<const gufo::hip::DeviceLoraAdapter&>(*registration.handle);
+  const auto& pairs = CheckPacking(adapter);
+  if (pairs.size() != 2 || adapter.bytes != 56 ||
+      !std::ranges::all_of(pairs,
+                           [](const auto& p) { return p.a.half && p.b.half; }))
+    throw std::runtime_error("F16-exact factors were not stored as half");
+}
+
+// Runs `f` with x86 denormals-are-zero set, as a host library may leave it,
+// and restores the mode.
+template<typename F>
+auto WithDenormalsAreZero(F&& f) {
+#if defined(__x86_64__) || defined(_M_X64)
+  struct Restore {
+    unsigned csr;
+    ~Restore() { _mm_setcsr(csr); }
+  } restore{_mm_getcsr()};
+  _mm_setcsr(restore.csr | 0x0040U);
+#endif
+  return f();
+}
+
+// Check the storage choice and the resulting update through an installed plan.
+void CheckFactorStorage(const std::filesystem::path& dir) {
+  struct Case {
+    const char* name;
+    std::vector<float> a, b, x;
+    float expected;
+    bool a_half, b_half;
+  };
+  constexpr auto bf16 = gufo::core::GgmlType::kBF16;
+  constexpr auto f16 = gufo::core::GgmlType::kF16;
+  const auto check = [&](const char* file, float alpha,
+                         gufo::core::GgmlType type, std::span<const Case> cases,
+                         bool daz = false) {
+    const auto path = dir / file;
+    auto metadata = gufo::test_fixture::TextLoraMetadata("test");
+    metadata.AddMetadataFloat32("adapter.lora.alpha", alpha);
+    std::vector<gufo::test_fixture::FactorFixture> factors;
+    std::vector<gufo::lora::TextSite> sites;
+    for (const auto& c : cases) {
+      const std::string name = std::string(c.name) + ".weight";
+      factors.push_back({name + ".lora_a", {4, 1}, type, {}, c.a});
+      factors.push_back({name + ".lora_b", {1, 4}, type, {}, c.b});
+      sites.push_back({name, static_cast<std::uint32_t>(sites.size()),
+                       gufo::lora::TextLayout::Dense, 4, 4});
+    }
+    gufo::test_fixture::WriteTextLora(path, std::move(metadata), factors);
+    const gufo::hip::DeviceLoraModel model;
+    const auto register_file = [&] {
+      return gufo::hip::RegisterDeviceLora(model, path.string(), "test", sites);
+    };
+    const auto registration =
+        daz ? WithDenormalsAreZero(register_file) : register_file();
+    const auto& adapter =
+        static_cast<const gufo::hip::DeviceLoraAdapter&>(*registration.handle);
+    for (const auto& pair : CheckPacking(adapter)) {
+      const auto& c = cases[pair.site];
+      if (bool(pair.a.half) != c.a_half || bool(pair.b.half) != c.b_half)
+        throw std::runtime_error(std::string(c.name) +
+                                 ": incorrect factor storage type");
+    }
+    const auto selection = std::make_shared<const gufo::ext::TextLoraSelection>(
+        1, gufo::ext::TextLoraTerm{
+               registration.handle, 1,
+               std::vector<float>(
+                   cases.size(), gufo::lora::TextLoraMultiplier(1, alpha, 1))});
+    std::unique_ptr<gufo::hip::DeviceLoraPlan> plan, retired;
+    gufo::hip::DeviceLoraPlan::Install(plan, retired, model, cases.size(),
+                                       selection);
+    for (std::size_t site = 0; site < cases.size(); ++site) {
+      DeviceBuffer<float> x(cases[site].x), y(std::vector<float>(4, 0));
+      plan->Add(site, x.data(), y.data(), 1, nullptr);
+      if (!gufo::test::dense_lora::BitEqual(
+              y.CopyToHost(), std::vector<float>(4, cases[site].expected)))
+        throw std::runtime_error(std::string(cases[site].name) +
+                                 ": incorrect stored-factor update");
+    }
+  };
+  // With a peak of 1.5 * 2^-15 the cutoff is 1.5 * 2^-26. Each
+  // selected value rounds to zero in half, including the 2^-25 tie.
+  const Case flush_cases[] = {
+      {"below",
+       {0x1p-26F, -0x1.8p-15F, 0, 0},
+       {1},
+       {1, 0, 0, 0},
+       0,
+       true,
+       true},
+      {"at", {-0x1.8p-26F, 0x1.8p-15F, 0, 0}, {1}, {1, 0, 0, 0}, 0, true, true},
+      {"above",
+       {-0x1p-25F, 0x1.8p-15F, 0, 0},
+       {1},
+       {1, 0, 0, 0},
+       -0x1p-25F,
+       false,
+       true}};
+  check("flush.gguf", 1, gufo::core::GgmlType::kF32, flush_cases);
+  // BF16: 65536 overflows half and would erase 2^-10 if scaled; 2^64
+  // overflows; 2^-75 rounds to zero.
+  const Case bf16_cases[] = {
+      {"mixed", {65536, 0x1p-10F, 0, 0}, {1024}, {0, 1, 0, 0}, 1, false, true},
+      {"large",
+       {0x1p64F, 0, 0, 0},
+       {0x1p64F},
+       {0x1p-8F, 0, 0, 0},
+       0x1p120F,
+       false,
+       false},
+      {"small",
+       {0x1p-75F, 0, 0, 0},
+       {0x1p-75F},
+       {0x1p30F, 0, 0, 0},
+       0x1p-120F,
+       false,
+       false}};
+  check("bf16.gguf", 1, bf16, bf16_cases);
+  // F16 file with the smallest subnormal and a tiny multiplier: stored as is.
+  const Case f16_cases[] = {{"subnormal",
+                             {0x1p-24F, 0, 0, 0},
+                             {1},
+                             {0x1p24F, 0, 0, 0},
+                             0x1p-126F,
+                             true,
+                             true}};
+  check("f16.gguf", 0x1p-126F, f16, f16_cases);
+  // A float32 subnormal rounds to zero in half; registering with x86
+  // denormals-are-zero set must still see it as nonzero.
+  const Case denormal_cases[] = {{"denormal",
+                                  {0x1p-130F, 0, 0, 0},
+                                  {1024},
+                                  {0x1p120F, 0, 0, 0},
+                                  1,
+                                  false,
+                                  true}};
+  check("denormal-f32.gguf", 1, gufo::core::GgmlType::kF32, denormal_cases,
+        true);
+  check("denormal-bf16.gguf", 1, bf16, denormal_cases, true);
+}
+
+// The FP64 oracle reads a float32 subnormal factor exactly, also with x86
+// denormals-are-zero set (from CheckFactorStorage's file).
+void CheckOracleUnderDaz(const std::filesystem::path& dir) {
+  std::string error;
+  const auto reader = gufo::core::GgufReader::OpenFile(
+      (dir / "denormal-f32.gguf").string(), &error);
+  if (!reader)
+    throw std::runtime_error(error);
+  const auto original = WithDenormalsAreZero([&] {
+    return gufo::test::dense_lora::OriginalFactor(
+        *reader->FindTensor("denormal.weight.lora_a"));
+  });
+  if (std::bit_cast<std::uint64_t>(original.at(0)) !=
+      std::bit_cast<std::uint64_t>(0x1p-130))
+    throw std::runtime_error("the oracle flushed a float32 subnormal factor");
+}
+
+// After reading, registration's upload allocates no host memory beyond
+// bookkeeping: float32 tensors copy from the parsed values and half tensors
+// convert in place. Expert stacks of 256 x 512 -> 2048 at rank 2, BF16, A
+// and B in patterns of periods 3 and 5 so a misplaced or repeated block
+// shows: one stack stays float32 (65536 overflows half), one is half.
+void CheckUploadStaging(const std::filesystem::path& dir) {
+  constexpr auto bf16 = gufo::core::GgmlType::kBF16;
+  constexpr std::size_t kBookkeeping = std::size_t{64} << 10;
+  const gufo::lora::TextSite sites[] = {
+      {"a.weight", 0, gufo::lora::TextLayout::ExpertStack, 512, 2048, 256}};
+  for (const bool half : {false, true}) {
+    const float first = half ? 0.375F : 65536.0F;
+    const std::vector<float> a_values{first, 1, -0.5F},
+        b_values{2, first, -1, 0.75F, 0.125F};
+    const auto path = dir / (half ? "staging-half.gguf" : "staging-f32.gguf");
+    auto metadata = gufo::test_fixture::TextLoraMetadata("test");
+    metadata.AddMetadataFloat32("adapter.lora.alpha", 2);
+    const gufo::test_fixture::FactorFixture factors[] = {
+        {"a.weight.lora_a", {512, 2, 256}, bf16, {}, a_values},
+        {"a.weight.lora_b", {2, 2048, 256}, bf16, {}, b_values}};
+    gufo::test_fixture::WriteTextLora(path, std::move(metadata), factors);
+    auto parsed = gufo::lora::ReadTextAdapter(path, "test", sites, SIZE_MAX);
+    const std::size_t base = live_bytes;
+    peak_bytes = base;
+    const auto registration = gufo::hip::UploadDeviceLora(
+        gufo::hip::DeviceLoraModel{}, path.string(), sites, std::move(parsed));
+    const std::size_t growth = peak_bytes - base;
+    std::cout << (half ? "half" : "float32")
+              << " expert stack: upload host peak " << growth
+              << " bytes, limit " << kBookkeeping << "\n";
+    if (growth > kBookkeeping)
+      throw std::runtime_error("the upload staged " + std::to_string(growth) +
+                               " host bytes");
+    const auto& pair =
+        static_cast<const gufo::hip::DeviceLoraAdapter&>(*registration.handle)
+            .pairs.at(0);
+    if (bool(pair.a.half) != half || bool(pair.b.half) != half)
+      throw std::runtime_error("incorrect expert stack storage type");
+    // Every stored value, through either path.
+    constexpr std::size_t a_count = 512 * 2 * 256, b_count = 2 * 2048 * 256;
+    for (const auto& [factor, values, count] :
+         {std::tuple{pair.a, &a_values, a_count},
+          std::tuple{pair.b, &b_values, b_count}}) {
+      std::vector<float> got(count);
+      if (half) {
+        std::vector<__half> raw(count);
+        HIP_CHECK(hipMemcpy(raw.data(), factor.half, count * sizeof(__half),
+                            hipMemcpyDeviceToHost));
+        std::ranges::transform(raw, got.begin(),
+                               [](__half v) { return __half2float(v); });
+      } else {
+        HIP_CHECK(hipMemcpy(got.data(), factor.single, count * sizeof(float),
+                            hipMemcpyDeviceToHost));
+      }
+      for (std::size_t i = 0; i < count; ++i)
+        if (std::bit_cast<std::uint32_t>(got[i]) !=
+            std::bit_cast<std::uint32_t>((*values)[i % values->size()]))
+          throw std::runtime_error("incorrect uploaded expert stack value");
+    }
+  }
+}
+
+// The snapshot identity names the factor numerics, so an FP32-factor build's
+// identity for the same selection does not match.
+void CheckPlanIdentity(const std::filesystem::path& dir) {
+  const auto path = dir / "packing.gguf";  // From CheckFactorPacking.
+  const gufo::lora::TextSite sites[] = {
+      {"a.weight", 0, gufo::lora::TextLayout::Dense, 4, 3},
+      {"b.weight", 1, gufo::lora::TextLayout::Dense, 4, 4}};
+  const gufo::hip::DeviceLoraModel model;
+  const auto registration =
+      gufo::hip::RegisterDeviceLora(model, path.string(), "test", sites);
+  const float scale = 0.5F;
+  const std::vector<float> multipliers{2, 2};
+  const auto selection = std::make_shared<const gufo::ext::TextLoraSelection>(
+      1, gufo::ext::TextLoraTerm{registration.handle, scale, multipliers});
+  std::unique_ptr<gufo::hip::DeviceLoraPlan> plan, retired;
+  gufo::hip::DeviceLoraPlan::Install(plan, retired, model, 2, selection);
+  // The FP32-factor build hashed the fingerprint and coefficients alone.
+  gufo::crypto::Sha256Hasher fp32;
+  const auto& fingerprint = registration.fingerprint;
+  fp32.Update({reinterpret_cast<const std::uint8_t*>(fingerprint.data()),
+               fingerprint.size()});
+  for (const float value : {scale, multipliers[0], multipliers[1]})
+    fp32.Update({reinterpret_cast<const std::uint8_t*>(&value), sizeof(value)});
+  const auto old = fp32.Finish();
+  if (plan->identity.size() != old.size() ||
+      std::ranges::equal(plan->identity, old))
+    throw std::runtime_error("the F16 plan kept the FP32 snapshot identity");
 }
 }  // namespace
 
 int main() {
-  CheckIndexed();
-  CheckEmbedding();
+  for (const bool half_factors : {true, false}) {
+    CheckIndexed(half_factors);
+    CheckEmbedding(half_factors);
+  }
   CheckDenseSweep();
+  TemporaryDirectory dir("gufo-low-rank-test");
+  CheckFactorPacking(dir.path());
+  CheckFactorStorage(dir.path());
+  CheckPlanIdentity(dir.path());
+  CheckOracleUnderDaz(dir.path());
+  CheckUploadStaging(dir.path());
 }
