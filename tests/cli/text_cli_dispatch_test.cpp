@@ -325,10 +325,16 @@ bool CheckProviderOptions(std::string_view command, const std::string& model,
       return Fail(command, std::string("must reject ") + flags.front());
     }
   }
-  if (bench && (Run(command, model,
-                    {"--lora-init-without-apply", "--other-only", "x"}) != 2 ||
-                !dispatched.empty()))
+  if (bench &&
+      (Run(command, model, {"--lora", "a.gguf", "--other-only", "x"}) != 2 ||
+       !dispatched.empty()))
     return Fail(command, "shared bench must reject another provider's option");
+  // Without adapter files the flag registers nothing: the provider's own
+  // driver runs, with its options.
+  if (Run(command, model, {"--lora-init-without-apply", "--fixture-flag"}) !=
+          42 ||
+      *FindOption<bool>(dispatched_options, "--fixture-flag") != true)
+    return Fail(command, "the adapter flag alone must keep the driver");
   // The other provider receives only its own options.
   if (Run(command, other, {"--other-only", "x", "--draft-tokens", "9"}) != 42 ||
       dispatched_options.size() != 1 ||
@@ -482,8 +488,7 @@ bool CheckSamplingDefaults(std::string_view command, const char* model) {
   // zero overrides it and reaches the shared runner in both build presets.
   bool shared_ok = true;
   for (bool override : {false, true}) {
-    std::vector<const char*> shared_args{"--model", model,
-                                         "--lora-init-without-apply"};
+    std::vector<const char*> shared_args{"--model", model, "--lora", "a.gguf"};
     if (override)
       shared_args.insert(shared_args.end(), {"--temperature", "0"});
     std::ostringstream errors;

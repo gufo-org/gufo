@@ -547,7 +547,8 @@ struct TextLoraFile {
 struct TextLoraOptions {
   std::vector<TextLoraFile> files;
   bool init_without_apply{false};
-  bool Requested() const { return init_without_apply || !files.empty(); }
+  /// Adapters to register. The flag alone registers none, as in llama-server.
+  bool Requested() const { return !files.empty(); }
 };
 
 /// Provider-owned allocations. Destruction releases an unsuccessful

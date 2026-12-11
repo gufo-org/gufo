@@ -38,8 +38,9 @@ impl Lora {
         )
     }
 
+    /// `--lora-init-without-apply` alone registers no adapter.
     pub(crate) fn requested(&self) -> bool {
-        self.init_without_apply || !self.files.is_empty()
+        !self.files.is_empty()
     }
 
     pub(crate) fn reject(
