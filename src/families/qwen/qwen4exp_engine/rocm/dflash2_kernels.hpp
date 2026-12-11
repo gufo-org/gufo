@@ -244,14 +244,16 @@ void Top16OfListTable(hipStream_t s, const float* v, const int* id,
                       float* vals, int* ids);
 
 inline constexpr int kMaxGemvMats = 12;
+/// Rows of a row-invariant Q4_K or Q6_K GemvK (context encoding).
+inline constexpr int kMaxGemvRows = 512;
 /// y[i][r][m] = W_i[m] . x[r] for n (<= kMaxGemvMats) matrices of one K-quant
 /// type (ggml 10: Q2_K in Q8ToQ2K's tiled layout, 12: Q4_K, 14: Q6_K) and one
-/// input: x F16 [nrows (1..64)][k] (k % 256 == 0, m % 16 == 0) quantized to
-/// int8 per 32 values (qa: nrows padded to 16 x k bytes, qs and xs: as many
-/// floats / 32, xs16 twice that), int8 WMMA products. `quantized`: qa, qs and
-/// xs already hold x (a GemvK of the same input just before, or a producer's
-/// KqOut; Q2_K also needs its xs16). `row_invariant`: every row rounds as
-/// in a launch of at most eight rows.
+/// input: x F16 [nrows (1..64, or kMaxGemvRows when row-invariant)][k] (k % 256
+/// == 0, m % 16 == 0) quantized to int8 per 32 values (qa: nrows padded to 16 x
+/// k bytes, qs and xs: as many floats / 32, xs16 twice that), int8 WMMA
+/// products. `quantized`: qa, qs and xs already hold x (a GemvK of the same
+/// input just before, or a producer's KqOut; Q2_K also needs its xs16).
+/// `row_invariant`: every row rounds as in a launch of at most eight rows.
 void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
            float* qs, float* xs, float* xs16, bool quantized = false,

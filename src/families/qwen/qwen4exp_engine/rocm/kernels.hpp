@@ -522,7 +522,8 @@ struct GdnPending {
 /// Scratch: `conv_scratch` ((n_tokens + kernel) * channels), `qn`/`kn`
 /// (n_tokens * k_heads * d), `raw` (n_tokens * v_heads * d). The `row_split`
 /// route for 128-wide heads without snapshots (prefill) runs as one fused
-/// launch and leaves `qn`, `kn` and `raw` untouched.
+/// launch and leaves `qn`, `kn` and `raw` untouched; with `z_ready` set it
+/// runs the recurrence into `raw` before the wait and gates it after.
 /// `qkv` rows are `qkv_stride` floats apart and `z` rows `z_stride`, so a
 /// stacked [qkv|z] projection feeds both without unpacking. A non-null
 /// `out_q8` receives the rows quantized into the W8A8 tiled layout

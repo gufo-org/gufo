@@ -182,6 +182,10 @@ inline std::size_t RoutedTileCapacity(std::size_t slots, const Config& c) {
 /// Address space reserved per row of the widest pass for its scratch set
 /// (about 0.35 MiB per row today, plus 2 MiB alignment per buffer).
 inline constexpr std::size_t kArenaRowBytesBound = std::size_t{1} << 20;
+/// Rows between the widths of the wide scratch sets. Creating pages costs
+/// the driver about 11 ms per GiB, and a step of rows about 0.28 GiB: a pass
+/// maps at most a step more than its rows need.
+inline constexpr std::uint32_t kWideSetStep = 1024;
 
 // Decode weight prefetch (Executor::Prefetch), ROCm 10.1, Flash-Next UD-Q4:
 // 12 MiB of each attention output projection (16.5 MiB) during the

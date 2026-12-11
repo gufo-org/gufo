@@ -442,8 +442,8 @@ std::uint32_t Model::PrefillThroughCapacity() const noexcept {
 std::size_t Model::StepThrough(std::size_t remaining,
                                std::size_t budget) const {
   const std::size_t narrow = PrefillThroughCapacity();
-  const bool wide =
-      budget > narrow && remaining > narrow && executor_->AcquireWidePasses();
+  const bool wide = budget > narrow && remaining > narrow &&
+                    executor_->AcquireWidePasses(remaining);
   return wide ? std::size_t{executor_->pass_rows()} : narrow;
 }
 
@@ -647,11 +647,11 @@ void Session::Reset() {
   ResetImpl(false);
 }
 
-void Session::ResetImpl(bool reuse_mtp) {
+void Session::ResetImpl(bool reuse_scratch) {
   if (continuation_hooks_)
     continuation_hooks_->BeforeReset();
   valid_ = false;
-  session_->Reset(reuse_mtp);
+  session_->Reset(reuse_scratch);
   tokens_.clear();
   ForgetDraftVocab();
   lookup_.Clear();
@@ -1015,7 +1015,7 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
   // A prompt longer than one narrow pass takes wide passes when the host can
   // spare their scratch (the runner already asked when its step allows it).
   if (prefill && tokens.size() > exec.narrow_batch())
-    (void)exec.AcquireWidePasses();
+    (void)exec.AcquireWidePasses(tokens.size());
   for (std::size_t off = 0; off < tokens.size();) {
     const auto remaining = tokens.size() - off;
     const auto capacity = remaining <= exec.pass_rows()

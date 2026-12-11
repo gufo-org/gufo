@@ -133,8 +133,9 @@ public:
     return max_context_;
   }
   /// Drops every token; the next Forward starts at position 0. Cache slot
-  /// reassignment may retain bounded MTP scratch and its recorded graphs.
-  void Reset(bool reuse_mtp = false);
+  /// reassignment may retain the bounded speculative scratch (MTP or
+  /// DFlash2 rollback rows) and its recorded graphs.
+  void Reset(bool reuse_scratch = false);
   void SetCancellationCheck(std::function<bool()> check);
   [[nodiscard]] bool CheckCancellation(std::string* error) const;
   [[nodiscard]] bool Cancelled() const noexcept { return cancelled_; }
@@ -736,11 +737,11 @@ public:
   [[nodiscard]] std::uint32_t narrow_batch() const noexcept {
     return narrow_batch_;
   }
-  /// Rows one pass may take now: max_batch while the wide scratch is
-  /// mapped, otherwise narrow_batch.
+  /// Rows one pass may take now: the mapped wide set's, otherwise
+  /// narrow_batch.
   [[nodiscard]] std::uint32_t pass_rows() const noexcept {
     return scratch_arena_ && scratch_arena_->transient_mapped()
-               ? options_.max_batch
+               ? wide_set_rows_[scratch_arena_->mapped_set()]
                : narrow_batch_;
   }
   /// Bytes the wide scratch maps beyond the narrow rows; zero when wide
@@ -751,8 +752,10 @@ public:
   /// Maps the wide pass scratch when the host can spare it: free 2 MiB
   /// blocks above the host floor and room in the device heap after the
   /// state promised to sessions. It never evicts the RAM cache or waits.
-  /// True when wide passes may run.
-  [[nodiscard]] bool AcquireWidePasses() const;
+  /// True when wide passes may run. It maps the narrowest set of at least
+  /// min(rows, max_batch) rows, which pass_rows() then reports; a mapped
+  /// set that is narrower is exchanged for it.
+  [[nodiscard]] bool AcquireWidePasses(std::size_t rows) const;
   /// Returns the wide scratch to the driver. Waits for in-flight GPU work;
   /// call it between passes. A no-op while a wide pass runs.
   void ReleaseWidePasses() const;
@@ -1257,15 +1260,16 @@ private:
       Scratch& scratch, std::size_t rows,
       const std::function<void*(std::size_t)>& allocate) const;
   /// The scratch every pass of at most narrow_batch_ rows runs on, and the
-  /// set of wider passes: the same buffers except the row buffers, which
-  /// live in scratch_arena_ and are mapped only while AcquireWidePasses()
-  /// holds them. Null arena without demand mapping (max_batch is then
-  /// narrow_batch_).
+  /// sets of wider passes: the same buffers except the row buffers, which
+  /// live in scratch_arena_ (set i in arena set i, carved for wide_set_rows_[i]
+  /// rows) and are mapped only while AcquireWidePasses() holds them. Null
+  /// arena without demand mapping (max_batch is then narrow_batch_).
   Scratch narrow_s_{};
-  Scratch wide_s_{};
+  std::vector<Scratch> wide_sets_;
+  std::vector<std::uint32_t> wide_set_rows_;
   std::unique_ptr<gufo::mem::ScratchArena> scratch_arena_;
   std::uint32_t narrow_batch_{1};
-  /// Rows of the set s_ belongs to: max_batch during a wide pass.
+  /// Rows of the set s_ belongs to: the mapped wide set's during a wide pass.
   mutable std::uint32_t scratch_rows_{1};
   /// Set while a pass wider than narrow_batch_ is in flight.
   mutable bool wide_pass_running_{false};
