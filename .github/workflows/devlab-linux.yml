@@ -201,7 +201,7 @@ jobs:
           PYPLAN
 
       - name: Upload selection plan
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: functional-plan-${{ github.run_attempt }}
           path: functional-plan.json
@@ -418,7 +418,7 @@ jobs:
             tools
 
       - name: Download selection plan
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           # "Re-run failed jobs" keeps the first attempt's planning job and plan.
           pattern: functional-plan-*
@@ -540,7 +540,7 @@ jobs:
 
       - name: Upload report inputs
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: functional-report-${{ matrix.shard }}-${{ github.run_attempt }}
           path: functional-report/
@@ -549,7 +549,7 @@ jobs:
 
       - name: Upload functional reports and logs
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: model-functional-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
@@ -594,7 +594,7 @@ jobs:
 
       - name: Download selection plan
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           # "Re-run failed jobs" keeps the first attempt's planning job and plan.
           pattern: functional-plan-*
@@ -603,7 +603,7 @@ jobs:
 
       - name: Download report inputs
         continue-on-error: true
-        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: functional-report-*
           path: report-input/artifacts
@@ -633,7 +633,7 @@ jobs:
       # publishes this report from the base repository instead.
       - name: Upload fork report
         if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: functional-comment
           path: |

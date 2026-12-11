@@ -97,7 +97,7 @@ jobs:
         run: python3 tools/ci/cache_growth.py snapshot /tmp/gufo-ccache "$RUNNER_TEMP/cache-growth.json"
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: false
           extra-conf: |
@@ -108,7 +108,7 @@ jobs:
       # Only a build of main's own revision pushes to Cachix and receives the
       # token; pull requests and dispatched builds of other revisions only pull.
       - name: Enable Cachix
-        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
           name: gufo
           authToken: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.revision == github.sha) && secrets.CACHIX_AUTH_TOKEN || '' }}
@@ -287,7 +287,7 @@ jobs:
 
       - name: Upload checked candidate
         if: matrix.variant == 'checked'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}-checked
           path: linux-checked.tar.gz
@@ -297,7 +297,7 @@ jobs:
 
       - name: Upload shared Linux runtime
         if: matrix.variant == 'release'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}-runtime
           path: linux-runtime.tar.gz
@@ -306,7 +306,7 @@ jobs:
 
       - name: Upload comparison packages
         if: matrix.variant == 'release'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ inputs.artifact-name }}
           path: linux-artifacts.tar.gz
