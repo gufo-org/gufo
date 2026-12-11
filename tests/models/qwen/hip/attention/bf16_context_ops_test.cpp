@@ -91,10 +91,8 @@ void TestBf16OnlyContextOutput(bool online, bool fp16_cache) {
       fp16_cache ? static_cast<const void*>(half_values.data()) : values.data(),
       cache_bytes, hipMemcpyHostToDevice));
 
-  const float* const key_cache =
-      fp16_cache ? nullptr : static_cast<float*>(d_k);
-  const float* const value_cache =
-      fp16_cache ? nullptr : static_cast<float*>(d_v);
+  float* const key_cache = fp16_cache ? nullptr : static_cast<float*>(d_k);
+  float* const value_cache = fp16_cache ? nullptr : static_cast<float*>(d_v);
   void* const key_cache_f16 = fp16_cache ? d_k : nullptr;
   void* const value_cache_f16 = fp16_cache ? d_v : nullptr;
 
