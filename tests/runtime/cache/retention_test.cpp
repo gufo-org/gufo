@@ -450,6 +450,27 @@ void NewShortConversationKeepsRecency() {
   assert(f.Reclaim() == other);
   assert(f.Reclaim() == fresh);
 }
+// The grace protects a new short conversation against other short ones and
+// against deep conversations no request reused, never against a deep one a
+// request reused once its reuse aged out: that conversation's next turn would
+// prefill its whole history again (cache-pressure ALPHA with DFlash2, #1932).
+void NewShortConversationYieldsToAReusedDeepOne() {
+  // A sixteenth of this budget is under one short checkpoint, and the short
+  // conversations below admit more than the budget after the resumed one.
+  PressureFixture f(16 * 4096);
+  const auto resumed =
+      f.Add(Conversation(1, 16), RetentionPurpose::kContinuation, true);
+  const auto idle = f.Add(Conversation(2, 16));
+  CheckpointId newest{};
+  for (Token first = 10; first < 26; ++first)
+    newest = f.Add(Conversation(first, 7));
+  for (auto victim = f.Reclaim(); victim != idle; victim = f.Reclaim())
+    assert(victim != resumed && victim != newest);
+  assert(f.Cached(Conversation(10, 7)) == 0);
+  assert(f.Cached(Conversation(25, 7)) == 7);
+  assert(f.Reclaim() == newest);
+  assert(f.Reclaim() == resumed);
+}
 // A window is a fixed cost per checkpoint, like private state: conversations
 // whose window outweighs eight times their rows give way first. Rows of 64
 // bytes and a 32-row window of 1,024-byte rows: cheap below 64 tokens.
@@ -1532,6 +1553,7 @@ int main() {
   CurrentTurnKeepsItsEditBoundaries();
   CheapCheckpointsGiveWayFirst();
   NewShortConversationKeepsRecency();
+  NewShortConversationYieldsToAReusedDeepOne();
   ReusedCheapCheckpointKeepsRecency();
   PersistingCheckpointIsNotAVictim();
   RetryCopyReplacesItsNearbySource();
