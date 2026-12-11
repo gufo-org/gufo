@@ -100,6 +100,10 @@ public:
   // One immutable adapter component inventory per compatibility identity.
   void Register(Identity, std::span<const ComponentDescriptor>,
                 std::optional<CompatibilityDigest> = {});
+  // Forgets a compatibility identity's tree and inventory while it holds no
+  // records, so callers can register identities on demand without keeping
+  // every one. Returns whether it did.
+  bool Unregister(const Identity&);
   // established_stable_prefix attests a fallback established before capture,
   // even if it is no longer retained. Live frontiers never attest a fallback.
   [[nodiscard]] IndexEntryId Insert(std::shared_ptr<const Checkpoint>,

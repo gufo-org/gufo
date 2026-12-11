@@ -35,6 +35,9 @@ struct TextAdapter {
   std::vector<TextPair> pairs;
 };
 
+// Effective FP32 multiplier for a selected (nonzero) scale and a bound rank.
+float TextLoraMultiplier(float scale, float alpha, std::uint32_t rank);
+
 TextAdapter ReadTextAdapter(
     const std::filesystem::path& path, std::string_view architecture,
     std::span<const TextSite> sites,

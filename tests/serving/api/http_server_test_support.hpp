@@ -32,6 +32,25 @@ namespace net = gufo::net;
 using gufo::server::HttpServer;
 using gufo::server::TextGenerationBackend;
 
+// The body of a chunked HTTP/1.1 response, as the client reassembles it.
+inline std::string ChunkedBody(const std::string& response) {
+  std::size_t cursor = response.find("\r\n\r\n");
+  assert(cursor != std::string::npos);
+  cursor += 4;
+  std::string body;
+  for (;;) {
+    const auto line_end = response.find("\r\n", cursor);
+    assert(line_end != std::string::npos);
+    const auto size =
+        std::stoul(response.substr(cursor, line_end - cursor), nullptr, 16);
+    if (size == 0) {
+      return body;
+    }
+    body += response.substr(line_end + 2, size);
+    cursor = line_end + 2 + size + 2;
+  }
+}
+
 /// Reports an optional admission and fixed prompt progress before delegating
 /// token generation.
 class ProgressRequest final : public TextGenerationBackend::GenerationRequest {
@@ -69,7 +88,7 @@ class FakeBackend final : public TextGenerationBackend {
 public:
   struct Call {
     std::string prompt;
-    gufo::server::ChatRequest chat;
+    gufo::server::ChatRequest chat{};
     std::size_t max_tokens = 0;
     gufo::sampling::SamplingConfig sampling;
     std::string client_id;
@@ -89,7 +108,9 @@ public:
   std::vector<std::string> names{"test"};
   bool ready() const override { return true; }
   bool device_lost() const override { return lost.load(); }
-  bool supports_images() const override { return image_support.load(); }
+  RequestCapabilities request_capabilities() const override {
+    return {.images = image_support.load()};
+  }
   std::atomic<bool> image_support{false};
   std::uint32_t max_context() const override { return 65536; }
   std::vector<SessionState> session_states() const override { return sessions; }
@@ -111,7 +132,8 @@ public:
       const CancellationCheck& cancellation, bool stream, bool ignore_eos,
       std::string_view client_id,
       const std::vector<std::string>& stop_sequences, bool return_progress,
-      bool cache_prompt, bool cache_persist, bool cache_capture) override {
+      bool cache_prompt, bool cache_persist, bool cache_capture,
+      std::span<const gufo::ext::TextLoraScale> lora = {}) override {
     if (reject_memory)
       throw gufo::server::TextGenerationError(
           gufo::server::TextGenerationErrorCode::kInsufficientMemory,
@@ -121,7 +143,7 @@ public:
         TextGenerationBackend::start_complete(
             prompt, max_tokens, sampling, cancellation, stream, false,
             client_id, stop_sequences, return_progress, cache_prompt,
-            cache_persist, cache_capture),
+            cache_persist, cache_capture, lora),
         progress, admit.load());
   }
   std::shared_ptr<GenerationRequest> start_chat(
@@ -316,10 +338,11 @@ class RunningServer {
 public:
   explicit RunningServer(gufo::server::HttpServerOptions options = {},
                          bool handle_signals = false,
-                         std::string host = "127.0.0.1")
+                         std::string host = "127.0.0.1",
+                         std::shared_ptr<TextGenerationBackend> selected = {})
       : backend(std::make_shared<FakeBackend>()),
-        server(std::move(host), 0, backend, nullptr, nullptr, nullptr,
-               std::move(options)) {
+        server(std::move(host), 0, selected ? selected : backend, nullptr,
+               nullptr, nullptr, std::move(options)) {
     server.add("GET", "/peer", [](const auto& request, auto&) {
       return gufo::server::HttpResponse{.body = request.client_id};
     });

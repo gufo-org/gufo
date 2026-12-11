@@ -505,6 +505,8 @@ endif()
 
 if (ENGINE_ENABLE_HIP)
   target_sources(gufo_core PRIVATE
+    src/runtime/lora/device_lora.cpp
+    src/runtime/lora/low_rank.hip
     src/runtime/hip/weight_upload.cpp
     src/runtime/speculative/speculative_verifier.cpp
   )
@@ -513,7 +515,7 @@ if (ENGINE_ENABLE_HIP)
     ${HIPCUB_INCLUDE_DIR}
     ${ROCPRIM_INCLUDE_DIR})
   target_link_libraries(gufo_core PUBLIC gufo_hip_host hip::host roc::hipblas
-    roc::hipblaslt roc::rocblas)
+    roc::hipblaslt roc::rocblas PRIVATE gufo_ext_runtime)
 endif()
 
 # The link contracts for extensions. They add no Gufo include path: the headers
@@ -567,6 +569,8 @@ target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 # live here; queueing, retention/admission and API policy stay on this core
 # side of the boundary, while models reach execution through gufo_ext_runtime.
 add_library(gufo_serving STATIC
+  src/serving/text/selection_partitions.cpp
+  src/serving/text/text_lora.cpp
   src/serving/text/component_text_cache.cpp
   src/serving/text/device_identity.cpp
   src/serving/text/frontier_text.cpp
@@ -1552,7 +1556,7 @@ endfunction()
 
   add_executable(text_generation_scheduler_test
     tests/serving/text/text_generation_scheduler_test.cpp)
-  target_link_libraries(text_generation_scheduler_test PRIVATE gufo_cache_fake
+  target_link_libraries(text_generation_scheduler_test PRIVATE gufo_cache_fake gufo_http gufo_llm_cli
     gufo_serving)
   # Text models load only in HIP builds; the CPU build rejects every load.
   if (ENGINE_ENABLE_HIP)

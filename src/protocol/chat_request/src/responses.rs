@@ -291,6 +291,9 @@ fn input_messages(
 pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome<Draft> {
     let mut body = parse_body(text).map_err(compatible)?;
     let mut draft = Draft::new(defaults.reasoning, Tools::new(Vec::new(), ToolChoice::Auto));
+    if let Some(value) = non_null(&body, "lora") {
+        draft.read_lora(value, defaults.lora_count)?;
+    }
     controls(&body, &mut draft, host)?;
     let view = body_view(&body)?;
     let thinking = thinking_argument(&draft.reasoning);

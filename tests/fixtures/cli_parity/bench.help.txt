@@ -42,6 +42,11 @@ Sampling:
       --frequency-penalty <N>  Penalty multiplied by each token's generated occurrence count (default: 0.0 = disabled)
       --presence-penalty <N>   One-time penalty for tokens already generated in this response (default: 0.0 = disabled)
 
+Text adapters:
+      --lora <PATH>               Register text GGUF adapters at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>  Register text GGUF adapters at their scales, in CSV order
+      --lora-init-without-apply   Register adapters with all default scales zero
+
 General:
   -v, --verbose  Print detailed timing, latency breakdown, and tok/s metrics
   -h, --help     Print help

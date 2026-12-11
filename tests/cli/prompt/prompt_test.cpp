@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cassert>
+#include <cmath>
 #include <iostream>
 #include <memory>
 #include <optional>
@@ -279,7 +280,30 @@ void TestProviderDefaults() {
          constraint);
 }
 
+void TestAdapterOptions() {
+  std::string error;
+  auto opt = gufo::test::ParsePromptOptions(
+      std::array{"-m", "base", "--lora", "a,\"b,b\"",
+                 "--lora-init-without-apply", "--lora-scaled",
+                 R"(C:\weights.gguf:-2,"a""b.gguf:-0")"},
+      &error);
+  assert(opt && opt->lora.files.size() == 4 && opt->lora.init_without_apply);
+  const auto& files = opt->lora.files;
+  assert(files[1].path == "b,b" && files[2].path == R"(C:\weights.gguf)" &&
+         files[2].scale == -2);
+  assert(files[3].path == "a\"b.gguf" && !std::signbit(files[3].scale));
+  for (const auto* value :
+       {"x:1e40", "x:nan", "x:+-1", "x:1e-60", "x", "x:1,", "\":1", "x:\"3\""})
+    assert(!gufo::test::ParsePromptOptions(
+        std::array{"-m", "base", "--lora-scaled", value}, &error));
+  assert(!gufo::test::ParsePromptOptions(
+             std::array{"-m", "base", "--lora", "a", "--image", "vision.png"},
+             &error) &&
+         error.find("--image") != error.npos);
+}
+
 int main() {
+  TestAdapterOptions();
   TestPresetFixtures();
   TestProviderDefaults();
   TestDefaultsValidation();

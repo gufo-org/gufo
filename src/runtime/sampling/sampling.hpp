@@ -6,6 +6,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <utility>
 #include <vector>
@@ -15,6 +16,12 @@
 namespace gufo::sampling {
 
 using TokenId = std::uint32_t;
+
+// Recoverable for a single sequence in a packed target evaluation.
+class NonfiniteLogits : public std::runtime_error {
+public:
+  using std::runtime_error::runtime_error;
+};
 
 /// A reasoning token budget, enforced like llama.cpp's reasoning-budget
 /// sampler (#266). Tokens are counted after the reasoning start, including

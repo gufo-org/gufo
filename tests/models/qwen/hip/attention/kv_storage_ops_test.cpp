@@ -16,8 +16,8 @@
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
-#include "tests/models/qwen/hip/support/device_buffer.hpp"
 #include "tests/models/qwen/support/synthetic_weights.hpp"
+#include "tests/support/hip_device_buffer.hpp"
 #include "tests/support/test_common.hpp"
 
 namespace {

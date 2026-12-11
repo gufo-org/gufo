@@ -14,6 +14,30 @@
 
 namespace gufo::lora {
 namespace {
+// GGUF declarations repeat the same projection in each block. List it once,
+// in declaration order, alongside any unprefixed site such as token_embd.
+std::string SupportedSitesHint(std::span<const TextSite> sites) {
+  std::vector<std::string_view> names;
+  for (const auto& site : sites) {
+    std::string_view name = site.name;
+    if (name.ends_with(".weight"))
+      name.remove_suffix(std::string_view(".weight").size());
+    if (auto dot = name.rfind('.'); dot != name.npos)
+      name.remove_prefix(dot + 1);
+    if (std::ranges::find(names, name) == names.end())
+      names.push_back(name);
+  }
+  if (names.empty())
+    return {};
+  std::string hint = " (this model accepts factors only for ";
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    if (i)
+      hint += i + 1 == names.size() ? " and " : ", ";
+    hint += names[i];
+  }
+  return hint + ")";
+}
+
 std::vector<float> Factor(const core::GgufTensorInfo& info) {
   Tensor view{.data = info.data, .shape = {}};
   switch (info.type) {
@@ -50,6 +74,18 @@ std::vector<float> Factor(const core::GgufTensorInfo& info) {
   return values;
 }
 }  // namespace
+
+float TextLoraMultiplier(float scale, float alpha, std::uint32_t rank) {
+  // The float product is exact in double. Check the range after division.
+  const double exact = alpha == 0 ? scale : double(scale) * alpha / rank;
+  if (!(std::abs(exact) <= std::numeric_limits<float>::max()))
+    throw std::invalid_argument("effective multiplier exceeds float32 range");
+  const auto multiplier = static_cast<float>(exact);
+  if (multiplier == 0)
+    throw std::invalid_argument(
+        "effective multiplier rounds to zero in float32");
+  return multiplier;
+}
 
 TextAdapter ReadTextAdapter(
     const std::filesystem::path& path, std::string_view architecture,
@@ -176,7 +212,8 @@ TextAdapter ReadTextAdapter(
           std::string(name) + (pair.a ? ".lora_b" : ".lora_a") + " is missing");
     auto found = declared.find(name);
     if (found == declared.end())
-      throw std::invalid_argument(std::string(name) + " has no declared site");
+      throw std::invalid_argument(std::string(name) + " has no declared site" +
+                                  SupportedSitesHint(sites));
     const auto& site = *found->second;
     if (!bound.insert(site.id).second)
       throw std::invalid_argument(site.name +

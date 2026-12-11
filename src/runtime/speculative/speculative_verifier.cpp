@@ -693,9 +693,16 @@ std::vector<SpeculativeVerifier::StepResult> SpeculativeVerifier::VerifyBatch(
     std::span<const StepRequest> requests) {
   if (requests.size() == 1) {
     const auto& request = requests.front();
-    return {request.verifier.VerifyStep(
-        request.sequence, request.position, request.current_token,
-        request.eos_id, request.max_emitted_tokens, request.sampler)};
+    try {
+      return {request.verifier.VerifyStep(
+          request.sequence, request.position, request.current_token,
+          request.eos_id, request.max_emitted_tokens, request.sampler)};
+    } catch (const sampling::NonfiniteLogits&) {
+      if (!request.failure)
+        throw;
+      *request.failure = std::current_exception();
+      return {StepResult{}};
+    }
   }
   std::vector<StepResult> result(requests.size());
   for (std::size_t index = 0; index < requests.size(); ++index) {
@@ -723,10 +730,16 @@ std::vector<SpeculativeVerifier::StepResult> SpeculativeVerifier::VerifyBatch(
     if (!verifier.use_batched_verification_ &&
         request.sampler.config().can_use_unmodified_argmax()) {
       request.sampler.config().Validate();
-      result[index] = verifier.VerifySequentialStep(
-          request.sequence, request.position, request.current_token,
-          request.eos_id, request.max_emitted_tokens,
-          request.sampler.config().logprobs);
+      try {
+        result[index] = verifier.VerifySequentialStep(
+            request.sequence, request.position, request.current_token,
+            request.eos_id, request.max_emitted_tokens,
+            request.sampler.config().logprobs);
+      } catch (const sampling::NonfiniteLogits&) {
+        if (!request.failure)
+          throw;
+        *request.failure = std::current_exception();
+      }
       continue;
     }
     auto& step =
@@ -787,7 +800,7 @@ std::vector<SpeculativeVerifier::StepResult> SpeculativeVerifier::VerifyBatch(
           {requests[index].verifier.target_executor_,
            tokens.first(std::min(tokens.size(), step.chunk_limit)),
            step.position + static_cast<std::uint32_t>(step.verified_rows),
-           step.capture_hidden, step.capture_logits});
+           step.capture_hidden, step.capture_logits, requests[index].failure});
     }
     auto verification = items.front().executor->ForwardVerificationBatch(items);
     if (verification.chunks.size() != items.size())
@@ -798,6 +811,8 @@ std::vector<SpeculativeVerifier::StepResult> SpeculativeVerifier::VerifyBatch(
       const auto prepared_index = indices[chunk];
       auto& step = prepared[prepared_index];
       const auto index = prepared_indices[prepared_index];
+      if (requests[index].failure && *requests[index].failure)
+        continue;
       step.physical_width =
           std::max(step.physical_width, verification.physical_width);
       auto finished = requests[index].verifier.ProcessVerificationChunk(

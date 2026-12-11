@@ -376,6 +376,29 @@ void TiesAndIsolation() {
   index.Erase(second);
   index.Erase(second);
 }
+// Only a tree without records is forgotten, with its charge, and its
+// identity can register again.
+void Unregistration() {
+  ResourceLedger ledger{kIndexLimits};
+  PrefixIndex index{ledger};
+  index.Register({1}, kIndexComponents);
+  const auto before = ledger.Snapshot().total_bytes;
+  index.Register({2}, kIndexComponents);
+  const Tokens tokens{1, 2, 3};
+  const auto entry =
+      index.Insert(IndexCheckpoint(ledger, tokens, {2}), ResidentComponents());
+  assert(!index.Unregister({2}) && !index.Unregister({3}));
+  index.Erase(entry);
+  assert(index.Unregister({2}));
+  assert(ledger.Snapshot().total_bytes == before);
+  auto query = Query(tokens);
+  query.compatibility = {2};
+  assert(index.Lookup(query).reason == SelectionReason::kUnknownCompatibility);
+  index.Register({2}, kIndexComponents);
+  (void)index.Insert(IndexCheckpoint(ledger, tokens, {2}),
+                     ResidentComponents());
+  assert(index.Lookup(query).selected);
+}
 void LongPromptAndMemory() {
   ResourceLedger ledger{kIndexLimits};
   {
@@ -596,6 +619,7 @@ int main() {
   CoherenceAndFallback();
   CheckpointPrivateBoundary();
   TiesAndIsolation();
+  Unregistration();
   LongPromptAndMemory();
   PrefixChurn();
   DeferredCompaction();

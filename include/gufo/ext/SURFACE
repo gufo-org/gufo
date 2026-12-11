@@ -17,6 +17,7 @@ include/gufo/ext/experimental/arch.hpp
 include/gufo/ext/experimental/audio_generation.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
+include/gufo/ext/experimental/device_lora.hpp
 include/gufo/ext/experimental/dispatch_telemetry.hpp
 include/gufo/ext/experimental/expert_stream.hpp
 include/gufo/ext/experimental/frame_postprocess.hpp
@@ -29,6 +30,7 @@ include/gufo/ext/experimental/hip_utils.hpp
 include/gufo/ext/experimental/hipblaslt_plan_database.hpp
 include/gufo/ext/experimental/host_allocations.hpp
 include/gufo/ext/experimental/lora_adapter.hpp
+include/gufo/ext/experimental/low_rank.hpp
 include/gufo/ext/experimental/managed_alloc.hpp
 include/gufo/ext/experimental/npu.hpp
 include/gufo/ext/experimental/object_generation.hpp
@@ -220,6 +222,9 @@ src/runtime/hip/transfer_pool.hpp
 src/runtime/hip/weight_upload.hpp
 src/runtime/logging/logging.hpp
 src/runtime/lora/adapter.hpp
+src/runtime/lora/device_lora.hpp
+src/runtime/lora/lora_leases.hpp
+src/runtime/lora/low_rank.hpp
 src/runtime/lora/text_adapter.hpp
 src/runtime/mem/account.hpp
 src/runtime/mem/ledger.hpp

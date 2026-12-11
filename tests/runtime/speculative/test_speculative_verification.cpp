@@ -33,7 +33,7 @@ void Expect(bool condition, std::string_view message) {
   }
 }
 
-class ScriptedTargetExecutor final
+class ScriptedTargetExecutor
     : public gufo::speculative::ISpeculativeTargetExecutor {
 public:
   ScriptedTargetExecutor(std::vector<TokenId> generated_tokens, TokenId eos_id,
@@ -1030,6 +1030,37 @@ void TestStopAndBudgetKeepExactFrontier() {
   }
 }
 
+void TestSequentialLaneFailure() {
+  using namespace gufo::speculative;
+  class FailingTarget final : public ScriptedTargetExecutor {
+  public:
+    using ScriptedTargetExecutor::ScriptedTargetExecutor;
+    TokenId ForwardToken(TokenId, std::uint32_t, bool) override {
+      throw gufo::sampling::NonfiniteLogits("injected nonfinite frontier");
+    }
+  };
+  FailingTarget bad({10, 11}, 900);
+  ScriptedTargetExecutor good({10, 11}, 900);
+  SpeculativeOptions options;
+  options.use_batched_verification = false;
+  SpeculativeVerifier failed(bad, nullptr, options),
+      healthy(good, nullptr, options);
+  std::vector<TokenId> sequence{1, 2, 3, 10};
+  Expect(failed.Prime(std::span(sequence).first(3)) == 10 &&
+             healthy.Prime(std::span(sequence).first(3)) == 10,
+         "prime sequential lanes");
+  gufo::sampling::SamplerState first, second;
+  std::exception_ptr failure;
+  const std::array<SpeculativeVerifier::StepRequest, 2> requests{{
+      {failed, sequence, 3, 10, 900, 1, first, &failure},
+      {healthy, sequence, 3, 10, 900, 1, second},
+  }};
+  const auto result = SpeculativeVerifier::VerifyBatch(requests);
+  Expect(failure && result[0].emitted_tokens.empty() &&
+             result[1].emitted_tokens == std::vector<TokenId>{11},
+         "sequential verification isolates a nonfinite peer");
+}
+
 void TestConcurrentTargetOnlySteps() {
   using namespace gufo::speculative;
   struct Observation {
@@ -1594,6 +1625,7 @@ int main() {
   TestGreedyReasoningBudgetForcesEndThroughVerification();
   TestMalformedProposalDoesNotAdvanceTarget();
   TestStopAndBudgetKeepExactFrontier();
+  TestSequentialLaneFailure();
   TestConcurrentTargetOnlySteps();
   TestConstrainedGreedyVerification();
   TestConcurrentVerificationChunks();
