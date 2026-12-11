@@ -1006,6 +1006,10 @@ endfunction()
     add_subdirectory(tests/models/qwen)
     add_subdirectory(tests/models/qwen27b)
   endif()
+  if (TARGET gufo_inkling2_hip)
+    add_subdirectory(tests/models/inkling2)
+  endif()
+
   gufo_loom_register_tests()
   gufo_qwen3_asr_register_tests()
   gufo_qwen_image_21_register_tests()
@@ -2331,6 +2335,8 @@ endfunction()
     set_tests_properties(hip_memory_visibility_driver_test PROPERTIES
       LABELS "gpu;hip;rdna35"
       ENVIRONMENT "HSA_USERPTR_FOR_PAGED_MEM=0")
+
+    add_subdirectory(tests/runtime/lora)
 
     add_executable(hip_weight_upload_test tests/runtime/hip/hip_weight_upload_test.cpp)
     target_link_libraries(hip_weight_upload_test PRIVATE gufo_core)

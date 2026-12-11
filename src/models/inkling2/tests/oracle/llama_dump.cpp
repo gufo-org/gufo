@@ -2,10 +2,11 @@
 // (libllama) and writes the same dump format as inkling2_oracle (see
 // oracle.cpp). MIT; links libllama.
 //   llama_dump MODEL.gguf IDS.bin OUT.bin [n_threads] [n_ubatch] [REF.bin|-]
-//   [NGL]
+//   [NGL] [ADAPTER.gguf[:SCALE]]
 // NGL = layers offloaded to the GPU backend (default 0: CPU, the exact oracle).
 // With REF.bin the 4th column holds this run's logits at the reference dump's
-// top-64 ids.
+// top-64 ids. ADAPTER applies a GGUF LoRA at SCALE (default 1), the reference
+// for oracle.cpp's --lora.
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -67,6 +68,27 @@ int main(int argc, char** argv) {
   if (!ctx) {
     std::fprintf(stderr, "context failed\n");
     return 1;
+  }
+  if (argc > 8) {
+    std::string path = argv[8];
+    float scale = 1.0F;
+    // A trailing ":SCALE" counts only when all of it parses as a finite
+    // number; otherwise the colon belongs to the path.
+    if (const auto colon = path.rfind(':');
+        colon != std::string::npos && colon + 1 < path.size()) {
+      char* end = nullptr;
+      const float parsed = std::strtof(path.c_str() + colon + 1, &end);
+      if (*end == '\0' && std::isfinite(parsed)) {
+        scale = parsed;
+        path.resize(colon);
+      }
+    }
+    llama_adapter_lora* adapter = llama_adapter_lora_init(model, path.c_str());
+    if (!adapter || llama_set_adapters_lora(ctx, &adapter, 1, &scale) != 0) {
+      std::fprintf(stderr, "adapter failed: %s\n", path.c_str());
+      return 1;
+    }
+    std::fprintf(stderr, "adapter %s at scale %g\n", path.c_str(), scale);
   }
   std::fprintf(stderr, "vocab %d, %zu tokens\n", V, ids.size());
 

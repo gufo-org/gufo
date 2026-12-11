@@ -4,6 +4,7 @@
 #include <gufo/ext/experimental/hip_utils.hpp>
 #include <gufo/ext/experimental/text_lora.hpp>
 #include <gufo/ext/host_budget.hpp>
+#include <gufo/ext/sha256.hpp>
 
 #include "src/runtime/sampling/sampling.hpp"
 
@@ -143,6 +144,13 @@ bool DeviceLoraPlan::Install(
     next = std::make_unique<DeviceLoraPlan>();
     next->selection = std::move(selection);
     next->sites.resize(site_count);
+    crypto::Sha256Hasher hash;
+    // Compatible compares coefficients numerically: hash -0.0 as 0.0.
+    const auto update = [&hash](float value) {
+      const float canonical = value == 0.0F ? 0.0F : value;
+      hash.Update({reinterpret_cast<const std::uint8_t*>(&canonical),
+                   sizeof(canonical)});
+    };
     for (const auto& term : *next->selection) {
       auto* adapter = dynamic_cast<const DeviceLoraAdapter*>(term.handle.get());
       if (!adapter || adapter->model != model.id() ||
@@ -153,7 +161,15 @@ bool DeviceLoraPlan::Install(
         const auto& pair = adapter->pairs[i];
         next->sites.at(pair.site).push_back({pair, term.multipliers[i]});
       }
+      hash.Update(
+          {reinterpret_cast<const std::uint8_t*>(adapter->fingerprint.data()),
+           adapter->fingerprint.size()});
+      update(term.scale);
+      for (const float multiplier : term.multipliers)
+        update(multiplier);
     }
+    const auto digest = hash.Finish();
+    next->identity.assign(digest.begin(), digest.end());
   }
   if (Compatible(current.get(), next.get()))
     return false;
@@ -181,4 +197,25 @@ void DeviceLoraPlan::AddFp16(std::size_t site, const void* x, float* y,
                          f.inputs, f.outputs, f.rank, stream);
 }
 
+void DeviceLoraPlan::AddIndexed(std::size_t site, const float* x, float* y,
+                                std::uint32_t pairs, LowRankRoutes routes,
+                                hipStream_t stream) const {
+  for (const auto& [f, m] : sites[site])
+    LaunchIndexedLowRankAdd(x, f.a, f.b, m, y, pairs, f.inputs, f.outputs,
+                            f.rank, routes, stream);
+}
+void DeviceLoraPlan::AddIndexedFp16(std::size_t site, const void* x, void* y,
+                                    std::uint32_t pairs, LowRankRoutes routes,
+                                    hipStream_t stream) const {
+  for (const auto& [f, m] : sites[site])
+    LaunchIndexedLowRankAddFp16(x, f.a, f.b, m, y, pairs, f.inputs, f.outputs,
+                                f.rank, routes, stream);
+}
+void DeviceLoraPlan::AddEmbedding(std::size_t site, const int* ids, float* y,
+                                  std::uint32_t rows,
+                                  hipStream_t stream) const {
+  for (const auto& [f, m] : sites[site])
+    LaunchEmbeddingLowRankAdd(ids, f.a, f.b, m, y, rows, f.outputs, f.rank,
+                              stream);
+}
 }  // namespace gufo::hip

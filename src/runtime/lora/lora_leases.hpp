@@ -1,10 +1,15 @@
 #pragma once
 
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <gufo/ext/text.hpp>
+#include <list>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <utility>
+#include <vector>
 
 namespace gufo::hip {
 // A loaded model's identity for its adapter registrations. Each registration
@@ -57,6 +62,38 @@ private:
   std::once_flag once_;
   std::atomic<bool> initialized_{false};
   std::shared_ptr<T> owner_;
+};
+
+// Keep draft feedback for the four most recently used adapter selections.
+// A cycle keeps its own feedback alive even after eviction. Callers serialize
+// For as they do the stock feedback.
+template<typename T>
+class SelectionFeedback {
+public:
+  template<typename... Args>
+  explicit SelectionFeedback(const Args&... args) : fresh_(args...) {}
+
+  std::shared_ptr<T> For(std::span<const std::uint8_t> selection) {
+    for (auto it = recent_.begin(); it != recent_.end(); ++it) {
+      if (std::ranges::equal(it->selection, selection)) {
+        recent_.splice(recent_.begin(), recent_, it);
+        return it->value;
+      }
+    }
+    recent_.push_front(
+        {{selection.begin(), selection.end()}, std::make_shared<T>(fresh_)});
+    if (recent_.size() > 4)
+      recent_.pop_back();
+    return recent_.front().value;
+  }
+
+private:
+  struct Entry {
+    std::vector<std::uint8_t> selection;
+    std::shared_ptr<T> value;
+  };
+  T fresh_;
+  std::list<Entry> recent_;
 };
 
 }  // namespace gufo::hip

@@ -43,6 +43,33 @@ void CheckLeaseInstallation() {
   leases.Install(active, nullptr, install, true);
   assert(installs == 3 && !installed && !active && !leases.Active());
 }
+
+// Feedback one selection taught never reaches another: B after A starts as
+// B with its own feedback does, keeps what B itself learns, and ignores what
+// a cycle of A still holding its feedback writes afterwards.
+void CheckSelectionFeedback() {
+  const std::vector<std::uint8_t> a{1}, b{2};
+  hip::SelectionFeedback<std::vector<int>> shared(std::size_t{2}, 7),
+      own(std::size_t{2}, 7);
+  const auto held = shared.For(a);
+  held->push_back(1);
+  assert(*shared.For(b) == *own.For(b));
+  shared.For(b)->push_back(2);
+  own.For(b)->push_back(2);
+  held->push_back(3);
+  assert(*shared.For(b) == (std::vector{7, 7, 2}));
+  assert(*shared.For(b) == *own.For(b));
+  assert(shared.For(a) == held);
+  assert(*held == (std::vector{7, 7, 1, 3}));
+
+  const std::uint8_t c[]{3}, d[]{4}, e[]{5};
+  shared.For(c);
+  shared.For(d);
+  shared.For(a);  // Keep A while E evicts B, the least recently used.
+  shared.For(e);
+  assert(shared.For(a) == held);
+  assert(*shared.For(b) == (std::vector{7, 7}));
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -65,6 +92,7 @@ int main(int argc, char** argv) {
     return 0;
   }
   CheckLeaseInstallation();
+  CheckSelectionFeedback();
   TemporaryDirectory directory("gufo-text-lora");
   const auto path = directory.path() / "adapter.gguf";
   auto write = [&](const auto& data, const auto& tensors) {
