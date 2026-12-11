@@ -109,7 +109,21 @@ set_target_properties(XRT::xrt_coreutil PROPERTIES
   IMPORTED_LOCATION "${GUFO_XRT_COREUTIL_LIBRARY}"
   INTERFACE_INCLUDE_DIRECTORIES "${GUFO_XRT_INCLUDE_DIR}")
 if(NOT WIN32)
+  # XRT's public headers include <uuid/uuid.h>. Publish libuuid's header and
+  # library directories with the target so compilers that do not inherit the
+  # Nix wrapper's include and library flags (hipcc as CMAKE_CXX_COMPILER) find
+  # them too. CMake drops either directory where the compiler already
+  # searches it implicitly.
+  find_path(GUFO_UUID_INCLUDE_DIR NAMES uuid/uuid.h REQUIRED)
+  find_library(GUFO_UUID_LIBRARY NAMES uuid REQUIRED)
+  get_filename_component(_GUFO_UUID_LIBRARY_DIR "${GUFO_UUID_LIBRARY}"
+    DIRECTORY)
+  set_property(TARGET XRT::xrt_coreutil APPEND PROPERTY
+    INTERFACE_INCLUDE_DIRECTORIES "${GUFO_UUID_INCLUDE_DIR}")
+  set_property(TARGET XRT::xrt_coreutil PROPERTY
+    INTERFACE_LINK_DIRECTORIES "${_GUFO_UUID_LIBRARY_DIR}")
   set_property(TARGET XRT::xrt_coreutil PROPERTY INTERFACE_LINK_LIBRARIES uuid)
+  unset(_GUFO_UUID_LIBRARY_DIR)
 endif()
 unset(_GUFO_XRT_PREFIXES)
 unset(_GUFO_XRT_CONFIG_PREFIX)
@@ -492,6 +506,30 @@ set(GUFO_QWEN_FAMILY_LIBRARIES
 
 find_package(OpenMP)
 if (OpenMP_CXX_FOUND)
+  # FindOpenMP links the runtime only when it can read it from the compiler's
+  # link line. It cannot parse hipcc's (as CMAKE_CXX_COMPILER), and then
+  # executables linked by the HIP compiler get no OpenMP runtime. Link the
+  # runtime the -fopenmp=<runtime> flag names, as the compiler resolves it.
+  if (NOT WIN32 AND NOT OpenMP_CXX_LIBRARIES
+      AND OpenMP_CXX_FLAGS MATCHES "-fopenmp=(lib[A-Za-z0-9_]+)")
+    set(_GUFO_OPENMP_RUNTIME_NAME "${CMAKE_MATCH_1}.so")
+    execute_process(
+      COMMAND "${CMAKE_CXX_COMPILER}" "-print-file-name=${_GUFO_OPENMP_RUNTIME_NAME}"
+      OUTPUT_VARIABLE _GUFO_OPENMP_RUNTIME
+      OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if (IS_ABSOLUTE "${_GUFO_OPENMP_RUNTIME}" AND EXISTS "${_GUFO_OPENMP_RUNTIME}")
+      get_filename_component(_GUFO_OPENMP_RUNTIME "${_GUFO_OPENMP_RUNTIME}"
+        REALPATH)
+      set_property(TARGET OpenMP::OpenMP_CXX APPEND PROPERTY
+        INTERFACE_LINK_LIBRARIES "${_GUFO_OPENMP_RUNTIME}")
+    else()
+      message(WARNING "${CMAKE_CXX_COMPILER} does not locate the OpenMP "
+        "runtime ${_GUFO_OPENMP_RUNTIME_NAME}; executables linked by the HIP "
+        "compiler may miss it")
+    endif()
+    unset(_GUFO_OPENMP_RUNTIME)
+    unset(_GUFO_OPENMP_RUNTIME_NAME)
+  endif()
   target_link_libraries(gufo_core PUBLIC OpenMP::OpenMP_CXX)
 endif()
 
