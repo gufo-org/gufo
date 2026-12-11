@@ -66,10 +66,9 @@ __device__ __forceinline__ void SmallGemmCoopF16Row(
     const void* __restrict__ w, const float* __restrict__ x,
     float* __restrict__ out, std::uint32_t m, std::uint32_t k,
     std::uint32_t row, uint4 (&w_lds)[kCoopChunkK / 8]) {
+  // CMakeLists.txt enforces RDNA 3.5 (gfx1150/gfx1151, Wave32); trap if ever
+  // compiled for a different wavefront width.
 #if defined(__HIP_DEVICE_COMPILE__)
-#if defined(__AMDGCN_WAVEFRONT_SIZE) && __AMDGCN_WAVEFRONT_SIZE != 32
-#error "SmallGemmCoopF16Row requires wave32 execution"
-#endif
   if (warpSize != 32) {
     __builtin_trap();
   }
@@ -250,55 +249,21 @@ bool SmallGemmPair(const void* a, const void* b, WeightType type,
                    const float* x, float* out_a, float* out_b,
                    std::uint32_t n_tokens, std::uint32_t m_a, std::uint32_t m_b,
                    std::uint32_t k, hipStream_t stream) {
+  // One decode row of F16 projections whose K is whole four-step passes.
   const bool aligned = (reinterpret_cast<std::uintptr_t>(a) |
                         reinterpret_cast<std::uintptr_t>(b) |
                         reinterpret_cast<std::uintptr_t>(x)) %
                            16 ==
                        0;
-  if (type != WeightType::kF16 || n_tokens == 0 || n_tokens > 8 || !aligned)
+  if (type != WeightType::kF16 || n_tokens != 1 || !aligned ||
+      k % (32 * 4 * 4) != 0)
     return false;
   if (m_a >= 512 && m_b >= 512 && k >= kCoopChunkK && k % kCoopChunkK == 0) {
-    const dim3 grid(m_a + m_b);
-    const dim3 block(kCoopThreads);
-    switch (n_tokens) {
-      case 1:
-        hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<1>), grid, block, 0,
-                           stream, a, b, x, out_a, out_b, m_a, m_b, k);
-        return true;
-      case 2:
-        hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<2>), grid, block, 0,
-                           stream, a, b, x, out_a, out_b, m_a, m_b, k);
-        return true;
-      case 3:
-        hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<3>), grid, block, 0,
-                           stream, a, b, x, out_a, out_b, m_a, m_b, k);
-        return true;
-      case 4:
-        hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<4>), grid, block, 0,
-                           stream, a, b, x, out_a, out_b, m_a, m_b, k);
-        return true;
-      case 5:
-        hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<5>), grid, block, 0,
-                           stream, a, b, x, out_a, out_b, m_a, m_b, k);
-        return true;
-      case 6:
-        hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<6>), grid, block, 0,
-                           stream, a, b, x, out_a, out_b, m_a, m_b, k);
-        return true;
-      case 7:
-        hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<7>), grid, block, 0,
-                           stream, a, b, x, out_a, out_b, m_a, m_b, k);
-        return true;
-      case 8:
-        hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<8>), grid, block, 0,
-                           stream, a, b, x, out_a, out_b, m_a, m_b, k);
-        return true;
-      default:
-        return false;
-    }
+    hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<1>), dim3(m_a + m_b),
+                       dim3(kCoopThreads), 0, stream, a, b, x, out_a, out_b,
+                       m_a, m_b, k);
+    return true;
   }
-  if (n_tokens != 1 || k % (32 * 4 * 4) != 0)
-    return false;
   hipLaunchKernelGGL((SmallGemmPairKernel<WeightType::kF16, 1, true>),
                      dim3((m_a + m_b + kSmallGemmRows - 1) / kSmallGemmRows),
                      dim3(kSmallGemmRows * 32), 0, stream, a, b, x, out_a,
