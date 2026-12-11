@@ -73,6 +73,9 @@ pub fn decode(text: &[u8], defaults: &Defaults, host: &mut impl Host) -> Outcome
         }));
     }
     draft.model = Some(model);
+    if let Some(value) = non_null(&body, "lora") {
+        draft.read_lora(value, defaults.lora_count)?;
+    }
 
     field(host, HostField::ResponseFormat, 0, body.get("response_format"))?;
     draft.cache_prompt = flag(&body, "cache_prompt", "invalid_cache_prompt")?;

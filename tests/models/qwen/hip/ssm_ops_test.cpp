@@ -32,8 +32,8 @@
 #include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/models/qwen/hip/support/bfloat16.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
-#include "tests/models/qwen/hip/support/device_buffer.hpp"
 #include "tests/models/qwen/support/synthetic_weights.hpp"
+#include "tests/support/hip_device_buffer.hpp"
 
 void TestConcurrentSsmRecurrence() {
   using gufo::test::DeviceBuffer;

@@ -15,9 +15,11 @@
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/hip/state_region.hpp"
+#include "src/runtime/mem/ledger.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
-#include "tests/models/qwen/hip/support/device_buffer.hpp"
 #include "tests/models/qwen/support/synthetic_weights.hpp"
+#include "tests/support/hip_device_buffer.hpp"
 #include "tests/support/test_common.hpp"
 
 namespace {
@@ -168,8 +170,16 @@ void TestCanonicalMemoryAccountingAndSnapshot() {
   const std::size_t kv_elements = 2U * config.FullAttentionLayerCount() *
                                   context * config.num_key_value_heads *
                                   config.head_dim;
+  // Demand-mapped state is claimed in whole pages (#1668). Each KV format is
+  // one contiguous region, so its claim is its byte size rounded up to pages.
+  const bool paged = gufo::mem::DemandMapped();
+  const auto claimed = [paged](std::size_t bytes) {
+    constexpr std::size_t page = gufo::mem::kPageBytes;
+    return paged ? (bytes + page - 1) / page * page : bytes;
+  };
   const std::size_t duplicate_bytes =
-      kv_elements * (sizeof(float) - sizeof(std::uint16_t));
+      claimed(kv_elements * sizeof(float)) -
+      claimed(kv_elements * sizeof(std::uint16_t));
   Expect(fp32_usage.request_state_bytes - fp16_usage.request_state_bytes ==
              duplicate_bytes,
          "FP16-only accounting must remove exactly the duplicate KV bytes");

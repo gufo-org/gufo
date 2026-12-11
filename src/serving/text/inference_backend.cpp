@@ -1,10 +1,12 @@
 #include "src/serving/text/inference_backend.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -84,9 +86,16 @@ std::size_t CountReasoningTokens(
 }
 
 struct InferenceBackend::Impl {
-#if defined(ENGINE_ENABLE_HIP)
   struct State {
     std::shared_ptr<TextGenerationScheduler> scheduler;
+    std::shared_ptr<TextLoraRegistry> registry;
+    LoraSnapshot Admit(std::span<const ext::TextLoraScale> entries) const {
+      if (registry)
+        return registry->Admit(entries);
+      if (!entries.empty())
+        throw std::invalid_argument("lora entry 0: no registered adapters");
+      return {};
+    }
     std::string model_id;
     std::vector<std::string> extra_model_ids;
     SamplingDefaults sampling_defaults;
@@ -155,12 +164,47 @@ struct InferenceBackend::Impl {
     const ext::ReasoningMarkup reasoning_;
   };
 
+  // Prepares and runs a chat when waited, with the selection admitted at
+  // its start.
+  class DeferredChat final : public GenerationRequest {
+  public:
+    using Run =
+        std::function<Result(const TokenCallback&, const CancellationCheck&)>;
+    DeferredChat(Run run, CancellationCheck external)
+        : run_(std::move(run)), external_(std::move(external)) {}
+    Result Wait(const TokenCallback& on_token, const ProgressCallback&,
+                const StartCallback&) override {
+      if (waited_.exchange(true, std::memory_order_acq_rel))
+        throw std::logic_error("generation request was already consumed");
+      return run_(on_token, [this] {
+        return cancelled_.load(std::memory_order_acquire) ||
+               (external_ && external_());
+      });
+    }
+    void Cancel() noexcept override {
+      cancelled_.store(true, std::memory_order_release);
+    }
+
+  private:
+    Run run_;
+    CancellationCheck external_;
+    std::atomic<bool> waited_{false}, cancelled_{false};
+  };
+
+  // Uses only `state`, so a deferred request may outlive the backend.
+  static Result Chat(const std::shared_ptr<const State>& state,
+                     const ChatRequest& request, LoraSnapshot selection,
+                     std::size_t max_tokens,
+                     const sampling::SamplingConfig& sampling_config,
+                     const CancellationCheck& is_cancelled,
+                     const TokenCallback& on_token);
+
   [[nodiscard]] std::shared_ptr<const State> Snapshot() const {
     const std::lock_guard<std::mutex> lock(state_mutex);
     return state;
   }
 
-  Result GenerateScheduled(
+  static Result GenerateScheduled(
       std::shared_ptr<const State> current,
       std::vector<TextRunnerToken> prompt_tokens,
       Clock::time_point request_start, std::size_t max_tokens,
@@ -172,7 +216,7 @@ struct InferenceBackend::Impl {
       const std::vector<std::string>& stop_sequences = {},
       InitialOutputState initial = InitialOutputState::kContent,
       bool cache_persist = true, bool chat_template = false,
-      bool cache_capture = true) const {
+      bool cache_capture = true, LoraSnapshot lora = {}) {
     Result result;
     result.prompt_tokens = prompt_tokens.size();
     result.client_id = client_id.empty() ? "anonymous" : client_id;
@@ -192,12 +236,14 @@ struct InferenceBackend::Impl {
             .deadline = std::nullopt,
             .request_start = request_start,
             .prompt_context = std::move(context),
+            .lora = std::move(lora),
             .cache_prompt = cache_prompt,
             .cache_persist = cache_persist,
             .cache_capture = cache_capture,
             .cache_prefix_tokens = cache_prefix_tokens,
             .stop_sequences = stop_sequences,
             .chat_template = chat_template,
+            .initial_output_state = {},
         });
     ScheduledGenerationRequest generation(std::move(current),
                                           std::move(request), initial);
@@ -206,19 +252,18 @@ struct InferenceBackend::Impl {
 
   mutable std::mutex state_mutex;
   std::shared_ptr<const State> state;
-#endif
 };
 
 InferenceBackend::InferenceBackend() : impl_(std::make_unique<Impl>()) {}
 
 InferenceBackend::~InferenceBackend() = default;
 
-#if defined(ENGINE_ENABLE_HIP)
 bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
                             std::string* error, std::size_t session_count,
                             TextSchedulerPolicy scheduler_policy,
                             const TextDiskCacheConfig& disk_cache_config,
-                            TextRunnerRamCacheOptions ram_cache_config) {
+                            TextRunnerRamCacheOptions ram_cache_config,
+                            const ext::TextLoraOptions& lora) {
   if (runner == nullptr) {
     if (error && error->empty()) {
       SetError(error, "Runner must not be null");
@@ -235,6 +280,10 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
       sampling::ValidateTextSamplingDefaults(*desc.sampling_defaults);
     }
     auto new_state = std::make_unique<Impl::State>();
+    if (!lora.files.empty()) {
+      new_state->registry = std::make_shared<TextLoraRegistry>(*runner, lora);
+      runner->TextLora()->FinalizeRegistration(session_count);
+    }
     new_state->model_path = desc.model_id;
     new_state->sampling_defaults.max_tokens = 0;
     new_state->sampling_defaults.provider =
@@ -282,6 +331,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
   }
 }
 
+#if defined(ENGINE_ENABLE_HIP)
 bool InferenceBackend::load(const std::string& model_path, std::string* error,
                             std::uint32_t max_context,
                             std::size_t session_count,
@@ -346,17 +396,10 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
   }
   report(0.9, "Preparing sessions and cache");
   return load(std::move(runner), error, session_count, scheduler_policy,
-              disk_cache_config, ram_cache_config);
-}
-#else
-bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner>,
-                            std::string* error, std::size_t,
-                            TextSchedulerPolicy, const TextDiskCacheConfig&,
-                            TextRunnerRamCacheOptions) {
-  SetError(error, "HIP engine is disabled");
-  return false;
+              disk_cache_config, ram_cache_config, options.lora);
 }
 
+#else
 bool InferenceBackend::load(const std::string&, std::string* error,
                             std::uint32_t, std::size_t, TextSchedulerPolicy,
                             const TextSpeculativeConfig&,
@@ -368,17 +411,25 @@ bool InferenceBackend::load(const std::string&, std::string* error,
 }
 #endif
 
+std::vector<LoraListing> InferenceBackend::lora_adapters() const {
+  auto state = impl_->Snapshot();
+  return state && state->registry ? state->registry->List()
+                                  : std::vector<LoraListing>{};
+}
+void InferenceBackend::replace_lora(
+    std::span<const ext::TextLoraScale> entries) {
+  auto state = impl_->Snapshot();
+  if (state && state->registry)
+    state->registry->Replace(entries);
+  else
+    TextGenerationBackend::replace_lora(entries);
+}
 std::string InferenceBackend::model_id() const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   return state != nullptr ? state->model_id : "unknown";
-#else
-  return "unknown";
-#endif
 }
 
 std::vector<std::string> InferenceBackend::model_ids() const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   if (state == nullptr)
     return {"unknown"};
@@ -386,72 +437,46 @@ std::vector<std::string> InferenceBackend::model_ids() const {
   ids.insert(ids.end(), state->extra_model_ids.begin(),
              state->extra_model_ids.end());
   return ids;
-#else
-  return {"unknown"};
-#endif
 }
 
 bool InferenceBackend::ready() const {
-#if defined(ENGINE_ENABLE_HIP)
   return impl_->Snapshot() != nullptr;
-#else
-  return false;
-#endif
 }
 
 bool InferenceBackend::device_lost() const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   return state != nullptr && state->scheduler->device_lost();
-#else
-  return false;
-#endif
 }
 
-bool InferenceBackend::supports_images() const {
-#if defined(ENGINE_ENABLE_HIP)
+InferenceBackend::RequestCapabilities InferenceBackend::request_capabilities()
+    const {
   const auto state = impl_->Snapshot();
-  return state != nullptr && state->supports_images;
-#else
-  return false;
-#endif
+  return {state && state->supports_images,
+          state && state->registry ? state->registry->size() : 0};
 }
 
 std::uint32_t InferenceBackend::max_context() const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   return state != nullptr ? state->max_context : 0;
-#else
-  return 0;
-#endif
 }
 
 std::vector<InferenceBackend::SessionState> InferenceBackend::session_states()
     const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   return state != nullptr ? state->scheduler->SessionStates()
                           : std::vector<SessionState>{};
-#else
-  return {};
-#endif
 }
 
 std::optional<InferenceBackend::SharedState> InferenceBackend::shared_state()
     const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   if (state == nullptr)
     return std::nullopt;
   return state->scheduler->SharedStateSnapshot();
-#else
-  return std::nullopt;
-#endif
 }
 
 std::optional<InferenceBackend::PromptAdmissionBudget>
 InferenceBackend::prompt_admission_budget() const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   if (state == nullptr)
     return std::nullopt;
@@ -463,63 +488,38 @@ InferenceBackend::prompt_admission_budget() const {
       .used_bytes = budget->used_bytes,
       .available_bytes = budget->available_bytes,
   };
-#else
-  return std::nullopt;
-#endif
 }
 
 InferenceBackend::SamplingDefaults InferenceBackend::sampling_defaults() const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   return state != nullptr ? state->sampling_defaults : SamplingDefaults{};
-#else
-  return {};
-#endif
 }
 
 ReasoningOptions InferenceBackend::reasoning_defaults() const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   return state != nullptr ? state->reasoning_defaults : ReasoningOptions{};
-#else
-  return {};
-#endif
 }
 
 InferenceBackend::InitialOutputState InferenceBackend::initial_output_state(
     const ChatRequest& request) const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   return state != nullptr
              ? state->scheduler->runner().InitialOutputState(request)
              : InitialOutputState::kAuto;
-#else
-  (void)request;
-  return InitialOutputState::kAuto;
-#endif
 }
 
 std::string InferenceBackend::model_path() const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   return state != nullptr ? state->model_path : std::string{};
-#else
-  return {};
-#endif
 }
 
 std::string InferenceBackend::build_info() const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   return state != nullptr ? state->build_info : std::string{};
-#else
-  return {};
-#endif
 }
 
 void InferenceBackend::set_served_artifact(const std::string& model_path,
                                            const std::string& build_info) {
-#if defined(ENGINE_ENABLE_HIP)
   const std::lock_guard<std::mutex> lock(impl_->state_mutex);
   if (impl_->state == nullptr) {
     return;
@@ -528,14 +528,9 @@ void InferenceBackend::set_served_artifact(const std::string& model_path,
   updated->model_path = model_path;
   updated->build_info = build_info;
   impl_->state = std::move(updated);
-#else
-  (void)model_path;
-  (void)build_info;
-#endif
 }
 
 void InferenceBackend::set_model_ids(std::vector<std::string> model_ids) {
-#if defined(ENGINE_ENABLE_HIP)
   if (model_ids.empty()) {
     return;
   }
@@ -549,15 +544,11 @@ void InferenceBackend::set_model_ids(std::vector<std::string> model_ids) {
       std::make_move_iterator(model_ids.begin() + 1),
       std::make_move_iterator(model_ids.end()));
   impl_->state = std::move(updated);
-#else
-  (void)model_ids;
-#endif
 }
 
 void InferenceBackend::set_sampling_defaults(
     std::size_t max_tokens, const sampling::SamplingConfig& sampling_config,
     sampling::SamplingOverrides supplied) {
-#if defined(ENGINE_ENABLE_HIP)
   sampling_config.Validate();
   const std::lock_guard<std::mutex> lock(impl_->state_mutex);
   if (impl_->state == nullptr) {
@@ -568,16 +559,10 @@ void InferenceBackend::set_sampling_defaults(
   updated->sampling_defaults.sampling = sampling_config;
   updated->sampling_defaults.supplied = supplied;
   impl_->state = std::move(updated);
-#else
-  (void)max_tokens;
-  (void)sampling_config;
-  (void)supplied;
-#endif
 }
 
 void InferenceBackend::set_reasoning_defaults(
     const ReasoningOptions& reasoning) {
-#if defined(ENGINE_ENABLE_HIP)
   const std::lock_guard<std::mutex> lock(impl_->state_mutex);
   if (impl_->state == nullptr) {
     return;
@@ -585,9 +570,6 @@ void InferenceBackend::set_reasoning_defaults(
   auto updated = std::make_shared<Impl::State>(*impl_->state);
   updated->reasoning_defaults = reasoning;
   impl_->state = std::move(updated);
-#else
-  (void)reasoning;
-#endif
 }
 
 InferenceBackend::Result InferenceBackend::complete(
@@ -596,43 +578,38 @@ InferenceBackend::Result InferenceBackend::complete(
     const CancellationCheck& is_cancelled, const TokenCallback& on_token,
     std::string_view client_id, const std::vector<std::string>& stop_sequences,
     bool cache_prompt, bool cache_persist, bool cache_capture) {
-#if defined(ENGINE_ENABLE_HIP)
   const auto request_start = Clock::now();
   const auto state = impl_->Snapshot();
   if (state == nullptr) {
     return {};
   }
+  auto selection = state->Admit({});
   auto prompt_tokens = state->scheduler->runner().Tokenize(prompt);
   return impl_->GenerateScheduled(
       state, std::move(prompt_tokens), request_start, max_tokens,
       sampling_config, is_cancelled, on_token, std::string(client_id), {},
       cache_prompt, 0, stop_sequences, InitialOutputState::kContent,
-      cache_persist, false, cache_capture);
-#else
-  (void)cache_prompt;
-  (void)cache_persist;
-  (void)cache_capture;
-  (void)client_id;
-  (void)stop_sequences;
-  (void)prompt;
-  (void)max_tokens;
-  (void)sampling_config;
-  (void)is_cancelled;
-  (void)on_token;
-  return {};
-#endif
+      cache_persist, false, cache_capture, std::move(selection));
 }
 
 InferenceBackend::Result InferenceBackend::chat(
     const ChatRequest& request, std::size_t max_tokens,
     const sampling::SamplingConfig& sampling_config,
     const CancellationCheck& is_cancelled, const TokenCallback& on_token) {
-#if defined(ENGINE_ENABLE_HIP)
-  const auto request_start = Clock::now();
   const auto state = impl_->Snapshot();
   if (state == nullptr) {
     return {};
   }
+  return impl_->Chat(state, request, state->Admit(request.lora), max_tokens,
+                     sampling_config, is_cancelled, on_token);
+}
+
+InferenceBackend::Result InferenceBackend::Impl::Chat(
+    const std::shared_ptr<const State>& state, const ChatRequest& request,
+    LoraSnapshot selection, std::size_t max_tokens,
+    const sampling::SamplingConfig& sampling_config,
+    const CancellationCheck& is_cancelled, const TokenCallback& on_token) {
+  const auto request_start = Clock::now();
   auto effective_sampling = sampling_config;
   auto constrained = ConstrainChatRequest(request, state->scheduler->runner(),
                                           &effective_sampling);
@@ -648,20 +625,12 @@ InferenceBackend::Result InferenceBackend::chat(
     effective_sampling.reasoning_budget =
         state->scheduler->runner().BuildReasoningBudget(
             *request.reasoning.budget_tokens, prompt->tokens, initial);
-  return impl_->GenerateScheduled(
+  return GenerateScheduled(
       state, std::move(prompt->tokens), request_start, max_tokens,
       effective_sampling, is_cancelled, on_token, request.client_id,
       std::move(prompt->context), request.cache_prompt,
       prompt->cache_prefix_tokens, request.stop_sequences, initial,
-      request.cache_persist, true, request.cache_capture);
-#else
-  (void)request;
-  (void)max_tokens;
-  (void)sampling_config;
-  (void)is_cancelled;
-  (void)on_token;
-  return {};
-#endif
+      request.cache_persist, true, request.cache_capture, std::move(selection));
 }
 
 std::shared_ptr<InferenceBackend::GenerationRequest>
@@ -671,16 +640,16 @@ InferenceBackend::start_complete(
     const CancellationCheck& is_cancelled, bool stream_output, bool ignore_eos,
     std::string_view client_id, const std::vector<std::string>& stop_sequences,
     bool return_progress, bool cache_prompt, bool cache_persist,
-    bool cache_capture) {
-#if defined(ENGINE_ENABLE_HIP)
+    bool cache_capture, std::span<const ext::TextLoraScale> lora) {
   const auto request_start = Clock::now();
   const auto state = impl_->Snapshot();
   if (state == nullptr) {
     return TextGenerationBackend::start_complete(
         prompt, max_tokens, sampling_config, is_cancelled, stream_output,
         ignore_eos, client_id, stop_sequences, return_progress, cache_prompt,
-        cache_persist, cache_capture);
+        cache_persist, cache_capture, lora);
   }
+  auto selection = state->Admit(lora);
   auto prompt_tokens = state->scheduler->runner().Tokenize(prompt);
   auto scheduled_request = state->scheduler->Submit(
       std::move(prompt_tokens), max_tokens, sampling_config, is_cancelled,
@@ -690,6 +659,7 @@ InferenceBackend::start_complete(
           .deadline = std::nullopt,
           .request_start = request_start,
           .prompt_context = {},
+          .lora = std::move(selection),
           .cache_prompt = cache_prompt,
           .cache_persist = cache_persist,
           .cache_capture = cache_capture,
@@ -697,15 +667,10 @@ InferenceBackend::start_complete(
           .stop_at_eos = !ignore_eos,
           .stop_sequences = stop_sequences,
           .return_progress = return_progress,
+          .initial_output_state = {},
       });
   return std::make_shared<Impl::ScheduledGenerationRequest>(
       state, std::move(scheduled_request));
-#else
-  return TextGenerationBackend::start_complete(
-      prompt, max_tokens, sampling_config, is_cancelled, stream_output,
-      ignore_eos, client_id, stop_sequences, return_progress, cache_prompt,
-      cache_persist, cache_capture);
-#endif
 }
 
 std::shared_ptr<InferenceBackend::GenerationRequest>
@@ -713,7 +678,6 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
                              const sampling::SamplingConfig& sampling_config,
                              const CancellationCheck& is_cancelled,
                              bool stream_output) {
-#if defined(ENGINE_ENABLE_HIP)
   const auto request_start = Clock::now();
   const auto state = impl_->Snapshot();
   if (state == nullptr) {
@@ -721,6 +685,7 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
         request, max_tokens, sampling_config, is_cancelled, stream_output);
   }
 
+  auto selection = state->Admit(request.lora);
   auto effective_sampling = sampling_config;
   std::optional<sampling::JsonConstraint::ToolFormat> tool_format;
   std::string tool_dialect;
@@ -730,8 +695,16 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
   const auto& effective_request = constrained ? *constrained : request;
   auto prompt = state->scheduler->runner().PreparePrompt(effective_request);
   if (!prompt.has_value() || prompt->tokens.empty()) {
-    return TextGenerationBackend::start_chat(
-        request, max_tokens, sampling_config, is_cancelled, stream_output);
+    // As the generic fallback, prepare again when waited, keeping the
+    // selection admitted now.
+    return std::make_shared<Impl::DeferredChat>(
+        [state, request, max_tokens, sampling_config,
+         selection = std::move(selection)](const TokenCallback& on_token,
+                                           const CancellationCheck& cancelled) {
+          return Impl::Chat(state, request, selection, max_tokens,
+                            sampling_config, cancelled, on_token);
+        },
+        is_cancelled);
   }
 
   const auto initial =
@@ -751,6 +724,7 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
           .deadline = std::nullopt,
           .request_start = request_start,
           .prompt_context = std::move(prompt->context),
+          .lora = std::move(selection),
           .cache_prompt = request.cache_prompt,
           .cache_persist = request.cache_persist,
           .cache_capture = request.cache_capture,
@@ -763,10 +737,6 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
   return std::make_shared<Impl::ScheduledGenerationRequest>(
       state, std::move(scheduled_request), initial, tool_format,
       std::move(tool_dialect));
-#else
-  return TextGenerationBackend::start_chat(request, max_tokens, sampling_config,
-                                           is_cancelled, stream_output);
-#endif
 }
 
 InferenceBackend::Result InferenceBackend::chat(
@@ -777,70 +747,53 @@ InferenceBackend::Result InferenceBackend::chat(
 }
 
 std::size_t InferenceBackend::count_tokens(std::string_view text) const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   if (state == nullptr) {
     return 0;
   }
   return state->scheduler->runner().Tokenize(text).size();
-#else
-  (void)text;
-  return 0;
-#endif
 }
 
 std::optional<std::size_t> InferenceBackend::count_chat_tokens(
     const ChatRequest& request) const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   if (state == nullptr) {
     return std::nullopt;
   }
-  // The same preparation as chat(): constrained tool or format requests add
-  // prompt text before the template is rendered.
+  // The same validation and preparation as chat(): an adapter selection
+  // chat() would refuse is refused here, and constrained tool or format
+  // requests add prompt text before the template is rendered.
+  (void)state->Admit(request.lora);
   auto sampling = sampling::SamplingConfig{};
   auto constrained =
       ConstrainChatRequest(request, state->scheduler->runner(), &sampling);
   const auto& effective_request = constrained ? *constrained : request;
   return state->scheduler->runner().CountPromptTokens(effective_request);
-#else
-  (void)request;
-  return std::nullopt;
-#endif
 }
 
 std::optional<std::string> InferenceBackend::render_chat_prompt(
     const ChatRequest& request) const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   if (state == nullptr) {
     return std::nullopt;
   }
-  // The same preparation as count_chat_tokens(), so the text is what chat()
-  // would tokenize.
+  // The same validation and preparation as count_chat_tokens(), so the text
+  // is what chat() would tokenize.
+  (void)state->Admit(request.lora);
   auto sampling = sampling::SamplingConfig{};
   auto constrained =
       ConstrainChatRequest(request, state->scheduler->runner(), &sampling);
   const auto& effective_request = constrained ? *constrained : request;
   return state->scheduler->runner().RenderPrompt(effective_request);
-#else
-  (void)request;
-  return std::nullopt;
-#endif
 }
 
 std::optional<std::vector<std::uint32_t>> InferenceBackend::tokenize(
     std::string_view text) const {
-#if defined(ENGINE_ENABLE_HIP)
   const auto state = impl_->Snapshot();
   if (state == nullptr) {
     return std::nullopt;
   }
   return state->scheduler->runner().Tokenize(text);
-#else
-  (void)text;
-  return std::nullopt;
-#endif
 }
 
 }  // namespace gufo::server

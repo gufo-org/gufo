@@ -922,10 +922,10 @@ Counting does not schedule inference, prefill or generation, and does not
 update the continuation cache or generation metrics. It can count prompts
 larger than the execution context so clients can decide how much to trim.
 Image inputs still undergo the usual image loading and validation and may
-populate the CPU image-preprocessing cache. Generation options are validated as
-usual, but `stream: true` is accepted and still returns
-one JSON count response. Output-token limits are not added to `input_tokens`.
-Malformed requests return 400, a model that is not served returns 404, and a
+populate the CPU image-preprocessing cache. Generation options, including the
+`lora` selection, are validated as usual, but `stream: true` is accepted and
+still returns one JSON count response. Output-token limits are not added to
+`input_tokens`. Malformed requests return 400, a model that is not served returns 404, and a
 backend without prompt-count support returns 501. As with generation, Responses
 clients must supply the complete conversation; server-side history is not
 resolved by these endpoints.
@@ -2251,3 +2251,23 @@ Flash-Next/MTP and Qwen27B Q4/Q8 with the Q4 DFlash2 draft. Speculative runs
 repeated exactly at temperature 0.6, seed 7, with a 32-token turn limit.
 Two simultaneous Qwen27B Q4/DFlash2 HTTP conversations also retained independent
 facts through six turns, with streaming and memory-cache reuse.
+
+## Text adapters
+
+`GET /lora-adapters` returns the registered files in order with `id`, configured `path`, current `scale`, `task_name` and `prompt_prefix`. POST an array such as `[{"id":0,"scale":0.5}]` to the same route to replace all defaults. Omitted IDs get scale zero. An empty array clears the defaults. An invalid entry rejects the entire replacement.
+
+Chat Completions, Responses and raw completions accept the same array in the `lora` field, and their input-token routes and `/apply-template` validate it. An omitted, null or empty field inherits the defaults when Gufo admits the request, as llama-server does; an empty image `lora` list instead disables image adapters. A nonempty list replaces them for that request. Use a registered ID with scale zero to select stock. Queued requests and streams retain their selection. Anthropic Messages and its count route ignore a `lora` field and use the defaults. A replayed answer is aligned only to a live or retained frontier sampled with the same selection (#1154).
+
+Gufo validates a selection more strictly than llama-server. Each of these returns 400, in a request and in `POST /lora-adapters`:
+
+- an unknown ID, or more entries than registered files, which llama-server ignores;
+- an ID listed twice, where llama-server keeps the last scale;
+- an entry without `scale`, which llama-server reads as zero.
+
+The host registers the factors and validates the defaults, then calls `FinalizeRegistration` with the session count before it reads the resource claim. Qwen fits DFlash verifier width at that point, accounting for the resident factors.
+
+Each selection caches prompts apart from stock and from other selections, under its own cache compatibility identity and digest, so another selection never matches, aligns to or restores its live frontiers, checkpoints and disk records, while RAM, disk and sessions stay shared as between conversations. Recovery indexes each selection's disk checkpoints at startup, as it does stock's. A selection whose records are gone and that no session or request holds is forgotten when another one registers.
+
+Requests with different selections never share a decode pass. While an adapted request decodes, a stock request on the same server waits for that pass each round, so its wall decode rate roughly halves. The per-request `timings.predicted_per_second` counts only the request's own pass, so it does not show the wait. Sharing a pass across selections is tracked in #1922.
+
+For a reproducible CPU fixture, build `text_lora_test` with the `cpu-test` preset and run `text_lora_test adapter.gguf`. It emits dense, expert-stack and embedding pairs for the test architecture `fixture` using seed 1323.

@@ -1,11 +1,18 @@
 #ifndef GUFO_MODELS_QWEN_HIP_DETAIL_ATTENTION_POLICY_HPP_
 #define GUFO_MODELS_QWEN_HIP_DETAIL_ATTENTION_POLICY_HPP_
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <utility>
 
 #include "src/families/qwen/hip_common/execution_policy.hpp"
+
+#if defined(__HIPCC__)
+#define GUFO_QWEN_HIP_HOST_DEVICE __host__ __device__
+#else
+#define GUFO_QWEN_HIP_HOST_DEVICE
+#endif
 
 namespace gufo::hip::detail {
 
@@ -64,6 +71,16 @@ struct AttentionSupportParams {
 [[nodiscard]] constexpr bool IsFusedQkNormSupported(
     std::uint32_t head_dim) noexcept {
   return head_dim != 0 && head_dim <= kFusedQkNormMaxHeadDim;
+}
+
+// Softmax scale for Q.K^T: 1 / sqrt(head_dim), the same expression the
+// sibling attention kernels use (attention_batched.hip:380,
+// attention_decode.hip:83, qwen3_asr text_ops.hip:340, qwen3_tts
+// talker_ops.hip:94). At the accelerated shape head_dim is 256, so this
+// evaluates to the 1/16 the tiled kernels have hardcoded.
+[[nodiscard]] GUFO_QWEN_HIP_HOST_DEVICE inline float AttentionScale(
+    std::uint32_t head_dim) noexcept {
+  return 1.0F / std::sqrt(static_cast<float>(head_dim));
 }
 
 [[nodiscard]] constexpr bool IsSplitKDecodeAttentionSupported(

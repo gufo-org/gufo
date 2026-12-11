@@ -23,6 +23,7 @@
 #include "src/runtime/sampling/text_sampling_defaults.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
 #include "src/serving/text/logprobs.hpp"
+#include "src/serving/text/text_lora.hpp"
 
 namespace gufo::server {
 
@@ -364,8 +365,13 @@ public:
   [[nodiscard]] virtual std::optional<SharedState> shared_state() const {
     return std::nullopt;
   }
-  /// Whether the loaded backend accepts image inputs in chat requests.
-  [[nodiscard]] virtual bool supports_images() const { return false; }
+  struct RequestCapabilities {
+    bool images{};
+    std::size_t lora_count{};
+  };
+  [[nodiscard]] virtual RequestCapabilities request_capabilities() const {
+    return {};
+  }
   /// The served model file and build revision, as llama-server's /props
   /// reports them. Empty when unknown.
   [[nodiscard]] virtual std::string model_path() const { return {}; }
@@ -425,6 +431,12 @@ public:
       const sampling::SamplingConfig& sampling,
       const CancellationCheck& is_cancelled = {}, bool stream_output = false);
 
+  virtual std::vector<LoraListing> lora_adapters() const { return {}; }
+  virtual void replace_lora(std::span<const ext::TextLoraScale> entries) {
+    if (!entries.empty())
+      throw std::invalid_argument("lora entry 0: no registered adapters");
+  }
+
   /// Raw prompt generation with admission reserved before SSE headers.
   virtual std::shared_ptr<GenerationRequest> start_complete(
       std::string_view prompt, std::size_t max_tokens,
@@ -433,7 +445,8 @@ public:
       bool ignore_eos = false, std::string_view client_id = "anonymous",
       const std::vector<std::string>& stop_sequences = {},
       bool return_progress = false, bool cache_prompt = true,
-      bool cache_persist = true, bool cache_capture = true);
+      bool cache_persist = true, bool cache_capture = true,
+      std::span<const ext::TextLoraScale> lora = {});
 
   std::shared_ptr<GenerationRequest> start_chat(
       const ChatRequest& request, std::size_t max_tokens, float temperature,
@@ -476,7 +489,9 @@ TextGenerationBackend::start_complete(
     const CancellationCheck& is_cancelled, bool stream_output, bool ignore_eos,
     std::string_view client_id, const std::vector<std::string>& stop_sequences,
     bool return_progress, bool cache_prompt, bool cache_persist,
-    bool cache_capture) {
+    bool cache_capture, std::span<const ext::TextLoraScale> lora) {
+  if (!lora.empty())
+    throw std::invalid_argument("lora entry 0: no registered adapters");
   (void)stream_output;
   (void)return_progress;
   if (ignore_eos)
@@ -545,6 +560,8 @@ TextGenerationBackend::start_chat(const ChatRequest& request,
                                   const sampling::SamplingConfig& sampling,
                                   const CancellationCheck& is_cancelled,
                                   bool stream_output) {
+  if (!request.lora.empty())
+    throw std::invalid_argument("lora entry 0: no registered adapters");
   (void)stream_output;
   class DeferredGenerationRequest final : public GenerationRequest {
   public:

@@ -992,6 +992,10 @@ struct TextRunnerPool::Request::Impl {
   std::optional<TextDecodeSelection> pending_selection;
   sampling::SamplerState sampler;
   std::shared_ptr<const TextPromptContext> context;
+  RequestLora lora;
+  const TextPromptContext* CacheInputs() const {
+    return lora.Inputs(context.get());
+  }
   bool retain_fallback{false};
   bool overlap_snapshots{false};
   std::size_t fallback_position{0};
@@ -1003,8 +1007,8 @@ struct TextRunnerPool::Request::Impl {
   std::size_t stable_prefix_position{0};
   [[nodiscard]] std::span<const std::uint8_t> InputIdentity(
       std::size_t token_count) const {
-    return context ? context->CacheIdentity(token_count)
-                   : std::span<const std::uint8_t>{};
+    return CacheInputs() ? CacheInputs()->CacheIdentity(token_count)
+                         : std::span<const std::uint8_t>{};
   }
   bool prompt_snapshot_attempted{false};
   std::shared_ptr<const ContinuationSnapshot> prompt_snapshot;
@@ -2015,7 +2019,7 @@ TextRunnerPool::Request TextRunnerPool::Acquire(
     std::shared_ptr<const TextPromptContext> context, bool reuse_prompt,
     std::size_t cache_prefix_tokens, bool stop_at_eos, bool persist,
     StateTicket* state, const RestoreCopyRunner& run_copies,
-    std::uint64_t waited_checkpoint, bool capture) {
+    std::uint64_t waited_checkpoint, bool capture, RequestLora lora) {
   sampling_config.Validate();
   if (prompt.empty()) {
     throw std::invalid_argument("text runner prompt must not be empty");
@@ -2037,17 +2041,18 @@ TextRunnerPool::Request TextRunnerPool::Acquire(
         prompt, is_cancelled, context, reuse_prompt, cache_prefix_tokens,
         stop_at_eos, persist, state ? state->tokens : 0,
         state ? &state->reservation : nullptr, run_copies, waited_checkpoint,
-        state ? &state->pinned_slot : nullptr, capture);
+        state ? &state->pinned_slot : nullptr, capture, lora);
     if (!lease)
       return {};
     Request request(std::make_unique<Request::Impl>(
         impl_->validated.runner, std::move(lease), std::move(prompt),
         sampling_config, std::move(context), cache_prefix_tokens,
         capacity() > 1));
+    request.impl_->lora = std::move(lora);
     request.impl_->cancelled = is_cancelled;
     if (reuse_prompt && capture) {
       const auto common = impl_->component_cache->CachedPrefixTokens(
-          request.prompt(), request.impl_->context.get(), true);
+          request.prompt(), request.impl_->CacheInputs(), true);
       if (common >=
               request.prefill_position() + Request::kSharedBranchMinTokens &&
           (common + Request::kSharedCheckpointSlack < request.prompt_tokens() ||
@@ -2153,7 +2158,7 @@ bool TextRunnerPool::ExtendState(Request& request, std::size_t tokens) {
       needed)
     return false;
   return cache.ReclaimState(needed, request.prompt(),
-                            request.impl_->context.get()) &&
+                            request.impl_->CacheInputs()) &&
          account->Claim(tokens);
 }
 
@@ -2181,10 +2186,11 @@ std::size_t TextRunnerPool::CachedPrefixTokens(
 bool TextRunnerPool::AlignToLiveFrontier(
     std::vector<TextRunnerToken>& prompt,
     std::shared_ptr<const TextPromptContext>& context,
+    const std::vector<std::uint8_t>& selection,
     std::size_t& cache_prefix_tokens, bool chat_template) const {
   return impl_->component_cache->AlignToLiveFrontier(
       prompt, context, cache_prefix_tokens,
-      impl_->validated.descriptor.max_context, chat_template);
+      impl_->validated.descriptor.max_context, chat_template, selection);
 }
 
 }  // namespace gufo::server

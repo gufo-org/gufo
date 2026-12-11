@@ -1715,6 +1715,94 @@ void RemovalObserverNotifiedOnRetireAndReclaim() {
     assert(removed[1] == std::make_pair(true, Id(203)));
   }
 }
+// The first sweep after opening removes the orphans the constructor's listing
+// found and does not list the cache again; anything that may have changed
+// what is referenced sends it back to the full sweep.
+void FirstSweepUsesTheOpenListing() {
+  Directory directory;
+  const std::vector<std::uint8_t> chunk(8, 0x33);
+  const std::array<std::uint8_t, 16> priv{7};
+  const auto publish = [&](DiskStore& store, unsigned checkpoint) {
+    auto m = Manifest();
+    m.checkpoint = {checkpoint};
+    m.tokens.resize(2);
+    m.components[0].chunks[0] = {Id(checkpoint + 1), chunk.size(),
+                                 DiskChecksum(chunk)};
+    m.components[0].tail.reset();
+    m.components[0].position.valid_rows = 2;
+    m.components[1].position.valid_rows = 2;
+    m.components[1].private_state =
+        DiskPayload{Id(checkpoint + 2), priv.size(), DiskChecksum(priv)};
+    const std::array<DiskWriteBuffer, 2> buffers{
+        {{false, Id(checkpoint + 1), chunk}, {true, Id(checkpoint + 2), priv}}};
+    store.Publish(Id(checkpoint), m, buffers);
+  };
+  const auto file = [&](const char* name, unsigned id) {
+    return directory.path / "v2" / name / DiskFileName(Id(id));
+  };
+  const auto orphan = [&](const char* name, unsigned id, std::size_t bytes) {
+    std::ofstream(file(name, id)) << std::string(bytes, 'x');
+  };
+  std::uint64_t live_bytes{};
+  {
+    DiskStore store(ledger, directory.path, 1ULL << 30);
+    publish(store, 400);
+    live_bytes = store.Stats().managed_bytes;
+  }
+  // One orphan per managed directory; the manifest does not decode.
+  orphan("manifests", 500, 64);
+  orphan("chunks", 501, 10);
+  orphan("private", 502, 11);
+  orphan("uses", 503, 12);
+  orphan("tmp", 504, 13);
+  const std::uint64_t orphan_bytes = 64 + 10 + 11 + 12 + 13;
+  {
+    DiskStore store(ledger, directory.path, 1ULL << 30);
+    assert(store.Entries().size() == 1);
+    assert(store.Stats().rejected_manifests == 1);
+    assert(store.Stats().managed_bytes == live_bytes + orphan_bytes);
+    // Not in the listing: only a sweep that lists the cache can see it.
+    orphan("chunks", 505, 14);
+    store.ReclaimOrphans();
+    store.WaitForReclamation();
+    for (const auto& [name, id] :
+         {std::pair{"manifests", 500}, std::pair{"chunks", 501},
+          std::pair{"private", 502}, std::pair{"uses", 503},
+          std::pair{"tmp", 504}})
+      assert(!fs::exists(file(name, id)));
+    assert(fs::exists(file("chunks", 505)));
+    assert(fs::exists(file("manifests", 400)) &&
+           fs::exists(file("chunks", 401)) && fs::exists(file("private", 402)));
+    assert(store.Stats().managed_bytes == live_bytes);
+    // Recovery is complete: the rejected manifest no longer gates writes.
+    publish(store, 410);
+    const auto two = store.Stats().managed_bytes;
+    // Every later sweep lists the cache.
+    store.ReclaimOrphans();
+    store.WaitForReclamation();
+    assert(!fs::exists(file("chunks", 505)));
+    assert(store.Stats().managed_bytes == two);
+    assert(store.Entries().size() == 2);
+    live_bytes = two;
+  }
+  // A retirement before the first sweep drops the listing: what it retired is
+  // gone, and the sweep sees files the listing never did.
+  orphan("chunks", 506, 15);
+  {
+    DiskStore store(ledger, directory.path, 1ULL << 30);
+    assert(store.Stats().managed_bytes == live_bytes + 15);
+    assert(store.Retire({410}));
+    orphan("private", 507, 16);
+    store.ReclaimOrphans();
+    store.WaitForReclamation();
+    assert(!fs::exists(file("chunks", 506)) &&
+           !fs::exists(file("private", 507)));
+    assert(fs::exists(file("chunks", 401)) && !fs::exists(file("chunks", 411)));
+    assert(store.Entries().size() == 1);
+    (void)store.Retire({400});
+    assert(store.Stats().managed_bytes == 0);
+  }
+}
 int main() {
   Format();
   ChecksumReference();
@@ -1744,6 +1832,7 @@ int main() {
   InFlightPublicationKeepsItsTokens();
   DoubleBufferedStreamWriteAndEmptySourceInheritance();
   RemovalObserverNotifiedOnRetireAndReclaim();
+  FirstSweepUsesTheOpenListing();
   assert(ledger.Snapshot().total_bytes == 0);
   std::cout << "disk format, ownership and metadata index passed\n";
 }

@@ -127,7 +127,10 @@ context, or one whose runner declares it independent of the tokenization, as
 Inkling 2 does for prompts without images. An unchanged retry of such a
 prompt is rewritten to the same tokens when a checkpoint retains them, so an
 identical request samples identical output. A prompt whose own tokens already
-begin a frontier is never rewritten.
+begin a frontier is never rewritten. Only frontiers that ran the prompt's text
+adapter selection count, live, retained or on disk: another selection's
+frontier neither rewrites the prompt nor keeps its tokens.
+An adapted prompt with image positions is never rewritten: its selection's input identity covers the whole prompt, so only a context independent of the tokenization can follow a rewrite.
 
 A **snapshot** is an immutable retained checkpoint. Reusing one means restoring
 it into a session, which costs a copy.
@@ -386,6 +389,26 @@ present; version 2 manifests remain readable). Retention counts the window as
 a fixed cost per checkpoint, like private state, and frees a chunk once no
 checkpoint's window reaches it.
 
+A request with a text adapter selection caches under its own compatibility
+digest: the first half of the model's, then half a hash of the model's digest
+and the selection. Its compatibility identity is the model's followed by that
+digest, so either one names the other and recovery needs no selection. Its
+live frontiers, checkpoints and disk records keep their own index tree and
+catalog trie, apart from stock and from other selections, while RAM, disk and
+sessions stay shared. Recovery indexes a selection's disk checkpoints at
+startup, as it does the model's. A selection's tree is registered while it
+holds records or a session or lease holds the selection; an empty one that
+nothing holds is forgotten when another registers. A queued write holds
+nothing: its publication registers its selection again if needed. A queued
+write counts as a request's own (its pending publication, its own write while
+it waits for a slot, a capture's spacing prior) only if its manifest digest
+equals the request's, checked before its inputs or tokens. A cold acquire
+values another selection's queued write on its slot like another
+conversation's write that shares no prefix with the prompt, against that
+write's own tree. A request waits only for a prefix-sharing leader of its own
+selection. Stock charges nothing for selections; its sessions and leases each
+hold one null selection pointer.
+
 Reset leaves append-only rows intact; the first write that would overwrite
 them preserves pending checkpoints. Session destruction preserves remaining
 rows before releasing device buffers. Byte readers assemble a complete
@@ -502,7 +525,8 @@ The **disk metadata allowance** bounds that disk share at
 budget 512 MiB.
 Disk checkpoint tokens live only in **token tries**, compressed prefix trees
 that store a shared prefix once: the catalog keeps one per compatibility
-digest, and the prefix index keeps one for the loaded model. The serving
+digest, and the prefix index keeps one for the loaded model and one for each
+registered adapter selection. The serving
 store's manifests hold no tokens (`DiskTokenStorage::kSeparate`): recovery
 hands each manifest's tokens to the catalog's trie as it decodes it, and a
 new publication's store copy is released once it is tracked and indexed. A
@@ -950,14 +974,21 @@ or a duplicate checkpoint ID is rejected, regardless of enumeration order.
 Allocation failure aborts recovery and releases its charges and directory lock;
 it is not treated as evidence of corrupt data.
 
-`DiskStartupStats` separates decoded `dependency_references`,
-`distinct_dependency_files` and actual `dependency_stats`. These counters
-exclude the directory scans, which still inspect every managed file to account
-for referenced, temporary and orphaned bytes. Reusing dependency observations
-reduces repeated work; it does not remove the distinct-file filesystem metadata
-working set or establish a reduction in system memory use. Observations expire
-at the end of recovery. Restore still checks the opened file, identity and
-payload checksum before making state executable.
+`DiskStartupStats` separates decoded `dependency_references` from
+`distinct_dependency_files`; `dependency_stats` counts the observations taken,
+one per distinct file. Opening the store lists each managed directory once.
+That listing accounts for referenced, temporary and orphaned bytes, supplies
+every dependency's observation (there is no separate stat per dependency) and
+names the orphans. Observations expire at the end of recovery. Restore still
+checks the opened file, identity and payload checksum before making state
+executable.
+
+The first `ReclaimOrphans()` after opening removes the orphans that listing
+named, so a restart inspects each cached file once and holds the store lock
+only for the removals. The store falls back to a sweep that lists every
+directory again when the listing is no longer the whole answer: a publication
+or retirement ran first, recovery rejected a manifest for its references, or
+more than 65,536 orphans were found. Every later sweep lists the cache.
 
 ## What invalidates reuse
 
@@ -994,7 +1025,7 @@ prefix. `null` keeps the default, `true`. Responses echo the applied value as
 a top-level `cache_persist`; see [the server guide](../server.md).
 
 `cache_capture: false` on the same endpoints makes a request read-only with
-respect to the cache: it still restores matching RAM or disk checkpoints when
+respect to the cache: it still restores matching RAM or disk checkpoints from its adapter selection when
 `cache_prompt` is `true`, but captures no prompt, grid, shared-prefix or
 frontier checkpoints in RAM or on disk, does not split prefill passes for
 intermediate checkpoints, and releases its session state on completion or

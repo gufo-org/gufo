@@ -22,6 +22,19 @@ inline void LogCleanupError(hipblasStatus_t error) noexcept {
     std::fprintf(stderr, "hipBLAS cleanup failed: %d\n",
                  static_cast<int>(error));
 }
+
+// hipGraphInstantiate on ROCm 10.1 and 10.2 leaves the null stream's fence
+// dirty, so every later call on a blocking stream (hipStreamCreate) first
+// enqueues a system-scope marker (fixed by ROCm/rocm-systems#15758). Querying
+// the null stream submits the barrier that clears it without blocking. Drop
+// the query once the minimum supported ROCm includes that fix.
+inline hipError_t InstantiateGraph(hipGraphExec_t* exec,
+                                   hipGraph_t graph) noexcept {
+  const hipError_t status =
+      hipGraphInstantiate(exec, graph, nullptr, nullptr, 0);
+  (void)hipStreamQuery(nullptr);
+  return status;
+}
 }  // namespace gufo::hip
 
 #define HIP_CHECK(call)                                                    \

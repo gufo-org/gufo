@@ -58,6 +58,19 @@ double QwenGpuExecutor::PrefillPassCost(std::size_t rows) const {
 tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
     std::span<const tokenization::TokenId> prompt_tokens,
     std::uint32_t start_pos, bool compute_logits) {
+  if (lora_) {
+    DeviceLoraPlan::Submission submission{*lora_, arena_.stream};
+    return ForwardPromptChunkImpl<true>(prompt_tokens, start_pos,
+                                        compute_logits);
+  }
+  return ForwardPromptChunkImpl<false>(prompt_tokens, start_pos,
+                                       compute_logits);
+}
+
+template<bool Adapted>
+tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
+    std::span<const tokenization::TokenId> prompt_tokens,
+    std::uint32_t start_pos, bool compute_logits) {
   CheckReset();
   const auto& config = weights_.config;
   const std::size_t hidden_size = config.hidden_size;
@@ -179,6 +192,27 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
       default:
         std::abort();
     }
+  };
+
+  const auto half_output = [&](std::uint32_t site,
+                               const models::QwenTensorRef& weight,
+                               const void* input, float* projection,
+                               float* hidden, std::size_t rows,
+                               std::size_t inputs) {
+    if constexpr (Adapted) {
+      if (!lora_->sites[site].empty()) {
+        // Preserve the logical FP32 projection before it joins the residual.
+        LaunchBatchedQuantGEMMFp16(weight.type, weight.data, input, projection,
+                                   rows, hidden_size, inputs, arena_.stream);
+        lora_->AddFp16(site, input, projection, rows, arena_.stream);
+        LaunchBatchedResidualAdd(hidden, projection, hidden, rows, hidden_size,
+                                 arena_.stream);
+        return;
+      }
+    }
+    LaunchBatchedQuantGEMMResidualFp16(weight.type, weight.data, input, hidden,
+                                       rows, hidden_size, inputs,
+                                       arena_.stream);
   };
 
   // 3. Layer stack. One recurrent pass per chunk.
@@ -420,14 +454,16 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
                                      attention_size, arena_.stream);
       }
       if (half_prefill) {
-        LaunchBatchedQuantGEMMResidualFp16(
-            layer.attn_output.type, layer.attn_output.data,
-            arena_.d_scratch_bf16, output_hidden, output_rows, hidden_size,
-            attention_size, arena_.stream);
+        half_output(MixerSite(l), layer.attn_output, arena_.d_scratch_bf16,
+                    arena_.d_attn_out, output_hidden, output_rows,
+                    attention_size);
       } else {
         gemm_weight(layer.attn_output, arena_.d_scratch_bf16, arena_.d_ssm_out,
                     arena_.d_attn_out, hidden_size, attention_size,
                     arena_.d_scratch_q8_act);
+        if constexpr (Adapted)
+          lora_->Add(MixerSite(l), arena_.d_ssm_out, arena_.d_attn_out,
+                     batch_size, arena_.stream);
       }
     } else {
       if (!half_prefill && !norm_feeds_q8_only) {
@@ -456,9 +492,13 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
 
       // The row-split recurrence parallelizes independent state rows. Its
       // epilogue emits the activation consumed by ssm_out directly.
-      const bool ssm_epilogue_q8 = reads_q8_act(layer.ssm_out) &&
-                                   IsFusedSSMEpilogueQuantizeQ8_1Supported(
-                                       config.SsmValueSize(), ssm_inner_size);
+      // A side-path update reads the FP32 activation, so a patched layer
+      // keeps the FP32 epilogue and quantizes from it.
+      const bool ssm_epilogue_q8 =
+          reads_q8_act(layer.ssm_out) &&
+          (!Adapted || lora_->sites[MixerSite(l)].empty()) &&
+          IsFusedSSMEpilogueQuantizeQ8_1Supported(config.SsmValueSize(),
+                                                  ssm_inner_size);
       const bool ssm_row_split = detail::ShouldUseSsmRowSplitRecurrence(
           IsDeltaNetRowSplitSupported(config.ssm_state_size,
                                       config.SsmValueSize()),
@@ -511,14 +551,16 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
                                      ssm_inner_size, arena_.stream);
       }
       if (half_prefill) {
-        LaunchBatchedQuantGEMMResidualFp16(
-            layer.ssm_out.type, layer.ssm_out.data, arena_.d_scratch_bf16,
-            arena_.d_hidden, batch_size, hidden_size, ssm_inner_size,
-            arena_.stream);
+        half_output(MixerSite(l), layer.ssm_out, arena_.d_scratch_bf16,
+                    arena_.d_attn_out, arena_.d_hidden, batch_size,
+                    ssm_inner_size);
       } else {
         gemm_weight(layer.ssm_out, arena_.d_scratch_bf16, arena_.d_ssm_out,
                     arena_.d_attn_out, hidden_size, ssm_inner_size,
                     arena_.d_scratch_q8_act);
+        if constexpr (Adapted)
+          lora_->Add(MixerSite(l), arena_.d_ssm_out, arena_.d_attn_out,
+                     batch_size, arena_.stream);
       }
     }
 
@@ -566,8 +608,13 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
       // is where the Q8_1 result goes -- reusing it keeps resident memory flat
       // and avoids writing the [batch, k] activation the same kernel is
       // reading.
+      // A side-path update on ffn_down reads the FP32 SwiGLU output, which
+      // the fused epilogue never writes.
+      const bool ffn_down_side_path =
+          Adapted && !lora_->sites[DownSite(l)].empty();
       const bool fused_dual_swiglu =
-          reads_q8_act(layer.ffn_gate) && reads_q8_act(layer.ffn_up) &&
+          !ffn_down_side_path && reads_q8_act(layer.ffn_gate) &&
+          reads_q8_act(layer.ffn_up) &&
           layer.ffn_gate.type == layer.ffn_up.type &&
           reads_q8_act(layer.ffn_down) &&
           IsFusedSwiGluGemmEpilogueSupported(
@@ -620,9 +667,15 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
       if (half_prefill || fused_dual_swiglu) {
         // The up projection's epilogue already wrote the quantized activation.
       } else if (reads_q8_act(layer.ffn_down)) {
-        LaunchBatchedFusedSwiGLUQuantizeQ8_1(
-            arena_.d_ffn_gate, arena_.d_ffn_up, arena_.d_scratch_q8_act,
-            batch_size, intermediate_size, arena_.stream);
+        // The side path reads the FP32 activation the quantizer stores.
+        if (ffn_down_side_path)
+          LaunchSwiGLUQuantizeQ8_1WithPrimal(
+              arena_.d_ffn_gate, arena_.d_ffn_up, arena_.d_scratch_q8_act,
+              arena_.d_ffn_act, batch_size, intermediate_size, arena_.stream);
+        else
+          LaunchBatchedFusedSwiGLUQuantizeQ8_1(
+              arena_.d_ffn_gate, arena_.d_ffn_up, arena_.d_scratch_q8_act,
+              batch_size, intermediate_size, arena_.stream);
       } else {
         LaunchBatchedSwiGLUActivation(arena_.d_ffn_gate, arena_.d_ffn_up,
                                       arena_.d_ffn_act, arena_.d_scratch_bf16,
@@ -635,14 +688,15 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
     }
 
     if (half_prefill) {
-      LaunchBatchedQuantGEMMResidualFp16(
-          layer.ffn_down.type, layer.ffn_down.data, ffn_down_input,
-          output_hidden, output_rows, hidden_size, intermediate_size,
-          arena_.stream);
+      half_output(DownSite(l), layer.ffn_down, ffn_down_input, arena_.d_ffn_out,
+                  output_hidden, output_rows, intermediate_size);
     } else {
       gemm_weight(layer.ffn_down, ffn_down_input, arena_.d_ffn_act,
                   arena_.d_ffn_out, hidden_size, intermediate_size,
                   ffn_down_q8_act);
+      if constexpr (Adapted)
+        lora_->Add(DownSite(l), arena_.d_ffn_act, arena_.d_ffn_out, batch_size,
+                   arena_.stream);
       LaunchBatchedResidualAdd(arena_.d_hidden, arena_.d_ffn_out,
                                arena_.d_hidden, batch_size, hidden_size,
                                arena_.stream);
@@ -703,6 +757,9 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunk(
   auto* d_out_token = scratch.decode.sampled_token.data();
   LaunchGPUArgmax(scratch.decode.logits.data(), d_out_token, vocab_size,
                   arena_.stream);
+  if constexpr (Adapted)
+    CheckLoraLogits(scratch.decode.logits.data(), d_out_token, 1, vocab_size,
+                    arena_.stream);
 
   std::uint32_t next_token_id = 0;
   HIP_CHECK(hipMemcpyAsync(&next_token_id, d_out_token, sizeof(std::uint32_t),

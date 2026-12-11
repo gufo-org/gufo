@@ -6,6 +6,10 @@
 #include "gufo/ext/text.hpp"
 #include "src/models/qwen/dflash_policy.hpp"
 
+namespace gufo::core {
+struct ModelConfig;
+}
+
 namespace gufo::hip {
 class QwenGpuModel;
 class QwenDFlashGpuModel;
@@ -18,6 +22,12 @@ struct SpeculativeOptions;
 namespace gufo::models::qwen {
 
 #if defined(ENGINE_ENABLE_HIP)
+/// Widest fully fitting verifier, or the widest shared fit. The claim uses the
+/// ordinary replay ring.
+std::optional<std::uint32_t> FitVerifierRows(
+    const core::ModelConfig&, std::size_t sessions,
+    const ext::TextRunnerResourceClaim& ordinary);
+
 std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
     const ext::TextRunnerOptions& options, std::string* error);
 

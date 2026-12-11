@@ -129,6 +129,15 @@ int RunBench(const ext::Registry& registry, BenchCommandLine line,
   }
 
   const auto model_load_start = std::chrono::steady_clock::now();
+  const auto run_shared = [&](const ext::TextProvider& provider) {
+    try {
+      opt.provider_options = provider_options.Select(provider.id);
+    } catch (const std::invalid_argument& exception) {
+      std::cerr << "Error: " << exception.what() << "\n";
+      return 2;
+    }
+    return RunRunnerBench(opt, model_load_start);
+  };
   // A model directory belongs to the provider whose probe claims it.
   if (const ext::TextProvider* provider = nullptr;
       ext::ProbeModelDirectory(opt.model_path, &provider)) {
@@ -137,8 +146,7 @@ int RunBench(const ext::Registry& registry, BenchCommandLine line,
                 << opt.model_path << "'\n";
       return 1;
     }
-    opt.provider_options = provider_options.Select(provider->id);
-    return RunRunnerBench(opt, model_load_start);
+    return run_shared(*provider);
   }
   std::string err;
   auto reader_owner = gufo::core::GgufReader::OpenFile(
@@ -159,10 +167,18 @@ int RunBench(const ext::Registry& registry, BenchCommandLine line,
     PrintModelLoadTime(model_load_start, false);
     return 1;
   }
-  if (provider != nullptr && provider->bench_driver == nullptr &&
+  if (provider != nullptr &&
+      (provider->bench_driver == nullptr || opt.lora.Requested()) &&
       provider->create != nullptr) {
-    opt.provider_options = provider_options.Select(provider->id);
-    return RunRunnerBench(opt, model_load_start);
+    // Adapted runs take the stock driver's built-in MTP default below.
+    if (opt.lora.Requested())
+      opt.mtp_model_path = server::DefaultMtpModelPath(
+          opt.speculative_backend, *reader, opt.model_path, opt.mtp_model_path);
+    return run_shared(*provider);
+  }
+  if (opt.lora.Requested()) {
+    std::cerr << "Error: selected provider has no text LoRA runner\n";
+    return 1;
   }
   if (provider == nullptr || provider->bench_driver == nullptr) {
     std::cerr << "Error: unsupported model architecture for benchmark\n";

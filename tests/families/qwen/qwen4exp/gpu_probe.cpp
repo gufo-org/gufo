@@ -12,7 +12,8 @@
 // windows of a llama-perplexity --kl-divergence-base file the way
 // llama-perplexity --kl-divergence does (fresh context per window, rows
 // n_ctx/2 .. n_ctx-2) and writes float32 [kl, nll, base nll, same top,
-// p diff] per row to --kld-out; pass --batch and --context >= its n_ctx.
+// p diff] per row to --kld-out; pass --context >= its n_ctx (windows longer
+// than --batch prefill in several passes).
 // Independent predictor oracle: --mtp-model MTP.gguf --mtp-audit
 // MTP cost calibration: --mtp-model MTP.gguf --cost-audit C (0 = all)
 //                      [--depth N] (default: 0, 4096, 32768)
@@ -433,7 +434,6 @@ int main(int argc, char** argv) {
     in.read(reinterpret_cast<char*>(&n_chunk), 4);
     if (!in || std::memcmp(magic, "_logits_", 8) != 0 ||
         n_vocab != static_cast<std::int32_t>(c.vocab_size) ||
-        n_ctx > static_cast<std::int32_t>(batch) ||
         n_ctx > static_cast<std::int32_t>(context)) {
       std::fprintf(stderr, "bad kld base (n_ctx %d n_vocab %d vs %u)\n", n_ctx,
                    n_vocab, c.vocab_size);
@@ -462,12 +462,30 @@ int main(int argc, char** argv) {
                                        context, &error);
       const std::int32_t* toks =
           all.data() + static_cast<std::size_t>(k) * n_ctx;
-      if (!s || !executor->Forward(
-                    *s, std::span<const std::int32_t>(toks, n_ctx),
-                    static_cast<std::uint32_t>(n_ctx - first), out.data(),
-                    q::rocm::Executor::ForwardMode::kPrefill, &error, {}, {})) {
+      if (!s) {
         std::fprintf(stderr, "chunk %d failed: %s\n", k, error.c_str());
         return 1;
+      }
+      // Windows longer than --batch prefill in passes of at most --batch
+      // tokens; each pass returns its rows at or past `first`, in order. A
+      // window that fits one pass makes exactly the single call it did.
+      std::vector<float> discard(n_vocab);
+      for (int p0 = 0; p0 < n_ctx; p0 += static_cast<int>(batch)) {
+        const int len = std::min(static_cast<int>(batch), n_ctx - p0);
+        const int from = std::max(first, p0);
+        const int rows = std::max(1, p0 + len - from);
+        float* dst =
+            p0 + len > first
+                ? out.data() + static_cast<std::size_t>(from - first) * n_vocab
+                : discard.data();
+        if (!executor->Forward(
+                *s, std::span<const std::int32_t>(toks + p0, len),
+                static_cast<std::uint32_t>(rows), dst,
+                q::rocm::Executor::ForwardMode::kPrefill, &error, {}, {})) {
+          std::fprintf(stderr, "chunk %d failed at %d: %s\n", k, p0,
+                       error.c_str());
+          return 1;
+        }
       }
       const unsigned workers =
           std::max(1U, std::min(16U, std::thread::hardware_concurrency()));

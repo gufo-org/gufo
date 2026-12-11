@@ -464,6 +464,7 @@ add_library(gufo_core STATIC
   src/runtime/constraint/json_tool_syntax.cpp
   src/runtime/constraint/json_schema_lexeme.cpp
   src/runtime/constraint/json_schema_regex.cpp
+  src/runtime/lora/text_adapter.cpp
   src/runtime/lora/adapter.cpp
   src/runtime/sampling/sampling.cpp
   src/runtime/hip/hipblaslt_plan_database.cpp
@@ -505,6 +506,8 @@ endif()
 
 if (ENGINE_ENABLE_HIP)
   target_sources(gufo_core PRIVATE
+    src/runtime/lora/device_lora.cpp
+    src/runtime/lora/low_rank.hip
     src/runtime/hip/weight_upload.cpp
     src/runtime/speculative/speculative_verifier.cpp
   )
@@ -513,7 +516,7 @@ if (ENGINE_ENABLE_HIP)
     ${HIPCUB_INCLUDE_DIR}
     ${ROCPRIM_INCLUDE_DIR})
   target_link_libraries(gufo_core PUBLIC gufo_hip_host hip::host roc::hipblas
-    roc::hipblaslt roc::rocblas)
+    roc::hipblaslt roc::rocblas PRIVATE gufo_ext_runtime)
 endif()
 
 # The link contracts for extensions. They add no Gufo include path: the headers
@@ -567,6 +570,8 @@ target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 # live here; queueing, retention/admission and API policy stay on this core
 # side of the boundary, while models reach execution through gufo_ext_runtime.
 add_library(gufo_serving STATIC
+  src/serving/text/selection_partitions.cpp
+  src/serving/text/text_lora.cpp
   src/serving/text/component_text_cache.cpp
   src/serving/text/device_identity.cpp
   src/serving/text/frontier_text.cpp
@@ -1002,6 +1007,10 @@ endfunction()
     add_subdirectory(tests/models/qwen)
     add_subdirectory(tests/models/qwen27b)
   endif()
+  if (TARGET gufo_inkling2_hip)
+    add_subdirectory(tests/models/inkling2)
+  endif()
+
   gufo_loom_register_tests()
   gufo_qwen3_asr_register_tests()
   gufo_qwen_image_21_register_tests()
@@ -1552,7 +1561,7 @@ endfunction()
 
   add_executable(text_generation_scheduler_test
     tests/serving/text/text_generation_scheduler_test.cpp)
-  target_link_libraries(text_generation_scheduler_test PRIVATE gufo_cache_fake
+  target_link_libraries(text_generation_scheduler_test PRIVATE gufo_cache_fake gufo_http gufo_llm_cli
     gufo_serving)
   # Text models load only in HIP builds; the CPU build rejects every load.
   if (ENGINE_ENABLE_HIP)
@@ -1800,6 +1809,11 @@ endfunction()
   add_test(NAME allocation_benchmark_test COMMAND allocation_benchmark_test)
   set_tests_properties(allocation_benchmark_test PROPERTIES
     LABELS "gpu;hip;rdna35;diagnostics;allocation;opt-c091")
+
+  add_executable(text_lora_test tests/runtime/lora/text_lora_test.cpp)
+  target_link_libraries(text_lora_test PRIVATE gufo_core)
+  add_test(NAME text_lora_test COMMAND text_lora_test)
+  set_tests_properties(text_lora_test PROPERTIES LABELS "cpu;core;gguf")
 
   add_executable(gguf_header_test tests/formats/gguf/gguf_header_test.cpp)
   target_link_libraries(gguf_header_test PRIVATE gufo_core)
@@ -2327,6 +2341,8 @@ endfunction()
     set_tests_properties(hip_memory_visibility_driver_test PROPERTIES
       LABELS "gpu;hip;rdna35"
       ENVIRONMENT "HSA_USERPTR_FOR_PAGED_MEM=0")
+
+    add_subdirectory(tests/runtime/lora)
 
     add_executable(hip_weight_upload_test tests/runtime/hip/hip_weight_upload_test.cpp)
     target_link_libraries(hip_weight_upload_test PRIVATE gufo_core)

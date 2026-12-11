@@ -286,6 +286,11 @@ void LaunchBatchedFusedSwiGLUQuantizeQ8_1(const float* gate, const float* up,
                                           std::size_t k,
                                           hipStream_t stream = nullptr);
 
+void LaunchSwiGLUQuantizeQ8_1WithPrimal(const float* gate, const float* up,
+                                        void* q8_1_out, float* primal,
+                                        std::size_t batch, std::size_t k,
+                                        hipStream_t stream);
+
 /// Directly computes Y[B, M] = X_q8_1[B, K] * W_q8_0[M, K]^T using LDS-staged
 /// Matrix Core (WMMA) operations with pre-quantized activation blocks.
 void LaunchBatchedQuantGEMMPreQuantized(core::GgmlType type, const void* w,

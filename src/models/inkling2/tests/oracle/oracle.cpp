@@ -3,6 +3,7 @@
 //   inkling2_oracle --model GGUF --text FILE --n N --out dump.bin [--ids-out
 //   ids.bin]
 //                   [--ids ids.bin] [--ref refdump.bin] [--tap hidden.bin]
+//                   [--lora ADAPTER.gguf [--lora-scale S]]
 //
 // Tokenizes the first N tokens of FILE (plain text, no special-token parsing)
 // or reads the ids from --ids, evaluates them through the engine and writes,
@@ -35,7 +36,8 @@ constexpr int kTop = 64;
 constexpr char kMagic[4] = {'I', '2', 'O', 'R'};
 
 struct Args {
-  std::string model, text, out, ids_out, ids_in, ref, tap;
+  std::string model, text, out, ids_out, ids_in, ref, tap, lora;
+  float lora_scale = 1.0F;
   bool tokenize_only = false;
   bool single = false;  // feed one token per Forward call (the decode path)
   std::size_t n = 1024;
@@ -78,7 +80,17 @@ int main(int argc, char** argv) {
       a.tokenize_only = true;
     else if (k == "--single")
       a.single = true;
-    else if (k == "--ctx")
+    else if (k == "--lora")
+      a.lora = next();
+    else if (k == "--lora-scale") {
+      const std::string v = next();
+      char* end = nullptr;
+      a.lora_scale = std::strtof(v.c_str(), &end);
+      if (v.empty() || *end != '\0' || !std::isfinite(a.lora_scale)) {
+        std::fprintf(stderr, "bad --lora-scale %s\n", v.c_str());
+        return 2;
+      }
+    } else if (k == "--ctx")
       a.ctx =
           static_cast<std::uint32_t>(std::strtoul(next().c_str(), nullptr, 10));
     else {
@@ -180,6 +192,21 @@ int main(int argc, char** argv) {
                engine->weight_bytes() / 1073741824.0,
                std::chrono::duration<double>(t1 - t0).count());
   auto session = engine->NewSession();
+  // A GGUF text adapter at --lora-scale, applied as the serving path does
+  // (multiplier scale * alpha / rank per factor pair).
+  gufo::ext::TextLoraRegistration lora;
+  if (!a.lora.empty()) {
+    lora = engine->RegisterLora(a.lora);
+    auto selection = std::make_shared<gufo::ext::TextLoraSelection>();
+    gufo::ext::TextLoraTerm term{lora.handle, a.lora_scale, {}};
+    for (const auto rank : lora.ranks)
+      term.multipliers.push_back(
+          lora.alpha == 0 ? a.lora_scale : a.lora_scale * lora.alpha / rank);
+    selection->push_back(std::move(term));
+    engine->InstallLora(*session, std::move(selection));
+    std::fprintf(stderr, "adapter %s at scale %g\n", a.lora.c_str(),
+                 a.lora_scale);
+  }
 
   std::vector<std::vector<float>> taps;
   std::vector<std::string> tap_names;

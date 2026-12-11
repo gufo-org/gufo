@@ -20,7 +20,7 @@
 #include "src/runtime/sampling/sampling.hpp"
 #include "tests/models/qwen/hip/support/comparisons.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
-#include "tests/models/qwen/hip/support/device_buffer.hpp"
+#include "tests/support/hip_device_buffer.hpp"
 
 namespace {
 

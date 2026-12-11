@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <limits>
 #include <numeric>
@@ -63,6 +64,11 @@ void AssignError(std::string* error_msg, std::string_view message) {
 constexpr std::array<char, 8> kSessionSnapshotMagic{'Q', 'F', 'N', 'S',
                                                     'E', 'S', 'S', '1'};
 
+/// A snapshot under a request adapter selection: its digest follows the
+/// header.
+constexpr std::array<char, 8> kLoraSnapshotMagic{'Q', 'F', 'N', 'L',
+                                                 'O', 'R', 'A', '1'};
+
 /// Host-side session fields ahead of the executor payload: the token
 /// history and the logits of the last token.
 struct SessionSnapshotHeader {
@@ -116,7 +122,11 @@ void ConstrainDflash2Drafts(Dflash2::Request& rq,
 
 Model::Model(const ModelOptions& options)
     : batch_policy_(options.traits->mtp_costs()),
-      draft_prefix_(options.traits->DraftVocabPrefix()) {}
+      draft_prefix_(options.traits->DraftVocabPrefix()),
+      lora_model_(std::make_unique<hip::DeviceLoraModel>()),
+      adapted_batch_policy_(
+          std::make_unique<hip::SelectionFeedback<MtpBatchController>>(
+              options.traits->mtp_costs())) {}
 
 Model::~Model() = default;
 
@@ -155,6 +165,7 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   m->options_ = options;
+  m->builtin_traversal_ = !weights && !stages;
   m->source_ = weights ? std::move(weights)
                        : ext::qwen::qwen4exp::WithI4rExperts(
                              ext::qwen::qwen4exp::CreateGgufWeightSource(
@@ -602,8 +613,12 @@ Session::Session(std::shared_ptr<Model> model,
       draft_length_(model_->traits().mtp_costs(),
                     model_->options_.max_draft_tokens,
                     model_->DecodeConcurrency()),
-      draft_vocab_(speculative::kDraftVocabExtraRows -
-                   model_->draft_specials_) {
+      draft_vocab_(speculative::kDraftVocabExtraRows - model_->draft_specials_),
+      d2_adapted_(
+          std::make_unique<hip::SelectionFeedback<D2Estimates>>(D2Estimates{
+              Dflash2Calibration{model_->traits().dflash2_policy(), false},
+              Dflash2Calibration{Dflash2ChainPrior()},
+              Dflash2Rate{d2_costs_}})) {
   logits_.resize(model_->VocabSize());
 }
 
@@ -723,7 +738,8 @@ std::uint32_t Session::KeptHiddenRows() const noexcept {
 std::uint64_t Session::SnapshotBytes() const {
   if (!valid_)
     return 0;
-  return SessionSnapshotHostBytes(static_cast<std::uint32_t>(tokens_.size()),
+  return LoraIdentity().size() +
+         SessionSnapshotHostBytes(static_cast<std::uint32_t>(tokens_.size()),
                                   model_->VocabSize(),
                                   ImageIdentity(tokens_.size()).size()) +
          model_->executor_->SnapshotBytes(*session_, KeptHiddenRows());
@@ -732,7 +748,8 @@ std::uint64_t Session::SnapshotBytes() const {
 std::uint64_t Session::PrefillCheckpointBytes(std::uint32_t position) const {
   if (!session_->VisionLayout().images.empty())
     return 0;
-  return SessionSnapshotHostBytes(position, model_->VocabSize(), 0) +
+  return LoraIdentity().size() +
+         SessionSnapshotHostBytes(position, model_->VocabSize(), 0) +
          model_->executor_->PrefillCheckpointBytes(*session_, position);
 }
 
@@ -755,15 +772,17 @@ std::unique_ptr<SessionSnapshot> Session::SaveSnapshotImpl(
     std::string* error_msg, SnapshotMode mode) const {
   const auto token_count = static_cast<std::uint32_t>(tokens.size());
   const auto identity = ImageIdentity(token_count);
+  const auto lora_identity = LoraIdentity();
   const std::uint64_t executor_bytes =
       model_->executor_->SnapshotBytes(state, hidden_rows);
   const std::uint64_t host_bytes = SessionSnapshotHostBytes(
       token_count, model_->VocabSize(), identity.size());
   std::unique_ptr<SessionSnapshot> snapshot(
-      new SessionSnapshot(host_bytes + executor_bytes));
+      new SessionSnapshot(host_bytes + executor_bytes + lora_identity.size()));
   std::uint8_t* out = snapshot->data_.get();
   const SessionSnapshotHeader header{
-      .magic = kSessionSnapshotMagic,
+      .magic =
+          lora_identity.empty() ? kSessionSnapshotMagic : kLoraSnapshotMagic,
       .version = kSnapshotPayloadVersion,
       .vocab_size = model_->VocabSize(),
       .token_count = token_count,
@@ -777,6 +796,10 @@ std::unique_ptr<SessionSnapshot> Session::SaveSnapshotImpl(
   };
   std::memcpy(out, &header, sizeof(header));
   out += sizeof(header);
+  if (!lora_identity.empty()) {
+    std::memcpy(out, lora_identity.data(), lora_identity.size());
+    out += lora_identity.size();
+  }
   if (!identity.empty())
     std::memcpy(out, identity.data(), identity.size());
   out += identity.size();
@@ -822,13 +845,15 @@ bool Session::RestoreSnapshot(std::span<const std::uint8_t> payload,
 bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
                                   const rocm::SnapshotState* deferred,
                                   std::string* error_msg) {
+  const auto lora_identity = LoraIdentity();
   SessionSnapshotHeader header{};
   if (payload.size() < sizeof(header)) {
     AssignError(error_msg, "session snapshot is truncated");
     return false;
   }
   std::memcpy(&header, payload.data(), sizeof(header));
-  if (header.magic != kSessionSnapshotMagic ||
+  if (header.magic != (lora_identity.empty() ? kSessionSnapshotMagic
+                                             : kLoraSnapshotMagic) ||
       header.version != kSnapshotPayloadVersion) {
     AssignError(error_msg, "session snapshot format is not supported");
     return false;
@@ -837,10 +862,11 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
       header.policy_concurrency != model_->DecodeConcurrency() ||
       header.token_count > ContextSize() ||
       (header.image_identity_bytes != 0 && header.image_identity_bytes != 32) ||
-      payload.size() != SessionSnapshotHostBytes(header.token_count,
-                                                 header.vocab_size,
-                                                 header.image_identity_bytes) +
-                            header.executor_bytes) {
+      header.executor_bytes > payload.size() ||
+      payload.size() - header.executor_bytes !=
+          lora_identity.size() +
+              SessionSnapshotHostBytes(header.token_count, header.vocab_size,
+                                       header.image_identity_bytes)) {
     AssignError(error_msg, "session snapshot does not fit this session");
     return false;
   }
@@ -854,6 +880,11 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
     return false;
   }
   const std::uint8_t* in = payload.data() + sizeof(header);
+  if (!std::equal(lora_identity.begin(), lora_identity.end(), in)) {
+    AssignError(error_msg, "snapshot requires its matching LoRA selection");
+    return false;
+  }
+  in += lora_identity.size();
   std::vector<std::uint8_t> image_identity(in,
                                            in + header.image_identity_bytes);
   if (!image_identity.empty() &&
@@ -1194,8 +1225,10 @@ bool Session::Sync(std::span<const std::int32_t> prompt, std::string* error_msg,
 bool Session::ValidCheckpointBoundaries(
     std::span<const std::int32_t> prompt,
     std::span<const std::uint32_t> boundaries, std::string* error_msg) const {
+  // An invalid session (a changed adapter selection) replays from zero.
+  const std::size_t frontier = valid_ ? tokens_.size() : 0;
   for (std::size_t i = 0; i < boundaries.size(); ++i)
-    if (boundaries[i] <= tokens_.size() || boundaries[i] > prompt.size() ||
+    if (boundaries[i] <= frontier || boundaries[i] > prompt.size() ||
         (i != 0 && boundaries[i] <= boundaries[i - 1])) {
       AssignError(error_msg,
                   "checkpoints must ascend beyond the frontier in the prompt");
@@ -1501,7 +1534,7 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
 
 std::size_t Session::D2GrammarRows(PendingDecode& pending,
                                    const sampling::SamplerState& sampler,
-                                   std::size_t available) const {
+                                   std::size_t available) {
   // Grammar tokens survive only with every DFlash2 draft before them, and
   // each adds a verification row: verify them as the width policy would a
   // draft of that survival, learned from the cycles that verified grammar
@@ -1517,15 +1550,16 @@ std::size_t Session::D2GrammarRows(PendingDecode& pending,
         forced.empty() || static_cast<std::int32_t>(forced.front()) !=
                               pending.chain[pending.d2_drafts];
   }
-  const auto& cal = pending.sampled ? d2_cal_sampled_ : d2_cal_;
+  const auto& cal = pending.sampled ? d2_cal_sampled_ : D2Calibration();
   double estimate = 1, expect = 1;
   for (std::uint32_t j = 0; j < pending.d2_drafts; ++j) {
     estimate *= cal.Estimate(pending.d2_top[j]);
     expect += estimate;
   }
   pending.d2_chain = static_cast<float>(estimate);
-  double survive = (pending.sampled ? d2_chain_cal_sampled_ : d2_chain_cal_)
-                       .Estimate(pending.d2_chain);
+  double survive =
+      (pending.sampled ? d2_chain_cal_sampled_ : D2ChainCalibration())
+          .Estimate(pending.d2_chain);
   if (pending.d2_free_last)
     survive *= (pending.sampled ? d2_free_sampled_ : d2_free_).Ratio();
   const int rows = static_cast<int>(pending.chain.size());
@@ -1533,7 +1567,7 @@ std::size_t Session::D2GrammarRows(PendingDecode& pending,
   const double verify = d2_costs_.Verify(rows, context);
   std::size_t best = 0;
   if (d2_costs_.long_run_rate()) {
-    const double rate = (pending.sampled ? d2_rate_sampled_ : d2_rate_).rate();
+    const double rate = (pending.sampled ? d2_rate_sampled_ : D2Rate()).rate();
     double best_gain = 0;
     for (std::size_t k = 1; k <= available; ++k) {
       const double gain =
@@ -1888,7 +1922,7 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
       const int g = greedy[j];
       conf[j] = rq[g].top.data();
       count[j] = rq[g].n;
-      cal[j] = &requests[who[g]].session->d2_cal_;
+      cal[j] = &requests[who[g]].session->D2Calibration();
       context = std::max<std::uint32_t>(context, pending[who[g]].base);
     }
     const Dflash2Costs& costs = requests[who[greedy[0]]].session->d2_costs_;
@@ -2096,8 +2130,8 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     Dflash2::Request rq = D2Request(*pending, sampler, anchor);
     model_->dflash_->Propose(exec.stream(), std::span(&rq, 1));
     ConstrainDflash2Drafts(rq, sampler);
-    const auto& cal = sampled ? d2_cal_sampled_ : d2_cal_;
-    const auto& rate = sampled ? d2_rate_sampled_ : d2_rate_;
+    const auto& cal = sampled ? d2_cal_sampled_ : D2Calibration();
+    const auto& rate = sampled ? d2_rate_sampled_ : D2Rate();
     const int w = ChooseDflash2SessionWidth(rq.top.data(), rq.n, cal, d2_costs_,
                                             rate, base, !sampled);
     D2Append(*pending, rq, w, stop_at_eos);
@@ -2207,7 +2241,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
     draft_length_.ObserveArToken();
     // Account for completed DFlash2 cycles with no verified drafts.
     if (pending.d2_proposed) {
-      (sampled ? d2_rate_sampled_ : d2_rate_).Observe(1, 0, base);
+      (sampled ? d2_rate_sampled_ : D2Rate()).Observe(1, 0, base);
     }
     D2Commit(false, base, 1, pending.batch_offset);
     hidden_base_ = base;
@@ -2366,7 +2400,7 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   if (pending.d2) {
     // Calibrate on the observed drafts: those kept and the first rejected.
-    auto& cal = sampled ? d2_cal_sampled_ : d2_cal_;
+    auto& cal = sampled ? d2_cal_sampled_ : D2Calibration();
     const std::uint32_t seen =
         std::min(pending.d2_drafts, keep - 1 + (result->stop ? 0 : 1));
     for (std::uint32_t j = 0; j < seen; ++j)
@@ -2377,10 +2411,10 @@ bool Session::FinishDecode(const DecodeRequest& request,
         (sampled ? d2_free_sampled_ : d2_free_)
             .Observe(pending.d2_chain, survived);
       else
-        (sampled ? d2_chain_cal_sampled_ : d2_chain_cal_)
+        (sampled ? d2_chain_cal_sampled_ : D2ChainCalibration())
             .Observe(pending.d2_chain, survived);
     }
-    (sampled ? d2_rate_sampled_ : d2_rate_)
+    (sampled ? d2_rate_sampled_ : D2Rate())
         .Observe(std::min(keep, 1 + pending.d2_drafts), pending.d2_drafts,
                  base);
   }
@@ -2491,7 +2525,7 @@ bool Session::DecodeStep(std::size_t max_tokens,
     return true;
   }
   if (pending.lookup != 0 || pending.grammar_draft != 0)
-    model_->batch_policy_.SkipCycle();
+    BatchPolicy().SkipCycle();
   float* logits = !pending.speculative       ? logits_.data()
                   : pending.gpu_verification ? nullptr
                                              : verify_logits_.data();
@@ -2534,7 +2568,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
   std::array<speculative::PromptLookup<>::State, 8> lookup_states{};
   std::vector<Request> active;
   active.reserve(requests.size());
-  Model* model = nullptr;
+  const Session* first = nullptr;
   for (std::size_t i = 0; i < requests.size(); ++i) {
     const auto& r = requests[i];
     auto& outcome = outcomes[i];
@@ -2558,7 +2592,12 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
         valid = valid && r.sampler != requests[j].sampler &&
                 r.result != requests[j].result;
     }
-    if (valid && model && r.session->model_.get() != model)
+    // One pass shares the target projections: the same model and
+    // equivalent adapter selections.
+    if (valid && first &&
+        (r.session->model_ != first->model_ ||
+         !hip::DeviceLoraPlan::Compatible(first->session_->lora_.get(),
+                                          r.session->session_->lora_.get())))
       valid = false;
     if (!valid) {
       outcome.error = "invalid or non-independent batch request";
@@ -2573,7 +2612,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
     }
     if (!r.session->session_->CheckCancellation(&outcome.error))
       continue;
-    model = r.session->model_.get();
+    first = r.session;
     if constexpr (std::is_same_v<Request, DecodeRequest>) {
       draws[i] = r.sampler->SaveDrawState();
       lookup_states[i] = r.session->lookup_.Save();
@@ -2666,7 +2705,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
   auto& exec = *requests.front().session->model_->executor_;
   std::optional<std::uint32_t> batch_drafts;
   std::uint32_t batch_context = 0;
-  auto& policy = requests.front().session->model_->batch_policy_;
+  auto& policy = requests.front().session->BatchPolicy();
   if (std::ranges::all_of(
           requests, [](const auto& r) { return r.session->MtpEnabled(); }) &&
       std::ranges::none_of(requests, [](const auto& request) {

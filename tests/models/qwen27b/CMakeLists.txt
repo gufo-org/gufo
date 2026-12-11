@@ -35,6 +35,10 @@ add_qwen27b_test(qwen27b_continuation_layout_test continuation_layout_test.cpp
 add_qwen27b_test(qwen_mtp_reference_test mtp_reference_test.cpp
   "cpu;mtp;external-model")
 if (ENGINE_ENABLE_HIP)
+  add_qwen27b_test(qwen27b_text_lora_test text_lora_test.cpp
+    "hip;gpu;external-model;correctness")
+  target_link_libraries(qwen27b_text_lora_test PRIVATE gufo_serving)
+  set_tests_properties(qwen27b_text_lora_test PROPERTIES RUN_SERIAL TRUE)
   add_executable(qwen27b_continuation_adapter_test EXCLUDE_FROM_ALL
     continuation_adapter_test.cpp continuation_fault.cpp)
   target_link_libraries(qwen27b_continuation_adapter_test PRIVATE

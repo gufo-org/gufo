@@ -523,7 +523,7 @@ HttpResponse ListModels(
           static_cast<std::size_t>(backend->max_context());
     json::Value input_modalities = json::Value::array();
     input_modalities.push_back("text");
-    if (backend->supports_images())
+    if (backend->request_capabilities().images)
       input_modalities.push_back("image");
     json::Value architecture = json::Value::object();
     architecture["input_modalities"] = std::move(input_modalities);
@@ -747,10 +747,16 @@ HttpResponse OpenAiCompletions(const HttpRequest& req,
                "invalid_request_error", "missing_prompt");
   }
 
+  std::vector<ext::TextLoraScale> lora;
+  if (auto* value = body.find("lora"); value && !value->is_null()) {
+    if (auto error = DecodeLora(value->dump(json::Value::Numbers::kAsParsed),
+                                b.request_capabilities().lora_count, &lora))
+      return std::move(*error);
+  }
   auto generation = b.start_complete(
       prompt, max_tokens, sampling_config, req.is_cancelled, stream, ignore_eos,
       req.client_id, stop_sequences, return_progress, cache_prompt,
-      cache_persist, cache_capture);
+      cache_persist, cache_capture, lora);
   const std::string id = "cmpl-" + RandomId();
   const long long created = Now();
   const std::string model = RequestedModel(body, b);
@@ -1126,9 +1132,21 @@ HttpResponse LlamaCompletion(const HttpRequest& req,
     cache_capture = value->as_bool();
   }
 
-  const auto res = b.complete(
-      prompt, max_tokens, sampling_config, req.is_cancelled, {}, req.client_id,
-      stop_sequences, cache_prompt, cache_persist, cache_capture);
+  std::vector<ext::TextLoraScale> lora;
+  if (auto* value = body.find("lora"); value && !value->is_null())
+    if (auto error = DecodeLora(value->dump(json::Value::Numbers::kAsParsed),
+                                b.request_capabilities().lora_count, &lora))
+      return std::move(*error);
+  const auto res =
+      lora.empty()
+          ? b.complete(prompt, max_tokens, sampling_config, req.is_cancelled,
+                       {}, req.client_id, stop_sequences, cache_prompt,
+                       cache_persist, cache_capture)
+          : b.start_complete(prompt, max_tokens, sampling_config,
+                             req.is_cancelled, false, false, req.client_id,
+                             stop_sequences, false, cache_prompt, cache_persist,
+                             cache_capture, lora)
+                ->Wait();
 
   json::Value resp = json::Value::object();
   resp["content"] = core::Utf8Decoder{}.Push(res.text, true);
@@ -1210,7 +1228,7 @@ HttpResponse LlamaProps(const HttpRequest& req, TextGenerationBackend& b) {
   resp["default_generation_settings"] = std::move(generation);
 
   json::Value modalities = json::Value::object();
-  modalities["vision"] = b.supports_images();
+  modalities["vision"] = b.request_capabilities().images;
   modalities["video"] = false;
   modalities["audio"] = false;
   resp["modalities"] = std::move(modalities);
@@ -1450,6 +1468,35 @@ void HttpServer::register_routes() {
   add("POST", "/v1/messages", AnthropicMessages);
   add("POST", "/v1/messages/count_tokens", AnthropicCountTokens);
 
+  add("GET", "/lora-adapters",
+      [](const HttpRequest&, TextGenerationBackend& backend) {
+        auto list = json::Value::array();
+        for (const auto& entry : backend.lora_adapters()) {
+          auto item = json::Value::object();
+          item["id"] = entry.id;
+          item["path"] = entry.path;
+          item["scale"] = static_cast<double>(entry.scale);
+          item["task_name"] = entry.task_name;
+          item["prompt_prefix"] = entry.prompt_prefix;
+          list.push_back(std::move(item));
+        }
+        return Ok(list);
+      });
+  add("POST", "/lora-adapters",
+      [](const HttpRequest& req, TextGenerationBackend& backend) {
+        std::vector<ext::TextLoraScale> lora;
+        if (auto error = DecodeLora(
+                req.body, backend.request_capabilities().lora_count, &lora))
+          return std::move(*error);
+        try {
+          backend.replace_lora(lora);
+        } catch (const std::invalid_argument& ex) {
+          return InvalidCompatibilityRequest(ex.what());
+        }
+        auto result = json::Value::object();
+        result["success"] = true;
+        return Ok(result);
+      });
   // ---- llama-server ----
   add("POST", "/v1/rerank", NotImplemented);
   add("POST", "/v1/reranking", NotImplemented);

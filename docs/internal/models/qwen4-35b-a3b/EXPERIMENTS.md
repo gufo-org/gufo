@@ -77,3 +77,5 @@ reports):
 | Built-in BF16 MTP block (routed experts re-encoded as Q8_0) | MTP tg 46.0; 58 of 96 drafts kept |
 | HC up as F16 rows instead of main's Q8_0 re-encoding (#1631), on `main` `b06368af` | Rejected: tg 34.6 -> 32.0, pp2048 2803 -> 2766, MTP tg 42.7 -> 45.6; mean KL against the F32 oracle over 64 rows of a 581-token prompt 0.0435 -> 0.0380 |
 | Q8 MTP cost audit (`--cost-audit 1`) | C1 widths 1–8: 34.1, 41.1, 47.5, 54.4, 61.6, 69.5, 71.3, 87.6 ms; same ratios as the shared table, so Q8 keeps it |
+| Cooperative 4 KB LDS wave-per-token F16 `SmallGemm` (`m >= 512`, `k % 2048 == 0`, `n = 1..8`, plus `n = 1` `SmallGemmPair`, superseding the 16-step `n = 1` path) | **Retained**: Windows `gfx1151` `UD-Q8_K_XL` AR `32.04 -> 37.86 tok/s` (+18.2%), DFlash2 `65.53 -> 77.22 tok/s` (+17.8%), `44–55` VGPRs / 16 waves/SIMD (`0` spills), bit-identical to `SmallGemmRow<kWhole=true>` across `n = 1..8` |
+| Cooperative F16 `SmallGemm` 512-element chunk extension for `k = 2560` (Flash-Next `16384×2560`) | Rejected: `0.97×–1.04×` (regressed at `n = 2, 4, 7` due to 9 barriers/row and 64/256 loader utilization); dispatch restricted to `k % 2048 == 0` |

@@ -1,8 +1,6 @@
 # Server
 
-`gufo serve` exposes a model over HTTP with the OpenAI API, so existing clients
-and SDKs work by changing their base URL. It also speaks Anthropic Messages and
-the llama-server routes that tools such as llama-swap rely on.
+`gufo serve` exposes a model over HTTP with the OpenAI API, so existing clients and SDKs work by changing their base URL. It also speaks Anthropic Messages and the llama-server routes that tools such as llama-swap rely on.
 
 ## Start a server
 
@@ -37,6 +35,7 @@ can't honor return 400 instead of being silently dropped. The
 | `POST /v1/completions`, `/completion` | Plain text completion from one prompt. |
 | `POST /v1/chat/completions/input_tokens`, `/v1/responses/input_tokens`, `/v1/messages/count_tokens` | Count a prompt's tokens without running it. |
 | `POST /tokenize` | Get token IDs for raw text. |
+| `GET /lora-adapters`, `POST /lora-adapters` | List registered text adapters or replace their default scales with an array such as `[{"id":0,"scale":0.5}]`; a text request overrides them with the same array in `lora` ([text adapters](internal/server.md#text-adapters)). |
 | `GET /v1/models` | The served model, its context length and whether it accepts images. |
 | `GET /health`, `GET /ready` | Liveness and readiness. |
 | `GET /metrics`, `/slots`, `/props` | Prometheus metrics and llama-server status. |
