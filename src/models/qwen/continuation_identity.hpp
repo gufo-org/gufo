@@ -35,6 +35,20 @@ inline constexpr std::string_view QwenStateAbi(
                            : "qwen-gfx1151-state-v2-fp32-kv";
 }
 
+/// State ABI for any KV storage. The 8-bit cache shares the FP16 layout and
+/// ABI except for the element format, so its ABI names "q8_0-kv" in place of
+/// "fp16-kv", and FP16 and 8-bit cache entries never mix.
+inline std::string QwenStateAbi(bool speculative,
+                                hip::QwenKvCacheStorage kv_storage,
+                                bool bf16_recurrent_state) {
+  std::string abi(QwenStateAbi(speculative,
+                               kv_storage != hip::QwenKvCacheStorage::kFp32,
+                               bf16_recurrent_state));
+  if (kv_storage == hip::QwenKvCacheStorage::kQ8)
+    abi.replace(abi.find("fp16-kv"), 7, "q8_0-kv");
+  return abi;
+}
+
 bool IsSha256Hex(std::string_view value) noexcept;
 
 std::vector<std::uint8_t> QwenCompatibilityIdentity(

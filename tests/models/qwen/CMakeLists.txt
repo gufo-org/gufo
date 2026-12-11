@@ -115,6 +115,9 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_attention_wmma_decode_ops_test
     tests/models/qwen/hip/attention/wmma_decode_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode")
+  add_qwen_hip_test(qwen_attention_kv_q8_ops_test
+    tests/models/qwen/hip/attention/kv_q8_ops_test.cpp
+    "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode;prefill;kv-q8")
   add_qwen_hip_test(qwen_attention_wmma_prefill_ops_test
     tests/models/qwen/hip/attention/wmma_prefill_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;prefill;opt-c177-attn-wmma")

@@ -1,6 +1,6 @@
-// Decode and speculative-verification attention on the WMMA matrix cores over
-// the FP16 cache, for six or eight query heads per 256-wide KV head (Qwen3.8
-// 27B: 24 query heads over four KV heads).
+// Decode and speculative-verification attention on the WMMA matrix cores for
+// six or eight query heads per 256-wide KV head (Qwen3.8 27B: 24 query heads
+// over four KV heads), over the FP16 or the 8-bit cache.
 //
 // The scalar split-K kernel spends its time on per-position dot products and
 // lane reductions, not on reading the cache. Here a block takes one KV head
@@ -21,6 +21,10 @@
 // nothing, and the tile that holds a row's own position is summed over that
 // row's visible keys with scalar FMAs, so a verification row and the same
 // position decoded on its own get the same bits.
+//
+// With the 8-bit cache (kv_q8.hpp) a thread loads 16 int8 values and their
+// scale where it loaded 16 halves, and expands them to FP16 before the LDS
+// stage, so everything after the stage is unchanged.
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -30,8 +34,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <span>
+#include <type_traits>
 
 #include "src/families/qwen/hip_common/attention_policy.hpp"
+#include "src/families/qwen/kernels/kv_q8.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 
 namespace gufo::hip {
@@ -106,8 +112,8 @@ std::uint32_t DecodePartition(std::size_t length, std::uint32_t num_kv_heads) {
 // Writes, per row and partition, the running maximum, the running sum and the
 // unnormalized output in the split-K scratch layout that
 // QwenDecodeSplitKAttentionReduceKernel merges. k_layer and v_layer are one
-// layer of the FP16 cache.
-template<std::uint32_t kGroup, std::uint32_t kRows>
+// layer of the FP16 cache, or of the 8-bit cache when kQ8.
+template<std::uint32_t kGroup, std::uint32_t kRows, bool kQ8>
 __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
     const float* __restrict__ q, const void* __restrict__ k_layer,
     const void* __restrict__ v_layer, float* __restrict__ scratch,
@@ -199,28 +205,51 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
                        static_cast<std::size_t>(kv_head) * kHeadDim;
   const auto* v_base = static_cast<const __half*>(v_layer) +
                        static_cast<std::size_t>(kv_head) * kHeadDim + v_slice;
-  using KRegs = uint4[kKRegs];
-  using VRegs = uint4[kVRegs];
+  // 8-bit rows: thread tid stages 16 dimensions of key tid / 16.
+  const std::size_t q8_stride =
+      static_cast<std::size_t>(num_kv_heads) * kv_q8::kRowBytes;
+  const auto* k_rows = static_cast<const std::uint8_t*>(k_layer) +
+                       static_cast<std::size_t>(kv_head) * kv_q8::kRowBytes;
+  const auto* v_rows = static_cast<const std::uint8_t*>(v_layer) +
+                       static_cast<std::size_t>(kv_head) * kv_q8::kRowBytes;
+  const std::uint32_t q8_key = tid / 16u;
+  const std::uint32_t q8_dim = (tid % 16u) * 16u;
+  using KRegs = std::conditional_t<kQ8, kv_q8::Slice16, uint4[kKRegs]>;
+  using VRegs = std::conditional_t<kQ8, kv_q8::Slice16, uint4[kVRegs]>;
   // Keys at or past key_end are never read: positions past the last row may
   // not be written yet.
   const auto load_v = [&](std::uint32_t key_start, VRegs& dst) {
     const std::uint32_t key = key_start + v_key;
-    const auto* src = v_base + static_cast<std::size_t>(key) * kv_width;
+    if constexpr (kQ8) {
+      dst = key < key_end
+                ? kv_q8::LoadSlice16(v_rows + key * q8_stride, v_slice)
+                : kv_q8::Slice16{make_uint4(0u, 0u, 0u, 0u), 0.0F};
+    } else {
+      const auto* src = v_base + static_cast<std::size_t>(key) * kv_width;
 #pragma unroll
-    for (std::uint32_t j = 0; j < kVRegs; ++j)
-      dst[j] = key < key_end ? *reinterpret_cast<const uint4*>(src + j * 8)
-                             : make_uint4(0u, 0u, 0u, 0u);
+      for (std::uint32_t j = 0; j < kVRegs; ++j)
+        dst[j] = key < key_end ? *reinterpret_cast<const uint4*>(src + j * 8)
+                               : make_uint4(0u, 0u, 0u, 0u);
+    }
   };
   const auto load_k = [&](std::uint32_t key_start, KRegs& dst) {
+    if constexpr (kQ8) {
+      const std::uint32_t key = key_start + q8_key;
+      dst = key < key_end
+                ? kv_q8::LoadSlice16(k_rows + key * q8_stride, q8_dim)
+                : kv_q8::Slice16{make_uint4(0u, 0u, 0u, 0u), 0.0F};
+    } else {
 #pragma unroll
-    for (std::uint32_t n = 0; n < kKRegs; ++n) {
-      const std::uint32_t idx = tid + n * 256;
-      const std::uint32_t key = key_start + idx / (kHeadDim / 8);
-      const std::uint32_t d8 = (idx % (kHeadDim / 8)) * 8;
-      dst[n] = key < key_end
-                   ? *reinterpret_cast<const uint4*>(
-                         k_base + static_cast<std::size_t>(key) * kv_width + d8)
-                   : make_uint4(0u, 0u, 0u, 0u);
+      for (std::uint32_t n = 0; n < kKRegs; ++n) {
+        const std::uint32_t idx = tid + n * 256;
+        const std::uint32_t key = key_start + idx / (kHeadDim / 8);
+        const std::uint32_t d8 = (idx % (kHeadDim / 8)) * 8;
+        dst[n] = key < key_end ? *reinterpret_cast<const uint4*>(
+                                     k_base +
+                                     static_cast<std::size_t>(key) * kv_width +
+                                     d8)
+                               : make_uint4(0u, 0u, 0u, 0u);
+      }
     }
   };
 
@@ -236,11 +265,20 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
   for (std::uint32_t key_start = key_begin; key_start < key_end;
        key_start += kKeys) {
     __syncthreads();
+    if constexpr (kQ8) {
+      uint4 halves[2];
+      kv_q8::Dequantize16(k_cur, halves);
+      auto* dst = reinterpret_cast<uint4*>(&kv_lds[q8_key * kKStride + q8_dim]);
+      dst[0] = halves[0];
+      dst[1] = halves[1];
+    } else {
 #pragma unroll
-    for (std::uint32_t n = 0; n < kKRegs; ++n) {
-      const std::uint32_t idx = tid + n * 256;
-      *reinterpret_cast<uint4*>(&kv_lds[(idx / (kHeadDim / 8)) * kKStride +
-                                        (idx % (kHeadDim / 8)) * 8]) = k_cur[n];
+      for (std::uint32_t n = 0; n < kKRegs; ++n) {
+        const std::uint32_t idx = tid + n * 256;
+        *reinterpret_cast<uint4*>(&kv_lds[(idx / (kHeadDim / 8)) * kKStride +
+                                          (idx % (kHeadDim / 8)) * 8]) =
+            k_cur[n];
+      }
     }
     __syncthreads();
 
@@ -334,9 +372,17 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
     // V^T: lane L owns key L % 16 and each thread a 16-dimension slice, so
     // consecutive lanes write consecutive columns (conflict-free).
     {
+      uint4 v_halves[kVRegs];
+      if constexpr (kQ8) {
+        kv_q8::Dequantize16(v_cur, v_halves);
+      } else {
+#pragma unroll
+        for (std::uint32_t j = 0; j < kVRegs; ++j)
+          v_halves[j] = v_cur[j];
+      }
 #pragma unroll
       for (std::uint32_t j = 0; j < kVRegs; ++j) {
-        const auto* packed = reinterpret_cast<const __half*>(&v_cur[j]);
+        const auto* packed = reinterpret_cast<const __half*>(&v_halves[j]);
 #pragma unroll
         for (std::uint32_t i = 0; i < 8; ++i)
           kv_lds[(v_slice + j * 8 + i) * kVtStride + v_key] = packed[i];
@@ -384,12 +430,17 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
       }
     }
 
+    if constexpr (kQ8) {
+      k_cur = k_pre;
+      v_cur = v_pre;
+    } else {
 #pragma unroll
-    for (std::uint32_t n = 0; n < kKRegs; ++n)
-      k_cur[n] = k_pre[n];
+      for (std::uint32_t n = 0; n < kKRegs; ++n)
+        k_cur[n] = k_pre[n];
 #pragma unroll
-    for (std::uint32_t n = 0; n < kVRegs; ++n)
-      v_cur[n] = v_pre[n];
+      for (std::uint32_t n = 0; n < kVRegs; ++n)
+        v_cur[n] = v_pre[n];
+    }
   }
 #pragma unroll
   for (std::uint32_t pass = 0; pass < kSoftmaxPasses; ++pass) {
@@ -437,26 +488,34 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
 namespace {
 
 template<std::uint32_t kGroup, std::uint32_t kRows>
-void LaunchWmmaDecodeBlock(const float* q, const __half* k, const __half* v,
-                           float* scratch, std::uint32_t start_pos,
-                           std::uint32_t count, std::uint32_t partition,
-                           std::uint32_t splits, std::uint32_t num_heads,
-                           std::uint32_t num_kv_heads, hipStream_t stream) {
-  WmmaDecodeAttentionPartials<kGroup, kRows>
-      <<<dim3(splits, num_kv_heads), kThreads, 0, stream>>>(
-          q, k, v, scratch, start_pos, count, partition, num_heads,
-          num_kv_heads);
+void LaunchWmmaDecodeBlock(const float* q, const std::uint8_t* k,
+                           const std::uint8_t* v, float* scratch,
+                           std::uint32_t start_pos, std::uint32_t count,
+                           std::uint32_t partition, std::uint32_t splits,
+                           std::uint32_t num_heads, std::uint32_t num_kv_heads,
+                           hipStream_t stream, bool kv_q8) {
+  const dim3 grid(splits, num_kv_heads);
+  if (kv_q8)
+    WmmaDecodeAttentionPartials<kGroup, kRows, true>
+        <<<grid, kThreads, 0, stream>>>(q, k, v, scratch, start_pos, count,
+                                        partition, num_heads, num_kv_heads);
+  else
+    WmmaDecodeAttentionPartials<kGroup, kRows, false>
+        <<<grid, kThreads, 0, stream>>>(q, k, v, scratch, start_pos, count,
+                                        partition, num_heads, num_kv_heads);
 }
 
 // Launches blocks of the largest size over the positions, then the smallest
 // size that holds the rest.
 template<std::uint32_t kGroup>
-void LaunchWmmaDecodePartials(const float* q, const __half* k, const __half* v,
-                              float* scratch, std::uint32_t start_pos,
-                              std::size_t positions, std::uint32_t partition,
-                              std::uint32_t splits, std::uint32_t num_heads,
+void LaunchWmmaDecodePartials(const float* q, const std::uint8_t* k,
+                              const std::uint8_t* v, float* scratch,
+                              std::uint32_t start_pos, std::size_t positions,
+                              std::uint32_t partition, std::uint32_t splits,
+                              std::uint32_t num_heads,
                               std::uint32_t num_kv_heads,
-                              std::size_t row_scratch, hipStream_t stream) {
+                              std::size_t row_scratch, hipStream_t stream,
+                              bool kv_q8) {
   constexpr std::uint32_t kMost = kPositions<kGroup, kMaxRows<kGroup>>;
   const std::size_t attn_width = static_cast<std::size_t>(num_heads) * kHeadDim;
   for (std::size_t first = 0; first < positions; first += kMost) {
@@ -469,19 +528,19 @@ void LaunchWmmaDecodePartials(const float* q, const __half* k, const __half* v,
       if (count <= kPositions<6, 16>) {
         LaunchWmmaDecodeBlock<6, 16>(block_q, k, v, block_scratch, block_start,
                                      count, partition, splits, num_heads,
-                                     num_kv_heads, stream);
+                                     num_kv_heads, stream, kv_q8);
         continue;
       }
       if (count <= kPositions<6, 32>) {
         LaunchWmmaDecodeBlock<6, 32>(block_q, k, v, block_scratch, block_start,
                                      count, partition, splits, num_heads,
-                                     num_kv_heads, stream);
+                                     num_kv_heads, stream, kv_q8);
         continue;
       }
     }
     LaunchWmmaDecodeBlock<kGroup, kMaxRows<kGroup>>(
         block_q, k, v, block_scratch, block_start, count, partition, splits,
-        num_heads, num_kv_heads, stream);
+        num_heads, num_kv_heads, stream, kv_q8);
   }
 }
 
@@ -492,9 +551,10 @@ bool LaunchQwenWmmaDecodeAttention(
     const void* v_cache_f16, float* out_context, std::uint32_t layer_idx,
     std::uint32_t start_pos, std::size_t positions, std::uint32_t max_context,
     std::uint32_t num_heads, std::uint32_t num_kv_heads, std::uint32_t head_dim,
-    hipStream_t stream, std::span<float> scratch) {
+    hipStream_t stream, std::span<float> scratch, bool kv_q8) {
   const std::size_t row_scratch =
       detail::DecodeAttentionScratchElements(num_heads, head_dim);
+  // Six or eight query heads per KV head, in both formats.
   const bool group8 = num_heads == 8 * num_kv_heads;
   const bool group6 = num_heads == 6 * num_kv_heads;
   if (num_kv_heads == 0 || !(group8 || group6) || head_dim != kHeadDim ||
@@ -516,27 +576,30 @@ bool LaunchQwenWmmaDecodeAttention(
               v_cache_f16, out_context + row * attn_width, layer_idx,
               start_pos + static_cast<std::uint32_t>(row), 1, max_context,
               num_heads, num_kv_heads, head_dim, stream,
-              scratch.subspan(row * row_scratch, row_scratch)))
+              scratch.subspan(row * row_scratch, row_scratch), kv_q8))
         return false;
     }
     return true;
   }
   const auto splits =
       static_cast<std::uint32_t>((length + partition - 1) / partition);
-  const std::size_t layer_elements = static_cast<std::size_t>(max_context) *
-                                     num_kv_heads * kHeadDim;
-  const auto* k = static_cast<const __half*>(k_cache_f16) +
-                  static_cast<std::size_t>(layer_idx) * layer_elements;
-  const auto* v = static_cast<const __half*>(v_cache_f16) +
-                  static_cast<std::size_t>(layer_idx) * layer_elements;
+  const std::size_t kv_width =
+      static_cast<std::size_t>(num_kv_heads) * kHeadDim;
+  const std::size_t layer_bytes =
+      kv_q8 ? kv_q8::LayerBytes(max_context, num_kv_heads)
+            : static_cast<std::size_t>(max_context) * kv_width * sizeof(__half);
+  const auto* k = static_cast<const std::uint8_t*>(k_cache_f16) +
+                  static_cast<std::size_t>(layer_idx) * layer_bytes;
+  const auto* v = static_cast<const std::uint8_t*>(v_cache_f16) +
+                  static_cast<std::size_t>(layer_idx) * layer_bytes;
   if (group8) {
     LaunchWmmaDecodePartials<8>(q, k, v, scratch.data(), start_pos, positions,
                                 partition, splits, num_heads, num_kv_heads,
-                                row_scratch, stream);
+                                row_scratch, stream, kv_q8);
   } else {
     LaunchWmmaDecodePartials<6>(q, k, v, scratch.data(), start_pos, positions,
                                 partition, splits, num_heads, num_kv_heads,
-                                row_scratch, stream);
+                                row_scratch, stream, kv_q8);
   }
   LaunchSplitKAttentionReduce(gate, scratch.data(), out_context, num_heads,
                               static_cast<std::uint32_t>(positions), splits,

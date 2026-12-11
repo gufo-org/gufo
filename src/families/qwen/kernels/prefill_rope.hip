@@ -7,7 +7,9 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 
+#include "src/families/qwen/kernels/kv_q8.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 #include "src/families/qwen/kernels/ops/token.hpp"
 #include "src/families/qwen/hip_common/quant_ops.hpp"
@@ -19,6 +21,9 @@ namespace gufo::hip {
 // blocks [num_heads, num_heads + num_kv_heads) process K heads, write K/V into
 // every non-null selected KV representation, and store the normed+roped K back
 // for downstream consumers (tiled/CK packing reads the K buffer).
+// kQ8: k_cache_f16 and v_cache_f16 are 8-bit planes (kv_q8.hpp) and heads are
+// 256 wide. The roped K is kept in s_norm, then wave w quantizes block w.
+template<bool kQ8>
 __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
     const float* __restrict__ q, const float* __restrict__ k,
     const float* __restrict__ v, const float* __restrict__ q_weight,
@@ -152,7 +157,11 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
       k_cache[cache_offset + p] = k0_rot;
       k_cache[cache_offset + p + half_rot] = k1_rot;
     }
-    if (k_cache_f16 != nullptr) {
+    if constexpr (kQ8) {
+      // Only this thread reads s_norm[p] and s_norm[p + half_rot].
+      s_norm[p] = k0_rot;
+      s_norm[p + half_rot] = k1_rot;
+    } else if (k_cache_f16 != nullptr) {
       k_cache_f16[f16_offset + p] = __float2half_rn(k0_rot);
       k_cache_f16[f16_offset + p + half_rot] = __float2half_rn(k1_rot);
     }
@@ -163,9 +172,27 @@ __launch_bounds__(256, 4) __global__ void BatchedFusedQKNormRoPEKvWriteKernel(
     if (k_cache != nullptr) {
       k_cache[cache_offset + i] = key;
     }
-    if (k_cache_f16 != nullptr) {
+    if (!kQ8 && k_cache_f16 != nullptr) {
       k_cache_f16[f16_offset + i] = __float2half_rn(key);
     }
+  }
+
+  if constexpr (kQ8) {
+    __syncthreads();
+    const std::size_t row =
+        kv_q8::RowOffset(layer_idx, cur_pos, kv_h, max_context, num_kv_heads);
+    const auto lane = static_cast<std::uint32_t>(tid % 32);
+    const auto block_index = static_cast<std::uint32_t>(tid / 32);
+    kv_q8::StoreBlock(s_norm[tid], lane,
+                      reinterpret_cast<std::uint8_t*>(k_cache_f16) + row,
+                      block_index);
+    kv_q8::StoreBlock(v[head_base + tid], lane,
+                      reinterpret_cast<std::uint8_t*>(v_cache_f16) + row,
+                      block_index);
+    if (v_cache != nullptr) {
+      v_cache[cache_offset + tid] = v[head_base + tid];
+    }
+    return;
   }
 
   for (std::size_t i = tid; i < head_dim; i += blockDim.x) {
@@ -187,10 +214,20 @@ void LaunchBatchedFusedQKNormRoPEKvWrite(
     std::uint32_t max_context, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim,
     std::uint32_t rotary_dim, float rope_theta, float eps, hipStream_t stream,
-    const models::qwen::vision::DeviceRope* rope) {
+    const models::qwen::vision::DeviceRope* rope, bool kv_q8) {
   const dim3 grid(num_heads + num_kv_heads,
                   static_cast<unsigned int>(batch_size));
-  BatchedFusedQKNormRoPEKvWriteKernel<<<grid, 256, 0, stream>>>(
+  if (kv_q8) {
+    if (head_dim != kv_q8::kHeadDim)
+      throw std::invalid_argument("8-bit KV cache needs 256-wide heads");
+    BatchedFusedQKNormRoPEKvWriteKernel<true><<<grid, 256, 0, stream>>>(
+        q, k, v, q_weight, k_weight, q_out, k_out, k_cache, v_cache,
+        static_cast<__half*>(k_cache_f16), static_cast<__half*>(v_cache_f16),
+        layer_idx, start_pos, batch_size, max_context, num_heads, num_kv_heads,
+        head_dim, rotary_dim, rope_theta, eps, rope);
+    return;
+  }
+  BatchedFusedQKNormRoPEKvWriteKernel<false><<<grid, 256, 0, stream>>>(
       q, k, v, q_weight, k_weight, q_out, k_out, k_cache, v_cache,
       static_cast<__half*>(k_cache_f16), static_cast<__half*>(v_cache_f16),
       layer_idx, start_pos, batch_size, max_context, num_heads, num_kv_heads,

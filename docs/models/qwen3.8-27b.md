@@ -50,6 +50,26 @@ both modes follow the same distribution, but the same seed gives different
 text. Thinking and sampling defaults are set per request; see
 [reasoning controls](../server.md#reasoning-controls).
 
+## 8-bit KV cache
+
+`gufo serve llm --kv-cache q8_0` stores the attention cache with 8 bits per
+value instead of 16: for each position and KV head, 256 int8 values and 8 FP16
+scales, one per block of 32 (the ggml Q8_0 rule). The cache then takes 272
+bytes per head and position instead of 512, so a session needs about half the
+KV memory: 34 KiB per token instead of 64 KiB, which saves 1.9 GiB at context
+65536 and 7.5 GiB at 262144. `f16` is the default.
+
+Decoding and verification read the 8-bit rows with the same matrix-core kernel
+as the FP16 cache, so DFlash2 output is still exactly AR output with greedy
+decoding. FP16 and 8-bit cache entries are kept apart in the prompt cache.
+
+Against the BF16 model, the 8-bit cache changes the Q4 target's error very
+little. Mean KL divergence over 27 teacher-forced rows, f16 → q8_0:
+0.00165 → 0.00170 below 128 positions, 0.00688 → 0.00708 at 4K and
+0.00511 → 0.00464 at 32K, with the same top-1 agreement. Decoding reads half
+the KV bytes, so it is faster at depth: at 100K tokens, 9.1 → 10.3 tokens/s
+AR and 23.5 → 26.1 tokens/s with DFlash2 on Strix Halo. Prefill is unchanged.
+
 ## Images
 
 Gufo finds `mmproj-BF16.gguf` next to the target; pass `--mmproj PATH` to use

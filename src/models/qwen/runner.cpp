@@ -664,13 +664,18 @@ public:
       speculative::DFlashDraftPolicy dflash_policy =
           speculative::DFlashDraftPolicy::kAdaptive,
       std::string artifact_fingerprint = {},
-      std::string draft_artifact_fingerprint = {})
+      std::string draft_artifact_fingerprint = {},
+      hip::QwenKvCacheStorage kv_storage = hip::QwenKvCacheStorage::kFp16)
       : model_(std::move(model)),
         dflash_model_(std::move(dflash_model)),
         max_context_(max_context),
         speculative_options_(speculative_options),
         dflash_policy_(dflash_policy),
-        execution_policy_(hip::QwenExecutionPolicy::Production()) {
+        execution_policy_([kv_storage] {
+          auto policy = hip::QwenExecutionPolicy::Production();
+          policy.kv_cache_storage = kv_storage;
+          return policy;
+        }()) {
     if (!artifact_fingerprint.empty()) {
       const bool speculative = dflash_model_ != nullptr;
       component_identity_ = QwenCompatibilityIdentity(
@@ -741,9 +746,9 @@ public:
     return {
         .model_id = model_->GetConfig().model_name,
         .state_abi =
-            std::string(QwenStateAbi(
-                speculative_enabled, execution_policy_.UsesFp16AttentionKv(),
-                execution_policy_.UsesBf16RecurrentState())) +
+            QwenStateAbi(speculative_enabled,
+                         execution_policy_.kv_cache_storage,
+                         execution_policy_.UsesBf16RecurrentState()) +
             "-component-v2",
         .max_context = max_context_,
         .capabilities =
@@ -1396,6 +1401,17 @@ std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
     }
     reader = std::shared_ptr<const core::GgufReader>(std::move(reader_owner));
   }
+  // Declared in extension.json; the host delivers it only when given.
+  const auto* kv_option =
+      ext::FindOption<std::string>(options.provider_options, "--kv-cache");
+  const std::string kv_cache = kv_option != nullptr ? *kv_option : "";
+  if (!kv_cache.empty() && kv_cache != "f16" && kv_cache != "q8_0") {
+    if (error)
+      *error = "--kv-cache must be f16 or q8_0";
+    return nullptr;
+  }
+  const auto kv_storage = kv_cache == "q8_0" ? hip::QwenKvCacheStorage::kQ8
+                                             : hip::QwenKvCacheStorage::kFp16;
   std::shared_ptr<models::qwen::vision::Encoder> vision;
   try {
     if (reader->GetMetadataUint64("qwen35.embedding_length") == 5120) {
@@ -1434,6 +1450,18 @@ std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
     if (error)
       *error = "HTTP context exceeds the loaded Qwen model context";
     return nullptr;
+  }
+  if (kv_storage == hip::QwenKvCacheStorage::kQ8) {
+    // The 8-bit kernels cover 256-wide heads, a 64-wide rotary span and six
+    // or eight query heads per KV head (the Qwen3.8 27B has six).
+    const auto& config = model->GetConfig();
+    if (config.head_dim != 256 || config.rotary_dim != 64 ||
+        (config.num_attention_heads != 8 * config.num_key_value_heads &&
+         config.num_attention_heads != 6 * config.num_key_value_heads)) {
+      if (error)
+        *error = "--kv-cache q8_0 supports the Qwen3.8 27B only";
+      return nullptr;
+    }
   }
   if (options.speculative.backend == ext::TextSpeculativeBackend::kDSpark) {
     if (error)
@@ -1516,7 +1544,8 @@ std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
   const bool speculative = dflash_model != nullptr;
   auto runner = std::make_shared<QwenTextRunner>(
       std::move(model), max_context, std::move(dflash_model),
-      speculative_options, dflash_policy, model_fingerprint, draft_fingerprint);
+      speculative_options, dflash_policy, model_fingerprint, draft_fingerprint,
+      kv_storage);
   // Each session's wide copies need a larger SSM replay ring (ResourceClaim).
   // Narrow the width until the configured sessions fit, rather than refusing
   // a session count the ordinary verifier width fits.

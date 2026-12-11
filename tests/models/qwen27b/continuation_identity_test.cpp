@@ -26,6 +26,20 @@ void QwenCases() {
       }
     }
   }
+  // The 8-bit cache gets its own identity: its rows never mix with FP16's.
+  for (bool bf16 : {false, true}) {
+    for (bool spec : {false, true}) {
+      hip::QwenExecutionPolicy p;
+      p.kv_cache_storage = hip::QwenKvCacheStorage::kQ8;
+      p.recurrent_state_storage = bf16 ? hip::QwenRecurrentStateStorage::kBf16
+                                       : hip::QwenRecurrentStateStorage::kFp32;
+      Golden("storage-q8-" + std::to_string(bf16) + "-draft-" +
+                 std::to_string(spec),
+             QwenCompatibilityIdentity(
+                 artifact, draft, 4096, p, spec, {},
+                 speculative::DFlashDraftPolicy::kAdaptive));
+    }
+  }
   auto p = hip::QwenExecutionPolicy::Production();
   Golden("context",
          QwenCompatibilityIdentity(artifact, draft, 131072, p, true, {},
