@@ -157,7 +157,22 @@ int main(int argc, char** argv) {
         f[0].name = "layer.dense.lora_a";
         f[1].name = "layer.dense.lora_b";
       },
-      "no declared site");
+      "layer.dense has no declared site (this model accepts factors only for "
+      "dense, expert and embed)");
+  {
+    auto declared = sites;
+    declared[0].name = "blk.0.attn_output.weight";
+    declared[1].name = "blk.1.attn_output.weight";
+    declared[2].name = "token_embd.weight";
+    try {
+      (void)lora::ReadTextAdapter(path, "fixture", declared, budget);
+      throw std::runtime_error("registered an undeclared projection");
+    } catch (const std::invalid_argument& e) {
+      assert(std::string_view(e.what()).ends_with(
+          "embed has no declared site (this model accepts factors only for "
+          "attn_output and token_embd)"));
+    }
+  }
   sites.front().inputs = 32;
   corrupt(
       [](auto& f) {
