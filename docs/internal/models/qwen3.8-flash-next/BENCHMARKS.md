@@ -232,13 +232,12 @@ the `cost_estimate` event beside actual request timings before using the estimat
 
 ## Text LoRA overhead (December 11, 2026)
 
-UD-Q4_K_XL on gfx1151 in the balanced power profile, `gufo serve` with one session, a 16,384-token context and the RAM cache off for these requests (`cache_prompt: false`). Main `09ab80f1` served stock requests. This branch served the same requests with the HUIHUI-V2 adapter registered and selected at scale 1e-20, which leaves every token ID, logprob and draft count byte-identical to main and so isolates the adapter's cost. Each request decoded 128 greedy tokens with top-5 logprobs after a 1,917- or 2,120-token prompt. The table gives medians of three alternating main and branch servers per mode, comparing requests at the same position in each server, since speculative decode on main also slows by up to 9% over a server's first requests.
+UD-Q4_K_XL on gfx1151 in the balanced power profile, `gufo serve` with one session, a 16,384-token context and the RAM cache off for these requests (`cache_prompt: false`). Main `7172d597` served stock requests. This branch, rebased onto it, served the same requests with the HUIHUI-V2 adapter registered and selected at scale 1e-20, which leaves every token ID and logprob byte-identical to main and so isolates the adapter's cost. Each server first answered a short stock request, which captures a decode graph, then decoded 128 greedy tokens with top-5 logprobs for the 1,917- and 2,120-token prompts, twice each. Main and branch servers alternated over six rounds per mode, in an order rotated each round, and no request overlapped desktop GPU use. The table gives the mean paired difference against main at the same request position, over both positions of each prompt (12 pairs).
 
 | Mode | Prefill, 1,917 / 2,120 tokens | Decode, 1,917 / 2,120 tokens |
 | --- | --- | --- |
-| AR, adapter-only server | +3.3% / +3.1% (+34 / +36 ms) | −0.5% / −0.6% |
-| AR, after a stock request | +3.3% / +3.1% | +7.0% / +7.5% |
-| MTP | +2.5% / +2.0% | +0.4% / +1.2% (accepted/drafted 117/135, 118/129) |
-| DFlash2 | +2.9% / +2.1% | −3.0% / −0.2% (accepted/drafted 116/135, 120/120) |
+| AR | +2.6% / +2.8% | +0.6% / +0.4% (main 32.3 / 32.9 ms per token) |
+| MTP | +1.8% / +2.0% | −2.6% / −0.8% (accepted/drafted 117/135, 118/129) |
+| DFlash2 | +2.0% / +2.1% | −2.7% / +1.5% (accepted/drafted 116/135, 120/120) |
 
-Adapted targets run without decode graphs. On a server that has served only adapted requests, eager AR decode costs nothing measurable: 32.79 / 33.34 ms per token against main's 32.97 / 33.55 (three separate branch servers). Once a server has captured one stock decode graph, every later eager decode pass is about 2.2 ms per token slower at this context, adapted or not. A stock request forced eager after a capture slowed the same way (34.5 against 32.5 ms per token), so the AR gap after a stock request is the eager path's, not the adapter's. The MTP and DFlash2 rows were measured after a short stock request, as was the second AR row.
+Adapted targets run without decode graphs. Since #1935, an eager pass after a stock graph capture runs as fast as before it, so the AR cost no longer depends on whether the server has served a stock request. Each paired standard error is under 0.3 points, except DFlash2 decode on the 2,120-token prompt. There the second request accepted 119 of 120 drafts on the branch against 120 of 120 on main in all six rounds, with the same tokens and logprobs, and its extra verification step made it 3.7% slower; the first request of that prompt measured −0.7%.
