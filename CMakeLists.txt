@@ -464,6 +464,7 @@ add_library(gufo_core STATIC
   src/runtime/constraint/json_tool_syntax.cpp
   src/runtime/constraint/json_schema_lexeme.cpp
   src/runtime/constraint/json_schema_regex.cpp
+  src/runtime/lora/text_adapter.cpp
   src/runtime/lora/adapter.cpp
   src/runtime/sampling/sampling.cpp
   src/runtime/hip/hipblaslt_plan_database.cpp
@@ -1799,6 +1800,11 @@ endfunction()
   add_test(NAME allocation_benchmark_test COMMAND allocation_benchmark_test)
   set_tests_properties(allocation_benchmark_test PROPERTIES
     LABELS "gpu;hip;rdna35;diagnostics;allocation;opt-c091")
+
+  add_executable(text_lora_test tests/runtime/lora/text_lora_test.cpp)
+  target_link_libraries(text_lora_test PRIVATE gufo_core)
+  add_test(NAME text_lora_test COMMAND text_lora_test)
+  set_tests_properties(text_lora_test PROPERTIES LABELS "cpu;core;gguf")
 
   add_executable(gguf_header_test tests/formats/gguf/gguf_header_test.cpp)
   target_link_libraries(gguf_header_test PRIVATE gufo_core)

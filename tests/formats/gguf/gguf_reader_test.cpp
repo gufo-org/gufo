@@ -187,6 +187,28 @@ void TestZeroSplitCountIsSingleFile() {
   std::filesystem::remove_all(temp_dir);
 }
 
+void TestRejectedSingleFileKeepsAllowance() {
+  GgufBuilder split;
+  split.AddMetadataUint32("split.count", 2);
+  split.AddTensor("token_embd.weight", {32, 4}, gufo::core::GgmlType::kF32, 0);
+  const auto bytes = split.Build(32);
+  std::size_t allowance = 1 << 20;
+  std::string err;
+  Expect(!gufo::core::GgufReader::OpenMemory(
+             bytes.data(), bytes.size(), &err,
+             {.single_file = true, .descriptor_allowance = &allowance}),
+         "single_file rejects a split declaration");
+  Expect(allowance == 1 << 20, "a rejected file keeps the allowance");
+  GgufBuilder single;
+  single.AddTensor("token_embd.weight", {32, 4}, gufo::core::GgmlType::kF32, 0);
+  const auto whole = single.Build(32);
+  Expect(gufo::core::GgufReader::OpenMemory(
+             whole.data(), whole.size(), &err,
+             {.single_file = true, .descriptor_allowance = &allowance}) &&
+             allowance < 1 << 20,
+         "an accepted file consumes the allowance: " + err);
+}
+
 void TestTensorlessFirstShard() {
   // Unsloth's engram repack stores only metadata in shard 1 and ends it right
   // after the header, without padding to the data alignment.
@@ -585,6 +607,7 @@ int main() {
   TestBasicGgufParsing();
   TestSplitGgufDiscovery();
   TestZeroSplitCountIsSingleFile();
+  TestRejectedSingleFileKeepsAllowance();
   TestTensorlessFirstShard();
   TestQuantizationLabel();
   TestMalformedGgufRejection();
