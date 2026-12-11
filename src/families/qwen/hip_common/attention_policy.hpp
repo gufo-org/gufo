@@ -74,10 +74,9 @@ struct AttentionSupportParams {
 }
 
 // Softmax scale for Q.K^T: 1 / sqrt(head_dim), the same expression the
-// sibling attention kernels use (attention_batched.hip:380,
-// attention_decode.hip:83, qwen3_asr text_ops.hip:340, qwen3_tts
-// talker_ops.hip:94). At the accelerated shape head_dim is 256, so this
-// evaluates to the 1/16 the tiled kernels have hardcoded.
+// sibling attention kernels carry inline (attention_decode.hip:82, qwen3_asr
+// text_ops.hip:340, qwen3_tts talker_ops.hip:94). At the accelerated shape
+// head_dim is 256, so this evaluates to 1/16.
 [[nodiscard]] GUFO_QWEN_HIP_HOST_DEVICE inline float AttentionScale(
     std::uint32_t head_dim) noexcept {
   return 1.0F / std::sqrt(static_cast<float>(head_dim));
