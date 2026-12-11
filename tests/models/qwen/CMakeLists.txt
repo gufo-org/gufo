@@ -112,6 +112,9 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_attention_fusion_ops_test
     tests/models/qwen/hip/attention/qk_rope_kv_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;fusion;opt-c010-qk-rope-kv")
+  add_qwen_hip_test(qwen_attention_wmma_decode_ops_test
+    tests/models/qwen/hip/attention/wmma_decode_ops_test.cpp
+    "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode")
   add_qwen_hip_test(qwen_attention_wmma_prefill_ops_test
     tests/models/qwen/hip/attention/wmma_prefill_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;prefill;opt-c177-attn-wmma")
@@ -121,6 +124,9 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_attention_component_ops_test
     tests/models/qwen/hip/attention/component_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;component")
+  add_qwen_hip_test(qwen_attention_bf16_context_ops_test
+    tests/models/qwen/hip/attention/bf16_context_ops_test.cpp
+    "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;bf16;context")
 
   add_qwen_hip_test(qwen_ssm_ops_test
     tests/models/qwen/hip/ssm_ops_test.cpp

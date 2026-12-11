@@ -1,0 +1,11 @@
+add_executable(inkling2_text_lora_test text_lora_test.cpp)
+target_link_libraries(inkling2_text_lora_test PRIVATE gufo_inkling2_hip gufo_core hip::host)
+add_test(NAME inkling2.text_lora COMMAND inkling2_text_lora_test)
+set_tests_properties(inkling2.text_lora PROPERTIES
+  LABELS "gpu;inkling2;external-model" SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+
+add_executable(inkling2_dflash2_lora_test dflash2_lora_test.cpp)
+target_link_libraries(inkling2_dflash2_lora_test PRIVATE gufo_inkling2_hip gufo_core hip::host)
+add_test(NAME inkling2.dflash2_lora COMMAND inkling2_dflash2_lora_test)
+set_tests_properties(inkling2.dflash2_lora PROPERTIES
+  LABELS "gpu;inkling2;external-model" SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)

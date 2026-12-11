@@ -20,6 +20,7 @@ namespace gufo::server {
 /// `gufo serve llm`.
 struct TextServeConfig {
   std::string model;
+  ext::TextLoraOptions lora;
   std::vector<std::string> served_model_names;
   std::uint32_t max_context = 0;
   std::int64_t max_tokens = -1;

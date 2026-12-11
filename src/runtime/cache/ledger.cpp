@@ -295,6 +295,45 @@ std::size_t ResourceCharge::FindFreeBacking(
   }
   return blocks.size();
 }
+void ResourceCharge::Resize(std::size_t bytes) {
+  if (!token_)
+    throw std::logic_error("empty ledger charge");
+  auto& a = *token_->allocation;
+  if (token_->pooled || a.backing || !token_->additional.empty())
+    throw std::logic_error("resize requires a host charge");
+  if (!bytes)
+    throw std::invalid_argument("ledger resize requires nonzero bytes");
+  const bool grow = bytes > a.bytes;
+  const detail::Lock lock(*a.ledger,
+                          grow ? LedgerStep::kReserve : LedgerStep::kRelease);
+  // Pins count the bytes they pinned; only a converted charge is resized.
+  if (a.reserved || a.pins)
+    throw std::logic_error("resize requires an unpinned converted charge");
+  auto& s = a.ledger->snapshot;
+  const bool ram = a.category != Staging;
+  if (grow) {
+    const auto delta = bytes - a.bytes;
+    const auto& limits = a.ledger->limits;
+    if (delta > limits.total_bytes - s.total_bytes ||
+        (ram ? delta > limits.ram_bytes - s.ram_bytes
+             : delta > limits.staging_bytes - s.bytes[Index(Staging)]))
+      throw ResourceExhausted();
+    a.ledger->Fail(LedgerStep::kReserve);
+    s.bytes[Index(a.category)] += delta;
+    s.total_bytes += delta;
+    if (ram)
+      s.ram_bytes += delta;
+    a.bytes = bytes;
+    a.ledger->Peaks();
+    return;
+  }
+  const auto delta = a.bytes - bytes;
+  s.bytes[Index(a.category)] -= delta;
+  s.total_bytes -= delta;
+  if (ram)
+    s.ram_bytes -= delta;
+  a.bytes = bytes;
+}
 ResourceCharge ResourceReservation::Convert() {
   if (!token_)
     throw std::logic_error("empty ledger reservation");

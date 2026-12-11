@@ -219,8 +219,20 @@ typedef struct GufoCliServeServer {
 /* `gufo serve llm` (`TextServeConfig`). Without
    `max_pending_requests_per_client`, the host uses `max_pending_requests`;
    `cache_ram` is already checked: `off` or a byte count. */
+typedef struct GufoCliLoraFile {
+  GufoCliBytes path;
+  float scale;
+} GufoCliLoraFile;
+
+typedef struct GufoCliLora {
+  const GufoCliLoraFile* files;
+  size_t count;
+  bool init_without_apply;
+} GufoCliLora;
+
 typedef struct GufoCliServeLlm {
   GufoCliBytes model;
+  GufoCliLora lora;
   GufoCliBytes vision_model_path;
   const GufoCliBytes* served_model_names;
   size_t served_model_name_count;
@@ -377,6 +389,7 @@ typedef struct GufoCliDraft {
 typedef struct GufoCliTextRequest {
   GufoCliBytes model;
   GufoCliUnsigned max_context;
+  GufoCliLora lora;
   GufoCliBytes mmproj;
   const GufoCliBytes* images;
   size_t image_count;
@@ -413,6 +426,7 @@ typedef struct GufoCliSizes {
 /* `gufo bench` (`BenchCommandLine`). */
 typedef struct GufoCliBenchRequest {
   GufoCliBytes model;
+  GufoCliLora lora;
   GufoCliSizes n_prompt;
   GufoCliSizes n_gen;
   GufoCliSizes n_depth;

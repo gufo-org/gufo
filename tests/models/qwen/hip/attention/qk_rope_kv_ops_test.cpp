@@ -27,7 +27,7 @@
 #include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/models/qwen/hip/support/bfloat16.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
-#include "tests/models/qwen/hip/support/device_buffer.hpp"
+#include "tests/support/hip_device_buffer.hpp"
 
 // DFlash2 uses in-place Q/K and no target KV-cache outputs. Context injection
 // also uses the key-only path with no query heads.

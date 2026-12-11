@@ -1,3 +1,5 @@
+#include <gufo/ext/experimental/hip_utils.hpp>
+
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
@@ -8,7 +10,7 @@ namespace gufo::models::qwen4exp::rocm {
 
 bool Executor::Run(Session& session, std::uint64_t key, bool graph,
                    const std::function<bool()>& pass, std::string* error_msg,
-                   bool synchronize) const {
+                   bool synchronize, bool warm) const {
   if (!allow_decode_graphs_)
     graph = false;
   // Every pass (and so every capture) ends with its weight prefetches joined.
@@ -83,7 +85,7 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
         return false;
       }
       const bool instantiated =
-          Check(hipGraphInstantiate(&exec, captured, nullptr, nullptr, 0),
+          Check(gufo::hip::InstantiateGraph(&exec, captured),
                 "graph instantiate", error_msg);
       (void)hipGraphDestroy(captured);
       if (!instantiated) {
@@ -99,7 +101,8 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
     if (!body()) {
       return false;
     }
-    session.warmed_.insert(key);
+    if (warm)
+      session.warmed_.insert(key);
   }
   return !synchronize ||
          Check(hipStreamSynchronize(stream_), "forward", error_msg);
@@ -298,9 +301,11 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   const std::uint32_t pool_grid =
       sparse && complete > session.blocks_ ? complete - session.blocks_ : 0;
   // Decode-sized batches replay as graphs; a pooling backlog (the first
-  // batch past the budget) needs the wider eager grid.
+  // batch past the budget) needs the wider eager grid. A target under a
+  // request adapter plan runs eagerly.
+  const hip::DeviceLoraPlan* const plan = session.lora_.get();
   const std::uint32_t graph_pool_grid = n / std::max(c.compress_ratio, 1u) + 1;
-  const bool graph = !prefill_phase && n <= kVecBatch &&
+  const bool graph = plan == nullptr && !prefill_phase && n <= kVecBatch &&
                      pool_grid <= graph_pool_grid &&
                      session.position_ >= session.VisionLayout().PrefixLength();
   const std::uint64_t key = static_cast<std::uint64_t>(n) |
@@ -314,6 +319,9 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   // Both pieces use the same stream and arithmetic as the unsplit graph.
   const std::uint32_t first_layer =
       graph && c.ple_layer > 0 ? static_cast<std::uint32_t>(c.ple_layer) : 0;
+  // The trunk layers apply the plan's updates. LoraAt skips the draft block
+  // (Layer::kMtp), so MTP's catch-up at the end of this pass takes none.
+  const PassLora pass_lora{*this, plan};
   if (first_layer > 0) {
     const auto prefix = [&] {
       return ForwardBody(session, n, 0, false, speculative, sparse, start_pos,
@@ -328,15 +336,22 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     return ForwardBody(session, n, n_logits, logits != nullptr, speculative,
                        sparse, start_pos, graph ? graph_pool_grid : pool_grid,
                        first_layer, c.num_layers, error_msg, checkpoints,
-                       graph);
+                       graph) &&
+           (plan == nullptr || n_logits == 0 ||
+            ReadLoraStatus(s_.logits, n_logits, error_msg));
   };
   // The prefix is already queued. Wait once before the suffix so recording
   // its graph can reuse these pinned rows while the eager pass executes.
   if (graph && ple_pending_ && !WaitPle(error_msg)) {
     return false;
   }
-  if (!Run(session, key, graph, body, error_msg)) {
-    return false;
+  {
+    std::optional<hip::DeviceLoraPlan::Submission> submission;
+    if (plan != nullptr)
+      submission.emplace(*plan, stream_);
+    if (!Run(session, key, graph, body, error_msg, true, plan == nullptr)) {
+      return false;
+    }
   }
   if (chain) {
     if (flush) {
@@ -347,6 +362,16 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     session.chain_rows_ += n;
   }
   session.chain_spec_ = chain && speculative;
+  if (plan != nullptr &&
+      (std::find(tokens_host_, tokens_host_ + n_logits, -1) !=
+           tokens_host_ + n_logits ||
+       std::ranges::any_of(checkpoints, [](const PrefillCheckpoint* cp) {
+         return std::ranges::any_of(cp->logits,
+                                    [](float v) { return !std::isfinite(v); });
+       }))) {
+    AssignError(error_msg, "adapted target produced nonfinite logits");
+    return false;
+  }
   if (n_logits > 0 && logits != nullptr) {
     std::copy_n(logits_host_, static_cast<std::size_t>(n_logits) * c.vocab_size,
                 logits);
@@ -899,6 +924,20 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     }
   }
   return true;
+}
+
+bool Executor::ReadLoraStatus(const float* logits, std::uint32_t rows,
+                              std::string* error_msg) const {
+  // The pass's token rows are free after the embedding. Flag each row with a
+  // nonfinite logit there and read the flags with the pass's completion.
+  auto* flags = reinterpret_cast<std::uint32_t*>(s_.tokens);
+  if (!Check(hipMemsetAsync(flags, 0, rows * sizeof(*flags), stream_),
+             "adapter status reset", error_msg))
+    return false;
+  pass_lora_->check_logits(logits, flags, rows, config().vocab_size, stream_);
+  return Check(hipMemcpyAsync(tokens_host_, flags, rows * sizeof(*flags),
+                              hipMemcpyDeviceToHost, stream_),
+               "adapter status download", error_msg);
 }
 
 bool Executor::MaterializeGdn(const Session& session, std::string* error_msg,

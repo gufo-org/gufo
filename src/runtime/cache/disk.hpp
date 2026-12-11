@@ -180,8 +180,8 @@ struct DiskStartupStats {
   std::uint64_t dependency_stats{}, rejected_manifests{};
   std::uint64_t managed_bytes{};
   // Decoded references versus unique (namespace, file ID) observations during
-  // cold recovery. dependency_stats counts actual dependency StatAt calls;
-  // the initial directory enumeration also stats files independently.
+  // cold recovery. dependency_stats counts the observations taken, one per
+  // distinct file, all read from the one directory enumeration at open.
   std::uint64_t dependency_references{}, distinct_dependency_files{};
 };
 // Host-buffer publication only; caller retains and admits immutable buffers
@@ -421,7 +421,10 @@ public:
   // manifest before releasing any dependency; shared chunks remain referenced.
   bool Retire(CheckpointId);
   [[nodiscard]] DiskRetireResult TryRetire(CheckpointId, std::uint64_t epoch);
-  // Explicitly schedule a worker after complete startup discovery. A run's
+  // Explicitly schedule a worker after complete startup discovery. The first
+  // run after opening removes the orphans the constructor's listing found,
+  // unless a publication or retirement ran first; other runs list every
+  // managed directory. A run's
   // failure is reported by every WaitForReclamation() until the next
   // ReclaimOrphans(), which clears it and schedules a new run; if no wait has
   // reported it, that call reports it instead of scheduling. Destruction

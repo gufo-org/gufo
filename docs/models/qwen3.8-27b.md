@@ -50,6 +50,12 @@ both modes follow the same distribution, but the same seed gives different
 text. Thinking and sampling defaults are set per request; see
 [reasoning controls](../server.md#reasoning-controls).
 
+## Text adapters
+
+Load a GGUF LoRA with `gufo serve llm --model "$MODEL" --lora adapter.gguf`. Add `--lora-init-without-apply` to start with stock defaults. A request can then select the first file with `"lora":[{"id":0,"scale":1}]`. Multiple files may contribute to the same projection. The server applies them in registration order. [Request and default scales](../internal/server.md#text-adapters)
+
+Both Q4 and Q8 accept dense factors for attention output, recurrent output (`ssm_out`) and FFN down. Recurrent factors use the ordinary GGUF converter’s tiled value-head order. Hadamard-folded checkpoints require a different basis and are rejected. Each registered file occupies device memory for its FP32 factors even at scale zero. Active requests use eager execution with immutable target and draft weights.
+
 ## Images
 
 Gufo finds `mmproj-BF16.gguf` next to the target; pass `--mmproj PATH` to use

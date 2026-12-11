@@ -39,7 +39,27 @@ void LaunchAttention(const float* q, const float* k, const float* v,
                      float* split_k_scratch = nullptr,
                      bool skip_kv_write = false);
 
-/// Runs consecutive verification queries with scalar decode arithmetic.
+/// Merges split-K partials (running max, sum and unnormalized output per
+/// partition) into the gated attention context of `rows` positions.
+void LaunchSplitKAttentionReduce(const float* gate, const float* scratch,
+                                 float* out_context, std::uint32_t num_heads,
+                                 std::uint32_t rows, std::uint32_t splits,
+                                 hipStream_t stream = nullptr);
+
+/// Decode and verification attention on the WMMA matrix cores for six or
+/// eight query heads per 256-wide KV head over the FP16 cache. `positions`
+/// consecutive rows start at `start_pos`; each row's result does not depend
+/// on the others. Returns false when the shape, the scratch or the rows'
+/// partitioning does not fit, so the caller can use the scalar route.
+[[nodiscard]] bool LaunchQwenWmmaDecodeAttention(
+    const float* q, const float* gate, const void* k_cache_f16,
+    const void* v_cache_f16, float* out_context, std::uint32_t layer_idx,
+    std::uint32_t start_pos, std::size_t positions, std::uint32_t max_context,
+    std::uint32_t num_heads, std::uint32_t num_kv_heads, std::uint32_t head_dim,
+    hipStream_t stream, std::span<float> scratch);
+
+/// Runs consecutive verification queries with decode arithmetic: each row
+/// gets the bits of that position decoded alone (LaunchAttention).
 /// The selected KV cache must already contain all rows. Each row sees only
 /// its causal prefix. Scratch for batch_size rows batches split-K too; a
 /// smaller span retains the scalar split-K fallback. Without scratch,
@@ -78,10 +98,12 @@ void LaunchFusedQKNormRoPEKvWrite(
 
 /// Batched Causal Attention for B tokens with KV Cache. When skip_kv_write is
 /// true the KV cache is assumed already written by the fused prefill kernel
-/// (opt-c010-qk-rope-kv). When out_context_bf16 is non-null the context is also
-/// written as BF16, which saves the caller a conversion launch when the next
-/// projection consumes BF16. Score rows exceeding the gfx1151 LDS budget
-/// use bounded online attention for supported 256-element GQA heads.
+/// (opt-c010-qk-rope-kv). out_context is required: both routes accumulate the
+/// context in FP32, and a null out_context throws std::invalid_argument before
+/// any launch. When out_context_bf16 is non-null the context is also written as
+/// BF16, which saves the caller a conversion launch when the next projection
+/// consumes BF16. Score rows exceeding the gfx1151 LDS budget use bounded
+/// online attention for supported 256-element GQA heads.
 void LaunchBatchedAttention(const float* q, const float* k, const float* v,
                             const float* gate, float* k_cache, float* v_cache,
                             void* k_cache_f16, void* v_cache_f16,

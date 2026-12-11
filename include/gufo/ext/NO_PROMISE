@@ -5,6 +5,7 @@ include/gufo/ext/experimental/arch.hpp
 include/gufo/ext/experimental/audio_generation.hpp
 include/gufo/ext/experimental/cpu_topology.hpp
 include/gufo/ext/experimental/device_error.hpp
+include/gufo/ext/experimental/device_lora.hpp
 include/gufo/ext/experimental/dispatch_telemetry.hpp
 include/gufo/ext/experimental/expert_stream.hpp
 include/gufo/ext/experimental/frame_postprocess.hpp
@@ -17,16 +18,19 @@ include/gufo/ext/experimental/hip_utils.hpp
 include/gufo/ext/experimental/hipblaslt_plan_database.hpp
 include/gufo/ext/experimental/host_allocations.hpp
 include/gufo/ext/experimental/lora_adapter.hpp
+include/gufo/ext/experimental/low_rank.hpp
 include/gufo/ext/experimental/managed_alloc.hpp
 include/gufo/ext/experimental/npu.hpp
 include/gufo/ext/experimental/object_generation.hpp
 include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
+include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/weight_upload.hpp
 include/gufo/ext/families/qwen/control_tokens/control_tokens.hpp
 include/gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp
 include/gufo/ext/families/qwen/hip_common/rope.hpp
+include/gufo/ext/families/qwen/kernels/ops/attention.hpp
 include/gufo/ext/families/qwen/kernels/ops/token.hpp
 include/gufo/ext/families/qwen/kernels/prefill_quant_gemm.hpp
 include/gufo/ext/families/qwen/models/flash_next/config.hpp
@@ -59,6 +63,7 @@ src/families/qwen/hip_common/execution_policy.hpp
 src/families/qwen/hip_common/gemm_route.hpp
 src/families/qwen/hip_common/quant_ops.hpp
 src/families/qwen/hip_common/rope.hpp
+src/families/qwen/kernels/ops/attention.hpp
 src/families/qwen/kernels/ops/gemm.hpp
 src/families/qwen/kernels/ops/token.hpp
 src/families/qwen/kernels/prefill_quant_gemm.hpp
@@ -120,6 +125,10 @@ src/runtime/hip/state_region.hpp
 src/runtime/hip/state_shared_page.hpp
 src/runtime/hip/weight_upload.hpp
 src/runtime/lora/adapter.hpp
+src/runtime/lora/device_lora.hpp
+src/runtime/lora/lora_leases.hpp
+src/runtime/lora/low_rank.hpp
+src/runtime/lora/text_adapter.hpp
 src/runtime/mem/ledger.hpp
 src/runtime/mem/remap_barrier.hpp
 src/runtime/mem/shared_rows.hpp

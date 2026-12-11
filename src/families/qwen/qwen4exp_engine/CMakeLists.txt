@@ -38,6 +38,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   dflash2.cpp
   drivers.cpp
   engine.cpp
+  engine_lora.cpp
   i4r_stages.cpp
   rocm/batch.cpp
   rocm/blaslt.cpp

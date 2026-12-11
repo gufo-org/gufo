@@ -1,8 +1,6 @@
 # Inkling 2 Mini
 
-Inkling 2 Mini is Thinking Machines' 26B mixture-of-experts model that reads
-text and images and writes text. Gufo runs Unsloth's UD-Q4_K_XL GGUF, which
-keeps the checkpoint's native NVFP4 experts.
+Inkling 2 Mini is Thinking Machines' 26B mixture-of-experts model that reads text and images and writes text. Gufo runs Unsloth's UD-Q4_K_XL GGUF, which keeps the checkpoint's native NVFP4 experts.
 
 ## Files
 
@@ -22,10 +20,11 @@ gufo model install inkling-2-mini
 gufo serve llm --model inkling-2-mini
 ```
 
-Pass `--mmproj PATH` to accept images. Requests name the model
-`inkling-2-mini`. Without `--context`, a session gets the model's native
-context of 1,048,576 tokens; state for the eight full-attention layer visits
-takes 32 KiB per token and is mapped only as a conversation grows.
+Pass `--mmproj PATH` to accept images. Requests name the model `inkling-2-mini`. Without `--context`, a session gets the model's native context of 1,048,576 tokens; state for the eight full-attention layer visits takes 32 KiB per token and is mapped only as a conversation grows.
+
+## Text adapters
+
+Use `--lora PATH` to register a GGUF text adapter, then select it per request with the server's `lora` field ([request and default scales](../internal/server.md#text-adapters)). Inkling accepts `token_embd.weight`, `blk.N.attn_output.weight` and `blk.N.ffn_down_exps.weight` for physical blocks 0–23. Core blocks use their factors on all three passes. The target applies embedding updates before normalization and substitutes projected image rows afterward. DFlash2 keeps its original weights and uses features from the selected target, which verifies its proposals.
 
 ## Decoding modes
 

@@ -13,10 +13,12 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -218,39 +220,44 @@ void AttentionCase(std::uint32_t tokens) {
   Same(values_q8, values_f16, "attention values");
 }
 
-/// Decode GEMV over F16 rows: 2048+ rows with k % 2048 == 0 keep 16 steps
-/// in flight. Checks it against an FP64 reference and that a token's row is
-/// the same bytes at batch widths 1 and 3.
+/// Decode GEMV over F16 rows across batch widths 1..8: checks genuine FP32
+/// activations against an FP64 reference (condition-normalized error
+/// |y - ref| / sum(|w_i * x_i|)) and verifies bitwise batch-width invariance
+/// across n = 1..8.
 void SmallCase(std::uint32_t m, std::uint32_t k) {
   const Weights w = MakeWeights(m, k, 21U + m + k);
   Device f16(w.f16.size() * sizeof(__half));
   f16.Upload(w.f16);
-  std::vector<float> x(std::size_t{3} * k);
-  const std::vector<__half> xh = Activations(x.size(), 22U);
-  for (std::size_t i = 0; i < x.size(); ++i)
-    x[i] = __half2float(xh[i]);
+  std::mt19937 rng(22U + m + k);
+  std::uniform_real_distribution<float> dist(-1.5F, 1.5F);
+  std::vector<float> x(std::size_t{8} * k);
+  for (float& v : x)
+    v = dist(rng);
   Device dx(x.size() * sizeof(float));
   dx.Upload(x);
-  Device one(std::size_t{m} * sizeof(float));
-  Device three(std::size_t{3} * m * sizeof(float));
-  q::SmallGemm(f16.get(), q::WeightType::kF16, dx.as<float>(), one.as<float>(),
-               1, m, k, nullptr);
-  q::SmallGemm(f16.get(), q::WeightType::kF16, dx.as<float>(),
-               three.as<float>(), 3, m, k, nullptr);
-  CheckHip(hipDeviceSynchronize(), "small gemm");
-  const auto a = one.Download();
-  const auto b = three.Download();
   const std::string what =
       "small gemm " + std::to_string(m) + "x" + std::to_string(k);
-  if (std::memcmp(a.data(), b.data(), a.size()) != 0) {
-    std::fprintf(stderr, "FAIL %s: batch widths 1 and 3 differ\n",
-                 what.c_str());
-    ++failures;
+  Device ref_out(std::size_t{8} * m * sizeof(float));
+  q::SmallGemm(f16.get(), q::WeightType::kF16, dx.as<float>(),
+               ref_out.as<float>(), 8, m, k, nullptr);
+  CheckHip(hipDeviceSynchronize(), "small gemm n=8");
+  const auto full = ref_out.Download();
+  for (std::uint32_t n = 1; n < 8; ++n) {
+    Device out(std::size_t{n} * m * sizeof(float));
+    q::SmallGemm(f16.get(), q::WeightType::kF16, dx.as<float>(),
+                 out.as<float>(), n, m, k, nullptr);
+    CheckHip(hipDeviceSynchronize(), "small gemm");
+    const auto got = out.Download();
+    if (std::memcmp(got.data(), full.data(), got.size()) != 0) {
+      std::fprintf(stderr, "FAIL %s: batch widths %u and 8 differ\n",
+                   what.c_str(), n);
+      ++failures;
+    }
   }
-  std::vector<float> y(std::size_t{3} * m);
-  std::memcpy(y.data(), b.data(), y.size() * sizeof(float));
+  std::vector<float> y(std::size_t{8} * m);
+  std::memcpy(y.data(), full.data(), y.size() * sizeof(float));
   double worst = 0.0;
-  for (std::size_t t = 0; t < 3; ++t)
+  for (std::size_t t = 0; t < 8; ++t)
     for (std::size_t r = 0; r < m; ++r) {
       double ref = 0.0;
       double scale = 0.0;
@@ -270,37 +277,277 @@ void SmallCase(std::uint32_t m, std::uint32_t k) {
 }
 
 /// The shared-expert gate/up pair in one launch against its two SmallGemm
-/// launches, bit for bit.
-void PairCase(std::uint32_t m, std::uint32_t k) {
-  const Weights wa = MakeWeights(m, k, 31U + m);
-  const Weights wb = MakeWeights(m, k, 32U + m);
+/// launches, bit for bit (one F16 token row, supporting equal or unequal rows).
+void PairCase(std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k) {
+  const Weights wa = MakeWeights(m_a, k, 31U + m_a);
+  const Weights wb = MakeWeights(m_b, k, 32U + m_b);
   Device a(wa.f16.size() * sizeof(__half));
   Device b(wb.f16.size() * sizeof(__half));
   a.Upload(wa.f16);
   b.Upload(wb.f16);
+  std::mt19937 rng(33U + m_a + m_b + k);
+  std::uniform_real_distribution<float> dist(-1.5F, 1.5F);
   std::vector<float> x(k);
-  const std::vector<__half> xh = Activations(k, 33U);
-  for (std::size_t i = 0; i < k; ++i)
-    x[i] = __half2float(xh[i]);
-  Device dx(k * sizeof(float));
+  for (float& v : x)
+    v = dist(rng);
+  Device dx(x.size() * sizeof(float));
   dx.Upload(x);
-  Device pa(std::size_t{m} * sizeof(float));
-  Device pb(std::size_t{m} * sizeof(float));
-  Device sa(std::size_t{m} * sizeof(float));
-  Device sb(std::size_t{m} * sizeof(float));
+  Device pa(std::size_t{m_a} * sizeof(float));
+  Device pb(std::size_t{m_b} * sizeof(float));
+  Device sa(std::size_t{m_a} * sizeof(float));
+  Device sb(std::size_t{m_b} * sizeof(float));
   if (!q::SmallGemmPair(a.get(), b.get(), q::WeightType::kF16, dx.as<float>(),
-                        pa.as<float>(), pb.as<float>(), 1, m, m, k, nullptr))
+                        pa.as<float>(), pb.as<float>(), 1, m_a, m_b, k,
+                        nullptr))
     throw std::runtime_error("SmallGemmPair rejected a supported shape");
+  if (q::SmallGemmPair(a.get(), b.get(), q::WeightType::kF16, dx.as<float>(),
+                       pa.as<float>(), pb.as<float>(), 2, m_a, m_b, k, nullptr))
+    throw std::runtime_error("SmallGemmPair accepted n_tokens=2");
   q::SmallGemm(a.get(), q::WeightType::kF16, dx.as<float>(), sa.as<float>(), 1,
-               m, k, nullptr);
+               m_a, k, nullptr);
   q::SmallGemm(b.get(), q::WeightType::kF16, dx.as<float>(), sb.as<float>(), 1,
-               m, k, nullptr);
+               m_b, k, nullptr);
   CheckHip(hipDeviceSynchronize(), "pair gemm");
-  const std::string what =
-      "pair gemm " + std::to_string(m) + "x" + std::to_string(k);
+  const std::string what = "pair gemm " + std::to_string(m_a) + "+" +
+                           std::to_string(m_b) + "x" + std::to_string(k);
   if (pa.Download() != sa.Download() || pb.Download() != sb.Download()) {
     std::fprintf(stderr, "FAIL %s: pair and separate launches differ\n",
                  what.c_str());
+    ++failures;
+  }
+}
+
+/// Edge cases on the cooperative F16 fast path: cancellation-heavy terms,
+/// signed zeros, F16/FP32 subnormals, and guard sentinels around output.
+void SmallEdgeCase() {
+  constexpr std::uint32_t m = 512, k = 2048, n = 4;
+  constexpr std::size_t kGuard = 64;
+  constexpr std::uint32_t kSentinel = 0xDEADBEEFU;
+  std::mt19937 rng(77U);
+  std::uniform_real_distribution<float> dist(-0.5F, 0.5F);
+  std::vector<__half> w(std::size_t{m} * k);
+  std::vector<float> x(std::size_t{n} * k);
+  for (std::uint32_t t = 0; t < n; ++t)
+    for (std::uint32_t i = 0; i < k; ++i) {
+      if (t == 1)
+        x[t * k + i] = ((i & 1) ? 512.0F : -512.0F) + dist(rng) * 1e-3F;
+      else if (t == 2)
+        x[t * k + i] = (i % 3 == 0)   ? -0.0F
+                       : (i % 3 == 1) ? 0.0F
+                                      : 1e-40F * ((i & 1) ? -1.0F : 1.0F);
+      else
+        x[t * k + i] = dist(rng);
+    }
+  for (std::uint32_t r = 0; r < m; ++r)
+    for (std::uint32_t i = 0; i < k; ++i) {
+      if (r < 128)
+        w[r * k + i] =
+            __float2half(((i & 2) ? 16.0F : -16.0F) + dist(rng) * 0.01F);
+      else if (r < 256)
+        w[r * k + i] = std::bit_cast<__half>(
+            static_cast<std::uint16_t>(((r + i) & 1) ? 0x8000U : 0x0000U));
+      else if (r < 384)
+        w[r * k + i] = std::bit_cast<__half>(static_cast<std::uint16_t>(
+            ((r * 17 + i) & 0x03FFU) | (((r + i) & 1) ? 0x8000U : 0x0000U)));
+      else if (r == 509 && i == 17)
+        w[r * k + i] = std::bit_cast<__half>(std::uint16_t{0x7E00U});  // qNaN
+      else if (r == 510 && i == 131)
+        w[r * k + i] = std::bit_cast<__half>(std::uint16_t{0x7C00U});  // +Inf
+      else if (r == 511 && i == 259)
+        w[r * k + i] = std::bit_cast<__half>(std::uint16_t{0xFC00U});  // -Inf
+      else
+        w[r * k + i] = __float2half(dist(rng));
+    }
+  Device dw(w.size() * sizeof(__half));
+  Device dx(x.size() * sizeof(float));
+  dw.Upload(w);
+  dx.Upload(x);
+  const std::size_t elems = std::size_t{n} * m;
+  std::vector<std::uint32_t> init(elems + 2 * kGuard, kSentinel);
+  Device dout(init.size() * sizeof(std::uint32_t));
+  dout.Upload(init);
+  q::SmallGemm(dw.get(), q::WeightType::kF16, dx.as<float>(),
+               reinterpret_cast<float*>(dout.as<std::uint32_t>() + kGuard), n,
+               m, k, nullptr);
+  CheckHip(hipDeviceSynchronize(), "small edge");
+  const auto bytes = dout.Download();
+  std::vector<std::uint32_t> raw(init.size());
+  std::memcpy(raw.data(), bytes.data(), bytes.size());
+  for (std::size_t i = 0; i < kGuard; ++i) {
+    if (raw[i] != kSentinel || raw[kGuard + elems + i] != kSentinel) {
+      std::fprintf(stderr, "FAIL small edge: guard sentinel corrupted\n");
+      ++failures;
+      return;
+    }
+  }
+  // Ensure every interior output element was written (none left at sentinel).
+  for (std::size_t j = 0; j < elems; ++j) {
+    if (raw[kGuard + j] == kSentinel) {
+      std::fprintf(stderr,
+                   "FAIL small edge: interior element %zu left unwritten\n", j);
+      ++failures;
+      return;
+    }
+  }
+  // Independently validate all tokens (including cancellation-heavy token 1
+  // and signed-zero/subnormal token 2) against an FP64 reference.
+  std::vector<float> y(elems);
+  std::memcpy(y.data(), raw.data() + kGuard, elems * sizeof(float));
+  double worst = 0.0;
+  for (std::uint32_t t = 0; t < n; ++t) {
+    for (std::uint32_t r = 0; r < m; ++r) {
+      const float got = y[static_cast<std::size_t>(t) * m + r];
+      if (r == 509) {
+        if (!std::isnan(got)) {
+          std::fprintf(stderr, "FAIL small edge: expected NaN at t=%u r=%u\n",
+                       t, r);
+          ++failures;
+          return;
+        }
+        continue;
+      }
+      if (r == 510 || r == 511) {
+        if (std::isfinite(got)) {
+          std::fprintf(
+              stderr,
+              "FAIL small edge: expected non-finite at Inf row t=%u r=%u\n", t,
+              r);
+          ++failures;
+          return;
+        }
+        continue;
+      }
+      if (!std::isfinite(got)) {
+        std::fprintf(stderr, "FAIL small edge: non-finite output t=%u r=%u\n",
+                     t, r);
+        ++failures;
+        return;
+      }
+      if (r >= 128 && r < 256 && got != 0.0F) {
+        std::fprintf(stderr,
+                     "FAIL small edge: signed-zero row t=%u r=%u got %g\n", t,
+                     r, double(got));
+        ++failures;
+        return;
+      }
+      double ref = 0.0;
+      double scale = 0.0;
+      for (std::uint32_t i = 0; i < k; ++i) {
+        const double term =
+            double(__half2float(w[static_cast<std::size_t>(r) * k + i])) *
+            double(x[static_cast<std::size_t>(t) * k + i]);
+        ref += term;
+        scale += std::fabs(term);
+      }
+      worst = std::max(worst,
+                       std::fabs(double(got) - ref) / std::max(scale, 1e-30));
+    }
+  }
+  if (worst > 1e-5) {
+    std::fprintf(stderr, "FAIL small edge: condition-normalized error %g\n",
+                 worst);
+    ++failures;
+  }
+  // Verify batch widths 1..3 match the leading tokens of batch-width 4 bitwise.
+  for (std::uint32_t nb = 1; nb < n; ++nb) {
+    Device dsub(static_cast<std::size_t>(nb) * m * sizeof(float));
+    q::SmallGemm(dw.get(), q::WeightType::kF16, dx.as<float>(),
+                 dsub.as<float>(), nb, m, k, nullptr);
+    CheckHip(hipDeviceSynchronize(), "small edge sub-batch");
+    const auto bsub = dsub.Download();
+    if (std::memcmp(bsub.data(), bytes.data() + kGuard * sizeof(float),
+                    bsub.size()) != 0) {
+      std::fprintf(stderr, "FAIL small edge: batch widths %u and %u differ\n",
+                   nb, n);
+      ++failures;
+    }
+  }
+}
+
+/// Public-API cross-check between the cooperative path (n=1..8), the preserved
+/// grouped legacy path (n=16, mixed n=11), and the unaligned fallback (+2 B).
+void SmallLegacyCrossCheck() {
+  constexpr std::uint32_t m = 512, k = 2048;
+  const Weights w = MakeWeights(m, k, 91U);
+  std::vector<__half> w_pad(w.f16.size() + 1);
+  w_pad[0] = __float2half(0.0F);
+  std::copy(w.f16.begin(), w.f16.end(), w_pad.begin() + 1);
+  Device dw(w.f16.size() * sizeof(__half));
+  Device dw_pad(w_pad.size() * sizeof(__half));
+  dw.Upload(w.f16);
+  dw_pad.Upload(w_pad);
+
+  std::mt19937 rng(92U);
+  std::uniform_real_distribution<float> dist(-1.5F, 1.5F);
+  std::vector<float> x(std::size_t{16} * k);
+  for (float& v : x)
+    v = dist(rng);
+  Device dx(x.size() * sizeof(float));
+  dx.Upload(x);
+
+  // n=16 runs purely through the preserved grouped legacy kernel (2x8).
+  // n=11 mixes 8 legacy grouped rows + 3 cooperative tail rows.
+  Device out16(std::size_t{16} * m * sizeof(float));
+  Device out11(std::size_t{11} * m * sizeof(float));
+  Device out8_coop(std::size_t{8} * m * sizeof(float));
+  Device out3_tail(std::size_t{3} * m * sizeof(float));
+  Device out4_unal(std::size_t{4} * m * sizeof(float));
+
+  q::SmallGemm(dw.get(), q::WeightType::kF16, dx.as<float>(), out16.as<float>(),
+               16, m, k, nullptr);
+  q::SmallGemm(dw.get(), q::WeightType::kF16, dx.as<float>(), out11.as<float>(),
+               11, m, k, nullptr);
+  q::SmallGemm(dw.get(), q::WeightType::kF16, dx.as<float>(),
+               out8_coop.as<float>(), 8, m, k, nullptr);
+  q::SmallGemm(dw.get(), q::WeightType::kF16, dx.as<float>() + 8 * k,
+               out3_tail.as<float>(), 3, m, k, nullptr);
+  q::SmallGemm(static_cast<const __half*>(dw_pad.get()) + 1,
+               q::WeightType::kF16, dx.as<float>(), out4_unal.as<float>(), 4, m,
+               k, nullptr);
+  CheckHip(hipDeviceSynchronize(), "small legacy cross-check");
+
+  const auto b16 = out16.Download();
+  const auto b11 = out11.Download();
+  const auto b8 = out8_coop.Download();
+  const auto b3 = out3_tail.Download();
+  const auto bu = out4_unal.Download();
+
+  if (std::memcmp(b11.data(), b16.data(), std::size_t{8} * m * sizeof(float)) !=
+      0) {
+    std::fprintf(stderr, "FAIL small legacy: n=11 and n=16 head rows differ\n");
+    ++failures;
+  }
+  if (std::memcmp(b11.data() + std::size_t{8} * m * sizeof(float), b3.data(),
+                  b3.size()) != 0) {
+    std::fprintf(stderr, "FAIL small legacy: n=11 tail and n=3 coop differ\n");
+    ++failures;
+  }
+  std::vector<float> y16(std::size_t{8} * m), y8(std::size_t{8} * m),
+      yu(std::size_t{4} * m);
+  std::memcpy(y16.data(), b16.data(), y16.size() * sizeof(float));
+  std::memcpy(y8.data(), b8.data(), y8.size() * sizeof(float));
+  std::memcpy(yu.data(), bu.data(), yu.size() * sizeof(float));
+  double worst_grouped = 0.0, worst_unal = 0.0;
+  for (std::uint32_t t = 0; t < 8; ++t) {
+    for (std::uint32_t r = 0; r < m; ++r) {
+      double scale = 0.0;
+      for (std::uint32_t i = 0; i < k; ++i)
+        scale += std::fabs(
+            double(__half2float(w.f16[static_cast<std::size_t>(r) * k + i])) *
+            double(x[static_cast<std::size_t>(t) * k + i]));
+      const double denom = std::max(scale, 1e-30);
+      const std::size_t idx = static_cast<std::size_t>(t) * m + r;
+      worst_grouped = std::max(
+          worst_grouped, std::fabs(double(y8[idx]) - double(y16[idx])) / denom);
+      if (t < 4)
+        worst_unal = std::max(
+            worst_unal, std::fabs(double(y8[idx]) - double(yu[idx])) / denom);
+    }
+  }
+  if (worst_grouped > 1e-5 || worst_unal > 1e-5) {
+    std::fprintf(stderr,
+                 "FAIL small legacy cross-check: grouped=%g unaligned=%g\n",
+                 worst_grouped, worst_unal);
     ++failures;
   }
 }
@@ -350,10 +597,17 @@ int main() try {
   DenseCase(9216, 2048, 300, 0);           // unfused attention projection
   SsmCase(1024 + 64);
   AttentionCase(1024 + 64);
-  SmallCase(2048, 4096);  // 16 steps in flight
-  SmallCase(512, 2048);   // shared-expert width, five steps
-  PairCase(512, 2048);    // shared-expert gate and up
-  PairCase(2048, 2048);
+  SmallCase(2048, 4096);     // cooperative F16 (2 chunks)
+  SmallCase(512, 2048);      // shared-expert width (1 chunk)
+  SmallCase(2560, 6144);     // Flash-Next output shape (3 chunks)
+  SmallCase(2048, 512);      // legacy fallback (k % 2048 != 0)
+  SmallCase(1024, 2560);     // Flash-Next legacy fallback (k % 2048 != 0)
+  PairCase(512, 512, 2048);  // cooperative shared-expert gate and up (n=1)
+  PairCase(512, 768, 2048);  // unequal row counts (n=1)
+  PairCase(2048, 2048, 2048);
+  PairCase(1024, 1024, 2560);  // legacy pair fallback (k % 2048 != 0)
+  SmallEdgeCase();
+  SmallLegacyCrossCheck();
   SwigluCase(512 * 2048 + 1);
   if (failures != 0) {
     std::fprintf(stderr, "%d F16 projection route(s) differ\n", failures);

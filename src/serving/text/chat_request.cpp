@@ -2,6 +2,7 @@
 
 #include <gufo/chat_request.h>
 
+#include <bit>
 #include <exception>
 #include <memory>
 #include <new>
@@ -333,6 +334,11 @@ struct Decoder {
       return event.integer < 0 ? std::nullopt : std::optional(on);
     };
     switch (event.op) {
+      case GUFO_CHAT_OP_LORA:
+        chat.lora.push_back(
+            {event.index,
+             std::bit_cast<float>(static_cast<std::uint32_t>(event.integer))});
+        return;
       case GUFO_CHAT_OP_MODEL:
         pending.model = std::move(text);
         return;
@@ -577,6 +583,7 @@ std::optional<HttpResponse> DecodeFragment(GufoChatApi api,
       .tool_names = names.data(),
       .tool_name_count = names.size(),
       .tool_choice = ToC(chat->tool_choice),
+      .lora_count = 0,
   };
   if (!Run(api, body.dump(json::Value::Numbers::kAsParsed), defaults, decoder))
     return std::move(decoder.rejection);
@@ -602,9 +609,11 @@ HttpResponse ChatRejection(int status, std::string message,
 }
 
 ChatDecodeEnvironment ChatEnvironment(const TextGenerationBackend& backend) {
+  const auto capabilities = backend.request_capabilities();
   return {
       .model_id = backend.model_id(),
-      .accepts_images = backend.supports_images(),
+      .accepts_images = capabilities.images,
+      .lora_count = capabilities.lora_count,
       .reasoning_defaults = backend.reasoning_defaults(),
       .sampling_defaults = backend.sampling_defaults(),
       .serves_model =
@@ -635,6 +644,7 @@ std::optional<HttpResponse> DecodeChatRequest(
       .tool_names = nullptr,
       .tool_name_count = 0,
       .tool_choice = GUFO_CHAT_TOOL_CHOICE_AUTO,
+      .lora_count = environment.lora_count,
   };
   const GufoChatApi raw = api == ChatApi::kChat        ? GUFO_CHAT_API_CHAT
                           : api == ChatApi::kResponses ? GUFO_CHAT_API_RESPONSES
@@ -642,6 +652,20 @@ std::optional<HttpResponse> DecodeChatRequest(
   if (!Run(raw, body, defaults, decoder))
     return std::move(decoder.rejection);
   *output = std::move(decoder.pending);
+  return std::nullopt;
+}
+
+std::optional<HttpResponse> DecodeLora(
+    std::string_view body, std::size_t count,
+    std::vector<ext::TextLoraScale>* output) {
+  core::ImageReadBudget budget;
+  Decoder decoder(FragmentEnvironment(), budget);
+  GufoChatDefaults defaults{};
+  defaults.reasoning = ToC(ReasoningOptions{});
+  defaults.lora_count = count;
+  if (!Run(GUFO_CHAT_FRAGMENT_LORA, body, defaults, decoder))
+    return std::move(decoder.rejection);
+  *output = std::move(decoder.pending.chat.lora);
   return std::nullopt;
 }
 
@@ -665,6 +689,7 @@ bool DecodeResponseItem(const json::Value& item,
       .tool_names = nullptr,
       .tool_name_count = 0,
       .tool_choice = GUFO_CHAT_TOOL_CHOICE_AUTO,
+      .lora_count = 0,
   };
   if (!Run(GUFO_CHAT_FRAGMENT_RESPONSE_ITEM,
            item.dump(json::Value::Numbers::kAsParsed), defaults, decoder)) {

@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <gufo/ext/component_cache_resources.hpp>
 #include <gufo/ext/experimental/admission_query.hpp>
+#include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
 #include <gufo/ext/gguf_identity.hpp>
 #include <gufo/ext/gguf_reader.hpp>
@@ -71,16 +72,20 @@ struct Inkling2PromptContext;
 class Inkling2State final : public g::TextRunnerState {
 public:
   Inkling2State(Inkling2Slot& slot, cache::Adapter& adapter)
-      : slot_(&slot),
+      : block(slot.block),
+        slot_(&slot),
         session_(&slot.session()),
-        adapter_(&adapter),
-        block(slot.block) {}
-  void Invalidate() noexcept override { (void)adapter_->Invalidate(*slot_); }
+        adapter_(&adapter) {}
+  void Invalidate() noexcept override {
+    pending.reset();
+    (void)adapter_->Invalidate(*slot_);
+  }
   [[nodiscard]] Session& session() const { return *session_; }
   [[nodiscard]] Inkling2Slot& slot() const { return *slot_; }
   [[nodiscard]] Inkling2CacheAdapter& adapter() const {
     return static_cast<Inkling2CacheAdapter&>(*adapter_);
   }
+  std::shared_ptr<const void> active_lease;
   /// Where the generated text stands inside the model's block structure (see
   /// Piece()). Lives in the slot: it is part of a checkpoint's metadata.
   Block& block;
@@ -384,7 +389,8 @@ std::vector<std::int32_t> ToIds(std::span<const g::TextRunnerToken> t) {
   return {t.begin(), t.end()};
 }
 
-class Inkling2Runner final : public g::HipTextModelRunner {
+class Inkling2Runner final : public g::HipTextModelRunner,
+                             public g::TextLoraCapability {
 public:
   Inkling2Runner(std::shared_ptr<Engine> engine,
                  std::unique_ptr<::inkling2::text::Tokenizer> tok,
@@ -400,23 +406,44 @@ public:
         vision_(std::move(vision)),
         vision_identity_(std::move(vision_identity)),
         max_draft_(static_cast<std::size_t>(
-            std::clamp(max_draft, 0, Drafter::kMaxDraft))) {
+            std::clamp(max_draft, 0, Drafter::kMaxDraft))),
+        has_drafter_(engine_->has_drafter()),
+        stock_feedback_(has_drafter_) {
     namespace d = ::inkling2::text::dialect;
     const auto id = [&](std::string_view spelling) {
       const auto t = tok_->FindSpecial(spelling);
       return t ? static_cast<g::TextRunnerToken>(*t)
                : g::TextRunnerToken{0xFFFFFFFFu};
     };
-    if (engine_->has_drafter()) {
-      cal_ = DraftCalibration::Dflash2(false);
-      cal_coupled_ = DraftCalibration::Dflash2(true);
-      has_drafter_ = true;
-    }
     t_header_ = id(d::kHeader);
     t_text_ = id(d::kContentText);
     t_thinking_ = id(d::kThinking);
     t_end_message_ = id(d::kEndMessage);
     t_invoke_ = id(d::kInvokeJson);
+  }
+
+  g::TextLoraCapability* TextLora() override { return this; }
+  g::TextLoraRegistration Register(const std::string& path) override {
+    auto registration =
+        factors_.Track([&] { return engine_->RegisterLora(path); });
+    active_feedback_.Get(has_drafter_);
+    return registration;
+  }
+  void Install(
+      g::TextRunnerState& state,
+      std::shared_ptr<const g::TextLoraSelection> selection) const override {
+    auto& bound = Require(state);
+    const bool changed = active_feedback_.Install(
+        bound.active_lease, std::move(selection),
+        [&](auto next) {
+          return engine_->InstallLora(bound.session(), std::move(next));
+        },
+        has_drafter_);
+    if (changed && (bound.session().position() || bound.pending)) {
+      if (!bound.adapter().Invalidate(bound.slot()))
+        throw std::runtime_error("inkling2: cannot reset changed selection");
+      SetPromptContext(bound, bound.prompt);
+    }
   }
 
   // ---- descriptor, claim, plans ----
@@ -462,7 +489,7 @@ public:
   }
   [[nodiscard]] g::TextRunnerResourceClaim ResourceClaim() const override {
     g::TextRunnerResourceClaim c;
-    c.resident_weights_bytes = engine_->weight_bytes();
+    c.resident_weights_bytes = engine_->weight_bytes() + factors_.Bytes();
     // One session = its device KV (8 global visits x max_context rows + 40
     // rings) + conv history. The host multiplies by --sessions and checks the
     // product against state_capacity_bytes, so a
@@ -809,7 +836,7 @@ public:
     const auto* c = dynamic_cast<const Inkling2PromptContext*>(context.get());
     auto& st = Require(state);
     st.prompt =
-        c != nullptr && !c->images.empty()
+        c != nullptr
             ? std::static_pointer_cast<const Inkling2PromptContext>(context)
             : nullptr;
     st.budget_closed = false;
@@ -885,8 +912,11 @@ public:
   }
   [[nodiscard]] std::unique_ptr<g::TextRunnerState> BindComponentState(
       cache::Adapter& adapter, cache::Slot& slot) const override {
-    return std::make_unique<Inkling2State>(static_cast<Inkling2Slot&>(slot),
-                                           adapter);
+    auto state = std::make_unique<Inkling2State>(
+        static_cast<Inkling2Slot&>(slot), adapter);
+    if (state->session().adapted())
+      state->active_lease = active_feedback_.Get(has_drafter_);
+    return state;
   }
   void ReconcileComponentState(g::TextRunnerState& state,
                                std::size_t position) const override {
@@ -1168,7 +1198,12 @@ public:
                g::TextRunnerToken token) const override {
     auto& st = Require(state);
     const std::int32_t id = static_cast<std::int32_t>(token);
-    engine_->Decode(st.session(), id);
+    try {
+      engine_->Decode(st.session(), id);
+    } catch (const sampling::NonfiniteLogits&) {
+      st.Invalidate();
+      throw;
+    }
     CommitToken(st, token);
   }
   void CommitToken(Inkling2State& st, g::TextRunnerToken token) const {
@@ -1199,16 +1234,39 @@ public:
       g::TextModelRunner::AdvanceBatch(advances);
       return;
     }
+    if (active_feedback_.Active())
+      AdvanceBoundBatch<true>(advances);
+    else
+      AdvanceBoundBatch<false>(advances);
+  }
+
+  template<bool MayHaveAdapters>
+  void AdvanceBoundBatch(std::span<const g::TextRunnerAdvance> advances) const {
     std::vector<Inkling2State*> states;
     std::vector<Session*> sessions;
     std::vector<std::int32_t> ids;
     for (const auto& a : advances) {
       states.push_back(&Require(a.state.get()));
-      sessions.push_back(&states.back()->session());
+      auto& session = states.back()->session();
+      if constexpr (MayHaveAdapters) {
+        if (!sessions.empty() && !sessions.front()->SameSelection(session)) {
+          g::TextModelRunner::AdvanceBatch(advances);
+          return;
+        }
+      }
+      sessions.push_back(&session);
       ids.push_back(static_cast<std::int32_t>(a.token));
     }
+    std::array<std::exception_ptr,
+               MayHaveAdapters ? Engine::kMaxDecodeBatch : 0>
+        failures;
     try {
-      engine_->DecodeBatch(sessions, ids);
+      engine_->DecodeBatch(
+          sessions, ids,
+          std::span(failures).first(MayHaveAdapters ? sessions.size() : 0),
+          MayHaveAdapters && sessions.front()->adapted()
+              ? Engine::BatchSelection::Adapted
+              : Engine::BatchSelection::Stock);
     } catch (...) {
       // A failed step leaves the sessions unchanged or half-advanced: report it
       // to every lane.
@@ -1220,8 +1278,22 @@ public:
       }
       return;
     }
-    for (std::size_t i = 0; i < advances.size(); ++i)
-      CommitToken(*states[i], advances[i].token);
+    // Every lane advanced in the engine: commit or invalidate all of them
+    // before a lane without a failure slot rethrows.
+    std::exception_ptr unreported;
+    for (std::size_t i = 0; i < advances.size(); ++i) {
+      if (MayHaveAdapters && failures[i]) {
+        states[i]->Invalidate();
+        if (advances[i].failure)
+          *advances[i].failure = failures[i];
+        else if (!unreported)
+          unreported = failures[i];
+      } else {
+        CommitToken(*states[i], advances[i].token);
+      }
+    }
+    if (unreported)
+      std::rethrow_exception(unreported);
   }
   /// Runs f(0 .. n - 1), of which `sampled` make a host sampler pass over
   /// the vocabulary. Up to kSerialRows of those run one after another on this
@@ -1583,6 +1655,8 @@ public:
     if (max_tokens == 0)
       return step;
     auto& st = Require(state);
+    std::shared_ptr<Feedback> adapted;
+    auto& feedback = FeedbackOf(st.session(), adapted);
     Session& ss = st.session();
     sampling::SamplerState working(sampler);
     g::TextDecodeSelection anchor = TakeAnchor(st, working);
@@ -1653,15 +1727,16 @@ public:
           drafts, conf, &copy_start);
       if (c > 0) {
         const std::lock_guard lock(dsp_mutex_);
-        copy_width = ChooseDraftWidth(conf, c, cal_copy_sampled_, costs_, 0.0);
+        copy_width = ChooseDraftWidth(conf, c, feedback.cal_copy_sampled_,
+                                      feedback.costs_, 0.0);
         copy_only = copy_width > 0;
         copy_conf = copy_only;
       }
     }
     const bool copied = copy_width > 0;
-    DraftCalibration& cal = copy_only && sampled ? cal_copy_sampled_
-                            : mode.coupled       ? cal_coupled_
-                                                 : cal_;
+    DraftCalibration& cal = copy_only && sampled ? feedback.cal_copy_sampled_
+                            : mode.coupled       ? feedback.cal_coupled_
+                                                 : feedback.cal_;
     if (!copied && budget > 0 && engine_->DraftReady(ss) &&
         st.backoff.Draft()) {
       n = static_cast<int>(std::min<std::size_t>(
@@ -1671,7 +1746,7 @@ public:
             ss, static_cast<std::int32_t>(a), n, drafts, conf,
             [&](int i, const float* p) {
               const std::lock_guard lock(dsp_mutex_);
-              return ChooseDraftWidth(p, i, cal, costs_) == i;
+              return ChooseDraftWidth(p, i, cal, feedback.costs_) == i;
             },
             mode.coupled ? &mode.cp : nullptr);
     }
@@ -1680,10 +1755,10 @@ public:
     {
       const std::lock_guard lock(dsp_mutex_);
       if (n > 0 && !copied)
-        costs_.ObserveDraft(
+        feedback.costs_.ObserveDraft(
             n, std::chrono::duration<double, std::milli>(t1 - t0).count());
       width = copied  ? copy_width
-              : n > 0 ? ChooseDraftWidth(conf, n, cal, costs_)
+              : n > 0 ? ChooseDraftWidth(conf, n, cal, feedback.costs_)
                       : 0;
     }
     if (!copied && lookup_ready && greedy) {
@@ -1772,8 +1847,8 @@ public:
     const int drafted = copied ? 0 : width - copy_width;
     {
       const std::lock_guard lock(dsp_mutex_);
-      if (rows.size() <= static_cast<std::size_t>(costs_.MaxRows()))
-        costs_.ObserveVerify(
+      if (rows.size() <= static_cast<std::size_t>(feedback.costs_.MaxRows()))
+        feedback.costs_.ObserveVerify(
             static_cast<int>(rows.size()),
             std::chrono::duration<double, std::milli>(t2 - t1).count());
       const int binned = copy_only ? (copy_conf ? width : 0) : drafted;
@@ -1782,7 +1857,8 @@ public:
       const double cycle =
           std::chrono::duration<double, std::milli>(t3 - t0).count();
       // what a plain step costs requests of this kind (host sampling included)
-      double& plain = greedy ? plain_greedy_ms_ : plain_sampled_ms_;
+      double& plain =
+          greedy ? feedback.plain_greedy_ms_ : feedback.plain_sampled_ms_;
       if (n == 0 && !copied)
         plain += 0.1 * (cycle - plain);
       else if (!copied && copy_width == 0)
@@ -1831,6 +1907,13 @@ public:
     if (decodes.size() < 2 || decodes.size() > Engine::kMaxDecodeBatch ||
         !engine_->batch_capable())
       return g::TextModelRunner::DecodeBatch(decodes);
+    return active_feedback_.Active() ? DecodeBoundBatch<true>(decodes)
+                                     : DecodeBoundBatch<false>(decodes);
+  }
+
+  template<bool MayHaveAdapters>
+  std::vector<g::TextDecodeStep> DecodeBoundBatch(
+      std::span<const g::TextRunnerDecode> decodes) const {
     using Clock = std::chrono::steady_clock;
     const auto t0 = Clock::now();
     std::vector<g::TextDecodeStep> steps(decodes.size());
@@ -1843,7 +1926,7 @@ public:
       std::int32_t anchor;
       std::size_t budget;
       std::size_t pos = 0;
-      RowMode mode;
+      RowMode mode{};
       int n = 0, width = 0;
       // (copies may take every row of the step, not only a draft block)
       std::int32_t drafts[Engine::kMaxBatchVerifyRows] = {};
@@ -1852,20 +1935,35 @@ public:
       std::size_t copy_start = 0;
     };
     std::vector<Lane> lanes;
-    const auto cal_of = [this](const Lane& l) -> DraftCalibration* {
-      return l.copied         ? (l.sampled ? &cal_copy_sampled_ : &cal_copy_)
-             : l.mode.coupled ? &cal_coupled_
-                              : &cal_;
-    };
+    constexpr bool active = MayHaveAdapters;
+    std::array<Inkling2State*, Engine::kMaxDecodeBatch> bound;
+    if (active) {
+      // The scheduler forms homogeneous batches. Split direct mixed calls
+      // before an anchor can consume framing state or update either cohort.
+      Session* first = nullptr;
+      for (std::size_t i = 0; i < decodes.size(); ++i) {
+        bound[i] = dynamic_cast<Inkling2State*>(&decodes[i].state.get());
+        if (!bound[i] || !decodes[i].max_tokens)
+          continue;
+        auto& ss = bound[i]->session();
+        if (first && !first->SameSelection(ss))
+          return g::TextModelRunner::DecodeBatch(decodes);
+        first = &ss;
+      }
+    }
     for (std::size_t i = 0; i < decodes.size(); ++i) {
       working.emplace_back(decodes[i].sampler.get());
       auto& step = steps[i];
       step.execution_plan = {.kind = g::TextExecutionPlanKind::kBatched,
                              .physical_width = decodes.size()};
       try {
-        auto& st = Require(decodes[i].state.get());
+        if (decodes[i].max_tokens == 0)
+          continue;
+        if (active && !bound[i])
+          throw std::invalid_argument("inkling2: incompatible runner state");
+        auto& st = active ? *bound[i] : Require(decodes[i].state.get());
         g::TextDecodeSelection anchor = TakeAnchor(st, working[i]);
-        if (anchor.stop || decodes[i].max_tokens == 0) {
+        if (anchor.stop) {
           step.stop = anchor.stop;
           step.terminal_logprobs = std::move(anchor.logprobs);
           continue;
@@ -1881,6 +1979,20 @@ public:
         step.failure = std::current_exception();
       }
     }
+    const auto selection =
+        active && !lanes.empty() && lanes.front().ss->adapted()
+            ? Engine::BatchSelection::Adapted
+            : Engine::BatchSelection::Stock;
+    std::shared_ptr<Feedback> adapted;
+    auto& feedback = selection == Engine::BatchSelection::Adapted
+                         ? FeedbackOf(*lanes.front().ss, adapted)
+                         : stock_feedback_;
+    const auto cal_of = [&feedback](const Lane& l) -> DraftCalibration* {
+      return l.copied         ? (l.sampled ? &feedback.cal_copy_sampled_
+                                           : &feedback.cal_copy_)
+             : l.mode.coupled ? &feedback.cal_coupled_
+                              : &feedback.cal_;
+    };
     const int B = static_cast<int>(lanes.size());
     // Drafting: each lane proposes after its anchor, stopping once a further
     // row would cost more of the step than the tokens it is expected to add.
@@ -1890,7 +2002,7 @@ public:
       bool draft = false;
       {
         const std::lock_guard lock(dsp_mutex_);
-        draft = batch_backoff_[B].Draft();
+        draft = feedback.batch_backoff_[B].Draft();
       }
       std::vector<Engine::ProposeRequest> reqs;
       std::vector<Lane*> owners;
@@ -1900,7 +2012,7 @@ public:
           l.sampled = working[l.i].config().temperature > 0;
           if (l.budget == 0)
             continue;
-          const int room = costs_batch_.MaxRows() - B;
+          const int room = feedback.costs_batch_.MaxRows() - B;
           // the joint width policy spreads `room` rows over the lanes: a
           // lane rarely takes more than twice its share, and every drafted
           // row costs the DFlash2 drafter's head a row (up to 32 in all keep
@@ -1931,30 +2043,32 @@ public:
           if (!draft || !engine_->DraftReady(*l.ss))
             continue;
           l.n = limit;
-          const DraftCalibration* cal = l.mode.coupled ? &cal_coupled_ : &cal_;
-          reqs.push_back({.session = l.ss,
-                          .anchor = l.anchor,
-                          .n = l.n,
-                          .out = l.drafts,
-                          .confidence = l.conf,
-                          // keep drafting while the first i drafts' survival
-                          // pays for the extra rows' share of a plain step
-                          .more =
-                              [this, cal, B](int i, const float* p) {
-                                const std::lock_guard lock(dsp_mutex_);
-                                double sv = 1;
-                                for (int k = 0; k < i; ++k)
-                                  sv *= cal->Estimate(p[k]);
-                                const double per_token =
-                                    costs_batch_.Verify(B) / B;
-                                const double extra =
-                                    costs_batch_.Verify(std::min(
-                                        B + i, costs_batch_.MaxRows())) -
-                                    costs_batch_.Verify(std::min(
-                                        B + i - 1, costs_batch_.MaxRows()));
-                                return sv * per_token > extra;
-                              },
-                          .coupled = l.mode.coupled ? &l.mode.cp : nullptr});
+          const DraftCalibration* cal =
+              l.mode.coupled ? &feedback.cal_coupled_ : &feedback.cal_;
+          reqs.push_back(
+              {.session = l.ss,
+               .anchor = l.anchor,
+               .n = l.n,
+               .out = l.drafts,
+               .confidence = l.conf,
+               // keep drafting while the first i drafts' survival
+               // pays for the extra rows' share of a plain step
+               .more =
+                   [this, &feedback, cal, B](int i, const float* p) {
+                     const std::lock_guard lock(dsp_mutex_);
+                     double sv = 1;
+                     for (int k = 0; k < i; ++k)
+                       sv *= cal->Estimate(p[k]);
+                     const double per_token =
+                         feedback.costs_batch_.Verify(B) / B;
+                     const double extra =
+                         feedback.costs_batch_.Verify(
+                             std::min(B + i, feedback.costs_batch_.MaxRows())) -
+                         feedback.costs_batch_.Verify(std::min(
+                             B + i - 1, feedback.costs_batch_.MaxRows()));
+                     return sv * per_token > extra;
+                   },
+               .coupled = l.mode.coupled ? &l.mode.cp : nullptr});
           owners.push_back(&l);
         } catch (...) {
           steps[l.i].failure = std::current_exception();
@@ -1990,7 +2104,7 @@ public:
         n[k] = lanes[k].n;
         c[k] = cal_of(lanes[k]);
       }
-      ChooseDraftBatchWidths(nl, p, n, c, costs_batch_, draft_ms, w);
+      ChooseDraftBatchWidths(nl, p, n, c, feedback.costs_batch_, draft_ms, w);
       for (int k = 0; k < nl; ++k)
         lanes[k].width = w[k];
     }
@@ -1998,6 +2112,8 @@ public:
     for (const auto& l : lanes)
       extra += l.width;
     const auto t1 = Clock::now();
+    std::array<std::exception_ptr, active ? Engine::kMaxDecodeBatch : 0>
+        failures;
     if (extra == 0) {
       // A batched one-token decode of the anchors; each request's next token
       // is selected from its new logits and kept as the next anchor.
@@ -2044,7 +2160,9 @@ public:
               any_gpu_lin
                   ? std::span<const Engine::LinearSample>(ls, lanes.size())
                   : std::span<const Engine::LinearSample>{},
-              any_gpu_lin ? gpu_samp : nullptr);
+              any_gpu_lin ? gpu_samp : nullptr,
+              std::span(failures).first(active ? sessions.size() : 0),
+              selection);
         } catch (...) {
           for (const auto& l : lanes)
             steps[l.i].failure = std::current_exception();
@@ -2059,6 +2177,10 @@ public:
           host_rows += host[k] ? 1 : 0;
         ForEachLane(lanes.size(), host_rows, [&](std::size_t k) {
           const auto& l = lanes[k];
+          if (active && failures[k]) {
+            steps[l.i].failure = failures[k];
+            return;
+          }
           try {
             const std::size_t at = l.ss->position();
             if (gpu_lin[k]) {
@@ -2068,7 +2190,8 @@ public:
               l.st->pending = g::TextDecodeSelection{
                   .stop = stop,
                   .token = tk,
-                  .piece = stop ? std::string{} : Piece(*l.st, tk)};
+                  .piece = stop ? std::string{} : Piece(*l.st, tk),
+                  .logprobs = {}};
               working[l.i].SetRngState(next_rng[k]);
             } else if (modes[k].greedy) {
               const auto forced = working[l.i].ForcedToken();
@@ -2081,10 +2204,11 @@ public:
                 l.st->pending = g::TextDecodeSelection{
                     .stop = stop,
                     .token = tk,
-                    .piece = stop ? std::string{} : Piece(*l.st, tk)};
+                    .piece = stop ? std::string{} : Piece(*l.st, tk),
+                    .logprobs = {}};
               } else if (at >= max_context_) {
-                l.st->pending =
-                    g::TextDecodeSelection{.stop = true, .piece = {}};
+                l.st->pending = g::TextDecodeSelection{
+                    .stop = true, .piece = {}, .logprobs = {}};
               } else if (working[l.i].CanSelectArgmax(
                              static_cast<sampling::TokenId>(amax[k]), false) &&
                          RunnerAllowsToken(
@@ -2094,7 +2218,8 @@ public:
                 l.st->pending = g::TextDecodeSelection{
                     .stop = stop,
                     .token = tk,
-                    .piece = stop ? std::string{} : Piece(*l.st, tk)};
+                    .piece = stop ? std::string{} : Piece(*l.st, tk),
+                    .logprobs = {}};
               } else {
                 std::span<const float> row;
                 engine_->ReadVerifyRows(k, 1, &row);
@@ -2113,14 +2238,14 @@ public:
                 .count();
         const std::lock_guard lock(dsp_mutex_);
         if (nl >= 2)
-          costs_batch_.ObserveVerify(nl, ms);
+          feedback.costs_batch_.ObserveVerify(nl, ms);
         // what a plain step of nl requests costs (verification steps of nl
-        // rows from fewer requests are cheaper and share costs_batch_)
-        double& plain = plain_batch_ms_[static_cast<std::size_t>(nl)];
+        // rows from fewer requests are cheaper and share feedback.costs_batch_)
+        double& plain = feedback.plain_batch_ms_[static_cast<std::size_t>(nl)];
         plain = plain > 0 ? plain + 0.1 * (ms - plain) : ms;
         if (neural)  // drafting that bought nothing
-          batch_backoff_[B].Observe(nl, ms + draft_ms, plain / std::max(nl, 1),
-                                    1.0);
+          feedback.batch_backoff_[B].Observe(nl, ms + draft_ms,
+                                             plain / std::max(nl, 1), 1.0);
       }
     } else {
       std::vector<Session*> sessions;
@@ -2172,7 +2297,8 @@ public:
             any_gpu_lin
                 ? std::span<const Engine::LinearSample>(ls.data(), rows.size())
                 : std::span<const Engine::LinearSample>{},
-            any_gpu_lin ? gpu_samp : nullptr);
+            any_gpu_lin ? gpu_samp : nullptr,
+            std::span(failures).first(active ? sessions.size() : 0), selection);
       } catch (...) {
         for (const auto& l : lanes)
           steps[l.i].failure = std::current_exception();
@@ -2197,6 +2323,10 @@ public:
                            : static_cast<std::size_t>(1 + lanes[k].width);
         ForEachLane(lanes.size(), host_rows, [&](std::size_t k) {
           auto& l = lanes[k];
+          if (active && failures[k]) {
+            steps[l.i].failure = failures[k];
+            return;
+          }
           try {
             keeps[k] = Resolve(*l.st, working[l.i], steps[l.i], l.budget, l.pos,
                                l.width, l.drafts, rows_of(k), amax + first[k],
@@ -2220,7 +2350,8 @@ public:
           }
         bool committed = true;
         try {
-          engine_->CommitVerifyBatch(cs, ck, cl);
+          if (!cs.empty())
+            engine_->CommitVerifyBatch(cs, ck, cl);
         } catch (...) {
           committed = false;
           for (std::size_t k = 0; k < lanes.size(); ++k)
@@ -2260,17 +2391,22 @@ public:
             std::chrono::duration<double, std::milli>(Clock::now() - t1)
                 .count();
         const std::lock_guard lock(dsp_mutex_);
-        costs_batch_.ObserveVerify(static_cast<int>(rows.size()), ms);
-        const double plain = plain_batch_ms_[static_cast<std::size_t>(nl)];
-        batch_backoff_[B].Observe(
+        feedback.costs_batch_.ObserveVerify(static_cast<int>(rows.size()), ms);
+        const double plain =
+            feedback.plain_batch_ms_[static_cast<std::size_t>(nl)];
+        feedback.batch_backoff_[B].Observe(
             emitted,
             std::chrono::duration<double, std::milli>(Clock::now() - t0)
                 .count(),
-            (plain > 0 ? plain : costs_batch_.Verify(nl)) / nl, 1.0);
+            (plain > 0 ? plain : feedback.costs_batch_.Verify(nl)) / nl, 1.0);
       }
     }
+    for (std::size_t k = 0; k < lanes.size(); ++k)
+      if (active && failures[k])
+        lanes[k].st->Invalidate();
     for (std::size_t i = 0; i < decodes.size(); ++i)
-      decodes[i].sampler.get().CopyDrawStateFrom(working[i]);
+      if (!active || !steps[i].failure)
+        decodes[i].sampler.get().CopyDrawStateFrom(working[i]);
     return steps;
   }
 
@@ -2357,21 +2493,42 @@ private:
   mutable hipStream_t vision_stream_ = nullptr;
   g::TextRunnerToken t_header_{}, t_text_{}, t_thinking_{}, t_end_message_{},
       t_invoke_{};
-  // Draft width policy, shared by the requests
+  ::gufo::hip::ResidentLoraFactors factors_;
   mutable std::mutex dsp_mutex_;
-  mutable DraftCalibration cal_, cal_coupled_;
-  // copied proposals (prompt lookup) of greedy and of sampled requests
-  mutable DraftCalibration cal_copy_, cal_copy_sampled_;
-  mutable double plain_greedy_ms_ = 20.2, plain_sampled_ms_ = 20.8;
-  mutable DraftCosts costs_;
-  // batched cycles: costs by total rows (several sessions' rows; plain batched
-  // steps too) and a back-off per batch width
-  mutable DraftCosts costs_batch_ = DraftCosts::Batched();
-  bool has_drafter_ = false;  // a DFlash2 drafter is attached
-  mutable std::array<DraftBackoff, Engine::kMaxDecodeBatch + 1>
-      batch_backoff_{};
-  // measured plain batched steps by request count (0: none yet)
-  mutable std::array<double, Engine::kMaxDecodeBatch + 1> plain_batch_ms_{};
+  bool has_drafter_ = false;
+  struct Feedback {
+    explicit Feedback(bool dflash2) {
+      if (dflash2) {
+        cal_ = DraftCalibration::Dflash2(false);
+        cal_coupled_ = DraftCalibration::Dflash2(true);
+      }
+    }
+    DraftCalibration cal_, cal_coupled_;
+    // copied proposals (prompt lookup) of greedy and of sampled requests
+    DraftCalibration cal_copy_, cal_copy_sampled_;
+    double plain_greedy_ms_ = 20.2, plain_sampled_ms_ = 20.8;
+    DraftCosts costs_;
+    // batched cycles: costs by total rows (several sessions' rows; plain
+    // batched steps too) and a back-off per batch width
+    DraftCosts costs_batch_ = DraftCosts::Batched();
+    std::array<DraftBackoff, Engine::kMaxDecodeBatch + 1> batch_backoff_{};
+    // measured plain batched steps by request count (0: none yet)
+    std::array<double, Engine::kMaxDecodeBatch + 1> plain_batch_ms_{};
+  };
+  // An adapted cycle holds its selection's feedback in `adapted` until it
+  // ends, so an overlapping cycle of another selection cannot write into it.
+  Feedback& FeedbackOf(const Session& session,
+                       std::shared_ptr<Feedback>& adapted) const {
+    if (!session.adapted())
+      return stock_feedback_;
+    auto& selections = *active_feedback_.Get(has_drafter_);
+    const std::lock_guard lock(dsp_mutex_);
+    adapted = selections.For(session.selection_identity());
+    return *adapted;
+  }
+  mutable Feedback stock_feedback_;
+  mutable ::gufo::hip::LoraLeases<::gufo::hip::SelectionFeedback<Feedback>>
+      active_feedback_;
 };
 
 /// The layout of the identity text (schema line, artifact id,

@@ -224,6 +224,30 @@ remains is the drafter's context injection: per 2,048 injected rows about
 target's own dense prefill GEMMs) and 0.8 ms for the output norm of those
 rows.
 
+## Text adapters
+
+As of December 11, 2026: Gufo `8f03acbf` against main `09ab80f1`, release
+builds, HTTP, greedy, `--sessions 4 --context 8192 --cache-ram-bytes
+2147483648`. Five prompts, three alternating rounds of three requests each,
+every request with a fresh prompt prefix; medians. Stock requests were sent with both adapters
+registered (`--lora-init-without-apply`). Adapters as in
+[QUALITY.md](QUALITY.md#text-adapters): Pi is a rank-48 `attn_output`
+adapter, the synthetic one has rank-8 `token_embd` and `ffn_down_exps` factors.
+
+| Mode | Phase | Main | Stock | Pi | Synthetic |
+| --- | --- | ---: | ---: | ---: | ---: |
+| AR | Prefill, 2,028 tokens (ms) | 833.6 | 807.6 | 896.0 | 949.3 |
+| AR | Prefill, 32 tokens (ms) | 103.4 | 104.5 | 106.7 | 106.8 |
+| AR | Decode (ms/token) | 21.33 | 21.19 | 23.61 | 21.87 |
+| DFlash2 | Decode, code (ms/token) | 9.39 | 9.74 | 11.91 | 9.87 |
+| DFlash2 | Decode, counting (ms/token) | 9.95 | 9.97 | 11.76 | 12.05 |
+
+Stock output was byte-identical to main in all 90 paired requests (both modes). Adapted
+requests decode without HIP graphs. Pi's rank-48 attention update costs 11%
+per AR token and the rank-8 synthetic adapter 3%. The
+stock DFlash2 drafter accepts fewer tokens from an adapted target: 673 of 779
+against 727 of 748 on the code prompt with Pi.
+
 ## Loading time
 
 C1, capacity 262,144, DSpark. Cold model files (`POSIX_FADV_DONTNEED`) to HTTP

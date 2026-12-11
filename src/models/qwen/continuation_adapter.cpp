@@ -361,6 +361,10 @@ bool ContinuationAdapter::HasDecodeFrontier(const cache::Slot& slot) const {
   return state.frontier.token &&
          (state.logits_valid || !state.frontier.logits.empty());
 }
+cache::Rows ContinuationAdapter::CommittedPosition(
+    const cache::Slot& slot) const {
+  return As(slot).position;
+}
 void ContinuationAdapter::BeginPrefill(cache::Slot& slot) {
   auto& state = As(slot);
   state.Stable();

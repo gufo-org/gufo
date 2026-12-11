@@ -148,6 +148,14 @@ public:
   // as persistence-pinned bytes. Staging and metadata use their own admission
   // categories; retain their charges directly for queued-job lifetimes.
   [[nodiscard]] PersistencePin PinPersistence() const;
+  // Admit or release the difference to a new nonzero size of an unpinned
+  // converted host charge (metadata, staging, private captures or shared
+  // rows; not pool backing or its assignments), in one step under the ledger
+  // lock. Growth is admitted like Reserve, including kReserve fault injection,
+  // and the change never appears as reserved bytes. A failed growth leaves the
+  // charge and snapshots unchanged; shrinking cannot fail. Grow before
+  // allocating the larger storage and shrink only after freeing it.
+  void Resize(std::size_t bytes);
   explicit operator bool() const noexcept { return bool(token_); }
 
 private:

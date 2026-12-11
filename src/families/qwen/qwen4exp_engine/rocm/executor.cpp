@@ -1006,6 +1006,19 @@ ext::qwen::qwen4exp::Layer Executor::LayerHandle(
   return fn::LayerAccess::Make(&l, fn::Layer::kMtp);
 }
 
+std::optional<std::uint32_t> Executor::LoraAt(const DeviceLayer& l,
+                                              LoraSlot slot) const noexcept {
+  if (pass_lora_ == nullptr)
+    return std::nullopt;
+  const auto layer = LayerHandle(l).index();
+  if (layer == ext::qwen::qwen4exp::Layer::kMtp)
+    return std::nullopt;
+  const auto site = LoraSite(layer, slot);
+  if (pass_lora_->sites[site].empty())
+    return std::nullopt;
+  return site;
+}
+
 ext::qwen::qwen4exp::StageContext Executor::StageCtx(
     const DeviceLayer* l, std::uint32_t n_tokens,
     std::string* error_msg) const noexcept {
