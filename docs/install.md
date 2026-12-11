@@ -134,7 +134,7 @@ toolchain: GCC 16.2 and ROCm 10.1.0. Without Nix, install these first:
 | --- | --- |
 | C++20 compiler, CMake 3.21+, Ninja, pkg-config | Building |
 | ROCm HIP, hipBLAS, hipBLASLt, rocBLAS, hipCUB, rocPRIM, rocWMMA | GPU execution |
-| XRT with the amdxdna plugin | NPU execution |
+| XRT with the amdxdna plugin, libuuid headers | NPU execution |
 | ICU, libwebp, OpenSSL (tests only) | Tokenization, images, test hash references |
 | Rust 1.89 or newer, libopus | PNG encoding; PNG, JPEG, WAV and audio decoding |
 | FFmpeg libraries | EmbeddingGemma 2 only |
@@ -147,7 +147,7 @@ set up:
 
 ```sh
 sudo apt install build-essential cmake ninja-build pkg-config \
-  libicu-dev libssl-dev libwebp-dev libopus-dev \
+  libicu-dev libssl-dev libwebp-dev libopus-dev uuid-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswscale-dev ffmpeg \
   libhipblas-dev libhipblaslt-dev librocblas-dev \
   libhipcub-dev librocprim-dev librocwmma-dev

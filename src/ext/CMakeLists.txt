@@ -46,4 +46,8 @@ target_link_libraries(gufo_ext_runtime PUBLIC gufo_logging)
 if (ENGINE_ENABLE_HIP AND TARGET hip::host)
   target_compile_definitions(gufo_ext_runtime PRIVATE ENGINE_ENABLE_HIP=1)
   target_link_libraries(gufo_ext_runtime PRIVATE hip::host)
+  # The probe reuses `hip_utils.hpp`, which includes hipBLAS. Take only its
+  # headers: linking roc::hipblas would add the library to every consumer.
+  target_include_directories(gufo_ext_runtime SYSTEM PRIVATE
+    $<TARGET_PROPERTY:roc::hipblas,INTERFACE_INCLUDE_DIRECTORIES>)
 endif()
