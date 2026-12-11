@@ -378,8 +378,9 @@ public:
   /// Applies `selection` (null or empty: stock) to every following target
   /// pass. A changed selection invalidates a populated context, which the
   /// next Sync replays; an equivalent one keeps it. The draft heads keep
-  /// their original weights.
-  void InstallLora(std::shared_ptr<const ext::TextLoraSelection> selection);
+  /// their original weights. Returns whether this call invalidated the
+  /// context.
+  bool InstallLora(std::shared_ptr<const ext::TextLoraSelection> selection);
 
   struct SpeculativeStats {
     std::uint64_t cycles{0};

@@ -56,11 +56,11 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
                                  unsupported);
 }
 
-void Session::InstallLora(
+bool Session::InstallLora(
     std::shared_ptr<const ext::TextLoraSelection> selection) {
   if ((!selection && !session_->lora_) ||
       (session_->lora_ && selection == session_->lora_->selection))
-    return;
+    return false;
   // Install throws before publishing anything, and nothing below throws. An
   // equivalent selection keeps the installed plan, and the frontier stays
   // valid only under its own identity.
@@ -68,15 +68,18 @@ void Session::InstallLora(
           session_->lora_, session_->retired_lora_, model_->lora_model_,
           model_->config().num_layers * rocm::Executor::kLoraSlots,
           std::move(selection)))
-    return;
-  if (!tokens_.empty())
-    valid_ = false;  // Sync resets the old frontier before comparing tokens.
+    return false;
+  // Sync resets the old frontier before comparing tokens.
+  const bool invalidated = !tokens_.empty();
+  if (invalidated)
+    valid_ = false;
   // A restored snapshot skips Sync: drop what this request learned under the
   // previous selection.
   copy_rows_ = 0;
   copy_streak_ = 0;
   copy_trust_ = 1.0F;
   ResetSampledDraftPolicy();
+  return invalidated;
 }
 
 std::span<const std::uint8_t> Session::LoraIdentity() const noexcept {

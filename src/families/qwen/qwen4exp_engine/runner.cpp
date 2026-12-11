@@ -404,10 +404,9 @@ public:
       TextRunnerState& state,
       std::shared_ptr<const TextLoraSelection> selection) const override {
     auto& bound = RequireQwen4expState(state);
-    bound.session().InstallLora(std::move(selection));
     // A changed selection invalidated the populated context: reset the slot
     // so the request replays its prompt.
-    if (!bound.session().IsValid()) {
+    if (bound.session().InstallLora(std::move(selection))) {
       if (!bound.adapter().Invalidate(bound.slot()))
         throw std::runtime_error(
             Named(*model_, "cannot reset a changed adapter selection"));

@@ -369,8 +369,7 @@ void CheckReplay(q::Model& m, const Selection& selected) {
   const std::vector<float> stock(slot->Logits().begin(), slot->Logits().end());
   auto stock_snapshot = slot->SaveSnapshot(&error);
   Require(bool(stock_snapshot), error);
-  slot->InstallLora(selected);
-  Require(slot->Logits().empty() &&
+  Require(slot->InstallLora(selected) && slot->Logits().empty() &&
               !slot->RestoreSnapshot(*stock_snapshot, &error) &&
               !slot->RestoreSnapshot(stock_snapshot->bytes(), &error),
           "accepted stock frontier under adapter");
@@ -380,8 +379,9 @@ void CheckReplay(q::Model& m, const Selection& selected) {
   Require(bool(adapted_snapshot), error);
   const std::vector<float> adapted(slot->Logits().begin(),
                                    slot->Logits().end());
-  slot->InstallLora(std::make_shared<const ext::TextLoraSelection>(*selected));
-  Require(BitEqual(adapted, slot->Logits()) &&
+  Require(!slot->InstallLora(
+              std::make_shared<const ext::TextLoraSelection>(*selected)) &&
+              BitEqual(adapted, slot->Logits()) &&
               slot->RestoreSnapshot(*adapted_snapshot, &error),
           "equivalent selection lost its adapted frontier");
   auto extension = prefix;
