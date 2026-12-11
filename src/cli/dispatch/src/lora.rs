@@ -71,10 +71,23 @@ impl LoraOptions {
     pub(crate) fn register(
         add: &mut impl FnMut(&[u8], &[u8], &[u8], &[u8], &[u8], Kind) -> usize,
     ) -> Self {
-        let help = b"Register text GGUF adapters in CSV order";
         Self {
-            plain: add(b"", b"--lora", b"PATH", help, b"Text adapters", Kind::Custom),
-            scaled: add(b"", b"--lora-scaled", b"PATH:SCALE", help, b"Text adapters", Kind::Custom),
+            plain: add(
+                b"",
+                b"--lora",
+                b"PATH",
+                b"Register text GGUF adapters at scale 1, in CSV order",
+                b"Text adapters",
+                Kind::Custom,
+            ),
+            scaled: add(
+                b"",
+                b"--lora-scaled",
+                b"PATH:SCALE",
+                b"Register text GGUF adapters at their scales, in CSV order",
+                b"Text adapters",
+                Kind::Custom,
+            ),
             init: add(
                 b"",
                 b"--lora-init-without-apply",

@@ -60,8 +60,8 @@ Execution:
       --cpu  Force CPU execution even when GPU is available
 
 Text adapters:
-      --lora <PATH>               Register text GGUF adapters in CSV order
-      --lora-scaled <PATH:SCALE>  Register text GGUF adapters in CSV order
+      --lora <PATH>               Register text GGUF adapters at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>  Register text GGUF adapters at their scales, in CSV order
       --lora-init-without-apply   Register adapters with all default scales zero
 
 General:
