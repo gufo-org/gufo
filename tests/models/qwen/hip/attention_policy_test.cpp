@@ -1,5 +1,11 @@
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 
+// A header's local qualifier macro belongs to the header. Includers that get it
+// in scope can redefine, or be redefined by, anything compiled after them.
+#ifdef GUFO_QWEN_HIP_HOST_DEVICE
+#error "attention_policy.hpp leaks GUFO_QWEN_HIP_HOST_DEVICE to its includers"
+#endif
+
 #include <cmath>
 #include <cstdint>
 #include <iostream>
