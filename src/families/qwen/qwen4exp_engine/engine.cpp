@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <limits>
 #include <numeric>
@@ -121,7 +122,10 @@ void ConstrainDflash2Drafts(Dflash2::Request& rq,
 Model::Model(const ModelOptions& options)
     : batch_policy_(options.traits->mtp_costs()),
       draft_prefix_(options.traits->DraftVocabPrefix()),
-      adapted_batch_policy_(options.traits->mtp_costs()) {}
+      lora_model_(std::make_unique<hip::DeviceLoraModel>()),
+      adapted_batch_policy_(
+          std::make_unique<hip::SelectionFeedback<MtpBatchController>>(
+              options.traits->mtp_costs())) {}
 
 Model::~Model() = default;
 
@@ -597,8 +601,12 @@ Session::Session(std::shared_ptr<Model> model,
       draft_length_(model_->traits().mtp_costs(),
                     model_->options_.max_draft_tokens,
                     model_->DecodeConcurrency()),
-      draft_vocab_(speculative::kDraftVocabExtraRows -
-                   model_->draft_specials_) {
+      draft_vocab_(speculative::kDraftVocabExtraRows - model_->draft_specials_),
+      d2_adapted_(
+          std::make_unique<hip::SelectionFeedback<D2Estimates>>(D2Estimates{
+              Dflash2Calibration{model_->traits().dflash2_policy(), false},
+              Dflash2Calibration{Dflash2ChainPrior()},
+              Dflash2Rate{d2_costs_}})) {
   logits_.resize(model_->VocabSize());
 }
 

@@ -29,7 +29,12 @@
 #include "src/families/qwen/text/tokenizer.hpp"
 #include "src/families/qwen/vision/encoder.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
-#include "src/runtime/hip/lora_leases.hpp"
+
+namespace gufo::hip {
+class DeviceLoraModel;
+template<typename T>
+class SelectionFeedback;
+}  // namespace gufo::hip
 
 namespace gufo::core {
 class GgufReader;
@@ -183,7 +188,7 @@ public:
   /// Throws std::invalid_argument for an unsupported model or adapter.
   ext::TextLoraRegistration RegisterLora(const std::string& path);
   [[nodiscard]] const hip::DeviceLoraModel& LoraModel() const noexcept {
-    return lora_model_;
+    return *lora_model_;
   }
   /// Worst-case private device state, including the configured rollback cap.
   [[nodiscard]] std::size_t SessionBytes(core::SessionMode mode,
@@ -268,9 +273,12 @@ private:
   [[nodiscard]] bool InDraftSubset(std::int32_t token) const;
   /// Loaded without custom stages or a custom weight source.
   bool builtin_traversal_{false};
-  hip::DeviceLoraModel lora_model_;
+  /// Request adapter state (the extension's device LoRA runtime), held by
+  /// pointer so this header needs no HIP declarations.
+  std::unique_ptr<hip::DeviceLoraModel> lora_model_;
   /// Draft widths of batched cycles whose target applies request adapters.
-  hip::SelectionFeedback<MtpBatchController> adapted_batch_policy_;
+  std::unique_ptr<hip::SelectionFeedback<MtpBatchController>>
+      adapted_batch_policy_;
 
   friend class Session;
   friend class ContinuationAdapter;
@@ -603,9 +611,7 @@ private:
     Dflash2Calibration cal, chain_cal;
     Dflash2Rate rate;
   };
-  hip::SelectionFeedback<D2Estimates> d2_adapted_{D2Estimates{
-      Dflash2Calibration{model_->traits().dflash2_policy(), false},
-      Dflash2Calibration{Dflash2ChainPrior()}, Dflash2Rate{d2_costs_}}};
+  std::unique_ptr<hip::SelectionFeedback<D2Estimates>> d2_adapted_;
   /// Sampled widths learn within the request only.
   void ResetSampledDraftPolicy() {
     d2_cal_sampled_ =

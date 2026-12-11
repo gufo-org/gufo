@@ -1,6 +1,7 @@
 // Request adapters on the target: registration, a session's installed
 // selection and the draft policies kept apart per selection.
 #include <cstdint>
+#include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/text_lora.hpp>
 #include <span>
 #include <stdexcept>
@@ -52,7 +53,7 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
   }
   static constexpr std::string_view unsupported[] = {
       "prism.hadamard.version", "prism.hadamard.gdn_v_grouped"};
-  return hip::RegisterDeviceLora(lora_model_, path, "qwen4exp", sites,
+  return hip::RegisterDeviceLora(*lora_model_, path, "qwen4exp", sites,
                                  unsupported);
 }
 
@@ -65,7 +66,7 @@ bool Session::InstallLora(
   // equivalent selection keeps the installed plan, and the frontier stays
   // valid only under its own identity.
   if (!hip::DeviceLoraPlan::Install(
-          session_->lora_, session_->retired_lora_, model_->lora_model_,
+          session_->lora_, session_->retired_lora_, *model_->lora_model_,
           model_->config().num_layers * rocm::Executor::kLoraSlots,
           std::move(selection)))
     return false;
@@ -89,21 +90,21 @@ std::span<const std::uint8_t> Session::LoraIdentity() const noexcept {
 }
 
 MtpBatchController& Session::BatchPolicy() const {
-  return session_->lora_ ? *model_->adapted_batch_policy_.For(LoraIdentity())
+  return session_->lora_ ? *model_->adapted_batch_policy_->For(LoraIdentity())
                          : model_->batch_policy_;
 }
 
 Dflash2Calibration& Session::D2Calibration() {
-  return session_->lora_ ? d2_adapted_.For(LoraIdentity())->cal : d2_cal_;
+  return session_->lora_ ? d2_adapted_->For(LoraIdentity())->cal : d2_cal_;
 }
 
 Dflash2Calibration& Session::D2ChainCalibration() {
-  return session_->lora_ ? d2_adapted_.For(LoraIdentity())->chain_cal
+  return session_->lora_ ? d2_adapted_->For(LoraIdentity())->chain_cal
                          : d2_chain_cal_;
 }
 
 Dflash2Rate& Session::D2Rate() {
-  return session_->lora_ ? d2_adapted_.For(LoraIdentity())->rate : d2_rate_;
+  return session_->lora_ ? d2_adapted_->For(LoraIdentity())->rate : d2_rate_;
 }
 
 }  // namespace gufo::models::qwen4exp
