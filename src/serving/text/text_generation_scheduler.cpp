@@ -31,7 +31,9 @@
 #include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/decode_round.hpp"
 #include "src/serving/text/generation_metrics.hpp"
+#include "src/serving/text/generation_trace.hpp"
 #include "src/serving/text/scheduled_text_request.hpp"
+#include "src/serving/text/shared_prefill.hpp"
 #include "src/serving/text/stop_sequences.hpp"
 
 namespace gufo::server {
@@ -39,11 +41,15 @@ namespace {
 
 constexpr std::size_t kDecodeProgressInterval = 50;
 using detail::kNoSession;
+using detail::kSharedPrefillGather;
 using detail::OutputBudget;
 using detail::OutputPiece;
 using detail::PromptBudget;
 using detail::ScheduledRequest;
 using detail::SessionTable;
+using detail::SharedPrefillMembers;
+using detail::SharedPrefillSink;
+using detail::StepSharedPrefill;
 
 struct PendingClient {
   std::string client_id;
@@ -252,140 +258,6 @@ bool CancellationRequested(const std::shared_ptr<ScheduledRequest>& request) {
 bool DeadlineExceeded(const std::shared_ptr<ScheduledRequest>& request) {
   return request->deadline.has_value() &&
          TextGenerationScheduler::Clock::now() >= *request->deadline;
-}
-
-/// The `--trace` generation record as known at submission: the effective
-/// limits and sampling, and the prompt as the model reads it. Captured on the
-/// submitting thread before the scheduler takes the prompt over.
-struct GenerationTrace {
-  json::Value record;
-  std::string prompt;
-  /// The end offset of each piece delivered to the consumer, which the
-  /// output parser read one at a time.
-  std::vector<std::size_t> piece_ends;
-};
-
-const char* InitialOutputStateName(
-    TextGenerationBackend::InitialOutputState state) {
-  using State = TextGenerationBackend::InitialOutputState;
-  switch (state) {
-    case State::kAuto:
-      return "auto";
-    case State::kReasoning:
-      return "reasoning";
-    case State::kContent:
-      return "content";
-    case State::kContentAfterReasoning:
-      return "content_after_reasoning";
-  }
-  return "auto";
-}
-
-// The shortest decimal that round-trips the float, so a configured 0.7 reads
-// 0.7 rather than its widened 0.699999988.
-double TraceFloat(float value) {
-  std::array<char, 32> buffer{};
-  const auto [end, error] =
-      std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
-  if (error != std::errc{}) {
-    return value;
-  }
-  return std::strtod(std::string(buffer.data(), end).c_str(), nullptr);
-}
-
-GenerationTrace StartGenerationTrace(
-    const ScheduledRequest& request, const TextModelRunner& runner,
-    std::optional<TextGenerationBackend::InitialOutputState> initial) {
-  GenerationTrace trace{
-      .record = Trace::Record("generation", Trace::CurrentRequest()),
-      // Special tokens decode to their spelling, so this is the rendered
-      // template for every model without a per-model hook.
-      .prompt = Trace::Text(runner.Decode(request.prompt)),
-  };
-  trace.record["generation"] = request.id;
-  trace.record["max_tokens"] = request.token_limit;
-  json::Value sampling = json::Value::object();
-  sampling["temperature"] = TraceFloat(request.sampling.temperature);
-  sampling["top_k"] = request.sampling.top_k;
-  sampling["top_p"] = TraceFloat(request.sampling.top_p);
-  sampling["min_p"] = TraceFloat(request.sampling.min_p);
-  sampling["seed"] = request.sampling.seed;
-  sampling["repeat_penalty"] = TraceFloat(request.sampling.repeat_penalty);
-  sampling["repeat_last_n"] = request.sampling.repeat_last_n;
-  sampling["frequency_penalty"] =
-      TraceFloat(request.sampling.frequency_penalty);
-  sampling["presence_penalty"] = TraceFloat(request.sampling.presence_penalty);
-  sampling["constrained"] = request.sampling.constraint != nullptr;
-  trace.record["sampling"] = std::move(sampling);
-  // What the output parser reads the generated text with.
-  trace.record["tool_dialect"] = runner.ToolDialectId();
-  const auto reasoning = runner.ReasoningDelimiters();
-  json::Value markup = json::Value::object();
-  markup["open"] = Trace::Text(reasoning.open);
-  markup["close"] = Trace::Text(reasoning.close);
-  trace.record["reasoning"] = std::move(markup);
-  if (initial)
-    trace.record["initial_output_state"] = InitialOutputStateName(*initial);
-  return trace;
-}
-
-const char* FinishName(const TextGenerationScheduler::Result& result) {
-  if (result.cancelled) {
-    return "cancelled";
-  }
-  switch (result.finish_reason) {
-    case TextGenerationBackend::FinishReason::kStop:
-      return "stop";
-    case TextGenerationBackend::FinishReason::kStopSequence:
-      return "stop_sequence";
-    case TextGenerationBackend::FinishReason::kLength:
-      return "length";
-    case TextGenerationBackend::FinishReason::kCancelled:
-      return "cancelled";
-  }
-  return "stop";
-}
-
-void WriteGenerationTrace(GenerationTrace trace,
-                          const TextGenerationScheduler::Result& result,
-                          const std::exception_ptr& failure) {
-  auto& record = trace.record;
-  if (result.component_cache)
-    record["component_cache"] = ComponentCacheJson(*result.component_cache);
-  record["prompt_tokens"] = result.prompt_tokens;
-  record["cache"] = result.cache_disk_hit ? "disk"
-                    : result.cache_hit    ? "memory"
-                                          : "miss";
-  record["cached_tokens"] = result.cached_prompt_tokens;
-  if (!result.cache_hit && !result.cache_miss_reason.empty()) {
-    record["cache_miss_reason"] = result.cache_miss_reason;
-    record["common_prefix_tokens"] = result.cache_common_prefix_tokens;
-    record["nearest_checkpoint_tokens"] = result.cache_checkpoint_tokens;
-  }
-  record["generated_tokens"] = result.tokens.size();
-  record["finish"] = FinishName(result);
-  if (!result.stop_sequence.empty()) {
-    record["stop_sequence"] = Trace::Text(result.stop_sequence);
-  }
-  if (failure != nullptr) {
-    try {
-      std::rethrow_exception(failure);
-    } catch (const std::exception& error) {
-      record["error"] = Trace::Text(error.what());
-    } catch (...) {
-      record["error"] = "unknown";
-    }
-  }
-  record["prompt"] = std::move(trace.prompt);
-  record["output"] = Trace::Text(result.text);
-  // Piece boundaries as delivered, else as generated (byte offsets into the
-  // raw output, before malformed UTF-8 is replaced).
-  json::Value pieces = json::Value::array();
-  for (const auto end :
-       trace.piece_ends.empty() ? result.piece_ends : trace.piece_ends)
-    pieces.push_back(end);
-  record["pieces"] = std::move(pieces);
-  Trace::Write(record);
 }
 
 std::size_t ResidentKiB() {
@@ -1650,155 +1522,6 @@ struct TextGenerationScheduler::Impl {
     }
   }
 
-  /// The chosen request and the peers that share one pass with it, in queue
-  /// order, or empty when the unit must stay unsplit for decoders (it runs
-  /// with layer groups) or fewer than two requests fit. A shared pass cannot
-  /// yield between layer groups, so it never widens one that does. Beside
-  /// decoders, the policy sized the unit for the chosen request alone, so a
-  /// peer joins only while the serial rate puts the whole pass within the
-  /// decoders' wait target; it overestimates a shared pass whose shares are
-  /// wide, and a short share deep in a long context pays attention for the
-  /// pace of a few tokens, which the per-token rate does not price.
-  std::vector<std::shared_ptr<ScheduledRequest>> BatchPrefillMembers(
-      const std::deque<std::shared_ptr<ScheduledRequest>>& queue,
-      std::size_t first, std::size_t budget, bool beside_decoders) {
-    std::vector<std::shared_ptr<ScheduledRequest>> members;
-    if (budget == 0 || first >= queue.size())
-      return members;
-    const std::size_t cap = runner_pool->BatchPrefillRows();
-    std::size_t rows = 0;
-    for (std::size_t index = first; index < queue.size() && members.size() < 8;
-         ++index) {
-      const auto& request = queue[index];
-      // A pass reads one set of weights: a peer with a different adapter
-      // selection must run on its own.
-      if (!members.empty() && !members.front()->lora.Compatible(request->lora))
-        continue;
-      const std::size_t chunk =
-          request->runner_request.BatchPrefillChunk(budget);
-      // The policy chose the first request: when it cannot join, it runs
-      // alone. Peers that ran instead would requeue behind it and leave it
-      // at the front, skipped again every round.
-      if (chunk == 0 && index == first)
-        return {};
-      if (chunk == 0)
-        continue;
-      // The first share sizes the pass: if it alone does not fit, this unit
-      // runs alone, as it would have without a batch.
-      if (members.empty() && chunk > cap)
-        return {};
-      if (rows + chunk > cap)
-        continue;
-      if (beside_decoders && !members.empty()) {
-        // A short remainder attends over its whole context for a few tokens,
-        // which the per-token rate does not price. The policy splits the
-        // chosen request for it, and a shared pass cannot split: a peer the
-        // policy would have split must not widen this one.
-        const auto& peer = request->runner_request;
-        const std::size_t position = peer.prefill_position();
-        if (!sched::SharedPassFitsDecoderWait(
-                publication_prefill, rows + chunk, position,
-                peer.prompt_tokens() - position, policy.options().unit_tokens))
-          continue;
-      }
-      rows += chunk;
-      members.push_back(request);
-    }
-    if (members.size() < 2)
-      members.clear();
-    return members;
-  }
-
-  void StepPrefillBatch(
-      std::span<const std::shared_ptr<ScheduledRequest>> members,
-      const sched::PrefillWork& work, std::size_t budget) {
-    std::vector<std::shared_ptr<ScheduledRequest>> live;
-    for (const auto& member : members) {
-      if (!CompleteIfStopped(member))
-        live.push_back(member);
-    }
-    if (live.size() < 2) {
-      if (!live.empty())
-        StepPrefill(live.front(), work);
-      return;
-    }
-    std::vector<TextRunnerPool::Request*> requests;
-    requests.reserve(live.size());
-    for (const auto& member : live) {
-      if ((work.beside_decoders || runner_pool->capacity() > 1) &&
-          !incremental_prefill_supported) {
-        member->result.prefill_fallback_reason =
-            "incremental_prefill_unavailable";
-      }
-      member->phase.store(TextRequestPhase::kPrefilling,
-                          std::memory_order_release);
-      requests.push_back(&member->runner_request);
-    }
-    const auto start = Clock::now();
-    std::vector<TextPrefillStep> steps;
-    try {
-      steps = runner_pool->PrefillBatch(requests, budget);
-    } catch (const std::invalid_argument&) {
-      // The group no longer fits one pass (nothing was fed): run the front
-      // request alone and let the rest keep their queue places.
-      for (const auto& member : live)
-        if (member->result.prefill_fallback_reason.empty())
-          member->result.prefill_fallback_reason = "shared_prefill_unavailable";
-      StepPrefill(live.front(), work);
-      return;
-    } catch (...) {
-      const auto failure = std::current_exception();
-      for (const auto& member : live) {
-        if (!CompleteIfStopped(member))
-          CompleteFailure(member, failure);
-      }
-      return;
-    }
-    const double step_ms =
-        std::chrono::duration<double, std::milli>(Clock::now() - start).count();
-    // A shared pass reads the weights once for several prompts, so its rows
-    // arrive together and no single request's progress line shows it.
-    if (Logger::Enabled(LogLevel::kInfo)) {
-      try {
-        std::size_t rows = 0;
-        for (const auto& step : steps)
-          rows += step.consumed_tokens;
-        std::ostringstream line;
-        line << "pass=shared requests=" << live.size() << " rows=" << rows
-             << " pass_tps=" << TokensPerSecond(rows, step_ms);
-        Logger::Info("prefill_plan", line.str());
-      } catch (...) {
-      }
-    }
-    // The rate sizes serial passes (layer groups, publication waits); a
-    // shared pass reads its weights once for several prompts and would make
-    // a serial pass look cheaper than it is.
-    for (std::size_t index = 0; index < live.size(); ++index) {
-      const auto& member = live[index];
-      AccountPrefillStep(member, steps[index], step_ms);
-    }
-    if (work.beside_decoders) {
-      ++consecutive_active_prefill_chunks;
-    } else {
-      consecutive_active_prefill_chunks = 0;
-    }
-    for (std::size_t index = 0; index < live.size(); ++index) {
-      const auto& member = live[index];
-      if (work.beside_decoders) {
-        ++member->result.active_decode_prefill_chunks;
-        member->result.max_consecutive_active_prefill_chunks =
-            std::max(member->result.max_consecutive_active_prefill_chunks,
-                     consecutive_active_prefill_chunks);
-      }
-      if (CompleteIfStopped(member))
-        continue;
-      member->phase.store(steps[index].decode_ready
-                              ? TextRequestPhase::kDecodeReady
-                              : TextRequestPhase::kPrefilling,
-                          std::memory_order_release);
-    }
-  }
-
   [[nodiscard]] std::optional<Clock::time_point> PrepareDecode(
       const std::shared_ptr<ScheduledRequest>& request) {
     if (CompleteIfStopped(request)) {
@@ -2758,15 +2481,31 @@ struct TextGenerationScheduler::Impl {
     const std::size_t budget =
         prefill.max_tokens.value_or(policy.options().profile.pass_tokens);
     auto members = !Grouped && prefill.layer_groups == 1
-                       ? BatchPrefillMembers(prefilling, prefill.request,
-                                             budget, prefill.beside_decoders)
+                       ? SharedPrefillMembers(prefilling, prefill.request,
+                                              budget, prefill.beside_decoders,
+                                              *runner_pool, publication_prefill,
+                                              policy.options().unit_tokens)
                        : std::vector<std::shared_ptr<ScheduledRequest>>{};
     if (members.size() >= 2) {
       for (const auto& member : members) {
         const auto it = std::find(prefilling.begin(), prefilling.end(), member);
         prefilling.erase(it);
       }
-      StepPrefillBatch(members, prefill, budget);
+      StepSharedPrefill(
+          members, prefill, budget, *runner_pool, incremental_prefill_supported,
+          consecutive_active_prefill_chunks,
+          {.complete_if_stopped =
+               [&](const auto& member) { return CompleteIfStopped(member); },
+           .step_alone = [&](const auto& member,
+                             const auto& unit) { StepPrefill(member, unit); },
+           .fail =
+               [&](const auto& member, std::exception_ptr failure) {
+                 CompleteFailure(member, std::move(failure));
+               },
+           .account_step =
+               [&](const auto& member, const auto& step, double step_ms) {
+                 AccountPrefillStep(member, step, step_ms);
+               }});
       for (auto& member : members)
         requeue(std::move(member));
       if (prefill.beside_decoders)
@@ -2820,7 +2559,8 @@ struct TextGenerationScheduler::Impl {
           prefilling.front()->runner_request.BatchPrefillChunk(
               policy.options().profile.pass_tokens) != 0) {
         std::unique_lock<std::mutex> lock(queue_mutex);
-        const auto deadline = std::chrono::steady_clock::now() + kPrefillGather;
+        const auto deadline =
+            std::chrono::steady_clock::now() + kSharedPrefillGather;
         // Keep waiting for further arrivals until the window closes or the
         // free sessions are spoken for.
         while (queued_count + prefilling.size() < runner_pool->capacity() &&
@@ -2921,10 +2661,6 @@ struct TextGenerationScheduler::Impl {
   }
 
   std::shared_ptr<TextRunnerPool> runner_pool;
-  /// How long a lone prompt waits for simultaneous arrivals before its
-  /// pass. Shorter than a pass by three orders of magnitude; a request that
-  /// misses it costs one pass of weight reads.
-  static constexpr std::chrono::milliseconds kPrefillGather{1};
   // Only runnable rows affect decode grouping. Captures and paused rows
   // rejoin when their executor can take another turn.
   std::size_t active_lora_residents{};
