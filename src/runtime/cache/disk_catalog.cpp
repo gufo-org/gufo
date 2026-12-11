@@ -7,6 +7,7 @@
 #include <limits>
 #include <map>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -273,16 +274,15 @@ struct DiskCatalog::Impl {
     bool lent{};
   };
   struct Bucket {
+    // One charge for the bucket and its array: BucketBytes(capacity). It
+    // follows the array's capacity, so the array grows only after its charge
+    // does and the charge shrinks only after the array frees.
     ResourceCharge metadata;
-    // The referencing checkpoints, sorted. Flat arrays instead of a tree: the
-    // bucket is probed and changed once per reference during recovery,
+    // The referencing checkpoints, sorted. A flat array instead of a tree:
+    // the bucket is probed and changed once per reference during recovery,
     // publication and every retirement, and a node per reference made each
     // of those an allocation and a cache miss.
     std::vector<std::uint64_t> checkpoints;
-    // One admission per reference, in no order: every one is kReferenceBytes
-    // of metadata, so releasing any of them releases the same charge, and
-    // removing a reference pops the last instead of shifting the rest.
-    std::vector<ResourceCharge> charges;
     // Payload bytes of the file, recorded with the first reference. The
     // store's shared-geometry rule pins every reference's declared bytes
     // across manifests, and recovery compares a declared size against the
@@ -301,9 +301,9 @@ struct DiskCatalog::Impl {
   std::map<std::uint64_t, Record> records;
   std::map<std::pair<std::uint64_t, std::uint64_t>, std::uint64_t> lru;
   std::uint64_t clock{}, admitted_bytes{}, turnover_bytes;
-  // Records count their fixed terms; buckets and references are counted
-  // only where AddDependency and RemoveDependency charge and release them,
-  // and the tries count their own.
+  // Records count their fixed terms; a bucket counts its charge,
+  // BucketBytes(capacity), wherever AddDependency, RemoveDependency, Grow
+  // and Shrink change it, and the tries count their own.
   std::size_t metadata_bytes{}, metadata_allowance;
   bool loading{true};
   static constexpr std::size_t kRecordBytes =
@@ -311,10 +311,18 @@ struct DiskCatalog::Impl {
       sizeof(decltype(lru)::value_type) + 128;
   static constexpr std::size_t kBucketBytes =
       sizeof(decltype(reverse)::value_type) + 64;
-  // The admission per reference keeps the value it had when each reference
-  // was a std::map node of an id and its charge, plus 64 bytes of overhead.
-  static constexpr std::size_t kReferenceBytes =
-      sizeof(std::pair<const std::uint64_t, ResourceCharge>) + 64;
+  // One slot of a bucket's array. The bucket's own charge holds every slot,
+  // so a reference costs no allocation or charge of its own (#1578).
+  static constexpr std::size_t kReferenceBytes = sizeof(std::uint64_t);
+  static_assert(
+      std::is_same_v<decltype(Bucket::checkpoints)::value_type, std::uint64_t>);
+  static constexpr std::size_t BucketBytes(std::size_t capacity) {
+    return kBucketBytes + capacity * kReferenceBytes;
+  }
+  // The capacity a full array of `capacity` slots grows to.
+  static constexpr std::size_t Grown(std::size_t capacity) {
+    return capacity ? capacity * 2 : 1;
+  }
   Impl(ResourceLedger& resources, DiskStore& disk, PrefixIndex& prefixes,
        ResourceReservation reservation, std::uint64_t turnover,
        std::size_t allowance)
@@ -376,34 +384,32 @@ struct DiskCatalog::Impl {
   void AddDependency(Key key, std::uint64_t id, std::uint64_t payload_bytes) {
     auto bucket = reverse.find(key);
     if (bucket == reverse.end()) {
+      // A new bucket is admitted with the slot of its first reference.
       auto admission =
-          ledger->Reserve(ResourceCategory::kMetadata, kBucketBytes);
+          ledger->Reserve(ResourceCategory::kMetadata, BucketBytes(1));
       bucket = reverse.emplace(key, Bucket{}).first;
       try {
+        bucket->second.checkpoints.reserve(1);
         bucket->second.metadata = admission.Convert();
       } catch (...) {
         reverse.erase(bucket);
         throw;
       }
-      metadata_bytes += kBucketBytes;
+      assert(bucket->second.checkpoints.capacity() == 1);
+      metadata_bytes += BucketBytes(1);
     }
     auto& references = bucket->second.checkpoints;
-    auto& charges = bucket->second.charges;
     const auto position = std::ranges::lower_bound(references, id);
     if (position != references.end() && *position == id)
       return;
-    // A bucket left empty by a failure here is released by the caller's
-    // Erase, which RemoveDependency handles for a missing reference.
-    auto admission =
-        ledger->Reserve(ResourceCategory::kMetadata, kReferenceBytes);
-    charges.push_back(admission.Convert());
-    try {
-      references.insert(position, id);
-    } catch (...) {
-      charges.pop_back();
-      throw;
-    }
-    metadata_bytes += kReferenceBytes;
+    // Admission stays per reference: a reference that finds its bucket full
+    // grows it, and a failure leaves the references before it admitted for
+    // the caller's Erase to release. Within the capacity the insertion
+    // neither allocates nor throws.
+    const auto at = position - references.begin();
+    if (references.size() == references.capacity())
+      Grow(bucket->second);
+    references.insert(references.begin() + at, id);
     auto& sole = bucket->second;
     if (sole.checkpoints.size() == 1) {
       sole.bytes = payload_bytes;
@@ -419,26 +425,59 @@ struct DiskCatalog::Impl {
     if (bucket == reverse.end())
       return;
     auto& references = bucket->second.checkpoints;
-    auto& charges = bucket->second.charges;
-    // Released last, after an emptied bucket frees the arrays below.
-    ResourceCharge released;
     if (auto it = std::ranges::lower_bound(references, id);
         it != references.end() && *it == id) {
       const auto was = references.size();
-      released = std::move(charges.back());
-      charges.pop_back();
       references.erase(it);
-      metadata_bytes -= kReferenceBytes;
       if (was == 1)
         records.at(id).unique_bytes -= bucket->second.bytes;
       else if (was == 2)
         records.at(references.front()).unique_bytes += bucket->second.bytes;
     }
     if (references.empty()) {
+      metadata_bytes -= BucketBytes(references.capacity());
+      // The extracted bucket frees its array before the charge releases.
       auto charge = std::move(bucket->second.metadata);
       auto node = reverse.extract(bucket);
-      metadata_bytes -= kBucketBytes;
+    } else {
+      Shrink(bucket->second);
     }
+  }
+  // Admits a full bucket's doubled array, then allocates it. A failed
+  // allocation returns the charge to the array the bucket keeps.
+  void Grow(Bucket& bucket) {
+    auto& references = bucket.checkpoints;
+    const auto capacity = references.capacity();
+    const auto grown = Grown(capacity);
+    bucket.metadata.Resize(BucketBytes(grown));
+    try {
+      references.reserve(grown);
+    } catch (...) {
+      bucket.metadata.Resize(BucketBytes(capacity));
+      throw;
+    }
+    assert(references.capacity() == grown);
+    metadata_bytes += (grown - capacity) * kReferenceBytes;
+  }
+  // Moves the references of a bucket that fills less than half its array
+  // into one of their own size, then releases the slots it freed. Removal
+  // must not fail: a bucket whose smaller array cannot be allocated keeps
+  // its array and its charge.
+  void Shrink(Bucket& bucket) {
+    auto& references = bucket.checkpoints;
+    const auto capacity = references.capacity();
+    if (references.size() * 2 >= capacity)
+      return;
+    try {
+      std::vector<std::uint64_t> fitted;
+      fitted.reserve(references.size());
+      fitted.assign(references.begin(), references.end());
+      references.swap(fitted);
+    } catch (...) {
+      return;
+    }
+    bucket.metadata.Resize(BucketBytes(references.capacity()));
+    metadata_bytes -= (capacity - references.capacity()) * kReferenceBytes;
   }
   // `a`'s tokens are a strict prefix of `b`'s in the same digest, and they
   // share their input or their lineage. A record's tokens end exactly at its
@@ -613,9 +652,14 @@ struct DiskCatalog::Impl {
     const auto& manifest = description.Manifest();
     auto bytes = StoreBytes(manifest) + kRecordBytes;
     Dependencies(manifest, [&](bool priv, auto file, std::uint64_t) {
-      bytes += kReferenceBytes;
-      if (!reverse.contains({priv, file}))
-        bytes += kBucketBytes;
+      const auto bucket = reverse.find({priv, file});
+      if (bucket == reverse.end()) {
+        bytes += BucketBytes(1);
+        return;
+      }
+      const auto capacity = bucket->second.checkpoints.capacity();
+      if (bucket->second.checkpoints.size() == capacity)
+        bytes += (Grown(capacity) - capacity) * kReferenceBytes;
     });
     return bytes + tries.Preview(manifest.compatibility, tokens);
   }
@@ -1016,16 +1060,29 @@ std::vector<DiskCatalogRankForTesting> DiskCatalog::RankForTesting() {
   return RecordsForTesting();
 }
 std::vector<DiskCatalogRankForTesting> DiskCatalog::RecordsForTesting() const {
+  // Each bucket's charge holds its array's capacity, and the ids are sorted
+  // for the binary search. The catalog counts exactly what its buckets and
+  // records charge.
+  std::size_t counted = impl_->tries.bytes;
   for (const auto& [key, bucket] : impl_->reverse) {
     (void)key;
-    // One charge per reference, and the ids sorted for the binary search.
-    assert(
-        !bucket.checkpoints.empty() &&
-        bucket.charges.size() == bucket.checkpoints.size() &&
-        std::ranges::adjacent_find(bucket.checkpoints, std::greater_equal{}) ==
-            bucket.checkpoints.end() &&
-        "catalog bucket diverged from its references");
+    const auto& references = bucket.checkpoints;
+    const auto charged = bucket.metadata.Info();
+    assert(!references.empty() &&
+           charged.category == ResourceCategory::kMetadata &&
+           !charged.reserved &&
+           charged.bytes == Impl::BucketBytes(references.capacity()) &&
+           std::ranges::adjacent_find(references, std::greater_equal{}) ==
+               references.end() &&
+           "catalog bucket diverged from its references");
+    counted += charged.bytes;
   }
+  for (const auto& [id, record] : impl_->records) {
+    (void)id;
+    counted += record.footprint;
+  }
+  assert(counted == impl_->Metadata() &&
+         "catalog metadata diverged from its charges");
   std::vector<DiskCatalogRankForTesting> ranks;
   for (const auto& [id, record] : impl_->records) {
     // Prototype invariant: the cached score equals the full recomputation.
