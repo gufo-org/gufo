@@ -469,6 +469,7 @@ add_library(gufo_core STATIC
   src/runtime/hip/hipblaslt_plan_database.cpp
   src/runtime/quant/ggml_dequant.cpp
   src/runtime/quant/ggml_gemm.cpp
+  src/runtime/quant/i4r_rotation.cpp
   src/formats/audio_decode/cpp/audio.cpp
 )
 target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
@@ -1977,6 +1978,11 @@ endfunction()
 
   add_test(NAME ggml_gemm_parity_test COMMAND ggml_gemm_parity_test)
   set_tests_properties(ggml_gemm_parity_test PROPERTIES LABELS "cpu;core;quant")
+
+  add_executable(i4r_rotation_test tests/runtime/quant/i4r_rotation_test.cpp)
+  target_link_libraries(i4r_rotation_test PRIVATE gufo_core)
+  add_test(NAME i4r_rotation_test COMMAND i4r_rotation_test)
+  set_tests_properties(i4r_rotation_test PROPERTIES LABELS "cpu;core;quant")
 
   if (TARGET gufo_qwen27b)
     add_executable(exact_token_test tests/models/qwen/exact_token_test.cpp)
