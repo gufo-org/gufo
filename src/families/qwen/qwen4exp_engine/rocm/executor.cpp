@@ -1381,12 +1381,37 @@ bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
   return true;
 }
 
+bool Executor::SetDraftSource(Session& session, bool dflash,
+                              std::string* error_msg) const {
+  if (session.owner_ != this || !session.speculative_ ||
+      (dflash ? !dflash2() : !has_mtp())) {
+    AssignError(error_msg, "the session cannot draft with that drafter");
+    return false;
+  }
+  if (session.dflash_enabled_ == dflash && session.mtp_enabled_ == !dflash)
+    return true;
+  if (session.position_ != 0) {
+    AssignError(error_msg, "a session switches drafters only when empty");
+    return false;
+  }
+  session.mtp_enabled_ = !dflash;
+  session.dflash_enabled_ = dflash;
+  // The MTP block restarts with the context.
+  session.mtp_.position = 0;
+  session.mtp_.blocks = 0;
+  session.mtp_.residual_valid = false;
+  return true;
+}
+
 std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
                                                  std::uint32_t max_context,
                                                  std::string* error_msg) const {
   std::unique_ptr<Session> s(new Session());
   s->owner_ = this;
   s->mtp_enabled_ = mode == core::SessionMode::kSpeculative && has_mtp();
+  s->dflash_enabled_ =
+      mode == core::SessionMode::kSpeculative && dflash2() && !has_mtp();
+  s->speculative_ = mode == core::SessionMode::kSpeculative;
   if (mode == core::SessionMode::kSpeculative && !speculative()) {
     AssignError(error_msg,
                 "speculative session requires a loaded MTP or DFlash2 drafter");

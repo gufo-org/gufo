@@ -171,10 +171,8 @@ std::shared_ptr<Model> Model::Load(
       return nullptr;
     }
   }
-  if (!options.mtp_model_path.empty() && !options.dflash_model_path.empty()) {
-    AssignError(error_msg, "MTP and DFlash2 drafters are exclusive");
-    return nullptr;
-  }
+  // Both drafters: sessions draft with MTP unless a request chooses DFlash2
+  // (Session::SetDraftSource).
   if ((!options.mtp_model_path.empty() || !options.dflash_model_path.empty()) &&
       options.max_draft_tokens > kMaxMtpDraftTokens) {
     AssignError(error_msg, std::string(options.traits->display_name()) +
@@ -286,12 +284,14 @@ std::shared_ptr<Model> Model::Load(
     // A vocabulary with more special tokens than table rows drafts over the
     // full head.
     if (specials.size() < speculative::kDraftVocabExtraRows &&
-        !m->mtp_weights_) {
+        !options.dflash_model_path.empty()) {
       // DFlash2 (Dflash2::Target::prefix): the drafter keeps the tables.
       m->draft_specials_ = static_cast<std::uint32_t>(specials.size());
-      m->d2_specials_ = std::move(specials);
+      m->d2_specials_ = specials;
       m->d2_subset_ = true;
-    } else if (specials.size() < speculative::kDraftVocabExtraRows) {
+    }
+    if (specials.size() < speculative::kDraftVocabExtraRows &&
+        m->mtp_weights_) {
       // MTP: a request's table also takes each draft vocabulary extension
       // group (ModelTraits::DraftExtension) once the request commits one of
       // the group's triggers.
@@ -671,6 +671,30 @@ NgramTotals Session::NgramRowTotals() const noexcept {
 
 bool Session::MtpEnabled() const noexcept {
   return session_->mtp_enabled();
+}
+
+bool Session::D2Enabled() const noexcept {
+  return d2_.memory != nullptr && session_->dflash_enabled();
+}
+
+bool Session::SetDraftSource(bool dflash2, std::string* error_msg) {
+  auto& exec = *model_->executor_;
+  if (session_->dflash_enabled() == dflash2 &&
+      session_->mtp_enabled() == (!dflash2 && exec.has_mtp()))
+    return true;
+  if (!exec.dual_drafters() || (dflash2 && d2_.memory == nullptr)) {
+    AssignError(error_msg, dflash2 ? "this model has no DFlash2 drafter"
+                                   : "this model has no MTP drafter");
+    return false;
+  }
+  // The other drafter's state does not follow the context: start over.
+  if (!tokens_.empty() || session_->position() != 0)
+    ResetImpl(false);
+  if (!exec.SetDraftSource(*session_, dflash2, error_msg))
+    return false;
+  ForgetDraftVocab();
+  ResetDraftPolicy();
+  return true;
 }
 
 Session::Session(std::shared_ptr<Model> model,
@@ -1926,7 +1950,11 @@ void Session::D2ProposeBatch(std::span<const DecodeRequest> requests,
         p.width = p.chain.size();
         p.speculative = p.chain.size() > 1;
       }
-      fixed_rows += static_cast<int>(p.chain.size());
+      // An MTP session beside DFlash2 ones drafts after this pass: its
+      // planned width.
+      fixed_rows += static_cast<int>(
+          p.d2 ? p.chain.size()
+               : std::max<std::size_t>(p.chain.size(), p.width));
       ++fixed_sessions;
       continue;
     }
@@ -2794,7 +2822,8 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
                        pending[i].speculative});
     }
   }
-  if (requests.front().session->D2Enabled())
+  if (std::ranges::any_of(requests,
+                          [](const auto& r) { return r.session->D2Enabled(); }))
     exec.ClearDflashFeatures(false);
   if (!items.empty() && !exec.ForwardBatch(items, error_msg))
     return false;
@@ -2906,7 +2935,8 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
   auto& exec = *requests.front().session->model_->executor_;
   if (!DraftCatchUpBatch(requests, error_msg))
     return false;
-  if (requests.front().session->D2Enabled())
+  if (std::ranges::any_of(requests,
+                          [](const auto& r) { return r.session->D2Enabled(); }))
     exec.ClearDflashFeatures(false);
   std::vector<rocm::Executor::BatchItem> items;
   for (const auto& r : requests) {

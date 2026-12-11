@@ -273,8 +273,11 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
   put(Session::kSnapshotPayloadVersion);
   put(context);
   // (a DFlash2 session's components are the autoregressive ones and its
-  // drafter window)
-  put(mode != core::SessionMode::kSpeculative ? 0 : model_->HasMtp() ? 1 : 2);
+  // drafter window; with both drafters, the MTP ones and the window)
+  put(mode != core::SessionMode::kSpeculative ? 0
+      : !model_->HasMtp()                     ? 2
+      : model_->HasDflash2()                  ? 3
+                                              : 1);
   put(model_->executor_->max_speculative());
   put(model_->PrefillCapacity());
   put(model_->DecodeConcurrency());
@@ -407,10 +410,11 @@ ContinuationAdapter::PrefillCheckpointPositions(const cache::Slot& slot,
     throw std::invalid_argument("unsupported qwen4exp in-pass boundary");
   const auto& native = *state.session->session_;
   const auto& config = model_->config();
-  const auto draft =
-      mode_ == core::SessionMode::kSpeculative && model_->HasMtp()
-          ? boundary - 1
-          : 0;
+  // (a DFlash2 session beside MTP ones keeps no draft rows)
+  const auto draft = mode_ == core::SessionMode::kSpeculative &&
+                             model_->HasMtp() && native.mtp_enabled()
+                         ? boundary - 1
+                         : 0;
   return layout_.Positions(
       boundary, draft,
       boundary > config.indexer_top_k ? boundary / config.compress_ratio

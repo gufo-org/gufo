@@ -14,6 +14,7 @@
 #include <new>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -118,6 +119,21 @@ struct TextSubmission {
   std::optional<TpConstraintSource> constraint_source;
 #endif
 };
+
+/// A request's `speculative` choice must be one the runner offers: a server
+/// without per-request drafters keeps rejecting the field.
+[[maybe_unused]] void CheckRequestDrafter(const ChatRequest& request,
+                                          const TextModelRunner& runner) {
+  if (request.speculative.empty())
+    return;
+  const auto offered = runner.Descriptor().capabilities.request_drafters;
+  if (std::ranges::find(offered, request.speculative) == offered.end())
+    throw std::invalid_argument(
+        offered.empty() ? std::string("request field 'speculative' is not "
+                                      "supported by this model")
+                        : "this server does not offer speculative '" +
+                              request.speculative + "'");
+}
 
 }  // namespace
 
@@ -1263,6 +1279,7 @@ InferenceBackend::Result InferenceBackend::chat(
   if (state == nullptr) {
     return {};
   }
+  CheckRequestDrafter(request, state->scheduler->runner());
   return impl_->Chat(state, request, state->Admit(request.lora), max_tokens,
                      sampling_config, is_cancelled, on_token);
 }
@@ -1355,6 +1372,7 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
         request, max_tokens, sampling_config, is_cancelled, stream_output);
   }
 
+  CheckRequestDrafter(request, state->scheduler->runner());
   auto selection = state->Admit(request.lora);
   auto effective_sampling = sampling_config;
   std::optional<sampling::JsonConstraint::ToolFormat> tool_format;

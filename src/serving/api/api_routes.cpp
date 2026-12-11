@@ -386,6 +386,8 @@ struct CompatibilityAllowances {
   bool output_config{false};
   /// Messages tools and tool_choice; Responses uses response_controls.
   bool tools{false};
+  /// The `speculative` drafter choice, which the chat decoder reads.
+  bool speculative{false};
 };
 
 // The served name a validated request selected; responses echo it. A request
@@ -491,8 +493,9 @@ std::optional<HttpResponse> ReadCompatibilityOptions(
           std::size_t{std::numeric_limits<std::uint32_t>::max()}, max_tokens)) {
     return InvalidCompatibilityRequest(error->message);
   }
-  if (const auto error = ParseSamplingConfig(body, defaults.Resolve(thinking),
-                                             sampling_config)) {
+  if (const auto error =
+          ParseSamplingConfig(body, defaults.Resolve(thinking), sampling_config,
+                              allowances.speculative)) {
     return Err(400, "Bad Request", error->message.c_str(),
                "invalid_request_error", error->code.c_str());
   }
@@ -955,14 +958,15 @@ std::optional<HttpResponse> DecodeCompatibilityChat(
         if (api == ChatApi::kResponses)
           return ReadCompatibilityOptions(
               body, b, "max_output_tokens", max_tokens, sampling, thinking,
-              {.stream = true, .response_controls = true});
+              {.stream = true, .response_controls = true, .speculative = true});
         return ReadCompatibilityOptions(body, b, "max_tokens", max_tokens,
                                         sampling, thinking,
                                         {.stop_field = "stop_sequences",
                                          .stream = true,
                                          .thinking = true,
                                          .output_config = true,
-                                         .tools = true});
+                                         .tools = true,
+                                         .speculative = true});
       };
   if (auto error = DecodeChatRequest(api, req.body, environment, decoded))
     return error;

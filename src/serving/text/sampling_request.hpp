@@ -218,10 +218,31 @@ inline std::optional<SamplingRequestError> CheckNeutralLlamaSamplers(
 
 }  // namespace detail
 
+/// Reads the request's drafter choice (`"speculative": "mtp" | "dflash2"`,
+/// or null). Whether the loaded model offers it is the backend's check.
+inline std::optional<SamplingRequestError> ParseSpeculativeChoice(
+    const json::Value& body, std::string* output) {
+  output->clear();
+  const json::Value* value = body.find("speculative");
+  if (value == nullptr || value->is_null())
+    return std::nullopt;
+  if (!value->is_string() ||
+      (value->str() != "mtp" && value->str() != "dflash2")) {
+    return SamplingRequestError{
+        .message = "'speculative' must be \"mtp\" or \"dflash2\"",
+        .code = "invalid_speculative",
+    };
+  }
+  *output = value->str();
+  return std::nullopt;
+}
+
 /// Reads all shared sampling controls, using defaults for omitted fields.
+/// `allow_speculative`: the caller reads the `speculative` drafter choice
+/// itself (ParseSpeculativeChoice); other draft controls stay rejected.
 inline std::optional<SamplingRequestError> ParseSamplingConfig(
     const json::Value& body, const sampling::SamplingConfig& defaults,
-    sampling::SamplingConfig* output) {
+    sampling::SamplingConfig* output, bool allow_speculative = false) {
   if (output == nullptr) {
     return SamplingRequestError{
         .message = "sampling output must not be null",
@@ -238,7 +259,7 @@ inline std::optional<SamplingRequestError> ParseSamplingConfig(
       continue;
     const bool draft_control = field.starts_with("draft_") ||
                                field.ends_with("_draft") || field == "draft" ||
-                               field == "speculative";
+                               (field == "speculative" && !allow_speculative);
     if (draft_control || field == "samplers" || field == "logit_bias" ||
         ((field.starts_with("xtc_") || field.starts_with("dry_")) &&
          !detail::IsLlamaSamplerField(field))) {

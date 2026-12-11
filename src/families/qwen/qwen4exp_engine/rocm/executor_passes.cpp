@@ -311,12 +311,15 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   const bool graph = plan == nullptr && !prefill_phase && n <= kVecBatch &&
                      pool_grid <= graph_pool_grid &&
                      session.position_ >= session.VisionLayout().PrefixLength();
-  const std::uint64_t key = static_cast<std::uint64_t>(n) |
-                            (static_cast<std::uint64_t>(n_logits) << 16) |
-                            (static_cast<std::uint64_t>(speculative) << 32) |
-                            (static_cast<std::uint64_t>(sparse) << 33) |
-                            (std::uint64_t{logits != nullptr} << 34) |
-                            (std::uint64_t{chain} << 36);
+  const std::uint64_t key =
+      static_cast<std::uint64_t>(n) |
+      (static_cast<std::uint64_t>(n_logits) << 16) |
+      (static_cast<std::uint64_t>(speculative) << 32) |
+      (static_cast<std::uint64_t>(sparse) << 33) |
+      (std::uint64_t{logits != nullptr} << 34) | (std::uint64_t{chain} << 36) |
+      // A DFlash2 session beside MTP ones captures
+      // features and drops the target hidden rows.
+      (std::uint64_t{dual_drafters() && session.dflash_enabled_} << 37);
   // PLE first consumes the disk rows at its injection layer. Queue the
   // preceding layers before waiting, including on captured graph replay.
   // Both pieces use the same stream and arithmetic as the unsplit graph.
@@ -674,7 +677,8 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
     // A layer whose mixed read is a drafter feature keeps its F32 copy.
     const bool half_only =
         WideProjections(n) && n <= options_.max_batch && l.linear &&
-        !(options_.dflash2_mixed && DflashLayer(il)) &&
+        !(options_.dflash2_mixed && DflashLayer(il) &&
+          CapturesDflash(session)) &&
         DenseF16Route(l.ssm_in, n) && l.ssm_alpha_beta.type == GgmlType::kF16 &&
         l.ssm_alpha_beta.cols == l.ssm_in.cols && !HasMixerInputLora(l);
     mix_next_ = l.linear ? &l.ssm_in : &l.attn_qkv;
@@ -685,7 +689,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       return false;
     // The mixer settled the residual (a decode pass's last combine runs in
     // it) and wrote this layer's mixed read: the drafter's features.
-    if (dflash2())
+    if (CapturesDflash(session))
       CaptureDflash(il, s_.res, s_.mixed, n, prefill_phase, checkpoints);
     // The last target layer's query outputs have no later cache consumer.
     // Preserve all K/V/indexer rows and the final query's original tile.

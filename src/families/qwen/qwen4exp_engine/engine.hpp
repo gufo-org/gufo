@@ -438,6 +438,12 @@ public:
   /// their original weights. Returns whether this call invalidated the
   /// context.
   bool InstallLora(std::shared_ptr<const ext::TextLoraSelection> selection);
+  /// With both drafters loaded (MTP and DFlash2): drafts with DFlash2 when
+  /// `dflash2`, else MTP. A change resets the context, whose drafter state
+  /// belongs to the other drafter; callers switch only empty sessions (the
+  /// serving cache keys contexts by drafter). A no-op when unchanged.
+  [[nodiscard]] bool SetDraftSource(bool dflash2,
+                                    std::string* error_msg = nullptr);
 
   struct SpeculativeStats {
     std::uint64_t cycles{0};
@@ -674,9 +680,7 @@ private:
     // Whether the drafter guesses where a value ends depends on the request.
     d2_free_ = Dflash2ChainRatio{};
   }
-  [[nodiscard]] bool D2Enabled() const noexcept {
-    return d2_.memory != nullptr;
-  }
+  [[nodiscard]] bool D2Enabled() const noexcept;
   /// Writes the drafter context of the last pass's rows [offset, offset +
   /// keep) (a prompt pass: `prompt`), committed at positions from `pos0`.
   void D2Commit(bool prompt, std::size_t pos0, std::uint32_t keep,

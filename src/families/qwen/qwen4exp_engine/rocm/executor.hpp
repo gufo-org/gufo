@@ -133,6 +133,8 @@ public:
   Session& operator=(const Session&) = delete;
 
   [[nodiscard]] bool mtp_enabled() const noexcept { return mtp_enabled_; }
+  /// This speculative session drafts with the DFlash2 drafter.
+  [[nodiscard]] bool dflash_enabled() const noexcept { return dflash_enabled_; }
   [[nodiscard]] std::uint32_t position() const noexcept { return position_; }
   [[nodiscard]] std::uint32_t max_context() const noexcept {
     return max_context_;
@@ -238,6 +240,9 @@ private:
   qwen::vision::DeviceInput vision_input_;
   std::uint32_t max_context_{0};
   bool mtp_enabled_{false};
+  bool dflash_enabled_{false};
+  /// Created speculative: Executor::SetDraftSource may switch the drafter.
+  bool speculative_{false};
   std::uint32_t index_capacity_{0};  ///< power-of-two raw indexer ring rows
   std::uint32_t position_{0};
   /// Dynamic YaRN: the factor this session's cached keys are rotated with,
@@ -430,6 +435,22 @@ public:
   /// Whether speculative sessions are possible (MTP or DFlash2).
   [[nodiscard]] bool speculative() const noexcept {
     return has_mtp() || dflash2();
+  }
+  /// Both drafters are loaded: each speculative session drafts with one,
+  /// MTP unless SetDraftSource chose DFlash2.
+  [[nodiscard]] bool dual_drafters() const noexcept {
+    return has_mtp() && dflash2();
+  }
+  /// Switches a speculative session of a dual-drafter executor to `dflash`
+  /// (DFlash2) or MTP. Call only on an empty session (position 0): the
+  /// other drafter's state does not follow the context. Its decode graphs
+  /// are keyed on the choice.
+  bool SetDraftSource(Session& session, bool dflash,
+                      std::string* error_msg) const;
+  /// Whether a pass of `session` captures DFlash2 features: with DFlash2
+  /// alone every pass does; beside MTP only its DFlash2 sessions' passes.
+  [[nodiscard]] bool CapturesDflash(const Session& session) const noexcept {
+    return dflash2() && (!has_mtp() || session.dflash_enabled_);
   }
   /// The last prompt pass's (`prompt`; empty after ClearDflashFeatures
   /// until one captures them) or other pass's features. Other passes replay

@@ -472,6 +472,9 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   if (speculative_config.backend == TextSpeculativeBackend::kMtp) {
     speculative_config.draft_model_path = DefaultMtpModelPathForFile(
         "mtp", config.model, speculative_config.draft_model_path);
+    // `--speculative mtp --dflash-model PATH`: MTP by default, DFlash2 for
+    // requests that choose it (runners that offer per-request drafters).
+    speculative_config.request_dflash_model_path = config.dflash_model_path;
   }
   if (const auto tp_error =
           CheckTpOptions(config, context.server().host, context.server().port);
@@ -694,7 +697,11 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
       "model=" + backend->model_id() +
           " sessions=" + std::to_string(context.server().session_count) +
           " context_tokens=" + std::to_string(backend->max_context()) +
-          " speculative=" + speculation + " draft_limit=" +
+          " speculative=" + speculation +
+          (loaded_speculative.request_dflash_model_path.empty()
+               ? std::string()
+               : std::string(" request_drafters=mtp,dflash2")) +
+          " draft_limit=" +
           std::to_string(loaded_speculative.max_draft_tokens) +
           (loaded_speculative.draft_policy.empty()
                ? std::string()

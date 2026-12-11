@@ -28,6 +28,7 @@ std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
 
 std::vector<std::uint8_t> Qwen4expProcessIdentity(
     const void* model, std::uint32_t max_context, bool use_mtp,
-    std::uint32_t max_draft_tokens, std::uint32_t decode_concurrency);
+    std::uint32_t max_draft_tokens, std::uint32_t decode_concurrency,
+    bool request_dflash2 = false);
 
 }  // namespace gufo::models::qwen4exp

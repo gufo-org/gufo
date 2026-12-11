@@ -78,7 +78,8 @@ std::vector<std::uint8_t> Qwen4expCompatibilityIdentity(
 
 std::vector<std::uint8_t> Qwen4expProcessIdentity(
     const void* model, std::uint32_t max_context, bool use_mtp,
-    std::uint32_t max_draft_tokens, std::uint32_t decode_concurrency) {
+    std::uint32_t max_draft_tokens, std::uint32_t decode_concurrency,
+    bool request_dflash2) {
   std::ostringstream identity;
   identity << "schema=gufo-process-text-continuation-v1\n"
            << "model_instance=" << model << '\n'
@@ -86,6 +87,10 @@ std::vector<std::uint8_t> Qwen4expProcessIdentity(
            << "mtp=" << use_mtp << '\n'
            << "draft_max_tokens=" << max_draft_tokens << '\n'
            << "draft_cost_concurrency=" << decode_concurrency << '\n';
+  // Sessions also draft with DFlash2 when a request chooses it; its window
+  // is a component of every state.
+  if (request_dflash2)
+    identity << "request_draft_backend=qfn-dflash2-v1\n";
   const auto canonical = identity.str();
   return {canonical.begin(), canonical.end()};
 }

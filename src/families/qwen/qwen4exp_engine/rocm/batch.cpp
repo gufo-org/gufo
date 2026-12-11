@@ -1610,7 +1610,9 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       mix_next_ = nullptr;
       if (!attn_mixed)
         return false;
-      if (dflash2())
+      if (std::ranges::any_of(items, [&](const BatchItem& item) {
+            return CapturesDflash(*item.session);
+          }))
         CaptureDflash(il, base.res, base.mixed, rows, false, {});
       if (l.linear) {
         if ((!l.ssm_in.empty()

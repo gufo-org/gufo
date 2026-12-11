@@ -22,7 +22,7 @@ constexpr std::uint32_t kResizeFactor =
 std::vector<std::uint8_t> EncodeQwenImageContext(
     const ext::TextPromptContext& context) {
   const auto* image = dynamic_cast<const QwenImageContext*>(&context);
-  if (image == nullptr || image->prompt == nullptr)
+  if (image == nullptr || image->prompt == nullptr || image->dflash2)
     throw std::invalid_argument("invalid Qwen prompt context");
   const auto& prompt = *image->prompt;
   std::vector<std::uint8_t> out;

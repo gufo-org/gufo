@@ -153,7 +153,7 @@ TextPreparedPrompt PrepareQwenPrompt(
     const ChatRequest& request, const tokenization::QwenTokenizer& tokenizer,
     const std::shared_ptr<models::qwen::vision::Encoder>& encoder,
     std::uint32_t max_context, tokenization::QwenChatDialect dialect,
-    models::qwen::vision::ImageCache& image_cache) {
+    models::qwen::vision::ImageCache& image_cache, bool dflash2 = false) {
   const bool has_images = std::ranges::any_of(
       request.messages, [](const auto& m) { return !m.images.empty(); });
   const auto options = QwenChatOptions(request, max_context, dialect);
@@ -168,24 +168,30 @@ TextPreparedPrompt PrepareQwenPrompt(
           max_context, request.cache_prompt ? &image_cache : nullptr));
   const auto cache_prefix = prompt->stable_prefix_tokens;
   const auto shared_prefix = prompt->shared_prefix_tokens;
-  if (prompt->images.empty())
-    return {std::move(prompt->tokens), {}, cache_prefix, shared_prefix};
+  if (prompt->images.empty()) {
+    if (!dflash2)
+      return {std::move(prompt->tokens), {}, cache_prefix, shared_prefix};
+    return {std::move(prompt->tokens),
+            std::make_shared<QwenImageContext>(nullptr, true), cache_prefix,
+            shared_prefix};
+  }
   if (!encoder)
     throw std::invalid_argument(
         "image input requires a matching --mmproj BF16 sidecar");
   auto tokens = prompt->tokens;
-  return {std::move(tokens), std::make_shared<QwenImageContext>(prompt),
-          cache_prefix, shared_prefix};
+  return {std::move(tokens),
+          std::make_shared<QwenImageContext>(prompt, dflash2), cache_prefix,
+          shared_prefix};
 }
 
-std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
+const QwenImageContext* QwenContext(
     const std::shared_ptr<const TextPromptContext>& context) {
   if (!context)
-    return {};
-  const auto* image = dynamic_cast<const QwenImageContext*>(context.get());
-  if (!image)
+    return nullptr;
+  const auto* qwen = dynamic_cast<const QwenImageContext*>(context.get());
+  if (!qwen)
     throw std::invalid_argument("invalid Qwen prompt context");
-  return image->prompt;
+  return qwen;
 }
 
 class Qwen4expTextRunnerState final : public TextRunnerState {
@@ -294,6 +300,7 @@ public:
         dialect_(model_->traits().chat_dialect()),
         use_mtp_(use_mtp),
         speculative_(use_mtp || model_->HasDflash2()),
+        dual_(use_mtp && model_->HasMtp() && model_->HasDflash2()),
         max_draft_tokens_(max_draft_tokens) {
     // The typed in-process API owns an immutable loaded model but need not
     // supply file fingerprints when disk caching is disabled. Its model
@@ -309,10 +316,17 @@ public:
           models::qwen4exp::RopePositionPolicy(model_->config().rope_scaling),
           artifact_scheme, draft_scheme,
           dflash2 ? mtp_fingerprint : std::string{}, draft_scheme);
+      if (dual_) {
+        // Every state also holds the DFlash2 window (per-request drafters).
+        constexpr std::string_view kDual =
+            "request_draft_backend=qfn-dflash2-v1\n";
+        component_identity_.insert(component_identity_.end(), kDual.begin(),
+                                   kDual.end());
+      }
     } else {
       component_identity_ = Qwen4expProcessIdentity(
           model_.get(), max_context_, use_mtp_, max_draft_tokens_,
-          model_->DecodeConcurrency());
+          model_->DecodeConcurrency(), dual_);
     }
   }
 
@@ -382,6 +396,9 @@ public:
                     std::max<std::size_t>(1, model_->config().compress_ratio),
                 .max_in_pass_checkpoints = rocm::kMaxPassCheckpoints,
                 .constrained_multi_token_decode = !speculative_,
+                .request_drafters =
+                    dual_ ? std::vector<std::string>{"mtp", "dflash2"}
+                          : std::vector<std::string>{},
             },
         .sampling_defaults = model_->traits().SamplingDefaults(),
         .scheduling =
@@ -497,9 +514,12 @@ public:
 
   [[nodiscard]] std::optional<TextPreparedPrompt> PreparePrompt(
       const ChatRequest& request) const override {
+    if (!request.speculative.empty() && !dual_)
+      throw std::invalid_argument(
+          "request field 'speculative' needs a server with both drafters");
     return PrepareQwenPrompt(request, model_->tokenizer(),
                              model_->VisionEncoder(), max_context_, dialect_,
-                             image_cache_);
+                             image_cache_, request.speculative == "dflash2");
   }
 
   [[nodiscard]] std::optional<std::size_t> CountPromptTokens(
@@ -517,7 +537,17 @@ public:
   void SetPromptContext(
       TextRunnerState& state,
       std::shared_ptr<const TextPromptContext> context) const override {
-    RequireQwen4expState(state).session().ConfigureVision(QwenPrompt(context));
+    const auto* qwen = QwenContext(context);
+    auto& session = RequireQwen4expState(state).session();
+    if (dual_) {
+      std::string error;
+      if (!session.SetDraftSource(qwen != nullptr && qwen->dflash2, &error))
+        throw std::runtime_error(Named(*model_, "drafter choice failed: ") +
+                                 error);
+    }
+    session.ConfigureVision(
+        qwen ? qwen->prompt
+             : std::shared_ptr<const models::qwen::vision::Prompt>{});
   }
 
   [[nodiscard]] ext::InitialOutputState InitialOutputState(
@@ -1076,6 +1106,8 @@ private:
   bool use_mtp_;
   /// MTP or DFlash2 sessions (speculative decoding).
   bool speculative_;
+  /// Both drafters: MTP, or DFlash2 for requests that choose it.
+  bool dual_;
   std::uint32_t max_draft_tokens_;
   cache::Identity component_identity_;
   /// The model files of a TP2 rank, for the pair's handshake.
@@ -1152,14 +1184,25 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           " MTP decoding requires --mtp-model or a GGUF with its MTP block";
     return nullptr;
   }
+  // `--speculative mtp --dflash-model PATH`: DFlash2 beside MTP, for the
+  // requests that choose it.
+  const std::string& request_dflash =
+      use_mtp ? options.speculative.request_dflash_model_path : std::string{};
+  if (!request_dflash.empty() && !options.disk_cache.directory.empty()) {
+    if (error)
+      *error = name +
+               " per-request DFlash2 (--speculative mtp --dflash-model) does "
+               "not support the disk cache";
+    return nullptr;
+  }
   std::string load_error;
   auto model = Model::Load(
       options.model_path,
       ModelOptions{
           .max_context = max_context,
           .mtp_model_path = use_mtp ? mtp_path : std::string{},
-          .dflash_model_path =
-              use_dflash ? options.speculative.draft_model_path : std::string{},
+          .dflash_model_path = use_dflash ? options.speculative.draft_model_path
+                                          : request_dflash,
           .vision_model_path = options.vision_model_path,
           .decode_concurrency =
               DecodeConcurrencyForSessions(options.session_count),
