@@ -1187,15 +1187,24 @@ struct Store::Impl {
     }
   }
 
+  struct ShrinkTiming {
+    double sync_ms = 0;
+    double copy_ms = 0;
+    double unmap_ms = 0;
+    uint32_t moved = 0;
+    uint32_t chunks_dropped = 0;
+  };
+
   /* Frees the newest chunks until the cache fits `limit`, keeping the
    * highest keep values of each size class: survivors in the freed chunks
    * move into the kept slots of the lowest, which are evicted.
    * No prepare or prefetch may be running (Fit, or Release). A survivor
    * whose copy fails is evicted instead, so the cache stays consistent and
    * fits `limit` even then; false reports the failure. */
-  bool shrink_to(uint64_t limit) {
+  bool shrink_to(uint64_t limit, ShrinkTiming* timing = nullptr) {
     if (stats.cache_bytes <= limit || chunks.empty())
       return true;
+    const auto t0 = std::chrono::steady_clock::now();
     size_t drop = chunks.size();
     uint64_t freed = 0;
     while (drop > 0 && stats.cache_bytes - freed > limit) {
@@ -1210,6 +1219,17 @@ struct Store::Impl {
       (void)hipGetLastError();
       return false;
     }
+    const auto t1 = std::chrono::steady_clock::now();
+    struct PendingMove {
+      uint32_t to;
+      uint32_t layer;
+      uint32_t expert;
+    };
+    std::vector<PendingMove> pending;
+    /* The device is idle after the synchronize above: the moves queue on
+     * the legacy stream without waiting on each other, and one synchronize
+     * below completes them all. */
+    const hipStream_t copy_stream = nullptr;
     bool copied = true;
     for (uint32_t c = 0; c < class_bytes.size(); ++c) {
       // Occupied slots of this class, kept region and freed region.
@@ -1254,23 +1274,47 @@ struct Store::Impl {
         if (!keep[i] || next >= open.size()) {
           moved.slot = kNoSlot;
         } else if (Slot& to = slots[open[next]];
-                   hipMemcpy(to.data, from.data, class_bytes[c],
-                             hipMemcpyDeviceToDevice) != hipSuccess) {
+                   hipMemcpyAsync(to.data, from.data, class_bytes[c],
+                                  hipMemcpyDeviceToDevice,
+                                  copy_stream) != hipSuccess) {
           // `to` stays open and rejoins the free list below.
           (void)hipGetLastError();
           copied = false;
           moved.slot = kNoSlot;
         } else {
-          ++next;
+          const uint32_t to_idx = open[next++];
           to.layer = from.layer;
           to.expert = from.expert;
-          moved.slot = static_cast<uint32_t>(&to - slots.data());
+          moved.slot = to_idx;
+          pending.push_back({to_idx, to.layer, to.expert});
         }
         from.layer = from.expert = kNoSlot;
       }
     }
+    if (!pending.empty() && hipStreamSynchronize(copy_stream) != hipSuccess) {
+      (void)hipGetLastError();
+      copied = false;
+      for (const PendingMove& m : pending) {
+        entry(m.layer, m.expert).slot = kNoSlot;
+        slots[m.to].layer = slots[m.to].expert = kNoSlot;
+      }
+      pending.clear();
+    }
+    const auto t2 = std::chrono::steady_clock::now();
+    const uint32_t dropped = static_cast<uint32_t>(chunks.size() - drop);
     while (chunks.size() > drop)
       free_last_chunk();
+    const auto t3 = std::chrono::steady_clock::now();
+    if (timing != nullptr) {
+      timing->sync_ms =
+          std::chrono::duration<double, std::milli>(t1 - t0).count();
+      timing->copy_ms =
+          std::chrono::duration<double, std::milli>(t2 - t1).count();
+      timing->unmap_ms =
+          std::chrono::duration<double, std::milli>(t3 - t2).count();
+      timing->moved = static_cast<uint32_t>(pending.size());
+      timing->chunks_dropped = dropped;
+    }
     pages_refused = false;
     chunk_first.resize(drop);
     slots.resize(cut);
@@ -2586,7 +2630,8 @@ uint64_t Store::Release(uint64_t bytes) {
   store->readers->Cancel();
   const uint64_t before = store->stats.cache_bytes;
   // Consistent even when a move failed: the cache then holds less.
-  (void)store->shrink_to(before > bytes ? before - bytes : 0);
+  Impl::ShrinkTiming timing{};
+  (void)store->shrink_to(before > bytes ? before - bytes : 0, &timing);
   const uint64_t freed =
       before - store->stats.cache_bytes + store->free_emergency_rows();
   const uint64_t limit = store->cache_limit;
@@ -2595,6 +2640,14 @@ uint64_t Store::Release(uint64_t bytes) {
   // The trace's replay restarts from the cache as Release left it.
   if (freed || store->cache_limit != limit)
     store->trace_started = false;
+  if (freed) {
+    gufo::server::Logger::LogFormatted(
+        gufo::server::LogLevel::kInfo, store->policy.log_tag.c_str(),
+        "expert cache release: freed %.2f GiB (%u chunks, %u moved) "
+        "sync=%.1fms copy=%.1fms unmap=%.1fms",
+        static_cast<double>(freed) / kGiB, timing.chunks_dropped, timing.moved,
+        timing.sync_ms, timing.copy_ms, timing.unmap_ms);
+  }
   return freed;
 }
 
