@@ -261,7 +261,7 @@ def build_probes(runner, helps):
         probes += [prefix + [option, value] + SENTINELS
                    for value in LIST_CORPUS]
     for name in ("prompt", "chat", "bench", "serve-llm"):
-        probes.append(PARSERS[name] + ["--lora-init-without-apply", "-h"] + SENTINELS)
+        probes.append(PARSERS[name] + ["--lora", "a.gguf", "-h"] + SENTINELS)
     return probes
 
 

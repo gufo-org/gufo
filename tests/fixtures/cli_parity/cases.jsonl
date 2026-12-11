@@ -933,7 +933,7 @@
 {"argv": ["bench", "--n-gen", "1,", "--zz-parity-a", "--zz-parity-b"], "exit": 2, "stderr": "error: Invalid token counts for --n-gen\n\nUsage: gufo bench [OPTIONS]\n\nFor more information, try '--help'.\n", "stdout": ""}
 {"argv": ["bench", "--n-gen", ",1", "--zz-parity-a", "--zz-parity-b"], "exit": 2, "stderr": "error: Invalid token counts for --n-gen\n\nUsage: gufo bench [OPTIONS]\n\nFor more information, try '--help'.\n", "stdout": ""}
 {"argv": ["bench", "--n-gen", "1,,2", "--zz-parity-a", "--zz-parity-b"], "exit": 2, "stderr": "error: Invalid token counts for --n-gen\n\nUsage: gufo bench [OPTIONS]\n\nFor more information, try '--help'.\n", "stdout": ""}
-{"argv": ["prompt", "--lora-init-without-apply", "-h", "--zz-parity-a", "--zz-parity-b"], "exit": 2, "stderr": "Error: text adapter options require --model\n", "stdout": "@help:prompt"}
-{"argv": ["chat", "--lora-init-without-apply", "-h", "--zz-parity-a", "--zz-parity-b"], "exit": 2, "stderr": "Error: text adapter options require --model\n", "stdout": "@help:chat"}
-{"argv": ["bench", "--lora-init-without-apply", "-h", "--zz-parity-a", "--zz-parity-b"], "exit": 0, "stderr": "", "stdout": "@help:bench"}
-{"argv": ["serve", "llm", "--lora-init-without-apply", "-h", "--zz-parity-a", "--zz-parity-b"], "exit": 0, "stderr": "", "stdout": "@help:serve-llm"}
+{"argv": ["prompt", "--lora", "a.gguf", "-h", "--zz-parity-a", "--zz-parity-b"], "exit": 2, "stderr": "Error: text adapter options require --model\n", "stdout": "@help:prompt"}
+{"argv": ["chat", "--lora", "a.gguf", "-h", "--zz-parity-a", "--zz-parity-b"], "exit": 2, "stderr": "Error: text adapter options require --model\n", "stdout": "@help:chat"}
+{"argv": ["bench", "--lora", "a.gguf", "-h", "--zz-parity-a", "--zz-parity-b"], "exit": 0, "stderr": "", "stdout": "@help:bench"}
+{"argv": ["serve", "llm", "--lora", "a.gguf", "-h", "--zz-parity-a", "--zz-parity-b"], "exit": 0, "stderr": "", "stdout": "@help:serve-llm"}
