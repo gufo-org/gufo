@@ -950,6 +950,10 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
             base.gate_e, base.ids, base.down_e, c.hidden_size, c.expert_ff,
             rows * c.num_experts_used, c.num_experts, 1, stream_) != 0)
       return Fail(error, "batched routed vector projection failed");
+    if (const auto site = LoraAt(l, kLoraRoutedDown))
+      pass_lora_->AddIndexed(*site, base.gate_e, base.down_e,
+                             rows * c.num_experts_used,
+                             {base.ids, nullptr, nullptr}, stream_);
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,
                 c.num_experts_used, c.hidden_size, stream_);

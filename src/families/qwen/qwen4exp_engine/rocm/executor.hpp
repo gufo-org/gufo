@@ -543,7 +543,12 @@ public:
 
   /// Request adapter sites: each trunk layer's `slot` projections take site
   /// LoraSite(layer, slot) of a session's plan.
-  enum LoraSlot : std::uint32_t { kLoraMixerOut, kLoraSharedDown, kLoraSlots };
+  enum LoraSlot : std::uint32_t {
+    kLoraMixerOut,
+    kLoraSharedDown,
+    kLoraRoutedDown,
+    kLoraSlots
+  };
   [[nodiscard]] static constexpr std::uint32_t LoraSite(
       std::uint32_t layer, LoraSlot slot) noexcept {
     return layer * kLoraSlots + slot;

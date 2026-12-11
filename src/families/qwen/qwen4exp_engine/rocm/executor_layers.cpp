@@ -1867,6 +1867,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                         : " (layer " + std::to_string(index) + ")";
     return false;
   }
+  // An adapted down projection updates each unweighted (token, slot) row;
+  // the epilogue weights it with the base row.
+  const auto lora = LoraAt(l, kLoraRoutedDown);
   // Tiled batches take the WMMA route: assignments compacted by expert
   // into 16-row padded buckets, token rows narrowed to F16 once, then the
   // F16 matrix-core GEMM per (expert, row tile).
@@ -1941,6 +1944,10 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       AssignError(error_msg, "routed F16 down GEMM failed");
       return false;
     }
+    // Both GEMMs scattered their rows to (token, slot) order.
+    if (lora)
+      pass_lora_->AddIndexedFp16(*lora, up_half, s_.down_e, slots,
+                                 {s_.ids, nullptr, nullptr}, stream_);
   } else if (const void* ready = ReadyQ8(x, n_tokens, c.hidden_size);
              n_tokens == 1 && ready != nullptr && FusedDownInput(l)) {
     // One token: the gated launch also quantizes the down input.
@@ -1955,6 +1962,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       AssignError(error_msg, "routed expert vector projections failed");
       return false;
     }
+    if (lora)
+      pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
+                             {s_.ids, nullptr, nullptr}, stream_);
   } else {
     if (!GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
                       n_tokens, used, error_msg)) {
@@ -1965,6 +1975,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                  n_tokens, error_msg)) {
       return false;
     }
+    if (lora)
+      pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
+                             {s_.ids, nullptr, nullptr}, stream_);
   }
   // The epilogue reads the shared expert's output.
   if (!JoinSide(error_msg))
