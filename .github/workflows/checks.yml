@@ -82,13 +82,13 @@ jobs:
             extra-sandbox-paths = /tmp/gufo-ccache /tmp/gufo-rust-cache
 
       # Pull on every run; push only from main so pull requests do not fill
-      # the cache. Fork pull requests receive no token and only pull.
+      # the cache. Only main receives the token; other refs only pull.
       - name: Enable Cachix
         uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
         with:
           name: gufo
-          authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-          skipPush: ${{ github.event_name == 'pull_request' }}
+          authToken: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && secrets.CACHIX_AUTH_TOKEN || '' }}
+          skipPush: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' }}
           pushFilter: '(-source$|\.tar\.gz$)'
 
       - name: Enable Magic Nix Cache
