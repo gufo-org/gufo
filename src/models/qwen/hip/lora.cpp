@@ -1,6 +1,9 @@
 #include "src/models/qwen/hip/lora.hpp"
 
 #include <gufo/ext/experimental/text_lora.hpp>
+#include <stdexcept>
+#include <string>
+#include <string_view>
 
 #include "src/models/qwen/hip/executor.hpp"
 
@@ -54,10 +57,22 @@ ext::TextLoraRegistration RegisterQwenLora(const QwenGpuModel& model,
   const auto sites = Sites(model, path);
   static constexpr std::string_view unsupported[] = {
       "prism.hadamard.version", "prism.hadamard.gdn_v_grouped"};
-  return RegisterDeviceLora(
-      model.LoraModel(), path,
-      model.Reader().GetMetadataString("general.architecture").value_or(""),
-      sites, unsupported);
+  try {
+    return RegisterDeviceLora(
+        model.LoraModel(), path,
+        model.Reader().GetMetadataString("general.architecture").value_or(""),
+        sites, unsupported);
+  } catch (const std::invalid_argument& e) {
+    // Most published adapters also target the input projections; name what
+    // this model accepts instead of only the first unmatched tensor.
+    if (std::string_view(e.what()).find("has no declared site") ==
+        std::string_view::npos)
+      throw;
+    throw std::invalid_argument(
+        std::string(e.what()) +
+        " (this model accepts factors only for attn_output, ssm_out and "
+        "ffn_down)");
+  }
 }
 
 bool QwenGpuExecutor::InstallLora(
