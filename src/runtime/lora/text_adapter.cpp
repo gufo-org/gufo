@@ -75,6 +75,18 @@ std::vector<float> Factor(const core::GgufTensorInfo& info) {
 }
 }  // namespace
 
+float TextLoraMultiplier(float scale, float alpha, std::uint32_t rank) {
+  // The float product is exact in double. Check the range after division.
+  const double exact = alpha == 0 ? scale : double(scale) * alpha / rank;
+  if (!(std::abs(exact) <= std::numeric_limits<float>::max()))
+    throw std::invalid_argument("effective multiplier exceeds float32 range");
+  const auto multiplier = static_cast<float>(exact);
+  if (multiplier == 0)
+    throw std::invalid_argument(
+        "effective multiplier rounds to zero in float32");
+  return multiplier;
+}
+
 TextAdapter ReadTextAdapter(
     const std::filesystem::path& path, std::string_view architecture,
     std::span<const TextSite> sites, std::size_t staging_budget,

@@ -2,9 +2,9 @@
 
 #include <bit>
 #include <cmath>
-#include <limits>
 
 #include "src/platform/crypto/sha256.hpp"
+#include "src/runtime/lora/text_adapter.hpp"
 
 namespace gufo::server {
 namespace {
@@ -76,19 +76,14 @@ LoraSnapshot TextLoraRegistry::Resolve(
     if (!terms)
       terms = std::make_shared<ext::TextLoraSelection>();
     auto& term = terms->emplace_back(ext::TextLoraTerm{reg.handle, scale, {}});
-    for (auto rank : reg.ranks) {
-      // Only the final multiplier must fit float32: the product is exact in
-      // double, and a nonzero result must not round to zero.
-      const double exact =
-          reg.alpha == 0 ? scale : double(scale) * reg.alpha / rank;
-      const bool overflow =
-          !(std::abs(exact) <= std::numeric_limits<float>::max());
-      if (overflow || static_cast<float>(exact) == 0)
-        throw std::invalid_argument(
-            "lora entry " + std::to_string(ordered[id]) + " (id " +
-            std::to_string(id) + "): effective multiplier " +
-            (overflow ? "exceeds float32 range" : "rounds to zero in float32"));
-      term.multipliers.push_back(static_cast<float>(exact));
+    try {
+      for (auto rank : reg.ranks)
+        term.multipliers.push_back(
+            lora::TextLoraMultiplier(scale, reg.alpha, rank));
+    } catch (const std::invalid_argument& e) {
+      throw std::invalid_argument("lora entry " + std::to_string(ordered[id]) +
+                                  " (id " + std::to_string(id) +
+                                  "): " + e.what());
     }
     snapshot->scales.push_back({id, scale});
     snapshot->identity.insert(snapshot->identity.end(), reg.fingerprint.begin(),
