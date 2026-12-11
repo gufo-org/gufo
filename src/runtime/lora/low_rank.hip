@@ -105,15 +105,19 @@ __global__ __launch_bounds__(kThreads) void LowRankAddKernel(
   }
 }
 
+// The kernel's shared reduction holds kLowRankMaxRank partial sums and
+// reads `x` and `a` in groups of four.
+void CheckShape(std::uint32_t in, std::uint32_t rank) {
+  if (rank == 0 || rank > kLowRankMaxRank || in % 4 != 0)
+    throw std::invalid_argument(
+        "LaunchLowRankAdd requires 1 <= rank <= 64 and inputs a multiple of 4");
+}
+
 template<typename Input>
 void Launch(const Input* x, const float* a, const float* b, float multiplier,
             float* y, std::uint32_t rows, std::uint32_t in, std::uint32_t out,
             std::uint32_t rank, hipStream_t stream) {
-  // The kernel's shared reduction holds kLowRankMaxRank partial sums and
-  // reads `x` and `a` in groups of four.
-  if (rank == 0 || rank > kLowRankMaxRank || in % 4 != 0)
-    throw std::invalid_argument(
-        "LaunchLowRankAdd requires 1 <= rank <= 64 and inputs a multiple of 4");
+  CheckShape(in, rank);
   if (rows == 0) {
     return;
   }
@@ -164,6 +168,7 @@ void LaunchIndexedLowRankAdd(const float* x, const float* a, const float* b,
                              std::uint32_t in, std::uint32_t out,
                              std::uint32_t rank, LowRankRoutes routes,
                              hipStream_t stream) {
+  CheckShape(in, rank);
   if (rows)
     LowRankAddKernel<float, true>
         <<<rows, kThreads, 0, stream>>>(static_cast<const float*>(x), a, b,
@@ -174,6 +179,7 @@ void LaunchIndexedLowRankAddFp16(const void* x, const float* a, const float* b,
                                  std::uint32_t in, std::uint32_t out,
                                  std::uint32_t rank, LowRankRoutes routes,
                                  hipStream_t stream) {
+  CheckShape(in, rank);
   if (rows)
     LowRankAddKernel<__half, true, __half><<<rows, kThreads, 0, stream>>>(
         static_cast<const __half*>(x), a, b, multiplier,
