@@ -1265,16 +1265,22 @@ public:
       }
       return;
     }
+    // Every lane advanced in the engine: commit or invalidate all of them
+    // before a lane without a failure slot rethrows.
+    std::exception_ptr unreported;
     for (std::size_t i = 0; i < advances.size(); ++i) {
       if (MayHaveAdapters && failures[i]) {
         states[i]->Invalidate();
-        if (!advances[i].failure)
-          std::rethrow_exception(failures[i]);
-        *advances[i].failure = failures[i];
+        if (advances[i].failure)
+          *advances[i].failure = failures[i];
+        else if (!unreported)
+          unreported = failures[i];
       } else {
         CommitToken(*states[i], advances[i].token);
       }
     }
+    if (unreported)
+      std::rethrow_exception(unreported);
   }
   /// Runs f(0 .. n - 1), of which `sampled` make a host sampler pass over
   /// the vocabulary. Up to kSerialRows of those run one after another on this
