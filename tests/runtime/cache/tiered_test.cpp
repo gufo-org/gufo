@@ -1123,6 +1123,35 @@ void CatalogRecoveryAdmitsBucketGrowth() {
   // 17 records, their buckets, and the growth of the shared buckets.
   assert(completed && failures > 17);
 }
+// The allowance pass counts the growth of full shared buckets in what a
+// publication adds. The third nested checkpoint doubles its shared buckets
+// from two slots to four; an allowance one byte short of the result fits
+// everything else that publication adds, so only that growth starts the pass.
+void CatalogAllowanceCountsBucketGrowth() {
+  std::vector<std::shared_ptr<const Checkpoint>> history;
+  TieredFixture unbounded;
+  (void)PublishNested(unbounded, history, 2);
+  const auto before = unbounded.catalog.MetadataBytes();
+  (void)PublishNested(unbounded, history, 1);
+  const auto after = unbounded.catalog.MetadataBytes();
+  assert(after > before);
+  TieredFixture f;
+  for (unsigned n = 0; n < 2; ++n) {
+    f.Append(8, 4);
+    history.push_back(f.Capture());
+    (void)f.Publish(*history.back(), false);
+  }
+  PrefixIndex index{f.ledger};
+  DiskCatalog catalog(f.ledger, f.disk, index, UINT64_MAX, after - 1);
+  assert(catalog.Size() == 2 && catalog.MetadataBytes() == before);
+  f.Append(8, 4);
+  history.push_back(f.Capture());
+  (void)f.Publish(*history.back(), false);
+  std::size_t retired{};
+  catalog.Track(history.back()->Id(), [&](const DiskEviction&) { ++retired; });
+  assert(retired > 0 && catalog.Find(history.back()->Id()));
+  assert(catalog.MetadataBytes() <= catalog.MetadataAllowance());
+}
 // Publishes a checkpoint that holds only its token list and one private file
 // of its own, TieredFile(3, id), so metadata dominates the way a long
 // conversation's does (#1329).
@@ -2658,6 +2687,7 @@ int main(int argc, char** argv) {
   CatalogSharedReferenceAllocationFailures();
   CatalogBucketChargeFollowsCapacity();
   CatalogRecoveryAdmitsBucketGrowth();
+  CatalogAllowanceCountsBucketGrowth();
   DiskMetadataAllowanceRule();
   CatalogMetadataTracksAdmissionAndRetirement();
   MetadataAllowanceEvictsInsteadOfFillingTheLedger();
