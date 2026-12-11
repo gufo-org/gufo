@@ -141,11 +141,11 @@ bool DevicePagesAvailable(int device) {
   return mem::HeapCoversHost(heap_total, host ? host->total_bytes : 0);
 }
 
-/* Unmaps and releases `count` pages mapped from `at`. */
-void UnmapPages(uint8_t* at, const hipMemGenericAllocationHandle_t* pages,
-                size_t count) {
-  if (count)
-    (void)hipMemUnmap(at, count * kPageBytes);
+/* Unmaps `mapped_bytes` from `at` and releases `count` page handles. */
+void UnmapPages(uint8_t* at, uint64_t mapped_bytes,
+                const hipMemGenericAllocationHandle_t* pages, size_t count) {
+  if (mapped_bytes)
+    (void)hipMemUnmap(at, mapped_bytes);
   for (size_t i = 0; i < count; ++i)
     (void)hipMemRelease(pages[i]);
   (void)hipGetLastError();
@@ -183,22 +183,34 @@ MapResult MapClassPages(int device, ClassRange& range, uint64_t bytes,
     return MapResult::kUnsettled;
   uint8_t* const at = range.base + range.mapped;
   std::vector<hipMemGenericAllocationHandle_t> pages;
-  for (uint64_t offset = 0; offset < bytes; offset += kPageBytes) {
+  uint64_t offset = 0;
+  uint64_t step = bytes;
+  while (offset < bytes) {
+    const uint64_t want = std::min(step, bytes - offset);
     hipMemGenericAllocationHandle_t page{};
-    if (hipMemCreate(&page, kPageBytes, &prop, 0) != hipSuccess)
-      break;
-    if (hipMemMap(at + offset, kPageBytes, 0, page, 0) != hipSuccess) {
+    if (hipMemCreate(&page, want, &prop, 0) != hipSuccess) {
+      (void)hipGetLastError();
+      if (want <= kPageBytes)
+        break;
+      step = std::max(kPageBytes, (want / 2) / kPageBytes * kPageBytes);
+      continue;
+    }
+    if (hipMemMap(at + offset, want, 0, page, 0) != hipSuccess) {
       (void)hipMemRelease(page);
-      break;
+      (void)hipGetLastError();
+      if (want <= kPageBytes)
+        break;
+      step = std::max(kPageBytes, (want / 2) / kPageBytes * kPageBytes);
+      continue;
     }
     pages.push_back(page);
+    offset += want;
   }
   hipMemAccessDesc access{};
   access.location = prop.location;
   access.flags = hipMemAccessFlagsProtReadWrite;
-  if (pages.size() * kPageBytes != bytes ||
-      hipMemSetAccess(at, bytes, &access, 1) != hipSuccess) {
-    UnmapPages(at, pages.data(), pages.size());
+  if (offset != bytes || hipMemSetAccess(at, bytes, &access, 1) != hipSuccess) {
+    UnmapPages(at, offset, pages.data(), pages.size());
     return MapResult::kRefused;
   }
   chunk.base = at;
@@ -969,7 +981,8 @@ struct Store::Impl {
       (void)hipGetLastError();
     } else {
       ClassRange& range = ranges[chunk.size_class];
-      UnmapPages(chunk.base, chunk.pages.data(), chunk.pages.size());
+      UnmapPages(chunk.base, chunk.bytes, chunk.pages.data(),
+                 chunk.pages.size());
       // After the unmap: a barrier that began before it may have flushed
       // before the page tables changed.
       range.released_at = mem::RemapBarrier::Stamp();
