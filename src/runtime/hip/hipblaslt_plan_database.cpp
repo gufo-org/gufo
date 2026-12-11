@@ -330,8 +330,8 @@ bool SaveHipblasLtPlanDatabase(const std::filesystem::path& path,
   return true;
 }
 
-std::string ResolveHipblasLtPlanDatabasePath(
-    const std::string& configured_path, bool ignore_environment) {
+std::string ResolveHipblasLtPlanDatabasePath(const std::string& configured_path,
+                                             bool ignore_environment) {
   if (!configured_path.empty()) {
     return configured_path;
   }

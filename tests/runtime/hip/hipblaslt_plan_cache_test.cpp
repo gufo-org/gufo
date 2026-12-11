@@ -137,13 +137,11 @@ int main() {
   const char* const environment_path = "/tuned/from-environment.bin";
   const char* const configured_path = "/tuned/installed.bin";
   setenv("GUFO_HIPBLASLT_PLAN_CACHE", environment_path, 1);
-  Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath(configured_path,
-                                                             false) ==
-             configured_path,
+  Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath(
+             configured_path, false) == configured_path,
          "a configured database path outranks the environment variable");
-  Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath(configured_path,
-                                                             true) ==
-             configured_path,
+  Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath(
+             configured_path, true) == configured_path,
          "ignore_environment does not discard a configured path");
   Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath("", false) ==
              environment_path,
