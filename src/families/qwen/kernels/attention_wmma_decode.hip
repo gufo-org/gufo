@@ -123,7 +123,7 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
   const std::size_t kv_width =
       static_cast<std::size_t>(num_kv_heads) * kHeadDim;
   const std::size_t attn_width = static_cast<std::size_t>(num_heads) * kHeadDim;
-  constexpr float attention_scale = 1.0F / 16.0F;
+  const float attention_scale = detail::AttentionScale(kHeadDim);
 
   const std::uint32_t visible_end = start_pos + positions;
   const std::uint32_t key_begin = split * partition;
@@ -143,9 +143,9 @@ __launch_bounds__(kThreads, 2) __global__ void WmmaDecodeAttentionPartials(
     return kv_head * kGroup + (row % kGroup);
   };
 
-  __shared__ __half kv_lds[kHeadDim * kVtStride];
+  __shared__ __align__(16) __half kv_lds[kHeadDim * kVtStride];
   __shared__ float s_lds[kDimSplits][kRowBlocks][16][17];
-  __shared__ __half p_lds[kRows][kKeys + 8];
+  __shared__ __align__(16) __half p_lds[kRows][kKeys + 8];
   __shared__ float row_max[kRows];
   __shared__ float row_sum[kRows];
   __shared__ float row_scale[kRows];
