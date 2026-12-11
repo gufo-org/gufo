@@ -412,6 +412,48 @@ fn snapshots_round_trip_and_recovery_rejects_what_it_cannot_trust() {
 }
 
 #[test]
+fn parameters_reports_carry_keyframe_provenance() {
+    let keyframed = Snapshot {
+        first_frame_sha256: "aa".into(),
+        last_frame_sha256: "bb".into(),
+        ..Snapshot::default()
+    };
+    let report = |job: &Snapshot, text: &str| {
+        String::from_utf8(job.parameters_report(text.as_bytes().to_vec()).unwrap()).unwrap()
+    };
+    let member = "\"keyframes\": {\"first_frame\":{\"file\":\"first_frame.img\",\"sha256\":\"aa\"},\
+                  \"last_frame\":{\"file\":\"last_frame.img\",\"sha256\":\"bb\"}}";
+    // The provider's bytes stay, the seed's digits too.
+    let provider = "{\n  \"seed\": 18446744073709551615,\n  \"selected_frames\": [0, 1]\n}\n";
+    assert_eq!(
+        report(&keyframed, provider),
+        format!(
+            "{{\n  \"seed\": 18446744073709551615,\n  \"selected_frames\": [0, 1],\n  {member}\n}}\n"
+        )
+    );
+    assert_eq!(report(&keyframed, "{\"a\":1}"), format!("{{\"a\":1,\n  {member}\n}}"));
+    assert_eq!(report(&keyframed, " { } "), format!(" {{\n  {member}\n}} "));
+    // Only the last frame: only its member.
+    let last = Snapshot { last_frame_sha256: "bb".into(), ..Snapshot::default() };
+    assert_eq!(
+        report(&last, "{}"),
+        "{\n  \"keyframes\": {\"last_frame\":{\"file\":\"last_frame.img\",\"sha256\":\"bb\"}}\n}"
+    );
+    // The job's provenance replaces a provider member of that name.
+    assert_eq!(
+        report(&last, "{\"keyframes\":0,\"seed\":1.50}"),
+        "{\"seed\":1.50,\"keyframes\":{\"last_frame\":{\"file\":\"last_frame.img\",\"sha256\":\"bb\"}}}\n"
+    );
+    // Without keyframes, or for a report that is not an object: unchanged.
+    for text in [provider, "{}", "[1]", "not json", "", "{\"a\":1} x"] {
+        assert_eq!(report(&Snapshot::default(), text), text);
+        if !text.starts_with('{') || text.ends_with('x') {
+            assert_eq!(report(&keyframed, text), text);
+        }
+    }
+}
+
+#[test]
 fn storage_keeps_content_inside_the_root() {
     let scratch = Scratch::new("storage");
     let root = fs::canonicalize(&scratch.0).unwrap();
@@ -480,6 +522,14 @@ fn a_job_runs_completes_and_is_deleted() {
         assert!(directory.join(file).is_file(), "{file}");
     }
     assert_eq!(fs::read(directory.join("telemetry.json")).unwrap(), b"{\"telemetry\":true}");
+    assert_eq!(
+        fs::read_to_string(directory.join("parameters.json")).unwrap(),
+        format!(
+            "{{\"parameters\":true,\n  \"keyframes\": {{\"first_frame\":{{\"file\":\
+             \"first_frame.img\",\"sha256\":\"{}\"}}}}\n}}",
+            storage::sha256_hex(b"first image")
+        )
+    );
     fixture.service().delete(id(1).as_bytes()).unwrap();
     assert!(!directory.exists());
     assert_eq!(fixture.service().get(id(1).as_bytes()).unwrap_err().kind, Refusal::NotFound);
@@ -512,6 +562,11 @@ fn failures_frames_and_expiry() {
     let content = fixture.service().content(id(2).as_bytes()).unwrap();
     assert_eq!(content.path, fixture.root.join(id(2)).join("output.ppm"));
     assert!(!fixture.root.join(id(2)).join("frames").exists());
+    // Without keyframes, the provider's report as it wrote it.
+    assert_eq!(
+        fs::read(fixture.root.join(id(2)).join("parameters.json")).unwrap(),
+        b"{\"parameters\":true}"
+    );
     // Expired at the TTL: the next call sweeps it.
     fixture.host.now.fetch_add(60, Ordering::SeqCst);
     assert_eq!(fixture.service().get(id(2).as_bytes()).unwrap_err().kind, Refusal::NotFound);
