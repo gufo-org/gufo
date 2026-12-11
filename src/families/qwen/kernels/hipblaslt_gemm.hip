@@ -468,13 +468,8 @@ struct HipblasLtGemm::Impl {
     }
     database_key = CurrentPlanDatabaseKey(handle);
 
-    std::string database_path = options.plan_database_path;
-    if (database_path.empty() && !options.ignore_environment) {
-      if (const char* value = std::getenv("GUFO_HIPBLASLT_PLAN_CACHE");
-          value != nullptr) {
-        database_path = value;
-      }
-    }
+    const std::string database_path = detail::ResolveHipblasLtPlanDatabasePath(
+        options.plan_database_path, options.ignore_environment);
     std::size_t requested_workspace = options.tuning_workspace_bytes;
     if (!database_path.empty() && !database_key.hardware_fingerprint.empty()) {
       auto loaded =
@@ -488,6 +483,21 @@ struct HipblasLtGemm::Impl {
                                                       record.workspace_bytes);
         }
       }
+    }
+    // One start-up line per plan-cache object: whether the tuned cache is
+    // live, from which file, with how many shapes, and why not when it is
+    // not. Per-dispatch telemetry reports the same status on every
+    // projection; this is the only place the resolved source is visible
+    // before the first request.
+    if (server::Logger::Enabled(server::LogLevel::kInfo)) {
+      server::Logger::LogFormatted(
+          server::LogLevel::kInfo, "gufo.dispatch",
+          "event=hipblaslt plan_cache instance=%s enabled=%s path=%s "
+          "status=%s entries=%llu",
+          instance.c_str(), database_loaded ? "true" : "false",
+          database_path.empty() ? "none" : database_path.c_str(),
+          database_status.c_str(),
+          static_cast<unsigned long long>(database.records.size()));
     }
     requested_workspace =
         std::min(requested_workspace, kMaxPersistedWorkspaceBytes);

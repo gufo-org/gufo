@@ -63,6 +63,14 @@ struct HipblasLtPlanDatabaseLoadResult {
     const std::filesystem::path& path,
     const HipblasLtPlanDatabaseKey& expected_key);
 
+/// Resolves which tuned plan database a `HipblasLtGemm` reads, from the two
+/// sources in play. The configured path - the installed tuned database handed
+/// to the object - wins; `GUFO_HIPBLASLT_PLAN_CACHE` applies only when no path
+/// is configured and the caller has not set `ignore_environment`. An empty
+/// result means the persistent cache stays disabled for this object.
+[[nodiscard]] std::string ResolveHipblasLtPlanDatabasePath(
+    const std::string& configured_path, bool ignore_environment);
+
 [[nodiscard]] HipblasLtPlanDatabaseLoadResult InspectHipblasLtPlanDatabase(
     const std::filesystem::path& path);
 

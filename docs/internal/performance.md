@@ -473,6 +473,13 @@ microbenchmark before acting on the mix.
 
 ### Offline tuning and replay
 
+Each hipBLASLt GEMM object logs one line at start-up, for example
+`event=hipblaslt plan_cache instance=arena enabled=true path=<file>
+status=loaded entries=<n>`. A configured database path wins over
+`GUFO_HIPBLASLT_PLAN_CACHE`; `status` is `disabled`, `loaded`, `not_found`,
+`invalid` or `incompatible`, and `incompatible` means the file was tuned on
+other hardware or another ROCm or hipBLASLt version.
+
 ```sh
 ./build/gpu-test/tune_hipblaslt \
   --out /tmp/gufo-hipblaslt-plans.bin \

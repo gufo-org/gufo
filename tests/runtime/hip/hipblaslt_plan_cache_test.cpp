@@ -7,6 +7,7 @@
 #include <thread>
 #include <vector>
 
+#include "src/platform/os/env.hpp"
 #include "src/runtime/hip/detail/hipblaslt_plan_database.hpp"
 
 namespace {
@@ -129,6 +130,31 @@ int main() {
        std::filesystem::directory_iterator(temporary_directory))
     Expect(entry.path().filename().string().find(".tmp.") == std::string::npos,
            "publication leaves no temporary files");
+
+  // The two tuned sources and the rule that resolves them: the configured
+  // (installed) database path wins, and GUFO_HIPBLASLT_PLAN_CACHE applies
+  // only when no path is configured and the caller consults the environment.
+  // An empty resolution means the persistent cache stays disabled.
+  const char* const environment_path = "/tuned/from-environment.bin";
+  const char* const configured_path = "/tuned/installed.bin";
+  Expect(gufo::platform::SetEnv("GUFO_HIPBLASLT_PLAN_CACHE", environment_path),
+         "the test sets the environment variable");
+  Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath(
+             configured_path, false) == configured_path,
+         "a configured database path outranks the environment variable");
+  Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath(
+             configured_path, true) == configured_path,
+         "ignore_environment does not discard a configured path");
+  Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath("", false) ==
+             environment_path,
+         "the environment names the database when none is configured");
+  Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath("", true).empty(),
+         "ignore_environment suppresses the environment variable");
+  Expect(gufo::platform::UnsetEnv("GUFO_HIPBLASLT_PLAN_CACHE"),
+         "the test clears the environment variable");
+  Expect(gufo::hip::detail::ResolveHipblasLtPlanDatabasePath("", false).empty(),
+         "no configured path and no environment leaves the cache disabled");
+
   std::filesystem::remove_all(temporary_directory);
   std::cout << "PASS: hipBLASLt plan database tests\n";
   return 0;
