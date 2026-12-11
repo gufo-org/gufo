@@ -149,11 +149,13 @@ void Executor::UseScratch(const Scratch& scratch) const {
 }
 
 bool Executor::AllocateBatch(std::string* error) const {
+  // Batched passes verify at most max_speculative rows per session; an
+  // autoregressive session's grammar rows (max_verify) run alone.
   return batch_logits_ != nullptr ||
          Check(hip::AllocateDevice(
                    &batch_logits_,
                    static_cast<std::size_t>(kBatchSessions) *
-                       std::min(kDecodeRows, options_.max_logit_rows) *
+                       std::min(kDecodeRows, options_.max_speculative) *
                        config().vocab_size * sizeof(float)),
                error);
 }
@@ -632,16 +634,26 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
   const auto& full_head = model_->output();
   const std::size_t vocab = full_head.rows;
   const std::size_t prefix = prefix_head.rows;
-  const std::size_t kSmall = prefix + speculative::kDraftVocabExtraRows;
   std::array<std::uint32_t, kBatchSessions> slot{};
   std::uint32_t subset_rows = 0;
+  std::uint32_t widest_table = 0;
   for (std::uint32_t i = 0; i < n; ++i)
-    subset_rows +=
-        UseDraftSubset(*items[i].session, items[i].output.draft_subset);
+    if (UseDraftSubset(*items[i].session, items[i].output.draft_subset)) {
+      ++subset_rows;
+      widest_table =
+          std::max(widest_table, items[i].session->mtp_.draft_table_rows);
+    }
+  // Rows are kSmall apart; each scores its own table's width.
+  const std::size_t kSmall = prefix + widest_table;
   // The prefix projection lands in the buffer's tail, then moves to its rows.
+  // The buffer (AllocateBatch) holds max_logit_rows vocabulary rows per
+  // session, at least two with MTP: room for tables that hold every draft
+  // extension group, so a request keeps its head whatever shares the batch.
+  const std::size_t capacity = std::size_t{kBatchSessions} *
+                               std::min(kDecodeRows, options_.max_logit_rows) *
+                               vocab;
   if (subset_rows != 0 &&
-      subset_rows * (kSmall + prefix) + (n - subset_rows) * vocab >
-          kBatchSessions * vocab)
+      subset_rows * (kSmall + prefix) + (n - subset_rows) * vocab > capacity)
     subset_rows = 0;
   for (std::uint32_t i = 0, a = 0, b = subset_rows; i < n; ++i)
     slot[i] = subset_rows != 0 && UseDraftSubset(*items[i].session,
@@ -649,7 +661,9 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                   ? a++
                   : b++;
   const auto rows_of = [&](std::uint32_t i) {
-    return static_cast<std::uint32_t>(slot[i] < subset_rows ? kSmall : vocab);
+    return static_cast<std::uint32_t>(
+        slot[i] < subset_rows ? prefix + items[i].session->mtp_.draft_table_rows
+                              : vocab);
   };
   const auto logits_of = [&](std::uint32_t i) {
     return slot[i] < subset_rows ? batch_logits_ + slot[i] * kSmall
@@ -672,8 +686,8 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
     if (!AnyActive(items))
       return true;
     if (subset_rows != 0) {
-      float* staged = batch_logits_ + kBatchSessions * vocab -
-                      std::size_t{subset_rows} * prefix;
+      float* staged =
+          batch_logits_ + capacity - std::size_t{subset_rows} * prefix;
       if (!DenseBatch(prefix_head, base.mixed, staged, subset_rows, error) ||
           !Check(
               hipMemcpy2DAsync(batch_logits_, kSmall * sizeof(float), staged,
@@ -685,12 +699,10 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
         if (slot[i] >= subset_rows)
           continue;
         const Session& session = *items[i].session;
-        if (!Dense(DraftTable(session),
-                   base.mixed + std::size_t{slot[i]} * full_head.cols,
-                   logits_of(i) + prefix, 1, error))
+        if (!DraftTableLogits(
+                session, base.mixed + std::size_t{slot[i]} * full_head.cols,
+                logits_of(i) + prefix, error))
           return false;
-        MaskDraftLogits(logits_of(i) + prefix, session.mtp_.draft_ids,
-                        speculative::kDraftVocabExtraRows, stream_);
       }
     }
     if (subset_rows != n &&
@@ -705,6 +717,7 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
       const auto rows = rows_of(i);
       const std::int32_t* table =
           slot[i] < subset_rows ? items[i].session->mtp_.draft_ids : nullptr;
+      const std::uint32_t table_rows = items[i].session->mtp_.draft_table_rows;
       const auto count = std::min<std::size_t>(rows, kMtpCandidates);
       if (items[i].output.candidates == nullptr) {
         // The token and its confidence (float bits) land in ids[0..1].
@@ -712,8 +725,8 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
         ArgmaxConfidence(logits_of(i), s_.mtp_token, rows, stream_);
         if (table != nullptr)
           RemapDraftIds(reinterpret_cast<std::uint32_t*>(s_.mtp_token), 1,
-                        static_cast<std::uint32_t>(prefix), table,
-                        speculative::kDraftVocabExtraRows, stream_);
+                        static_cast<std::uint32_t>(prefix), table, table_rows,
+                        stream_);
         if (!Check(hipMemcpyAsync(batch_candidates_host_[i].ids.data(),
                                   s_.mtp_token, 2 * sizeof(std::int32_t),
                                   hipMemcpyDeviceToHost, stream_),
@@ -725,8 +738,8 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                        s_.mtp_scores, rows, stream_);
       if (table != nullptr)
         RemapDraftIds(s_.mtp_ids, static_cast<std::uint32_t>(count),
-                      static_cast<std::uint32_t>(prefix), table,
-                      speculative::kDraftVocabExtraRows, stream_);
+                      static_cast<std::uint32_t>(prefix), table, table_rows,
+                      stream_);
       if (!Check(hipMemcpyAsync(batch_candidates_host_ + i, s_.mtp_ids,
                                 offsetof(MtpCandidateLogits, logits) +
                                     count * sizeof(float),
@@ -919,6 +932,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                        error) ||
       !DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error))
     return false;
+  if (const auto site = LoraAt(l, kLoraSharedDown))
+    pass_lora_->Add(*site, base.shexp_up, base.shexp_out, rows, stream_);
   if ((l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
        l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
       l.ffn_up_exps.type == l.ffn_gate_exps.type) {
@@ -943,6 +958,10 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
             base.gate_e, base.ids, base.down_e, c.hidden_size, c.expert_ff,
             rows * c.num_experts_used, c.num_experts, 1, stream_) != 0)
       return Fail(error, "batched routed vector projection failed");
+    if (const auto site = LoraAt(l, kLoraRoutedDown))
+      pass_lora_->AddIndexed(*site, base.gate_e, base.down_e,
+                             rows * c.num_experts_used,
+                             {base.ids, nullptr, nullptr}, stream_);
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,
                 c.num_experts_used, c.hidden_size, stream_);
@@ -986,6 +1005,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                                 std::string* error) const {
   selected_logits_ = nullptr;
   wide_rows_ = 0;
+  lora_failed_rows_.clear();
   DropReadyQ8();
   const Config& c = config();
   if (items.empty() || items.size() > kBatchSessions ||
@@ -998,6 +1018,14 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   const bool batch_gdn =
       items.size() > 1 && c.ssm_head_dim == 128 && c.ssm_conv_kernel == 4;
   const bool chain_gdn = batch_gdn && !wide && lazy_rollback_;
+  // One pass applies one adapter plan. Refuse a mix before any pending
+  // recurrent rows are materialized.
+  const hip::DeviceLoraPlan* const plan =
+      items[0].session != nullptr ? items[0].session->lora_.get() : nullptr;
+  for (const auto& item : items)
+    if (item.session != nullptr &&
+        !hip::DeviceLoraPlan::Compatible(plan, item.session->lora_.get()))
+      return Fail(error, "decode batch mixes adapter selections");
   for (const auto& item : items) {
     if (item.session == nullptr)
       continue;
@@ -1019,9 +1047,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
         item.tokens.empty() ||
         (wide ? item.tokens.size() > max_copy_rows() || !item.speculative
               : item.tokens.size() > kDecodeRows ||
-                    item.tokens.size() > options_.max_logit_rows ||
-                    (item.speculative &&
-                     item.tokens.size() > options_.max_speculative)) ||
+                    item.tokens.size() > options_.max_speculative) ||
         item.session->position_ + item.tokens.size() >
             item.session->max_context_) {
       return Fail(error, "invalid session or chain in decode batch");
@@ -1441,6 +1467,10 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                       error)) {
         return false;
       }
+      // Every lane's F32 mixer rows, including a cancelled lane's zeros.
+      if (const auto site = LoraAt(l, kLoraMixerOut))
+        pass_lora_->Add(*site, l.linear ? base.gdn_out : base.ctx,
+                        base.block_out, rows, stream_);
       if (reduce_output_hook_ && &l != &model_->mtp() &&
           !stages_->ReduceOutput(
               StageCtx(&l, rows, error), base.block_out, rows, c.hidden_size,
@@ -1490,8 +1520,14 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     UseScratch(base);
     return HcMixBatch(model_->hc_head(), base.res, false, base.mixed, nullptr,
                       rows, error) &&
-           DenseBatch(model_->output(), base.mixed, batch_logits_, rows, error);
+           DenseBatch(model_->output(), base.mixed, batch_logits_, rows,
+                      error) &&
+           (plan == nullptr || ReadLoraStatus(batch_logits_, rows, error));
   };
+  const PassLora pass_lora{*this, plan};
+  std::optional<hip::DeviceLoraPlan::Submission> submission;
+  if (plan != nullptr)
+    submission.emplace(*plan, stream_);
   bool ok = false;
   try {
     ok = body();
@@ -1504,6 +1540,15 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   UseScratch(base);
   if (!ok || !Check(status, error)) {
     return false;
+  }
+  if (plan != nullptr) {
+    lora_failed_rows_.resize(rows);
+    for (std::uint32_t r = 0; r < rows; ++r)
+      lora_failed_rows_[r] = tokens_host_[r] != 0;
+    // A wide verification belongs to one session.
+    if (wide &&
+        std::ranges::find(lora_failed_rows_, true) != lora_failed_rows_.end())
+      return Fail(error, "adapted target produced nonfinite logits");
   }
   for (std::size_t i = 0; i < items.size(); ++i) {
     if (items[i].session->Cancelled())
@@ -1626,8 +1671,11 @@ bool Executor::ForwardPrefillBatch(std::span<const PrefillItem> items,
   } wide_scope{this, rows > narrow_batch_};
   if (wide_scope.wide) {
     wide_pass_running_ = true;
-    scratch_rows_ = options_.max_batch;
-    UseScratch(wide_s_);
+    // A shared pass runs on the mapped wide set, as a serial wide pass does:
+    // AcquireWidePasses(rows) mapped the narrowest set that takes this width.
+    const std::size_t set = scratch_arena_->mapped_set();
+    scratch_rows_ = wide_set_rows_[set];
+    UseScratch(wide_sets_[set]);
   }
   const Scratch base = s_;
   struct RestoreScratch {
@@ -1646,7 +1694,7 @@ bool Executor::ForwardPrefillBatch(std::span<const PrefillItem> items,
   } res16_scope{this};
   res16_live_ = false;
   const bool res16_pass = options_.bf16_prefill_residual && base.res16 &&
-                          WidePrefill(rows) && wide_mixer_ &&
+                          WideProjections(rows) && wide_mixer_ &&
                           !prompt_layer_hook_ && !reduce_output_hook_;
   if (ple_pending_ && !WaitPle(error))
     return false;
@@ -1873,6 +1921,12 @@ bool Executor::SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
       offset > batch_rows_ || rows > batch_rows_ - offset) {
     return Fail(error, "logit rows outside the completed decode batch");
   }
+  // A failed lane's rows still occupy their place in the batch.
+  if (!lora_failed_rows_.empty() &&
+      std::any_of(lora_failed_rows_.begin() + offset,
+                  lora_failed_rows_.begin() + offset + rows,
+                  [](bool failed) { return failed; }))
+    return Fail(error, "adapted target produced nonfinite logits");
   const std::size_t vocab = config().vocab_size;
   selected_logits_ = batch_logits_ + static_cast<std::size_t>(offset) * vocab;
   // The pinned staging buffer holds max_logit_rows rows; a wide

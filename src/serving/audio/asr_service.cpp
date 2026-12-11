@@ -147,8 +147,9 @@ struct AsrService::Impl {
       if (options.model_id.empty())
         options.model_id = native_runtime->ModelId();
       if (!options.live && native_runtime->SupportsLiveTranscription())
-        options.live = [this](std::uint32_t rate, std::string* error) {
-          return native_runtime->CreateLiveTranscription(rate, error);
+        options.live = [this](const ext::LiveTranscriptionOptions& live,
+                              std::string* error) {
+          return native_runtime->CreateLiveTranscription(live, error);
         };
       if (!options.voice && native_runtime->SupportsVoiceConversation())
         options.voice = [this](std::uint32_t rate, std::string* error) {
@@ -255,16 +256,16 @@ bool AsrService::supports_live() const noexcept {
 }
 
 std::unique_ptr<LiveTranscription> AsrService::CreateLiveTranscription(
-    std::uint32_t rate, std::string* error) {
+    const ext::LiveTranscriptionOptions& options, std::string* error) {
   if (!supports_live()) {
     *error = "live transcription is not supported by this model";
     return nullptr;
   }
-  auto live = impl_->options.live(rate, error);
+  auto live = impl_->options.live(options, error);
   if (live == nullptr)
     return nullptr;
-  return std::make_unique<MeteredLiveTranscription>(std::move(live),
-                                                    impl_->metrics, rate);
+  return std::make_unique<MeteredLiveTranscription>(
+      std::move(live), impl_->metrics, options.rate);
 }
 
 bool AsrService::supports_voice() const noexcept {

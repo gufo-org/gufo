@@ -24,6 +24,11 @@ gufo extension list
 > and its build scripts run when it builds. Add only extensions whose source
 > you've read or whose author you trust, and pin each one to an exact revision.
 
+An extension can also serve a kind of model Gufo itself has none of: music and
+sound effects, upscaling and frame interpolation, or 3D objects. These run under
+`gufo serve audio-generation`, `frame-postprocess` and `object-generation`, on
+[experimental routes](server.md#other-model-services).
+
 There are two ways to add one: install it as a module into the Gufo you
 already have, or compile it into your own Gufo build.
 

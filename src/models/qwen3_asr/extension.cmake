@@ -6,6 +6,7 @@ gufo_extension_target(
     audio.cpp
     bpe.cpp
     config.cpp
+    live_text.cpp
     loader.cpp
     prompt.cpp
     tensor.cpp

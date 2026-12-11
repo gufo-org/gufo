@@ -373,6 +373,7 @@ fn caller_errors_are_internal() {
         tool_names: std::ptr::null(),
         tool_name_count: 0,
         tool_choice: 0,
+        lora_count: 0,
     };
     let empty = GufoChatHost {
         serves_model: None,

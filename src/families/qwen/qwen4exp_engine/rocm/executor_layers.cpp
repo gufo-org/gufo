@@ -347,7 +347,7 @@ bool Executor::RouteHints(std::uint32_t n_tokens,
       }
     }
   };
-  if (WidePrefill(n_tokens)) {
+  if (prefill_phase) {
     // Prefill batches: one map of 128-token tiles serves the paired gate/up
     // and the down projections.
     append(128);
@@ -441,7 +441,7 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
                           a.cols == b.cols && a.experts == b.experts;
   if (!MatrixRows(n_tokens) && n_used <= 32 && same_shape &&
       (a.type == GgmlType::kQ4_K || a.type == GgmlType::kQ5_K ||
-       a.type == GgmlType::kQ8_0)) {
+       a.type == GgmlType::kQ6_K || a.type == GgmlType::kQ8_0)) {
     // The shared expert quantized the same rows (or their producer did).
     const void* ready = ReadyQ8(x, n_tokens, a.cols);
     if ((ready != nullptr
@@ -502,7 +502,7 @@ bool Executor::FusedDownInput(const DeviceLayer& l) const {
          g.rows <= kMoeDownQ8Rows && c.num_experts_used > 1 &&
          c.num_experts_used <= 32 && d.cols == g.rows &&
          (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
-          g.type == GgmlType::kQ8_0) &&
+          g.type == GgmlType::kQ6_K || g.type == GgmlType::kQ8_0) &&
          (d.type == GgmlType::kQ5_1 || d.type == GgmlType::kQ5_K ||
           d.type == GgmlType::kQ6_K || d.type == GgmlType::kQ8_0);
 }
@@ -1066,7 +1066,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   if (!l.ssm_in.empty()) {
     // Wide prefill convolves QKV in the projection's LDS tile. The raw
     // boundary rows remain available for the rolling history update.
-    if (!projections_ready && !speculative && WidePrefill(n_tokens) &&
+    if (!projections_ready && !speculative && WideProjections(n_tokens) &&
         n_tokens <= options_.max_batch && DenseF16Route(l.ssm_in, n_tokens)) {
       PrepareHalfInput(x, n_tokens, l.ssm_in.cols);
       // The Z rows feed only the output norm: the side stream computes them
@@ -1137,6 +1137,9 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       return false;
     }
   }
+  // An adapted output projection keeps rows the update reads: F32, or
+  // contiguous F16 rows (LaunchLowRankAddFp16), never only tiled Q8 rows.
+  const auto lora = project_output ? LoraAt(l, kLoraMixerOut) : std::nullopt;
   // Keep the same activation precision across prefill chunk boundaries.
   // The F16 epilogue reuses the F32 output allocation. Switching this
   // projection to Q8 for a short tail changes every subsequent layer.
@@ -1155,7 +1158,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
   // Shift successive rows off the 12 KiB pitch while retaining every half.
   // The existing F32 scratch has room for these slightly padded F16 rows.
   const std::uint32_t half_stride =
-      half_output && n_tokens >= 1024 ? l.ssm_out.cols + 32 : 0;
+      half_output && !lora && n_tokens >= 1024 ? l.ssm_out.cols + 32 : 0;
   // A decode batch's output projection reads the epilogue's Q8_1 rows.
   const std::uint32_t value_dim = heads.SsmValueDim();
   const bool out_q8_1 = project_output && !tiled && !MatrixRows(n_tokens) &&
@@ -1166,7 +1169,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
           qkv, qkv_stride, z, z_stride, s_.alpha_beta, l.ssm_conv1d.f32(),
           l.ssm_a.f32(), l.ssm_dt.f32(), l.ssm_norm.f32(), s.conv_state,
           s_.conv_scratch, s_.qn, s_.kn, s_.gdn_raw, s.state, s_.gdn_out,
-          tiled && !half_output ? s_.x_q8t : nullptr,
+          tiled && !half_output && !lora ? s_.x_q8t : nullptr,
           speculative ? s.state_snapshots : RollbackRows{},
           speculative ? s.conv_snapshots : RollbackRows{}, n_tokens,
           heads.ssm_k, heads.ssm_v, heads.ssm_dim, c.ssm_conv_kernel,
@@ -1188,9 +1191,13 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       AssignError(error_msg, "SSM output F16 GEMM failed");
       return false;
     }
+    if (lora) {
+      pass_lora_->AddFp16(*lora, out_half, out, n_tokens, stream_);
+      ++lora_half_adds_;
+    }
     return true;
   }
-  if (tiled) {
+  if (tiled && !lora) {
     q8t_src_ = nullptr;
     if (!W8A8Gemm(l.ssm_out.data, s_.x_q8t, out, n_tokens, l.ssm_out.rows,
                   l.ssm_out.cols, stream_)) {
@@ -1199,12 +1206,14 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
     }
     return true;
   }
-  if (out_q8_1) {
-    return Dense(l.ssm_out,
-                 Q8Input{s_.gdn_out, s_.gdn_q8_1, n_tokens, value_dim}, out,
-                 error_msg);
-  }
-  return Dense(l.ssm_out, s_.gdn_out, out, n_tokens, error_msg);
+  const bool ok =
+      out_q8_1 ? Dense(l.ssm_out,
+                       Q8Input{s_.gdn_out, s_.gdn_q8_1, n_tokens, value_dim},
+                       out, error_msg)
+               : Dense(l.ssm_out, s_.gdn_out, out, n_tokens, error_msg);
+  if (ok && lora)
+    pass_lora_->Add(*lora, s_.gdn_out, out, n_tokens, stream_);
+  return ok;
 }
 
 bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
@@ -1230,6 +1239,10 @@ bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
                                                 checkpoints};
   if (!stages_->Attention(StageCtx(&l, n_tokens, error_msg), args, x, out))
     return false;
+  // The output projection read the gated context rows.
+  if (const auto site =
+          project_output ? LoraAt(l, kLoraMixerOut) : std::nullopt)
+    pass_lora_->Add(*site, s_.ctx, out, n_tokens, stream_);
   if (reduce_output_hook_ && project_output && &l != &model_->mtp()) {
     return stages_->ReduceOutput(StageCtx(&l, n_tokens, error_msg), out,
                                  n_tokens, config().hidden_size,
@@ -1253,7 +1266,7 @@ bool Executor::DefaultAttention(
   bool prepared = false;
   if (!l.attn_qkv.empty()) {
     const bool fused_projection =
-        !projections_ready && WidePrefill(n_tokens) &&
+        !projections_ready && WideProjections(n_tokens) &&
         n_tokens <= options_.max_batch && DenseF16Route(l.attn_qkv, n_tokens) &&
         l.attn_qkv.rows == (2 * heads.attn + 4) * 256 &&
         l.attn_qkv.cols == c.hidden_size && c.MatchGeometry().has_value() &&
@@ -1463,7 +1476,23 @@ bool Executor::DefaultAttention(
                                 heads.attn_dim, c.compress_ratio, stream_,
                                 last));
   };
-  if (checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens) {
+  // One launch groups the sparse queries in fours from the first one past
+  // the dense rows; a checkpoint there or a multiple of four after it (or
+  // among the dense rows) keeps that grouping in a pass ending at it, so
+  // the segments below are not needed (four launches per layer at 8K cost
+  // their tails).
+  const std::uint32_t sparse_first =
+      mask != nullptr && start_pos < c.indexer_top_k
+          ? std::min(n_tokens, c.indexer_top_k - start_pos)
+          : 0;
+  bool aligned_checkpoints = true;
+  for (std::uint32_t i = 0; i < checkpoints.count; ++i) {
+    const auto t = checkpoints.tokens[i];
+    if (t < n_tokens && t > sparse_first && (t - sparse_first) % 4 != 0)
+      aligned_checkpoints = false;
+  }
+  if (checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens &&
+      !(aligned_checkpoints && MatrixRows(n_tokens))) {
     // Sparse tiles compact the union of their queries' selected keys.
     // Keep each checkpoint's query grouping identical to a pass ending
     // there.
@@ -1481,7 +1510,10 @@ bool Executor::DefaultAttention(
     return !project_output ||
            Dense(l.attn_out, s_.ctx, out, n_tokens, error_msg);
   }
-  if (MatrixRows(n_tokens) && attend(0, n_tokens, last_only)) {
+  // Checkpoint rows need their attention too.
+  const bool checkpointed =
+      checkpoints.count != 0 && checkpoints.tokens[0] < n_tokens;
+  if (MatrixRows(n_tokens) && attend(0, n_tokens, last_only && !checkpointed)) {
     return !project_output ||
            Dense(l.attn_out, s_.ctx, out, n_tokens, error_msg);
   }
@@ -1522,7 +1554,8 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
        l.router.type == GgmlType::kBF16) &&
       RouterFused(l.router.data, SmallType(l.router.type), x, s_.router, s_.ids,
                   s_.weights, n_tokens, l.router.rows, l.router.cols,
-                  c.num_experts, used, router_fused_state_, stream_);
+                  c.num_experts, used, router_fused_state_, stream_,
+                  s_.expert_counts);
   if (!fused) {
     if (!Dense(l.router, x, s_.router, n_tokens, error_msg)) {
       return false;
@@ -1536,8 +1569,10 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   // pass's values, a stale sum can push pad_total past the map carve and
   // RoutedPadBoundsKernel's padding blank would write -1 sentinels outside
   // the maps into adjacent state. The download contract below is unchanged.
-  ExpertCounts(s_.ids, s_.expert_counts, n_tokens, c.num_experts, used,
-               stream_);
+  // The fused router counted them already.
+  if (!fused)
+    ExpertCounts(s_.ids, s_.expert_counts, n_tokens, c.num_experts, used,
+                 stream_);
   if (ExpertMatrixRows(n_tokens)) {
     counts_tokens_ = n_tokens;
     if (!Check(hipMemcpyAsync(counts_host_, s_.expert_counts,
@@ -1592,8 +1627,13 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
                                 std::uint32_t n_tokens,
                                 std::string* error_msg) const {
   shexp_half_ready_ = false;
+  // The tiled Q8 SwiGLU keeps no rows an adapted down projection can read.
+  const auto lora = LoraAt(l, kLoraSharedDown);
   if (!GatedDense(l.shexp_up, l.shexp_gate, x, s_.shexp_up, n_tokens,
-                  &l.shexp_down, error_msg)) {
+                  lora && !DenseF16Route(l.shexp_down, n_tokens)
+                      ? nullptr
+                      : &l.shexp_down,
+                  error_msg)) {
     return false;
   }
   if (shexp_half_ready_) {
@@ -1604,9 +1644,18 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
       AssignError(error_msg, "shared expert F16 GEMM failed");
       return false;
     }
+    if (lora) {
+      pass_lora_->AddFp16(*lora, s_.shexp_half, s_.shexp_out, n_tokens,
+                          stream_);
+      ++lora_half_adds_;
+    }
     return true;
   }
-  return Dense(l.shexp_down, s_.shexp_up, s_.shexp_out, n_tokens, error_msg);
+  if (!Dense(l.shexp_down, s_.shexp_up, s_.shexp_out, n_tokens, error_msg))
+    return false;
+  if (lora)
+    pass_lora_->Add(*lora, s_.shexp_up, s_.shexp_out, n_tokens, stream_);
+  return true;
 }
 
 bool Executor::DefaultMoeFfn(const DeviceLayer& l,
@@ -1792,9 +1841,8 @@ bool Executor::JoinSide(std::string* error_msg) const {
 bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
   const Config& c = config();
   // Q8_0 gate/up (UD-Q8_K_XL, llama.cpp's Q8_0 conversion) pair only on
-  // the 128-token tiles of wide prefill (RoutedPairQ8F16Kernel).
-  const bool q8_0 = WidePrefill(n_tokens) &&
-                    l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
+  // the 128-token tiles of prefill passes (RoutedPairQ8F16Kernel).
+  const bool q8_0 = prefill_phase && l.ffn_gate_exps.type == GgmlType::kQ8_0 &&
                     l.ffn_up_exps.type == GgmlType::kQ8_0 &&
                     l.ffn_down_exps.type == GgmlType::kQ8_0;
   return ExpertMatrixRows(n_tokens) &&
@@ -1823,6 +1871,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                         : " (layer " + std::to_string(index) + ")";
     return false;
   }
+  // An adapted down projection updates each unweighted (token, slot) row;
+  // the epilogue weights it with the base row.
+  const auto lora = LoraAt(l, kLoraRoutedDown);
   // Tiled batches take the WMMA route: assignments compacted by expert
   // into 16-row padded buckets, token rows narrowed to F16 once, then the
   // F16 matrix-core GEMM per (expert, row tile).
@@ -1897,6 +1948,10 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       AssignError(error_msg, "routed F16 down GEMM failed");
       return false;
     }
+    // Both GEMMs scattered their rows to (token, slot) order.
+    if (lora)
+      pass_lora_->AddIndexedFp16(*lora, up_half, s_.down_e, slots,
+                                 {s_.ids, nullptr, nullptr}, stream_);
   } else if (const void* ready = ReadyQ8(x, n_tokens, c.hidden_size);
              n_tokens == 1 && ready != nullptr && FusedDownInput(l)) {
     // One token: the gated launch also quantizes the down input.
@@ -1911,6 +1966,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       AssignError(error_msg, "routed expert vector projections failed");
       return false;
     }
+    if (lora)
+      pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
+                             {s_.ids, nullptr, nullptr}, stream_);
   } else {
     if (!GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
                       n_tokens, used, error_msg)) {
@@ -1921,6 +1979,9 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                  n_tokens, error_msg)) {
       return false;
     }
+    if (lora)
+      pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
+                             {s_.ids, nullptr, nullptr}, stream_);
   }
   // The epilogue reads the shared expert's output.
   if (!JoinSide(error_msg))
@@ -2012,7 +2073,7 @@ bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
                               std::string* error_msg) const {
   const std::uint32_t prefix = model_->draft_output().rows;
   const std::uint32_t rows = draft != nullptr
-                                 ? prefix + speculative::kDraftVocabExtraRows
+                                 ? prefix + draft->mtp_.draft_table_rows
                                  : model_->output().rows;
   if (!HcMix(head, res, false, s_.mixed, nullptr, 1, error_msg) ||
       !(draft != nullptr
@@ -2027,14 +2088,14 @@ bool Executor::DefaultMtpHead(const DeviceMixer& head, const float* res,
                      rows, stream_);
     if (draft != nullptr)
       RemapDraftIds(s_.mtp_ids, count, prefix, draft->mtp_.draft_ids,
-                    speculative::kDraftVocabExtraRows, stream_);
+                    draft->mtp_.draft_table_rows, stream_);
   }
   if (token) {
     Argmax(s_.logits, s_.mtp_argmax, s_.mtp_token, 1, rows, stream_);
     ArgmaxConfidence(s_.logits, s_.mtp_token, rows, stream_);
     if (draft != nullptr)
       RemapDraftIds(reinterpret_cast<std::uint32_t*>(s_.mtp_token), 1, prefix,
-                    draft->mtp_.draft_ids, speculative::kDraftVocabExtraRows,
+                    draft->mtp_.draft_ids, draft->mtp_.draft_table_rows,
                     stream_);
     if (!Check(hipMemcpyAsync(mtp_token_host_, s_.mtp_token,
                               2 * sizeof(std::int32_t), hipMemcpyDeviceToHost,

@@ -354,6 +354,71 @@ private:
       std::vector<std::uint8_t>(kInitialSlots, 0);
   std::size_t size_{};
 };
+// What recovery knows about one payload file a manifest references: how the
+// directory listing saw it, and the first complete manifest's claim on it.
+struct RecoveredClaim {
+  DiskFileId file{};
+  const DiskManifest* manifest{};
+  const ComponentDescriptor* descriptor{};
+  const DiskPayload* payload{};
+  Rows first{};
+  std::uint64_t observed_bytes{};
+  bool used{}, regular{}, conflict{};
+};
+// One directory's claims, a cache line each, in an open-addressing table. A
+// node per claim made recovery of a million-file cache spend most of its time
+// allocating and chasing them. The table's bytes are charged as it grows, so
+// the charge follows distinct files rather than a worst case per reference.
+class RecoveredClaims {
+public:
+  explicit RecoveredClaims(ResourceLedger& ledger) : ledger_(&ledger) {}
+  RecoveredClaim& Insert(const DiskFileId& id) {
+    if ((size_ + 1) * 4 > slots_.size() * 3)
+      Grow(std::max<std::size_t>(16, slots_.size() * 2));
+    auto& slot = slots_[Probe(slots_, id)];
+    if (!slot.used) {
+      slot.used = true;
+      slot.file = id;
+      ++size_;
+    }
+    return slot;
+  }
+  [[nodiscard]] RecoveredClaim* Find(const DiskFileId& id) {
+    if (slots_.empty())
+      return nullptr;
+    auto& slot = slots_[Probe(slots_, id)];
+    return slot.used ? &slot : nullptr;
+  }
+  [[nodiscard]] std::size_t Size() const noexcept { return size_; }
+
+private:
+  // The slot holding id, or the free slot its probe run ends on. The load
+  // stays under three quarters, so a run always ends.
+  static std::size_t Probe(const std::vector<RecoveredClaim>& slots,
+                           const DiskFileId& id) {
+    const auto mask = slots.size() - 1;
+    std::size_t slot = DiskFileHash(id) & mask;
+    while (slots[slot].used && slots[slot].file != id)
+      slot = (slot + 1) & mask;
+    return slot;
+  }
+  void Grow(std::size_t wider) {
+    auto charge = ledger_->Reserve(ResourceCategory::kMetadata,
+                                   Multiply(wider, sizeof(RecoveredClaim)));
+    std::vector<RecoveredClaim> next(wider);
+    for (const auto& slot : slots_)
+      if (slot.used)
+        next[Probe(next, slot.file)] = slot;
+    slots_.swap(next);
+    // The old table goes before its charge.
+    std::vector<RecoveredClaim>().swap(next);
+    charge_ = std::move(charge);
+  }
+  ResourceLedger* ledger_;
+  ResourceReservation charge_;
+  std::vector<RecoveredClaim> slots_;
+  std::size_t size_{};
+};
 bool Regular(const platform::FileInfo& info) {
   return info.regular && info.links == 1;
 }
@@ -814,6 +879,35 @@ struct DiskStore::Impl {
   std::mutex reclamation_mutex;
   std::exception_ptr reclamation_error;
   bool reclamation_error_reported{};
+  // The orphans the constructor's one listing of the cache found: what the
+  // first sweep must remove, so a restart does not list the cache again.
+  // Dropped (the sweep then lists everything) once it is no longer the whole
+  // answer: past kListedOrphans, when recovery rejected a manifest whose
+  // payload files it does not name, or when a publication or retirement ran
+  // first and may have changed what is referenced.
+  struct ListedOrphan {
+    std::uint8_t directory;  // index into SweepOrder()
+    DiskFileId file;
+    std::uint64_t bytes;
+  };
+  static constexpr std::size_t kListedOrphans = 1 << 16;
+  std::optional<std::vector<ListedOrphan>> listed_orphans;
+  enum : std::uint8_t { kManifests, kChunks, kPrivate, kUses, kTemporary };
+  // Manifests go first, and that removal is made durable before dependencies:
+  // a crash must never resurrect a manifest with deleted bytes.
+  std::array<const platform::Directory*, 5> SweepOrder() const {
+    return {&manifests, &chunks, &private_files, &uses, &temporary};
+  }
+  void ListOrphan(std::uint8_t directory, const DiskFileId& file,
+                  const platform::FileInfo& st) {
+    // Removal skips anything but a singly linked regular file.
+    if (!listed_orphans || !Regular(st))
+      return;
+    if (listed_orphans->size() == kListedOrphans)
+      listed_orphans.reset();
+    else
+      listed_orphans->push_back({directory, file, st.size});
+  }
   // Declared last: future joins before state/FDs/lock are destroyed.
   std::future<void> reclamation;
 
@@ -839,22 +933,33 @@ struct DiskStore::Impl {
     std::error_code ec;
     if (!platform::SyncAncestors(root, ec))
       IoError("sync cache ancestors", ec);
-    std::size_t manifest_count{};
-    for (const platform::Directory* directory :
-         {&manifests, &chunks, &private_files, &uses})
-      Scan(*directory,
+    // Every managed directory is listed once. The listing gives the managed
+    // bytes, each dependency's size for ValidateReferences and the orphans
+    // for the first sweep; a file is stat'd once per start.
+    listed_orphans.emplace();
+    using Listed = std::pair<DiskFileId, platform::FileInfo>;
+    std::vector<Listed> manifest_files, use_files;
+    const auto list = [&](const platform::Directory& directory,
+                          std::vector<Listed>& files) {
+      Scan(directory,
            [&](const std::string& name, const platform::FileInfo& st) {
-             if (ParseName(name)) {
+             if (auto id = ParseName(name)) {
                stats.managed_bytes = Add(stats.managed_bytes, st.size);
-               if (directory == &manifests)
-                 ++manifest_count;
+               files.emplace_back(*id, st);
              }
            });
+    };
+    list(manifests, manifest_files);
+    list(uses, use_files);
     Scan(temporary, [&](const std::string& name, const platform::FileInfo& st) {
-      if (ParseName(name))
+      if (auto id = ParseName(name)) {
         stats.managed_bytes = Add(stats.managed_bytes, st.size);
+        // No manifest references a temporary: each is a publication that
+        // never renamed.
+        ListOrphan(kTemporary, *id, st);
+      }
     });
-    if (manifest_count) {
+    if (const auto manifest_count = manifest_files.size()) {
       auto entry_reservation =
           ledger->Reserve(ResourceCategory::kMetadata,
                           Multiply(manifest_count, kEntrySlotBytes));
@@ -865,18 +970,15 @@ struct DiskStore::Impl {
       entry_capacity = entry_reservation.Convert();
       entries.swap(allocated);
     }
-    Scan(manifests, [&](const std::string& name, const platform::FileInfo& st) {
-      auto id = ParseName(name);
-      if (!id)
-        return;
+    for (const auto& [id, st] : manifest_files) {
       DurableEntry entry;
       try {
-        entry = ReadManifest(name, st);
+        entry = ReadManifest(DiskFileName(id), st);
       } catch (const std::invalid_argument&) {
         ++stats.rejected_manifests;
-        return;
+        continue;
       }
-      entry.file_ = *id;
+      entry.file_ = id;
       entry.epoch_ = next_epoch++;
       if (recovered) {
         // Hand the tokens off now, so recovery holds one manifest's tokens
@@ -886,8 +988,27 @@ struct DiskStore::Impl {
         ReleaseTokens(entry);
       }
       entries.push_back(std::move(entry));
-    });
+    }
+    const auto undecoded = stats.rejected_manifests;
     ValidateReferences();
+    // A manifest that did not decode names no payload, so the listing already
+    // knows its orphans. One rejected for its references leaves payload files
+    // only it named: the full sweep finds those.
+    if (stats.rejected_manifests != undecoded)
+      listed_orphans.reset();
+    if (listed_orphans) {
+      IdSet live;
+      live.Reserve(entries.size());
+      for (const auto& entry : entries)
+        live.Insert(entry.file_);
+      // uses/ is keyed by the manifest file id.
+      for (const auto& [id, st] : manifest_files)
+        if (!live.Contains(id))
+          ListOrphan(kManifests, id, st);
+      for (const auto& [id, st] : use_files)
+        if (!live.Contains(id))
+          ListOrphan(kUses, id, st);
+    }
     // Rejected manifests still own on-disk claims until durably reclaimed. A
     // new write could otherwise fill their missing dependencies and resurrect
     // conflicting checkpoint identities on the next restart.
@@ -947,9 +1068,27 @@ struct DiskStore::Impl {
     std::vector<Token>().swap(entry.tokens_);
     entry.tokens_metadata_ = {};
   }
+  // Lists one payload directory: charges every file, and hands each to
+  // `referenced`, which says whether a manifest names it.
+  template<typename F>
+  void ListPayloads(bool is_private, F referenced) {
+    Scan(is_private ? private_files : chunks,
+         [&](const std::string& name, const platform::FileInfo& st) {
+           const auto id = ParseName(name);
+           if (!id)
+             return;
+           stats.managed_bytes = Add(stats.managed_bytes, st.size);
+           if (!referenced(*id, st))
+             ListOrphan(is_private ? kPrivate : kChunks, *id, st);
+         });
+  }
   void ValidateReferences() {
-    if (entries.empty())
+    if (entries.empty()) {
+      for (const bool is_private : {false, true})
+        ListPayloads(is_private,
+                     [](const auto&, const auto&) { return false; });
       return;
+    }
 #ifdef GUFO_CACHE_TESTING
     const auto hook = reference_validation_hook;
     if (hook)
@@ -959,125 +1098,110 @@ struct DiskStore::Impl {
         hook(false);
     }};
 #endif
-    // Shared files must describe the same immutable lineage/range/layout.
-    // Private bytes cannot be aliased across checkpoints. Reject every side
-    // of a conflict, independent of filesystem enumeration order.
-    struct Claim {
-      const DiskManifest* manifest{};
-      const ComponentDescriptor* descriptor{};
-      const DiskPayload* payload{};
-      Rows first{};
-      std::uint64_t observed_bytes{};
-      bool regular{}, conflict{};
-    };
-    using Key = std::pair<bool, DiskFileIdKey>;
     std::size_t references{};
     for (const auto& entry : entries)
       for (const auto& c : entry.manifest_->components)
         references = Add(
             references, c.chunks.size() + bool(c.tail) + bool(c.private_state));
     stats.dependency_references = references;
-    // One temporary node per distinct dependency: first its filesystem
+    // One temporary row per distinct dependency: first its filesystem
     // observation, then its borrowed canonical claim. Do not index orphan
     // directory entries or retain another metadata cache after recovery.
-    // The reservation covers worst-case distinct nodes, tree/allocator overhead
-    // and the two compact arrays. It is temporary working capacity, never
-    // evidence of retained physical backing.
+    // The tables charge themselves; this covers the two compact arrays. It is
+    // temporary working capacity, never evidence of retained physical backing.
     auto working = ledger->Reserve(
         ResourceCategory::kMetadata,
-        Add(Add(Multiply(references,
-                         sizeof(Claim) + sizeof(Key) + 8 * sizeof(void*)),
-                Multiply(entries.size(), sizeof(std::size_t) + 1)),
-            2 * 64));
-    std::map<Key, Claim> recovered_claims;
+        Add(Multiply(entries.size(), sizeof(std::size_t) + 1), 2 * 64));
+    // Chunks, then private files: the two id namespaces.
+    std::optional<std::array<RecoveredClaims, 2>> recovered_claims;
+    recovered_claims.emplace(std::array<RecoveredClaims, 2>{
+        RecoveredClaims(*ledger), RecoveredClaims(*ledger)});
+    auto& table = *recovered_claims;
     std::vector<std::size_t> checkpoints(entries.size());
     std::vector<std::uint8_t> rejected(entries.size());
     if (checkpoints.capacity() != entries.size() ||
         rejected.capacity() != entries.size())
       throw std::logic_error("unexpected disk validation capacity");
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-      const auto check = [&](bool is_private, const DiskPayload& p) {
-        auto [it, inserted] =
-            recovered_claims.try_emplace({is_private, DiskFileKey(p.file)});
-        auto& observed = it->second;
-        if (inserted) {
-          ++stats.dependency_stats;
-          platform::FileInfo st{};
-          std::error_code ec;
-          observed.regular =
-              platform::StatAt(is_private ? private_files : chunks,
-                               DiskFileName(p.file), false, &st, ec) &&
-              Regular(st);
-          // Allocation pressure is not evidence of a corrupt dependency.
-          // Abort recovery and relinquish ownership; do not discard owners.
-          if (!observed.regular && ec == std::errc::not_enough_memory)
-            throw std::bad_alloc();
-          observed.observed_bytes = st.size;
+    // Visits (private?, payload, descriptor, first row) for every reference.
+    const auto each = [](const DiskManifest& m, auto visit) {
+      for (const auto& c : m.components) {
+        Rows first = FirstChunkRow(c.descriptor, c.position.valid_rows);
+        for (const auto& p : c.chunks) {
+          visit(false, p, c.descriptor, first);
+          first = Add(first, c.descriptor.rows_per_chunk);
         }
-        // Compare each reference with the actual size, not with whether a
-        // different owner's first claim passed. Bad claims cannot poison
-        // later compatible owners of the same file.
-        rejected[i] |= !observed.regular || observed.observed_bytes != p.bytes;
-      };
-      for (const auto& c : entries[i].manifest_->components) {
-        for (const auto& p : c.chunks)
-          check(false, p);
         for (const auto* p : {&c.tail, &c.private_state})
           if (*p)
-            check(true, p->value());
+            visit(true, p->value(), c.descriptor, first);
       }
-    }
-    stats.distinct_dependency_files = recovered_claims.size();
+    };
+    for (const auto& entry : entries)
+      each(*entry.manifest_, [&](bool is_private, const DiskPayload& p,
+                                 const ComponentDescriptor&,
+                                 Rows) { table[is_private].Insert(p.file); });
+    // The directory listing is the observation: one per file, with no stat
+    // per dependency. A dependency the listing does not show as a regular
+    // file stays unobserved, and rejects its owners below.
+    for (const bool is_private : {false, true})
+      ListPayloads(is_private,
+                   [&](const DiskFileId& file, const platform::FileInfo& st) {
+                     auto* const observed = table[is_private].Find(file);
+                     if (!observed)
+                       return false;
+                     observed->regular = Regular(st);
+                     observed->observed_bytes = st.size;
+                     return true;
+                   });
+    stats.distinct_dependency_files = table[0].Size() + table[1].Size();
+    stats.dependency_stats = stats.distinct_dependency_files;
+    // Shared files must describe the same immutable lineage/range/layout.
+    // Private bytes cannot be aliased across checkpoints. Reject every side
+    // of a conflict, independent of filesystem enumeration order.
     // Only complete manifests participate in geometry/alias and checkpoint-ID
     // conflicts, preserving the previous filter-before-conflict behavior.
     // Reuse observations only within this exclusive-ownership recovery. An
     // external writer ignoring LOCK is not made safe by repeated stat calls;
     // restore must still check its opened file, identity and payload checksum.
-    const auto geometry = [](const Claim& c) {
+    const auto geometry = [](const RecoveredClaim& c) {
       return GeometryOf(*c.manifest, *c.descriptor, *c.payload, c.first);
     };
     std::size_t available{};
     for (std::size_t i = 0; i < entries.size(); ++i) {
       const auto& m = *entries[i].manifest_;
+      // Compare each reference with the actual size, not with whether a
+      // different owner's first claim passed. Bad claims cannot poison
+      // later compatible owners of the same file.
+      each(m, [&](bool is_private, const DiskPayload& p,
+                  const ComponentDescriptor&, Rows) {
+        const auto& observed = *table[is_private].Find(p.file);
+        rejected[i] |= !observed.regular || observed.observed_bytes != p.bytes;
+      });
       if (rejected[i])
         continue;
       checkpoints[available++] = i;
-      const auto claim = [&](bool is_private, const DiskPayload& p,
-                             const ComponentDescriptor& d, Rows first) {
-        const Claim current{&m, &d, &p, first};
-        auto& previous = recovered_claims.at({is_private, DiskFileKey(p.file)});
-        if (!previous.manifest)
-          previous = current;
-        else if (is_private ||
-                 previous.manifest->compatibility != m.compatibility ||
-                 geometry(previous) != geometry(current))
+      each(m, [&](bool is_private, const DiskPayload& p,
+                  const ComponentDescriptor& d, Rows first) {
+        auto& previous = *table[is_private].Find(p.file);
+        if (!previous.manifest) {
+          previous.manifest = &m;
+          previous.descriptor = &d;
+          previous.payload = &p;
+          previous.first = first;
+        } else if (is_private ||
+                   previous.manifest->compatibility != m.compatibility ||
+                   geometry(previous) != GeometryOf(m, d, p, first)) {
           previous.conflict = true;
-      };
-      for (const auto& c : m.components) {
-        Rows first = FirstChunkRow(c.descriptor, c.position.valid_rows);
-        for (const auto& p : c.chunks) {
-          claim(false, p, c.descriptor, first);
-          first = Add(first, c.descriptor.rows_per_chunk);
         }
-        for (const auto* p : {&c.tail, &c.private_state})
-          if (*p)
-            claim(true, p->value(), c.descriptor, first);
-      }
+      });
     }
     checkpoints.resize(available);
     for (std::size_t i = 0; i < entries.size(); ++i) {
       if (rejected[i])
         continue;
-      const auto conflict = [&](bool is_private, const DiskPayload& p) {
-        return recovered_claims.at({is_private, DiskFileKey(p.file)}).conflict;
-      };
-      for (const auto& c : entries[i].manifest_->components) {
-        for (const auto& p : c.chunks)
-          rejected[i] |= conflict(false, p);
-        for (const auto* p : {&c.tail, &c.private_state})
-          if (*p)
-            rejected[i] |= conflict(true, p->value());
-      }
+      each(*entries[i].manifest_, [&](bool is_private, const DiskPayload& p,
+                                      const ComponentDescriptor&, Rows) {
+        rejected[i] |= table[is_private].Find(p.file)->conflict;
+      });
     }
     const auto checkpoint = [&](std::size_t i) {
       return entries[i].manifest_->checkpoint.value;
@@ -1102,13 +1226,15 @@ struct DiskStore::Impl {
       return remove;
     });
     // Rebuild the claim index from the surviving entries only: the working
-    // map above saw every entry, rejected ones included, and a rejected first
-    // claim must not become the row later publications agree with. The
-    // working map and its charge go first, map before charge, so the rows do
-    // not stack on its peak.
-    recovered_claims.clear();
+    // tables above saw every entry, rejected ones included, and a rejected
+    // first claim must not become the row later publications agree with. The
+    // working tables and their charges go first, so the rows do not stack on
+    // their peak.
+    const auto distinct = stats.distinct_dependency_files;
+    recovered_claims.reset();
     working = {};
     claims.clear();
+    claims.reserve(distinct);
     for (const auto& entry : entries)
       IndexClaimRefs(*entry.manifest_, nullptr);
   }
@@ -1189,9 +1315,7 @@ struct DiskStore::Impl {
   // No path rewrites a file in place - even a uses/ record is replaced by
   // unlinking and renaming a new one under the store lock - so a listing's
   // metadata stays true until the unlink; passing it drops the second stat
-  // per removal. A byte counter fed from a listing can drift
-  // when a file vanishes or changes underneath it; a full-scan recompute
-  // after the sweep restores the authority.
+  // per removal.
   bool Remove(const platform::Directory& directory, const std::string& name,
               const platform::FileInfo* known = nullptr) {
     platform::FileInfo st{};
@@ -1260,44 +1384,53 @@ struct DiskStore::Impl {
     // Any incomplete cleanup must establish deletion durability before its
     // released byte capacity can fund another publication.
     recovery_required = true;
+    if (const auto listed = std::exchange(listed_orphans, std::nullopt)) {
+      // The constructor listed the cache and nothing has changed it since:
+      // remove what it found. The managed bytes it counted stay exact.
+      const auto order = SweepOrder();
+      for (std::uint8_t d = 0; d < order.size(); ++d) {
+        for (const auto& orphan : *listed) {
+          if (orphan.directory != d)
+            continue;
+          platform::FileInfo known{};
+          known.size = orphan.bytes;
+          known.regular = true;
+          known.links = 1;
+          Remove(*order[d], DiskFileName(orphan.file), &known);
+        }
+        Sync(*order[d]);
+      }
+      recovery_required = false;
+      return;
+    }
     // One pass over the manifests, then every directory sweep below is a
     // lookup. The per-file query was O(entries x references): a 700k-file
     // cache over 1.8k manifests spent ~5e11 comparisons and was still running
     // after 15 minutes, holding the store lock the publisher waits for.
     IdSet live_manifests, live_chunks, live_private;
     IndexLiveIds(live_manifests, live_chunks, live_private);
-    const auto sweep = [&](const platform::Directory& directory,
-                           const IdSet& live) {
+    // A failed unlink syscall can leave its outcome uncertain. The sweep's own
+    // listing, taken under the store lock, gives the bytes that remain:
+    // everything it visits and does not remove.
+    std::uint64_t managed{};
+    // uses/ is keyed by the manifest file id; no manifest references a
+    // temporary, so each is an orphan and needs no lookup.
+    const IdSet* const live[] = {&live_manifests, &live_chunks, &live_private,
+                                 &live_manifests, nullptr};
+    const auto order = SweepOrder();
+    for (std::size_t d = 0; d < order.size(); ++d) {
+      const auto& directory = *order[d];
       Scan(directory, [&](const auto& name, const auto& entry) {
-        auto id = ParseName(name);
-        if (id && !live.Contains(*id))
+        const auto id = ParseName(name);
+        if (!id)
+          return;
+        if ((live[d] && live[d]->Contains(*id)) || !Regular(entry))
+          managed = Add(managed, entry.size);
+        else
           Remove(directory, name, &entry);
       });
       Sync(directory);
-    };
-    // Even invalid manifests are removed and that removal made durable before
-    // dependencies: a crash must never resurrect a manifest with deleted bytes.
-    sweep(manifests, live_manifests);
-    sweep(chunks, live_chunks);
-    sweep(private_files, live_private);
-    // uses/ is keyed by the manifest file id.
-    sweep(uses, live_manifests);
-    // No manifest references a temporary: each is a publication that never
-    // renamed, so every one is an orphan and needs no lookup.
-    Scan(temporary, [&](const auto& name, const auto& entry) {
-      if (ParseName(name))
-        Remove(temporary, name, &entry);
-    });
-    Sync(temporary);
-    // A failed unlink syscall can leave its outcome uncertain. Reconcile the
-    // conservative charge with the actual namespace after successful cleanup.
-    std::uint64_t managed{};
-    for (const platform::Directory* directory :
-         {&manifests, &chunks, &private_files, &temporary, &uses})
-      Scan(*directory, [&](const auto& name, const auto& st) {
-        if (ParseName(name))
-          managed = Add(managed, st.size);
-      });
+    }
     {
       std::lock_guard guard(stats_mutex);
       stats.managed_bytes = managed;
@@ -1465,6 +1598,7 @@ struct DiskStore::Impl {
                std::span<std::uint8_t> staging = {},
                const DiskStagingAccess* access = nullptr) {
     RequireRecovered();
+    listed_orphans.reset();
     // Admission covers vector growth, encoding, validation and dependency map
     // before allocating them. Host buffers remain caller-owned.
     std::uint64_t estimate =
@@ -2428,17 +2562,32 @@ bool DiskStore::TryRecordUse(CheckpointId id, std::uint64_t used) {
   return TryRecordUse(id, DiskUseHistory{used, 0, {}});
 }
 bool DiskStore::TryRecordUse(CheckpointId id, const DiskUseHistory& history) {
+  return TryRecordUseAt(id, history, nullptr);
+}
+bool DiskDescription::TryRecordUse(const DiskUseHistory& history) const {
+  return store_->TryRecordUseAt(manifest_->checkpoint, history, this);
+}
+bool DiskStore::TryRecordUseAt(CheckpointId id, const DiskUseHistory& history,
+                               const DiskDescription* description) {
   if (history.reused_at && *history.reused_at > history.admitted_bytes)
     return false;
   std::unique_lock guard(impl_->mutex, std::try_to_lock);
   if (!guard.owns_lock() || impl_->recovery_required)
     return false;
   std::unique_lock index_guard(impl_->index_mutex);
-  const auto it = std::find_if(
-      impl_->entries.begin(), impl_->entries.end(), [&](const auto& e) {
-        return e.durable_ && e.available_ && e.manifest_->checkpoint == id;
-      });
-  if (it == impl_->entries.end())
+  const auto& entries = impl_->entries;
+  const auto hint = description ? description->entry_index_ : entries.size();
+  const auto matches = [&](const auto& e) {
+    return e.durable_ && e.available_ &&
+           (!description || e.epoch_ == description->epoch_) &&
+           e.manifest_->checkpoint == id;
+  };
+  // Retirement can move the entry. Validate the remembered position under
+  // the index lock and fall back to the same lookup as an ID-only caller.
+  const auto it = hint < entries.size() && matches(entries[hint])
+                      ? entries.begin() + hint
+                      : std::ranges::find_if(entries, matches);
+  if (it == entries.end())
     return false;
   const auto name = DiskFileName(it->file_);
   index_guard.unlock();
@@ -2497,6 +2646,7 @@ DiskReadPin DiskStore::Pin(CheckpointId id, std::uint64_t epoch) const {
 }
 DiskRetireResult DiskStore::Impl::Retire(CheckpointId id, std::uint64_t epoch) {
   RequireRecovered();
+  listed_orphans.reset();
   std::unique_lock index_guard(index_mutex);
   auto it = std::find_if(entries.begin(), entries.end(), [&](const auto& e) {
     return e.manifest_->checkpoint == id;
@@ -2585,6 +2735,7 @@ std::shared_ptr<const DiskDescription> DiskStore::Describe(CheckpointId id) {
     description->manifest_metadata_ = entry.metadata_;
     description->manifest_ = entry.manifest_;
     description->store_ = this;
+    description->entry_index_ = &entry - impl_->entries.data();
     description->epoch_ = entry.epoch_;
     description->token_count_ = entry.token_count_;
     description->availability_ = entry.availability_;

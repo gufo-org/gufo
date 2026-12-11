@@ -57,7 +57,13 @@ std::vector<std::uint8_t> QwenCompatibilityIdentity(
            << "attention_split_count="
            << hip::detail::kSplitKDecodeAttentionMaxSplits << '\n'
            << "kv_storage="
-           << (execution_policy.UsesFp16AttentionKv() ? "fp16" : "fp32") << '\n'
+           << (execution_policy.UsesFp16AttentionKv() ? "fp16" : "fp32")
+           << '\n'
+           // Decode and verification over the FP16 cache run on the matrix
+           // cores with FP16 queries and probabilities.
+           << (execution_policy.UsesFp16AttentionKv()
+                   ? "decode_attention=wmma-fp16-partition256-v1\n"
+                   : "")
            << "recurrent_storage="
            << (execution_policy.UsesBf16RecurrentState() ? "bf16" : "fp32")
            << '\n'

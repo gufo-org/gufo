@@ -1,27 +1,19 @@
-#ifndef GUFO_SERVER_TEXT_GENERATION_SCHEDULER_REQUEST_HPP_
-#define GUFO_SERVER_TEXT_GENERATION_SCHEDULER_REQUEST_HPP_
+#pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
-#include <cstddef>
-#include <cstdint>
 #include <deque>
 #include <limits>
-#include <memory>
 #include <mutex>
-#include <optional>
-#include <string>
-#include <vector>
 
-#include "src/serving/text/logprobs.hpp"
 #include "src/serving/text/stop_sequences.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
-#include "src/serving/text/text_publication_wait.hpp"
 
 namespace gufo::server::detail {
 
-constexpr std::size_t kDecodeProgressInterval = 50;
-constexpr std::size_t kNoSession = std::numeric_limits<std::size_t>::max();
+inline constexpr std::size_t kNoSession =
+    std::numeric_limits<std::size_t>::max();
 
 struct OutputBudget {
   explicit OutputBudget(std::size_t byte_limit) : limit(byte_limit) {}
@@ -107,6 +99,10 @@ struct ScheduledRequest {
   std::string client_id{"anonymous"};
   std::vector<TextRunnerToken> prompt;
   std::shared_ptr<const TextPromptContext> prompt_context;
+  RequestLora lora;
+  const TextPromptContext* CacheInputs() const {
+    return lora.Inputs(prompt_context.get());
+  }
   bool cache_prompt{true};
   bool cache_persist{true};
   bool cache_capture{true};
@@ -142,8 +138,11 @@ struct ScheduledRequest {
   std::size_t last_decode_progress_tokens{0};
   double last_decode_progress_ms{0.0};
   std::optional<TextGenerationScheduler::Clock::time_point> prefill_start;
+  // The scheduler's prefilled token count when it was admitted (aging).
+  std::size_t prefill_mark{0};
   bool decode_due{false};
   bool decode_waits_for_capture{false};
+  bool counted_active_lora{false};
   std::optional<TextRunnerToken> preview_token;
   bool advance_pending{false};
   bool preview_stops{false};
@@ -193,7 +192,7 @@ struct ScheduledRequest {
   /// reaches terminal or by the destructor if it never did.
   bool prompt_released{false};
   TextPendingPublication publication;
-  PublicationWaitEstimate::Milliseconds publication_wait_limit{};
+  detail::PublicationWaitEstimate::Milliseconds publication_wait_limit{};
   // The held `/slots` session while counted_processing is set. Only the
   // scheduler worker changes it.
   std::size_t session{kNoSession};
@@ -217,11 +216,4 @@ struct ScheduledRequest {
   }
 };
 
-struct PendingClient {
-  std::string client_id;
-  std::deque<std::shared_ptr<ScheduledRequest>> requests;
-};
-
 }  // namespace gufo::server::detail
-
-#endif  // GUFO_SERVER_TEXT_GENERATION_SCHEDULER_REQUEST_HPP_

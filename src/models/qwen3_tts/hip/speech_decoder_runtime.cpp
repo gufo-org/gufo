@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <gufo/ext/experimental/arch.hpp>
 #include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
@@ -481,10 +482,11 @@ struct SpeechDecoderHipRuntime::Impl {
     hipDeviceProp_t properties{};
     RequireHip(hipGetDeviceProperties(&properties, device),
                "hipGetDeviceProperties");
-    if (!std::string_view(properties.gcnArchName).starts_with("gfx1151") ||
+    if (!gufo::hip::IsRdna35(properties.gcnArchName) ||
         properties.integrated == 0) {
       throw std::runtime_error(
-          "Qwen3-TTS speech decoder supports integrated gfx1151 Strix Halo");
+          "Qwen3-TTS speech decoder supports integrated RDNA 3.5 APUs "
+          "(gfx1151 Strix Halo, gfx1150 Strix Point)");
     }
     const auto decoder_regions = model.RegionsFor("decoder.");
     if (decoder_regions.size() != 1) {
@@ -770,11 +772,8 @@ struct SpeechDecoderHipRuntime::Impl {
     const std::size_t rows = previous + input_length;
     const std::size_t stride = weights.transpose ? weights.stride : 1;
     const std::size_t input_elements = rows * weights.input_channels;
-    const std::size_t output_elements = rows * stride * weights.output_channels;
     if (workspace.history_input.size() < input_elements)
       workspace.history_input.Reset(input_elements);
-    if (workspace.history_output.size() < output_elements)
-      workspace.history_output.Reset(output_elements);
     float* joined = workspace.history_input.get();
     if (previous != 0) {
       RequireHip(
@@ -795,6 +794,23 @@ struct SpeechDecoderHipRuntime::Impl {
                        history.rows * weights.input_channels * sizeof(float),
                        hipMemcpyDeviceToDevice, stream),
         "retain convolution history");
+    if (!weights.transpose && !weights.depthwise) {
+      if (input_length != output_length) {
+        throw std::length_error("invalid Qwen3-TTS causal convolution length");
+      }
+      const std::size_t reduction = weights.input_channels * weights.kernel;
+      LaunchCausalConv1dIm2Col(
+          joined, workspace.columns.get(), rows, weights.input_channels,
+          output_length, weights.kernel, weights.dilation, stream, previous);
+      gemm.Run(weights.weight, workspace.columns.get(), output, output_length,
+               weights.output_channels, reduction, stream);
+      LaunchAddBias(output, weights.bias, output_length,
+                    weights.output_channels, stream);
+      return;
+    }
+    const std::size_t output_elements = rows * stride * weights.output_channels;
+    if (workspace.history_output.size() < output_elements)
+      workspace.history_output.Reset(output_elements);
     RunConvRaw(weights, joined, workspace.history_output.get(), rows,
                rows * stride);
     RequireHip(
@@ -838,10 +854,14 @@ struct SpeechDecoderHipRuntime::Impl {
       throw std::length_error("invalid Qwen3-TTS causal convolution length");
     }
     const std::size_t reduction = weights.input_channels * weights.kernel;
-    LaunchCausalConv1dIm2Col(input, workspace.columns.get(), input_length,
-                             weights.input_channels, output_length,
-                             weights.kernel, weights.dilation, stream);
-    gemm.Run(weights.weight, workspace.columns.get(), output, output_length,
+    const float* gemm_input = input;
+    if (weights.kernel != 1) {
+      LaunchCausalConv1dIm2Col(input, workspace.columns.get(), input_length,
+                               weights.input_channels, output_length,
+                               weights.kernel, weights.dilation, stream);
+      gemm_input = workspace.columns.get();
+    }
+    gemm.Run(weights.weight, gemm_input, output, output_length,
              weights.output_channels, reduction, stream);
     LaunchAddBias(output, weights.bias, output_length, weights.output_channels,
                   stream);

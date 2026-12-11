@@ -134,10 +134,14 @@ fn process<H: Host>(shared: &Shared<H>, started: Started<H::Payload>) {
     let generated = match payload {
         Some(mut payload) => {
             // A report the host could not make is not written, and the job
-            // does not run: its provenance would be missing.
-            let written = shared.host.parameters_json(&payload).is_ok_and(|report| {
-                storage::write_atomic(&directory.join("parameters.json"), &report).is_ok()
-            });
+            // does not run: its provenance would be missing. The report
+            // carries the job's keyframe provenance too.
+            let report = shared.host.parameters_json(&payload).ok();
+            let written = report
+                .and_then(|report| snapshot.parameters_report(report).ok())
+                .is_some_and(|report| {
+                    storage::write_atomic(&directory.join("parameters.json"), &report).is_ok()
+                });
             if !written {
                 drop(payload);
                 let message = "cannot persist video job parameters";

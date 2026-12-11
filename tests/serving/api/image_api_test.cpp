@@ -470,6 +470,35 @@ void TestRequestValidation() {
           "edit forwarded");
 }
 
+void TestStepsDefault() {
+  std::vector<ext::ImageRequest> seen;
+  const auto runner = std::make_shared<server::CallbackImageRunner>(
+      [&](const ext::ImageRequest& request, const ext::CancellationCheck&) {
+        seen.push_back(request);
+        return ext::ImageResult{.image = Pixel(), .metrics = {}};
+      },
+      ext::ImageCapabilities{.edits = true});
+  const auto steps = [&](server::ImageService& service,
+                         const server::HttpRequest& request) {
+    const auto response = server::HandleImageApiRequest(request, service);
+    Require(response.status == 200, response.body);
+    return seen.back().steps;
+  };
+  const auto omitted = Generation(R"({"prompt":"cube","size":"256x256"})");
+  const auto given =
+      Generation(R"({"prompt":"cube","size":"256x256","steps":30})");
+
+  server::ImageService plain(runner, "plain");
+  Require(plain.steps_default() == 0, "no default without the option");
+  Require(steps(plain, omitted) == 0, "omitted steps keep the checkpoint's");
+  Require(steps(plain, given) == 30, "request steps forwarded");
+
+  server::ImageService tuned(runner, "tuned", {}, {}, 20);
+  Require(steps(tuned, omitted) == 20, "default applies to generations");
+  Require(steps(tuned, Edit("auto")) == 20, "default applies to edits");
+  Require(steps(tuned, given) == 30, "request steps win over the default");
+}
+
 }  // namespace
 
 int main() {
@@ -483,6 +512,7 @@ int main() {
     TestStartupOptions(encoder);
     TestRequestValidation();
     TestLegacyRequests();
+    TestStepsDefault();
     std::filesystem::remove_all(directory);
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

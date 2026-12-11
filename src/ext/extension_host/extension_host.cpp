@@ -33,6 +33,16 @@ namespace {
 namespace fs = std::filesystem;
 
 void CopySource(const fs::path& from, const fs::path& to) {
+  const auto source = fs::canonical(from);
+  const auto target = fs::weakly_canonical(fs::absolute(to));
+  for (auto parent = target;; parent = parent.parent_path()) {
+    if (parent == source ||
+        (fs::exists(parent) && fs::equivalent(parent, source)))
+      throw std::runtime_error(
+          "cannot copy an extension into its own source directory");
+    if (parent == parent.root_path())
+      break;
+  }
   fs::create_directories(to);
   for (auto it = fs::recursive_directory_iterator(from);
        it != fs::recursive_directory_iterator(); ++it) {

@@ -44,8 +44,17 @@ std::uint32_t ModelTraits::DraftVocabPrefix() const noexcept {
   return speculative::kDraftVocabPrefix;
 }
 
+DraftExtensionTokens ModelTraits::DraftExtension(
+    const tokenization::QwenTokenizer&, std::uint32_t, std::uint32_t) const {
+  return {};
+}
+
 float ModelTraits::MtpAloneDropProbability() const noexcept {
   return 0.0F;
+}
+
+LoraSites ModelTraits::TextLoraSites() const noexcept {
+  return {};
 }
 
 }  // namespace gufo::models::qwen4exp

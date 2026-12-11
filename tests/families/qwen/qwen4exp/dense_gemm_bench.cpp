@@ -1,8 +1,9 @@
 // Times the dense F16 prefill projections on synthetic weights
 // (diagnostic): the Q8_0 2560 x 6144 output projection, the 2560 x 640
 // shared-expert down projection, the fused SSM projection (16384 x 2560 with
-// its convolution), the stacked attention projection (13312 x 2560 with norms
-// and RoPE), and the F16 router (513 x 2560) and recurrent gates (96 x 2560).
+// its convolution, and Qwen4-35B-A3B's 12288 x 2048 as `ssm4`), the stacked
+// attention projection (13312 x 2560 with norms and RoPE), and the F16
+// router (513 x 2560) and recurrent gates (96 x 2560).
 // The `w8a8` mode instead sweeps the int8-activation route over Q8_0 weights
 // at the Qwen4-35B-A3B projection shapes, one batch width per line.
 //
@@ -14,6 +15,7 @@
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -352,11 +354,11 @@ int main(int argc, char** argv) try {
     CheckHip(hipFree(y), "hipFree");
   }
 
-  // HC up projection fused with the stream mixer: [tokens][320] gates over
-  // four 2560-wide F16 streams into F16 and tiled Q8 mixer rows.
-  {
-    constexpr std::uint32_t hidden = 2560;
-    constexpr std::uint32_t rank = 320;
+  // HC up projection fused with the stream mixer: [tokens][rank] gates over
+  // four hidden-wide F16 streams into F16 and tiled Q8 mixer rows; Flash-Next
+  // (2560, rank 320), then Qwen4-35B-A3B (2048, rank 256) as `hcmix4`.
+  for (const auto [hidden, rank] : {std::array<std::uint32_t, 2>{2560, 320},
+                                    std::array<std::uint32_t, 2>{2048, 256}}) {
     auto* w = Upload(Q8Weights(4 * hidden, rank, 51U));
     auto* low = Upload(Activations(std::size_t{tokens} * rank, 52U));
     auto* xn = Upload(Activations(std::size_t{tokens} * 4 * hidden, 53U));
@@ -372,7 +374,8 @@ int main(int argc, char** argv) try {
             throw std::runtime_error("HcMixF16Gemm");
         },
         reps);
-    report("hcmix", ms, 2.0 * tokens * 4 * hidden * rank,
+    report(hidden == 2560 ? "hcmix" : "hcmix4", ms,
+           2.0 * tokens * 4 * hidden * rank,
            Hash(mixed, std::size_t{tokens} * hidden * sizeof(__half)) ^
                Hash(mixed_q8, q8_bytes));
     for (void* p :
@@ -381,11 +384,11 @@ int main(int argc, char** argv) try {
       CheckHip(hipFree(p), "hipFree");
   }
 
-  // SSM projection fused with the four-tap convolution.
-  {
-    constexpr std::uint32_t m = 16384;
-    constexpr std::uint32_t k = 2560;
-    constexpr std::uint32_t channels = 10240;
+  // SSM projection fused with the four-tap convolution: Flash-Next, then
+  // Qwen4-35B-A3B.
+  for (const auto [m, k, channels] :
+       {std::array<std::uint32_t, 3>{16384, 2560, 10240},
+        std::array<std::uint32_t, 3>{12288, 2048, 8192}}) {
     auto* w = Upload(Q8Weights(m, k, 21U));
     auto* x = Upload(Activations(std::size_t{tokens} * k, 22U));
     std::vector<float> conv(channels * 4);
@@ -406,8 +409,9 @@ int main(int argc, char** argv) try {
             throw std::runtime_error("DenseF16SsmGemm");
         },
         reps);
-    report("ssm", ms, 2.0 * tokens * m * k,
-           Hash(convolved, std::size_t{tokens} * channels * sizeof(float)));
+    report(m == 16384 ? "ssm" : "ssm4", ms, 2.0 * tokens * m * k,
+           Hash(convolved, std::size_t{tokens} * channels * sizeof(float)) ^
+               Hash(qkvz, std::size_t{tokens} * m * sizeof(float)));
     for (void* p : {static_cast<void*>(w), static_cast<void*>(x),
                     static_cast<void*>(conv_w), static_cast<void*>(history),
                     static_cast<void*>(qkvz), static_cast<void*>(convolved)})

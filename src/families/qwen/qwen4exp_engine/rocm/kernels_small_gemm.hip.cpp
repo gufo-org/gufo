@@ -2,9 +2,11 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 
 // qwen4exp decode-width projections (one to eight token rows) over F32, F16
-// and BF16 weights: one wave per weight row, the row read once while the
-// tokens accumulate in registers. They follow the operator formulas in
-// reference.cpp.
+// and BF16 weights. Aligned F16 projections with m >= 512 and k a multiple of
+// 2048 use a 256-thread (8-wave) wave-per-token cooperative 4 KB LDS fast path
+// for n = 1..8 while preserving SmallGemmRow<kWhole=true>'s exact FMA order
+// and keeping the wave-per-row kernels for all other formats, shapes, and
+// grouped n > 8 passes. They follow the operator formulas in reference.cpp.
 
 namespace gufo::models::qwen4exp::rocm {
 
@@ -50,9 +52,131 @@ __global__ void SmallGemmPairKernel(const void* a, const void* b,
   }
 }
 
+// Selective cooperative F16 fast path for decode/verify widths n = 1..8 when
+// m >= 512 and k % 2048 == 0 (16-byte aligned). Each 256-thread (8-wave) block
+// owns one weight row: all 256 threads stream a 2048-half (4 KB) chunk via
+// uint4 loads into LDS, then wave `tok` (0..tokens-1) computes token `tok` in
+// SmallGemmRow<kWhole=true>'s exact lane*4 + step*128 FMA order with constant
+// per-wave register pressure across n = 1..8.
+constexpr unsigned kCoopThreads = 256;
+constexpr unsigned kCoopChunkK = 2048;
+
+template<unsigned tokens>
+__device__ __forceinline__ void SmallGemmCoopF16Row(
+    const void* __restrict__ w, const float* __restrict__ x,
+    float* __restrict__ out, std::uint32_t m, std::uint32_t k,
+    std::uint32_t row, uint4 (&w_lds)[kCoopChunkK / 8]) {
+  // CMakeLists.txt enforces RDNA 3.5 (gfx1150/gfx1151, Wave32); trap if ever
+  // compiled for a different wavefront width.
+#if defined(__HIP_DEVICE_COMPILE__)
+  if (warpSize != 32) {
+    __builtin_trap();
+  }
+#endif
+  constexpr unsigned kSteps = kCoopChunkK / 128;  // 16 steps of 128 elements
+  constexpr unsigned kBurst = 8;
+
+  const std::uint32_t tid = threadIdx.x;
+  const std::uint32_t lane = tid & 31u;
+  const std::uint32_t tok = tid >> 5;
+  const bool active = tok < tokens;
+  const auto* xj =
+      active ? reinterpret_cast<const float4*>(x + std::size_t{tok} * k)
+             : nullptr;
+  const auto* wbase = static_cast<const __half*>(w) + std::size_t{row} * k;
+
+  float acc = 0.0f;
+  for (std::uint32_t k0 = 0; k0 < k; k0 += kCoopChunkK) {
+    const auto* wrow = reinterpret_cast<const uint4*>(wbase + k0);
+    w_lds[tid] = wrow[tid];
+    __syncthreads();
+    if (active) {
+      const auto* my_w = reinterpret_cast<const uint2*>(w_lds);
+      float a = acc;
+#pragma unroll
+      for (unsigned sb = 0; sb < kSteps; sb += kBurst) {
+        float4 xv[kBurst];
+#pragma unroll
+        for (unsigned b = 0; b < kBurst; ++b) {
+          xv[b] = xj[(k0 >> 2) + (sb + b) * 32 + lane];
+        }
+#pragma unroll
+        for (unsigned b = 0; b < kBurst; ++b) {
+          const uint2 wr = my_w[(sb + b) * 32 + lane];
+          const float2 lo = __half22float2(__builtin_bit_cast(__half2, wr.x));
+          const float2 hi = __half22float2(__builtin_bit_cast(__half2, wr.y));
+          a = __builtin_fmaf(lo.x, xv[b].x, a);
+          a = __builtin_fmaf(lo.y, xv[b].y, a);
+          a = __builtin_fmaf(hi.x, xv[b].z, a);
+          a = __builtin_fmaf(hi.y, xv[b].w, a);
+          a = Materialize(a);
+        }
+      }
+      acc = a;
+    }
+    if (k0 + kCoopChunkK < k) {
+      __syncthreads();
+    }
+  }
+  if (active) {
+    const float total = WaveSum(acc);
+    if (lane == 0) {
+      out[std::size_t{tok} * m + row] = total;
+    }
+  }
+}
+
+template<unsigned tokens>
+__launch_bounds__(kCoopThreads) __global__
+    void SmallGemmCoopF16Kernel(const void* __restrict__ w,
+                                const float* __restrict__ x,
+                                float* __restrict__ out, std::uint32_t m,
+                                std::uint32_t k) {
+  const std::uint32_t row = blockIdx.x;
+  if (row >= m) {
+    return;
+  }
+  __shared__ uint4 w_lds[kCoopChunkK / 8];
+  SmallGemmCoopF16Row<tokens>(w, x, out, m, k, row, w_lds);
+}
+
+template<unsigned tokens>
+__launch_bounds__(kCoopThreads) __global__
+    void SmallGemmCoopF16PairKernel(const void* __restrict__ a,
+                                    const void* __restrict__ b,
+                                    const float* __restrict__ x,
+                                    float* __restrict__ out_a,
+                                    float* __restrict__ out_b,
+                                    std::uint32_t m_a, std::uint32_t m_b,
+                                    std::uint32_t k) {
+  __shared__ uint4 w_lds[kCoopChunkK / 8];
+  const std::uint32_t row = blockIdx.x;
+  if (row < m_a) {
+    SmallGemmCoopF16Row<tokens>(a, x, out_a, m_a, k, row, w_lds);
+  } else if (row - m_a < m_b) {
+    SmallGemmCoopF16Row<tokens>(b, x, out_b, m_b, k, row - m_a, w_lds);
+  }
+}
+
+inline bool UseCoopF16(const void* w, const float* x, std::uint32_t m,
+                       std::uint32_t k) noexcept {
+  const bool aligned = (reinterpret_cast<std::uintptr_t>(w) |
+                        reinterpret_cast<std::uintptr_t>(x)) %
+                           16 ==
+                       0;
+  return aligned && m >= 512 && k >= kCoopChunkK && k % kCoopChunkK == 0;
+}
+
 template<WeightType type, unsigned tokens>
 void LaunchSmallGemm(const void* w, const float* x, float* out, std::uint32_t m,
                      std::uint32_t k, hipStream_t stream) {
+  if constexpr (type == WeightType::kF16) {
+    if (UseCoopF16(w, x, m, k)) {
+      hipLaunchKernelGGL((SmallGemmCoopF16Kernel<tokens>), dim3(m),
+                         dim3(kCoopThreads), 0, stream, w, x, out, m, k);
+      return;
+    }
+  }
   if constexpr (type != WeightType::kQ8_0) {
     // Rows of whole four-step passes (K 2560: router and GDN alpha/beta in
     // F16, indexer in BF16) take the unchecked vector loads, four steps at a
@@ -61,18 +185,6 @@ void LaunchSmallGemm(const void* w, const float* x, float* out, std::uint32_t m,
                           reinterpret_cast<std::uintptr_t>(x)) %
                              16 ==
                          0;
-    if constexpr (type == WeightType::kF16 && tokens == 1) {
-      // F16 projections of 2048+ rows (BF16 ones uploaded as F16): a lane's
-      // whole K stride in flight (2048: 16 loads; tg128 29.5 -> 31.9 tok/s
-      // on UD-Q8_K_XL). Routers and gates stay below.
-      if (aligned && m >= 2048 && k % (32 * 4 * 16) == 0) {
-        hipLaunchKernelGGL((SmallGemmKernel<type, tokens, false, true, 16>),
-                           dim3((m + kSmallGemmRows - 1) / kSmallGemmRows),
-                           dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m,
-                           k);
-        return;
-      }
-    }
     if (aligned && k % (32 * 4 * 4) == 0) {
       hipLaunchKernelGGL((SmallGemmKernel<type, tokens, false, true>),
                          dim3((m + kSmallGemmRows - 1) / kSmallGemmRows),
@@ -146,6 +258,12 @@ bool SmallGemmPair(const void* a, const void* b, WeightType type,
   if (type != WeightType::kF16 || n_tokens != 1 || !aligned ||
       k % (32 * 4 * 4) != 0)
     return false;
+  if (m_a >= 512 && m_b >= 512 && k >= kCoopChunkK && k % kCoopChunkK == 0) {
+    hipLaunchKernelGGL((SmallGemmCoopF16PairKernel<1>), dim3(m_a + m_b),
+                       dim3(kCoopThreads), 0, stream, a, b, x, out_a, out_b,
+                       m_a, m_b, k);
+    return true;
+  }
   hipLaunchKernelGGL((SmallGemmPairKernel<WeightType::kF16, 1, true>),
                      dim3((m_a + m_b + kSmallGemmRows - 1) / kSmallGemmRows),
                      dim3(kSmallGemmRows * 32), 0, stream, a, b, x, out_a,

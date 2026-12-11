@@ -34,6 +34,7 @@ gufo::ext::ParsedOptions dispatched_options;
 std::size_t dispatched_draft_tokens = 0;
 std::size_t dispatched_min_draft_tokens = 0;
 std::string dispatched_draft_policy;
+std::string dispatched_mtp_model;
 bool invalid_defaults = false;
 // What the runner-only providers' factories last received and answered.
 int runner_created = 0;
@@ -76,6 +77,7 @@ int Dispatch(std::string_view command, const gufo::core::GgufReader& reader,
   dispatched_draft_tokens = driver_options.draft_tokens;
   dispatched_min_draft_tokens = driver_options.min_draft_tokens;
   dispatched_draft_policy = driver_options.draft_policy;
+  dispatched_mtp_model = driver_options.mtp_model_path;
   const std::string_view architecture =
       reader.GetMetadataString("general.architecture").value_or("");
   if (architecture != "test-text" && architecture != "other-text" &&
@@ -141,6 +143,10 @@ void gufo::ext::RegisterBuiltExtensions(gufo::ext::Registry& registry) {
       .probe_gguf =
           +[](const core::GgufReader& reader) {
             return ProbeArchitecture(reader, "test-text");
+          },
+      .create =
+          +[](const TextRunnerOptions& options, std::string* error) {
+            return CreateRunner(options, false, error);
           },
       .bench_driver =
           +[](const TextBenchOptions& options,
@@ -319,6 +325,16 @@ bool CheckProviderOptions(std::string_view command, const std::string& model,
       return Fail(command, std::string("must reject ") + flags.front());
     }
   }
+  if (bench &&
+      (Run(command, model, {"--lora", "a.gguf", "--other-only", "x"}) != 2 ||
+       !dispatched.empty()))
+    return Fail(command, "shared bench must reject another provider's option");
+  // Without adapter files the flag registers nothing: the provider's own
+  // driver runs, with its options.
+  if (Run(command, model, {"--lora-init-without-apply", "--fixture-flag"}) !=
+          42 ||
+      *FindOption<bool>(dispatched_options, "--fixture-flag") != true)
+    return Fail(command, "the adapter flag alone must keep the driver");
   // The other provider receives only its own options.
   if (Run(command, other, {"--other-only", "x", "--draft-tokens", "9"}) != 42 ||
       dispatched_options.size() != 1 ||
@@ -468,8 +484,24 @@ bool CheckSamplingDefaults(std::string_view command, const char* model) {
   const std::array<const char*, 2> args = {"--model", model};
   const int status = Run(command, args);
   const bool rejected = status == 1 && dispatched.empty();
+  // The omitted temperature must pick the invalid model preset; an explicit
+  // zero overrides it and reaches the shared runner in both build presets.
+  bool shared_ok = true;
+  for (bool override : {false, true}) {
+    std::vector<const char*> shared_args{"--model", model, "--lora", "a.gguf"};
+    if (override)
+      shared_args.insert(shared_args.end(), {"--temperature", "0"});
+    std::ostringstream errors;
+    auto* previous = std::cerr.rdbuf(errors.rdbuf());
+    const auto shared_status = Run(command, shared_args);
+    std::cerr.rdbuf(previous);
+    const bool invalid = errors.str().find("invalid model sampling defaults") !=
+                         std::string::npos;
+    shared_ok &=
+        shared_status == 1 && dispatched.empty() && invalid == !override;
+  }
   invalid_defaults = false;
-  return rejected;
+  return rejected && shared_ok;
 }
 
 // The runner options `flags` give a provider without a driver, as the command
@@ -656,7 +688,11 @@ bool CheckSpeculativeConfig() {
       is("mtp", "d", Backend::kMtp, "d") &&
       is("dflash2", "d", Backend::kDFlash, "d") &&
       is("dspark", "d", Backend::kDSpark, "d") &&
-      is("mtp", "", Backend::kMtp, "");
+      is("mtp", "", Backend::kMtp, "") &&
+      // Only an explicit off turns off a model's own drafter.
+      gufo::server::SpeculativeConfigFor("off", "", "", "").off &&
+      !gufo::server::SpeculativeConfigFor("", "", "", "").off &&
+      !gufo::server::SpeculativeConfigFor("mtp", "m", "", "").off;
   bool required = true;
   try {
     gufo::server::RequireDraftModel("", {}, {}, {});
@@ -668,9 +704,8 @@ bool CheckSpeculativeConfig() {
   const bool rejected =
       required &&
       rejects("mtp",
-              "MTP requires --mtp-model PATH. For Qwen4-35B-A3B with embedded "
-              "MTP weights, use the same GGUF as --model (the first shard if "
-              "split). For other models, use the separate MTP draft GGUF.") &&
+              "MTP requires --mtp-model PATH: this GGUF carries no MTP block "
+              "of its own. Pass the model's separate MTP draft GGUF.") &&
       rejects("dflash2", "DFlash2 requires --dflash-model") &&
       rejects("dspark", "DSpark requires --dspark-model") &&
       rejects("eagle", "speculative backend 'eagle' is not supported");
@@ -680,6 +715,101 @@ bool CheckSpeculativeConfig() {
 }
 
 }  // namespace
+
+// A driver given `--speculative mtp` without `--mtp-model` drafts from the
+// checkpoint itself when its GGUF carries its own MTP block, as `gufo serve`
+// does; an explicit `--mtp-model` still wins, and a GGUF that declares the
+// block without its tensors still needs one.
+bool CheckBuiltInMtpHead(std::string_view command) {
+  const auto path =
+      std::filesystem::temp_directory_path() /
+      ("gufo-text-dispatch-" + std::to_string(gufo::platform::ProcessId()) +
+       "-mtp-head.gguf");
+  const auto write = [&](bool head) {
+    gufo::test_fixture::GgufBuilder builder;
+    builder.AddMetadataString("general.architecture", "test-text");
+    builder.AddMetadataUint32("test-text.block_count", 2);
+    builder.AddMetadataUint32("test-text.nextn_predict_layers", 1);
+    if (head) {
+      builder.AddTensor("blk.1.nextn.eh_proj.weight", {32, 16},
+                        gufo::core::GgmlType::kF32, 0);
+    }
+    const auto bytes = builder.Build(4096);
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    return static_cast<bool>(file);
+  };
+  const auto model = path.string();
+  dispatched_mtp_model.clear();
+  bool ok = write(true) &&
+            Run(command, model, {"--speculative", "mtp"}) == 42 &&
+            dispatched_mtp_model == model;
+  if (!ok)
+    Fail(command, "a GGUF with its MTP block must draft from itself");
+  dispatched_mtp_model.clear();
+  const bool explicit_ok =
+      ok &&
+      Run(command, model, {"--speculative", "mtp", "--mtp-model", "draft"}) ==
+          42 &&
+      dispatched_mtp_model == "draft";
+  if (ok && !explicit_ok)
+    Fail(command, "an explicit --mtp-model must win over the built-in block");
+  dispatched_mtp_model.clear();
+  const bool off_ok = explicit_ok && Run(command, model, {}) == 42 &&
+                      dispatched_mtp_model.empty();
+  if (explicit_ok && !off_ok)
+    Fail(command, "no speculation must leave --mtp-model empty");
+  const bool missing_ok = off_ok && write(false) &&
+                          Run(command, model, {"--speculative", "mtp"}) == 2 &&
+                          dispatched.empty();
+  if (off_ok && !missing_ok)
+    Fail(command, "a GGUF without the MTP tensors still needs --mtp-model");
+  std::filesystem::remove(path);
+  return missing_ok;
+}
+
+// `gufo serve` takes the same default from a model path: a GGUF with the MTP
+// block drafts from itself, an explicit --mtp-model wins, and a GGUF without
+// the block, a directory or a missing file keep the given path.
+bool CheckServeMtpDefault() {
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("gufo-text-dispatch-" + std::to_string(gufo::platform::ProcessId()) +
+       "-serve-mtp");
+  std::filesystem::create_directories(root);
+  const auto write = [](const std::filesystem::path& path, bool head) {
+    gufo::test_fixture::GgufBuilder builder;
+    builder.AddMetadataString("general.architecture", "test-text");
+    builder.AddMetadataUint32("test-text.block_count", 2);
+    builder.AddMetadataUint32("test-text.nextn_predict_layers", 1);
+    if (head) {
+      builder.AddTensor("blk.1.nextn.eh_proj.weight", {32, 16},
+                        gufo::core::GgmlType::kF32, 0);
+    }
+    const auto bytes = builder.Build(4096);
+    std::ofstream file(path, std::ios::binary);
+    file.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    return static_cast<bool>(file);
+  };
+  const auto with_head = (root / "head.gguf").string();
+  const auto without_head = (root / "plain.gguf").string();
+  using gufo::server::DefaultMtpModelPathForFile;
+  const bool ok =
+      write(with_head, true) && write(without_head, false) &&
+      DefaultMtpModelPathForFile("mtp", with_head, "") == with_head &&
+      DefaultMtpModelPathForFile("mtp", with_head, "draft") == "draft" &&
+      DefaultMtpModelPathForFile("", with_head, "").empty() &&
+      DefaultMtpModelPathForFile("dflash2", with_head, "").empty() &&
+      DefaultMtpModelPathForFile("mtp", without_head, "").empty() &&
+      DefaultMtpModelPathForFile("mtp", root.string(), "").empty() &&
+      DefaultMtpModelPathForFile("mtp", (root / "missing.gguf").string(), "")
+          .empty();
+  std::filesystem::remove_all(root);
+  if (!ok)
+    std::cerr << "FAIL: serve must default --mtp-model to a GGUF's built-in "
+                 "MTP block only\n";
+  return ok;
+}
 
 // Only a provider that accepts unsized tensors receives such a file, through
 // the usual reader, probe and sampling defaults; for the others the command
@@ -737,12 +867,12 @@ public:
       const gufo::sampling::SamplingConfig& config,
       const CancellationCheck& cancelled, bool stream, bool /*ignore_eos*/,
       std::string_view client, const std::vector<std::string>& stops,
-      bool progress, bool cache_prompt, bool cache_persist,
-      bool cache_capture) override {
+      bool progress, bool cache_prompt, bool cache_persist, bool cache_capture,
+      std::span<const gufo::ext::TextLoraScale> lora) override {
     // The fixture's raw completion has no end-of-sequence token.
     return TextGenerationBackend::start_complete(
         prompt, limit, config, cancelled, stream, false, client, stops,
-        progress, cache_prompt, cache_persist, cache_capture);
+        progress, cache_prompt, cache_persist, cache_capture, lora);
   }
   Result complete(std::string_view prompt, std::size_t limit,
                   const gufo::sampling::SamplingConfig& config,
@@ -1071,6 +1201,7 @@ int main(int argc, char** argv) {
       CheckProviderOptions(command, model, other_path.string()) &&
       CheckSpeculativeDefaults(command, model, other_path.string()) &&
       CheckHelp(command) && CheckSpeculativeConfig() &&
+      CheckBuiltInMtpHead(command) && CheckServeMtpDefault() &&
       CheckRunnerSpeculative(command, runner_path.string()) &&
       CheckMissingDraftModel(command, model,
                              {{runner_path.string(), false},

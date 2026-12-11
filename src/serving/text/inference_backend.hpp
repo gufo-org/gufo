@@ -101,14 +101,18 @@ public:
             std::size_t session_count = 1,
             TextSchedulerPolicy scheduler_policy = {},
             const TextDiskCacheConfig& disk_cache_config = {},
-            TextRunnerRamCacheOptions ram_cache_config = {});
+            TextRunnerRamCacheOptions ram_cache_config = {},
+            const ext::TextLoraOptions& lora = {});
+
+  std::vector<LoraListing> lora_adapters() const override;
+  void replace_lora(std::span<const ext::TextLoraScale>) override;
 
   /// Stable model identifier used in API responses.
   [[nodiscard]] std::string model_id() const override;
   [[nodiscard]] std::vector<std::string> model_ids() const override;
   [[nodiscard]] bool ready() const override;
   [[nodiscard]] bool device_lost() const override;
-  [[nodiscard]] bool supports_images() const override;
+  [[nodiscard]] RequestCapabilities request_capabilities() const override;
   [[nodiscard]] std::string model_path() const override;
   [[nodiscard]] std::string build_info() const override;
   [[nodiscard]] SamplingDefaults sampling_defaults() const override;
@@ -159,7 +163,8 @@ public:
       bool ignore_eos = false, std::string_view client_id = "anonymous",
       const std::vector<std::string>& stop_sequences = {},
       bool return_progress = false, bool cache_prompt = true,
-      bool cache_persist = true, bool cache_capture = true) override;
+      bool cache_persist = true, bool cache_capture = true,
+      std::span<const ext::TextLoraScale> lora = {}) override;
 
   Result chat(const std::vector<tokenization::ChatMessage>& messages,
               std::size_t max_tokens, const sampling::SamplingConfig& sampling,

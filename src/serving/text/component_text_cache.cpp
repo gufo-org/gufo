@@ -27,6 +27,7 @@
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_cache_support.hpp"
 #include "src/serving/text/frontier_text.hpp"
+#include "src/serving/text/selection_partitions.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #if defined(ENGINE_ENABLE_HIP)
 #include "src/runtime/hip/expert_stream/store.hpp"
@@ -35,12 +36,24 @@
 namespace gufo::server {
 namespace {
 using namespace component_cache_detail;
+using Partition = SelectionPartitions::Partition;
 thread_local const ComponentTextCache::DiskMetadataTesting*
     disk_metadata_testing{};
 thread_local const ComponentTextCache::WriteWaitTesting* write_wait_testing{};
 // The checkpoint DiscardRetiredWrites is discarding on this thread: its
 // completion runs inside DiscardPending, here, only when it was discarded.
 thread_local std::uint64_t discarding_checkpoint{};
+// The backing a refused capture had and what stopped it growing: a refusal
+// far below the budget is the host's reserve, not the budget (#1898).
+std::string BackingFields(const cache::ComponentCacheResources& resources) {
+  if (!resources.committed_backing_bytes)
+    return {};
+  const char* limit =
+      resources.backing_limit ? resources.backing_limit() : nullptr;
+  return " backing_committed_bytes=" +
+         std::to_string(resources.committed_backing_bytes()) +
+         " backing_limited=" + (limit ? limit : "none");
+}
 }  // namespace
 struct ComponentTextCache::Impl {
   struct Entry {
@@ -57,6 +70,8 @@ struct ComponentTextCache::Impl {
     // The live frontier's prompt, to tell whether any checkpoint covers it.
     std::vector<cache::Token> live_tokens;
     cache::Identity live_input;
+    // The adapter selection its latest lease ran; null for stock.
+    std::shared_ptr<const Partition> adapted;
     // Edges of replies within live_tokens, where a chat template trims
     // whitespace from message content: where a reply begins, and where it
     // ends or its final token begins. Kept across live continuations.
@@ -120,7 +135,7 @@ struct ComponentTextCache::Impl {
     if (!e.live || e.live_tokens.size() <= kUncoveredTokens)
       return false;
     return !index.HasCheckpoint(
-        {identity, e.live_tokens,
+        {Compatibility(e.adapted.get()), e.live_tokens,
          cache::InputIdentity(e.live_tokens.size(), e.live_input)},
         e.live_tokens.size() - kUncoveredTokens);
   }
@@ -157,16 +172,19 @@ struct ComponentTextCache::Impl {
     cache::PrefixQuery query;
     std::uint64_t waited{};
   };
+  auto DigestOf(const cache::Identity& tree) const {  // Reads no registry.
+    return SelectionPartitions::DigestOf(identity, digest, tree);
+  }
   // A disk-only capture reads its rows in place from the slot, so assigning
   // `e` to another prompt fails its queued write. A write is worth waiting
   // for when the prefill it saves exceeds the cost of restoring it from
-  // disk. A prefix of the prompt saves the request's prefill from its best
-  // restorable boundary in `found`; any other write saves its own
-  // conversation's prefill past what is published or shared with the
-  // prompt. Skips `waited`, a write the caller already waited for (the
-  // scheduler's publication wait), which decided that waiting longer is not
-  // worth it. One candidate per checkpoint, among `only` when given.
-  // Requires mutex.
+  // disk. A prefix of the prompt in its selection saves the request's
+  // prefill from its best restorable boundary in `found`; any other write
+  // saves its own conversation's prefill past what is published or, in the
+  // prompt's selection only, shared with the prompt. Skips `waited`, a write
+  // the caller already waited for (the scheduler's publication wait), which
+  // decided that waiting longer is not worth it. One candidate per
+  // checkpoint, among `only` when given. Requires mutex.
   std::vector<WriteCandidate> WorthyWrites(
       Entry& e, const cache::PrefixQuery& query,
       const cache::PrefixLookup& found, std::uint64_t waited,
@@ -208,20 +226,24 @@ struct ComponentTextCache::Impl {
         continue;
       const auto& manifest = (*capture)->manifest;
       const auto& tokens = manifest.tokens;
+      const bool same = manifest.compatibility == DigestOf(query.compatibility);
       const std::size_t common =
-          std::ranges::mismatch(tokens, prompt).in1 - tokens.begin();
-      // Acquire skips an unaligned checkpoint below the prompt end.
+          same ? std::ranges::mismatch(tokens, prompt).in1 - tokens.begin() : 0;
+      // No prefix across selections; Acquire skips unaligned interior ones.
       const bool own =
-          query.reuse && common == tokens.size() &&
+          query.reuse && same && common == tokens.size() &&
           manifest.input == At(query.input, tokens.size()) &&
           (manifest.purpose == cache::CheckpointPurpose::kGenerated ||
            tokens.size() % alignment == 0 || tokens.size() == prompt.size());
+      const auto* compatibility = IdentityOf(manifest.compatibility);
       const std::size_t from =
           own ? best
-              : restorable(index.Lookup({identity, tokens,
+          : compatibility
+              ? restorable(index.Lookup({*compatibility, tokens,
                                          cache::InputIdentity(tokens.size(),
                                                               manifest.input)}),
-                           common);
+                           common)
+              : common;
       if (from >= tokens.size())
         continue;
       const double saved =
@@ -496,6 +518,40 @@ struct ComponentTextCache::Impl {
   std::unique_ptr<ComponentCacheResources> resources;
   cache::Identity identity;
   cache::CompatibilityDigest digest;
+  // Adapter selections' partitions; stock needs none. Under mutex.
+  std::unique_ptr<SelectionPartitions> selections;
+  const cache::Identity& Compatibility(const Partition* partition) const {
+    return partition ? partition->identity : identity;
+  }
+  const cache::CompatibilityDigest& Digest(const Partition* partition) const {
+    return partition ? partition->digest : digest;
+  }
+  // Stock's or a registered selection's tree; null for any other digest.
+  const cache::Identity* IdentityOf(
+      const cache::CompatibilityDigest& compatibility) const {
+    if (compatibility == digest)
+      return &identity;
+    return selections ? selections->Find(compatibility) : nullptr;
+  }
+  // A selection's tree: stock's for none, null for an unregistered one.
+  const cache::Identity* TreeOf(std::span<const std::uint8_t> selection) const {
+    return IdentityOf(SelectionPartitions::DigestFor(digest, selection));
+  }
+  // A selection's partition, registered if new: an Acquire's, or a recovered
+  // or published checkpoint's (Join), even if pruned while it was queued.
+  std::shared_ptr<const Partition> Register(
+      const cache::CompatibilityDigest& compatibility) {
+    if (!selections)
+      selections = std::make_unique<SelectionPartitions>(ledger, identity);
+    return selections->Register(compatibility, index,
+                                resources->adapter->Components());
+  }
+  const cache::Identity* Join(const cache::CompatibilityDigest& compatibility) {
+    return compatibility == digest ? &identity
+           : SelectionPartitions::Adapted(digest, compatibility)
+               ? &Register(compatibility)->identity
+               : nullptr;
+  }
   cache::DiskFileId nonce{};
   Events events;
   // Durable descriptions in the index retain a Store facade until index and
@@ -624,6 +680,8 @@ struct ComponentTextCache::Impl {
   // RAM backing committed only to copy captures on their way to disk.
   std::size_t disk_backing{};
   bool ram_enabled{true};
+  // A host-pressure episode was logged; cleared when the shortfall ends.
+  bool host_pressure_reported{};  // Packed: sizeof(Impl) is charged.
   // This cache's own share of the state pages it may hold (see budget).
   std::size_t lender_grant{};
   // Checkpoints evicted so sessions could borrow their pages back.
@@ -632,8 +690,6 @@ struct ComponentTextCache::Impl {
   // the pages, so evicting them frees nothing, and the restored session needs
   // their records (#1432). Sheds leave them alone.
   std::vector<cache::CheckpointId> restoring;
-  // A host-pressure episode was logged; cleared when the shortfall ends.
-  bool host_pressure_reported{};
   cache::ResourceCharge metadata;
 
   // Sizes a streamed model's expert cache once the sessions exist and the
@@ -716,7 +772,7 @@ struct ComponentTextCache::Impl {
         }()),
         resources(this->runner->CreateComponentCacheResourcesForSessions(
             ledger, ram, count)),
-        identity(resources->adapter->CompatibilityIdentity()),
+        identity(OnThisDevice(*resources->adapter)),
         index(ledger),
         retention(ledger, index, &events),
         ram_enabled(ram_on) {
@@ -959,13 +1015,14 @@ struct ComponentTextCache::Impl {
       for (const auto& durable : disk->Entries()) {
         cache::ExecutionHistory::ObserveDurableId(
             durable.Manifest().checkpoint);
-        if (durable.Manifest().compatibility != digest)
+        const auto* compatibility = Join(durable.Manifest().compatibility);
+        if (!compatibility)
           continue;
         // The store holds no recovered tokens: rebuild each from the
         // catalog's trie, one checkpoint at a time.
         const auto id = durable.Manifest().checkpoint;
         (void)catalog->VisitTokens(id, [&](std::span<const cache::Token> t) {
-          (void)index.Insert(identity, catalog->Find(id), t);
+          (void)index.Insert(*compatibility, catalog->Find(id), t);
         });
       }
       streaming = std::make_unique<cache::StreamedStore>(
@@ -1035,9 +1092,11 @@ struct ComponentTextCache::Impl {
             if (was_demoted)
               demotion_id = {};
             std::size_t tokens = 0;
+            std::optional<cache::CompatibilityDigest> partition;
             for (auto& checkpoint : pending)
               if (checkpoint && checkpoint->Id() == id) {
                 tokens = checkpoint->Tokens().size();
+                partition = DigestOf(checkpoint->Compatibility());
                 checkpoint.reset();
               }
             std::shared_ptr<DurableCapture> completed;
@@ -1045,6 +1104,7 @@ struct ComponentTextCache::Impl {
               if (capture && capture->manifest.checkpoint == id) {
                 completed = capture;
                 tokens = capture->manifest.tokens.size();
+                partition = capture->manifest.compatibility;
                 capture.reset();
               }
             // Its descendants hold what they need of its coverage.
@@ -1088,6 +1148,11 @@ struct ComponentTextCache::Impl {
                                                          : ""));
               return;
             }
+            // Rejoin its selection's partition before tracking: one pruned
+            // while the write was queued registers again. When that does not
+            // fit, the publication stays untracked, as after a failed Track,
+            // and restart recovers it.
+            const auto* compatibility = partition ? Join(*partition) : nullptr;
             // Over the metadata allowance, older checkpoints retire first.
             catalog->Track(id, [](const auto& eviction) {
               (void)LogDiskEviction(eviction, "metadata");
@@ -1139,9 +1204,13 @@ struct ComponentTextCache::Impl {
                   if (entry->branch == completed->branch &&
                       (!entry->durable || entry->durable->TokenCount() < count))
                     entry->durable = description;
-              auto found = index.Lookup(
-                  {identity, description->Tokens(),
-                   cache::InputIdentity(count, description->Manifest().input)});
+              auto found =
+                  compatibility
+                      ? index.Lookup(
+                            {*compatibility, description->Tokens(),
+                             cache::InputIdentity(
+                                 count, description->Manifest().input)})
+                      : cache::PrefixLookup{};
               bool attached = false;
               for (const auto& candidate : found.candidates) {
                 if (candidate.checkpoint && candidate.checkpoint->Id() == id) {
@@ -1149,8 +1218,8 @@ struct ComponentTextCache::Impl {
                   attached = true;
                 }
               }
-              if (!attached)
-                (void)index.Insert(identity, description);
+              if (!attached && compatibility)
+                (void)index.Insert(*compatibility, description);
               std::size_t prior = 0;
               for (const auto& candidate : found.candidates)
                 if (candidate.boundary < count && Published(candidate) &&
@@ -1318,7 +1387,8 @@ struct ComponentTextCache::Impl {
     // and learned boundaries, plus the one grid a lease selects to keep a
     // long document's prefix on disk (Lease::PersistGrid). Grids never count
     // as spacing priors, so they cannot consume the allowance of a turn.
-    if (!queue ||
+    const auto compatibility = DigestOf(checkpoint->Compatibility());
+    if (!queue || !compatibility ||
         (checkpoint->Purpose() == cache::CheckpointPurpose::kGrid && !grid))
       return 0;
     {
@@ -1332,21 +1402,23 @@ struct ComponentTextCache::Impl {
       if (!demoting &&
           checkpoint->Purpose() != cache::CheckpointPurpose::kLearned &&
           checkpoint->Purpose() != cache::CheckpointPurpose::kGenerated) {
-        auto found = index.Lookup({identity, checkpoint->Tokens(),
-                                   cache::InputIdentity(checkpoint->Boundary(),
-                                                        checkpoint->Input())});
+        auto found =
+            index.Lookup({checkpoint->Compatibility(), checkpoint->Tokens(),
+                          cache::InputIdentity(checkpoint->Boundary(),
+                                               checkpoint->Input())});
         std::size_t prior = 0;
         for (const auto& candidate : found.candidates)
           if (Published(candidate) && SpacedCheckpoint(candidate))
             prior =
                 std::max(prior, static_cast<std::size_t>(candidate.boundary));
         for (const auto& queued : pending)
-          if (queued && compatible_prefix(queued->Tokens(), queued->Input()) &&
+          if (queued && DigestOf(queued->Compatibility()) == compatibility &&
+              compatible_prefix(queued->Tokens(), queued->Input()) &&
               Spaced(queued->Purpose()))
             prior =
                 std::max(prior, static_cast<std::size_t>(queued->Boundary()));
         for (const auto& queued : pending_durable)
-          if (queued &&
+          if (queued && queued->manifest.compatibility == compatibility &&
               compatible_prefix(queued->manifest.tokens,
                                 queued->manifest.input) &&
               Spaced(queued->manifest.purpose))
@@ -1365,7 +1437,7 @@ struct ComponentTextCache::Impl {
     cache::DiskManifest manifest{
         .checkpoint = checkpoint->Id(),
         .lineage = checkpoint->Lineage(),
-        .compatibility = digest,
+        .compatibility = *compatibility,
         .input = checkpoint->Input(),
         .tokens = {checkpoint->Tokens().begin(), checkpoint->Tokens().end()},
         .purpose = checkpoint->Purpose(),
@@ -1636,10 +1708,14 @@ struct ComponentTextCache::Impl {
     }
   }
   bool WithinDiskStep(std::span<const cache::Token> tokens,
-                      const cache::Identity& input) {
+                      const cache::Identity& input,
+                      const cache::CompatibilityDigest& own) {
     const std::lock_guard lock(mutex);
-    auto found = index.Lookup(
-        {identity, tokens, cache::InputIdentity(tokens.size(), input)});
+    const auto* registered = IdentityOf(own);
+    auto found =
+        registered ? index.Lookup({*registered, tokens,
+                                   cache::InputIdentity(tokens.size(), input)})
+                   : cache::PrefixLookup{};
     std::size_t prior = 0;
     for (const auto& candidate : found.candidates)
       if (Published(candidate) && SpacedCheckpoint(candidate))
@@ -1649,12 +1725,13 @@ struct ComponentTextCache::Impl {
              std::equal(prefix.begin(), prefix.end(), tokens.begin());
     };
     for (const auto& checkpoint : pending)
-      if (checkpoint && compatible(checkpoint->Tokens(), checkpoint->Input()) &&
+      if (checkpoint && DigestOf(checkpoint->Compatibility()) == own &&
+          compatible(checkpoint->Tokens(), checkpoint->Input()) &&
           Spaced(checkpoint->Purpose()))
         prior =
             std::max(prior, static_cast<std::size_t>(checkpoint->Boundary()));
     for (const auto& capture : pending_durable)
-      if (capture &&
+      if (capture && capture->manifest.compatibility == own &&
           compatible(capture->manifest.tokens, capture->manifest.input) &&
           Spaced(capture->manifest.purpose))
         prior = std::max(prior, capture->manifest.tokens.size());
@@ -1692,7 +1769,8 @@ struct ComponentTextCache::Impl {
     };
     // A refused capture lets go of its sources at once: rows it observes
     // in place would otherwise read as a pending write.
-    if (WithinDiskStep(capture->manifest.tokens, capture->manifest.input) &&
+    if (WithinDiskStep(capture->manifest.tokens, capture->manifest.input,
+                       capture->manifest.compatibility) &&
         capture->manifest.purpose != cache::CheckpointPurpose::kLearned &&
         capture->manifest.purpose != cache::CheckpointPurpose::kGenerated) {
       capture->sources.clear();
@@ -1782,6 +1860,8 @@ struct ComponentTextCache::Lease::Impl {
   cache::SlotLease slot;
   std::unique_ptr<TextRunnerState> state;
   cache::InputIdentity input;
+  // The request's adapter selection; null for stock.
+  std::shared_ptr<const Partition> adapted;
   std::vector<cache::Token> prompt;
   std::size_t cached{}, restored{}, stable{}, capture_boundary{};
   // Restored bytes that took no copy: rows whose pages the slot now shares.
@@ -1824,10 +1904,12 @@ struct ComponentTextCache::Lease::Impl {
   }
   Impl(ComponentTextCache::Impl* cache, ComponentTextCache::Impl::Entry* entry,
        cache::SlotLease&& slot, std::span<const cache::Token> prompt,
-       cache::InputIdentity input, std::size_t stable)
+       cache::InputIdentity input, std::shared_ptr<const Partition> adapted,
+       std::size_t stable)
       : cache(cache),
         entry(entry),
         input(std::move(input)),
+        adapted(std::move(adapted)),
         prompt(prompt.begin(), prompt.end()),
         stable(stable),
         edit_metadata(cache->ledger
@@ -1844,7 +1926,7 @@ struct ComponentTextCache::Lease::Impl {
       std::optional<std::size_t> new_payload_bytes = {}) const {
     return {
         .tokens = tokens,
-        .compatibility = cache->identity,
+        .compatibility = cache->Compatibility(adapted.get()),
         .input = At(input, std::min(tokens.size(), prompt.size())),
         .purpose = Purpose(purpose),
         .stable = std::min(stable, tokens.size()),
@@ -1898,7 +1980,8 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
   const auto capture_input =
       At(input, std::min(capture_tokens.size(), prompt.size()));
   if (!generated_frontier && purpose != SnapshotPurpose::kBranchPoint &&
-      cache->WithinDiskStep(capture_tokens, capture_input))
+      cache->WithinDiskStep(capture_tokens, capture_input,
+                            cache->Digest(adapted.get())))
     return {};
   const auto positions = cache->resources->adapter->Positions(slot.Execution());
   const auto descriptors = cache->resources->adapter->Components();
@@ -2019,7 +2102,7 @@ ComponentTextCache::Lease::Impl::CaptureDurable() {
   manifest.lineage = pending_ancestor ? pending_ancestor->manifest.lineage
                      : ancestor       ? ancestor->Manifest().lineage
                                       : entry->history->Lineage();
-  manifest.compatibility = cache->digest;
+  manifest.compatibility = cache->Digest(adapted.get());
   manifest.input = capture_input;
   manifest.tokens = capture_tokens;
   manifest.purpose = generated_frontier ? cache::CheckpointPurpose::kGenerated
@@ -2312,7 +2395,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     std::size_t stable, bool stop_at_eos, bool persist,
     std::size_t state_tokens, mem::StateReservation* reservation,
     const RestoreRunner& run_copies, std::uint64_t waited_checkpoint,
-    std::shared_ptr<void>* pinned_slot, bool capture) {
+    std::shared_ptr<void>* pinned_slot, bool capture, RequestLora lora) {
   if (cancelled && cancelled())
     return {};
   auto* const pin = pinned_slot && *pinned_slot
@@ -2322,7 +2405,8 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
   // up; a wait for disk writes touches none (AwaitWrites).
   const RestoreRunner restore_copies =
       impl_->resources->restore_beside_decode ? run_copies : RestoreRunner{};
-  auto input = Inputs(prompt.size(), context.get());
+  auto input = Inputs(prompt.size(), lora.Inputs(context.get()));
+  std::shared_ptr<const Partition> adapted;
   cache::PrefixLookup found;
   Impl::Entry* entry = nullptr;
   std::optional<cache::BorrowedLocation> live;
@@ -2330,6 +2414,10 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
   std::size_t common = 0;
   {
     std::unique_lock lock(impl_->mutex);
+    if (!lora.Selection().empty())
+      adapted = impl_->Register(
+          SelectionPartitions::DigestFor(impl_->digest, lora.Selection()));
+    const auto& compatibility = impl_->Compatibility(adapted.get());
     for (bool awaited = false;;) {
       impl_->frontier_ready.wait(lock, [&] {
         return std::ranges::none_of(
@@ -2340,12 +2428,12 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
       if (impl_->catalog)
         impl_->catalog->Reconcile();
       found =
-          impl_->index.Lookup({impl_->identity, prompt, input, stable, reuse});
+          impl_->index.Lookup({compatibility, prompt, input, stable, reuse});
       // A miss reports how far a stored prompt agreed, so an empty cache can
       // be told apart from one holding only incompatible boundaries.
       if (reuse && !found.selected)
         common =
-            impl_->index.CommonPrefixTokens({impl_->identity, prompt, input});
+            impl_->index.CommonPrefixTokens({compatibility, prompt, input});
       if (pin && pin->active) {
         auto& pinned_entry = *impl_->entries.at(pin->slot);
         if (!pinned_entry.busy) {
@@ -2431,7 +2519,8 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
                 (candidate->live &&
                  candidate->live_tokens.size() >= kUncoveredTokens &&
                  !impl_->index.HasCheckpoint(
-                     {impl_->identity, candidate->live_tokens,
+                     {impl_->Compatibility(candidate->adapted.get()),
+                      candidate->live_tokens,
                       cache::InputIdentity(candidate->live_tokens.size(),
                                            candidate->live_input)},
                      candidate->live_tokens.size()) &&
@@ -2465,7 +2554,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
       std::optional<Impl::WriteWait> wait;
       try {
         wait = impl_->AwaitedWrites(
-            *entry, {impl_->identity, prompt, input, stable, reuse}, found,
+            *entry, {compatibility, prompt, input, stable, reuse}, found,
             waited_checkpoint);
       } catch (...) {
         // Waiting is optional: without a lookup or estimate, proceed.
@@ -2485,6 +2574,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     }
     entry->busy = true;
     entry->used = ++impl_->clock;
+    entry->adapted = adapted;
     if (!live) {
       entry->branch = std::make_shared<const std::uint8_t>(0);
       entry->durable.reset();
@@ -2509,7 +2599,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     if (!live)
       impl_->DiscardRetiredWrites(*entry);
     lease = std::make_unique<Lease>(std::make_unique<Lease::Impl>(
-        impl_.get(), entry, std::move(slot), prompt, input, stable));
+        impl_.get(), entry, std::move(slot), prompt, input, adapted, stable));
     auto& request = *lease->impl_;
     request.persist = persist;
     request.capture = capture;
@@ -2526,6 +2616,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
     request.state->SetCancellationCheck(cancelled);
     request.state->SetStopAtEos(stop_at_eos);
     impl_->runner->SetPromptContext(*request.state, context);
+    lora.Install(*impl_->runner, *request.state);
     const auto started = Clock::now();
     // Cold Acquire has already reset the slot. Only an attempted restore (or
     // an unusable live frontier) can require another reset before cold use.
@@ -2833,7 +2924,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
               impl_->resources->prepare_capture(pending);
           }
           restored = impl_->streaming->Restore(
-              id, impl_->digest, *impl_->resources->adapter,
+              id, impl_->Digest(adapted.get()), *impl_->resources->adapter,
               request.slot.Execution(), timing, {}, {},
               [this](bool private_file, cache::DiskFileId file) {
                 const std::lock_guard lock(impl_->mutex);
@@ -2876,7 +2967,7 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
             entry->history = std::make_unique<cache::ExecutionHistory>(
                 cache::ExecutionHistory::RestoredUnshared(
                     impl_->ledger, impl_->resources->adapter->Components(),
-                    impl_->identity));
+                    impl_->Compatibility(adapted.get())));
             const std::lock_guard lock(impl_->mutex);
             impl_->catalog->Touch(id);
           }
@@ -2916,10 +3007,11 @@ std::unique_ptr<ComponentTextCache::Lease> ComponentTextCache::Acquire(
       entry->history = std::make_unique<cache::ExecutionHistory>(
           cache::ExecutionHistory::Cold(impl_->ledger,
                                         impl_->resources->adapter->Components(),
-                                        impl_->identity));
+                                        impl_->Compatibility(adapted.get())));
     }
     // Restore/reset may clear the attachment; install this request again.
     impl_->runner->SetPromptContext(*request.state, context);
+    lora.Install(*impl_->runner, *request.state);
     impl_->runner->ReconcileComponentState(*request.state, request.cached);
     request.restore_time =
         request.restored
@@ -2989,13 +3081,18 @@ std::optional<TextPendingPublication> ComponentTextCache::PendingPublication(
   const auto input = Inputs(prompt.size(), context);
   const std::size_t alignment = std::max<std::size_t>(
       1, impl_->runner->Descriptor().capabilities.prefill_alignment);
+  const auto digest =
+      SelectionPartitions::DigestFor(impl_->digest, SelectionOf(context));
   const std::lock_guard lock(impl_->mutex);
+  const auto* compatibility = impl_->IdentityOf(digest);
   const auto found =
-      impl_->index.Lookup({impl_->identity, prompt, input, 0, true});
+      compatibility
+          ? impl_->index.Lookup({*compatibility, prompt, input, 0, true})
+          : cache::PrefixLookup{};
   const std::size_t best = found.selected ? found.selected->boundary : 0;
   std::optional<TextPendingPublication> selected;
   for (const auto& capture : impl_->pending_durable) {
-    if (!capture)
+    if (!capture || capture->manifest.compatibility != digest)
       continue;
     const auto id = capture->manifest.checkpoint.value;
     if (checkpoint_id && id != checkpoint_id)
@@ -3031,8 +3128,11 @@ std::shared_ptr<const std::atomic<bool>> ComponentTextCache::WarmDisk(
   std::uint64_t bytes{};
   {
     const std::lock_guard lock(impl_->mutex);
+    const auto* compatibility = impl_->TreeOf(SelectionOf(context));
+    if (!compatibility)
+      return nullptr;
     const auto found =
-        impl_->index.Lookup({impl_->identity, prompt, input, stable, true});
+        impl_->index.Lookup({*compatibility, prompt, input, stable, true});
     const auto& selected = found.selected;
     if (!selected || selected->live || selected->checkpoint ||
         !selected->durable)
@@ -3138,7 +3238,10 @@ std::size_t ComponentTextCache::CachedPrefixTokens(
     bool common) const {
   const auto input = Inputs(prompt.size(), context);
   const std::lock_guard lock(impl_->mutex);
-  const cache::PrefixQuery query{impl_->identity, prompt, input};
+  const auto* compatibility = impl_->TreeOf(SelectionOf(context));
+  if (!compatibility)
+    return 0;
+  const cache::PrefixQuery query{*compatibility, prompt, input};
   return common ? impl_->index.CommonPrefixTokens(query)
                 : impl_->index.CachedPrefixTokens(query);
 }
@@ -3146,13 +3249,27 @@ std::size_t ComponentTextCache::CachedPrefixTokens(
 bool ComponentTextCache::AlignToLiveFrontier(
     std::vector<ContinuationToken>& prompt,
     std::shared_ptr<const TextPromptContext>& context, std::size_t& stable,
-    std::size_t max_tokens, bool trimmed) const {
+    std::size_t max_tokens, bool trimmed,
+    const cache::Identity& selection) const {
   const std::lock_guard lock(impl_->mutex);
   // A context that holds no token positions follows any tokenization; others
-  // move their inputs through Realigned (#1539).
+  // move their inputs through Realigned (#1539). An adapter selection's
+  // identity covers the whole prompt, so it needs an independent context.
   const bool independent =
       context == nullptr ||
       (context->TokenizationIndependent() && context->cache_identity.empty());
+  if (!independent && !selection.empty())
+    return false;
+  // Only the prompt's selection's frontiers count, live or retained: other
+  // selections ran other states. An unregistered selection has none.
+  const auto* compatibility = impl_->TreeOf(selection);
+  if (!compatibility)
+    return false;
+  const auto inputs_of = [&](std::size_t count,
+                             const TextPromptContext* moved) {
+    return independent ? cache::InputIdentity(count, selection)
+                       : Inputs(count, moved);
+  };
   // The rewritten prompt and context of the deepest frontier so far.
   std::vector<ContinuationToken> selected;
   std::shared_ptr<const TextPromptContext> selected_context;
@@ -3162,8 +3279,7 @@ bool ComponentTextCache::AlignToLiveFrontier(
   // does. Rewriting it to an older frontier's tokens would only change what
   // the identical request samples.
   bool covered = false;
-  const auto prompt_inputs =
-      Inputs(prompt.size(), independent ? nullptr : context.get());
+  const auto prompt_inputs = inputs_of(prompt.size(), context.get());
   const auto consider = [&](std::span<const ContinuationToken> frontier,
                             std::span<const std::uint8_t> frontier_input,
                             TrimEdges edges) {
@@ -3237,13 +3353,12 @@ bool ComponentTextCache::AlignToLiveFrontier(
     if (!independent && !(moved = context->Realigned(
                               aligned, common, end->prompt, aligned_seam)))
       return;
-    const auto inputs =
-        Inputs(aligned.size(), independent ? nullptr : moved.get());
+    const auto inputs = inputs_of(aligned.size(), moved.get());
     if (inside) {
       // The frontier's own identity covers its uncut end, which may hold a
       // later image: the checkpoint at the cut checks the inputs reused
       // (#1725).
-      const cache::PrefixQuery query{impl_->identity, frontier,
+      const cache::PrefixQuery query{*compatibility, frontier,
                                      inputs.Through(frontier.size())};
       if (impl_->index.CachedPrefixTokens(query) != frontier.size())
         return;
@@ -3260,7 +3375,8 @@ bool ComponentTextCache::AlignToLiveFrontier(
   };
   for (const auto& entry : impl_->entries) {
     const auto& frontier = entry->live_tokens;
-    if (!entry->live || entry->busy || frontier.empty())
+    if (!entry->live || entry->busy || frontier.empty() ||
+        &impl_->Compatibility(entry->adapted.get()) != compatibility)
       continue;
     consider(frontier, entry->live_input,
              trimmed ? TrimEdges{entry->reply_starts, entry->reply_ends}
@@ -3271,10 +3387,11 @@ bool ComponentTextCache::AlignToLiveFrontier(
   // a cancelled stream continued it. Otherwise only byte-identical text may
   // be rewritten, as after a cold assignment/restart. A checkpoint carries
   // its images' identity.
-  impl_->index.VisitGenerated(impl_->identity, [&](auto frontier, auto input) {
+  impl_->index.VisitGenerated(*compatibility, [&](auto frontier, auto input) {
     TrimEdges edges;
     for (const auto& entry : impl_->entries) {
       if (!trimmed || !entry->live || entry->busy ||
+          &impl_->Compatibility(entry->adapted.get()) != compatibility ||
           entry->live_tokens.size() < frontier.size() ||
           !std::ranges::equal(
               frontier, std::span(entry->live_tokens).first(frontier.size())))
@@ -3306,9 +3423,6 @@ ComponentTextCache::Lease::~Lease() {
 ContinuationState& ComponentTextCache::Lease::state() const {
   return *impl_->state;
 }
-bool ComponentTextCache::Lease::cache_hit() const noexcept {
-  return impl_->cached != 0;
-}
 std::size_t ComponentTextCache::Lease::cached_tokens() const noexcept {
   return impl_->cached;
 }
@@ -3332,7 +3446,7 @@ bool ComponentTextCache::Lease::HasSnapshotFor(
     std::span<const ContinuationToken> tokens) const {
   const std::lock_guard lock(impl_->cache->mutex);
   return impl_->cache->index.HasCheckpoint(
-      {impl_->cache->identity, tokens,
+      {impl_->cache->Compatibility(impl_->adapted.get()), tokens,
        cache::InputIdentity(tokens.size(), At(impl_->input, tokens.size()))},
       tokens.size());
 }
@@ -3354,7 +3468,8 @@ bool ComponentTextCache::Lease::TryReserveSnapshot(
   // A capture within the disk step has nowhere to go when the RAM cache is
   // off. Refuse it here so callers do not log it as a failed capture.
   if (!impl_->cache->ram_enabled && purpose != SnapshotPurpose::kBranchPoint &&
-      impl_->cache->WithinDiskStep(tokens, At(impl_->input, tokens.size())))
+      impl_->cache->WithinDiskStep(tokens, At(impl_->input, tokens.size()),
+                                   impl_->cache->Digest(impl_->adapted.get())))
     return false;
   impl_->capture_boundary = boundary;
   impl_->capture_tokens.assign(tokens.begin(), tokens.end());
@@ -3431,7 +3546,8 @@ std::unique_ptr<ContinuationSnapshot> ComponentTextCache::Lease::Capture() {
               std::to_string(cache.budget) + " site=" + site +
               " requested_bytes=" + std::to_string(requested) +
               " ledger_ram_bytes=" +
-              std::to_string(cache.ledger.Snapshot().ram_bytes));
+              std::to_string(cache.ledger.Snapshot().ram_bytes) +
+              BackingFields(*cache.resources));
     } catch (...) {
     }
     return CaptureRefused(reason, site);
@@ -3795,9 +3911,10 @@ std::size_t ComponentTextCache::Lease::Commit(
   // leaves the frontier unindexed rather than failing the reply.
   const auto index_live = [&] {
     try {
-      impl_->entry->live = impl_->cache->index.Insert(cache::LiveFrontier{
-          location, impl_->entry->live_tokens, impl_->cache->identity,
-          impl_->entry->live_input, positions});
+      impl_->entry->live = impl_->cache->index.Insert(
+          cache::LiveFrontier{location, impl_->entry->live_tokens,
+                              impl_->cache->Compatibility(impl_->adapted.get()),
+                              impl_->entry->live_input, positions});
       return true;
     } catch (const std::bad_alloc&) {
       return false;
@@ -3864,15 +3981,17 @@ std::size_t ComponentTextCache::Lease::Commit(
       // Teardown joins the bounded per-slot task before draining disk jobs.
       entry->frontier_worker =
           std::thread([cache, entry, location, input = impl_->input,
-                       prompt = impl_->prompt, stable = impl_->stable,
-                       cached = impl_->cached, source = impl_->source,
-                       persist = impl_->persist, live = entry->live_tokens] {
+                       adapted = impl_->adapted, prompt = impl_->prompt,
+                       stable = impl_->stable, cached = impl_->cached,
+                       source = impl_->source, persist = impl_->persist,
+                       live = entry->live_tokens] {
             try {
               auto slot = entry->slot->Acquire(location);
               std::unique_ptr<Impl> request;
               try {
-                request = std::make_unique<Impl>(cache, entry, std::move(slot),
-                                                 prompt, input, stable);
+                request =
+                    std::make_unique<Impl>(cache, entry, std::move(slot),
+                                           prompt, input, adapted, stable);
               } catch (...) {
                 slot.Commit();
                 throw;
@@ -4042,10 +4161,12 @@ std::optional<ComponentTextCache::StateClaim> ComponentTextCache::ReserveState(
     });
     if (impl_->catalog)
       impl_->catalog->Reconcile();
-    if (reuse) {
+    const auto* compatibility =
+        reuse ? impl_->TreeOf(SelectionOf(context)) : nullptr;
+    if (compatibility) {
       const auto input = Inputs(prompt.size(), context);
       const auto found = impl_->index.Lookup(
-          {impl_->identity, prompt, input, lookup_stable, /*reuse=*/true});
+          {*compatibility, prompt, input, lookup_stable, /*reuse=*/true});
       if (found.selected && found.selected->live) {
         const std::size_t slot = found.selected->live->slot.value - 1;
         auto& selected = *impl_->entries.at(slot);
@@ -4248,11 +4369,13 @@ bool ComponentTextCache::ReclaimState(std::size_t bytes,
     const std::lock_guard lock(impl_->mutex);
     if (reuse) {
       const auto input = Inputs(prompt.size(), context);
-      const auto found = impl_->index.Lookup({impl_->identity, prompt, input,
-                                              std::min(stable, prompt.size()),
-                                              /*reuse=*/true});
-      if (found.selected && found.selected->live)
-        keep = found.selected->live->slot.value - 1;
+      if (const auto* compatibility = impl_->TreeOf(SelectionOf(context))) {
+        const auto found = impl_->index.Lookup({*compatibility, prompt, input,
+                                                std::min(stable, prompt.size()),
+                                                /*reuse=*/true});
+        if (found.selected && found.selected->live)
+          keep = found.selected->live->slot.value - 1;
+      }
     }
     for (std::size_t i = 0; i < impl_->entries.size(); ++i) {
       auto& entry = *impl_->entries[i];

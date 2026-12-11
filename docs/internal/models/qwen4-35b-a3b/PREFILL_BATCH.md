@@ -185,12 +185,13 @@ cases match, logits bit for bit and draft cycles exactly.
 ## Scheduler coalescing
 
 `TextModelRunner::PrefillBatch` (next to `DecodeBatch`) takes several
-`TextRunnerPrefill` shares: each state at its own frontier, the whole
+`experimental::TextRunnerPrefill` shares: each state at its own frontier, the whole
 prompt, and how many tokens this pass may feed. `TextRunnerPool::PrefillBatch`
 plans each share's chunk, prepares its lease, runs the pass, and advances
 every frontier; a share that ends the prompt is decode-ready. The scheduler
-groups the front of the prefilling queue when the runner reports a shared
-pass width (`BatchPrefillRows`), the policy chose an unsplit unit, and the
+groups the front of the prefilling queue when the runner implements
+`experimental::TextPrefillBatch` and reports a shared pass width
+(`BatchPrefillRows()`), the policy chose an unsplit unit, and the
 chunks fit the width. A lone prompt with free sessions waits 1 ms for
 simultaneous arrivals first.
 
@@ -201,14 +202,15 @@ and the target is captured after the pass, as on a runner without in-pass
 capture. A client that rewrites the assistant turn, as one that drops
 reasoning does, reuses only the stable boundary on its next turn. The tail
 after the boundary costs one more pass of weight reads. A tail narrower than
-`batched_prefill_min_rows` would run through the vector route, unlike the one
+`BatchPrefillMinRows()` would run through the vector route, unlike the one
 pass a serial prefill captures in place, so such a request keeps its own pass.
 Chat templates usually leave such a tail, so short single-chunk chat prompts
 mostly prefill serially.
 
 A shared pass runs unsplit, so the scheduler only forms one when the policy
 chose `layer_groups == 1`. Prefills that must yield to decoders keep their
-groups.
+groups. Each shared pass writes one `prefill_plan` line with its request and
+row counts, so a log shows when the pass ran instead of several serial chunks.
 
 ### HTTP measurement
 

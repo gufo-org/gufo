@@ -222,6 +222,13 @@ int main() {
   TestFlashMtpSamplingOptions();
   TestMissingDraftModel();
   TestDepthOptions();
+  for (const auto* flag : {"--n-depth", "--validate-prefill"}) {
+    std::string error;
+    Expect(!gufo::test::ParseBenchOptions(
+               std::array{"-m", "base", "--lora", "a", flag, "1"}, &error) &&
+               error.find(flag) != error.npos,
+           "unsupported adapter benchmark names the requested option");
+  }
   TestInvalidDepth();
   TestInvalidWorkload();
   TestFlashNextYarnRule();

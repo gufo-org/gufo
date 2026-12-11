@@ -82,15 +82,15 @@ with `--enable-yarn` and a larger `--context`; without the flag, Gufo refuses a
 `--context` above 262,144. The flag is an error at or below 262,144, where it
 would change nothing.
 
-**YaRN** stretches the model's position encoding to cover more tokens. Requests
-that stay within 262,144 tokens run unchanged; longer ones use the smallest
-whole stretch factor that fits, up to context / 262,144 (1.5625 for
-`--context 409600`). Larger factors change the output more. As of October 2026,
-multiple-choice accuracy stayed within noise from factor 1.5625 to 3.875.
+**YaRN** stretches the model's position encoding to cover more tokens. Requests that stay within 262,144 tokens run unchanged; longer ones use the smallest whole stretch factor that fits, up to context / 262,144 (1.5625 for `--context 409600`). Larger factors change the output more. As of October 2026, multiple-choice accuracy stayed within noise from factor 1.5625 to 3.875.
 
 Memory grows with the context in use: about 27.5 KiB per token with MTP. Gufo
 reserves the configured capacity when it starts. DFlash2 adds a fixed 62 MiB
 per session, whatever the context.
+
+## Text adapters
+
+Register a GGUF LoRA with `--lora adapter.gguf`, adding `--lora-init-without-apply` to keep stock defaults, then select it per request with the server's `lora` field, for example `"lora":[{"id":0,"scale":1}]` ([request and default scales](../internal/server.md#text-adapters)). Flash-Next accepts dense factors at three projections in each of its 48 trunk layers: attention output (`attn_output`) on full-attention layers, GDN output (`ssm_out`) on linear-attention layers, and shared-expert down (`ffn_down_shexp`). Adapters that also target routed experts are refused. The MTP head and the DFlash2 drafter keep their original weights; the adapted target verifies their proposals, so greedy output still equals AR. Prism (Hadamard-folded) bases are refused, as are adapters whose metadata declares that basis. Adapted targets run without decode graphs, and requests with different selections decode in separate passes. Each registered file keeps its FP32 factors in device memory, even at scale zero.
 
 ## Images
 

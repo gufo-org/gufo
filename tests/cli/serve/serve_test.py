@@ -45,12 +45,23 @@ def main():
     # Repeated --served-model-name is accepted by every naming modality, with
     # duplicates refused at parse time (#957).
     for modality in ("llm", "tts", "asr", "image", "embedding", "decision",
-                     "rerank", "video"):
+                     "rerank", "audio-generation", "frame-postprocess",
+                     "object-generation", "video"):
         check(["serve", modality, "--help"], 0, "repeatable")
         check(["serve", modality, "--served-model-name", "dup",
                "--served-model-name", "dup", "--model", "missing.gguf"], 2,
               "duplicate --served-model-name")
     check(["serve", "image"], 2, "--model <DIR> is required")
+    # The experimental media modalities select a provider by probing; with no
+    # provider claiming the directory the launch is a usage error (#1066).
+    check(["serve", "frame-postprocess"], 2, "--model <DIR> is required")
+    check(["serve", "frame-postprocess", "--model", "/missing", "--ttl", "0"],
+          2, "--ttl must be between 1 and")
+    for modality, capability in (("audio-generation", "audio_generation"),
+                                 ("frame-postprocess", "frame_postprocess"),
+                                 ("object-generation", "object_generation")):
+        check(["serve", modality, "--model", "/missing"], 2,
+              f"no {capability} provider claims /missing")
     # Image provider options come from manifests of built, available providers
     # (#974). Undeclared spellings stay usage errors before any model loads,
     # and a host option keeps a value that looks like a provider option.
@@ -67,6 +78,10 @@ def main():
     for spec in ("x", "x:", ":1", "x:1y"):
         check(["serve", "image", "--model", "x", "--lora-default", spec], 2,
               "--lora-default expects NAME:SCALE")
+    assert "--steps-default <N>" in text
+    for steps in ("1", "101", "x"):
+        check(["serve", "image", "--model", "x", "--steps-default", steps], 2,
+              "--steps-default must be an integer from 2 to 100")
     # Adapter names and defaults are usage errors, checked before any file
     # is opened.
     check(["serve", "image", "--model", "/missing", "--lora", "a b=/x"], 2,

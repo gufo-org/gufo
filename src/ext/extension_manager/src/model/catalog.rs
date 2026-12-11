@@ -106,6 +106,38 @@ pub fn strings(object: &Value, key: &str) -> Result<Vec<String>> {
     value.as_array().ok_or_else(bad)?.iter().map(text).collect()
 }
 
+/// The lock pins an exact byte count. Work from the original JSON digits so
+/// decimal points and exponents cannot round an invalid size to an integer.
+pub(super) fn byte_count(token: &str) -> Option<u64> {
+    if let Ok(bytes) = token.parse::<u64>() {
+        return Some(bytes);
+    }
+    let (mantissa, exponent) = token.split_once(['e', 'E']).unwrap_or((token, "0"));
+    let unsigned = mantissa.strip_prefix('-').unwrap_or(mantissa);
+    if unsigned.bytes().all(|b| matches!(b, b'0' | b'.')) {
+        return Some(0);
+    }
+    if mantissa.starts_with('-') {
+        return None;
+    }
+    let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+    let exponent = exponent.parse::<i64>().ok()?;
+    let shift = exponent.checked_sub(i64::try_from(fraction.len()).ok()?)?;
+    let digits = whole.bytes().chain(fraction.bytes());
+    let mut length = whole.len() + fraction.len();
+    if shift < 0 {
+        let discard = usize::try_from(shift.unsigned_abs()).ok()?;
+        length = length.checked_sub(discard)?;
+        if digits.clone().skip(length).any(|byte| byte != b'0') {
+            return None;
+        }
+    }
+    let bytes = digits
+        .take(length)
+        .try_fold(0u64, |n, digit| n.checked_mul(10)?.checked_add(u64::from(digit - b'0')))?;
+    bytes.checked_mul(10u64.checked_pow(u32::try_from(shift.max(0)).ok()?)?)
+}
+
 fn component(declared: &Value, lock: Option<&Value>) -> Result<Component> {
     let mut component = Component::default();
     let role = text(declared, "role");
@@ -156,11 +188,14 @@ fn component(declared: &Value, lock: Option<&Value>) -> Result<Component> {
         if !pattern::hex(sha256.as_bytes(), 64) {
             return Err(fail(&format!("{path} has no SHA-256")));
         }
-        let size = item.get("size").and_then(Value::as_number);
-        let Some(size) = size.map(|n| n.value()).filter(|&size| size >= 0.0) else {
+        let size = item
+            .get("size")
+            .and_then(Value::as_number)
+            .and_then(|n| n.token())
+            .and_then(byte_count);
+        let Some(size) = size else {
             return Err(fail(&format!("{path} has no size")));
         };
-        let size = size as u64;
         component.files.try_reserve(1)?;
         component.files.push(File { path, size, sha256 });
     }

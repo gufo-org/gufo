@@ -1,5 +1,16 @@
 # Qwen3.8 Flash-Next experiments
 
+## DFlash2 sampled prior (December 9, 2026)
+
+incoai drafter (Q4_K_M), UD-Q4_K_XL, default sampling. The sampled prior is re-measured with every draft
+verified (12 calibration prompts, thinking on and off, 8,563 observed drafts). The last bin, where most
+sampled positions fall, keeps 88% of drafts against the former prior's 0.96.
+
+| Experiment | Outcome |
+| --- | --- |
+| New sampled prior | **Retained**: 12 evaluation prompts × 3 seeds × 768 tokens, alternating builds: C1 decode 62.0 → 63.1 tok/s (+1.7%); C4 97.7 → 99.5 tok/s (+1.8%). Greedy is unchanged. |
+| Sampled DFlash2 proposals at half the request's temperature | Rejected: C1 61.9 → 59.5 tok/s (−4.0%); sharper proposals make the policy verify more drafts than survive. |
+
 ## Lone greedy MTP gate and decode placement (November 29, 2026)
 
 PR #1459 head `030b996a`, ROCm 10.1, UD-Q4_K_XL, single user, `gufo bench -p 128 -n 256 -r 1`

@@ -385,6 +385,30 @@ def summarize(parts, streaming, ended, contract=None):
     return measured, digest(output if output is not None else choices) if completed else None
 
 
+def constrained(body):
+    """Whether a grammar can force this request's output: a JSON response
+    format or tools, whose calls are grammar constrained. Without a drafter
+    the server still verifies a greedy request's forced tokens as drafts
+    (#1774)."""
+    if not isinstance(body, dict):
+        return False
+    text = body.get("text")
+    formats = (body.get("response_format"), text.get("format") if isinstance(text, dict) else None)
+    return bool(body.get("tools")) or any(
+        isinstance(f, dict) and f.get("type") in ("json_schema", "json_object", "json")
+        for f in formats)
+
+
+def greedy(body):
+    """Whether this request draws no random numbers: True or False when it
+    sets its temperature or top_k = 1, None when the server defaults decide."""
+    if not isinstance(body, dict):
+        return None
+    if body.get("temperature") == 0 or body.get("top_k") == 1:
+        return True
+    return None if body.get("temperature") is None else False
+
+
 class Recorder:
     def __init__(self, path, through_case=None):
         self.path = path
@@ -406,6 +430,7 @@ class Recorder:
             row = {"index": len(self.rows), "endpoint": path,
                    "request_sha256": digest({"endpoint": path, "body": body}),
                    "stream": bool(body.get("stream")) and path not in COUNT_ENDPOINTS,
+                   "constrained": constrained(body), "greedy": greedy(body),
                    "status": "running"}
             self.rows.append(row)
         return Measurement(self, row, body)

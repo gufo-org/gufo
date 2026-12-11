@@ -94,6 +94,19 @@ fn modality_defaults_set_by_the_command_line() {
         image::parse(&args(&["--lora-default=a:b:0.5"]), &[], &float, &float).unwrap().unwrap();
     assert_eq!(server.max_request_bytes, Some(32 << 20));
     assert_eq!(config.lora_defaults, [(b"a:b".to_vec(), 0.5)]);
+    assert_eq!(config.steps_default, None);
+    for (value, steps) in [("2", 2), ("20", 20), ("100", 100)] {
+        let (_, _, config) =
+            image::parse(&args(&["--steps-default", value]), &[], &float, &float).unwrap().unwrap();
+        assert_eq!(config.steps_default, Some(steps));
+    }
+    for value in ["1", "101", "0", "x", "8.0", "", "18446744073709551617"] {
+        assert_eq!(
+            error(image::parse(&args(&[&format!("--steps-default={value}")]), &[], &float, &float)),
+            "--steps-default must be an integer from 2 to 100",
+            "{value}"
+        );
+    }
     let (_, _, config) = speech::parse(b"asr", &args(&[]), &[], &float).unwrap().unwrap();
     assert_eq!(config.context, 1024);
     assert!(speech::parse(b"asr", &args(&["--voice", "a=b"]), &[], &float).is_err());
@@ -105,6 +118,7 @@ fn overview_lists_every_modality() {
     let text = String::from_utf8(overview()).unwrap();
     assert!(text.contains("Usage: gufo serve [OPTIONS] [COMMAND]\n"), "{text}");
     assert!(text.contains("--log-level <LEVEL>"), "{text}");
-    assert!(text.contains("\n  embedding  Serve EmbeddingGemma 2"), "{text}");
+    assert!(text.contains("\n  embedding          Serve EmbeddingGemma 2"), "{text}");
+    assert!(text.contains("\n  frame-postprocess  Serve upscaling"), "{text}");
     assert!(text.contains("-h, --help"), "{text}");
 }

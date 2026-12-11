@@ -1,0 +1,112 @@
+// Request adapters on the target: registration, a session's installed
+// selection and the draft policies kept apart per selection.
+#include <cstdint>
+#include <gufo/ext/experimental/device_lora.hpp>
+#include <gufo/ext/experimental/text_lora.hpp>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "src/families/qwen/config/hadamard_metadata.hpp"
+#include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_model/model_traits.hpp"
+#include "src/families/qwen/qwen4exp_model/weights.hpp"
+
+namespace gufo::models::qwen4exp {
+
+bool Model::SupportsTextLora() const noexcept {
+  return builtin_traversal_ && !weights_->hadamard_folded &&
+         traits().TextLoraSites().Any();
+}
+
+ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
+  const std::string model(traits().display_name());
+  const auto enabled = traits().TextLoraSites();
+  if (!enabled.Any())
+    throw std::invalid_argument(path + ": " + model +
+                                " does not support text LoRA");
+  // Custom stages and weight sources can replace the projections the
+  // updates attach to, or change their basis.
+  if (!builtin_traversal_)
+    throw std::invalid_argument(
+        path + ": " + model +
+        " text LoRA requires the built-in GGUF weights and stages");
+  // Names and shapes cannot tell a rotated basis from the ordinary one.
+  if (weights_->hadamard_folded)
+    throw std::invalid_argument(path + ": Hadamard-folded " + model +
+                                " bases are unsupported");
+  std::vector<lora::TextSite> sites;
+  for (std::uint32_t il = 0; il < weights_->layers.size(); ++il) {
+    const auto& layer = weights_->layers[il];
+    const auto declare = [&](rocm::Executor::LoraSlot slot,
+                             const TensorRef& w) {
+      sites.push_back({std::string(w.name), rocm::Executor::LoraSite(il, slot),
+                       w.experts > 1 ? lora::TextLayout::ExpertStack
+                                     : lora::TextLayout::Dense,
+                       w.cols, w.rows, w.experts});
+    };
+    if (enabled.mixer_out)
+      declare(rocm::Executor::kLoraMixerOut,
+              layer.linear ? layer.ssm_out : layer.attn_out);
+    if (enabled.shared_down)
+      declare(rocm::Executor::kLoraSharedDown, layer.shexp_down);
+    if (enabled.routed_down)
+      declare(rocm::Executor::kLoraRoutedDown, layer.ffn_down_exps);
+  }
+  return hip::RegisterDeviceLora(*lora_model_, path, "qwen4exp", sites,
+                                 qwen::kHadamardMetadataKeys);
+}
+
+bool Session::InstallLora(
+    std::shared_ptr<const ext::TextLoraSelection> selection) {
+  if ((!selection && !session_->lora_) ||
+      (session_->lora_ && selection == session_->lora_->selection))
+    return false;
+  // Install throws before publishing anything, and nothing below throws. An
+  // equivalent selection keeps the installed plan, and the frontier stays
+  // valid only under its own identity.
+  if (!hip::DeviceLoraPlan::Install(
+          session_->lora_, session_->retired_lora_, *model_->lora_model_,
+          model_->config().num_layers * rocm::Executor::kLoraSlots,
+          std::move(selection)))
+    return false;
+  // Sync resets the old frontier before comparing tokens.
+  const bool invalidated = !tokens_.empty();
+  if (invalidated)
+    valid_ = false;
+  // A restored snapshot skips Sync: drop what this request learned under the
+  // previous selection.
+  copy_rows_ = 0;
+  copy_streak_ = 0;
+  copy_trust_ = 1.0F;
+  ResetSampledDraftPolicy();
+  return invalidated;
+}
+
+std::span<const std::uint8_t> Session::LoraIdentity() const noexcept {
+  if (!session_->lora_)
+    return {};
+  return session_->lora_->identity;
+}
+
+MtpBatchController& Session::BatchPolicy() const {
+  return session_->lora_ ? *model_->adapted_batch_policy_->For(LoraIdentity())
+                         : model_->batch_policy_;
+}
+
+Dflash2Calibration& Session::D2Calibration() {
+  return session_->lora_ ? d2_adapted_->For(LoraIdentity())->cal : d2_cal_;
+}
+
+Dflash2Calibration& Session::D2ChainCalibration() {
+  return session_->lora_ ? d2_adapted_->For(LoraIdentity())->chain_cal
+                         : d2_chain_cal_;
+}
+
+Dflash2Rate& Session::D2Rate() {
+  return session_->lora_ ? d2_adapted_->For(LoraIdentity())->rate : d2_rate_;
+}
+
+}  // namespace gufo::models::qwen4exp

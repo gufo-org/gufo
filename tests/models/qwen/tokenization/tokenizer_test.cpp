@@ -602,6 +602,106 @@ void TestTokenizerJsonRejectsUnsupported() {
            "a merge into an unknown token");
 }
 
+// Qwen3-Embedding-0.6B wraps the byte-level post-processor in a Sequence
+// ([ByteLevel, TemplateProcessing]) while its decoder stays a direct
+// ByteLevel. Unpatched code rejected this pipeline with an explicit error;
+// the change widens acceptance to inert Sequence forms and hardens
+// rejections of non-inert stages. Both forms encode identically.
+void TestTokenizerJsonSequenceByteLevel() {
+  using gufo::tokenization::QwenTokenizer;
+  const auto with_object = [](std::string json, std::string_view key,
+                              std::string_view replacement) {
+    const std::string needle = std::string("\"") + std::string(key) + "\":";
+    const auto at = json.find(needle);
+    Expect(at != std::string::npos, "fixture holds " + std::string(key));
+    const auto open = json.find('{', at);
+    Expect(open != std::string::npos, "fixture holds an object");
+    int depth = 0;
+    std::size_t close = std::string::npos;
+    for (std::size_t i = open; i < json.size(); ++i) {
+      if (json[i] == '{') {
+        ++depth;
+      } else if (json[i] == '}') {
+        if (--depth == 0) {
+          close = i;
+          break;
+        }
+      }
+    }
+    Expect(close != std::string::npos, "fixture object closes");
+    json.replace(open, close - open + 1, replacement);
+    return json;
+  };
+  std::string err;
+  auto direct = QwenTokenizer::CreateFromTokenizerJson(
+      kQwen35TokenizerJson, kTokenizerJsonVocabSize, &err);
+  Expect(direct != nullptr, "direct ByteLevel loads: " + err);
+  const std::string_view kSequencePost =
+      R"json({"type":"Sequence","processors":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false},{"type":"TemplateProcessing","single":[{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"<|endoftext|>","type_id":0}}],"pair":[{"Sequence":{"id":"A","type_id":0}},{"Sequence":{"id":"B","type_id":0}},{"SpecialToken":{"id":"<|endoftext|>","type_id":0}}],"special_tokens":{"<|endoftext|>":{"id":"<|endoftext|>","ids":[11],"tokens":["<|endoftext|>"]}}}]})json";
+  const std::string seq_post = with_object(std::string(kQwen35TokenizerJson),
+                                           "post_processor", kSequencePost);
+  auto wrapped = QwenTokenizer::CreateFromTokenizerJson(
+      seq_post, kTokenizerJsonVocabSize, &err);
+  Expect(wrapped != nullptr,
+         "Sequence-wrapped ByteLevel post-processor loads: " + err);
+  if (direct != nullptr && wrapped != nullptr) {
+    Expect(wrapped->Encode("hi hi") == direct->Encode("hi hi"),
+           "Sequence post-processor encodes like the direct one");
+    const std::vector<gufo::tokenization::TokenId> ids{7, 8};
+    Expect(wrapped->Decode(ids) == direct->Decode(ids),
+           "Sequence post-processor decodes like the direct one");
+  }
+  const std::string_view kSequenceDecoder =
+      R"json({"type":"Sequence","decoders":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false}]})json";
+  const std::string seq_decoder = with_object(std::string(kQwen35TokenizerJson),
+                                              "decoder", kSequenceDecoder);
+  Expect(QwenTokenizer::CreateFromTokenizerJson(
+             seq_decoder, kTokenizerJsonVocabSize, &err) != nullptr,
+         "Sequence-wrapped ByteLevel decoder loads: " + err);
+  const auto rejected = [&with_object](std::string_view replacement,
+                                       std::string_view key,
+                                       std::string_view what) {
+    const std::string json =
+        with_object(std::string(kQwen35TokenizerJson), key, replacement);
+    std::string err;
+    Expect(QwenTokenizer::CreateFromTokenizerJson(json, kTokenizerJsonVocabSize,
+                                                  &err) == nullptr &&
+               !err.empty(),
+           "tokenizer.json is rejected: " + std::string(what));
+  };
+  rejected(
+      R"json({"type":"Sequence","processors":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false},{"type":"Metaspace","add_prefix_space":false}]})json",
+      "post_processor", "Sequence ByteLevel plus Metaspace");
+  rejected(
+      R"json({"type":"Sequence","processors":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false},{"type":"TemplateProcessing","single":[{"SpecialToken":{"id":"<|im_start|>","type_id":0}},{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"<|endoftext|>","type_id":0}}],"pair":[{"SpecialToken":{"id":"<|im_start|>","type_id":0}},{"Sequence":{"id":"A","type_id":0}},{"Sequence":{"id":"B","type_id":0}},{"SpecialToken":{"id":"<|endoftext|>","type_id":0}}],"special_tokens":{"<|endoftext|>":{"id":"<|endoftext|>","ids":[11],"tokens":["<|endoftext|>"]}}} ]})json",
+      "post_processor",
+      "Sequence ByteLevel plus TemplateProcessing with a leading token");
+  rejected(
+      R"json({"type":"Sequence","processors":[{"type":"Metaspace","add_prefix_space":false}]})json",
+      "post_processor", "Sequence without ByteLevel");
+  rejected(
+      R"json({"type":"Sequence","processors":[{"type":"ByteLevel","add_prefix_space":true,"trim_offsets":false,"use_regex":false}]})json",
+      "post_processor", "Sequence with a prefix space");
+  rejected(R"json({"type":"Sequence","decoders":[{"type":"Metaspace"}]})json",
+           "decoder", "Sequence decoder without ByteLevel");
+  rejected(
+      R"json({"type":"Sequence","decoders":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false},{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false}]})json",
+      "decoder", "Sequence decoder that unescapes twice");
+  rejected(R"json({"type":"Sequence","decoders":[]})json", "decoder",
+           "empty Sequence decoder");
+  const std::string kEosTemplate =
+      R"json({"type":"TemplateProcessing","single":[{"Sequence":{"id":"A","type_id":0}},{"SpecialToken":{"id":"<|endoftext|>","type_id":0}}],"pair":[{"Sequence":{"id":"A","type_id":0}},{"Sequence":{"id":"B","type_id":0}},{"SpecialToken":{"id":"<|endoftext|>","type_id":0}}],"special_tokens":{}})json";
+  const std::string kTwoTemplates =
+      R"json({"type":"Sequence","processors":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false},)json" +
+      kEosTemplate + "," + kEosTemplate + "]}";
+  rejected(kTwoTemplates, "post_processor",
+           "Sequence post-processor that appends EOS twice");
+  const std::string kNested =
+      R"json({"type":"Sequence","processors":[{"type":"Sequence","processors":[{"type":"ByteLevel","add_prefix_space":false,"trim_offsets":false,"use_regex":false}]},)json" +
+      kEosTemplate + "]}";
+  rejected(kNested, "post_processor", "nested Sequence post-processor");
+}
+
 void TestEmptyAndSpecialEdgeCases() {
   std::vector<std::string> tokens = {std::string(kEndOfText), "a", "b", "c"};
   std::vector<std::string> merges = {};
@@ -781,6 +881,7 @@ int main() {
   TestQwen4IgnoreMerges();
   TestQwen4VocabularyPieces();
   TestTokenizerJsonRejectsUnsupported();
+  TestTokenizerJsonSequenceByteLevel();
   TestEmptyAndSpecialEdgeCases();
   TestCorpusConformance();
   std::cout << "All QwenTokenizer tests passed successfully!\n";

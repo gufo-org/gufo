@@ -222,13 +222,12 @@ struct TextRunnerCapabilities {
   std::size_t prefill_alignment{1};
   /// Boundaries one PrefillThrough call may capture in place.
   std::size_t max_in_pass_checkpoints{1};
-  /// Prefills independent requests in one shared pass (PrefillBatch).
-  bool batched_prefill{false};
-  /// Narrowest share, in tokens, that a shared pass may take. Below it the
-  /// pass's fused routes can differ from the ones a serial pass of that width
-  /// takes, so the caller keeps such a request out of the pass. Zero takes
-  /// any width.
-  std::size_t batched_prefill_min_rows{0};
+  /// Without multi_token_decode, the host still decodes a request through
+  /// DecodeStep when its sampler has a constraint and draws no random
+  /// numbers (greedy), unless other requests decode beside it: the runner
+  /// may then return several tokens per step, for example grammar-forced
+  /// tokens verified in one pass. Its other requests keep one-token steps.
+  bool constrained_multi_token_decode{false};
 };
 
 struct TextRunnerDescriptor {
@@ -440,16 +439,6 @@ struct TextRunnerDecode {
   std::reference_wrapper<sampling::SamplerState> sampler;
 };
 
-struct TextRunnerPrefill {
-  std::reference_wrapper<TextRunnerState> state;
-  /// The request's whole prompt.
-  std::span<const TextRunnerToken> prompt;
-  /// The state's frontier: the prompt tokens the state already holds.
-  std::size_t offset{0};
-  /// Tokens this pass may feed from the frontier, at most the prompt's rest.
-  std::size_t limit{0};
-};
-
 enum class InitialOutputState : std::uint8_t {
   kAuto,
   kThought,
@@ -544,6 +533,64 @@ struct ChatTool {
   std::string definition_json;
 };
 
+struct TextLoraScale {
+  bool operator==(const TextLoraScale&) const = default;
+  std::size_t id;
+  float scale;
+};
+
+struct TextLoraFile {
+  std::string path;
+  float scale{1};
+};
+
+struct TextLoraOptions {
+  std::vector<TextLoraFile> files;
+  bool init_without_apply{false};
+  /// Adapters to register. The flag alone registers none, as in llama-server.
+  bool Requested() const { return !files.empty(); }
+};
+
+/// Provider-owned allocations. Destruction releases an unsuccessful
+/// registration too.
+struct TextLoraHandle {
+  virtual ~TextLoraHandle() = default;
+};
+
+struct TextLoraRegistration {
+  std::shared_ptr<const TextLoraHandle> handle;
+  /// Lowercase GgufIdentityHex of the mapped file, stable across path changes.
+  std::string fingerprint, task_name, prompt_prefix;
+  float alpha{};
+  std::vector<std::uint32_t> ranks;
+};
+
+struct TextLoraTerm {
+  std::shared_ptr<const TextLoraHandle> handle;
+  float scale;
+  // In the registration's pair order.
+  std::vector<float> multipliers;
+};
+using TextLoraSelection = std::vector<TextLoraTerm>;
+
+class TextLoraCapability {
+public:
+  virtual ~TextLoraCapability() = default;
+  /// Validate, allocate and account for the factors before fitting sessions.
+  virtual TextLoraRegistration Register(const std::string& path) = 0;
+  /// Null selects stock. Keep the selection alive through executor completion.
+  /// A changed selection invalidates a populated continuation. Replay its
+  /// prompt before selecting or appending a token. Equivalent ordered factors
+  /// and coefficients preserve the frontier, including a restored frontier.
+  /// Fail the execution if applying an update produces nonfinite logits, so
+  /// the host invalidates the affected state before its next acquisition.
+  virtual void Install(TextRunnerState&,
+                       std::shared_ptr<const TextLoraSelection>) const = 0;
+  /// Fit session resources after all registrations and defaults validate,
+  /// before the pool reads the claim or allocates any slots.
+  virtual void FinalizeRegistration(std::size_t /*sessions*/) {}
+};
+
 struct ChatRequest {
   enum class ToolChoice : std::uint8_t {
     kAuto,
@@ -572,6 +619,7 @@ struct ChatRequest {
   std::vector<std::string> stop_sequences;
   std::shared_ptr<const sampling::JsonConstraint> response_format;
   std::string response_format_description;
+  std::vector<TextLoraScale> lora{};
 };
 
 class TextModelRunner {
@@ -789,24 +837,6 @@ public:
       sampling::SamplerState& sampler) const;
   [[nodiscard]] virtual std::vector<TextDecodeStep> DecodeBatch(
       std::span<const TextRunnerDecode> decodes) const;
-  /// Rows one shared prefill pass may take in total, 0 when the runner does
-  /// not batch prefill.
-  [[nodiscard]] virtual std::size_t BatchPrefillRows() const { return 0; }
-  /// Prefills several requests in one shared pass, one step per request in
-  /// order. Every request's state must be at its own frontier. A step feeds
-  /// 1..`limit` tokens, is never interrupted, and is decode-ready exactly when
-  /// it reaches the end of its prompt. A call that fed nothing throws
-  /// std::invalid_argument, and the caller may retry the requests one at a
-  /// time; any other exception may have changed their states, which the
-  /// caller then fails. The caller clears each request's cancellation check
-  /// for the call, so a cancellation cannot fail the peers; it completes a
-  /// cancelled request after the pass. A runner that does not batch prefill
-  /// rejects the call.
-  [[nodiscard]] virtual std::vector<TextPrefillStep> PrefillBatch(
-      std::span<const TextRunnerPrefill> prefills) const {
-    (void)prefills;
-    throw std::logic_error("runner does not batch prefill");
-  }
   virtual void AdvanceBatch(std::span<const TextRunnerAdvance> advances) const;
   /// Text the selections' pieces have held back so far (a runner that lets
   /// later tokens decide what earlier ones mean, such as Inkling's block
@@ -831,6 +861,8 @@ public:
     return DeviceProbeStatus::kUsable;
   }
   [[nodiscard]] virtual bool DeviceUsable() const { return true; }
+
+  virtual TextLoraCapability* TextLora() { return nullptr; }
 
 private:
   mutable std::mutex constraint_mutex_;
@@ -900,6 +932,11 @@ struct TextSpeculativeConfig {
   /// The provider's draft policy (see `TextSpeculativeDefaults`); empty when
   /// the backend has no policy.
   std::string draft_policy{};
+  /// `--speculative off` was given (`backend` is then `kDisabled`). A model
+  /// that drafts without being asked, such as a Loom package with its own
+  /// drafter, decodes without drafting; without the option it keeps its
+  /// default.
+  bool off{false};
 };
 
 struct TextDiskCacheConfig {
@@ -927,6 +964,7 @@ struct TextRunnerOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 };
 
 struct TextBenchOptions {
@@ -957,6 +995,7 @@ struct TextBenchOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 };
 
 struct TextPromptOptions {
@@ -990,6 +1029,7 @@ struct TextPromptOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 
   /// Thinking mode these options select; a reasoning effort implies enabled.
   [[nodiscard]] std::optional<bool> thinking_mode() const {

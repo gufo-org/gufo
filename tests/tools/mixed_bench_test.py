@@ -5,6 +5,7 @@ pieces match the server's count, and a stall is a stall wherever it falls in a w
 import importlib.util
 import sys
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 SPEC = importlib.util.spec_from_file_location(
@@ -29,6 +30,16 @@ class WindowReadingTest(unittest.TestCase):
         self.assertFalse(run(range(90), 100).counted)               # pieces missing: a window would undercount
         self.assertFalse(run(range(100), 0).counted)
         self.assertFalse(run(range(100), 100, error="timeout").counted)
+
+    def test_null_counts_leave_the_request_uncounted(self):
+        r = cm.Run("r", "m", "prompt", 4)
+        with patch.object(cm.urllib.request, "urlopen") as opened:
+            opened.return_value.__enter__.return_value = [
+                b'data: {"usage":{"prompt_tokens":null,"completion_tokens":null}}'
+            ]
+            r.go("http://localhost", "")
+        self.assertIsNone(r.error)
+        self.assertFalse(r.counted)
 
     def test_tokens_between_counts_pieces_in_a_half_open_window(self):
         r = run([1.0, 2.0, 3.0, 4.0], 4)

@@ -1,0 +1,30 @@
+name: Arch Linux package
+
+# Builds the AUR recipe kept in Toolboxes (aur/gufo) against a release pull
+# request in a clean Arch Linux container, so recipe breakage shows up before
+# the tag. Only release pull requests change version.txt; ordinary pull
+# requests never start this workflow. Run it by hand to check main.
+on:
+  pull_request:
+    branches: [ main ]
+    paths: [ version.txt ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: arch-package-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aur:
+    name: Arch Linux package
+    # Release Please pushes its branch here; a fork can pick any branch name.
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' ||
+          (startsWith(github.head_ref, 'release-please--') &&
+           github.event.pull_request.head.repo.full_name == github.repository) }}
+    uses: gufo-org/toolboxes/.github/workflows/aur_build.yml@main
+    with:
+      gufo-ref: ${{ github.event.pull_request.head.sha || github.sha }}

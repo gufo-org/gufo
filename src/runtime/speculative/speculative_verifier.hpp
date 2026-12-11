@@ -71,6 +71,7 @@ struct TargetVerificationItem {
   std::uint32_t position;
   bool capture_hidden;
   bool capture_logits;
+  std::exception_ptr* failure{};
 };
 
 struct TargetVerificationBatch {
@@ -212,9 +213,16 @@ public:
     TargetVerificationBatch result;
     result.chunks.reserve(items.size());
     for (const auto& item : items) {
-      result.chunks.push_back(item.executor->ForwardVerificationChunk(
-          item.tokens, item.position, item.capture_hidden,
-          item.capture_logits));
+      try {
+        result.chunks.push_back(item.executor->ForwardVerificationChunk(
+            item.tokens, item.position, item.capture_hidden,
+            item.capture_logits));
+      } catch (const sampling::NonfiniteLogits&) {
+        if (!item.failure)
+          throw;
+        *item.failure = std::current_exception();
+        result.chunks.emplace_back();
+      }
     }
     return result;
   }
@@ -322,6 +330,7 @@ public:
     sampling::TokenId eos_id;
     std::uint32_t max_emitted_tokens;
     sampling::SamplerState& sampler;
+    std::exception_ptr* failure{};
   };
 
   [[nodiscard]] static std::vector<StepResult> VerifyBatch(

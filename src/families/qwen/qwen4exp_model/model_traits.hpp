@@ -15,12 +15,45 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 
+namespace gufo::tokenization {
+class QwenTokenizer;
+}
+
 namespace gufo::models::qwen4exp {
+
+/// Groups of tokens above the draft prefix that a request's MTP draft table
+/// takes on demand, each in whole (draft_vocab.hpp, DraftVocab::CatchUp with
+/// an extension). A group's `triggers` are the tokens, anywhere in the
+/// vocabulary, whose first commit adds the group to the request's table.
+/// Groups are disjoint and at most speculative::kDraftExtensionGroups. Only
+/// proposals change: the target verifies every drafted token over the full
+/// vocabulary, so greedy output does not.
+struct DraftExtensionGroup {
+  std::vector<std::int32_t> ids;       ///< ascending, above the prefix
+  std::vector<std::int32_t> triggers;  ///< ascending
+};
+struct DraftExtensionTokens {
+  std::vector<DraftExtensionGroup> groups;
+};
+
+/// One extension group per writing system: the non-special tokens above the
+/// draft prefix that are Latin words or word pieces with an optional leading
+/// space ("ování", " nebo"), and for each other script the tokens holding one
+/// of its letters (Greek, Cyrillic, Armenian, Hebrew, Arabic, the Indic
+/// scripts, Thai, Georgian, Hangul, Kana, Han). A group is triggered by any
+/// token holding one of its letters, for Latin one outside ASCII ("é", "ř"),
+/// so English and code keep their table until they write such a letter.
+/// Tokens are classified by their decoded text alone, so any vocabulary gets
+/// the groups its tokens fall into.
+[[nodiscard]] DraftExtensionTokens ScriptDraftExtension(
+    const tokenization::QwenTokenizer& tokenizer, std::uint32_t prefix,
+    std::uint32_t vocab);
 
 /// Measured MTP cycle costs on gfx1151, in milliseconds per cohort (catch-up,
 /// recursive proposals and target verification). `cycle[d][c][w - 1]` is
@@ -63,6 +96,16 @@ struct Dflash2PolicyTable {
 struct ContinuationTags {
   std::string_view model_kind;
   std::string_view chat_template;
+};
+
+/// The trunk projections request adapters may target, in every trunk layer.
+struct LoraSites {
+  bool mixer_out{false};    ///< attn_output.weight or ssm_out.weight
+  bool shared_down{false};  ///< ffn_down_shexp.weight
+  bool routed_down{false};  ///< ffn_down_exps.weight, every routed expert
+  [[nodiscard]] bool Any() const noexcept {
+    return mixer_out || shared_down || routed_down;
+  }
 };
 
 class ModelTraits {
@@ -127,11 +170,21 @@ public:
   /// Qwen draft-vocabulary prefix (draft_vocab.hpp).
   [[nodiscard]] virtual std::uint32_t DraftVocabPrefix() const noexcept;
 
+  /// The MTP draft table's on-demand extensions over output rows
+  /// [prefix, vocab). Default: none, so every table keeps its fixed rows.
+  [[nodiscard]] virtual DraftExtensionTokens DraftExtension(
+      const tokenization::QwenTokenizer& tokenizer, std::uint32_t prefix,
+      std::uint32_t vocab) const;
+
   /// A greedy request decoding alone does not verify the final proposal of
   /// its chain (the one below its gate) when the head's probability for it is
   /// below this and an earlier proposal remains. Default 0: every chain keeps
   /// its final proposal.
   [[nodiscard]] virtual float MtpAloneDropProbability() const noexcept;
+
+  /// The projections request adapters may target. Default: none; a model
+  /// opts in once its routes are qualified with adapters.
+  [[nodiscard]] virtual LoraSites TextLoraSites() const noexcept;
 };
 
 }  // namespace gufo::models::qwen4exp

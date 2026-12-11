@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <span>
 #include <vector>
 
@@ -50,6 +51,10 @@ struct ds41_session {
   void* write_data = nullptr;
   ds41_dspark_state* dspark = nullptr;
   gufo::models::deepseek_v41_flash::lookup::PromptLookup<int> lookup;
+  size_t think_close_pos = std::numeric_limits<size_t>::max();
+  size_t think_scan_pos = 0;
+  uint32_t think_scan_request_start =
+      gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>::kNoState;
   /* The last token a speculative step emitted, not evaluated yet: the next
    * step's anchor, or evaluated by ds41_session_flush before a plain step. */
   int next = -1;
@@ -117,6 +122,44 @@ void set_error(char* error, size_t capacity, const char* message) {
 
 uint32_t vocab(const ds41_session* s) {
   return (uint32_t)ds41_engine_vocab_size(s->engine);
+}
+
+void reset_think_close_cache(ds41_session* s) {
+  using Lookup = gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>;
+  s->think_scan_request_start = Lookup::kNoState;
+  s->think_scan_pos = 0;
+  s->think_close_pos = std::numeric_limits<size_t>::max();
+}
+
+size_t sampled_lookup_source_end(ds41_session* s) {
+  using Lookup = gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>;
+  const uint32_t request_start = s->lookup.Save().request_start;
+  if (request_start == Lookup::kNoState || request_start > s->tokens.size()) {
+    return s->tokens.size();
+  }
+  const int think_end = ds41_engine_think_end_token(s->engine);
+  if (think_end < 0) {
+    return request_start;
+  }
+  if (s->think_scan_request_start != request_start ||
+      s->think_scan_pos > s->tokens.size()) {
+    s->think_scan_request_start = request_start;
+    s->think_scan_pos = request_start;
+    s->think_close_pos = std::numeric_limits<size_t>::max();
+  }
+  if (s->think_close_pos == std::numeric_limits<size_t>::max()) {
+    for (; s->think_scan_pos < s->tokens.size(); ++s->think_scan_pos) {
+      if (s->tokens[s->think_scan_pos] == think_end) {
+        s->think_close_pos = s->think_scan_pos;
+        break;
+      }
+    }
+  }
+  if (s->think_close_pos != std::numeric_limits<size_t>::max() &&
+      s->think_close_pos > request_start) {
+    return s->think_close_pos;
+  }
+  return request_start;
 }
 
 bool cancelled(const ds41_session* s) {
@@ -370,6 +413,7 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt,
     s->decoder_from = 0;
     s->next = -1;
     s->lookup.Clear();
+    reset_think_close_cache(s);
     if (s->dspark)
       ds41_dspark_state_reset(s->dspark, 0);
   }
@@ -470,6 +514,7 @@ void ds41_session_begin_request(ds41_session* s) {
   s->policy.probe = ds41_session::kProbeFirst;
   s->policy.gain_ms = ds41_session::kGainPrior;
   s->lookup.BeginRequest();
+  reset_think_close_cache(s);
   s->next = -1;
 }
 
@@ -697,12 +742,25 @@ int prepare(Cycle& c, char* error, size_t capacity) {
       std::min((uint32_t)(s->context - (int)c.first - 2), budget - 1);
   c.t0 = std::chrono::steady_clock::now();
   c.block[0] = anchor;
-  /* Prompt lookup first: a copy costs no drafting. Sampled requests copy
-   * only from their prompt and need the longer match (PromptLookup). */
+  /* Prompt lookup first: a copy costs no drafting. Sampled requests index
+   * their starting prompt plus any closed `<think>...</think>` reasoning span
+   * in the current request (strictly before `</think>`), keeping the live
+   * answer excluded. */
   if (s->lookup.Step(c.first)) {
     using Lookup = gufo::models::deepseek_v41_flash::lookup::PromptLookup<int>;
     const bool sampled = sampler && !sampler->unmodified_argmax;
-    s->lookup.Extend(s->tokens, sampled);
+    if (sampled) {
+      const size_t source_end = sampled_lookup_source_end(s);
+      const uint32_t request_start = s->lookup.Save().request_start;
+      if (request_start != Lookup::kNoState && source_end > request_start) {
+        s->lookup.Extend(std::span<const int>(s->tokens).first(source_end),
+                         false);
+      } else {
+        s->lookup.Extend(s->tokens, true);
+      }
+    } else {
+      s->lookup.Extend(s->tokens, false);
+    }
     size_t agreed = 0;
     const auto match = s->lookup.Find(
         s->tokens, std::span<const int>(&anchor, 1),
@@ -1292,6 +1350,7 @@ int ds41_session_load_snapshot(ds41_session* s,
   s->valid = true;
   s->next = -1;
   s->lookup.Restore(lookup);
+  reset_think_close_cache(s);
   return 0;
 }
 
@@ -1319,6 +1378,7 @@ void ds41_session_invalidate(ds41_session* s) {
   s->decoder_from = 0;
   s->next = -1;
   s->lookup.Clear();
+  reset_think_close_cache(s);
   if (s->dspark)
     ds41_dspark_state_reset(s->dspark, 0);
 }
@@ -1374,6 +1434,7 @@ int ds41_session_finish_restore(ds41_session* s, uint32_t decoder_from) {
   if (s->dspark)
     ds41_dspark_state_reset(s->dspark, (uint32_t)s->tokens.size());
   s->lookup.Clear();
+  reset_think_close_cache(s);
   s->next = -1;
   s->decoder_from = decoder_from;
   s->valid = true;
@@ -1408,6 +1469,7 @@ int ds41_session_set_lookup_state(ds41_session* s, uint32_t resume,
           state, s->tokens.size()))
     return 1;
   s->lookup.Restore(state);
+  reset_think_close_cache(s);
   return 0;
 }
 

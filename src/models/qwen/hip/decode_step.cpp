@@ -28,13 +28,15 @@ void EmitDecodeRouteTelemetry(const models::QwenModelWeights& weights,
   }
 }
 
-void ExecuteDecodeStep(QwenGpuArena& arena,
-                       const models::QwenModelWeights& weights,
-                       const QwenExecutionPolicy& policy,
-                       tokenization::TokenId token_id, std::uint32_t pos,
-                       bool compute_logits,
-                       QwenRecurrentStateIo recurrent_state,
-                       models::qwen::vision::DeviceInput* image_input) {
+template<bool Adapted>
+void ExecuteDecodeStepImpl(QwenGpuArena& arena,
+                           const models::QwenModelWeights& weights,
+                           const QwenExecutionPolicy& policy,
+                           tokenization::TokenId token_id, std::uint32_t pos,
+                           bool compute_logits,
+                           QwenRecurrentStateIo recurrent_state,
+                           models::qwen::vision::DeviceInput* image_input,
+                           const DeviceLoraPlan* lora) {
   const auto* rope = image_input != nullptr ? image_input->rope() : nullptr;
   (void)token_id;
   const auto& config = weights.config;
@@ -210,6 +212,9 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
                  attention_scratch.output.data(), hidden_size, ssm_inner_size,
                  arena.stream);
     }
+    if constexpr (Adapted)
+      lora->Add(MixerSite(l), ssm_scratch.out.data(),
+                attention_scratch.output.data(), 1, arena.stream);
 
     {
       gufo::models::qwen::ResidualAdd(module_ctx, decode_scratch.hidden,
@@ -235,6 +240,9 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
           module_ctx, ffn_view, decode_scratch.normed, ffn_scratch.activation,
           ffn_scratch.activation, ffn_scratch.activation, ffn_scratch.out);
     }
+    if constexpr (Adapted)
+      lora->Add(DownSite(l), ffn_scratch.activation.data(),
+                ffn_scratch.out.data(), 1, arena.stream);
 
     // Residual Add
     gufo::models::qwen::ResidualAdd(module_ctx, decode_scratch.hidden,
@@ -264,7 +272,34 @@ void ExecuteDecodeStep(QwenGpuArena& arena,
     // 5. Parallel GPU Argmax
     LaunchBatchedGPUArgmax(decode_scratch.logits.data(), d_out_token, 1,
                            vocab_size, ffn_scratch.out, arena.stream);
+    if constexpr (Adapted)
+      CheckLoraLogits(decode_scratch.logits.data(), d_out_token, 1, vocab_size,
+                      arena.stream);
   }
+}
+
+void ExecuteDecodeStep(QwenGpuArena& arena,
+                       const models::QwenModelWeights& weights,
+                       const QwenExecutionPolicy& policy,
+                       tokenization::TokenId token_id, std::uint32_t pos,
+                       bool compute_logits,
+                       QwenRecurrentStateIo recurrent_state,
+                       models::qwen::vision::DeviceInput* image_input) {
+  ExecuteDecodeStepImpl<false>(arena, weights, policy, token_id, pos,
+                               compute_logits, recurrent_state, image_input,
+                               nullptr);
+}
+void ExecuteAdaptedDecodeStep(QwenGpuArena& arena,
+                              const models::QwenModelWeights& weights,
+                              const QwenExecutionPolicy& policy,
+                              tokenization::TokenId token_id, std::uint32_t pos,
+                              bool compute_logits,
+                              QwenRecurrentStateIo recurrent_state,
+                              models::qwen::vision::DeviceInput* image_input,
+                              const DeviceLoraPlan& lora) {
+  ExecuteDecodeStepImpl<true>(arena, weights, policy, token_id, pos,
+                              compute_logits, recurrent_state, image_input,
+                              &lora);
 }
 
 }  // namespace gufo::hip

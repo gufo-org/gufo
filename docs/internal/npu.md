@@ -89,6 +89,14 @@ values written to runtime parameters, so one xclbin serves every matrix.
 - Two threads may stage at once (two lanes of A/C buffers), so one thread's
   packing, unpacking and CPU operators overlap the other's NPU time.
 - `Scratch` regions hold per-request operands (attention keys and values).
+- `UseArena` puts the weights in the caller's memory. Direct file reads can
+  fill it (they fail on XRT's own buffers), so packed weights load from disk
+  without re-encoding, and an idle model can give the memory back
+  (`FreeArena`). Save `ArenaManifest` with the bytes: `UseArena` refuses them
+  when this build packs differently, and `Adopt` when the model's matrices
+  changed. The packing has no version number; its digest comes from packing a
+  small matrix. Flush what was read: encrypted disks write through the CPU's
+  cache.
 
 Measured on Strix Halo (November 2026): about 1% relative error per product;
 12-14 TFLOPS on 512 x 2048 x 4096-sized products; about 90 us per dispatch.

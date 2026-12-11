@@ -79,7 +79,7 @@ anything:
 
 - `name` and `version`: your extension's identity and version.
 - `api_version`: the lowest [extension API](extension-api.md#versions) you need,
-  such as `">= 0.1.12"`.
+  such as `">= 0.1.12"`, or `">= 0.1.12, < 0.1.20"` to exclude later revisions.
 - `registration_target` and `entry`: the library and function that register
   the extension.
 - `providers`: each provider's ID, capability, keys, model IDs, library
@@ -169,6 +169,7 @@ Pick the interface for your capability:
 | Video | [`video.hpp`](../include/gufo/ext/video.hpp) |
 | Decisions | [`decision.hpp`](../include/gufo/ext/decision.hpp) |
 | Reranking | [`rerank.hpp`](../include/gufo/ext/rerank.hpp) |
+| Music and sound effects, upscaling and interpolation, 3D objects (experimental) | [`experimental/audio_generation.hpp`](../include/gufo/ext/experimental/audio_generation.hpp), [`frame_postprocess.hpp`](../include/gufo/ext/experimental/frame_postprocess.hpp), [`object_generation.hpp`](../include/gufo/ext/experimental/object_generation.hpp) |
 
 Read the interface and an existing provider of the same capability first.
 Include only `<gufo/ext/...>` headers and link `gufo_ext_runtime`; the build
@@ -189,6 +190,10 @@ cache adapter, sampling defaults, reasoning markers, tool dialects and options.
 Declare which request features you support and apply background conditioning
 in your runner. See [`image.hpp`](../include/gufo/ext/image.hpp) for the contract.
 
+**Experimental media models** register with their header's `Register*Provider`
+function and declare each request field `kRequired`, `kOptional` or `kUnsupported`;
+the server answers 400 for undeclared fields. Their contracts may change in any release.
+
 ## Build and test
 
 Point a Gufo checkout at your directory:
@@ -202,8 +207,7 @@ build/gpu-test/gufo prompt --model /models/my-model.gguf \
   --prompt 'What is the capital of France?' --think off
 ```
 
-A CPU-only build should still run your probes and report the GPU provider as
-unavailable, with a reason.
+A CPU-only build should still run your probes and report the GPU provider as unavailable, with a reason.
 
 ## Validate before publishing
 
@@ -221,9 +225,8 @@ what each capability must prove. In short:
 5. Keep a quality report and benchmark results with the model, including
    failures and known limits.
 
-Then install into a fresh prefix and test the installed binary on every
-platform you claim. Model weights have their own licenses: document them, and
-don't bundle weights you may not redistribute.
+Then install into a fresh prefix and test the installed binary on every platform you claim.
+Model weights have their own licenses: document them, and don't bundle weights you may not redistribute.
 
 ## Publish and maintain
 
@@ -236,15 +239,12 @@ description. To appear in `gufo extension install`, ask for a review in the
 
 For each Gufo update:
 
-1. Pin the new Gufo revision and rebuild. Gufo promises that extensions still
-   compile, not that old binaries still load.
+1. Pin the new Gufo revision and rebuild. Gufo promises that extensions still compile, not that old binaries still load.
 2. Keep `api_version` at the lowest revision that has everything you use.
 3. Rerun the affected numerical, API and performance checks.
 4. Check that installs still ship every library, data file and notice.
-5. Bump your version and update the quality notes, keeping failed results
-   visible.
+5. Bump your version and update the quality notes, keeping failed results visible.
 
-If your model fits [Gufo's goal](#core-or-extension), you can ask for it to
-become official. That needs a named maintainer and the evidence above; the
-[support policy](internal/extension-distribution.md#support-states)
-describes the process.
+If your model fits [Gufo's goal](#core-or-extension), you can ask for it to become official.
+That needs a named maintainer and the evidence above; the
+[support policy](internal/extension-distribution.md#support-states) describes the process.

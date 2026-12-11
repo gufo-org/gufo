@@ -14,7 +14,8 @@ prints the exact version.
 - A **revision** only adds things. An extension built for 0.2.10 builds against
   any later 0.2 revision.
 - A **minor** bump may break extensions. The minor in your `api_version` must
-  equal the host's, so `">= 0.1.12"` doesn't build against 0.2.
+  equal the host's, so `">= 0.1.12"` doesn't build against 0.2. An optional
+  exclusive bound in that series, `">= 0.1.12, < 0.1.20"`, refuses later hosts.
 - Headers under `include/gufo/ext/experimental/` and `families/`, and what only
   they include, carry no promise and change without a record; check them when
   you update. Family headers reach no model and models no other model; a model
@@ -37,7 +38,7 @@ uses:
 
 | Target | Provides | Builds |
 | --- | --- | --- |
-| `gufo_ext_core` | GGUF reading, sampling, JSON constraints, dequantization, SHA-256, image decoding, hipBLASLt plans and, with HIP, `WeightUpload` | all |
+| `gufo_ext_core` | GGUF reading, sampling, JSON constraints, dequantization, SHA-256, image decoding, hipBLASLt plans and, with HIP, `WeightUpload` and the experimental text LoRA device operators | all |
 | `gufo_ext_cache` | The component cache and, with HIP, its transfer and host-memory helpers | all |
 | `gufo_ext_hip` | The HIP compile definitions and include paths the public HIP headers need | HIP only |
 | `gufo::qwen_family` | Experimental: the Qwen tokenizer, chat template, control tokens, draft vocabulary, vision, the Qwen3 NPU decoder and prefill and, with HIP, kernels behind `<gufo/ext/families/qwen/...>`. Extensions and Linux loadable modules link it too | all |

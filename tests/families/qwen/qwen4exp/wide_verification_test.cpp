@@ -26,6 +26,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
+#include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/model_traits.hpp"
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
@@ -720,6 +721,308 @@ void InvalidRouterChecks(Executor& exec, const rocm::DeviceModel& model) {
   RequireExact(expected, actual, "routing failure changed subsequent logits");
 }
 
+// Regression for #1796 and #1818: upload a synthetic Qwen4-35B-A3B-geometry
+// model through DeviceModel::Upload() whose ple_key/ple_value and routed
+// ffn_gate_exps/ffn_up_exps/ffn_down_exps are Q6_K, verify that PLE weights
+// re-encode to Q8_0 while routed experts stay Q6_K, and run decode (1),
+// verify (4), batch (12), and wide prefill (1024) with finite logits.
+void CheckQ6KUploadAndExecution() {
+  qfn::Config c;
+  c.num_layers = 1;
+  c.num_layers_all = 1;
+  c.nextn_layers = 0;
+  c.hidden_size = 2048;
+  c.vocab_size = 256;
+  c.context_length = 2048;
+  c.rms_eps = 1e-6F;
+  c.hc_count = 4;
+  c.hc_low_rank = 256;
+  c.full_attention_interval = 4;
+  c.num_heads = 16;
+  c.num_kv_heads = 2;
+  c.head_dim = 256;
+  c.rotary_dim = 64;
+  c.rope_theta = 1e7F;
+  c.rope_sections = {11, 11, 10, 0};
+  c.indexer_heads = 4;
+  c.indexer_head_dim = 128;
+  c.indexer_top_k = 64;
+  c.compress_ratio = 4;
+  c.ssm_conv_kernel = 4;
+  c.ssm_head_dim = 128;
+  c.ssm_num_k_heads = 16;
+  c.ssm_num_v_heads = 32;
+  c.ssm_inner_size = 4096;
+  c.num_experts = 16;
+  c.num_experts_used = 8;
+  c.expert_ff = 512;
+  c.shared_expert_ff = 512;
+  c.ple_layer = 0;
+  c.ple_ngram_size = 3;
+  c.ple_heads_per_ngram = 8;
+  c.ple_heads = 16;
+  c.ple_head_dim = 128;
+  c.ple_conv_kernel = 4;
+  c.ple_eos_token = 255;
+  c.ple_multipliers = {1000003ULL, 998244353ULL, 1000000007ULL};
+  for (std::uint32_t h = 0; h < c.ple_heads; ++h) {
+    c.ple_head_offsets[h] = h * 1024;
+    c.ple_head_vocab[h] = 1021;
+  }
+  c.ple_rows = c.ple_heads * 1024;
+
+  struct HostSource final : gufo::ext::qwen::qwen4exp::WeightSource {
+    bool Probe(const std::string&) const override { return true; }
+    bool Open(const std::string&, const std::string&, std::string*) override {
+      return true;
+    }
+    bool BindTrunk(qfn::ModelWeights*, std::string*) override { return true; }
+    bool BindMtp(const qfn::Config&, qfn::MtpWeights*, std::string*) override {
+      return true;
+    }
+    std::unique_ptr<gufo::tokenization::QwenTokenizer> Tokenizer(
+        const qfn::Config&, std::string*) override {
+      return nullptr;
+    }
+    std::unique_ptr<qfn::NgramTable> Ngram(const qfn::ModelWeights&,
+                                           std::string*) override {
+      return nullptr;
+    }
+    std::span<const gufo::core::GgufMappedRegion> Regions(bool) const override {
+      return {};
+    }
+    std::string ModelName() const override { return "synthetic-q6k"; }
+  };
+
+  std::uint64_t rng_state = 0x6C6B1796ULL;
+  auto next_u64 = [&] {
+    std::uint64_t z = (rng_state += 0x9E3779B97F4A7C15ULL);
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+    return z ^ (z >> 31);
+  };
+  auto uniform = [&] {
+    return static_cast<float>(next_u64() >> 40) / 8388608.0F - 1.0F;
+  };
+  auto put_half = [](std::uint8_t* dst, float v) {
+    const auto h = static_cast<_Float16>(v);
+    std::memcpy(dst, &h, 2);
+  };
+  std::vector<std::vector<std::uint8_t>> owned;
+  auto make_ref = [&](gufo::core::GgmlType type, std::uint64_t rows,
+                      std::uint64_t cols, std::uint64_t experts,
+                      std::vector<std::uint8_t> bytes, std::string_view name) {
+    owned.push_back(std::move(bytes));
+    qfn::TensorRef ref;
+    ref.data = owned.back().data();
+    ref.type = type;
+    ref.cols = cols;
+    ref.rows = rows;
+    ref.experts = experts;
+    ref.shard = qfn::kHostShard;
+    ref.name = name;
+    return ref;
+  };
+  auto make_f32 = [&](std::uint64_t rows, std::uint64_t cols, float center,
+                      float spread, std::string_view name) {
+    std::vector<std::uint8_t> bytes(rows * cols * 4);
+    for (std::size_t i = 0; i < rows * cols; ++i) {
+      const float v = center + spread * uniform();
+      std::memcpy(bytes.data() + 4 * i, &v, 4);
+    }
+    return make_ref(gufo::core::GgmlType::kF32, rows, cols, 1, std::move(bytes),
+                    name);
+  };
+  auto make_q8 = [&](std::uint64_t rows, std::uint64_t cols,
+                     std::string_view name) {
+    const float spread = 1.0F / std::sqrt(static_cast<float>(cols));
+    const std::size_t blocks = rows * (cols / 32);
+    std::vector<std::uint8_t> bytes(blocks * 34);
+    for (std::size_t b = 0; b < blocks; ++b) {
+      auto* block = bytes.data() + b * 34;
+      put_half(block, spread / 73.0F * (1.0F + 0.2F * uniform()));
+      for (int j = 0; j < 32; ++j)
+        block[2 + j] = static_cast<std::uint8_t>(
+            static_cast<std::int8_t>((next_u64() % 127) - 63));
+    }
+    return make_ref(gufo::core::GgmlType::kQ8_0, rows, cols, 1,
+                    std::move(bytes), name);
+  };
+  auto make_q6k = [&](std::uint64_t rows, std::uint64_t cols,
+                      std::uint64_t experts, std::string_view name) {
+    const float d = 1.0F / std::sqrt(static_cast<float>(cols)) / 400.0F;
+    const std::size_t blocks = experts * rows * (cols / 256);
+    std::vector<std::uint8_t> bytes(blocks * 210);
+    for (std::size_t b = 0; b < blocks; ++b) {
+      auto* block = bytes.data() + b * 210;
+      for (int j = 0; j < 192; j += 8) {
+        auto bits = next_u64();
+        for (int k = 0; k < 8; ++k, bits >>= 8)
+          block[j + k] = static_cast<std::uint8_t>(bits);
+      }
+      for (int j = 0; j < 16; ++j)
+        block[192 + j] = static_cast<std::uint8_t>(
+            static_cast<std::int8_t>((next_u64() % 15) - 7));
+      put_half(block + 208, d);
+    }
+    return make_ref(gufo::core::GgmlType::kQ6_K, rows, cols, experts,
+                    std::move(bytes), name);
+  };
+  auto make_mixer = [&](bool inject, std::string_view tag) {
+    qfn::HcMixer m;
+    m.norm = make_f32(1, c.HcDim(), 1.0F, 0.05F, tag);
+    m.down = make_q8(c.hc_low_rank, c.HcDim(), tag);
+    m.up = make_q8(c.HcDim(), c.hc_low_rank, tag);
+    if (inject)
+      m.inject = make_f32(c.hc_count, c.HcDim(), 0.0F, 0.01F, tag);
+    return m;
+  };
+
+  qfn::ModelWeights w;
+  w.config = c;
+  w.token_embd = make_q8(c.vocab_size, c.hidden_size, "token_embd");
+  w.output = make_q8(c.vocab_size, c.hidden_size, "output");
+  w.hc_head = make_mixer(false, "hc_head");
+  qfn::LayerWeights l;
+  l.linear = true;
+  l.hc_attn = make_mixer(true, "hc_attn");
+  l.hc_ffn = make_mixer(true, "hc_ffn");
+  l.ssm_qkv = make_q8(c.SsmConvChannels(), c.hidden_size, "ssm_qkv");
+  l.ssm_gate = make_q8(c.SsmValueDim(), c.hidden_size, "ssm_gate");
+  l.ssm_conv1d =
+      make_f32(c.SsmConvChannels(), c.ssm_conv_kernel, 0.0F, 0.2F, "ssm_conv");
+  l.ssm_alpha =
+      make_f32(c.ssm_num_v_heads, c.hidden_size, 0.0F, 0.05F, "ssm_alpha");
+  l.ssm_beta =
+      make_f32(c.ssm_num_v_heads, c.hidden_size, 0.0F, 0.05F, "ssm_beta");
+  l.ssm_dt = make_f32(1, c.ssm_num_v_heads, 0.5F, 0.2F, "ssm_dt");
+  l.ssm_a = make_f32(1, c.ssm_num_v_heads, -1.25F, 0.2F, "ssm_a");
+  l.ssm_norm = make_f32(1, c.ssm_head_dim, 1.0F, 0.05F, "ssm_norm");
+  l.ssm_out = make_q8(c.hidden_size, c.SsmValueDim(), "ssm_out");
+  l.ple_key = make_q6k(c.HcDim(), c.PleEmbeddingDim(), 1, "ple_key");
+  l.ple_value = make_q6k(c.hidden_size, c.PleEmbeddingDim(), 1, "ple_value");
+  l.ple_norm_key = make_f32(1, c.HcDim(), 1.0F, 0.05F, "ple_nk");
+  l.ple_norm_query = make_f32(1, c.HcDim(), 1.0F, 0.05F, "ple_nq");
+  l.ple_norm_conv = make_f32(1, c.HcDim(), 1.0F, 0.05F, "ple_nc");
+  l.ple_conv1d = make_f32(c.HcDim(), c.ple_conv_kernel, 0.0F, 0.2F, "ple_conv");
+  l.router = make_f32(c.num_experts, c.hidden_size, 0.0F, 0.05F, "router");
+  l.shexp_gate_inp = make_f32(1, c.hidden_size, 0.0F, 0.05F, "shexp_gate_inp");
+  l.ffn_gate_exps =
+      make_q6k(c.expert_ff, c.hidden_size, c.num_experts, "ffn_gate_exps");
+  l.ffn_up_exps =
+      make_q6k(c.expert_ff, c.hidden_size, c.num_experts, "ffn_up_exps");
+  l.ffn_down_exps =
+      make_q6k(c.hidden_size, c.expert_ff, c.num_experts, "ffn_down_exps");
+  l.shexp_gate = make_q8(c.shared_expert_ff, c.hidden_size, "shexp_gate");
+  l.shexp_up = make_q8(c.shared_expert_ff, c.hidden_size, "shexp_up");
+  l.shexp_down = make_q8(c.hidden_size, c.shared_expert_ff, "shexp_down");
+  w.layers.push_back(l);
+
+  HostSource source;
+  std::string error;
+  auto model = rocm::DeviceModel::Upload(w, nullptr, source, &error);
+  if (!model)
+    Throw("Q6_K DeviceModel::Upload", error);
+  if (model->layers()[0].ple_key.type != gufo::core::GgmlType::kQ8_0 ||
+      model->layers()[0].ple_value.type != gufo::core::GgmlType::kQ8_0)
+    throw std::runtime_error("Q6_K ple_key/ple_value were not re-encoded Q8_0");
+  if (model->layers()[0].ffn_gate_exps.type != gufo::core::GgmlType::kQ6_K ||
+      model->layers()[0].ffn_up_exps.type != gufo::core::GgmlType::kQ6_K ||
+      model->layers()[0].ffn_down_exps.type != gufo::core::GgmlType::kQ6_K)
+    throw std::runtime_error("Q6_K routed experts did not stay Q6_K");
+
+  TemporaryDirectory temp("qfn-q6k-upload");
+  const auto path = temp.path() / "ngram.bin";
+  {
+    std::vector<std::uint16_t> rows(c.ple_rows * c.ple_head_dim);
+    for (auto& v : rows) {
+      const float f = 0.05F * uniform();
+      std::uint32_t bits = 0;
+      std::memcpy(&bits, &f, 4);
+      v = static_cast<std::uint16_t>(bits >> 16);
+    }
+    std::ofstream out(path, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(rows.data()),
+              static_cast<std::streamsize>(rows.size() * 2));
+  }
+  const auto file = gufo::platform::OpenReadFile(path);
+  auto ngram = qfn::NgramTable::Open(file, 0, c.ple_rows, c.ple_head_dim,
+                                     gufo::core::GgmlType::kBF16, &error);
+  gufo::platform::CloseFile(file);
+  if (!ngram)
+    Throw("Q6_K ngram table", error);
+
+  auto exec = Executor::Create(
+      *model, ngram.get(),
+      {.ops =
+           &gufo::models::qwen4exp::rocm::testing::OpsForHidden(c.hidden_size),
+       .max_batch = 1024U,
+       .max_logit_rows = 8,
+       .max_speculative = 8},
+      &error);
+  if (!exec)
+    Throw("Q6_K executor", error);
+  auto session = exec->CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                     2048, &error);
+  if (!session)
+    Throw("Q6_K session", error);
+
+  auto check_finite = [&](std::span<const float> logits, const char* what) {
+    for (float v : logits) {
+      if (!std::isfinite(v))
+        throw std::runtime_error(std::string(what) + " produced non-finite");
+    }
+  };
+  std::vector<float> logits(c.vocab_size);
+  // Wide prefill (>= 1024 tokens) exercises DenseF16GEMMKernel on PLE (#1796)
+  // and MMQ on Q6_K gate/up/down experts (#1818).
+  std::vector<std::int32_t> prompt(1024);
+  for (std::size_t i = 0; i < prompt.size(); ++i)
+    prompt[i] = static_cast<std::int32_t>((i * 13 + 7) % c.vocab_size);
+  if (!exec->Forward(*session, prompt, 1, logits.data(),
+                     Executor::ForwardMode::kPrefill, &error))
+    Throw("Q6_K 1024-token prefill", error);
+  check_finite(logits, "Q6_K 1024-token prefill");
+  // Single-token decode hits FusedDownInput (qwen4exp_mmq_moe_gated_down_vec).
+  const std::int32_t one = 11;
+  if (!exec->Forward(*session, std::span(&one, 1), 1, logits.data(),
+                     Executor::ForwardMode::kDecode, &error))
+    Throw("Q6_K 1-token decode", error);
+  check_finite(logits, "Q6_K 1-token decode");
+  // Four-token decode hits grouped Q6_K gated vector (launch_moe_grouped).
+  const std::array<std::int32_t, 4> four{12, 13, 14, 15};
+  if (!exec->Forward(*session, four, 1, logits.data(),
+                     Executor::ForwardMode::kVerify, &error))
+    Throw("Q6_K 4-token verify", error);
+  check_finite(logits, "Q6_K 4-token verify");
+  // Twelve-token forward exercises the paired Q6_K vector path (#1818:
+  // MatrixRows && !ExpertMatrixRows -> qwen4exp_mmq_moe_vec with W_b).
+  std::vector<std::int32_t> twelve(12);
+  for (std::size_t i = 0; i < twelve.size(); ++i)
+    twelve[i] = static_cast<std::int32_t>(20 + i);
+  if (!exec->Forward(*session, twelve, 1, logits.data(),
+                     Executor::ForwardMode::kDecode, &error))
+    Throw("Q6_K 12-token forward", error);
+  check_finite(logits, "Q6_K 12-token forward");
+  // Two 6-token sessions exercise ForwardBatch chunking over Q6_K experts.
+  auto session2 = exec->CreateSession(gufo::core::SessionMode::kAutoregressive,
+                                      2048, &error);
+  if (!session2)
+    Throw("Q6_K session2", error);
+  const std::array<std::int32_t, 6> six_a{32, 33, 34, 35, 36, 37};
+  const std::array<std::int32_t, 6> six_b{40, 41, 42, 43, 44, 45};
+  const std::array<Executor::BatchItem, 2> items{
+      Executor::BatchItem{session.get(), six_a, false},
+      Executor::BatchItem{session2.get(), six_b, false},
+  };
+  if (!exec->ForwardBatch(items, &error))
+    Throw("Q6_K 12-token batch", error);
+  if (!exec->SelectBatchLogits(11, 1, logits.data(), &error))
+    Throw("Q6_K 12-token batch logits", error);
+  check_finite(logits, "Q6_K 12-token batch");
+  std::cout << "Q6_K PLE upload and Q6_K gate/up/down execution: ok\n";
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -739,7 +1042,7 @@ int main(int argc, char** argv) {
     }
     auto model = rocm::DeviceModelTestAccess::Build(config);
     std::string error;
-    if (!focused && !model->SetDraftVocab(2048, {8000, 8001}, &error))
+    if (!focused && !model->SetDraftVocab(2048, {8000, 8001}, {}, &error))
       Throw("draft vocabulary", error);
     // The n-gram rows come from a BF16 table file, as from the artifact.
     TemporaryDirectory temp("qfn-wide-verification");
@@ -788,6 +1091,7 @@ int main(int argc, char** argv) {
       DecodeGraphChecks(*exec);
       return 0;
     }
+    CheckQ6KUploadAndExecution();
     if (WideChecks(*exec) != 0)
       return 1;
     std::cout << "wide verification matches eight-row passes\n";

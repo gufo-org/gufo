@@ -220,6 +220,11 @@ struct GgufOpenOptions {
   /// extension's own quantization, instead of rejecting the file. Only
   /// callers that select a provider by `GgufTensorInfo::sized` set this.
   bool allow_unsized_tensors{false};
+  /// Reject split declarations without resolving any sibling path.
+  bool single_file{false};
+  /// Optional shared staging allowance. Each successful header parse debits
+  /// its descriptor charge, including widened metadata arrays.
+  std::size_t* descriptor_allowance{};
 };
 
 /// Zero-copy, lightweight GGUF binary reader and tensor indexer.
@@ -293,11 +298,9 @@ public:
   /// this file, or empty when every tensor is sized.
   [[nodiscard]] std::string UnsizedTensorError() const;
 
-  /// Names the weight format this file was produced in, for benchmark and
-  /// diagnostic output. Prefers the `general.file_type` the quantizer recorded
-  /// (llama.cpp's ftype, so the label matches `llama-bench` on the same
-  /// artifact) and otherwise falls back to whichever tensor type holds the most
-  /// bytes. Never empty.
+  /// Labels the type holding the most tensor elements. Appends " mixed"
+  /// below an 80% share and returns "unknown" when there are no tensor
+  /// elements. general.file_type can be stale on requantized models.
   [[nodiscard]] std::string GetQuantizationLabel() const;
 
   /// Inspects presence of MTP speculative tensors

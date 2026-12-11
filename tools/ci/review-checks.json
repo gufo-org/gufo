@@ -53,6 +53,8 @@
     {"paths": ["src/serving/launch/**", "src/serving/*/*_serve_launch.*"],
      "check": "`gufo serve` startup: CTest `serve_launch_test` and `cli_parity_test` pass; error messages, exit statuses and the startup and shutdown log lines keep their order for every modality."},
     {"paths": ["src/serving/audio/**", "src/serving/embed/**", "src/serving/vision/**", "src/serving/decision/**", "src/serving/metrics/**"]},
+    {"paths": ["src/serving/media/**", "src/ext/audio_generation.hpp", "src/ext/frame_postprocess.hpp", "src/ext/object_generation.hpp", "src/ext/media_support.hpp", "src/ext/media_runtime.cpp"],
+     "check": "Experimental media routes: CTest `media_api_test` passes; a request field a model does not declare still answers 400 naming it before inference."},
     {"paths": ["src/cli/**"],
      "check": "CLI: one canonical option per behavior; `tests/cli/cli_parity.py` passes."},
     {"paths": ["src/cli/dispatch/src/serve/**", "src/cli/serve/**"],

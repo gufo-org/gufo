@@ -252,6 +252,10 @@ void LaunchBatchedAttention(const float* q, const float* k, const float* v,
                             void* out_context_bf16) {
   const std::size_t max_seq_len =
       static_cast<std::size_t>(start_pos) + batch_size;
+  // Both routes accumulate the context in FP32, so the FP32 output is required;
+  // BF16 is an optional extra representation of the same rows.
+  if (out_context == nullptr)
+    throw std::invalid_argument("batched attention requires an FP32 context");
   const bool online = !detail::BatchedAttentionScoresFitLds(max_seq_len);
   if (online && (head_dim != 256 || num_heads == 0 || num_kv_heads == 0 ||
                  num_heads % num_kv_heads != 0))

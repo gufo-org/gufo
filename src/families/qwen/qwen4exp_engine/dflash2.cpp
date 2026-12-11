@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <gufo/ext/experimental/hip_utils.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/platform/prefault.hpp>
@@ -33,9 +34,10 @@ constexpr int S = Dflash2::kMaxSessions;
 // from a prompt pass, a decode commit (1..8 rows) or a restored window: the
 // context launches are row-invariant (GemvK's `row_invariant`), so every row
 // rounds as a commit does and the context, and a seeded request's drafts, do
-// not depend on how its rows arrived. 64 rows per pass take an 8K prompt's
-// window in 33 passes instead of 264.
-constexpr int kInjectRows = 64;
+// not depend on how its rows arrived. 512 rows per pass (groups of 64 along
+// the GEMV grid, each row as in a 64-row pass) take a 2,112-row window in five
+// passes instead of 33: one launch each instead of a chain of 128-block ones.
+constexpr int kInjectRows = d2::kMaxGemvRows;
 // one session's attention split workspace (floats)
 std::size_t AttnWs(const d2::Shape& sh) {
   return static_cast<std::size_t>(sh.heads) * d2::kAttnSplits * B *
@@ -378,8 +380,8 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     D.d_tok = D.Alloc<int>(R);
     D.d_conf = D.Alloc<float>(R);
     D.d_mass = D.Alloc<unsigned>(R * d2::kTopK);
-    // GEMV activation scratch: 64 rows of up to feat() inputs
-    const std::size_t qrows = 64;
+    // GEMV activation scratch: kInjectRows rows of up to feat() inputs
+    const std::size_t qrows = kInjectRows;
     D.qa = D.Alloc<char>(qrows * sh.feat());
     D.qs = D.Alloc<float>(qrows * (sh.feat() / 32));
     D.xs = D.Alloc<float>(qrows * (sh.feat() / 32));
@@ -804,8 +806,7 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
         }
         if (hipStreamEndCapture(s, &graph) == hipSuccess && graph != nullptr) {
           hipGraphExec_t exec = nullptr;
-          if (hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0) ==
-                  hipSuccess &&
+          if (gufo::hip::InstantiateGraph(&exec, graph) == hipSuccess &&
               exec != nullptr) {
             it = D.propose_graphs.emplace(key, exec).first;
           }

@@ -258,7 +258,9 @@ public:
   [[nodiscard]] std::size_t count_tokens(std::string_view text) const override {
     return text.size();
   }
-  [[nodiscard]] bool supports_images() const override { return image_support; }
+  [[nodiscard]] RequestCapabilities request_capabilities() const override {
+    return {.images = image_support};
+  }
   bool image_support{true};
 
   bool WaitForFirstPiece() {

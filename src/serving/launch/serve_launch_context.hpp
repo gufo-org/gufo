@@ -22,6 +22,7 @@ class DecisionService;
 class EmbeddingService;
 class ImageService;
 class InferenceBackend;
+class MediaService;
 class RerankService;
 class TtsService;
 class VideoJobService;
@@ -36,6 +37,7 @@ struct ServeServices {
   std::shared_ptr<EmbeddingService> embeddings;
   std::shared_ptr<DecisionService> decisions;
   std::shared_ptr<RerankService> rerank;
+  std::shared_ptr<MediaService> media;
 };
 
 class ServeLaunchContext {

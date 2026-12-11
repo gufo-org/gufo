@@ -51,8 +51,12 @@ struct Gpu {
 // for this GPU: `chat` for Strix Halo (gfx1151), `chat-gfx1150` or
 // `chat-gfx1152` (else `chat`) for those APUs, `chat-r9700` for a gfx1201 with
 // 24 GB or more (else `chat-16gb`). Any other GPU, or a card without the GPU's
-// preset, serves gfx1151's `chat`, and `warning` says so. Empty lets Loom
-// decide (one preset).
+// preset, serves gfx1151's `chat`, and `warning` says so. A card without
+// `chat` names its presets for its service instead (`vision-mtp`,
+// `vision-mtp-32k`, ...): it serves the first one the card lists that is not
+// a `chat-` preset for another GPU, warned; Gufo sets the rows and context
+// itself, so those presets differ only in limits it overrides. Empty lets
+// Loom decide (one preset).
 inline std::string ChoosePreset(const json::Value& card, const Gpu& gpu,
                                 std::string* note, std::string* warning) {
   const auto* presets = card.find("presets");
@@ -82,10 +86,21 @@ inline std::string ChoosePreset(const json::Value& card, const Gpu& gpu,
       return name;
     }
   }
-  if (!has("chat"))
+  if (!has("chat")) {
+    for (const auto& [name, value] : presets->members()) {
+      if (name.starts_with("chat-"))
+        continue;
+      if (warning)
+        *warning =
+            "this package has no chat preset; serving its first "
+            "preset " +
+            name + " (presets: " + names + ")";
+      return name;
+    }
     throw std::runtime_error("loom: this package has no preset for " +
                              gpu_name +
                              " and no gfx1151 preset (presets: " + names + ")");
+  }
   if (warning)
     *warning = "this package has no preset for " + gpu_name +
                "; serving the gfx1151 preset chat (presets: " + names + ")";

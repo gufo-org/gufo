@@ -119,6 +119,25 @@ int main() {
   REQUIRE(std::fabs(cal.Estimate(0.995f) - 0.5) < 0.05);
   REQUIRE(std::fabs(cal.Estimate(std::nanf("")) - cal.Estimate(0.f)) < 1e-12);
 
+  // chain survival: the prior trusts each estimate until outcomes disagree
+  qfn::Dflash2Calibration chain(qfn::Dflash2ChainPrior());
+  REQUIRE(std::fabs(chain.Estimate(0.55f) - 0.55) < 1e-9);
+  REQUIRE(chain.Estimate(0.999f) > chain.Estimate(0.95f));
+  for (int i = 0; i < 64; ++i)
+    chain.Observe(0.55f, false);
+  REQUIRE(chain.Estimate(0.55f) < 0.15);
+
+  // guessed value ends: a few failures switch grammar rows off, and
+  // successes restore them
+  qfn::Dflash2ChainRatio ratio;
+  REQUIRE(std::fabs(ratio.Ratio() - 1.0) < 1e-12);
+  for (int i = 0; i < 6; ++i)
+    ratio.Observe(0.6, false);
+  REQUIRE(ratio.Ratio() < 0.25);
+  for (int i = 0; i < 12; ++i)
+    ratio.Observe(0.6, true);
+  REQUIRE(ratio.Ratio() > 1.2 && ratio.Ratio() <= 1.5);
+
   // confident drafts are verified, hopeless ones are not
   qfn::Dflash2Calibration fresh(kTable, false);
   const float sure[7] = {0.999f, 0.999f, 0.999f, 0.999f,
@@ -157,6 +176,25 @@ int main() {
     rate.Observe(4, 3, 0);
   const double want = 4.0 / (costs.Draft(1) + costs.Verify(4, 0));
   REQUIRE(std::fabs(rate.rate() - want) < 1e-3 * want);
+  // observing w = 0 cycles (1 token emitted, 0 drafts verified) pulls the
+  // long-run rate down toward the AR cycle rate instead of keeping the
+  // survivorship-biased w >= 1 rate
+  {
+    const double r_ar = 1.0 / (costs.Draft(1) + costs.Verify(1, 0));
+    qfn::Dflash2Rate ar_rate(costs);
+    for (int i = 0; i < 400; ++i)
+      ar_rate.Observe(1, 0, 0);
+    REQUIRE(std::fabs(ar_rate.rate() - r_ar) < 1e-3 * r_ar);
+
+    qfn::Dflash2Rate mixed_rate(costs);
+    for (int i = 0; i < 400; ++i) {
+      mixed_rate.Observe(4, 3, 0);
+      mixed_rate.Observe(1, 0, 0);
+    }
+    const double want_mixed = (r_ar + 0.95 * want) / 1.95;
+    REQUIRE(std::fabs(mixed_rate.rate() - want_mixed) < 1e-3 * want_mixed);
+    REQUIRE(mixed_rate.rate() < want);
+  }
   // a session's width takes the model's rule
   {
     qfn::Dflash2PolicyTable by_rate = kTable;

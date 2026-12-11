@@ -6,8 +6,11 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 #include <string>
+#include <string_view>
 #include <system_error>
+#include <thread>
 #include <vector>
 
 #include "src/platform/os/fs.hpp"
@@ -202,6 +205,55 @@ int main() {
     CHECK(platform::Unlink(listing, "a.bin", ec));
     CHECK(!platform::Unlink(listing, "a.bin", ec));
     CHECK(ec == std::errc::no_such_file_or_directory);
+  }
+
+  // A listing longer than several read batches visits every entry once, on
+  // the calling thread, with that entry's own metadata.
+  {
+    CHECK(platform::MakeDirectory(root / "many", ec));
+    platform::Directory many;
+    CHECK(many.Open(root / "many", ec));
+    constexpr std::size_t kFiles = 33000;
+    for (std::size_t i = 0; i < kFiles; ++i) {
+      platform::PlatformFile file = platform::OpenAt(
+          many, "f" + std::to_string(i), platform::FileMode::kCreateNew, ec);
+      CHECK(platform::FileValid(file));
+      if (i % 1000 == 0) {
+        const std::string bytes(i / 1000 + 1, 'x');
+        CHECK(platform::Write(file, bytes.data(), bytes.size(), ec) ==
+              bytes.size());
+      }
+      platform::CloseFile(file);
+    }
+    std::vector<std::uint8_t> seen(kFiles);
+    std::size_t visited = 0, wrong = 0;
+    const auto caller = std::this_thread::get_id();
+    CHECK(platform::ListDirectory(
+        many,
+        [&](std::string_view name, const platform::FileInfo& info) {
+          const auto i = std::stoul(std::string(name.substr(1)));
+          const std::size_t expected = i % 1000 == 0 ? i / 1000 + 1 : 0;
+          wrong += i >= kFiles || seen[i]++ || !info.regular ||
+                   info.size != expected ||
+                   std::this_thread::get_id() != caller;
+          ++visited;
+        },
+        ec));
+    CHECK(visited == kFiles);
+    CHECK(wrong == 0);
+    // A visitor that throws ends the listing without losing the exception.
+    bool thrown = false;
+    try {
+      (void)platform::ListDirectory(
+          many,
+          [&](std::string_view, const platform::FileInfo&) {
+            throw std::runtime_error("stop");
+          },
+          ec);
+    } catch (const std::runtime_error&) {
+      thrown = true;
+    }
+    CHECK(thrown);
   }
 
   // MakeDirectory on a fresh path, twice.

@@ -36,7 +36,7 @@ Speculative:
       --dflash-model <PATH>    Path to the DFlash2 drafter
       --draft-policy <POLICY>  Deprecated and ignored: each model sets its draft length
       --dspark-model <PATH>    Path to DeepSeek V4.1 Flash DSpark draft GGUF file
-      --mtp-model <PATH>       Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). For Qwen4-35B-A3B with embedded MTP weights, pass the same GGUF as --model (the first shard if split).
+      --mtp-model <PATH>       Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B does: the model then drafts from itself.
   -d, --draft-tokens <N>       Deprecated and ignored: each model sets its draft length
       --min-draft-tokens <N>   Deprecated and ignored: each model sets its draft length
 
@@ -62,6 +62,11 @@ Logging:
       --trace <PATH>       Append text request bodies, rendered prompts, generated text and replies to PATH as JSON Lines; the file holds client content
       --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
   -v, --verbose            Shorthand for --log-level=debug
+
+Text adapters:
+      --lora <PATH>               Register text GGUF adapters at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>  Register text GGUF adapters at their scales, in CSV order
+      --lora-init-without-apply   Register adapters with all default scales zero
 
 Server:
   -i, --host <IP>              Bind address

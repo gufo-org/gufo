@@ -7,6 +7,7 @@
 mod decision;
 mod embedding;
 mod image;
+mod media;
 mod rerank;
 mod speech;
 mod text;
@@ -23,6 +24,7 @@ pub(crate) use crate::values::{
 pub(crate) use decision::GufoCliServeDecision;
 pub(crate) use embedding::GufoCliServeEmbedding;
 pub(crate) use image::GufoCliServeImage;
+pub(crate) use media::GufoCliServeMedia;
 pub(crate) use rerank::GufoCliServeRerank;
 pub(crate) use speech::GufoCliServeSpeech;
 pub(crate) use text::GufoCliServeLlm;
@@ -52,6 +54,7 @@ pub struct GufoCliServeRequest {
     pub embedding: *const GufoCliServeEmbedding,
     pub decision: *const GufoCliServeDecision,
     pub rerank: *const GufoCliServeRerank,
+    pub media: *const GufoCliServeMedia,
 }
 
 impl Request {
@@ -70,6 +73,7 @@ impl Request {
             embedding: std::ptr::null(),
             decision: std::ptr::null(),
             rerank: std::ptr::null(),
+            media: std::ptr::null(),
         };
         match &self.modality {
             Modality::Text(config) => {
@@ -105,6 +109,11 @@ impl Request {
             Modality::Rerank(config) => {
                 let (config, _arrays) = config.ffi();
                 request.rerank = &config;
+                run(&request)
+            }
+            Modality::Media(config) => {
+                let (config, _arrays) = config.ffi();
+                request.media = &config;
                 run(&request)
             }
         }
@@ -172,6 +181,7 @@ pub(crate) enum Modality {
     Embedding(embedding::Config),
     Decision(decision::Config),
     Rerank(rerank::Config),
+    Media(media::Config),
 }
 
 /// The parsed `gufo serve` command line (`GufoCliServeRequest`).
@@ -190,8 +200,19 @@ const LOG_LEVEL_HELP: &[u8] = b"Log verbosity: error, warn, info or debug (defau
 const VERBOSE_HELP: &[u8] = b"Shorthand for --log-level=debug";
 
 /// The modalities `gufo serve` takes as a subcommand.
-const MODALITIES: &[&[u8]] =
-    &[b"llm", b"video", b"tts", b"asr", b"image", b"embedding", b"decision", b"rerank"];
+const MODALITIES: &[&[u8]] = &[
+    b"llm",
+    b"video",
+    b"tts",
+    b"asr",
+    b"image",
+    b"embedding",
+    b"decision",
+    b"rerank",
+    b"audio-generation",
+    b"frame-postprocess",
+    b"object-generation",
+];
 
 /// Indices of the server options in a parser.
 pub(crate) struct ServerOptions {
@@ -346,6 +367,9 @@ fn print_help(host: &impl Host, topic: &[u8]) {
         b"embedding" => modality_help::<embedding::Options>(host, topic, false),
         b"decision" => modality_help::<decision::Options>(host, topic, false),
         b"rerank" => modality_help::<rerank::Options>(host, topic, false),
+        b"audio-generation" | b"frame-postprocess" | b"object-generation" => {
+            modality_help::<media::Options>(host, topic, false)
+        }
         _ => overview(),
     };
     print(&text);
@@ -372,6 +396,9 @@ const MODALITY_HELP: &[(&str, &str)] = &[
     ("embedding", "Serve EmbeddingGemma 2 text, image and audio embeddings (/v1/embeddings)"),
     ("decision", "Serve decision models (/v1/systemone)"),
     ("rerank", "Serve reranking models (/v1/rerank, /v1/reranking, /rerank)"),
+    ("audio-generation", "Serve music and sound effects (experimental: /v1/audio/music)"),
+    ("frame-postprocess", "Serve upscaling and frame interpolation (experimental)"),
+    ("object-generation", "Serve 3D object generation (experimental: /v1/3d/generations)"),
 ];
 
 /// `gufo serve --help`: the server options and the modalities.
@@ -432,6 +459,7 @@ fn run_with(host: &impl Host, registry: &Registry, args: &[&[u8]]) -> i32 {
     }
 
     let run = |request: Request| {
+        host.print_banner(&[]);
         let (code, print_usage) = host.run_server(registry, &request);
         if print_usage {
             print_help(host, subcommand);
@@ -496,6 +524,10 @@ fn run_with(host: &impl Host, registry: &Registry, args: &[&[u8]]) -> i32 {
                     .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Embedding(c)))),
                 b"decision" => decision::parse(&sub_args, &declared(subcommand), &float)
                     .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Decision(c)))),
+                b"audio-generation" | b"frame-postprocess" | b"object-generation" => {
+                    media::parse(subcommand, &sub_args, &declared(subcommand), &float)
+                        .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Media(c))))
+                }
                 _ => rerank::parse(&sub_args, &declared(subcommand), &float)
                     .map(|parsed| parsed.map(|(s, t, c)| (s, t, Modality::Rerank(c)))),
             };

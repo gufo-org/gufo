@@ -1,5 +1,6 @@
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <string_view>
@@ -39,6 +40,28 @@ void TestDispatchThresholdAndFallbackOrder() {
                         : std::vector{Attempt::kTiled, Attempt::kBaseline};
       Check(attempts == expected, "threshold and unsupported-shape fallback");
     }
+  }
+}
+
+void TestAttentionScaleFollowsHeadDim() {
+  using gufo::hip::detail::AttentionScale;
+
+  // The accelerated shape has head_dim 256, so the scale equals the 1/16
+  // the tiled kernels carried. The value is derived, not written down.
+  Check(AttentionScale(256) == 0.0625F, "head_dim 256 scales by 1/16");
+  Check(AttentionScale(64) == 0.125F, "head_dim 64 scales by 1/8");
+  Check(AttentionScale(16) == 0.25F, "head_dim 16 scales by 1/4");
+
+  float previous{0.0F};
+  for (const std::uint32_t head_dim : {16U, 32U, 64U, 128U, 256U, 512U}) {
+    const float scale = AttentionScale(head_dim);
+    const double reference = 1.0 / std::sqrt(static_cast<double>(head_dim));
+    const double tolerance = reference * 1e-7;
+    Check(std::abs(static_cast<double>(scale) - reference) <= tolerance,
+          "scale matches 1/sqrt(head_dim)");
+    Check(previous == 0.0F || scale < previous,
+          "scale shrinks as head_dim grows");
+    previous = scale;
   }
 }
 
@@ -132,6 +155,7 @@ void TestDecodeSplitPolicy() {
 
 int main() {
   TestDispatchThresholdAndFallbackOrder();
+  TestAttentionScaleFollowsHeadDim();
   TestBackendSupportPredicates();
   TestDecodeSplitPolicy();
   Check(gufo::hip::detail::BatchedAttentionScoresFitLds(16128),

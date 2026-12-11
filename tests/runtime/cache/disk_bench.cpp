@@ -1,3 +1,4 @@
+#include <fcntl.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -7,6 +8,7 @@
 #include <fstream>
 #include <iostream>
 #include <random>
+#include <string>
 #include <string_view>
 
 #include "src/runtime/cache/disk.hpp"
@@ -190,8 +192,102 @@ void Reclaim(ResourceLedger& ledger, unsigned count) {
   }
   fs::remove_all(root);
 }
+
+// A cache of the given shape, kept on disk so that opening it can be timed
+// repeatedly: `--scale-make ROOT MANIFESTS ROWS CHUNKS` writes MANIFESTS
+// checkpoints of ROWS row components with CHUNKS chunks and a tail each, plus
+// ROWS private states; `--scale ROOT` opens and sweeps it. 1816 64 6 is the
+// 930k-file cache of #1472.
+DiskManifest ScaleManifest(std::uint64_t checkpoint, unsigned rows,
+                           unsigned chunks) {
+  const std::size_t tokens = std::size_t{chunks} * 2048 + 100;
+  DiskManifest m;
+  m.checkpoint = {checkpoint};
+  m.lineage = {1};
+  m.compatibility.fill(0x42);
+  m.tokens.assign(tokens, 17);
+  std::uint64_t id = checkpoint * 1000000;
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    DiskComponent c{{{r + 1}, 1, ComponentKind::kAppendRows, 4, 2048, 0},
+                    {{r + 1}, tokens},
+                    {},
+                    {},
+                    {}};
+    for (unsigned j = 0; j < chunks; ++j)
+      c.chunks.push_back({Id(++id), 8192, 1});
+    c.tail = DiskPayload{Id(++id), 400, 2};
+    m.components.push_back(std::move(c));
+  }
+  for (std::uint32_t r = 0; r < rows; ++r)
+    m.components.push_back(
+        {{{rows + r + 1}, 1, ComponentKind::kPrivateState, 0, 0, 16},
+         {{rows + r + 1}, tokens},
+         {},
+         {},
+         DiskPayload{Id(++id), 16, 3}});
+  return m;
+}
+void Touch(const fs::path& path, std::uint64_t bytes) {
+  const int fd = ::open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  if (fd < 0 || ::ftruncate(fd, bytes) != 0)
+    throw std::runtime_error("fixture write failed");
+  ::close(fd);
+}
+int Scale(char** argv) {
+  const std::string_view mode = argv[1];
+  const fs::path root = argv[2];
+  ResourceLedger ledger{{1ULL << 34, 1ULL << 34, 0, 0}};
+  if (mode == "--scale-make") {
+    const unsigned count = std::stoul(argv[3]), rows = std::stoul(argv[4]),
+                   chunks = std::stoul(argv[5]);
+    fs::create_directories(root);
+    {
+      DiskStore init(ledger, root, UINT64_MAX);
+    }
+    std::size_t files{};
+    for (unsigned i = 1; i <= count; ++i) {
+      auto m = ScaleManifest(i, rows, chunks);
+      Write(root / "v2/manifests" / DiskFileName(Id(i)), EncodeManifest(m));
+      for (const auto& c : m.components) {
+        for (const auto& p : c.chunks)
+          Touch(root / "v2/chunks" / DiskFileName(p.file), p.bytes), ++files;
+        for (auto p : {c.tail, c.private_state})
+          if (p)
+            Touch(root / "v2/private" / DiskFileName(p->file), p->bytes),
+                ++files;
+      }
+    }
+    std::cout << "made manifests=" << count << " payload_files=" << files
+              << '\n';
+    return 0;
+  }
+  const auto ms = [](auto begin) {
+    return std::chrono::duration<double, std::milli>(
+               std::chrono::steady_clock::now() - begin)
+        .count();
+  };
+  auto begin = std::chrono::steady_clock::now();
+  DiskStore store(ledger, root, UINT64_MAX);
+  const auto open_ms = ms(begin);
+  // The first sweep removes what the open listing found; the second lists
+  // the cache, as every sweep did before.
+  double sweep_ms[2];
+  for (auto& elapsed : sweep_ms) {
+    begin = std::chrono::steady_clock::now();
+    store.ReclaimOrphans();
+    store.WaitForReclamation();
+    elapsed = ms(begin);
+  }
+  std::cout << "manifests=" << store.Entries().size() << " open_ms=" << open_ms
+            << " first_sweep_ms=" << sweep_ms[0]
+            << " full_sweep_ms=" << sweep_ms[1]
+            << " managed_bytes=" << store.Stats().managed_bytes << '\n';
+  return 0;
+}
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc > 2 && std::string_view(argv[1]).starts_with("--scale"))
+    return Scale(argv);
   ResourceLedger ledger{{1ULL << 32, 1ULL << 32, 0, 0}};
   std::cout << "100k_token_manifest_bytes="
             << EncodeManifest(Manifest(100000, 1)).size() << '\n';

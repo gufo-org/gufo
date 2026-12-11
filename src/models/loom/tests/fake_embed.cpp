@@ -271,6 +271,7 @@ int loom_text_embed_row_prefill(loom_text_embed_t* e, uint32_t row,
   epoch.rows = {row};
   epoch.tokens = {tokens[count - 1]};
   epoch.exported = {r.valid};
+  epoch.prefill = true;
   fake::state().epochs.push_back(epoch);
   return 0;
 }
@@ -329,10 +330,28 @@ int loom_text_embed_decode_batch_tokens(loom_text_embed_t* e,
   fake::state().epochs.push_back(epoch);
   return 0;
 }
-int loom_text_embed_verify_batch(loom_text_embed_t* e, const uint32_t*, size_t,
-                                 const uint32_t*, int32_t*, uint32_t*,
-                                 uint32_t*) {
-  return Fail(e, "no drafting");
+// A drafter that never gets a draft accepted: each row consumes its pending
+// token and emits only the next selection, as one recorded epoch.
+int loom_text_embed_verify_batch(loom_text_embed_t* e, const uint32_t* rows,
+                                 size_t count, const uint32_t*, int32_t* tokens,
+                                 uint32_t* counts, uint32_t* consumed) {
+  if (fake::state().draft_depth == 0)
+    return Fail(e, "no drafting");
+  fake::Epoch epoch;
+  for (size_t i = 0; i < count; ++i) {
+    auto& r = e->rows[rows[i]];
+    const int token = r.pending;
+    r.position += 1;
+    Select(e, rows[i], token);
+    tokens[16 * i] = r.pending;
+    counts[i] = 1;
+    consumed[i] = 1;
+    epoch.rows.push_back(rows[i]);
+    epoch.tokens.push_back(token);
+    epoch.exported.push_back(r.valid);
+  }
+  fake::state().epochs.push_back(epoch);
+  return 0;
 }
 int loom_text_embed_row_logits(loom_text_embed_t* e, uint32_t row, float* out,
                                size_t capacity, size_t* out_count) {

@@ -35,7 +35,7 @@ struct Run {
 class Fixture {
 public:
   explicit Fixture(bool logits = true, std::size_t rows = 2,
-                   const std::string& chat = {}) {
+                   const std::string& chat = {}, bool speculative_off = false) {
     dir_ = std::filesystem::temp_directory_path() /
            ("loom_runner_test_" + std::to_string(gufo::platform::ProcessId()));
     std::filesystem::create_directories(dir_);
@@ -54,6 +54,7 @@ public:
     ext::TextRunnerOptions options;
     options.model_path = dir_.string();
     options.session_count = rows;
+    options.speculative.off = speculative_off;
     model = std::make_shared<LoomModel>(options);
     runner = std::make_unique<LoomRunner>(model, 0, false, 0);
     pool = std::make_shared<RowPool>();
@@ -492,6 +493,97 @@ void TestBatchMix() {
   CHECK(ones[0].tokens.size() == 5 && ones[1].tokens.size() == 5);
   CHECK(ones[0].tokens == ones[1].tokens,
         "same prompt, same greedy tokens either way");
+}
+
+// Each row reports the native epoch it ran in (issue #1643): its width is
+// the rows that epoch submitted, never the whole DecodeBatch, and a row that
+// ran no epoch keeps the serial default.
+void TestExecutionPlan() {
+  std::cerr << "batch: each row reports the epoch it ran in\n";
+  struct Row {
+    std::unique_ptr<LoomSlot> slot;
+    std::unique_ptr<LoomState> state;
+    std::unique_ptr<sampling::SamplerState> sampler;
+  };
+  // Prefills `hosted` logprobs rows then `device` plain rows on a fresh
+  // fixture; `depth` gives the package a drafter.
+  const auto run = [](std::size_t hosted, std::size_t device,
+                      std::uint32_t depth,
+                      const std::vector<std::size_t>& budgets) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    fake::state().draft_depth = depth;
+    const std::size_t n = hosted + device;
+    Fixture f(true, n);
+    std::vector<Row> rows(n);
+    for (std::uint32_t r = 0; r < n; ++r) {
+      rows[r].slot = std::make_unique<LoomSlot>(r, f.pool);
+      loom_text_embed_decoder_t* decoder = nullptr;
+      loom_text_embed_decoder_open(f.model->embed(), &decoder);
+      rows[r].state = std::make_unique<LoomState>(*rows[r].slot, decoder);
+      rows[r].state->SetStopAtEos(true);
+      auto prepared = f.runner->PreparePrompt(Fixture::DefaultRequest());
+      f.runner->SetPromptContext(*rows[r].state, prepared->context);
+      std::size_t offset = 0;
+      while (true) {
+        const auto step =
+            f.runner->Prefill(*rows[r].state, prepared->tokens, offset, 64);
+        offset += step.consumed_tokens;
+        if (step.decode_ready)
+          break;
+      }
+      sampling::SamplingConfig config;
+      if (r < hosted)
+        config.logprobs = 2;
+      rows[r].sampler = std::make_unique<sampling::SamplerState>(
+          config, std::span<const sampling::TokenId>());
+    }
+    std::vector<ext::TextRunnerDecode> decodes;
+    for (std::size_t r = 0; r < n; ++r)
+      decodes.push_back(
+          {*rows[r].state, budgets.empty() ? 4 : budgets[r], *rows[r].sampler});
+    const auto before = fake::state().epochs.size();
+    auto steps = f.runner->DecodeBatch(decodes);
+    std::vector<std::size_t> widths;
+    for (const auto& step : steps) {
+      if (step.failure)
+        std::rethrow_exception(step.failure);
+      const auto& plan = step.execution_plan;
+      CHECK((plan.kind == ext::TextExecutionPlanKind::kBatched) ==
+                (plan.physical_width > 1),
+            "batched exactly when wider than one");
+      widths.push_back(plan.physical_width);
+    }
+    // Every width is the size of a recorded epoch holding that row.
+    const auto& epochs = fake::state().epochs;
+    for (std::size_t r = 0; r < n; ++r) {
+      std::size_t in = 0;
+      for (std::size_t e = before; e < epochs.size(); ++e) {
+        if (epochs[e].prefill)
+          continue;
+        for (const auto row : epochs[e].rows)
+          if (row == r) {
+            ++in;
+            CHECK(widths[r] == epochs[e].rows.size(), "width = epoch rows");
+          }
+      }
+      CHECK(in <= 1, "one epoch per row");
+      if (in == 0)
+        CHECK(widths[r] == 1, "no epoch: serial default");
+    }
+    fake::state().draft_depth = 0;
+    return widths;
+  };
+  using W = std::vector<std::size_t>;
+  CHECK(run(0, 2, 0, {}) == W{2, 2}, "two device rows: one width-2 epoch");
+  CHECK(run(2, 0, 0, {}) == W{2, 2}, "two hosted rows: one width-2 epoch");
+  CHECK(run(2, 2, 0, {}) == W{2, 2, 2, 2},
+        "mixed: two width-2 epochs, not one of 4");
+  CHECK(run(1, 1, 0, {}) == W{1, 1}, "one of each: two serial epochs");
+  CHECK(run(0, 3, 0, {4, 0, 4}) == W{2, 1, 2},
+        "an exhausted row neither runs nor widens the others");
+  CHECK(run(0, 3, 3, {}) == W{3, 3, 3}, "drafted: width is rows, not depth");
+  CHECK(run(1, 2, 3, {}) == W{1, 2, 2}, "drafted device epoch beside a host");
 }
 
 void TestSelectAdvance() {
@@ -1004,9 +1096,54 @@ void TestSpeculativeNeedsDrafter() {
   std::filesystem::remove_all(dir);
 }
 
+// --speculative off: a package with a drafter decodes undrafted epochs, and
+// no step reports a draft.
+void TestSpeculativeOff() {
+  std::cerr << "speculative off: the package's drafter stays idle\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  fake::state().draft_depth = 3;
+  {
+    Fixture drafted(false, 2);
+    CHECK(drafted.model->draft_depth() == 3,
+          "the package's drafter by default");
+  }
+  fake::state().draft_depth = 3;
+  Fixture off(false, 2, {}, true);
+  CHECK(off.model->draft_depth() == 0, "off: no drafted step");
+  auto slot = std::make_unique<LoomSlot>(0, off.pool);
+  loom_text_embed_decoder_t* decoder = nullptr;
+  loom_text_embed_decoder_open(off.model->embed(), &decoder);
+  LoomState state(*slot, decoder);
+  state.SetStopAtEos(true);
+  auto prepared = off.runner->PreparePrompt(Fixture::DefaultRequest());
+  off.runner->SetPromptContext(state, prepared->context);
+  for (std::size_t offset = 0;;) {
+    const auto step = off.runner->Prefill(state, prepared->tokens, offset, 64);
+    offset += step.consumed_tokens;
+    if (step.decode_ready)
+      break;
+  }
+  sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
+  for (int i = 0; i < 4; ++i) {
+    const ext::TextRunnerDecode decode{state, 8, sampler};
+    auto steps = off.runner->DecodeBatch(std::span(&decode, 1));
+    if (steps.front().failure)
+      std::rethrow_exception(steps.front().failure);
+    CHECK(steps.front().selections.size() == 1 &&
+              steps.front().draft_rounds == 0 &&
+              steps.front().draft_tokens == 0,
+          "off: one undrafted token per step");
+    for (const auto& selection : steps.front().selections)
+      sampler.Accept(selection.token);
+  }
+  fake::reset();
+}
+
 int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
+  TestSpeculativeOff();
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();
@@ -1016,6 +1153,7 @@ int main() {
   TestLazyGrammarStaysOnDevice();
   TestDialectGating();
   TestBatchMix();
+  TestExecutionPlan();
   TestSelectAdvance();
   TestDialects();
   TestDialectRendering();

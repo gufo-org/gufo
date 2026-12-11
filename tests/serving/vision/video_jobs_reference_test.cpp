@@ -26,6 +26,7 @@
 #include <string>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -789,6 +790,24 @@ std::vector<std::string> Handover(const fs::path& base) {
     writer.runner.WaitForCalls(1);
     writer.runner.Release();
     writer.Finish(Id(1));
+    if constexpr (std::is_same_v<Writer, Current>) {
+      // The Rust worker adds the job's keyframe provenance to the provider's
+      // report (#1602), which the frozen C++ service never did. Check that
+      // member, then remove it: the rest must stay the C++ bytes.
+      const auto job = writer.service->Get(Id(1)).job;
+      const fs::path path = root / Id(1) / "parameters.json";
+      const std::string report = ReadAll(path);
+      const std::string member =
+          ",\n  \"keyframes\": {\"first_frame\":{\"file\":\"first_frame.img\","
+          "\"sha256\":\"" +
+          (job ? job->first_frame_sha256 : std::string()) + "\"}}\n}\n";
+      if (!job || job->first_frame_sha256.empty() ||
+          !report.ends_with(member)) {
+        Fail("parameters.json lacks the keyframe provenance: " + report);
+      }
+      std::ofstream(path, std::ios::binary | std::ios::trunc)
+          << report.substr(0, report.size() - member.size()) << "\n}\n";
+    }
   }
   Run<Reader> reader(root, outside);
   reader.Start(1);

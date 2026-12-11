@@ -22,6 +22,7 @@
 #include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
 #include "src/runtime/cache/slot.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
 #include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 #include "tests/models/qwen38_flash_next/mtp_replay.hpp"
 #include "tests/models/qwen38_flash_next/split_plan.hpp"
@@ -52,6 +53,8 @@ constexpr std::uint32_t kYarnContext = 5120;
 // Measured on the repeated-text prompt: 0.31 with native cached keys, 0.72 when
 // scaled keys are cached as they are, 0 for a byte-exact restore.
 constexpr double kYarnLogitBound = 0.5;
+// Rows a drafterless pass verifies (kGrammarVerifyRows).
+constexpr std::size_t kGrammarSpan = 8;
 struct IncompatibleStream final : cache::Stream {
   cache::TransferResult Synchronize() noexcept override {
     return cache::TransferResult::kSucceeded;
@@ -324,6 +327,82 @@ void CheckDynamicYarn(const std::shared_ptr<qfn::Model>& model, bool mtp) {
   Require(loaded->RestoreSnapshot(payload, &error), error);
   Require(Decode(*saved, 16) == Decode(*loaded, 16),
           "snapshot lost a fractional YaRN factor");
+}
+// A drafterless session verifies grammar forced tokens in one pass
+// (Session::AppendForcedSpan). Near a dynamic YaRN level boundary the pass
+// must stop there, so every row keeps the factor one-token decode gives it:
+// same tokens and the same logprobs as one-token steps.
+void CheckDynamicYarnForcedSpan(const std::shared_ptr<qfn::Model>& model) {
+  const auto mode = gufo::core::SessionMode::kAutoregressive;
+  std::string error;
+  const auto pattern = model->Tokenize(
+      "The quick brown fox jumps over the lazy dog. Strix Halo executes this "
+      "deterministic benchmark sequence. ");
+  auto constraint = std::make_shared<sampling::TokenConstraint>();
+  constraint->grammar = sampling::JsonConstraint::Compile(
+      gufo::json::parse(
+          R"({"type":"object","required":["s"],"additionalProperties":false,)"
+          R"("properties":{"s":{"enum":["the quick brown fox jumps over )"
+          R"(the lazy dog and runs back home"]}}})"),
+      true);
+  constraint->vocabulary = std::make_shared<sampling::ConstraintVocabulary>(
+      model->VocabSize(), [&](std::uint32_t token) {
+        const auto& tokenizer = model->tokenizer();
+        return sampling::ConstraintVocabulary::Piece{
+            tokenizer.DecodeTokenCopy(token), tokenizer.IsStopToken(token)};
+      });
+  sampling::SamplingConfig config;
+  config.temperature = 0.0F;
+  config.logprobs = 0;
+  config.constraint = std::move(constraint);
+  // One-token decode of the row at position p takes YarnLevelFor(p + 2),
+  // which reaches level 2 (original context 2048) at p = 2047. Prompts
+  // ending shortly before it put the reply's forced spans across it.
+  std::size_t clamped = 0;
+  for (std::size_t length = 2016; length < 2048; length += 2) {
+    std::vector<std::int32_t> prompt(length);
+    for (std::size_t i = 0; i < prompt.size(); ++i)
+      prompt[i] = pattern[i % pattern.size()];
+    const std::vector<sampling::TokenId> history(prompt.begin(), prompt.end());
+    const auto decode = [&](std::size_t budget, std::size_t* widest) {
+      auto session = model->CreateSession(mode, kYarnContext, &error);
+      Require(session && session->Sync(prompt, &error), error);
+      sampling::SamplerState sampler(config, history);
+      std::vector<sampling::TokenLogprobs> rows;
+      for (std::size_t steps = 512; steps != 0; --steps) {
+        const std::size_t anchor = prompt.size() + rows.size();
+        qfn::Session::DecodeResult step;
+        Require(session->DecodeStep(budget, sampler, &step, &error), error);
+        *widest = std::max(*widest, step.tokens.size());
+        // A multi-token step within a full span of the boundary was clamped.
+        clamped += step.tokens.size() > 1 && anchor + 1 < 2047 &&
+                   anchor + kGrammarSpan > 2047;
+        Require(step.logprobs.size() == step.tokens.size(),
+                "forced span logprobs");
+        rows.insert(rows.end(), step.logprobs.begin(), step.logprobs.end());
+        if (step.stop)
+          return rows;
+      }
+      throw std::runtime_error("forced span fixture did not stop");
+    };
+    std::size_t span_width = 0, step_width = 0;
+    const auto spanned = decode(32, &span_width);
+    const auto stepped = decode(1, &step_width);
+    Require(span_width > 1 && step_width == 1,
+            "fixture did not verify forced tokens in one pass");
+    Require(spanned.size() == stepped.size(),
+            "forced span changed the reply length");
+    for (std::size_t i = 0; i < spanned.size(); ++i) {
+      Require(spanned[i].selected.token == stepped[i].selected.token &&
+                  spanned[i].selected.logprob == stepped[i].selected.logprob,
+              "prompt " + std::to_string(length) + " row " + std::to_string(i) +
+                  ": a forced span took another YaRN factor than one-token "
+                  "decode");
+    }
+  }
+  Require(clamped > 0, "no forced span reached the YaRN level boundary");
+  std::cout << "dynamic YaRN forced spans: " << clamped
+            << " steps at the level boundary\n";
 }
 void CheckSlotReuse(const std::shared_ptr<qfn::Model>& model, bool mtp) {
   const auto mode = mtp ? gufo::core::SessionMode::kSpeculative
@@ -1233,17 +1312,26 @@ int main(int argc, char** argv) {
     std::string error;
     if (yarn_only) {
       // The fractional ceiling is the common shape: --context 409600 is 1.5625.
+      const qfn::RopeScaling yarn{.factor = 2.5F, .original_context = 2048};
+      {
+        auto model = qfn::Model::Load(
+            argv[2],
+            qwen38_flash_next_test::FlashNext({.max_context = kYarnContext,
+                                               .mtp_model_path = argv[4],
+                                               .rope_scaling = yarn}),
+            &error);
+        Require(bool(model), error);
+        CheckDynamicYarn(model, false);
+        CheckDynamicYarn(model, true);
+      }
+      // Served without a drafter, as autoregressive serving loads it.
       auto model = qfn::Model::Load(
           argv[2],
           qwen38_flash_next_test::FlashNext(
-              {.max_context = kYarnContext,
-               .mtp_model_path = argv[4],
-               .rope_scaling =
-                   qfn::RopeScaling{.factor = 2.5F, .original_context = 2048}}),
+              {.max_context = kYarnContext, .rope_scaling = yarn}),
           &error);
       Require(bool(model), error);
-      CheckDynamicYarn(model, false);
-      CheckDynamicYarn(model, true);
+      CheckDynamicYarnForcedSpan(model);
       return 0;
     }
     auto model =

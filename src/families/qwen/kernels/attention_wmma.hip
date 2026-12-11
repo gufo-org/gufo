@@ -182,7 +182,7 @@ __launch_bounds__(256, (__clang_major__ >= 24 && kHeadMajor) ? 6 : 2) __global__
   const std::uint32_t pair_in_group = head_pair % (kGqa / kWmmaHeads);
   const std::uint32_t first_query_head =
       (kv_head * kGqa) + (pair_in_group * kWmmaHeads);
-  constexpr float attention_scale = 1.0F / 16.0F;
+  const float attention_scale = detail::AttentionScale(kHeadDim);
 
   // Row block -> (query head, 16-query sub-block of this block's rows).
   const auto row_block_head = [&](std::uint32_t rb) {

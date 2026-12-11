@@ -1,4 +1,4 @@
-Generate MiniMax H3 text-to-video on a Strix Halo gfx1151 GPU.
+Generate MiniMax H3 text-to-video on an AMD RDNA 3.5 GPU.
 Supply a model directory and a positional text prompt. Canvas, frame,
 and denoising defaults come from the selected preset.
 

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <mutex>
 #include <optional>
 #include <string_view>
 
@@ -210,34 +211,32 @@ private:
 inline constexpr std::uint64_t kDefaultHostReserveBytes = std::uint64_t{4}
                                                           << 30;
 namespace detail {
-/// The configured reserve; UINT64_MAX means unset. Header-only like
-/// StateLedger::Process(), so ext code links without this library.
-inline std::atomic<std::uint64_t>& ConfiguredHostReserve() noexcept {
-  static std::atomic<std::uint64_t> bytes{
-      std::numeric_limits<std::uint64_t>::max()};
-  return bytes;
+// The reserve changes at startup. Keep its presence and all 64 value bits
+// together so readers also see a coherent setting during reconfiguration.
+struct HostReserve {
+  std::mutex mutex;
+  std::optional<std::uint64_t> bytes;
+};
+inline HostReserve& ConfiguredHostReserve() noexcept {
+  static HostReserve reserve;
+  return reserve;
 }
 }  // namespace detail
-/// Whether --cache-ram-reserve-bytes set the reserve.
 [[nodiscard]] inline bool HostReserveConfigured() noexcept {
-  return detail::ConfiguredHostReserve().load(std::memory_order_relaxed) !=
-         std::numeric_limits<std::uint64_t>::max();
+  auto& reserve = detail::ConfiguredHostReserve();
+  const std::lock_guard lock(reserve.mutex);
+  return reserve.bytes.has_value();
 }
-/// Host RAM the cache leaves to the OS and other processes:
-/// --cache-ram-reserve-bytes, or kDefaultHostReserveBytes.
 [[nodiscard]] inline std::uint64_t HostReserveBytes() noexcept {
-  const auto bytes =
-      detail::ConfiguredHostReserve().load(std::memory_order_relaxed);
-  return bytes == std::numeric_limits<std::uint64_t>::max()
-             ? kDefaultHostReserveBytes
-             : bytes;
+  auto& reserve = detail::ConfiguredHostReserve();
+  const std::lock_guard lock(reserve.mutex);
+  return reserve.bytes.value_or(kDefaultHostReserveBytes);
 }
-/// Sets the reserve for the process; call before a model loads. Nullopt
-/// restores the default.
+/// Sets the process reserve before a model loads. Nullopt restores the default.
 inline void SetHostReserveBytes(std::optional<std::uint64_t> bytes) noexcept {
-  detail::ConfiguredHostReserve().store(
-      bytes.value_or(std::numeric_limits<std::uint64_t>::max()),
-      std::memory_order_relaxed);
+  auto& reserve = detail::ConfiguredHostReserve();
+  const std::lock_guard lock(reserve.mutex);
+  reserve.bytes = bytes;
 }
 
 /// Free pages state memory leaves while serving: the background floor plus
@@ -259,6 +258,17 @@ inline void SetHostReserveBytes(std::optional<std::uint64_t> bytes) noexcept {
 /// matters: MemAvailable minus CmaFree where /proc/meminfo exists, else the
 /// platform's physical-available figure. Not reduced by outstanding state.
 [[nodiscard]] std::uint64_t HostAvailableBytes();
+
+/// The counter `name` from /proc/vmstat text, e.g. "workingset_refault_file".
+[[nodiscard]] std::optional<std::uint64_t> ParseVmstatCounter(
+    std::string_view vmstat, std::string_view name);
+
+/// Bytes of file pages the kernel read back soon after evicting them
+/// (workingset_refault_file times the page size), cumulative since boot.
+/// Reclaim that evicts page cache still in use shows up here within a
+/// second or two; cache no one reads again never does. Empty without
+/// /proc/vmstat.
+[[nodiscard]] std::optional<std::uint64_t> HostRefaultedFileBytes();
 
 /// Free host memory below which no 2 MiB page is created in the background.
 /// Creating order-9 pages with a few GiB free forces direct compaction, and

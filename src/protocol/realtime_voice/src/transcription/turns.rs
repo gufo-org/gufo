@@ -77,7 +77,7 @@ impl<H: Host> Session<H> {
             && self.prompt.is_empty()
             && config::english(&self.language)
         {
-            self.live = Some(self.host.live_open()?);
+            self.live = Some(self.host.live_open(&self.language)?);
         }
         let Some(live) = self.live else {
             self.audio.try_reserve(bytes.len()).map_err(|_| "out of memory")?;

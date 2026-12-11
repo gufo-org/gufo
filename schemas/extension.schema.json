@@ -16,7 +16,7 @@
     },
     "api_version": {
       "type": "string",
-      "pattern": "^>= [0-9]+\\.[0-9]+\\.[0-9]+$"
+      "pattern": "^>= [0-9]+\\.[0-9]+\\.[0-9]+(, < [0-9]+\\.[0-9]+\\.[0-9]+)?$"
     },
     "version": {
       "type": "string",
@@ -156,7 +156,10 @@
               "image_generation",
               "video_generation",
               "decision",
-              "rerank"
+              "rerank",
+              "audio_generation",
+              "frame_postprocess",
+              "object_generation"
             ]
           },
           "keys": {

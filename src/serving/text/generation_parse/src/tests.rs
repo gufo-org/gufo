@@ -396,6 +396,18 @@ fn a_call_glued_to_a_closing_fence_parses() {
 }
 
 #[test]
+fn a_quoted_call_after_an_accepted_call_stays_prose() {
+    let call = r#"<tool_call>{"name":"weather","arguments":{"city":"Rome"}}</tool_call>"#;
+    for quote in [format!("`{call}`"), format!("\n~~~\n{call}\n~~~\n")] {
+        let config = config(Initial::Content, ToolChoice::Auto, false);
+        let text = format!("{call} {quote} {call}");
+        let (events, error) = check(&config, &text);
+        assert_eq!(error, None);
+        assert_eq!(events.iter().filter(|e| e.starts_with("final call ")).count(), 2);
+    }
+}
+
+#[test]
 fn a_quoted_marker_stays_prose() {
     let (out, error) = check(
         &config(Initial::Content, ToolChoice::Auto, false),
@@ -544,6 +556,89 @@ fn a_run_of_envelopes_before_such_a_span_streams_as_content() {
     }
 }
 
+// Under the tool grammar the final parse removes only the last client
+// envelope of a run, with what follows it, as framing; the stream delivers
+// the same content, whole and split.
+#[test]
+fn a_run_of_envelopes_streams_its_final_content() {
+    let envelope = r#"<invoke name="weather"><parameter name="city">Rome</parameter></invoke>"#;
+    let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
+    tool_only.mode = Mode::ToolOnly;
+    let span = r#"`<invoke name="x">`"#;
+    let pair = envelope.repeat(2);
+    for pieces in [
+        vec![format!("See {pair}")],
+        vec![format!("See {pair} and more")],
+        vec![format!("{pair} ordinary prose")],
+        vec![pair.clone(), span.to_string()],
+    ] {
+        let bytes: Vec<&[u8]> = pieces.iter().map(|piece| piece.as_bytes()).collect();
+        let (out, error) = run(&tool_only, &bytes, false);
+        assert_eq!(error, None);
+        let content = out[1].trim_start_matches("content ");
+        assert!(out.contains(&format!("final content {content}")), "{pieces:?}: {out:?}");
+    }
+}
+
+// Runs of client envelopes, with prose, an undeclared tool's envelope, a
+// truncated envelope or a quoted head among them and prose after them,
+// stream the final content whole, one byte at a time and at every split.
+#[test]
+fn runs_of_envelopes_stream_their_final_content_at_every_split() {
+    let envelope = r#"<invoke name="weather"><parameter name="city">Rome</parameter></invoke>"#;
+    let undeclared = r#"<invoke name="x"><parameter name="city">Rome</parameter></invoke>"#;
+    let truncated = r#"<invoke name="weather"><parameter name="city">Ro"#;
+    let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
+    tool_only.mode = Mode::ToolOnly;
+    let parts = [envelope, undeclared, " and more", "\n", r#"`<invoke name="x">`"#];
+    let mut texts = vec![String::new()];
+    for _ in 0..3 {
+        texts = texts.iter().flat_map(|text| parts.map(|part| format!("{text}{part}"))).collect();
+        for text in &texts {
+            for text in [text.clone(), format!("See {text}"), format!("{text}{truncated}")] {
+                let (out, error) = check(&tool_only, &text);
+                assert_eq!(error, None, "{text}");
+                let content = out[1].trim_start_matches("content ");
+                assert!(out.contains(&format!("final content {content}")), "{text}: {out:?}");
+            }
+        }
+    }
+}
+
+// A held envelope's rest is searched once: later pieces search only their
+// own bytes, and the last few before them, however long the rest grows.
+#[test]
+fn a_held_envelope_rest_is_searched_once() {
+    use crate::stream::filter::Filter;
+    let mut tool_only = config(Initial::Content, ToolChoice::Auto, false);
+    tool_only.mode = Mode::ToolOnly;
+    let mut repeating = tool_only.clone();
+    repeating.reasoning.repeats = true;
+    let mut plain = config(Initial::Content, ToolChoice::Auto, false);
+    plain.reasoning.repeats = true;
+    for config in [&tool_only, &repeating, &plain] {
+        // A piece that ends on a span's close with a `<` in it makes the
+        // envelope before that span wait too.
+        for piece in [b"ab".as_slice(), b" `<b>`"] {
+            let mut filter = Filter::new(config);
+            let mut sink = |_: Event<'_>| true;
+            let head = r#"See <invoke name="weather"><parameter name="city">"#;
+            let rest = "a <b> `c` ".repeat(10_000);
+            filter.push(head.as_bytes(), false, config, &mut sink).unwrap();
+            filter.push(rest.as_bytes(), false, config, &mut sink).unwrap();
+            let searched = filter.searched();
+            for _ in 0..1000 {
+                filter.push(piece, false, config, &mut sink).unwrap();
+            }
+            // A few searches per piece, each over the piece and at most a
+            // pattern's length before it.
+            let more = filter.searched() - searched;
+            assert!(more < 1000 * 3 * (piece.len() + 16), "{more}");
+            assert_eq!(filter.raw().len(), head.len() + rest.len() + 1000 * piece.len());
+        }
+    }
+}
+
 // Reopened, the span holds a call. The final parse removes the envelope
 // right before it as framing and keeps the earlier ones, and the stream
 // delivers the same: none lost, none twice.
@@ -575,6 +670,45 @@ fn before_a_reopened_span_only_the_last_envelope_is_framing() {
             }
         }
     }
+}
+
+#[test]
+fn streamed_content_spans_follow_decoded_offsets_across_pieces() {
+    use crate::events::Span;
+    let config = config(Initial::Content, ToolChoice::Auto, false);
+    let mut stream = Stream::new(config);
+    let expected = "a€b�c�".as_bytes();
+    let mut offset = 0;
+    let mut sink = |event: Event<'_>| {
+        if let Event::ContentDelta { text, spans } = event {
+            assert_eq!(spans, &[Span { begin: offset, size: text.len() }]);
+            assert_eq!(&expected[offset..offset + text.len()], text);
+            offset += text.len();
+        }
+        true
+    };
+    for bytes in [b"a\xe2".as_slice(), b"\x82", b"\xacb\xf0", b"c", b"\xe2"] {
+        stream.feed(bytes, &mut Stub, &mut sink).unwrap();
+    }
+    stream.finish(false, false, &mut Stub, &mut sink).unwrap();
+    assert_eq!(offset, expected.len());
+}
+
+#[test]
+fn a_long_closing_fence_keeps_its_provisional_hold() {
+    use crate::stream::filter::Filter;
+    let config = config(Initial::Content, ToolChoice::Auto, false);
+    let mut filter = Filter::new(&config);
+    let mut sink = |_: Event<'_>| true;
+    filter.push(b"```js\na<b;\n```", false, &config, &mut sink).unwrap();
+    // Move the possible tag out of the suffix a split marker could occupy.
+    filter.push(&[b'`'; 64], false, &config, &mut sink).unwrap();
+    let passes = filter.passes();
+    for _ in 0..8 {
+        filter.push(&[b'`'; 64], false, &config, &mut sink).unwrap();
+    }
+    assert_eq!(filter.passes(), passes);
+    filter.push(b"\n", true, &config, &mut sink).unwrap();
 }
 
 // Spaces or tabs after a closing fence keep its span undecided. They wait

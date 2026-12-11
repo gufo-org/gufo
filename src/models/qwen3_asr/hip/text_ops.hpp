@@ -9,6 +9,18 @@
 
 namespace gufo::models::qwen3_asr::hip {
 
+/// Maximum number of concurrent decode slots batched in a single GPU step.
+inline constexpr std::size_t kTextMaxBatchSlots = 8;
+
+/// Per-slot KV cache metadata passed by value to batched decode kernels.
+struct TextSlotAttentionArgs {
+  float* key_caches[kTextMaxBatchSlots]{};
+  float* value_caches[kTextMaxBatchSlots]{};
+  std::uint32_t positions[kTextMaxBatchSlots]{};
+  std::uint32_t capacities[kTextMaxBatchSlots]{};
+  std::uint32_t slots{0U};
+};
+
 /// Reproduces the Qwen3 BF16 q/k RMSNorm, RoPE, value rounding, and optional
 /// float32 KV-cache write in one dispatch.
 [[nodiscard]] bool LaunchTextQkNormRoPE(
@@ -18,6 +30,25 @@ namespace gufo::models::qwen3_asr::hip {
     std::uint32_t start_position, float rope_theta, float epsilon,
     float* key_cache, float* value_cache, std::uint32_t layer_index,
     std::uint32_t max_context, hipStream_t stream);
+
+/// Graph-capturable batch-one variant of LaunchTextQkNormRoPE reading its
+/// sequence position from device memory.
+[[nodiscard]] bool LaunchTextQkNormRoPEIndirectPos(
+    float* query, float* key, float* value, const float* query_weight,
+    const float* key_weight, std::uint32_t num_heads,
+    std::uint32_t num_key_value_heads, std::uint32_t head_dim,
+    const std::uint32_t* device_position, float rope_theta, float epsilon,
+    float* key_cache, float* value_cache, std::uint32_t layer_index,
+    std::uint32_t max_context, hipStream_t stream);
+
+/// Batched per-slot variant of LaunchTextQkNormRoPE across independent KV
+/// caches and sequence positions (`1..kTextMaxBatchSlots`).
+[[nodiscard]] bool LaunchTextQkNormRoPEBatched(
+    float* query, float* key, float* value, const float* query_weight,
+    const float* key_weight, std::uint32_t num_heads,
+    std::uint32_t num_key_value_heads, std::uint32_t head_dim, float rope_theta,
+    float epsilon, const TextSlotAttentionArgs& slot_args,
+    std::uint32_t layer_index, hipStream_t stream);
 
 /// Exact Qwen3 RMSNorm ordering: normalize in float32, round to BF16, multiply
 /// by the BF16 scale, and round again.
@@ -90,6 +121,26 @@ void LaunchTextBatchedAttention(
     std::uint32_t num_key_value_heads, std::uint32_t head_dim,
     hipStream_t stream);
 
+/// Graph-capturable batch-one decode attention reading its sequence position
+/// from device memory with a fixed shared-memory score buffer capacity.
+/// Reproduces LaunchTextBatchedAttention / LaunchTextDecodeAttention bit for
+/// bit across both short (< 64) and long (>= 64) contexts.
+[[nodiscard]] bool LaunchTextDecodeAttentionIndirectPos(
+    const float* query, const float* key_cache, const float* value_cache,
+    float* out_context, void* out_context_bfloat16, std::uint32_t layer_index,
+    const std::uint32_t* device_position, std::uint32_t max_context,
+    std::uint32_t shared_capacity, std::uint32_t num_heads,
+    std::uint32_t num_key_value_heads, std::uint32_t head_dim,
+    hipStream_t stream);
+
+/// Batched per-slot decode attention over independent KV caches and positions.
+/// Reproduces batch-one attention bit for bit for every slot.
+[[nodiscard]] bool LaunchTextAttentionBatched(
+    const float* query, float* out_context, void* out_context_bfloat16,
+    const TextSlotAttentionArgs& slot_args, std::uint32_t layer_index,
+    std::uint32_t num_heads, std::uint32_t num_key_value_heads,
+    std::uint32_t head_dim, std::uint32_t max_sequence, hipStream_t stream);
+
 /// One weight tensor in a batch-one decode GEMV dispatch.
 struct TextDecodeGemvTensor {
   const void* weights_bfloat16{nullptr};
@@ -124,6 +175,16 @@ constexpr std::uint32_t kTextDecodeGemvMaxTensors = 3;
                                         const void* input_bfloat16,
                                         std::size_t columns,
                                         hipStream_t stream);
+
+/// Batched BF16 decode GEMV (`1 <= batch <= kTextMaxBatchSlots`) over up to
+/// `kTextDecodeGemvMaxTensors` shared-input weight tensors. Each weight row is
+/// streamed once from DRAM and contracted against all `batch` LDS-tiled
+/// activation vectors in the exact `DecodeDot8` left-to-right order, producing
+/// bit-identical outputs to `batch` independent `LaunchTextDecodeGemv` calls.
+[[nodiscard]] bool LaunchTextDecodeGemvBatched(
+    const TextDecodeGemvTensor* tensors, std::uint32_t count,
+    const void* inputs_bfloat16, std::size_t batch, std::size_t columns,
+    hipStream_t stream);
 
 /// Exact greedy maximum, choosing the lowest index only for equal logits.
 /// Any nonfinite logit returns UINT32_MAX so generation fails closed.

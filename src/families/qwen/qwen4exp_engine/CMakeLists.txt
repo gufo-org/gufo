@@ -1,10 +1,13 @@
 # The shared qwen4exp engine. Built only when a model extension links it.
 
-# HIP-free parts: continuation layout and disk-cache identity, bench YaRN.
+# HIP-free parts: continuation layout and disk-cache identity, bench YaRN,
+# the TP=2 weight partition and RDMA GID selection.
 add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   bench_yarn.cpp
   continuation_identity.cpp
   continuation_layout.cpp
+  distributed/rdma_gid.cpp
+  distributed/tp_partition.cpp
   weight_source.cpp)
 set_target_properties(gufo_qwen_qwen4exp_engine_host PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
@@ -34,6 +37,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   dflash2.cpp
   drivers.cpp
   engine.cpp
+  engine_lora.cpp
   rocm/batch.cpp
   rocm/blaslt.cpp
   rocm/device_model.cpp

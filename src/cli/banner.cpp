@@ -79,10 +79,12 @@ void PrintStartupBanner(std::string_view version,
   const char* bold = color ? "\033[1m" : "";
   const char* reset = color ? "\033[0m" : "";
 
+  // No device query here: serve prints this before it exports
+  // GPU_MAX_HW_QUEUES, which HIP reads once when it starts.
   std::clog << "  " << tint << ",___," << reset << "   " << bold << "gufo"
             << reset << ' ' << version << '\n'
             << "  " << tint << eyes << reset << "   Fast LLM & DiT inference"
-            << separator << "gfx1151\n"
+            << separator << "RDNA 3.5\n"
             << std::flush;
 }
 

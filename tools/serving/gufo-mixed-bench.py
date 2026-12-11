@@ -82,8 +82,9 @@ class Run:
                     event = json.loads(line[5:])
                     usage = event.get("usage")
                     if usage:
-                        self.prompt_tokens = usage["prompt_tokens"]
-                        self.completion_tokens = usage["completion_tokens"]
+                        prompt, completion = usage["prompt_tokens"], usage["completion_tokens"]
+                        self.prompt_tokens = 0 if prompt is None else prompt
+                        self.completion_tokens = 0 if completion is None else completion
                     for choice in event.get("choices", []):
                         text = choice.get("delta", {}).get("content") or ""
                         if text:

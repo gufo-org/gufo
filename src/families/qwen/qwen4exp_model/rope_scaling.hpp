@@ -1,6 +1,8 @@
 #ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_ROPE_SCALING_HPP_
 #define GUFO_FAMILIES_QWEN_QWEN4EXP_MODEL_ROPE_SCALING_HPP_
 
+#include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -88,6 +90,33 @@ struct YarnRope {
 [[nodiscard]] inline RopeScaling NormalizedRopeScaling(
     const RopeScaling& scaling) noexcept {
   return scaling.Enabled() ? scaling : RopeScaling{};
+}
+
+/// Dynamic YaRN level of a pass whose rows end before `end_position`: the
+/// multiple of `original_context` it reaches, at most `max_factor`, and 1
+/// within the original context or when `original_context` is 0.
+[[nodiscard]] inline float DynamicYarnLevel(std::size_t end_position,
+                                            std::size_t original_context,
+                                            float max_factor) noexcept {
+  if (original_context == 0 || end_position <= original_context)
+    return 1.0F;
+  const auto level = static_cast<float>((end_position + original_context - 1) /
+                                        original_context);
+  return std::min(level, max_factor);
+}
+
+/// Consecutive rows, at most `cap`, whose levels DynamicYarnLevel(end + i)
+/// equal the first row's, DynamicYarnLevel(end): a pass of that many rows
+/// gives every row the level a pass of its own would.
+[[nodiscard]] inline std::size_t DynamicYarnLevelRows(
+    std::size_t end, std::size_t cap, std::size_t original_context,
+    float max_factor) noexcept {
+  const float level = DynamicYarnLevel(end, original_context, max_factor);
+  std::size_t rows = std::min<std::size_t>(cap, 1);
+  while (rows < cap &&
+         DynamicYarnLevel(end + rows, original_context, max_factor) == level)
+    ++rows;
+  return rows;
 }
 
 /// Frequency multiplier of rotary pair `pair`: 1 below `low`, 1 / factor

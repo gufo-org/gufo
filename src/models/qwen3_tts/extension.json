@@ -113,6 +113,12 @@
       "ctest": "qwen3_tts_audio_api_test",
       "check_pr": true,
       "windows_build": true
+    },
+    {
+      "target": "qwen3_tts_predictor_cpu_test",
+      "ctest": "qwen3_tts_predictor_cpu_test",
+      "check_pr": true,
+      "windows_build": true
     }
   ],
   "test_labels": [

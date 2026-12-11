@@ -133,6 +133,19 @@ const char* BufferAllocate(void* program, std::size_t bytes, unsigned argument,
   });
 }
 
+const char* BufferImport(void* program, std::byte* memory, std::size_t bytes,
+                         unsigned argument, void** buffer) {
+  return Guard([&] {
+    const Program& p = *static_cast<Program*>(program);
+    auto out = std::make_unique<Buffer>();
+    out->device = p.device;
+    out->bo =
+        xrt::bo(p.device->device, memory, bytes, xrt::bo::flags::host_only,
+                p.kernel.group_id(static_cast<int>(argument)));
+    *buffer = out.release();
+  });
+}
+
 const char* BufferSync(void* buffer, int to_device, std::size_t bytes,
                        std::size_t offset) {
   return Guard([&] {
@@ -193,6 +206,7 @@ constexpr GufoNpuXrt kApi{
     ProgramLoad,
     ProgramClose,
     BufferAllocate,
+    BufferImport,
     BufferSync,
     BufferClose,
     RunStart,

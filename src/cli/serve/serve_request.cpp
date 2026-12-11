@@ -69,6 +69,7 @@ server::ServeServerConfig ServerOf(const GufoCliServeServer& options) {
 server::TextServeConfig TextOf(const GufoCliServeLlm& options) {
   server::TextServeConfig text;
   text.model = Native(options.model);
+  text.lora = TextLoraOf(options.lora);
   text.vision_model_path = Native(options.vision_model_path);
   text.served_model_names =
       Strings(options.served_model_names, options.served_model_name_count);
@@ -141,6 +142,7 @@ server::ImageServeConfig ImageOf(const GufoCliServeImage& options) {
          std::span(options.lora_defaults, options.lora_default_count))
       image.loras.defaults.push_back({Native(lora.name), lora.scale});
   }
+  Set(options.steps_default, &image.steps_default);
   return image;
 }
 
@@ -190,6 +192,22 @@ server::RerankServeConfig RerankOf(const GufoCliServeRerank& options) {
   return rerank;
 }
 
+server::MediaServeConfig MediaOf(const GufoCliServeMedia& options) {
+  server::MediaServeConfig media;
+  const std::string_view modality = View(options.modality);
+  media.capability = modality == "frame-postprocess"
+                         ? server::MediaCapability::kFramePostprocess
+                     : modality == "object-generation"
+                         ? server::MediaCapability::kObjectGeneration
+                         : server::MediaCapability::kAudioGeneration;
+  media.model = PathOf(options.model);
+  Set(options.root, &media.root);
+  Set(options.ttl_seconds, &media.ttl_seconds);
+  media.served_model_names =
+      Strings(options.served_model_names, options.served_model_name_count);
+  return media;
+}
+
 server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {
   if (request.video != nullptr)
     return VideoOf(*request.video);
@@ -203,6 +221,8 @@ server::ServeModalityConfig ModalityOf(const GufoCliServeRequest& request) {
     return DecisionOf(*request.decision);
   if (request.rerank != nullptr)
     return RerankOf(*request.rerank);
+  if (request.media != nullptr)
+    return MediaOf(*request.media);
   return TextOf(*request.llm);
 }
 

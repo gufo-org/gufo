@@ -448,6 +448,12 @@ def request_with(fake, **overrides):
         serving_bench.urllib.request.urlopen = original_urlopen
 
 
+for reported, expected in ((None, True), (False, False), (True, True)):
+    usage = {**GUFO_USAGE, "gufo": {**GUFO_USAGE["gufo"], "cache_hit": reported}}
+    observation = request_with(lambda *_args, **_kwargs: FakeResponse(usage=usage))
+    check(observation.cache_hit is expected, "cache_hit falls back to cached tokens only for null")
+
+
 def neutral_benchmark(request, timeout):
     body = json.loads(request.data)
     check(body["temperature"] == 0 and body["top_p"] == 1
@@ -746,6 +752,12 @@ prepared_args = dict(
     cache_prompt=True, prefill_first=True, pin_slots=True,
 )
 with patch.object(serving_bench.urllib.request, "urlopen", prepared_response):
+    try:
+        serving_bench.run_corpus_benchmark(**{**prepared_args, "corpus_layout": "distinct"})
+    except ValueError as exc:
+        check("distinct" in str(exc), "explain why this selection cannot fill a distinct wave")
+    else:
+        raise AssertionError("one case cannot fill a two-request distinct wave")
     prepared_report = serving_bench.run_corpus_benchmark(**prepared_args)
 check(len(prepared_report["results"]["c2"]["samples"]) == 2,
       "preparation is excluded from timed samples")

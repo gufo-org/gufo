@@ -77,6 +77,31 @@ private:
   std::array<double, kBins> seen_{}, hit_{};
 };
 
+/// An uninformed prior for a calibration of chain survival: each bin starts
+/// at its own estimate.
+[[nodiscard]] inline std::array<double, Dflash2Calibration::kBins>
+Dflash2ChainPrior() {
+  return {0.05, 0.15, 0.25,  0.35,  0.45,  0.55,  0.65,
+          0.75, 0.85, 0.925, 0.965, 0.985, 0.994, 0.999};
+}
+
+/// Observed over estimated survival of recent chains, decaying quickly: a
+/// correction for survival estimates whose accuracy depends on context.
+class Dflash2ChainRatio {
+public:
+  [[nodiscard]] double Ratio() const {
+    return std::min(observed_ / estimated_, 1.5);
+  }
+  void Observe(double estimate, bool survived) {
+    observed_ = kDecay * observed_ + (survived ? 1.0 : 0.0);
+    estimated_ = kDecay * estimated_ + estimate;
+  }
+
+private:
+  static constexpr double kDecay = 0.8;
+  double observed_{1.0}, estimated_{1.0};
+};
+
 /// Cycle costs in milliseconds: the model's table (Dflash2PolicyTable), a
 /// verification pass over `rows` rows of `sessions` sessions and the
 /// drafter's pass over the sessions' blocks. Context costs little (GDN layers

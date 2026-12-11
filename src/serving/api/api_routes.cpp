@@ -42,6 +42,7 @@
 #include "src/serving/api/audio_tts_api.hpp"
 #include "src/serving/api/embeddings_api.hpp"
 #include "src/serving/api/image_api.hpp"
+#include "src/serving/api/media_api.hpp"
 #include "src/serving/api/openai_chat.hpp"
 #include "src/serving/api/rerank_api.hpp"
 #include "src/serving/api/responses_logprobs.hpp"
@@ -54,6 +55,7 @@
 #include "src/serving/decision/decision_service.hpp"
 #include "src/serving/embed/embedding_service.hpp"
 #include "src/serving/embed/rerank_service.hpp"
+#include "src/serving/media/media_service.hpp"
 #include "src/serving/text/chat_request.hpp"
 #include "src/serving/text/sampling_request.hpp"
 #include "src/serving/text/stop_sequences.hpp"
@@ -138,6 +140,64 @@ bool IsEventStream(const HttpResponse& response) {
   });
 }
 
+// Headers a browser may send cross-origin when its preflight names none.
+// Authorization is accepted (and ignored) so browser SDKs that always send it
+// still pass their CORS preflight.
+constexpr std::string_view kDefaultCorsAllowHeaders =
+    "Content-Type, Authorization, Range";
+
+// RFC 9110 5.6.2 tchar.
+bool IsTokenChar(char c) {
+  const auto u = static_cast<unsigned char>(c);
+  return std::isalnum(u) != 0 ||
+         std::string_view("!#$%&'*+-.^_`|~").find(c) != std::string_view::npos;
+}
+
+// The header names a preflight asks for (`Access-Control-Request-Headers`,
+// every field joined), normalised to "a, b, c", or nullopt when the request
+// names none or any entry is not an RFC 9110 token. Empty list elements are
+// skipped, as RFC 9110 5.6.1.2 requires of a recipient. Browser SDKs add their
+// own headers (the OpenAI SDK sends `x-stainless-*`), so echoing the checked
+// names lets every such client through without a list to keep current; the
+// wildcard `*` would not do, because it never covers Authorization.
+std::optional<std::string> RequestedCorsHeaders(const HttpRequest& req) {
+  std::string joined;
+  for (const auto& [name, value] : req.headers) {
+    if (ToLower(name) == "access-control-request-headers") {
+      joined += value;
+      joined += ',';
+    }
+  }
+  std::string out;
+  for (const auto part : std::views::split(joined, ',')) {
+    std::string_view entry(part.begin(), part.end());
+    const auto first = entry.find_first_not_of(" \t");
+    if (first == std::string_view::npos)
+      continue;
+    entry = entry.substr(first, entry.find_last_not_of(" \t") - first + 1);
+    if (!std::ranges::all_of(entry, IsTokenChar))
+      return std::nullopt;
+    if (!out.empty())
+      out += ", ";
+    out += entry;
+  }
+  if (out.empty())
+    return std::nullopt;
+  return out;
+}
+
+// The reply to a CORS preflight: 204 for every path, so each route a browser
+// calls (models, chat, audio, images, ...) passes without a route list here.
+HttpResponse PreflightResponse(const HttpRequest& req) {
+  HttpResponse resp{.status = 204, .reason = "No Content"};
+  resp.headers.emplace_back("Access-Control-Allow-Headers",
+                            RequestedCorsHeaders(req).value_or(
+                                std::string(kDefaultCorsAllowHeaders)));
+  // The allowed headers follow the request; the origin is always `*`.
+  resp.headers.emplace_back("Vary", "Access-Control-Request-Headers");
+  return resp;
+}
+
 std::vector<std::pair<std::string, std::string>> BuildResponseHeaders(
     const HttpResponse& resp) {
   std::vector<std::pair<std::string, std::string>> out;
@@ -148,10 +208,10 @@ std::vector<std::pair<std::string, std::string>> BuildResponseHeaders(
   out.emplace_back("Access-Control-Allow-Origin", "*");
   out.emplace_back("Access-Control-Allow-Methods",
                    "GET, POST, DELETE, OPTIONS");
-  // Authorization is accepted (and ignored) so browser SDKs that always send
-  // it still pass their CORS preflight.
-  out.emplace_back("Access-Control-Allow-Headers",
-                   "Content-Type, Authorization, Range");
+  if (!HasHeader(resp, "access-control-allow-headers")) {
+    out.emplace_back("Access-Control-Allow-Headers",
+                     std::string(kDefaultCorsAllowHeaders));
+  }
   for (const auto& header : resp.headers) {
     out.push_back(header);
   }
@@ -443,13 +503,11 @@ std::vector<std::string> ServedIds(const std::string& primary,
   return ids;
 }
 
-HttpResponse ListModels(TextGenerationBackend* backend,
-                        const VideoJobService* video_jobs,
-                        const TtsService* tts, const AsrService* asr,
-                        const ImageService* images,
-                        const EmbeddingService* embeddings,
-                        const DecisionService* decisions,
-                        const RerankService* rerank) {
+HttpResponse ListModels(
+    TextGenerationBackend* backend, const VideoJobService* video_jobs,
+    const TtsService* tts, const AsrService* asr, const ImageService* images,
+    const EmbeddingService* embeddings, const DecisionService* decisions,
+    const RerankService* rerank, const MediaService* media) {
   json::Value resp = json::Value::object();
   resp["object"] = "list";
   json::Value data = json::Value::array();
@@ -465,7 +523,7 @@ HttpResponse ListModels(TextGenerationBackend* backend,
           static_cast<std::size_t>(backend->max_context());
     json::Value input_modalities = json::Value::array();
     input_modalities.push_back("text");
-    if (backend->supports_images())
+    if (backend->request_capabilities().images)
       input_modalities.push_back("image");
     json::Value architecture = json::Value::object();
     architecture["input_modalities"] = std::move(input_modalities);
@@ -559,6 +617,19 @@ HttpResponse ListModels(TextGenerationBackend* backend,
       model["created"] = Now();
       model["owned_by"] = "gufo";
       model["capability"] = "rerank";
+      data.push_back(std::move(model));
+    }
+  }
+  if (media != nullptr && media->ready()) {
+    for (const auto& id :
+         ServedIds(media->model_id(), media->model_aliases())) {
+      auto model = json::Value::object();
+      model["id"] = id;
+      model["object"] = "model";
+      model["created"] = Now();
+      model["owned_by"] = "gufo";
+      model["capability"] = std::string(CapabilityName(media->capability()));
+      model["gufo"] = MediaModelJson(*media);
       data.push_back(std::move(model));
     }
   }
@@ -676,10 +747,16 @@ HttpResponse OpenAiCompletions(const HttpRequest& req,
                "invalid_request_error", "missing_prompt");
   }
 
+  std::vector<ext::TextLoraScale> lora;
+  if (auto* value = body.find("lora"); value && !value->is_null()) {
+    if (auto error = DecodeLora(value->dump(json::Value::Numbers::kAsParsed),
+                                b.request_capabilities().lora_count, &lora))
+      return std::move(*error);
+  }
   auto generation = b.start_complete(
       prompt, max_tokens, sampling_config, req.is_cancelled, stream, ignore_eos,
       req.client_id, stop_sequences, return_progress, cache_prompt,
-      cache_persist, cache_capture);
+      cache_persist, cache_capture, lora);
   const std::string id = "cmpl-" + RandomId();
   const long long created = Now();
   const std::string model = RequestedModel(body, b);
@@ -1055,9 +1132,21 @@ HttpResponse LlamaCompletion(const HttpRequest& req,
     cache_capture = value->as_bool();
   }
 
-  const auto res = b.complete(
-      prompt, max_tokens, sampling_config, req.is_cancelled, {}, req.client_id,
-      stop_sequences, cache_prompt, cache_persist, cache_capture);
+  std::vector<ext::TextLoraScale> lora;
+  if (auto* value = body.find("lora"); value && !value->is_null())
+    if (auto error = DecodeLora(value->dump(json::Value::Numbers::kAsParsed),
+                                b.request_capabilities().lora_count, &lora))
+      return std::move(*error);
+  const auto res =
+      lora.empty()
+          ? b.complete(prompt, max_tokens, sampling_config, req.is_cancelled,
+                       {}, req.client_id, stop_sequences, cache_prompt,
+                       cache_persist, cache_capture)
+          : b.start_complete(prompt, max_tokens, sampling_config,
+                             req.is_cancelled, false, false, req.client_id,
+                             stop_sequences, false, cache_prompt, cache_persist,
+                             cache_capture, lora)
+                ->Wait();
 
   json::Value resp = json::Value::object();
   resp["content"] = core::Utf8Decoder{}.Push(res.text, true);
@@ -1139,7 +1228,7 @@ HttpResponse LlamaProps(const HttpRequest& req, TextGenerationBackend& b) {
   resp["default_generation_settings"] = std::move(generation);
 
   json::Value modalities = json::Value::object();
-  modalities["vision"] = b.supports_images();
+  modalities["vision"] = b.request_capabilities().images;
   modalities["video"] = false;
   modalities["audio"] = false;
   resp["modalities"] = std::move(modalities);
@@ -1325,16 +1414,14 @@ std::string HttpRequest::query_param(const std::string& key) const {
 // HttpServer
 // ---------------------------------------------------------------------------
 
-HttpServer::HttpServer(std::string host, int port,
-                       std::shared_ptr<TextGenerationBackend> backend,
-                       std::shared_ptr<VideoJobService> video_jobs,
-                       std::shared_ptr<TtsService> tts,
-                       std::shared_ptr<AsrService> asr,
-                       HttpServerOptions options,
-                       std::shared_ptr<ImageService> images,
-                       std::shared_ptr<EmbeddingService> embeddings,
-                       std::shared_ptr<DecisionService> decisions,
-                       std::shared_ptr<RerankService> rerank)
+HttpServer::HttpServer(
+    std::string host, int port, std::shared_ptr<TextGenerationBackend> backend,
+    std::shared_ptr<VideoJobService> video_jobs,
+    std::shared_ptr<TtsService> tts, std::shared_ptr<AsrService> asr,
+    HttpServerOptions options, std::shared_ptr<ImageService> images,
+    std::shared_ptr<EmbeddingService> embeddings,
+    std::shared_ptr<DecisionService> decisions,
+    std::shared_ptr<RerankService> rerank, std::shared_ptr<MediaService> media)
     : host_(std::move(host)),
       port_(port),
       backend_(std::move(backend)),
@@ -1345,6 +1432,7 @@ HttpServer::HttpServer(std::string host, int port,
       embeddings_(std::move(embeddings)),
       decisions_(std::move(decisions)),
       rerank_(std::move(rerank)),
+      media_(std::move(media)),
       options_(std::move(options)),
       metrics_(MetricsEndpoint(backend_, embeddings_, asr_, rerank_)) {
   if (options_.max_request_body_bytes == 0 || options_.max_connections == 0) {
@@ -1380,6 +1468,35 @@ void HttpServer::register_routes() {
   add("POST", "/v1/messages", AnthropicMessages);
   add("POST", "/v1/messages/count_tokens", AnthropicCountTokens);
 
+  add("GET", "/lora-adapters",
+      [](const HttpRequest&, TextGenerationBackend& backend) {
+        auto list = json::Value::array();
+        for (const auto& entry : backend.lora_adapters()) {
+          auto item = json::Value::object();
+          item["id"] = entry.id;
+          item["path"] = entry.path;
+          item["scale"] = static_cast<double>(entry.scale);
+          item["task_name"] = entry.task_name;
+          item["prompt_prefix"] = entry.prompt_prefix;
+          list.push_back(std::move(item));
+        }
+        return Ok(list);
+      });
+  add("POST", "/lora-adapters",
+      [](const HttpRequest& req, TextGenerationBackend& backend) {
+        std::vector<ext::TextLoraScale> lora;
+        if (auto error = DecodeLora(
+                req.body, backend.request_capabilities().lora_count, &lora))
+          return std::move(*error);
+        try {
+          backend.replace_lora(lora);
+        } catch (const std::invalid_argument& ex) {
+          return InvalidCompatibilityRequest(ex.what());
+        }
+        auto result = json::Value::object();
+        result["success"] = true;
+        return Ok(result);
+      });
   // ---- llama-server ----
   add("POST", "/v1/rerank", NotImplemented);
   add("POST", "/v1/reranking", NotImplemented);
@@ -1572,6 +1689,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
                        (asr_ != nullptr && asr_->ready()) ||
                        (embeddings_ != nullptr && embeddings_->ready()) ||
                        (rerank_ != nullptr && rerank_->ready()) ||
+                       (media_ != nullptr && media_->ready()) ||
                        images_ != nullptr || decisions_ != nullptr;
     if (!ready) {
       return Err(503, "Service Unavailable", "model service is not ready",
@@ -1589,6 +1707,8 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       body["model"] = embeddings_->model_id();
     } else if (rerank_ != nullptr && rerank_->ready()) {
       body["model"] = rerank_->model_id();
+    } else if (media_ != nullptr && media_->ready()) {
+      body["model"] = media_->model_id();
     } else if (decisions_ != nullptr) {
       body["model"] = decisions_->model_id;
     } else if (images_ != nullptr) {
@@ -1602,7 +1722,7 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       (req.path == "/v1/models" || req.path == "/models")) {
     return ListModels(backend_.get(), video_jobs_.get(), tts_.get(), asr_.get(),
                       images_.get(), embeddings_.get(), decisions_.get(),
-                      rerank_.get());
+                      rerank_.get(), media_.get());
   }
   if (req.path == "/v1/systemone") {
     if (req.method != "POST")
@@ -1657,6 +1777,19 @@ HttpResponse HttpServer::handle_request(const HttpRequest& req) {
       return Err(503, "Service Unavailable", "ASR is not configured",
                  "server_error", "asr_service_unavailable");
     return HandleAsrWebSocket(req, *asr_);
+  }
+  // Before the video routes: /v1/videos/upscale and /v1/videos/interpolate
+  // belong to a media server.
+  if (media_ != nullptr && IsMediaApiPath(req.path)) {
+    if (device_lost())
+      return DeviceLost();
+    if (!media_->ready())
+      return Err(503, "Service Unavailable", "media service is not ready",
+                 "server_error", "media_service_unavailable");
+    auto response = HandleMediaApiRequest(req, *media_);
+    if (device_lost())
+      return DeviceLost();
+    return response;
   }
   if (IsVideoApiPath(req.path)) {
     if (video_jobs_ == nullptr || !video_jobs_->ready()) {
@@ -1743,6 +1876,7 @@ bool HttpServer::device_lost() {
   const bool lost = (backend_ != nullptr && backend_->device_lost()) ||
                     (embeddings_ != nullptr && embeddings_->device_lost()) ||
                     (rerank_ != nullptr && rerank_->device_lost()) ||
+                    (media_ != nullptr && media_->device_lost()) ||
                     (images_ != nullptr && images_->device_lost());
   if (!lost)
     return false;
@@ -1865,7 +1999,7 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
       resp = Err(500, "Internal Server Error", "internal server error",
                  "internal_error", "server_exception");
     } else if (req.method == "OPTIONS") {
-      resp = {.status = 204, .reason = "No Content"};
+      resp = PreflightResponse(req);
     } else {
       traced = Trace::Enabled() && IsTracedRoute(req);
       if (traced) {

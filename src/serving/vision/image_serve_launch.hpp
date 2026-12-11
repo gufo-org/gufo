@@ -18,6 +18,7 @@ struct ImageServeConfig {
   std::filesystem::path model;
   std::vector<std::string> served_model_names;
   ImageLoraOptions loras;
+  int steps_default{0};
 };
 
 class ServeLaunchContext;

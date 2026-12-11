@@ -195,7 +195,10 @@ fn route(args: &[&[u8]], host: &impl Host) -> i32 {
     }
 
     // These commands know their machine-readable mode after parsing.
-    if first != b"decide" && first != b"diagnose" {
+    let legacy_serve = program.ends_with(b"gufo-server")
+        && find(RUST_COMMANDS, first).is_none()
+        && !matches!(first, b"eval" | b"extension" | b"model");
+    if !matches!(first, b"decide" | b"diagnose" | b"serve") && !legacy_serve {
         host.print_banner(options);
     }
 
@@ -209,7 +212,7 @@ fn route(args: &[&[u8]], host: &impl Host) -> i32 {
         return run_rust(command, rest, host);
     }
     // Invoked as the legacy binary name: every argument goes to serve.
-    if program.ends_with(b"gufo-server") {
+    if legacy_serve {
         return serve::run(host, options);
     }
     error(&[&unknown_command(program, first)]);
@@ -378,14 +381,18 @@ mod tests {
 
     #[test]
     fn routes_commands_after_the_banner() {
+        let (_, calls) = run(&["gufo", "serve", "--model", "--help"]);
+        assert!(calls.iter().any(|c| c == "banner "));
+        let (_, calls) = run(&["gufo", "serve", "--verbose", "--help"]);
+        assert!(!calls.iter().any(|c| c.starts_with("banner ")));
         assert_eq!(
             run(&["gufo", "serve", "--port", "1"]),
             (
                 15,
                 vec![
-                    "banner serve --port 1".into(),
                     "prepare".into(),
                     "open".into(),
+                    "banner ".into(),
                     "Serve Some(1) ".into(),
                     "close".into()
                 ]
@@ -508,7 +515,8 @@ mod tests {
     #[test]
     fn model_values_are_resolved_before_anything_else() {
         let (code, calls) = run(&["gufo", "serve", "--model=m"]);
-        assert_eq!((code, &calls[0]), (15, &"banner serve --model=/store/m".to_string()));
+        assert_eq!(code, 15);
+        assert_eq!(calls[2], "banner ");
         assert_eq!(calls[3], "Serve None /store/m");
         assert_eq!(run(&["gufo", "--version", "--model=missing"]), (1, vec![]));
     }
@@ -516,7 +524,8 @@ mod tests {
     #[test]
     fn legacy_server_name_runs_serve_with_every_argument() {
         let (code, calls) = run(&["/usr/bin/gufo-server", "--port", "1"]);
-        assert_eq!((code, &calls[0]), (15, &"banner --port 1".to_string()));
+        assert_eq!(code, 15);
+        assert_eq!(calls[2], "banner ");
         assert_eq!(calls[3], "Serve Some(1) ");
         let (code, calls) = run(&["gufo-server", "prompt", "x"]);
         assert_eq!((code, &calls[0]), (16, &"banner prompt x".to_string()));

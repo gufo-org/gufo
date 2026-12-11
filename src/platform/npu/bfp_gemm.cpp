@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <map>
 #include <mutex>
 #include <string>
@@ -171,6 +172,8 @@ struct BfpGemm::Impl {
   std::mutex mutex;
   std::size_t arena_used{};
   std::deque<Matrix> matrices;
+  // The shapes in UseArena's manifest; Adopt takes those past `matrices`.
+  std::vector<std::uint64_t> saved;
   std::deque<Region> regions;
   Lane lanes[kLanes];
   // Gives a lane its staging buffers: the first at Open, the others when they
@@ -200,16 +203,17 @@ struct BfpGemm::Impl {
                      .count();
   }
 
-  // Where tile t (of 8 groups kb) of matrix `m` lies in the arena, its K
-  // block `lr` and output tile `lc`; null when the tile is all padding (then
+  // Where tile t (of 8 groups kb) of matrix `m` lies in the arena at `to`, its
+  // K block `lr` and output tile `lc`; null when the tile is all padding (then
   // zeroed).
-  std::uint8_t* TileAt(const Matrix& m, std::size_t t, int* lr, int* lc) {
+  static std::uint8_t* TileAt(std::byte* to, const Matrix& m, std::size_t t,
+                              int* lr, int* lc) {
     const int kb = m.kp / kKb;
     *lr = int(t % std::size_t(kb));
     const int cg = int(t / std::size_t(kb));
     const int col = cg / m.groups, g = cg % m.groups;
     *lc = 8 * g + col;
-    auto* base = reinterpret_cast<std::uint8_t*>(arena.data()) + m.b_words * 4;
+    auto* base = reinterpret_cast<std::uint8_t*>(to) + m.b_words * 4;
     std::uint8_t* out =
         base + ((std::size_t(col) * std::size_t(m.groups) + std::size_t(g)) *
                     std::size_t(kb) +
@@ -222,11 +226,12 @@ struct BfpGemm::Impl {
     return out;
   }
 
-  // Encodes tile t (of 8 groups kb) of matrix `m` from rows w[o * ld + i].
-  void EncodeTile(const Matrix& m, const float* w, std::size_t ld,
-                  std::size_t t, std::uint8_t* tile) {
+  // Encodes tile t (of 8 groups kb) of matrix `m` from rows w[o * ld + i] into
+  // the arena at `to`.
+  static void EncodeTile(std::byte* to, const Matrix& m, const float* w,
+                         std::size_t ld, std::size_t t, std::uint8_t* tile) {
     int lr, lc;
-    std::uint8_t* out = TileAt(m, t, &lr, &lc);
+    std::uint8_t* out = TileAt(to, m, t, &lr, &lc);
     if (!out)
       return;
     std::uint8_t* dst = tile;
@@ -267,7 +272,7 @@ struct BfpGemm::Impl {
   void EncodeTileBf16(const Matrix& m, const std::uint16_t* w, std::size_t rs,
                       std::size_t cs, std::size_t t, std::uint8_t* tile) {
     int lr, lc;
-    std::uint8_t* out = TileAt(m, t, &lr, &lc);
+    std::uint8_t* out = TileAt(arena.data(), m, t, &lr, &lc);
     if (!out)
       return;
     std::uint8_t* dst = tile;
@@ -313,30 +318,72 @@ struct BfpGemm::Impl {
     host::ParallelFor(Tiles(m), 4, [&](std::size_t lo, std::size_t hi) {
       std::vector<std::uint8_t> tile(kTileWords * 4);
       for (std::size_t t = lo; t < hi; ++t)
-        EncodeTile(m, w, ld, t, tile.data());
+        EncodeTile(arena.data(), m, w, ld, t, tile.data());
     });
     arena.ToDevice(m.b_words * 4, Words(m) * 4);
   }
 
-  int Upload(int n, int k, const float* w, std::size_t ld) {
+  // A manifest's entry for an n x k matrix.
+  static std::uint64_t Entry(int n, int k) {
+    return std::uint64_t(std::uint32_t(n)) << 32 | std::uint32_t(k);
+  }
+
+  // Covers how this build packs, by packing a small matrix, and the shapes. A
+  // change to the encoder or the tile order changes it without a version
+  // number to remember. FNV-1a over words.
+  static std::uint64_t Digest(std::span<const std::uint64_t> shapes) {
+    const auto mix = [](std::uint64_t h, std::uint64_t word) {
+      return (h ^ word) * 0x100000001b3;
+    };
+    static const std::uint64_t packing = [&] {
+      const Matrix m = Shape(1700, 600);  // two groups, two K chunks, padding
+      std::vector<float> w(std::size_t(m.n) * std::size_t(m.k));
+      for (std::size_t i = 0; i < w.size(); ++i)
+        w[i] = float(std::int32_t(std::uint32_t(i) * 2654435761u)) / 65536.0f;
+      std::vector<std::uint32_t> words(Words(m));
+      std::vector<std::uint8_t> tile(kTileWords * 4);
+      for (std::size_t t = 0; t < Tiles(m); ++t)
+        EncodeTile(reinterpret_cast<std::byte*>(words.data()), m, w.data(),
+                   std::size_t(m.k), t, tile.data());
+      std::uint64_t h = 0xcbf29ce484222325;
+      for (const std::uint32_t word : words)
+        h = mix(h, word);
+      return h;
+    }();
+    std::uint64_t h = packing;
+    for (const std::uint64_t shape : shapes)
+      h = mix(h, shape);
+    return h;
+  }
+
+  // Places an n x k matrix at the arena's cursor: the next one of a saved
+  // arena (`adopt`) or a new one.
+  Matrix Reserve(int n, int k, bool adopt, int* id) {
     if (n <= 0 || k <= 0)
       throw Error("BfpGemm: empty matrix");
     Matrix m = Shape(n, k);
     if (m.kp / kKb > kMaxWrap)
       throw Error("BfpGemm: k is too large");
+    std::lock_guard lock(mutex);
+    const std::size_t next = matrices.size();
+    if (adopt ? next >= saved.size() || saved[next] != Entry(n, k)
+              : next < saved.size())
+      throw Error(adopt ? "BfpGemm: the saved arena has another matrix here"
+                        : "BfpGemm: the saved arena's matrices come first");
+    const std::size_t limit =
+        regions.empty() ? arena.size() / 4 : regions.back().begin;
+    if (arena_used + Words(m) > limit)
+      throw Error("BfpGemm: the weight arena is full");
+    m.b_words = arena_used;
+    arena_used += Words(m);
+    matrices.push_back(m);
+    *id = int(matrices.size()) - 1;
+    return m;
+  }
+
+  int Upload(int n, int k, const float* w, std::size_t ld) {
     int id;
-    {
-      std::lock_guard lock(mutex);
-      const std::size_t limit =
-          regions.empty() ? arena.size() / 4 : regions.back().begin;
-      if (arena_used + Words(m) > limit)
-        throw Error("BfpGemm: the weight arena is full");
-      m.b_words = arena_used;
-      arena_used += Words(m);
-      matrices.push_back(m);
-      id = int(matrices.size()) - 1;
-    }
-    Encode(m, w, ld);
+    Encode(Reserve(n, k, false, &id), w, ld);
     return id;
   }
 
@@ -545,6 +592,9 @@ struct BfpGemm::Impl {
       int band, i0, i1;
     };
     std::vector<Item> items;
+    // Byte offset and size of each block up to its last written core row: a
+    // flush costs time per cache line, so unused rows stay out of it.
+    std::vector<std::pair<std::size_t, std::size_t>> staged;
     for (const Block& b : d.blocks) {
       std::vector<int> rows;
       for (const BandSrc& s : b.bands)
@@ -552,12 +602,17 @@ struct BfpGemm::Impl {
       auto it = lane.a_rows.find(b.a_words);
       const bool known = it != lane.a_rows.end() && it->second.first == b.kc &&
                          it->second.second.size() == rows.size();
+      int written = 0;
       for (std::size_t band = 0; band < rows.size(); ++band) {
         const int end =
             known ? std::max(rows[band], it->second.second[band]) : kBand;
+        written = std::max(written, end);
         for (int i0 = 0; i0 < end; i0 += 32)
           items.push_back({&b, int(band), i0, std::min(end, i0 + 32)});
       }
+      staged.emplace_back(b.a_words * 4,
+                          (std::size_t(written) + core_rows - 1) / core_rows *
+                              rows.size() * std::size_t(b.kc) * md.strip * 4);
       lane.a_rows[b.a_words] = {b.kc, std::move(rows)};
     }
     auto* a8 = reinterpret_cast<std::uint8_t*>(lane.a.data());
@@ -612,11 +667,15 @@ struct BfpGemm::Impl {
         }
       }
     });
+    for (const auto& [offset, bytes] : staged)
+      lane.a.ToDevice(offset, bytes);
   }
 
   // Copies the jobs' output tiles into their calls' rows: one work item per
   // (job, column, tile) and block of 64 rows, read in place (host_only
-  // buffers are cached host memory).
+  // buffers are cached host memory). Only rows that are read get invalidated:
+  // by the items themselves, so the workers share that cost, or up front where
+  // a buffer takes one sync at a time.
   void Unpack(const Mode& md, Lane& lane, const Dispatch& d,
               std::span<const Call> calls,
               const std::vector<Matrix>& resolved) {
@@ -626,6 +685,18 @@ struct BfpGemm::Impl {
       int col, tile, r0, r1;
     };
     std::vector<Item> items;
+    // Where a buffer takes one sync at a time: byte offset and size of the
+    // rows to invalidate. A tile that starts where the one before ends joins
+    // its range, so full tiles, which lie end to end, take one call.
+    std::vector<std::pair<std::size_t, std::size_t>> used;
+    // The bf16 offset of row `row` of a job's tile; a row has 128 outputs.
+    const auto offset = [&](const Job& j, int col, int tile, int row) {
+      return j.c_words * 2 +
+             ((std::size_t(col) * std::size_t(j.Tiles()) + std::size_t(tile)) *
+                  kBand +
+              std::size_t(row)) *
+                 128;
+    };
     for (const Job& j : d.jobs) {
       const Block& b = d.blocks[j.block];
       for (int col = 0; col < 8; ++col)
@@ -638,11 +709,23 @@ struct BfpGemm::Impl {
           if (n0 >= resolved[src.call].n)
             continue;
           const int rows = src.nr;
+          if constexpr (!Buffer::kConcurrentSync) {
+            const std::size_t at = offset(j, col, t, 0) * 2,
+                              bytes = std::size_t(rows) * 256;
+            if (!used.empty() && used.back().first + used.back().second == at)
+              used.back().second += bytes;
+            else
+              used.emplace_back(at, bytes);
+          }
           for (int r0 = 0; r0 < rows; r0 += 64)
             items.push_back({&j, col, t, r0, std::min(rows, r0 + 64)});
         }
     }
+    for (const auto& [at, bytes] : used)
+      lane.c.FromDevice(at, bytes);
     const auto* base = reinterpret_cast<const std::uint16_t*>(lane.c.data());
+    std::mutex error_mutex;
+    std::exception_ptr error;  // the pool's workers must not throw
     host::ParallelFor(items.size(), 1, [&](std::size_t lo, std::size_t hi) {
       for (std::size_t t = lo; t < hi; ++t) {
         const Item& it = items[t];
@@ -654,14 +737,18 @@ struct BfpGemm::Impl {
         const Call& call = calls[src.call];
         const int n = resolved[src.call].n;
         const int w = std::min(128, n - n0);
-        const std::uint16_t* p =
-            base + j.c_words * 2 +
-            ((std::size_t(it.col) * std::size_t(j.Tiles()) +
-              std::size_t(it.tile)) *
-                 kBand +
-             std::size_t(it.r0)) *
-                128;
+        const std::size_t at = offset(j, it.col, it.tile, it.r0);
+        const std::uint16_t* p = base + at;
         const std::size_t rows = std::size_t(it.r1 - it.r0);
+        if constexpr (Buffer::kConcurrentSync) {
+          try {
+            lane.c.FromDevice(at * 2, rows * 256);
+          } catch (...) {
+            std::lock_guard lock(error_mutex);
+            error = std::current_exception();
+            return;
+          }
+        }
         if (call.epilogue) {
           (*call.epilogue)(src.r0 + it.r0, int(rows), n0, w, p);
           continue;
@@ -674,6 +761,8 @@ struct BfpGemm::Impl {
               std::size_t(w));
       }
     });
+    if (error)
+      std::rethrow_exception(error);
   }
 
   void Run(std::span<const Call> calls) {
@@ -711,6 +800,8 @@ struct BfpGemm::Impl {
         impl->lane_free.notify_all();
       }
     } release{this, lane};
+    if (arena.size() == 0)
+      throw Error("BfpGemm: no weight arena");
     if (lane->c.size() == 0)
       Stage(*lane);
 
@@ -767,7 +858,6 @@ struct BfpGemm::Impl {
       Pack(md, *lane, d, calls, resolved);
       Instructions& ins = lane->ins[&md - modes];
       Stream(md, ins, scalars);
-      lane->a.ToDevice(0, d.a_end * 4);
       const double t_pack = us(t);
       t = Clock::now();
       if (profile)
@@ -777,7 +867,6 @@ struct BfpGemm::Impl {
         End();
       const double t_npu = us(t);
       t = Clock::now();
-      lane->c.FromDevice(0, d.c_end * 4);
       Unpack(md, *lane, d, calls, resolved);
       if (profile)
         std::fprintf(stderr,
@@ -840,6 +929,72 @@ int BfpGemm::UploadBf16(int n, int k, std::span<const std::uint16_t> weights) {
                       (hi - lo) * std::size_t(k));
   });
   return impl_->Upload(n, k, rows.data(), std::size_t(k));
+}
+
+int BfpGemm::Adopt(int n, int k) {
+  int id;
+  impl_->Reserve(n, k, true, &id);
+  return id;
+}
+
+std::vector<std::uint64_t> BfpGemm::ArenaManifest() const {
+  std::lock_guard lock(impl_->mutex);
+  std::vector<std::uint64_t> out{0};
+  for (const Matrix& m : impl_->matrices)
+    out.push_back(Impl::Entry(m.n, m.k));
+  out[0] = Impl::Digest(std::span(out).subspan(1));
+  return out;
+}
+
+void BfpGemm::UseArena(std::span<std::byte> memory,
+                       std::span<const std::uint64_t> manifest) {
+  auto& m = *impl_;
+  if (manifest.empty() || manifest[0] != Impl::Digest(manifest.subspan(1)))
+    throw Error("BfpGemm: the saved arena is damaged or packed differently");
+  std::vector<std::uint64_t> saved(manifest.begin() + 1, manifest.end());
+  std::size_t words = 0;
+  for (const std::uint64_t shape : saved)
+    words += Words(Shape(int(shape >> 32), int(std::uint32_t(shape))));
+  std::lock_guard lock(m.mutex);
+  if (!m.regions.empty())
+    throw Error("BfpGemm: an arena with scratch regions cannot be replaced");
+  if (m.matrices.size() > saved.size() ||
+      !std::equal(m.matrices.begin(), m.matrices.end(), saved.begin(),
+                  [](const Matrix& a, std::uint64_t shape) {
+                    return Impl::Entry(a.n, a.k) == shape;
+                  }))
+    throw Error("BfpGemm: the saved arena holds other matrices");
+  if (memory.size() > kMaxArenaBytes)
+    throw Error("BfpGemm: the weight arena exceeds the design's 2 GiB");
+  if (memory.size() < words * 4)
+    throw Error("BfpGemm: the new weight arena is too small");
+  // Import before releasing, so a refused import keeps the current arena.
+  Buffer next = m.modes[0].program.Import(memory, kArgW);
+  m.arena = std::move(next);
+  m.saved = std::move(saved);
+}
+
+void BfpGemm::FreeArena() {
+  std::lock_guard lock(impl_->mutex);
+  if (!impl_->regions.empty())
+    throw Error("BfpGemm: an arena with scratch regions cannot be freed");
+  impl_->arena = {};
+}
+
+std::span<std::byte> BfpGemm::arena() const {
+  return {impl_->arena.data(), impl_->arena.size()};
+}
+
+std::size_t BfpGemm::arena_used() const {
+  std::lock_guard lock(impl_->mutex);
+  return impl_->arena_used * 4;
+}
+
+void BfpGemm::FlushArena(std::size_t offset, std::size_t bytes) {
+  // One sync at a time: overlapping syncs of one buffer left stale lines with
+  // the Windows driver.
+  std::lock_guard lock(impl_->mutex);
+  impl_->arena.ToDevice(offset, bytes);
 }
 
 BfpGemm::Scratch BfpGemm::NewScratch(std::size_t bytes) {
@@ -965,7 +1120,7 @@ std::vector<int> BfpGemm::Scratch::UploadMany(std::span<const Spec> specs) {
         m.EncodeTileBf16(mats[i], sp.weights16, sp.row_stride, sp.col_stride,
                          t - start[i], tile.data());
       else
-        m.EncodeTile(mats[i], rows[i] ? rows[i] : sp.weights,
+        m.EncodeTile(m.arena.data(), mats[i], rows[i] ? rows[i] : sp.weights,
                      rows[i] ? std::size_t(sp.k) : sp.row_stride, t - start[i],
                      tile.data());
     }

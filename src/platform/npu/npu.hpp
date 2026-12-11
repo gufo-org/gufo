@@ -66,6 +66,14 @@ class Program;
 class Buffer {
 public:
   static constexpr std::size_t kWhole = static_cast<std::size_t>(-1);
+  /// Whether threads may sync ranges of one buffer at the same time. On Linux
+  /// each call flushes its own cache lines. With the Windows driver,
+  /// overlapping calls left stale lines: sync from one thread at a time there.
+#if defined(_WIN32)
+  static constexpr bool kConcurrentSync = false;
+#else
+  static constexpr bool kConcurrentSync = true;
+#endif
 
   Buffer();
   ~Buffer();
@@ -182,6 +190,10 @@ public:
   /// A buffer in the memory group of kernel argument `argument` (3 and up).
   [[nodiscard]] Buffer Allocate(std::size_t bytes, unsigned argument,
                                 Memory memory = Memory::kHostOnly) const;
+  /// A buffer over the caller's memory (whole pages), which must outlive it.
+  /// Unlike an allocated buffer, direct file reads can fill it.
+  [[nodiscard]] Buffer Import(std::span<std::byte> memory,
+                              unsigned argument) const;
   /// As Allocate, filled from `file` (its whole size) and flushed.
   [[nodiscard]] Buffer LoadBuffer(const std::filesystem::path& file,
                                   unsigned argument,

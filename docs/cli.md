@@ -40,6 +40,9 @@ gufo serve [server options] <modality> [model options]
 | `video` | Video generation | `/v1/videos` |
 | `decision` | Decision models | `/v1/systemone` |
 | `rerank` | Reranking models | `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking`, `/v2/rerank` |
+| `audio-generation` | Music and sound effects (experimental) | `/v1/audio/music`, `/v1/audio/sound-effects` |
+| `frame-postprocess` | Upscaling and frame interpolation (experimental) | `/v1/images/upscale`, `/v1/videos/upscale`, `/v1/videos/interpolate` |
+| `object-generation` | 3D objects (experimental) | `/v1/3d/generations` |
 
 One process serves one model. To offer several models under one URL, put
 them behind [llama-swap](server.md#llama-swap).
@@ -74,6 +77,12 @@ These server options work with every modality:
   share the memory of those that do: a request runs when its prompt and the
   first 8,192 generated tokens fit, and waits otherwise. `/props` reports the
   longest prompt as `max_prompt_tokens`.
+
+**Text LoRA adapters**
+
+For a text provider that supports GGUF LoRA, pass `--lora PATH` for scale 1 or `--lora-scaled PATH:SCALE` to `serve llm`, `prompt`, `chat` or `bench`. Repeat either flag or supply a CSV row. Quote fields containing commas and double embedded quotes. For example, pass the row as one shell argument with `--lora-scaled '"a,b.gguf:0.5",c.gguf:1'`. A scaled field ends at its last colon, so Windows drive letters are preserved. IDs start at zero in argument order. Add `--lora-init-without-apply` to register every file with a zero default scale. A configured file requires a capable runner even at zero scale. Qwen3.8 27B supports attention output, recurrent output and FFN down on its Q4 and Q8 targets. Inkling 2 Mini accepts token embedding, attention output and routed expert down factors. Qwen3.8 Flash-Next accepts attention output, GDN output and shared-expert down factors on its 48 trunk layers. Qwen4-35B-A3B accepts the same on its 40 trunk layers plus routed expert down factors. Their MTP heads and the DFlash2 drafter keep their original weights.
+
+Adapter-configured commands use the shared text runner. Native benchmark depth, prefill validation and concurrency, and prompt image attachments, require the native driver. For stock comparisons through the shared benchmark, add `--lora-init-without-apply` to a configured file. Alone, the flag registers nothing and keeps the native driver. With an adapter file configured, the shared benchmark supports single-axis workloads. With only `-n` it uses a one-token seed prompt, and with only `-p` it generates one token to measure prefill. A rate without a timed interval is shown as `n/a`; a context-capped workload reports the actual token counts and fails.
 
 **Sampling**
 

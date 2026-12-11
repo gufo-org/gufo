@@ -22,6 +22,21 @@ public:
     return runtime_->Transcribe(request, is_cancelled, result, error);
   }
 
+  bool SupportsLiveTranscription() const override {
+    return runtime_->SupportsLiveTranscription();
+  }
+
+  std::unique_ptr<ext::LiveTranscription> CreateLiveTranscription(
+      std::uint32_t rate, std::string* error) override {
+    return runtime_->CreateLiveTranscription({.rate = rate}, error);
+  }
+
+  std::unique_ptr<ext::LiveTranscription> CreateLiveTranscription(
+      const ext::LiveTranscriptionOptions& options,
+      std::string* error) override {
+    return runtime_->CreateLiveTranscription(options, error);
+  }
+
 private:
   std::unique_ptr<hip::TranscriptionHipRuntime> runtime_;
 };

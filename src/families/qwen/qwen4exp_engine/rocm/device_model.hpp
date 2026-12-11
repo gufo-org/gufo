@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <memory>
 #include <span>
@@ -162,14 +163,20 @@ public:
       const MtpWeights* mtp, const core::GgufReader* mtp_reader,
       std::string* error_msg = nullptr);
   /// Streams tensors from `source`'s regions; tensors with format_state go
-  /// through WeightSource::Upload.
+  /// through WeightSource::Upload. `q8_token_embd` also keeps a Q8_0 copy of
+  /// a BF16 token embedding (q8_token_embd()).
   [[nodiscard]] static std::unique_ptr<DeviceModel> Upload(
       const ModelWeights& weights, const MtpWeights* mtp,
       ext::qwen::qwen4exp::WeightSource& source,
-      std::string* error_msg = nullptr);
+      std::string* error_msg = nullptr, bool q8_token_embd = false);
 
   const Config& config() const noexcept { return config_; }
   const DeviceTensor& token_embd() const noexcept { return token_embd_; }
+  /// token_embd() as Q8_0 rows, which the DFlash2 drafter embeds from: the
+  /// copy Upload kept of a BF16 embedding, else token_embd() itself.
+  const DeviceTensor& q8_token_embd() const noexcept {
+    return q8_token_embd_.empty() ? token_embd_ : q8_token_embd_;
+  }
   const DeviceTensor& output() const noexcept { return output_; }
   /// The output head as the GGUF stores it when that is Q6_K, which the
   /// executor projects every head row through (output() then holds its Q8_0
@@ -194,6 +201,31 @@ public:
   std::span<const std::int32_t> draft_specials() const noexcept {
     return draft_specials_;
   }
+  /// Rows of a session's draft table before it is extended:
+  /// draft_specials(), then the request's own tokens.
+  std::uint32_t draft_table_rows() const noexcept {
+    return speculative::kDraftVocabExtraRows;
+  }
+  /// The on-demand extension groups of the draft table
+  /// (ModelTraits::DraftExtension): their token IDs and draft_source() rows,
+  /// contiguous on the device in group order and shared by every extended
+  /// table. Group g is entries [offsets[g], offsets[g + 1]). The rows have
+  /// `type`: Q4_K for a Q8_0 head, as draft_output(), else the head's.
+  struct DraftExtensionRows {
+    std::uint8_t* rows{nullptr};
+    const std::int32_t* ids{nullptr};
+    std::uint32_t count{0};
+    std::vector<std::uint32_t> offsets{0};
+    core::GgmlType type{};
+    std::size_t row_bytes{0};
+  };
+  const DraftExtensionRows& draft_extension() const noexcept {
+    return draft_extension_;
+  }
+  /// Rows a draft table with every extension group scores.
+  std::uint32_t draft_table_capacity() const noexcept {
+    return draft_table_rows() + draft_extension_.count;
+  }
   /// The head draft tables copy rows from: output(), or the GGUF copy a
   /// weight source provided (UseDraftSource).
   const DeviceTensor& draft_source() const noexcept {
@@ -210,14 +242,16 @@ public:
   [[nodiscard]] bool UseDraftSource(const DeviceTensor& head,
                                     std::string* error_msg);
   /// Drafts score output() rows [0, prefix_rows) plus a per-session table
-  /// that starts with `specials`. The rows of a Q8_0 head are requantized
-  /// to Q4_K once, here; the table keeps the head's format. Draft proposals
-  /// only steer speculation: the target still verifies every token, so greedy
-  /// text is unchanged. Sampled text can differ: a smaller head changes
-  /// acceptance, and so the later random draws.
-  [[nodiscard]] bool SetDraftVocab(std::uint32_t prefix_rows,
-                                   std::vector<std::int32_t> specials,
-                                   std::string* error_msg);
+  /// that starts with `specials` and may take each of the disjoint
+  /// `extension` groups on demand. The rows
+  /// of a Q8_0 head are requantized to Q4_K once, here; the table keeps the
+  /// head's format. Draft proposals only steer speculation: the target still
+  /// verifies every token, so greedy text is unchanged. Sampled text can
+  /// differ: a smaller head changes acceptance, and so the later random
+  /// draws.
+  [[nodiscard]] bool SetDraftVocab(
+      std::uint32_t prefix_rows, std::vector<std::int32_t> specials,
+      std::vector<std::vector<std::int32_t>> extension, std::string* error_msg);
   const DeviceMixer& hc_head() const noexcept { return hc_head_; }
   const std::vector<DeviceLayer>& layers() const noexcept { return layers_; }
   [[nodiscard]] bool has_mtp() const noexcept { return has_mtp_; }
@@ -248,10 +282,12 @@ private:
   static std::unique_ptr<DeviceModel> UploadShards(
       const ModelWeights& weights, const MtpWeights* mtp,
       std::vector<core::GgufMappedRegion> shards, std::uint32_t trunk_shards,
-      ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg);
+      ext::qwen::qwen4exp::WeightSource* source, std::string* error_msg,
+      bool q8_token_embd);
 
   Config config_;
   DeviceTensor token_embd_;
+  DeviceTensor q8_token_embd_;
   DeviceTensor output_;
   DeviceTensor output_q6k_;
   std::size_t output_bytes_{0};
@@ -260,6 +296,7 @@ private:
   DeviceTensor draft_source_;
   std::size_t draft_source_bytes_{0};
   std::vector<std::int32_t> draft_specials_;
+  DraftExtensionRows draft_extension_;
   DeviceMixer hc_head_;
   std::vector<DeviceLayer> layers_;
   DeviceLayer mtp_;

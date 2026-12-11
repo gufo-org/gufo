@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <random>
 #include <vector>
@@ -189,10 +190,11 @@ struct Scratch {
   void* qa;
   float *qs, *xs, *xs16;
   Scratch() {
-    Hip(hipMalloc(&qa, 64 * kMaxFeat));
-    Hip(hipMalloc(reinterpret_cast<void**>(&qs), 64 * kMaxFeat / 32 * 4));
-    Hip(hipMalloc(reinterpret_cast<void**>(&xs), 64 * kMaxFeat / 32 * 4));
-    Hip(hipMalloc(reinterpret_cast<void**>(&xs16), 64 * kMaxFeat / 16 * 4));
+    constexpr std::size_t kRows = d2::kMaxGemvRows;
+    Hip(hipMalloc(&qa, kRows * kMaxFeat));
+    Hip(hipMalloc(reinterpret_cast<void**>(&qs), kRows * kMaxFeat / 32 * 4));
+    Hip(hipMalloc(reinterpret_cast<void**>(&xs), kRows * kMaxFeat / 32 * 4));
+    Hip(hipMalloc(reinterpret_cast<void**>(&xs16), kRows * kMaxFeat / 16 * 4));
   }
 };
 
@@ -238,13 +240,14 @@ double CheckGemv(int type, int m, int k, int rows, std::mt19937& rng,
   return RelErr(y, ref);
 }
 
-// GemvK of 64 rows in passes of 8, then in narrower passes and in wider
-// row-invariant ones: every row's outputs must match bitwise (Dflash2's
-// context passes, kInjectRows, and its batches with a sampled session rely on
-// it). Returns the mismatched outputs.
+// GemvK of 64 rows (Q4_K and Q6_K: kMaxGemvRows) in passes of 8, then in
+// narrower passes and in wider row-invariant ones, up to whole and partial
+// groups of 64 along the grid: every row's outputs must match bitwise
+// (Dflash2's context passes, kInjectRows, and its batches with a sampled
+// session rely on it). Returns the mismatched outputs.
 int CheckGemvPasses(int type, int m, int k, std::mt19937& rng,
                     const Scratch& sc) {
-  constexpr int kRows = 64;
+  const int kRows = type == 10 ? 64 : d2::kMaxGemvRows;
   auto w = RandomBlocks(type, m, k, rng);
   if (type == 10)
     w = TileQ2K(w, m, k, false);
@@ -266,7 +269,10 @@ int CheckGemvPasses(int type, int m, int k, std::mt19937& rng,
   const auto run = [&](std::initializer_list<int> passes) {
     int row = 0;
     while (row < kRows)
-      for (const int n : passes) {
+      for (int n : passes) {
+        n = std::min(n, kRows - row);
+        if (n == 0)
+          break;
         float* y = dy + static_cast<std::size_t>(row) * m;
         d2::GemvK(nullptr, type, 1, &wp, &m, k,
                   dx + static_cast<std::size_t>(row) * k, &y, n, sc.qa, sc.qs,
@@ -283,6 +289,12 @@ int CheckGemvPasses(int type, int m, int k, std::mt19937& rng,
                              run({21, 43}), run({7, 57}), run({16}), run({64})})
     for (std::size_t i = 0; i < whole.size(); ++i)
       bad += std::memcmp(&passes[i], &whole[i], sizeof(float)) != 0;
+  if (type != 10)
+    for (const auto& passes :
+         {run({d2::kMaxGemvRows}), run({100, 412}), run({65, 447}),
+          run({200, 57, 255}), run({128, 384})})
+      for (std::size_t i = 0; i < whole.size(); ++i)
+        bad += std::memcmp(&passes[i], &whole[i], sizeof(float)) != 0;
   (void)hipFree(dw);
   (void)hipFree(dx);
   (void)hipFree(dy);

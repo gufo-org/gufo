@@ -149,3 +149,25 @@ UD-Q8_K_XL, same runs (branch merged with the UD-Q8_K_XL support):
 | 56,028 | Summary | 58.0 | 61.1 | +5 % |
 
 Four users at 30K tokens: 84.3 against 88.9 tokens/s aggregate (+5 %).
+
+## Text LoRA overhead (December 7, 2026)
+
+UD-Q4_K_XL on gfx1151 in the balanced power profile, engine API, each adapter
+at scale 1e-20 against no selection on fresh sessions: a 2,048-token prefill
+followed by 32 greedy tokens in AR and with the built-in MTP head. Seven
+alternating pairs, the first dropped; IDs and MTP acceptance (25/25) matched
+in every pair. Median paired changes (adapted targets run without decode
+graphs):
+
+| Adapter | Sites | Prefill | AR decode | MTP decode |
+| --- | --- | ---: | ---: | ---: |
+| UnderTides, rank 3 | 80 dense | +2.8% | +2.4% | +0.7% |
+| nchapman, rank 1 | 44 dense, 22 routed | +5.9% | +2.5% | +0.8% |
+| SC117 P3, rank 2 | 52 dense, 26 routed | +7.8% | +2.7% | +1.2% |
+| rockerBOO trial-217, rank 50 | 80 dense | +18.6% | +13.1% | +5.3% |
+
+Routed stacks cost mostly in prefill, where each one updates eight rows per
+token. At scale 1, measured for SC117 and trial-217 only, prefill and AR
+decode stayed within 0.2 points. MTP decode rose to +1.8% for SC117 (25/25
+drafts accepted) and +14.9% for trial-217, whose 24/24 against stock's 25/25
+costs one more verification cycle.

@@ -720,6 +720,100 @@ void AdmissionRace() {
     Empty(ledger);
   }
 }
+// Resize admits or releases the difference of a converted host charge in one
+// step: growth meets the same limits and kReserve faults as Reserve and never
+// shows as reserved bytes; a failure, injected or real, changes nothing.
+void ResizeAdmitsAndReleasesTheDifference() {
+  ResourceLedger ledger({256, 160, 64, 128});
+  auto charge = ledger.Reserve(Metadata, 40).Convert();
+  const auto copy = charge;
+  charge.Resize(100);
+  auto snapshot = ledger.Snapshot();
+  assert(snapshot.bytes[Index(Metadata)] == 100);
+  assert(snapshot.reserved_bytes[Index(Metadata)] == 0);
+  assert(snapshot.total_bytes == 100 && snapshot.ram_bytes == 100);
+  assert(snapshot.peak_bytes[Index(Metadata)] == 100);
+  assert(snapshot.peak_ram_bytes == 100);
+  // Copies share the accounting, so either one sees the new size.
+  assert(copy.Info().bytes == 100 && !copy.Info().reserved);
+  // RAM is the binding limit here: 60 more fit, 61 do not.
+  auto unchanged = ledger.Snapshot();
+  Throws<ResourceExhausted>([&] { charge.Resize(161); });
+  assert(ledger.Snapshot() == unchanged && charge.Info().bytes == 100);
+  // An injected growth failure counts kReserve attempts, like Reserve.
+  ledger.FailAfter(LedgerStep::kReserve, 1);
+  charge.Resize(120);
+  unchanged = ledger.Snapshot();
+  Throws<std::bad_alloc>([&] { charge.Resize(130); });
+  assert(ledger.Snapshot() == unchanged && charge.Info().bytes == 120);
+  // Convert faults do not reach it, and shrinking cannot fail.
+  ledger.FailAfter(LedgerStep::kConvert, 0);
+  ledger.FailAfter(LedgerStep::kReserve, 0);
+  charge.Resize(30);
+  snapshot = ledger.Snapshot();
+  assert(snapshot.bytes[Index(Metadata)] == 30 && snapshot.total_bytes == 30);
+  assert(snapshot.ram_bytes == 30 && snapshot.peak_ram_bytes == 120);
+  Throws<std::bad_alloc>([&] { charge.Resize(31); });
+  charge.Resize(160);
+  ledger.ClearFaults();
+  assert(ledger.Snapshot().ram_bytes == 160);
+  // The copy still holds the resized charge after this handle drops.
+  charge = {};
+  assert(ledger.Snapshot().ram_bytes == 160);
+}
+// A resized charge releases its current size, once, with its last copy.
+void ResizeReleasesWithTheLastCopy() {
+  ResourceLedger ledger({256, 160, 64, 128});
+  {
+    auto charge = ledger.Reserve(Metadata, 40).Convert();
+    auto copy = charge;
+    charge.Resize(100);
+    charge = {};
+    assert(ledger.Snapshot().ram_bytes == 100);
+    copy.Resize(8);
+    assert(ledger.Snapshot().ram_bytes == 8);
+  }
+  Empty(ledger);
+  // Staging grows against the staging limit and outside RAM.
+  {
+    auto staging = ledger.Reserve(Staging, 16).Convert();
+    staging.Resize(64);
+    const auto snapshot = ledger.Snapshot();
+    assert(snapshot.bytes[Index(Staging)] == 64 && snapshot.ram_bytes == 0);
+    assert(snapshot.total_bytes == 64);
+    Throws<ResourceExhausted>([&] { staging.Resize(65); });
+    staging.Resize(1);
+    assert(ledger.Snapshot().total_bytes == 1);
+  }
+  Empty(ledger);
+}
+void ResizeRejectsOtherHandles() {
+  ResourceLedger ledger({256, 256, 64, 128});
+  ResourceCharge empty;
+  Throws<std::logic_error>([&] { empty.Resize(8); });
+  auto metadata = ledger.Reserve(Metadata, 8).Convert();
+  Throws<std::invalid_argument>([&] { metadata.Resize(0); });
+  // Pool backing and its assignments keep their block sizes.
+  auto pool = ledger.Reserve(Free, 64).Convert();
+  Throws<std::logic_error>([&] { pool.Resize(32); });
+  auto tail = pool.ReserveBacking(Tail).Convert();
+  Throws<std::logic_error>([&] { tail.Resize(32); });
+  tail = {};
+  // A pin holds the bytes it pinned until it releases them.
+  auto shared = ledger.ReserveShared(16).Convert();
+  {
+    const auto pin = shared.PinPersistence();
+    Throws<std::logic_error>([&] { shared.Resize(32); });
+  }
+  shared.Resize(32);
+  assert(ledger.Snapshot().bytes[Index(Chunk)] == 32);
+  const auto unchanged = ledger.Snapshot();
+  assert(unchanged.bytes[Index(Metadata)] == 8 && pool.Info().bytes == 64);
+  shared = {};
+  metadata = {};
+  pool = {};
+  Empty(ledger);
+}
 }  // namespace
 
 int main() {
@@ -734,4 +828,7 @@ int main() {
   AdmissionRace();
   PrivateBackingAndPinCategories();
   PeakWindows();
+  ResizeAdmitsAndReleasesTheDifference();
+  ResizeReleasesWithTheLastCopy();
+  ResizeRejectsOtherHandles();
 }

@@ -127,6 +127,7 @@ struct Indexed<'a> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Header {
+    pub descriptor_bytes: usize,
     pub version: u32,
     pub alignment: u64,
 }
@@ -180,10 +181,11 @@ pub enum Rejection<'a> {
     Alignment,
     DuplicateKey,
     NameUnreadable,
-    Dimensions,
+    Dimensions(&'a [u8]),
+    Descriptor(&'a [u8]),
     /// This tensor's storage type or shape cannot be sized.
     Unsized(&'a [u8]),
-    DuplicateTensor,
+    DuplicateTensor(&'a [u8]),
     DataTruncated,
     /// This tensor's data is unaligned or outside the file.
     Extent(&'a [u8]),
@@ -210,11 +212,12 @@ impl Rejection<'_> {
             Self::Alignment => ("Invalid GGUF alignment", b""),
             Self::DuplicateKey => ("Duplicate GGUF metadata key", b""),
             Self::NameUnreadable => ("Failed to read tensor name", b""),
-            Self::Dimensions => ("Invalid tensor dimensions count", b""),
+            Self::Dimensions(name) => ("Invalid tensor dimensions count: ", name),
+            Self::Descriptor(name) => ("Invalid or truncated tensor descriptor: ", name),
             Self::Unsized(name) => {
                 ("Invalid GGUF tensor shape or unsupported storage type: ", name)
             }
-            Self::DuplicateTensor => ("Duplicate GGUF tensor name", b""),
+            Self::DuplicateTensor(name) => ("Duplicate GGUF tensor name: ", name),
             Self::DataTruncated => ("GGUF data section is truncated before its alignment", b""),
             Self::Extent(name) => ("Tensor extent or alignment is invalid: ", name),
             Self::Malformed => return Ok(None),
@@ -647,12 +650,14 @@ pub fn parse<'a, K: Sink<'a>>(
         cursor.charge(name.len() as u64, 1)?;
         let rank = match cursor.u32() {
             Some(rank) if (1..=MAX_DIMENSIONS as u32).contains(&rank) => rank as usize,
-            _ => return Err(Rejection::Dimensions.into()),
+            _ => return Err(Rejection::Dimensions(name).into()),
         };
         let dimensions_at = cursor.at;
-        let dimensions = cursor.dimensions(rank).ok_or(MALFORMED)?;
-        let ggml_type =
-            cursor.u32().and_then(|ggml_type| u16::try_from(ggml_type).ok()).ok_or(MALFORMED)?;
+        let dimensions = cursor.dimensions(rank).ok_or(Rejection::Descriptor(name))?;
+        let ggml_type = cursor
+            .u32()
+            .and_then(|ggml_type| u16::try_from(ggml_type).ok())
+            .ok_or(Rejection::Descriptor(name))?;
         let elements = element_count(&dimensions[..rank]);
         let size = sink.tensor_bytes(ggml_type.into(), elements, dimensions[0]);
         // A layout the sink cannot size may belong to an extension; its
@@ -661,9 +666,9 @@ pub fn parse<'a, K: Sink<'a>>(
         if !sized && (!limits.allow_unsized || elements == 0) {
             return Err(Rejection::Unsized(name).into());
         }
-        let offset = cursor.u64().ok_or(MALFORMED)?;
+        let offset = cursor.u64().ok_or(Rejection::Descriptor(name))?;
         if !names.insert(name) {
-            return Err(Rejection::DuplicateTensor.into());
+            return Err(Rejection::DuplicateTensor(name).into());
         }
         tensors.push(Indexed {
             name,
@@ -677,7 +682,7 @@ pub fn parse<'a, K: Sink<'a>>(
     }
     drop(names);
 
-    let header = Header { version, alignment };
+    let header = Header { version, alignment, descriptor_bytes: limits.budget - cursor.budget };
     // Tensor data starts at the next alignment boundary. A tensorless file,
     // such as a metadata-only first split shard, may end unpadded.
     if tensors.is_empty() {
@@ -962,7 +967,7 @@ mod tests {
             .u64(2)
             .raw(&[0, 1]);
         let (header, sink) = run(&bytes.0, &LIMITS);
-        assert_eq!(header, Ok(Header { version: 3, alignment: 32 }));
+        assert_eq!(header.map(|h| (h.version, h.alignment)), Ok((3, 32)));
         let values: Vec<_> = sink.metadata.into_iter().map(|(_, t, v)| (t, v)).collect();
         assert_eq!(
             values,
@@ -1044,7 +1049,7 @@ mod tests {
             .tensor(b"b", &[3], 0, 128)
             .pad(64, 140);
         let (header, sink) = run(&bytes.0, &LIMITS);
-        assert_eq!(header, Ok(Header { version: 3, alignment: 64 }));
+        assert_eq!(header.map(|h| (h.version, h.alignment)), Ok((3, 64)));
         assert_eq!(sink.counts, Some((1, 2)));
         let data = bytes.0.len() - 140;
         assert_eq!(
@@ -1116,15 +1121,15 @@ mod tests {
         assert_eq!(rejection(&empty_name.0), Rejection::Malformed);
         for rank in [0, 9] {
             let bytes = Bytes::header(1, 0).string(b"t").u32(rank).raw(&[0; 32]);
-            assert_eq!(rejection(&bytes.0), Rejection::Dimensions);
+            assert_eq!(rejection(&bytes.0), Rejection::Dimensions(b"t"));
         }
         let wide_type = Bytes::header(1, 0).tensor(b"t", &[8], 0x10000, 0).pad(32, 32);
-        assert_eq!(rejection(&wide_type.0), Rejection::Malformed);
+        assert_eq!(rejection(&wide_type.0), Rejection::Descriptor(b"t"));
         let overflow = Bytes::header(1, 0).tensor(b"t", &[u64::MAX, 2], 0, 0).pad(32, 32);
         assert_eq!(rejection(&overflow.0), Rejection::Unsized(b"t"));
         let duplicate =
             Bytes::header(2, 0).tensor(b"t", &[8], 0, 0).tensor(b"t", &[8], 0, 32).pad(32, 64);
-        assert_eq!(rejection(&duplicate.0), Rejection::DuplicateTensor);
+        assert_eq!(rejection(&duplicate.0), Rejection::DuplicateTensor(b"t"));
         let unpadded = Bytes::header(1, 0).tensor(b"t", &[8], 0, 0);
         assert_eq!(rejection(&unpadded.0), Rejection::DataTruncated);
         for offset in [1, 32, u64::MAX] {

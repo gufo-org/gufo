@@ -183,6 +183,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   }
   if (speculative_backend.empty() || speculative_backend == "off") {
     speculative_config.backend = TextSpeculativeBackend::kDisabled;
+    speculative_config.off = speculative_backend == "off";
   } else if (speculative_backend == "dflash2") {
     speculative_config.backend = TextSpeculativeBackend::kDFlash;
   } else if (speculative_backend == "dspark") {
@@ -208,6 +209,12 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   if (config.model.empty()) {
     std::cerr << "Error: --model <PATH> is required\n";
     return ServeResult{.exit_code = 2};
+  }
+  // A GGUF that carries its own MTP block drafts from itself, as bench and
+  // prompt do. Anything that is not a readable GGUF file is left to the runner.
+  if (speculative_config.backend == TextSpeculativeBackend::kMtp) {
+    speculative_config.draft_model_path = DefaultMtpModelPathForFile(
+        "mtp", config.model, speculative_config.draft_model_path);
   }
   std::string err;
   ModelLoadLog load_log("text", config.model);
@@ -254,6 +261,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
       [&](const ext::TextProvider& provider, const core::GgufReader*,
           ext::TextRunnerOptions* options, std::string* error) {
         try {
+          options->lora = config.lora;
           options->provider_options = SelectProviderOptions(
               context.registry(), context.provider_options().command,
               *provider_options, provider.id);

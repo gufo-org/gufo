@@ -35,7 +35,7 @@
 #include "src/families/qwen/kernels/ops/prefill_fp16.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
 #include "src/runtime/quant/ggml_dequant.hpp"
-#include "tests/models/qwen/hip/support/device_buffer.hpp"
+#include "tests/support/hip_device_buffer.hpp"
 
 namespace {
 

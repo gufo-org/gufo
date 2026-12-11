@@ -12,7 +12,7 @@
 extern "C" {
 
 /// Bumped whenever a field changes; Gufo refuses a module of another version.
-#define GUFO_NPU_XRT_VERSION 1u
+#define GUFO_NPU_XRT_VERSION 2u
 /// The one symbol the module exports: `const GufoNpuXrt* (void)`.
 #define GUFO_NPU_XRT_SYMBOL "gufo_npu_xrt"
 
@@ -40,6 +40,10 @@ struct GufoNpuXrt {
   const char* (*buffer_allocate)(void* program, std::size_t bytes,
                                  unsigned argument, int cacheable,
                                  void** buffer, std::byte** map);
+  /// A buffer over the caller's page-aligned memory, which must outlive it.
+  const char* (*buffer_import)(void* program, std::byte* memory,
+                               std::size_t bytes, unsigned argument,
+                               void** buffer);
   const char* (*buffer_sync)(void* buffer, int to_device, std::size_t bytes,
                              std::size_t offset);
   void (*buffer_close)(void* buffer);

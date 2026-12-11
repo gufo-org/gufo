@@ -7,6 +7,7 @@ target_compile_features(gufo_logging PUBLIC cxx_std_20)
 target_link_libraries(gufo_logging PUBLIC gufo_platform)
 
 add_library(gufo_ext_runtime STATIC runtime.cpp options.cpp host_budget.cpp
+  media_runtime.cpp
   device_probe.cpp text.cpp)
 # Forwarding public headers still use repository-relative includes. Publish
 # only their audited transitive closure, never the repository root.
@@ -45,4 +46,8 @@ target_link_libraries(gufo_ext_runtime PUBLIC gufo_logging)
 if (ENGINE_ENABLE_HIP AND TARGET hip::host)
   target_compile_definitions(gufo_ext_runtime PRIVATE ENGINE_ENABLE_HIP=1)
   target_link_libraries(gufo_ext_runtime PRIVATE hip::host)
+  # The probe reuses `hip_utils.hpp`, which includes hipBLAS. Take only its
+  # headers: linking roc::hipblas would add the library to every consumer.
+  target_include_directories(gufo_ext_runtime SYSTEM PRIVATE
+    $<TARGET_PROPERTY:roc::hipblas,INTERFACE_INCLUDE_DIRECTORIES>)
 endif()

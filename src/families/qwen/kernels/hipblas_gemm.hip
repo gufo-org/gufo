@@ -1,8 +1,10 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <cstddef>
+#include <stdexcept>
+#include <string>
 
-#include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 
 namespace gufo::hip {
 
@@ -45,6 +47,26 @@ void LaunchHipblasGEMMBF16(hipblasHandle_t handle, const void* A_bf16,
                            hipStream_t stream) {
   if (batch_size == 0 || M == 0 || K == 0) {
     return;
+  }
+
+  // Callers reach this after their own hipBLASLt instance declined, which it
+  // does for a null pointer. hipBLAS would hand the same nulls to its kernel,
+  // so the launch is declined here too, and the refusal is terminal: an
+  // unserved projection costs a failed request; a device fault costs the
+  // process.
+  if (A_bf16 == nullptr || d_x_bf16 == nullptr || Y == nullptr) {
+    NoteHipblasGemmRefusal(HipblasGemmRefusal::kNullInput, "hipblas",
+                           batch_size, M, K, -1);
+    const char* which = A_bf16 == nullptr     ? "weight"
+                        : d_x_bf16 == nullptr ? "activation"
+                                              : "output";
+    // A null operand is a rejected request, not a lost device, so this throws
+    // the same failure type the checked HIP and hipBLAS macros throw here.
+    throw std::runtime_error(std::string("LaunchHipblasGEMMBF16: null ") +
+                             which +
+                             " pointer at batch=" + std::to_string(batch_size) +
+                             " m=" + std::to_string(M) +
+                             " k=" + std::to_string(K) + "; Y left unwritten");
   }
 
   if (stream != nullptr) {

@@ -1,11 +1,11 @@
 //! `gufo serve image` (`ImageServeConfig`).
 
 use super::{
-    Command, GufoCliServePair, Outcome, ServedNames, add_served_model_names, pairs, parse_modality,
-    split_name_value, texts,
+    Command, GufoCliServePair, GufoCliUnsigned, Outcome, ServedNames, add_served_model_names,
+    pairs, parse_modality, split_name_value, texts, unsigned,
 };
 use crate::abi::GufoCliBytes;
-use crate::parser::{Kind, Parser};
+use crate::parser::{self, Kind, Parser};
 use crate::provider::Declared;
 
 /// `--lora-default NAME:SCALE`.
@@ -26,6 +26,7 @@ pub struct GufoCliServeImage {
     pub lora_count: usize,
     pub lora_defaults: *const GufoCliServeLoraDefault,
     pub lora_default_count: usize,
+    pub steps_default: GufoCliUnsigned,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -34,6 +35,7 @@ pub(crate) struct Config {
     pub served_model_names: Vec<Vec<u8>>,
     pub loras: Vec<(Vec<u8>, Vec<u8>)>,
     pub lora_defaults: Vec<(Vec<u8>, f32)>,
+    pub steps_default: Option<u64>,
 }
 
 /// The arrays a `GufoCliServeImage` points into.
@@ -64,6 +66,7 @@ impl Config {
             lora_count: loras.len(),
             lora_defaults: defaults.as_ptr(),
             lora_default_count: defaults.len(),
+            steps_default: unsigned(self.steps_default),
         };
         (config, Ffi { _names: names, _loras: loras, _defaults: defaults })
     }
@@ -75,6 +78,7 @@ pub(crate) struct Options {
     names: usize,
     lora: usize,
     lora_default: usize,
+    steps_default: usize,
 }
 
 impl Command for Options {
@@ -109,7 +113,15 @@ name (repeatable)",
             b"Model",
             Kind::Custom,
         );
-        Self { parser, model, names, lora, lora_default }
+        let steps_default = parser.add(
+            b"",
+            b"--steps-default",
+            b"N",
+            b"Denoising steps for requests that omit 'steps' (2-100)",
+            b"Model",
+            Kind::Custom,
+        );
+        Self { parser, model, names, lora, lora_default, steps_default }
     }
     fn parser(&mut self) -> &mut Parser {
         &mut self.parser
@@ -135,6 +147,13 @@ fn lora_default(
     Ok((value[..separator].to_vec(), scale))
 }
 
+/// `--steps-default N`, in the request field's range.
+fn steps_default(value: &[u8]) -> Result<u64, Vec<u8>> {
+    parser::unsigned(value)
+        .filter(|steps| (2..=100).contains(steps))
+        .ok_or_else(|| b"--steps-default must be an integer from 2 to 100".to_vec())
+}
+
 pub(crate) fn parse(
     args: &[&[u8]],
     declared: &[Declared],
@@ -145,8 +164,9 @@ pub(crate) fn parse(
     let mut names = ServedNames::default();
     let mut loras = Vec::new();
     let mut defaults = Vec::new();
-    let (names_index, lora_index, default_index) =
-        (options.names, options.lora, options.lora_default);
+    let mut steps = None;
+    let (names_index, lora_index, default_index, steps_index) =
+        (options.names, options.lora, options.lora_default, options.steps_default);
     let parsed = parse_modality(
         &mut options.parser,
         false,
@@ -161,6 +181,9 @@ pub(crate) fn parse(
                 Ok(())
             } else if index == default_index {
                 defaults.push(lora_default(value, chars)?);
+                Ok(())
+            } else if index == steps_index {
+                steps = Some(steps_default(value)?);
                 Ok(())
             } else {
                 Ok(())
@@ -177,6 +200,7 @@ pub(crate) fn parse(
             served_model_names: names.0,
             loras,
             lora_defaults: defaults,
+            steps_default: steps,
         };
         (server, tokens, config)
     }))

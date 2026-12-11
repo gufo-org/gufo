@@ -439,6 +439,15 @@ void PrefixIndex::Register(Identity identity,
   tree.metadata = reservation.Convert();
   impl_->trees.emplace(std::move(identity), std::move(tree));
 }
+bool PrefixIndex::Unregister(const Identity& identity) {
+  const auto it = impl_->trees.find(identity);
+  // A tree without records keeps no nodes below its root (Trie::Prune).
+  if (it == impl_->trees.end() || !it->second.root->records.empty() ||
+      !it->second.root->children.empty())
+    return false;
+  impl_->trees.erase(it);
+  return true;
+}
 IndexEntryId PrefixIndex::Insert(
     std::shared_ptr<const Checkpoint> checkpoint,
     std::vector<ComponentAvailability> availability, Rows stable) {

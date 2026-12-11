@@ -51,7 +51,8 @@ pub(crate) trait Host {
         prompt: &str,
         on_text: OnText,
     ) -> (Call, usize, usize);
-    fn live_open(&self) -> Result<Handle, String>;
+    /// Opens a live stream; `language` is the session's, possibly empty.
+    fn live_open(&self, language: &str) -> Result<Handle, String>;
     fn live_push(&self, live: Handle, samples: &[f32], on_text: OnText) -> Call;
     fn live_finish(&self, live: Handle, on_text: OnText) -> Call;
     fn live_free(&self, live: Handle);

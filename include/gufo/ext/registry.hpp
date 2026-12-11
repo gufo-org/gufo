@@ -28,6 +28,13 @@ enum class Capability {
   kVideoGeneration,
   kDecision,
   kRerank,
+  /// Experimental: runner types in `gufo/ext/experimental/audio_generation.hpp`
+  /// register through `RegisterAudioGenerationProvider`.
+  kAudioGeneration,
+  /// Experimental: `gufo/ext/experimental/frame_postprocess.hpp`.
+  kFramePostprocess,
+  /// Experimental: `gufo/ext/experimental/object_generation.hpp`.
+  kObjectGeneration,
 };
 struct ExtensionInfo {
   std::string name;

@@ -1118,11 +1118,12 @@ void CheckQ6KHeadWidths() {
   auto* single = Upload(std::vector<float>(count, 0.0F));
   auto* batch = Upload(std::vector<float>(count, 0.0F));
   for (int t = 0; t < tokens; ++t)
-    if (qwen4exp_mmq_q6_K_dense_vec_preq(dw,
-                                         static_cast<const std::uint8_t*>(dq) +
-                                             qwen4exp_mmq_q8_1_bytes(t, cols),
-                                         single + std::size_t{t} * rows, rows,
-                                         1, cols, nullptr))
+    if (qwen4exp_mmq_q6_K_dense_vec_preq(
+            dw,
+            static_cast<const std::uint8_t*>(dq) +
+                qwen4exp_mmq_q8_1_bytes(t, cols),
+            single + static_cast<std::size_t>(t) * rows, rows, 1, cols,
+            nullptr))
       throw std::runtime_error("one-input head launch failed");
   const auto reference = Download(single, count);
   for (int n = 2; n <= tokens; ++n) {
@@ -1130,7 +1131,7 @@ void CheckQ6KHeadWidths() {
       throw std::runtime_error("multi-input head launch failed");
     const auto out = Download(batch, count);
     if (std::memcmp(reference.data(), out.data(),
-                    std::size_t{n} * rows * sizeof(float)) != 0) {
+                    static_cast<std::size_t>(n) * rows * sizeof(float)) != 0) {
       std::size_t i = 0;
       while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
         ++i;
@@ -1554,13 +1555,103 @@ bool CheckQ6KWide() {
   return worst < 2e-3 * scale && worst_mmq < 1e-2 * scale;
 }
 
+/// Qwen4-35B-A3B's Q6_K gate/up view (512 x 2048, top-8) across the paired
+/// vector path (W_b != nullptr, 1..12 tokens) and the fused gated path
+/// (1..8 tokens), checked against separate single-tensor Q6_K vector launches.
+bool CheckQ6KGateUp() {
+  constexpr int experts = 16, ff = 512, hidden = 2048, used = 8;
+  const Experts gate = MakeQ6K(experts, ff, hidden, 0x6C6B2001U);
+  const Experts up = MakeQ6K(experts, ff, hidden, 0x6C6B2002U);
+  auto* dg = Upload(gate.packed);
+  auto* du = Upload(up.packed);
+  bool ok = true;
+  for (const int tokens : {1, 2, 4, 8, 12}) {
+    std::uint32_t state = 0x6C6B3000U + static_cast<std::uint32_t>(tokens);
+    std::vector<float> x(static_cast<std::size_t>(tokens) * hidden);
+    for (float& v : x)
+      v = Uniform(&state, 2.0F);
+    std::vector<std::int32_t> ids(static_cast<std::size_t>(tokens) * used);
+    for (int i = 0; i < tokens * used; ++i)
+      ids[i] = static_cast<std::int32_t>((5 * i + 3) % experts);
+    const std::size_t out_n = static_cast<std::size_t>(tokens) * used * ff;
+    auto* dx = Upload(x);
+    auto* di = Upload(ids);
+    auto* g_sep = Upload(std::vector<float>(out_n, 0.0F));
+    auto* u_sep = Upload(std::vector<float>(out_n, 0.0F));
+    auto* g_pair = Upload(std::vector<float>(out_n, -3.0F));
+    auto* u_pair = Upload(std::vector<float>(out_n, -3.0F));
+    if (qwen4exp_mmq_moe_vec(static_cast<int>(q::WeightType::kQ6_K), dg, dx, di,
+                             g_sep, ff, hidden, tokens, experts, used,
+                             nullptr) != 0 ||
+        qwen4exp_mmq_moe_vec(static_cast<int>(q::WeightType::kQ6_K), du, dx, di,
+                             u_sep, ff, hidden, tokens, experts, used,
+                             nullptr) != 0 ||
+        qwen4exp_mmq_moe_vec(static_cast<int>(q::WeightType::kQ6_K), dg, dx, di,
+                             g_pair, ff, hidden, tokens, experts, used, nullptr,
+                             du, u_pair) != 0)
+      throw std::runtime_error("Q6_K pair vector launch failed");
+    const auto g_ref = Download(g_sep, out_n);
+    const auto u_ref = Download(u_sep, out_n);
+    const bool pair_exact =
+        g_ref == Download(g_pair, out_n) && u_ref == Download(u_pair, out_n);
+    if (!pair_exact)
+      std::cerr << "Q6_K pair tokens=" << tokens
+                << " differs from separate single-tensor launches\n";
+    ok = pair_exact && ok;
+    if (tokens <= 8) {
+      auto* g_gated = Upload(std::vector<float>(out_n, -3.0F));
+      auto* g_preq = Upload(std::vector<float>(out_n, -3.0F));
+      void* xq = nullptr;
+      CheckHip(hipMalloc(&xq, qwen4exp_mmq_q8_1_bytes(tokens, hidden)),
+               "Q6_K gated input allocation");
+      if (qwen4exp_mmq_quantize_q8_1(dx, xq, tokens, hidden, nullptr) != 0 ||
+          qwen4exp_mmq_moe_gated_vec(static_cast<int>(q::WeightType::kQ6_K), dg,
+                                     du, dx, di, g_gated, ff, hidden, tokens,
+                                     experts, used, nullptr) != 0 ||
+          qwen4exp_mmq_moe_gated_vec_preq(
+              static_cast<int>(q::WeightType::kQ6_K), dg, du, xq, di, g_preq,
+              ff, hidden, tokens, experts, used, nullptr) != 0)
+        throw std::runtime_error("Q6_K gated vector launch failed");
+      const auto gated = Download(g_gated, out_n);
+      const auto preq = Download(g_preq, out_n);
+      const bool preq_exact = gated == preq;
+      double worst = 0.0, scale = 0.0;
+      for (std::size_t i = 0; i < out_n; ++i) {
+        const float g = std::isfinite(g_ref[i]) ? g_ref[i] : 0.0F;
+        const float u = std::isfinite(u_ref[i]) ? u_ref[i] : 0.0F;
+        const double ref = (static_cast<double>(g) /
+                            (1.0 + std::exp(-static_cast<double>(g)))) *
+                           static_cast<double>(u);
+        worst = std::max(worst, std::abs(ref - static_cast<double>(gated[i])));
+        scale = std::max(scale, std::abs(ref));
+      }
+      if (!preq_exact || worst >= 1e-4 * std::max(scale, 1.0))
+        std::cerr << "Q6_K gated tokens=" << tokens
+                  << " preq=" << (preq_exact ? "exact" : "differs")
+                  << " worst=" << worst << " scale=" << scale << '\n';
+      ok = preq_exact && worst < 1e-4 * std::max(scale, 1.0) && ok;
+      for (void* p :
+           {static_cast<void*>(g_gated), static_cast<void*>(g_preq), xq})
+        (void)hipFree(p);
+    }
+    for (void* p : {static_cast<void*>(dx), static_cast<void*>(di),
+                    static_cast<void*>(g_sep), static_cast<void*>(u_sep),
+                    static_cast<void*>(g_pair), static_cast<void*>(u_pair)})
+      (void)hipFree(p);
+  }
+  (void)hipFree(dg);
+  (void)hipFree(du);
+  return ok;
+}
+
 /// One token's gate/up launch that also quantizes the down input
 /// (qwen4exp_mmq_moe_gated_down_vec) against the separate gate/up and down
 /// launches, bit for bit, at Qwen4-35B-A3B's shapes for every down format.
 bool CheckFusedDownInput() {
   constexpr int experts = 32, used = 8, ff = 512, hidden = 2048;
   bool ok = true;
-  for (const auto gate_type : {q::WeightType::kQ4_K, q::WeightType::kQ5_K}) {
+  for (const auto gate_type :
+       {q::WeightType::kQ4_K, q::WeightType::kQ5_K, q::WeightType::kQ6_K}) {
     for (const auto down_type :
          {q::WeightType::kQ5_K, q::WeightType::kQ6_K, q::WeightType::kQ8_0}) {
       const auto gate = MakePacked(gate_type, experts, ff, hidden, 0x6A7E);
@@ -1656,6 +1747,8 @@ int main() {
           "Q6_K routed F16 rows drifted from the reference");
     if (!CheckQ6KVector())
       throw std::runtime_error("Q6_K vector rows drifted from the reference");
+    if (!CheckQ6KGateUp())
+      throw std::runtime_error("Q6_K gate/up vector routes failed");
     if (!CheckFusedDownInput())
       throw std::runtime_error(
           "fused down input differs from separate launches");

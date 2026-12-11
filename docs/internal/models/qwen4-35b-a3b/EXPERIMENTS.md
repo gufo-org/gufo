@@ -1,9 +1,12 @@
 # Qwen4 35B-A3B experiments
 
-As of December 8, 2026.
+As of December 9, 2026.
 
 | Change | Outcome |
 | --- | --- |
+| DFlash2 sampled prior measured at the default sampling (temperature 1, top-k 20, top-p 0.95), December 9 | **Retained**: the former prior, measured at temperature 0.7 and top-p 0.8, said 0.34 where 0.50–0.72 of drafts are kept and 0.79 in the last bin (91% kept), so sampled widths stayed too short. 12 evaluation prompts × 3 seeds × 768 tokens, alternating builds: C1 decode 101.3 → 109.3 tok/s (+7.9%, 32 of 36 requests faster), C4 173.7 → 174.5 tok/s. Greedy is unchanged: only sampled widths read this prior. |
+| DFlash2 sampled proposals at half the request's temperature | Rejected: exact, and +6.8% on Qwen4, but only because sharper proposals hid the miscalibrated prior; Flash-Next −4.0%. With the prior fixed, it brings nothing. Identical-row replay: +1.0% expected tokens per cycle. |
+| Loom's Gumbel-coupled MTP proposals (loom-skills#2220) | Rejected: Gufo verifies sampled drafts by rejection sampling, already the maximal coupling. Identical-row replay of 2,342 MTP cycles: −0.6% to −1.3% tokens per cycle at alpha 0.4–1.2; tempering or retruncating the MTP proposal ±0.1%; two drafts at the first position +2.0% for one more verify row. |
 | WMMA causal attention for 16 heads (packed sparse rows: 4 queries × 8 heads) | pp2048 +10%, +18% at d8192 |
 | Fused attention, SSM+conv, HC down and HC mix prefill GEMMs at Qwen4 widths | pp +7% |
 | Q5_K in the 128-row routed down kernel (layers 0–15 left MMQ) | pp +15%; KL to F32 0.0348 → 0.0289 |
@@ -74,3 +77,5 @@ reports):
 | Built-in BF16 MTP block (routed experts re-encoded as Q8_0) | MTP tg 46.0; 58 of 96 drafts kept |
 | HC up as F16 rows instead of main's Q8_0 re-encoding (#1631), on `main` `b06368af` | Rejected: tg 34.6 -> 32.0, pp2048 2803 -> 2766, MTP tg 42.7 -> 45.6; mean KL against the F32 oracle over 64 rows of a 581-token prompt 0.0435 -> 0.0380 |
 | Q8 MTP cost audit (`--cost-audit 1`) | C1 widths 1–8: 34.1, 41.1, 47.5, 54.4, 61.6, 69.5, 71.3, 87.6 ms; same ratios as the shared table, so Q8 keeps it |
+| Cooperative 4 KB LDS wave-per-token F16 `SmallGemm` (`m >= 512`, `k % 2048 == 0`, `n = 1..8`, plus `n = 1` `SmallGemmPair`, superseding the 16-step `n = 1` path) | **Retained**: Windows `gfx1151` `UD-Q8_K_XL` AR `32.04 -> 37.86 tok/s` (+18.2%), DFlash2 `65.53 -> 77.22 tok/s` (+17.8%), `44–55` VGPRs / 16 waves/SIMD (`0` spills), bit-identical to `SmallGemmRow<kWhole=true>` across `n = 1..8` |
+| Cooperative F16 `SmallGemm` 512-element chunk extension for `k = 2560` (Flash-Next `16384×2560`) | Rejected: `0.97×–1.04×` (regressed at `n = 2, 4, 7` due to 9 barriers/row and 64/256 loader utilization); dispatch restricted to `k % 2048 == 0` |

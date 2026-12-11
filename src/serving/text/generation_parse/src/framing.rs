@@ -15,23 +15,13 @@ fn last_unquoted_tag(
     tags: &[Vec<u8>],
     quotes: &QuoteTracker,
 ) -> usize {
-    if stop <= floor {
-        return NPOS;
-    }
     // Search only what the caller can use: a tag starting before `floor` is
     // discarded there.
-    let window = &full[floor..stop];
-    let mut last = NPOS;
-    for tag in tags {
-        let found = rfind(window, tag);
-        if found != NPOS && (last == NPOS || found > last) {
-            last = found;
-        }
-    }
-    if last == NPOS || quotes.quoted_at(floor + last) {
+    let last = last_unquoted_tag_text(full, stop, floor, tags);
+    if last == NPOS || quotes.quoted_at(last) {
         return NPOS;
     }
-    floor + last
+    last
 }
 
 fn declared(tag: &[u8], envelope: &Envelope, tools: &[Tool]) -> bool {
@@ -145,9 +135,97 @@ pub fn content_before<'a>(
     slice
 }
 
+/// The last envelope head a stream has found so far, by text alone, and how
+/// far it searched: each later call searches only the bytes after that, so
+/// a held envelope's rest is searched once, not again for every piece.
+#[derive(Debug, Clone, Copy)]
+pub struct HeadScan {
+    last: usize,
+    searched: usize,
+    /// Bytes searched, for the tests.
+    #[cfg(test)]
+    bytes: usize,
+}
+
+impl Default for HeadScan {
+    fn default() -> Self {
+        Self {
+            last: NPOS,
+            searched: 0,
+            #[cfg(test)]
+            bytes: 0,
+        }
+    }
+}
+
+impl HeadScan {
+    #[cfg(test)]
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    /// This scan, to continue for a search that stops at `end`, when the
+    /// last head it found ends there or earlier. Every head before it was
+    /// searched already. Otherwise None: a search must start again.
+    pub fn until(&self, full: &[u8], end: usize, heads: &[Vec<u8>]) -> Option<Self> {
+        let fits = self.last == NPOS
+            || heads
+                .iter()
+                .any(|head| self.last + head.len() <= end && full[self.last..].starts_with(head));
+        fits.then_some(*self)
+    }
+
+    /// `last_unquoted_tag(full, end, floor, heads, quotes)`. `end` and
+    /// `floor` never fall between calls, and the bytes before `end` never
+    /// change.
+    fn last_unquoted(
+        &mut self,
+        full: &[u8],
+        end: usize,
+        floor: usize,
+        heads: &[Vec<u8>],
+        quotes: &QuoteTracker,
+    ) -> usize {
+        let from = floor.max(self.searched).min(end);
+        #[cfg(test)]
+        {
+            self.bytes += end - from;
+        }
+        let found = last_unquoted_tag_text(full, end, from, heads);
+        if found != NPOS {
+            self.last = found;
+        }
+        // A head that starts this close to `end` may not have arrived whole.
+        let longest = heads.iter().map(Vec::len).max().unwrap_or(1);
+        self.searched = self.searched.max((end + 1).saturating_sub(longest));
+        if self.last == NPOS || self.last < floor || quotes.quoted_at(self.last) {
+            return NPOS;
+        }
+        self.last
+    }
+}
+
+/// The last of `tags` in `full[floor, stop)`, quoted or not, or NPOS.
+fn last_unquoted_tag_text(full: &[u8], stop: usize, floor: usize, tags: &[Vec<u8>]) -> usize {
+    if stop <= floor {
+        return NPOS;
+    }
+    let window = &full[floor..stop];
+    let mut last = NPOS;
+    for tag in tags {
+        let found = rfind(window, tag);
+        if found != NPOS && (last == NPOS || found > last) {
+            last = found;
+        }
+    }
+    if last == NPOS { NPOS } else { floor + last }
+}
+
 /// Hold only a possible client envelope. A declared-tool head must stay
 /// pending until final parsing decides whether it is quoted documentation or
-/// framing.
+/// framing. `scan` remembers what earlier calls searched: pass the same one
+/// while `end` and `floor` only grow, or a new one.
+#[allow(clippy::too_many_arguments)]
 pub fn hold(
     full: &[u8],
     end: usize,
@@ -156,6 +234,7 @@ pub fn hold(
     envelope: &Envelope,
     quotes: &QuoteTracker,
     tools: &[Tool],
+    scan: &mut HeadScan,
 ) -> usize {
     if closers.is_empty() {
         return 0;
@@ -164,15 +243,19 @@ pub fn hold(
     if end > 0 {
         // Hold only a suffix that can still become admitted framing. A bare
         // comparison such as "3 < 5" is already prose once the space arrives.
-        let open = find_last_byte(full, b'<', end - 1);
-        if open != NPOS && open >= floor && !quotes.quoted_at(open) {
-            let suffix = &full[open..end];
+        // A suffix longer than every head can match none: look no further
+        // back than that.
+        let longest = envelope.heads.iter().map(Vec::len).max().unwrap_or(0);
+        let lowest = floor.max(end.saturating_sub(longest));
+        let open = if lowest < end { find_last_byte(&full[lowest..end], b'<', NPOS) } else { NPOS };
+        if open != NPOS && !quotes.quoted_at(lowest + open) {
+            let suffix = &full[lowest + open..end];
             if envelope.heads.iter().any(|head| head.starts_with(suffix)) {
                 held = suffix.len();
             }
         }
     }
-    let opening = last_unquoted_tag(full, end, floor, &envelope.heads, quotes);
+    let opening = scan.last_unquoted(full, end, floor, &envelope.heads, quotes);
     if opening != NPOS {
         let tag_end = find_byte(full, b'>', opening);
         if tag_end == NPOS || tag_end >= end || declared(&full[opening..tag_end], envelope, tools) {

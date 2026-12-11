@@ -32,9 +32,9 @@ struct AsrServiceOptions {
   /// listings and responses (#957).
   std::vector<std::string> model_aliases;
   Runner runner;
-  /// Optional realtime streams of models that support them; rate is the
-  /// input sample rate.
-  std::function<std::unique_ptr<LiveTranscription>(std::uint32_t, std::string*)>
+  /// Optional realtime streams of models that support them.
+  std::function<std::unique_ptr<LiveTranscription>(
+      const ext::LiveTranscriptionOptions&, std::string*)>
       live;
   std::function<std::unique_ptr<VoiceConversation>(std::uint32_t, std::string*)>
       voice;
@@ -69,7 +69,7 @@ public:
   /// Live transcription while audio arrives, when the model supports it.
   [[nodiscard]] bool supports_live() const noexcept;
   [[nodiscard]] std::unique_ptr<LiveTranscription> CreateLiveTranscription(
-      std::uint32_t rate, std::string* error);
+      const ext::LiveTranscriptionOptions& options, std::string* error);
   /// Spoken conversations, when the model hears and speaks.
   [[nodiscard]] bool supports_voice() const noexcept;
   [[nodiscard]] std::unique_ptr<VoiceConversation> CreateVoiceConversation(
