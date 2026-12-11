@@ -180,7 +180,10 @@ std::uint32_t RetentionPolicy::Priority(
   // retry copy. Unrelated cold retries must not evict it immediately merely
   // because its earlier stable prefix is also retained. Advancing the same
   // history above still permits replacement; reuse protection ages by bytes.
-  if (e.purpose == RetentionPurpose::kRetry && e.reused &&
+  // A warm turn marks its new copy reused too, but only a restore (Touch)
+  // sets frontier_used: an unrestored copy still yields to its stable
+  // boundary, which the conversation's next turn resumes from (#1932).
+  if (e.purpose == RetentionPurpose::kRetry && e.reused && e.frontier_used &&
       admitted_bytes_ - e.reused_bytes < ledger_.Limits().ram_bytes)
     return 3;
   for (std::size_t i = 0; i < limit_; ++i) {
@@ -235,7 +238,7 @@ void RetentionPolicy::Relate(std::size_t added) {
           !records_[j].below[added])
         records_[parent].forked = true;
 }
-std::array<std::uint64_t, 5> RetentionPolicy::PressureOrder(
+std::array<std::uint64_t, 6> RetentionPolicy::PressureOrder(
     std::size_t i, const RetentionRequest& r, std::uint32_t priority) const {
   const auto& e = records_[i];
   if (!priority)
@@ -244,18 +247,10 @@ std::array<std::uint64_t, 5> RetentionPolicy::PressureOrder(
                     !e.frontier_used
                 ? 0U
                 : 1U,
-            e.last_used, 0, 0};
-  std::size_t rows = 0, state = 0;
-  for (const auto& c : e.checkpoint->Components())
-    if (c.descriptor.kind == ComponentKind::kPrivateState)
-      state += c.descriptor.state_bytes;
-    else if (c.descriptor.kind == ComponentKind::kWindowRows)
-      // A window is a fixed cost per checkpoint, like private state.
-      state += (c.position.valid_rows -
-                FirstChunkRow(c.descriptor, c.position.valid_rows)) *
-               c.descriptor.row_bytes;
-    else
-      rows += c.position.valid_rows * c.descriptor.row_bytes;
+            e.last_used,
+            0,
+            0,
+            0};
   const auto turnover = ledger_.Limits().ram_bytes;
   const auto fresh = [&](const Record& x) {
     return x.reused && admitted_bytes_ - x.reused_bytes < turnover;
@@ -266,31 +261,57 @@ std::array<std::uint64_t, 5> RetentionPolicy::PressureOrder(
   // A shared system/tools prefix of the incoming prompt is also not cheap:
   // removing it to admit the new conversation leaves the next one with no
   // checkpoint at the prefix they share (tool-agent peers).
-  const bool shared_prefix = e.checkpoint->Compatibility() == r.compatibility &&
-                             e.checkpoint->Input() == r.input &&
-                             e.checkpoint->Boundary() < r.tokens.size() &&
-                             Prefix(e.checkpoint->Tokens(), r.tokens);
+  const auto small = [&](const Record& x) {
+    std::size_t rows = 0, state = 0;
+    for (const auto& c : x.checkpoint->Components())
+      if (c.descriptor.kind == ComponentKind::kPrivateState)
+        state += c.descriptor.state_bytes;
+      else if (c.descriptor.kind == ComponentKind::kWindowRows)
+        // A window is a fixed cost per checkpoint, like private state.
+        state += (c.position.valid_rows -
+                  FirstChunkRow(c.descriptor, c.position.valid_rows)) *
+                 c.descriptor.row_bytes;
+      else
+        rows += c.position.valid_rows * c.descriptor.row_bytes;
+    return rows * 8 < state;
+  };
+  // Compares tokens: callers test it last.
+  const auto shared_prefix = [&](const Record& x) {
+    return x.checkpoint->Compatibility() == r.compatibility &&
+           x.checkpoint->Input() == r.input &&
+           x.checkpoint->Boundary() < r.tokens.size() &&
+           Prefix(x.checkpoint->Tokens(), r.tokens);
+  };
   // A new short conversation keeps its recency for a sixteenth of the budget:
   // otherwise the next unrelated request evicts it ahead of stale ones, and
   // its follow-up misses. Older ones still give way before deep idle ones.
   const auto young = [&](const Record& x) {
     return admitted_bytes_ - x.used_bytes < turnover / kCheapGrace;
   };
-  const bool cheap = rows * 8 < state && !shared_prefix;
-  if (cheap && !fresh(e)) {
-    bool recent = young(e);
+  const auto recency_of = [&](const Record& x) {
+    auto recency = x.last_used;
+    for (std::size_t j = 0; j < limit_; ++j)
+      if (x.below[j])
+        recency = std::max(recency, records_[j].last_used);
+    return recency;
+  };
+  // Whether a cheap, unreused checkpoint is still within its grace window.
+  const auto graced = [&](const Record& x) {
+    bool recent = young(x);
     for (std::size_t j = 0; j < limit_ && !recent; ++j)
-      recent = e.below[j] && young(records_[j]);
-    if (!recent)
-      return {1, 0, e.last_used, 0, 0};
-  }
-  bool rooted = false, reused = fresh(e);
-  auto recency = e.last_used;
+      recent = x.below[j] && young(records_[j]);
+    return recent;
+  };
+  const bool is_cheap = small(e) && !shared_prefix(e);
+  if (is_cheap && !fresh(e) && !graced(e))
+    return {1, 0, e.last_used, 0, 0, 0};
+  bool rooted = false, reused = fresh(e), ever_reused = e.turn_reused;
+  const auto recency = recency_of(e);
   const bool covered = e.below.any();
   for (std::size_t j = 0; j < limit_; ++j) {
     if (e.below[j]) {
-      recency = std::max(recency, records_[j].last_used);
       reused |= fresh(records_[j]);
+      ever_reused |= records_[j].turn_reused;
     }
     rooted |= records_[j].below[i];
   }
@@ -303,7 +324,7 @@ std::array<std::uint64_t, 5> RetentionPolicy::PressureOrder(
   const auto depth =
       std::numeric_limits<std::uint64_t>::max() - e.checkpoint->Boundary();
   const std::uint64_t durable = index_.IsDurable(e.entry) ? 0 : 1;
-  if (reused && !cheap) {
+  if (reused && !is_cheap) {
     // Count turns, not captures: prompt, stable and generated checkpoints of
     // one request must not age its predecessor several times. Retain the two
     // newest covered turns ahead of older covered history under pressure.
@@ -317,13 +338,26 @@ std::array<std::uint64_t, 5> RetentionPolicy::PressureOrder(
         continue;
       turns[count++] = peer.turn;
     }
-    return {3, durable,
-            fork      ? 3U
-            : covered ? (count < 3 ? 1U : 0U)
-                      : 2U,
-            recency, depth};
+    return {3,       durable, fork ? 3U : covered ? (count < 3 ? 1U : 0U) : 2U,
+            recency, depth,   0};
   }
-  return {2, durable, recency, shared ? 2U : covered ? 0U : 1U, depth};
+  // The grace protects a short checkpoint against other short checkpoints
+  // and deep conversations no turn continued from cache, never against a
+  // deep one a turn did: its next turn would prefill the whole history again
+  // (#1932). A restore alone (Touch), such as of a shared system prompt that
+  // another conversation starts from, does not count. Such a conversation keeps
+  // at least the recency of the newest graced short checkpoint, and outlives it
+  // on equal recency. Its own recency still orders it against other lifted
+  // ones, so they leave least recently used first, not deepest first.
+  auto order = 2 * recency;
+  if (!is_cheap && ever_reused)
+    for (std::size_t j = 0; j < limit_; ++j) {
+      const auto& peer = records_[j];
+      if (j != i && peer.checkpoint && small(peer) && !fresh(peer) &&
+          graced(peer) && !shared_prefix(peer))
+        order = std::max(order, 2 * recency_of(peer) + 1);
+    }
+  return {2, durable, order, recency, shared ? 2U : covered ? 0U : 1U, depth};
 }
 std::size_t RetentionPolicy::UniqueBytes(std::size_t i) const {
   const auto components = records_[i].checkpoint->Components();
@@ -571,7 +605,7 @@ std::size_t RetentionPolicy::Victim(const RetentionRequest& r,
     return clock_ - recency >= limit_;
   };
   std::size_t target = limit_;
-  std::array<std::uint64_t, 5> order{};
+  std::array<std::uint64_t, 6> order{};
   // Byte pressure may select a last copy while covered records remain. The
   // redundant source still advances only when every candidate is a last copy.
   std::uint32_t lowest = 3;
@@ -740,10 +774,11 @@ bool RetentionPolicy::Admit(const RetentionRequest& r, const Capture& capture) {
     return refuse(RetentionReason::kRecordCapacity);
   // An exact replacement keeps its conversation's reuse.
   std::optional<std::uint64_t> reused_at;
-  bool frontier_used = false;
+  bool frontier_used = false, turn_reused = false;
   if (exact != limit_) {
     reused_at = records_[exact].ReusedAt();
     frontier_used = records_[exact].frontier_used;
+    turn_reused = records_[exact].turn_reused;
   }
   while (true) {
     if (r.stop.stop_requested())
@@ -769,6 +804,7 @@ bool RetentionPolicy::Admit(const RetentionRequest& r, const Capture& capture) {
       if (exact != limit_ && records_[exact].checkpoint) {
         reused_at = records_[exact].ReusedAt();
         frontier_used = records_[exact].frontier_used;
+        turn_reused = records_[exact].turn_reused;
         Erase(exact, RetentionReason::kExactReplacement, Priority(exact, &r));
       } else if (size_ == limit_) {
         const auto victim = Victim(r, true);
@@ -790,7 +826,11 @@ bool RetentionPolicy::Admit(const RetentionRequest& r, const Capture& capture) {
       e = {std::move(checkpoint), entry, purpose, r.stable, ++clock_};
       e.turn = r.turn ? r.turn : clock_;
       e.persistable = r.persistable;
-      e.frontier_used = frontier_used;
+      // A checkpoint at the frontier this turn restored was used by that
+      // restore, also when it came from disk, which no RAM Touch records.
+      e.frontier_used =
+          frontier_used || (r.reused && r.reused_tokens == r.tokens.size());
+      e.turn_reused = turn_reused || r.reused;
       ++size_;
       // Keep each event's exact total without recounting every retained
       // checkpoint after each individual eviction or insertion.

@@ -135,9 +135,10 @@ struct RetentionRequest {
 // pressure removes, in order: unused generated copies; retry copies; cheap
 // checkpoints, whose private state exceeds eight times the rows they restore,
 // once a sixteenth of the RAM budget was admitted after their conversation's
-// last use (a newer one keeps its recency); conversations not reused
-// within one RAM-budget turnover, least recently used first; then reused
-// ones. A conversation's recency includes its retained descendants. An
+// last use (a newer one keeps its recency, except against a deep
+// conversation a turn continued from cache, which outlives it); conversations
+// not reused within one RAM-budget turnover, least recently used first; then
+// reused ones. A conversation's recency includes its retained descendants. An
 // unreused conversation gives up covered near-duplicates, then its leaf,
 // then its shallowest history boundary, which other prompts may share. A
 // reused conversation gives up covered records, then leaves. In both, a
@@ -189,7 +190,10 @@ private:
     std::uint64_t persistable : 1 {true};
     std::uint64_t frontier_used : 1 {false};
     std::uint64_t reused : 1 {false};
-    std::uint64_t turn : 60 {};
+    // Admitted by a turn that reused a cached prefix. Unlike `reused`, a
+    // restore of this record by another request (Touch) does not set it.
+    std::uint64_t turn_reused : 1 {false};
+    std::uint64_t turn : 59 {};
     [[nodiscard]] std::optional<std::uint64_t> ReusedAt() const {
       return reused ? std::optional(reused_bytes) : std::nullopt;
     }
@@ -205,7 +209,7 @@ private:
   std::uint32_t Priority(std::size_t, const RetentionRequest* = nullptr) const;
   bool Related(std::size_t, std::size_t) const;
   void Relate(std::size_t);
-  std::array<std::uint64_t, 5> PressureOrder(std::size_t,
+  std::array<std::uint64_t, 6> PressureOrder(std::size_t,
                                              const RetentionRequest&,
                                              std::uint32_t priority) const;
   std::size_t UniqueBytes(std::size_t) const;
