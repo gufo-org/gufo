@@ -41,6 +41,20 @@ bool HasEmbeddingArchitecture(const json::Value* arch) {
   return false;
 }
 
+bool HasWeights(const fs::path& root) {
+  if (fs::exists(root / "model.safetensors"))
+    return true;
+  std::error_code ec;
+  fs::directory_iterator it(root, ec);
+  if (ec)
+    return false;
+  for (const auto& e : it) {
+    if (e.is_regular_file() && e.path().extension() == ".gguf")
+      return true;
+  }
+  return false;
+}
+
 bool LooksLikeEmbedding(const fs::path& root, const json::Value* arch) {
   std::string t;
   // The sentence-transformers pooling config is the strongest marker: the
@@ -96,7 +110,9 @@ bool ProbeQwen3Embedding(std::string_view model_root) {
     // the embedding markers below still decide the claim.
     if (!is_qwen3 && !HasEmbeddingArchitecture(arch))
       return false;
-    if (!fs::exists(root / "model.safetensors"))
+    // BF16 safetensors is the default; the official Q8_0/F16 GGUF artifact
+    // is the opt-in quantized path. Either one counts as weights.
+    if (!HasWeights(root))
       return false;
     // The reranker shares the backbone shape; its chat template must not
     // claim an embedding directory and vice versa.
@@ -117,11 +133,14 @@ bool ResolveQwen3Embedding(std::string_view model_root,
       *error = m;
     return false;
   };
-  for (const char* f : {"config.json", "model.safetensors", "tokenizer.json"}) {
+  for (const char* f : {"config.json", "tokenizer.json"}) {
     if (!fs::exists(root / f))
       return fail(std::string("missing ") + f + " in " +
                   std::string(model_root));
   }
+  if (!HasWeights(root))
+    return fail("missing model.safetensors (or one .gguf file) in " +
+                std::string(model_root));
   ModelConfig cfg;
   std::string err;
   if (!ReadModelConfig(std::string(model_root), &cfg, &err))

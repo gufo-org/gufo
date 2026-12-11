@@ -43,6 +43,12 @@ gufo_extension_target(
 )
 
 gufo_extension_target(
+  NAME qwen3_embedding_q8_test
+  SOURCES tests/q8_test.cpp
+  LINK_LIBRARIES gufo_qwen3_embedding gufo::qwen_family
+)
+
+gufo_extension_target(
   NAME qwen3_embedding_embedding_golden_test
   SOURCES tests/embedding_golden_test.cpp
   LINK_LIBRARIES gufo_qwen3_embedding_hip gufo::qwen_family
@@ -56,6 +62,10 @@ endif()
 if(TARGET qwen3_embedding_probe_test)
   add_test(NAME qwen3_embedding.probe COMMAND qwen3_embedding_probe_test)
   set_tests_properties(qwen3_embedding.probe PROPERTIES LABELS qwen3-embedding)
+endif()
+if(TARGET qwen3_embedding_q8_test)
+  add_test(NAME qwen3_embedding.q8 COMMAND qwen3_embedding_q8_test)
+  set_tests_properties(qwen3_embedding.q8 PROPERTIES LABELS "cpu;qwen3-embedding")
 endif()
 if(TARGET qwen3_embedding_embedding_golden_test)
   add_test(NAME qwen3_embedding.embedding_golden COMMAND qwen3_embedding_embedding_golden_test)

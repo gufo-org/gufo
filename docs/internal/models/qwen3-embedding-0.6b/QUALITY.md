@@ -38,6 +38,36 @@ the HIP engine. Reference versions: torch `2.15.0+cu132`, transformers
 platform `Linux-6.18.66-x86_64-with-glibc2.44`. Model
 `Qwen/Qwen3-Embedding-0.6B`, revision `97b0c614`, dtype float32, device cpu.
 
+## Q8-quantized weights
+
+The quantized checkpoint is the official GGUF artifact
+(`Qwen/Qwen3-Embedding-0.6B-GGUF`, file `Qwen3-Embedding-0.6B-Q8_0.gguf`,
+639,150,592 bytes), installed as `qwen3-embedding-0.6b-q8_0` with the shared
+tokenizer and config files from the pinned BF16 repository. It does not claim
+BF16 parity and is not held to the 0.9999 gate above. There is no bespoke
+packed container and no converter: Q8_0 loads only from the official GGUF
+file, BF16 only from the official `model.safetensors`. Ported from the
+sibling extension validation on real AMD hardware; this machine has no
+accelerator, so on-device Q8 serving, memory and throughput were not
+measured here and are not claimed.
+
+CPU quantization effect, dequantizing from the GGUF file bytes (block_q8_0
+d*q with the fp16 scale, F32 norms as stored) and running the same four
+fixture sequences (ids plus pooling EOS, last-token L2-normalized) against
+the committed float32 goldens:
+
+| scope | query-0 | query-1 | doc-0 | doc-1 | worst |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| official Q8_0.gguf (linears plus embedding Q8_0, norms F32) | 0.99966427 | 0.99960537 | 0.99962654 | 0.99956323 | 0.99956323 |
+
+The derived gate for the quantized path is per-vector cosine at or above
+0.9995: below the measured worst 0.99956323 with margin. The BF16 gate stays
+exactly 0.9999; a Q8 run must never be reported against it. The official f16
+GGUF artifact on the same CPU rig measures 1.00000000 on all four cases (raw
+worst 0.9999999999). The loader also accepts an all-F16 GGUF file through
+the same unanimous-precision check, but no separate f16 profile is shipped:
+the served precisions are BF16 (the default) and Q8_0 (opt-in).
+
 ## Reference-server comparison
 
 Same four instructed inputs through a llama.cpp Q8_0 GGUF deployment of the

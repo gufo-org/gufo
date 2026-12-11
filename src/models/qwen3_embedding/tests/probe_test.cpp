@@ -50,6 +50,15 @@ fs::path Make(const fs::path& base, const std::string& name,
   return d;
 }
 
+// Same layout as Make but with the official-style GGUF artifact instead of
+// model.safetensors.
+fs::path MakeGguf(const fs::path& base, const std::string& name,
+                  const std::string& config, bool pooling) {
+  const fs::path d = Make(base, name, config, false, pooling);
+  Write(d / "Qwen3-Embedding-0.6B-Q8_0.gguf", "x");
+  return d;
+}
+
 }  // namespace
 
 int main() {
@@ -77,7 +86,15 @@ int main() {
          "the name uses");
   Expect(!ProbeQwen3Embedding(
              Make(base, "no-weights", kConfig, false, true).string()),
-         "missing model.safetensors is not claimed");
+         "missing weights are not claimed");
+  const auto gguf = MakeGguf(base, "model-q8", kConfig, true);
+  Expect(ProbeQwen3Embedding(gguf.string()),
+         "the GGUF artifact with pooling markers is claimed");
+  Expect(ResolveQwen3Embedding(gguf.string(), &prompts, &err),
+         "GGUF artifacts resolve with the shared tokenizer");
+  Expect(!ProbeQwen3Embedding(
+             MakeGguf(base, "plain-qwen3-gguf", kConfig, false).string()),
+         "a GGUF directory without pooling markers is not claimed");
   std::string other = kConfig;
   other.replace(other.find("Qwen3ForCausalLM"), 16, "LlamaForCausalLM");
   Expect(!ProbeQwen3Embedding(Make(base, "llama", other, true, true).string()),

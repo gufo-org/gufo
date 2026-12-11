@@ -8,7 +8,21 @@ Qwen3-Embedding-0.6B turns text into 1,024-dimensional vectors for search, clust
 gufo model install qwen3-embedding-0.6b
 ```
 
-Only the official BF16 safetensors checkpoint (`Qwen/Qwen3-Embedding-0.6B`) is supported, not GGUF or quantized files.
+The official BF16 safetensors checkpoint (`Qwen/Qwen3-Embedding-0.6B`) is the
+default and behaves exactly as before. The official Q8_0 GGUF artifact
+(`Qwen/Qwen3-Embedding-0.6B-GGUF`, file `Qwen3-Embedding-0.6B-Q8_0.gguf`) is
+the opt-in quantized path:
+
+```sh
+gufo model install qwen3-embedding-0.6b-q8_0
+```
+
+The engine detects each linear tensor's GGML type, keeps Q8_0 weights packed
+on the device at row pitch `(cols/32)*34`, and decodes the fp16 block scale
+in-kernel. Norms arrive as F32 and convert to BF16 at load. A mixed or
+unknown precision set is a hard error, never a silent conversion. Q8 vectors
+are close to, but not at, BF16 parity: see the quality report for the
+measured 0.9995 gate.
 
 ## Run
 
