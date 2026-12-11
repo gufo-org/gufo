@@ -4,6 +4,7 @@
 #include <atomic>
 #include <cstdint>
 #include <gufo/ext/text.hpp>
+#include <list>
 #include <memory>
 #include <mutex>
 #include <span>
@@ -63,31 +64,36 @@ private:
   std::shared_ptr<T> owner_;
 };
 
-// Draft feedback that adapted requests learn, kept for one adapter selection
-// (DeviceLoraPlan::identity) at a time: another selection starts afresh. A
-// cycle that holds the returned object keeps writing to its own selection's
-// copy after another selection takes over. For is not synchronized: callers
-// serialize it as they do the stock feedback.
+// Keep draft feedback for the four most recently used adapter selections.
+// A cycle keeps its own feedback alive even after eviction. Callers serialize
+// For as they do the stock feedback.
 template<typename T>
 class SelectionFeedback {
 public:
   template<typename... Args>
-  explicit SelectionFeedback(const Args&... args)
-      : fresh_(args...), value_(std::make_shared<T>(fresh_)) {}
+  explicit SelectionFeedback(const Args&... args) : fresh_(args...) {}
 
   std::shared_ptr<T> For(std::span<const std::uint8_t> selection) {
-    if (!std::ranges::equal(selection_, selection)) {
-      std::vector<std::uint8_t> next(selection.begin(), selection.end());
-      value_ = std::make_shared<T>(fresh_);
-      selection_.swap(next);
+    for (auto it = recent_.begin(); it != recent_.end(); ++it) {
+      if (std::ranges::equal(it->selection, selection)) {
+        recent_.splice(recent_.begin(), recent_, it);
+        return it->value;
+      }
     }
-    return value_;
+    recent_.push_front(
+        {{selection.begin(), selection.end()}, std::make_shared<T>(fresh_)});
+    if (recent_.size() > 4)
+      recent_.pop_back();
+    return recent_.front().value;
   }
 
 private:
+  struct Entry {
+    std::vector<std::uint8_t> selection;
+    std::shared_ptr<T> value;
+  };
   T fresh_;
-  std::shared_ptr<T> value_;
-  std::vector<std::uint8_t> selection_;
+  std::list<Entry> recent_;
 };
 
 }  // namespace gufo::hip

@@ -59,6 +59,16 @@ void CheckSelectionFeedback() {
   held->push_back(3);
   assert(*shared.For(b) == (std::vector{7, 7, 2}));
   assert(*shared.For(b) == *own.For(b));
+  assert(shared.For(a) == held);
+  assert(*held == (std::vector{7, 7, 1, 3}));
+
+  const std::uint8_t c[]{3}, d[]{4}, e[]{5};
+  shared.For(c);
+  shared.For(d);
+  shared.For(a);  // Keep A while E evicts B, the least recently used.
+  shared.For(e);
+  assert(shared.For(a) == held);
+  assert(*shared.For(b) == (std::vector{7, 7}));
 }
 }  // namespace
 
