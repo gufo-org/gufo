@@ -1,10 +1,11 @@
 #include "src/models/qwen/hip/lora.hpp"
 
+#include <algorithm>
 #include <gufo/ext/experimental/text_lora.hpp>
 #include <stdexcept>
 #include <string>
-#include <string_view>
 
+#include "src/families/qwen/config/hadamard_metadata.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 
 namespace gufo::hip {
@@ -13,8 +14,9 @@ std::vector<lora::TextSite> Sites(const QwenGpuModel& model,
                                   const std::string& path) {
   const auto& c = model.GetConfig();
   const auto& reader = model.Reader();
-  if (reader.FindMetadata("prism.hadamard.version") ||
-      reader.FindMetadata("prism.hadamard.gdn_v_grouped"))
+  if (std::ranges::any_of(models::qwen::kHadamardMetadataKeys, [&](auto key) {
+        return reader.FindMetadata(key) != nullptr;
+      }))
     throw std::invalid_argument(path +
                                 ": Hadamard-folded Qwen base is unsupported");
   std::vector<lora::TextSite> sites;
@@ -55,12 +57,10 @@ std::vector<lora::TextSite> Sites(const QwenGpuModel& model,
 ext::TextLoraRegistration RegisterQwenLora(const QwenGpuModel& model,
                                            const std::string& path) {
   const auto sites = Sites(model, path);
-  static constexpr std::string_view unsupported[] = {
-      "prism.hadamard.version", "prism.hadamard.gdn_v_grouped"};
   return RegisterDeviceLora(
       model.LoraModel(), path,
       model.Reader().GetMetadataString("general.architecture").value_or(""),
-      sites, unsupported);
+      sites, models::qwen::kHadamardMetadataKeys);
 }
 
 bool QwenGpuExecutor::InstallLora(
