@@ -9,7 +9,11 @@
 // that row's position, as single-token decoding would see, and requires the
 // outputs to be byte-identical. Covered: one partition, many partitions,
 // one to eleven rows (blocks of two, five or eight positions with six heads,
-// four with eight), and rows on both sides of a partition-size step.
+// four with eight), rows on both sides of a partition-size step, and peaked
+// attention: an attention-sink key at position 0 and a retrieved key deep in
+// the context that together take almost all of every head's weight. The
+// reference tolerance applies to each head on its own, so a head whose output
+// is small cannot hide behind a large one.
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +37,9 @@
 namespace {
 
 constexpr std::uint32_t kHeadDim = 256;
+// Largest error of a head relative to its largest output magnitude: FP16
+// queries and probabilities with FP32 accumulation.
+constexpr double kTolerance = 4e-3;
 
 struct Shape {
   std::uint32_t heads;
@@ -100,8 +107,11 @@ std::vector<float> Run(const Shape& shape, const std::vector<float>& q,
   return out;
 }
 
+// Peaked cases scale the queries up and plant, per KV head, a sink key at
+// position 0 and a retrieved key in the middle of the context, both aligned
+// with the sign of the group's mean query.
 void RunCase(const Shape& shape, std::uint32_t start_pos,
-             std::uint32_t positions) {
+             std::uint32_t positions, bool peaked = false) {
   const std::uint32_t heads = shape.heads;
   const std::uint32_t kv_heads = shape.kv_heads;
   const std::size_t kv_width = std::size_t{kv_heads} * kHeadDim;
@@ -116,18 +126,38 @@ void RunCase(const Shape& shape, std::uint32_t start_pos,
     x = __float2half(rng.Uniform(-1.0F, 1.0F));
   std::vector<float> q(positions * attn_width), gate(positions * attn_width);
   for (auto& x : q)
-    x = rng.Uniform(-3.0F, 3.0F);
+    x = rng.Uniform(-3.0F, 3.0F) * (peaked ? 4.0F : 1.0F);
   for (auto& x : gate)
     x = rng.Uniform(-2.0F, 2.0F);
+  if (peaked) {
+    const std::uint32_t group = heads / kv_heads;
+    const std::uint32_t retrieved = start_pos / 2;
+    for (std::uint32_t kv_head = 0; kv_head < kv_heads; ++kv_head) {
+      for (std::uint32_t d = 0; d < kHeadDim; ++d) {
+        double mean = 0.0;
+        for (std::uint32_t row = 0; row < positions; ++row)
+          for (std::uint32_t h = 0; h < group; ++h)
+            mean += q[row * attn_width + (kv_head * group + h) * kHeadDim + d];
+        const float sign = mean < 0.0 ? -1.0F : 1.0F;
+        keys[kv_head * kHeadDim + d] = __float2half(sign);
+        keys[retrieved * kv_width + kv_head * kHeadDim + d] =
+            __float2half(0.9F * sign);
+      }
+    }
+  }
 
   const auto batched = Run(shape, q, gate, keys, values, context, start_pos,
                            positions, start_pos + positions);
 
-  double max_error = 0.0;
-  double magnitude = 0.0;
+  // Worst ratio of a head's largest error to its largest output magnitude.
+  double worst_ratio = 0.0;
+  double worst_error = 0.0;
+  double worst_magnitude = 0.0;
   for (std::uint32_t row = 0; row < positions; ++row) {
     const std::uint32_t pos = start_pos + row;
     for (std::uint32_t head = 0; head < heads; ++head) {
+      double max_error = 0.0;
+      double magnitude = 0.0;
       const std::uint32_t kv_head = head / (heads / kv_heads);
       const float* qh = &q[row * attn_width + head * kHeadDim];
       std::vector<double> scores(pos + 1);
@@ -153,10 +183,18 @@ void RunCase(const Shape& shape, std::uint32_t start_pos,
         max_error = std::max(max_error, std::fabs(want - batched[at]));
         magnitude = std::max(magnitude, std::fabs(want));
       }
+      const double ratio = max_error / std::max(magnitude, 1e-3);
+      if (!(ratio <= kTolerance))
+        Fail(
+            "a head of the matrix-core decode attention is far from the "
+            "reference");
+      if (ratio >= worst_ratio) {
+        worst_ratio = ratio;
+        worst_error = max_error;
+        worst_magnitude = magnitude;
+      }
     }
   }
-  if (!(max_error <= 4e-3 * std::max(magnitude, 1e-3)))
-    Fail("the matrix-core decode attention is far from the reference");
 
   for (std::uint32_t row = 0; row < positions; ++row) {
     const std::vector<float> q_row(q.begin() + row * attn_width,
@@ -171,8 +209,8 @@ void RunCase(const Shape& shape, std::uint32_t start_pos,
   }
   std::cout << "WMMA decode attention " << heads << "/" << kv_heads
             << " heads, start " << start_pos << " rows " << positions
-            << ": max error " << max_error << " of " << magnitude
-            << ", rows identical alone\n";
+            << (peaked ? " peaked" : "") << ": worst head error " << worst_error
+            << " of " << worst_magnitude << ", rows identical alone\n";
 }
 
 }  // namespace
@@ -187,9 +225,9 @@ int main() {
     return device_status;
   }
   for (const Shape shape : {Shape{24, 4}, Shape{16, 2}}) {
-    // One partition, a tile boundary inside the rows.
+    // One partition; the second case's rows cross a 16-key tile boundary.
     RunCase(shape, 140, 1);
-    RunCase(shape, 150, 3);
+    RunCase(shape, 158, 3);
     // Many partitions. Six heads take blocks of two, five and eight
     // positions (eleven rows: eight, then three); eight heads take four.
     RunCase(shape, 5000, 1);
@@ -203,6 +241,11 @@ int main() {
     // with four KV heads, at 8192 with two.
     RunCase(shape, 4094, 4);
     RunCase(shape, 8190, 4);
+    // Peaked attention, decoding and verification, one and many partitions.
+    RunCase(shape, 300, 1, true);
+    RunCase(shape, 5000, 1, true);
+    RunCase(shape, 5000, 8, true);
+    RunCase(shape, 20000, 3, true);
   }
   std::cout << "Qwen WMMA decode attention ops test passed.\n";
 #endif
