@@ -100,6 +100,15 @@ set_tests_properties(qwen4exp.rdma_gid PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_rdma_gid_test)
 
+add_executable(qwen4exp_i4r_experts_test i4r_experts_test.cpp)
+target_include_directories(qwen4exp_i4r_experts_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_i4r_experts_test PRIVATE
+  gufo_qwen_qwen4exp_reference gufo_qwen_vision)
+add_test(NAME qwen4exp.i4r_experts COMMAND qwen4exp_i4r_experts_test)
+set_tests_properties(qwen4exp.i4r_experts PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_i4r_experts_test)
+
 # The F32 oracle alone, under each model's name (reference_probe).
 set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
@@ -116,7 +125,6 @@ if (TARGET gufo_qwen4_35b_a3b)
   target_link_libraries(qwen4_35b_a3b_reference_probe PRIVATE
     gufo_qwen_qwen4exp_reference gufo::qwen_family)
 endif()
-
 
 if (NOT ENGINE_ENABLE_HIP)
   return()
@@ -277,7 +285,6 @@ set_tests_properties(qwen4exp.invalid_expert_routing PROPERTIES
 target_link_libraries(qwen4exp_attention_ops_test PRIVATE
   gufo_qwen_qwen4exp_reference)
 
-
 add_executable(qwen4exp_dense_gemm_bench EXCLUDE_FROM_ALL dense_gemm_bench.cpp)
 target_link_libraries(qwen4exp_dense_gemm_bench PRIVATE qwen4exp_test_hip)
 
@@ -292,7 +299,6 @@ target_link_libraries(qwen4exp_decode_attn_bench PRIVATE qwen4exp_test_hip)
 
 add_executable(qwen4exp_routed_gemm_bench EXCLUDE_FROM_ALL routed_gemm_bench.cpp)
 target_link_libraries(qwen4exp_routed_gemm_bench PRIVATE qwen4exp_test_hip)
-
 
 # gpu_probe under each model's name: logits against the F32 oracle, MTP audits
 # and cost calibration, launched through the model's own Ops().

@@ -35,6 +35,8 @@ struct Format {
       return {256, 176};
     case GgmlType::kQ6_K:
       return {256, 210};
+    case GgmlType::kI4R128:
+      return {128, 66};
     default:
       return {0, 0};
   }
@@ -50,6 +52,29 @@ struct Binder {
       *error = message;
     }
     ok = false;
+  }
+
+  /// Binds the sign vectors of layer `il` when its experts are I4R128.
+  void BindRotation(std::uint32_t il, std::uint64_t hidden, std::uint64_t ff,
+                    LayerWeights& l) {
+    const int rotated = (l.ffn_gate_exps.type == GgmlType::kI4R128) +
+                        (l.ffn_up_exps.type == GgmlType::kI4R128) +
+                        (l.ffn_down_exps.type == GgmlType::kI4R128);
+    if (rotated == 0)
+      return;
+    const std::string p = "blk." + std::to_string(il) + ".";
+    if (rotated != 3)
+      return Fail(p + "ffn_*_exps mix I4R128 with other formats");
+    if (reader.GetMetadataString(kRotationMarkerKey) != kRotationMarkerValue)
+      return Fail("I4R128 experts need " + std::string(kRotationMarkerKey) +
+                  " = " + std::string(kRotationMarkerValue));
+    const auto f16 = {GgmlType::kF16};
+    l.rotation.su_experts = Get(p + "ffn_experts_rot.su", hidden, 1, 1, f16);
+    l.rotation.sv_gate = Get(p + "ffn_gate_exps_rot.sv", ff, 1, 1, f16);
+    l.rotation.sv_up = Get(p + "ffn_up_exps_rot.sv", ff, 1, 1, f16);
+    l.rotation.su_down = Get(p + "ffn_down_exps_rot.su", ff, 1, 1, f16);
+    l.rotation.sv_down = Get(p + "ffn_down_exps_rot.sv", hidden, 1, 1, f16);
+    l.rotation.rotated = ok;
   }
 
   /// Binds `name` with the exact shape and one of the accepted formats.
@@ -170,8 +195,9 @@ struct Binder {
                         GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
     // re-encoded as Q8_0 at upload, in any layer.
-    const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                          GgmlType::kQ5_1, GgmlType::kQ8_0, GgmlType::kBF16};
+    const auto experts = {GgmlType::kQ4_K,  GgmlType::kQ5_K, GgmlType::kQ6_K,
+                          GgmlType::kQ5_1,  GgmlType::kQ8_0, GgmlType::kBF16,
+                          GgmlType::kI4R128};
 
     l.hc_attn = Mixer(p + "hc_attn", c, true);
     l.hc_ffn = Mixer(p + "hc_ffn", c, true);
@@ -256,6 +282,7 @@ struct Binder {
                         c.num_experts, experts);
     l.ffn_down_exps = Get(p + "ffn_down_exps.weight", c.expert_ff, hidden,
                           c.num_experts, experts);
+    BindRotation(il, hidden, c.expert_ff, l);
     l.shexp_gate_inp =
         Get(p + "ffn_gate_inp_shexp.weight", hidden, 1, 1, {GgmlType::kF32});
     l.shexp_gate =
@@ -279,6 +306,14 @@ struct Binder {
 };
 
 }  // namespace
+
+bool BindExpertRotation(const core::GgufReader& reader, std::uint32_t il,
+                        std::uint64_t hidden, std::uint64_t expert_ff,
+                        LayerWeights& l, std::string* error_msg) {
+  Binder b{reader, error_msg};
+  b.BindRotation(il, hidden, expert_ff, l);
+  return b.ok;
+}
 
 std::size_t TensorRef::RowBytes() const noexcept {
   const Format f = FormatOf(type);
