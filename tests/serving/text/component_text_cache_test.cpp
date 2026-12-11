@@ -7451,6 +7451,100 @@ void ForeignWriteWaitsAsAnotherConversation() {
   assert(control.starts_with("tokens=512 own=0 writes=2 checkpoints=1 "));
   assert(run(true) == control);
 }
+// A write whose selection's partition was pruned while it was queued joins
+// it again before the catalog tracks it. With each metadata reservation
+// refused in turn, tracking retires checkpoints for the publication only
+// once its partition has joined: a record no lookup reaches is not worth
+// another conversation's checkpoint. Restart recovers an unjoined one.
+void UnjoinedWriteStaysUntracked() {
+  const std::vector<TextRunnerToken> stock{10, 11, 12, 13, 14, 15, 16, 17};
+  // Shorter than a chunk: its write reads only staged copies, not the slot.
+  const std::vector<TextRunnerToken> adapted{20, 21, 22};
+  const auto own = TestSelection(1);
+  const auto acquire = [](ComponentTextCache& cache, const auto& tokens,
+                          const RequestLora& lora, bool capture) {
+    return cache.Acquire(tokens, {}, {}, true, 0, true, true, 0, nullptr, {}, 0,
+                         nullptr, capture, lora);
+  };
+  bool unjoined = false;
+  for (std::size_t n = 0;; ++n) {
+    assert(n < 256);
+    const TemporaryDirectory temp("gufo-component-unjoined-write");
+    const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                          .capacity_bytes = 1 << 24,
+                                          .min_checkpoint_step_tokens = 1};
+    auto runner = std::make_shared<HeldLoraWriteRunner>();
+    const auto publish = [&](ComponentTextCache& cache, const auto& tokens,
+                             const RequestLora& lora) {
+      auto lease = acquire(cache, tokens, lora, true);
+      auto& state = dynamic_cast<State&>(lease->state());
+      runner->adapter->Append(state.slot, tokens, tokens);
+      assert(lease->TryReserveSnapshot(lease->CaptureBytes(), tokens.size(),
+                                       false, SnapshotPurpose::kContinuation,
+                                       tokens));
+      (void)lease->PublishSnapshot(tokens, lease->Capture(), false);
+      (void)lease->Commit({}, {}, tokens);
+    };
+    bool registered = false, reached = false;
+    const auto log = CaptureCacheLog([&] {
+      // Every publication is over this allowance: tracking one first
+      // retires the other tracked checkpoints.
+      const ComponentTextCache::DiskMetadataTesting allowance(1);
+      ComponentTextCache cache(runner, 2, 1 << 22, disk, false, 0, false);
+      // The stock write holds the writer, reading its slot in place; the
+      // adapted one queues behind it. Stock then takes the adapted slot, so
+      // the next selection prunes the adapted one's partition.
+      const auto entered = runner->Hold(true);
+      publish(cache, stock, {});
+      runner->AwaitReading(entered);
+      publish(cache, adapted, own);
+      acquire(cache, std::vector<TextRunnerToken>{90}, {}, true)->Invalidate();
+      acquire(cache, std::vector<TextRunnerToken>{91}, TestSelection(2), true)
+          ->Invalidate();
+      Logger::Info("cache", "unjoined-write-released");
+      runner->ledger->FailAfter(cache::LedgerStep::kReserve, n);
+      (void)runner->Hold(false);
+      const auto deadline =
+          std::chrono::steady_clock::now() + std::chrono::seconds(10);
+      while (runner->ledger->Snapshot().persistence_pinned_bytes != 0 &&
+             std::chrono::steady_clock::now() < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      runner->ledger->ClearFaults();
+      assert(runner->ledger->Snapshot().persistence_pinned_bytes == 0);
+      // Registering the partition charges metadata; joining it again does not.
+      const auto charged = [&] {
+        const auto before = runner->ledger->Snapshot().total_bytes;
+        acquire(cache, std::vector<TextRunnerToken>{95}, own, false)
+            ->Invalidate();
+        return runner->ledger->Snapshot().total_bytes - before;
+      };
+      registered = charged() == charged();
+      auto lease = acquire(cache, adapted, own, false);
+      reached = lease->cached_tokens() == adapted.size();
+      lease->Invalidate();
+    });
+    const auto released = log.find("unjoined-write-released");
+    assert(released != std::string::npos);
+    const bool retired =
+        log.find("event=disk_entry_evicted", released) != std::string::npos;
+    assert(!retired || registered);
+    if (unjoined && reached)
+      break;
+    // The first refusal that left the partition out of a completed write:
+    // the publication is on disk, and restart serves it to its selection.
+    const bool written = std::ranges::none_of(
+        LogLines(log.substr(released), "event=persistence_incomplete"),
+        [](const auto& line) { return line.ends_with(" tokens=3"); });
+    if (!unjoined && !registered && written) {
+      unjoined = true;
+      ComponentTextCache cache(runner, 2, 1 << 22, disk, false, 0, false);
+      auto lease = acquire(cache, adapted, own, false);
+      assert(lease->restored_from_disk() &&
+             lease->cached_tokens() == adapted.size());
+      lease->Invalidate();
+    }
+  }
+}
 // Another conversation's writes queued on the slot an acquire takes: it
 // waits only for the writes the writer runs now or next, rechecks what the
 // rest save each time one publishes, and discards the queued writes whose
@@ -8286,6 +8380,7 @@ int main() {
   QueuedWriteKeepsNoOtherPartition();
   QueuedWriteServesOnlyItsSelection();
   ForeignWriteWaitsAsAnotherConversation();
+  UnjoinedWriteStaysUntracked();
   RamBudgetBelowContextWarns();
   RamCacheOffCommitsNoBackingAndKeepsLiveFrontiers();
   RetokenizedAnswerContinuesTheLiveFrontier();

@@ -1092,9 +1092,11 @@ struct ComponentTextCache::Impl {
             if (was_demoted)
               demotion_id = {};
             std::size_t tokens = 0;
+            std::optional<cache::CompatibilityDigest> partition;
             for (auto& checkpoint : pending)
               if (checkpoint && checkpoint->Id() == id) {
                 tokens = checkpoint->Tokens().size();
+                partition = DigestOf(checkpoint->Compatibility());
                 checkpoint.reset();
               }
             std::shared_ptr<DurableCapture> completed;
@@ -1102,6 +1104,7 @@ struct ComponentTextCache::Impl {
               if (capture && capture->manifest.checkpoint == id) {
                 completed = capture;
                 tokens = capture->manifest.tokens.size();
+                partition = capture->manifest.compatibility;
                 capture.reset();
               }
             // Its descendants hold what they need of its coverage.
@@ -1145,6 +1148,11 @@ struct ComponentTextCache::Impl {
                                                          : ""));
               return;
             }
+            // Rejoin its selection's partition before tracking: one pruned
+            // while the write was queued registers again. When that does not
+            // fit, the publication stays untracked, as after a failed Track,
+            // and restart recovers it.
+            const auto* compatibility = partition ? Join(*partition) : nullptr;
             // Over the metadata allowance, older checkpoints retire first.
             catalog->Track(id, [](const auto& eviction) {
               (void)LogDiskEviction(eviction, "metadata");
@@ -1196,8 +1204,6 @@ struct ComponentTextCache::Impl {
                   if (entry->branch == completed->branch &&
                       (!entry->durable || entry->durable->TokenCount() < count))
                     entry->durable = description;
-              const auto* compatibility =
-                  Join(description->Manifest().compatibility);
               auto found =
                   compatibility
                       ? index.Lookup(
