@@ -653,14 +653,53 @@ Qwen3-ASR serving uses its own model process:
 `max_tokens`, and `stream`. The native route is deterministic (`temperature=0`)
 and supports `json`, `text`, and `verbose_json`. `stream=true` with JSON emits
 OpenAI transcript delta/done events. Long uploads are split within model
-capacity; `max_tokens` applies per chunk. Timestamp (`timestamp_granularities[]`)
-and logprobs (`include[]`) requests are rejected; unknown fields are ignored.
+capacity; `max_tokens` applies per chunk, defaults to 256 and is bounded by the
+provider's `MaximumNewTokens()` (512 by default). Timestamp
+(`timestamp_granularities[]`) and logprobs (`include[]`) requests are rejected;
+unknown fields are ignored.
 Serve decodes the `file` (WAV, FLAC, MP3, Ogg Vorbis or Opus, WebM Vorbis or
-Opus; up to 8 channels, 192 kHz and 30 minutes) and passes every provider
-16 kHz mono PCM, so extensions take the same formats as Qwen3-ASR. A `file`
+Opus; up to 8 channels, 192 kHz and the provider's `MaximumAudioSeconds()`,
+30 minutes by default) and passes every provider mono audio at its
+`InputSampleRate()`, so extensions take the same formats as Qwen3-ASR. The
+upload is resampled once, straight from its own rate. At the default 16 kHz the
+provider gets `pcm16k`. At any other rate, from 8 to 192 kHz, it gets a mono
+float32 WAV in `wav`. A 48 kHz upload sent to a 24 kHz provider thus keeps its
+8–12 kHz band, which a 16 kHz step would remove. A `file`
 that cannot be decoded returns 400 `invalid_audio_input` before the provider
 runs; a provider that rejects its audio does too (an `invalid_audio_input`
 error event when streaming). Other failures return 500 `transcription_failed`.
+A longer `MaximumAudioSeconds()` doesn't raise the request body limit or the
+CLI's 256 MiB file limit.
+
+`verbose_json`, the streamed `transcript.text.done` event and
+`gufo transcribe --format json` carry the provider's typed result:
+
+- `segments` and `words`: start and end seconds from the beginning of the
+  input, the text (`text` for a segment, `word` for a word) and an optional
+  anonymous `speaker`. Overlapping speakers stay separate rows.
+  `segment_timestamp_source` and `word_timestamp_source` name the origin of
+  the times: `native`, `forced_alignment` or `chunk_bounds`. A provider
+  without timing returns `segments: []` and no `words`.
+- `incomplete`, `alignment_status`, `unaligned_words` and
+  `timestamp_failure_reason` when decoding or alignment did not finish.
+- `inference_provenance`: the provider's evidence of the backend and device
+  that ran the audio encoder and the text decoder, whether that execution was
+  verified, and whether it could have fallen back to the CPU. A selected
+  backend alone is not evidence.
+- `generated_tokens` when the provider reports an exact count without token
+  IDs, and `raw_model_text`, the provider's non-empty
+  `TranscriptionResult::decoded`.
+
+The host never invents times or speakers. A non-finite, negative, reversed
+or out-of-range bound, an empty speaker or a missing timestamp source fails
+with 500 `invalid_transcription_result`, and the CLI exits with status 1
+without printing JSON. When streaming, an error event replaces
+`transcript.text.done`, as it does when the final text revises a streamed
+prefix. Deltas stay provisional until the done event, which also reports
+`streaming_capabilities.generated_text` (always `true`) and
+`streaming_capabilities.incremental_audio` (whether the provider accepts live
+audio). The `X-Gufo-ASR-Backend` header, buffered or streamed, and the CLI's
+`backend` come from the provider's `BackendName()`, `native-hip` by default.
 
 `GET /v1/realtime?intent=transcription` upgrades to OpenAI's manual-commit
 transcription WebSocket interface. [ASR streaming examples](../models/qwen3-asr.md#streaming-a-file)

@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -20,6 +21,7 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/formats/utf8/utf8.hpp"
+#include "src/serving/api/audio_asr_result.hpp"
 #include "src/serving/api/multipart.hpp"
 #include "src/serving/audio/audio_buffer.hpp"
 
@@ -28,7 +30,6 @@ namespace {
 
 constexpr std::string_view kTranscriptionsPath = "/v1/audio/transcriptions";
 constexpr std::size_t kMaximumTextFieldBytes = 16U << 10U;
-constexpr std::size_t kMaximumNewTokens = 512;
 constexpr std::size_t kMaximumFields = 12;
 
 struct MultipartPart {
@@ -183,21 +184,29 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   std::size_t maximum_tokens = 256;
   if (const MultipartPart* value = Find(parts, "max_tokens");
       value != nullptr &&
-      !ParsePositiveSize(value->body, kMaximumNewTokens, &maximum_tokens)) {
-    return Error(400, "Bad Request", "max_tokens must be between 1 and 512",
+      !ParsePositiveSize(value->body, service.maximum_new_tokens(),
+                         &maximum_tokens)) {
+    return Error(400, "Bad Request",
+                 "max_tokens must be between 1 and " +
+                     std::to_string(service.maximum_new_tokens()),
                  "invalid_max_tokens");
   }
 
-  // Every provider gets 16 kHz mono PCM, whatever the client uploaded:
-  // Open WebUI sends MP3, browsers record WebM/Opus (#1418).
+  // Every provider gets mono audio at its declared rate, whatever the client
+  // uploaded: Open WebUI sends MP3, browsers record WebM/Opus (#1418). The
+  // upload is resampled once, straight to that rate; 16 kHz goes in pcm16k,
+  // any other rate in a mono float32 WAV.
   const auto decode_begin = std::chrono::steady_clock::now();
+  const std::uint32_t input_rate = service.input_sample_rate();
   std::vector<float> pcm;
+  std::vector<std::byte> wav;
   {
     AudioBuffer audio;
     std::string audio_error;
     if (!DecodeTranscriptionAudio(
             std::as_bytes(std::span(file->body.data(), file->body.size())),
-            request.is_cancelled, &audio, &audio_error)) {
+            request.is_cancelled, &audio, &audio_error,
+            service.maximum_audio_seconds())) {
       if (request.is_cancelled && request.is_cancelled()) {
         return Error(499, "Client Closed Request", "transcription cancelled",
                      "cancelled");
@@ -205,7 +214,16 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
       return Error(400, "Bad Request", std::move(audio_error),
                    "invalid_audio_input");
     }
-    pcm = ResampleMono16k(audio);
+    pcm = ResampleMono(audio, input_rate);
+    if (input_rate != 16000) {
+      try {
+        wav = EncodeMonoFloatWav(pcm, input_rate);
+      } catch (const std::invalid_argument& failure) {
+        // Out-of-range float samples can resample past the float range.
+        return Error(400, "Bad Request", failure.what(), "invalid_audio_input");
+      }
+      pcm = {};
+    }
   }
   const double decode_ms = std::chrono::duration<double, std::milli>(
                                std::chrono::steady_clock::now() - decode_begin)
@@ -215,10 +233,11 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
     response.headers = {{"Content-Type", "text/event-stream"},
                         {"Cache-Control", "no-cache"},
                         {"X-Accel-Buffering", "no"},
-                        {"X-Gufo-Schema", std::string(kAudioAsrApiSchema)}};
+                        {"X-Gufo-Schema", std::string(kAudioAsrApiSchema)},
+                        {"X-Gufo-ASR-Backend", service.backend_name()}};
     response.stream_log = std::make_shared<HttpResponse::StreamLog>();
     response.streaming_body =
-        [&service, pcm = std::move(pcm),
+        [&service, pcm = std::move(pcm), wav = std::move(wav),
          context = prompt == nullptr ? std::string{} : prompt->body,
          language = language == nullptr || language->body.empty()
                         ? std::optional<std::string>{}
@@ -249,6 +268,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
             return send(std::move(event));
           };
           ext::TranscriptionRequest input{
+              .wav = wav,
               .context = context,
               .language = language,
               .max_new_tokens = maximum_tokens,
@@ -273,16 +293,40 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
             }
             return;
           }
-          if (!progress(result.text))
-            return;
           auto done = json::Value::object();
           done["type"] = "transcript.text.done";
           done["text"] = result.text;
+          if (!AppendTranscriptionTimestamps(result, &done, &error)) {
+            log->error_code = "invalid_transcription_result";
+            auto event = json::Value::object();
+            event["type"] = "error";
+            event["code"] = log->error_code;
+            event["message"] = error;
+            log->error_event_sent = send(std::move(event));
+            return;
+          }
+          auto streaming = json::Value::object();
+          streaming["generated_text"] = true;
+          streaming["incremental_audio"] = service.supports_live();
+          done["streaming_capabilities"] = std::move(streaming);
+          try {
+            if (!progress(result.text))
+              return;
+          } catch (const std::exception& failure) {
+            log->error_code = "transcription_failed";
+            auto event = json::Value::object();
+            event["type"] = "error";
+            event["code"] = log->error_code;
+            event["message"] = failure.what();
+            log->error_event_sent = send(std::move(event));
+            return;
+          }
           send(std::move(done));
           log->details = "model=" + service.model_id() +
                          " chunks=" + std::to_string(result.chunks) +
                          " generated_tokens=" +
-                         std::to_string(result.generated_ids.size());
+                         std::to_string(result.generated_token_count.value_or(
+                             result.generated_ids.size()));
         };
     return response;
   }
@@ -290,6 +334,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   std::string error;
   if (!service.Transcribe(
           ext::TranscriptionRequest{
+              .wav = wav,
               .context = prompt == nullptr ? std::string{} : prompt->body,
               .language = language == nullptr || language->body.empty()
                               ? std::nullopt
@@ -322,9 +367,10 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
     if (format == "verbose_json") {
       body["task"] = "transcribe";
       body["language"] = Lower(result.language);
-      body["duration"] =
-          static_cast<double>(result.audio_samples) / result.sample_rate;
-      body["segments"] = json::Value::array();
+      if (!AppendTranscriptionTimestamps(result, &body, &error)) {
+        return Error(500, "Internal Server Error", std::move(error),
+                     "invalid_transcription_result");
+      }
     }
     response.body = body.dump();
   }
@@ -336,7 +382,9 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
       "model=" + service.model_id() +
       " chunks=" + std::to_string(result.chunks) +
       " audio_tokens=" + std::to_string(result.audio_tokens) +
-      " generated_tokens=" + std::to_string(result.generated_ids.size()) +
+      " generated_tokens=" +
+      std::to_string(
+          result.generated_token_count.value_or(result.generated_ids.size())) +
       " audio_ms=" +
       std::to_string(1000ULL * result.audio_samples /
                      std::max(1U, result.sample_rate)) +

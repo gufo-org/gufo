@@ -1,4 +1,4 @@
-Transcribe a recording with native HIP speech recognition.
+Transcribe a recording with native speech recognition.
 
 Usage: gufo transcribe [OPTIONS] [AUDIO] [OPTIONS] [AUDIO]...
 
