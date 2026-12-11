@@ -2548,14 +2548,19 @@ struct Engine::Impl {
       LaunchLinearSample(linear, n);
     Check(hipStreamSynchronize(ds), "verify sync");
     if constexpr (Adapted) {
+      // Drop every failed lane's rows before a lane without a failure slot
+      // throws, so none of them can commit.
+      bool failed[kMaxB] = {};
       for (int lane = 0, row = 0; lane < ng; row += counts[lane++]) {
         auto* end = status + row + counts[lane];
-        if (std::find(status + row, end, UINT32_MAX) != end) {
+        failed[lane] = std::find(status + row, end, UINT32_MAX) != end;
+        if (failed[lane])
           sess[lane]->verify_rows_ = 0;
+      }
+      for (int lane = 0; lane < ng; ++lane)
+        if (failed[lane])
           ::gufo::hip::ReportNonfiniteLora(failures ? &failures[lane]
                                                     : nullptr);
-        }
-      }
     }
     if (argmax != nullptr)
       std::memcpy(argmax, h_amax, static_cast<std::size_t>(n) * 4);
@@ -2774,8 +2779,7 @@ struct Engine::Impl {
       if constexpr (Adapted)
         if (std::ranges::any_of(*host,
                                 [](float v) { return !std::isfinite(v); }))
-          throw std::runtime_error(
-              "inkling2: adapted target produced nonfinite logits");
+          ::gufo::hip::ReportNonfiniteLora(nullptr);
     };
     std::vector<float> host;
     if (sink) {
