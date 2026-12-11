@@ -53,4 +53,8 @@ float ModelTraits::MtpAloneDropProbability() const noexcept {
   return 0.0F;
 }
 
+LoraSites ModelTraits::TextLoraSites() const noexcept {
+  return {};
+}
+
 }  // namespace gufo::models::qwen4exp

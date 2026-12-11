@@ -107,6 +107,7 @@ if (ENGINE_ENABLE_HIP)
     qwen38_flash_next_test_hip)
   add_custom_target(qwen38_flash_next_model_tests
     DEPENDS qwen38_flash_next_session_test qwen38_flash_next_snapshot_test
+      qwen38_flash_next_text_lora_test
       qwen38_flash_next_continuation_adapter_test
       qwen38_flash_next_layered_prefill_test
       qwen38_flash_next_stage_seam_test)

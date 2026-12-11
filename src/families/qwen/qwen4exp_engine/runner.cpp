@@ -18,6 +18,7 @@
 
 #include "gufo/ext/component_cache_resources.hpp"
 #include "gufo/ext/experimental/admission_query.hpp"
+#include "gufo/ext/experimental/device_lora.hpp"
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host.hpp"
 #include "gufo/ext/host_budget.hpp"
@@ -279,7 +280,8 @@ constexpr std::size_t kMaxPrefillLayerGroups = 8;
 // so each round decodes all decoders at once rather than one in turn.
 constexpr std::size_t kMaxBatchWidth = 8;
 
-class Qwen4expTextRunner final : public HipTextModelRunner {
+class Qwen4expTextRunner final : public HipTextModelRunner,
+                                 public TextLoraCapability {
 public:
   sampling::JsonConstraint::ToolFormat ToolFormat() const override {
     return sampling::JsonConstraint::ToolFormat::kQwen;
@@ -392,6 +394,30 @@ public:
     };
   }
 
+  TextLoraCapability* TextLora() override {
+    return model_->SupportsTextLora() ? this : nullptr;
+  }
+  TextLoraRegistration Register(const std::string& path) override {
+    return factors_.Track([&] { return model_->RegisterLora(path); });
+  }
+  void Install(
+      TextRunnerState& state,
+      std::shared_ptr<const TextLoraSelection> selection) const override {
+    auto& bound = RequireQwen4expState(state);
+    // A changed selection invalidated the populated context: reset the slot
+    // so the request replays its prompt.
+    if (bound.session().InstallLora(std::move(selection))) {
+      if (!bound.adapter().Invalidate(bound.slot()))
+        throw std::runtime_error(
+            Named(*model_, "cannot reset a changed adapter selection"));
+      bound.set_position(0);
+    }
+  }
+  void FinalizeRegistration(std::size_t sessions) override {
+    // The uploaded factors took device memory the creation fit counted.
+    FitCopyRows(sessions);
+  }
+
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override {
     const auto mode = speculative_ ? gufo::core::SessionMode::kSpeculative
                                    : gufo::core::SessionMode::kAutoregressive;
@@ -406,7 +432,7 @@ public:
     // Admission charges complete snapshot payloads. Flash-Next can retain
     // mutable state and protected K/V rows in private device storage.
     return {
-        .resident_weights_bytes = model_->ResidentBytes(),
+        .resident_weights_bytes = model_->ResidentBytes() + factors_.Bytes(),
         .state_capacity_bytes = capacity,
         .per_request_state_bytes = session_bytes,
         // Runtime scratch is shared and already allocated at model load;
@@ -834,6 +860,40 @@ public:
             totals.disk_reads};
   }
 
+  /// Each eight rows of wide copy verification past the first reserve
+  /// rollback rows beside the sessions (ResourceClaim). Narrows the width
+  /// until `sessions` fit in the free device memory, rather than refusing a
+  /// session count the ordinary verifier width fits.
+  void FitCopyRows(std::size_t sessions) {
+    std::size_t free_bytes = 0, total_bytes = 0;
+    if (!speculative_ ||
+        mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess)
+      return;
+    sessions = std::max<std::size_t>(sessions, 1);
+    const auto mode = gufo::core::SessionMode::kSpeculative;
+    const auto fit = [&](std::uint32_t rows) {
+      model_->LimitCopyRows(rows);
+      const std::size_t deferred = model_->DeferredScratchBytes();
+      if (free_bytes <= deferred)
+        return mem::SessionFit::Kind::kRefused;
+      return mem::FitSessions(sessions,
+                              model_->SessionBytes(mode, max_context_),
+                              model_->DemandMappedBytes(mode, max_context_),
+                              free_bytes - deferred)
+          .kind;
+    };
+    std::uint32_t rows = rocm::Executor::kWideRows;
+    while (rows > 8 && fit(rows) != mem::SessionFit::Kind::kFits)
+      rows -= 8;
+    // When no width fits every session at full context, the sessions share
+    // their K/V (mem::FitSessions): keep the widest width that allows it.
+    if (fit(rows) != mem::SessionFit::Kind::kFits)
+      for (rows = rocm::Executor::kWideRows;
+           rows > 8 && fit(rows) == mem::SessionFit::Kind::kRefused;)
+        rows -= 8;
+    model_->LimitCopyRows(rows);
+  }
+
 private:
   /// Tokens one prefill step takes from `offset`. A step the pass capacity
   /// ends before the prompt stops on a selection block (prefill_alignment),
@@ -853,6 +913,7 @@ private:
 
   mutable models::qwen::vision::ImageCache image_cache_;
   std::shared_ptr<Qwen4expModel> model_;
+  hip::ResidentLoraFactors factors_;
   std::uint32_t max_context_;
   tokenization::QwenChatDialect dialect_;
   bool use_mtp_;
@@ -967,37 +1028,6 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
       *error = e.what();
     return nullptr;
   }
-  // Each eight rows of wide copy verification past the first reserve
-  // rollback rows beside the sessions (ResourceClaim). Narrow the width
-  // until the configured sessions fit, rather than refusing a session count
-  // the ordinary verifier width fits.
-  if (std::size_t free_bytes = 0, total_bytes = 0;
-      (use_mtp || use_dflash) &&
-      mem::MemGetInfo(&free_bytes, &total_bytes) == hipSuccess) {
-    const std::size_t sessions =
-        std::max<std::size_t>(options.session_count, 1);
-    const auto mode = gufo::core::SessionMode::kSpeculative;
-    const auto fit = [&](std::uint32_t rows) {
-      model->LimitCopyRows(rows);
-      const std::size_t deferred = model->DeferredScratchBytes();
-      if (free_bytes <= deferred)
-        return mem::SessionFit::Kind::kRefused;
-      return mem::FitSessions(sessions, model->SessionBytes(mode, max_context),
-                              model->DemandMappedBytes(mode, max_context),
-                              free_bytes - deferred)
-          .kind;
-    };
-    std::uint32_t rows = rocm::Executor::kWideRows;
-    while (rows > 8 && fit(rows) != mem::SessionFit::Kind::kFits)
-      rows -= 8;
-    // When no width fits every session at full context, the sessions share
-    // their K/V (mem::FitSessions): keep the widest width that allows it.
-    if (fit(rows) != mem::SessionFit::Kind::kFits)
-      for (rows = rocm::Executor::kWideRows;
-           rows > 8 && fit(rows) == mem::SessionFit::Kind::kRefused;)
-        rows -= 8;
-    model->LimitCopyRows(rows);
-  }
   Fingerprints ids{options.disk_cache.model_artifact_fingerprint,
                    options.disk_cache.draft_model_artifact_fingerprint};
   if (!options.disk_cache.directory.empty() &&
@@ -1026,9 +1056,12 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     }
     ids.draft_scheme = ext::kGgufIdentityScheme;
   }
-  return CreateQwen4expTextRunner(std::move(model), max_context,
-                                  options.speculative, ids.model, ids.draft,
-                                  ids.model_scheme, ids.draft_scheme);
+  auto runner = std::make_shared<Qwen4expTextRunner>(
+      std::move(model), max_context, use_mtp,
+      options.speculative.max_draft_tokens, ids.model, ids.draft,
+      ids.model_scheme, ids.draft_scheme);
+  runner->FitCopyRows(options.session_count);
+  return runner;
 }
 
 }  // namespace
