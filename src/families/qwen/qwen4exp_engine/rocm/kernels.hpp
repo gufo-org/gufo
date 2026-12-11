@@ -666,11 +666,14 @@ void RerotateKeys(const __half* source, __half* destination,
 /// writes a visibility bitmap (`mask_words` uint32 per query, bit b = block
 /// b visible). Every block is visible when the count fits the budget.
 /// Queries retain F32 precision; pooled cache keys are F16. Scores
-/// still accumulate in FP32. `scores` holds n_tokens * max_blocks floats;
+/// still accumulate in FP32. `scores` holds n_tokens * max_blocks floats
+/// plus kSelectScoreExtraFloats (the matrix-core path's key magnitudes);
+/// the selection equals the exact F32 scorer's for every batch width;
 /// blocks past max_blocks are neither scored nor selected, whatever the
 /// device position (`mask_words` * 32 must cover max_blocks).
 /// `live_blocks`, when nonzero, bounds the complete blocks of the last
 /// query (eager launches only: a captured graph must cover max_blocks).
+inline constexpr std::size_t kSelectScoreExtraFloats = 128;
 void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   float* scores, std::uint32_t n_tokens,
                   const std::uint32_t* start_pos, std::uint32_t first_token,
