@@ -219,8 +219,7 @@ jobs:
       artifact-name: linux-devlab-${{ github.run_attempt }}
       checked: true
       ctest-labels: ${{ needs.authorize.outputs.ctest_labels }}
-    secrets:
-      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+    # No Cachix token: the build pulls from Cachix and pushes nothing.
 
   prune-caches:
     name: Prune superseded caches

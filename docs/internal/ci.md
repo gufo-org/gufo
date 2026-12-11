@@ -107,7 +107,9 @@ caches, but saves none: a tag's objects must not become `main`'s newest cache.
   clears it before building, and a PR keeps its restored Rust cache instead of
   saving.
 - **Linux package builds** use the package compiler cache and Cachix. Main's
-  warming job exists because PR builds don't push to Cachix.
+  warming job exists because PR builds don't push to Cachix. Only a build of
+  `main`'s own revision receives the Cachix token and pushes; Devlab builds of
+  PR merge commits and runs on other refs only pull.
 - **Windows builds** cache the SDK archive, IRON, NPU designs, the Loom runtime,
   the compiler cache and the vcpkg binary cache.
 - **Devlab runners** download the verified bundles that the hosted builds
