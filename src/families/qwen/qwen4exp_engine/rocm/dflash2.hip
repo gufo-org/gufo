@@ -1034,7 +1034,7 @@ struct Q4kSet {  // up to kMaxGemvMats K-quant matrices of the same input
 template<int NW, int NTILES, int MAX_I>
 __device__ __forceinline__ void reduce_store(float (&acc)[NTILES][MAX_I],
                                              float* __restrict__ y, int M,
-                                             int r0, int nrows) {
+                                             int r0, int nrows, int g0 = 0) {
   const int wave = threadIdx.x / 32, lane = threadIdx.x % 32;
   const int c16 = lane & 15, half = lane >> 4;
   constexpr int RPT = MAX_I * 2;
@@ -1049,7 +1049,7 @@ __device__ __forceinline__ void reduce_store(float (&acc)[NTILES][MAX_I],
     if (wave == 0) {
 #pragma unroll
       for (int i = 0; i < MAX_I; ++i) {
-        const int tr = 2 * i + half, gr = t * 16 + tr;
+        const int tr = 2 * i + half, gr = (g0 + t) * 16 + tr;
         if (gr < nrows && r0 + c16 < M) {
           float sum = 0.f;
 #pragma unroll
@@ -1148,7 +1148,7 @@ __device__ __forceinline__ v4i q6_bytes(v4i lo, v4i hb, int r) {
   const v4i b5 = (q >> 5) & one;
   return (q & 0x1F1F1F1F) | ((b5 ^ one) * 0xE0);
 }
-template<int NW, int NTILES, int MAX_I>
+template<int NW, int NTILES, int MAX_I, bool kGroups = false>
 __global__ void __launch_bounds__(NW * 32)
     k_gemv_q6k(Q4kSet set, int K, const v4i* __restrict__ qa,
                const float* __restrict__ qs, int nrows) {
@@ -1159,6 +1159,10 @@ __global__ void __launch_bounds__(NW * 32)
     by -= set.blocks[mi++];
   const int r0 = by * 16;
   const int nsb = K / 256, nb = K / 32;
+  // kGroups: blockIdx.y is a group of NTILES activation tiles (a
+  // row-invariant launch wider than 64 rows); each row computes as in a
+  // one-group launch.
+  const int g0 = kGroups ? static_cast<int>(blockIdx.y) * NTILES : 0;
   const uint8_t* __restrict__ Wrow = set.w[mi] + (size_t)(r0 + c16) * nsb * 210;
   float acc[NTILES][MAX_I];
 #pragma unroll
@@ -1203,7 +1207,9 @@ __global__ void __launch_bounds__(NW * 32)
                 w1 = q6_bytes(odd ? L[3] : L[1], H[1], r);
 #pragma unroll
       for (int t = 0; t < NTILES; ++t) {
-        const size_t tb = (size_t)t * nb + b;
+        if (kGroups && (g0 + t) * 16 >= nrows)
+          continue;
+        const size_t tb = (size_t)(g0 + t) * nb + b;
         const v8i c0 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
             true, qa[tb * 32 + c16], true, w0, z, false);
         const v8i c1 = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
@@ -1216,7 +1222,7 @@ __global__ void __launch_bounds__(NW * 32)
       }
     }
   }
-  reduce_store<NW, NTILES, MAX_I>(acc, set.y[mi], set.m[mi], r0, nrows);
+  reduce_store<NW, NTILES, MAX_I>(acc, set.y[mi], set.m[mi], r0, nrows, g0);
 }
 
 // Q2_K (84 bytes per 256 values: 16 scale bytes (4-bit scale | 4-bit min << 4)
@@ -1858,7 +1864,7 @@ namespace {
 // tile of each (up to 16 rows) beats k_gemv_q4k by 5% on the drafter's
 // 8-row GEMVs; more weight tiles lose (registers), and k_gemv_q4k stays
 // faster from 32 rows.
-template<int NW, int MT, int NT, int MAX_I>
+template<int NW, int MT, int NT, int MAX_I, bool kGroups = false>
 __global__ void __launch_bounds__(NW * 32)
     k_gemv_q4k_mt(Q4kSet set, int K, const v4i* __restrict__ qa,
                   const float* __restrict__ qs, const float* __restrict__ xs,
@@ -1871,6 +1877,9 @@ __global__ void __launch_bounds__(NW * 32)
   const int r0 = by * 16 * MT;
   const int nsb = K / 256, nb = K / 32, nunits = nsb * 4;
   const size_t rowb = (size_t)nsb * 144;
+  // kGroups: blockIdx.y is a group of NT activation tiles (a row-invariant
+  // launch wider than 64 rows); each row computes as in a one-group launch.
+  const int g0 = kGroups ? static_cast<int>(blockIdx.y) * NT : 0;
   const uint8_t* __restrict__ Wrow = set.w[mi] + (size_t)(r0 + c16) * rowb;
   float acc[MT][NT][MAX_I];
 #pragma unroll
@@ -1922,7 +1931,9 @@ __global__ void __launch_bounds__(NW * 32)
       }
 #pragma unroll
       for (int a = 0; a < NT; ++a) {
-        const size_t tb = (size_t)a * nb + b;
+        if (kGroups && (g0 + a) * 16 >= nrows)
+          continue;
+        const size_t tb = (size_t)(g0 + a) * nb + b;
         const v4i a0 = qa[tb * 32 + c16], a1 = qa[tb * 32 + c16 + 16];
         float sa[MAX_I], sx[MAX_I];
         row_vals<MAX_I>(qs, tb, half, sa);
@@ -1935,7 +1946,12 @@ __global__ void __launch_bounds__(NW * 32)
                                                          c, false);
 #pragma unroll
           for (int i = 0; i < MAX_I; ++i)
-            acc[t][a][i] += ws[t] * sa[i] * (float)c[i] - wm[t] * sx[i];
+            // Spelled-out roundings: fast-math would contract this sum
+            // differently per tile shape, and a row must round alike in
+            // every launch (GemvK's row_invariant).
+            acc[t][a][i] =
+                __fmaf_rn(__fmul_rn(ws[t], sa[i]), (float)c[i],
+                          __fmaf_rn(-wm[t], sx[i], acc[t][a][i]));
         }
       }
     }
@@ -1957,7 +1973,7 @@ __global__ void __launch_bounds__(NW * 32)
     __syncthreads();
     for (int e = threadIdx.x; e < MT * RPT * 16; e += NW * 32) {
       const int t = e / (RPT * 16), tr = (e / 16) % RPT, c = e % 16;
-      const int gr = a * 16 + tr;
+      const int gr = (g0 + a) * 16 + tr;
       if (gr < nrows) {
         float sum = 0.f;
 #pragma unroll
@@ -1982,6 +1998,16 @@ void LaunchRows(int nrows, F&& f) {
   else
     f.template operator()<NW, 4, 8>();
 }
+// Halves every matrix's 16-row block count for MT = 2 launches; false, with
+// `set` unchanged, when one has an odd count.
+bool PairTiles(Q4kSet& set) {
+  for (int i = 0; i < set.n; ++i)
+    if (set.blocks[i] % 2 != 0)
+      return false;
+  for (int i = 0; i < set.n; ++i)
+    set.blocks[i] /= 2;
+  return true;
+}
 }  // namespace
 void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            int k, const _Float16* x, float* const* y, int nrows, void* qa,
@@ -1989,8 +2015,13 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
            bool row_invariant) {
   if (type != 10 && type != 12 && type != 14)
     throw std::runtime_error("dflash2: k-quant gemv type");
-  if (nrows < 1 || nrows > 64 || k % 256 != 0 || n < 1 || n > kMaxGemvMats)
+  // Past 64 rows only row-invariant Q4_K / Q6_K launches (context encoding):
+  // groups of four 16-row tiles along grid y, each row as in a 64-row launch.
+  if (nrows < 1 || nrows > (row_invariant ? kMaxGemvRows : 64) ||
+      (nrows > 64 && type == 10) || k % 256 != 0 || n < 1 ||
+      n > kMaxGemvMats)
     throw std::runtime_error("dflash2: k-quant gemv shape");
+  const unsigned groups = static_cast<unsigned>((nrows + 63) / 64);
   Q4kSet set{};
   set.n = n;
   int blocks = 0;
@@ -2050,9 +2081,13 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
     return;
   }
   if (type == 14) {  // Q6_K
-    LaunchRows<NW6>(nrows, [&]<int W, int T, int I>() {
-      k_gemv_q6k<W, T, I><<<blocks, W * 32, 0, s>>>(set, k, qap, qs, nrows);
-    });
+    if (groups > 1)
+      k_gemv_q6k<NW6, 4, 8, true>
+          <<<dim3(blocks, groups), NW6 * 32, 0, s>>>(set, k, qap, qs, nrows);
+    else
+      LaunchRows<NW6>(nrows, [&]<int W, int T, int I>() {
+        k_gemv_q6k<W, T, I><<<blocks, W * 32, 0, s>>>(set, k, qap, qs, nrows);
+      });
     Chk("q6k gemv");
     return;
   }
@@ -2065,6 +2100,16 @@ void GemvK(hipStream_t s, int type, int n, const void* const* w, const int* m,
     else if (nrows <= 48)
       k_gemv_q4k_mt<NW4, 1, 3, 8>
           <<<blocks, NW4 * 32, 0, s>>>(set, k, qap, qs, xs, nrows);
+    else if (groups > 1 && PairTiles(set))
+      // Two weight tiles per block halve the activation reads of a launch
+      // this wide; every output keeps its tile's arithmetic.
+      k_gemv_q4k_mt<NW4, 2, 4, 8, true>
+          <<<dim3(blocks / 2, groups), NW4 * 32, 0, s>>>(set, k, qap, qs, xs,
+                                                          nrows);
+    else if (groups > 1)
+      k_gemv_q4k_mt<NW4, 1, 4, 8, true>
+          <<<dim3(blocks, groups), NW4 * 32, 0, s>>>(set, k, qap, qs, xs,
+                                                      nrows);
     else
       k_gemv_q4k_mt<NW4, 1, 4, 8>
           <<<blocks, NW4 * 32, 0, s>>>(set, k, qap, qs, xs, nrows);

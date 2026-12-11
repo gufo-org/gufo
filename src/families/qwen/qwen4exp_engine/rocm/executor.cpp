@@ -542,18 +542,19 @@ void Session::TrimRollback(std::uint32_t depth) noexcept {
   ngram_snapshots_.resize(depth);
 }
 
-void Session::Reset(bool reuse_mtp) {
+void Session::Reset(bool reuse_scratch) {
   // Reset leaves append-only rows intact. Preserve them at the first write
   // that would overwrite them, allowing cancellation to resume by rewind.
   // Scratch is overwritten by the next verification. Retaining its stable
   // addresses also retains the graphs; freeing it at every cache reassignment
-  // makes later MTP requests allocate and record those shapes again. Its full
+  // makes later MTP or DFlash2 requests allocate and record those shapes
+  // again (two verifier graphs and their rollback rows per request). Its full
   // bound is already included in speculative SessionBytes and AllocatedBytes.
   gdn_pending_ = 0;
   chain_rows_ = 0;
   gdn_conv_pending_ = 0;
   chain_spec_ = false;
-  if (!reuse_mtp || !mtp_enabled_)
+  if (!reuse_scratch)
     TrimRollback(0);
   snapshot_lineage_.reset();
   position_ = 0;
@@ -645,11 +646,22 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
           : std::min(options.narrow_batch, e->options_.max_batch);
   if (e->narrow_batch_ < e->options_.max_batch) {
     // Wide passes run on their own scratch, mapped only while they run
-    // (#952). Without demand mapping, every pass is narrow.
-    e->scratch_arena_ = gufo::mem::ScratchArena::Reserve(
-        std::size_t{e->options_.max_batch} * kArenaRowBytesBound, error_msg);
-    if (!e->scratch_arena_)
+    // (#952), at the narrowest of several widths that fits. Without demand
+    // mapping, every pass is narrow.
+    std::size_t rows = 0;
+    for (std::uint32_t width =
+             (e->narrow_batch_ / kWideSetStep + 1) * kWideSetStep;
+         width < e->options_.max_batch; width += kWideSetStep)
+      e->wide_set_rows_.push_back(width);
+    e->wide_set_rows_.push_back(e->options_.max_batch);
+    for (const auto width : e->wide_set_rows_)
+      rows += width;
+    e->scratch_arena_ =
+        gufo::mem::ScratchArena::Reserve(rows * kArenaRowBytesBound, error_msg);
+    if (!e->scratch_arena_) {
       e->options_.max_batch = e->narrow_batch_;
+      e->wide_set_rows_.clear();
+    }
   }
   e->options_.max_logit_rows = std::clamp<std::uint32_t>(
       options.max_logit_rows, 1, e->options_.max_batch);
@@ -786,7 +798,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   e->select_score_floats_ =
       std::max(kVecBatch * score_stride,
                std::min(std::size_t{5 * 1024 * 1024}, 512 * score_stride));
-  s.scores = f32(e->select_score_floats_);
+  s.scores = f32(e->select_score_floats_ + kSelectScoreExtraFloats);
   s.attn_partials = f32(static_cast<std::size_t>(kVecBatch) * c.num_heads *
                         kAttnSplits * (c.head_dim + 2));
   s.attn_lists = Alloc<std::uint32_t>(
@@ -932,13 +944,17 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   e->narrow_s_ = s;
   e->scratch_rows_ = e->narrow_batch_;
   if (e->scratch_arena_) {
-    // Wide passes run on a second set of the row buffers, whose pages are
-    // mapped only while such passes run; every other buffer is shared.
-    e->wide_s_ = s;
-    if (!e->CarveRowScratch(e->wide_s_, T, [&](std::size_t bytes) {
-          return e->scratch_arena_->Take(bytes, 0, error_msg);
-        }))
-      return nullptr;
+    // Wide passes run on further sets of the row buffers, one per width,
+    // whose pages are mapped only while such passes run; every other
+    // buffer is shared.
+    for (const auto width : e->wide_set_rows_) {
+      (void)e->scratch_arena_->StartSet();
+      Scratch& wide = e->wide_sets_.emplace_back(s);
+      if (!e->CarveRowScratch(wide, width, [&](std::size_t bytes) {
+            return e->scratch_arena_->Take(bytes, 0, error_msg);
+          }))
+        return nullptr;
+    }
   }
   // Stages attach once the executor's scratch exists, before the first
   // pass (CalibrateDecodeOverlap runs MoE layers).
@@ -1183,17 +1199,28 @@ bool Executor::CarveRowScratch(
   return ok;
 }
 
-bool Executor::AcquireWidePasses() const {
+bool Executor::AcquireWidePasses(std::size_t rows) const {
   if (!scratch_arena_)
     return false;
-  if (scratch_arena_->transient_mapped())
-    return true;
+  const auto fits =
+      std::lower_bound(wide_set_rows_.begin(), wide_set_rows_.end(),
+                       std::min<std::size_t>(rows, options_.max_batch));
+  const auto set = static_cast<std::size_t>(fits - wide_set_rows_.begin());
+  if (scratch_arena_->transient_mapped()) {
+    // A narrower set gives way between passes; during one, it stays.
+    if (scratch_arena_->mapped_set() >= set || wide_pass_running_)
+      return true;
+    scratch_arena_->ReleaseTransient();
+  }
   // The wide set plus room for what the pass maps itself (its K/V and
   // checkpoint pages) must fit the device heap after the state promised to
   // sessions, and leave the host its free floor. Mapping may reclaim clean
   // page cache: 55-91 ms for the 4.6 GiB set with no compaction stalls,
   // while only prefills run. The RAM cache's pages are pinned and stay.
-  const std::size_t bytes = scratch_arena_->transient_bytes() + kWidePassSpare;
+  const std::size_t bytes =
+      scratch_arena_->transient_bytes(set) + kWidePassSpare;
+  // Count the last wide set's pages as free only once they are.
+  scratch_arena_->FinishRelease();
   std::size_t free_bytes = 0;
   std::size_t total_bytes = 0;
   if (gufo::mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess) {
@@ -1203,7 +1230,7 @@ bool Executor::AcquireWidePasses() const {
   if (free_bytes < bytes ||
       gufo::mem::HostAvailableBytes() < gufo::mem::HostFreeFloorBytes() + bytes)
     return false;
-  return scratch_arena_->MapTransient(nullptr);
+  return scratch_arena_->MapTransient(nullptr, set);
 }
 
 void Executor::ReleaseWidePasses() const {

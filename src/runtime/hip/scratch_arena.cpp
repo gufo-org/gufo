@@ -54,6 +54,7 @@ ScratchArena::~ScratchArena() {
   if (base_ == nullptr)
     return;
   ReleaseTransient();
+  FinishRelease();
   for (const Run& run : resident_runs_)
     UnmapRun(run);
   // After the unmaps, as in ReleaseTransient().
@@ -151,20 +152,52 @@ bool ScratchArena::MapResident(const void* pointer, std::size_t bytes,
   return true;
 }
 
-std::size_t ScratchArena::transient_bytes() const noexcept {
-  return (used_pages_ - resident_pages_) * kPage;
+std::size_t ScratchArena::StartSet() {
+  if (set_first_.back() != used_pages_)
+    set_first_.push_back(used_pages_);
+  return set_first_.size() - 1;
 }
 
-bool ScratchArena::MapTransient(std::string* error) {
-  if (transient_mapped_)
-    return true;
-  for (std::size_t p = 0; p < used_pages_;) {
+std::size_t ScratchArena::transient_bytes(std::size_t set) const noexcept {
+  if (set >= set_first_.size())
+    return 0;
+  const std::size_t end =
+      set + 1 < set_first_.size() ? set_first_[set + 1] : used_pages_;
+  const auto from =
+      resident_.begin() + static_cast<std::ptrdiff_t>(set_first_[set]);
+  const auto to = resident_.begin() + static_cast<std::ptrdiff_t>(end);
+  return static_cast<std::size_t>(std::count(from, to, false)) * kPage;
+}
+
+std::size_t ScratchArena::transient_bytes() const noexcept {
+  std::size_t most = 0;
+  for (std::size_t set = 0; set < set_first_.size(); ++set)
+    most = std::max(most, transient_bytes(set));
+  return most;
+}
+
+bool ScratchArena::MapTransient(std::string* error, std::size_t set) {
+  if (transient_mapped_) {
+    if (mapped_set_ == set)
+      return true;
+    SetError(error, "another scratch set is mapped");
+    return false;
+  }
+  if (set >= set_first_.size()) {
+    SetError(error, "scratch set out of range");
+    return false;
+  }
+  // The driver creates no page while it frees the last set's.
+  FinishRelease();
+  const std::size_t end =
+      set + 1 < set_first_.size() ? set_first_[set + 1] : used_pages_;
+  for (std::size_t p = set_first_[set]; p < end;) {
     if (resident_[p]) {
       ++p;
       continue;
     }
     std::size_t q = p;
-    while (q < used_pages_ && !resident_[q])
+    while (q < end && !resident_[q])
       ++q;
     Run run;
     if (!MapRun(p, q - p, &run, error)) {
@@ -175,6 +208,7 @@ bool ScratchArena::MapTransient(std::string* error) {
     p = q;
   }
   transient_mapped_ = true;
+  mapped_set_ = set;
   // The addresses had other pages until the last pass released them (or
   // another owner, before the arena), and the device goes on reaching
   // those, which the driver has freed, until its translations are flushed
@@ -190,14 +224,46 @@ bool ScratchArena::MapTransient(std::string* error) {
 }
 
 void ScratchArena::ReleaseTransient() noexcept {
-  for (const Run& run : transient_runs_)
-    UnmapRun(run);
+  std::vector<hipMemGenericAllocationHandle_t> handles;
+  handles.reserve(transient_runs_.size());
+  for (const Run& run : transient_runs_) {
+    (void)hipMemUnmap(base_ + run.first * kPage, run.pages * kPage);
+    handles.push_back(run.handle);
+  }
+  (void)hipGetLastError();
   // After the unmaps: a barrier that began before them may have flushed
   // before the page tables changed.
   if (!transient_runs_.empty())
     released_at_ = RemapBarrier::Stamp();
   transient_runs_.clear();
   transient_mapped_ = false;
+  if (handles.empty())
+    return;
+  FinishRelease();
+  releasing_ = std::move(handles);
+  int device = 0;
+  const bool have_device = hipGetDevice(&device) == hipSuccess;
+  try {
+    releaser_ = std::thread([this, device, have_device] {
+      if (have_device)
+        (void)hipSetDevice(device);
+      for (const auto handle : releasing_)
+        (void)hipMemRelease(handle);
+      (void)hipGetLastError();
+    });
+  } catch (...) {
+    // No thread: free them here.
+    for (const auto handle : releasing_)
+      (void)hipMemRelease(handle);
+    (void)hipGetLastError();
+    releasing_.clear();
+  }
+}
+
+void ScratchArena::FinishRelease() noexcept {
+  if (releaser_.joinable())
+    releaser_.join();
+  releasing_.clear();
 }
 
 }  // namespace gufo::mem

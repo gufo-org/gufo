@@ -522,7 +522,8 @@ struct GdnPending {
 /// Scratch: `conv_scratch` ((n_tokens + kernel) * channels), `qn`/`kn`
 /// (n_tokens * k_heads * d), `raw` (n_tokens * v_heads * d). The `row_split`
 /// route for 128-wide heads without snapshots (prefill) runs as one fused
-/// launch and leaves `qn`, `kn` and `raw` untouched.
+/// launch and leaves `qn`, `kn` and `raw` untouched; with `z_ready` set it
+/// runs the recurrence into `raw` before the wait and gates it after.
 /// `qkv` rows are `qkv_stride` floats apart and `z` rows `z_stride`, so a
 /// stacked [qkv|z] projection feeds both without unpacking. A non-null
 /// `out_q8` receives the rows quantized into the W8A8 tiled layout
@@ -665,11 +666,14 @@ void RerotateKeys(const __half* source, __half* destination,
 /// writes a visibility bitmap (`mask_words` uint32 per query, bit b = block
 /// b visible). Every block is visible when the count fits the budget.
 /// Queries retain F32 precision; pooled cache keys are F16. Scores
-/// still accumulate in FP32. `scores` holds n_tokens * max_blocks floats;
+/// still accumulate in FP32. `scores` holds n_tokens * max_blocks floats
+/// plus kSelectScoreExtraFloats (the matrix-core path's key magnitudes);
+/// the selection equals the exact F32 scorer's for every batch width;
 /// blocks past max_blocks are neither scored nor selected, whatever the
 /// device position (`mask_words` * 32 must cover max_blocks).
 /// `live_blocks`, when nonzero, bounds the complete blocks of the last
 /// query (eager launches only: a captured graph must cover max_blocks).
+inline constexpr std::size_t kSelectScoreExtraFloats = 128;
 void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   float* scores, std::uint32_t n_tokens,
                   const std::uint32_t* start_pos, std::uint32_t first_token,

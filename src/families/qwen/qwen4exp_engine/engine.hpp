@@ -436,7 +436,7 @@ private:
   friend class ContinuationAdapter;
   friend struct LoraTestAccess;
   Session(std::shared_ptr<Model> model, std::unique_ptr<rocm::Session> session);
-  void ResetImpl(bool reuse_mtp);
+  void ResetImpl(bool reuse_scratch);
 
   /// Receives the index of a boundary and its in-pass checkpoint view, or
   /// null when the live session is at the boundary.

@@ -164,8 +164,9 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
   } wide_scope{this, n > narrow_batch_};
   if (wide_scope.wide) {
     wide_pass_running_ = true;
-    scratch_rows_ = options_.max_batch;
-    UseScratch(wide_s_);
+    const std::size_t set = scratch_arena_->mapped_set();
+    scratch_rows_ = wide_set_rows_[set];
+    UseScratch(wide_sets_[set]);
   }
   if (n_logits > n || n_logits > options_.max_logit_rows) {
     AssignError(error_msg, "requested logit rows exceed the batch or limit");

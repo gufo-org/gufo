@@ -354,11 +354,11 @@ int main(int argc, char** argv) try {
     CheckHip(hipFree(y), "hipFree");
   }
 
-  // HC up projection fused with the stream mixer: [tokens][320] gates over
-  // four 2560-wide F16 streams into F16 and tiled Q8 mixer rows.
-  {
-    constexpr std::uint32_t hidden = 2560;
-    constexpr std::uint32_t rank = 320;
+  // HC up projection fused with the stream mixer: [tokens][rank] gates over
+  // four hidden-wide F16 streams into F16 and tiled Q8 mixer rows; Flash-Next
+  // (2560, rank 320), then Qwen4-35B-A3B (2048, rank 256) as `hcmix4`.
+  for (const auto [hidden, rank] : {std::array<std::uint32_t, 2>{2560, 320},
+                                    std::array<std::uint32_t, 2>{2048, 256}}) {
     auto* w = Upload(Q8Weights(4 * hidden, rank, 51U));
     auto* low = Upload(Activations(std::size_t{tokens} * rank, 52U));
     auto* xn = Upload(Activations(std::size_t{tokens} * 4 * hidden, 53U));
@@ -374,7 +374,8 @@ int main(int argc, char** argv) try {
             throw std::runtime_error("HcMixF16Gemm");
         },
         reps);
-    report("hcmix", ms, 2.0 * tokens * 4 * hidden * rank,
+    report(hidden == 2560 ? "hcmix" : "hcmix4", ms,
+           2.0 * tokens * 4 * hidden * rank,
            Hash(mixed, std::size_t{tokens} * hidden * sizeof(__half)) ^
                Hash(mixed_q8, q8_bytes));
     for (void* p :

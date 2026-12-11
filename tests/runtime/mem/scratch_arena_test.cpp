@@ -111,6 +111,34 @@ int main() {
   // A resident range outside the carved buffers is refused.
   assert(!arena->MapResident(a + 40 * kPage, kPage, &error));
 
+  // Sets: buffers carved after StartSet() map apart from set 0's.
+  assert(arena->StartSet() == 1);
+  assert(arena->StartSet() == 1);  // an empty set is reused
+  auto* c = static_cast<std::uint8_t*>(arena->Take(4 * kPage, 0, &error));
+  assert(arena->StartSet() == 2);
+  auto* d = static_cast<std::uint8_t*>(arena->Take(6 * kPage, 0, &error));
+  assert(c != nullptr && d != nullptr);
+  assert(arena->transient_bytes(0) == 9 * kPage);
+  assert(arena->transient_bytes(1) == 4 * kPage);
+  assert(arena->transient_bytes(2) == 6 * kPage);
+  assert(arena->transient_bytes() == 9 * kPage);
+  for (std::uint32_t round = 0; round < 2; ++round) {
+    assert(arena->MapTransient(&error, 1));
+    assert(arena->mapped_set() == 1);
+    assert(!arena->MapTransient(&error, 2));  // another set is mapped
+    error.clear();
+    FillWords(c, 4 * kPage, 40 + round);
+    assert(Matches(c, 4 * kPage, 40 + round));
+    arena->ReleaseTransient();
+    assert(arena->MapTransient(&error, 2));
+    FillWords(d, 6 * kPage, 50 + round);
+    assert(Matches(d, 6 * kPage, 50 + round));
+    arena->ReleaseTransient();
+    assert(Matches(a, kPage, 1));
+  }
+  assert(!arena->MapTransient(&error, 3));
+  error.clear();
+
   arena.reset();
   std::puts("scratch_arena_test: PASS");
   return 0;

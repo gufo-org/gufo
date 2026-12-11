@@ -81,6 +81,12 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
          bool zero_queries = false, std::uint32_t tied_high_blocks = 0,
          bool sample_scores = false, ScoreLayout layout = ScoreLayout::kTight,
          TiedBlocks tied_blocks = TiedBlocks::kPrefix) {
+  // Prompt passes (more than 8 rows) score on the matrix cores from one f16
+  // query product, within about 5e-3 of the F32 sums, so their scores are held
+  // to a looser F64 tolerance. Blocks near the top-k boundary are rescored
+  // exactly, so every width selects the blocks SelectScoreKernel's F32 scores
+  // select, and a split prompt keeps the whole-prompt mask.
+  const bool wmma = n_tokens > 8;
   const std::uint32_t max_context = start_pos + n_tokens + 64;
   const std::uint32_t blocks_needed = (max_context + kRatio - 1) / kRatio;
   const std::uint32_t mask_words = (blocks_needed + 31) / 32;
@@ -132,8 +138,10 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
   constexpr std::uint32_t chunk = 31;
   const auto compact_stride = ((start_pos + n_tokens) / kRatio + 31) / 32 * 32;
   float* d_chunk_scores = nullptr;
-  CheckHip(hipMalloc(&d_chunk_scores, std::size_t{std::min(chunk, n_tokens)} *
-                                          compact_stride * sizeof(float)),
+  CheckHip(hipMalloc(&d_chunk_scores, ((std::size_t{std::min(chunk, n_tokens)} *
+                                        compact_stride) +
+                                       q::kSelectScoreExtraFloats) *
+                                          sizeof(float)),
            "chunk score allocation");
   for (std::uint32_t first = 0; first < n_tokens; first += chunk) {
     const auto count = std::min(chunk, n_tokens - first);
@@ -143,7 +151,8 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
                     mask_words, compact_stride, nullptr,
                     (start_pos + first + count) / kRatio);
   }
-  if (Download(d_mask, mask.size()) != mask) {
+  const auto chunked = Download(d_mask, mask.size());
+  if (chunked != mask) {
     throw std::runtime_error("chunked selection changed the mask");
   }
   CheckHip(hipFree(d_chunk_scores), "free chunk scores");
@@ -163,6 +172,7 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
       continue;
     }
     // Reference scores in double; the GPU value must agree closely.
+    std::vector<float> f32_scores(complete, 0.0F);
     for (std::uint32_t b = 0; b < complete; ++b) {
       // The large selection case checks every mask bit and samples score
       // arithmetic already covered exhaustively by the smaller cases.
@@ -187,31 +197,35 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
             partial[lane] += partial[lane + delta];
         rounded_total += std::max(partial[0], 0.0F);
       }
+      f32_scores[b] = rounded_total;
       const float got = scores[static_cast<std::size_t>(t) * max_blocks + b];
       // A loose numerical tolerance cannot detect exchanges at the top-k
       // boundary. Keep the established F32 reduction as well as the FP64
       // formula check below when changing kernel layout.
-      if (got != rounded_total)
+      if (!wmma && got != rounded_total)
         throw std::runtime_error("selector changed the F32 reduction");
       const double err = std::abs(total - got) / std::max(1.0, total);
       worst_score = std::max(worst_score, err);
     }
-    // Selection contract on the GPU's own scores: the budget highest,
-    // blocks strictly above the threshold first, ties by lowest index.
-    std::vector<float> sorted(
-        scores.begin() + static_cast<std::size_t>(t) * max_blocks,
-        scores.begin() + static_cast<std::size_t>(t) * max_blocks + complete);
+    // Selection contract: the budget highest, blocks strictly above the
+    // threshold first, ties by lowest index. Fully checked rows rank the F32
+    // reference scores (every width must select what SelectScoreKernel's
+    // would); sampled rows rank the GPU's own stored scores.
+    const float* ranked =
+        sample_scores ? scores.data() + static_cast<std::size_t>(t) * max_blocks
+                      : f32_scores.data();
+    std::vector<float> sorted(ranked, ranked + complete);
     std::sort(sorted.begin(), sorted.end(), std::greater<float>());
     const float threshold = sorted[kBudget - 1];
     std::uint32_t remaining = kBudget;
     for (std::uint32_t b = 0; b < complete; ++b) {
-      if (scores[static_cast<std::size_t>(t) * max_blocks + b] > threshold) {
+      if (ranked[b] > threshold) {
         expect[b] = true;
         --remaining;
       }
     }
     for (std::uint32_t b = 0; b < complete && remaining > 0; ++b) {
-      if (scores[static_cast<std::size_t>(t) * max_blocks + b] == threshold) {
+      if (ranked[b] == threshold) {
         expect[b] = true;
         --remaining;
       }
@@ -230,7 +244,7 @@ bool Run(std::uint32_t n_tokens, std::uint32_t start_pos, std::uint32_t seed,
   (void)hipFree(d_mask);
   (void)hipFree(d_scores);
   // F32 queries against the stored F16 keys, independently scored in F64.
-  return worst_score < 1e-5 && mismatches == 0;
+  return worst_score < (wmma ? 5e-3 : 1e-5) && mismatches == 0;
 }
 
 void CheckQueryPrecisionBoundary() {
@@ -436,6 +450,10 @@ int main() {
     // lowest-index prefix. Both must produce the same CPU-sorted mask.
     ok = Run(1, 9001, 0, false, kBudget) && ok;
     ok = Run(1, 9001, 0, false, kBudget + 7) && ok;
+    // Prompt widths: the band overflows (every score ties at zero) or holds
+    // the threshold tie group, and both must keep the exact mask.
+    ok = Run(64, 6000, 0x5EED5EEDU, true) && ok;
+    ok = Run(40, 9001, 0, false, kBudget + 7) && ok;
     // Unrepresentative samples put the threshold below or above the
     // histogram window. Both tails must retain the exact sorted result.
     ok = Run(1, 20000, 0, false, 256) && ok;
