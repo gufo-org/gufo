@@ -7230,31 +7230,44 @@ RequestLora TestSelection(std::uint8_t identity) {
   selection->identity = {identity};
   return RequestLora(selection, nullptr);
 }
-// A read-only turn can restore only its own selection, including after restart.
+// A read-only turn can restore only its own selection, from RAM or disk,
+// including after restart. A stock turn whose inputs carry the selection's
+// input bytes is another conversation.
 void ReadOnlySelectionRestoresItsOwnPrefix() {
   const TemporaryDirectory temp("gufo-read-only-selection");
   const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
                                         .capacity_bytes = 1 << 20,
                                         .min_checkpoint_step_tokens = 1};
   const auto own = TestSelection(1);
+  auto carried = std::make_shared<TextPromptContext>();
+  carried->cache_identity = own.Inputs(nullptr)->cache_identity;
   const std::vector<TextRunnerToken> prefix{10, 11, 12, 13, 14, 15, 16, 17, 18};
   auto turn = prefix;
   turn.push_back(30);
   for (const bool restart : {false, true}) {
-    TextRunnerPool pool(std::make_shared<HeldLoraWriteRunner>(), 2, disk);
-    const auto acquire = [&](const auto& prompt, const RequestLora& lora,
-                             bool capture) {
-      return pool.Acquire(prompt, {}, {}, {}, true, 0, true, true, nullptr, {},
-                          0, capture, lora);
-    };
+    auto runner = std::make_shared<HeldLoraWriteRunner>();
+    TextRunnerPool pool(runner, 2, disk);
+    const auto acquire =
+        [&](const auto& prompt, const RequestLora& lora, bool capture,
+            std::shared_ptr<const TextPromptContext> context = {}) {
+          return pool.Acquire(prompt, {}, {}, std::move(context), true, 0, true,
+                              true, nullptr, {}, 0, capture, lora);
+        };
     if (!restart) {
       auto seed = acquire(prefix, own, true);
       Prefill(seed);
-      (void)Generate(seed);
-      assert(seed.Commit().disk_queued_bytes > 0);
+      auto executed = prefix;
+      executed.push_back(Generate(seed));
+      const auto committed = seed.Commit();
+      assert(committed.disk_queued_bytes > 0);
+      // Published, the checkpoint is also on disk.
+      AwaitTurnWrites(pool, *runner, executed,
+                      committed.component_cache->captured_checkpoint_ids);
     }
-    for (const auto& foreign : {RequestLora{}, TestSelection(2)}) {
-      auto miss = acquire(turn, foreign, false);
+    using Foreign = std::pair<RequestLora, std::shared_ptr<TextPromptContext>>;
+    for (const auto& [foreign, context] :
+         {Foreign{{}, carried}, Foreign{}, Foreign{TestSelection(2), {}}}) {
+      auto miss = acquire(turn, foreign, false, context);
       assert(!miss.cache_hit() && miss.cached_prompt_tokens() == 0);
       miss.Invalidate();
     }
@@ -8187,9 +8200,10 @@ void SharedStateReserveCreditsContinuedFrontier() {
 }
 // An adapted conversation continuing its idle live frontier over half of the
 // shared state cap gets the same credit and pin as a stock one (#1673), from
-// its own selection's tree. Stock and another selection with the same tokens
-// get neither: they reserve the whole state and reclaim the frontier, as
-// another conversation would.
+// its own selection's tree. Stock, also with inputs that carry the
+// selection's input bytes, and another selection with the same tokens get
+// neither: they reserve the whole state and reclaim the frontier, as another
+// conversation would.
 void SharedStateReserveCreditsAdaptedFrontier() {
   constexpr std::size_t kPage = mem::kPageBytes;
   static constexpr mem::RegionShape kShape{.row_bytes = kPage / 1000,
@@ -8230,6 +8244,9 @@ void SharedStateReserveCreditsAdaptedFrontier() {
   };
 
   const RequestLora own = TestSelection(1), stock, other = TestSelection(2);
+  // Stock inputs that carry the selection's input bytes.
+  auto carried = std::make_shared<TextPromptContext>();
+  carried->cache_identity = own.Inputs(nullptr)->cache_identity;
   std::vector<TextRunnerToken> turn1(5000);
   std::iota(turn1.begin(), turn1.end(), 100);
   std::vector<TextRunnerToken> turn2 = turn1;
@@ -8239,7 +8256,12 @@ void SharedStateReserveCreditsAdaptedFrontier() {
   auto& ledger = mem::StateLedger::Process();
   assert(ledger.ChargedBytes() == 0 && ledger.PromiseCap() == 0);
   ledger.SetPromiseCap(8 * kPage);
-  for (const auto* next : {&own, &stock, &other}) {
+  // Stock with the selection's input bytes first: without the partition key
+  // it, not the selection, would take the credit.
+  for (const auto& [next, context] :
+       {std::pair{&stock, carried}, std::pair{&own, decltype(carried){}},
+        std::pair{&stock, decltype(carried){}},
+        std::pair{&other, decltype(carried){}}}) {
     auto runner = std::make_shared<SharedRunner>();
     ComponentTextCache cache(runner, 2, 0, std::nullopt, false, 0, false);
     const auto commit = [&](const std::vector<TextRunnerToken>& tokens,
@@ -8261,12 +8283,13 @@ void SharedStateReserveCreditsAdaptedFrontier() {
     commit(side, other, 1);
     commit(turn1, own, 5);
     assert(ledger.ChargeableBytes() == 2 * kPage);
-    auto claim = cache.ReserveState(7 * kPage, turn2, next->Inputs(nullptr));
+    auto claim =
+        cache.ReserveState(7 * kPage, turn2, next->Inputs(context.get()));
     assert(claim);
     const bool credited = next == &own;
     assert(bool(claim->pinned_slot) == credited);
     assert(claim->reservation.bytes() == (credited ? 2 : 7) * kPage);
-    auto lease = cache.Acquire(turn2, {}, {}, true, 0, true, false, 7000,
+    auto lease = cache.Acquire(turn2, {}, context, true, 0, true, false, 7000,
                                &claim->reservation, {}, 0, &claim->pinned_slot,
                                true, *next);
     assert(lease && lease->cached_tokens() == (credited ? turn1.size() : 0));
