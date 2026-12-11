@@ -1,3 +1,5 @@
+#include <gufo/ext/experimental/hip_utils.hpp>
+
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
@@ -83,7 +85,7 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
         return false;
       }
       const bool instantiated =
-          Check(hipGraphInstantiate(&exec, captured, nullptr, nullptr, 0),
+          Check(gufo::hip::InstantiateGraph(&exec, captured),
                 "graph instantiate", error_msg);
       (void)hipGraphDestroy(captured);
       if (!instantiated) {

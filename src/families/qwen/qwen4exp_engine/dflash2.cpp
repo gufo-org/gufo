@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <gufo/ext/experimental/hip_utils.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/platform/prefault.hpp>
@@ -804,8 +805,7 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
         }
         if (hipStreamEndCapture(s, &graph) == hipSuccess && graph != nullptr) {
           hipGraphExec_t exec = nullptr;
-          if (hipGraphInstantiate(&exec, graph, nullptr, nullptr, 0) ==
-                  hipSuccess &&
+          if (gufo::hip::InstantiateGraph(&exec, graph) == hipSuccess &&
               exec != nullptr) {
             it = D.propose_graphs.emplace(key, exec).first;
           }
