@@ -83,6 +83,8 @@ struct AttentionSupportParams {
   return 1.0F / std::sqrt(static_cast<float>(head_dim));
 }
 
+#undef GUFO_QWEN_HIP_HOST_DEVICE
+
 [[nodiscard]] constexpr bool IsSplitKDecodeAttentionSupported(
     std::size_t sequence_length, std::uint32_t num_heads,
     std::uint32_t num_kv_heads, std::uint32_t head_dim) noexcept {
