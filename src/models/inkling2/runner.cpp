@@ -1198,7 +1198,12 @@ public:
                g::TextRunnerToken token) const override {
     auto& st = Require(state);
     const std::int32_t id = static_cast<std::int32_t>(token);
-    engine_->Decode(st.session(), id);
+    try {
+      engine_->Decode(st.session(), id);
+    } catch (const sampling::NonfiniteLogits&) {
+      st.Invalidate();
+      throw;
+    }
     CommitToken(st, token);
   }
   void CommitToken(Inkling2State& st, g::TextRunnerToken token) const {
@@ -1242,7 +1247,14 @@ public:
     std::vector<std::int32_t> ids;
     for (const auto& a : advances) {
       states.push_back(&Require(a.state.get()));
-      sessions.push_back(&states.back()->session());
+      auto& session = states.back()->session();
+      if constexpr (MayHaveAdapters) {
+        if (!sessions.empty() && !sessions.front()->SameSelection(session)) {
+          g::TextModelRunner::AdvanceBatch(advances);
+          return;
+        }
+      }
+      sessions.push_back(&session);
       ids.push_back(static_cast<std::int32_t>(a.token));
     }
     std::array<std::exception_ptr,
@@ -1252,8 +1264,9 @@ public:
       engine_->DecodeBatch(
           sessions, ids,
           std::span(failures).first(MayHaveAdapters ? sessions.size() : 0),
-          MayHaveAdapters ? Engine::BatchSelection::Validate
-                          : Engine::BatchSelection::Stock);
+          MayHaveAdapters && sessions.front()->adapted()
+              ? Engine::BatchSelection::Adapted
+              : Engine::BatchSelection::Stock);
     } catch (...) {
       // A failed step leaves the sessions unchanged or half-advanced: report it
       // to every lane.

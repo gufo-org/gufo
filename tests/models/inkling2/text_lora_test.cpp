@@ -680,6 +680,25 @@ void RunnerBatches(const std::shared_ptr<const core::GgufReader>& reader,
       *states[1], std::make_shared<const ext::TextLoraSelection>(*selection));
   Check(runner->CheckpointPosition(*states[1]) == 2,
         "equivalent selection lost continuation");
+  // States 1 and 2 have identical adapted prefixes; 5 and 7 are stock peers.
+  std::array<std::exception_ptr, 2> failures;
+  const ext::TextRunnerAdvance mixed[] = {{*states[1], 23, &failures[0]},
+                                          {*states[5], 71, &failures[1]}};
+  runner->AdvanceBatch(mixed);
+  for (const auto& failure : failures)
+    if (failure)
+      std::rethrow_exception(failure);
+  runner->Advance(*states[2], 23);
+  runner->Advance(*states[7], 71);
+  auto& cache = static_cast<models::inkling2::Inkling2CacheAdapter&>(adapter);
+  for (const auto& [lane, ref] : {std::pair{1, 2}, std::pair{5, 7}}) {
+    Check(runner->CheckpointPosition(*states[lane]) ==
+                  runner->CheckpointPosition(*states[ref]) &&
+              cache.GetSession(*slots[lane]).logits() ==
+                  cache.GetSession(*slots[ref]).logits(),
+          "mixed advance differs from serial");
+  }
+
   lanes[0].max_tokens = 0;
   auto steps = batch(3);
   Check(steps[0].selections.empty() && steps[1].selections.size() == 1 &&
@@ -703,6 +722,19 @@ void RunnerBatches(const std::shared_ptr<const core::GgufReader>& reader,
   Check(steps[0].stop && !steps[1].selections.empty() &&
             !steps[2].selections.empty(),
         "stopped first lane interrupted adapted requests");
+  // A nonfinite adapted step invalidates only its lane in the serial fallback.
+  const auto stock_pos = runner->CheckpointPosition(*states[5]);
+  auto& adapted = cache.GetSession(*slots[1]);
+  auto& check_logits =
+      models::inkling2::LoraTestAccess::Plan(adapted).check_logits;
+  check_logits = test::PoisonLogit<0>;
+  runner->AdvanceBatch(mixed);
+  check_logits = hip::CheckLoraLogits;
+  Check(failures[0] && !failures[1] &&
+            runner->CheckpointPosition(*states[1]) == 0 &&
+            runner->CheckpointPosition(*states[5]) == stock_pos + 1,
+        "failed mixed advance corrupted a peer or retained the failed lane");
+
   const auto counting = runner->Tokenize("1, 2, 3, 4, 5, 6, 7, 8,");
   for (std::size_t budget : {1U, 5U}) {
     if (budget > 1 && !draft)
