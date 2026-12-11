@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <stdexcept>
 
 #include "src/runtime/hip/low_rank.hpp"
 
@@ -87,6 +88,11 @@ template<typename Input>
 void Launch(const Input* x, const float* a, const float* b, float multiplier,
             float* y, std::uint32_t rows, std::uint32_t in, std::uint32_t out,
             std::uint32_t rank, hipStream_t stream) {
+  // The kernel's shared reduction holds kLowRankMaxRank partial sums and
+  // reads `x` and `a` in groups of four.
+  if (rank == 0 || rank > kLowRankMaxRank || in % 4 != 0)
+    throw std::invalid_argument(
+        "LaunchLowRankAdd requires 1 <= rank <= 64 and inputs a multiple of 4");
   if (rows == 0) {
     return;
   }
