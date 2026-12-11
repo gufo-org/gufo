@@ -180,6 +180,47 @@ fn catalog_validation_messages() {
     assert_eq!(message(models), "models must be an array");
 }
 
+/// Every in-tree model manifest must satisfy the same catalog rules the
+/// loader enforces on a host: exactly one required `--model` component per
+/// model, pinned lock entries, safe relative paths. This runs the real
+/// `catalog::parse_models` over `src/models/*/extension.json` with its
+/// `models.lock.json`, so a second `--model` component (which rejects the
+/// whole provider at load and crash-loops serving) fails CI instead of a
+/// running host.
+#[test]
+fn in_tree_manifests_pass_catalog_validation() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let models = root.join("src/models");
+    let mut dirs: Vec<_> =
+        std::fs::read_dir(&models).unwrap().collect::<std::result::Result<_, _>>().unwrap();
+    dirs.sort_by_key(|entry| entry.file_name());
+    let mut checked = 0;
+    for entry in dirs {
+        let dir = entry.path();
+        let manifest_path = dir.join("extension.json");
+        let lock_path = dir.join("models.lock.json");
+        if !manifest_path.is_file() || !lock_path.is_file() {
+            continue;
+        }
+        let manifest_text = std::fs::read_to_string(&manifest_path).unwrap();
+        let lock_text = std::fs::read_to_string(&lock_path).unwrap();
+        let manifest = parse(manifest_text.as_bytes()).unwrap();
+        let lock = parse(lock_text.as_bytes()).unwrap();
+        let empty = catalog::empty();
+        let name = manifest.get("name").and_then(|v| v.as_str()).unwrap_or("?");
+        let version = manifest.get("version").and_then(|v| v.as_str()).unwrap_or("?");
+        let result = catalog::parse_models(
+            manifest.get("models").unwrap(),
+            lock.get("models").unwrap_or(&empty),
+            name,
+            version,
+        );
+        assert!(result.is_ok(), "{}: {}", manifest_path.display(), message(result));
+        checked += 1;
+    }
+    assert!(checked > 0, "no in-tree manifests checked");
+}
+
 #[test]
 fn catalog_load_orders_sources_and_problems() {
     let fixture = Fixture::new("model-catalog");

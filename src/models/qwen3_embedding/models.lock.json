@@ -73,6 +73,44 @@
           }
         ]
       }
+    },
+    "qwen3-embedding-0.6b-q8_0": {
+      "weights": {
+        "source": {
+          "hf": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+          "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728"
+        },
+        "include": [
+          "Qwen3-Embedding-0.6B-Q8_0.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "Qwen3-Embedding-0.6B-Q8_0.gguf",
+            "size": 639150592,
+            "sha256": "06507c7b42688469c4e7298b0a1e16deff06caf291cf0a5b278c308249c3e439"
+          }
+        ]
+      }
+    },
+    "qwen3-embedding-0.6b-f16": {
+      "weights": {
+        "source": {
+          "hf": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+          "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728"
+        },
+        "include": [
+          "Qwen3-Embedding-0.6B-f16.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "Qwen3-Embedding-0.6B-f16.gguf",
+            "size": 1197629632,
+            "sha256": "421a27e58d165478cc7acb984a688c2aa41404968b0203e7cd743ece44c54340"
+          }
+        ]
+      }
     }
   }
 }

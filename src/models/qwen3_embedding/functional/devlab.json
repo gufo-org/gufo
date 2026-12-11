@@ -15,6 +15,26 @@
                 "tokenizer.json",
                 "1_Pooling/config.json"
             ]
+        },
+        "qwen3-embedding-q8": {
+            "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+            "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+            "patterns": [
+                "*.gguf"
+            ],
+            "required": [
+                "Qwen3-Embedding-0.6B-Q8_0.gguf"
+            ]
+        },
+        "qwen3-embedding-f16": {
+            "repo": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+            "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728",
+            "patterns": [
+                "*.gguf"
+            ],
+            "required": [
+                "Qwen3-Embedding-0.6B-f16.gguf"
+            ]
         }
     },
     "models": {
@@ -23,6 +43,42 @@
             "category": "embedding",
             "own_paths_on_pr": true,
             "asset": "qwen3-embedding",
+            "service": "embedding",
+            "ctest": {
+                "labels": [
+                    "qwen3-embedding-gpu"
+                ],
+                "rules": [
+                    "qwen3-embedding"
+                ],
+                "environment": {
+                    "GUFO_QWEN3_EMBEDDING_MODEL": "asset"
+                }
+            }
+        },
+        "qwen3-embedding-0.6b-q8_0": {
+            "title": "Qwen3-Embedding-0.6B-Q8_0",
+            "category": "embedding",
+            "own_paths_on_pr": true,
+            "asset": "qwen3-embedding-q8",
+            "service": "embedding",
+            "ctest": {
+                "labels": [
+                    "qwen3-embedding-gpu"
+                ],
+                "rules": [
+                    "qwen3-embedding"
+                ],
+                "environment": {
+                    "GUFO_QWEN3_EMBEDDING_MODEL": "asset"
+                }
+            }
+        },
+        "qwen3-embedding-0.6b-f16": {
+            "title": "Qwen3-Embedding-0.6B-F16",
+            "category": "embedding",
+            "own_paths_on_pr": true,
+            "asset": "qwen3-embedding-f16",
             "service": "embedding",
             "ctest": {
                 "labels": [
@@ -47,7 +103,9 @@
                 "tests/functional/embedding*"
             ],
             "owners": [
-                "qwen3-embedding-0.6b"
+                "qwen3-embedding-0.6b",
+                "qwen3-embedding-0.6b-q8_0",
+                "qwen3-embedding-0.6b-f16"
             ]
         }
     ]

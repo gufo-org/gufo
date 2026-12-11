@@ -6,9 +6,51 @@ Qwen3-Embedding-0.6B turns text into 1,024-dimensional vectors for search, clust
 
 ```sh
 gufo model install qwen3-embedding-0.6b
+gufo model install qwen3-embedding-0.6b-q8_0
+gufo model install qwen3-embedding-0.6b-f16
 ```
 
-Only the official BF16 safetensors checkpoint (`Qwen/Qwen3-Embedding-0.6B`) is supported, not GGUF or quantized files.
+Three install sets serve the same 0.6B backbone; pick one per directory.
+Costs below are download size and file count from `models.lock.json`, not
+device memory or throughput, which were not measured here.
+
+- `qwen3-embedding-0.6b`: the official BF16 safetensors checkpoint
+  (`Qwen/Qwen3-Embedding-0.6B`). The default and behaves exactly as before.
+  Ten files, 1,207,470,234 bytes total; `model.safetensors` alone is
+  1,191,586,416 bytes.
+- `qwen3-embedding-0.6b-q8_0`: the official Q8_0 GGUF artifact
+  (`Qwen/Qwen3-Embedding-0.6B-GGUF`, file `Qwen3-Embedding-0.6B-Q8_0.gguf`).
+  The opt-in quantized path. One file, 639,150,592 bytes, the smallest
+download. Its install set holds only the GGUF file; the tokenizer comes
+from the GGUF metadata, proven identical to the published `tokenizer.json`
+on the committed fixtures.
+- `qwen3-embedding-0.6b-f16`: the official F16 GGUF artifact (same
+  `Qwen/Qwen3-Embedding-0.6B-GGUF` revision, file
+  `Qwen3-Embedding-0.6B-f16.gguf`). The full-precision single-file path.
+  One file, 1,197,629,632 bytes. Same weights precision as the BF16
+checkpoint with single-file convenience; the tokenizer likewise comes from
+the GGUF metadata.
+
+```sh
+gufo serve embedding --model qwen3-embedding-0.6b-q8_0 \
+  --served-model-name qwen3-embedding-0.6b
+gufo serve embedding --model qwen3-embedding-0.6b-f16 \
+  --served-model-name qwen3-embedding-0.6b
+```
+
+`--served-model-name` keeps the public model ID at `qwen3-embedding-0.6b`:
+precision is not part of the serving contract, so downstream clients need
+no change. The engine serves `model.safetensors` as BF16 and the single GGUF
+as the precision its own bytes carry (`q8_0` or `f16`); both together fail
+naming both files, and the load log prints the loader's own decision for
+format, plus path and device bytes. The engine detects each linear tensor's
+GGML type, keeps Q8_0 weights packed
+on the device at row pitch `(cols/32)*34`, and decodes the fp16 block scale
+in-kernel. Norms arrive as F32 and convert to BF16 at load. A mixed or
+unknown precision set is a hard error, never a silent conversion. Q8 vectors
+are close to, but not at, BF16 parity: see the quality report for the
+measured 0.9995 gate. F16 carries full-precision weights in one file and is
+not a quantized tradeoff.
 
 ## Run
 

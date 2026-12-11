@@ -15,10 +15,13 @@
       "id": "qwen3-embedding",
       "capability": "embeddings",
       "keys": [
-        "safetensors:qwen3_embedding"
+        "safetensors:qwen3_embedding",
+        "gguf:qwen3_embedding"
       ],
       "model_ids": [
-        "qwen3-embedding-0.6b"
+        "qwen3-embedding-0.6b",
+        "qwen3-embedding-0.6b-q8_0",
+        "qwen3-embedding-0.6b-f16"
       ],
       "target": "gufo_qwen3_embedding_hip",
       "entry": "qwen3_embedding_provider_register"
@@ -55,6 +58,48 @@
           ]
         }
       ]
+    },
+    {
+      "id": "qwen3-embedding-0.6b-q8_0",
+      "provider": "qwen3-embedding",
+      "license": "apache-2.0",
+      "description": "Qwen3-Embedding-0.6B, official Q8_0 GGUF (tokenizer from GGUF metadata)",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "entry": ".",
+          "source": {
+            "hf": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+            "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728"
+          },
+          "include": [
+            "Qwen3-Embedding-0.6B-Q8_0.gguf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "qwen3-embedding-0.6b-f16",
+      "provider": "qwen3-embedding",
+      "license": "apache-2.0",
+      "description": "Qwen3-Embedding-0.6B, official F16 GGUF (tokenizer from GGUF metadata)",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "entry": ".",
+          "source": {
+            "hf": "Qwen/Qwen3-Embedding-0.6B-GGUF",
+            "revision": "370f27d7550e0def9b39c1f16d3fbaa13aa67728"
+          },
+          "include": [
+            "Qwen3-Embedding-0.6B-f16.gguf"
+          ]
+        }
+      ]
     }
   ],
   "targets": {
@@ -67,6 +112,18 @@
       ]
     },
     "qwen3_embedding_probe_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_embedding_q8_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
+    "qwen3_embedding_install_set_test": {
       "requires": [
         "testing"
       ],
@@ -98,13 +155,25 @@
   },
   "docs": {
     "title": "Qwen3-Embedding 0.6B",
-    "inputs": "BF16 safetensors; text to embeddings",
+    "inputs": "BF16 safetensors (default) or official Q8_0/F16 GGUF; text to embeddings",
     "guide": "docs/models/qwen3-embedding-0.6b.md"
   },
   "tests": [
     {
       "target": "qwen3_embedding_probe_test",
       "ctest": "qwen3_embedding\\.probe",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "qwen3_embedding_q8_test",
+      "ctest": "qwen3_embedding\\.q8",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "qwen3_embedding_install_set_test",
+      "ctest": "qwen3_embedding\\.install_set",
       "check_pr": true,
       "windows_build": true
     }

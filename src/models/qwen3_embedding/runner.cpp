@@ -3,15 +3,18 @@
 #include <atomic>
 #include <cstdint>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <gufo/ext/families/qwen/control_tokens/control_tokens.hpp>
 #include <gufo/ext/families/qwen/text/tokenizer.hpp>
+#include <gufo/ext/gguf_reader.hpp>
 #include <mutex>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <vector>
 
+#include "src/models/qwen3_embedding/config.hpp"
 #include "src/models/qwen3_embedding/engine.hpp"
 
 namespace gufo::models::qwen3_embedding {
@@ -198,21 +201,52 @@ std::unique_ptr<gufo::ext::EmbeddingRunner> CreateRunner(
   auto engine = Engine::Create(options.model_root, EngineOptions{}, error);
   if (!engine)
     return nullptr;
-  std::ifstream tok(options.model_root + "/tokenizer.json", std::ios::binary);
-  if (!tok) {
-    if (error != nullptr)
-      *error = "cannot read " + options.model_root + "/tokenizer.json";
-    return nullptr;
-  }
-  std::ostringstream ss;
-  ss << tok.rdbuf();
+  // BF16 checkpoint: tokenizer.json on disk. Quantized install set: the
+  // single .gguf file carries the same vocabulary and merges (proven
+  // identical on the committed fixtures), so no second component is needed.
+  // GGUF metadata does not encode the NFC normalizer or the plain
+  // byte-level stages; the loader assumes them, matching both official
+  // checkpoints.
+  std::unique_ptr<gufo::tokenization::QwenTokenizer> tokenizer;
   std::string msg;
-  auto tokenizer = gufo::tokenization::QwenTokenizer::CreateFromTokenizerJson(
-      ss.str(), static_cast<std::size_t>(engine->config().vocab), &msg);
-  if (!tokenizer) {
-    if (error != nullptr)
-      *error = "tokenizer.json: " + msg;
-    return nullptr;
+  if (std::filesystem::exists(std::filesystem::path(options.model_root) /
+                              "tokenizer.json")) {
+    std::ifstream tok(options.model_root + "/tokenizer.json", std::ios::binary);
+    if (!tok) {
+      if (error != nullptr)
+        *error = "cannot read " + options.model_root + "/tokenizer.json";
+      return nullptr;
+    }
+    std::ostringstream ss;
+    ss << tok.rdbuf();
+    tokenizer = gufo::tokenization::QwenTokenizer::CreateFromTokenizerJson(
+        ss.str(), static_cast<std::size_t>(engine->config().vocab), &msg);
+    if (!tokenizer) {
+      if (error != nullptr)
+        *error = "tokenizer.json: " + msg;
+      return nullptr;
+    }
+  } else {
+    std::string gguf_path;
+    std::string find_err;
+    if (!FindSingleGguf(options.model_root, &gguf_path, &find_err)) {
+      if (error != nullptr)
+        *error = find_err;
+      return nullptr;
+    }
+    auto reader = gufo::core::GgufReader::OpenFile(gguf_path, &msg);
+    if (!reader) {
+      if (error != nullptr)
+        *error = "cannot open " + gguf_path + ": " + msg;
+      return nullptr;
+    }
+    tokenizer =
+        gufo::tokenization::QwenTokenizer::CreateFromGguf(*reader, &msg);
+    if (!tokenizer) {
+      if (error != nullptr)
+        *error = gguf_path + ": " + msg;
+      return nullptr;
+    }
   }
   return std::make_unique<Runner>(std::move(engine), std::move(tokenizer));
 #endif
