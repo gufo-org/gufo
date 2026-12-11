@@ -284,7 +284,9 @@ matching input identities, not a client-supplied conversation ID.
 
 When space is needed, RAM retention prefers removing:
 
-1. A full-prompt retry copy with a stable fallback still retained.
+1. A full-prompt retry copy with a stable fallback still retained, unless a
+   request restored that exact prompt, from RAM or disk, within the last
+   RAM-budget turnover.
 2. An intermediate copy with a related stable continuation retained.
 3. An older stable boundary covered by a newer one. A checkpoint that two
    retained conversations extend and then diverge after is the prefix they
@@ -295,12 +297,15 @@ Under byte pressure, a short checkpoint whose fixed state costs more than
 eight times its rows is cheap to prefill again and leaves before idle deep
 conversations, but only once a sixteenth of the RAM budget was admitted after
 its conversation's last use. Until then it competes by recency with other
-short checkpoints and with deep conversations that no request has reused, so
-the next unrelated request evicts a stale conversation instead of the newest
-one, and that conversation's follow-up still reuses its checkpoint. A deep
-conversation that a request has reused always outlives it: it keeps at least
-the recency of the newest such short checkpoint, because its next turn would
-otherwise prefill its whole history again.
+short checkpoints and with deep conversations that no turn has continued from
+the cache, so the next unrelated request evicts a stale conversation instead
+of the newest one, and that conversation's follow-up still reuses its
+checkpoint. A deep conversation that a turn has continued from the cache
+always outlives it: it keeps at least the recency of the newest such short
+checkpoint, because its next turn would otherwise prefill its whole history
+again. Several such conversations still leave least recently used first. A
+restore alone does not count, such as of a shared system prompt that another
+conversation starts from.
 
 Under entry pressure, an edited branch can first replace its incompatible
 tail, preserving earlier shared checkpoints. Optional history/retry copies

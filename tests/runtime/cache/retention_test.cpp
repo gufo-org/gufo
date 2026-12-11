@@ -252,6 +252,30 @@ void WarmTurnRetryCopyYieldsToItsStableBoundary() {
   g.policy.Touch(restored);
   assert(g.policy.Rank(restored) == 3);
 }
+void RestoredRetryKeepsItsProtection() {
+  // A later capture of the same prompt keeps the protection a restore gave
+  // it: exact replacement carries the restore over.
+  const std::vector<Token> prompt{1, 2, 3, 4};
+  Fixture f;
+  f.Add({1, 2, 3});
+  const auto retry = f.Add(prompt, RetentionPurpose::kRetry, 3);
+  f.policy.Touch(retry);
+  RetentionRequest request{prompt, {1}, {}, RetentionPurpose::kRetry, 3};
+  request.reused = true;
+  request.reused_tokens = 3;
+  assert(f.policy.Admit(request,
+                        [&] { return IndexCheckpoint(f.ledger, prompt); }));
+  assert(f.log.events.back().checkpoint != retry);
+  assert(f.policy.Rank(f.log.events.back().checkpoint) == 3);
+  // A retry restored from disk has no RAM record to Touch. Its new RAM copy
+  // at the restored frontier is protected like one restored from RAM.
+  Fixture g;
+  g.Add({1, 2, 3});
+  request.reused_tokens = prompt.size();
+  assert(g.policy.Admit(request,
+                        [&] { return IndexCheckpoint(g.ledger, prompt); }));
+  assert(g.policy.Rank(g.log.events.back().checkpoint) == 3);
+}
 void SharedGridBeforeTheActualDivergenceIsAFork() {
   Fixture f;
   const std::vector<Token> root(8, 7);
@@ -373,6 +397,12 @@ void CurrentTurnKeepsItsEditBoundaries() {
   assert(f.log.events.back().checkpoint == later);
   assert(f.Cached({1, 2, 7}) == 2 && f.Cached({1, 2, 3, 4, 7}) == 2);
 }
+std::vector<Token> Conversation(Token first, std::size_t size) {
+  std::vector<Token> tokens(size, first);
+  for (std::size_t i = 0; i < size; ++i)
+    tokens[i] += static_cast<Token>(i * 1000);
+  return tokens;
+}
 // Eight tokens of rows cost as much as one private state: shorter checkpoints
 // are cheap to recompute relative to the budget they hold.
 constexpr std::array<ComponentDescriptor, 2> kPressureComponents{
@@ -391,31 +421,36 @@ struct PressureFixture {
   // reclaims through the byte-pressure order when the ledger is full.
   CheckpointId Add(std::vector<Token> tokens,
                    RetentionPurpose purpose = RetentionPurpose::kContinuation,
-                   bool reused = false, std::uint64_t turn = 0) {
+                   bool reused = false, std::uint64_t turn = 0,
+                   Rows reused_tokens = 0) {
     RetentionRequest request{tokens, {1}, {}, purpose};
     request.reused = reused;
+    request.reused_tokens = reused_tokens;
     request.turn = turn;
     assert(policy.Admit(request, [&] {
       return IndexCheckpoint(ledger, tokens, {1}, {}, kPressureComponents);
     }));
     return log.events.back().checkpoint;
   }
-  CheckpointId Reclaim() {
+  CheckpointId Reclaim(std::vector<CheckpointId> keep = {}) {
     std::vector<Token> incoming{99, 99, 99, 99, 99, 99, 99, 99, 99};
-    assert(policy.Reclaim({incoming, {1}, {}}));
+    RetentionRequest request{incoming, {1}, {}};
+    request.protected_checkpoints = keep;
+    assert(policy.Reclaim(request));
     return log.events.back().checkpoint;
+  }
+  // Admits and retires more than one RAM-budget turnover of deep
+  // conversations: earlier reuse ages out, nothing retained is evicted.
+  void Turnover(Token first) {
+    for (std::size_t admitted = 0; admitted <= ledger.Limits().ram_bytes;
+         admitted += 4096 + 16 * 64)
+      policy.Remove(Add(Conversation(first++, 16)));
   }
   Rows Cached(std::vector<Token> tokens) {
     return index.CachedPrefixTokens(
         {{1}, tokens, InputIdentity(tokens.size()), 0, true});
   }
 };
-std::vector<Token> Conversation(Token first, std::size_t size) {
-  std::vector<Token> tokens(size, first);
-  for (std::size_t i = 0; i < size; ++i)
-    tokens[i] += static_cast<Token>(i * 1000);
-  return tokens;
-}
 void CheapCheckpointsGiveWayFirst() {
   // An idle deep conversation outlives newer short requests (cache-pressure
   // idle resume) once a sixteenth of the budget was admitted after them: here
@@ -470,6 +505,83 @@ void NewShortConversationYieldsToAReusedDeepOne() {
   assert(f.Cached(Conversation(25, 7)) == 7);
   assert(f.Reclaim() == newest);
   assert(f.Reclaim() == resumed);
+}
+// The lift above keeps each conversation's own recency as a tiebreak: two
+// reused conversations both kept above a protected short checkpoint still
+// leave least recently used first, not deepest first.
+void LiftedConversationsKeepTheirOrder() {
+  PressureFixture f(16 * 4096);
+  const auto older =
+      f.Add(Conversation(1, 16), RetentionPurpose::kContinuation, true);
+  const auto deeper =
+      f.Add(Conversation(2, 24), RetentionPurpose::kContinuation, true);
+  f.Turnover(100);
+  const auto shorter = f.Add(Conversation(3, 7));
+  assert(f.Reclaim({shorter}) == older);
+  assert(f.Reclaim({shorter}) == deeper);
+}
+// Only a short checkpoint within its grace window, which no request reused,
+// lifts a reused conversation; an unreused deep one newer than it then
+// leaves first. A cheap reused conversation is not lifted itself.
+void OnlyAGracedUnreusedShortPeerLifts() {
+  enum class Peer { kGraced, kAged, kRestored };
+  for (const auto peer : {Peer::kGraced, Peer::kAged, Peer::kRestored}) {
+    PressureFixture f(16 * 4096);
+    const auto resumed =
+        f.Add(Conversation(1, 16), RetentionPurpose::kContinuation, true);
+    f.Turnover(100);
+    const auto idle = f.Add(Conversation(2, 16));
+    const auto shorter = f.Add(Conversation(3, 7));
+    if (peer == Peer::kAged)
+      f.policy.Remove(f.Add(Conversation(4, 16)));
+    if (peer == Peer::kRestored)
+      f.policy.Touch(shorter);
+    const auto first = f.Reclaim({shorter});
+    assert(first == (peer == Peer::kGraced ? idle : resumed));
+    assert(f.Reclaim({shorter}) == (peer == Peer::kGraced ? resumed : idle));
+  }
+  PressureFixture f(16 * 4096);
+  const auto resumed =
+      f.Add(Conversation(1, 7), RetentionPurpose::kContinuation, true);
+  const auto idle = f.Add(Conversation(2, 16));
+  const auto shorter = f.Add(Conversation(3, 7));
+  assert(f.Reclaim({shorter}) == resumed);
+  assert(f.Reclaim({shorter}) == idle);
+}
+// Only a turn that continued from the cache lifts a conversation. A restore
+// alone, such as of a shared system prompt by another conversation, keeps
+// the restored checkpoint's own recency.
+void RestoreAloneDoesNotLift() {
+  PressureFixture f(16 * 4096);
+  const auto restored = f.Add(Conversation(1, 16));
+  f.policy.Touch(restored);
+  f.Turnover(100);
+  const auto idle = f.Add(Conversation(2, 16));
+  const auto shorter = f.Add(Conversation(3, 7));
+  assert(f.Reclaim({shorter}) == restored);
+  assert(f.Reclaim({shorter}) == idle);
+  // Exact replacement keeps the flag of the turn that continued from cache.
+  PressureFixture g(16 * 4096);
+  g.Add(Conversation(1, 16), RetentionPurpose::kContinuation, true);
+  const auto replaced = g.Add(Conversation(1, 16));
+  g.Turnover(100);
+  const auto other = g.Add(Conversation(2, 16));
+  const auto newest = g.Add(Conversation(3, 7));
+  assert(g.Reclaim({newest}) == other);
+  assert(g.Reclaim({newest}) == replaced);
+}
+// Reuse counts for the conversation's whole chain: a reused turn that extends
+// an earlier checkpoint lifts that checkpoint too.
+void ReusedTurnLiftsItsCoveredHistory() {
+  PressureFixture f(16 * 4096);
+  const auto stem = f.Add(Conversation(1, 16));
+  const auto turn =
+      f.Add(Conversation(1, 24), RetentionPurpose::kContinuation, true, 0, 16);
+  f.Turnover(100);
+  const auto idle = f.Add(Conversation(2, 16));
+  const auto shorter = f.Add(Conversation(3, 7));
+  assert(f.Reclaim({shorter, turn}) == idle);
+  assert(f.Reclaim({shorter, turn}) == stem);
 }
 // A window is a fixed cost per checkpoint, like private state: conversations
 // whose window outweighs eight times their rows give way first. Rows of 64
@@ -1546,6 +1658,7 @@ int main() {
   ReusedExactRetryOutlivesAnUnrelatedColdRetry();
   ReusedExactRetryYieldsToItsOwnContinuation();
   WarmTurnRetryCopyYieldsToItsStableBoundary();
+  RestoredRetryKeepsItsProtection();
   SharedGridBeforeTheActualDivergenceIsAFork();
   LongPrefixRelationsAfterReplacement();
   ShortPeersDoNotCoverHistory();
@@ -1554,6 +1667,10 @@ int main() {
   CheapCheckpointsGiveWayFirst();
   NewShortConversationKeepsRecency();
   NewShortConversationYieldsToAReusedDeepOne();
+  LiftedConversationsKeepTheirOrder();
+  OnlyAGracedUnreusedShortPeerLifts();
+  ReusedTurnLiftsItsCoveredHistory();
+  RestoreAloneDoesNotLift();
   ReusedCheapCheckpointKeepsRecency();
   PersistingCheckpointIsNotAVictim();
   RetryCopyReplacesItsNearbySource();
