@@ -73,7 +73,7 @@ jobs:
           python3 tools/ci/cache_growth.py snapshot /tmp/gufo-rust-cache "$RUNNER_TEMP/cache-growth/rust.json"
 
       - name: Install Nix
-        uses: DeterminateSystems/nix-installer-action@ef8a148080ab6020fd15196c2084a2eea5ff2d25 # v22
+        uses: DeterminateSystems/nix-installer-action@3138316df39ed29be04236d7ffc686fa525866aa # v23
         with:
           determinate: false
           extra-conf: |
@@ -84,7 +84,7 @@ jobs:
       # Pull on every run; push only from main so pull requests do not fill
       # the cache. Only main receives the token; other refs only pull.
       - name: Enable Cachix
-        uses: cachix/cachix-action@38b082610b782e7e93e209c35fd730d399dee866 # v17
+        uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
           name: gufo
           authToken: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main') && secrets.CACHIX_AUTH_TOKEN || '' }}
@@ -92,7 +92,7 @@ jobs:
           pushFilter: '(-source$|\.tar\.gz$)'
 
       - name: Enable Magic Nix Cache
-        uses: DeterminateSystems/magic-nix-cache-action@908b263ff629f4cc17666315b7fd3ec127c6244d # v14
+        uses: DeterminateSystems/magic-nix-cache-action@84c0677f58dcedf3b91f8223ce36a9ea5b3c84b7 # v15
         with:
           use-flakehub: false
           use-gha-cache: true
