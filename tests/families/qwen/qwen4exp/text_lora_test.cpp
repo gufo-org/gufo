@@ -309,7 +309,7 @@ struct ExecutorTestAccess {
       std::vector<double> a, b;
       std::size_t rank;
       double multiplier;
-      bool round_a, round_b;
+      bool round_a, round_b, half_factors;
     };
     double worst_f32 = 0, worst_f16 = 0, worst_weighted = 0;
     // decode, WMMA, tiled, prefill WMMA, prefill tiled, vector, chunked,
@@ -339,7 +339,8 @@ struct ExecutorTestAccess {
                              ? adapter.scale
                              : double(adapter.scale) * alpha / double(rank),
                          pair.a.half && ta->type == core::GgmlType::kF32,
-                         pair.b.half && tb->type == core::GgmlType::kF32});
+                         pair.b.half && tb->type == core::GgmlType::kF32,
+                         pair.a.half && pair.b.half});
       }
       if (terms.empty())
         continue;
@@ -395,31 +396,29 @@ struct ExecutorTestAccess {
             for (std::uint32_t o = 0; o < hidden; ++o)
               expected[o] = stock.down[s * hidden + o];
             for (const auto& term : terms) {
-              std::vector<double> dot(term.rank), magnitude(term.rank),
-                  a_error(term.rank);
-              for (std::size_t r = 0; r < term.rank; ++r)
-                for (std::uint32_t i = 0; i < ff; ++i) {
-                  const double a = term.a[(expert * term.rank + r) * ff + i];
-                  const double v = a * x[i];
-                  a_error[r] +=
-                      test::dense_lora::StorageError(a, term.round_a) *
-                      std::abs(double(x[i]));
-                  dot[r] += v;
-                  magnitude[r] += std::abs(v);
-                }
+              const auto dot = test::dense_lora::Shrink(
+                  std::span(term.a).subspan(expert * term.rank * ff,
+                                            term.rank * ff),
+                  std::span(x, ff), term.rank, true, term.round_a);
+              const bool tile = half && term.half_factors && term.rank > 4 &&
+                                std::abs(term.multiplier) >= 0x1p-80 &&
+                                std::abs(term.multiplier) <= 0x1p24;
+              std::vector<double> w(term.rank);
               for (std::uint32_t o = 0; o < hidden; ++o) {
                 double delta = 0, size = 0;
                 for (std::size_t r = 0; r < term.rank; ++r) {
                   const double b =
                       term.b[(expert * hidden + o) * term.rank + r];
-                  const double w = term.multiplier * b;
+                  w[r] = term.multiplier * b;
                   bound[o] += test::dense_lora::StorageSlack(
-                      term.multiplier, b, term.round_b, magnitude[r],
-                      a_error[r]);
-                  delta += w * dot[r];
-                  size += std::abs(w) * magnitude[r];
+                      term.multiplier, b, term.round_b, dot.magnitude[r],
+                      dot.a_error[r]);
+                  delta += w[r] * dot.t[r];
+                  size += std::abs(w[r]) * dot.magnitude[r];
                 }
                 expected[o] += delta;
+                if (tile)
+                  bound[o] += test::dense_lora::TileSlack(dot, w, size, ff);
                 // An F16 row rounds after each term: half a unit each (with
                 // slack for the rounded partial sum), at least half the
                 // subnormal step.
@@ -543,7 +542,7 @@ void WriteFixture(const q::Config& c, std::span<const Site> sites,
   }
   if (QWEN4EXP_TEST_MODEL_NS::Traits().TextLoraSites().routed_down)
     for (unsigned i = 0; i < c.num_layers; ++i) {
-      const std::uint64_t rank = 1 + (i + seed) % 2;
+      const std::uint64_t rank = i == 0 ? 5 : 1 + (i + seed) % 2;
       const auto name = "blk." + std::to_string(i) + ".ffn_down_exps.weight";
       factors.push_back({name + ".lora_a", {c.expert_ff, rank, c.num_experts}});
       factors.push_back(

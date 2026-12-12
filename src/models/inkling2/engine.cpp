@@ -1574,7 +1574,12 @@ struct Engine::Impl {
                          p_act16, ye, mws, max_items, kEmbd);
       // `ye` holds unweighted F16 pair rows; MoeTail applies the weights.
       if constexpr (Adapted) {
-        plan->AddIndexedFp16(site, p_act16, ye, P, {ids_d, nullptr, mws.pair},
+        plan->AddIndexedFp16(site, p_act16, ye, P,
+                             {ids_d,
+                              nullptr,
+                              mws.pair,
+                              ::gufo::hip::LowRankRegime::Matrix,
+                              {mws.goff, cfg->n_expert, nullptr}},
                              s);
         plan->SteerFp16(site, ye, SteerRows(P, ids_d), s);
       }
