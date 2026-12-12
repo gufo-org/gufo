@@ -45,7 +45,7 @@ constexpr uint32_t kGroupDim =
 constexpr uint32_t kMixes = 2 * kHc + kHc * kHc;
 constexpr uint32_t kEngramIn = DS41_ENGRAM_COLS * DS41_ENGRAM_HEAD_DIM;
 constexpr uint32_t kEngramOut = kDim * (kHc + 1);
-constexpr uint32_t kMinCapacity = 48;  // the smallest batch capacity
+constexpr uint32_t kMinCapacity = 16;  // the smallest batch capacity
 /* Bytes per FP4 compressed row (ds41_fp4_rows): KV block 16, index-K block 32.
  */
 constexpr uint32_t kCompCodeBytes = kHeadDim / 2,
@@ -3241,10 +3241,10 @@ int ds41_decoder_eval_speculative(ds41_decoder* d, const int* tokens,
 int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
                             const uint32_t* ns, uint32_t count,
                             float* const* logits, int32_t* const* argmax) {
-  static_assert(DS41_DECODER_MAX_SPECULATIVE <= DS41_V41_GEMV_MAX_TOKENS &&
+  static_assert(DS41_DECODER_MAX_JOINT <= DS41_V41_GEMV_MAX_TOKENS &&
                 DS41_DECODER_MAX_JOINT <= kMinCapacity &&
                 DS41_DECODER_MAX_JOINT <= kLogitRows &&
-                DS41_DECODER_MAX_SPECULATIVE <= DS41_V41_ATTN_SPLIT_MAX_TOKENS);
+                DS41_DECODER_MAX_JOINT <= DS41_V41_ATTN_SPLIT_MAX_TOKENS);
   if (!ds || !tokens || !ns || count == 0)
     return 1;
   ds41_decoder* lead = ds[0];
@@ -3333,7 +3333,7 @@ int ds41_decoder_eval_joint(ds41_decoder* const* ds, const int* const* tokens,
     ds41_decoder* d = ds[i];
     static_cast<Activations&>(*d) =
         rows_view(d->shared->views, d->mask_words, n_expert(d), first[i]);
-    d->decode_rows = kDecodeRows;
+    d->decode_rows = DS41_DECODER_MAX_JOINT;
     d->spec_pos0 = d->pos;
     d->spec_eval = true;
     d->resident_logits = 0;
