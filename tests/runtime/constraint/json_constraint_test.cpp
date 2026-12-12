@@ -838,6 +838,14 @@ void TestPrimitiveConstraints() {
               R"(},"required":["x"],"additionalProperties":false})"),
         true);
   };
+  // The opening quote and 62 ASCII bytes put the first byte of this
+  // UTF-8 character at the end of a 64-byte literal chunk.
+  const auto prefix = std::string(62, 'a') + "🦉";
+  const auto literal =
+      compile(R"({"type":"string","const":")" + prefix + R"(x"})");
+  assert(Accepts(*literal, R"({"x":")" + prefix + R"(x"})"));
+  assert(!Accepts(*literal, R"({"x":")" + prefix + R"(y"})"));
+
   const auto pattern = compile(
       R"({"type":"string","pattern":"^@[a-zA-Z0-9_]+$","maxLength":6})");
   const auto positive = compile(R"({"type":"number","exclusiveMinimum":0})");
@@ -3832,6 +3840,52 @@ void TestForcedPrefixAndTrieTokenization() {
   assert((bpe_toks == std::vector<std::uint32_t>{4, 1, 2, 3}));
 }
 
+void TestSchemaCacheReuse() {
+  const auto exercise = [](const auto& compile) {
+    const auto get = [&](unsigned id, bool strict = false) {
+      const auto name = "field" + std::to_string(1000 + id);
+      return compile(parse(R"({"type":"object","properties":{")" + name +
+                           R"(":{"type":"string"}},"required":[")" + name +
+                           R"("],"additionalProperties":false})"),
+                     strict);
+    };
+    // Holding the previous object prevents address reuse from hiding misses.
+    // A tool list one entry over capacity must not miss on every request.
+    std::array<std::shared_ptr<const JsonConstraint>, 17> previous;
+    for (unsigned round = 0; round < 3; ++round) {
+      unsigned hits = 0;
+      for (unsigned i = 0; i < previous.size(); ++i) {
+        // Adjacent tools share a schema, but have different strictness.
+        auto current = get(100 + i / 2, i % 2 != 0);
+        assert(current);
+        hits += current == previous[i];
+        previous[i] = std::move(current);
+      }
+      if (round)
+        assert(hits >= 15);
+    }
+
+    // A frequently repeated schema can arrive after the cache fills. Even
+    // when it sorts first, one-off schemas must not displace it indefinitely.
+    get(0);
+    get(200);
+    const auto hot = get(0);
+    assert(hot);
+    for (unsigned i = 1; i <= 32; ++i) {
+      get(200 + i);
+      assert(get(0) == hot);
+    }
+  };
+  exercise([](const auto& schema, bool strict) {
+    return JsonConstraint::Compile(schema, strict, true);
+  });
+  for (const auto format :
+       {JsonConstraint::ToolFormat::kJson, JsonConstraint::ToolFormat::kQwen})
+    exercise([&](const auto& schema, bool strict) {
+      return JsonConstraint::ToolParameters(schema, strict, format);
+    });
+}
+
 int main(int argc, char** argv) {
   if (argc == 2 && std::string_view(argv[1]) == "--write-grammar-digests") {
     TestGrammarDigests(true);
@@ -3869,6 +3923,8 @@ int main(int argc, char** argv) {
     }
     return 0;
   }
+  // Exercise the initially empty process-wide caches before other tests.
+  TestSchemaCacheReuse();
   TestGrammarDigests(false);
   TestRecursiveCombinatorsCompileQuickly();
   TestNestedToolObjectDefaults();
