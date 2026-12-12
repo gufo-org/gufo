@@ -1567,6 +1567,9 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
           return false;
         }
       }
+      // Update the packed rows once, before either the batched recurrence
+      // or the per-session consumers see them.
+      AddMixerInputs(l, base.mixed, rows, hip::LowRankRegime::SmallRows);
       const MixerHeads& heads = l.heads;
       std::uint32_t gdn_active = 0;
       // A cancelled session leaves the batched launches to the per-session

@@ -889,17 +889,17 @@ void CheckRowPitch() {
                                  (small ? "small rows" : "matrix work");
         const auto scratch = small ? std::span<float>(tmp.data(), tmp.size())
                                    : std::span<float>{};
+        gufo::hip::DeviceLoraPlan plan(scratch);
+        plan.sites.resize(1);
+        plan.sites[0].push_back({{a.view, b.view, 0, in, out, rank}, 0.75F});
         const auto launch = [&](std::uint32_t row, std::uint32_t count,
                                 float* y, std::uint32_t y_pitch) {
           if (half)
-            gufo::hip::LaunchLowRankAddFp16(
-                x16_device.data() + std::size_t{row} * in, a.view, b.view,
-                0.75F, y, count, in, out, rank, regime, scratch, nullptr, 0,
-                y_pitch);
+            plan.AddFp16(0, x16_device.data() + std::size_t{row} * in, y, count,
+                         regime, nullptr, y_pitch);
           else
-            gufo::hip::LaunchLowRankAdd(
-                x32.data() + std::size_t{row} * in, a.view, b.view, 0.75F, y,
-                count, in, out, rank, regime, scratch, nullptr, 0, y_pitch);
+            plan.Add(0, x32.data() + std::size_t{row} * in, y, count, regime,
+                     nullptr, y_pitch);
         };
         contiguous.CopyFrom(narrow);
         launch(0, rows, contiguous.data(), 0);

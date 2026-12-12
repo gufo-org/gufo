@@ -284,3 +284,21 @@ Two synthetic F16 adapters cover all 96 dense sites at rank 64 and 512 with alph
 | Synthetic rank 512 | 1192.0 (+15.5%) | 1327.1 (+16.1%) | +5.26 / +5.29 |
 
 The rank-512 factors take 558 MiB. In separate legs, the rank-64 adapter returned byte-identical choices, logprobs included, from the release builds before and after the rank-cap change; prefill differed by +0.56% and −0.14%.
+
+## Attention and GDN input adapters (December 12, 2026)
+
+On gfx1151 with ROCm 10.1 and the balanced power profile, two fresh release servers per mode ran the same requests in opposite orders. Each had one session, context 16,384 and four adapters registered with `--lora-init-without-apply`. After a seven-token stock prompt and eight output tokens, requests used stock or a single adapter at scale 1. Raw completions used C++ source followed by a partial Python merge function, greedy sampling, top-5 logprobs and ignored EOS. Prompt lookup was off, with zero reused tokens and snapshot capture enabled.
+
+The three prompt-length columns give AR prefill time at the indicated prompt lengths, with 64, two and two generated tokens respectively. Decode uses the 512-token prompt and 64 generated tokens per leg. Times are means of the two legs. Changes in parentheses are paired against stock within each process, then averaged. Acceptance pools accepted and proposed tokens. The rank-1, 32 and 96 files are synthetic F16 pairs on every new input site with alpha equal to rank. Zero B forces the adapted routes at rank 1, so it includes the low-rank launches and eager decode. The two nonzero synthetic files and the stripped adapter can change the continuation and the acceptance rate.
+
+On Flash-Next UD-Q4_K_XL the runs used the shared Q8_0 MTP sidecar and the incoai Q4_K_M DFlash2 drafter. The stripped file omits 96 shared-expert gate and up pairs from `nchapman/Qwen3.8-Flash-Next-Swift-1.5-LoRA`. The remaining 204 rank-32 pairs cover 108 inputs and 96 outputs.
+
+| Adapter | 512 tokens (ms) | 2,048 tokens (ms) | 4,096 tokens (ms) | AR (ms/token) | MTP (ms/token) | MTP accepted | DFlash2 (ms/token) | DFlash2 accepted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 432.9 | 1140.2 | 2149.6 | 31.93 | 15.56 | 98/118 (83.1%) | 12.78 | 100/112 (89.3%) |
+| Zero B, rank 1 | 463.1 (+7.0%) | 1242.5 (+9.0%) | 2355.3 (+9.6%) | 32.78 (+0.85) | 14.25 (−1.31) | 98/118 (83.1%) | 12.97 (+0.18) | 100/114 (87.7%) |
+| Rank 32 | 457.1 (+5.6%) | 1251.8 (+9.8%) | 2373.4 (+10.4%) | 33.06 (+1.12) | 15.65 (+0.09) | 96/126 (76.2%) | 13.15 (+0.37) | 100/118 (84.7%) |
+| Rank 96 | 462.3 (+6.8%) | 1269.4 (+11.3%) | 2400.0 (+11.6%) | 33.67 (+1.74) | 13.33 (−2.23) | 104/122 (85.2%) | 12.99 (+0.21) | 102/120 (85.0%) |
+| Swift 1.5 stripped | 461.7 (+6.6%) | 1287.4 (+12.9%) | 2419.0 (+12.5%) | 33.53 (+1.60) | 15.46 (−0.10) | 96/122 (78.7%) | 13.36 (+0.58) | 100/118 (84.7%) |
+
+At 4,096 tokens, the rank-1 zero-B file already added 9.6% to prefill. Stripped Swift added 12.5% and raised AR decode by 1.60 ms/token. The MTP result is sensitive to order. Stock took 17.15 and 13.97 ms/token with the same 49/59 acceptance in each leg, and Swift's paired changes were −2.03 and +1.82 ms/token. These two observations do not establish an MTP speedup. At each prompt length, stock and zero B returned byte-identical choices including top-5 logprobs. All three decode modes agreed on those bytes for each selection.

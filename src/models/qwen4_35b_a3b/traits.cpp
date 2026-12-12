@@ -140,11 +140,13 @@ public:
   [[nodiscard]] bool bf16_prefill_residual() const noexcept override {
     return true;
   }
-  // The 80 trunk residual writers and the 40 routed expert down stacks,
-  // qualified with the built-in MTP head
-  // (tests/families/qwen/qwen4exp/text_lora_test.cpp).
+  // Qualified with built-in MTP and DFlash2 in
+  // tests/families/qwen/qwen4exp/text_lora_test.cpp.
   [[nodiscard]] qwen4exp::LoraSites TextLoraSites() const noexcept override {
-    return {.mixer_out = true, .shared_down = true, .routed_down = true};
+    return {.mixer_in = true,
+            .mixer_out = true,
+            .shared_down = true,
+            .routed_down = true};
   }
 };
 
