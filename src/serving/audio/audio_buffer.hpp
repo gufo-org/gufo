@@ -26,14 +26,16 @@ struct AudioBuffer {
                                    std::string* error = nullptr);
 
 // Decodes an uploaded transcription file: WAV, FLAC, MP3, Ogg Vorbis, Ogg
-// Opus or WebM (Opus or Vorbis), at most 30 minutes and 8 channels. PCM16,
+// Opus or WebM (Opus or Vorbis), at most maximum_seconds and 8 channels.
+// The default keeps the 30-minute guard. PCM16,
 // PCM24, PCM32 and float32 WAV keep every channel, as Qwen3-ASR has always
 // read them; other inputs are mixed down to mono while decoding. Returns
 // false with an English message when the input cannot be decoded, or when
 // should_stop returns true.
 [[nodiscard]] bool DecodeTranscriptionAudio(
     std::span<const std::byte> bytes, const std::function<bool()>& should_stop,
-    AudioBuffer* output, std::string* error);
+    AudioBuffer* output, std::string* error,
+    std::uint64_t maximum_seconds = 1800);
 
 [[nodiscard]] std::vector<float> ResampleMono(const AudioBuffer& audio,
                                               std::uint32_t output_sample_rate);
