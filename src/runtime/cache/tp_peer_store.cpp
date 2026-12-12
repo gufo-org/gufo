@@ -168,18 +168,18 @@ void TpPeerStore::Stash(std::uint64_t key, const PayloadRequest& request,
   } reservation{*this, request.bytes};
   for (;;) {
     ComponentCaptureBuffer buffer;
+    std::exception_ptr exhausted;
     try {
       buffer = allocate_(request);
     } catch (const ResourceExhausted&) {
-      const std::lock_guard<std::mutex> lock(mutex_);
-      if (!MakeRoomLocked()) {
-        throw;
-      }
-      continue;
+      exhausted = std::current_exception();
     } catch (const std::bad_alloc&) {
+      exhausted = std::current_exception();
+    }
+    if (exhausted) {
       const std::lock_guard<std::mutex> lock(mutex_);
       if (!MakeRoomLocked()) {
-        throw;
+        std::rethrow_exception(exhausted);
       }
       continue;
     }
@@ -235,9 +235,9 @@ bool TpPeerStore::QueueWriteLocked(std::uint64_t key, Entry& entry) {
     ++counters_.disk_full;
     return false;
   }
+  writes_.emplace_back(key, entry.bytes);
   entry.writing = true;
   pending_disk_bytes_ += entry.bytes;
-  writes_.emplace_back(key, entry.bytes);
   wake_.notify_one();
   return true;
 }
@@ -310,7 +310,10 @@ void TpPeerStore::QueueSpillsLocked() {
   }
 }
 
-void TpPeerStore::SettleLocked(std::uint64_t key) noexcept {
+// Every queue allocation comes before the state it changes: an allocation
+// failure leaves the entry as it was, to be settled by its next notice (or,
+// on disk, dropped by the next Recover as unreferenced).
+void TpPeerStore::SettleLocked(std::uint64_t key) noexcept try {
   const auto found = entries_.find(key);
   if (found == entries_.end()) {
     return;
@@ -352,6 +355,7 @@ void TpPeerStore::SettleLocked(std::uint64_t key) noexcept {
     ram_bytes_ -= entry.bytes;
     entry.ram.reset();
   }
+} catch (const std::bad_alloc&) {
 }
 
 void TpPeerStore::UnlinkLocked(std::uint64_t key, Entry& entry) {
@@ -882,6 +886,9 @@ void TpPeerStore::Recover() {
   std::size_t records = 0;
   {
     std::ifstream in(index_path, std::ios::binary);
+    std::error_code size_error;
+    const auto index_bytes = std::filesystem::file_size(index_path, size_error);
+    std::uint64_t offset = 0;
     for (;;) {
       std::array<char, 2> head{};
       TpDiskFile file;
@@ -890,9 +897,11 @@ void TpPeerStore::Recover() {
           !in.read(reinterpret_cast<char*>(file.second.data()),
                    file.second.size()) ||
           !in.read(reinterpret_cast<char*>(&count), sizeof(count)) ||
-          count > kMaxIndexKeys) {
-        break;
+          count > kMaxIndexKeys || size_error ||
+          offset + IndexRecordBytes(count) > index_bytes) {
+        break;  // a torn or corrupt count allocates nothing
       }
+      offset += IndexRecordBytes(count);
       std::vector<std::uint64_t> keys(count);
       std::uint64_t checksum = 0;
       if (!in.read(
@@ -997,13 +1006,13 @@ void TpPeerStore::Recover() {
         }
       }
     };
-    std::vector<std::thread> threads;
-    for (std::size_t t = 1; t < workers; ++t) {
-      threads.emplace_back(work);
-    }
-    work();
-    for (auto& thread : threads) {
-      thread.join();
+    {
+      // Joined on every exit, also when a later thread fails to start.
+      std::vector<std::jthread> threads;
+      for (std::size_t t = 1; t < workers; ++t) {
+        threads.emplace_back(work);
+      }
+      work();
     }
     if (failure) {
       std::rethrow_exception(failure);

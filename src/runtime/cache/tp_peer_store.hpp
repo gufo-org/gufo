@@ -29,10 +29,8 @@ struct TpPeerStoreOptions {
   /// Rank 1's pinned backing for checkpoint halves rank 0's cache still holds.
   /// The store keeps its RAM copies within this many bytes; zero leaves the
   /// bound to the allocator alone. The runner that commits the backing sizes
-  /// it: with `automatic_ram`, no more than its measured snapshot capacity,
-  /// as rank 0's cache sizes its own RAM.
+  /// it, as rank 0's cache sizes its own RAM.
   std::size_t ram_bytes{0};
-  bool automatic_ram{false};
   /// Empty keeps no disk tier: halves live only while rank 0 holds them in
   /// RAM, and rank 0's disk entries cannot be restored on rank 1.
   std::filesystem::path disk_directory;
@@ -202,6 +200,7 @@ private:
                                std::string* error) const;
   /// Brings an entry in line with its references and RAM copy: queues the
   /// write it needs, deletes a disk copy nothing refers to, or erases it.
+  /// An allocation failure leaves the entry unsettled, never half changed.
   void SettleLocked(std::uint64_t key) noexcept;
   /// Drops the entry's disk copy; the writer removes the file.
   void UnlinkLocked(std::uint64_t key, Entry& entry);
