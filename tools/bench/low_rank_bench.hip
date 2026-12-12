@@ -176,6 +176,9 @@ constexpr Shape kShapes[] = {
     {"q27-mixer", 6144, 5120}, {"q27-down", 17408, 5120},
     {"ink-attn", 3072, 2304},  {"ink-exp", 1152, 2304},
     {"q4-mixer", 4096, 2048},  {"q4-shexp", 512, 2048},
+    {"q27-q", 5120, 12288},    {"q27-kv", 5120, 1024},
+    {"q27-qkv", 5120, 10240},  {"q27-gate", 5120, 6144},
+    {"q27-ab", 5120, 48},
 };
 
 // FP64 update y = m * B (A x) for `rows` rows of `x`, with the factor values
