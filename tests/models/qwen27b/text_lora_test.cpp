@@ -74,6 +74,8 @@ std::vector<Site> Sites(const Model& model) {
       sites.push_back({prefix + name, i, c.hidden_size, outputs, false, false,
                        hip::LoraSite(i, slot)});
     };
+    input("ffn_gate.weight", hip::kLoraFfnGate, c.intermediate_size);
+    input("ffn_up.weight", hip::kLoraFfnUp, c.intermediate_size);
     if (recurrent) {
       input("attn_qkv.weight", hip::kLoraSsmQkv, c.SsmQkvSize());
       input("attn_gate.weight", hip::kLoraSsmGate, c.ssm_inner_size);
@@ -100,6 +102,28 @@ Adapter Fixture(const Model& model, std::span<const Site> sites,
   Require(bool(reader), error);
   return {std::move(reader), hip::RegisterQwenLora(*model, path.string()),
           scale};
+}
+// An ablation steering vector of seeded powers of two on every layer, which
+// steers both of a layer's residual writes.
+Adapter Steering(const Model& model, const std::filesystem::path& path) {
+  const auto& c = model->GetConfig();
+  test_fixture::GgufBuilder metadata;
+  metadata.AddMetadataString("general.architecture", "controlvector");
+  std::vector<FactorFixture> directions;
+  for (std::uint32_t i = 0; i < c.num_layers; ++i)
+    directions.push_back({"direction." + std::to_string(i), {c.hidden_size}});
+  test_fixture::WriteTextLora(path, std::move(metadata), directions, 59);
+  return {nullptr,
+          hip::RegisterQwenSteering(*model, path.string(),
+                                    ext::TextAdapterKind::kSteeringAblation),
+          1};
+}
+// `selection` with the steering term appended.
+Selection Steered(const Selection& selection, const Adapter& steering) {
+  auto terms = selection ? std::make_shared<ext::TextLoraSelection>(*selection)
+                         : std::make_shared<ext::TextLoraSelection>();
+  terms->push_back(Select(std::span(&steering, 1))->front());
+  return terms;
 }
 // The host constructs a whole registry before publishing it. A failed final
 // file must release both the device allocation and the runner's resident claim.
@@ -485,6 +509,24 @@ void CheckRecurrentBasis(const Model& model, const Site& site,
   CheckGdnUpdate(Access::Plan(executor), site, adapters, row, raw.data());
 }
 
+double CheckSwiGLU(std::span<const float> gate, std::span<const float> up,
+                   std::span<const float> actual) {
+  Require(
+      !gate.empty() && gate.size() == up.size() && gate.size() == actual.size(),
+      "missing SwiGLU readback");
+  double worst = 0;
+  for (std::size_t i = 0; i < gate.size(); ++i) {
+    const double expected =
+        gate[i] / (1.0 + std::exp(-double(gate[i]))) * up[i];
+    const auto ratio =
+        std::abs(actual[i] - expected) / (1e-7 + 5e-7 * std::abs(expected));
+    if (!(ratio <= 1))
+      throw std::runtime_error("SwiGLU activation differs from FP64");
+    worst = std::max(worst, ratio);
+  }
+  return worst;
+}
+
 void CheckSwiGLUPrimal() {
   constexpr std::size_t rows = 5, width = 512;
   Generator gen(0xDF27);
@@ -498,16 +540,7 @@ void CheckSwiGLUPrimal() {
   hip::LaunchSwiGLUQuantizeQ8_1WithPrimal(g.data(), u.data(), q8.data(),
                                           primal.data(), rows, width, nullptr);
   const auto actual = primal.CopyToHost();
-  double worst = 0;
-  for (std::size_t i = 0; i < gate.size(); ++i) {
-    const double expected =
-        gate[i] / (1.0 + std::exp(-double(gate[i]))) * up[i];
-    const auto ratio =
-        std::abs(actual[i] - expected) / (1e-7 + 5e-7 * std::abs(expected));
-    Require(std::isfinite(ratio) && ratio <= 1,
-            "fused SwiGLU primal differs from FP64");
-    worst = std::max(worst, ratio);
-  }
+  const double worst = CheckSwiGLU(gate, up, actual);
   std::cout << "SwiGLU primal coordinates=" << actual.size()
             << " worst error/tolerance=" << worst << '\n';
 }
@@ -1046,22 +1079,161 @@ double HookError(const Readback& r, std::span<const float> stock,
   return std::sqrt(error_sq / expected_sq);
 }
 
-// An all-zero update at an input site leaves short prompts byte-equal to
-// stock: the adapted layer's projections still read the fused norm's Q8 codes.
-void CheckZeroInputUpdate(const Model& model,
-                          const std::filesystem::path& dir) {
+// The final layer sees the same FFN input on both passes. Negate partly
+// overlapping rows of the two projections, then check the activation from
+// those updated projections. A late add changes the buffers but not SwiGLU.
+void CheckFfnHooks(const Model& model, const std::filesystem::path& dir) {
+  using A = hip::QwenGpuArena;
+  const auto& c = model->GetConfig();
+  const auto last = c.num_layers - 1, width = c.intermediate_size;
+  const auto prefix = "blk." + std::to_string(last) + ".";
+  const std::vector<Hook> hooks{
+      {prefix + "ffn_gate.weight",
+       hip::kLoraFfnGate,
+       last,
+       width,
+       {{0, 128}},
+       {{&A::d_ffn_gate, width, 0, 128}, {&A::d_ffn_act, width, 0, 0}},
+       0},
+      {prefix + "ffn_up.weight",
+       hip::kLoraFfnUp,
+       last,
+       width,
+       {{64, 128}},
+       {{&A::d_ffn_up, width, 64, 128}},
+       1}};
+  const auto gate = RegisterHooks(model, hooks, 0, dir / "gate.gguf");
+  const auto up = RegisterHooks(model, hooks, 1, dir / "up.gguf");
+  // A down term makes the Q8 quantizer retain the FP32 activation.
+  const Site down{prefix + "ffn_down.weight",
+                  last,
+                  width,
+                  c.hidden_size,
+                  false,
+                  true,
+                  hip::LoraSite(last, hip::kLoraFfnDown)};
+  const std::array probe{
+      Fixture(model, std::span(&down, 1), dir / "down.gguf", 1323, 0, 1)};
+  auto gate_up = std::make_shared<ext::TextLoraSelection>(*gate);
+  gate_up->push_back(up->front());
+  auto with_down = std::make_shared<ext::TextLoraSelection>(*gate_up);
+  with_down->push_back(Select(probe)->front());
+  auto zero = std::make_shared<ext::TextLoraSelection>(*with_down);
+  for (auto& term : *zero) {
+    term.scale = 0;
+    std::ranges::fill(term.multipliers, 0.0F);
+  }
+
+  const auto tokens = PrefillTokens(*model);
+  const auto check = [&](const char* pass, const Captures& base,
+                         const Captures& adapted) {
+    for (unsigned i : {0, 1}) {
+      const auto error =
+          HookError(hooks[i].readbacks[0], base[i][0], adapted[i][0]);
+      std::cout << pass << " " << hooks[i].name << " relative error " << error
+                << '\n';
+      Require(error < 0.05, hooks[i].name + " update missing or incorrect");
+    }
+    const auto worst = CheckSwiGLU(adapted[0][0], adapted[1][0], adapted[0][1]);
+    std::cout << pass << " SwiGLU rows=" << adapted[0][1].size() / width
+              << " worst error/tolerance=" << worst << '\n';
+  };
+  for (const auto rows : {64U, 1025U}) {
+    const auto prompt = std::span(tokens).first(rows);
+    check("prefill", PrefillHooks(model, zero, prompt, hooks),
+          PrefillHooks(model, with_down, prompt, hooks));
+
+    // Without hidden capture the final FP16 tile is cropped. Gate and up
+    // must reach the logits even when no down term needs the activation.
+    const auto logits = [&](Selection selection) {
+      Executor e(model, 2048);
+      e.InstallLora(std::move(selection));
+      (void)e.ForwardPromptBatch(prompt);
+      const auto result = e.CopyLastLogits();
+      return std::vector<float>(result.begin(), result.end());
+    };
+    const auto only = logits(gate_up);
+    Require(BitEqual(only, logits(with_down)),
+            "gate/up prefill depends on a zero down term");
+    Require(!BitEqual(only, logits(nullptr)),
+            "gate/up prefill without a down term left logits unchanged");
+  }
+  for (const bool batched : {false, true}) {
+    const auto base = DecodeHooks(model, zero, tokens, hooks, batched);
+    const auto adapted = DecodeHooks(model, with_down, tokens, hooks, batched);
+    check(batched ? "batched decode" : "decode", base, adapted);
+    // Either site alone must also split the fused projection.
+    for (unsigned i : {0, 1}) {
+      const auto single =
+          DecodeHooks(model, i ? up : gate, tokens, hooks, batched);
+      Require(BitEqual(single[i][0], adapted[i][0]) &&
+                  BitEqual(single[1 - i][0], base[1 - i][0]),
+              hooks[i].name + " alone changed the wrong projection");
+      CheckSwiGLU(single[0][0], single[1][0], single[0][1]);
+    }
+  }
+}
+
+// Zero updates force the split norm, projections and SwiGLU without
+// changing the base arithmetic, including the final FP16 tile.
+// One rank-1 update at the last layer's FFN up, beside the steering vector,
+// which steers that layer too. The pair differs from each term alone after
+// prefill and after the next decode step. Returns the pair's selection.
+Selection CheckSteeredInput(const Model& model, std::span<const Site> sites,
+                            const Adapter& steering,
+                            const std::filesystem::path& dir) {
+  const auto layer = model->GetConfig().num_layers - 1;
+  const auto up = std::ranges::find(
+      sites, hip::LoraSite(layer, hip::kLoraFfnUp), &Site::id);
+  Require(up != sites.end(), "no last-layer FFN up site");
+  const std::array input{
+      Fixture(model, std::span(&*up, 1), dir / "up.gguf", 1323, 1, 1)};
+  const auto tokens = PrefillTokens(*model);
+  const auto run = [&](Selection selection) {
+    Executor e(model, 128);
+    e.InstallLora(std::move(selection));
+    (void)e.ForwardPromptBatch(std::span(tokens).first(64));
+    std::array<std::vector<float>, 2> logits;
+    auto l = e.CopyLastLogits();
+    logits[0].assign(l.begin(), l.end());
+    (void)e.ForwardToken(tokens.front(), 64);
+    l = e.CopyLastLogits();
+    logits[1].assign(l.begin(), l.end());
+    return logits;
+  };
+  const auto both = Steered(Select(input), steering);
+  const auto alone = run(Select(input));
+  const auto steered = run(Steered(nullptr, steering));
+  const auto combined = run(both);
+  for (const int phase : {0, 1})
+    Require(!BitEqual(combined[phase], alone[phase]) &&
+                !BitEqual(combined[phase], steered[phase]),
+            std::string(phase ? "decode" : "prefill") +
+                ": a steered input update equals one of its terms alone");
+  std::cout << "last-layer FFN up with steering differs from each term "
+               "alone in prefill and decode\n";
+  return both;
+}
+// Steering on the same layers sees the stock projections: zero input updates
+// leave steered logits byte-equal too.
+void CheckZeroInputUpdate(const Model& model, const std::filesystem::path& dir,
+                          const Adapter& steering) {
   const auto& c = model->GetConfig();
   const std::uint64_t hidden = c.hidden_size;
   std::vector<FactorFixture> factors;
-  for (const auto& [name, outputs] :
-       {std::pair<std::string, std::uint64_t>{"blk.0.ssm_alpha.weight",
-                                              c.ssm_time_step_rank},
-        {"blk." + std::to_string(c.num_layers - 1) + ".attn_q.weight",
-         2 * c.AttentionSize()}}) {
+  const auto add = [&](const std::string& name, std::uint64_t outputs) {
     factors.push_back(
         {name + ".lora_a", {hidden, 1}, core::GgmlType::kF32, {}, {0.01F}});
     factors.push_back(
         {name + ".lora_b", {1, outputs}, core::GgmlType::kF32, {}, {0.0F}});
+  };
+  add("blk.0.ssm_alpha.weight", c.ssm_time_step_rank);
+  add("blk." + std::to_string(c.num_layers - 1) + ".attn_q.weight",
+      2 * c.AttentionSize());
+  for (std::uint32_t i = 0; i < c.num_layers; ++i) {
+    const auto prefix = "blk." + std::to_string(i) + ".";
+    add(prefix + "ffn_gate.weight", c.intermediate_size);
+    add(prefix + "ffn_up.weight", c.intermediate_size);
   }
   auto metadata = test_fixture::TextLoraMetadata(
       model->Reader().GetMetadataString("general.architecture").value());
@@ -1070,20 +1242,33 @@ void CheckZeroInputUpdate(const Model& model,
   test_fixture::WriteTextLora(path, std::move(metadata), factors);
   const auto registration = hip::RegisterQwenLora(*model, path.string());
   const auto zero = std::make_shared<const ext::TextLoraSelection>(
-      1, ext::TextLoraTerm{registration.handle, 1, {1, 1}});
+      1, ext::TextLoraTerm{registration.handle, 1,
+                           std::vector<float>(registration.ranks.size(), 1)});
   const auto tokens = PrefillTokens(*model);
-  for (const auto rows : {64U, 128U}) {
+  for (const auto rows : {64U, 128U, 1025U}) {
     auto run = [&](Selection selection) {
       Executor e(model, 2048);
       e.InstallLora(std::move(selection));
       (void)e.ForwardPromptBatch(std::span(tokens).first(rows));
       auto l = e.CopyLastLogits();
-      return std::vector<float>(l.begin(), l.end());
+      std::vector<float> logits(l.begin(), l.end());
+      (void)e.ForwardToken(tokens.front(), rows);
+      l = e.CopyLastLogits();
+      logits.insert(logits.end(), l.begin(), l.end());
+      return logits;
     };
-    Require(BitEqual(run(nullptr), run(zero)),
+    const auto stock = run(nullptr);
+    Require(BitEqual(stock, run(zero)),
             "zero input update changed logits at " + std::to_string(rows));
+    const auto steered = run(Steered(nullptr, steering));
+    Require(
+        !BitEqual(stock, steered) &&
+            BitEqual(steered, run(Steered(zero, steering))),
+        "zero input update changed steered logits at " + std::to_string(rows));
+    std::cout << "zero input updates byte-equal to stock and to steering "
+                 "alone at "
+              << rows << " rows and next decode\n";
   }
-  std::cout << "zero input updates byte-equal to stock at 64 and 128 rows\n";
 }
 
 // Each input update reads the rows its projection read and lands in that
@@ -1246,12 +1431,15 @@ int main(int argc, char** argv) try {
   CheckSwiGLUPrimal();
   CheckSites(model, sites, adapters);
   CheckRecurrentBasis(model, sites.front(), adapters);
+  const auto steering = Steering(model, dir / "steering.gguf");
   CheckDecodeEquality(model, Select(adapters));
+  CheckDecodeEquality(model, CheckSteeredInput(model, sites, steering, dir));
   CheckCancelledPrefill(model, adapters);
   CheckRebindAfterPartialPrefill(model, Select(adapters));
   CheckRefusedSwitch(model, Select(adapters));
   CheckPrefill(model, sites, adapters, dir);
-  CheckZeroInputUpdate(model, dir);
+  CheckFfnHooks(model, dir);
+  CheckZeroInputUpdate(model, dir, steering);
   CheckInputHooks(model, dir);
   return 0;
 } catch (const std::exception& e) {

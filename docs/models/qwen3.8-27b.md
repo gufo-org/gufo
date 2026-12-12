@@ -54,7 +54,11 @@ text. Thinking and sampling defaults are set per request; see
 
 Load a GGUF LoRA with `gufo serve llm --model "$MODEL" --lora adapter.gguf`. Add `--lora-init-without-apply` to start with stock defaults. A request can then select the first file with `"lora":[{"id":0,"scale":1}]`. Multiple files may contribute to the same projection. The server applies them in registration order. [Request and default scales](../internal/server.md#text-adapters)
 
-Both Q4 and Q8 accept dense factors for the attention projections (`attn_q`, `attn_k`, `attn_v`, `attn_output`), the recurrent projections (`attn_qkv`, `attn_gate`, `ssm_alpha`, `ssm_beta`, `ssm_out`) and FFN down. Factors use the base GGUF's tensor layout, as llama.cpp applies them: `attn_q` keeps each head's query and output gate interleaved, and the recurrent value heads use the ordinary converter's tiled order. A file with any other tensor, such as FFN gate or up, is rejected. Hadamard-folded checkpoints require a different basis and are rejected. Each registered file occupies device memory for its factors, even at scale zero. When a [tensor fits](../cli.md#text-models), Gufo rounds every F32 value to the nearest F16 value (ties to even). Adapted output can differ slightly from using FP32 factors. F16 files are stored exactly. Active requests use eager execution with immutable target and draft weights.
+Both Q4 and Q8 accept dense factors for attention (`attn_q`, `attn_k`, `attn_v`, `attn_output`), recurrent layers (`attn_qkv`, `attn_gate`, `ssm_alpha`, `ssm_beta`, `ssm_out`) and the FFN (`ffn_gate`, `ffn_up`, `ffn_down`). Gufo applies gate and up updates before SwiGLU. Layers with either update run those projections separately from the activation, which [costs extra time](../internal/models/qwen3.8-27b/BENCHMARKS.md#text-lora-at-ffn-gate-and-up-december-12-2026).
+
+Use the base GGUF's tensor layout, as in llama.cpp. In `attn_q`, each head's query and output gate are interleaved. The recurrent value heads use the ordinary converter's tiled order. Gufo rejects files that target other tensors, including draft layers. It also rejects Hadamard-folded checkpoints because they require a different basis.
+
+Each registered file occupies device memory for its factors, even at scale zero. When a [tensor fits](../cli.md#text-models), Gufo rounds every F32 value to the nearest F16 value (ties to even). Adapted output can differ slightly from using FP32 factors. F16 files are stored exactly. Active requests use eager execution with immutable target and draft weights.
 
 ## Images
 
