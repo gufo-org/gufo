@@ -520,6 +520,76 @@ void TestQwen4IgnoreMerges() {
          "ignore_merges with the Qwen3 split is refused: " + err);
 }
 
+// GGUF pre-tokenizer labels for the Qwen3 split. llama.cpp names the
+// letters-only split "qwen2" in GGUF metadata; "qwen3" selects the same
+// split. Both must yield the Qwen3 split (combining mark leaves its letter,
+// digits stay split), while qwen35 keeps marks with letters and an unknown
+// or missing label keeps no split.
+void TestGgufPreTokenizerQwen2MapsToQwen3() {
+  using gufo::tokenization::QwenTokenizer;
+  using gufo::tokenization::TokenId;
+  const std::vector<std::string> gguf_tokens{"a",
+                                             "b",
+                                             "h",
+                                             "i",
+                                             "Ġ",
+                                             "Í",
+                                             "¡",
+                                             "hi",
+                                             "Ġhi",
+                                             "aÍ",
+                                             "aÍ¡",
+                                             "<|endoftext|>",
+                                             "<|im_start|>",
+                                             "<|im_end|>",
+                                             "<think>",
+                                             "</think>",
+                                             "1",
+                                             "11",
+                                             "[PAD18]",
+                                             "[PAD19]"};
+  const std::vector<std::string> gguf_merges{"h i", "Ġ hi", "a Í", "aÍ ¡",
+                                             "1 1"};
+  const auto from_gguf = [&](const char* pre) {
+    GgufTokenizerBuilder builder;
+    builder.AddMetadataString("tokenizer.ggml.model", "gpt2");
+    if (pre != nullptr) {
+      builder.AddMetadataString("tokenizer.ggml.pre", pre);
+    }
+    builder.AddMetadataStringArray("tokenizer.ggml.tokens", gguf_tokens);
+    builder.AddMetadataStringArray("tokenizer.ggml.merges", gguf_merges);
+    auto binary = builder.Build();
+    std::string err;
+    auto reader =
+        gufo::core::GgufReader::OpenMemory(binary.data(), binary.size(), &err);
+    Expect(reader != nullptr, "tokenizer GGUF opens: " + err);
+    auto tokenizer = QwenTokenizer::CreateFromGguf(*reader, &err);
+    Expect(tokenizer != nullptr, "tokenizer GGUF loads: " + err);
+    return tokenizer;
+  };
+  for (const char* pre : {"qwen2", "qwen3"}) {
+    const auto tokenizer = from_gguf(pre);
+    Expect(tokenizer->Encode("a\u0361") == std::vector<TokenId>({0, 5, 6}),
+           std::string("the Qwen3 split separates a mark: ") + pre);
+    Expect(tokenizer->Encode("11") == std::vector<TokenId>({16, 16}),
+           std::string("the Qwen3 split keeps digits apart: ") + pre);
+    Expect(tokenizer->Encode("hi hi") == std::vector<TokenId>({7, 8}),
+           std::string("the Qwen3 split keeps words apart: ") + pre);
+  }
+  const auto qwen35 = from_gguf("qwen35");
+  Expect(qwen35->Encode("a\u0361") == std::vector<TokenId>({10}),
+         "qwen35 keeps a combining mark with its letter");
+  Expect(qwen35->Encode("11") == std::vector<TokenId>({16, 16}),
+         "qwen35 keeps digits apart");
+  const char* const unsplit_pres[] = {nullptr, "unknown"};
+  for (const char* pre : unsplit_pres) {
+    const auto tokenizer = from_gguf(pre);
+    Expect(tokenizer->Encode("11") == std::vector<TokenId>({17}),
+           pre == nullptr ? "missing pre keeps no split"
+                          : "unknown pre keeps no split");
+  }
+}
+
 // Every file this tokenizer cannot encode exactly as the reference fails.
 void TestTokenizerJsonRejectsUnsupported() {
   using gufo::tokenization::QwenTokenizer;
@@ -879,6 +949,7 @@ int main() {
   TestTokenizerJsonMatchesGguf();
   TestQwen3SplitGoldens();
   TestQwen4IgnoreMerges();
+  TestGgufPreTokenizerQwen2MapsToQwen3();
   TestQwen4VocabularyPieces();
   TestTokenizerJsonRejectsUnsupported();
   TestTokenizerJsonSequenceByteLevel();
