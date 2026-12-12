@@ -228,9 +228,10 @@ TextAdapter ReadTextAdapter(
       throw std::invalid_argument(std::string(pair.a->name) +
                                   " dimensions disagree with declared site");
     const auto rank = a[embedding ? 0 : 1];
-    if (rank < 1 || rank > 64)
+    if (rank < 1 || rank > kTextLoraMaxRank)
       throw std::invalid_argument(std::string(pair.a->name) +
-                                  " rank must be 1..64");
+                                  " rank must be 1.." +
+                                  std::to_string(kTextLoraMaxRank));
     if (b.size() != dims || b[0] != rank || b[1] != site.outputs ||
         (experts && b[2] != site.experts))
       throw std::invalid_argument(

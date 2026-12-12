@@ -188,17 +188,19 @@ __global__ __launch_bounds__(kThreads) void LowRankAddKernel(
 
 // Matrix work above rank 4: per term, one launch with one block per
 // tile of 16 rows, F16 WMMA with float32 accumulation, and no scratch. Per
-// row:
+// row and pass p over 64 ranks:
 //   t[k] = sum, in class order, of kTileClasses contiguous K classes, each a
 //          chain of 16-wide WMMA steps over half(x) and half A;
-//   y[o] += multiplier * 2^-s * (chain over ranks of b[o][k] * half(2^s t[k]))
-// with 2^s the power of two that brings the row's largest |t| into
-// [2^14, 2^15). F16 input is used as is. FP32 input enters each class's
-// chain scaled the same way by the class's largest |x| and leaves it
-// unscaled; elements more than 2^28 below their class's largest become half
-// subnormals or zero. A row's bits depend only on its own data, not on its
-// tile, its position in the tile or the block size. The class count and the
-// order are part of the result.
+//   y[o] += multiplier * 2^-s_p * (chain over the pass's ranks of
+//                                  b[o][k] * half(2^s_p t[k]))
+// with 2^s_p the power of two that brings the pass's largest |t| into
+// [2^14, 2^15). Passes add in order to the widened y[o], which is rounded
+// once. Up to rank 64 there is one pass. F16 input is used as is. FP32
+// input enters each class's chain scaled the same way by the class's largest
+// |x| and leaves it unscaled; elements more than 2^28 below their class's
+// largest become half subnormals or zero. A row's bits depend only on its own
+// data, not on its tile, its position in the tile or the block size. The class
+// count and the order are part of the result.
 //
 // Domain: finite activations with |x| < 2^64. Larger ones already overflow
 // RMSNorm's float32 sum of squares, and the base prefill projections convert
@@ -206,18 +208,22 @@ __global__ __launch_bounds__(kThreads) void LowRankAddKernel(
 // infinity reach the row's outputs and no other row.
 constexpr unsigned kTileRows = 16;
 constexpr unsigned kTileClasses = 8;
+// Ranks per pass; higher ranks loop over passes.
 constexpr unsigned kTileRanks = 64;
+static_assert(kLowRankMaxRank % kTileRanks == 0);
 // Shrink steps whose loads are issued together; four spill on gfx1151.
 constexpr unsigned kTileAhead = 2;
 // Outputs a wave expands at a time, which changes only speed. gfx1150 has
 // 1,024 VGPRs per SIMD against gfx1151's 1,536, so it takes half as many to
-// stay under 128 registers in a 1,024-thread block without spilling.
+// stay under 128 registers in a 1,024-thread block without spilling. For the
+// same reason it issues one shrink step at a time above rank 64.
 #if defined(__gfx1150__)
 constexpr unsigned kTileOutputs = 32;
+constexpr unsigned kTileAheadPasses = 1;
 #else
 constexpr unsigned kTileOutputs = 64;
+constexpr unsigned kTileAheadPasses = kTileAhead;
 #endif
-static_assert(kLowRankMaxRank <= kTileRanks);
 
 using Half16 = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
 using Float8 = __attribute__((__vector_size__(8 * sizeof(float)))) float;
@@ -309,18 +315,24 @@ __device__ __forceinline__ uint4 LoadB(const __half* row, unsigned k,
   return c.u;
 }
 
-// Requires in % 16 == 0, 16-byte aligned x and a, rank <= kTileRanks and a
-// block of 8 to 32 waves; only the first kTileClasses waves shrink.
-template<bool Indexed, unsigned Chunk, typename Input, typename Output>
+// Requires in % 16 == 0, 16-byte aligned x and a, rank <= Passes *
+// kTileRanks and a block of 8 to 32 waves; only the first kTileClasses waves
+// shrink. Ranks up to 64 take Passes = 1, which keeps the loops and the LDS
+// of the higher ranks out of their code.
+template<bool Indexed, unsigned Chunk, unsigned Passes, typename Input,
+         typename Output>
 __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
     const Input* __restrict__ x, const __half* __restrict__ a,
     const __half* __restrict__ b, float multiplier, Output* __restrict__ y,
     unsigned rows, unsigned in, unsigned out, unsigned rank,
     LowRankRoutes routes) {
   __shared__ float part[kTileClasses][kTileRows][kTileRanks];
-  __shared__ _Float16 th[kTileRows][kTileRanks];
-  __shared__ int t_shift[kTileRows];
+  __shared__ _Float16 th[Passes][kTileRows][kTileRanks];
+  __shared__ int t_shift[Passes][kTileRows];
   __shared__ int x_shift[kTileClasses][kTileRows];
+  const unsigned passes =
+      Passes == 1 ? 1 : (rank + kTileRanks - 1) / kTileRanks;
+  constexpr unsigned ahead = Passes == 1 ? kTileAhead : kTileAheadPasses;
   const unsigned tid = threadIdx.x, wave = tid / 32, lane = tid % 32;
   const unsigned sl = lane % 16, hi = lane / 16, waves = blockDim.x / 32;
   __shared__ int dest[kTileRows];
@@ -357,34 +369,26 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
     }
   }
   const unsigned tile_rows = min(kTileRows, rows - row0);
-  const unsigned steps = in / 16, nq = (rank + 15) / 16;
+  const unsigned steps = in / 16;
   // Shrink: the x rows are the WMMA a operand (C rows), A's ranks the b
   // operand (C columns). C[i][j] is in lane j + 16 * (i % 2), element i / 2.
-  if (wave < kTileClasses) {
-    // Rotating the classes across blocks spreads their concurrent reads.
-    const unsigned c = (wave + blockIdx.x) % kTileClasses;
-    const unsigned first = c * steps / kTileClasses,
-                   end = (c + 1) * steps / kTileClasses;
-    bool x_valid = sl < tile_rows;
-    unsigned src = row0 + min(sl, tile_rows - 1);
-    if constexpr (Indexed) {
-      if (routes.runs.slots) {
-        const int pair = routes.runs.slots[src];
-        x_valid = x_valid && pair >= 0;
-        src = max(pair, 0);
-      }
+  // Rotating the classes across blocks spreads their concurrent reads.
+  const unsigned c = (wave + blockIdx.x) % kTileClasses;
+  const unsigned first = c * steps / kTileClasses,
+                 end = (c + 1) * steps / kTileClasses;
+  bool x_valid = sl < tile_rows;
+  unsigned src = row0 + min(sl, tile_rows - 1);
+  if constexpr (Indexed) {
+    if (routes.runs.slots) {
+      const int pair = routes.runs.slots[src];
+      x_valid = x_valid && pair >= 0;
+      src = max(pair, 0);
     }
-    const Input* xr = x + std::size_t{src} * in + 8 * hi;
-    const __half* ar[4];
-    bool a_valid[4];
-#pragma unroll
-    for (unsigned q = 0; q < 4; ++q) {
-      const unsigned k = 16 * q + sl;
-      a_valid[q] = k < rank;
-      ar[q] = a + std::size_t{min(k, rank - 1)} * in + 8 * hi;
-    }
-    int shift = 0;
-    if constexpr (std::is_same_v<Input, float>) {
+  }
+  const Input* xr = x + std::size_t{src} * in + 8 * hi;
+  int shift = 0;
+  if constexpr (std::is_same_v<Input, float>) {
+    if (wave < kTileClasses) {
       unsigned top = 0;
       for (unsigned s = first; s < end; ++s) {
         const float4 lo = reinterpret_cast<const float4*>(xr + 16 * s)[0];
@@ -398,72 +402,85 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
       if (!hi)
         x_shift[c][sl] = shift;
     }
-    Float8 acc[4] = {};
-    const auto step = [&](uint4 xo, const uint4(&ao)[4]) {
-      const Half16 xf = Operand(Keep(xo, x_valid), hi);
+  }
+  for (unsigned p = 0; p < passes; ++p) {
+    const unsigned k0 = p * kTileRanks, nq = min(4U, (rank - k0 + 15) / 16);
+    if (wave < kTileClasses) {
+      const __half* ar[4];
+      bool a_valid[4];
 #pragma unroll
-      for (unsigned q = 0; q < 4; ++q)
-        if (q < nq)
-          acc[q] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-              xf, Operand(Keep(ao[q], a_valid[q]), hi), acc[q]);
-    };
-    unsigned s = first;
-    for (; s + kTileAhead <= end; s += kTileAhead) {
-      uint4 xo[kTileAhead], ao[kTileAhead][4];
-#pragma unroll
-      for (unsigned u = 0; u < kTileAhead; ++u) {
-        xo[u] = Load8(xr + 16 * (s + u), shift);
+      for (unsigned q = 0; q < 4; ++q) {
+        const unsigned k = k0 + 16 * q + sl;
+        a_valid[q] = k < rank;
+        ar[q] = a + std::size_t{min(k, rank - 1)} * in + 8 * hi;
+      }
+      Float8 acc[4] = {};
+      const auto step = [&](uint4 xo, const uint4(&ao)[4]) {
+        const Half16 xf = Operand(Keep(xo, x_valid), hi);
 #pragma unroll
         for (unsigned q = 0; q < 4; ++q)
           if (q < nq)
-            ao[u][q] = Load8(ar[q] + 16 * (s + u), 0);
+            acc[q] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+                xf, Operand(Keep(ao[q], a_valid[q]), hi), acc[q]);
+      };
+      unsigned s = first;
+      for (; s + ahead <= end; s += ahead) {
+        uint4 xo[ahead], ao[ahead][4];
+#pragma unroll
+        for (unsigned u = 0; u < ahead; ++u) {
+          xo[u] = Load8(xr + 16 * (s + u), shift);
+#pragma unroll
+          for (unsigned q = 0; q < 4; ++q)
+            if (q < nq)
+              ao[u][q] = Load8(ar[q] + 16 * (s + u), 0);
+        }
+#pragma unroll
+        for (unsigned u = 0; u < ahead; ++u)
+          step(xo[u], ao[u]);
+      }
+      for (; s < end; ++s) {
+        uint4 ao[4];
+#pragma unroll
+        for (unsigned q = 0; q < 4; ++q)
+          if (q < nq)
+            ao[q] = Load8(ar[q] + 16 * s, 0);
+        step(Load8(xr + 16 * s, shift), ao);
       }
 #pragma unroll
-      for (unsigned u = 0; u < kTileAhead; ++u)
-        step(xo[u], ao[u]);
-    }
-    for (; s < end; ++s) {
-      uint4 ao[4];
-#pragma unroll
       for (unsigned q = 0; q < 4; ++q)
-        if (q < nq)
-          ao[q] = Load8(ar[q] + 16 * s, 0);
-      step(Load8(xr + 16 * s, shift), ao);
+#pragma unroll
+        for (unsigned l = 0; l < 8; ++l)
+          part[c][2 * l + hi][16 * q + sl] = acc[q][l];
     }
+    __syncthreads();
+    // Sum the classes in order, undoing each class's input scale.
+    for (unsigned i = tid; i < kTileRows * kTileRanks; i += blockDim.x) {
+      const unsigned r = i / kTileRanks, k = i % kTileRanks;
+      float t = 0;
 #pragma unroll
-    for (unsigned q = 0; q < 4; ++q)
-#pragma unroll
-      for (unsigned l = 0; l < 8; ++l)
-        part[c][2 * l + hi][16 * q + sl] = acc[q][l];
-  }
-  __syncthreads();
-  // Sum the classes in order, undoing each class's input scale.
-  for (unsigned i = tid; i < kTileRows * kTileRanks; i += blockDim.x) {
-    const unsigned r = i / kTileRanks, k = i % kTileRanks;
-    float t = 0;
-#pragma unroll
-    for (unsigned c = 0; c < kTileClasses; ++c) {
-      if constexpr (std::is_same_v<Input, float>)
-        t += ldexpf(part[c][r][k], -x_shift[c][r]);
-      else
-        t += part[c][r][k];
+      for (unsigned c = 0; c < kTileClasses; ++c) {
+        if constexpr (std::is_same_v<Input, float>)
+          t += ldexpf(part[c][r][k], -x_shift[c][r]);
+        else
+          t += part[c][r][k];
+      }
+      part[0][r][k] = t;
     }
-    part[0][r][k] = t;
+    __syncthreads();
+    if (tid < kTileRows) {
+      unsigned top = 0;
+      for (unsigned k = 0; k < min(rank - k0, kTileRanks); ++k)
+        top = max(top, Magnitude(part[0][tid][k]));
+      t_shift[p][tid] = TileShift(top);
+    }
+    __syncthreads();
+    // Ranks from `rank` to the next multiple of 16 hold zeros: A is masked.
+    for (unsigned i = tid; i < kTileRows * kTileRanks; i += blockDim.x) {
+      const unsigned r = i / kTileRanks, k = i % kTileRanks;
+      th[p][r][k] = static_cast<_Float16>(ldexpf(part[0][r][k], t_shift[p][r]));
+    }
+    __syncthreads();
   }
-  __syncthreads();
-  if (tid < kTileRows) {
-    unsigned top = 0;
-    for (unsigned k = 0; k < rank; ++k)
-      top = max(top, Magnitude(part[0][tid][k]));
-    t_shift[tid] = TileShift(top);
-  }
-  __syncthreads();
-  // Ranks from `rank` to the next multiple of 16 hold zeros: A is masked.
-  for (unsigned i = tid; i < kTileRows * kTileRanks; i += blockDim.x) {
-    const unsigned r = i / kTileRanks, k = i % kTileRanks;
-    th[r][k] = static_cast<_Float16>(ldexpf(part[0][r][k], t_shift[r]));
-  }
-  __syncthreads();
   // Expand: the scaled t rows are the a operand, B's outputs the b operand,
   // kTileOutputs per wave at a time.
   constexpr unsigned kQ = kTileOutputs / 16;
@@ -477,32 +494,50 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
       b_valid[q] = o < out;
       br[q] = b + std::size_t{min(o, out - 1)} * rank;
     }
-    float old[8][kQ];
+    // Each pass's term adds to the widened output in pass order; the output
+    // is rounded once.
+    float sum[8][kQ];
 #pragma unroll
     for (unsigned l = 0; l < 8; ++l) {
       const unsigned r = min(2 * l + hi, tile_rows - 1);
       const unsigned pair = Indexed ? dest[r] : row0 + r;
 #pragma unroll
       for (unsigned q = 0; q < kQ; ++q)
-        old[l][q] = Indexed && dest[r] < 0
+        sum[l][q] = Indexed && dest[r] < 0
                         ? 0.0F
                         : Widen(y[std::size_t{pair} * out +
                                   min(o0 + 16 * q + sl, out - 1)]);
     }
-    Float8 acc[kQ] = {};
+    for (unsigned p = 0; p < passes; ++p) {
+      const unsigned k0 = p * kTileRanks, nq = min(4U, (rank - k0 + 15) / 16);
+      Float8 acc[kQ] = {};
 #pragma unroll
-    for (unsigned s = 0; s < 4; ++s) {
-      if (s < nq) {
-        Half16 tf;
-        __builtin_memcpy(&tf, &th[sl][16 * s], sizeof(tf));
-        uint4 bo[kQ];
+      for (unsigned s = 0; s < 4; ++s) {
+        if (s < nq) {
+          Half16 tf;
+          __builtin_memcpy(&tf, &th[p][sl][16 * s], sizeof(tf));
+          uint4 bo[kQ];
 #pragma unroll
-        for (unsigned q = 0; q < kQ; ++q)
-          bo[q] = LoadB<Chunk>(br[q], 16 * s + 8 * hi, rank, b_valid[q]);
+          for (unsigned q = 0; q < kQ; ++q)
+            bo[q] = LoadB<Chunk>(br[q], k0 + 16 * s + 8 * hi, rank, b_valid[q]);
 #pragma unroll
-        for (unsigned q = 0; q < kQ; ++q)
-          acc[q] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-              tf, Operand(bo[q], hi), acc[q]);
+          for (unsigned q = 0; q < kQ; ++q)
+            acc[q] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
+                tf, Operand(bo[q], hi), acc[q]);
+        }
+      }
+#pragma unroll
+      for (unsigned l = 0; l < 8; ++l) {
+        const unsigned r = 2 * l + hi;
+#pragma unroll
+        for (unsigned q = 0; q < kQ; ++q) {
+          float delta = ldexpf(multiplier * acc[q][l], -t_shift[p][r]);
+          // Rows past a short run's tail hold no weight; their sums are
+          // never stored.
+          if constexpr (Indexed)
+            delta *= weight[min(r, tile_rows - 1)];
+          sum[l][q] += delta;
+        }
       }
     }
 #pragma unroll
@@ -513,12 +548,8 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
         Output* yr = y + std::size_t{pair} * out + o0;
 #pragma unroll
         for (unsigned q = 0; q < kQ; ++q)
-          if (b_valid[q]) {
-            float delta = ldexpf(multiplier * acc[q][l], -t_shift[r]);
-            if constexpr (Indexed)
-              delta *= weight[r];
-            yr[16 * q + sl] = static_cast<Output>(old[l][q] + delta);
-          }
+          if (b_valid[q])
+            yr[16 * q + sl] = static_cast<Output>(sum[l][q]);
       }
     }
   }
@@ -554,12 +585,13 @@ bool Aligned16(const void* p) {
   return reinterpret_cast<std::uintptr_t>(p) % 16 == 0;
 }
 
-// The kernel's shared reduction holds kLowRankMaxRank partial sums and
-// reads `x` and `a` in groups of four.
+// The kernels' shared rank vectors hold kLowRankMaxRank values, and they
+// read `x` and `a` in groups of four.
 void CheckShape(std::uint32_t in, std::uint32_t rank) {
   if (rank == 0 || rank > kLowRankMaxRank || in % 4 != 0)
     throw std::invalid_argument(
-        "LaunchLowRankAdd requires 1 <= rank <= 64 and inputs a multiple of 4");
+        "LaunchLowRankAdd requires 1 <= rank <= 512 and inputs a multiple of "
+        "4");
 }
 
 // Calls `launch` with the typed storage of both factors.
@@ -603,15 +635,21 @@ void Launch(const Input* x, LowRankFactor a, LowRankFactor b, float multiplier,
         const unsigned tiles =
             1 + (rows - 1) / kTileRows + (Indexed ? routes.runs.experts : 0);
         const auto b_at = reinterpret_cast<std::uintptr_t>(fb);
-        if (rank % 8 == 0 && b_at % 16 == 0)
-          TiledLowRankAdd<Indexed, 8><<<tiles, threads, 0, stream>>>(
-              x, fa, fb, multiplier, y, rows, in, out, rank, routes);
-        else if (rank % 2 == 0 && b_at % 4 == 0)
-          TiledLowRankAdd<Indexed, 2><<<tiles, threads, 0, stream>>>(
-              x, fa, fb, multiplier, y, rows, in, out, rank, routes);
+        const auto tile = [&]<unsigned Passes>() {
+          if (rank % 8 == 0 && b_at % 16 == 0)
+            TiledLowRankAdd<Indexed, 8, Passes><<<tiles, threads, 0, stream>>>(
+                x, fa, fb, multiplier, y, rows, in, out, rank, routes);
+          else if (rank % 2 == 0 && b_at % 4 == 0)
+            TiledLowRankAdd<Indexed, 2, Passes><<<tiles, threads, 0, stream>>>(
+                x, fa, fb, multiplier, y, rows, in, out, rank, routes);
+          else
+            TiledLowRankAdd<Indexed, 1, Passes><<<tiles, threads, 0, stream>>>(
+                x, fa, fb, multiplier, y, rows, in, out, rank, routes);
+        };
+        if (rank <= kTileRanks)
+          tile.template operator()<1>();
         else
-          TiledLowRankAdd<Indexed, 1><<<tiles, threads, 0, stream>>>(
-              x, fa, fb, multiplier, y, rows, in, out, rank, routes);
+          tile.template operator()<kLowRankMaxRank / kTileRanks>();
         return;
       }
     }

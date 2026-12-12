@@ -37,6 +37,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
+#include "src/runtime/lora/text_adapter.hpp"
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
@@ -878,6 +879,14 @@ public:
     explicit Handle(int d) : delta(d) {}
   };
   gufo::ext::TextLoraRegistration Register(const std::string& path) override {
+    // "max" and "over": one pair at the largest rank and one above it.
+    if (path == "max" || path == "over")
+      return {std::make_shared<Handle>(0),
+              std::string(64, 'c'),
+              path,
+              {},
+              0,
+              {gufo::lora::kTextLoraMaxRank + (path == "over" ? 1U : 0U)}};
     if (path != "a" && path != "b")
       throw std::invalid_argument("unrecognized fake adapter");
     return {std::make_shared<Handle>(path == "a" ? 10 : 20),
@@ -2465,6 +2474,22 @@ void TestDeferredChatKeepsItsSelection() {
     Expect(generation->Wait().tokens == std::vector<tokenization::TokenId>{120},
            "a deferred chat keeps the selection admitted at its start");
   }
+}
+
+// The registry accepts the largest rank the device kernels take and refuses
+// one above it.
+void TestLoraRankBound() {
+  auto runner =
+      std::make_shared<AdapterRunner>(std::make_shared<FakeControl>());
+  gufo::server::TextLoraRegistry registry(*runner, {{{"max", 1}}, false});
+  bool refused = false;
+  try {
+    gufo::server::TextLoraRegistry over(*runner, {{{"over", 1}}, false});
+  } catch (const std::invalid_argument& e) {
+    refused =
+        std::string_view(e.what()) == "over: invalid text LoRA registration";
+  }
+  Expect(refused, "a registration above the largest rank was accepted");
 }
 
 void TestStockSchedulerWithIdleRegistration() {
@@ -5817,6 +5842,7 @@ int main() {
   TestOrdinaryAdapterTurnsOnRunner();
   TestRequestWithoutSnapshotClearsSelection();
   TestDeferredChatKeepsItsSelection();
+  TestLoraRankBound();
   TestStockSchedulerWithIdleRegistration();
   TestSharedPrefixWaitKeepsSelectionsApart();
   TestIncompatibleFormationDoesNotDelayDecoder();

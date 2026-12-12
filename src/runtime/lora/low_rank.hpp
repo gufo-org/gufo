@@ -9,7 +9,7 @@
 
 namespace gufo::hip {
 /// Largest rank `LaunchLowRankAdd` accepts.
-inline constexpr std::uint32_t kLowRankMaxRank = 64;
+inline constexpr std::uint32_t kLowRankMaxRank = 512;
 
 // Ranks reduced in one pass over the input row.
 inline constexpr std::uint32_t kLowRankChunk = 4;
@@ -48,7 +48,7 @@ struct LowRankFactor {
 /// row's results may be nonfinite. `tile_threads` (256, 512 or 1024; 0 picks
 /// by width) sets its block size, which does not change the result. Requires
 /// `in` to be a multiple of 4, 16-byte aligned `x` rows, `a` rows aligned to 16
-/// bytes as float32 or 8 bytes as half, and 1 <= rank <= 64.
+/// bytes as float32 or 8 bytes as half, and 1 <= rank <= kLowRankMaxRank.
 void LaunchLowRankAdd(const float* x, LowRankFactor a, LowRankFactor b,
                       float multiplier, float* y, std::uint32_t rows,
                       std::uint32_t in, std::uint32_t out, std::uint32_t rank,

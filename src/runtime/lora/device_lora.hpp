@@ -67,8 +67,11 @@ private:
   std::vector<std::weak_ptr<const DeviceLoraAdapter>> factors_;
 };
 
-// One FP32 rank vector per verification row (up to eight chains of eight).
-// A slot reserves this even before its first adapter is registered.
+static_assert(kLowRankMaxRank == lora::kTextLoraMaxRank);
+
+// One FP32 rank vector per verification row (up to eight chains of eight) at
+// the largest rank, 128 KiB. A slot reserves this even before its first
+// adapter is registered.
 inline constexpr std::size_t kLoraScratchFloats = 64 * kLowRankMaxRank;
 inline constexpr std::size_t kLoraScratchBytes =
     kLoraScratchFloats * sizeof(float);

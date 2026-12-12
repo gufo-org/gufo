@@ -1,5 +1,9 @@
 # Qwen4 35B-A3B quality
 
+## Text LoRA above rank 64, December 12, 2026
+
+On the rank-512 build (UD-Q4_K_XL, gfx1151), `qwen4_35b_a3b_text_lora_test` passed with OS-Software Heretic and the Japanese fix after removing its output projection. The site oracle compares against the original file with separate bounds for arithmetic, F32 factors rounded to F16 and tile rounding. The Japanese fix’s 14 rank-2 expert stacks reached 0.175 / 0.964 / 0.0610 of tolerance for F32 / F16 / weighted results. Generated routed updates reached 0.0152 / 0.940 / 0.0662. SC117 P3 stayed at 0.123 / 0.995 / 0.064. The test’s dense oracle requires a complete F32 site set and nonzero `adapter.lora.alpha`. A separate probe covered every dense pair of both OS-Software adapters with both inputs and regimes, 20 rows per pair. All 40 and 35 dense pairs respectively take the tile in prefill at scale 1. The worst matrix ratios were 0.0531 and 0.0317.
+
 ## Indexed text LoRA prefill, December 12, 2026
 
 On Qwen4-35B-A3B UD-Q4_K_XL (gfx1151), `qwen4_35b_a3b_text_lora_test` passed with a rank-5 routed stack at the first trunk layer of both generated fixtures. The 40 routed layers reached 0.224 / 0.987 / 0.066 of tolerance on FP32 / F16 / weighted results. The F16 matrix route adds the dense tile's `TileSlack` to the FP64 bound for eligible stacks. SC117 P3 (rank 2) stayed at 0.123 / 0.995 / 0.064. The 1,023-, 1,024- and 1,025-token prefills gave identical results across splits and the checkpoint was exact.

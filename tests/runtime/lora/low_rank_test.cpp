@@ -205,7 +205,7 @@ void CheckIndexed(bool half_factors) {
 
   // The indexed launchers enforce the same rank and width limits.
   for (const auto [in, rank] : {std::pair<std::uint32_t, std::uint32_t>{kIn, 0},
-                                {kIn, 65},
+                                {kIn, 513},
                                 {6, kRank}}) {
     bool threw = false;
     try {
@@ -229,14 +229,33 @@ void CheckEmbedding(bool half_factors) {
                                        y.data(), 2, 2, 2, nullptr);
   if (y.CopyToHost() != std::vector<float>{12, 16.5F, 14.5F, 15.5F})
     throw std::runtime_error("incorrect embedding update");
+  // The largest rank: eighths up to 0.75 keep every partial sum exact.
+  constexpr std::uint32_t rank = 512, out = 5;
+  auto a_max = Factor(3 * rank, 2), b_max = Factor(out * rank, 9);
+  const auto da = Upload(a_max, half_factors), db = Upload(b_max, half_factors);
+  DeviceBuffer<float> y_max(std::vector<float>(2 * out, 1));
+  gufo::hip::LaunchEmbeddingLowRankAdd(tokens.data(), da.view, db.view, 0.5F,
+                                       y_max.data(), 2, out, rank, nullptr);
+  const auto got = y_max.CopyToHost();
+  for (std::uint32_t r = 0; r < 2; ++r)
+    for (std::uint32_t o = 0; o < out; ++o) {
+      const std::uint32_t token = r == 0 ? 2 : 0;
+      double acc = 0;
+      for (std::uint32_t k = 0; k < rank; ++k)
+        acc += double(a_max[token * rank + k]) * b_max[o * rank + k];
+      if (got[r * out + o] != 1 + 0.5 * acc)
+        throw std::runtime_error("incorrect rank-512 embedding update");
+    }
 }
 
 // The dense site widths (in, out) the supported text models declare.
 constexpr std::pair<std::uint32_t, std::uint32_t> kSiteWidths[] = {
     {6144, 2560}, {640, 2560},  {6144, 5120}, {17408, 5120},
     {3072, 2304}, {1152, 2304}, {4096, 2048}, {512, 2048}};
-// Around the kernel's 4-wide rank chunk, and its largest rank.
-constexpr std::uint32_t kSweepRanks[] = {1, 3, 4, 5, 8, 16, 64};
+// Around the kernel's 4-wide rank chunk and the tile's 64-rank pass, and the
+// largest rank.
+constexpr std::uint32_t kSweepRanks[] = {1,  3,  4,   5,   8,  16,
+                                         64, 65, 128, 256, 512};
 
 class Generator {
 public:
@@ -306,13 +325,14 @@ void ExpectDense(std::span<const float> x, std::span<const float> a,
   }
 }
 
-// Rank 5 again, now with two runs of 19 and 34 rows. Compact input
-// (Inkling) and pair-order input (Qwen4) put each row at different positions.
-void CheckIndexedTile(bool half) {
+// Two experts with runs of 19 and 34 rows. Compact input (Inkling) and
+// pair-order input (Qwen4) put each row at different positions. Small rows
+// take the original kernel, which must meet the float32 bound.
+void CheckIndexedTile(bool half, std::uint32_t rank) {
   constexpr unsigned in = 80, out = 67, rows = 53;
-  Generator gen(314);
-  std::vector<float> a_host(kExperts * kRank * in),
-      b_host(kExperts * out * kRank);
+  Generator gen(314 + rank);
+  std::vector<float> a_host(kExperts * rank * in),
+      b_host(kExperts * out * rank);
   for (auto& v : a_host)
     v = gen.Next(0.125F);
   for (auto& v : b_host)
@@ -345,13 +365,13 @@ void CheckIndexedTile(bool half) {
           std::vector<__half>(initial.begin(), initial.end()));
       gufo::hip::LaunchIndexedLowRankAddFp16(dx.data(), a.view, b.view,
                                              kMultiplier, dy.data(), count, in,
-                                             out, kRank, routes, nullptr);
+                                             out, rank, routes, nullptr);
       const auto got = dy.CopyToHost();
       return std::vector<float>(got.begin(), got.end());
     }
     DeviceBuffer<float> dx(input), dy(initial);
     gufo::hip::LaunchIndexedLowRankAdd(dx.data(), a.view, b.view, kMultiplier,
-                                       dy.data(), count, in, out, kRank, routes,
+                                       dy.data(), count, in, out, rank, routes,
                                        nullptr);
     return dy.CopyToHost();
   };
@@ -387,12 +407,17 @@ void CheckIndexedTile(bool half) {
       continue;
     }
     const auto e = static_cast<unsigned>(ids[i]);
-    ExpectDense(std::span(x).subspan(i * in, in),
-                std::span(a_host).subspan(e * kRank * in, kRank * in),
-                std::span(b_host).subspan(e * out * kRank, out * kRank),
-                kMultiplier * weights[i], base, result, 1, in, out, kRank,
-                "indexed pair " + std::to_string(i),
-                MatrixBound(in, kRank, half), half);
+    const auto a_e = std::span(a_host).subspan(e * rank * in, rank * in);
+    const auto b_e = std::span(b_host).subspan(e * out * rank, out * rank);
+    const auto what =
+        "rank " + std::to_string(rank) + " indexed pair " + std::to_string(i);
+    ExpectDense(std::span(x).subspan(i * in, in), a_e, b_e,
+                kMultiplier * weights[i], base, result, 1, in, out, rank, what,
+                MatrixBound(in, rank, half), half);
+    ExpectDense(std::span(x).subspan(i * in, in), a_e, b_e,
+                kMultiplier * weights[i], base,
+                std::span(small).subspan(i * out, out), 1, in, out, rank,
+                what + ", original kernel", Bound::Float32, half);
   }
   // Pair 0 is row 35 in compact order, in the second run. Try it alone
   // after an empty run.
@@ -526,18 +551,20 @@ struct MatrixCase {
   }
 };
 
-// The F16 tile at ranks taking each B load width (5: one half, 50: two, 16
-// and 64: eight), a narrow and a wide input and an output count that is not
-// a multiple of 16 (FP32 input at 6,144 and rank 5 takes the original
-// kernel). Every row of 37 (two whole tiles and a tail of five) computed
-// alone equals the same row in the whole batch and in a batch shifted by
-// three rows (each row at two tile positions), and with every block size,
-// bit for bit, and lies within its kernel's FP64 bound.
+// The F16 tile at ranks taking each B load width (5 and 65: one half, 50 and
+// 130: two, the others eight), in one to eight passes of 64 ranks, a narrow
+// and a wide input and an output count that is not a multiple of 16 (FP32
+// input at 6,144 and rank 5 takes the original kernel). Every row of 37 (two
+// whole tiles and a tail of five) computed alone equals the same row in the
+// whole batch and in a batch shifted by three rows (each row at two tile
+// positions), and with every block size, bit for bit, and lies within its
+// kernel's FP64 bound.
 void CheckTile() {
   constexpr std::uint32_t rows = 37;
   for (const auto [in, out] :
        {std::pair<std::uint32_t, std::uint32_t>{80, 259}, {6144, 2560}})
-    for (const std::uint32_t rank : {5U, 16U, 50U, 64U}) {
+    for (const std::uint32_t rank :
+         {5U, 16U, 50U, 64U, 65U, 128U, 130U, 256U, 512U}) {
       Generator gen(in + rank);
       std::vector<float> x(std::size_t{rows} * in), initial(rows * out);
       std::vector<float> a_values(std::size_t{rank} * in),
@@ -843,13 +870,15 @@ struct PendingPeer {
 
 // Opposite mixed factor types and different shrink results exercise reuse of
 // the same rank vector across sites and a high-rank → stock → high-rank switch.
+// Site b at the largest rank fills the slot's scratch with 64 rows.
 void CheckSlotScratch(const std::filesystem::path& dir) {
   constexpr auto f32 = gufo::core::GgmlType::kF32;
+  constexpr std::uint32_t top = gufo::hip::kLowRankMaxRank;
   const gufo::test_fixture::FactorFixture factors[] = {
       {"a.weight.lora_a", {4, 5}, f32, {}, {65536}},
       {"a.weight.lora_b", {5, 3}, f32, {}, {1}},
-      {"b.weight.lora_a", {4, 8}, f32, {}, {1}},
-      {"b.weight.lora_b", {8, 3}, f32, {}, {65536}}};
+      {"b.weight.lora_a", {4, top}, f32, {}, {1}},
+      {"b.weight.lora_b", {top, 3}, f32, {}, {65536}}};
   const gufo::lora::TextSite sites[] = {
       {"a.weight", 0, gufo::lora::TextLayout::Dense, 4, 3},
       {"b.weight", 1, gufo::lora::TextLayout::Dense, 4, 3}};
@@ -894,7 +923,7 @@ void CheckSlotScratch(const std::filesystem::path& dir) {
       throw std::runtime_error("LoRA switch drained an unrelated stream");
   }
   update();
-  if (y.CopyToHost() != std::vector<float>(rows * 3, 2 * 13 * 65536))
+  if (y.CopyToHost() != std::vector<float>(rows * 3, 2 * (5 + top) * 65536))
     throw std::runtime_error("incorrect back-to-back site updates");
 }
 
@@ -1201,6 +1230,8 @@ void CheckPlanIdentity() {
   check(TextLayout::ExpertStack, 12, 5, 1, v1);
   check(TextLayout::ExpertStack, 16, 5, 1, "gufo-device-lora-f16-v3");
   check(TextLayout::Dense, 16, 5, 1, "gufo-device-lora-f16-v2");
+  check(TextLayout::Dense, 16, 512, 1, "gufo-device-lora-f16-v2");
+  check(TextLayout::ExpertStack, 16, 512, 1, "gufo-device-lora-f16-v3");
 }
 }  // namespace
 
@@ -1209,8 +1240,10 @@ int main() {
     CheckIndexed(half_factors);
     CheckEmbedding(half_factors);
   }
-  CheckIndexedTile(false);
-  CheckIndexedTile(true);
+  for (const std::uint32_t rank : {5U, 65U, 128U, 256U, 512U}) {
+    CheckIndexedTile(false, rank);
+    CheckIndexedTile(true, rank);
+  }
   CheckDenseSweep();
   CheckTile();
   CheckTileRange();

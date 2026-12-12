@@ -30,8 +30,9 @@ TextLoraRegistry::TextLoraRegistry(ext::TextModelRunner& runner,
         registered.fingerprint.find_first_not_of("0123456789abcdef") !=
             std::string::npos ||
         registered.ranks.empty() || !std::isfinite(registered.alpha) ||
-        std::ranges::any_of(registered.ranks,
-                            [](auto r) { return r < 1 || r > 64; }))
+        std::ranges::any_of(registered.ranks, [](auto r) {
+          return r < 1 || r > lora::kTextLoraMaxRank;
+        }))
       throw std::invalid_argument(file.path +
                                   ": invalid text LoRA registration");
     scales.push_back(
