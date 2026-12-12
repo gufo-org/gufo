@@ -1,5 +1,19 @@
 # Qwen4 35B-A3B quality
 
+## Indexed text LoRA prefill, December 12, 2026
+
+On Qwen4-35B-A3B UD-Q4_K_XL (gfx1151), `qwen4_35b_a3b_text_lora_test` passed with a rank-5 routed stack at the first trunk layer of both generated fixtures. The 40 routed layers reached 0.224 / 0.987 / 0.066 of tolerance on FP32 / F16 / weighted results. The F16 matrix route adds the dense tile's `TileSlack` to the FP64 bound for eligible stacks. SC117 P3 (rank 2) stayed at 0.123 / 0.995 / 0.064. The 1,023-, 1,024- and 1,025-token prefills gave identical results across splits and the checkpoint was exact.
+
+A scratch `Session` probe compared full-vocabulary logits after fresh prefills of prefixes of 256 to 511 tokens of the same history as the dense tile below. The synthetic adapter has rank-16 F16 factors on the 26 expert down stacks SC117 P3 targets, alpha 16, and no dense terms. The probe ran on the dense tile build and an earlier indexed tile build. All six indexed tile kernels matched the timed indexed build byte for byte.
+
+| Against dense tile at scale 1 | KL mean | KL median | KL p99 | KL max | Top-1 agree | Same top-20 set | Max \|Δ logit\| |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Indexed tile, scale 1 | 3.45e-3 | 4.02e-4 | 4.96e-2 | 0.0634 | 253/256 | 62/256 | 3.19 |
+| dense tile, scale 1.000001 | 2.74e-3 | 3.56e-4 | 2.42e-2 | 0.0537 | 254/256 | 66/256 | 2.97 |
+| Stock | 6.56e-3 | 8.58e-4 | 6.87e-2 | 0.147 | 252/256 | 32/256 | 4.31 |
+
+The tile changed one more top token than the scale control and about doubled p99 KL. Both mean KL and p99 were below the difference from stock. This comparison covers one synthetic adapter on one history.
+
 ## Tiled text LoRA prefill, December 12, 2026
 
 The tile ran on gfx1151 with the revised F16 storage cutoff. On UD-Q4_K_XL with DFlash2, `qwen4_35b_a3b_text_lora_test` passed with trial-217. All 160 tensors are F16 and all 80 dense pairs take the tile in prefill at scale 1. In matrix work the site oracle compares against the original GGUF values, allowing for factor storage, float32 arithmetic and tile rounding. Trial-217 reached 0.0126 and 0.0145 of the F32 and F16 input tolerances. The generated fixtures, now including rank 16, reached 0.0392 and 0.0678. Prefill of 1,023, 1,024 and 1,025 rows was split-invariant and the in-pass checkpoint exact.

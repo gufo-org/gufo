@@ -15,7 +15,7 @@
 namespace gufo::hip {
 // Only registered pairs determine which arithmetic a selection can use.
 // Keep this part of the device handle visible to the HIP-free prompt cache.
-enum class LoraNumerics { Factors, DenseTile };
+enum class LoraNumerics { Factors, DenseTile, IndexedTile };
 struct DeviceLoraHandle : ext::TextLoraHandle {
   LoraNumerics numerics = LoraNumerics::Factors;
 };
@@ -30,6 +30,8 @@ inline LoraTags PlanTags(const ext::TextLoraSelection& terms) {
     if (const auto* handle =
             dynamic_cast<const DeviceLoraHandle*>(term.handle.get()))
       numerics = std::max(numerics, handle->numerics);
+  if (numerics == LoraNumerics::IndexedTile)
+    return {"gufo-text-lora-f16-v3", "gufo-device-lora-f16-v3"};
   if (numerics == LoraNumerics::DenseTile)
     return {"gufo-text-lora-f16-v2", "gufo-device-lora-f16-v2"};
   return {"gufo-text-lora-f16-v1", "gufo-device-lora-f16-v1"};

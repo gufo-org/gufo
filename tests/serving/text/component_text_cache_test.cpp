@@ -8229,6 +8229,10 @@ void AdaptedIdentityNamesFactorNumerics() {
          keyed("gufo-text-lora-f16-v2"));
   assert(add(hip::LoraNumerics::Factors).Selection() ==
          keyed("gufo-text-lora-f16-v2"));
+  assert(add(hip::LoraNumerics::IndexedTile).Selection() ==
+         keyed("gufo-text-lora-f16-v3"));
+  assert(add(hip::LoraNumerics::DenseTile).Selection() ==
+         keyed("gufo-text-lora-f16-v3"));
   assert(stock.Selection().empty() && stock.Inputs(nullptr) == nullptr);
 }
 

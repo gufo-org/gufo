@@ -1959,8 +1959,14 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
     }
     // Both GEMMs scattered their rows to (token, slot) order.
     if (lora)
-      pass_lora_->AddIndexedFp16(*lora, up_half, s_.down_e, slots,
-                                 {s_.ids, nullptr, nullptr}, stream_);
+      pass_lora_->AddIndexedFp16(
+          *lora, up_half, s_.down_e, slots,
+          {s_.ids,
+           nullptr,
+           nullptr,
+           LoraRegime(n_tokens),
+           {s_.routed_bounds, c.num_experts, s_.rows_slot}},
+          stream_);
   } else if (const void* ready = ReadyQ8(x, n_tokens, c.hidden_size);
              n_tokens == 1 && ready != nullptr && FusedDownInput(l)) {
     // One token: the gated launch also quantizes the down input.

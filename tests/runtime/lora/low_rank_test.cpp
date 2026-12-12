@@ -268,19 +268,18 @@ Bound MatrixBound(std::uint32_t in, std::uint32_t rank, bool half_input) {
 // Checks y0 + m * B (A x) against FP64 with the site oracle's
 // magnitude-weighted bound, 2 eps (|y0| + |expected|) + 1e-6 sum |m b a x|,
 // and for the tile its TileSlack.
-void ExpectDense(const std::vector<float>& x, const std::vector<float>& a,
-                 const std::vector<float>& b, double m,
-                 const std::vector<float>& initial,
-                 const std::vector<float>& got, std::uint32_t rows,
-                 std::uint32_t in, std::uint32_t out, std::uint32_t rank,
-                 const std::string& what, Bound kind = Bound::Float32) {
+void ExpectDense(std::span<const float> x, std::span<const float> a,
+                 std::span<const float> b, double m,
+                 std::span<const float> initial, std::span<const float> got,
+                 std::uint32_t rows, std::uint32_t in, std::uint32_t out,
+                 std::uint32_t rank, const std::string& what,
+                 Bound kind = Bound::Float32, bool half_output = false) {
   namespace oracle = gufo::test::dense_lora;
   const std::vector<double> wide(a.begin(), a.end());
   std::vector<double> w(rank);
   for (std::uint32_t r = 0; r < rows; ++r) {
-    const auto row =
-        oracle::Shrink(wide, std::span(x).subspan(std::size_t{r} * in, in),
-                       rank, kind != Bound::TileFp32);
+    const auto row = oracle::Shrink(wide, x.subspan(std::size_t{r} * in, in),
+                                    rank, kind != Bound::TileFp32);
     for (std::uint32_t o = 0; o < out; ++o) {
       double expected = 0, bound = 0;
       for (std::uint32_t k = 0; k < rank; ++k) {
@@ -290,11 +289,14 @@ void ExpectDense(const std::vector<float>& x, const std::vector<float>& a,
       }
       const std::size_t at = std::size_t{r} * out + o;
       const double base = initial[at];
-      const double tolerance =
+      double tolerance =
           2 * std::numeric_limits<float>::epsilon() *
               (std::abs(base) + std::abs(base + expected)) +
           1e-6 * bound +
           (kind == Bound::Float32 ? 0 : oracle::TileSlack(row, w, bound, in));
+      if (half_output)
+        tolerance += std::max(
+            0x1p-25, 0x1p-11 * (std::abs(base + expected) + tolerance));
       if (!(std::abs(got[at] - (base + expected)) <= tolerance))
         throw std::runtime_error(
             what + ": incorrect update at row " + std::to_string(r) +
@@ -302,6 +304,103 @@ void ExpectDense(const std::vector<float>& x, const std::vector<float>& a,
             " against " + std::to_string(base + expected));
     }
   }
+}
+
+// Rank 5 again, now with two runs of 19 and 34 rows. Compact input
+// (Inkling) and pair-order input (Qwen4) put each row at different positions.
+void CheckIndexedTile(bool half) {
+  constexpr unsigned in = 80, out = 67, rows = 53;
+  Generator gen(314);
+  std::vector<float> a_host(kExperts * kRank * in),
+      b_host(kExperts * out * kRank);
+  for (auto& v : a_host)
+    v = gen.Next(0.125F);
+  for (auto& v : b_host)
+    v = gen.Next(0.25F);
+  const auto a = Upload(a_host, true), b = Upload(b_host, true);
+  std::vector<int> ids(rows), map(rows);
+  std::vector<float> x(rows * in), compact(rows * in), initial(rows * out),
+      weights(rows);
+  for (unsigned i = 0; i < rows; ++i) {
+    const unsigned pair = (i * 13 + 22) % rows;
+    map[i] = pair;
+    ids[pair] = i == 17 || i == 34 ? -1 : int(i >= 19);
+    weights[pair] = half ? 1.0F : gen.Next(2);
+    for (unsigned j = 0; j < in; ++j) {
+      const float v = gen.Next(std::ldexp(1.0F, int(i % 13) - 6));
+      compact[i * in + j] = x[pair * in + j] =
+          half ? __half2float(__float2half(v)) : v;
+    }
+  }
+  for (auto& v : initial)
+    v = __half2float(__float2half(gen.Next(1)));
+  DeviceBuffer<int> experts(ids), pairs(map), offsets({0, 19, 53});
+  DeviceBuffer<float> w(weights);
+  const auto run = [&](const std::vector<float>& input,
+                       gufo::hip::LowRankRoutes routes) {
+    const auto count = static_cast<unsigned>(input.size() / in);
+    if (half) {
+      DeviceBuffer<__half> dx(std::vector<__half>(input.begin(), input.end()));
+      DeviceBuffer<__half> dy(
+          std::vector<__half>(initial.begin(), initial.end()));
+      gufo::hip::LaunchIndexedLowRankAddFp16(dx.data(), a.view, b.view,
+                                             kMultiplier, dy.data(), count, in,
+                                             out, kRank, routes, nullptr);
+      const auto got = dy.CopyToHost();
+      return std::vector<float>(got.begin(), got.end());
+    }
+    DeviceBuffer<float> dx(input), dy(initial);
+    gufo::hip::LaunchIndexedLowRankAdd(dx.data(), a.view, b.view, kMultiplier,
+                                       dy.data(), count, in, out, kRank, routes,
+                                       nullptr);
+    return dy.CopyToHost();
+  };
+  gufo::hip::LowRankRoutes routes{experts.data(),
+                                  half ? nullptr : w.data(),
+                                  pairs.data(),
+                                  LowRankRegime::Matrix,
+                                  {offsets.data(), kExperts, nullptr}};
+  const auto got = run(compact, routes);
+  using gufo::test::dense_lora::BitEqual;
+  routes.regime = LowRankRegime::SmallRows;
+  const auto small = run(compact, routes);
+  routes.regime = LowRankRegime::Matrix;
+  routes.runs = {};
+  if (!BitEqual(small, run(compact, routes)) || BitEqual(small, got))
+    throw std::runtime_error("indexed tile requires matrix work with runs");
+
+  std::vector<int> slots(80, -1);
+  std::reverse_copy(map.begin(), map.begin() + 19, slots.begin());
+  std::reverse_copy(map.begin() + 19, map.end(), slots.begin() + 32);
+  DeviceBuffer<int> padded(slots), bounds({0, 32, 80});
+  routes.compact_to_pair = nullptr;
+  routes.runs = {bounds.data(), kExperts, padded.data()};
+  if (!BitEqual(got, run(x, routes)))
+    throw std::runtime_error("indexed row changed with run position");
+
+  for (unsigned i = 0; i < rows; ++i) {
+    const auto base = std::span(initial).subspan(i * out, out);
+    const auto result = std::span(got).subspan(i * out, out);
+    if (ids[i] < 0) {
+      if (!BitEqual(base, result))
+        throw std::runtime_error("inactive indexed row changed");
+      continue;
+    }
+    const auto e = static_cast<unsigned>(ids[i]);
+    ExpectDense(std::span(x).subspan(i * in, in),
+                std::span(a_host).subspan(e * kRank * in, kRank * in),
+                std::span(b_host).subspan(e * out * kRank, out * kRank),
+                kMultiplier * weights[i], base, result, 1, in, out, kRank,
+                "indexed pair " + std::to_string(i),
+                MatrixBound(in, kRank, half), half);
+  }
+  // Pair 0 is row 35 in compact order, in the second run. Try it alone
+  // after an empty run.
+  DeviceBuffer<int> one({0, 0, 1});
+  routes.runs = {one.data(), kExperts, nullptr};
+  const auto alone = run(std::vector<float>(x.begin(), x.begin() + in), routes);
+  if (!BitEqual(std::span(alone).first(out), std::span(got).first(out)))
+    throw std::runtime_error("indexed row changed alone");
 }
 
 // Every real site width and ranks around the 4-wide chunk, against FP64,
@@ -1097,7 +1196,10 @@ void CheckPlanIdentity() {
   check(TextLayout::Dense, 16, 5, 65536, v1);
   check(TextLayout::Dense, 12, 5, 1, v1);
   check(TextLayout::Embedding, 16, 5, 1, v1);
-  check(TextLayout::ExpertStack, 16, 5, 1, v1);
+  check(TextLayout::ExpertStack, 16, 4, 1, v1);
+  check(TextLayout::ExpertStack, 16, 5, 65536, v1);
+  check(TextLayout::ExpertStack, 12, 5, 1, v1);
+  check(TextLayout::ExpertStack, 16, 5, 1, "gufo-device-lora-f16-v3");
   check(TextLayout::Dense, 16, 5, 1, "gufo-device-lora-f16-v2");
 }
 }  // namespace
@@ -1107,6 +1209,8 @@ int main() {
     CheckIndexed(half_factors);
     CheckEmbedding(half_factors);
   }
+  CheckIndexedTile(false);
+  CheckIndexedTile(true);
   CheckDenseSweep();
   CheckTile();
   CheckTileRange();

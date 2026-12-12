@@ -186,7 +186,7 @@ __global__ __launch_bounds__(kThreads) void LowRankAddKernel(
   }
 }
 
-// Matrix work above rank 4: per dense term, one launch with one block per
+// Matrix work above rank 4: per term, one launch with one block per
 // tile of 16 rows, F16 WMMA with float32 accumulation, and no scratch. Per
 // row:
 //   t[k] = sum, in class order, of kTileClasses contiguous K classes, each a
@@ -311,18 +311,51 @@ __device__ __forceinline__ uint4 LoadB(const __half* row, unsigned k,
 
 // Requires in % 16 == 0, 16-byte aligned x and a, rank <= kTileRanks and a
 // block of 8 to 32 waves; only the first kTileClasses waves shrink.
-template<typename Input, unsigned Chunk>
+template<bool Indexed, unsigned Chunk, typename Input, typename Output>
 __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
     const Input* __restrict__ x, const __half* __restrict__ a,
-    const __half* __restrict__ b, float multiplier, float* __restrict__ y,
-    unsigned rows, unsigned in, unsigned out, unsigned rank) {
+    const __half* __restrict__ b, float multiplier, Output* __restrict__ y,
+    unsigned rows, unsigned in, unsigned out, unsigned rank,
+    LowRankRoutes routes) {
   __shared__ float part[kTileClasses][kTileRows][kTileRanks];
   __shared__ _Float16 th[kTileRows][kTileRanks];
   __shared__ int t_shift[kTileRows];
   __shared__ int x_shift[kTileClasses][kTileRows];
   const unsigned tid = threadIdx.x, wave = tid / 32, lane = tid % 32;
   const unsigned sl = lane % 16, hi = lane / 16, waves = blockDim.x / 32;
-  const unsigned row0 = blockIdx.x * kTileRows;
+  __shared__ int dest[kTileRows];
+  __shared__ float weight[kTileRows];
+  unsigned row0 = blockIdx.x * kTileRows;
+  if constexpr (Indexed) {
+    // Padded runs start on tile boundaries. For compact runs, reserve one
+    // extra block per expert so even an unaligned run has room for its tail.
+    // Invert this prefix sum on device, without packing or reading it back.
+    const auto runs = routes.runs;
+    const auto first_block = [&](unsigned e) {
+      return runs.offsets[e] / kTileRows + (runs.slots ? 0 : e);
+    };
+    unsigned e = 0, end = runs.experts;
+    while (e + 1 < end) {
+      const unsigned mid = (e + end) / 2;
+      if (first_block(mid) <= blockIdx.x)
+        e = mid;
+      else
+        end = mid;
+    }
+    row0 = runs.offsets[e] + (blockIdx.x - first_block(e)) * kTileRows;
+    rows = runs.offsets[e + 1];
+    if (row0 >= rows)
+      return;
+    a += std::size_t{e} * rank * in;
+    b += std::size_t{e} * out * rank;
+    if (tid < kTileRows && row0 + tid < rows) {
+      const int* map = runs.slots ? runs.slots : routes.compact_to_pair;
+      const int pair = map ? map[row0 + tid] : static_cast<int>(row0 + tid);
+      const bool active = pair >= 0 && routes.experts[pair] >= 0;
+      dest[tid] = active ? pair : -1;
+      weight[tid] = active && routes.weights ? routes.weights[pair] : 1.0F;
+    }
+  }
   const unsigned tile_rows = min(kTileRows, rows - row0);
   const unsigned steps = in / 16, nq = (rank + 15) / 16;
   // Shrink: the x rows are the WMMA a operand (C rows), A's ranks the b
@@ -332,9 +365,16 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
     const unsigned c = (wave + blockIdx.x) % kTileClasses;
     const unsigned first = c * steps / kTileClasses,
                    end = (c + 1) * steps / kTileClasses;
-    const bool x_valid = sl < tile_rows;
-    const Input* xr =
-        x + std::size_t{row0 + min(sl, tile_rows - 1)} * in + 8 * hi;
+    bool x_valid = sl < tile_rows;
+    unsigned src = row0 + min(sl, tile_rows - 1);
+    if constexpr (Indexed) {
+      if (routes.runs.slots) {
+        const int pair = routes.runs.slots[src];
+        x_valid = x_valid && pair >= 0;
+        src = max(pair, 0);
+      }
+    }
+    const Input* xr = x + std::size_t{src} * in + 8 * hi;
     const __half* ar[4];
     bool a_valid[4];
 #pragma unroll
@@ -440,11 +480,14 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
     float old[8][kQ];
 #pragma unroll
     for (unsigned l = 0; l < 8; ++l) {
-      const float* yr =
-          y + std::size_t{row0 + min(2 * l + hi, tile_rows - 1)} * out;
+      const unsigned r = min(2 * l + hi, tile_rows - 1);
+      const unsigned pair = Indexed ? dest[r] : row0 + r;
 #pragma unroll
       for (unsigned q = 0; q < kQ; ++q)
-        old[l][q] = yr[min(o0 + 16 * q + sl, out - 1)];
+        old[l][q] = Indexed && dest[r] < 0
+                        ? 0.0F
+                        : Widen(y[std::size_t{pair} * out +
+                                  min(o0 + 16 * q + sl, out - 1)]);
     }
     Float8 acc[kQ] = {};
 #pragma unroll
@@ -465,13 +508,17 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
 #pragma unroll
     for (unsigned l = 0; l < 8; ++l) {
       const unsigned r = 2 * l + hi;
-      if (r < tile_rows) {
-        float* yr = y + std::size_t{row0 + r} * out + o0;
+      if (r < tile_rows && (!Indexed || dest[r] >= 0)) {
+        const unsigned pair = Indexed ? dest[r] : row0 + r;
+        Output* yr = y + std::size_t{pair} * out + o0;
 #pragma unroll
         for (unsigned q = 0; q < kQ; ++q)
-          if (b_valid[q])
-            yr[16 * q + sl] =
-                old[l][q] + ldexpf(multiplier * acc[q][l], -t_shift[r]);
+          if (b_valid[q]) {
+            float delta = ldexpf(multiplier * acc[q][l], -t_shift[r]);
+            if constexpr (Indexed)
+              delta *= weight[r];
+            yr[16 * q + sl] = static_cast<Output>(old[l][q] + delta);
+          }
       }
     }
   }
@@ -531,11 +578,12 @@ void WithFactors(LowRankFactor a, LowRankFactor b, Launch&& launch) {
     launch(a.single, b.single);
 }
 
-template<typename Input>
+template<bool Indexed = false, typename Input, typename Output>
 void Launch(const Input* x, LowRankFactor a, LowRankFactor b, float multiplier,
-            float* y, std::uint32_t rows, std::uint32_t in, std::uint32_t out,
+            Output* y, std::uint32_t rows, std::uint32_t in, std::uint32_t out,
             std::uint32_t rank, LowRankRegime regime, std::span<float> scratch,
-            hipStream_t stream, std::uint32_t tile_threads) {
+            hipStream_t stream, std::uint32_t tile_threads,
+            LowRankRoutes routes = {}) {
   CheckShape(in, rank);
   const unsigned threads = TileThreads(in, tile_threads);
   WithFactors(a, b, [&](const auto* fa, const auto* fb) {
@@ -548,24 +596,29 @@ void Launch(const Input* x, LowRankFactor a, LowRankFactor b, float multiplier,
       const bool pays = std::is_same_v<Input, __half> || in <= kTileNarrow ||
                         rank >= kTileWideFp32Rank;
       const float scale = std::abs(multiplier);
-      if (regime == LowRankRegime::Matrix && TileShape(in, rank) && pays &&
+      if (regime == LowRankRegime::Matrix &&
+          (!Indexed || routes.runs.offsets) && TileShape(in, rank) && pays &&
           scale >= kTileMinMultiplier && scale <= kTileMaxMultiplier &&
           Aligned16(x) && Aligned16(fa)) {
-        const unsigned tiles = 1 + (rows - 1) / kTileRows;
+        const unsigned tiles =
+            1 + (rows - 1) / kTileRows + (Indexed ? routes.runs.experts : 0);
         const auto b_at = reinterpret_cast<std::uintptr_t>(fb);
         if (rank % 8 == 0 && b_at % 16 == 0)
-          TiledLowRankAdd<Input, 8><<<tiles, threads, 0, stream>>>(
-              x, fa, fb, multiplier, y, rows, in, out, rank);
+          TiledLowRankAdd<Indexed, 8><<<tiles, threads, 0, stream>>>(
+              x, fa, fb, multiplier, y, rows, in, out, rank, routes);
         else if (rank % 2 == 0 && b_at % 4 == 0)
-          TiledLowRankAdd<Input, 2><<<tiles, threads, 0, stream>>>(
-              x, fa, fb, multiplier, y, rows, in, out, rank);
+          TiledLowRankAdd<Indexed, 2><<<tiles, threads, 0, stream>>>(
+              x, fa, fb, multiplier, y, rows, in, out, rank, routes);
         else
-          TiledLowRankAdd<Input, 1><<<tiles, threads, 0, stream>>>(
-              x, fa, fb, multiplier, y, rows, in, out, rank);
+          TiledLowRankAdd<Indexed, 1><<<tiles, threads, 0, stream>>>(
+              x, fa, fb, multiplier, y, rows, in, out, rank, routes);
         return;
       }
     }
-    if (regime == LowRankRegime::SmallRows && rank > kLowRankChunk) {
+    if constexpr (Indexed) {
+      LowRankAddKernel<true><<<rows, kThreads, 0, stream>>>(
+          x, fa, fb, multiplier, y, in, out, rank, routes);
+    } else if (regime == LowRankRegime::SmallRows && rank > kLowRankChunk) {
       if (scratch.size() < std::size_t{rows} * rank)
         throw std::invalid_argument("insufficient low-rank scratch");
       const dim3 shrink(1 + (rank - 1) / kLowRankChunk, rows);
@@ -629,25 +682,17 @@ void LaunchIndexedLowRankAdd(const float* x, LowRankFactor a, LowRankFactor b,
                              std::uint32_t in, std::uint32_t out,
                              std::uint32_t rank, LowRankRoutes routes,
                              hipStream_t stream) {
-  CheckShape(in, rank);
-  WithFactors(a, b, [&](const auto* fa, const auto* fb) {
-    if (rows)
-      LowRankAddKernel<true><<<rows, kThreads, 0, stream>>>(
-          x, fa, fb, multiplier, y, in, out, rank, routes);
-  });
+  Launch<true>(x, a, b, multiplier, y, rows, in, out, rank, routes.regime, {},
+               stream, 0, routes);
 }
 void LaunchIndexedLowRankAddFp16(const void* x, LowRankFactor a,
                                  LowRankFactor b, float multiplier, void* y,
                                  std::uint32_t rows, std::uint32_t in,
                                  std::uint32_t out, std::uint32_t rank,
                                  LowRankRoutes routes, hipStream_t stream) {
-  CheckShape(in, rank);
-  WithFactors(a, b, [&](const auto* fa, const auto* fb) {
-    if (rows)
-      LowRankAddKernel<true><<<rows, kThreads, 0, stream>>>(
-          static_cast<const __half*>(x), fa, fb, multiplier,
-          static_cast<__half*>(y), in, out, rank, routes);
-  });
+  Launch<true>(static_cast<const __half*>(x), a, b, multiplier,
+               static_cast<__half*>(y), rows, in, out, rank, routes.regime, {},
+               stream, 0, routes);
 }
 
 void CheckLoraLogits(const float* logits, std::uint32_t* tokens,
