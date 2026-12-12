@@ -91,7 +91,7 @@ list(APPEND gufo_pr_tests
   cache_workloads_test cache_disk_faults_test cache_tiered_oracle_test
   cache_boundary_test sched_boundary_test
   npu_decoder_plan_test npu_prefill_plan_test kernel_resources_parser_test check_docs_test check_pr_title_test
-  cache_growth_test prune_caches_test
+  cache_growth_test prune_caches_test hip_ccache_device_test
   generate_infrastructure_test extension_distribution_test
   check_extension_isolation_test check_source_layout_test review_risk_test
   extension_isolation_report

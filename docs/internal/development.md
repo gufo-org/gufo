@@ -75,7 +75,10 @@ cmake --build --preset release --parallel 4
 CMake compiles C and C++ through `ccache` when it is on `PATH`, so reconfigured
 builds and header changes reuse cached objects; the configure log reports either
 `gufo: compiling C and CXX through ...` or `gufo: ccache not found`. HIP kernels
-are not launched through the cache.
+are not launched through the cache unless you configure with
+`-DGUFO_CCACHE_HIP=ON`, as the hosted Linux builds do. ccache sees only the
+host pass of a HIP compile, so `cmake/hip_ccache_device.py` adds the
+preprocessed host pass and each GPU target's device pass to the cache key.
 
 ### Presets
 

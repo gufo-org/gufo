@@ -151,6 +151,7 @@ endif()
 # object. A list of both builds one binary that runs on either: the HIP
 # runtime loads the code object of the GPU it finds.
 option(ENGINE_ENABLE_HIP "Build the RDNA 3.5 HIP backend" ON)
+option(GUFO_CCACHE_HIP "Compile HIP sources through ccache too (Linux; Windows always does)" OFF)
 include(cmake/GufoExtensionDiscovery.cmake)
 gufo_discover_extensions()
 set(CMAKE_HIP_ARCHITECTURES gfx1151 CACHE STRING
@@ -200,6 +201,16 @@ if (ENGINE_ENABLE_HIP)
     set(CMAKE_DEPFILE_FLAGS_HIP "/showIncludes")
     set(CMAKE_HIP_DEPFILE_FORMAT msvc)
     message(STATUS "gufo: compiling HIP through ${GUFO_CCACHE_PROGRAM}")
+  elseif (GUFO_CCACHE_HIP AND GUFO_CCACHE_PROGRAM)
+    # Elsewhere ccache sees only the host pass of a HIP compile: a change to
+    # a header that only the device pass includes would reuse a stale
+    # object. cmake/hip_ccache_device.py adds each GPU target's preprocessed
+    # device pass to the key. Off by default; the Nix package turns it on
+    # where CI provides a compiler cache.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(CMAKE_HIP_COMPILER_LAUNCHER "${Python3_EXECUTABLE}" -I
+      "${PROJECT_SOURCE_DIR}/cmake/hip_ccache_device.py" "${GUFO_CCACHE_PROGRAM}")
+    message(STATUS "gufo: compiling HIP through ${GUFO_CCACHE_PROGRAM} (device pass keyed)")
   endif()
   # clang-cl maps the MSVC RelWithDebInfo /Ob1 to -finline-hint-functions for
   # the device compile too, which marks every __device__ helper without
@@ -1503,6 +1514,11 @@ endfunction()
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/cache_growth_test.py)
   set_tests_properties(cache_growth_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
+
+  add_test(NAME hip_ccache_device_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/hip_ccache_device_test.py)
+  set_tests_properties(hip_ccache_device_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
 
   add_test(NAME prune_caches_test
     COMMAND ${Python3_EXECUTABLE}
