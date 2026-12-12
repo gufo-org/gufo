@@ -810,6 +810,143 @@ __global__ __launch_bounds__(256) void hc_mixes_rows_kernel(
  * then the mixes of s (as hc_mixes_rows_kernel) and the collapse
  * weight * RMSNorm(sum_c pre_c s_c) come from the same registers, so the
  * state is read once. */
+/* MoE close (rows > 0): T = 1 keeps state registers within budget (zero
+ * spills) and uses non-temporal loads/stores on the streaming state buffers so
+ * the 2 MiB `fn` matrix stays resident in MALL cache. */
+__global__ __launch_bounds__(640) void hc_state_pass_moe_kernel(
+    const float* __restrict__ y, const float* __restrict__ x, uint32_t rows,
+    const float* __restrict__ post, const float* __restrict__ comb,
+    const float* __restrict__ h, float* __restrict__ h_out,
+    const float* __restrict__ pre, const float* __restrict__ norm_w,
+    float* __restrict__ xn, const float* __restrict__ fn,
+    float* __restrict__ mixes, uint32_t dim, uint32_t tokens, float eps) {
+  constexpr uint32_t HC = 4, MIX = 24, G = 2;
+  const uint32_t tok = blockIdx.x, groups = dim / 4, n = HC * dim;
+  if (tok >= tokens)
+    return;
+  auto ld4_nt = [](const float4* p) -> float4 {
+    return make_float4(
+        __builtin_nontemporal_load(&p->x), __builtin_nontemporal_load(&p->y),
+        __builtin_nontemporal_load(&p->z), __builtin_nontemporal_load(&p->w));
+  };
+  auto st4_nt = [](float4* p, float4 v) {
+    __builtin_nontemporal_store(v.x, &p->x);
+    __builtin_nontemporal_store(v.y, &p->y);
+    __builtin_nontemporal_store(v.z, &p->z);
+    __builtin_nontemporal_store(v.w, &p->w);
+  };
+  float4 st[G][HC], col[G];
+  float acc_st = 0.0f, acc_col = 0.0f;
+  const float4* ht = reinterpret_cast<const float4*>(h + (uint64_t)tok * n);
+#pragma unroll
+  for (uint32_t g = 0; g < G; g++) {
+    const uint32_t q = threadIdx.x + g * blockDim.x;
+    float4 yv =
+        ld4_nt(reinterpret_cast<const float4*>(y + (uint64_t)tok * dim) + q);
+    for (uint32_t r = 0; r < rows; r++) {
+      const float4 xv = ld4_nt(reinterpret_cast<const float4*>(
+                                   x + ((uint64_t)tok * rows + r) * dim) +
+                               q);
+      yv.x += xv.x, yv.y += xv.y, yv.z += xv.z, yv.w += xv.w;
+    }
+    float4 hv[HC];
+#pragma unroll
+    for (uint32_t a = 0; a < HC; a++)
+      hv[a] = ld4_nt(ht + a * groups + q);
+#pragma unroll
+    for (uint32_t c = 0; c < HC; c++) {
+      const float pc = post[(uint64_t)tok * HC + c];
+      float4 v = make_float4(pc * yv.x, pc * yv.y, pc * yv.z, pc * yv.w);
+#pragma unroll
+      for (uint32_t a = 0; a < HC; a++) {
+        const float w = comb[(uint64_t)tok * HC * HC + a * HC + c];
+        v.x += w * hv[a].x, v.y += w * hv[a].y, v.z += w * hv[a].z,
+            v.w += w * hv[a].w;
+      }
+      st[g][c] = v;
+      st4_nt(
+          reinterpret_cast<float4*>(h_out + (uint64_t)tok * n) + c * groups + q,
+          v);
+    }
+    float4 cv = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+#pragma unroll
+    for (uint32_t c = 0; c < HC; c++) {
+      const float pc = pre[(uint64_t)tok * HC + c];
+      const float4 xv = st[g][c];
+      cv.x += pc * xv.x, cv.y += pc * xv.y, cv.z += pc * xv.z,
+          cv.w += pc * xv.w;
+      acc_st += xv.x * xv.x + xv.y * xv.y + xv.z * xv.z + xv.w * xv.w;
+    }
+    col[g] = cv;
+    acc_col += cv.x * cv.x + cv.y * cv.y + cv.z * cv.z + cv.w * cv.w;
+  }
+  __shared__ float partial[MIX + 1][32];
+  __shared__ float total[MIX + 1];
+  const uint32_t lane = threadIdx.x % 32, warp = threadIdx.x / 32,
+                 warps = blockDim.x / 32;
+  /* Finish xn before the fn loop so col[G] is dead during mix dots. */
+  {
+    float a = acc_col;
+    for (int o = 16; o > 0; o >>= 1)
+      a += __shfl_xor(a, o, 32);
+    if (lane == 0)
+      partial[0][warp] = a;
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    float sum = 0.0f;
+    for (uint32_t w = 0; w < warps; w++)
+      sum += partial[0][w];
+    total[0] = rsqrtf(sum / (float)dim + eps);
+  }
+  __syncthreads();
+  const float scale = total[0];
+#pragma unroll
+  for (uint32_t g = 0; g < G; g++) {
+    const uint32_t q = threadIdx.x + g * blockDim.x;
+    const float4 w = reinterpret_cast<const float4*>(norm_w)[q], v = col[g];
+    reinterpret_cast<float4*>(xn + (uint64_t)tok * dim)[q] =
+        make_float4(w.x * (v.x * scale), w.y * (v.y * scale),
+                    w.z * (v.z * scale), w.w * (v.w * scale));
+  }
+  __syncthreads();
+#pragma unroll 1
+  for (uint32_t j = 0; j < MIX; j++) {
+    float dot = 0.0f;
+#pragma unroll
+    for (uint32_t g = 0; g < G; g++)
+#pragma unroll
+      for (uint32_t c = 0; c < HC; c++) {
+        const float4 w = reinterpret_cast<const float4*>(
+            fn + (uint64_t)j * n)[c * groups + threadIdx.x + g * blockDim.x];
+        const float4 xv = st[g][c];
+        dot += w.x * xv.x + w.y * xv.y + w.z * xv.z + w.w * xv.w;
+      }
+    for (int o = 16; o > 0; o >>= 1)
+      dot += __shfl_xor(dot, o, 32);
+    if (lane == 0)
+      partial[j][warp] = dot;
+  }
+  {
+    float a = acc_st;
+    for (int o = 16; o > 0; o >>= 1)
+      a += __shfl_xor(a, o, 32);
+    if (lane == 0)
+      partial[MIX][warp] = a;
+  }
+  __syncthreads();
+  for (uint32_t v = threadIdx.x; v < MIX + 1; v += blockDim.x) {
+    float sum = 0.0f;
+    for (uint32_t w = 0; w < warps; w++)
+      sum += partial[v][w];
+    total[v] = sum;
+  }
+  __syncthreads();
+  if (threadIdx.x < MIX)
+    mixes[(uint64_t)tok * MIX + threadIdx.x] =
+        total[threadIdx.x] * rsqrtf(total[MIX] / (float)n + eps);
+}
+
 template<bool kExpand>
 __global__ __launch_bounds__(1024) void hc_state_pass_kernel(
     const float* y, const float* x, uint32_t rows, const float* post,
@@ -1714,7 +1851,8 @@ __global__ __launch_bounds__(256) void indexer_score_small_kernel(
  * stays in fp32. Rows were 128 per block, each block converting every head's
  * queries again: twice the rows halve that traffic. head_dim 128; grid
  * (ceil(len / kScoreWmmaRows), ceil(n / 16)). */
-constexpr uint32_t kScoreWmmaWaves = 16, kScoreWmmaRows = 16 * kScoreWmmaWaves;
+constexpr uint32_t kScoreWmmaWaves = 16, kScoreWmmaRows = 16 * kScoreWmmaWaves,
+                   kScoreWmmaTokens = 32;
 __global__
 __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
     const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
@@ -1729,35 +1867,41 @@ __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
   constexpr uint32_t DIM = 128, STEPS = DIM / 16, Q_PITCH = DIM + 8;
   constexpr uint32_t THREADS = 32 * kScoreWmmaWaves;
   const uint32_t tile_c = blockIdx.x * kScoreWmmaRows;
-  const uint32_t tile_t = blockIdx.y * 16;
+  const uint32_t tile_t = blockIdx.y * kScoreWmmaTokens;
   const uint32_t tid = threadIdx.x;
   const uint32_t warp = tid / 32;
   const uint32_t lane = tid % 32;
-  const uint32_t last = min(tile_t + 16, n);
+  const uint32_t last = min(tile_t + kScoreWmmaTokens, n);
   const uint32_t visible_max = comp_len(pos0 + last - 1, ratio);
   if (tile_c >= visible_max)
     return;
 
-  __shared__ __align__(16) __half q_sh[2][16 * Q_PITCH];
-  /* Q of one head as [token][d]: each thread loads four values of the next
-   * head before the current head's products and stores them after. */
+  __shared__ __align__(16) union {
+    __half q_sh[2][kScoreWmmaTokens * Q_PITCH];
+    float out_sh[16][kScoreWmmaRows + 1];
+  } sh;
+  /* Q of one head as [token][d]: each thread loads two float4s (rows q_row and
+   * q_row + 16) of the next head before the current head's products and stores
+   * them after. */
   static_assert(16 * DIM / 4 == THREADS,
-                "one float4 of a head's queries per thread");
+                "one float4 of a 16-token tile's queries per thread");
   const uint32_t q_row = tid / (DIM / 4), q_dim = (tid % (DIM / 4)) * 4;
-  const auto load_q = [&](uint32_t h) {
-    return tile_t + q_row < n
+  const auto load_q_row = [&](uint32_t row_off, uint32_t h) {
+    return tile_t + row_off < n
                ? *reinterpret_cast<const float4*>(
-                     q + ((uint64_t)(tile_t + q_row) * heads + h) * DIM + q_dim)
+                     q + ((uint64_t)(tile_t + row_off) * heads + h) * DIM +
+                     q_dim)
                : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
   };
-  const auto store_q = [&](float4 v4, __half* dst) {
-    __half* o = dst + q_row * Q_PITCH + q_dim;
+  const auto store_q_row = [&](uint32_t row_off, float4 v4, __half* dst) {
+    __half* o = dst + row_off * Q_PITCH + q_dim;
     o[0] = __float2half_rn(v4.x);
     o[1] = __float2half_rn(v4.y);
     o[2] = __float2half_rn(v4.z);
     o[3] = __float2half_rn(v4.w);
   };
-  store_q(load_q(0), q_sh[0]);
+  store_q_row(q_row, load_q_row(q_row, 0), sh.q_sh[0]);
+  store_q_row(q_row + 16, load_q_row(q_row + 16, 0), sh.q_sh[0]);
   /* A fragments: compressed row lane % 16 of this wave's 16, dims 16 s .. 16 s
    * + 15. The upper half-wave holds each step's two 8-dim halves swapped, as
    * the rocwmma fragments did: the odd output rows sum the products in that
@@ -1785,54 +1929,73 @@ __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
 
   /* Accumulator element e is compressed row 2 * e + lane / 16 of this wave's
    * 16 and token lane % 16 (gfx1151 wave32 layout). */
-  const uint32_t token = tile_t + lane % 16;
+  const uint32_t token0 = tile_t + lane % 16;
+  const uint32_t token1 = token0 + 16;
   const uint32_t comp_base = tile_c + warp * 16 + lane / 16;
-  float acc[8] = {};
+  float acc0[8] = {};
+  float acc1[8] = {};
   for (uint32_t h = 0; h < heads; h++) {
     const uint32_t cur = h & 1u;
-    const float4 next =
-        h + 1 < heads ? load_q(h + 1) : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-    const __half* qb = q_sh[cur] + (lane % 16) * Q_PITCH;
-    v8f c = {};
+    const float4 next0 = h + 1 < heads ? load_q_row(q_row, h + 1)
+                                       : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const float4 next1 = h + 1 < heads ? load_q_row(q_row + 16, h + 1)
+                                       : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+    const __half* qb0 = sh.q_sh[cur] + (lane % 16) * Q_PITCH;
+    const __half* qb1 = sh.q_sh[cur] + (16 + lane % 16) * Q_PITCH;
+    v8f c0 = {};
+    v8f c1 = {};
 #pragma unroll
     for (uint32_t s = 0; s < STEPS; s++) {
-      Frag b;
-      const uint4 lo = *reinterpret_cast<const uint4*>(qb + s * 16);
-      const uint4 hi = *reinterpret_cast<const uint4*>(qb + s * 16 + 8);
-      b.u[0] = swap ? hi : lo;
-      b.u[1] = swap ? lo : hi;
-      c = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[s].f, b.f, c);
+      Frag b0, b1;
+      const uint4 lo0 = *reinterpret_cast<const uint4*>(qb0 + s * 16);
+      const uint4 hi0 = *reinterpret_cast<const uint4*>(qb0 + s * 16 + 8);
+      b0.u[0] = swap ? hi0 : lo0;
+      b0.u[1] = swap ? lo0 : hi0;
+      c0 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[s].f, b0.f, c0);
+      const uint4 lo1 = *reinterpret_cast<const uint4*>(qb1 + s * 16);
+      const uint4 hi1 = *reinterpret_cast<const uint4*>(qb1 + s * 16 + 8);
+      b1.u[0] = swap ? hi1 : lo1;
+      b1.u[1] = swap ? lo1 : hi1;
+      c1 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[s].f, b1.f, c1);
     }
-    // The accumulation must stay warp-uniform: the wmma builtin above is a
-    // warp-collective operation, and guarding this block with `token < n` lets
-    // the compiler sink the WMMA loop into a divergent branch. Lanes of a
-    // partial tile then execute the collective with a subset of the wave and
-    // produce garbage for every component beyond the first. Fold the bound
-    // into the weight instead.
     {
-      const float wh =
-          (token < n) ? w[(uint64_t)token * heads + h] * w_scale : 0.0f;
+      const float wh0 =
+          (token0 < n) ? w[(uint64_t)token0 * heads + h] * w_scale : 0.0f;
+      const float wh1 =
+          (token1 < n) ? w[(uint64_t)token1 * heads + h] * w_scale : 0.0f;
 #pragma unroll
-      for (uint32_t e = 0; e < 8; e++)
-        acc[e] += fmaxf(c[e], 0.0f) * wh;
+      for (uint32_t e = 0; e < 8; e++) {
+        acc0[e] += fmaxf(c0[e], 0.0f) * wh0;
+        acc1[e] += fmaxf(c1[e], 0.0f) * wh1;
+      }
     }
-    if (h + 1 < heads)
-      store_q(next, q_sh[cur ^ 1u]);
+    if (h + 1 < heads) {
+      store_q_row(q_row, next0, sh.q_sh[cur ^ 1u]);
+      store_q_row(q_row + 16, next1, sh.q_sh[cur ^ 1u]);
+    }
     __syncthreads();
   }
   /* Through shared memory, so each token's rows are stored contiguously. */
-  __shared__ float out_sh[16][kScoreWmmaRows + 1];
 #pragma unroll
-  for (uint32_t e = 0; e < 8; e++)
-    out_sh[lane % 16][comp_base - tile_c + 2 * e] = acc[e];
-  __syncthreads();
-  for (uint32_t r = warp; r < 16; r += kScoreWmmaWaves) {
-    const uint32_t t = tile_t + r;
-    if (t >= n)
+  for (uint32_t tt = 0; tt < 2; tt++) {
+    if (tile_t + tt * 16 >= n)
       break;
-    const uint32_t visible = comp_len(pos0 + t, ratio);
-    for (uint32_t j = lane; j < kScoreWmmaRows && tile_c + j < visible; j += 32)
-      score[t * score_stride + tile_c + j] = out_sh[r][j];
+    const float* acc = tt == 0 ? acc0 : acc1;
+#pragma unroll
+    for (uint32_t e = 0; e < 8; e++)
+      sh.out_sh[lane % 16][comp_base - tile_c + 2 * e] = acc[e];
+    __syncthreads();
+    for (uint32_t r = warp; r < 16; r += kScoreWmmaWaves) {
+      const uint32_t t = tile_t + tt * 16 + r;
+      if (t >= n)
+        break;
+      const uint32_t visible = comp_len(pos0 + t, ratio);
+      for (uint32_t j = lane; j < kScoreWmmaRows && tile_c + j < visible;
+           j += 32)
+        score[t * score_stride + tile_c + j] = sh.out_sh[r][j];
+    }
+    if (tt == 0 && tile_t + 16 < n)
+      __syncthreads();
   }
 }
 
@@ -2647,11 +2810,13 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
     uint32_t ratio, float* partial, uint32_t pos0, uint32_t heads,
     float scale) {
+  typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
   constexpr uint32_t DIM = 512, STAGE = 16;
   const uint32_t token = blockIdx.z;
   const uint32_t split = blockIdx.y;
-  const uint32_t warp = threadIdx.x / 32;
-  const uint32_t lane = threadIdx.x % 32;
+  const uint32_t tid = threadIdx.x;
+  const uint32_t warp = tid / 32;
+  const uint32_t lane = tid % 32;
   const uint32_t head = blockIdx.x * kAttnSplitHeads + warp;
   const uint32_t p = pos0 + token;
   const uint32_t lo = max(p + 1 > window ? p + 1 - window : 0u, min(floor, p));
@@ -2661,7 +2826,14 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
   const uint32_t r0 = min(n_rows, split * per);
   const uint32_t r1 = min(n_rows, r0 + per);
   const uint32_t* idx = all_idx + (uint64_t)token * k;
-  __shared__ float4 kv_sh[STAGE * DIM / 4];
+  __shared__ union {
+    float4 f32[STAGE * DIM / 4];
+    struct {
+      uint2 kv[STAGE * DIM / 4];
+      _Float16 e4m3[256];
+      uint32_t fp4_pairs[256];
+    } f16;
+  } sh;
 
   const float4* q4 = reinterpret_cast<const float4*>(
       q + ((uint64_t)token * heads + head) * DIM);
@@ -2669,48 +2841,102 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
                q3 = q4[lane + 96];
   float m = -INFINITY, l = 0.0f;
   float4 o0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), o1 = o0, o2 = o0, o3 = o0;
-  auto fma4 = [](float4& acc, float a, const float4& v, float b) {
-    acc.x = acc.x * a + v.x * b;
-    acc.y = acc.y * a + v.y * b;
-    acc.z = acc.z * a + v.z * b;
-    acc.w = acc.w * a + v.w * b;
-  };
   auto dot4 = [](const float4& a, const float4& b) {
     return a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
   };
-  for (uint32_t row0 = r0; row0 < r1; row0 += STAGE) {
-    const uint32_t nr = min(STAGE, r1 - row0);
-    for (uint32_t i = threadIdx.x; i < nr * (DIM / 4); i += blockDim.x) {
-      const uint32_t j = row0 + i / (DIM / 4);
-      if (j >= n_window) {
-        kv_sh[i] = kv_load4(comp, idx[j - n_window], (i % (DIM / 4)) * 4, DIM);
-      } else {
-        const uint32_t pos = lo + j;
-        const float* src = pos < pos0 ? ring + (uint64_t)(pos % window) * DIM
-                                      : chunk + (uint64_t)(pos - pos0) * DIM;
-        kv_sh[i] = reinterpret_cast<const float4*>(src)[i % (DIM / 4)];
+  auto update_row = [&](const float4& k0, const float4& k1, const float4& k2,
+                        const float4& k3) {
+    float dot = dot4(q0, k0) + dot4(q1, k1) + dot4(q2, k2) + dot4(q3, k3);
+    for (int off = 16; off > 0; off >>= 1)
+      dot += __shfl_xor(dot, off, 32);
+    const float score = dot * scale;
+    if (score > m) {
+      const float old_scale = expf(m - score);
+      l = l * old_scale + 1.0f;
+      o0.x = o0.x * old_scale + k0.x, o0.y = o0.y * old_scale + k0.y,
+      o0.z = o0.z * old_scale + k0.z, o0.w = o0.w * old_scale + k0.w;
+      o1.x = o1.x * old_scale + k1.x, o1.y = o1.y * old_scale + k1.y,
+      o1.z = o1.z * old_scale + k1.z, o1.w = o1.w * old_scale + k1.w;
+      o2.x = o2.x * old_scale + k2.x, o2.y = o2.y * old_scale + k2.y,
+      o2.z = o2.z * old_scale + k2.z, o2.w = o2.w * old_scale + k2.w;
+      o3.x = o3.x * old_scale + k3.x, o3.y = o3.y * old_scale + k3.y,
+      o3.z = o3.z * old_scale + k3.z, o3.w = o3.w * old_scale + k3.w;
+      m = score;
+    } else {
+      const float row_scale = expf(score - m);
+      l += row_scale;
+      o0.x += k0.x * row_scale, o0.y += k0.y * row_scale,
+          o0.z += k0.z * row_scale, o0.w += k0.w * row_scale;
+      o1.x += k1.x * row_scale, o1.y += k1.y * row_scale,
+          o1.z += k1.z * row_scale, o1.w += k1.w * row_scale;
+      o2.x += k2.x * row_scale, o2.y += k2.y * row_scale,
+          o2.z += k2.z * row_scale, o2.w += k2.w * row_scale;
+      o3.x += k3.x * row_scale, o3.y += k3.y * row_scale,
+          o3.z += k3.z * row_scale, o3.w += k3.w * row_scale;
+    }
+  };
+  if (r0 >= n_window && r0 < r1) {
+    /* Pure compressed-KV split: E2M1 * E4M3 is exact in FP16, halving LDS
+     * bandwidth and footprint while keeping FP32 dot/softmax accumulation. */
+    if (tid < 256) {
+      sh.f16.e4m3[tid] = (_Float16)e4m3_value(tid);
+      const half2_t pair = {(_Float16)e2m1_value(tid & 15u),
+                            (_Float16)e2m1_value(tid >> 4)};
+      sh.f16.fp4_pairs[tid] = __builtin_bit_cast(uint32_t, pair);
+    }
+    __syncthreads();
+    auto unpack4 = [](uint2 u) -> float4 {
+      const half2_t a = __builtin_bit_cast(half2_t, u.x);
+      const half2_t b = __builtin_bit_cast(half2_t, u.y);
+      return make_float4((float)a.x, (float)a.y, (float)b.x, (float)b.y);
+    };
+    for (uint32_t row0 = r0; row0 < r1; row0 += STAGE) {
+      const uint32_t nr = min(STAGE, r1 - row0);
+      for (uint32_t i = tid; i < nr * (DIM / 4); i += blockDim.x) {
+        const uint32_t col4 = i & 127u;
+        const uint32_t row = idx[(row0 + (i >> 7)) - n_window];
+        const uint32_t b = (row * DIM + col4 * 4) / 2;
+        const uint16_t c01 = *reinterpret_cast<const uint16_t*>(comp.codes + b);
+        const _Float16 sc =
+            sh.f16.e4m3[comp.scales[(row * DIM + col4 * 4) / 16]];
+        const half2_t sc2 = {sc, sc};
+        const half2_t p0 =
+            __builtin_bit_cast(half2_t, sh.f16.fp4_pairs[c01 & 0xffu]) * sc2;
+        const half2_t p1 =
+            __builtin_bit_cast(half2_t, sh.f16.fp4_pairs[c01 >> 8]) * sc2;
+        sh.f16.kv[i] = make_uint2(__builtin_bit_cast(uint32_t, p0),
+                                  __builtin_bit_cast(uint32_t, p1));
       }
+      __syncthreads();
+      for (uint32_t r = 0; r < nr; r++) {
+        const uint2* kv = sh.f16.kv + r * (DIM / 4);
+        update_row(unpack4(kv[lane]), unpack4(kv[lane + 32]),
+                   unpack4(kv[lane + 64]), unpack4(kv[lane + 96]));
+      }
+      __syncthreads();
     }
-    __syncthreads();
-    for (uint32_t r = 0; r < nr; r++) {
-      const float4* kv = kv_sh + r * (DIM / 4);
-      const float4 k0 = kv[lane], k1 = kv[lane + 32], k2 = kv[lane + 64],
-                   k3 = kv[lane + 96];
-      float dot = dot4(q0, k0) + dot4(q1, k1) + dot4(q2, k2) + dot4(q3, k3);
-      for (int off = 16; off > 0; off >>= 1)
-        dot += __shfl_xor(dot, off, 32);
-      const float score = dot * scale;
-      const float m_new = fmaxf(m, score);
-      const float old_scale = expf(m - m_new);
-      const float row_scale = expf(score - m_new);
-      l = l * old_scale + row_scale;
-      fma4(o0, old_scale, k0, row_scale);
-      fma4(o1, old_scale, k1, row_scale);
-      fma4(o2, old_scale, k2, row_scale);
-      fma4(o3, old_scale, k3, row_scale);
-      m = m_new;
+  } else {
+    for (uint32_t row0 = r0; row0 < r1; row0 += STAGE) {
+      const uint32_t nr = min(STAGE, r1 - row0);
+      for (uint32_t i = tid; i < nr * (DIM / 4); i += blockDim.x) {
+        const uint32_t j = row0 + i / (DIM / 4);
+        if (j >= n_window) {
+          sh.f32[i] =
+              kv_load4(comp, idx[j - n_window], (i % (DIM / 4)) * 4, DIM);
+        } else {
+          const uint32_t pos = lo + j;
+          const float* src = pos < pos0 ? ring + (uint64_t)(pos % window) * DIM
+                                        : chunk + (uint64_t)(pos - pos0) * DIM;
+          sh.f32[i] = reinterpret_cast<const float4*>(src)[i % (DIM / 4)];
+        }
+      }
+      __syncthreads();
+      for (uint32_t r = 0; r < nr; r++) {
+        const float4* kv = sh.f32 + r * (DIM / 4);
+        update_row(kv[lane], kv[lane + 32], kv[lane + 64], kv[lane + 96]);
+      }
+      __syncthreads();
     }
-    __syncthreads();
   }
   float* out =
       partial +
@@ -3638,7 +3864,11 @@ extern "C" int ds41_v41_hc_state_pass(
   if (n == 0)
     return 0;
   const dim3 grid((n + kMixTokens - 1) / kMixTokens);
-  if (y)
+  if (y && rows > 0 && dim / 8 <= 640)
+    hc_state_pass_moe_kernel<<<n, dim / 8>>>(y, x, rows, post, comb, h, h_out,
+                                             pre, norm_w, xn, fn, mixes, dim, n,
+                                             eps);
+  else if (y)
     hc_state_pass_kernel<true><<<grid, dim / 8>>>(y, x, rows, post, comb, h,
                                                   h_out, pre, norm_w, xn, fn,
                                                   mixes, dim, n, eps);
@@ -3772,7 +4002,8 @@ extern "C" int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys,
   }
   if (head_dim == 128) {
     indexer_score_wmma_kernel<<<
-        dim3((len + kScoreWmmaRows - 1) / kScoreWmmaRows, (n + 15) / 16),
+        dim3((len + kScoreWmmaRows - 1) / kScoreWmmaRows,
+             (n + kScoreWmmaTokens - 1) / kScoreWmmaTokens),
         32 * kScoreWmmaWaves>>>(q, keys, w, w_scale, score, score_stride, pos0,
                                 n, ratio, heads);
     return launch_ok("indexer score");

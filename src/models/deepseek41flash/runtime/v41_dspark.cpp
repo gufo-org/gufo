@@ -386,19 +386,45 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
       ds41_v41_route(s.router, f32(st.probs_b), s.route_ids, s.route_w,
                      DS41_DSPARK_EXPERTS, kRouted, DS41_EXPERT_WEIGHT_SCALE, n))
     return false;
-  /* Up to 16 rows read each routed expert once for all its slots. */
-  const uint32_t slots = n * kRouted;
-  if (gemv_experts && n > 1 && n <= DS41_V41_EXPERT_PLAN_COLS) {
-    if (ds41_v41_expert_plan(s.route_ids, slots, s.expert_plan) ||
-        ds41_v41_gemv_experts_grouped(
-            gu_type, st.gate_exps.p, st.up_exps.p, s.route_w, kSwigluLimit,
-            gu_bytes, s.expert_plan, slots, n, s.xn, kDim, kRouted, s.mid,
-            DS41_N_FF_EXP, kDim, nullptr, nullptr, 1) ||
-        ds41_v41_gemv_experts_grouped(
-            (int)st.down_exps.type, st.down_exps.p, nullptr, nullptr, 0.0f,
-            down_bytes, s.expert_plan, slots, n, s.mid, DS41_N_FF_EXP, 1,
-            s.down, kDim, DS41_N_FF_EXP, nullptr, nullptr, 1))
-      return false;
+  /* Group routed experts in chunks of up to DS41_V41_EXPERT_PLAN_COLS (16)
+   * rows so concurrent DSpark batches (e.g. C4=20, C8=40 rows) share each
+   * expert's weight reads instead of falling back to ungrouped GEMV. */
+  if (gemv_experts && n > 1) {
+    for (uint32_t r = 0; r < n; r += DS41_V41_EXPERT_PLAN_COLS) {
+      const uint32_t m = std::min<uint32_t>(DS41_V41_EXPERT_PLAN_COLS, n - r);
+      const uint32_t chunk_slots = m * kRouted;
+      const uint64_t slot0 = (uint64_t)r * kRouted;
+      if (m == 1) {
+        if (ds41_v41_gemv_experts_swiglu(
+                gu_type, st.gate_exps.p, st.up_exps.p, gu_bytes,
+                s.route_ids + slot0, chunk_slots, s.xn + (uint64_t)r * kDim,
+                kDim, kRouted, s.route_w + slot0, kSwigluLimit,
+                s.mid + slot0 * DS41_N_FF_EXP, DS41_N_FF_EXP, kDim, nullptr,
+                nullptr, 1) ||
+            ds41_v41_gemv_experts((int)st.down_exps.type, st.down_exps.p,
+                                  down_bytes, s.route_ids + slot0, chunk_slots,
+                                  s.mid + slot0 * DS41_N_FF_EXP, DS41_N_FF_EXP,
+                                  1, s.down + slot0 * kDim, kDim, DS41_N_FF_EXP,
+                                  nullptr, 1))
+          return false;
+      } else {
+        if (ds41_v41_expert_plan(s.route_ids + slot0, chunk_slots,
+                                 s.expert_plan) ||
+            ds41_v41_gemv_experts_grouped(
+                gu_type, st.gate_exps.p, st.up_exps.p, s.route_w + slot0,
+                kSwigluLimit, gu_bytes, s.expert_plan, chunk_slots, m,
+                s.xn + (uint64_t)r * kDim, kDim, kRouted,
+                s.mid + slot0 * DS41_N_FF_EXP, DS41_N_FF_EXP, kDim, nullptr,
+                nullptr, 1) ||
+            ds41_v41_gemv_experts_grouped(
+                (int)st.down_exps.type, st.down_exps.p, nullptr, nullptr, 0.0f,
+                down_bytes, s.expert_plan, chunk_slots, m,
+                s.mid + slot0 * DS41_N_FF_EXP, DS41_N_FF_EXP, 1,
+                s.down + slot0 * kDim, kDim, DS41_N_FF_EXP, nullptr, nullptr,
+                1))
+          return false;
+      }
+    }
   } else if (gemv_experts) {
     if (ds41_v41_gemv_experts_swiglu(
             gu_type, st.gate_exps.p, st.up_exps.p, gu_bytes, s.route_ids,
@@ -455,7 +481,7 @@ constexpr uint32_t kMixRows = 16;
 bool hc_mix(const ds41_dspark_tensor& fn, const ds41_dspark_tensor& scale,
             const ds41_dspark_tensor& base, ds41_dspark_scratch& s,
             const float* h, float* pre, float* post, float* comb, uint32_t n) {
-  const bool side = s.mix_stream && n <= kMixRows;
+  const bool side = s.mix_stream != nullptr;
   hipStream_t stream = side ? s.mix_stream : nullptr;
   if (side && (hipEventRecord(s.mix_start, nullptr) != hipSuccess ||
                hipStreamWaitEvent(s.mix_stream, s.mix_start, 0) != hipSuccess))
@@ -471,8 +497,8 @@ bool hc_mix(const ds41_dspark_tensor& fn, const ds41_dspark_tensor& scale,
   return !side || hipEventRecord(s.mix_done, s.mix_stream) == hipSuccess;
 }
 
-bool wait_mix(ds41_dspark_scratch& s, uint32_t n) {
-  return !s.mix_stream || n > kMixRows ||
+bool wait_mix(ds41_dspark_scratch& s, uint32_t) {
+  return !s.mix_stream ||
          hipStreamWaitEvent(nullptr, s.mix_done, 0) == hipSuccess;
 }
 

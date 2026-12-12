@@ -838,8 +838,13 @@ bool grouped_vec_type(uint32_t type) {
  * Q8_0 q_b (k 1280) is faster with 4 at every verification width (1-16 rows:
  * 208-267 us against 215-275 us with 2); 8 wins one row but loses from 8. */
 int gemv_slices(uint32_t type, uint32_t rows, uint32_t k) {
-  if (type == DS41_TENSOR_Q8_0 && k <= 1280)
-    return 4;
+  if (type == DS41_TENSOR_Q8_0) {
+    if (k <= 2304)
+      return 4;
+    return 8;
+  }
+  if (type == DS41_TENSOR_Q6_K && k >= 5120)
+    return 8;
   if (k <= 2304)
     return 2;
   if (k <= 5120 && rows <= 4096)
