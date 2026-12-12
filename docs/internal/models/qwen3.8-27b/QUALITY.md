@@ -20,6 +20,10 @@ first image was encoded. Waiting for the eager K/V clear before handing the
 buffer to the compute stream restored the expected keyword on the 12,425-token
 request. [Reproduction and measured results](artifacts/windows-eager-kv-clear.json).
 
+## GGUF text LoRA with F16 factors, December 12, 2026
+
+Under the [factor storage rule](../../../cli.md#text-models), Heretic (rank 3, an F16 file) is stored bit for bit. On UD-Q4_K_XL, four prompts with 96 greedy tokens each and `logprobs: 20` gave identical text, token strings and returned logprob fields before and after (up to 20 alternatives per position; some positions returned 17 to 19), with Heretic at scale 1 and with it registered at scale zero (stock). `qwen27b_text_lora_test` passes (site oracle against the original GGUF values, worst 9.45e-05 / 0.000116 of tolerance).
+
 ## Draft integration on October 21
 
 Rebased onto main `e060aeed` (#699), preserving Flash-Next's requirement for

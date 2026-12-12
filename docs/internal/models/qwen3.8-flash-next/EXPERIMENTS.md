@@ -1,5 +1,11 @@
 # Qwen3.8 Flash-Next experiments
 
+## Text LoRA factor storage (December 12, 2026)
+
+| Experiment | Outcome |
+| --- | --- |
+| Adapter factors stored as F16 within the relative cutoff, FP32 otherwise | **Retained**: resident factors and the update's factor reads halve for F16-fitting tensors (HUIHUI-V2 2.18 → 1.09 MiB). On one matched-token history, mean KL against FP32 factors matches a 1e-6 change of the adapter scale and p99 is higher ([quality](QUALITY.md#gguf-text-lora-with-f16-factors-december-12-2026)); AR prefill −2.1% and decode −1.3% with a synthetic rank-64 adapter; with HUIHUI-V2 prefill +0.01 to +0.41% and decode +0.02 to +0.04% over three rounds, too few to show equivalence ([benchmarks](BENCHMARKS.md#text-lora-factor-storage-december-12-2026)). |
+
 ## DFlash2 sampled prior (December 9, 2026)
 
 incoai drafter (Q4_K_M), UD-Q4_K_XL, default sampling. The sampled prior is re-measured with every draft

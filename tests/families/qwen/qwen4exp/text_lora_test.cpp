@@ -176,9 +176,13 @@ struct ExecutorTestAccess {
         Executor::LoraSite(c.num_layers - 1, Executor::kLoraSharedDown);
     hip::DeviceLoraPlan plan;
     plan.sites.resize(c.num_layers * Executor::kLoraSlots);
-    plan.sites[site].push_back(
-        {{da.data(), db.data(), site, c.shared_expert_ff, c.hidden_size, 1},
-         1});
+    plan.sites[site].push_back({{{.single = da.data()},
+                                 {.single = db.data()},
+                                 site,
+                                 c.shared_expert_ff,
+                                 c.hidden_size,
+                                 1},
+                                1});
     std::string error;
     auto run = [&](const hip::DeviceLoraPlan* selection) {
       exec.DropReadyQ8();
@@ -301,27 +305,11 @@ struct ExecutorTestAccess {
       result.out = widen(output.data(), std::size_t{n} * hidden, false);
       return result;
     };
-    // The original factors by name, widened from F32 or F16 storage.
-    const auto factor = [](const core::GgufReader& gguf,
-                           const std::string& name) {
-      const auto* t = gguf.FindTensor(name);
-      Require(t != nullptr && (t->type == core::GgmlType::kF32 ||
-                               t->type == core::GgmlType::kF16),
-              name + ": missing or unsupported factor");
-      std::vector<float> v(t->ElementCount());
-      if (t->type == core::GgmlType::kF32) {
-        std::memcpy(v.data(), t->data, v.size() * sizeof(float));
-      } else {
-        const auto* h = static_cast<const __half*>(t->data);
-        for (std::size_t i = 0; i < v.size(); ++i)
-          v[i] = __half2float(h[i]);
-      }
-      return v;
-    };
     struct Term {
-      std::vector<float> a, b;
+      std::vector<double> a, b;
       std::size_t rank;
       double multiplier;
+      bool round_a, round_b;
     };
     double worst_f32 = 0, worst_f16 = 0, worst_weighted = 0;
     // decode, WMMA, tiled, prefill WMMA, prefill tiled, vector, chunked,
@@ -335,17 +323,23 @@ struct ExecutorTestAccess {
           "blk." + std::to_string(il) + ".ffn_down_exps.weight";
       std::vector<Term> terms;
       for (const auto& adapter : adapters) {
-        if (adapter.reference->FindTensor(name + ".lora_a") == nullptr)
+        const auto* ta = adapter.reference->FindTensor(name + ".lora_a");
+        if (!ta)
           continue;
-        auto a = factor(*adapter.reference, name + ".lora_a");
-        const std::size_t rank = a.size() / (std::size_t{ff} * c.num_experts);
+        const auto* tb = adapter.reference->FindTensor(name + ".lora_b");
+        Require(tb != nullptr, name + ": missing B factor");
+        const auto& pair = test::dense_lora::DeviceFactor(adapter, site);
+        const auto rank = ta->dimensions.at(1);
         // As registration and serving: either alpha key, and the scale
         // alone without a nonzero alpha.
         const double alpha = Alpha(*adapter.reference);
-        terms.push_back(
-            {std::move(a), factor(*adapter.reference, name + ".lora_b"), rank,
-             alpha == 0 ? adapter.scale
-                        : double(adapter.scale) * alpha / double(rank)});
+        terms.push_back({test::dense_lora::OriginalFactor(*ta),
+                         test::dense_lora::OriginalFactor(*tb), rank,
+                         alpha == 0
+                             ? adapter.scale
+                             : double(adapter.scale) * alpha / double(rank),
+                         pair.a.half && ta->type == core::GgmlType::kF32,
+                         pair.b.half && tb->type == core::GgmlType::kF32});
       }
       if (terms.empty())
         continue;
@@ -401,20 +395,27 @@ struct ExecutorTestAccess {
             for (std::uint32_t o = 0; o < hidden; ++o)
               expected[o] = stock.down[s * hidden + o];
             for (const auto& term : terms) {
-              std::vector<double> dot(term.rank), magnitude(term.rank);
+              std::vector<double> dot(term.rank), magnitude(term.rank),
+                  a_error(term.rank);
               for (std::size_t r = 0; r < term.rank; ++r)
                 for (std::uint32_t i = 0; i < ff; ++i) {
-                  const double v =
-                      double(term.a[(expert * term.rank + r) * ff + i]) * x[i];
+                  const double a = term.a[(expert * term.rank + r) * ff + i];
+                  const double v = a * x[i];
+                  a_error[r] +=
+                      test::dense_lora::StorageError(a, term.round_a) *
+                      std::abs(double(x[i]));
                   dot[r] += v;
                   magnitude[r] += std::abs(v);
                 }
               for (std::uint32_t o = 0; o < hidden; ++o) {
                 double delta = 0, size = 0;
                 for (std::size_t r = 0; r < term.rank; ++r) {
-                  const double w =
-                      term.multiplier *
+                  const double b =
                       term.b[(expert * hidden + o) * term.rank + r];
+                  const double w = term.multiplier * b;
+                  bound[o] += test::dense_lora::StorageSlack(
+                      term.multiplier, b, term.round_b, magnitude[r],
+                      a_error[r]);
                   delta += w * dot[r];
                   size += std::abs(w) * magnitude[r];
                 }
@@ -519,9 +520,10 @@ std::vector<Site> Sites(const q::Config& c) {
     sites.push_back(
         {block + (recurrent ? "ssm_out.weight" : "attn_output.weight"), i,
          recurrent ? c.SsmValueDim() : c.AttentionQDim(), c.hidden_size,
-         recurrent, false});
+         recurrent, false, Exec::LoraSite(i, Exec::kLoraMixerOut)});
     sites.push_back({block + "ffn_down_shexp.weight", i, c.shared_expert_ff,
-                     c.hidden_size, false, true});
+                     c.hidden_size, false, true,
+                     Exec::LoraSite(i, Exec::kLoraSharedDown)});
   }
   return sites;
 }
@@ -561,8 +563,7 @@ std::unique_ptr<hip::DeviceLoraPlan> DensePlan(
                                Select(adapters));
   auto dense = std::make_unique<hip::DeviceLoraPlan>();
   for (const auto& site : sites)
-    dense->sites.push_back(plan->sites[Exec::LoraSite(
-        site.layer, site.down ? Exec::kLoraSharedDown : Exec::kLoraMixerOut)]);
+    dense->sites.push_back(plan->sites[site.id]);
   return dense;
 }
 
@@ -826,10 +827,13 @@ void CheckHookInputs(const std::string& path) {
       const auto stock = run(rows, probe.slot, nullptr);
       auto plan = std::make_unique<hip::DeviceLoraPlan>();
       plan->sites.resize(c.num_layers * Exec::kLoraSlots);
-      plan->sites[site].push_back(
-          {{da.data(), db.data(), site, static_cast<std::uint32_t>(w.cols),
-            c.hidden_size, kRank},
-           kMultiplier});
+      plan->sites[site].push_back({{{.single = da.data()},
+                                    {.single = db.data()},
+                                    site,
+                                    static_cast<std::uint32_t>(w.cols),
+                                    c.hidden_size,
+                                    kRank},
+                                   kMultiplier});
       const auto half_adds = q::rocm::ExecutorTestAccess::LoraHalfAdds(exec);
       const auto adapted = run(rows, probe.slot, std::move(plan));
       const bool half_route =
