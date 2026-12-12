@@ -56,6 +56,7 @@ using gufo::server::TextRunnerPool;
 using gufo::server::TextRunnerResourceClaim;
 using gufo::server::TextRunnerState;
 using gufo::server::TextRunnerToken;
+using gufo::server::TpBulkKind;
 using gufo::server::TpBulkSocket;
 using gufo::server::TpCallScope;
 using gufo::server::TpControlChannel;
@@ -1458,6 +1459,56 @@ int main(int argc, char** argv) {
                 (!lost || error.find("device is lost") != std::string::npos),
             "a failed call breaks the pair exactly when the device is lost: " +
                 error);
+  }
+
+  // Rank 0 waits a bounded time for rank 1's hello.
+  {
+    std::shared_ptr<TpBulkSocket> bulk0, bulk1;
+    std::string error;
+    Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    const auto started = std::chrono::steady_clock::now();
+    bool refused = false;
+    try {
+      (void)std::make_shared<TpMirroredRunner>(
+          std::make_shared<ToyRunner>(ToyOptions{}),
+          std::make_shared<CaptureSink>(), bulk0, nullptr,
+          std::chrono::milliseconds(50));
+    } catch (const std::runtime_error& exception) {
+      refused = std::string_view(exception.what()).find("did not arrive") !=
+                std::string_view::npos;
+    }
+    Require(refused && std::chrono::steady_clock::now() - started <
+                           std::chrono::seconds(5),
+            "a missing hello fails the mirrored runner in time");
+  }
+
+  // A malformed bulk frame breaks the pair on rank 1.
+  {
+    std::shared_ptr<TpBulkSocket> bulk0, bulk1;
+    std::string error;
+    Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    TpExecutor executor(std::make_shared<ToyRunner>(ToyOptions{}), 1, bulk1);
+    const std::array<std::byte, 5> junk{};
+    Require(bulk0->Send({.kind = TpBulkKind::kRelease, .bytes = junk.size()},
+                        junk, &error),
+            error);
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    bool broken = false;
+    for (std::uint64_t sequence = 1;
+         !broken && std::chrono::steady_clock::now() < deadline; ++sequence) {
+      broken = !executor.Execute(
+          {.sequence = sequence, .max_tokens = 1, .prompt_tokens = {5}},
+          respond, &error);
+      if (!broken) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+      }
+    }
+    Require(broken && error.find("malformed") != std::string::npos,
+            "a malformed bulk frame fails rank 1: " + error);
   }
 
   // Rank 1 refuses a stream that names requests it does not know.

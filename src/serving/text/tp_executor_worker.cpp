@@ -184,8 +184,24 @@ public:
   void Start() {
     in_ = std::thread([this] { ReceiveLoop(); });
   }
+  /// Why the connection broke the protocol, or empty: rank 1's store no
+  /// longer follows rank 0's cache then, so the pair must stop.
+  [[nodiscard]] std::string Failure() const {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    return failure_;
+  }
 
 private:
+  void Fail(std::string reason) noexcept {
+    try {
+      Logger::Warn("tp", "event=tp_bulk_protocol_failed reason=" + reason);
+      const std::lock_guard<std::mutex> lock(mutex_);
+      if (failure_.empty()) {
+        failure_ = std::move(reason);
+      }
+    } catch (...) {
+    }
+  }
   void ReceiveLoop() noexcept {
     constexpr std::size_t kFileBytes = 16;
     constexpr std::uint64_t kMaxPayload = std::uint64_t{1} << 28;
@@ -193,8 +209,12 @@ private:
     for (;;) {
       TpBulkHeader header;
       std::string error;
-      if (!socket_->ReceiveHeader(&header, &error) ||
-          header.bytes > kMaxPayload) {
+      if (!socket_->ReceiveHeader(&header, &error)) {
+        break;  // rank 0 closed its end, or this executor shuts down
+      }
+      if (header.bytes > kMaxPayload) {
+        Fail("TP bulk frame of " + std::to_string(header.bytes) +
+             " bytes is too large");
         break;
       }
       const auto bytes = static_cast<std::size_t>(header.bytes);
@@ -206,14 +226,19 @@ private:
           : header.kind == TpBulkKind::kLive    ? bytes % (kFileBytes + 1) == 0
                                                 : false;
       if (!valid) {
+        Fail("TP bulk frame of kind " +
+             std::to_string(static_cast<unsigned>(header.kind)) + " with " +
+             std::to_string(bytes) + " bytes is malformed");
         break;
       }
       try {
         payload.resize(bytes);
       } catch (...) {
+        Fail("TP bulk frame payload could not be allocated");
         break;
       }
       if (bytes != 0 && !socket_->ReceivePayload(payload, &error)) {
+        Fail("TP bulk frame payload failed: " + error);
         break;
       }
       const auto file_at = [&](std::size_t offset, bool is_private) {
@@ -264,9 +289,10 @@ private:
   TpExecutor* owner_;
   std::shared_ptr<TpBulkSocket> socket_;
   std::thread in_;
-  std::mutex mutex_;
+  mutable std::mutex mutex_;
   std::condition_variable received_;
   bool received_all_{false};
+  std::string failure_;
 };
 
 std::span<std::byte> TpExecutor::Staging(std::size_t bytes) {
@@ -598,6 +624,10 @@ bool TpExecutor::Execute(const TpControlCommand& command,
 
 bool TpExecutor::ExecuteCommand(const TpControlCommand& command,
                                 const Respond& respond, std::string* error) {
+  if (const auto failure = bulk_->Failure(); !failure.empty()) {
+    SetError(error, failure);
+    return false;
+  }
   // Queued loads land before anything else runs, in their channel order.
   if (command.kind == TpControlCommandKind::kSingle ||
       command.instruction.op != TpInstructionOp::kLoadStashed) {

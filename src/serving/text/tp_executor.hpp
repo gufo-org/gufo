@@ -155,12 +155,15 @@ class TpMirroredRunner final
       public std::enable_shared_from_this<TpMirroredRunner> {
 public:
   /// Reads rank 1's cache components from `bulk`, so rank 1's `TpExecutor`
-  /// must be coming up meanwhile. Rank 1's halves of checkpoints stay in rank
-  /// 1's store; `bulk` carries their completions and releases.
-  TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
-                   std::shared_ptr<TpInstructionSink> sink,
-                   std::shared_ptr<TpBulkSocket> bulk,
-                   std::shared_ptr<TpCallScope> scope = {});
+  /// must be coming up meanwhile; it throws when they do not arrive within
+  /// `hello_timeout`. Rank 1's halves of checkpoints stay in rank 1's store;
+  /// `bulk` carries their completions and releases.
+  TpMirroredRunner(
+      std::shared_ptr<TextModelRunner> inner,
+      std::shared_ptr<TpInstructionSink> sink,
+      std::shared_ptr<TpBulkSocket> bulk,
+      std::shared_ptr<TpCallScope> scope = {},
+      std::chrono::milliseconds hello_timeout = std::chrono::seconds(60));
   ~TpMirroredRunner() override;
 
   /// Opens `sequence`, the request rank 1 was just told about. Its model calls

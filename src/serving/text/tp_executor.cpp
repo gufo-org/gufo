@@ -427,15 +427,50 @@ public:
     }
   }
 
-  [[nodiscard]] std::vector<cache::ComponentDescriptor> ReceiveHello() {
+  /// Rank 1's descriptors, within `timeout`: a peer that never says hello
+  /// shuts the connection down then.
+  [[nodiscard]] std::vector<cache::ComponentDescriptor> ReceiveHello(
+      std::chrono::milliseconds timeout) {
+    std::mutex mutex;
+    std::condition_variable done;
+    bool received = false;
+    bool expired = false;
+    std::thread watchdog([&] {
+      std::unique_lock<std::mutex> lock(mutex);
+      if (!done.wait_for(lock, timeout, [&] { return received; })) {
+        expired = true;
+        socket_->Shutdown();
+      }
+    });
+    const auto finish = [&] {
+      {
+        const std::lock_guard<std::mutex> lock(mutex);
+        received = true;
+      }
+      done.notify_all();
+      watchdog.join();
+      return expired;
+    };
     TpBulkHeader header;
     std::string error;
-    if (!socket_->ReceiveHeader(&header, &error) ||
-        header.kind != TpBulkKind::kHello || header.bytes > (1U << 24)) {
-      throw std::runtime_error("TP bulk hello failed: " + error);
+    std::vector<std::byte> bytes;
+    bool ok = false;
+    try {
+      ok = socket_->ReceiveHeader(&header, &error) &&
+           header.kind == TpBulkKind::kHello && header.bytes <= (1U << 24);
+      if (ok) {
+        bytes.resize(header.bytes);
+        ok = socket_->ReceivePayload(bytes, &error);
+      }
+    } catch (...) {
+      (void)finish();
+      throw;
     }
-    std::vector<std::byte> bytes(header.bytes);
-    if (!socket_->ReceivePayload(bytes, &error)) {
+    if (finish()) {
+      throw std::runtime_error("TP bulk hello did not arrive within " +
+                               std::to_string(timeout.count()) + " ms");
+    }
+    if (!ok) {
       throw std::runtime_error("TP bulk hello failed: " + error);
     }
     return DecodeDescriptors(bytes);
@@ -1079,7 +1114,8 @@ TpMirroredRunner::PairSlot::~PairSlot() {
 TpMirroredRunner::TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
                                    std::shared_ptr<TpInstructionSink> sink,
                                    std::shared_ptr<TpBulkSocket> bulk,
-                                   std::shared_ptr<TpCallScope> scope)
+                                   std::shared_ptr<TpCallScope> scope,
+                                   std::chrono::milliseconds hello_timeout)
     : inner_(std::move(inner)),
       sink_(std::move(sink)),
       scope_(std::move(scope)),
@@ -1090,7 +1126,7 @@ TpMirroredRunner::TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
   const auto capabilities = inner_->Descriptor().capabilities;
   multi_token_decode_ = capabilities.multi_token_decode;
   nonce_ = RandomNonzero();
-  peer_components_ = bulk_->ReceiveHello();
+  peer_components_ = bulk_->ReceiveHello(hello_timeout);
   sender_ = std::make_shared<BulkSender>(
       bulk_->Socket(), [this](const std::string& reason) { Fail(reason); });
   bulk_->Start();
