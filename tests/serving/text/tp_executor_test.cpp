@@ -29,6 +29,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "src/formats/json/cpp/json.hpp"
+#include "src/serving/text/response_format.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/tp_bulk.hpp"
 #include "src/serving/text/tp_control.hpp"
@@ -89,6 +91,8 @@ gufo::server::TpLinkOptions LinkOptions() {
 
 constexpr std::size_t kVocab = 32;
 constexpr TextRunnerToken kEos = 0;
+constexpr TextRunnerToken kThinkOpen = 30;
+constexpr TextRunnerToken kThinkClose = 31;
 
 /// One model call and what it produced, as a comparable line.
 using CallLog = std::vector<std::string>;
@@ -122,6 +126,10 @@ struct ToyOptions {
   /// Offer structured output. No toy piece is JSON, so a constraint refuses
   /// every token.
   bool constraint{false};
+  /// With `constraint`: tokens kThinkOpen and kThinkClose spell the default
+  /// reasoning delimiters, so a grammar that leaves room for an opener
+  /// accepts kThinkOpen first.
+  bool think_pieces{false};
   /// Reported instead of the capabilities the options above imply.
   std::optional<TextRunnerCapabilities> capabilities;
 };
@@ -267,10 +275,14 @@ public:
   BuildConstraintVocabulary() const override {
     if (!options_.constraint)
       return TextModelRunner::BuildConstraintVocabulary();
+    const bool think = options_.think_pieces;
     return std::make_shared<const gufo::sampling::ConstraintVocabulary>(
-        static_cast<std::uint32_t>(kVocab), [](std::uint32_t id) {
+        static_cast<std::uint32_t>(kVocab), [think](std::uint32_t id) {
+          const auto token = static_cast<TextRunnerToken>(id);
           return gufo::sampling::ConstraintVocabulary::Piece{
-              .text = Piece(static_cast<TextRunnerToken>(id))};
+              .text = think && token == kThinkOpen    ? "<think>"
+                      : think && token == kThinkClose ? "</think>"
+                                                      : Piece(token)};
         });
   }
   [[nodiscard]] std::vector<TextRunnerToken> Tokenize(
@@ -381,7 +393,8 @@ public:
     ++prefill_calls_;
     Record("prefill s" + std::to_string(toy.id()) + " @" +
            std::to_string(offset) + " +" + std::to_string(consumed) + "/" +
-           std::to_string(prompt.size()));
+           std::to_string(prompt.size()) + " end " +
+           std::to_string(state.prefill_prompt_end()));
     return {.consumed_tokens = consumed,
             .decode_ready = toy.tokens.size() == prompt.size()};
   }
@@ -1352,6 +1365,111 @@ int main() {
             "the refused member's verdict names the failure: " +
                 verdict.value_or("none"));
     Require(executor.open_requests() == 1, "the other member stays open");
+  }
+
+  // Rank 1 rebuilds a kAuto constraint as rank 0 built it, with room for the
+  // reasoning opener: rank 0's grammar accepts the opener first, and so must
+  // rank 1's.
+  {
+    auto runner = std::make_shared<ToyRunner>(
+        ToyOptions{.constraint = true, .think_pieces = true});
+    const auto* json_object = R"({"type":"json_object"})";
+    ChatRequest chat;
+    const auto format = gufo::json::parse(json_object);
+    chat.response_format = gufo::server::ParseResponseFormat(&format, false);
+    gufo::sampling::SamplingConfig rank0_config;
+    Require(runner->InitialOutputState(chat) ==
+                gufo::ext::InitialOutputState::kAuto,
+            "the toy's initial output state is kAuto");
+    (void)gufo::server::ConstrainChatRequest(chat, *runner, &rank0_config);
+    gufo::sampling::SamplerState rank0_sampler{rank0_config};
+    rank0_sampler.Accept(kThinkOpen);  // throws if rank 0 refused it
+    TpExecutor executor(runner, 1, UnreadBulk());
+    std::optional<std::string> verdict;
+    const auto respond = [&](const TpControlResponse& response, std::string*) {
+      if (response.kind == gufo::server::TpControlResponseKind::kSingle)
+        verdict = response.error;
+      return true;
+    };
+    std::string error;
+    Require(
+        executor.Execute({.sequence = 1,
+                          .max_tokens = 4,
+                          .prompt_tokens = {5},
+                          .constrained = true,
+                          .constraint_source =
+                              gufo::server::TpConstraintSource{
+                                  .response_format_json = json_object,
+                                  .initial_output_state =
+                                      gufo::ext::InitialOutputState::kAuto}},
+                         respond, &error),
+        error);
+    const TpInstruction advance{.op = TpInstructionOp::kAdvance,
+                                .token = kThinkOpen};
+    gufo::server::TpExecutionDigest digest;
+    gufo::server::DigestTpCall(digest, advance);
+    gufo::server::DigestTpAdvance(digest, 1);
+    Require(executor.Execute({.sequence = 1,
+                              .kind = TpControlCommandKind::kInstruction,
+                              .instruction = advance},
+                             respond, &error),
+            error);
+    Require(executor.Execute({.sequence = 1,
+                              .kind = TpControlCommandKind::kInstruction,
+                              .instruction = {.op = TpInstructionOp::kEnd,
+                                              .index = 1,
+                                              .count = 1,
+                                              .digest = digest.value()}},
+                             respond, &error),
+            error);
+    Require(verdict.has_value() && verdict->empty(),
+            "rank 1's kAuto constraint accepts the opener rank 0's does: " +
+                verdict.value_or("none"));
+  }
+
+  // Rank 1 prefills with rank 0's prompt end, which may lie past the
+  // lookahead: the pool's lookahead stops at the next checkpoint.
+  {
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{});
+    auto sink = std::make_shared<CaptureSink>();
+    Direct direct(toy, sink);
+    auto state = direct.NewState();
+    direct.runner->BeginRequest(3);
+    direct.runner->SetPromptContext(*state,
+                                    std::make_shared<TpRequestContext>(3));
+    const std::vector<TextRunnerToken> whole{4, 5, 6, 7, 8, 9, 10};
+    const std::span<const TextRunnerToken> frontier(whole.data(), 3);
+    state->SetPrefillLookahead(std::span(whole).subspan(3, 1));
+    state->SetPrefillPromptEnd(whole.size());
+    (void)direct.runner->Prefill(*state, frontier, 0, 3);
+    const auto& sent = sink->sent.back().instruction;
+    Require(sent.op == TpInstructionOp::kPrefill && sent.lookahead == 1 &&
+                sent.prompt_end == whole.size(),
+            "rank 0 sends its prompt end beside a shorter lookahead");
+    Require(Count(toy->Log(), "prefill s0 @0 +3/3 end 7") == 1,
+            "rank 0's runner sees the prompt end");
+
+    auto runner1 = std::make_shared<ToyRunner>(ToyOptions{});
+    TpExecutor executor(runner1, 1, UnreadBulk());
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    TpControlCommand begin{.sequence = 1, .max_tokens = 1};
+    for (const auto token : whole)
+      begin.prompt_tokens.push_back(static_cast<std::int32_t>(token));
+    Require(executor.Execute(begin, respond, &error), error);
+    auto prefill = sent;
+    prefill.index = 0;
+    Require(executor.Execute({.sequence = 1,
+                              .kind = TpControlCommandKind::kInstruction,
+                              .instruction = prefill},
+                             respond, &error),
+            error);
+    Require(Count(runner1->Log(), "prefill s0 @0 +3/3 end 7") == 1,
+            "rank 1 prefills with rank 0's prompt end, not its lookahead");
+    std::string end_error;
+    Require(direct.runner->EndRequest(3, &end_error), end_error);
   }
 
   // The mirrored runner alone: every call belongs to the request its state is

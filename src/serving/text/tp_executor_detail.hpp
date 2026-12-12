@@ -168,10 +168,10 @@ inline std::shared_ptr<const sampling::TokenConstraint> RebuildConstraint(
         ParseResponseFormat(&format, source.response_format_responses);
   }
   sampling::SamplingConfig config;
-  (void)ConstrainChatRequest(
-      request, runner, &config, nullptr, nullptr,
-      source.reasoning ? TextGenerationBackend::InitialOutputState::kReasoning
-                       : TextGenerationBackend::InitialOutputState::kContent);
+  // Rank 0's initial output state, unchanged: kAuto leaves room for an
+  // opener, which kContent would not.
+  (void)ConstrainChatRequest(request, runner, &config, nullptr, nullptr,
+                             source.initial_output_state);
   if (config.constraint == nullptr)
     throw std::invalid_argument("the source describes no constraint");
   return config.constraint;

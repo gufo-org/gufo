@@ -403,8 +403,7 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
     const auto measured = claim.retained_snapshot_capacity_bytes.value_or(0);
     const auto ceiling =
         claim.retained_snapshot_ceiling_bytes.value_or(measured);
-    store.ram_bytes =
-        std::min(store.ram_bytes, store.automatic_ram ? measured : ceiling);
+    store.ram_bytes = std::min(store.ram_bytes, ceiling);
   }
   if (resources_->commit_backing && store.ram_bytes != 0) {
     resources_->commit_backing(store.ram_bytes);
@@ -744,8 +743,9 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
           TextRunnerState& state;
           ~ClearLookahead() { state.SetPrefillLookahead({}); }
         } clear_lookahead{state};
-        state.SetPrefillPromptEnd(instruction.prompt_size +
-                                  instruction.lookahead);
+        // Rank 0's prompt end, which may lie past the lookahead (the pool's
+        // lookahead stops at the next checkpoint).
+        state.SetPrefillPromptEnd(instruction.prompt_end);
         state.SetPrefillLookahead(
             std::span<const TextRunnerToken>(request.prompt)
                 .subspan(instruction.prompt_size)

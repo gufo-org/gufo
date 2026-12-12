@@ -139,6 +139,8 @@ void DigestTpCall(TpExecutionDigest& digest, const TpInstruction& instruction,
   digest.Add(static_cast<std::uint32_t>(instruction.pending));
   if (instruction.op == TpInstructionOp::kPrefill) {
     digest.Add(prefill_prompt);
+    // A runner may shape its passes by the prompt end.
+    digest.Add(instruction.prompt_end);
   }
 }
 
@@ -1657,16 +1659,19 @@ TextPrefillStep TpMirroredRunner::Prefill(
   // prompt, and fits the wire; both ranks prefill with the clamped value.
   const std::size_t count = std::min(max_input_tokens, prompt.size() - offset);
   // The pool's lookahead continues the request prompt past this frontier, as
-  // rank 1's copy of it does, so its length is all rank 1 needs.
+  // rank 1's copy of it does, so its length is all rank 1 needs of it. The
+  // prompt end goes as it is: the lookahead may stop short of it.
   const auto lookahead = state.prefill_lookahead();
-  mirrored.inner().SetPrefillPromptEnd(state.prefill_prompt_end());
+  const auto prompt_end = state.prefill_prompt_end();
+  mirrored.inner().SetPrefillPromptEnd(prompt_end);
   const TpInstruction instruction{
       .op = TpInstructionOp::kPrefill,
       .state = mirrored.id(),
       .offset = ToWire(offset, "offset"),
       .count = ToWire(count, "budget"),
       .prompt_size = ToWire(prompt.size(), "prompt"),
-      .lookahead = ToWire(lookahead.size(), "lookahead")};
+      .lookahead = ToWire(lookahead.size(), "lookahead"),
+      .prompt_end = ToWire(prompt_end, "prompt end")};
   const auto sent = Send(mirrored.id(), instruction, prompt);
   TextPrefillStep step;
   struct ClearLookahead {
