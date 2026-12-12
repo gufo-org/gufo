@@ -690,9 +690,13 @@ bool TpExecutor::ExecuteCommand(const TpControlCommand& command,
   }
   // Any other call on a state outdates the choice made from its logits; an
   // advance consumes it, and the calls that leave fresh logits choose again.
+  // A stash only copies rows out (rank 0 may stash a prompt-end checkpoint
+  // before the first advance), and a batch names its states in its members.
   const bool advance = instruction.op == TpInstructionOp::kAdvance ||
                        instruction.op == TpInstructionOp::kAdvanceBatch;
-  if (!advance && instruction.op != TpInstructionOp::kEnd &&
+  if (!advance && instruction.batch.empty() &&
+      instruction.op != TpInstructionOp::kEnd &&
+      instruction.op != TpInstructionOp::kStash &&
       instruction.state < choices_.size()) {
     choices_[instruction.state].reset();
   }
@@ -939,6 +943,8 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
     return false;
   }
   std::string call_error;
+  // The call left logits rank 0 selects from next: choose after the scope.
+  bool choose = false;
   try {
     auto& state = StateFor(instruction.state);
     // Multi-token cycles stop at EOS unless the request ignores it, on both
@@ -952,9 +958,6 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
             state, std::span<const TextRunnerToken>(request.prompt)
                        .first(instruction.prompt_size));
         request.digest.Add(runner_->CheckpointPosition(state));
-        if (request.greedy) {
-          ChooseEagerly(instruction.state);
-        }
         break;
       case TpInstructionOp::kCancelPrepare:
         runner_->PrepareCancellation(state);
@@ -987,9 +990,8 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
             state, prefill_prompt, instruction.offset, instruction.count);
         DigestTpPrefill(request.digest, step,
                         runner_->CheckpointPosition(state));
-        if (request.greedy && step.decode_ready) {
-          ChooseEagerly(instruction.state);
-        }
+        // Rank 0 selects next.
+        choose = request.greedy && step.decode_ready;
         break;
       }
       case TpInstructionOp::kAdvance: {
@@ -1001,9 +1003,7 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
         runner_->Advance(state, token);
         request.sampler.Accept(token);
         DigestTpAdvance(request.digest, runner_->CheckpointPosition(state));
-        if (request.greedy) {
-          ChooseEagerly(instruction.state);
-        }
+        choose = request.greedy;
         break;
       }
       case TpInstructionOp::kDecode: {
@@ -1019,11 +1019,10 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
         for (const auto& selection : step.selections) {
           request.sampler.Accept(selection.token);
         }
+        // Rank 0 usually decodes again, so a choice here would be wasted;
+        // an advance that follows selects on the spot.
         DigestTpDecode(request.digest, step,
                        runner_->CheckpointPosition(state));
-        if (request.greedy) {
-          ChooseEagerly(instruction.state);
-        }
         break;
       }
       case TpInstructionOp::kAdvanceBatch:
@@ -1053,6 +1052,11 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
     // A lost device fails every later call too: break the pair now.
     SetError(error, call_error + "; rank 1's device is lost");
     return false;
+  }
+  // Outside the collective scope, while rank 0 selects. A reuse (which rank
+  // 0 awaits) leaves it to the advance's on-the-spot select.
+  if (choose && call_error.empty()) {
+    ChooseEagerly(instruction.state);
   }
   if (TpCacheAcknowledged(instruction.op)) {
     const TpControlResponse response{
@@ -1195,7 +1199,7 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
                    " failed: " + Describe(std::current_exception()));
       continue;
     }
-    if (request.greedy) {
+    if (request.greedy && !decode) {
       ChooseEagerly(member.state);
     }
   }
