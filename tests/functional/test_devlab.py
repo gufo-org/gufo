@@ -663,9 +663,10 @@ class GpuTestsTest(unittest.TestCase):
         data = devlab_models.registry()
         plan = self.plan('src/models/qwen3_reranker/model.cpp', data=data)
         self.assertEqual([(model['id'], model['ctest']['labels']) for model in plan['models'] if model.get('ctest')],
-                         [('qwen3-reranker-0.6b', ['qwen3-reranker-gpu'])])
+                         [('qwen3-reranker-0.6b', ['qwen3-reranker-gpu']),
+                          ('qwen3-reranker-0.6b-q8_0', ['qwen3-reranker-gpu'])])
         parts = [part for row in devlab_plan.shard(plan) for part in row['parts'] if part.get('ctest')]
-        self.assertEqual([part['model'] for part in parts], ['qwen3-reranker-0.6b'])
+        self.assertEqual([part['model'] for part in parts], ['qwen3-reranker-0.6b', 'qwen3-reranker-0.6b-q8_0'])
         # Its model directory comes from the pinned asset.
         selection = next(model for model in plan['models'] if model.get('ctest'))
         args = devlab_run.ctest_args(selection, Path('/checked'), {'reranker': '/weights/reranker'}, Path('/out'))

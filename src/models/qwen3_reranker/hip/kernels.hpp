@@ -29,6 +29,12 @@ constexpr int kLdR = kHidden + 32;
 void Gemm(const std::uint16_t* w, const std::uint16_t* x, float* y, int tokens,
           int n, int k, int ldw, int ldx, int ldy, hipStream_t stream);
 
+// Q8_0-packed weights (see q8.hpp): the same GEMMs as above, but `w`
+// points at packed block_q8_0 rows with row stride `row_bytes` = (k / 32) * 34
+// instead of a bf16 pitch. Activations stay bf16; the decode
+// (fp32(d) * qs, the same formula as gufo::quant::DequantizeQ8_0) happens
+// in-kernel, so packed weights stay resident on the device.
+
 // resid[t][:] += x w^T, bit-identical to Gemm followed by an fp32 add of the
 // result into resid (O and down projections).
 void GemmResid(const std::uint16_t* w, const std::uint16_t* x, float* resid,
@@ -51,6 +57,29 @@ void GemmResidNorm(const std::uint16_t* w, const std::uint16_t* x, float* resid,
 void GemmGateUpSilu(const std::uint16_t* w, const std::uint16_t* x,
                     std::uint16_t* out, int tokens, int inter, int k, int ldw,
                     int ldx, int ldo, hipStream_t stream);
+void GemmQ8(const std::uint8_t* w, const std::uint16_t* x, float* y, int tokens,
+            int n, int k, std::size_t row_bytes, int ldx, int ldy,
+            hipStream_t stream);
+void GemmResidQ8(const std::uint8_t* w, const std::uint16_t* x, float* resid,
+                 int tokens, int n, int k, std::size_t row_bytes, int ldx,
+                 int ldr, hipStream_t stream);
+void GemmResidNormQ8(const std::uint8_t* w, const std::uint16_t* x,
+                     float* resid, int tokens, int n, int k,
+                     std::size_t row_bytes, int ldx, int ldr, int* counters,
+                     const std::uint16_t* norm_w, std::uint16_t* xn_out,
+                     int ldn, float eps, hipStream_t stream);
+void GemmGateUpSiluQ8(const std::uint8_t* w, const std::uint16_t* x,
+                      std::uint16_t* out, int tokens, int inter, int k,
+                      std::size_t row_bytes, int ldx, int ldo,
+                      hipStream_t stream);
+void GemmQkvPrepQ8(const std::uint8_t* w, const std::uint16_t* x, int tokens,
+                   std::size_t row_bytes, int ldx, const std::int32_t* pos,
+                   const std::uint16_t* q_norm, const std::uint16_t* k_norm,
+                   const float* inv_freq, float eps,
+                   const std::int32_t* row_slot_off,
+                   const std::int32_t* row_slots, std::uint16_t* kf,
+                   std::uint16_t* vf, std::uint32_t nkt, std::uint16_t* qf,
+                   const std::int32_t* q_row_slot, hipStream_t stream);
 
 // One packed varlen attention batch (see rr_attn.hpp). Sequences own key slots
 // (32-aligned); query work is a table of 16-query tiles. Row r of the packed
@@ -110,6 +139,9 @@ void AttentionPacked(const float* q_f32, const std::uint16_t* q_frag,
 // resid[t] = float(embed[ids[t]])  (bf16 -> fp32 is exact)
 void EmbedGather(float* resid, const std::uint16_t* embed,
                  const std::int32_t* ids, int tokens, hipStream_t stream);
+void EmbedGatherQ8(float* resid, const std::uint8_t* embed,
+                   std::size_t row_bytes, const std::int32_t* ids, int tokens,
+                   hipStream_t stream);
 
 // For each row r < rows: row = rows_map ? rows_map[r] : r; if (delta)
 // resid[row] += delta[r]; out[r] = bf16(resid[row] * rsqrt(mean(resid[row]^2) +
@@ -132,5 +164,14 @@ void Head(float* resid, const std::int32_t* rows_map, const float* delta,
           const std::uint16_t* head_no, float* l_yes, float* l_no,
           float* margin, float* hidden_out, int pairs, float eps,
           hipStream_t stream);
+
+// Q8 variant of Head for a packed embedding table: the two head rows are
+// decoded in-kernel (fp32(d) * qs) from `embed_q8` instead of read as bf16.
+// `yes_row`/`no_row` are vocabulary rows (Impl::kYes/kNo).
+void HeadQ8(float* resid, const std::int32_t* rows_map, const float* delta,
+            const std::uint16_t* norm_w, const std::uint8_t* embed_q8,
+            std::size_t embed_row_bytes, std::int32_t yes_row,
+            std::int32_t no_row, float* l_yes, float* l_no, float* margin,
+            float* hidden_out, int pairs, float eps, hipStream_t stream);
 
 }  // namespace gufo::models::qwen3_reranker::k

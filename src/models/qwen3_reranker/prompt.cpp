@@ -1,9 +1,13 @@
 #include "src/models/qwen3_reranker/prompt.hpp"
 
+#include <filesystem>
 #include <fstream>
 #include <gufo/ext/families/qwen/control_tokens/control_tokens.hpp>
 #include <gufo/ext/families/qwen/text/tokenizer.hpp>
+#include <gufo/ext/gguf_reader.hpp>
 #include <sstream>
+
+#include "src/models/qwen3_reranker/config.hpp"
 
 namespace gufo::models::qwen3_reranker {
 namespace {
@@ -63,22 +67,63 @@ PromptBuilder::~PromptBuilder() = default;
 std::unique_ptr<PromptBuilder> PromptBuilder::Load(const std::string& model_dir,
                                                    std::size_t vocab,
                                                    std::string* err) {
-  std::ifstream f(model_dir + "/tokenizer.json", std::ios::binary);
-  if (!f) {
-    if (err)
-      *err = "cannot read " + model_dir + "/tokenizer.json";
-    return nullptr;
-  }
-  std::ostringstream ss;
-  ss << f.rdbuf();
-  const std::string json = ss.str();
+  std::unique_ptr<gufo::tokenization::QwenTokenizer> tok;
   std::string msg;
-  auto tok = gufo::tokenization::QwenTokenizer::CreateFromTokenizerJson(
-      json, vocab, &msg);
-  if (!tok) {
-    if (err)
-      *err = "tokenizer.json: " + msg;
-    return nullptr;
+  if (std::filesystem::exists(std::filesystem::path(model_dir) /
+                              "tokenizer.json")) {
+    std::ifstream f(model_dir + "/tokenizer.json", std::ios::binary);
+    if (!f) {
+      if (err)
+        *err = "cannot read " + model_dir + "/tokenizer.json";
+      return nullptr;
+    }
+    std::ostringstream ss;
+    ss << f.rdbuf();
+    const std::string json = ss.str();
+    tok = gufo::tokenization::QwenTokenizer::CreateFromTokenizerJson(
+        json, vocab, &msg);
+    if (!tok) {
+      if (err)
+        *err = "tokenizer.json: " + msg;
+      return nullptr;
+    }
+  } else {
+    // Quantized install set: the single .gguf file carries the same
+    // vocabulary and merges (proven identical on the committed fixtures).
+    // GGUF metadata does not encode the NFC normalizer or the plain
+    // byte-level stages; the loader assumes them, matching the official
+    // checkpoint. The rerank template marker guards against an embedding
+    // GGUF, whose vocabulary is identical.
+    std::string gguf_path;
+    if (!FindSingleGguf(model_dir, &gguf_path, &msg)) {
+      if (err)
+        *err = msg;
+      return nullptr;
+    }
+    auto reader = gufo::core::GgufReader::OpenFile(gguf_path, &msg);
+    if (!reader) {
+      if (err)
+        *err = "cannot open " + gguf_path + ": " + msg;
+      return nullptr;
+    }
+    const auto rerank =
+        reader->GetMetadataString("tokenizer.chat_template.rerank");
+    const bool has_rerank =
+        (rerank.has_value() &&
+         rerank->find("Judge whether the Document meets the requirements") !=
+             std::string_view::npos) ||
+        !reader->GetMetadataStringArray("tokenizer.chat_templates").empty();
+    if (!has_rerank) {
+      if (err)
+        *err = gguf_path + ": missing rerank chat template";
+      return nullptr;
+    }
+    tok = gufo::tokenization::QwenTokenizer::CreateFromGguf(*reader, &msg);
+    if (!tok) {
+      if (err)
+        *err = gguf_path + ": " + msg;
+      return nullptr;
+    }
   }
   std::unique_ptr<PromptBuilder> b(new PromptBuilder());
   b->impl_->tok = std::move(tok);

@@ -19,6 +19,7 @@
 #include "src/models/qwen3_reranker/hip/rr_attn.hpp"
 #include "src/models/qwen3_reranker/hip/rr_gemm.hpp"
 #include "src/models/qwen3_reranker/hip/rr_kvprep.hpp"
+#include "src/models/qwen3_reranker/q8.hpp"
 
 namespace gufo::models::qwen3_reranker::k {
 namespace {
@@ -32,6 +33,20 @@ __device__ __forceinline__ std::uint16_t F2Bf(float f) {
 }
 __device__ __forceinline__ float Bf2F(std::uint16_t b) {
   return __uint_as_float(static_cast<std::uint32_t>(b) << 16);
+}
+
+// Q8_0 block value: fp32(d) * qs[i] with d read as fp16, the shared decode
+// in q8.hpp, matching gufo::quant::DequantizeQ8_0 and
+// gufo::hip::DecodeQuantSub16's Q8_0 branch. `row` points at a packed
+// embedding/weight row; `idx` is the logical K. Reading d as bf16 instead
+// collapses true scales of order 1e-4 to 1e-2 toward 1e-27, zeroes every
+// weight, and returns identical degenerate scores for every input.
+__device__ __forceinline__ float Q8Dequant(const std::uint8_t* row, int idx) {
+  const std::uint8_t* blk = row + (idx >> 5) * 34;
+  std::uint16_t d_bits = 0;
+  __builtin_memcpy(&d_bits, blk, 2);  // packed rows are not 2-byte aligned
+  const std::int8_t q = static_cast<std::int8_t>(blk[2 + (idx & 31)]);
+  return q8::Q8DequantValue(d_bits, q);
 }
 
 // Fixed-order sum over a 256-thread block (8 waves): xor butterfly in each
@@ -99,6 +114,69 @@ __global__ __launch_bounds__(128) void GatherRowsBf16K(
   const uint4* src = reinterpret_cast<const uint4*>(
       in + static_cast<std::size_t>(rows_map[r]) * ld_in);
   reinterpret_cast<uint4*>(out + r * ld_out)[threadIdx.x] = src[threadIdx.x];
+}
+
+// Packed-embedding gather: resid[t][i] = dequant(embed[ids[t]], i).
+// Block layout matches EmbedGatherK's bf16 reads element for element.
+__global__ __launch_bounds__(256) void EmbedGatherQ8K(
+    float* resid, const std::uint8_t* embed, std::size_t row_bytes,
+    const std::int32_t* ids) {
+  const std::size_t t = blockIdx.x;
+  const std::uint8_t* row =
+      embed + static_cast<std::size_t>(ids[t]) * row_bytes;
+  for (int i = threadIdx.x; i < kHidden; i += 256)
+    resid[t * kLdR + i] = Q8Dequant(row, i);
+}
+
+// Packed-embedding head: like HeadK, but the two head rows are decoded from
+// the Q8 table instead of read as bf16.
+__global__ __launch_bounds__(256) void HeadQ8K(
+    float* resid, const std::int32_t* rows_map, const float* delta,
+    const std::uint16_t* nw, const std::uint8_t* embed_q8,
+    std::size_t embed_row_bytes, std::int32_t yes_row, std::int32_t no_row,
+    float* l_yes, float* l_no, float* margin, float* hidden_out, float eps) {
+  __shared__ float sh[8];
+  const std::size_t p = blockIdx.x;
+  float* x = resid + static_cast<std::size_t>(rows_map[p]) * kLdR;
+  const std::uint8_t* hy =
+      embed_q8 + static_cast<std::size_t>(yes_row) * embed_row_bytes;
+  const std::uint8_t* hn =
+      embed_q8 + static_cast<std::size_t>(no_row) * embed_row_bytes;
+  float v[4];
+  float s = 0.0F;
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const int idx = threadIdx.x + i * 256;
+    float a = x[idx];
+    if (delta != nullptr) {
+      a += delta[p * kHidden + idx];
+      x[idx] = a;
+    }
+    v[i] = a;
+    s = fmaf(a, a, s);
+  }
+  s = BlockSum256(s, sh);
+  // fmaf, not a*b+c: the same rounding in every kernel that normalizes,
+  // whatever the compiler would contract.
+  const float inv = 1.0F / sqrtf(fmaf(s, 1.0F / kHidden, eps));
+  float dy = 0.0F;
+  float dn = 0.0F;
+#pragma unroll
+  for (int i = 0; i < 4; ++i) {
+    const int idx = threadIdx.x + i * 256;
+    const float h = (v[i] * inv) * Bf2F(nw[idx]);
+    if (hidden_out != nullptr)
+      hidden_out[p * kHidden + idx] = h;
+    dy = fmaf(h, Q8Dequant(hy, idx), dy);
+    dn = fmaf(h, Q8Dequant(hn, idx), dn);
+  }
+  dy = BlockSum256(dy, sh);
+  dn = BlockSum256(dn, sh);
+  if (threadIdx.x == 0) {
+    l_yes[p] = dy;
+    l_no[p] = dn;
+    margin[p] = dy - dn;
+  }
 }
 
 __global__ __launch_bounds__(256) void HeadK(
@@ -176,6 +254,35 @@ void GemmGateUpSilu(const std::uint16_t* w, const std::uint16_t* x,
   rr::GemmGateUpSilu(w, x, out, tokens, inter, k, ldw, ldx, ldo, stream);
 }
 
+void GemmQ8(const std::uint8_t* w, const std::uint16_t* x, float* y, int tokens,
+            int n, int k, std::size_t row_bytes, int ldx, int ldy,
+            hipStream_t stream) {
+  rr::GemmQ8(w, x, y, tokens, n, k, row_bytes, ldx, ldy, stream);
+}
+
+void GemmResidQ8(const std::uint8_t* w, const std::uint16_t* x, float* resid,
+                 int tokens, int n, int k, std::size_t row_bytes, int ldx,
+                 int ldr, hipStream_t stream) {
+  rr::GemmResidQ8(w, x, resid, tokens, n, k, row_bytes, ldx, ldr, stream);
+}
+
+void GemmResidNormQ8(const std::uint8_t* w, const std::uint16_t* x,
+                     float* resid, int tokens, int n, int k,
+                     std::size_t row_bytes, int ldx, int ldr, int* counters,
+                     const std::uint16_t* norm_w, std::uint16_t* xn_out,
+                     int ldn, float eps, hipStream_t stream) {
+  rr::GemmResidNormQ8(w, x, resid, tokens, n, k, row_bytes, ldx, ldr, counters,
+                       norm_w, xn_out, ldn, eps, stream);
+}
+
+void GemmGateUpSiluQ8(const std::uint8_t* w, const std::uint16_t* x,
+                      std::uint16_t* out, int tokens, int inter, int k,
+                      std::size_t row_bytes, int ldx, int ldo,
+                      hipStream_t stream) {
+  rr::GemmGateUpSiluQ8(w, x, out, tokens, inter, k, row_bytes, ldx, ldo,
+                        stream);
+}
+
 AttnPlan BuildAttnPlan(const std::vector<SeqSpec>& seqs, int rows) {
   std::vector<rra::SeqSpec> sp;
   sp.reserve(seqs.size());
@@ -216,6 +323,22 @@ void GemmQkvPrep(const std::uint16_t* w, const std::uint16_t* x, int tokens,
   rr::GemmQkvPrep(w, x, tokens, kHidden, ldw, ldx, epi, stream);
 }
 
+void GemmQkvPrepQ8(const std::uint8_t* w, const std::uint16_t* x, int tokens,
+                   std::size_t row_bytes, int ldx, const std::int32_t* pos,
+                   const std::uint16_t* q_norm, const std::uint16_t* k_norm,
+                   const float* inv_freq, float eps,
+                   const std::int32_t* row_slot_off,
+                   const std::int32_t* row_slots, std::uint16_t* kf,
+                   std::uint16_t* vf, std::uint32_t nkt, std::uint16_t* qf,
+                   const std::int32_t* q_row_slot, hipStream_t stream) {
+  rr::gemm_detail::EpiQkvPrep epi{
+      pos,     q_norm,       k_norm,    inv_freq, eps, nullptr, 0,
+      nullptr, row_slot_off, row_slots, kf,       vf,  nkt};
+  epi.qf_out = qf;
+  epi.q_row_slot = q_row_slot;
+  rr::GemmQkvPrepQ8(w, x, tokens, kHidden, row_bytes, ldx, epi, stream);
+}
+
 void KvPrepFrag(const float* ksrc, int ld_kv, const std::int32_t* pos,
                 const std::uint16_t* k_norm, const float* inv_freq,
                 const std::int32_t* row_slot_off, const std::int32_t* row_slots,
@@ -243,6 +366,13 @@ void EmbedGather(float* resid, const std::uint16_t* embed,
     EmbedGatherK<<<tokens, 256, 0, stream>>>(resid, embed, ids);
 }
 
+void EmbedGatherQ8(float* resid, const std::uint8_t* embed,
+                   std::size_t row_bytes, const std::int32_t* ids, int tokens,
+                   hipStream_t stream) {
+  if (tokens > 0)
+    EmbedGatherQ8K<<<tokens, 256, 0, stream>>>(resid, embed, row_bytes, ids);
+}
+
 void AddNorm(float* resid, const std::int32_t* rows_map, const float* delta,
              const std::uint16_t* w, std::uint16_t* out, int ld_out, int rows,
              float eps, hipStream_t stream) {
@@ -267,6 +397,18 @@ void Head(float* resid, const std::int32_t* rows_map, const float* delta,
     HeadK<<<pairs, 256, 0, stream>>>(resid, rows_map, delta, norm_w, head_yes,
                                      head_no, l_yes, l_no, margin, hidden_out,
                                      eps);
+  }
+}
+
+void HeadQ8(float* resid, const std::int32_t* rows_map, const float* delta,
+            const std::uint16_t* norm_w, const std::uint8_t* embed_q8,
+            std::size_t embed_row_bytes, std::int32_t yes_row,
+            std::int32_t no_row, float* l_yes, float* l_no, float* margin,
+            float* hidden_out, int pairs, float eps, hipStream_t stream) {
+  if (pairs > 0) {
+    HeadQ8K<<<pairs, 256, 0, stream>>>(
+        resid, rows_map, delta, norm_w, embed_q8, embed_row_bytes, yes_row,
+        no_row, l_yes, l_no, margin, hidden_out, eps);
   }
 }
 

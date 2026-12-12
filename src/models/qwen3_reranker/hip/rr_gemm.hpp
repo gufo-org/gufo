@@ -32,6 +32,7 @@
 #include <stdexcept>
 
 #include "src/models/qwen3_reranker/hip/rr_rope.hpp"
+#include "src/models/qwen3_reranker/q8.hpp"
 namespace gufo::models::qwen3_reranker::rr {
 namespace gemm_detail {
 using v16s = __attribute__((__vector_size__(16 * sizeof(short)))) short;
@@ -641,5 +642,215 @@ inline void GemmQkvPrep(const uint16_t* w, const uint16_t* x, int tokens, int k,
 inline void Gemm(const uint16_t* w, const uint16_t* x, float* y, int tokens,
                  int n, int k, int ldw, int ldx, int ldy, hipStream_t st = 0) {
   GemmEpi(w, x, tokens, n, k, ldw, ldx, gemm_detail::EpiF32{y, ldy}, st);
+}
+
+// ============================================================================
+// Q8_0 weight path: the same pipeline as Gemm2Kernel above, but the B operand
+// is read from packed block_q8_0 rows (34 bytes per 32 K, row stride
+// row_bytes = (K / 32) * 34) and decoded to bf16 into the same LDS staging.
+// The A prefetch, the WMMA loop and every epilogue are shared unchanged, so
+// the only numerical difference to the BF16 path is the weight values
+// themselves: fp32(d) * qs with d read as fp16 (the shared decode in
+// q8.hpp, matching gufo::quant::DequantizeQ8_0 and
+// gufo::hip::DecodeQuantSub16's Q8_0 branch) rounded to bf16 on stage-in.
+// Reading d as bf16 instead does not merely lose precision: it collapses
+// true scales of order 1e-4 to 1e-2 toward 1e-27, zeroes every weight, and
+// makes all layers identity. The packed weights stay
+// resident; nothing is expanded to BF16.
+//
+// One thread owns exactly one 34-byte block per K stage: a stage covers 64 K
+// (2 blocks) per row and BM is 128 rows, so 256 blocks for 256 threads
+// (rr = tid / 2, b = tid % 2). Shapes outside n % 128 == 0 / k % 64 == 0 are
+// rejected on the host; this model only uses K = 1024/2048/3072.
+// ============================================================================
+namespace gemm_detail {
+template<class Epi, class RowMap, int WF, int WT, int TF, int TT, int KB, int D,
+         bool SKIPIDLE>
+__launch_bounds__(WF * WT * 32) __global__
+    void Gemm2KernelQ8(const uint8_t* __restrict__ w,
+                       const short* __restrict__ x, int M, int N, int K,
+                       size_t row_bytes, int ldx, Epi epi, RowMap rmap,
+                       int grp) {
+  constexpr int BM = WF * TF * 16, BN = WT * TT * 16, RF = WF * TF,
+                KST = 16 * KB;
+  static_assert(BM == 128, "Q8 path stages BM == 128 rows");
+  static_assert(D >= 1 && D < KB, "prefetch depth must be in [1, KB-1]");
+  __shared__ __align__(16) short s_w[2][KB][RF][16][16];
+  const int tid = threadIdx.x, wave = tid >> 5, lane = tid & 31, sl = lane & 15,
+            hi = lane >> 4;
+  const int wf = wave / WT, wt = wave % WT;
+  const int nTok = (M + BN - 1) / BN, nFeat = N / BM;
+  const int pid = blockIdx.x, gsz0 = grp * nTok, g = pid / gsz0, ff = g * grp;
+  const int gsz = min(grp, nFeat - ff), loc = pid - g * gsz0;
+  const int f_base = (ff + loc % gsz) * BM, t_base = (loc / gsz) * BN;
+  const int nst = K / KST;
+  const int tok_w = t_base + wt * TT * 16;
+  const bool active = !SKIPIDLE || tok_w < M;  // wave-uniform
+  const short* xr[TT];
+#pragma unroll
+  for (int i = 0; i < TT; ++i) {
+    const int t = tok_w + i * 16 + sl;
+    xr[i] = x + (size_t)(t < M ? t : M - 1) * ldx + hi * 8;
+  }
+  // Q8 block owned by this thread for the current stage: row rr of the
+  // feature tile, K-slice half b of the 64-wide stage.
+  const int rr = tid / 2, b = tid % 2;
+  const uint8_t* w_row = w + (size_t)rmap(f_base + rr) * row_bytes;
+  uint4 ra[KB][TT];
+  uint8_t qb_raw[34];
+#define RR2Q8_AISSUE(ST, KSV, SLOT)                              \
+  do {                                                           \
+    const size_t ko_ = (size_t)(ST) * KST + (size_t)(KSV) * 16;  \
+    _Pragma("unroll") for (int i = 0; i < TT; ++i) ra[SLOT][i] = \
+        *reinterpret_cast<const uint4*>(xr[i] + ko_);            \
+  } while (0)
+#define RR2Q8_BFETCH(S)                                               \
+  do {                                                                \
+    const uint8_t* blk = w_row + ((size_t)(S) * 2 + b) * 34;          \
+    __builtin_memcpy(qb_raw, blk, 34); /* unaligned-safe 34 B load */ \
+  } while (0)
+#define RR2Q8_BSTORE(B)                                                  \
+  do {                                                                   \
+    const uint16_t d_bits =                                              \
+        static_cast<uint16_t>(qb_raw[0] | (qb_raw[1] << 8));             \
+    /* fp16 scale: reading d as bf16 zeroes every weight (see above). */ \
+    const float d = q8::Q8ScaleToFp32(d_bits);                           \
+    _Pragma("unroll") for (int i = 0; i < 32; ++i) {                     \
+      const float wv =                                                   \
+          d * static_cast<float>(static_cast<int8_t>(qb_raw[2 + i]));    \
+      const int p = b * 32 + i, kk = p >> 3, o = p & 7;                  \
+      s_w[B][kk >> 1][rr >> 4][rr & 15][((kk & 1) << 3) + o] =           \
+          static_cast<short>(F2BfE(wv));                                 \
+    }                                                                    \
+  } while (0)
+  v8f acc[TT][TF] = {};
+  RR2Q8_BFETCH(0);
+  RR2Q8_BSTORE(0);
+  __syncthreads();
+  if (active) {
+#pragma unroll
+    for (int d = 0; d < D; ++d)
+      RR2Q8_AISSUE(0, d, d);
+  }
+  for (int s = 0; s < nst; ++s) {
+    RR2Q8_BFETCH(min(s + 1,
+                     nst - 1));  // branch-free: the last iteration re-reads the
+                                 // final stage, like the BF16 path
+    const short* sb = &s_w[s & 1][0][0][0][0];
+    if (active) {
+#pragma unroll
+      for (int ks = 0; ks < KB; ++ks) {
+        RR2Q8_AISSUE(min(s + ((ks + D) >= KB ? 1 : 0), nst - 1), (ks + D) % KB,
+                     (ks + D) % KB);
+        v16s a[TT];
+#pragma unroll
+        for (int i = 0; i < TT; ++i)
+          a[i] = FragFromReg(ra[ks][i], hi);
+#pragma unroll
+        for (int j = 0; j < TF; ++j) {
+          const v16s bj =
+              LoadFragH(sb + ((ks * RF + wf * TF + j) * 16 + sl) * 16, hi);
+#pragma unroll
+          for (int i = 0; i < TT; ++i)
+            acc[i][j] = Wmma(a[i], bj, acc[i][j]);
+        }
+      }
+    }
+    if (s & 1)
+      RR2Q8_BSTORE(0);
+    else
+      RR2Q8_BSTORE(1);
+    __syncthreads();
+  }
+#undef RR2Q8_AISSUE
+#undef RR2Q8_BFETCH
+#undef RR2Q8_BSTORE
+  if constexpr (Epi::kBlock) {
+    __syncthreads();
+    epi.block(acc, f_base / 128, t_base, wf, wt, WT, lane, tid, M,
+              reinterpret_cast<float*>(&s_w[0][0][0][0][0]));
+  } else {
+    epi(acc, tok_w, f_base + wf * TF * 16, lane, M);
+    if constexpr (Epi::kPost) {
+      __shared__ int s_flag;
+      epi.post(t_base / BN, t_base, min(BN, M - t_base), nFeat, tid, &s_flag);
+    }
+  }
+}
+}  // namespace gemm_detail
+
+template<int WF, int WT, int TF, int TT, int KB, int D, bool SKIPIDLE,
+         class Epi, class RowMap = gemm_detail::RowMapId>
+inline void LaunchCfgQ8(const uint8_t* w, const uint16_t* x, int tokens, int n,
+                        int k, size_t row_bytes, int ldx, Epi epi,
+                        hipStream_t st = 0, RowMap rmap = RowMap{}) {
+  constexpr int BM = WF * TF * 16, BN = WT * TT * 16;
+  if (tokens <= 0)
+    return;
+  const int blocks = ((tokens + BN - 1) / BN) * (n / BM);
+  gemm_detail::Gemm2KernelQ8<Epi, RowMap, WF, WT, TF, TT, KB, D, SKIPIDLE>
+      <<<blocks, WF * WT * 32, 0, st>>>(w, reinterpret_cast<const short*>(x),
+                                        tokens, n, k, row_bytes, ldx, epi, rmap,
+                                        gemm_detail::GemmGroup(k));
+}
+
+// Q8 analog of GemmEpi: same configs, same epilogues, packed weights. Only
+// the K-stage-64 path exists (every K of this model is a multiple of 64);
+// anything else is a host-side error, never a silent fallback.
+template<class Epi, class RowMap = gemm_detail::RowMapId>
+inline void GemmEpiQ8(const uint8_t* w, const uint16_t* x, int tokens, int n,
+                      int k, size_t row_bytes, int ldx, Epi epi,
+                      hipStream_t st = 0, RowMap rmap = RowMap{}) {
+  using namespace gemm_detail;
+  if (n % 128 != 0 || k % 64 != 0 || k % 32 != 0 ||
+      row_bytes != static_cast<size_t>(k / 32) * 34) {
+    throw std::logic_error(
+        "GemmEpiQ8: needs n % 128 == 0, k % 64 == 0 and packed row_bytes");
+  }
+  constexpr int kD = Depth<Epi>();
+  const bool small = tokens < 1024;
+  if constexpr (Epi::kBlock || Epi::kPost)
+    LaunchCfgQ8<2, 4, 4, 4, 4, kD, true>(w, x, tokens, n, k, row_bytes, ldx,
+                                         epi, st, rmap);
+  else if (small)
+    LaunchCfgQ8<2, 4, 4, 4, 4, kD, true>(w, x, tokens, n, k, row_bytes, ldx,
+                                         epi, st, rmap);
+  else
+    LaunchCfgQ8<2, 4, 4, 4, 4, kD, false>(w, x, tokens, n, k, row_bytes, ldx,
+                                          epi, st, rmap);
+}
+inline void GemmQ8(const uint8_t* w, const uint16_t* x, float* y, int tokens,
+                   int n, int k, size_t row_bytes, int ldx, int ldy,
+                   hipStream_t st = 0) {
+  GemmEpiQ8(w, x, tokens, n, k, row_bytes, ldx, gemm_detail::EpiF32{y, ldy},
+            st);
+}
+inline void GemmResidQ8(const uint8_t* w, const uint16_t* x, float* resid,
+                        int tokens, int n, int k, size_t row_bytes, int ldx,
+                        int ldr, hipStream_t st = 0) {
+  GemmEpiQ8(w, x, tokens, n, k, row_bytes, ldx,
+            gemm_detail::EpiResid{resid, ldr}, st);
+}
+inline void GemmResidNormQ8(const uint8_t* w, const uint16_t* x, float* resid,
+                            int tokens, int n, int k, size_t row_bytes, int ldx,
+                            int ldr, int* cnt, const uint16_t* nw,
+                            uint16_t* nout, int ldn, float eps,
+                            hipStream_t st = 0) {
+  GemmEpiQ8(w, x, tokens, n, k, row_bytes, ldx,
+            gemm_detail::EpiResidNorm{{resid, ldr}, cnt, nw, nout, ldn, eps},
+            st);
+}
+inline void GemmGateUpSiluQ8(const uint8_t* w, const uint16_t* x, uint16_t* out,
+                             int tokens, int inter, int k, size_t row_bytes,
+                             int ldx, int ldo, hipStream_t st = 0) {
+  GemmEpiQ8(w, x, tokens, 2 * inter, k, row_bytes, ldx,
+            gemm_detail::EpiSiluMul{out, ldo}, st,
+            gemm_detail::RowMapGateUp{inter});
+}
+inline void GemmQkvPrepQ8(const uint8_t* w, const uint16_t* x, int tokens,
+                          int k, size_t row_bytes, int ldx,
+                          const gemm_detail::EpiQkvPrep& epi,
+                          hipStream_t st = 0) {
+  GemmEpiQ8(w, x, tokens, 4096, k, row_bytes, ldx, epi, st);
 }
 }  // namespace gufo::models::qwen3_reranker::rr

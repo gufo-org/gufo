@@ -5,8 +5,12 @@ Developer detail behind the [public model page](../../../models/qwen3-reranker-0
 
 Supported target: `Qwen/Qwen3-Reranker-0.6B` revision `e61197ed45024b0e`, the
 single-file BF16 `model.safetensors` with its tokenizer files
-(`models.lock.json`). The probe claims a directory whose `config.json` names
-`Qwen3ForCausalLM`, that holds `model.safetensors`, and whose
+(`models.lock.json`), or the pinned Q8_0 GGUF published by ggml-org, not
+Qwen
+(`ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF` revision `a02f48bb`, file
+`qwen3-reranker-0.6b-q8_0.gguf`) with the same tokenizer files. The probe claims a directory whose `config.json` names
+`Qwen3ForCausalLM`, that holds `model.safetensors` or the GGUF (holding both
+is an ambiguous-weights error), and whose
 `chat_template.jinja` (or README, or directory name) marks it as the reranker;
 a plain Qwen3 language model is not claimed. Resolve then refuses any shape
 other than 28 layers, hidden 1,024, 16 query and 8 KV heads of 128,

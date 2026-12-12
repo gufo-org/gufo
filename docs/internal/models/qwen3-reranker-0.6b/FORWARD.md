@@ -48,7 +48,7 @@ embedding matrix (0.6B and 4B; the 8B has its own `lm_head`).
 
 | Stage | Format |
 | --- | --- |
-| Weights | Exact BF16 from the pinned safetensors, uploaded byte for byte; q/k/v and gate/up are stacked, not converted |
+| Weights | Exact BF16 from the pinned safetensors, uploaded byte for byte; q/k/v and gate/up are stacked, not converted. The served Q8_0 GGUF keeps block_q8_0 rows packed in device memory (`(cols/32)*34` bytes per row) and decodes one 34-byte block per thread per K stage into the same bf16 staging tile, then runs the unchanged WMMA pipeline; its F32 norms are converted to BF16 once at load |
 | Residual stream | fp32 |
 | RMSNorm (input, post-attention, qk-norm, final) | fp32; the output is rounded to bf16 only where it feeds a GEMM |
 | GEMM inputs (normed hidden, attention context, SiLU product) | bf16, round to nearest even |

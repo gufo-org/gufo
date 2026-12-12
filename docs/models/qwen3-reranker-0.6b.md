@@ -6,13 +6,38 @@ Gufo serves it through `gufo serve rerank`.
 
 ## Files
 
+Only two checkpoints are supported, and you pick one by model id. The
+default is the official BF16 safetensors checkpoint
+(`Qwen/Qwen3-Reranker-0.6B`); the weights are used as shipped, none rounded
+or converted:
+
 ```sh
 gufo model install qwen3-reranker-0.6b
 ```
 
-Only the official BF16 safetensors checkpoint (`Qwen/Qwen3-Reranker-0.6B`) is
-supported, not GGUF or quantized files. The weights are used as shipped; none
-is rounded or converted.
+The opt-in quantized path is the pinned Q8_0 GGUF, published by ggml-org,
+not Qwen (`ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF`, revision `a02f48bb`,
+file `qwen3-reranker-0.6b-q8_0.gguf`). Its install set holds only the GGUF
+file and no `model.safetensors`, so the loader can only take the GGUF; the
+tokenizer comes from the GGUF metadata, proven identical to the published
+`tokenizer.json` on the committed fixtures:
+
+```sh
+gufo model install qwen3-reranker-0.6b-q8_0
+gufo serve rerank --model qwen3-reranker-0.6b-q8_0 \
+  --served-model-name qwen3-reranker-0.6b
+```
+
+`--served-model-name` keeps the public model ID at `qwen3-reranker-0.6b`:
+precision is not part of the serving contract, so downstream clients need
+no change. The engine serves `model.safetensors` as BF16, the single GGUF as
+Q8_0; both together fail naming both files, and the load log reports format,
+path and device bytes. The Q8 weights stay packed in device memory and are
+decoded in-kernel, block by block, into the GEMM staging tile; nothing is
+expanded to BF16. RMSNorm weights are converted from the GGUF's F32 to BF16
+once at load. Q8 scores are close to, but not at, BF16 parity: see the
+[quality report](../internal/models/qwen3-reranker-0.6b/QUALITY.md#q8-quantized-weights)
+for the measured gate.
 
 ## Run
 

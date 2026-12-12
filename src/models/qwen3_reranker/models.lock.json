@@ -61,6 +61,25 @@
           }
         ]
       }
+    },
+    "qwen3-reranker-0.6b-q8_0": {
+      "weights": {
+        "source": {
+          "hf": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+          "revision": "a02f48bb4f057028298c21fa033da2b30d7742d5"
+        },
+        "include": [
+          "qwen3-reranker-0.6b-q8_0.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "qwen3-reranker-0.6b-q8_0.gguf",
+            "size": 639153184,
+            "sha256": "22c9979ce4fbcdc5acdc310c6641c32797eff1aa980b8f7a2db8a8ea23429a48"
+          }
+        ]
+      }
     }
   }
 }

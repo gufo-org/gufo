@@ -15,6 +15,16 @@
         "tokenizer.json",
         "chat_template.jinja"
       ]
+    },
+    "reranker-q8": {
+      "repo": "ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF",
+      "revision": "a02f48bb4f057028298c21fa033da2b30d7742d5",
+      "patterns": [
+        "*.gguf"
+      ],
+      "required": [
+        "qwen3-reranker-0.6b-q8_0.gguf"
+      ]
     }
   },
   "models": {
@@ -22,6 +32,23 @@
       "title": "Qwen3-Reranker-0.6B",
       "category": "rerank",
       "asset": "reranker",
+      "service": "rerank",
+      "ctest": {
+        "labels": [
+          "qwen3-reranker-gpu"
+        ],
+        "rules": [
+          "rerank"
+        ],
+        "environment": {
+          "GUFO_QWEN3_RERANKER_MODEL": "asset"
+        }
+      }
+    },
+    "qwen3-reranker-0.6b-q8_0": {
+      "title": "Qwen3-Reranker-0.6B-Q8_0",
+      "category": "rerank",
+      "asset": "reranker-q8",
       "service": "rerank",
       "ctest": {
         "labels": [
@@ -46,7 +73,8 @@
         "tests/functional/rerank_service.py"
       ],
       "owners": [
-        "qwen3-reranker-0.6b"
+        "qwen3-reranker-0.6b",
+        "qwen3-reranker-0.6b-q8_0"
       ]
     }
   ]

@@ -82,6 +82,64 @@ Every row passes every tolerance. For scale, llama.cpp with Q8_0 weights
 reorder, up to 0.49 apart in fp32. Its NFD document has 717 tokens against the
 reference's 705.
 
+## Q8-quantized weights
+
+The served Q8_0 GGUF, published by ggml-org and not by Qwen
+(`ggml-org/Qwen3-Reranker-0.6B-Q8_0-GGUF` revision
+`a02f48bb`, `qwen3-reranker-0.6b-q8_0.gguf`, 639,153,184 bytes, sha256
+`22c9979c...a48` in `models.lock.json`) does not claim BF16 parity and is
+not held to the tolerances above. Measured on CPU with torch `2.15.0+cpu`
+and transformers `5.27.1`: the Q8 run dequantizes the GGUF file bytes
+(block_q8_0: fp32(d) * qs, the same formula the device GEMM implements) and
+the BF16 run casts the official checkpoint, both in fp32, over the same 330
+golden token-id inputs (every `g40` pair plus the ten `g120` `q00` pairs).
+The harness reproduces the committed fp32 margins to 1e-5, so the deltas
+below are the quantization effect alone. Compared on the margin
+`l_yes - l_no`, Q8 against the BF16 run of the same inputs:
+
+| Set | Pairs | Mean | p99 | Max | Top-1 | Top-5 | Order flips (> 0.15) |
+| --- | ---: | ---: | ---: | ---: | --- | --- | ---: |
+| `g40` `t00` | 40 | 0.152 | 0.457 | 0.548 | agrees | 4/5 \* | 0/759 |
+| `g40` `t01` | 40 | 0.123 | 0.361 | 0.398 | agrees | 5/5 | 0/756 |
+| `g40` `t02` | 40 | 0.084 | 0.270 | 0.299 | agrees | 5/5 | 2/747 |
+| `g40` `t03` | 40 | 0.084 | 0.329 | 0.394 | agrees | 5/5 | 0/765 |
+| `g40` `t04` | 40 | 0.086 | 0.301 | 0.365 | agrees | 5/5 | 1/754 |
+| `g40` `t05` | 40 | 0.114 | 0.305 | 0.309 | agrees | 5/5 | 2/761 |
+| `g40` `t06` | 40 | 0.076 | 0.187 | 0.194 | agrees | 5/5 | 0/747 |
+| `g40` `t07` | 40 | 0.083 | 0.194 | 0.203 | agrees | 5/5 | 0/761 |
+| `g120` `q00` | 10 | 0.210 | 0.376 | 0.377 | agrees | 5/5 | 0/42 |
+| all | 330 | 0.104 | 0.373 | 0.548 | 9/9 | 8/9 exact | 5/6,092 |
+
+\* `t00` rank 5 is a three-way near-tie in the BF16 run (`d26` 1.703,
+`d31` 1.742, `d02` 1.739, within 0.04); Q8 keeps the three in the same band
+and permutes them, which the 0.15 cutoff rule below excuses, like the BF16
+gate does. No margin changes sign (0/330 flips); the served
+`relevance_score` (sigmoid) moves by 0.003 on average and 0.092 at most. The
+5 order flips are all deep in the irrelevant tail (both documents sigmoid at
+or below 0.008, BF16 gaps 0.17 to 0.23); no top-5 set changes because of
+them.
+
+The derived gate for the quantized path, Q8 against BF16 on the same
+inputs, with about twice the worst value observed above as headroom:
+every pair within 1.0 of margin, the same top-1 on every query (unless the
+BF16 top-2 gap is below 0.15), and the same top-5 sets except documents
+within 0.15 of the cutoff. Pairwise order in the far tail is not gated: the
+5 flips above are the measured behavior, not parity. The BF16 gate stays
+exactly as above; a Q8 run must never be reported against it.
+
+Weight residency (loader-accounted device bytes, no pitch padding on the Q8
+side): BF16 1,235,593,216 bytes (1.1507 GiB) against Q8 633,073,984 bytes
+(0.5896 GiB), saving 602,519,232 bytes (48.8%). The Q8 device bytes are the
+GGUF tensor bytes plus the F32-to-BF16 norms; nothing is expanded to BF16.
+The numbers above are CPU measurements of the quantization effect; on-device
+Q8 serving and the byte counts on a device were not measured here (no
+`gfx1151` device on the measuring host).
+
+There is no converter and no alternate packed container: the engine consumes
+the pinned GGUF's tensor bytes as published. A self-made packing would be a
+second mechanism for the same job and a second place to get the fp16 scale
+decode wrong.
+
 ## Tokenizer
 
 `qwen3_reranker_prompt_test --model DIR` checks the IDs of all 447 golden

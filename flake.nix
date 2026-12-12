@@ -328,7 +328,11 @@
               ] ++ builtins.concatMap (parent: map (name: "${parent}/${name}/Cargo.toml") (builtins.filter
                 (name: builtins.pathExists (./. + "/${parent}/${name}/Cargo.toml"))
                 (builtins.attrNames (builtins.readDir (./. + "/${parent}")))))
-                [ "src/protocol" "src/formats" "src/platform" "src/runtime" "src/serving" "src/ext" "src/tooling" ];
+                [ "src/protocol" "src/formats" "src/platform" "src/runtime" "src/serving" "src/ext" "src/tooling" ]
+              ++ builtins.concatMap (name: map (file: "src/models/${name}/${file}") (builtins.filter
+                (file: builtins.pathExists (./. + "/src/models/${name}/${file}"))
+                [ "extension.json" "models.lock.json" ]))
+                (builtins.attrNames (builtins.readDir (./. + "/src/models")));
             };
           } (cargoSetup + rustCacheSetup + ''
             export HOME=$TMPDIR

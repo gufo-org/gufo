@@ -24,8 +24,9 @@ struct BuiltPrompt {
 
 class PromptBuilder {
 public:
-  // Loads <model_dir>/tokenizer.json (NFC normalizer, Qwen pre-tokenizer,
-  // byte-level BPE).
+  // Loads the tokenizer for <model_dir>: <model_dir>/tokenizer.json when
+  // present (BF16 checkpoint), otherwise the single .gguf file in
+  // <model_dir> (quantized install set, tokenizer from GGUF metadata).
   static std::unique_ptr<PromptBuilder> Load(const std::string& model_dir,
                                              std::size_t vocab,
                                              std::string* err);
