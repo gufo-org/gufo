@@ -245,6 +245,13 @@ public:
   void FailNextRestore() { options_.fail_restore_once = true; }
   std::size_t prefill_calls() const { return prefill_calls_.load(); }
   std::size_t select_calls() const { return select_calls_.load(); }
+  /// The greedy token after `tokens`, without counting a select.
+  TextRunnerToken GreedyAfter(
+      const std::vector<TextRunnerToken>& tokens) const {
+    const auto logits = Logits(tokens, 0);
+    return static_cast<TextRunnerToken>(std::ranges::max_element(logits) -
+                                        logits.begin());
+  }
   std::size_t cancellation_checks() const { return cancellation_checks_; }
   void CountCancellationCheck() const { ++cancellation_checks_; }
 
@@ -1458,28 +1465,58 @@ int main(int argc, char** argv) {
   }
 
   // Rank 1 chooses right after the forward that left logits, while rank 0
-  // selects, not on the next advance's path.
+  // selects, and checks rank 0's advance against that stored choice; a call
+  // in between outdates it, and the advance then selects on the spot.
   {
     auto runner = std::make_shared<ToyRunner>(ToyOptions{});
+    const ToyRunner oracle(ToyOptions{});
     const auto executor_owner = HandExecutor(runner, 1);
     auto& executor = *executor_owner;
-    const auto respond = [](const TpControlResponse&, std::string*) {
+    std::optional<std::string> verdict;
+    const auto respond = [&](const TpControlResponse& response, std::string*) {
+      if (response.kind == gufo::server::TpControlResponseKind::kSingle)
+        verdict = response.error;
       return true;
     };
     std::string error;
+    std::uint64_t index = 0;
+    const auto run = [&](TpInstruction instruction) {
+      instruction.index = index++;
+      Require(executor.Execute({.sequence = 1,
+                                .kind = TpControlCommandKind::kInstruction,
+                                .instruction = instruction},
+                               respond, &error),
+              error);
+    };
     Require(executor.Execute(
-                {.sequence = 1, .max_tokens = 2, .prompt_tokens = {5, 9}},
+                {.sequence = 1, .max_tokens = 8, .prompt_tokens = {5, 9}},
                 respond, &error),
             error);
-    Require(executor.Execute({.sequence = 1,
-                              .kind = TpControlCommandKind::kInstruction,
-                              .instruction = {.op = TpInstructionOp::kPrefill,
-                                              .count = 2,
-                                              .prompt_size = 2}},
-                             respond, &error),
-            error);
+    std::vector<TextRunnerToken> tokens{5, 9};
+    run({.op = TpInstructionOp::kPrefill, .count = 2, .prompt_size = 2});
     Require(runner->select_calls() == 1,
             "rank 1 chooses once the prefill left logits");
+    const auto advance = [&](TextRunnerToken token) {
+      run({.op = TpInstructionOp::kAdvance, .token = token});
+      tokens.push_back(token);
+    };
+    advance(oracle.GreedyAfter(tokens));
+    Require(runner->select_calls() == 2,
+            "the advance is checked against the stored choice, and the next "
+            "choice follows it");
+    run({.op = TpInstructionOp::kCancelPrepare});
+    advance(oracle.GreedyAfter(tokens));
+    Require(runner->select_calls() == 4,
+            "a call in between outdates the choice: the advance selects again");
+    const auto wrong = oracle.GreedyAfter(tokens) % (kVocab - 1) + 1;
+    advance(static_cast<TextRunnerToken>(wrong));
+    Require(runner->select_calls() == 5,
+            "a mismatch is caught through the stored choice");
+    run({.op = TpInstructionOp::kEnd, .count = 5});
+    Require(verdict.has_value() &&
+                verdict->find("selected token") != std::string::npos,
+            "the stored choice catches rank 0's different token: " +
+                verdict.value_or("none"));
   }
 
   // A failed call on a lost device breaks the pair: every later call would
