@@ -1,0 +1,99 @@
+#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
+#define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
+
+#include <cstdint>
+#include <string>
+
+#include "src/platform/os/rdma.hpp"
+
+namespace gufo::models::qwen4exp::distributed {
+
+// The order and identity rules of the TP=2 RDMA exchange, without the
+// device: what each exchange's message carries and how the completions of
+// one queue pair advance a sequence of exchanges. The communicator feeds it
+// the completions it polls; tests feed it completions directly.
+//
+// Exchange k sends this rank's partial and waits for the peer's partial of
+// the same exchange. The peer may run one exchange ahead, so its message for
+// exchange k + 1 can arrive while this rank still waits for k: that message
+// is held, and checked once k + 1 is current. Sends complete in order and may
+// lag an exchange behind; exchange k is done once the peer's message for k
+// has arrived and this rank's sends before k have completed.
+
+/// The immediate of an exchange in device windows: both ranks derive it from
+/// the bound scope and the exchange ordinal, so a message sent for another
+/// request or position fails the identity check. The top bit is clear.
+[[nodiscard]] std::uint32_t WindowImmediate(
+    std::uint64_t scope_id, std::uint64_t operation_id) noexcept;
+/// The immediate of an exchange written into host windows, whose header
+/// carries the full identity: the low bits of the ordinal, top bit clear.
+[[nodiscard]] std::uint32_t HostImmediate(std::uint64_t operation_id) noexcept;
+/// A zero-length send with this immediate tells the peer this rank failed
+/// and will not finish the sequence. No exchange immediate has the top bit.
+inline constexpr std::uint32_t kAbortImmediate = 0xA807'0000U;
+
+/// Work request ids: this rank's sends and its posted receives.
+inline constexpr std::uint64_t kSendTag = 1ULL << 63;
+inline constexpr std::uint64_t kReceiveTag = 1ULL << 62;
+/// A receive posted for a host-window exchange or an abort: it has no buffer.
+inline constexpr std::uint64_t kGenericReceive = kReceiveTag | (1ULL << 61);
+
+/// How the peer's partials arrive.
+enum class Placement : std::uint8_t {
+  /// Written with immediate data into this rank's mapped host windows; each
+  /// consumes one generic receive, which the caller posts again.
+  kHostWrite,
+  /// Sent with immediate data into this rank's device window of the same
+  /// exchange, one posted receive per window.
+  kWindowSend,
+};
+
+/// What the peer's message for the current exchange must carry: its
+/// immediate, and with device windows its padded length.
+struct ExpectedMessage {
+  std::uint32_t immediate{0};
+  std::uint32_t length{0};
+};
+
+class ExchangeSequence {
+public:
+  explicit ExchangeSequence(Placement placement) : placement_(placement) {}
+
+  /// Starts waiting for exchange `operation`: takes a held message of it,
+  /// failing when it does not carry `expected`.
+  [[nodiscard]] bool Begin(std::uint64_t operation,
+                           const ExpectedMessage& expected, std::string* error);
+  /// Applies one completion of the queue pair to the current exchange.
+  /// `repost` is set when it consumed a generic receive, which the caller
+  /// posts again. False with `error` for a message out of order, of the
+  /// wrong identity or size, or the peer's abort.
+  [[nodiscard]] bool Take(const platform::rdma::Completion& completion,
+                          bool* repost, std::string* error);
+  /// The current exchange may finish.
+  [[nodiscard]] bool done() const noexcept {
+    return received_ && sends_done_ >= operation_;
+  }
+  /// Sends whose completion has been seen, in order.
+  [[nodiscard]] std::uint64_t sends_done() const noexcept {
+    return sends_done_;
+  }
+
+private:
+  [[nodiscard]] bool Accept(std::uint32_t immediate, std::uint32_t length,
+                            std::string* error) const;
+
+  Placement placement_;
+  std::uint64_t operation_{0};
+  ExpectedMessage expected_{};
+  bool received_{false};
+  std::uint64_t sends_done_{0};
+  // The peer's message for the next exchange, seen while this rank still
+  // waited for its own message of the current one.
+  bool early_{false};
+  std::uint32_t early_immediate_{0};
+  std::uint32_t early_length_{0};
+};
+
+}  // namespace gufo::models::qwen4exp::distributed
+
+#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
