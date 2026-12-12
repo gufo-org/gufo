@@ -57,6 +57,87 @@ struct Uploaded {
   DeviceLayer mtp;
 };
 
+/// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks) in C12Weights'
+/// layout at `out`. A block whose exponents span more than 16 values is kept
+/// as its F16 values (`half`, HalfProjection's narrowing) in `side`; returns
+/// false when more than `side_capacity` blocks need that.
+bool EncodeC12(const std::uint16_t* bf, const _Float16* half, std::size_t rows,
+               std::size_t cols, std::uint8_t* out, std::vector<_Float16>* side,
+               std::size_t side_capacity) {
+  const std::size_t row_bytes = cols / 32 * kC12BlockBytes;
+  const std::size_t workers =
+      std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 32);
+  const std::size_t chunk = (rows + workers - 1) / workers;
+  struct Local {
+    std::vector<_Float16> side;
+    std::vector<std::size_t> positions;  // escape index bytes in `out`
+  };
+  std::vector<Local> local((rows + chunk - 1) /
+                           std::max<std::size_t>(chunk, 1));
+  const auto encode = [&](std::size_t w) {
+    Local& l = local[w];
+    const std::size_t last = std::min(rows, (w + 1) * chunk);
+    for (std::size_t r = w * chunk; r < last; ++r) {
+      std::uint8_t* row = out + r * row_bytes;
+      for (std::size_t b0 = 0; b0 < cols; b0 += 32) {
+        const std::size_t k0 = b0 / kC12ChunkK * kC12ChunkK;
+        const std::size_t in = b0 - k0;  // within the chunk
+        std::uint8_t* c = row + k0 / 32 * kC12BlockBytes;
+        const std::uint16_t* src = bf + r * cols + b0;
+        int emax = 0;
+        int emin = 255;
+        for (int j = 0; j < 32; ++j) {
+          const int e = (src[j] >> 7) & 0xff;
+          emax = std::max(emax, e);
+          emin = std::min(emin, e);
+        }
+        const int h = emax - 15;
+        if (h >= 1 && emin >= h) {
+          for (int j = 0; j < 32; ++j) {
+            c[in + j] = static_cast<std::uint8_t>(((src[j] >> 8) & 0x80) |
+                                                  (src[j] & 0x7f));
+            const int code = ((src[j] >> 7) & 0xff) - h;
+            c[kC12ChunkK + (in + j) / 2] |=
+                static_cast<std::uint8_t>(code << (4 * (j & 1)));
+          }
+          c[kC12ChunkK * 3 / 2 + in / 32] = static_cast<std::uint8_t>(h);
+        } else {
+          const auto index = static_cast<std::uint32_t>(l.side.size() / 32);
+          l.side.insert(l.side.end(), half + r * cols + b0,
+                        half + r * cols + b0 + 32);
+          std::memcpy(c + in, &index, sizeof(index));
+          l.positions.push_back(static_cast<std::size_t>(c + in - out));
+          c[kC12ChunkK * 3 / 2 + in / 32] = 0;
+        }
+      }
+    }
+  };
+  std::vector<std::thread> threads;
+  for (std::size_t w = 1; w < local.size(); ++w) {
+    threads.emplace_back(encode, w);
+  }
+  if (!local.empty()) {
+    encode(0);
+  }
+  for (auto& thread : threads) {
+    thread.join();
+  }
+  for (const Local& l : local) {
+    const auto base = static_cast<std::uint32_t>(side->size() / 32);
+    if (side->size() / 32 + l.side.size() / 32 > side_capacity) {
+      return false;
+    }
+    for (const std::size_t pos : l.positions) {
+      std::uint32_t index;
+      std::memcpy(&index, out + pos, sizeof(index));
+      index += base;
+      std::memcpy(out + pos, &index, sizeof(index));
+    }
+    side->insert(side->end(), l.side.begin(), l.side.end());
+  }
+  return true;
+}
+
 /// Walks the model's tensors in upload order. With `weights` null the walk
 /// only measures: it sums the bytes every allocation would request and does
 /// no device work, so the weight placement can be decided from the tensors.
@@ -478,12 +559,31 @@ struct Uploader {
       FailAllocation((*parts.begin())->name, size + kTailMargin);
       return d;
     }
+    // The 12.25-bit decode copy (DeviceTensor::c12): rows, then room for
+    // escaped blocks (0.2% of Qwen4's; past 1% the tensor goes without).
+    const bool c12 = cols % kC12ChunkK == 0;
+    const std::size_t c12_bytes = rows * cols / 32 * kC12BlockBytes;
+    const std::size_t c12_side_blocks = rows * cols / 32 / 100 + 16;
+    const std::size_t c12_total =
+        c12_bytes + c12_side_blocks * 32 * sizeof(_Float16);
+    void* c12_ptr = nullptr;
+    if (c12 && Allocate(&c12_ptr, c12_total) != hipSuccess) {
+      FailAllocation((*parts.begin())->name, c12_total);
+      return d;
+    }
     if (Measuring()) {
       return d;
     }
     allocations.push_back(ptr);
     bytes += size + kTailMargin;
+    if (c12) {
+      allocations.push_back(c12_ptr);
+      bytes += c12_total;
+    }
     std::vector<_Float16> host(rows * cols);
+    std::vector<std::uint8_t> c12_host(c12 ? c12_bytes : 0);
+    std::vector<_Float16> c12_side;
+    bool c12_ok = c12;
     std::size_t offset = 0;
     for (const TensorRef* t : parts) {
       const auto* src = static_cast<const std::uint16_t*>(t->data);
@@ -513,6 +613,11 @@ struct Uploader {
       for (auto& thread : threads) {
         thread.join();
       }
+      if (c12_ok && overflow == 0) {
+        c12_ok = EncodeC12(src, dst, t->rows, cols,
+                           c12_host.data() + offset / 32 * kC12BlockBytes,
+                           &c12_side, c12_side_blocks);
+      }
       ReleaseTensorPages(*t);
       if (overflow != 0) {
         Fail(std::string(t->name) + ": " + std::to_string(overflow.load()) +
@@ -533,6 +638,20 @@ struct Uploader {
     d.cols = static_cast<std::uint32_t>(cols);
     d.rows = static_cast<std::uint32_t>(rows);
     d.f16_projection = true;
+    if (c12_ok) {
+      auto* side_ptr = static_cast<std::uint8_t*>(c12_ptr) + c12_bytes;
+      if (hipMemcpy(c12_ptr, c12_host.data(), c12_bytes,
+                    hipMemcpyHostToDevice) != hipSuccess ||
+          (!c12_side.empty() &&
+           hipMemcpy(side_ptr, c12_side.data(),
+                     c12_side.size() * sizeof(_Float16),
+                     hipMemcpyHostToDevice) != hipSuccess)) {
+        Fail("upload failed for " + std::string((*parts.begin())->name));
+        return d;
+      }
+      d.c12 = c12_ptr;
+      d.c12_side = side_ptr;
+    }
     max_half_cols = std::max<std::size_t>(max_half_cols, d.cols);
     return d;
   }

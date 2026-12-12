@@ -48,11 +48,17 @@ bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
   }
   // Swiglu is in place over its first operand. A decode row of F16
   // projections takes both in one launch.
+  const bool small_pair = !MatrixRows(n_tokens) && gate.f16_projection &&
+                          up.f16_projection && gate.cols == up.cols;
   const bool paired =
-      !MatrixRows(n_tokens) && gate.f16_projection && up.f16_projection &&
-      gate.cols == up.cols &&
-      SmallGemmPair(gate.data, up.data, WeightType::kF16, x, out, s_.shexp_gate,
-                    n_tokens, gate.rows, up.rows, gate.cols, stream_);
+      small_pair &&
+      ((gate.c12 != nullptr && up.c12 != nullptr &&
+        SmallGemmC12Pair({gate.c12, gate.c12_side}, {up.c12, up.c12_side}, x,
+                         out, s_.shexp_gate, n_tokens, gate.rows, up.rows,
+                         gate.cols, stream_)) ||
+       SmallGemmPair(gate.data, up.data, WeightType::kF16, x, out,
+                     s_.shexp_gate, n_tokens, gate.rows, up.rows, gate.cols,
+                     stream_));
   if (!paired && (!Dense(gate, x, out, n_tokens, error_msg) ||
                   !Dense(up, x, s_.shexp_gate, n_tokens, error_msg))) {
     return false;
@@ -238,6 +244,9 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
     return true;
   }
   if (!MatrixRows(n_tokens)) {
+    if (w.c12 != nullptr && SmallGemmC12({w.c12, w.c12_side}, x, out, n_tokens,
+                                         w.rows, w.cols, stream_))
+      return true;
     SmallGemm(w.data, SmallType(w.type), x, out, n_tokens, w.rows, w.cols,
               stream_);
     return true;
@@ -658,9 +667,15 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
           c.rms_eps,
           1.0F / static_cast<float>(c.hc_count)};
       if (mix_next_ != nullptr && !mix_next_->empty()) {
-        mix.next = mix_next_->data;
+        // The rows the next projection reads (its 12.25-bit copy up to four).
+        const bool c12 = mix_next_->c12 != nullptr && p.n <= 4;
+        mix.next = c12 ? mix_next_->c12 : mix_next_->data;
         mix.next_bytes =
-            std::min(kMixNextBytes, WeightBytes(*mix_next_)) / 16 * 16;
+            std::min(kMixNextBytes, c12 ? std::size_t{mix_next_->rows} *
+                                              mix_next_->cols / 32 *
+                                              kC12BlockBytes
+                                        : WeightBytes(*mix_next_)) /
+            16 * 16;
       }
       if (p.moe) {
         mix.moe_out = s_.down_e;
@@ -1796,11 +1811,15 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   for (auto [w, bytes] : {std::pair{a, a_bytes}, std::pair{b, b_bytes}}) {
     if (w == nullptr || w->empty() || bytes == 0)
       continue;
-    const std::size_t total = WeightBytes(*w);
+    // One to four rows read a projection's 12.25-bit copy (SmallGemmC12).
+    const bool c12 = w->c12 != nullptr && n_tokens <= 4;
+    const std::size_t total =
+        c12 ? std::size_t{w->rows} * w->cols / 32 * kC12BlockBytes
+            : WeightBytes(*w);
     bytes = std::min(bytes, total) / 16 * 16;
     if (bytes == 0)
       continue;
-    ranges.data[ranges.count] = w->data;
+    ranges.data[ranges.count] = c12 ? w->c12 : w->data;
     ranges.bytes[ranges.count++] = bytes;
   }
   if (ranges.count == 0)

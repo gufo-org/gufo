@@ -428,6 +428,33 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
                         const std::int32_t* rows_out, __half* out,
                         std::size_t m, std::size_t k, hipStream_t stream);
 
+/// A BF16 projection whose K is whole 2048-wide chunks, in 12.25 bits per
+/// weight (DeviceTensor::c12): per row, per 2048-weight chunk, 2048 bytes of
+/// sign and seven mantissa bits, 1024 bytes of 4-bit exponent codes (element
+/// 2i in the low nibble) and 64 block bytes. Element j of 32-wide block b has
+/// BF16 exponent h_b + code_j, with h_b the block byte. A block byte of 0
+/// marks a block stored as F16 at `side` (32 F16 per block) instead, its index
+/// in the block's first four sign/mantissa bytes. Decoding rounds each BF16
+/// value to F16 as HalfProjection does, so products match its F16 rows.
+struct C12Weights {
+  const void* rows{nullptr};
+  const void* side{nullptr};
+};
+inline constexpr std::size_t kC12BlockBytes = 49;  // per 32 weights
+inline constexpr std::uint32_t kC12ChunkK = 2048;
+
+/// SmallGemm of an F16 projection's 12.25-bit copy, one to four token rows:
+/// the same outputs at fewer bytes read. Returns false (launching nothing)
+/// for other widths and shapes.
+bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
+                  std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
+                  hipStream_t stream);
+/// SmallGemmPair of two such copies (any width SmallGemmC12 takes).
+bool SmallGemmC12Pair(const C12Weights& a, const C12Weights& b, const float* x,
+                      float* out_a, float* out_b, std::uint32_t n_tokens,
+                      std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k,
+                      hipStream_t stream);
+
 /// F32/BF16/F16 projection in groups of up to eight token rows. Each token
 /// keeps the same accumulation order at every batch width.
 void SmallGemm(const void* w, WeightType type, const float* x, float* out,

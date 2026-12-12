@@ -158,6 +158,192 @@ __launch_bounds__(kCoopThreads) __global__
   }
 }
 
+// Compressed BF16 projections (DeviceTensor::c12; layout in kernels.hpp).
+// 128 threads decode one row's 2048-weight chunk to the F16 values
+// HalfProjection uploads (the BF16 value rounded to nearest-even), 16 weights
+// each, into a 4 KB LDS row; wave (row, token) then multiplies it in
+// SmallGemmCoopF16Row's FMA order, so each output equals the F16 path's.
+constexpr unsigned kC12Threads = 128;
+constexpr unsigned kC12Rows = 2;
+
+/// Two weights of a block: mantissa bytes p and p + 1 of `mword` (sign and
+/// seven mantissa bits each) and nibble byte q of `nword` (their exponent
+/// codes); `hh` holds the block's exponent base in both BF16 lanes.
+__device__ __forceinline__ std::uint32_t C12Pair(std::uint32_t mword,
+                                                 std::uint32_t nword,
+                                                 std::uint32_t hh, unsigned p,
+                                                 unsigned q) {
+  const std::uint32_t sm =
+      __builtin_amdgcn_perm(0u, mword,
+                            ((p + 1) << 24) | ((p + 1) << 16) | (p << 8) | p) &
+      0x807f807fu;
+  const std::uint32_t nb =
+      __builtin_amdgcn_perm(0u, nword, 0x0c000c00u | (q << 16) | q) &
+      0x00f0000fu;
+  const std::uint32_t bf =
+      sm + (((nb & 0xffffu) << 7) | ((nb >> 16) << 19)) + hh;
+  const std::uint32_t lo = __builtin_bit_cast(
+      std::uint16_t, __float2half_rn(__builtin_bit_cast(float, bf << 16)));
+  const std::uint32_t hi = __builtin_bit_cast(
+      std::uint16_t,
+      __float2half_rn(__builtin_bit_cast(float, bf & 0xffff0000u)));
+  return lo | (hi << 16);
+}
+
+__device__ __forceinline__ uint4 C12Decode8(std::uint32_t m0, std::uint32_t m1,
+                                            std::uint32_t n, std::uint32_t h) {
+  const std::uint32_t hh = (h << 7) | (h << 23);
+  return make_uint4(C12Pair(m0, n, hh, 0, 0), C12Pair(m0, n, hh, 2, 1),
+                    C12Pair(m1, n, hh, 0, 2), C12Pair(m1, n, hh, 2, 3));
+}
+
+/// Rows [0, m_a) of `a` then [0, m_b) of `b` (b may be empty), kC12Rows
+/// rows per block.
+template<unsigned tokens>
+__launch_bounds__(kC12Threads* kC12Rows) __global__
+    void SmallGemmC12Kernel(const std::uint8_t* __restrict__ a,
+                            const uint4* __restrict__ side_a,
+                            const std::uint8_t* __restrict__ b,
+                            const uint4* __restrict__ side_b,
+                            const float* __restrict__ x,
+                            float* __restrict__ out_a,
+                            float* __restrict__ out_b, std::uint32_t m_a,
+                            std::uint32_t m_b, std::uint32_t k) {
+  static_assert(tokens <= kC12Threads / 32);
+#if defined(__HIP_DEVICE_COMPILE__)
+  if (warpSize != 32) {
+    __builtin_trap();
+  }
+#endif
+  __shared__ uint4 w_lds[kC12Rows][kCoopChunkK / 8];
+  constexpr unsigned kSteps = kCoopChunkK / 128;
+  constexpr unsigned kBurst = 8;
+  const std::uint32_t tid = threadIdx.x;
+  const std::uint32_t lane = tid & 31u;
+  const std::uint32_t wave = tid >> 5;
+  const std::uint32_t m = m_a + m_b;
+  const std::uint32_t row0 = blockIdx.x * kC12Rows;
+  // Decoder: half `dr` of the block, 16 weights per thread.
+  const std::uint32_t dr = tid / kC12Threads;
+  const std::uint32_t u = tid % kC12Threads;
+  const std::uint32_t drow = row0 + dr;
+  const std::size_t rowbytes = std::size_t{k} / 32 * kC12BlockBytes;
+  const std::uint8_t* drb = nullptr;
+  const uint4* dside = nullptr;
+  if (drow < m_a) {
+    drb = a + std::size_t{drow} * rowbytes;
+    dside = side_a;
+  } else if (drow < m) {
+    drb = b + std::size_t{drow - m_a} * rowbytes;
+    dside = side_b;
+  }
+  // Multiplier: wave (row, token).
+  const std::uint32_t myr = wave / tokens;
+  const std::uint32_t tok = wave - myr * tokens;
+  const std::uint32_t crow = row0 + myr;
+  const bool active = myr < kC12Rows && crow < m;
+  const auto* xj = reinterpret_cast<const float4*>(x + std::size_t{tok} * k);
+  float acc = 0.0f;
+  for (std::uint32_t k0 = 0; k0 < k; k0 += kCoopChunkK) {
+    if (drb != nullptr) {
+      const std::uint8_t* cb = drb + std::size_t{k0} / 32 * kC12BlockBytes;
+      const uint4 mv = *reinterpret_cast<const uint4*>(cb + 16 * u);
+      const uint2 nv =
+          *reinterpret_cast<const uint2*>(cb + kCoopChunkK + 8 * u);
+      const std::uint32_t h = cb[kCoopChunkK * 3 / 2 + (u >> 1)];
+      uint4 d0;
+      uint4 d1;
+      if (h == 0) [[unlikely]] {
+        // An escaped block: its F16 rows, at the index its codes hold.
+        const std::uint32_t idx =
+            *reinterpret_cast<const std::uint32_t*>(cb + 32 * (u >> 1));
+        d0 = dside[idx * 4 + 2 * (u & 1)];
+        d1 = dside[idx * 4 + 2 * (u & 1) + 1];
+      } else {
+        d0 = C12Decode8(mv.x, mv.y, nv.x, h);
+        d1 = C12Decode8(mv.z, mv.w, nv.y, h);
+      }
+      w_lds[dr][2 * u] = d0;
+      w_lds[dr][2 * u + 1] = d1;
+    }
+    __syncthreads();
+    if (active) {
+      const auto* my_w = reinterpret_cast<const uint2*>(w_lds[myr]);
+      float acc_k = acc;
+#pragma unroll
+      for (unsigned sb = 0; sb < kSteps; sb += kBurst) {
+        float4 xv[kBurst];
+#pragma unroll
+        for (unsigned bb = 0; bb < kBurst; ++bb) {
+          xv[bb] = xj[(k0 >> 2) + (sb + bb) * 32 + lane];
+        }
+#pragma unroll
+        for (unsigned bb = 0; bb < kBurst; ++bb) {
+          const uint2 wr = my_w[(sb + bb) * 32 + lane];
+          const float2 lo = __half22float2(__builtin_bit_cast(__half2, wr.x));
+          const float2 hi = __half22float2(__builtin_bit_cast(__half2, wr.y));
+          acc_k = __builtin_fmaf(lo.x, xv[bb].x, acc_k);
+          acc_k = __builtin_fmaf(lo.y, xv[bb].y, acc_k);
+          acc_k = __builtin_fmaf(hi.x, xv[bb].z, acc_k);
+          acc_k = __builtin_fmaf(hi.y, xv[bb].w, acc_k);
+          acc_k = Materialize(acc_k);
+        }
+      }
+      acc = acc_k;
+    }
+    if (k0 + kCoopChunkK < k) {
+      __syncthreads();
+    }
+  }
+  if (active) {
+    const float total = WaveSum(acc);
+    if (lane == 0) {
+      float* o = crow < m_a ? out_a + crow : out_b + (crow - m_a);
+      o[std::size_t{tok} * (crow < m_a ? m_a : m_b)] = total;
+    }
+  }
+}
+
+template<unsigned tokens>
+void LaunchSmallGemmC12(const C12Weights& a, const C12Weights& b,
+                        const float* x, float* out_a, float* out_b,
+                        std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k,
+                        hipStream_t stream) {
+  hipLaunchKernelGGL(
+      (SmallGemmC12Kernel<tokens>), dim3((m_a + m_b + kC12Rows - 1) / kC12Rows),
+      dim3(kC12Threads * kC12Rows), 0, stream,
+      static_cast<const std::uint8_t*>(a.rows),
+      static_cast<const uint4*>(a.side),
+      static_cast<const std::uint8_t*>(b.rows),
+      static_cast<const uint4*>(b.side), x, out_a, out_b, m_a, m_b, k);
+}
+
+bool SmallGemmC12Launch(const C12Weights& a, const C12Weights& b,
+                        const float* x, float* out_a, float* out_b,
+                        std::uint32_t n_tokens, std::uint32_t m_a,
+                        std::uint32_t m_b, std::uint32_t k,
+                        hipStream_t stream) {
+  if (a.rows == nullptr || (m_b != 0 && b.rows == nullptr) ||
+      k % kCoopChunkK != 0 || reinterpret_cast<std::uintptr_t>(x) % 16 != 0)
+    return false;
+  switch (n_tokens) {
+    case 1:
+      LaunchSmallGemmC12<1>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      return true;
+    case 2:
+      LaunchSmallGemmC12<2>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      return true;
+    case 3:
+      LaunchSmallGemmC12<3>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      return true;
+    case 4:
+      LaunchSmallGemmC12<4>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
+      return true;
+    default:
+      return false;
+  }
+}
+
 inline bool UseCoopF16(const void* w, const float* x, std::uint32_t m,
                        std::uint32_t k) noexcept {
   const bool aligned = (reinterpret_cast<std::uintptr_t>(w) |
@@ -269,6 +455,20 @@ bool SmallGemmPair(const void* a, const void* b, WeightType type,
                      dim3(kSmallGemmRows * 32), 0, stream, a, b, x, out_a,
                      out_b, m_a, m_b, k);
   return true;
+}
+
+bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
+                  std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
+                  hipStream_t stream) {
+  return SmallGemmC12Launch(w, {}, x, out, nullptr, n_tokens, m, 0, k, stream);
+}
+
+bool SmallGemmC12Pair(const C12Weights& a, const C12Weights& b, const float* x,
+                      float* out_a, float* out_b, std::uint32_t n_tokens,
+                      std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k,
+                      hipStream_t stream) {
+  return SmallGemmC12Launch(a, b, x, out_a, out_b, n_tokens, m_a, m_b, k,
+                            stream);
 }
 
 void SmallGemm(const void* w, WeightType type, const float* x, float* out,
