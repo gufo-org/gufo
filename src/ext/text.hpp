@@ -906,6 +906,16 @@ public:
   /// Bind and release the collective scope of one TP2 model call, named by
   /// its channel-wide instruction index, so its exchanges pair only with the
   /// same call on the peer. Runners without collectives need nothing.
+  ///
+  /// A runner wrapped for TP2 (rank 0's calls replayed on a peer) must also
+  /// meet these, since the peer sees only the calls that change model state:
+  /// - Its pass shapes and consumed counts depend only on the call's inputs
+  ///   (prompt, offset, count, prefill prompt end and lookahead, draft plans),
+  ///   never on local free memory, timing or other per-host state.
+  /// - A multi-token step's draft count comes from PlanDecodeStep or
+  ///   PlanDecodeBatch; a step without a plan runs one token at a time.
+  /// - PrepareBatchExecution and Idle, which the peer does not mirror, do not
+  ///   change what any later call computes.
   [[nodiscard]] virtual bool BeginTpOperation(std::uint64_t,
                                               std::string*) const {
     return true;

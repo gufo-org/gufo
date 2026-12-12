@@ -10,7 +10,11 @@ without tensor parallelism need no change.
 - `TextModelRunner::PlanDecodeStep` / `DecodeStepPlanned` and
   `PlanDecodeBatch` / `DecodeBatchPlanned` expose and apply the draft count a
   multi-token step uses, so both ranks run the same cycle width. The defaults
-  plan nothing and decode as `DecodeStep` / `DecodeBatch` do.
+  plan nothing and decode as `DecodeStep` / `DecodeBatch` do; TP2 runs an
+  unplanned step one token at a time. A runner TP2 wraps keeps its pass
+  shapes to the call's inputs, and `PrepareBatchExecution` and `Idle`, which
+  the peer does not mirror, from changing later results (see
+  `BeginTpOperation`).
 - `TextRunnerDecode::drafts` forces one batch member's draft count.
 - `TextModelRunner::BeginTpOperation` / `EndTpOperation` bind one model call's
   collective scope to its channel-wide instruction index. The defaults succeed.
