@@ -170,6 +170,9 @@ struct TpInstruction {
   /// runner may use to shape its passes (zero when unset). It can change
   /// results, so the execution digest covers it.
   std::uint32_t prompt_end{0};
+  /// kPrefill only: rank 0's prefill plan plus one, or zero for none
+  /// (TpTextRunner::PlanPrefill), so rank 1 runs a pass of the same shape.
+  std::uint32_t prefill_plan{0};
 
   bool operator==(const TpInstruction&) const = default;
 };

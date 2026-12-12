@@ -149,6 +149,7 @@ void Describe(const TpControlCommand& from, CommandView* view) {
       .drafts = instruction.drafts,
       .lookahead = instruction.lookahead,
       .prompt_end = instruction.prompt_end,
+      .prefill_plan = instruction.prefill_plan,
       .op = static_cast<std::uint8_t>(instruction.op),
   };
 }
@@ -225,6 +226,7 @@ TpControlCommand Command(const GufoTpCommand& from) {
   to.drafts = instruction.drafts;
   to.lookahead = instruction.lookahead;
   to.prompt_end = instruction.prompt_end;
+  to.prefill_plan = instruction.prefill_plan;
   to.positions.reserve(instruction.position_count);
   for (std::size_t at = 0; at < instruction.position_count; ++at) {
     to.positions.emplace_back(instruction.positions[at].component,

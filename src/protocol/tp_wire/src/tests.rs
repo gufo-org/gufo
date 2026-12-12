@@ -282,6 +282,7 @@ fn instructions() -> Vec<Command<'static>> {
                 prompt_size: 8,
                 lookahead: 2,
                 prompt_end: 10,
+                prefill_plan: 4,
                 index: 1,
                 ..Default::default()
             },
@@ -539,6 +540,19 @@ fn instruction_validation_refuses_each_broken_rule() {
         ),
         (i(1, Instruction { op: op::ADVANCE, lookahead: 1, ..Default::default() }), "lookahead"),
         (i(1, Instruction { op: op::ADVANCE, prompt_end: 1, ..Default::default() }), "lookahead"),
+        (
+            i(
+                1,
+                Instruction {
+                    op: op::DECODE,
+                    count: 2,
+                    drafts: 1,
+                    prefill_plan: 1,
+                    ..Default::default()
+                },
+            ),
+            "prefill plan",
+        ),
         (
             i(
                 0,
@@ -877,10 +891,10 @@ fn command_decoder_refuses_each_malformed_instruction() {
     for len in 0..payload.len() {
         assert!(command::decode(&payload[..len], 0).is_err(), "prefix {len}");
     }
-    // op 12, position count 104, batch size after the position and 4 words.
+    // op 12, position count 104, batch size after the position and 5 words.
     refused_u32(&payload, 0, 12, 21, "instruction is invalid");
     refused_u32(&payload, 0, 104, 4097, "instruction is invalid");
-    refused_u32(&payload, 0, 108 + 12 + 16, 9, "instruction is invalid");
+    refused_u32(&payload, 0, 108 + 12 + 20, 9, "instruction is invalid");
     refused_u32(&payload, 0, 12, u32::from(op::VALIDATE) + 100, "instruction is invalid");
     // A valid layout whose values break the rules is refused by validation.
     refused_u32(&payload, 0, 12, u32::from(op::ADVANCE), "component positions");

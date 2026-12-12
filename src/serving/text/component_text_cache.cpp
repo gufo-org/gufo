@@ -22,6 +22,7 @@
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/cache/disk_catalog.hpp"
+#include "src/runtime/cache/disk_observers.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -1032,6 +1033,13 @@ struct ComponentTextCache::Impl {
                                   resources->restore_stream);
       disk_capacity = options->capacity_bytes;
       disk_step = options->min_checkpoint_step_tokens;
+      // The adapter's disk-tier observers, when it has any.
+      cache::DiskObservers disk_observers;
+      if (const auto* observed = dynamic_cast<const cache::DiskObserved*>(
+              resources->adapter.get()))
+        disk_observers = observed->DiskTierObservers();
+      if (disk_observers.removed)
+        disk->SetRemovalObserver(disk_observers.removed);
       disk->ReclaimOrphans();
       if (disk->Stats().managed_bytes > disk_capacity) {
         // A lowered --cache-disk-bytes keeps its meaning: reclaim orphans and
@@ -1055,6 +1063,8 @@ struct ComponentTextCache::Impl {
               "cache",
               "schema=component-cache-v1 event=disk_over_budget" + fields);
       }
+      if (disk_observers.opened)
+        disk_observers.opened(*disk);
       queue = std::make_unique<cache::PersistenceQueue>(
           ledger, *streaming, kPersistenceDepth, ram,
           // The writer does not yield to a slot that is busy only because
@@ -1075,7 +1085,21 @@ struct ComponentTextCache::Impl {
               return entry->busy && !entry->write_waiting;
             });
           },
-          [this](cache::CheckpointId id, bool success) {
+          [this, published = std::move(disk_observers.published)](
+              cache::CheckpointId id, bool success) {
+            // The job still holds its sources here.
+            if (success && published) {
+              try {
+                published(*disk, id);
+              } catch (const std::exception& exception) {
+                Logger::Warn("cache",
+                             std::string("event=disk_published_observer_failed "
+                                         "reason=") +
+                                 exception.what());
+              } catch (...) {
+                Logger::Warn("cache", "event=disk_published_observer_failed");
+              }
+            }
             // The job releases its staged backing as it completes; waiting
             // captures also poll, so this only shortens their wait.
             staging_released.notify_all();

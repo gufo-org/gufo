@@ -38,6 +38,7 @@ include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
 include/gufo/ext/experimental/text_lora.hpp
+include/gufo/ext/experimental/text_tp.hpp
 include/gufo/ext/experimental/weight_upload.hpp
 include/gufo/ext/families/qwen/control_tokens/control_tokens.hpp
 include/gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp
@@ -117,6 +118,7 @@ src/ext/object_generation.hpp
 src/ext/rerank.hpp
 src/ext/text.hpp
 src/ext/text_contracts.hpp
+src/ext/text_tp.hpp
 src/ext/tts.hpp
 src/ext/video.hpp
 src/families/qwen/control_tokens/control_tokens.hpp
