@@ -496,6 +496,11 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
     throw std::invalid_argument(
         "TP executor needs a runner, a state and a bulk connection");
   }
+  // A runner without TP2 hooks has the defaults: no prompt context transfers,
+  // and a planned call fails.
+  static const ext::experimental::TpTextRunner kNoHooks;
+  const auto* hooks = ext::experimental::TpHooks(*runner_);
+  tp_ = hooks != nullptr ? hooks : &kNoHooks;
   // The store's pool is bounded by its committed backing, not by the ledger.
   constexpr std::size_t kUnlimited = std::size_t{1} << 62;
   ledger_ = std::make_unique<cache::ResourceLedger>(
@@ -818,7 +823,7 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
     // A context rank 1 cannot rebuild fails the request, not the pair: its
     // calls still run, and the digest reports the difference.
     try {
-      request->images = runner_->DecodePromptContext(begin.prompt_context);
+      request->images = tp_->DecodePromptContext(begin.prompt_context);
     } catch (const std::exception& exception) {
       request->Note(std::string("rank 1 prompt context is invalid: ") +
                     exception.what());
@@ -1009,13 +1014,10 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
       case TpInstructionOp::kDecode: {
         request.sampler.RestoreDrawState(
             DrawFromWire(instruction.rng, instruction.pending));
-        // Rank 0's draft count, which it chose from its own history.
-        const auto plan =
-            instruction.drafts != 0
-                ? std::optional<std::uint32_t>(instruction.drafts - 1)
-                : std::nullopt;
-        const auto step = runner_->DecodeStepPlanned(state, instruction.count,
-                                                     request.sampler, plan);
+        // Rank 0's draft count, which it chose from its own history
+        // (ExecuteCommand refuses a decode without one).
+        const auto step = tp_->DecodeStepPlanned(
+            state, instruction.count, request.sampler, instruction.drafts - 1);
         for (const auto& selection : step.selections) {
           request.sampler.Accept(selection.token);
         }
@@ -1090,6 +1092,7 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
   std::vector<std::exception_ptr> failures(members.size());
   std::vector<TextRunnerAdvance> advances;
   std::vector<TextRunnerDecode> decodes;
+  std::vector<std::uint32_t> member_plans;
   if (decode) {
     decodes.reserve(members.size());
   } else {
@@ -1109,13 +1112,12 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
         request.Note("rank 1 could not restore the draw state: " +
                      Describe(std::current_exception()));
       }
-      decodes.push_back(
-          {.state = *states_[member.state],
-           .max_tokens = member.count,
-           .sampler = request.sampler,
-           .drafts = member.drafts != 0
-                         ? std::optional<std::uint32_t>(member.drafts - 1)
-                         : std::nullopt});
+      decodes.push_back({.state = *states_[member.state],
+                         .max_tokens = member.count,
+                         .sampler = request.sampler});
+      // Without a shared plan every member has its own (ExecuteCommand).
+      if (instruction.batch_drafts == 0)
+        member_plans.push_back(member.drafts - 1);
       continue;
     }
     const auto token = static_cast<TextRunnerToken>(member.token);
@@ -1139,7 +1141,7 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
           instruction.batch_drafts != 0
               ? std::optional<std::uint32_t>(instruction.batch_drafts - 1)
               : std::nullopt;
-      steps = runner_->DecodeBatchPlanned(decodes, plan);
+      steps = tp_->DecodeBatchPlanned(decodes, plan, member_plans);
       if (steps.size() != members.size()) {
         throw std::runtime_error(
             "text runner returned an invalid decode batch size");

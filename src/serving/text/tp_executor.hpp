@@ -18,6 +18,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "src/ext/text_tp.hpp"
 #include "src/runtime/cache/tp_peer_store.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #include "src/serving/text/tp_bulk.hpp"
@@ -152,6 +153,7 @@ struct TpRequestContext final : TextPromptContext {
 /// at restore), so a disagreement never spreads through the cache.
 class TpMirroredRunner final
     : public TextModelRunner,
+      public ext::experimental::TpTextRunner,
       public std::enable_shared_from_this<TpMirroredRunner> {
 public:
   /// Reads rank 1's cache components from `bulk`, so rank 1's `TpExecutor`
@@ -224,6 +226,8 @@ public:
   void SetPromptContext(
       TextRunnerState& state,
       std::shared_ptr<const TextPromptContext> context) const override;
+  /// The wrapped runner's (`TpHooks`), so serving reaches them through this
+  /// one.
   [[nodiscard]] std::vector<std::uint8_t> EncodePromptContext(
       const TextPromptContext& context) const override;
   [[nodiscard]] std::shared_ptr<const TextPromptContext> DecodePromptContext(
@@ -358,6 +362,8 @@ private:
   void ForgetProducer(std::uint32_t state) const noexcept;
 
   std::shared_ptr<TextModelRunner> inner_;
+  /// `inner_`'s TP2 hooks, or null without them (no plans, no collectives).
+  const ext::experimental::TpTextRunner* tp_{nullptr};
   std::shared_ptr<TpInstructionSink> sink_;
   std::shared_ptr<TpCallScope> scope_;
   NoTp2Lora no_lora_;
@@ -485,6 +491,8 @@ private:
   [[nodiscard]] bool EndScope(std::uint64_t index, std::string* error);
 
   std::shared_ptr<TextModelRunner> runner_;
+  /// `runner_`'s TP2 hooks, or the defaults without them.
+  const ext::experimental::TpTextRunner* tp_{nullptr};
   std::shared_ptr<TpCallScope> scope_;
   std::unique_ptr<cache::ResourceLedger> ledger_;
   std::unique_ptr<ComponentCacheResources> resources_;

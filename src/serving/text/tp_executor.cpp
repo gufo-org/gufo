@@ -23,6 +23,7 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/cache/disk.hpp"
+#include "src/runtime/cache/disk_observers.hpp"
 #include "src/runtime/cache/ledger.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/response_format.hpp"
@@ -691,7 +692,8 @@ private:
 /// and a checkpoint holds both halves or neither; its references' payloads
 /// tell rank 1 when the cache drops them (`CreateComponentCacheResources`).
 /// Rank 1's rows are never borrowed.
-class TpMirroredRunner::PairAdapter final : public cache::Adapter {
+class TpMirroredRunner::PairAdapter final : public cache::Adapter,
+                                            public cache::DiskObserved {
 public:
   static constexpr std::uint32_t kPeerBase = 1U << 20;
   static constexpr std::uint32_t kProducer = 1U << 21;
@@ -1046,6 +1048,13 @@ public:
     }
     return inner_->CopyRowsIn(pair.inner(), id, first, end, bytes, stream);
   }
+  /// Rank 1's disk tier mirrors this one (`DiskMirror`, `TpPeerStore`).
+  void SetDiskObservers(cache::DiskObservers observers) {
+    observers_ = std::move(observers);
+  }
+  [[nodiscard]] cache::DiskObservers DiskTierObservers() const override {
+    return observers_;
+  }
 
 private:
   struct Positions_ {
@@ -1117,6 +1126,7 @@ private:
   std::mutex mutex_;
   std::uint32_t next_slot_{0};
   std::vector<std::uint32_t> free_slots_;
+  cache::DiskObservers observers_;
 };
 
 TpMirroredRunner::PairSlot::~PairSlot() {
@@ -1135,6 +1145,7 @@ TpMirroredRunner::TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
   if (inner_ == nullptr || sink_ == nullptr) {
     throw std::invalid_argument("TP mirrored runner needs a runner and a sink");
   }
+  tp_ = ext::experimental::TpHooks(*inner_);
   const auto capabilities = inner_->Descriptor().capabilities;
   multi_token_decode_ = capabilities.multi_token_decode;
   nonce_ = RandomNonzero();
@@ -1548,12 +1559,14 @@ void TpMirroredRunner::SetPromptContext(
 
 std::vector<std::uint8_t> TpMirroredRunner::EncodePromptContext(
     const TextPromptContext& context) const {
-  return inner_->EncodePromptContext(context);
+  return tp_ != nullptr ? tp_->EncodePromptContext(context)
+                        : TpTextRunner::EncodePromptContext(context);
 }
 
 std::shared_ptr<const TextPromptContext> TpMirroredRunner::DecodePromptContext(
     std::span<const std::uint8_t> bytes) const {
-  return inner_->DecodePromptContext(bytes);
+  return tp_ != nullptr ? tp_->DecodePromptContext(bytes)
+                        : TpTextRunner::DecodePromptContext(bytes);
 }
 
 TextGenerationBackend::InitialOutputState TpMirroredRunner::InitialOutputState(
@@ -1772,16 +1785,17 @@ TpMirroredRunner::WrapComponentCacheResources(
   };
   // Rank 1's disk tier mirrors this one (`TpPeerStore`).
   auto mirror = std::make_shared<DiskMirror>(sender_);
-  resources->disk_opened = [mirror](cache::DiskStore& store) {
-    mirror->Opened(store);
-  };
-  resources->disk_published = [mirror](cache::DiskStore& store,
-                                       cache::CheckpointId id) {
-    mirror->Published(store, id);
-  };
-  resources->disk_removed = [mirror](bool private_file, cache::DiskFileId id) {
-    mirror->Removed(private_file, id);
-  };
+  pair->SetDiskObservers({
+      .opened = [mirror](cache::DiskStore& store) { mirror->Opened(store); },
+      .published =
+          [mirror](cache::DiskStore& store, cache::CheckpointId id) {
+            mirror->Published(store, id);
+          },
+      .removed =
+          [mirror](bool private_file, cache::DiskFileId id) {
+            mirror->Removed(private_file, id);
+          },
+  });
   resources->adapter = std::move(pair);
   return resources;
 }
@@ -1805,12 +1819,12 @@ void TpMirroredRunner::ReconcileComponentState(TextRunnerState& state,
 
 bool TpMirroredRunner::BeginTpOperation(std::uint64_t index,
                                         std::string* error) const {
-  return inner_->BeginTpOperation(index, error);
+  return tp_ == nullptr || tp_->BeginTpOperation(index, error);
 }
 
 bool TpMirroredRunner::EndTpOperation(std::uint64_t index,
                                       std::string* error) const {
-  return inner_->EndTpOperation(index, error);
+  return tp_ == nullptr || tp_->EndTpOperation(index, error);
 }
 
 std::optional<TextDecodeSelection> TpMirroredRunner::PreviewFirstToken(
@@ -1940,7 +1954,9 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
   // meet the trunk forward with a different all-reduce size. A runner that
   // plans nothing would let each rank choose its own, so its step runs one
   // token at a time instead.
-  const auto plan = inner_->PlanDecodeStep(mirrored.inner(), count, sampler);
+  const auto plan = tp_ != nullptr
+                        ? tp_->PlanDecodeStep(mirrored.inner(), count, sampler)
+                        : std::nullopt;
   if (!plan.has_value()) {
     return TextModelRunner::DecodeStep(state, max_tokens, sampler);
   }
@@ -1955,7 +1971,7 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
   TextDecodeStep step;
   try {
     CallScope scope(*this, sent.index);
-    step = inner_->DecodeStepPlanned(mirrored.inner(), count, sampler, plan);
+    step = tp_->DecodeStepPlanned(mirrored.inner(), count, sampler, *plan);
     scope.End();
   } catch (...) {
     Record(sent.sequence, DigestTpFailure);
@@ -1986,6 +2002,7 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
   TpInstruction instruction{.op = TpInstructionOp::kDecodeBatch};
   std::vector<TextRunnerDecode> inner;
   inner.reserve(decodes.size());
+  std::vector<std::uint32_t> member_plans;
   for (const auto& decode : decodes) {
     auto& mirrored = Mirrored(decode.state.get());
     const auto draw = decode.sampler.get().SaveDrawState();
@@ -1998,7 +2015,7 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
                      .max_tokens = decode.max_tokens,
                      .sampler = decode.sampler});
   }
-  const auto plan = inner_->PlanDecodeBatch(inner);
+  const auto plan = tp_ != nullptr ? tp_->PlanDecodeBatch(inner) : std::nullopt;
   instruction.batch_drafts =
       plan.has_value() ? ToWire(std::size_t{*plan} + 1, "draft count") : 0;
   if (!plan.has_value()) {
@@ -2007,22 +2024,25 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
     // member without one would let each rank choose its own width, so then
     // the batch runs one token at a time.
     for (std::size_t index = 0; index < inner.size(); ++index) {
-      const auto member_plan = inner_->PlanDecodeStep(
-          inner[index].state.get(), inner[index].max_tokens,
-          inner[index].sampler.get(), inner.size());
+      const auto member_plan =
+          tp_ != nullptr
+              ? tp_->PlanDecodeStep(inner[index].state.get(),
+                                    inner[index].max_tokens,
+                                    inner[index].sampler.get(), inner.size())
+              : std::nullopt;
       if (!member_plan.has_value()) {
         return DecodeOneTokenBatch(decodes);
       }
       instruction.batch[index].drafts =
           ToWire(std::size_t{*member_plan} + 1, "draft count");
-      inner[index].drafts = member_plan;
+      member_plans.push_back(*member_plan);
     }
   }
   const auto sent = SendBatch(instruction);
   std::vector<TextDecodeStep> steps;
   try {
     CallScope scope(*this, sent.index);
-    steps = inner_->DecodeBatchPlanned(inner, plan);
+    steps = tp_->DecodeBatchPlanned(inner, plan, member_plans);
     scope.End();
     if (steps.size() != decodes.size()) {
       throw std::runtime_error(

@@ -225,7 +225,8 @@ private:
 
 /// A deterministic model whose next token depends on the whole sequence, so
 /// any divergence between the ranks changes later tokens too.
-class ToyRunner final : public TextModelRunner {
+class ToyRunner final : public TextModelRunner,
+                        public gufo::ext::experimental::TpTextRunner {
 public:
   explicit ToyRunner(ToyOptions options) : options_(options) {}
   DeviceProbeStatus probe_status{DeviceProbeStatus::kUsable};
@@ -469,15 +470,15 @@ public:
   [[nodiscard]] TextDecodeStep DecodeStepPlanned(
       TextRunnerState& state, std::size_t max_tokens,
       gufo::sampling::SamplerState& sampler,
-      std::optional<std::uint32_t> plan) const override {
+      std::uint32_t plan) const override {
     if (!options_.mtp || max_tokens < 2) {
       return TextModelRunner::DecodeStep(state, max_tokens, sampler);
     }
-    return Cycle(state, max_tokens, sampler, plan.has_value() ? *plan + 1 : 3);
+    return Cycle(state, max_tokens, sampler, plan + 1);
   }
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
       std::span<const gufo::server::TextRunnerDecode> decodes) const override {
-    return DecodeBatchPlanned(decodes, PlanDecodeBatch(decodes));
+    return DecodeBatchPlanned(decodes, PlanDecodeBatch(decodes), {});
   }
   [[nodiscard]] std::optional<std::uint32_t> PlanDecodeBatch(
       std::span<const gufo::server::TextRunnerDecode> decodes) const override {
@@ -491,15 +492,19 @@ public:
   }
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatchPlanned(
       std::span<const gufo::server::TextRunnerDecode> decodes,
-      std::optional<std::uint32_t> plan) const override {
+      std::optional<std::uint32_t> plan,
+      std::span<const std::uint32_t> member_plans) const override {
     if (decodes.size() < 2 || !options_.mtp) {
       return TextModelRunner::DecodeBatch(decodes);
     }
     Record("decode batch " + std::to_string(decodes.size()) + " plan " +
            (plan.has_value() ? std::to_string(*plan) : std::string("own")));
     std::vector<TextDecodeStep> steps;
-    for (const auto& decode : decodes) {
-      const auto drafts = decode.drafts.has_value() ? decode.drafts : plan;
+    for (std::size_t index = 0; index < decodes.size(); ++index) {
+      const auto& decode = decodes[index];
+      const auto drafts = index < member_plans.size()
+                              ? std::optional(member_plans[index])
+                              : plan;
       auto step =
           Cycle(decode.state.get(), decode.max_tokens, decode.sampler.get(),
                 drafts.has_value() ? *drafts + 1 : 3);
