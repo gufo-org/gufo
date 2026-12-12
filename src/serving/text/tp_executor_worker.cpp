@@ -274,10 +274,12 @@ private:
           default:
             break;
         }
-      } catch (const std::exception& exception) {
-        Logger::Warn("tp", std::string("event=tp_peer_store_notice_failed "
-                                       "reason=") +
-                               exception.what());
+      } catch (...) {
+        // The store missed one of rank 0's notices, so it no longer follows
+        // rank 0's cache: the pair must stop, as for a malformed frame.
+        Fail("TP peer store notice failed: " +
+             Describe(std::current_exception()));
+        break;
       }
     }
     {
