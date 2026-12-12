@@ -22,14 +22,27 @@ Semantics. A steering file is a llama.cpp control-vector GGUF
 hidden width); direction N steers layer N. Ablation removes the component
 along each layer's unit direction from that layer's residual writes,
 `w <- w - s*(w.v)*v`; addition adds `s*v` to the layer's output write.
-Registration rejects a wrong type or width and nonfinite values, and warns on a
-`controlvector.model_hint` other than the model's architecture. Steering
+Registration rejects a file whose `general.architecture` is not
+`controlvector`; a tensor that is not a canonical `direction.N` name; a layer
+at or past the model's trunk layer count; a duplicated direction; a type other
+than F32; a shape other than one hidden-width row or an invalid byte extent;
+a nonfinite value; for addition, a norm beyond float32 range; a file with no
+nonzero direction; and a file or its F32 copies beyond the registration
+staging memory. It warns, and keeps loading, on a `controlvector.model_hint`
+other than the model's architecture and on an all-zero direction, which it
+skips. `direction.0` is accepted. Several ablation terms on one site apply in
+registration order without orthonormalization. Steering
 terms share the LoRA selection, its install and invalidation rules, its
 batch compatibility and its prompt-cache namespace; the registration's
 fingerprint covers the file and the kind.
 
-The experimental header `experimental/device_lora.hpp` gains the steering
-plan fields and `RegisterDeviceSteering`; it carries no compatibility promise.
+No-promise experimental surface, listed for completeness:
+`experimental/device_lora.hpp` (through `src/runtime/lora/device_lora.hpp`)
+gains `DeviceSteer`, `SteeringLayerSites`, `DeviceLoraAdapter::steers`,
+`RegisterDeviceSteering`, `DeviceLoraPlan::SteerUpdate`,
+`DeviceLoraPlan::steers`, `Steering()`, `Steers(site)`, `Steer` and
+`SteerFp16`, and includes the new `src/runtime/lora/steering_kernels.hpp`
+header (`SteeringRows`, `LaunchSteer`, `LaunchSteerFp16`).
 
 Migration: none. Every new field is appended after the existing members of
 its struct, so positional and designated initialization keep compiling after
