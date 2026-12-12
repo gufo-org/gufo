@@ -416,6 +416,8 @@ private:
   struct Request;
   class Bulk;
 
+  [[nodiscard]] bool ExecuteCommand(const TpControlCommand& command,
+                                    const Respond& respond, std::string* error);
   [[nodiscard]] bool Open(const TpControlCommand& begin, std::string* error);
   [[nodiscard]] bool ExecuteIdle(const TpInstruction& instruction,
                                  std::string* error);

@@ -132,6 +132,16 @@ private:
 };
 
 namespace {
+[[nodiscard]] std::string Describe(const std::exception_ptr& failure) {
+  try {
+    std::rethrow_exception(failure);
+  } catch (const std::exception& exception) {
+    return exception.what();
+  } catch (...) {
+  }
+  return "unknown error";
+}
+
 /// Rank 1 keeps no checkpoints: nothing borrows its slots' rows, so nothing
 /// needs preserving before they change.
 class NoBorrowers final : public cache::MutationGuard {
@@ -574,6 +584,20 @@ bool TpExecutor::EndScope(std::uint64_t index, std::string* error) {
 
 bool TpExecutor::Execute(const TpControlCommand& command,
                          const Respond& respond, std::string* error) {
+  // Anything that escapes a call's own handling breaks the pair, as a
+  // protocol failure does: a caller cannot tell how far the command got.
+  try {
+    return ExecuteCommand(command, respond, error);
+  } catch (const std::exception& exception) {
+    SetError(error, std::string("TP worker failed: ") + exception.what());
+  } catch (...) {
+    SetError(error, "TP worker failed");
+  }
+  return false;
+}
+
+bool TpExecutor::ExecuteCommand(const TpControlCommand& command,
+                                const Respond& respond, std::string* error) {
   // Queued loads land before anything else runs, in their channel order.
   if (command.kind == TpControlCommandKind::kSingle ||
       command.instruction.op != TpInstructionOp::kLoadStashed) {
@@ -656,11 +680,38 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
       constraint_error = exception.what();
     }
   }
+  std::string budget_error;
   if (begin.reasoning_budget) {
-    sampling.reasoning_budget =
-        runner_->BuildReasoningBudget(*begin.reasoning_budget, prompt);
+    try {
+      sampling.reasoning_budget =
+          runner_->BuildReasoningBudget(*begin.reasoning_budget, prompt);
+    } catch (const std::exception& exception) {
+      budget_error = exception.what();
+    } catch (...) {
+      budget_error = "unknown error";
+    }
   }
-  auto request = std::make_unique<Request>(begin, sampling, std::move(prompt));
+  std::unique_ptr<Request> request;
+  std::string sampler_error;
+  try {
+    request = std::make_unique<Request>(begin, sampling, prompt);
+  } catch (...) {
+    sampler_error = Describe(std::current_exception());
+  }
+  if (request == nullptr) {
+    // Its calls still run, on the request's plain sampler, so the stream
+    // stays in step; the request fails.
+    auto plain = begin.sampling;
+    plain.constraint = nullptr;
+    plain.reasoning_budget = nullptr;
+    request = std::make_unique<Request>(begin, plain, std::move(prompt));
+    request->Note("rank 1 could not build the request's sampler: " +
+                  sampler_error);
+  }
+  if (!budget_error.empty()) {
+    request->Note("rank 1 could not rebuild the request's reasoning budget: " +
+                  budget_error);
+  }
   if (!constraint_error.empty()) {
     request->Note("rank 1 could not rebuild the request's constraint: " +
                   constraint_error);
@@ -883,9 +934,9 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
       case TpInstructionOp::kNone:
         throw std::logic_error("TP instruction has no model call");
     }
-  } catch (const std::exception& exception) {
+  } catch (...) {
     call_error = "rank 1 " + std::string(OpName(instruction.op)) +
-                 " failed: " + exception.what();
+                 " failed: " + Describe(std::current_exception());
     DigestTpFailure(request.digest);
     request.Note(call_error);
   }
@@ -893,6 +944,11 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
     if (!call_error.empty() && error != nullptr) {
       *error = call_error + "; " + *error;
     }
+    return false;
+  }
+  if (!call_error.empty() && !runner_->DeviceUsable()) {
+    // A lost device fails every later call too: break the pair now.
+    SetError(error, call_error + "; rank 1's device is lost");
     return false;
   }
   if (TpCacheAcknowledged(instruction.op)) {
@@ -938,8 +994,14 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
     ++request.count;
     DigestTpCall(request.digest, MemberCall(instruction.op, member));
     if (decode) {
-      request.sampler.RestoreDrawState(
-          DrawFromWire(member.rng, member.pending));
+      try {
+        request.sampler.RestoreDrawState(
+            DrawFromWire(member.rng, member.pending));
+      } catch (...) {
+        // The member still runs, so the batch matches rank 0's; it fails.
+        request.Note("rank 1 could not restore the draw state: " +
+                     Describe(std::current_exception()));
+      }
       decodes.push_back(
           {.state = *states_[member.state],
            .max_tokens = member.count,
@@ -993,21 +1055,21 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
   if (!EndScope(instruction.index, error)) {
     return false;
   }
+  if (std::ranges::any_of(failures,
+                          [](const auto& f) { return f != nullptr; }) &&
+      !runner_->DeviceUsable()) {
+    SetError(error, "rank 1 " + std::string(OpName(instruction.op)) +
+                        " failed and its device is lost");
+    return false;
+  }
   for (std::size_t index = 0; index < members.size(); ++index) {
     const auto& member = instruction.batch[index];
     auto& request = *members[index];
     auto& state = *states_[member.state];
     if (failures[index]) {
       DigestTpFailure(request.digest);
-      std::string what = "unknown error";
-      try {
-        std::rethrow_exception(failures[index]);
-      } catch (const std::exception& exception) {
-        what = exception.what();
-      } catch (...) {
-      }
       request.Note("rank 1 " + std::string(OpName(instruction.op)) +
-                   " failed: " + what);
+                   " failed: " + Describe(failures[index]));
       continue;
     }
     // As in ExecuteCall: a member whose constraint refuses the token fails
@@ -1024,10 +1086,10 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
         request.sampler.Accept(token);
         DigestTpAdvance(request.digest, runner_->CheckpointPosition(state));
       }
-    } catch (const std::exception& exception) {
+    } catch (...) {
       DigestTpFailure(request.digest);
       request.Note("rank 1 " + std::string(OpName(instruction.op)) +
-                   " failed: " + exception.what());
+                   " failed: " + Describe(std::current_exception()));
       continue;
     }
   }

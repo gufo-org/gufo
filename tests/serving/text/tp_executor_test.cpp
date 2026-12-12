@@ -1408,6 +1408,37 @@ int main(int argc, char** argv) {
                 verdict.value_or("none"));
   }
 
+  // A failed call on a lost device breaks the pair: every later call would
+  // fail too. On a usable device it fails only its request.
+  for (const bool lost : {false, true}) {
+    auto runner = std::make_shared<ToyRunner>(ToyOptions{});
+    TpExecutor executor(runner, 1, UnreadBulk());
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    Require(executor.Execute(
+                {.sequence = 1, .max_tokens = 1, .prompt_tokens = {5, 9}},
+                respond, &error),
+            error);
+    if (lost) {
+      runner->probe_status = TextModelRunner::DeviceProbeStatus::kLost;
+    }
+    // The toy refuses a prefill that does not continue its state.
+    const bool ok =
+        executor.Execute({.sequence = 1,
+                          .kind = TpControlCommandKind::kInstruction,
+                          .instruction = {.op = TpInstructionOp::kPrefill,
+                                          .offset = 1,
+                                          .count = 1,
+                                          .prompt_size = 2}},
+                         respond, &error);
+    Require(ok != lost &&
+                (!lost || error.find("device is lost") != std::string::npos),
+            "a failed call breaks the pair exactly when the device is lost: " +
+                error);
+  }
+
   // Rank 1 refuses a stream that names requests it does not know.
   {
     auto runner = std::make_shared<ToyRunner>(ToyOptions{});
