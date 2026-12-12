@@ -8,12 +8,14 @@
 #include <algorithm>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <future>
 #include <iostream>
 #include <limits>
 #include <memory>
@@ -72,6 +74,7 @@ void operator delete[](void* p, std::size_t) noexcept {
 }
 
 namespace {
+using gufo::hip::LowRankRegime;
 using gufo::test::DeviceBuffer;
 
 // A factor in device storage: IEEE half, with the values rounded in place so
@@ -231,7 +234,7 @@ constexpr std::pair<std::uint32_t, std::uint32_t> kSiteWidths[] = {
     {6144, 2560}, {640, 2560},  {6144, 5120}, {17408, 5120},
     {3072, 2304}, {1152, 2304}, {4096, 2048}, {512, 2048}};
 // Around the kernel's 4-wide rank chunk, and its largest rank.
-constexpr std::uint32_t kSweepRanks[] = {1, 3, 4, 5, 16, 64};
+constexpr std::uint32_t kSweepRanks[] = {1, 3, 4, 5, 8, 16, 64};
 
 class Generator {
 public:
@@ -288,9 +291,9 @@ void ExpectDense(const std::vector<float>& x, const std::vector<float>& a,
 
 // Every real site width and ranks around the 4-wide chunk, against FP64,
 // with both input types. Each row computed alone must equal the same row
-// inside the batch, bit for bit.
+// inside any batch in the same regime, bit for bit.
 void CheckDenseSweep() {
-  constexpr std::uint32_t rows = 3;
+  constexpr std::uint32_t rows = 8;
   constexpr float multiplier = 0.75F;
   for (const auto [in, out] : kSiteWidths)
     for (const std::uint32_t rank : kSweepRanks) {
@@ -326,30 +329,137 @@ void CheckDenseSweep() {
           const std::string what =
               shape + (half ? " F16" : " F32") +
               (half_factors ? " input, F16 factors" : " input, FP32 factors");
-          const auto launch = [&](std::uint32_t first, std::uint32_t count,
-                                  float* y) {
-            if (half)
-              gufo::hip::LaunchLowRankAddFp16(
-                  x16_device.data() + std::size_t{first} * in, a.view, b.view,
-                  multiplier, y, count, in, out, rank, nullptr);
-            else
-              gufo::hip::LaunchLowRankAdd(
-                  x32_device.data() + std::size_t{first} * in, a.view, b.view,
-                  multiplier, y, count, in, out, rank, nullptr);
-          };
-          DeviceBuffer<float> batch(initial), single(initial);
-          launch(0, rows, batch.data());
-          for (std::uint32_t r = 0; r < rows; ++r)
-            launch(r, 1, single.data() + std::size_t{r} * out);
-          const auto got = batch.CopyToHost();
-          const auto alone = single.CopyToHost();
-          if (std::memcmp(got.data(), alone.data(), got.size() * sizeof(float)))
-            throw std::runtime_error(what + ": a row alone differs in a batch");
-          ExpectDense(half ? x16_values : x, a_values, b_values, multiplier,
-                      initial, got, rows, in, out, rank, what);
+          DeviceBuffer<float> tmp(rows * rank), batch(initial), single(initial);
+          std::vector<float> small_alone;
+          for (auto regime :
+               {LowRankRegime::SmallRows, LowRankRegime::Matrix}) {
+            const bool small = regime == LowRankRegime::SmallRows;
+            const auto scratch = small && rank > 4
+                                     ? std::span<float>(tmp.data(), tmp.size())
+                                     : std::span<float>{};
+            const auto launch = [&](std::uint32_t first, std::uint32_t count,
+                                    float* y) {
+              if (half)
+                gufo::hip::LaunchLowRankAddFp16(
+                    x16_device.data() + std::size_t{first} * in, a.view, b.view,
+                    multiplier, y, count, in, out, rank, regime, scratch,
+                    nullptr);
+              else
+                gufo::hip::LaunchLowRankAdd(
+                    x32_device.data() + std::size_t{first} * in, a.view, b.view,
+                    multiplier, y, count, in, out, rank, regime, scratch,
+                    nullptr);
+            };
+            const std::uint32_t count = small ? rows : 3;
+            single.CopyFrom(initial);
+            for (std::uint32_t r = 0; r < count; ++r)
+              launch(r, 1, single.data() + std::size_t{r} * out);
+            const auto alone = single.CopyToHost();
+            ExpectDense(half ? x16_values : x, a_values, b_values, multiplier,
+                        initial, alone, count, in, out, rank, what);
+            // Both regimes share a plan identity. A change in accumulation
+            // order can pass the FP64 tolerance and still break that promise.
+            if (small)
+              small_alone = alone;
+            else if (std::memcmp(small_alone.data(), alone.data(),
+                                 std::size_t{count} * out * sizeof(float)))
+              throw std::runtime_error(what +
+                                       ": small-row and matrix updates differ");
+            for (std::uint32_t n = small ? 2 : count; n <= count; ++n) {
+              batch.CopyFrom(initial);
+              launch(0, n, batch.data());
+              const auto got = batch.CopyToHost();
+              if (std::memcmp(got.data(), alone.data(),
+                              n * out * sizeof(float)))
+                throw std::runtime_error(
+                    what + ": a row alone differs in a batch of " +
+                    std::to_string(n));
+            }
+          }
         }
     }
 }
+
+// Keep a nonblocking peer busy until the switch returns. Bound the wait so
+// a device-wide synchronization fails the test instead of hanging it.
+struct PendingPeer {
+  hipStream_t stream{};
+  std::promise<void> release;
+  std::future<void> gate{release.get_future()};
+  PendingPeer() {
+    HIP_CHECK(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking));
+    HIP_CHECK(hipLaunchHostFunc(
+        stream,
+        [](void* arg) {
+          auto& peer = *static_cast<PendingPeer*>(arg);
+          peer.gate.wait_for(std::chrono::seconds(5));
+        },
+        this));
+  }
+  ~PendingPeer() {
+    release.set_value();
+    (void)hipStreamSynchronize(stream);
+    (void)hipStreamDestroy(stream);
+  }
+};
+
+// Opposite mixed factor types and different shrink results exercise reuse of
+// the same rank vector across sites and a high-rank → stock → high-rank switch.
+void CheckSlotScratch(const std::filesystem::path& dir) {
+  constexpr auto f32 = gufo::core::GgmlType::kF32;
+  const gufo::test_fixture::FactorFixture factors[] = {
+      {"a.weight.lora_a", {4, 5}, f32, {}, {65536}},
+      {"a.weight.lora_b", {5, 3}, f32, {}, {1}},
+      {"b.weight.lora_a", {4, 8}, f32, {}, {1}},
+      {"b.weight.lora_b", {8, 3}, f32, {}, {65536}}};
+  const gufo::lora::TextSite sites[] = {
+      {"a.weight", 0, gufo::lora::TextLayout::Dense, 4, 3},
+      {"b.weight", 1, gufo::lora::TextLayout::Dense, 4, 3}};
+  const auto path = dir / "split.gguf";
+  gufo::test_fixture::WriteTextLora(
+      path, gufo::test_fixture::TextLoraMetadata("test"), factors);
+  const gufo::hip::DeviceLoraModel model;
+  const auto registration =
+      gufo::hip::RegisterDeviceLora(model, path.string(), "test", sites);
+  auto selection = std::make_shared<const gufo::ext::TextLoraSelection>(
+      1, gufo::ext::TextLoraTerm{registration.handle, 1, {1, 1}});
+  using Plan = gufo::hip::DeviceLoraPlan;
+  DeviceBuffer<float> scratch(gufo::hip::kLoraScratchFloats);
+  std::unique_ptr<Plan> plan, retired;
+  const auto install = [&](auto next) {
+    return Plan::Install(plan, retired, model, 2, next,
+                         {scratch.data(), scratch.size()});
+  };
+  constexpr unsigned rows = 64;
+  DeviceBuffer<float> x(std::vector<float>(rows * 4, 0.25F));
+  DeviceBuffer<float> y(std::vector<float>(rows * 3, 0));
+  const auto update = [&] {
+    const Plan::Submission submitted{*plan, nullptr};
+    for (unsigned site : {0U, 1U})
+      plan->Add(site, x.data(), y.data(), rows, LowRankRegime::SmallRows,
+                nullptr);
+  };
+  if (!install(selection) || !plan || retired)
+    throw std::runtime_error("initial LoRA install failed");
+  update();
+  HIP_CHECK(hipStreamSynchronize(nullptr));
+  {
+    DeviceBuffer<float> other(1);
+    PendingPeer peer;
+    HIP_CHECK(hipMemsetAsync(other.data(), 0, sizeof(float), peer.stream));
+    if (!install(nullptr) || plan || !retired)
+      throw std::runtime_error("stock switch did not retire the LoRA plan");
+    if (!install(selection) || !plan || retired)
+      throw std::runtime_error(
+          "LoRA reinstall did not replace the retired plan");
+    if (hipStreamQuery(peer.stream) != hipErrorNotReady)
+      throw std::runtime_error("LoRA switch drained an unrelated stream");
+  }
+  update();
+  if (y.CopyToHost() != std::vector<float>(rows * 3, 2 * 13 * 65536))
+    throw std::runtime_error("incorrect back-to-back site updates");
+}
+
 // Checks that `adapter` packs each factor 16-byte aligned at its stored
 // size, in pair order, and returns the pairs.
 const std::vector<gufo::hip::DeviceLoraFactor>& CheckPacking(
@@ -460,10 +570,10 @@ void CheckFactorStorage(const std::filesystem::path& dir) {
                    cases.size(), gufo::lora::TextLoraMultiplier(1, alpha, 1))});
     std::unique_ptr<gufo::hip::DeviceLoraPlan> plan, retired;
     gufo::hip::DeviceLoraPlan::Install(plan, retired, model, cases.size(),
-                                       selection);
+                                       selection, {});
     for (std::size_t site = 0; site < cases.size(); ++site) {
       DeviceBuffer<float> x(cases[site].x), y(std::vector<float>(4, 0));
-      plan->Add(site, x.data(), y.data(), 1, nullptr);
+      plan->Add(site, x.data(), y.data(), 1, LowRankRegime::SmallRows, nullptr);
       if (!gufo::test::dense_lora::BitEqual(
               y.CopyToHost(), std::vector<float>(4, cases[site].expected)))
         throw std::runtime_error(std::string(cases[site].name) +
@@ -625,7 +735,7 @@ void CheckPlanIdentity(const std::filesystem::path& dir) {
   const auto selection = std::make_shared<const gufo::ext::TextLoraSelection>(
       1, gufo::ext::TextLoraTerm{registration.handle, scale, multipliers});
   std::unique_ptr<gufo::hip::DeviceLoraPlan> plan, retired;
-  gufo::hip::DeviceLoraPlan::Install(plan, retired, model, 2, selection);
+  gufo::hip::DeviceLoraPlan::Install(plan, retired, model, 2, selection, {});
   // The FP32-factor build hashed the fingerprint and coefficients alone.
   gufo::crypto::Sha256Hasher fp32;
   const auto& fingerprint = registration.fingerprint;
@@ -647,6 +757,7 @@ int main() {
   }
   CheckDenseSweep();
   TemporaryDirectory dir("gufo-low-rank-test");
+  CheckSlotScratch(dir.path());
   CheckFactorPacking(dir.path());
   CheckFactorStorage(dir.path());
   CheckPlanIdentity(dir.path());

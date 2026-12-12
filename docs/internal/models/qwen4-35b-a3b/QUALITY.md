@@ -1,5 +1,9 @@
 # Qwen4 35B-A3B quality
 
+## Split text LoRA decode, December 12, 2026
+
+The split kernels ran on gfx1151 before the revised F16 storage cutoff. With UD-Q4_K_XL and DFlash2, `qwen4_35b_a3b_text_lora_test` passed with both trial-217 and SC117 P3. Trial-217 passed the rank-50 dense oracle and constrained-greedy and seeded two-lane DFlash2 checks. Generated adapters covered 12-row verification, rollback, cancellation and nonfinite lanes. The 80 trial-217 sites used up to 0.0813 and 0.0699 of the FP32 and F16 input tolerances. SC117's routed F16 check remained at 0.9953 of tolerance.
+
 ## GGUF text LoRA with F16 factors, December 12, 2026
 
 The [factor storage rule](../../../cli.md#text-models) stores all 160 rockerBOO trial-217 tensors (rank 50, F32) as F16. In 19 tensors, 25 values round to zero. Resident factors take 34,816,000 bytes, down from 69,632,000 bytes with FP32 storage. The dense oracle compares against the original GGUF values and reaches 0.0191 / 0.0191 of tolerance. Removing its factor storage allowance raises the ratios to 16.48 / 16.49. SC117 P3 (F16) is stored bit for bit, and its routed oracle reads 0.1233 / 0.9953 / 0.0640 as before.

@@ -1,5 +1,9 @@
 # Qwen3.8 Flash-Next quality
 
+## Split text LoRA decode, December 12, 2026
+
+The split kernels ran on gfx1151 before the revised F16 storage cutoff. With UD-Q4_K_XL, MTP and DFlash2, `qwen38_flash_next_text_lora_test` passed. The rank-8 hook check had a maximum relative error of 0.0131 against a limit of 0.05. HUIHUI-V2 (rank 1) used 0.1245 and 0.1233 of the FP32 and F16 input tolerances. Ragged verification, cancelled lanes and stock graph capture after adapted work matched their isolated controls.
+
 ## GGUF text LoRA with F16 factors, December 12, 2026
 
 The [factor storage rule](../../../cli.md#text-models) stores all 192 HUIHUI-V2 tensors as F16. Two values in two tensors round to zero. Resident factors take 1,142,784 bytes, down from 2,285,568 bytes with FP32 storage. `qwen38_flash_next_text_lora_test` passes. Against the original GGUF values, the site oracle includes a rounding allowance for F32 tensors stored as F16 and reaches 0.103 and 0.103 of tolerance for HUIHUI-V2 with F32 and F16 inputs. With the adapter registered at scale zero, four greedy prompts of 96 tokens with `logprobs: 20` gave identical text, token strings and returned logprob fields to the parent build (up to 20 alternatives per position; some positions returned 17 to 19).

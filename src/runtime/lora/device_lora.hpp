@@ -67,9 +67,15 @@ private:
   std::vector<std::weak_ptr<const DeviceLoraAdapter>> factors_;
 };
 
+// One FP32 rank vector per verification row (up to eight chains of eight).
+// A slot reserves this even before its first adapter is registered.
+inline constexpr std::size_t kLoraScratchFloats = 64 * kLowRankMaxRank;
+inline constexpr std::size_t kLoraScratchBytes =
+    kLoraScratchFloats * sizeof(float);
+
 struct DeviceLoraPlan {
   decltype(&CheckLoraLogits) check_logits = CheckLoraLogits;
-  DeviceLoraPlan();
+  explicit DeviceLoraPlan(std::span<float> scratch = {});
   ~DeviceLoraPlan();
   DeviceLoraPlan(const DeviceLoraPlan&) = delete;
   DeviceLoraPlan& operator=(const DeviceLoraPlan&) = delete;
@@ -93,9 +99,9 @@ struct DeviceLoraPlan {
   static bool Compatible(const DeviceLoraPlan* first,
                          const DeviceLoraPlan* second);
   void Add(std::size_t site, const float* x, float* y, std::size_t rows,
-           hipStream_t stream) const;
+           LowRankRegime regime, hipStream_t stream) const;
   void AddFp16(std::size_t site, const void* x, float* y, std::size_t rows,
-               hipStream_t stream) const;
+               LowRankRegime regime, hipStream_t stream) const;
 
   void AddEmbedding(std::size_t site, const int* ids, float* y,
                     std::uint32_t rows, hipStream_t stream) const;
@@ -109,9 +115,13 @@ struct DeviceLoraPlan {
   static bool Install(std::unique_ptr<DeviceLoraPlan>& current,
                       std::unique_ptr<DeviceLoraPlan>& retired,
                       const DeviceLoraModel& model, std::size_t site_count,
-                      std::shared_ptr<const ext::TextLoraSelection> selection);
+                      std::shared_ptr<const ext::TextLoraSelection> selection,
+                      std::span<float> scratch);
 
 private:
   hipEvent_t completed_{};
+  // Borrowed from the slot. Dense updates in a pass are ordered, including
+  // across any stream fork and join. Retirement fences reuse by the next plan.
+  std::span<float> scratch_;
 };
 }  // namespace gufo::hip

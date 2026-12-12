@@ -556,15 +556,17 @@ void WriteFixture(const q::Config& c, std::span<const Site> sites,
 // oracle helpers index them.
 std::unique_ptr<hip::DeviceLoraPlan> DensePlan(
     q::Model& model, std::span<const Site> sites,
-    std::span<const Adapter> adapters) {
+    std::span<const Adapter> adapters, DeviceBuffer<float>& scratch) {
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
                                model.config().num_layers * Exec::kLoraSlots,
-                               Select(adapters));
-  auto dense = std::make_unique<hip::DeviceLoraPlan>();
+                               Select(adapters),
+                               {scratch.data(), scratch.size()});
+  decltype(plan->sites) dense;
   for (const auto& site : sites)
-    dense->sites.push_back(plan->sites[site.id]);
-  return dense;
+    dense.push_back(std::move(plan->sites[site.id]));
+  plan->sites = std::move(dense);
+  return plan;
 }
 
 std::vector<Adapter> Register(q::Model& model,
@@ -583,7 +585,8 @@ std::vector<Adapter> Register(q::Model& model,
 
 void CheckSiteOracle(q::Model& model, std::span<const Site> sites,
                      std::span<const Adapter> adapters) {
-  CheckSites(*DensePlan(model, sites, adapters), sites, adapters);
+  DeviceBuffer<float> scratch(hip::kLoraScratchFloats);
+  CheckSites(*DensePlan(model, sites, adapters, scratch), sites, adapters);
 }
 
 void CheckRoutedOracle(q::Model& model, std::span<const Adapter> adapters) {
@@ -601,7 +604,7 @@ void CheckRoutedOracle(q::Model& model, std::span<const Adapter> adapters) {
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
                                model.config().num_layers * Exec::kLoraSlots,
-                               std::move(selection));
+                               std::move(selection), {});
   q::rocm::ExecutorTestAccess::CheckRoutedRoutes(
       q::LoraTestAccess::Executor(model), *plan, adapters);
 }
@@ -614,7 +617,7 @@ void CheckInactiveSlot(q::Model& model, std::span<const Adapter> adapters) {
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
                                c.num_layers * Exec::kLoraSlots,
-                               Select(adapters));
+                               Select(adapters), {});
   const auto site = Exec::LoraSite(0, Exec::kLoraRoutedDown);
   const std::array<int, 2> experts{-1, 17};
   Generator gen(6113);
@@ -666,7 +669,8 @@ bool DenseOracleReads(const core::GgufReader& adapter,
 void CheckRecurrentBasis(q::Model& model, std::span<const Site> sites,
                          std::span<const Adapter> adapters) {
   const auto& c = model.config();
-  const auto plan = DensePlan(model, sites, adapters);
+  DeviceBuffer<float> lora_scratch(hip::kLoraScratchFloats);
+  const auto plan = DensePlan(model, sites, adapters, lora_scratch);
   const unsigned keys = c.ssm_num_k_heads, heads = c.ssm_num_v_heads,
                  dim = c.ssm_head_dim, inner = heads * dim;
   const auto row = MakeGdnOracleRow(
@@ -821,11 +825,12 @@ void CheckHookInputs(const std::string& path) {
       q::cpu::DequantizeRow(w, 0, source[k], a.data() + k * w.cols);
       b[target[k] * kRank + k] = 1;
     }
-    DeviceBuffer<float> da(a), db(b);
+    DeviceBuffer<float> da(a), db(b), scratch(kRank);
     const auto site = Exec::LoraSite(probe.layer, probe.slot);
     for (const std::size_t rows : {1U, 40U, 1025U}) {
       const auto stock = run(rows, probe.slot, nullptr);
-      auto plan = std::make_unique<hip::DeviceLoraPlan>();
+      auto plan = std::make_unique<hip::DeviceLoraPlan>(
+          std::span(scratch.data(), scratch.size()));
       plan->sites.resize(c.num_layers * Exec::kLoraSlots);
       plan->sites[site].push_back({{{.single = da.data()},
                                     {.single = db.data()},

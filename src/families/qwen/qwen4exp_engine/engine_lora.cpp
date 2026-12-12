@@ -70,7 +70,7 @@ bool Session::InstallLora(
   if (!hip::DeviceLoraPlan::Install(
           session_->lora_, session_->retired_lora_, *model_->lora_model_,
           model_->config().num_layers * rocm::Executor::kLoraSlots,
-          std::move(selection)))
+          std::move(selection), session_->lora_scratch_))
     return false;
   // Sync resets the old frontier before comparing tokens.
   const bool invalidated = !tokens_.empty();

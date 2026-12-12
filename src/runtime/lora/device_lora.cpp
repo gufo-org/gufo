@@ -160,7 +160,7 @@ std::size_t ResidentLoraFactors::Bytes() const {
   return total;
 }
 
-DeviceLoraPlan::DeviceLoraPlan() {
+DeviceLoraPlan::DeviceLoraPlan(std::span<float> scratch) : scratch_(scratch) {
   HIP_CHECK(hipEventCreateWithFlags(&completed_, hipEventDisableTiming));
 }
 
@@ -201,12 +201,13 @@ bool DeviceLoraPlan::Install(
     std::unique_ptr<DeviceLoraPlan>& current,
     std::unique_ptr<DeviceLoraPlan>& retired, const DeviceLoraModel& model,
     std::size_t site_count,
-    std::shared_ptr<const ext::TextLoraSelection> selection) {
+    std::shared_ptr<const ext::TextLoraSelection> selection,
+    std::span<float> scratch) {
   if ((!selection && !current) || (current && current->selection == selection))
     return false;
   std::unique_ptr<DeviceLoraPlan> next;
   if (selection && !selection->empty()) {
-    next = std::make_unique<DeviceLoraPlan>();
+    next = std::make_unique<DeviceLoraPlan>(scratch);
     next->selection = std::move(selection);
     next->sites.resize(site_count);
     crypto::Sha256Hasher hash;
@@ -255,16 +256,18 @@ bool DeviceLoraPlan::Install(
 }
 
 void DeviceLoraPlan::Add(std::size_t site, const float* x, float* y,
-                         std::size_t rows, hipStream_t stream) const {
+                         std::size_t rows, LowRankRegime regime,
+                         hipStream_t stream) const {
   for (const auto& [f, m] : sites[site])
     LaunchLowRankAdd(x, f.a, f.b, m, y, static_cast<std::uint32_t>(rows),
-                     f.inputs, f.outputs, f.rank, stream);
+                     f.inputs, f.outputs, f.rank, regime, scratch_, stream);
 }
 void DeviceLoraPlan::AddFp16(std::size_t site, const void* x, float* y,
-                             std::size_t rows, hipStream_t stream) const {
+                             std::size_t rows, LowRankRegime regime,
+                             hipStream_t stream) const {
   for (const auto& [f, m] : sites[site])
     LaunchLowRankAddFp16(x, f.a, f.b, m, y, static_cast<std::uint32_t>(rows),
-                         f.inputs, f.outputs, f.rank, stream);
+                         f.inputs, f.outputs, f.rank, regime, scratch_, stream);
 }
 
 void DeviceLoraPlan::AddIndexed(std::size_t site, const float* x, float* y,

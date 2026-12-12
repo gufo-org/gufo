@@ -1,19 +1,22 @@
-// Per-launch time of the shipped low-rank (LoRA) update kernels on the site
+// Per-site time of the shipped low-rank (LoRA) update kernels on the site
 // shapes the supported text models declare.
 //
 //   tools/bench/build.sh low_rank_bench && /tmp/low_rank_bench
 //   /tmp/low_rank_bench --filter q27-down --ranks 1,64 --rows 1,2048
+//   /tmp/low_rank_bench --decode --ranks 1,4,8,16,64 --rows 1,8
 //   /tmp/low_rank_bench --indexed
 //
 // One TSV line per (shape, rank, rows, input type). hot = back-to-back
-// launches; dense cells cycle eight factor sets, indexed cells reuse one
-// expert stack and one route vector. cold = the time a launch adds after a
-// 64 MB read that evicts the 32 MB MALL: a loop of read + launch minus the
-// same loop of reads alone (only for launches under 2 ms, 0 otherwise). err
+// updates; dense cells cycle eight factor sets, indexed cells reuse one
+// expert stack and one route vector. cold = the time an update adds after a
+// 64 MB read that evicts the 32 MB MALL: a loop of read + update minus the
+// same loop of reads alone (only for updates under 2 ms, 0 otherwise). err
 // is the relative L2 error of the update of the first 16 rows against an
 // FP64 reference using the factors and inputs exactly as the kernel reads
 // them; a cell above kMaxError fails the run. --filter, --ranks and --rows
-// select cells in both modes; a selection without cells is an error.
+// select cells in all modes; a selection without cells is an error.
+// Dense cells use the matrix regime unless --decode selects small rows,
+// timing both launches together above rank 4.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -107,7 +110,7 @@ struct Timer {
   uint4 *flush{}, *sink{};
   std::size_t count = (64U << 20) / sizeof(uint4);
 
-  // Seconds per launch, back to back; `launch` receives the iteration.
+  // Seconds per update, back to back; `launch` receives the iteration.
   double Hot(const std::function<void(unsigned)>& launch) const {
     for (unsigned i = 0; i < 3; ++i)
       launch(i);
@@ -125,8 +128,8 @@ struct Timer {
     }
   }
 
-  // Seconds a launch adds after a MALL eviction: interleaved loops of
-  // flush + launch and flush alone, difference of the means.
+  // Seconds an update adds after a MALL eviction: interleaved loops of
+  // flush + update and flush alone, difference of the means.
   double Cold(const std::function<void(unsigned)>& launch) const {
     const auto loop = [&](bool with, unsigned n) {
       const double t0 = Now();
@@ -150,7 +153,7 @@ struct Timer {
     return (with - without) / rounds;
   }
 
-  // Hot and, for launches under 2 ms (the flush costs about 0.5 ms), cold.
+  // Hot and, for updates under 2 ms (the flush costs about 0.5 ms), cold.
   std::pair<double, double> Both(
       const std::function<void(unsigned)>& launch) const {
     const double hot = Hot(launch);
@@ -213,6 +216,8 @@ struct Dense {
   Shape shape;
   unsigned rank, rows;
   bool half;
+  lora::LowRankRegime regime;
+  std::span<float> scratch{};
   float* x32{};
   __half* x16{};
   float* y{};
@@ -229,6 +234,11 @@ struct Dense {
       x16_host[i] = __float2half(hx[i]);
       if (half)
         hx[i] = __half2float(x16_host[i]);
+    }
+    if (regime == lora::LowRankRegime::SmallRows &&
+        rank > lora::kLowRankChunk) {
+      const auto count = static_cast<std::size_t>(rows) * rank;
+      scratch = {Upload(std::vector<float>(count)), count};
     }
     x32 = Upload(hx);
     x16 = Upload(x16_host);
@@ -254,10 +264,10 @@ struct Dense {
     const auto [name, in, out] = shape;
     if (half)
       lora::LaunchLowRankAddFp16(x16, View(a[set]), View(b[set]), 0.5F, y, rows,
-                                 in, out, rank, stream);
+                                 in, out, rank, regime, scratch, stream);
     else
       lora::LaunchLowRankAdd(x32, View(a[set]), View(b[set]), 0.5F, y, rows, in,
-                             out, rank, stream);
+                             out, rank, regime, scratch, stream);
   }
   double Error(hipStream_t stream) const {
     const auto [name, in, out] = shape;
@@ -274,6 +284,8 @@ struct Dense {
     return RelativeL2(got, Reference(hx, ha, hb, 0.5, checked, in, out, rank));
   }
   void Free() {
+    if (!scratch.empty())
+      (void)hipFree(scratch.data());
     for (void* p : {static_cast<void*>(x32), static_cast<void*>(x16),
                     static_cast<void*>(y)})
       (void)hipFree(p);
@@ -387,6 +399,7 @@ bool List(const std::string& text, std::vector<unsigned>* values) {
 int main(int argc, char** argv) {
   std::string filter;
   bool indexed = false, half_factors = true;
+  auto regime = lora::LowRankRegime::Matrix;
   Timer timer{nullptr, 0.15, true};
   std::vector<unsigned> ranks{1, 3, 16, 64}, rows_list;
   bool ok = true;
@@ -408,20 +421,24 @@ int main(int argc, char** argv) {
       ok = List(argv[++i], &rows_list);
     else if (arg == "--no-cold")
       timer.cold = false;
+    else if (arg == "--decode")
+      regime = lora::LowRankRegime::SmallRows;
     else if (arg == "--indexed")
       indexed = true;
     else
       ok = false;
   }
-  if (!ok) {
+  if (!ok || (indexed && regime == lora::LowRankRegime::SmallRows)) {
     std::fprintf(
         stderr,
         "usage: %s [--factors f16|f32] [--filter TEXT] [--ranks 1,3,16,64] "
-        "[--rows 1,8,128,2048] [--ms N] [--no-cold] [--indexed]\n"
+        "[--rows 1,8,128,2048] [--ms N] [--no-cold] [--indexed | --decode]\n"
         "(--indexed rows default to 8,64,1024,16384)\n",
         argv[0]);
     return 2;
   }
+  if (rows_list.empty() && regime == lora::LowRankRegime::SmallRows)
+    rows_list = {1, 8};
   if (rows_list.empty())
     rows_list = indexed ? std::vector<unsigned>{8, 64, 1024, 16384}
                         : std::vector<unsigned>{1, 8, 128, 2048};
@@ -460,13 +477,13 @@ int main(int argc, char** argv) {
           if (!filter.empty() && id.find(filter) == std::string::npos)
             continue;
           ++cells;
-          Dense c{shape, rank, rows, half};
+          Dense c{shape, rank, rows, half, regime};
           c.Fill(rng, half_factors);
           const double err = c.Error(timer.stream);
           const bool passed = err <= kMaxError;
           const auto [hot, cold] = timer.Both(
               [&](unsigned i) { c.Launch(i % kSets, timer.stream); });
-          // Bytes one launch has to touch at least once.
+          // Useful bytes per site, excluding intermediate scratch traffic.
           const double bytes =
               static_cast<double>(rows) * shape.in * (half ? 2 : 4) +
               static_cast<double>(rank) * (shape.in + shape.out) *
