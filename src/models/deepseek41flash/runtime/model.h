@@ -334,7 +334,7 @@ int ds41_decoder_eval_speculative(ds41_decoder* decoder, const int* tokens,
                                   uint32_t n, float* logits,
                                   int32_t* argmax = nullptr);
 /* Rows a joint speculative evaluation may hold in total. */
-#define DS41_DECODER_MAX_JOINT 16
+#define DS41_DECODER_MAX_JOINT 48
 /* ds41_decoder_eval_speculative of tokens[i] (ns[i] rows) on decoders[i],
  * for `count` distinct decoders of one engine and context, as one batch of
  * at most DS41_DECODER_MAX_JOINT rows: each decoder's logits and state are

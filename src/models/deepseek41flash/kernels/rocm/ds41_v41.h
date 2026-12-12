@@ -54,9 +54,14 @@ int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,
  * MALL-resident 4-bit symmetric Markov W2 (Q4_M256: 128 B qs + 16 B scales per
  * 256-dim row) with top-128 exact target-head reranking. */
 #define DS41_V41_Q2S64_BLOCK_BYTES 72u
-#define DS41_V41_Q2S64_MAX_TOKENS 16u
+#define DS41_V41_Q2S64_MAX_TOKENS 20u
 #define DS41_V41_MARKOV_RERANK_SCRATCH_BYTES 8192u
+#define DS41_V41_MARKOV_MAX_BATCH 8u
 struct ds41_v41_proposal;
+struct ds41_v41_markov_screen_batch {
+  uint32_t count;
+  uint32_t logit_row[DS41_V41_MARKOV_MAX_BATCH];
+};
 int ds41_v41_quantize_q2s64(int src_type, const void* src, void* dst,
                             uint32_t m, uint32_t k);
 int ds41_v41_gemv_q2s64(const void* w, const float* x, float* y, uint32_t m,
@@ -70,6 +75,17 @@ int ds41_v41_markov_q4_rerank(const uint32_t* w2_qs, const uint16_t* w2_scales,
                               int stochastic, const uint32_t* draw,
                               float temperature, void* scratch,
                               struct ds41_v41_proposal* proposal,
+                              int32_t* tokens, uint32_t token_index);
+int ds41_v41_markov_q4_screen_batch(const uint32_t* w2_qs,
+                                    const uint16_t* w2_scales,
+                                    const float* markov_x,
+                                    const float* approx_logits, uint32_t vocab,
+                                    struct ds41_v41_markov_screen_batch desc,
+                                    void* scratch_array);
+int ds41_v41_markov_q4_finish(int exact_type, const void* exact_w,
+                              const float* head_x, uint32_t k, int stochastic,
+                              const uint32_t* draw, float temperature,
+                              void* scratch, struct ds41_v41_proposal* proposal,
                               int32_t* tokens, uint32_t token_index);
 /* Decode routed experts in IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS or IQ2_S with FP32
  * activations: y[s, 0:m] = W[ids[s]] x_s for s < slots, x_s = x + (s /
