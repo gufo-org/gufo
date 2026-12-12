@@ -275,7 +275,7 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
     return 0;
   }
   json::Value report = json::Value::object();
-  report["schema"] = "gufo.qwen3-asr.transcription.v1";
+  report["schema"] = "gufo.transcription.v1";
   report["backend"] = runtime->BackendName();
   report["language"] = result.language;
   report["text"] = result.text;

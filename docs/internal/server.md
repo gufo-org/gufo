@@ -671,7 +671,8 @@ A longer `MaximumAudioSeconds()` doesn't raise the request body limit or the
 CLI's 256 MiB file limit.
 
 `verbose_json`, the streamed `transcript.text.done` event and
-`gufo transcribe --format json` carry the provider's typed result:
+`gufo transcribe --format json` (schema `gufo.transcription.v1`, whatever the
+provider) carry the provider's typed result:
 
 - `segments` and `words`: start and end seconds from the beginning of the
   input, the text (`text` for a segment, `word` for a word) and an optional

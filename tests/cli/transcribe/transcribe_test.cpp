@@ -114,7 +114,7 @@ int main(int argc, char** argv) {
   if (json_run(Mode::kLegacy) != 0)
     return 1;
   const auto legacy = gufo::json::parse(output.str());
-  if (legacy.member_str("schema") != "gufo.qwen3-asr.transcription.v1" ||
+  if (legacy.member_str("schema") != "gufo.transcription.v1" ||
       legacy.member_str("backend") != "native-hip" ||
       legacy.member_size("generated_tokens") != 3 ||
       !legacy.find("segments")->empty() || legacy.contains("words") ||
@@ -123,7 +123,8 @@ int main(int argc, char** argv) {
   if (json_run(Mode::kTimed) != 0)
     return 1;
   const auto timed = gufo::json::parse(output.str());
-  if (timed.member_str("backend") != "test-native" ||
+  if (timed.member_str("schema") != "gufo.transcription.v1" ||
+      timed.member_str("backend") != "test-native" ||
       timed.member_size("generated_tokens") != 37 ||
       timed.member_str("text") != "registered ASR transcript" ||
       timed.member_str("raw_model_text") != raw_model_text ||
