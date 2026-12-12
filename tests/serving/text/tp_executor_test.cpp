@@ -117,6 +117,9 @@ struct ToyOptions {
   /// The draft count a greedy multi-token batch chooses on this rank, like
   /// Flash-Next's timing-based choice: the ranks may choose differently.
   std::optional<std::uint32_t> batch_plan;
+  /// The draft count a multi-token step plans, as PlanDecodeStep reports it;
+  /// none plans nothing, as a runner without TP2 plans does.
+  std::optional<std::uint32_t> step_plan{2};
   /// Rank-1 faults: shift the greedy choice once, at this sequence length.
   std::optional<std::size_t> diverge_at;
   /// Rank-1 fault: report one extra draft in the next multi-token step.
@@ -430,6 +433,23 @@ public:
     }
     return Cycle(state, max_tokens, sampler, 3);
   }
+  [[nodiscard]] std::optional<std::uint32_t> PlanDecodeStep(
+      TextRunnerState&, std::size_t max_tokens,
+      const gufo::sampling::SamplerState&, std::size_t) const override {
+    if (!options_.mtp || max_tokens < 2) {
+      return std::nullopt;
+    }
+    return options_.step_plan;
+  }
+  [[nodiscard]] TextDecodeStep DecodeStepPlanned(
+      TextRunnerState& state, std::size_t max_tokens,
+      gufo::sampling::SamplerState& sampler,
+      std::optional<std::uint32_t> plan) const override {
+    if (!options_.mtp || max_tokens < 2) {
+      return TextModelRunner::DecodeStep(state, max_tokens, sampler);
+    }
+    return Cycle(state, max_tokens, sampler, plan.has_value() ? *plan + 1 : 3);
+  }
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
       std::span<const gufo::server::TextRunnerDecode> decodes) const override {
     return DecodeBatchPlanned(decodes, PlanDecodeBatch(decodes));
@@ -454,8 +474,10 @@ public:
            (plan.has_value() ? std::to_string(*plan) : std::string("own")));
     std::vector<TextDecodeStep> steps;
     for (const auto& decode : decodes) {
-      auto step = Cycle(decode.state.get(), decode.max_tokens,
-                        decode.sampler.get(), plan.has_value() ? *plan + 1 : 3);
+      const auto drafts = decode.drafts.has_value() ? decode.drafts : plan;
+      auto step =
+          Cycle(decode.state.get(), decode.max_tokens, decode.sampler.get(),
+                drafts.has_value() ? *drafts + 1 : 3);
       step.execution_plan = {.kind = TextExecutionPlanKind::kBatched,
                              .physical_width = decodes.size()};
       steps.push_back(std::move(step));
@@ -1620,6 +1642,54 @@ int main() {
     Require(
         !scope->began.empty() && scope->began.back() == batch.instruction.index,
         "the batch binds its instruction's collective scope");
+    std::string error;
+    Require(runner->EndRequest(7, &error) && runner->EndRequest(8, &error),
+            error);
+  }
+
+  // A runner that plans no draft count would let each rank choose its own
+  // cycle width, so its steps run one token at a time: rank 0 selects and
+  // advances, and rank 1 never sees a multi-token decode.
+  {
+    auto toy = std::make_shared<ToyRunner>(
+        ToyOptions{.mtp = true, .width = 2, .step_plan = std::nullopt});
+    auto sink = std::make_shared<CaptureSink>();
+    Direct direct(toy, sink);
+    auto runner = direct.runner;
+    auto first = direct.NewState();
+    auto second = direct.NewState();
+    const std::vector<TextRunnerToken> short_prompt{4, 5, 6};
+    runner->BeginRequest(7);
+    runner->BeginRequest(8);
+    runner->SetPromptContext(*first, std::make_shared<TpRequestContext>(7));
+    runner->SetPromptContext(*second, std::make_shared<TpRequestContext>(8));
+    (void)runner->Prefill(*first, short_prompt, 0, 3);
+    (void)runner->Prefill(*second, short_prompt, 0, 3);
+    gufo::sampling::SamplerState samplers[] = {
+        gufo::sampling::SamplerState{Sampled()},
+        gufo::sampling::SamplerState{Sampled()}};
+    const auto step = runner->DecodeStep(*first, 5, samplers[0]);
+    Require(step.selections.size() == 1 && !step.failure &&
+                sink->sent.back().instruction.op == TpInstructionOp::kAdvance,
+            "an unplanned step decodes one token and mirrors its advance");
+    const gufo::server::TextRunnerDecode decodes[] = {
+        {.state = *first, .max_tokens = 5, .sampler = samplers[0]},
+        {.state = *second, .max_tokens = 5, .sampler = samplers[1]}};
+    const auto steps = runner->DecodeBatch(decodes);
+    Require(
+        steps.size() == 2 && steps[0].selections.size() == 1 &&
+            steps[1].selections.size() == 1 && !steps[0].failure &&
+            !steps[1].failure &&
+            sink->sent.back().instruction.op == TpInstructionOp::kAdvanceBatch,
+        "an unplanned batch decodes one token each in a mirrored batch");
+    Require(std::ranges::none_of(
+                sink->sent,
+                [](const CaptureSink::Sent& sent) {
+                  return sent.instruction.op == TpInstructionOp::kDecode ||
+                         sent.instruction.op == TpInstructionOp::kDecodeBatch;
+                }) &&
+                Count(toy->Log(), "decode") == 0,
+            "rank 1 sees no multi-token decode without rank 0's plan");
     std::string error;
     Require(runner->EndRequest(7, &error) && runner->EndRequest(8, &error),
             error);

@@ -1737,21 +1737,23 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
   }
   auto& mirrored = Mirrored(state);
   const auto count = ToWire(max_tokens, "decode budget");
-  const auto draw = sampler.SaveDrawState();
   // Rank 0's draft count fixes the cycle width on both ranks: rank 1's own
-  // acceptance history could choose another and meet the trunk forward with
-  // a different all-reduce size.
+  // acceptance history, cost tables or occupancy could choose another and
+  // meet the trunk forward with a different all-reduce size. A runner that
+  // plans nothing would let each rank choose its own, so its step runs one
+  // token at a time instead.
   const auto plan = inner_->PlanDecodeStep(mirrored.inner(), count, sampler);
-  const auto sent =
-      Send(mirrored.id(),
-           {.op = TpInstructionOp::kDecode,
-            .state = mirrored.id(),
-            .count = count,
-            .rng = draw.rng,
-            .pending = PendingToWire(draw),
-            .drafts = plan.has_value()
-                          ? ToWire(std::size_t{*plan} + 1, "draft count")
-                          : 0});
+  if (!plan.has_value()) {
+    return TextModelRunner::DecodeStep(state, max_tokens, sampler);
+  }
+  const auto draw = sampler.SaveDrawState();
+  const auto sent = Send(
+      mirrored.id(), {.op = TpInstructionOp::kDecode,
+                      .state = mirrored.id(),
+                      .count = count,
+                      .rng = draw.rng,
+                      .pending = PendingToWire(draw),
+                      .drafts = ToWire(std::size_t{*plan} + 1, "draft count")});
   TextDecodeStep step;
   try {
     CallScope scope(*this, sent.index);
@@ -1769,13 +1771,15 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
 
 std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
     std::span<const TextRunnerDecode> decodes) const {
-  if (decodes.size() < 2 || !multi_token_decode_ ||
+  if (decodes.size() < 2) {
+    return TextModelRunner::DecodeBatch(decodes);
+  }
+  if (!multi_token_decode_ ||
       std::ranges::any_of(decodes, [this](const TextRunnerDecode& decode) {
         return !CyclesMirrored(decode.state.get(), decode.sampler.get());
       })) {
-    // The base batch runs each member's DecodeStep, which takes members with
-    // an unmirrored constraint one token at a time.
-    return TextModelRunner::DecodeBatch(decodes);
+    // Members with an unmirrored constraint run one token at a time.
+    return DecodeOneTokenBatch(decodes);
   }
   const std::lock_guard<std::recursive_mutex> call_lock(call_mutex_);
   // One instruction carries every member's budget and draw state, like the
@@ -1801,15 +1805,18 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
       plan.has_value() ? ToWire(std::size_t{*plan} + 1, "draft count") : 0;
   if (!plan.has_value()) {
     // A batch without a shared plan (a sampled one) takes each member's own
-    // draft count; rank 0 chooses them and both ranks run the same widths.
+    // draft count; rank 0 chooses them and both ranks run the same widths. A
+    // member without one would let each rank choose its own width, so then
+    // the batch runs one token at a time.
     for (std::size_t index = 0; index < inner.size(); ++index) {
       const auto member_plan = inner_->PlanDecodeStep(
           inner[index].state.get(), inner[index].max_tokens,
           inner[index].sampler.get(), inner.size());
+      if (!member_plan.has_value()) {
+        return DecodeOneTokenBatch(decodes);
+      }
       instruction.batch[index].drafts =
-          member_plan.has_value()
-              ? ToWire(std::size_t{*member_plan} + 1, "draft count")
-              : 0;
+          ToWire(std::size_t{*member_plan} + 1, "draft count");
       inner[index].drafts = member_plan;
     }
   }
@@ -1841,6 +1848,65 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
       DigestTpDecode(digest, steps[index],
                      inner_->CheckpointPosition(inner[index].state.get()));
     });
+  }
+  return steps;
+}
+
+std::vector<TextDecodeStep> TpMirroredRunner::DecodeOneTokenBatch(
+    std::span<const TextRunnerDecode> decodes) const {
+  // As the base DecodeStep does for each member, but the advances go as one
+  // mirrored batch: selection stays on rank 0.
+  const std::lock_guard<std::recursive_mutex> call_lock(call_mutex_);
+  std::vector<TextDecodeStep> steps(decodes.size());
+  std::vector<std::exception_ptr> failures(decodes.size());
+  std::vector<TextRunnerAdvance> advances;
+  std::vector<std::size_t> advanced;
+  for (std::size_t index = 0; index < decodes.size(); ++index) {
+    const auto& decode = decodes[index];
+    if (decode.max_tokens == 0) {
+      continue;
+    }
+    try {
+      auto selection = SelectNext(decode.state.get(), decode.sampler.get());
+      auto& step = steps[index];
+      step.stop = selection.stop;
+      if (selection.stop) {
+        step.terminal_logprobs = std::move(selection.logprobs);
+        continue;
+      }
+      const auto token = selection.token;
+      step.selections.push_back(std::move(selection));
+      advances.push_back(
+          {.state = decode.state, .token = token, .failure = &failures[index]});
+      advanced.push_back(index);
+    } catch (...) {
+      steps[index] = TextDecodeStep{};
+      steps[index].failure = std::current_exception();
+    }
+  }
+  if (advances.size() == 1) {
+    try {
+      Advance(advances.front().state.get(), advances.front().token);
+    } catch (...) {
+      failures[advanced.front()] = std::current_exception();
+    }
+  } else if (!advances.empty()) {
+    try {
+      AdvanceBatch(advances);
+    } catch (...) {
+      const auto failure = std::current_exception();
+      for (const auto index : advanced) {
+        if (!failures[index]) {
+          failures[index] = failure;
+        }
+      }
+    }
+  }
+  for (const auto index : advanced) {
+    if (failures[index]) {
+      steps[index] = TextDecodeStep{};
+      steps[index].failure = failures[index];
+    }
   }
   return steps;
 }

@@ -297,6 +297,10 @@ private:
   [[nodiscard]] bool CyclesMirrored(
       const TextRunnerState& state,
       const sampling::SamplerState& sampler) const;
+  /// One token for each member: selected here, then advanced as one mirrored
+  /// batch. For a batch rank 1 could not run with rank 0's draft counts.
+  [[nodiscard]] std::vector<TextDecodeStep> DecodeOneTokenBatch(
+      std::span<const TextRunnerDecode> decodes) const;
   /// Runs a cache call on both ranks and returns the request it belongs to.
   std::uint64_t CacheCall(std::uint32_t state, const TpInstruction& instruction,
                           const std::function<void()>& local) const;
