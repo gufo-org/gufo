@@ -1363,7 +1363,7 @@ struct TextGenerationScheduler::Impl {
              std::deque<std::shared_ptr<ScheduledRequest>>& decoding,
              std::deque<std::shared_ptr<ScheduledRequest>>& capturing,
              std::deque<std::shared_ptr<ScheduledRequest>>& waiting,
-             const std::stop_token& stop_token) {
+             std::size_t paused, const std::stop_token& stop_token) {
     UpdateWaiting(waiting, !prefilling.empty() || !decoding.empty() ||
                                !capturing.empty());
     const bool shared_state = runner_pool->shared_state();
@@ -1371,18 +1371,19 @@ struct TextGenerationScheduler::Impl {
       UpdateMemoryWaiters(waiting);
     const std::array<const std::deque<std::shared_ptr<ScheduledRequest>>*, 2>
         residents{&prefilling, &capturing};
-    // Captures retain their runner lease until decoding resumes.
+    // Captures and decoders paused for shared state keep both their runner
+    // leases and their sessions until they resume or stop.
+    const auto resident_count = [&] {
+      return prefilling.size() + decoding.size() + capturing.size() + paused;
+    };
     while (!stop_token.stop_requested() &&
-           prefilling.size() + decoding.size() + capturing.size() <
-               runner_pool->capacity()) {
+           resident_count() < runner_pool->capacity()) {
       auto request = PopReleased(waiting);
       if (request == nullptr) {
         // Parked followers already reserve a visible admission session. They
         // may resume in place, but new arrivals must respect those
         // reservations.
-        if (prefilling.size() + decoding.size() + capturing.size() +
-                waiting.size() >=
-            runner_pool->capacity())
+        if (resident_count() + waiting.size() >= runner_pool->capacity())
           return;
         request = PopQueued();
       }
@@ -1542,8 +1543,7 @@ struct TextGenerationScheduler::Impl {
                                        Clock::now() - request->request_start)
                                        .count();
         metrics.queue_seconds.Observe(request->result.queue_ms / 1e3);
-        request->result.resident_requests_at_admission =
-            prefilling.size() + decoding.size() + capturing.size() + 1;
+        request->result.resident_requests_at_admission = resident_count() + 1;
         EnterRunnable(*request);
         PublishAdmission(request);
         PublishPromptProgress(request);
@@ -2552,7 +2552,7 @@ struct TextGenerationScheduler::Impl {
       std::deque<std::shared_ptr<ScheduledRequest>>& prefilling,
       std::deque<std::shared_ptr<ScheduledRequest>>& decoding,
       std::deque<std::shared_ptr<ScheduledRequest>>& capturing,
-      std::size_t waiting) {
+      std::size_t reserved) {
     progress.fetch_add(1, std::memory_order_relaxed);
     prefilling_view.clear();
     for (const auto& request : prefilling)
@@ -2577,7 +2577,7 @@ struct TextGenerationScheduler::Impl {
                      .forming_batch = forming_batch,
                      .after_decode = consecutive_active_prefill_chunks == 0,
                      .admission_open = prefilling.size() + decoding.size() +
-                                           capturing.size() + waiting <
+                                           capturing.size() + reserved <
                                        runner_pool->capacity()},
                     publication_prefill);
 
@@ -2630,7 +2630,8 @@ struct TextGenerationScheduler::Impl {
       // Running requests keep their state before new ones take any.
       if (shared_state)
         ExtendDecodeState(decoding, paused);
-      Admit(prefilling, decoding, capturing, waiting, stop_token);
+      Admit(prefilling, decoding, capturing, waiting, paused.size(),
+            stop_token);
       if (device_lost.load(std::memory_order_acquire))
         break;
       if (active_lora_residents) {
@@ -2640,7 +2641,7 @@ struct TextGenerationScheduler::Impl {
                                       decoding.size(), stopped);
         if (active_lora_residents) {
           StepReadyQueues<true>(prefilling, decoding, capturing,
-                                waiting.size());
+                                waiting.size() + paused.size());
           continue;
         }
       }
@@ -2655,7 +2656,8 @@ struct TextGenerationScheduler::Impl {
         const auto wake = [&] {
           return stop_token.stop_requested() || stopping ||
                  (queued_count != 0 &&
-                  capturing.size() + waiting.size() < runner_pool->capacity());
+                  capturing.size() + waiting.size() + paused.size() <
+                      runner_pool->capacity());
         };
         if (capturing.empty() && waiting.empty()) {
           // Idle: the pool returns memory only running work holds, on going
@@ -2710,7 +2712,8 @@ struct TextGenerationScheduler::Impl {
         continue;
       }
 
-      StepReadyQueues<false>(prefilling, decoding, capturing, waiting.size());
+      StepReadyQueues<false>(prefilling, decoding, capturing,
+                             waiting.size() + paused.size());
     }
     for (auto& request : capturing)
       decoding.push_back(std::move(request));
