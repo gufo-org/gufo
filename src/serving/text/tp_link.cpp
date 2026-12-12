@@ -340,18 +340,9 @@ private:
   [[nodiscard]] std::uint64_t PeerConsumed() const noexcept {
     const auto* word =
         reinterpret_cast<const std::uint64_t*>(credit_in_->data());
-    // Two equal reads: a write landing during the read cannot tear it.
-    for (;;) {
-      const std::uint64_t first =
-          std::atomic_ref<const std::uint64_t>(*word).load(
-              std::memory_order_acquire);
-      const std::uint64_t second =
-          std::atomic_ref<const std::uint64_t>(*word).load(
-              std::memory_order_acquire);
-      if (first == second) {
-        return first;
-      }
-    }
+    // An aligned 8-byte word: the NIC's write lands whole.
+    return std::atomic_ref<std::uint64_t>(*const_cast<std::uint64_t*>(word))
+        .load(std::memory_order_acquire);
   }
 
   /// Retires completed sends and credit writes.
@@ -397,7 +388,9 @@ private:
       }
       const auto now = Clock::now();
       if (now >= deadline) {
-        return Fail("TP receive timed out", error);
+        // Nothing was cut: the link stays intact, as on TCP.
+        SetError(error, "TP receive timed out");
+        return false;
       }
       const int wait =
           deadline == Clock::time_point::max()
@@ -489,42 +482,70 @@ private:
   std::uint64_t consumed_{0}, reported_{0};
 };
 
-/// The bootstrap connection while the ranks prove the token: raw bytes, each
-/// call bounded by `proof_timeout`.
-bool SendRaw(net::Socket socket, std::span<const std::uint8_t> bytes,
-             std::string* error) {
-  while (!bytes.empty()) {
-    const auto sent = net::SendNoSignal(socket, bytes.data(), bytes.size());
-    if (sent > 0) {
-      bytes = bytes.subspan(static_cast<std::size_t>(sent));
-    } else if (!(sent < 0 && net::LastSocketFailure() ==
-                                 net::SocketFailure::kInterrupted)) {
-      SetError(error, net::SocketErrorText("TP send"));
-      return false;
-    }
-  }
-  return true;
-}
+/// The bootstrap connection while the ranks prove the token: raw bytes, all
+/// of them by `deadline`. The socket timeout is re-armed to the time left
+/// before every call, so a peer that trickles bytes cannot stretch it.
+struct RawIo {
+  net::Socket socket;
+  Clock::time_point deadline;
+  /// The last failure was the deadline passing (not a refusal).
+  bool timed_out{false};
 
-bool ReceiveRaw(net::Socket socket, std::span<std::uint8_t> bytes,
-                std::string* error) {
-  while (!bytes.empty()) {
-    const auto received = net::Receive(socket, bytes.data(), bytes.size());
-    if (received > 0) {
-      bytes = bytes.subspan(static_cast<std::size_t>(received));
-    } else if (received == 0) {
-      SetError(error, "TP peer closed the connection");
-      return false;
-    } else if (const auto failure = net::LastSocketFailure();
-               failure != net::SocketFailure::kInterrupted) {
-      SetError(error, failure == net::SocketFailure::kTimedOut
-                          ? std::string("TP peer did not answer in time")
-                          : net::SocketErrorText("TP receive"));
+  bool Arm(std::string* error) {
+    const auto left =
+        std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now());
+    if (left.count() <= 0) {
+      timed_out = true;
+      SetError(error, "TP peer did not answer in time");
       return false;
     }
+    (void)net::SetSocketTimeouts(socket, Milliseconds(left));
+    return true;
   }
-  return true;
-}
+
+  bool Send(std::span<const std::uint8_t> bytes, std::string* error) {
+    while (!bytes.empty()) {
+      if (!Arm(error)) {
+        return false;
+      }
+      const auto sent = net::SendNoSignal(socket, bytes.data(), bytes.size());
+      if (sent > 0) {
+        bytes = bytes.subspan(static_cast<std::size_t>(sent));
+      } else if (const auto failure = net::LastSocketFailure();
+                 !(sent < 0 && failure == net::SocketFailure::kInterrupted)) {
+        timed_out = sent < 0 && failure == net::SocketFailure::kTimedOut;
+        SetError(error, timed_out
+                            ? std::string("TP peer did not answer in time")
+                            : net::SocketErrorText("TP send"));
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool Receive(std::span<std::uint8_t> bytes, std::string* error) {
+    while (!bytes.empty()) {
+      if (!Arm(error)) {
+        return false;
+      }
+      const auto received = net::Receive(socket, bytes.data(), bytes.size());
+      if (received > 0) {
+        bytes = bytes.subspan(static_cast<std::size_t>(received));
+      } else if (received == 0) {
+        SetError(error, "TP peer closed the connection");
+        return false;
+      } else if (const auto failure = net::LastSocketFailure();
+                 failure != net::SocketFailure::kInterrupted) {
+        timed_out = failure == net::SocketFailure::kTimedOut;
+        SetError(error, timed_out
+                            ? std::string("TP peer did not answer in time")
+                            : net::SocketErrorText("TP receive"));
+        return false;
+      }
+    }
+    return true;
+  }
+};
 
 /// What every rank checks before it touches the network.
 bool CheckOptions(const TpLinkOptions& options, std::string* error) {
@@ -559,7 +580,7 @@ bool Check(GufoTpStatus status, const std::string& message, const char* what,
 
 /// Proves the token in both directions over `socket`; rank 0 answers only a
 /// peer that proved it first.
-bool Prove(TpChannelId channel, std::uint8_t rank, net::Socket socket,
+bool Prove(TpChannelId channel, std::uint8_t rank, RawIo& io,
            const TpLinkOptions& options, TpSession* session,
            std::string* error) {
   std::array<std::uint8_t, GUFO_TP_NONCE_BYTES> nonce{};
@@ -586,23 +607,25 @@ bool Prove(TpChannelId channel, std::uint8_t rank, net::Socket socket,
         message, "TP pairing", error);
   };
   if (rank == 1) {
-    if (!SendRaw(socket, hello, error) ||
-        !ReceiveRaw(socket, peer_hello, error) || !check_peer_hello() ||
+    if (!io.Send(hello, error) || !io.Receive(peer_hello, error) ||
+        !check_peer_hello() ||
         !Check(gufo_tp_handshake_proof(handshake.handle, proof.data(),
                                        TpErrorSink(&message)),
                message, "TP pairing", error) ||
-        !SendRaw(socket, proof, error)) {
+        !io.Send(proof, error)) {
       return false;
     }
     std::string closed;
-    if (!ReceiveRaw(socket, proof, &closed)) {
-      SetError(error, "TP rank 0 refused this rank's token (" + closed +
-                          "): both ranks need the same token");
+    if (!io.Receive(proof, &closed)) {
+      SetError(error, io.timed_out
+                          ? closed
+                          : "TP rank 0 refused this rank's token (" + closed +
+                                "): both ranks need the same token");
       return false;
     }
   } else {
-    if (!ReceiveRaw(socket, peer_hello, error) || !check_peer_hello() ||
-        !SendRaw(socket, hello, error) || !ReceiveRaw(socket, proof, error)) {
+    if (!io.Receive(peer_hello, error) || !check_peer_hello() ||
+        !io.Send(hello, error) || !io.Receive(proof, error)) {
       return false;
     }
   }
@@ -615,7 +638,7 @@ bool Prove(TpChannelId channel, std::uint8_t rank, net::Socket socket,
       (!Check(gufo_tp_handshake_proof(handshake.handle, proof.data(),
                                       TpErrorSink(&message)),
               message, "TP pairing", error) ||
-       !SendRaw(socket, proof, error))) {
+       !io.Send(proof, error))) {
     return false;
   }
   GufoTpSealer* sealer = nullptr;
@@ -629,7 +652,8 @@ bool Prove(TpChannelId channel, std::uint8_t rank, net::Socket socket,
   return true;
 }
 
-/// Moves a proven connection onto its transport.
+/// Moves a proven connection onto its transport. Owns `socket` from the call
+/// on, and has closed it when it returns false.
 bool Establish(std::uint8_t rank, net::Socket socket,
                const TpLinkOptions& options, TpPairing* pairing,
                std::string* error) {
@@ -669,7 +693,8 @@ bool Establish(std::uint8_t rank, net::Socket socket,
   bool ok = rank == 0 ? receive() && send() : send() && receive();
   ok = ok && link->Connect(peer, error);
   std::array<std::uint8_t, 1> ready{1};
-  ok = ok && SendRaw(socket, ready, error) && ReceiveRaw(socket, ready, error);
+  RawIo io{socket, Clock::now() + options.proof_timeout};
+  ok = ok && io.Send(ready, error) && io.Receive(ready, error);
   // The link owns the socket from here on, also when it failed.
   if (!ok) {
     return false;
@@ -773,14 +798,17 @@ bool TpAccept(TpChannelId channel, net::Socket listener,
     }
     const net::Socket socket = net::AcceptConnection(listener);
     if (socket == net::kInvalidSocket) {
+      // Reset before it was accepted, or out of descriptors: the latter
+      // keeps the listener readable, so pause instead of spinning.
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
       continue;
     }
     Configure(socket);
     // A connection that does not prove the token in time is dropped; the
-    // next one gets its own chance.
-    (void)net::SetSocketTimeouts(socket, Milliseconds(options.proof_timeout));
+    // next one gets its own chance. The whole proof shares one deadline.
+    RawIo io{socket, std::min(Clock::now() + options.proof_timeout, deadline)};
     std::string refusal;
-    if (!Prove(channel, 0, socket, options, &pairing->session, &refusal)) {
+    if (!Prove(channel, 0, io, options, &pairing->session, &refusal)) {
       Logger::Warn("tp", "event=tp_pairing_refused reason=\"" + refusal + "\"");
       last_refusal = refusal;
       net::CloseSocket(socket);
@@ -803,30 +831,36 @@ bool TpConnect(TpChannelId channel, const TpLinkOptions& options,
     return false;
   }
   const auto deadline = Clock::now() + options.pair_timeout;
-  net::Socket socket = net::kInvalidSocket;
   for (;;) {
-    std::string failure;
-    socket = net::ConnectTcp(options.host, options.port, 1000, &failure);
-    if (socket != net::kInvalidSocket) {
-      break;
+    net::Socket socket = net::kInvalidSocket;
+    for (;;) {
+      std::string failure;
+      socket = net::ConnectTcp(options.host, options.port, 1000, &failure);
+      if (socket != net::kInvalidSocket) {
+        break;
+      }
+      if (Clock::now() >= deadline) {
+        SetError(error, "TP rank 0 is not reachable: " + failure);
+        return false;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
-    if (Clock::now() >= deadline) {
-      SetError(error, "TP rank 0 is not reachable: " + failure);
+    Configure(socket);
+    // Rank 0 proves one connection at a time, each for up to proof_timeout,
+    // so this one may wait behind strangers; when rank 0 does not answer in
+    // time, connect again until the pairing deadline. A refused token fails
+    // at once.
+    RawIo io{socket,
+             std::min(Clock::now() + options.proof_timeout * 3, deadline)};
+    if (!Prove(channel, 1, io, options, &pairing->session, error)) {
+      net::CloseSocket(socket);
+      if (io.timed_out && Clock::now() < deadline) {
+        continue;
+      }
       return false;
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    return Establish(1, socket, options, pairing, error);
   }
-  Configure(socket);
-  // Rank 0 handles one stranger at a time, each for up to proof_timeout.
-  (void)net::SetSocketTimeouts(socket, Milliseconds(options.proof_timeout * 3));
-  if (!Prove(channel, 1, socket, options, &pairing->session, error) ||
-      !Establish(1, socket, options, pairing, error)) {
-    if (!pairing->link) {
-      net::CloseSocket(socket);
-    }
-    return false;
-  }
-  return true;
 }
 
 GufoTpSink TpFramer::FrameSink(Sink* sink) noexcept {

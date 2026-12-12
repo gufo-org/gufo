@@ -229,8 +229,16 @@ Socket ListenTcp(const std::string& address, std::uint16_t port, int backlog,
       failure = SocketErrorText("socket");
       continue;
     }
+#if defined(_WIN32)
+    // SO_REUSEADDR on Windows lets another socket bind the same port.
+    SetOption(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, 1);
+#else
     SetOption(socket, SOL_SOCKET, SO_REUSEADDR, 1);
-    if (::bind(socket, entry->ai_addr,
+#endif
+    // Non-blocking, so an accept after a connection that was reset between
+    // the wait and the accept returns instead of waiting for the next one.
+    if (SetBlocking(socket, false) &&
+        ::bind(socket, entry->ai_addr,
                static_cast<SocklenT>(entry->ai_addrlen)) == 0 &&
         ::listen(socket, backlog) == 0) {
       return socket;
@@ -286,6 +294,10 @@ Socket AcceptConnection(Socket listener) noexcept {
 #else
     const Socket socket = ::accept4(listener, nullptr, nullptr, SOCK_CLOEXEC);
 #endif
+    if (socket != kInvalidSocket && !SetBlocking(socket, true)) {
+      CloseSocket(socket);
+      return kInvalidSocket;
+    }
     if (socket != kInvalidSocket || !Interrupted()) {
       return socket;
     }

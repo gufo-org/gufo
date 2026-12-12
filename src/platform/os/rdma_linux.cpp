@@ -270,20 +270,22 @@ struct Verbs {
 
 const Verbs* LoadVerbs(std::string* error) {
   static std::once_flag once;
-  static std::unique_ptr<Verbs> verbs;
+  // Never unloaded: a device or region that outlives static destruction
+  // still calls into the library.
+  static Verbs* verbs = nullptr;
   static std::string failure;
   std::call_once(once, [] {
     try {
-      verbs = std::make_unique<Verbs>();
+      verbs = new Verbs();
     } catch (const std::exception& exception) {
       failure =
           std::string("RDMA needs libibverbs (rdma-core): ") + exception.what();
     }
   });
-  if (!verbs && error != nullptr) {
+  if (verbs == nullptr && error != nullptr) {
     *error = failure;
   }
-  return verbs.get();
+  return verbs;
 }
 
 void SetError(std::string* error, std::string message) {
@@ -345,18 +347,21 @@ std::unique_ptr<Device> Device::Open(const std::string& name, std::uint8_t port,
     return nullptr;
   }
   std::string names;
+  bool listed = false;
+  int open_errno = 0;
   for (int at = 0; at < count && impl->context == nullptr; ++at) {
     const char* found = verbs->get_device_name(devices[at]);
     if (found != nullptr && name == found) {
+      listed = true;
       impl->context = verbs->open_device(devices[at]);
+      open_errno = errno;
     }
     names += std::string(names.empty() ? "" : ", ") +
              (found != nullptr ? found : "?");
   }
-  const int open_errno = errno;
   verbs->free_device_list(devices);
   if (impl->context == nullptr) {
-    SetError(error, names.find(name) == std::string::npos
+    SetError(error, !listed
                         ? "RDMA device " + name + " not found (have: " +
                               (names.empty() ? "none" : names) + ")"
                         : Errno(("RDMA device " + name).c_str(), open_errno));

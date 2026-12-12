@@ -35,13 +35,17 @@ struct TpLinkOptions {
   /// Rank 1: rank 0's address.
   std::string host;
   std::uint16_t port{0};
-  /// The shared secret, at least GUFO_TP_MIN_TOKEN_BYTES bytes; never sent.
+  /// The shared secret, at least GUFO_TP_MIN_TOKEN_BYTES random bytes (not a
+  /// passphrase: rank 1's proof lets an eavesdropper test guesses offline);
+  /// never sent. Frames are authenticated but not encrypted.
   std::string token;
   /// Rank 0 waits this long for rank 1 to pair; rank 1 retries connecting
   /// this long.
   std::chrono::milliseconds pair_timeout{std::chrono::seconds(60)};
-  /// Each connection must prove the token within this, so a stranger that
-  /// connects first holds the listener only this long.
+  /// Each connection must finish its proof within this, however it spaces
+  /// its bytes, so a stranger that connects first holds the listener only
+  /// this long; rank 1 waits up to three times this per attempt and then
+  /// connects again.
   std::chrono::milliseconds proof_timeout{std::chrono::seconds(10)};
   /// Bounds each send once paired: a peer that stops reading fails the
   /// sender instead of blocking it forever.

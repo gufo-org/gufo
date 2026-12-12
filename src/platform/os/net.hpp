@@ -96,8 +96,9 @@ SocketFailure LastSocketFailure() noexcept;
 
 /// A listening TCP socket bound to `address` (a numeric IPv4 or IPv6
 /// address, or a host name resolving to this host's address) and `port` (0
-/// picks a free one), with SO_REUSEADDR. kInvalidSocket and `error` on
-/// failure.
+/// picks a free one), with SO_REUSEADDR (SO_EXCLUSIVEADDRUSE on Windows).
+/// The listener does not block: wait with WaitReadable before accepting.
+/// kInvalidSocket and `error` on failure.
 Socket ListenTcp(const std::string& address, std::uint16_t port, int backlog,
                  std::string* error);
 
@@ -110,7 +111,8 @@ enum class WaitResult { kReady, kTimeout, kError };
 /// accept), up to `timeout_ms`; negative waits without a limit.
 WaitResult WaitReadable(Socket socket, int timeout_ms) noexcept;
 
-/// Accepts one pending connection, close-on-exec; kInvalidSocket on failure.
+/// Accepts one pending connection as a blocking, close-on-exec socket;
+/// kInvalidSocket when none is pending or on failure.
 Socket AcceptConnection(Socket listener) noexcept;
 
 /// Connects to `host`:`port` within `timeout_ms`, trying each address it
