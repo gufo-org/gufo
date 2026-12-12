@@ -23,9 +23,11 @@
 #include "gufo/ext/host.hpp"
 #include "gufo/ext/host_budget.hpp"
 #include "gufo/ext/sha256.hpp"
+#include "src/ext/text_tp.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
+#include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/stages.hpp"
@@ -282,7 +284,8 @@ constexpr std::size_t kMaxPrefillLayerGroups = 8;
 constexpr std::size_t kMaxBatchWidth = 8;
 
 class Qwen4expTextRunner final : public HipTextModelRunner,
-                                 public TextLoraCapability {
+                                 public TextLoraCapability,
+                                 public ext::experimental::TpTextRunner {
 public:
   sampling::JsonConstraint::ToolFormat ToolFormat() const override {
     return sampling::JsonConstraint::ToolFormat::kQwen;
@@ -376,7 +379,9 @@ public:
                 .batched_multi_token_decode_max_width =
                     speculative_ ? kMaxBatchWidth : 0u,
                 .prefix_reuse = true,
-                .in_pass_checkpoint = true,
+                // Under TP=2, both ranks would have to capture the same
+                // points (Session::PrefillCheckpointBytes).
+                .in_pass_checkpoint = model_->TpCommunicator() == nullptr,
                 .partial_prefill_retention = true,
                 // Sparse prefill tiles group four queries from each pass
                 // start: one selection block (compress ratio).
@@ -706,9 +711,73 @@ public:
     return SelectNext(state, sampler);
   }
 
+  [[nodiscard]] bool BeginTpOperation(std::uint64_t index,
+                                      std::string* error) const override {
+    const auto& communicator = model_->TpCommunicator();
+    return communicator == nullptr ||
+           communicator->BeginOperation(index, error);
+  }
+
+  [[nodiscard]] bool EndTpOperation(std::uint64_t index,
+                                    std::string* error) const override {
+    const auto& communicator = model_->TpCommunicator();
+    return communicator == nullptr || communicator->EndOperation(index, error);
+  }
+
+  [[nodiscard]] std::optional<std::uint32_t> PlanDecodeStep(
+      TextRunnerState& state, std::size_t max_tokens,
+      const sampling::SamplerState& sampler,
+      std::size_t occupancy) const override {
+    if (!use_mtp_ || max_tokens <= 1)
+      return std::nullopt;
+    return RequireQwen4expState(state).session().PlanDecode(
+        max_tokens, sampler,
+        static_cast<std::uint32_t>(std::clamp<std::size_t>(occupancy, 1, 8)));
+  }
+
+  [[nodiscard]] TextDecodeStep DecodeStepPlanned(
+      TextRunnerState& state, std::size_t max_tokens,
+      sampling::SamplerState& sampler, std::uint32_t plan) const override {
+    return RunDecodeStep(state, max_tokens, sampler, plan);
+  }
+
+  [[nodiscard]] std::optional<std::uint32_t> PlanDecodeBatch(
+      std::span<const TextRunnerDecode> decodes) const override {
+    if (decodes.size() < 2 || !use_mtp_)
+      return std::nullopt;
+    std::vector<Qwen4expSession::DecodeRequest> requests;
+    requests.reserve(decodes.size());
+    for (const auto& decode : decodes)
+      requests.push_back(
+          {.session = &RequireQwen4expState(decode.state.get()).session(),
+           .max_tokens = decode.max_tokens,
+           .sampler = &decode.sampler.get(),
+           .result = nullptr});
+    return Qwen4expSession::PlanBatch(requests);
+  }
+
+  [[nodiscard]] std::vector<TextDecodeStep> DecodeBatchPlanned(
+      std::span<const TextRunnerDecode> decodes,
+      std::optional<std::uint32_t> plan,
+      std::span<const std::uint32_t> member_plans) const override {
+    if (plan.has_value() == !member_plans.empty() ||
+        (!member_plans.empty() && member_plans.size() != decodes.size()))
+      throw std::invalid_argument(
+          Named(*model_, "decode batch needs one plan or one per member"));
+    return RunDecodeBatch(decodes, &plan, member_plans);
+  }
+
   [[nodiscard]] TextDecodeStep DecodeStep(
       TextRunnerState& state, std::size_t max_tokens,
       sampling::SamplerState& sampler) const override {
+    return RunDecodeStep(state, max_tokens, sampler, std::nullopt);
+  }
+
+  /// `plan`, when given, fixes the step's draft count (PlanDecodeStep's).
+  [[nodiscard]] TextDecodeStep RunDecodeStep(
+      TextRunnerState& state, std::size_t max_tokens,
+      sampling::SamplerState& sampler,
+      std::optional<std::uint32_t> plan) const {
     // Without a drafter, a greedy constrained step still verifies the
     // grammar's forced tokens in one pass (Session::PrepareDecode).
     if ((!speculative_ && !(sampler.HasConstraint() &&
@@ -732,7 +801,7 @@ public:
     // The engine bounds the physical block and stops at EOS. Preserve the
     // remaining request budget so its policy can recognize a short tail.
     if (!qfn.session().DecodeStep(max_tokens, working_sampler, &decoded, &error,
-                                  qfn.stop_at_eos())) {
+                                  qfn.stop_at_eos(), 1, plan)) {
       throw std::runtime_error(Named(*model_, speculative_
                                                   ? "MTP decode failed: "
                                                   : "decode failed: ") +
@@ -790,8 +859,33 @@ public:
 
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
       std::span<const TextRunnerDecode> decodes) const override {
+    return RunDecodeBatch(decodes, nullptr, {});
+  }
+
+  /// `plan`, when given, replaces the batch's timing-based plan; members then
+  /// run `member_plans` when it has none.
+  [[nodiscard]] std::vector<TextDecodeStep> RunDecodeBatch(
+      std::span<const TextRunnerDecode> decodes,
+      const std::optional<std::uint32_t>* plan,
+      std::span<const std::uint32_t> member_plans) const {
     if (decodes.size() < 2 || !speculative_) {
-      return TextModelRunner::DecodeBatch(decodes);
+      if (plan == nullptr)
+        return TextModelRunner::DecodeBatch(decodes);
+      std::vector<TextDecodeStep> steps;
+      steps.reserve(decodes.size());
+      for (std::size_t i = 0; i < decodes.size(); ++i) {
+        try {
+          steps.push_back(
+              member_plans.empty()
+                  ? DecodeStep(decodes[i].state.get(), decodes[i].max_tokens,
+                               decodes[i].sampler.get())
+                  : RunDecodeStep(decodes[i].state.get(), decodes[i].max_tokens,
+                                  decodes[i].sampler.get(), member_plans[i]));
+        } catch (...) {
+          steps.emplace_back().failure = std::current_exception();
+        }
+      }
+      return steps;
     }
     const auto count = decodes.size();
     std::vector<sampling::SamplerState> samplers;
@@ -807,11 +901,22 @@ public:
       auto& session = state.session();
       auto& sampler = samplers.emplace_back(decodes[i].sampler.get());
       before.push_back(session.Statistics());
-      requests.push_back({&session, decodes[i].max_tokens, &sampler,
-                          &results[i], state.stop_at_eos(), &outcomes[i]});
+      requests.push_back(
+          {.session = &session,
+           .max_tokens = decodes[i].max_tokens,
+           .sampler = &sampler,
+           .result = &results[i],
+           .stop_at_eos = state.stop_at_eos(),
+           .outcome = &outcomes[i],
+           .drafts = member_plans.empty()
+                         ? std::nullopt
+                         : std::optional<std::uint32_t>(member_plans[i])});
     }
     std::string error;
-    (void)Qwen4expSession::DecodeBatch(requests, &error);
+    if (plan != nullptr)
+      (void)Qwen4expSession::DecodeBatchPlanned(requests, *plan, &error);
+    else
+      (void)Qwen4expSession::DecodeBatch(requests, &error);
     const auto active_count = static_cast<std::size_t>(std::count_if(
         results.begin(), results.end(),
         [](const auto& result) { return !result.tokens.empty(); }));

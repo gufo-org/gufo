@@ -39,9 +39,11 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   continuation_adapter.cpp
   dflash2.cpp
   distributed/rdma_communicator.cpp
+  distributed/tp_all_reduce.cpp
   drivers.cpp
   engine.cpp
   engine_lora.cpp
+  engine_plan.cpp
   rocm/batch.cpp
   rocm/blaslt.cpp
   rocm/device_model.cpp

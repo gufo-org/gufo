@@ -548,7 +548,8 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
   }
   const auto status = hipStreamSynchronize(stream_);
   UseScratch(base);
-  if (!ok || !Check(status, error))
+  if (!ok || !Check(status, error) ||
+      (options_.reduce_status && !options_.reduce_status(error)))
     return false;
   for (const auto& item : items) {
     if (item.session->Cancelled())
@@ -597,7 +598,7 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                        ? item.session
                        : nullptr,
                    error) ||
-          !Check(hipStreamSynchronize(stream_), error)) {
+          !Drained("batch download", error)) {
         return false;
       }
       if (item.output.token != nullptr) {
@@ -761,7 +762,8 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
   }
   const auto status = hipStreamSynchronize(stream_);
   UseScratch(base);
-  if (!ok || !Check(status, error))
+  if (!ok || !Check(status, error) ||
+      (options_.reduce_status && !options_.reduce_status(error)))
     return false;
   for (std::size_t i = 0; i < items.size(); ++i) {
     if (items[i].session->Cancelled())
@@ -1027,6 +1029,13 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     // it reads and writes only the shared expert's rows.
     if (const auto site = LoraAt(l, kLoraSharedDown))
       pass_lora_->Add(*site, base.shexp_up, base.shexp_out, rows, stream_);
+    // Under TP the peer's shared expert output is cleared on the same
+    // stream, so the all-reduce adds rank 0's alone.
+    if (!ClearPeerSharedExpert(l, base.shexp_out, rows, error)) {
+      if (overlap)
+        (void)hipStreamSynchronize(side_stream_);
+      return false;
+    }
   }
   if (overlap) {
     if (!Check(hipEventRecord(side_done_, side_stream_), error)) {
@@ -1050,30 +1059,32 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                      static_cast<int>(l.ffn_gate_exps.type),
                      l.ffn_gate_exps.data, l.ffn_up_exps.data, x,
                      reuse_q8 ? base.x_q8t : nullptr, base.ids, route_groups_,
-                     base.gate_e, c.expert_ff, c.hidden_size, rows,
+                     base.gate_e, l.ffn_gate_exps.rows, c.hidden_size, rows,
                      c.num_experts, c.num_experts_used, stream_)
-        : reuse_q8 ? qwen4exp_mmq_moe_gated_vec_preq(
-                         static_cast<int>(l.ffn_gate_exps.type),
-                         l.ffn_gate_exps.data, l.ffn_up_exps.data, base.x_q8t,
-                         base.ids, base.gate_e, c.expert_ff, c.hidden_size,
-                         rows, c.num_experts, c.num_experts_used, stream_)
-                   : qwen4exp_mmq_moe_gated_vec(
-                         static_cast<int>(l.ffn_gate_exps.type),
-                         l.ffn_gate_exps.data, l.ffn_up_exps.data, x, base.ids,
-                         base.gate_e, c.expert_ff, c.hidden_size, rows,
-                         c.num_experts, c.num_experts_used, stream_);
+        : reuse_q8
+            ? qwen4exp_mmq_moe_gated_vec_preq(
+                  static_cast<int>(l.ffn_gate_exps.type), l.ffn_gate_exps.data,
+                  l.ffn_up_exps.data, base.x_q8t, base.ids, base.gate_e,
+                  l.ffn_gate_exps.rows, c.hidden_size, rows, c.num_experts,
+                  c.num_experts_used, stream_)
+            : qwen4exp_mmq_moe_gated_vec(
+                  static_cast<int>(l.ffn_gate_exps.type), l.ffn_gate_exps.data,
+                  l.ffn_up_exps.data, x, base.ids, base.gate_e,
+                  l.ffn_gate_exps.rows, c.hidden_size, rows, c.num_experts,
+                  c.num_experts_used, stream_);
     const int down_rc =
         gu_rc != 0 ? gu_rc
-        : routed   ? qwen4exp_mmq_moe_down_vec_routed(
-                       static_cast<int>(l.ffn_down_exps.type),
-                       l.ffn_down_exps.data, base.gate_e, base.ids,
-                       route_order_, base.down_e, c.hidden_size, c.expert_ff,
-                       rows * c.num_experts_used, c.num_experts, stream_)
-                 : qwen4exp_mmq_moe_vec(static_cast<int>(l.ffn_down_exps.type),
-                                        l.ffn_down_exps.data, base.gate_e,
-                                        base.ids, base.down_e, c.hidden_size,
-                                        c.expert_ff, rows * c.num_experts_used,
-                                        c.num_experts, 1, stream_);
+        : routed
+            ? qwen4exp_mmq_moe_down_vec_routed(
+                  static_cast<int>(l.ffn_down_exps.type), l.ffn_down_exps.data,
+                  base.gate_e, base.ids, route_order_, base.down_e,
+                  c.hidden_size, l.ffn_gate_exps.rows,
+                  rows * c.num_experts_used, c.num_experts, stream_)
+            : qwen4exp_mmq_moe_vec(
+                  static_cast<int>(l.ffn_down_exps.type), l.ffn_down_exps.data,
+                  base.gate_e, base.ids, base.down_e, c.hidden_size,
+                  l.ffn_gate_exps.rows, rows * c.num_experts_used,
+                  c.num_experts, 1, stream_);
     if (down_rc != 0)
       return Fail(error, "batched routed vector projection failed");
     if (const auto site = LoraAt(l, kLoraRoutedDown))
@@ -1085,6 +1096,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,
                 c.num_experts_used, c.hidden_size, stream_);
+    if (&l != &model_->mtp() && !AllReduce(out, rows, error))
+      return false;
     SteerOutput(l, out, rows, true);
     if (reduce_output_hook_ && &l != &model_->mtp()) {
       return stages_->ReduceOutput(StageCtx(&l, rows, error), out, rows,
@@ -1104,6 +1117,9 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     if (!ok)
       return false;
   }
+  // MoeExperts summed each chunk's rows; the exchange takes them all.
+  if (&l != &model_->mtp() && !AllReduce(out, rows, error))
+    return false;
   SteerOutput(l, out, rows, true);
   if (reduce_output_hook_ && &l != &model_->mtp()) {
     return stages_->ReduceOutput(StageCtx(&l, rows, error), out, rows,
@@ -1705,7 +1721,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       }
       if (!DenseBatch(l.linear ? l.ssm_out : l.attn_out,
                       l.linear ? base.gdn_out : base.ctx, base.block_out, rows,
-                      error)) {
+                      error) ||
+          (l.mixer_split && !AllReduce(base.block_out, rows, error))) {
         return false;
       }
       // Every lane's F32 mixer rows, including a cancelled lane's zeros.
@@ -1780,7 +1797,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   }
   const auto status = hipStreamSynchronize(stream_);
   UseScratch(base);
-  if (!ok || !Check(status, error)) {
+  if (!ok || !Check(status, error) ||
+      (options_.reduce_status && !options_.reduce_status(error))) {
     return false;
   }
   if (plan != nullptr) {
@@ -1848,7 +1866,7 @@ bool Executor::SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
                               count * sizeof(float), hipMemcpyDeviceToHost,
                               stream_),
                error) ||
-        !Check(hipStreamSynchronize(stream_), error)) {
+        !Drained("batch download", error)) {
       return false;
     }
     std::copy_n(logits_host_, count, logits + first * vocab);

@@ -524,7 +524,7 @@ bool Executor::FusedDownInput(const DeviceLayer& l) const {
   return moe_down_q8_state_ != nullptr && g.format_state == nullptr &&
          u.format_state == nullptr && d.format_state == nullptr &&
          g.type == u.type && g.rows == u.rows && g.cols == u.cols &&
-         g.experts == u.experts && g.rows == c.expert_ff && g.rows % 512 == 0 &&
+         g.experts == u.experts && g.rows <= c.expert_ff && g.rows % 512 == 0 &&
          g.rows <= kMoeDownQ8Rows && c.num_experts_used > 1 &&
          c.num_experts_used <= 32 && d.cols == g.rows &&
          (g.type == GgmlType::kQ4_K || g.type == GgmlType::kQ5_K ||
@@ -1124,6 +1124,8 @@ bool Executor::LinearAttention(const DeviceLayer& l, Session::LinearState& s,
   if (!stages_->LinearAttention(StageCtx(&l, n_tokens, error_msg), args, x,
                                 out))
     return false;
+  if (project_output && l.mixer_split && !AllReduce(out, n_tokens, error_msg))
+    return false;
   if (project_output)
     SteerOutput(l, out, n_tokens, false);
   if (reduce_output_hook_ && project_output && &l != &model_->mtp()) {
@@ -1335,6 +1337,8 @@ bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
                                                 project_output,
                                                 checkpoints};
   if (!stages_->Attention(StageCtx(&l, n_tokens, error_msg), args, x, out))
+    return false;
+  if (project_output && l.mixer_split && !AllReduce(out, n_tokens, error_msg))
     return false;
   // The output projection read the gated context rows.
   if (const auto site =
@@ -1837,6 +1841,12 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
     if (!stages_->MoeFfn(StageCtx(&l, n_tokens, error_msg), routing, x, out))
       return false;
   }
+  // Every trunk layer's experts are split; the draft block is whole.
+  if (model_->tp_world_size() > 1 && &l != &model_->mtp() &&
+      !AllReduce(
+          last_only ? out + std::size_t{n_tokens - 1} * c.hidden_size : out,
+          last_only ? 1 : n_tokens, error_msg))
+    return false;
   SteerOutput(l, out, n_tokens, true);
   if (reduce_output_hook_ && &l != &model_->mtp()) {
     return stages_->ReduceOutput(StageCtx(&l, n_tokens, error_msg), out,
@@ -1908,13 +1918,47 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
                           stream_);
       ++lora_half_adds_;
     }
-    return true;
+    return ClearPeerSharedExpert(l, s_.shexp_out, n_tokens, error_msg);
   }
   if (!Dense(l.shexp_down, s_.shexp_up, s_.shexp_out, n_tokens, error_msg))
     return false;
   if (lora)
     pass_lora_->Add(*lora, s_.shexp_up, s_.shexp_out, n_tokens, stream_);
+  return ClearPeerSharedExpert(l, s_.shexp_out, n_tokens, error_msg);
+}
+
+bool Executor::AllReduce(float* data, std::uint32_t rows,
+                         std::string* error_msg) const {
+  if (model_->tp_world_size() == 1 || rows == 0)
+    return true;
+  const std::size_t bytes =
+      std::size_t{rows} * config().hidden_size * sizeof(float);
+  if (!options_.all_reduce(data, bytes, stream_, error_msg)) {
+    if (error_msg != nullptr && error_msg->empty())
+      *error_msg = "TP all-reduce failed";
+    return false;
+  }
   return true;
+}
+
+bool Executor::Drained(const char* what, std::string* error_msg) const {
+  return Check(hipStreamSynchronize(stream_), what, error_msg) &&
+         (!options_.reduce_status || options_.reduce_status(error_msg));
+}
+
+bool Executor::ClearPeerSharedExpert(const DeviceLayer& l, float* out,
+                                     std::uint32_t rows,
+                                     std::string* error_msg) const {
+  // Rank 1 still runs the whole shared expert: its projections refresh the
+  // activation staging the next projections reuse, which must stay in step
+  // with rank 0's.
+  if (model_->tp_rank() == 0 || l.shexp_split || &l == &model_->mtp())
+    return true;
+  return Check(
+      hipMemsetAsync(out, 0,
+                     std::size_t{rows} * config().hidden_size * sizeof(float),
+                     stream_),
+      "peer shared expert clear", error_msg);
 }
 
 bool Executor::DefaultMoeFfn(const DeviceLayer& l,
@@ -2121,8 +2165,9 @@ bool Executor::WmmaExperts(const DeviceLayer& l, std::uint32_t n_tokens) const {
           l.ffn_down_exps.type == GgmlType::kQ5_K ||
           l.ffn_down_exps.type == GgmlType::kQ6_K ||
           l.ffn_down_exps.type == GgmlType::kQ8_0) &&
-         c.hidden_size % 256 == 0 && c.expert_ff % 64 == 0 &&
-         (l.ffn_down_exps.type != GgmlType::kQ6_K || c.expert_ff % 256 == 0);
+         c.hidden_size % 256 == 0 && l.ffn_gate_exps.rows % 64 == 0 &&
+         (l.ffn_down_exps.type != GgmlType::kQ6_K ||
+          l.ffn_gate_exps.rows % 256 == 0);
 }
 
 bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
@@ -2131,6 +2176,8 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
   const Config& c = config();
   const std::uint32_t used = c.num_experts_used;
   const std::uint32_t slots = n_tokens * used;
+  // This rank's share of each expert under TP=2; the draft block's whole.
+  const std::uint32_t expert_ff = l.ffn_gate_exps.rows;
   if (!RouteHints(n_tokens, error_msg)) {
     const auto index = LayerHandle(l).index();
     if (error_msg)
@@ -2176,17 +2223,17 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                                  gate_type, x_half, s_.routed_tiles,
                                  routed_wide_tiles_, s_.routed_bounds,
                                  s_.rows_token, s_.rows_slot, up_half,
-                                 c.expert_ff, c.hidden_size, stream_)
+                                 expert_ff, c.hidden_size, stream_)
             : (RoutedF16Gemm(l.ffn_gate_exps.data, gate_type, x_half,
                              s_.routed_tiles, routed_n_tiles_,
                              routed_tile_rows_, s_.routed_bounds, s_.rows_token,
                              s_.rows_slot, nullptr, s_.gate_e, nullptr,
-                             c.expert_ff, c.hidden_size, stream_) &&
+                             expert_ff, c.hidden_size, stream_) &&
                RoutedF16Gemm(l.ffn_up_exps.data, gate_type, x_half,
                              s_.routed_tiles, routed_n_tiles_,
                              routed_tile_rows_, s_.routed_bounds, s_.rows_token,
                              s_.rows_slot, s_.gate_e, nullptr, up_half,
-                             c.expert_ff, c.hidden_size, stream_));
+                             expert_ff, c.hidden_size, stream_));
     if (!gated_ok) {
       AssignError(error_msg, "routed F16 gate/up GEMM failed");
       return false;
@@ -2211,7 +2258,7 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
                        : routed_n_tiles_,
             wide_down || q6k_down ? 128 : routed_tile_rows_, s_.routed_bounds,
             s_.rows_slot, s_.rows_slot, nullptr, nullptr,
-            reinterpret_cast<__half*>(s_.down_e), c.hidden_size, c.expert_ff,
+            reinterpret_cast<__half*>(s_.down_e), c.hidden_size, expert_ff,
             stream_)) {
       AssignError(error_msg, "routed F16 down GEMM failed");
       return false;
@@ -2325,7 +2372,7 @@ bool Executor::CopyTrunkHidden(const Session& session, std::span<float> hidden,
                               hidden.size_bytes(), hipMemcpyDeviceToHost,
                               stream_),
                "trunk hidden download", error_msg) &&
-         Check(hipStreamSynchronize(stream_), "trunk hidden", error_msg);
+         Drained("trunk hidden", error_msg);
 }
 
 bool Executor::MtpHead(const DeviceMixer& head, const float* res, bool token,

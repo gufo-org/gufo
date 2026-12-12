@@ -338,6 +338,18 @@ if (TARGET gufo_qwen38_flash_next_hip)
     gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next_hip qwen4exp_test_hip)
 endif()
 
+# Two ranks of Flash-Next over RDMA against one host (tp_probe.cpp). It
+# pairs over the authenticated TP=2 link, which is Linux only.
+if (TARGET gufo_qwen38_flash_next_hip AND NOT WIN32)
+  add_executable(qwen38_flash_next_tp_probe EXCLUDE_FROM_ALL tp_probe.cpp)
+  target_compile_definitions(qwen38_flash_next_tp_probe PRIVATE
+    "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen38_flash_next/traits.hpp\""
+    "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen38_flash_next")
+  target_link_libraries(qwen38_flash_next_tp_probe PRIVATE
+    gufo_qwen38_flash_next_hip qwen4exp_test_hip gufo_tp_control)
+endif()
+
 # CTest reads QWEN38_FLASH_NEXT_MODEL and QWEN38_FLASH_NEXT_MTP_MODEL.
 # It skips without either. _DFLASH_MODEL and _TEXT_LORA are optional.
 if (TARGET gufo_qwen38_flash_next_hip)
