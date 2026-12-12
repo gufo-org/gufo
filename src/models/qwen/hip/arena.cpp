@@ -420,7 +420,11 @@ QwenGpuMemoryUsage QwenGpuArena::EstimateMemoryUsage(
   AddAllocation(maximum_weight, sizeof(hip_bfloat16), &scratch);
 
   auto& state = usage.request_state_bytes;
-  CheckedAdd(KvBytes(config, max_context, policy), &state);
+  const auto declaration = DeclareState(config, max_context, policy);
+  const auto count = gufo::mem::DemandMapped() ? gufo::mem::StateBytes::kPages
+                                               : gufo::mem::StateBytes::kSize;
+  CheckedAdd(declaration.ContextBytes(count), &state);
+  CheckedAdd(declaration.Bytes(kLoraScratch, count), &scratch);
 
   CheckedAdd(RecurrentStateBytes(config, policy), &state);
   return usage;
@@ -448,6 +452,7 @@ gufo::mem::StateDeclaration QwenGpuArena::DeclareState(
   const auto& shape = state.buffer(0).shape;
   (void)CheckedMultiply(CheckedMultiply(shape.segments, shape.rows),
                         shape.row_bytes);
+  (void)state.Fixed(kLoraScratchBytes);
   return state;
 }
 

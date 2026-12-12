@@ -1,5 +1,65 @@
 # Qwen4 35B-A3B quality
 
+## Text LoRA above rank 64, December 12, 2026
+
+On the rank-512 build (UD-Q4_K_XL, gfx1151), `qwen4_35b_a3b_text_lora_test` passed with OS-Software Heretic and the Japanese fix after removing its output projection. The site oracle compares against the original file with separate bounds for arithmetic, F32 factors rounded to F16 and tile rounding. The Japanese fix’s 14 rank-2 expert stacks reached 0.175 / 0.964 / 0.0610 of tolerance for F32 / F16 / weighted results. Generated routed updates reached 0.0152 / 0.940 / 0.0662. SC117 P3 stayed at 0.123 / 0.995 / 0.064. The test’s dense oracle requires a complete F32 site set and nonzero `adapter.lora.alpha`. A separate probe covered every dense pair of both OS-Software adapters with both inputs and regimes, 20 rows per pair. All 40 and 35 dense pairs respectively take the tile in prefill at scale 1. The worst matrix ratios were 0.0531 and 0.0317.
+
+## Indexed text LoRA prefill, December 12, 2026
+
+On Qwen4-35B-A3B UD-Q4_K_XL (gfx1151), `qwen4_35b_a3b_text_lora_test` passed with a rank-5 routed stack at the first trunk layer of both generated fixtures. The 40 routed layers reached 0.224 / 0.987 / 0.066 of tolerance on FP32 / F16 / weighted results. The F16 matrix route adds the dense tile's `TileSlack` to the FP64 bound for eligible stacks. SC117 P3 (rank 2) stayed at 0.123 / 0.995 / 0.064. The 1,023-, 1,024- and 1,025-token prefills gave identical results across splits and the checkpoint was exact.
+
+A scratch `Session` probe compared full-vocabulary logits after fresh prefills of prefixes of 256 to 511 tokens of the same history as the dense tile below. The synthetic adapter has rank-16 F16 factors on the 26 expert down stacks SC117 P3 targets, alpha 16, and no dense terms. The probe ran on the dense tile build and an earlier indexed tile build. All six indexed tile kernels matched the timed indexed build byte for byte.
+
+| Against dense tile at scale 1 | KL mean | KL median | KL p99 | KL max | Top-1 agree | Same top-20 set | Max \|Δ logit\| |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Indexed tile, scale 1 | 3.45e-3 | 4.02e-4 | 4.96e-2 | 0.0634 | 253/256 | 62/256 | 3.19 |
+| dense tile, scale 1.000001 | 2.74e-3 | 3.56e-4 | 2.42e-2 | 0.0537 | 254/256 | 66/256 | 2.97 |
+| Stock | 6.56e-3 | 8.58e-4 | 6.87e-2 | 0.147 | 252/256 | 32/256 | 4.31 |
+
+The tile changed one more top token than the scale control and about doubled p99 KL. Both mean KL and p99 were below the difference from stock. This comparison covers one synthetic adapter on one history.
+
+## Tiled text LoRA prefill, December 12, 2026
+
+The tile ran on gfx1151 with the revised F16 storage cutoff. On UD-Q4_K_XL with DFlash2, `qwen4_35b_a3b_text_lora_test` passed with trial-217. All 160 tensors are F16 and all 80 dense pairs take the tile in prefill at scale 1. In matrix work the site oracle compares against the original GGUF values, allowing for factor storage, float32 arithmetic and tile rounding. Trial-217 reached 0.0126 and 0.0145 of the F32 and F16 input tolerances. The generated fixtures, now including rank 16, reached 0.0392 and 0.0678. Prefill of 1,023, 1,024 and 1,025 rows was split-invariant and the in-pass checkpoint exact.
+
+A scratch probe used the `Session` API to prefill each prefix of 256 to 511 tokens of the history below in a fresh session with one `Sync`. All 256 full-vocabulary rows therefore came from matrix work. The baseline uses split decode with the original prefill kernel, at the same storage precision. Each build reproduced its logits exactly.
+
+| Against split decode at scale 1 | KL mean | KL median | KL p99 | KL max | Top-1 agree | Same top-20 set | Max \|Δ logit\| |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Tiled prefill, scale 1 | 0.00108 | 0.000184 | 0.00941 | 0.0211 | 255/256 | 104/256 | 1.95 |
+| split decode, scale 1.000001 | 0.000877 | 0.000103 | 0.00799 | 0.022 | 255/256 | 101/256 | 1.88 |
+| Stock (no adapter) | 0.0243 | 0.00419 | 0.286 | 0.322 | 247/256 | 10/256 | 5.39 |
+
+On this history, the tile’s mean KL was about 23% above the scale control and the p99 was about 18% higher. Its maximum was slightly lower. Both agreed with the reference’s top token at 255 of 256 positions. Removing the adapter changed mean KL by about 23 times as much as the tile. This is one history on one adapter.
+
+## Split text LoRA decode, December 12, 2026
+
+The split kernels ran on gfx1151 before the revised F16 storage cutoff. With UD-Q4_K_XL and DFlash2, `qwen4_35b_a3b_text_lora_test` passed with both trial-217 and SC117 P3. Trial-217 passed the rank-50 dense oracle and constrained-greedy and seeded two-lane DFlash2 checks. Generated adapters covered 12-row verification, rollback, cancellation and nonfinite lanes. The 80 trial-217 sites used up to 0.0813 and 0.0699 of the FP32 and F16 input tolerances. SC117's routed F16 check remained at 0.9953 of tolerance.
+
+## GGUF text LoRA with F16 factors, December 12, 2026
+
+The [factor storage rule](../../../cli.md#text-models) stores all 160 rockerBOO trial-217 tensors (rank 50, F32) as F16. In 19 tensors, 25 values round to zero. Resident factors take 34,816,000 bytes, down from 69,632,000 bytes with FP32 storage. The dense oracle compares against the original GGUF values and reaches 0.0191 / 0.0191 of tolerance. Removing its factor storage allowance raises the ratios to 16.48 / 16.49. SC117 P3 (F16) is stored bit for bit, and its routed oracle reads 0.1233 / 0.9953 / 0.0640 as before.
+
+Matched tokens, UD-Q4_K_XL with trial-217 at scale 1 against the FP32-factor parent. One fixed history: `docs/models/qwen3.8-flash-next.md` at `d3765fac` (SHA-256 `86a3becd…5cae6`), the first 512 tokens of its tokenization, of which the first 256 are prefilled with `Session::Sync` and the next 255 fed one at a time with `Session::Evaluate` (the 512th is only predicted); the full-vocabulary logits after each prefix of 256 to 511 tokens (256 rows) are compared in float64 between an AR session of each build. The probe that does this is a few lines on `Model::RegisterLora`, `Session::InstallLora`, `Sync`, `Evaluate` and `Logits` and is not in the tree; `gpu_probe` cannot load an adapter. Each build reproduced its own logits bit for bit. The control is the FP32-factor build at scale 1.000001. One history on one adapter; it bounds nothing beyond it.
+
+| Against FP32 factors at scale 1 | KL mean | KL median | KL p99 | KL max | Top-1 agree | Same top-20 set | Max \|Δ logit\| |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| F16 storage, scale 1 | 0.0022 | 0.000197 | 0.0233 | 0.0648 | 252/256 | 82/256 | 2.6 |
+| FP32 factors, scale 1.000001 | 0.00253 | 0.000243 | 0.0285 | 0.0653 | 252/256 | 78/256 | 2.98 |
+| Stock (no adapter) | 0.0254 | 0.00353 | 0.245 | 0.294 | 242/256 | 8/256 | 5.4 |
+
+On this history, storage changed four top tokens, as did the scale control. The mean, median, p99 and maximum KL were all lower than the control’s.
+
+**Qwen4 OS-Software Heretic, rank 200.** The same 256 matched positions on UD-Q4_K_XL, with only the reader limit and original kernel’s shared rank capacity raised to 512 in both scratch builds. The old rule kept 65 of 80 tensors in FP32, including at least one factor of every pair. The new rule stores all 80 in F16. This isolates storage from the later split decode and tiled prefill changes.
+
+| Against the old rule at scale 1 | KL mean | KL median | KL p99 | KL max | Top-1 agree | Same top-20 set | Max \|Δ logit\| |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Relative cutoff, scale 1 | 0.000998 | 0.000166 | 0.0094 | 0.025 | 253/256 | 117/256 | 2.4 |
+| Old rule, scale 1.000001 | 0.00108 | 0.000164 | 0.00921 | 0.0505 | 252/256 | 125/256 | 2.06 |
+| Stock (no adapter) | 0.0118 | 0.00242 | 0.101 | 0.238 | 248/256 | 17/256 | 4.45 |
+
+Mean KL was slightly below the scale control. The p99 was slightly higher, and the maximum about half the control’s. Stock differed from the old rule by about 12 times as much in mean KL. These results cover one history.
+
 ## GGUF text LoRA, December 10, 2026
 
 On gfx1151 at upstream base `e771d31e`, which includes #1863 (`ab947200`), every prefill piece, however short, keeps the BF16 residual and, with Q8_0 experts, the paired expert route. The routed oracle's three-row prefill took the WMMA route on all 40 generated and all 26 SC117 routed layers of both files. On UD-Q8_K_XL that moved it from the tiled Q8_0 route (`AddIndexed`, F32 rows) to the paired Q8_0 route (`AddIndexedFp16`, F16 rows, one rounding per term); the worst F16 error over all routes was unchanged. Omitting the indexed update after the fused gate/up and down launch still failed layer 0 on both files.

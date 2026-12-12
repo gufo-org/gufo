@@ -25,11 +25,13 @@
 #include <tuple>
 #include <utility>
 
+#include "src/platform/crypto/sha256.hpp"
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/cache/prefix_index.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/hip/component_cache_resources.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/runtime/lora/lora_leases.hpp"
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
@@ -8198,6 +8200,42 @@ void SharedStateReserveCreditsContinuedFrontier() {
   assert(ledger.ChargedBytes() == 0);
   ledger.SetPromiseCap(0);
 }
+// Only selected handles that can change the arithmetic advance the cache tag.
+void AdaptedIdentityNamesFactorNumerics() {
+  auto snapshot = std::make_shared<ResolvedLora>();
+  auto terms = std::make_shared<ext::TextLoraSelection>();
+  snapshot->terms = terms;
+  snapshot->identity = {1, 2, 3};
+  const auto keyed = [&](std::string_view tag) {
+    crypto::Sha256Hasher hasher;
+    hasher.Update(
+        {reinterpret_cast<const std::uint8_t*>(tag.data()), tag.size()});
+    hasher.Update(std::array<std::uint8_t, 8>{});
+    hasher.Update(snapshot->identity);
+    const auto digest = hasher.Finish();
+    return std::vector<std::uint8_t>(digest.begin(), digest.end());
+  };
+  const auto add = [&](hip::LoraNumerics numerics) {
+    auto handle = std::make_shared<hip::DeviceLoraHandle>();
+    handle->numerics = numerics;
+    terms->push_back({handle, 1, {1}});
+    return RequestLora(snapshot, nullptr);
+  };
+  const RequestLora stock;
+  const auto original = add(hip::LoraNumerics::Factors);
+  assert(original.Selection() == keyed("gufo-text-lora-f16-v1"));
+  assert(original.Selection() != keyed("gufo-text-lora-fp32-v1"));
+  assert(add(hip::LoraNumerics::DenseTile).Selection() ==
+         keyed("gufo-text-lora-f16-v2"));
+  assert(add(hip::LoraNumerics::Factors).Selection() ==
+         keyed("gufo-text-lora-f16-v2"));
+  assert(add(hip::LoraNumerics::IndexedTile).Selection() ==
+         keyed("gufo-text-lora-f16-v3"));
+  assert(add(hip::LoraNumerics::DenseTile).Selection() ==
+         keyed("gufo-text-lora-f16-v3"));
+  assert(stock.Selection().empty() && stock.Inputs(nullptr) == nullptr);
+}
+
 // An adapted conversation continuing its idle live frontier over half of the
 // shared state cap gets the same credit and pin as a stock one (#1673), from
 // its own selection's tree. Stock, also with inputs that carry the
@@ -8415,4 +8453,5 @@ int main() {
   RamCacheOffRefusesCapturesWithinTheDiskStep();
   SharedStateReserveCreditsContinuedFrontier();
   SharedStateReserveCreditsAdaptedFrontier();
+  AdaptedIdentityNamesFactorNumerics();
 }

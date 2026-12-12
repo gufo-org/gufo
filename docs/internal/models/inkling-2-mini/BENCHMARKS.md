@@ -287,3 +287,27 @@ hold the drafter's context) against `94ef8903` (a restore dropped it).
 | 3,875 | 76.0 | 52.7 / 53.5 | 78.1 / 76.8 |
 | 15,694 | 75.8 | 50.7 / 50.8 | 76.0 / 76.3 |
 | 30,177 | 57.7 | 44.2 / 44.8 | 59.4 / 60.1 |
+
+## Split text LoRA decode (December 12, 2026)
+
+At the 3,072 → 2,304 attention output site, the rank-48 update fell from 20.72 to 6.20 µs hot and from 27.77 to 8.99 µs after a 64 MiB cache eviction. This measures a single site with synthetic F16 factors and one FP32 input row. Both launches are included. The standalone `low_rank_bench` compared the split decode change with its parent (`--decode`) on gfx1151 in the balanced power profile. The measurements predate slot-owned scratch and the revised F16 storage cutoff. Whole-model timings above predate this change.
+
+## Tiled text LoRA prefill (December 12, 2026)
+
+At the 3,072 → 2,304 attention output site, a 2,048-row update at rank 64 fell from 1,475 to 155 µs with F16 input and from 1,554 to 376 µs with FP32 input (hot). At rank 16 the times were 337 → 80 and 412 → 329 µs. This measures a single site with synthetic F16 factors. The standalone `low_rank_bench` compared the split and tiled prefill builds on gfx1151 in the balanced power profile. A second dense tile build stayed within 0.4% (median per rank) of these per-site times. Whole-model timings above predate this change.
+
+## Indexed text LoRA prefill (December 12, 2026)
+
+At the 1,152 → 2,304 expert down projection (128 experts), the mean hot time in ms for 16,384 slots was 2.417 → 2.412 at rank 4, 2.809 → 2.061 at rank 5, 3.972 → 2.063 at rank 16 and 20.898 → 2.305 at rank 64. Two pairs in opposite order compared the dense and indexed tile builds on gfx1151 in the balanced power profile. The standalone `low_rank_bench --indexed` uses random expert IDs, F16 factors, FP32 input and output and a padded slot map built before timing. Inkling prefill uses compact F16 input and F16 output. No whole-model timing was taken for this change.
+
+## Text LoRA above rank 64 (December 12, 2026)
+
+On gfx1151 in the balanced power profile, a UD-Q4_K_XL release build with the 512-rank cap and revised storage cutoff registered two adapters without applying them. Each of two legs started a fresh one-session server with 16,384 tokens of context and speculation off, and sent each prompt stock and with each adapter at scale 1, back to back. The second leg reversed the order. Requests skipped the prompt cache and generated 32 greedy tokens. The table gives the mean of the two legs and the mean paired change against stock. Each leg began with an eight-token stock warm-up. Across the 12 timed requests and two warm-ups, desktop GPU time peaked at 0 ms per request (20 ms cutoff).
+
+| Adapter | Prefill, 2,309 tokens (ms) | Prefill, 2,553 tokens (ms) | Decode, ms/token |
+| --- | ---: | ---: | ---: |
+| Stock | 821.2 | 888.4 | 21.34 / 21.24 |
+| electroglyph uncensored (PEFT F32, rank 100, 24 attention outputs) | 832.6 (+1.4%) | 902.1 (+1.5%) | +0.56 / +0.74 |
+| Synthetic rank 512 at token embedding and the first two routed down stacks | 1005.2 (+22.4%) | 1106.3 (+24.5%) | +1.18 / +1.35 |
+
+The uncensored adapter was converted from PEFT to GGUF. Under the [storage cutoff](../../../cli.md#text-models), 20 values in 14 tensors round to zero. All 48 tensors are stored as F16 and all 24 pairs take the tile. Resident factors take 25,804,800 bytes.

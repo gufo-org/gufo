@@ -4,6 +4,18 @@ Rejected or neutral changes, measured November 22–29, 2026 on Strix Halo
 against the build they modified. Every variant is exact unless noted. Kept
 changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 
+## Text LoRA up to rank 512, December 12, 2026
+
+| Variant | Result |
+| --- | --- |
+| The F16 tile in passes of 64 ranks above rank 64 | **Retained.** At the expert width, 16,384 routed slots at rank 512 took 7.65 ms against 378 ms for the original kernel (hot `low_rank_bench --indexed`, gfx1151). See [benchmarks](BENCHMARKS.md#text-lora-above-rank-64-december-12-2026). |
+
+## Indexed text LoRA prefill, December 12, 2026
+
+| Variant | Result |
+| --- | --- |
+| Reuse the dense F16 tile within one expert run above rank 4 | **Retained.** At the Inkling expert width, hot time for 16,384 slots fell from 20.898 to 2.305 ms at rank 64. The runtime reads the router's existing offsets and pair map. See [benchmarks](BENCHMARKS.md#indexed-text-lora-prefill-december-12-2026). |
+
 ## Prefill
 
 | Variant | Result |

@@ -69,7 +69,9 @@ bool QwenGpuExecutor::InstallLora(
     return false;
   const bool changed = DeviceLoraPlan::Install(
       lora_, retired_lora_, model_->LoraModel(),
-      2 * model_->GetConfig().num_layers, std::move(selection));
+      2 * model_->GetConfig().num_layers, std::move(selection),
+      {arena_.state_->data<float>(QwenGpuArena::kLoraScratch),
+       kLoraScratchFloats});
   forward_token_ = lora_ ? &ForwardTokenImpl<true> : &ForwardTokenImpl<false>;
   stock_batch_model_ = lora_ ? nullptr : model_.get();
   return changed;
