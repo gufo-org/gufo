@@ -515,6 +515,9 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
     const auto measured = claim.retained_snapshot_capacity_bytes.value_or(0);
     const auto ceiling =
         claim.retained_snapshot_ceiling_bytes.value_or(measured);
+    // Only the host's ceiling bounds it here: in automatic mode rank 0 uses
+    // its measured size, so the caller passes rank 0's resolved RAM size, or
+    // rank 1 could commit up to the ceiling while rank 0 keeps less.
     store.ram_bytes = std::min(store.ram_bytes, ceiling);
   }
   if (resources_->commit_backing && store.ram_bytes != 0) {

@@ -396,7 +396,9 @@ private:
 class TpExecutor {
 public:
   /// Sends rank 1's cache components over `bulk`, then allocates the states
-  /// and the store's backing (`store.ram_bytes` of pinned host memory). A
+  /// and the store's backing (`store.ram_bytes` of pinned host memory, at
+  /// most the runner's retained snapshot ceiling). Pass rank 0's resolved
+  /// cache RAM size, not an automatic request: rank 1 does not measure. A
   /// disk tier (`store.disk_directory`) needs `store.disk_bytes`, as rank 0's
   /// disk tier does; the store refuses one without it. `load_read_ahead`
   /// bounds the disk loads read ahead of the channel (at most 32); none reads
