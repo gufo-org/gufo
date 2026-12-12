@@ -5770,6 +5770,31 @@ void TestSharedStateRandomizedProperty() {
          "1,000-step property test leaves zero charged bytes");
 }
 
+// Two nine-page claims fit in 28 pages, but only one can grow to 16.
+// A one-page arrival fits the spare memory while the other decoder is
+// paused. It still needs to wait for a free session.
+void TestPausedDecoderRetainsSession() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 28 * 1024;
+  control->shared_full_sessions = 1;
+  control->block_prefill_label = 40;
+  auto scheduler = MakeScheduler(control, 2);
+  auto first = scheduler->Submit(LabeledPrompt(40, 1000), 15000, 0.0F);
+  control->WaitForPrefill(40);
+  auto second = scheduler->Submit(LabeledPrompt(41, 1000), 15000, 0.0F);
+  auto small = scheduler->Submit(LabeledPrompt(42, 8), 8, 0.0F);
+  control->ReleasePrefill();
+
+  Expect(small.Wait().tokens.size() == 8,
+         "the queued request runs once a session is free");
+  for (auto* request : {&first, &second})
+    Expect(request->Wait().tokens.size() == 15000,
+           "both decoders finish despite pressure");
+  const auto after = scheduler->SharedStateSnapshot();
+  Expect(after && after->pauses > 0 && after->preemptions == 0,
+         "the paused decoder resumes without preemption");
+}
+
 // Two requests that each decode to the end of the context need more than
 // the shared state: one pauses until the other cannot grow either, then the
 // most recently admitted is stopped with memory_pressure and the older one
@@ -6092,6 +6117,7 @@ int main() {
   TestSharedStateContinuesOverHalfCapFrontier();
   TestAdaptedTurnContinuesItsLiveFrontier();
   TestSharedStateRandomizedProperty();
+  TestPausedDecoderRetainsSession();
   TestSharedStatePausesThenPreempts();
   TestRestoreCopiesRunBesideDecoders();
   TestPromptStateAdmissionBudget();
