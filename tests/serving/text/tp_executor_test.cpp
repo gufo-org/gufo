@@ -912,7 +912,8 @@ std::vector<std::pair<std::string_view, std::size_t>> CapabilityFields(
                multi_token_decode, batched_multi_token_decode,
                batched_multi_token_decode_max_width, prefix_reuse,
                in_pass_checkpoint, partial_prefill_retention, prefill_rollback,
-               prefill_alignment, max_in_pass_checkpoints] = capabilities;
+               prefill_alignment, max_in_pass_checkpoints,
+               constrained_multi_token_decode] = capabilities;
   return {{"supports_vision", supports_vision},
           {"incremental_prefill", incremental_prefill},
           {"final_token_advance_required", final_token_advance_required},
@@ -926,14 +927,16 @@ std::vector<std::pair<std::string_view, std::size_t>> CapabilityFields(
           {"partial_prefill_retention", partial_prefill_retention},
           {"prefill_rollback", prefill_rollback},
           {"prefill_alignment", prefill_alignment},
-          {"max_in_pass_checkpoints", max_in_pass_checkpoints}};
+          {"max_in_pass_checkpoints", max_in_pass_checkpoints},
+          {"constrained_multi_token_decode", constrained_multi_token_decode}};
 }
 
 /// Capabilities TP2 turns off because rank 1 cannot mirror them yet. Each is
 /// a way a TP2 pair falls behind one host; closing one removes it here.
-constexpr std::array<std::string_view, 2> kTp2CapabilityGaps{
+constexpr std::array<std::string_view, 3> kTp2CapabilityGaps{
     "in_pass_checkpoint",  // PrefillThrough: an in-pass prompt checkpoint
     "prefill_rollback",    // a prefill interrupted mid-pass and rolled back
+    "constrained_multi_token_decode",  // unplanned grammar-forced runs
 };
 
 /// A mirrored runner alone, for tests of what it sends: rank 1's executor only
@@ -1056,6 +1059,7 @@ int main() {
         .prefill_rollback = true,
         .prefill_alignment = 4,
         .max_in_pass_checkpoints = 3,
+        .constrained_multi_token_decode = true,
     };
     auto toy = std::make_shared<ToyRunner>(ToyOptions{.capabilities = every});
     Direct direct(toy);

@@ -1212,6 +1212,10 @@ TextRunnerDescriptor TpMirroredRunner::Descriptor() const {
   // Rolling back an interrupted prefill needs the call to stop mid-pass,
   // where rank 1 would be left inside an exchange; calls here always finish.
   descriptor.capabilities.prefill_rollback = false;
+  // Several grammar-forced tokens from one DecodeStep: without
+  // multi_token_decode, DecodeStep here runs one token at a time (mirroring
+  // each Advance), so the pair does not offer it.
+  descriptor.capabilities.constrained_multi_token_decode = false;
   return descriptor;
 }
 
