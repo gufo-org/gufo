@@ -1400,6 +1400,11 @@ endfunction()
   set_tests_properties(http_server_signals_test
     PROPERTIES LABELS "cpu;server;http" TIMEOUT 60)
 
+  add_executable(tts_service_test tests/serving/audio/tts_service_test.cpp)
+  target_link_libraries(tts_service_test PRIVATE gufo_http)
+  add_test(NAME tts_service_test COMMAND tts_service_test)
+  set_tests_properties(tts_service_test PROPERTIES LABELS "cpu;server;audio" TIMEOUT 30)
+
   add_executable(audio_websocket_test tests/serving/audio/audio_websocket_test.cpp)
   target_link_libraries(audio_websocket_test PRIVATE gufo_http)
   target_compile_definitions(audio_websocket_test PRIVATE

@@ -1,8 +1,17 @@
 #include "src/serving/audio/tts_service.hpp"
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <deque>
+#include <exception>
 #include <memory>
+#include <mutex>
 #include <optional>
+#include <span>
+#include <stop_token>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -25,6 +34,121 @@ std::string ModelId(ext::TtsVariant variant) {
       break;
   }
   return {};
+}
+
+// A serial runner owns mutable decoder state for the whole synthesis. Run
+// it under one lease and leave both transport callbacks on the calling thread,
+// where a blocked write cannot park the decoder until the socket times out.
+bool StreamExclusive(const TtsServiceOptions::Runner& runner,
+                     core::CancellableGate::Lease lease,
+                     const ext::SynthesisRequest& request,
+                     const ext::CancellationCheck& is_cancelled,
+                     ext::SynthesisResult* result, std::string* error) {
+  // 2 MiB of queued mono audio (over 20 seconds at 24 kHz). Bound tiny
+  // chunks too. A slow reader gets a little grace, shared across all waits
+  // so occasional progress cannot keep the lease indefinitely.
+  constexpr std::size_t kMaxSamples = 512 * 1024;
+  constexpr std::size_t kMaxChunks = 128;
+  using Clock = std::chrono::steady_clock;
+  std::mutex mutex;
+  std::condition_variable_any changed;
+  std::deque<std::vector<float>> chunks;
+  std::size_t queued = 0;
+  bool done = false;
+  std::atomic<bool> overflow = false;
+  ext::SynthesisResult output;
+  std::string message;
+  bool ok = false;
+  std::exception_ptr failure;
+  std::jthread producer([&, stream = request](std::stop_token stop) mutable {
+    try {
+      const auto held = std::move(lease);
+      Clock::duration grace = std::chrono::seconds(2);
+      const auto cancelled = [&] { return stop.stop_requested() || overflow; };
+      const auto enqueue = [&](std::span<const float> samples) {
+        std::unique_lock lock(mutex);
+        const auto room = [&] {
+          return chunks.size() < kMaxChunks &&
+                 samples.size() <= kMaxSamples - queued;
+        };
+        if (cancelled())
+          return false;
+        if (!room()) {
+          const auto start = Clock::now();
+          if (!changed.wait_for(lock, stop, grace, room)) {
+            overflow = !stop.stop_requested();
+            chunks.clear();
+            queued = 0;
+            return false;
+          }
+          if (cancelled())
+            return false;
+          grace -= Clock::now() - start;
+        }
+        chunks.emplace_back(samples.begin(), samples.end());
+        queued += samples.size();
+        changed.notify_one();
+        return true;
+      };
+      stream.on_audio = [&](std::span<const float> samples) {
+        // A provider can return more than one queue's worth in one call.
+        while (samples.size() > kMaxSamples) {
+          if (!enqueue(samples.first(kMaxSamples)))
+            return false;
+          samples = samples.subspan(kMaxSamples);
+        }
+        return enqueue(samples);
+      };
+      ok = runner(stream, cancelled, &output, &message);
+    } catch (...) {
+      failure = std::current_exception();
+    }
+    {
+      const std::lock_guard lock(mutex);
+      done = true;
+    }
+    changed.notify_one();
+  });
+
+  // Poll for client cancellation even during long stretches without audio.
+  // A throwing callback also stops and joins the producer via jthread.
+  bool cancelled = false;
+  for (;;) {
+    std::optional<std::vector<float>> chunk;
+    {
+      std::unique_lock lock(mutex);
+      changed.wait_for(lock, std::chrono::milliseconds(10),
+                       [&] { return done || !chunks.empty(); });
+      if (!chunks.empty()) {
+        chunk = std::move(chunks.front());
+        chunks.pop_front();
+        queued -= chunk->size();
+        changed.notify_one();
+      } else if (done) {
+        break;
+      }
+    }
+    if ((is_cancelled && is_cancelled()) ||
+        (chunk && !request.on_audio(*chunk))) {
+      cancelled = true;
+      break;
+    }
+  }
+  if (cancelled)
+    producer.request_stop();
+  producer.join();
+  if (failure)
+    std::rethrow_exception(failure);
+  if (cancelled || overflow) {
+    ok = false;
+    message = cancelled ? "audio stream cancelled"
+                        : "audio stream output buffer full";
+  }
+  if (result)
+    *result = ok ? std::move(output) : ext::SynthesisResult{};
+  if (!ok && error)
+    *error = std::move(message);
+  return ok;
 }
 
 }  // namespace
@@ -224,29 +348,29 @@ bool TtsService::Synthesize(const ext::SynthesisRequest& request,
     return false;
   }
   const auto run = [&] {
-    if (!impl_->options.runner(request, is_cancelled, result, error)) {
-      return false;
-    }
-    if (result == nullptr ||
-        result->sample_rate != impl_->options.sample_rate) {
-      if (error != nullptr) {
-        *error = kInvalidSynthesisResultError;
-      }
+    if (impl_->options.concurrent)
+      return impl_->options.runner(request, is_cancelled, result, error);
+    auto lease = impl_->generation_gate.Acquire(is_cancelled, error);
+    if (!lease) {
       if (result)
         *result = {};
       return false;
     }
-    return true;
+    if (request.on_audio)
+      return StreamExclusive(impl_->options.runner, std::move(*lease), request,
+                             is_cancelled, result, error);
+    return impl_->options.runner(request, is_cancelled, result, error);
   };
-  if (impl_->options.concurrent)
-    return run();
-  auto lease = impl_->generation_gate.Acquire(is_cancelled, error);
-  if (!lease) {
+  if (!run())
+    return false;
+  if (result == nullptr || result->sample_rate != impl_->options.sample_rate) {
+    if (error != nullptr)
+      *error = kInvalidSynthesisResultError;
     if (result)
       *result = {};
     return false;
   }
-  return run();
+  return true;
 }
 
 }  // namespace gufo::server
