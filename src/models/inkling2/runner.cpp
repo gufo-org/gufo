@@ -491,8 +491,8 @@ public:
     g::TextRunnerResourceClaim c;
     c.resident_weights_bytes = engine_->weight_bytes() + factors_.Bytes();
     // One session = its device KV (8 global visits x max_context rows + 40
-    // rings) + conv history. The host multiplies by --sessions and checks the
-    // product against state_capacity_bytes, so a
+    // rings), conv history and fixed LoRA scratch. The host multiplies by
+    // --sessions and checks against state_capacity_bytes, so a
     // --sessions/--context pair that cannot fit is refused at load with a
     // message that names both.
     c.per_request_state_bytes = engine_->session_bytes();

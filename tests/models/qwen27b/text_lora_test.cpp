@@ -12,10 +12,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <gufo/ext/component_cache_resources.hpp>
+#include <initializer_list>
 #include <iostream>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include "gufo/ext/speculative_verifier.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
@@ -60,18 +62,19 @@ std::vector<Site> Sites(const Model& model) {
         {prefix + (recurrent ? "ssm_out.weight" : "attn_output.weight"), i,
          static_cast<std::uint32_t>(recurrent ? c.ssm_inner_size
                                               : c.AttentionSize()),
-         c.hidden_size, recurrent, false});
+         c.hidden_size, recurrent, false, 2 * i});
     sites.push_back({prefix + "ffn_down.weight", i, c.intermediate_size,
-                     c.hidden_size, false, true});
+                     c.hidden_size, false, true, 2 * i + 1});
   }
   return sites;
 }
 
 Adapter Fixture(const Model& model, std::span<const Site> sites,
-                const std::filesystem::path& path, unsigned seed, float scale) {
+                const std::filesystem::path& path, unsigned seed, float scale,
+                unsigned rank = 0) {
   WriteDenseFixture(
       model->Reader().GetMetadataString("general.architecture").value(), sites,
-      path, seed);
+      path, seed, rank);
   std::string error;
   auto reader = core::GgufReader::OpenFile(path.string(), &error);
   Require(bool(reader), error);
@@ -104,10 +107,54 @@ void CheckRegistration(const Model& model, const std::filesystem::path& path,
   Require(models::qwen::FitVerifierRows(config, 3, ordinary) == 32 &&
               models::qwen::FitVerifierRows(config, 1, ordinary) == 64,
           "resident factors must narrow the three-session verifier");
+  // A slot can acquire a high-rank adapter after creation. Its fixed
+  // reservation must already fit, even with no adapter or only rank one.
+  const auto state = hip::QwenGpuArena::DeclareState(
+      config, 64, hip::QwenExecutionPolicy::Production());
+  const auto fixed = state.Bytes(mem::StateBytes::kSize) -
+                     state.ContextBytes(mem::StateBytes::kSize);
+  Require(fixed == 64 * hip::kLowRankMaxRank * sizeof(float),
+          "missing fixed rank vectors");
+  // 27B at 64 rows, excluding LoRA, executor sampling and verification.
+  constexpr std::size_t kArenaScratchBeforeLora = 213455104;
+  const auto arena = hip::QwenGpuArena::EstimateMemoryUsage(config, 64);
+  Require(arena.temporary_scratch_bytes == kArenaScratchBeforeLora + fixed,
+          "arena must charge split scratch exactly once");
+  const auto capacity = *ordinary.per_request_state_bytes +
+                        *ordinary.temporary_scratch_bytes - fixed;
+  const auto check_fit = [&] {
+    auto claim = runner->ResourceClaim();
+    claim.state_capacity_bytes = capacity;
+    auto omitted = claim;
+    *omitted.temporary_scratch_bytes -= fixed;
+    Require(models::qwen::FitVerifierRows(config, 1, omitted) ==
+                    hip::kSsmReplayCapacity &&
+                !models::qwen::FitVerifierRows(config, 1, claim),
+            "a slot must account for split scratch before admission");
+    *claim.state_capacity_bytes += fixed;
+    Require(models::qwen::FitVerifierRows(config, 1, claim) ==
+                hip::kSsmReplayCapacity,
+            "one slot with split scratch should fit exactly");
+  };
+  check_fit();
+  {
+    const auto low = path.parent_path() / "rank-one.gguf";
+    const auto sites = Sites(model);
+    WriteDenseFixture(
+        model->Reader().GetMetadataString("general.architecture").value(),
+        std::span(sites).first(1), low, 3, 1);
+    const auto control = runner->TextLora()->Register(low.string());
+    Require(control.ranks.size() == 1 && control.ranks.front() == 1,
+            "expected rank-one control");
+    check_fit();
+  }
+  std::cout << "fixed LoRA scratch " << fixed
+            << " bytes required for stock and rank-one slots\n";
   auto baseline = resident();
   ext::TextLoraOptions options{{{path.string(), 1}}, true};
   {
     server::TextLoraRegistry registry(*runner, options);
+    check_fit();
     Require(!registry.Admit({})->terms && resident() == baseline + bytes,
             "zero defaults must retain exactly the widened factors");
   }
@@ -145,7 +192,7 @@ void CheckReloadIdentity(const std::filesystem::path& dir) {
       1, ext::TextLoraTerm{registration.handle, 1, {1}});
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   try {
-    (void)hip::DeviceLoraPlan::Install(plan, retired, *model, 1, selection);
+    (void)hip::DeviceLoraPlan::Install(plan, retired, *model, 1, selection, {});
     throw std::runtime_error(
         "reloaded model accepted its predecessor's factors");
   } catch (const std::invalid_argument&) {
@@ -694,12 +741,21 @@ void CheckPrefill(const Model& model, const std::vector<Site>& sites,
   const auto tokens = PrefillTokens(*model);
   const bool low_bit =
       model->GetWeights().layers.front().ffn_gate.type != core::GgmlType::kQ8_0;
-  for (const auto* kind : {"ssm_out", "attn_output", "ffn_down"}) {
+  // Each site at a low rank the original kernel serves, then at rank 16,
+  // which takes the F16 tile with either input.
+  for (const auto [kind, rank] :
+       std::initializer_list<std::pair<const char*, unsigned>>{
+           {"ssm_out", 1},
+           {"attn_output", 1},
+           {"ffn_down", 3},
+           {"ssm_out", 16},
+           {"attn_output", 16},
+           {"ffn_down", 16}}) {
     const auto& site = *std::ranges::find_if(sites, [&](const Site& s) {
       return s.name.find(kind) != std::string::npos;
     });
     std::array one{
-        Fixture(model, std::span(&site, 1), dir / "one.gguf", 1323, 1)};
+        Fixture(model, std::span(&site, 1), dir / "one.gguf", 1323, 1, rank)};
     // A stock half pass adds the projection into the residual in one GEMM.
     // The half baseline installs the site at scale zero, which keeps the
     // FP32 projection apart.
@@ -728,9 +784,12 @@ void CheckPrefill(const Model& model, const std::vector<Site>& sites,
       const auto x = std::span(sum.x).subspan(first * site.inputs);
       const auto y = std::span(base.y).subspan(first * site.outputs);
       const auto actual = std::span(sum.y).subspan(first * site.outputs);
-      const double ratio = ErrorRatio(site, one, x, y, actual);
-      auto control = ErrorRatio(site, one, x, y, y);
-      std::cout << "prefill " << site.name << " rows=" << rows
+      const double ratio =
+          ErrorRatio(site, one, x, y, actual, hip::LowRankRegime::Matrix, half);
+      auto control =
+          ErrorRatio(site, one, x, y, y, hip::LowRankRegime::Matrix, half);
+      std::cout << "prefill " << site.name << " rank "
+                << one[0].registration.ranks.at(0) << " rows=" << rows
                 << " checked from row " << first << " worst=" << ratio
                 << " omitted update=" << control << '\n';
       Require(ratio <= 1 && control > 1, "prefill projection mismatch");

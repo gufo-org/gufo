@@ -20,6 +20,18 @@ first image was encoded. Waiting for the eager K/V clear before handing the
 buffer to the compute stream restored the expected keyword on the 12,425-token
 request. [Reproduction and measured results](artifacts/windows-eager-kv-clear.json).
 
+## Tiled text LoRA prefill, December 12, 2026
+
+The tile ran on gfx1151 with the revised F16 storage cutoff. With UD-Q4_K_XL and DFlash2, `qwen27b_text_lora_test` passed. Its generated factors at 128 sites, now including rank 16, reached 0.00689 and 0.0112 of the FP32 and F16 input tolerances in matrix work. The oracle compares to the original file, with separate allowances for factor storage and tile rounding where applicable. Captured rank-16 projections at 64 FP32 rows and 1,025 F16 rows (mixers checked from row 855) reached 0.0887 and 0.0889 at recurrent output, 0.0259 and 0.0243 at attention output, and 0.0186 and 0.0265 at FFN down. Omitting the update reached 54 to 273 times the tolerance. The controls at ranks 1, 1 and 3 reached at most 0.0574 and omitting their update reached 136 to 181 times the tolerance. Cropped and full logits matched at 1,024 and 1,025 rows. With Heretic (rank 3, the unchanged kernel), the [server runs](BENCHMARKS.md#tiled-text-lora-prefill-december-12-2026) returned byte-identical choices.
+
+## Split text LoRA decode, December 12, 2026
+
+The split kernels ran on gfx1151 before the revised F16 storage cutoff. With UD-Q4_K_XL and DFlash2, `qwen27b_text_lora_test` passed. Its generated factors at 128 sites reached 0.0639 and 0.0708 of the FP32 and F16 input tolerances. Verification with 3 + 5 rows passed and cropped logits matched full prefill at 1,024 and 1,025 rows. At 16 KiB below the reported one-slot total, the verifier rejected the full claim and admitted a copy reduced by 16 KiB. Restoring those bytes to capacity admitted the full claim. This held with no adapter, a rank-1 adapter and a mixed-rank adapter registered with zero defaults. The [server runs](BENCHMARKS.md#split-text-lora-decode-december-12-2026) exercised Heretic at scale 1.
+
+## GGUF text LoRA with F16 factors, December 12, 2026
+
+Under the [factor storage rule](../../../cli.md#text-models), Heretic (rank 3, an F16 file) is stored bit for bit. On UD-Q4_K_XL, four prompts with 96 greedy tokens each and `logprobs: 20` gave identical text, token strings and returned logprob fields before and after (up to 20 alternatives per position; some positions returned 17 to 19), with Heretic at scale 1 and with it registered at scale zero (stock). `qwen27b_text_lora_test` passes (site oracle against the original GGUF values, worst 9.45e-05 / 0.000116 of tolerance).
+
 ## Draft integration on October 21
 
 Rebased onto main `e060aeed` (#699), preserving Flash-Next's requirement for

@@ -204,7 +204,8 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
         // Preserve the logical FP32 projection before it joins the residual.
         LaunchBatchedQuantGEMMFp16(weight.type, weight.data, input, projection,
                                    rows, hidden_size, inputs, arena_.stream);
-        lora_->AddFp16(site, input, projection, rows, arena_.stream);
+        lora_->AddFp16(site, input, projection, rows, LowRankRegime::Matrix,
+                       arena_.stream);
         LaunchBatchedResidualAdd(hidden, projection, hidden, rows, hidden_size,
                                  arena_.stream);
         return;
@@ -463,7 +464,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                     arena_.d_scratch_q8_act);
         if constexpr (Adapted)
           lora_->Add(MixerSite(l), arena_.d_ssm_out, arena_.d_attn_out,
-                     batch_size, arena_.stream);
+                     batch_size, LowRankRegime::Matrix, arena_.stream);
       }
     } else {
       if (!half_prefill && !norm_feeds_q8_only) {
@@ -560,7 +561,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                     arena_.d_scratch_q8_act);
         if constexpr (Adapted)
           lora_->Add(MixerSite(l), arena_.d_ssm_out, arena_.d_attn_out,
-                     batch_size, arena_.stream);
+                     batch_size, LowRankRegime::Matrix, arena_.stream);
       }
     }
 
@@ -696,7 +697,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                   ffn_down_q8_act);
       if constexpr (Adapted)
         lora_->Add(DownSite(l), arena_.d_ffn_act, arena_.d_ffn_out, batch_size,
-                   arena_.stream);
+                   LowRankRegime::Matrix, arena_.stream);
       LaunchBatchedResidualAdd(arena_.d_hidden, arena_.d_ffn_out,
                                arena_.d_hidden, batch_size, hidden_size,
                                arena_.stream);

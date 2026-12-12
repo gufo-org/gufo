@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include "src/platform/crypto/sha256.hpp"
+#include "src/runtime/lora/lora_leases.hpp"
 #include "src/runtime/lora/text_adapter.hpp"
 
 namespace gufo::server {
@@ -136,9 +137,9 @@ RequestLora::RequestLora(LoraSnapshot selection,
     : selection_(std::move(selection)) {
   if (!selection_ || !selection_->terms)
     return;
+  const auto tag = hip::PlanTags(*selection_->terms).cache;
   auto hash = [&](std::span<const std::uint8_t> original) {
     crypto::Sha256Hasher hasher;
-    constexpr std::string_view tag = "gufo-text-lora-fp32-v1";
     hasher.Update(
         {reinterpret_cast<const std::uint8_t*>(tag.data()), tag.size()});
     std::array<std::uint8_t, 8> length{};

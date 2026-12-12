@@ -16,6 +16,8 @@ namespace {
 
 constexpr std::uint32_t kBatchSessions = 8;
 constexpr std::uint32_t kDecodeRows = 8;
+static_assert(kBatchSessions * kDecodeRows <=
+              hip::kLoraScratchFloats / hip::kLowRankMaxRank);
 static_assert(kBatchSessions * kDecodeRows <= Executor::kHookParkedRows,
               "a batched decode inside a layer hook must fit the parked rows");
 
@@ -925,7 +927,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
       !DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error))
     return false;
   if (const auto site = LoraAt(l, kLoraSharedDown))
-    pass_lora_->Add(*site, base.shexp_up, base.shexp_out, rows, stream_);
+    pass_lora_->Add(*site, base.shexp_up, base.shexp_out, rows,
+                    hip::LowRankRegime::SmallRows, stream_);
   if ((l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
        l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
       l.ffn_up_exps.type == l.ffn_gate_exps.type) {
@@ -1462,7 +1465,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       // Every lane's F32 mixer rows, including a cancelled lane's zeros.
       if (const auto site = LoraAt(l, kLoraMixerOut))
         pass_lora_->Add(*site, l.linear ? base.gdn_out : base.ctx,
-                        base.block_out, rows, stream_);
+                        base.block_out, rows, hip::LowRankRegime::SmallRows,
+                        stream_);
       if (reduce_output_hook_ && &l != &model_->mtp() &&
           !stages_->ReduceOutput(
               StageCtx(&l, rows, error), base.block_out, rows, c.hidden_size,
