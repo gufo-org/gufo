@@ -1012,19 +1012,6 @@ struct TextDiskCacheConfig {
   std::size_t min_checkpoint_step_tokens{2048};
 };
 
-/// Tensor parallelism across two hosts. The provider builds its own collective
-/// transport from these; a single host leaves the default.
-struct TextRunnerTpOptions {
-  std::uint32_t rank{0};
-  std::uint32_t world_size{1};
-  std::uint32_t hip_device{0};
-  std::string bootstrap_host;
-  std::uint16_t bootstrap_port{0};
-  std::string rdma_device;
-  std::uint32_t rdma_port{1};
-  std::optional<std::uint32_t> gid_index;
-};
-
 struct TextRunnerOptions {
   std::string model_path;
   std::shared_ptr<const core::GgufReader> reader;
@@ -1040,7 +1027,6 @@ struct TextRunnerOptions {
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
   TextLoraOptions lora{};
-  TextRunnerTpOptions tp{};
 };
 
 struct TextBenchOptions {
