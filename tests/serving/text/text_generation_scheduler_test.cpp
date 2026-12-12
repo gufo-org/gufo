@@ -1727,12 +1727,42 @@ void TestBatchDeviceLossFailsSuccessfulPeers() {
   }
 }
 
+double SlotSample(std::string_view family, std::size_t slot) {
+  return std::stod(gufo::server::testing::Sample(
+      std::string(family) + "{slot=\"" + std::to_string(slot) + "\"}"));
+}
+
+struct SlotTotals {
+  double prompt_tokens{0.0};
+  double prefill_seconds{0.0};
+  double generated_tokens{0.0};
+  double decode_seconds{0.0};
+};
+
+SlotTotals SlotSamples(std::size_t slot) {
+  return {SlotSample("gufo_slot_prompt_tokens_total", slot),
+          SlotSample("gufo_slot_prefill_seconds_total", slot),
+          SlotSample("gufo_slot_generated_tokens_total", slot),
+          SlotSample("gufo_slot_decode_seconds_total", slot)};
+}
+
+bool NearlyEqual(double left, double right) {
+  return std::abs(left - right) <=
+         1e-9 * std::max({1.0, std::abs(left), std::abs(right)});
+}
+
 void TestModelOwnedBatchMetrics() {
   for (const std::size_t actual_width : {1U, 2U}) {
     namespace metrics = gufo::server::testing;
     const auto prompt_before = metrics::TotalPromptTokens();
     const auto generated_before = metrics::TotalGenTokens();
     const auto rounds_before = metrics::TotalDraftRounds();
+    (void)gufo::server::Metrics().Slots(2);
+    const auto slot_tokens = [] {
+      return SlotSample("gufo_slot_generated_tokens_total", 0) +
+             SlotSample("gufo_slot_generated_tokens_total", 1);
+    };
+    const auto slot_before = slot_tokens();
     auto control = std::make_shared<FakeControl>();
     control->multi_token_decode = true;
     control->batched_multi_token_decode = true;
@@ -1757,9 +1787,65 @@ void TestModelOwnedBatchMetrics() {
     }
     Expect(metrics::TotalPromptTokens() - prompt_before == 2 &&
                metrics::TotalGenTokens() - generated_before == 24 &&
-               metrics::TotalDraftRounds() - rounds_before == 8,
+               metrics::TotalDraftRounds() - rounds_before == 8 &&
+               slot_tokens() - slot_before == 24,
            "speculative batches and HTTP completion count each token once");
   }
+}
+
+void TestSessionMetrics() {
+  namespace metrics = gufo::server::testing;
+  auto control = std::make_shared<FakeControl>();
+  control->block_advance_label = 1;
+  auto scheduler = MakeScheduler(control, 2);
+  const auto slot0 = SlotSamples(0);
+  const auto slot1 = SlotSamples(1);
+  const auto prompt_before = metrics::TotalPromptTokens();
+  const auto generated_before = metrics::TotalGenTokens();
+  const auto prefill_before = metrics::TotalPromptSeconds();
+  const auto decode_before = metrics::TotalGenSeconds();
+
+  auto first = scheduler->Submit({1, 10}, 8, 0.0F);
+  control->WaitForAdvance(1);
+  auto second = scheduler->Submit({2, 20, 21}, 4, 0.0F);
+  const auto states = scheduler->SessionStates();
+  Expect(states[0].prefill_ms > 0.0 &&
+             SlotSamples(0).prompt_tokens - slot0.prompt_tokens == 2 &&
+             SlotSamples(0).generated_tokens - slot0.generated_tokens == 1 &&
+             SlotSamples(0).prefill_seconds > slot0.prefill_seconds,
+         "a running session's counters and /slots times advance live");
+  control->ReleaseAdvance();
+  const auto first_result = first.Wait();
+  const auto second_result = second.Wait();
+
+  const auto after0 = SlotSamples(0);
+  const auto after1 = SlotSamples(1);
+  Expect(after0.prompt_tokens - slot0.prompt_tokens == 2 &&
+             after0.generated_tokens - slot0.generated_tokens == 8 &&
+             after1.prompt_tokens - slot1.prompt_tokens == 3 &&
+             after1.generated_tokens - slot1.generated_tokens == 4,
+         "each session counts its own request's tokens");
+  Expect(NearlyEqual(after0.prefill_seconds - slot0.prefill_seconds,
+                     first_result.prefill_ms / 1e3) &&
+             NearlyEqual(after0.decode_seconds - slot0.decode_seconds,
+                         first_result.decode_ms / 1e3) &&
+             NearlyEqual(after1.prefill_seconds - slot1.prefill_seconds,
+                         second_result.prefill_ms / 1e3) &&
+             NearlyEqual(after1.decode_seconds - slot1.decode_seconds,
+                         second_result.decode_ms / 1e3),
+         "each session's seconds equal its request's timings");
+  Expect(metrics::TotalPromptTokens() - prompt_before == 5 &&
+             metrics::TotalGenTokens() - generated_before == 12 &&
+             NearlyEqual(metrics::TotalPromptSeconds() - prefill_before,
+                         after0.prefill_seconds - slot0.prefill_seconds +
+                             after1.prefill_seconds - slot1.prefill_seconds) &&
+             NearlyEqual(metrics::TotalGenSeconds() - decode_before,
+                         after0.decode_seconds - slot0.decode_seconds +
+                             after1.decode_seconds - slot1.decode_seconds),
+         "session counters sum to the aggregate counters");
+  Expect(scheduler->SessionStates()[0].decode_ms == 0.0 &&
+             scheduler->SessionStates()[1].prefill_ms == 0.0,
+         "idle sessions report no request time");
 }
 
 void TestRequestLatencyMetrics() {
@@ -5921,6 +6007,7 @@ int main() {
   TestRequestTotalsDoNotNeedAConsumer();
   TestMultiTokenRunnerCanSwitchToBatchedExecution();
   TestModelOwnedBatchMetrics();
+  TestSessionMetrics();
   TestRequestLatencyMetrics();
   TestRequestDistributionMetrics();
   TestBatchFailureIsolation();
