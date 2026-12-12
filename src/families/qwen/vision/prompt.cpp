@@ -138,6 +138,35 @@ std::optional<std::size_t> FindPadRun(
   }
   return std::nullopt;
 }
+
+// End of the leading "<|im_start|>system\n...<|im_end|>\n" turns, which new
+// conversations repeat: Qwen4 opens with its own reasoning-effort turn
+// before the client's system message, and tools render into a system turn.
+// Client text never encodes to the framing tokens.
+std::size_t LeadingSystemTokens(const tokenization::QwenTokenizer& tokenizer,
+                                std::span<const tokenization::TokenId> tokens,
+                                const tokenization::TokenizerOptions& options) {
+  const auto start = tokenizer.FindSpecialToken(tokenization::kImStart);
+  const auto end = tokenizer.FindSpecialToken(tokenization::kImEnd);
+  const auto role = tokenizer.Encode("system", options);
+  const auto newline = tokenizer.Encode("\n", options);
+  if (!start || !end || role.empty())
+    return 0;
+  std::size_t done = 0, at = 0;
+  while (tokens.size() > at + role.size() + 1 && tokens[at] == *start &&
+         std::ranges::equal(tokens.subspan(at + 1, role.size()), role)) {
+    const auto it = std::ranges::find(tokens.subspan(at), *end);
+    if (it == tokens.end())
+      break;
+    done = static_cast<std::size_t>(it - tokens.begin()) + 1;
+    at = done;
+    if (tokens.size() >= at + newline.size() &&
+        std::ranges::equal(tokens.subspan(at, newline.size()), newline))
+      at += newline.size();
+    done = at;
+  }
+  return done;
+}
 }  // namespace
 
 std::array<std::int32_t, 3> RopeLayout::Position(std::uint32_t physical) const {
@@ -398,6 +427,8 @@ Prompt Prepare(const tokenization::QwenTokenizer& tokenizer,
       !std::ranges::equal(suffix, std::span(prompt.tokens).last(suffix.size())))
     throw std::logic_error("Qwen stable prefix is not a token boundary");
   prompt.stable_prefix_tokens = prompt.tokens.size() - suffix.size();
+  prompt.shared_prefix_tokens =
+      LeadingSystemTokens(tokenizer, prompt.tokens, tok_options);
   prompt.rope.Validate(max_context);
   if (!prompt.images.empty()) {
     const auto digest = identity.Finish();
@@ -417,6 +448,8 @@ std::optional<Prompt> Realign(const Prompt& prompt,
   Prompt out;
   out.tokens.assign(tokens.begin(), tokens.end());
   out.stable_prefix_tokens = move(prompt.stable_prefix_tokens);
+  out.shared_prefix_tokens =
+      prompt.shared_prefix_tokens < seam ? prompt.shared_prefix_tokens : 0;
   out.encoder_identity = prompt.encoder_identity;
   auto identity = StartIdentity(prompt.encoder_identity);
   // Where the next replaced image's pads may begin.

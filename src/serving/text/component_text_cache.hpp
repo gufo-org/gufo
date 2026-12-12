@@ -76,8 +76,15 @@ public:
     [[nodiscard]] std::unique_ptr<ContinuationSnapshot> Capture();
     void PreparePrefill(std::size_t tokens);
     [[nodiscard]] ComponentCacheMetrics Metrics() const;
-    [[nodiscard]] std::vector<std::size_t> PlannedCaptures(
-        std::size_t stable) const;
+    /// An optional checkpoint prefill captures on the way. `branch` marks a
+    /// point other prompts are expected to share, from `branch_points`.
+    struct PlannedCapture {
+      std::size_t boundary{0};
+      bool branch{false};
+    };
+    [[nodiscard]] std::vector<PlannedCapture> PlannedCaptures(
+        std::size_t stable,
+        std::span<const std::size_t> branch_points = {}) const;
     /// Also persists one of the `planned` grid captures: the deepest far
     /// enough below the prompt checkpoint at `boundary` to serve another
     /// question about the same prefix after RAM has lost it.

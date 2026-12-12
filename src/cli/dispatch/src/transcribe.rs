@@ -54,7 +54,7 @@ fn options(host: &impl Host, registry: &Registry) -> Options {
             b"-f",
             b"--audio",
             b"PATH",
-            b"Input audio: WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus",
+            b"Input audio: WAV, FLAC, MP3, Ogg, WebM or M4A",
             b"Input",
             Kind::Bytes,
         ),

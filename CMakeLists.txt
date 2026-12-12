@@ -151,6 +151,7 @@ endif()
 # object. A list of both builds one binary that runs on either: the HIP
 # runtime loads the code object of the GPU it finds.
 option(ENGINE_ENABLE_HIP "Build the RDNA 3.5 HIP backend" ON)
+option(GUFO_CCACHE_HIP "Compile HIP sources through ccache too (Linux; Windows always does)" OFF)
 include(cmake/GufoExtensionDiscovery.cmake)
 gufo_discover_extensions()
 set(CMAKE_HIP_ARCHITECTURES gfx1151 CACHE STRING
@@ -200,6 +201,16 @@ if (ENGINE_ENABLE_HIP)
     set(CMAKE_DEPFILE_FLAGS_HIP "/showIncludes")
     set(CMAKE_HIP_DEPFILE_FORMAT msvc)
     message(STATUS "gufo: compiling HIP through ${GUFO_CCACHE_PROGRAM}")
+  elseif (GUFO_CCACHE_HIP AND GUFO_CCACHE_PROGRAM)
+    # Elsewhere ccache sees only the host pass of a HIP compile: a change to
+    # a header that only the device pass includes would reuse a stale
+    # object. cmake/hip_ccache_device.py adds each GPU target's preprocessed
+    # device pass to the key. Off by default; the Nix package turns it on
+    # where CI provides a compiler cache.
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(CMAKE_HIP_COMPILER_LAUNCHER "${Python3_EXECUTABLE}" -I
+      "${PROJECT_SOURCE_DIR}/cmake/hip_ccache_device.py" "${GUFO_CCACHE_PROGRAM}")
+    message(STATUS "gufo: compiling HIP through ${GUFO_CCACHE_PROGRAM} (device pass keyed)")
   endif()
   # clang-cl maps the MSVC RelWithDebInfo /Ob1 to -finline-hint-functions for
   # the device compile too, which marks every __device__ helper without
@@ -479,6 +490,7 @@ add_library(gufo_core STATIC
   src/runtime/constraint/json_schema_lexeme.cpp
   src/runtime/constraint/json_schema_regex.cpp
   src/runtime/lora/text_adapter.cpp
+  src/runtime/lora/steering.cpp
   src/runtime/lora/adapter.cpp
   src/runtime/sampling/sampling.cpp
   src/runtime/hip/hipblaslt_plan_database.cpp
@@ -545,6 +557,7 @@ if (ENGINE_ENABLE_HIP)
   target_sources(gufo_core PRIVATE
     src/runtime/lora/device_lora.cpp
     src/runtime/lora/low_rank.hip
+    src/runtime/lora/steering.hip
     src/runtime/hip/weight_upload.cpp
     src/runtime/speculative/speculative_verifier.cpp
   )
@@ -602,6 +615,19 @@ add_subdirectory(src/ext)
 # src/ext on its own stay free of Rust.
 target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 
+# TP=2 rank control (Linux only, like TP=2 itself): the authenticated control
+# channel between the two ranks and the bulk connection that mirrors rank 0's
+# disk cache on rank 1, over TCP or an RDMA queue pair. The wire protocol is
+# the Rust tp_wire component in gufo_rust.
+if(NOT WIN32)
+add_library(gufo_tp_control STATIC src/serving/text/tp_control.cpp
+  src/serving/text/tp_bulk.cpp
+  src/serving/text/tp_link.cpp)
+target_include_directories(gufo_tp_control PUBLIC ${PROJECT_SOURCE_DIR})
+target_compile_features(gufo_tp_control PUBLIC cxx_std_20)
+target_link_libraries(gufo_tp_control PUBLIC gufo_core gufo_platform
+  gufo_logging gufo_rust Threads::Threads)
+endif()
 # The text-serving tier the gufo executable used to compile into
 # itself. Scheduler, runner pool, component text cache and InferenceBackend
 # live here; queueing, retention/admission and API policy stay on this core
@@ -620,6 +646,13 @@ add_library(gufo_serving STATIC
   src/serving/text/speculative_settings.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
   gufo_core gufo_cache gufo_sched gufo_mem)
+# Rank 1's store of rank 0's cache entries, mirrored over the bulk connection,
+# and the executor that replays rank 0's model calls on rank 1's runner.
+if(NOT WIN32)
+  target_sources(gufo_serving PRIVATE src/serving/text/tp_executor.cpp
+    src/serving/text/tp_executor_worker.cpp)
+  target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store)
+endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
 # re-compiled these sources forced assertions on. One library can only pick
 # one: test builds keep assertions, so a test-preset `gufo` now asserts where it
@@ -1104,6 +1137,42 @@ endfunction()
   add_test(NAME strix_prompt_smoke COMMAND gufo prompt "Hello world")
   set_tests_properties(strix_prompt_smoke PROPERTIES LABELS "cpu;server;cli")
 
+  if(NOT WIN32)
+  add_executable(tp_control_test tests/serving/text/tp_control_test.cpp)
+  target_link_libraries(tp_control_test PRIVATE gufo_tp_control)
+  add_test(NAME tp_control_test COMMAND tp_control_test)
+  set_tests_properties(tp_control_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 30)
+
+  # Two hosts, so never run by CTest: pairing, control latency and bulk
+  # throughput of a TP=2 pair over TCP or RDMA.
+  if (GUFO_BUILD_TOOLS)
+    add_executable(tp_link_bench tests/serving/text/tp_link_bench.cpp)
+    target_link_libraries(tp_link_bench PRIVATE gufo_tp_control)
+  endif()
+
+  # A measurement, not a gate: it asserts no threshold and never fails on a
+  # slow result. It takes well under a second, so the cpu run keeps it; it is
+  # not in check-pr.
+  add_executable(tp_instruction_latency_test
+    tests/serving/text/tp_instruction_latency_test.cpp)
+  target_link_libraries(tp_instruction_latency_test PRIVATE gufo_tp_control)
+  add_test(NAME tp_instruction_latency_test
+    COMMAND tp_instruction_latency_test)
+  set_tests_properties(tp_instruction_latency_test PROPERTIES
+    LABELS "cpu;tp2;performance" TIMEOUT 300)
+
+  add_executable(tp_executor_test tests/serving/text/tp_executor_test.cpp)
+  target_link_libraries(tp_executor_test PRIVATE gufo_cache_fake gufo_serving)
+  add_test(NAME tp_executor_test COMMAND tp_executor_test)
+  set_tests_properties(tp_executor_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 60)
+  # The same cases with rank 1 reading its stored loads ahead (the default
+  # with a disk tier, which these toy runs do not configure).
+  add_test(NAME tp_executor_read_ahead_test
+    COMMAND tp_executor_test --load-read-ahead 8)
+  set_tests_properties(tp_executor_read_ahead_test PROPERTIES
+    LABELS "cpu;tp2" TIMEOUT 60)
+  endif()
+
   add_executable(transcribe_cli_test
     tests/cli/transcribe/transcribe_test.cpp
     src/cli/transcribe/transcribe.cpp
@@ -1506,6 +1575,11 @@ endfunction()
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/cache_growth_test.py)
   set_tests_properties(cache_growth_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
 
+  add_test(NAME hip_ccache_device_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/hip_ccache_device_test.py)
+  set_tests_properties(hip_ccache_device_test PROPERTIES LABELS "cpu;repository" TIMEOUT 30)
+
   add_test(NAME prune_caches_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/prune_caches_test.py)
@@ -1853,6 +1927,11 @@ endfunction()
   target_link_libraries(text_lora_test PRIVATE gufo_core)
   add_test(NAME text_lora_test COMMAND text_lora_test)
   set_tests_properties(text_lora_test PROPERTIES LABELS "cpu;core;gguf")
+
+  add_executable(steering_test tests/runtime/lora/steering_test.cpp)
+  target_link_libraries(steering_test PRIVATE gufo_core)
+  add_test(NAME steering_test COMMAND steering_test)
+  set_tests_properties(steering_test PROPERTIES LABELS "cpu;core;gguf")
 
   add_executable(gguf_header_test tests/formats/gguf/gguf_header_test.cpp)
   target_link_libraries(gguf_header_test PRIVATE gufo_core)

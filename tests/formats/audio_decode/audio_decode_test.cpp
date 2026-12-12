@@ -3,7 +3,7 @@
 // the channel mean, also while decoding, the resampler's response and output
 // length, and the status of each rejection. The Ogg Opus, WebM
 // and MP3 fixtures were made with FFmpeg 8 (libopus, LAME 3.101) and -fflags
-// +bitexact.
+// +bitexact; the MP4 and ADTS files in tests/fixtures/audio with FFmpeg 9.
 #include <algorithm>
 #include <bit>
 #include <cmath>
@@ -561,17 +561,108 @@ void TestWebm() {
       [] { (void)Decode(kWebm, core::AudioLimits{}); }, Status::kUnrecognized);
 }
 
+Bytes Fixture(const char* name) {
+  std::ifstream input(std::string(GUFO_AUDIO_DECODE_FIXTURES) + "/" + name,
+                      std::ios::binary);
+  Check(input.good(), std::string("missing audio fixture: ") + name);
+  return Bytes(std::istreambuf_iterator<char>(input), {});
+}
+
+// MP4 plays its edit list, as FFmpeg does: aac-lc.m4a drops the 1024 frames
+// of AAC priming and the end padding of the same packets ADTS carries, and
+// the fragmented copy, with no edit, plays every decoded frame. ALAC is
+// lossless, and Opus in MP4 gives the same samples as its Ogg source.
+void TestMp4() {
+  const auto m4a = Decode(Fixture("aac-lc.m4a"));
+  const auto adts = Decode(Fixture("aac-lc.aac"));
+  Check(m4a.sample_rate == 16000 && m4a.channels == 1 &&
+            m4a.samples.size() == 8000,
+        "AAC in MP4: " + std::to_string(m4a.samples.size()) + " samples at " +
+            std::to_string(m4a.sample_rate) + " Hz");
+  Check(adts.sample_rate == 16000 && adts.channels == 1 &&
+            adts.samples.size() == 9 * 1024,
+        "ADTS: every decoded frame");
+  ExpectEqual("AAC in MP4: ADTS samples after the priming", m4a.samples,
+              std::vector<float>(adts.samples.begin() + 1024,
+                                 adts.samples.begin() + 1024 + 8000));
+  ExpectEqual("fragmented MP4",
+              Decode(Fixture("aac-lc-fragmented.mp4")).samples, adts.samples);
+  // The source is a 440 Hz sine of amplitude 1/8: RMS 0.0884.
+  double energy = 0;
+  for (const float sample : m4a.samples) {
+    energy += static_cast<double>(sample) * sample;
+  }
+  const double rms = std::sqrt(energy / m4a.samples.size());
+  Check(std::abs(rms - 0.0884) < 0.005, "AAC RMS " + std::to_string(rms));
+
+  // HE-AAC, signalled explicitly (object type 5), decodes its AAC-LC core:
+  // 16 kHz under SBR's 32 kHz, 11 packets of 1024 frames.
+  const auto he = Decode(Fixture("he-aac.m4a"));
+  Check(he.sample_rate == 16000 && he.channels == 1 &&
+            he.samples.size() == 11 * 1024,
+        "HE-AAC core: " + std::to_string(he.samples.size()) + " samples at " +
+            std::to_string(he.sample_rate) + " Hz");
+  double he_energy = 0;
+  for (const float sample : he.samples) {
+    he_energy += static_cast<double>(sample) * sample;
+  }
+  const double he_rms = std::sqrt(he_energy / he.samples.size());
+  Check(he_rms > 0.06 && he_rms < 0.095,
+        "HE-AAC RMS " + std::to_string(he_rms));
+
+  ExpectEqual("ALAC", Decode(Fixture("alac.m4a")).samples,
+              Decode(Fixture("sine-16k.wav")).samples);
+  const auto opus = Decode(Fixture("opus.mp4"));
+  Check(opus.sample_rate == 48000, "Opus in MP4: 48 kHz");
+  ExpectEqual("Opus in MP4", opus.samples, Decode(kOpus).samples);
+
+  ExpectStatus(
+      "MP4 on the strict path",
+      [] { (void)Decode(Fixture("aac-lc.m4a"), core::AudioLimits{}); },
+      Status::kUnrecognized);
+  ExpectStatus(
+      "MP4 past max_seconds",
+      [] {
+        auto limits = kAll;
+        limits.max_seconds = 0;
+        (void)Decode(Fixture("aac-lc.m4a"), limits);
+      },
+      Status::kTooLong);
+
+  // Fragments that leave the file are malformed. Symphonia's demuxer loops
+  // once per sample a track run declares, for seconds at 2^32 - 1, and
+  // panicked on a run whose data offset points before the file.
+  const Bytes fragmented = Fixture("aac-lc-fragmented.mp4");
+  const std::string_view kind = "trun";
+  const auto found = std::ranges::search(fragmented, kind);
+  const auto trun =
+      static_cast<std::size_t>(found.begin() - fragmented.begin());
+  Check(trun + 16 <= fragmented.size(), "fragmented MP4 has a track run");
+  ExpectStatus(
+      "MP4 run of 2^32 - 1 samples",
+      [&] {
+        Bytes bytes = fragmented;
+        // Flags: only data-offset-present; then the sample count.
+        std::ranges::copy(Bytes{0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff},
+                          bytes.begin() + trun + 4);
+        (void)Decode(bytes);
+      },
+      Status::kMalformedHeader);
+  ExpectStatus(
+      "MP4 run before the file",
+      [&] {
+        Bytes bytes = fragmented;
+        std::ranges::copy(Bytes{0x80, 0, 0, 1}, bytes.begin() + trun + 12);
+        (void)Decode(bytes);
+      },
+      Status::kMalformedHeader);
+}
+
 // libsndfile returns only the first physical stream of a chained Ogg file.
 // Symphonia signals the next stream with ResetRequired, rather than EOF.
 void TestChainedVorbis() {
-  const auto fixture = [](const char* name) {
-    std::ifstream input(std::string(GUFO_AUDIO_DECODE_FIXTURES) + "/" + name,
-                        std::ios::binary);
-    Check(input.good(), std::string("missing audio fixture: ") + name);
-    return Bytes(std::istreambuf_iterator<char>(input), {});
-  };
-  const Bytes first = fixture("vorbis-first.ogg");
-  const Bytes second = fixture("vorbis-second.ogg");
+  const Bytes first = Fixture("vorbis-first.ogg");
+  const Bytes second = Fixture("vorbis-second.ogg");
   const auto expected = Decode(first);
   Check(expected.sample_rate == 48000 && expected.channels == 1 &&
             expected.samples.size() == 105600,
@@ -729,6 +820,7 @@ int main() {
     TestMp3();
     TestOpus();
     TestWebm();
+    TestMp4();
     TestChainedVorbis();
     TestRejections();
     TestPcmWavRejections();

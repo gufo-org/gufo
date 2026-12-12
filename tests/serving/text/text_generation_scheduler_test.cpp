@@ -221,6 +221,8 @@ struct FakeControl {
   std::vector<Event> events;
   std::vector<std::vector<TextRunnerToken>> advance_batches;
   std::optional<TextRunnerToken> block_advance_label;
+  // The labelled request's advance that blocks, counted from its first.
+  std::size_t block_advance_at{0};
   std::optional<TextRunnerToken> block_prefill_label;
   std::optional<TextRunnerToken> throw_advance_label;
   std::optional<TextRunnerToken> throw_held_text_label;
@@ -810,7 +812,8 @@ public:
     {
       std::unique_lock<std::mutex> lock(control_->mutex);
       if (control_->block_advance_label == fake.label &&
-          fake.decode_count == 0 && !control_->advance_gate_entered) {
+          fake.decode_count == control_->block_advance_at &&
+          !control_->advance_gate_entered) {
         control_->advance_gate_entered = true;
         control_->advance_gate_label = fake.label;
         control_->condition.notify_all();
@@ -968,6 +971,24 @@ public:
             4,
             {2, 4, 16}};
   }
+  gufo::ext::TextLoraRegistration RegisterSteering(
+      const std::string& path, gufo::ext::TextAdapterKind kind) override {
+    // "wrong-kind" and "with-ranks" return registrations the registry must
+    // refuse: another kind than requested, and LoRA ranks on a steering file.
+    if (path != "s" && path != "wrong-kind" && path != "with-ranks")
+      throw std::invalid_argument("unrecognized fake steering vector");
+    gufo::ext::TextLoraRegistration result{
+        std::make_shared<Handle>(100), std::string(64, 'c'), {}, {}, 0, {}};
+    result.kind = kind;
+    if (path == "wrong-kind")
+      result.kind = kind == gufo::ext::TextAdapterKind::kSteeringAddition
+                        ? gufo::ext::TextAdapterKind::kSteeringAblation
+                        : gufo::ext::TextAdapterKind::kSteeringAddition;
+    if (path == "with-ranks")
+      result.ranks = {4};
+    result.warnings = {"fake hint"};
+    return result;
+  }
   std::unique_ptr<TextRunnerState> BindComponentState(
       gufo::cache::Adapter& adapter, gufo::cache::Slot& slot) const override {
     auto state = FakeRunner::BindComponentState(adapter, slot);
@@ -980,9 +1001,9 @@ public:
     int delta = 0;
     if (selection)
       for (const auto& term : *selection)
-        delta +=
-            static_cast<int>(dynamic_cast<const Handle&>(*term.handle).delta *
-                             term.multipliers.at(0));
+        delta += static_cast<int>(
+            dynamic_cast<const Handle&>(*term.handle).delta *
+            (term.multipliers.empty() ? term.scale : term.multipliers.at(0)));
     slot_deltas_.at(&RequireFakeState(state).slot) = delta;
   }
   // Prompt preparation fails this many more times.
@@ -2083,12 +2104,42 @@ void TestBatchDeviceLossFailsSuccessfulPeers() {
   }
 }
 
+double SlotSample(std::string_view family, std::size_t slot) {
+  return std::stod(gufo::server::testing::Sample(
+      std::string(family) + "{slot=\"" + std::to_string(slot) + "\"}"));
+}
+
+struct SlotTotals {
+  double prompt_tokens{0.0};
+  double prefill_seconds{0.0};
+  double generated_tokens{0.0};
+  double decode_seconds{0.0};
+};
+
+SlotTotals SlotSamples(std::size_t slot) {
+  return {SlotSample("gufo_slot_prompt_tokens_total", slot),
+          SlotSample("gufo_slot_prefill_seconds_total", slot),
+          SlotSample("gufo_slot_generated_tokens_total", slot),
+          SlotSample("gufo_slot_decode_seconds_total", slot)};
+}
+
+bool NearlyEqual(double left, double right) {
+  return std::abs(left - right) <=
+         1e-9 * std::max({1.0, std::abs(left), std::abs(right)});
+}
+
 void TestModelOwnedBatchMetrics() {
   for (const std::size_t actual_width : {1U, 2U}) {
     namespace metrics = gufo::server::testing;
     const auto prompt_before = metrics::TotalPromptTokens();
     const auto generated_before = metrics::TotalGenTokens();
     const auto rounds_before = metrics::TotalDraftRounds();
+    (void)gufo::server::Metrics().Slots(2);
+    const auto slot_tokens = [] {
+      return SlotSample("gufo_slot_generated_tokens_total", 0) +
+             SlotSample("gufo_slot_generated_tokens_total", 1);
+    };
+    const auto slot_before = slot_tokens();
     auto control = std::make_shared<FakeControl>();
     control->multi_token_decode = true;
     control->batched_multi_token_decode = true;
@@ -2113,8 +2164,107 @@ void TestModelOwnedBatchMetrics() {
     }
     Expect(metrics::TotalPromptTokens() - prompt_before == 2 &&
                metrics::TotalGenTokens() - generated_before == 24 &&
-               metrics::TotalDraftRounds() - rounds_before == 8,
+               metrics::TotalDraftRounds() - rounds_before == 8 &&
+               slot_tokens() - slot_before == 24,
            "speculative batches and HTTP completion count each token once");
+  }
+}
+
+void TestSessionMetrics() {
+  namespace metrics = gufo::server::testing;
+  auto control = std::make_shared<FakeControl>();
+  control->block_advance_label = 1;
+  auto scheduler = MakeScheduler(control, 2);
+  const auto slot0 = SlotSamples(0);
+  const auto slot1 = SlotSamples(1);
+  const auto prompt_before = metrics::TotalPromptTokens();
+  const auto generated_before = metrics::TotalGenTokens();
+  const auto prefill_before = metrics::TotalPromptSeconds();
+  const auto decode_before = metrics::TotalGenSeconds();
+
+  auto first = scheduler->Submit({1, 10}, 8, 0.0F);
+  control->WaitForAdvance(1);
+  auto second = scheduler->Submit({2, 20, 21}, 4, 0.0F);
+  const auto states = scheduler->SessionStates();
+  Expect(states[0].prefill_ms > 0.0 &&
+             SlotSamples(0).prompt_tokens - slot0.prompt_tokens == 2 &&
+             SlotSamples(0).generated_tokens - slot0.generated_tokens == 1 &&
+             SlotSamples(0).prefill_seconds > slot0.prefill_seconds,
+         "a running session's counters and /slots times advance live");
+  control->ReleaseAdvance();
+  const auto first_result = first.Wait();
+  const auto second_result = second.Wait();
+
+  const auto after0 = SlotSamples(0);
+  const auto after1 = SlotSamples(1);
+  Expect(after0.prompt_tokens - slot0.prompt_tokens == 2 &&
+             after0.generated_tokens - slot0.generated_tokens == 8 &&
+             after1.prompt_tokens - slot1.prompt_tokens == 3 &&
+             after1.generated_tokens - slot1.generated_tokens == 4,
+         "each session counts its own request's tokens");
+  Expect(NearlyEqual(after0.prefill_seconds - slot0.prefill_seconds,
+                     first_result.prefill_ms / 1e3) &&
+             NearlyEqual(after0.decode_seconds - slot0.decode_seconds,
+                         first_result.decode_ms / 1e3) &&
+             NearlyEqual(after1.prefill_seconds - slot1.prefill_seconds,
+                         second_result.prefill_ms / 1e3) &&
+             NearlyEqual(after1.decode_seconds - slot1.decode_seconds,
+                         second_result.decode_ms / 1e3),
+         "each session's seconds equal its request's timings");
+  Expect(metrics::TotalPromptTokens() - prompt_before == 5 &&
+             metrics::TotalGenTokens() - generated_before == 12 &&
+             NearlyEqual(metrics::TotalPromptSeconds() - prefill_before,
+                         after0.prefill_seconds - slot0.prefill_seconds +
+                             after1.prefill_seconds - slot1.prefill_seconds) &&
+             NearlyEqual(metrics::TotalGenSeconds() - decode_before,
+                         after0.decode_seconds - slot0.decode_seconds +
+                             after1.decode_seconds - slot1.decode_seconds),
+         "session counters sum to the aggregate counters");
+  Expect(scheduler->SessionStates()[0].decode_ms == 0.0 &&
+             scheduler->SessionStates()[1].prefill_ms == 0.0,
+         "idle sessions report no request time");
+}
+
+void TestSessionSecondsLiveAndOnFailure() {
+  namespace metrics = gufo::server::testing;
+  {
+    auto control = std::make_shared<FakeControl>();
+    control->block_advance_label = 1;
+    control->block_advance_at = 2;
+    auto scheduler = MakeScheduler(control, 1);
+    const auto before = SlotSamples(0);
+    auto request = scheduler->Submit({1, 10}, 6, 0.0F);
+    control->WaitForAdvance(1);
+    const auto live = SlotSamples(0);
+    const auto state = scheduler->SessionStates()[0];
+    Expect(state.decode_ms > 0.0 &&
+               NearlyEqual(live.decode_seconds - before.decode_seconds,
+                           state.decode_ms / 1e3),
+           "a running session's decode seconds advance after each step");
+    control->ReleaseAdvance();
+    (void)request.Wait();
+  }
+  {
+    auto control = std::make_shared<FakeControl>();
+    control->throw_advance_label = 2;
+    auto scheduler = MakeScheduler(control, 1);
+    const auto before = SlotSamples(0);
+    const auto generated_before = metrics::TotalGenTokens();
+    const auto decode_before = metrics::TotalGenSeconds();
+    bool failed = false;
+    try {
+      (void)scheduler->Submit({2, 20}, 4, 0.0F).Wait();
+    } catch (const std::runtime_error&) {
+      failed = true;
+    }
+    const auto after = SlotSamples(0);
+    Expect(failed && after.decode_seconds > before.decode_seconds &&
+               after.generated_tokens - before.generated_tokens ==
+                   static_cast<double>(metrics::TotalGenTokens() -
+                                       generated_before) &&
+               metrics::TotalGenSeconds() == decode_before,
+           "a failed request keeps its session seconds and tokens, while "
+           "the aggregate seconds omit it");
   }
 }
 
@@ -2774,6 +2924,55 @@ void TestOrdinaryAdapterTurnsOnRunner() {
     Expect(std::set<TextRunnerToken>(turns.begin() + i, turns.begin() + i + 6)
                    .size() == 6,
            "each ordinary round steps six distinct live rows");
+}
+
+// Steering vectors register beside LoRA files in one ID sequence; their
+// terms carry the scale alone and get their own cache identity.
+void TestSteeringSharesLoraSelection() {
+  using namespace gufo;
+  using Kind = ext::TextAdapterKind;
+  auto control = std::make_shared<FakeControl>();
+  auto runner = std::make_shared<AdapterRunner>(control);
+  server::TextLoraRegistry registry(
+      *runner, {{{"a", 1}, {"s", 2, Kind::kSteeringAblation}}, false});
+  const auto list = registry.List();
+  Expect(list.size() == 2 && list[0].kind == Kind::kLora &&
+             list[1].kind == Kind::kSteeringAblation && list[1].scale == 2,
+         "steering entries list in argument order with their kind");
+  const ext::TextLoraScale steer{1, 0.5F}, lora{0, 0.5F};
+  const auto steered = registry.Admit(std::span(&steer, 1));
+  const auto adapted = registry.Admit(std::span(&lora, 1));
+  Expect(steered && steered->terms && steered->terms->size() == 1 &&
+             steered->terms->front().multipliers.empty() &&
+             steered->terms->front().scale == 0.5F,
+         "a steering term carries its scale and no multipliers");
+  Expect(steered->identity != adapted->identity,
+         "steering and LoRA selections own distinct cache identities");
+  const ext::TextLoraScale off{1, 0};
+  Expect(!registry.Admit(std::span(&off, 1))->terms,
+         "a zero steering scale selects stock");
+  TextGenerationScheduler scheduler(
+      std::make_shared<TextRunnerPool>(runner, 2));
+  TextRequestMetadata metadata{};
+  metadata.lora = steered;
+  Expect(scheduler.Submit({1}, 4, 0.f, {}, false, std::move(metadata))
+                 .Wait()
+                 .completion_tokens == 4,
+         "a steered request completes");
+  // The fake accepts these paths; only the registry's own checks refuse them.
+  for (const char* path : {"wrong-kind", "with-ranks"}) {
+    std::string error;
+    try {
+      server::TextLoraRegistry wrong(
+          *runner, {{{path, 1, Kind::kSteeringAddition}}, false});
+    } catch (const std::invalid_argument& e) {
+      error = e.what();
+    }
+    Expect(
+        error.find("invalid steering vector registration") != std::string::npos,
+        "a steering registration of another kind or with ranks is "
+        "rejected");
+  }
 }
 
 // A caller without an adapter snapshot runs stock on a slot an adapted
@@ -5994,6 +6193,31 @@ void TestSharedStateRandomizedProperty() {
          "1,000-step property test leaves zero charged bytes");
 }
 
+// Two nine-page claims fit in 28 pages, but only one can grow to 16.
+// A one-page arrival fits the spare memory while the other decoder is
+// paused. It still needs to wait for a free session.
+void TestPausedDecoderRetainsSession() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 28 * 1024;
+  control->shared_full_sessions = 1;
+  control->block_prefill_label = 40;
+  auto scheduler = MakeScheduler(control, 2);
+  auto first = scheduler->Submit(LabeledPrompt(40, 1000), 15000, 0.0F);
+  control->WaitForPrefill(40);
+  auto second = scheduler->Submit(LabeledPrompt(41, 1000), 15000, 0.0F);
+  auto small = scheduler->Submit(LabeledPrompt(42, 8), 8, 0.0F);
+  control->ReleasePrefill();
+
+  Expect(small.Wait().tokens.size() == 8,
+         "the queued request runs once a session is free");
+  for (auto* request : {&first, &second})
+    Expect(request->Wait().tokens.size() == 15000,
+           "both decoders finish despite pressure");
+  const auto after = scheduler->SharedStateSnapshot();
+  Expect(after && after->pauses > 0 && after->preemptions == 0,
+         "the paused decoder resumes without preemption");
+}
+
 // Two requests that each decode to the end of the context need more than
 // the shared state: one pauses until the other cannot grow either, then the
 // most recently admitted is stopped with memory_pressure and the older one
@@ -6171,6 +6395,7 @@ int main() {
   TestSharedBenchWithAndWithoutAdapters();
   TestOrdinaryAdapterRound();
   TestOrdinaryAdapterTurnsOnRunner();
+  TestSteeringSharesLoraSelection();
   TestRequestWithoutSnapshotClearsSelection();
   TestDeferredChatKeepsItsSelection();
   TestStockSchedulerWithIdleRegistration();
@@ -6283,6 +6508,8 @@ int main() {
   TestRequestTotalsDoNotNeedAConsumer();
   TestMultiTokenRunnerCanSwitchToBatchedExecution();
   TestModelOwnedBatchMetrics();
+  TestSessionMetrics();
+  TestSessionSecondsLiveAndOnFailure();
   TestRequestLatencyMetrics();
   TestRequestDistributionMetrics();
   TestBatchFailureIsolation();
@@ -6320,6 +6547,7 @@ int main() {
   TestSharedStateContinuesOverHalfCapFrontier();
   TestAdaptedTurnContinuesItsLiveFrontier();
   TestSharedStateRandomizedProperty();
+  TestPausedDecoderRetainsSession();
   TestSharedStatePausesThenPreempts();
   TestRestoreCopiesRunBesideDecoders();
   TestPromptStateAdmissionBudget();

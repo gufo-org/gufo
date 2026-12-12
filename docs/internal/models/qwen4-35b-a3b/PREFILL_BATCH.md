@@ -212,6 +212,15 @@ chose `layer_groups == 1`. Prefills that must yield to decoders keep their
 groups. Each shared pass writes one `prefill_plan` line with its request and
 row counts, so a log shows when the pass ran instead of several serial chunks.
 
+Two kinds of request keep their own pass. One carries an adapter selection, a
+LoRA or a steering vector: a shared pass runs the stock weights, so the request
+prefills alone until the interface says how a pass applies a selection to each
+share. The other has an intermediate cache checkpoint ahead of its chunk, which
+a shared pass cannot capture in place. A prompt's own snapshot targets end a
+shared chunk and are captured after the pass; the end of a long system message
+(#1672) is one of those checkpoints, so the first chunk of a chat that repeats
+a long system message runs alone and later chunks can still share.
+
 ### HTTP measurement
 
 ROCm 10.0 container, gfx1151, Qwen4-35B-A3B Q8_0 with MTP speculative

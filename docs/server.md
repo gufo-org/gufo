@@ -199,11 +199,12 @@ nothing, into the same exit.
 
 `/metrics` exports llama-server's Prometheus counters: tokens processed and
 generated, cached prompt tokens, speeds, queue depth and speculative
-acceptance. `gufo_request_queue_seconds` and
-`gufo_time_to_first_token_seconds` are histograms of the wait before a session
-admits a request, equal to `queue_ms` in the request log, and of the time to
-the first generated token. `/slots` shows what each session is doing,
-`/props` which model, build and settings are running, and
+acceptance. `gufo_request_queue_seconds` and `gufo_time_to_first_token_seconds`
+are histograms of the wait before a session admits a request, equal to
+`queue_ms` in the request log, and of the time to the first generated token.
+`gufo_slot_*` counters split tokens and prefill and decode seconds by session
+([details](internal/server.md#metrics)). `/slots` shows what each session is
+doing, `/props` which model, build and settings are running, and
 `POST /apply-template` the prompt a chat request becomes.
 See the [GPUStack Grafana setup](../examples/gpustack/README.md) for model dashboards and [troubleshooting](troubleshooting.md) for logs.
 

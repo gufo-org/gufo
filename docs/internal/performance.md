@@ -374,6 +374,7 @@ nix develop -c tools/bench/build.sh tools/qwen27b/prefill_gemm_bench.hip
 
 /tmp/bf16_gemm_bench -b 2048     # hipBLAS / hipBLASLt bar to beat
 /tmp/asr_decode_gemv_bench       # batch-one decode GEMV vs the DRAM ceiling
+/tmp/low_rank_bench              # LoRA update per launch on the text adapter sites
 ```
 
 The Qwen prefill probe calls the production kernels and requires exact bytes,

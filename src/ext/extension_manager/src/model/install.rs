@@ -41,11 +41,7 @@ pub fn apply(
         source: source.to_owned(),
         components: components.iter().map(|&c| c.clone()).collect(),
     };
-    store::materialize(host, directory, &record)?;
-    installed.retain(|m| m.id != model.id);
-    installed.push(record);
-    installed.sort_by(|a, b| a.id.cmp(&b.id));
-    store::write(directory, installed)?;
+    store::materialize(host, directory, record, installed)?;
     store::collect_garbage(directory, installed);
     Ok(())
 }

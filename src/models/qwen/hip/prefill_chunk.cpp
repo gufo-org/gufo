@@ -200,11 +200,12 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                                float* hidden, std::size_t rows,
                                std::size_t inputs) {
     if constexpr (Adapted) {
-      if (!lora_->sites[site].empty()) {
+      if (!lora_->sites[site].empty() || lora_->Steers(site)) {
         // Preserve the logical FP32 projection before it joins the residual.
         LaunchBatchedQuantGEMMFp16(weight.type, weight.data, input, projection,
                                    rows, hidden_size, inputs, arena_.stream);
         lora_->AddFp16(site, input, projection, rows, arena_.stream);
+        SteerRows(*lora_, site, projection, rows, hidden_size, arena_.stream);
         LaunchBatchedResidualAdd(hidden, projection, hidden, rows, hidden_size,
                                  arena_.stream);
         return;
@@ -461,9 +462,12 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
         gemm_weight(layer.attn_output, arena_.d_scratch_bf16, arena_.d_ssm_out,
                     arena_.d_attn_out, hidden_size, attention_size,
                     arena_.d_scratch_q8_act);
-        if constexpr (Adapted)
+        if constexpr (Adapted) {
           lora_->Add(MixerSite(l), arena_.d_ssm_out, arena_.d_attn_out,
                      batch_size, arena_.stream);
+          SteerRows(*lora_, MixerSite(l), arena_.d_attn_out, batch_size,
+                    hidden_size, arena_.stream);
+        }
       }
     } else {
       if (!half_prefill && !norm_feeds_q8_only) {
@@ -558,9 +562,12 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
         gemm_weight(layer.ssm_out, arena_.d_scratch_bf16, arena_.d_ssm_out,
                     arena_.d_attn_out, hidden_size, ssm_inner_size,
                     arena_.d_scratch_q8_act);
-        if constexpr (Adapted)
+        if constexpr (Adapted) {
           lora_->Add(MixerSite(l), arena_.d_ssm_out, arena_.d_attn_out,
                      batch_size, arena_.stream);
+          SteerRows(*lora_, MixerSite(l), arena_.d_attn_out, batch_size,
+                    hidden_size, arena_.stream);
+        }
       }
     }
 
@@ -694,9 +701,12 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
       gemm_weight(layer.ffn_down, ffn_down_input, arena_.d_ffn_act,
                   arena_.d_ffn_out, hidden_size, intermediate_size,
                   ffn_down_q8_act);
-      if constexpr (Adapted)
+      if constexpr (Adapted) {
         lora_->Add(DownSite(l), arena_.d_ffn_act, arena_.d_ffn_out, batch_size,
                    arena_.stream);
+        SteerRows(*lora_, DownSite(l), arena_.d_ffn_out, batch_size,
+                  hidden_size, arena_.stream);
+      }
       LaunchBatchedResidualAdd(arena_.d_hidden, arena_.d_ffn_out,
                                arena_.d_hidden, batch_size, hidden_size,
                                arena_.stream);

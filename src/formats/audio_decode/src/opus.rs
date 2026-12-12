@@ -67,6 +67,20 @@ impl Head {
         Some(Head { channels, pre_skip, input_rate, gain, streams, coupled, mapping })
     }
 
+    /// The header an MP4 Opus sample entry carries (`dOps`, Encapsulation
+    /// of Opus in ISO Base Media File Format, section 4.3.2) after the
+    /// `OpusHead` magic symphonia prepends: version 0 and big-endian fields.
+    pub fn parse_mp4(entry: &[u8]) -> Option<Self> {
+        if entry.len() < 19 || entry[8] != 0 {
+            return None;
+        }
+        let mut head = entry.to_vec();
+        head[10..12].reverse();
+        head[12..16].reverse();
+        head[16..18].reverse();
+        Self::parse(&head)
+    }
+
     /// 48 kHz samples per decoded sample: libsndfile decodes at the lowest
     /// Opus rate that is at least the input rate.
     pub fn rate_factor(&self) -> u32 {

@@ -162,6 +162,10 @@ public:
     std::size_t processed_prompt_tokens{0};
     std::size_t generated_tokens{0};
     std::size_t remaining_tokens{0};
+    /// Timed prefill and decode work of the current request so far, as
+    /// counted by the session's `/metrics` series.
+    double prefill_ms{0.0};
+    double decode_ms{0.0};
   };
 
   enum class FinishReason : std::uint8_t {

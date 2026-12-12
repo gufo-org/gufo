@@ -66,8 +66,10 @@ for t in "${targets[@]}"; do
   echo "==> $src -> $out"
   compile=(hipcc -O3 "--offload-arch=${arch}" -std=c++20
     -I. -I./include "${inc[@]}" -Rpass-analysis=kernel-resource-usage)
-  if [[ "$src" -ef tools/qwen27b/dflash_gemm_bench.hip ]]; then
-    # Exact projection comparisons use the production compiler optimization level.
+  if [[ "$src" -ef tools/qwen27b/dflash_gemm_bench.hip ||
+        "$src" -ef tools/bench/low_rank_bench.hip ]]; then
+    # Exact projection comparisons and timings of production kernels compiled
+    # into the probe use the production compiler optimization level.
     compile[1]=-O2
   fi
   native_sources=()

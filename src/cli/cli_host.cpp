@@ -155,7 +155,8 @@ ext::TextLoraOptions TextLoraOf(const GufoCliLora& options) {
   result.init_without_apply = options.init_without_apply;
   for (std::size_t i = 0; i < options.count; ++i)
     result.files.push_back(
-        {Native(options.files[i].path), options.files[i].scale});
+        {Native(options.files[i].path), options.files[i].scale,
+         static_cast<ext::TextAdapterKind>(options.files[i].kind)});
   return result;
 }
 

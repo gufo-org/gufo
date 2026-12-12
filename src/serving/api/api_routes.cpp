@@ -1267,6 +1267,8 @@ HttpResponse LlamaSlots(const HttpRequest&, TextGenerationBackend& b) {
     slot["n_prompt_tokens"] = session.prompt_tokens;
     slot["n_prompt_tokens_cache"] = session.cached_prompt_tokens;
     slot["n_prompt_tokens_processed"] = session.processed_prompt_tokens;
+    slot["prompt_ms"] = session.prefill_ms;
+    slot["predicted_ms"] = session.decode_ms;
     slot["prompt"] = "";
     slot["next_token"] = json::Value::array();
     slot["next_token"].push_back(std::move(next_token));
@@ -1478,6 +1480,11 @@ void HttpServer::register_routes() {
           item["scale"] = static_cast<double>(entry.scale);
           item["task_name"] = entry.task_name;
           item["prompt_prefix"] = entry.prompt_prefix;
+          if (entry.kind != ext::TextAdapterKind::kLora)
+            item["steering"] =
+                entry.kind == ext::TextAdapterKind::kSteeringAblation
+                    ? "ablation"
+                    : "addition";
           list.push_back(std::move(item));
         }
         return Ok(list);

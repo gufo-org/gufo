@@ -6,7 +6,9 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <optional>
 
+#include "src/serving/text/generation_metrics.hpp"
 #include "src/serving/text/stop_sequences.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
 
@@ -107,6 +109,9 @@ struct ScheduledRequest {
   bool cache_persist{true};
   bool cache_capture{true};
   std::size_t cache_prefix_tokens{0};
+  // Tokens of the shared instructions (the leading system turns) the
+  // runner may checkpoint for other conversations (#1672).
+  std::size_t shared_prefix_tokens{0};
   // Align the prompt to a live frontier when admitted (#1154); the value
   // says whether a chat template trimmed reply whitespace.
   std::optional<bool> align_frontier;
@@ -201,6 +206,12 @@ struct ScheduledRequest {
   std::atomic<std::size_t> live_cached_prompt_tokens{0};
   std::atomic<std::size_t> live_prefill_tokens{0};
   std::atomic<std::size_t> live_generated_tokens{0};
+  // Timed prefill and decode work already added to the session's counters;
+  // `/slots` reads them too. Only the scheduler worker writes them.
+  std::atomic<double> live_prefill_ms{0.0};
+  std::atomic<double> live_decode_ms{0.0};
+  // The held session's `/metrics` series, set with `session`.
+  std::optional<SlotMetrics> slot_metrics;
   std::exception_ptr failure;
   bool terminal{false};
 

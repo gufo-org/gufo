@@ -123,6 +123,10 @@ struct TextPreparedPrompt {
   std::shared_ptr<const TextPromptContext> context;
   /// Snapshot before mutable assistant framing. Zero uses the complete prompt.
   std::size_t cache_prefix_tokens{0};
+  /// End of the prefix new conversations are expected to repeat verbatim,
+  /// such as leading system turns, or zero for none. The prompt cache may
+  /// keep a checkpoint there for them.
+  std::size_t shared_prefix_tokens{0};
 };
 
 /// Optional hidden-state encoding, which lets another model use a text
@@ -539,9 +543,21 @@ struct TextLoraScale {
   float scale;
 };
 
+/// What a registered request adapter does. Steering vectors are llama.cpp
+/// control-vector GGUFs applied to the selected layers' residual writes:
+/// ablation removes the component along each layer's unit direction,
+/// w <- w - s*(w.v)*v, and addition adds the scaled vector to the layer's
+/// output write, w <- w + s*v.
+enum class TextAdapterKind : std::uint8_t {
+  kLora,
+  kSteeringAblation,
+  kSteeringAddition,
+};
+
 struct TextLoraFile {
   std::string path;
   float scale{1};
+  TextAdapterKind kind{TextAdapterKind::kLora};
 };
 
 struct TextLoraOptions {
@@ -562,13 +578,19 @@ struct TextLoraRegistration {
   /// Lowercase GgufIdentityHex of the mapped file, stable across path changes.
   std::string fingerprint, task_name, prompt_prefix;
   float alpha{};
+  /// LoRA ranks in pair order; empty for a steering vector.
   std::vector<std::uint32_t> ranks;
+  TextAdapterKind kind{TextAdapterKind::kLora};
+  /// Nonfatal registration findings for the host log, such as a steering
+  /// vector's mismatched model hint.
+  std::vector<std::string> warnings;
 };
 
 struct TextLoraTerm {
   std::shared_ptr<const TextLoraHandle> handle;
+  /// A steering vector's coefficient s.
   float scale;
-  // In the registration's pair order.
+  // In the registration's pair order; empty for a steering vector.
   std::vector<float> multipliers;
 };
 using TextLoraSelection = std::vector<TextLoraTerm>;
@@ -578,6 +600,14 @@ public:
   virtual ~TextLoraCapability() = default;
   /// Validate, allocate and account for the factors before fitting sessions.
   virtual TextLoraRegistration Register(const std::string& path) = 0;
+  /// Validate and upload a steering vector of a kind other than kLora. Its
+  /// terms join the same selections, install and cache identity as LoRA
+  /// terms. The default rejects steering.
+  virtual TextLoraRegistration RegisterSteering(const std::string& path,
+                                                TextAdapterKind) {
+    throw std::invalid_argument(path +
+                                ": runner does not support steering vectors");
+  }
   /// Null selects stock. Keep the selection alive through executor completion.
   /// A changed selection invalidates a populated continuation. Replay its
   /// prompt before selecting or appending a token. Equivalent ordered factors

@@ -27,6 +27,7 @@ include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
 include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/text_prefill.hpp
+include/gufo/ext/experimental/text_tp.hpp
 include/gufo/ext/experimental/weight_upload.hpp
 include/gufo/ext/families/qwen/control_tokens/control_tokens.hpp
 include/gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp
@@ -57,6 +58,7 @@ src/ext/frame_postprocess.hpp
 src/ext/media_support.hpp
 src/ext/object_generation.hpp
 src/ext/text_prefill.hpp
+src/ext/text_tp.hpp
 src/families/qwen/control_tokens/control_tokens.hpp
 src/families/qwen/draft_vocab/draft_vocab.hpp
 src/families/qwen/hip_common/attention_policy.hpp
@@ -130,6 +132,7 @@ src/runtime/lora/adapter.hpp
 src/runtime/lora/device_lora.hpp
 src/runtime/lora/lora_leases.hpp
 src/runtime/lora/low_rank.hpp
+src/runtime/lora/steering_kernels.hpp
 src/runtime/lora/text_adapter.hpp
 src/runtime/mem/ledger.hpp
 src/runtime/mem/remap_barrier.hpp

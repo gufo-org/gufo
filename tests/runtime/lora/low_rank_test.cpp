@@ -6,6 +6,8 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -67,7 +69,8 @@ void Expect(const std::vector<T>& got, const std::vector<double>& want,
             double relative, const char* what) {
   for (std::size_t i = 0; i < want.size(); ++i) {
     const double value = static_cast<float>(got[i]);
-    if (std::abs(value - want[i]) > relative * std::max(1.0, std::abs(want[i])))
+    if (!(std::abs(value - want[i]) <=
+          relative * std::max(1.0, std::abs(want[i]))))
       throw std::runtime_error(std::string("incorrect indexed ") + what +
                                " update at " + std::to_string(i));
   }
@@ -141,9 +144,129 @@ void CheckEmbedding() {
   if (y.CopyToHost() != std::vector<float>{12, 16.5F, 14.5F, 15.5F})
     throw std::runtime_error("incorrect embedding update");
 }
+
+// The dense site widths (in, out) the supported text models declare.
+constexpr std::pair<std::uint32_t, std::uint32_t> kSiteWidths[] = {
+    {6144, 2560}, {640, 2560},  {6144, 5120}, {17408, 5120},
+    {3072, 2304}, {1152, 2304}, {4096, 2048}, {512, 2048}};
+// Around the kernel's 4-wide rank chunk, and its largest rank.
+constexpr std::uint32_t kSweepRanks[] = {1, 3, 4, 5, 16, 64};
+
+class Generator {
+public:
+  explicit Generator(std::uint32_t seed) : state_(seed) {}
+  // Uniform in [-scale, scale).
+  float Next(float scale) {
+    state_ = state_ * 1664525U + 1013904223U;
+    return scale * (static_cast<float>(state_ >> 8) / 8388608.0F - 1.0F);
+  }
+
+private:
+  std::uint32_t state_;
+};
+
+// Checks y0 + m * B (A x) against FP64 with the site oracle's
+// magnitude-weighted bound: 2 eps (|y0| + |expected|) + 1e-6 sum |m b a x|.
+void ExpectDense(const std::vector<float>& x, const std::vector<float>& a,
+                 const std::vector<float>& b, double m,
+                 const std::vector<float>& initial,
+                 const std::vector<float>& got, std::uint32_t rows,
+                 std::uint32_t in, std::uint32_t out, std::uint32_t rank,
+                 const std::string& what) {
+  std::vector<double> t(rank), magnitude(rank);
+  for (std::uint32_t r = 0; r < rows; ++r) {
+    for (std::uint32_t k = 0; k < rank; ++k) {
+      t[k] = magnitude[k] = 0;
+      for (std::uint32_t i = 0; i < in; ++i) {
+        const double v = static_cast<double>(a[std::size_t{k} * in + i]) *
+                         x[std::size_t{r} * in + i];
+        t[k] += v;
+        magnitude[k] += std::abs(v);
+      }
+    }
+    for (std::uint32_t o = 0; o < out; ++o) {
+      double expected = 0, bound = 0;
+      for (std::uint32_t k = 0; k < rank; ++k) {
+        const double w = m * b[std::size_t{o} * rank + k];
+        expected += w * t[k];
+        bound += std::abs(w) * magnitude[k];
+      }
+      const std::size_t at = std::size_t{r} * out + o;
+      const double base = initial[at];
+      const double tolerance =
+          2 * std::numeric_limits<float>::epsilon() *
+              (std::abs(base) + std::abs(base + expected)) +
+          1e-6 * bound;
+      if (!(std::abs(got[at] - (base + expected)) <= tolerance))
+        throw std::runtime_error(what + ": incorrect update at row " +
+                                 std::to_string(r) + " output " +
+                                 std::to_string(o));
+    }
+  }
+}
+
+// Every real site width and ranks around the 4-wide chunk, against FP64,
+// with both input types. Each row computed alone must equal the same row
+// inside the batch, bit for bit.
+void CheckDenseSweep() {
+  constexpr std::uint32_t rows = 3;
+  constexpr float multiplier = 0.75F;
+  for (const auto [in, out] : kSiteWidths)
+    for (const std::uint32_t rank : kSweepRanks) {
+      const std::string shape = std::to_string(in) + "->" +
+                                std::to_string(out) + " rank " +
+                                std::to_string(rank);
+      Generator gen(in * 131U + out * 7U + rank);
+      std::vector<float> x(std::size_t{rows} * in), initial(rows * out);
+      std::vector<float> a_host(std::size_t{rank} * in),
+          b_host(std::size_t{out} * rank);
+      for (auto& v : x)
+        v = gen.Next(1);
+      for (auto& v : initial)
+        v = gen.Next(1);
+      for (auto& v : a_host)
+        v = gen.Next(1 / std::sqrt(static_cast<float>(in)));
+      for (auto& v : b_host)
+        v = gen.Next(0.05F);
+      DeviceBuffer<float> a(a_host), b(b_host);
+      std::vector<__half> x16(x.size());
+      std::vector<float> x16_values(x.size());
+      for (std::size_t i = 0; i < x.size(); ++i) {
+        x16[i] = __float2half(x[i]);
+        x16_values[i] = __half2float(x16[i]);
+      }
+      DeviceBuffer<float> x32_device(x);
+      DeviceBuffer<__half> x16_device(x16);
+      for (const bool half : {false, true}) {
+        const std::string what = shape + (half ? " F16" : " F32");
+        const auto launch = [&](std::uint32_t first, std::uint32_t count,
+                                float* y) {
+          if (half)
+            gufo::hip::LaunchLowRankAddFp16(
+                x16_device.data() + std::size_t{first} * in, a.data(), b.data(),
+                multiplier, y, count, in, out, rank, nullptr);
+          else
+            gufo::hip::LaunchLowRankAdd(
+                x32_device.data() + std::size_t{first} * in, a.data(), b.data(),
+                multiplier, y, count, in, out, rank, nullptr);
+        };
+        DeviceBuffer<float> batch(initial), single(initial);
+        launch(0, rows, batch.data());
+        for (std::uint32_t r = 0; r < rows; ++r)
+          launch(r, 1, single.data() + std::size_t{r} * out);
+        const auto got = batch.CopyToHost();
+        const auto alone = single.CopyToHost();
+        if (std::memcmp(got.data(), alone.data(), got.size() * sizeof(float)))
+          throw std::runtime_error(what + ": a row alone differs in a batch");
+        ExpectDense(half ? x16_values : x, a_host, b_host, multiplier, initial,
+                    got, rows, in, out, rank, what);
+      }
+    }
+}
 }  // namespace
 
 int main() {
   CheckIndexed();
   CheckEmbedding();
+  CheckDenseSweep();
 }

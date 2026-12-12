@@ -26,9 +26,13 @@ greedy, so `temperature` must be 0.
 
 ## Audio input
 
-Gufo reads WAV, FLAC, MP3, Ogg (Vorbis or Opus) and WebM (Vorbis or Opus,
-as browsers record) files, up to eight channels and 192 kHz, and converts them to 16 kHz mono. M4A/AAC isn't
-supported. A recording can be up to 30 minutes long; the CLI also caps input
+Gufo reads WAV, FLAC, MP3, Ogg (Vorbis or Opus), WebM (Vorbis or Opus, as
+browsers record), M4A/MP4 (AAC, ALAC or Opus; Signal and iPhone voice
+notes are M4A) and raw AAC (ADTS) files, up to eight channels and 192 kHz, and
+converts them to 16 kHz mono. M4A plays its edit list, so the encoder's
+priming and padding are dropped as FFmpeg drops them. HE-AAC files decode
+their AAC-LC core only, and AAC with more than two channels isn't supported.
+A recording can be up to 30 minutes long; the CLI also caps input
 at 256 MiB, and the server applies its request size limit.
 
 Gufo splits long recordings at quiet points, transcribes each piece and joins

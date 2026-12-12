@@ -3,6 +3,11 @@ target_include_directories(gufo_cache PUBLIC ${PROJECT_SOURCE_DIR})
 # disk.cpp consumes the platform leaves and the Rust manifest codec.
 target_link_libraries(gufo_cache PUBLIC Threads::Threads gufo_platform)
 target_link_libraries(gufo_cache PRIVATE gufo_rust)
+# Rank 1's store of rank 0's checkpoint halves (TP=2, Linux only).
+if (NOT WIN32)
+  add_library(gufo_tp_peer_store STATIC tp_peer_store.cpp)
+  target_link_libraries(gufo_tp_peer_store PUBLIC gufo_cache gufo_logging)
+endif()
 if (BUILD_TESTING)
   target_compile_options(gufo_cache PRIVATE -UNDEBUG)
   target_compile_definitions(gufo_cache PUBLIC GUFO_CACHE_TESTING)

@@ -1029,6 +1029,8 @@ bool Executor::LinearAttention(const DeviceLayer& l, Session::LinearState& s,
   if (!stages_->LinearAttention(StageCtx(&l, n_tokens, error_msg), args, x,
                                 out))
     return false;
+  if (project_output)
+    SteerOutput(l, out, n_tokens, false);
   if (reduce_output_hook_ && project_output && &l != &model_->mtp()) {
     return stages_->ReduceOutput(StageCtx(&l, n_tokens, error_msg), out,
                                  n_tokens, config().hidden_size,
@@ -1243,6 +1245,8 @@ bool Executor::Attention(const DeviceLayer& l, Session::AttentionState& s,
   if (const auto site =
           project_output ? LoraAt(l, kLoraMixerOut) : std::nullopt)
     pass_lora_->Add(*site, s_.ctx, out, n_tokens, stream_);
+  if (project_output)
+    SteerOutput(l, out, n_tokens, false);
   if (reduce_output_hook_ && project_output && &l != &model_->mtp()) {
     return stages_->ReduceOutput(StageCtx(&l, n_tokens, error_msg), out,
                                  n_tokens, config().hidden_size,
@@ -1615,6 +1619,7 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
     if (!stages_->MoeFfn(StageCtx(&l, n_tokens, error_msg), routing, x, out))
       return false;
   }
+  SteerOutput(l, out, n_tokens, true);
   if (reduce_output_hook_ && &l != &model_->mtp()) {
     return stages_->ReduceOutput(StageCtx(&l, n_tokens, error_msg), out,
                                  n_tokens, c.hidden_size,
@@ -1997,7 +2002,7 @@ void Executor::MoeEpilogueRows(float* out, std::uint32_t n_tokens,
   if (half_down) {
     // The combine that follows folds this epilogue into its own pass when
     // it takes the F16 route (Combine); otherwise it runs here.
-    moe_pending_ = !reduce_output_hook_ && out == s_.block_out;
+    moe_pending_ = !KeepsOutputs() && out == s_.block_out;
     if (!moe_pending_) {
       MoeEpilogueVec4F16(reinterpret_cast<const __half*>(s_.down_e), s_.weights,
                          s_.shexp_out, s_.router + c.num_experts,
@@ -2008,7 +2013,7 @@ void Executor::MoeEpilogueRows(float* out, std::uint32_t n_tokens,
     MoeEpilogueVec4(s_.down_e, s_.weights, s_.shexp_out,
                     s_.router + c.num_experts, c.num_experts + 1, out, n_tokens,
                     used, c.hidden_size, stream_);
-  } else if (!reduce_output_hook_ && moe_defer_ok_ && out == s_.block_out &&
+  } else if (!KeepsOutputs() && moe_defer_ok_ && out == s_.block_out &&
              used <= kFusedMoeEpilogueSlots) {
     // The combine that follows computes it inside the next fused mixer
     // (Combine), or launches it there.

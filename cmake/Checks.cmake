@@ -16,9 +16,10 @@ set(gufo_pr_targets
   cache_streaming_test
   cache_tiered_test
   cache_retention_test
+  tp_peer_store_test tp_control_test tp_executor_test
   sched_policy_test
   extension_runtime_test extension_role_test
-  transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test text_lora_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
+  transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test text_lora_test steering_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
   qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test qwen4exp_script_extension_test
   qwen4exp_weight_source_test qwen4exp_tp_partition_test qwen4exp_rdma_gid_test
@@ -91,7 +92,7 @@ list(APPEND gufo_pr_tests
   cache_workloads_test cache_disk_faults_test cache_tiered_oracle_test
   cache_boundary_test sched_boundary_test
   npu_decoder_plan_test npu_prefill_plan_test kernel_resources_parser_test check_docs_test check_pr_title_test
-  cache_growth_test prune_caches_test
+  cache_growth_test prune_caches_test hip_ccache_device_test
   generate_infrastructure_test extension_distribution_test
   check_extension_isolation_test check_source_layout_test review_risk_test
   extension_isolation_report
@@ -117,7 +118,8 @@ if (WIN32)
     cache_disk_test
     cache_streaming_test cache_tiered_test cache_tiered_oracle_test
     cache_disk_publication_test cli_parity_test
-    video_jobs_reference_test)
+    video_jobs_reference_test
+    tp_peer_store_test tp_control_test tp_executor_test)
   list(REMOVE_ITEM gufo_pr_targets ${gufo_pr_linux_only})
   list(REMOVE_ITEM gufo_pr_tests ${gufo_pr_linux_only})
 endif()

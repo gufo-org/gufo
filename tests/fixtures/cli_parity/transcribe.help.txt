@@ -13,7 +13,7 @@ Model:
       --mmproj <GGUF>  Audio projector sidecar of models that take one (default: the model's own lookup)
 
 Input:
-  -f, --audio <PATH>     Input audio: WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus
+  -f, --audio <PATH>     Input audio: WAV, FLAC, MP3, Ogg, WebM or M4A
   -l, --language <NAME>  Optional language name or ISO code; auto-detect by default
       --prompt <TEXT>    Optional transcription context
       --live             Live transcription, for models that support it: feed the audio in 100 ms pieces and print text as it is decoded

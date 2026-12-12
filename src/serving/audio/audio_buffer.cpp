@@ -139,7 +139,7 @@ std::string_view TranscriptionMessage(core::AudioStatus status) {
     case core::AudioStatus::kUnrecognized:
     case core::AudioStatus::kUnsupportedCodec:
     case core::AudioStatus::kUnsupportedLayout:
-      return "audio must be WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus or WebM";
+      return "audio must be WAV, FLAC, MP3, Ogg Vorbis, Ogg Opus, WebM or M4A";
     case core::AudioStatus::kMalformedHeader:
       return "audio header is invalid";
     case core::AudioStatus::kOutOfBounds:

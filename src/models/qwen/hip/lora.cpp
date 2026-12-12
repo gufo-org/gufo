@@ -63,6 +63,22 @@ ext::TextLoraRegistration RegisterQwenLora(const QwenGpuModel& model,
       sites, models::qwen::kHadamardMetadataKeys);
 }
 
+ext::TextLoraRegistration RegisterQwenSteering(const QwenGpuModel& model,
+                                               const std::string& path,
+                                               ext::TextAdapterKind kind) {
+  // The site list rejects Hadamard-folded bases, whose residual basis is
+  // rotated, and checks every layer's write projections.
+  (void)Sites(model, path);
+  const auto& c = model.GetConfig();
+  std::vector<SteeringLayerSites> layers;
+  for (std::uint32_t l = 0; l < c.num_layers; ++l)
+    layers.push_back({{MixerSite(l), DownSite(l)}, DownSite(l)});
+  return RegisterDeviceSteering(
+      model.LoraModel(), path,
+      model.Reader().GetMetadataString("general.architecture").value_or(""),
+      c.hidden_size, layers, kind);
+}
+
 bool QwenGpuExecutor::InstallLora(
     std::shared_ptr<const ext::TextLoraSelection> selection) {
   if (!lora_ && !selection)

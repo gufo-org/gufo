@@ -152,12 +152,21 @@ fn link(host: &mut impl Host, blob: &Path, target: &Path) -> Result<()> {
     Ok(())
 }
 
-/// Lays out the model directory from blobs, replacing the previous one.
-pub fn materialize(host: &mut impl Host, store: &Path, model: &Installed) -> Result<()> {
+/// Install the files and record together while the model store is locked.
+pub fn materialize(
+    host: &mut impl Host,
+    store: &Path,
+    model: Installed,
+    installed: &mut Vec<Installed>,
+) -> Result<()> {
     let directory = store.join(&model.id);
-    let mut staging = directory.clone().into_os_string();
-    staging.push(".staging");
-    let staging = PathBuf::from(staging);
+    // Model IDs cannot start with "_". Clean recognizes the .staging suffix.
+    let staging = store.join(format!("_{}.staging", model.id));
+    // Keep a failed rollback out of the paths that clean and a retry remove.
+    let previous = store.join(format!(".{}.previous", model.id));
+    if fs::exists(&previous)? {
+        return Err(fail(&[b"previous install still present at ", fs::bytes(&previous)]));
+    }
     fs::remove_all(&staging)?;
     for file in model.components.iter().flat_map(|c| &c.files) {
         let target = staging.join(&file.path);
@@ -165,10 +174,35 @@ pub fn materialize(host: &mut impl Host, store: &Path, model: &Installed) -> Res
             link(host, &blob_path(store, &file.sha256), &target)?;
         }
     }
-    // Running gufo processes keep the files they opened: replacing the
-    // directory never truncates a blob.
-    fs::remove_all(&directory)?;
-    fs::rename(&staging, &directory)
+    installed.retain(|m| m.id != model.id);
+    installed.push(model);
+    installed.sort_by(|a, b| a.id.cmp(&b.id));
+
+    // Keep the old directory until installed.json has been replaced. A
+    // failed write must not leave verify or clean looking at the new files.
+    let replacing = fs::exists(&directory)?;
+    if replacing {
+        fs::rename(&directory, &previous)?;
+    }
+    if let Err(error) = fs::rename(&staging, &directory) {
+        if replacing {
+            fs::rename(&previous, &directory)?;
+        }
+        return Err(error);
+    }
+    if let Err(error) = write(store, installed) {
+        fs::rename(&directory, &staging)?;
+        if replacing {
+            fs::rename(&previous, &directory)?;
+        }
+        let _ = fs::remove_all(&staging);
+        return Err(error);
+    }
+    // The new record is committed. A cleanup error must not roll it back.
+    if replacing {
+        let _ = fs::remove_all(&previous);
+    }
+    Ok(())
 }
 
 /// Deletes the blobs no installed model lists.

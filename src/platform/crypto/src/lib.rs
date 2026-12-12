@@ -1,8 +1,9 @@
-//! Cryptographic hashes for C++. `src/platform/crypto/sha256.hpp` wraps the C
+//! Cryptographic hashes. `src/platform/crypto/sha256.hpp` wraps the C
 //! interface in `include/gufo/crypto.h`.
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+pub mod hmac;
 pub mod sha256;
 
 use gufo_ffi::{guard, guard_or};

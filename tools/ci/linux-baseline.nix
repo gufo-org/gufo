@@ -13,6 +13,10 @@ package.override {
         (builtins.readFile (source + "/CMakeLists.txt"))) > 1
     then package.gpuTargets
     else [ "gfx1151" ];
-  sourceRoot = builtins.toPath source;
+  # A path, not a string: package.nix then copies the files it names (the
+  # Cargo lock) into the store, exactly as main's own package build does.
+  # The baseline is then that same derivation whenever the candidate leaves
+  # the package definition alone, and comes from Cachix once main pushed it.
+  sourceRoot = /. + source;
   revision = builtins.substring 0 7 revision;
 }

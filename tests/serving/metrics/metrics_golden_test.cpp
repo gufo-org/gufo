@@ -136,6 +136,14 @@ int main() {
   server.backend->prompt_budget.reset();
   scrape("both absent again");
 
+  const auto slots = gufo::server::Metrics().Slots(2);
+  slots[1].prompt_tokens.Add(12);
+  slots[1].prefill_seconds.Add(0.5);
+  slots[1].generated_tokens.Add(3);
+  slots[1].decode_seconds.Add(0.25);
+  scrape("two session slots, the second used");
+  assert(gufo::server::Metrics().Slots(1).size() == 1);
+
   const std::string path =
       std::string(GUFO_METRICS_FIXTURES) + "/text_server.golden";
   if (std::getenv("GUFO_METRICS_GOLDEN_WRITE") != nullptr) {

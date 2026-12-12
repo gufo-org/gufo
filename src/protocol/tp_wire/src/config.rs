@@ -1,0 +1,76 @@
+//! Each rank's configuration, exchanged once after the handshake so a pair
+//! started with different model options refuses to serve.
+
+use crate::abi::GufoTpConfig;
+use crate::error::{Error, Result};
+use crate::wire::{Reader, Writer};
+
+const BYTES: usize = 36;
+
+pub fn encode(config: &GufoTpConfig, out: &mut Writer) -> Result<()> {
+    if config.use_mtp > 1 || config.vision > 1 || config.yarn > 1 {
+        return Err(Error::invalid("TP control configuration is invalid"));
+    }
+    for value in [
+        config.rank,
+        config.world_size,
+        config.max_context,
+        config.prefill_chunk_tokens,
+        config.max_draft_tokens,
+        u32::from(config.use_mtp),
+        config.sessions,
+        u32::from(config.vision),
+        u32::from(config.yarn),
+    ] {
+        out.u32(value);
+    }
+    Ok(())
+}
+
+pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
+    let mut read = Reader::new(payload);
+    let mut field = || read.u32();
+    let fields: Option<[u32; 9]> = (|| {
+        Some([
+            field()?,
+            field()?,
+            field()?,
+            field()?,
+            field()?,
+            field()?,
+            field()?,
+            field()?,
+            field()?,
+        ])
+    })();
+    let flag = |value: u32| u8::try_from(value).ok().filter(|&value| value <= 1);
+    match fields {
+        Some(
+            [
+                rank,
+                world_size,
+                max_context,
+                prefill_chunk_tokens,
+                max_draft_tokens,
+                mtp,
+                sessions,
+                vision,
+                yarn,
+            ],
+        ) if payload.len() == BYTES => match (flag(mtp), flag(vision), flag(yarn)) {
+            (Some(use_mtp), Some(vision), Some(yarn)) => Ok(GufoTpConfig {
+                rank,
+                world_size,
+                max_context,
+                prefill_chunk_tokens,
+                max_draft_tokens,
+                sessions,
+                use_mtp,
+                vision,
+                yarn,
+            }),
+            _ => Err(Error::invalid("TP control hello payload is invalid")),
+        },
+        _ => Err(Error::invalid("TP control hello payload is invalid")),
+    }
+}

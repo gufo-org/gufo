@@ -716,12 +716,18 @@ std::unique_ptr<QwenTokenizer> QwenTokenizer::CreateFromGguf(
     return nullptr;
   }
   // Qwen4 keeps the Qwen3.5 vocabulary and split, but its reference encoder
-  // (tiktoken) applies no Unicode normalization.
+  // (tiktoken) applies no Unicode normalization. llama.cpp names the Qwen3
+  // split (letters only, no marks) "qwen2" in GGUF metadata; the Qwen3.5
+  // split (letters and marks) is "qwen35". Both Qwen3 encoders here use
+  // the Qwen3 split, matching their tokenizer.json.
   if (const auto pre = reader.GetMetadataString("tokenizer.ggml.pre");
       pre == std::optional<std::string_view>{"qwen35"}) {
     tokenizer->pre_tokenizer_ = PreTokenizer::kQwen35;
   } else if (pre == std::optional<std::string_view>{"qwen4"}) {
     tokenizer->pre_tokenizer_ = PreTokenizer::kQwen4;
+  } else if (pre == std::optional<std::string_view>{"qwen2"} ||
+             pre == std::optional<std::string_view>{"qwen3"}) {
+    tokenizer->pre_tokenizer_ = PreTokenizer::kQwen3;
   }
 
   if (auto eos = reader.GetMetadataUint32("tokenizer.ggml.eos_token_id")) {

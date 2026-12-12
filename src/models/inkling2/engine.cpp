@@ -40,6 +40,12 @@ namespace kk = hip;
 namespace fs = fast;
 
 constexpr int kEmbd = 2304;
+// Steering shares the attention and expert site numbers: ablation projects
+// both writes, addition lands on the attention write (the only one every
+// route keeps in F32 before its post-conv).
+::gufo::hip::SteeringRows SteerRows(int rows, const int* experts = nullptr) {
+  return {static_cast<std::uint32_t>(rows), 0, kEmbd, experts};
+}
 constexpr int kQ = 3072;   // 24 heads x 128
 constexpr int kKV = 1024;  // 8 heads x 128
 constexpr int kRel = 384;  // 24 heads x 16
@@ -1370,6 +1376,7 @@ struct Engine::Impl {
         ss.lora_->AddFp16(AttentionSite(ip), p_ob16, AOp, T, s);
       else
         ss.lora_->Add(AttentionSite(ip), Ob, AOp, T, s);
+      ss.lora_->Steer(AttentionSite(ip), AOp, SteerRows(T), s);
     }
     // E. residual / block bookkeeping
     if (ubatch_cps != nullptr) {
@@ -1560,9 +1567,11 @@ struct Engine::Impl {
                          L.ffn_down_scale ? DF(L.ffn_down_scale) : nullptr,
                          p_act16, ye, mws, max_items, kEmbd);
       // `ye` holds unweighted F16 pair rows; MoeTail applies the weights.
-      if constexpr (Adapted)
+      if constexpr (Adapted) {
         plan->AddIndexedFp16(site, p_act16, ye, P, {ids_d, nullptr, mws.pair},
                              s);
+        plan->SteerFp16(site, ye, SteerRows(P, ids_d), s);
+      }
       return true;
     }
     fs::RouteBuild(s, ids_d, P, E, off_d, sorted_d);
@@ -1580,6 +1589,8 @@ struct Engine::Impl {
     if constexpr (Adapted)
       plan->AddIndexed(site, act, ye, P, {ids_d, nullptr, nullptr}, s);
     kk::MoeCombine(s, ye, wts, moe, kEmbd, T, K);
+    if constexpr (Adapted)
+      plan->Steer(site, moe, SteerRows(T), s);
     return false;
   }
 
@@ -1954,8 +1965,10 @@ struct Engine::Impl {
                      std::min(kChunk, nb - c0));
     else
       GenericG(L.attn_output, d_ob, d_ao);
-    if constexpr (Adapted)
+    if constexpr (Adapted) {
       plan->Add(AttentionSite(ip), d_ob, d_ao, nb, ds);
+      plan->Steer(AttentionSite(ip), d_ao, SteerRows(nb), ds);
+    }
     {
       fs::ConvResidArgs ca{};
       ca.x = d_ao;
@@ -2080,11 +2093,16 @@ struct Engine::Impl {
         plan->AddIndexed(ExpertSite(ip), act, ye, 8, {d_ids8, nullptr, nullptr},
                          ds);
       kk::MoeCombine(ds, ye, d_wts8, d_moe, kEmbd, 1, 8);
+      if constexpr (Adapted)
+        plan->Steer(ExpertSite(ip), d_moe, SteerRows(1), ds);
     }
     if constexpr (Adapted) {
-      if (F.moe >= 0)
+      if (F.moe >= 0) {
         plan->AddIndexed(ExpertSite(ip), d_act8, d_moe_part, 8 * nb,
                          {d_ids8, d_wts8, nullptr}, ds);
+        // Weighted partials: ablation commutes with the slot sum.
+        plan->Steer(ExpertSite(ip), d_moe_part, SteerRows(8 * nb, d_ids8), ds);
+      }
     }
     {
       fs::ConvResidArgs ca{};
@@ -2927,6 +2945,22 @@ ext::TextLoraRegistration Engine::RegisterLora(const std::string& path) {
   return ::gufo::hip::RegisterDeviceLora(
       impl_->lora_model, path,
       reader_->GetMetadataString("general.architecture").value_or(""), sites);
+}
+
+ext::TextLoraRegistration Engine::RegisterSteering(const std::string& path,
+                                                   ext::TextAdapterKind kind) {
+  const auto& c = config();
+  std::vector<::gufo::hip::SteeringLayerSites> layers;
+  for (std::uint32_t block = 0; block < c.n_phys; ++block) {
+    const auto attention = static_cast<std::uint32_t>(AttentionSite(block));
+    layers.push_back(
+        {{attention, static_cast<std::uint32_t>(ExpertSite(block))},
+         attention});
+  }
+  return ::gufo::hip::RegisterDeviceSteering(
+      impl_->lora_model, path,
+      reader_->GetMetadataString("general.architecture").value_or(""), c.n_embd,
+      layers, kind);
 }
 
 const ::gufo::hip::DeviceLoraModel& Engine::lora_model() const {

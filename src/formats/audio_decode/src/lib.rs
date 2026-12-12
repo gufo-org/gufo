@@ -1,7 +1,9 @@
 #![deny(unsafe_code)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+mod aac;
 mod decode;
+mod mp4;
 mod opus;
 mod pcm;
 

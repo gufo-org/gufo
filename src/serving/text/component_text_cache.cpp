@@ -22,6 +22,7 @@
 #include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/cache/disk_catalog.hpp"
+#include "src/runtime/cache/disk_observers.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -1032,6 +1033,13 @@ struct ComponentTextCache::Impl {
                                   resources->restore_stream);
       disk_capacity = options->capacity_bytes;
       disk_step = options->min_checkpoint_step_tokens;
+      // The adapter's disk-tier observers, when it has any.
+      cache::DiskObservers disk_observers;
+      if (const auto* observed = dynamic_cast<const cache::DiskObserved*>(
+              resources->adapter.get()))
+        disk_observers = observed->DiskTierObservers();
+      if (disk_observers.removed)
+        disk->SetRemovalObserver(disk_observers.removed);
       disk->ReclaimOrphans();
       if (disk->Stats().managed_bytes > disk_capacity) {
         // A lowered --cache-disk-bytes keeps its meaning: reclaim orphans and
@@ -1055,6 +1063,8 @@ struct ComponentTextCache::Impl {
               "cache",
               "schema=component-cache-v1 event=disk_over_budget" + fields);
       }
+      if (disk_observers.opened)
+        disk_observers.opened(*disk);
       queue = std::make_unique<cache::PersistenceQueue>(
           ledger, *streaming, kPersistenceDepth, ram,
           // The writer does not yield to a slot that is busy only because
@@ -1075,7 +1085,21 @@ struct ComponentTextCache::Impl {
               return entry->busy && !entry->write_waiting;
             });
           },
-          [this](cache::CheckpointId id, bool success) {
+          [this, published = std::move(disk_observers.published)](
+              cache::CheckpointId id, bool success) {
+            // The job still holds its sources here.
+            if (success && published) {
+              try {
+                published(*disk, id);
+              } catch (const std::exception& exception) {
+                Logger::Warn("cache",
+                             std::string("event=disk_published_observer_failed "
+                                         "reason=") +
+                                 exception.what());
+              } catch (...) {
+                Logger::Warn("cache", "event=disk_published_observer_failed");
+              }
+            }
             // The job releases its staged backing as it completes; waiting
             // captures also poll, so this only shortens their wait.
             staging_released.notify_all();
@@ -1767,19 +1791,17 @@ struct ComponentTextCache::Impl {
       }
       return std::size_t{0};
     };
-    // A refused capture lets go of its sources at once: rows it observes
-    // in place would otherwise read as a pending write.
-    if (WithinDiskStep(capture->manifest.tokens, capture->manifest.input,
-                       capture->manifest.compatibility) &&
-        capture->manifest.purpose != cache::CheckpointPurpose::kLearned &&
-        capture->manifest.purpose != cache::CheckpointPurpose::kGenerated) {
-      capture->sources.clear();
-      return skipped("disk_step");
-    }
-    // The job's metadata is optional too: a full ledger refuses the write,
-    // not the request that captured it.
+    // Both the prefix lookup and the job reserve metadata. If either
+    // fails, release the observed rows and ancestor pins immediately.
     std::optional<cache::PersistenceJob> job;
     try {
+      if (WithinDiskStep(capture->manifest.tokens, capture->manifest.input,
+                         capture->manifest.compatibility) &&
+          capture->manifest.purpose != cache::CheckpointPurpose::kLearned &&
+          capture->manifest.purpose != cache::CheckpointPurpose::kGenerated) {
+        capture->sources.clear();
+        return skipped("disk_step");
+      }
       job.emplace(ledger, File(1, capture->manifest.checkpoint.value),
                   capture->manifest, std::move(capture->sources),
                   capture->dependencies);
@@ -4048,8 +4070,9 @@ void ComponentTextCache::Lease::Invalidate() noexcept {
   impl_->active = false;
 }
 
-std::vector<std::size_t> ComponentTextCache::Lease::PlannedCaptures(
-    std::size_t stable) const {
+std::vector<ComponentTextCache::Lease::PlannedCapture>
+ComponentTextCache::Lease::PlannedCaptures(
+    std::size_t stable, std::span<const std::size_t> branch_points) const {
   // Off with no disk cache, or a read-only lease, keeps no checkpoint.
   if (!impl_->capture || (!impl_->cache->ram_enabled && !impl_->cache->queue))
     return {};
@@ -4057,6 +4080,8 @@ std::vector<std::size_t> ComponentTextCache::Lease::PlannedCaptures(
   // Checkpoints closer than a window share their window rows, so this bound
   // can only plan fewer captures than RAM holds.
   const auto private_bytes = FixedCheckpointBytes(adapter.Components());
+  const std::vector<cache::Rows> branches(branch_points.begin(),
+                                          branch_points.end());
   const auto plan = cache::PlanCaptures(
       adapter, impl_->slot.Execution(),
       {impl_->prompt.size(),
@@ -4066,14 +4091,17 @@ std::vector<std::size_t> ComponentTextCache::Lease::PlannedCaptures(
        true,
        false,
        {},
-       cache::GridLimit(impl_->cache->budget, private_bytes)});
-  std::vector<std::size_t> boundaries;
+       cache::GridLimit(impl_->cache->budget, private_bytes),
+       branches});
+  std::vector<PlannedCapture> captures;
   for (const auto& capture : plan)
     if (!capture.required &&
         !HasSnapshotFor(std::span<const cache::Token>(impl_->prompt)
                             .first(capture.boundary)))
-      boundaries.push_back(capture.boundary);
-  return boundaries;
+      captures.push_back(
+          {static_cast<std::size_t>(capture.boundary),
+           capture.purpose == cache::CheckpointPurpose::kLearned});
+  return captures;
 }
 void ComponentTextCache::Lease::PersistGrid(
     std::span<const std::size_t> planned, std::size_t boundary) {
