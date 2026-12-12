@@ -692,11 +692,23 @@ unsafe fn open(
         return internal();
     };
     let (header, payload) = opener.0.body(body)?;
+    // The counter has moved past this frame, so the channel ends unless its
+    // payload decodes, also when `decode` panics and `run` catches it.
+    let mut pending = RefuseUnlessDecoded(&mut opener.0, true);
     let result = decode(payload, header.sequence);
-    if !matches!(result, Ok(GufoTpStatus::Ok)) {
-        opener.0.refuse();
-    }
+    pending.1 = !matches!(result, Ok(GufoTpStatus::Ok));
     result
+}
+
+/// Refuses the opener when dropped while still armed.
+struct RefuseUnlessDecoded<'a>(&'a mut Opener, bool);
+
+impl Drop for RefuseUnlessDecoded<'_> {
+    fn drop(&mut self) {
+        if self.1 {
+            self.0.refuse();
+        }
+    }
 }
 
 /// Opens a configuration frame into `out`.
@@ -842,4 +854,44 @@ pub unsafe extern "C" fn gufo_tp_open_link(
             })
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::frame::HEADER_BYTES;
+
+    #[test]
+    fn a_panic_while_decoding_ends_the_channel() {
+        let token = [7u8; 32];
+        let mut zero = Handshake::new(Channel::Control, 0, &token, [1; 32]).unwrap();
+        let mut one = Handshake::new(Channel::Control, 1, &token, [2; 32]).unwrap();
+        one.peer_hello(&zero.hello()).unwrap();
+        zero.peer_hello(&one.hello()).unwrap();
+        zero.check_proof(&one.proof().unwrap()).unwrap();
+        one.check_proof(&zero.proof().unwrap()).unwrap();
+        let (mut sealer, _) = zero.finish().unwrap();
+        let (_, opener) = one.finish().unwrap();
+        let mut opener = GufoTpOpener(opener);
+        let mut frames = (0..2u64).map(|sequence| {
+            sealer
+                .seal(Kind::Command, sequence, |out| {
+                    out.bytes(b"payload");
+                    Ok(())
+                })
+                .unwrap()
+        });
+        let (first, second) = (frames.next().unwrap(), frames.next().unwrap());
+        opener.0.header(&first[..HEADER_BYTES], Kind::Command).unwrap();
+        let body = &first[HEADER_BYTES..];
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // SAFETY: the opener is live and `body` is a live slice.
+            unsafe { open(&mut opener, body.as_ptr(), body.len(), |_, _| panic!("decoder bug")) }
+        }));
+        assert!(caught.is_err());
+        assert!(matches!(
+            opener.0.header(&second[..HEADER_BYTES], Kind::Command),
+            Err(Error::State(_))
+        ));
+    }
 }
