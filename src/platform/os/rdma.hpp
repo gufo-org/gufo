@@ -99,6 +99,10 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
+/// Closes a DMA-BUF descriptor, such as one HIP exported for RegisterDmabuf,
+/// once its regions are gone.
+void CloseDmabuf(int fd) noexcept;
+
 /// Memory registered with a device; the peer may write it when registered
 /// with `remote_write`.
 class Region {

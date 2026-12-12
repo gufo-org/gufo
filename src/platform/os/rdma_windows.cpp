@@ -15,6 +15,8 @@ bool Unavailable(std::string* error) {
 }
 }  // namespace
 
+void CloseDmabuf(int) noexcept {}
+
 bool Available(std::string* error) {
   return Unavailable(error);
 }

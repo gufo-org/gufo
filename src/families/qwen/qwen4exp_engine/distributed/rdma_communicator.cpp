@@ -1,7 +1,5 @@
 #include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
 
-#include <unistd.h>
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -824,7 +822,7 @@ private:
     for (DeviceWindow& window : *windows) {
       window.region.reset();
       if (window.fd >= 0) {
-        (void)::close(window.fd);
+        rdma::CloseDmabuf(window.fd);
         window.fd = -1;
       }
       if (window.device != nullptr) {

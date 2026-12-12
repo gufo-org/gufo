@@ -187,6 +187,12 @@ const char* EventName(int type) {
 
 }  // namespace
 
+void CloseDmabuf(int fd) noexcept {
+  if (fd >= 0) {
+    (void)::close(fd);
+  }
+}
+
 bool Available(std::string* error) {
   return LoadVerbs(error) != nullptr;
 }
