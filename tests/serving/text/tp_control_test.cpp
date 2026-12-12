@@ -41,7 +41,7 @@ void Require(bool condition, const std::string& message) {
   }
 }
 
-constexpr std::chrono::milliseconds kShortIoTimeout{300};
+constexpr std::chrono::milliseconds kShortIoTimeout{100};
 const std::string kToken(32, 't');
 
 TpLinkOptions Options(std::string token = kToken) {
@@ -178,6 +178,72 @@ void PairingGuards() {
         "a silent stranger holds rank 0 only for the proof timeout");
     gufo::net::CloseSocket(silent);
   }
+  // A stranger that trickles one byte at a time, each well inside the proof
+  // timeout, still has only the proof timeout for the whole proof.
+  {
+    auto options = Options();
+    options.proof_timeout = std::chrono::milliseconds(300);
+    options.pair_timeout = std::chrono::seconds(4);
+    std::atomic<bool> stop{false};
+    std::thread trickler;
+    std::shared_ptr<TpControlChannel> rank1;
+    std::string rank1_error;
+    const auto started = std::chrono::steady_clock::now();
+    auto rank0 = PairAfter(
+        options,
+        [&](const TpLinkOptions& at) {
+          const auto socket =
+              gufo::net::ConnectTcp("127.0.0.1", at.port, 1000, &error);
+          Require(socket != gufo::net::kInvalidSocket, "stranger connects");
+          trickler = std::thread([socket, &stop] {
+            const std::uint8_t byte = 0;
+            while (!stop.load() &&
+                   gufo::net::SendNoSignal(socket, &byte, 1) == 1) {
+              std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            }
+            gufo::net::CloseSocket(socket);
+          });
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+          rank1 = TpControlChannel::Connect(at, &rank1_error);
+        },
+        &error);
+    stop = true;
+    trickler.join();
+    Require(rank0 != nullptr && rank1 != nullptr,
+            "TP rank 1 pairs after a trickling stranger: " + error + " / " +
+                rank1_error);
+    Require(
+        std::chrono::steady_clock::now() - started < std::chrono::seconds(2),
+        "a trickling stranger holds rank 0 only for the proof timeout");
+  }
+  // Silent strangers queued ahead of rank 1 cost it more than its own proof
+  // wait; rank 1 connects again instead of giving up.
+  {
+    auto options = Options();
+    options.proof_timeout = std::chrono::milliseconds(150);
+    options.pair_timeout = std::chrono::seconds(4);
+    std::vector<gufo::net::Socket> silent;
+    std::shared_ptr<TpControlChannel> rank1;
+    std::string rank1_error;
+    auto rank0 = PairAfter(
+        options,
+        [&](const TpLinkOptions& at) {
+          for (int at_stranger = 0; at_stranger < 5; ++at_stranger) {
+            silent.push_back(
+                gufo::net::ConnectTcp("127.0.0.1", at.port, 1000, &error));
+            Require(silent.back() != gufo::net::kInvalidSocket,
+                    "stranger connects");
+          }
+          rank1 = TpControlChannel::Connect(at, &rank1_error);
+        },
+        &error);
+    Require(rank0 != nullptr && rank1 != nullptr,
+            "TP rank 1 retries behind queued strangers: " + error + " / " +
+                rank1_error);
+    for (const auto socket : silent) {
+      gufo::net::CloseSocket(socket);
+    }
+  }
   // A stranger without the token sends a well-formed hello and a guessed
   // proof: rank 0 answers with its hello only, never its own proof, then
   // closes; the real rank 1 pairs afterwards.
@@ -253,6 +319,7 @@ public:
     port_ = gufo::net::LocalPort(listener_);
     thread_ = std::thread([this, upstream] {
       std::string error;
+      (void)gufo::net::WaitReadable(listener_, -1);
       const auto down = gufo::net::AcceptConnection(listener_);
       const auto up =
           gufo::net::ConnectTcp("127.0.0.1", upstream, 1000, &error);
@@ -422,6 +489,52 @@ void BulkConnection() {
 
 /// A control send to a rank that stopped reading fails within the send
 /// timeout and closes the channel.
+/// The broker routes cache acknowledgements and final responses, withdraws
+/// an acknowledgement whose instruction was never sent, and stops on an
+/// acknowledgement nobody waits for.
+void BrokerAcknowledgements(const TpControlConfig& rank0_config,
+                            const TpControlConfig& rank1_config) {
+  std::shared_ptr<TpControlChannel> rank0, rank1;
+  MakePair(&rank0, &rank1);
+  std::string error, rank1_error;
+  bool handshake1 = false;
+  std::thread handshaker(
+      [&] { handshake1 = rank1->Handshake(rank1_config, &rank1_error); });
+  Require(rank0->Handshake(rank0_config, &error), error);
+  handshaker.join();
+  Require(handshake1, rank1_error);
+  TpResponseBroker broker(rank0, 4);
+  Require(broker.RegisterInstruction(0, 5, &error), error);
+  Require(broker.CancelUnsentInstruction(&error), error);
+  Require(
+      broker.RegisterInstruction(0, 6, &error),
+      "TP broker registers again after a withdrawn acknowledgement: " + error);
+  Require(rank1->SendResponse({.instruction_index = 6,
+                               .sequence = 0,
+                               .kind = TpControlResponseKind::kInstruction},
+                              &rank1_error),
+          rank1_error);
+  Require(broker.WaitForInstruction(&error), error);
+  Require(broker.RegisterPendingResponse(9, &error), error);
+  Require(broker.RegisterPendingResponse(10, &error), error);
+  Require(
+      rank1->SendResponse({.sequence = 9, .tokens = {1, 2, 3}}, &rank1_error),
+      rank1_error);
+  TpControlResponse response;
+  Require(broker.WaitForResponse(9, &response, &error) &&
+              response.tokens == std::vector<std::int32_t>{1, 2, 3},
+          "TP broker routes a final response: " + error);
+  Require(rank1->SendResponse({.instruction_index = 99,
+                               .sequence = 0,
+                               .kind = TpControlResponseKind::kInstruction},
+                              &rank1_error),
+          rank1_error);
+  Require(!broker.WaitForResponse(10, &response, &error) &&
+              error.find("acknowledgement") != std::string::npos,
+          "TP broker stops on an unexpected acknowledgement: " + error);
+  Require(!broker.Failure().empty(), "TP broker reports why it stopped");
+}
+
 void StalledControlSend(const TpControlConfig& rank0_config,
                         const TpControlConfig& rank1_config,
                         const TpControlCommand& command) {
@@ -1321,7 +1434,7 @@ int main() {
   std::thread loaded_server_thread([&] {
     loaded_server_handshake = loaded_server->Handshake(rank0, &server_error);
   });
-  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
   Require(!worker_saw_loss.load(),
           "a peer hello during the load is not a lost peer");
   Require(loading_worker->Handshake(rank1, &client_error), client_error);
@@ -1350,7 +1463,7 @@ int main() {
          std::chrono::steady_clock::now() < orphan_deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
   {
     const std::lock_guard<std::mutex> lock(loss_mutex);
     Require(loss_reports.load() == 1 &&
@@ -1376,11 +1489,12 @@ int main() {
   ended_server_thread.join();
   Require(ended_server_handshake, server_error);
   ended_server.reset();
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
   Require(!ended_saw_loss.load(),
           "the handshake ends the watch; later losses go to the worker loop");
 
   TamperedFrame(rank0, rank1, command);
+  BrokerAcknowledgements(rank0, rank1);
   StalledControlSend(rank0, rank1, command);
   BulkConnection();
 

@@ -23,6 +23,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -174,7 +175,15 @@ int main(int argc, char** argv) {
   Samples publish_samples;
   Samples consume_samples;
   std::atomic<bool> failed{false};
+  std::mutex failure_mutex;
   std::string failure;
+  const auto fail = [&](std::string why) {
+    const std::lock_guard<std::mutex> lock(failure_mutex);
+    if (failure.empty()) {
+      failure = std::move(why);
+    }
+    failed.store(true);
+  };
 
   const auto wall_start = std::chrono::steady_clock::now();
   const std::uint64_t first = index;
@@ -184,8 +193,7 @@ int main(int argc, char** argv) {
       std::string error;
       if (!SendAdvance(*server, first + i, static_cast<std::int32_t>(i),
                        &error)) {
-        failure = "send: " + error;
-        failed.store(true);
+        fail("send: " + error);
         return;
       }
       publish_samples.Add(start);
@@ -196,8 +204,7 @@ int main(int argc, char** argv) {
       const auto start = std::chrono::steady_clock::now();
       std::string error;
       if (!ReceiveAdvance(*client, first + i, &error)) {
-        failure = "receive: " + error;
-        failed.store(true);
+        fail("receive: " + error);
         return;
       }
       consume_samples.Add(start);
@@ -229,7 +236,8 @@ int main(int argc, char** argv) {
   // its per-call cost hides how long a message actually takes to arrive. That
   // latency is what rank 1 waits on once per token in the decode loop, so
   // measure it properly by serializing: send, wait for the receiver to
-  // confirm, repeat. Half the round trip approximates the one-way delay.
+  // confirm through an in-process atomic, repeat. Each sample is one network
+  // leg plus a thread wake-up, so it approximates the one-way delay.
   Samples round_trip;
   std::atomic<std::size_t> consumed_count{0};
   const std::size_t rt_steps = std::min<std::size_t>(steps, 5000);
@@ -238,8 +246,7 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < rt_steps; ++i) {
       std::string error;
       if (!ReceiveAdvance(*client, rt_first + i, &error)) {
-        failure = "round-trip receive: " + error;
-        failed.store(true);
+        fail("round-trip receive: " + error);
         return;
       }
       consumed_count.store(i + 1, std::memory_order_release);
@@ -250,11 +257,11 @@ int main(int argc, char** argv) {
     std::string error;
     if (!SendAdvance(*server, rt_first + i, static_cast<std::int32_t>(i),
                      &error)) {
-      failure = "round-trip send: " + error;
-      failed.store(true);
+      fail("round-trip send: " + error);
       break;
     }
-    while (consumed_count.load(std::memory_order_acquire) < i + 1) {
+    while (consumed_count.load(std::memory_order_acquire) < i + 1 &&
+           !failed.load()) {
       std::this_thread::yield();
     }
     round_trip.Add(start);
@@ -264,9 +271,8 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "FAIL: %s\n", failure.c_str());
     return 1;
   }
-  Report("serialized round trip", round_trip);
-  std::printf("  %-22s %.1f us\n", "one-way (rtt/2)",
-              round_trip.Percentile(0.50) / 2.0);
+  Report("serialized one-way", round_trip);
+  std::printf("  %-22s %.1f us\n", "one-way p50", round_trip.Percentile(0.50));
 
   std::puts("PASS: measurement completed");
   return 0;

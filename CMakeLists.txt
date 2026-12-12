@@ -1144,14 +1144,15 @@ endfunction()
   endif()
 
   # A measurement, not a gate: it asserts no threshold and never fails on a
-  # slow result, so it is labelled `perf` and kept out of the correctness run.
+  # slow result. It takes well under a second, so the cpu run keeps it; it is
+  # not in check-pr.
   add_executable(tp_instruction_latency_test
     tests/serving/text/tp_instruction_latency_test.cpp)
   target_link_libraries(tp_instruction_latency_test PRIVATE gufo_tp_control)
   add_test(NAME tp_instruction_latency_test
     COMMAND tp_instruction_latency_test)
   set_tests_properties(tp_instruction_latency_test PROPERTIES
-    LABELS "cpu;tp2;perf" TIMEOUT 300)
+    LABELS "cpu;tp2;performance" TIMEOUT 300)
 
   endif()
 
