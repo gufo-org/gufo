@@ -25,8 +25,10 @@ namespace gufo::ext::experimental {
 /// A runner wrapped for TP2 must also meet these, since the peer sees only the
 /// calls that change model state:
 /// - Its pass shapes and consumed counts depend only on the call's inputs
-///   (prompt, offset, count, prefill prompt end and lookahead, draft plans),
-///   never on local free memory, timing or other per-host state.
+///   (prompt, offset, count, prefill prompt end and lookahead, prefill and
+///   draft plans), never on local free memory, timing or other per-host
+///   state. A shape that does depend on them comes from a plan (PlanPrefill,
+///   PlanDecodeStep, PlanDecodeBatch), which only rank 0 makes.
 /// - A multi-token step's draft count comes from PlanDecodeStep or
 ///   PlanDecodeBatch; a step without a plan runs one token at a time.
 /// - PrepareBatchExecution and Idle, which the peer does not mirror, do not
@@ -45,6 +47,24 @@ public:
   [[nodiscard]] virtual std::shared_ptr<const TextPromptContext>
   DecodePromptContext(std::span<const std::uint8_t>) const {
     throw std::invalid_argument("model cannot transfer this prompt context");
+  }
+
+  /// The plan of one prefill pass, given `TextModelRunner::Prefill`'s
+  /// arguments on a state whose prefill prompt end and lookahead are set: a
+  /// runner-defined value for whatever of the pass's shape the runner would
+  /// derive from local state (a pass width from free memory, a wide-pass
+  /// reservation), else none. The peer runs the pass with the same plan, so
+  /// both ranks consume the same tokens in passes of the same shape.
+  [[nodiscard]] virtual std::optional<std::uint32_t> PlanPrefill(
+      TextRunnerState&, std::span<const TextRunnerToken> /*prompt*/,
+      std::size_t /*offset*/, std::size_t /*max_input_tokens*/) const {
+    return std::nullopt;
+  }
+  /// Prefill with a plan from PlanPrefill, possibly made by a peer.
+  [[nodiscard]] virtual TextPrefillStep PrefillPlanned(
+      TextRunnerState&, std::span<const TextRunnerToken>, std::size_t,
+      std::size_t, std::uint32_t /*plan*/) const {
+    throw std::logic_error("runner has no prefill plan");
   }
 
   /// The plan of one multi-token decode step: the draft count the step would

@@ -115,7 +115,12 @@ struct ToyOptions {
   std::function<void()> capture_hook;
   /// Runs before every prefill chunk.
   std::function<void()> prefill_hook;
+  /// The widest prefill pass, like a width a runner derives from its free
+  /// memory: the ranks may differ.
   std::size_t prefill_chunk{3};
+  /// PlanPrefill reports `prefill_chunk` as the pass width, which
+  /// PrefillPlanned applies.
+  bool plan_prefill{false};
   /// Prefill continues a prompt exactly only from multiples of this.
   std::size_t prefill_alignment{1};
   /// Widest batched plan offered; one offers only serial steps. With `mtp`,
@@ -405,14 +410,34 @@ public:
   [[nodiscard]] TextPrefillStep Prefill(
       TextRunnerState& state, std::span<const TextRunnerToken> prompt,
       std::size_t offset, std::size_t max_input_tokens) const override {
+    return PrefillPass(state, prompt, offset, max_input_tokens,
+                       options_.prefill_chunk);
+  }
+  [[nodiscard]] std::optional<std::uint32_t> PlanPrefill(
+      TextRunnerState&, std::span<const TextRunnerToken>, std::size_t,
+      std::size_t) const override {
+    if (!options_.plan_prefill)
+      return std::nullopt;
+    return static_cast<std::uint32_t>(options_.prefill_chunk);
+  }
+  [[nodiscard]] TextPrefillStep PrefillPlanned(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::uint32_t plan) const override {
+    return PrefillPass(state, prompt, offset, max_input_tokens, plan);
+  }
+  [[nodiscard]] TextPrefillStep PrefillPass(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::size_t width) const {
     if (options_.prefill_hook)
       options_.prefill_hook();
     auto& toy = Toy(state);
     if (offset != toy.tokens.size() || offset >= prompt.size()) {
       throw std::logic_error("toy prefill offset mismatch");
     }
-    const auto consumed = std::min(
-        {max_input_tokens, prompt.size() - offset, options_.prefill_chunk});
+    const auto consumed =
+        std::min({max_input_tokens, prompt.size() - offset, width});
     Append(toy, prompt.subspan(offset, consumed));
     toy.has_logits = toy.tokens.size() == prompt.size();
     ++prefill_calls_;
@@ -2185,6 +2210,20 @@ int main(int argc, char** argv) {
     Require(random_draws.worker_error.empty(),
             "unseeded sampled MTP: " + random_draws.worker_error);
     pair.RequireSameCalls("MTP sampled without a seed");
+  }
+
+  // Ranks with different free memory would choose different prefill pass
+  // widths: rank 0's plan gives rank 1 its widths, so both run the same
+  // passes and their digests agree.
+  {
+    const std::vector<TextRunnerToken> long_prompt{5, 9, 13, 17, 21, 3,
+                                                   8, 4, 11, 6,  2,  14};
+    Pair pair({.prefill_chunk = 3, .plan_prefill = true},
+              {.prefill_chunk = 5, .plan_prefill = true});
+    const auto planned = pair.Run(long_prompt, 4);
+    Require(planned.worker_error.empty(),
+            "planned prefill: " + planned.worker_error);
+    pair.RequireSameCalls("planned prefill widths");
   }
 
   // Rank 1's own greedy choice catches a numerical divergence.

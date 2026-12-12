@@ -819,7 +819,8 @@ int main() {
                       .count = 512,
                       .prompt_size = 2054,
                       .lookahead = 1024,
-                      .prompt_end = 3078}};
+                      .prompt_end = 3078,
+                      .prefill_plan = 257}};
   round_trip(prefill);
   round_trip(
       {.sequence = command.sequence,
@@ -1111,6 +1112,10 @@ int main() {
   refuses("a lookahead on an advance", with([](auto& bad) {
             bad.instruction = {
                 .op = TpInstructionOp::kAdvance, .token = 1, .lookahead = 1};
+          }));
+  refuses("a prefill plan on an advance", with([](auto& bad) {
+            bad.instruction = {
+                .op = TpInstructionOp::kAdvance, .token = 1, .prefill_plan = 1};
           }));
 
   TpControlResponse response{.sequence = received.sequence,

@@ -991,8 +991,15 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
                 .first(std::min<std::size_t>(
                     instruction.lookahead,
                     request.prompt.size() - instruction.prompt_size)));
-        const auto step = runner_->Prefill(
-            state, prefill_prompt, instruction.offset, instruction.count);
+        // Rank 0's plan of the pass's shape, which it chose from its own
+        // free memory.
+        const auto step =
+            instruction.prefill_plan != 0
+                ? tp_->PrefillPlanned(state, prefill_prompt, instruction.offset,
+                                      instruction.count,
+                                      instruction.prefill_plan - 1)
+                : runner_->Prefill(state, prefill_prompt, instruction.offset,
+                                   instruction.count);
         DigestTpPrefill(request.digest, step,
                         runner_->CheckpointPosition(state));
         // Rank 0 selects next.

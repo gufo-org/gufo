@@ -356,6 +356,7 @@ unsafe fn command_from_c(c: &GufoTpCommand) -> Option<Command<'_>> {
             drafts: i.drafts,
             lookahead: i.lookahead,
             prompt_end: i.prompt_end,
+            prefill_plan: i.prefill_plan,
         },
     })
 }
@@ -420,6 +421,7 @@ fn command_to_c(command: &Command, tools: &mut Vec<GufoTpTool>) -> GufoTpCommand
             drafts: i.drafts,
             lookahead: i.lookahead,
             prompt_end: i.prompt_end,
+            prefill_plan: i.prefill_plan,
             op: i.op,
         },
         max_tokens: command.max_tokens,

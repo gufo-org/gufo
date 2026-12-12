@@ -113,6 +113,7 @@ pub struct GufoTpInstruction {
     pub drafts: u32,
     pub lookahead: u32,
     pub prompt_end: u32,
+    pub prefill_plan: u32,
     pub op: u8,
 }
 

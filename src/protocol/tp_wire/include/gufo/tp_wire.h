@@ -155,6 +155,7 @@ typedef struct GufoTpInstruction {
   uint32_t drafts;
   uint32_t lookahead;
   uint32_t prompt_end;
+  uint32_t prefill_plan;
   uint8_t op;
 } GufoTpInstruction;
 

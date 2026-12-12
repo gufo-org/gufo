@@ -28,7 +28,7 @@ pub const PROOF_BYTES: usize = TAG_BYTES;
 pub const MIN_TOKEN_BYTES: usize = 32;
 pub const MAX_TOKEN_BYTES: usize = 4096;
 /// Bumped with every change to the handshake, framing or a payload layout.
-pub const VERSION: u16 = 26;
+pub const VERSION: u16 = 27;
 const HELLO_MAGIC: u32 = 0x3148_5054; // "TPH1"
 
 /// Which connection of a pair: each has its own session key.

@@ -82,6 +82,7 @@ pub struct Instruction<'a> {
     pub drafts: u32,
     pub lookahead: u32,
     pub prompt_end: u32,
+    pub prefill_plan: u32,
 }
 
 impl Default for Instruction<'_> {
@@ -110,6 +111,7 @@ impl Default for Instruction<'_> {
             drafts: 0,
             lookahead: 0,
             prompt_end: 0,
+            prefill_plan: 0,
         }
     }
 }
@@ -205,9 +207,9 @@ fn validate_instruction(sequence: u64, instruction: &Instruction) -> Result<()> 
     if batch == i.batch.is_empty() || (i.op != op::DECODE_BATCH && i.batch_drafts != 0) {
         return Err(Error::invalid("TP instruction batch does not match its operation"));
     }
-    if i.op != op::PREFILL && (i.lookahead != 0 || i.prompt_end != 0) {
+    if i.op != op::PREFILL && (i.lookahead != 0 || i.prompt_end != 0 || i.prefill_plan != 0) {
         return Err(Error::invalid(
-            "TP instruction carries a lookahead or prompt end it does not use",
+            "TP instruction carries a lookahead, prompt end or prefill plan it does not use",
         ));
     }
     let max_prompt = MAX_PROMPT_TOKENS as u64;
@@ -421,6 +423,7 @@ pub fn encode(command: &Command, out: &mut Writer) -> Result<()> {
         out.u32(i.batch_drafts);
         out.u32(i.lookahead);
         out.u32(i.prompt_end);
+        out.u32(i.prefill_plan);
         out.u32(i.drafts);
         out.u32(i.batch.len() as u32);
         for member in i.batch.iter() {
@@ -565,13 +568,15 @@ fn decode_instruction<'a>(read: &mut Reader<'a>, command: &mut Command<'a>) -> R
         positions.push(position.ok_or_else(invalid)?);
     }
     i.positions = Cow::Owned(positions);
-    let tail = (|| Some((read.u32()?, read.u32()?, read.u32()?, read.u32()?, read.u32()?)))();
-    let (batch_drafts, lookahead, prompt_end, drafts, batch_size) = tail.ok_or_else(invalid)?;
+    let tail =
+        (|| Some((read.u32()?, read.u32()?, read.u32()?, read.u32()?, read.u32()?, read.u32()?)))();
+    let (batch_drafts, lookahead, prompt_end, prefill_plan, drafts, batch_size) =
+        tail.ok_or_else(invalid)?;
     if batch_size as usize > MAX_BATCH_MEMBERS {
         return Err(invalid());
     }
-    (i.batch_drafts, i.lookahead, i.prompt_end, i.drafts) =
-        (batch_drafts, lookahead, prompt_end, drafts);
+    (i.batch_drafts, i.lookahead, i.prompt_end, i.prefill_plan, i.drafts) =
+        (batch_drafts, lookahead, prompt_end, prefill_plan, drafts);
     let mut batch = Vec::with_capacity(batch_size as usize);
     for _ in 0..batch_size {
         let member = (|| {

@@ -1876,6 +1876,16 @@ TextPrefillStep TpMirroredRunner::Prefill(
   const auto lookahead = state.prefill_lookahead();
   const auto prompt_end = state.prefill_prompt_end();
   mirrored.inner().SetPrefillPromptEnd(prompt_end);
+  struct ClearLookahead {
+    TextRunnerState& state;
+    ~ClearLookahead() { state.SetPrefillLookahead({}); }
+  } clear_lookahead{mirrored.inner()};
+  mirrored.inner().SetPrefillLookahead(lookahead);
+  // Whatever of the pass's shape the runner derives from this host (its free
+  // memory) is rank 0's to choose: rank 1 runs the pass with the same plan.
+  const auto plan =
+      tp_ != nullptr ? tp_->PlanPrefill(mirrored.inner(), prompt, offset, count)
+                     : std::nullopt;
   const TpInstruction instruction{
       .op = TpInstructionOp::kPrefill,
       .state = mirrored.id(),
@@ -1883,17 +1893,18 @@ TextPrefillStep TpMirroredRunner::Prefill(
       .count = ToWire(count, "budget"),
       .prompt_size = ToWire(prompt.size(), "prompt"),
       .lookahead = ToWire(lookahead.size(), "lookahead"),
-      .prompt_end = ToWire(prompt_end, "prompt end")};
+      .prompt_end = ToWire(prompt_end, "prompt end"),
+      .prefill_plan = plan.has_value()
+                          ? ToWire(std::size_t{*plan} + 1, "prefill plan")
+                          : 0};
   const auto sent = Send(mirrored.id(), instruction, prompt);
   TextPrefillStep step;
-  struct ClearLookahead {
-    TextRunnerState& state;
-    ~ClearLookahead() { state.SetPrefillLookahead({}); }
-  } clear_lookahead{mirrored.inner()};
-  mirrored.inner().SetPrefillLookahead(lookahead);
   try {
     CallScope scope(*this, sent.index);
-    step = inner_->Prefill(mirrored.inner(), prompt, offset, count);
+    step = plan.has_value()
+               ? tp_->PrefillPlanned(mirrored.inner(), prompt, offset, count,
+                                     *plan)
+               : inner_->Prefill(mirrored.inner(), prompt, offset, count);
     scope.End();
   } catch (...) {
     Record(sent.sequence, DigestTpFailure);
