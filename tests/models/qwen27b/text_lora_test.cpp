@@ -12,10 +12,12 @@
 #include <cstdlib>
 #include <filesystem>
 #include <gufo/ext/component_cache_resources.hpp>
+#include <initializer_list>
 #include <iostream>
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 
 #include "gufo/ext/speculative_verifier.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
@@ -68,10 +70,11 @@ std::vector<Site> Sites(const Model& model) {
 }
 
 Adapter Fixture(const Model& model, std::span<const Site> sites,
-                const std::filesystem::path& path, unsigned seed, float scale) {
+                const std::filesystem::path& path, unsigned seed, float scale,
+                unsigned rank = 0) {
   WriteDenseFixture(
       model->Reader().GetMetadataString("general.architecture").value(), sites,
-      path, seed);
+      path, seed, rank);
   std::string error;
   auto reader = core::GgufReader::OpenFile(path.string(), &error);
   Require(bool(reader), error);
@@ -139,7 +142,7 @@ void CheckRegistration(const Model& model, const std::filesystem::path& path,
     const auto sites = Sites(model);
     WriteDenseFixture(
         model->Reader().GetMetadataString("general.architecture").value(),
-        std::span(sites).first(1), low, 3);
+        std::span(sites).first(1), low, 3, 1);
     const auto control = runner->TextLora()->Register(low.string());
     Require(control.ranks.size() == 1 && control.ranks.front() == 1,
             "expected rank-one control");
@@ -738,12 +741,21 @@ void CheckPrefill(const Model& model, const std::vector<Site>& sites,
   const auto tokens = PrefillTokens(*model);
   const bool low_bit =
       model->GetWeights().layers.front().ffn_gate.type != core::GgmlType::kQ8_0;
-  for (const auto* kind : {"ssm_out", "attn_output", "ffn_down"}) {
+  // Each site at a low rank the original kernel serves, then at rank 16,
+  // which takes the F16 tile with either input.
+  for (const auto [kind, rank] :
+       std::initializer_list<std::pair<const char*, unsigned>>{
+           {"ssm_out", 1},
+           {"attn_output", 1},
+           {"ffn_down", 3},
+           {"ssm_out", 16},
+           {"attn_output", 16},
+           {"ffn_down", 16}}) {
     const auto& site = *std::ranges::find_if(sites, [&](const Site& s) {
       return s.name.find(kind) != std::string::npos;
     });
     std::array one{
-        Fixture(model, std::span(&site, 1), dir / "one.gguf", 1323, 1)};
+        Fixture(model, std::span(&site, 1), dir / "one.gguf", 1323, 1, rank)};
     // A stock half pass adds the projection into the residual in one GEMM.
     // The half baseline installs the site at scale zero, which keeps the
     // FP32 projection apart.
@@ -772,9 +784,12 @@ void CheckPrefill(const Model& model, const std::vector<Site>& sites,
       const auto x = std::span(sum.x).subspan(first * site.inputs);
       const auto y = std::span(base.y).subspan(first * site.outputs);
       const auto actual = std::span(sum.y).subspan(first * site.outputs);
-      const double ratio = ErrorRatio(site, one, x, y, actual);
-      auto control = ErrorRatio(site, one, x, y, y);
-      std::cout << "prefill " << site.name << " rows=" << rows
+      const double ratio =
+          ErrorRatio(site, one, x, y, actual, hip::LowRankRegime::Matrix, half);
+      auto control =
+          ErrorRatio(site, one, x, y, y, hip::LowRankRegime::Matrix, half);
+      std::cout << "prefill " << site.name << " rank "
+                << one[0].registration.ranks.at(0) << " rows=" << rows
                 << " checked from row " << first << " worst=" << ratio
                 << " omitted update=" << control << '\n';
       Require(ratio <= 1 && control > 1, "prefill projection mismatch");

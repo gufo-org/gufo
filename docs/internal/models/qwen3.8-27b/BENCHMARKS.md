@@ -355,3 +355,15 @@ On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and a
 | Synthetic rank 64 | +0.14% / +0.58% | 93.65 → 84.54 (−9.73%) | 96.55 → 87.08 (−9.80%) |
 
 With slot-owned scratch, a separate 27B check repeated one pair per adapter against the parent of the split decode change under the same conditions. The base ran first for Heretic and second for rank 64. In prompt order, Heretic took 83.70 → 83.88 (+0.22%) and 86.46 → 86.54 (+0.08%) ms/token. Synthetic rank 64 took 93.60 → 84.60 (−9.62%) and 96.68 → 87.19 (−9.82%) ms/token. The returned choices including logprobs matched byte for byte, and all eight measured requests recorded 0 ms of desktop GPU time.
+
+## Tiled text LoRA prefill (December 12, 2026)
+
+On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and after the dense tile change served the same two prompts in `gufo serve --sessions 1` with a 16,384-token context and speculation off. After a stock warm-up, each request skipped the prompt cache and generated 16 greedy tokens with top-5 logprobs. Heretic ran at scale 1 and synthetic F16 adapters at all 128 sites ran at 1e-20; their returned choices, logprobs included, matched byte for byte. Each pair ran back to back under one GPU lock, base first in rounds 1 and 3. The table gives mean times and the mean paired change over three rounds. All 36 measured requests recorded 0 ms of desktop GPU time. All 3,671 existing GPU function entries of the base release are byte-identical in the tiled release, which adds six tile kernels. A second dense tile build routes the same tiles with the same arithmetic: its replies to these requests (one leg per adapter) matched these byte for byte, and its per-site kernel times stayed within 0.4% (median per rank) of the first tiled build.
+
+| Adapter | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode change, 1,917 / 2,120 tokens |
+| --- | ---: | ---: | ---: |
+| Heretic, rank 3 | 3115.06 → 3116.30 (+0.04%) | 3478.08 → 3484.86 (+0.19%) | +0.04% / +0.18% |
+| Synthetic rank 16 | 3175.93 → 3119.35 (−1.78%) | 3543.35 → 3488.23 (−1.55%) | −0.00% / +0.11% |
+| Synthetic rank 64 | 3498.38 → 3173.46 (−9.29%) | 3902.57 → 3502.29 (−10.26%) | −0.00% / −0.28% |
+
+Heretic takes the unchanged kernel; its rounds ranged from −0.27% to +0.32%.

@@ -1,5 +1,9 @@
 # Qwen3.8 Flash-Next quality
 
+## Tiled text LoRA prefill, December 12, 2026
+
+The tile ran on gfx1151 with the revised F16 storage cutoff. With UD-Q4_K_XL, MTP and DFlash2, `qwen38_flash_next_text_lora_test` passed. The generated fixtures now include rank 16 beside 1, 3 and 7. The site oracle ran both regimes against the original GGUF values in FP64. The tolerance includes factor storage error for F32 tensors stored as F16. Matrix work that takes the tile also allows for rounding the input and rank vector to F16. The bound holds for activations below 2^64. In matrix work the generated fixtures reached 0.0508 and 0.0527 of the FP32 and F16 input tolerances. HUIHUI-V2 (rank 1) reached 0.103 and 0.103. Prefill of 1,023, 1,024 and 1,025 rows was split-invariant and the in-pass checkpoint exact. The hook check, whose fixture stores FP32 factors and so takes the original kernel, reached 0.0131 against its 0.05 limit.
+
 ## Split text LoRA decode, December 12, 2026
 
 The split kernels ran on gfx1151 before the revised F16 storage cutoff. With UD-Q4_K_XL, MTP and DFlash2, `qwen38_flash_next_text_lora_test` passed. The rank-8 hook check had a maximum relative error of 0.0131 against a limit of 0.05. HUIHUI-V2 (rank 1) used 0.1245 and 0.1233 of the FP32 and F16 input tolerances. Ragged verification, cancelled lanes and stock graph capture after adapted work matched their isolated controls.

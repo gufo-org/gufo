@@ -139,6 +139,10 @@ ext::TextLoraRegistration UploadDeviceLora(
         {stored(placements[2 * p]), stored(placements[2 * p + 1]), site.id,
          static_cast<std::uint32_t>(site.inputs),
          static_cast<std::uint32_t>(site.outputs), pair.rank});
+    const auto& stored_pair = device->pairs.back();
+    if (site.layout == lora::TextLayout::Dense && stored_pair.a.half &&
+        stored_pair.b.half && TileShape(stored_pair.inputs, pair.rank))
+      device->numerics = LoraNumerics::DenseTile;
     result.ranks.push_back(pair.rank);
   }
   return result;
@@ -211,9 +215,7 @@ bool DeviceLoraPlan::Install(
     next->selection = std::move(selection);
     next->sites.resize(site_count);
     crypto::Sha256Hasher hash;
-    // The numerics of the stored factors: a snapshot taken with another
-    // factor precision must not restore into this plan.
-    constexpr std::string_view numerics = "gufo-device-lora-f16-v1";
+    const auto numerics = PlanTags(*next->selection).snapshot;
     hash.Update({reinterpret_cast<const std::uint8_t*>(numerics.data()),
                  numerics.size()});
     // Compatible compares coefficients numerically: hash -0.0 as 0.0.

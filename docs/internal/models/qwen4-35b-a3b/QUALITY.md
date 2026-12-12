@@ -1,5 +1,19 @@
 # Qwen4 35B-A3B quality
 
+## Tiled text LoRA prefill, December 12, 2026
+
+The tile ran on gfx1151 with the revised F16 storage cutoff. On UD-Q4_K_XL with DFlash2, `qwen4_35b_a3b_text_lora_test` passed with trial-217. All 160 tensors are F16 and all 80 dense pairs take the tile in prefill at scale 1. In matrix work the site oracle compares against the original GGUF values, allowing for factor storage, float32 arithmetic and tile rounding. Trial-217 reached 0.0126 and 0.0145 of the F32 and F16 input tolerances. The generated fixtures, now including rank 16, reached 0.0392 and 0.0678. Prefill of 1,023, 1,024 and 1,025 rows was split-invariant and the in-pass checkpoint exact.
+
+A scratch probe used the `Session` API to prefill each prefix of 256 to 511 tokens of the history below in a fresh session with one `Sync`. All 256 full-vocabulary rows therefore came from matrix work. The baseline uses split decode with the original prefill kernel, at the same storage precision. Each build reproduced its logits exactly.
+
+| Against split decode at scale 1 | KL mean | KL median | KL p99 | KL max | Top-1 agree | Same top-20 set | Max \|Δ logit\| |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Tiled prefill, scale 1 | 0.00108 | 0.000184 | 0.00941 | 0.0211 | 255/256 | 104/256 | 1.95 |
+| split decode, scale 1.000001 | 0.000877 | 0.000103 | 0.00799 | 0.022 | 255/256 | 101/256 | 1.88 |
+| Stock (no adapter) | 0.0243 | 0.00419 | 0.286 | 0.322 | 247/256 | 10/256 | 5.39 |
+
+On this history, the tile’s mean KL was about 23% above the scale control and the p99 was about 18% higher. Its maximum was slightly lower. Both agreed with the reference’s top token at 255 of 256 positions. Removing the adapter changed mean KL by about 23 times as much as the tile. This is one history on one adapter.
+
 ## Split text LoRA decode, December 12, 2026
 
 The split kernels ran on gfx1151 before the revised F16 storage cutoff. With UD-Q4_K_XL and DFlash2, `qwen4_35b_a3b_text_lora_test` passed with both trial-217 and SC117 P3. Trial-217 passed the rank-50 dense oracle and constrained-greedy and seeded two-lane DFlash2 checks. Generated adapters covered 12-row verification, rollback, cancellation and nonfinite lanes. The 80 trial-217 sites used up to 0.0813 and 0.0699 of the FP32 and F16 input tolerances. SC117's routed F16 check remained at 0.9953 of tolerance.

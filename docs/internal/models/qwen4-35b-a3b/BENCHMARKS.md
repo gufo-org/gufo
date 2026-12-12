@@ -178,6 +178,16 @@ On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and a
 
 | Adapter | Prefill change, 1,917 / 2,120 tokens | Decode, 1,917 tokens (ms/token) | Decode, 2,120 tokens (ms/token) |
 | --- | ---: | ---: | ---: |
-| trial-217, rank 50 | −0.40% / −0.09% | 19.63 → 18.09 (−7.86%) | 20.23 → 18.70 (−7.57%) |
+| trial-217, rank 50 | 602.76 → 542.62 (-9.97%) | 674.29 → 610.87 (-9.41%) | -0.08% / -0.08% |
 
 With two simultaneous streams, one stock and one trial-217 at scale 1, the client measured 35.96 → 34.51 ms/token for stock and 34.95 → 33.47 for trial-217. Each stream generated 96 tokens on a two-session server. The interval from the first to the last text chunk divided by 95 includes waiting for the other selection. All 8 measured requests recorded 0 ms of desktop GPU time.
+
+## Tiled text LoRA prefill (December 12, 2026)
+
+On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and after the dense tile change, both with the revised F16 storage cutoff, served the same two prompts in `gufo serve --sessions 1` with a 16,384-token context and speculation off. After a stock warm-up, each request skipped the prompt cache and generated 32 greedy tokens with top-5 logprobs. trial-217 ran at scale 1. All 160 trial-217 tensors now fit F16, so all 80 rank-50 dense pairs take the tile. Each pair ran back to back under one GPU lock, base first in rounds 1 and 3. The table gives mean times and the mean paired change over three rounds. In the refreshed run the maximum desktop GPU time per request was 0 ms (20 ms cutoff).
+
+| Adapter | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode change, 1,917 / 2,120 tokens |
+| --- | ---: | ---: | ---: |
+| trial-217, rank 50 | 604.19 → 557.02 (−7.80%) | 678.51 → 626.43 (−7.68%) | −0.05% / +0.08% |
+
+With trial-217 at scale 1, all six pairs returned the same greedy tokens and text, with different logprobs. See [quality](QUALITY.md#tiled-text-lora-prefill-december-12-2026).

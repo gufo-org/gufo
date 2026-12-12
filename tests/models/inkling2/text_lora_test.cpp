@@ -59,7 +59,8 @@ void Write(const std::filesystem::path& path, bool mixed,
   for (unsigned s = embedding_only ? kEmbed : 0; s <= kEmbed; ++s) {
     if (experts_only && s % 2 == 0)
       continue;
-    const unsigned r = mixed ? 2 + s % 2 : (s == 0 ? 8 : 1);
+    // Rank 16 at blk.0.attn_output splits decode and tiles prefill.
+    const unsigned r = mixed ? 2 + s % 2 : (s == 0 ? 16 : 1);
     std::vector<std::uint64_t> a{Width(s), r}, b{r, kHidden};
     if (s == kEmbed)
       std::swap(a[0], a[1]);
@@ -271,7 +272,7 @@ void Oracle(Engine& engine, std::span<const Adapter> files) {
     }
   }
   std::cout
-      << "49 sites, ranks 1/2/3/8, signed adapters; maximum absolute error "
+      << "49 sites, ranks 1/2/3/16, signed adapters; maximum absolute error "
       << worst << "\n";
 }
 // An inactive routed slot (expert -1) keeps its F32 or F16 row, and the
@@ -355,16 +356,16 @@ void Sessions(Engine& engine, Selection active, const Adapter& embed,
   engine.InstallLora(*reference, active);
   engine.Forward(*reference, prompt);
   // Only blk.0.attn_output has rank above four. Its split decode must
-  // overwrite all eight entries of the slot's rank vector.
+  // overwrite all 16 entries of the slot's rank vector.
   const auto scratch = LoraTestAccess::Scratch(*reference);
-  std::array<float, 8> t;
+  std::array<float, 16> t;
   HIP_CHECK(hipMemset(scratch.data(), 0xff, sizeof(t)));
   HIP_CHECK(hipStreamSynchronize(nullptr));
   engine.DecodeBatch(std::array{reference.get()}, std::array{23});
   HIP_CHECK(
       hipMemcpy(t.data(), scratch.data(), sizeof(t), hipMemcpyDeviceToHost));
   Check(std::ranges::all_of(t, [](float v) { return std::isfinite(v); }),
-        "rank-8 attention decode did not write the split scratch");
+        "rank-16 attention decode did not write the split scratch");
   engine.DecodeBatch(std::array{reference.get()}, std::array{42});
   engine.InstallLora(*slot, active);
   for (bool verify : {false, true}) {

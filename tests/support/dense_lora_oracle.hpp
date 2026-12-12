@@ -113,11 +113,85 @@ inline bool BitEqual(std::span<const float> a, std::span<const float> b) {
          std::memcmp(a.data(), b.data(), a.size_bytes()) == 0;
 }
 
+// One row of a pair's update in FP64: t_k, sum_i |a_ki x_i|, and the input
+// error the matrix-regime F16 tile may add to t_k. FP32 input enters the tile
+// as halves scaled per class (eight contiguous runs of the 16-wide steps) by
+// a power of two, so an element rounds within 2^-11 |x_i|, or 2^-39 of its
+// class's largest |x| below the half normal range.
+struct RankVector {
+  std::vector<double> t, magnitude, input_error, a_error;
+  // max_k (sum_i |a_ki x_i| + input_error_k): float32 accumulation can leave
+  // a cancelled t_k as large as its absolute sum, and the largest t sets the
+  // half scale of the whole rank vector.
+  double largest = 0;
+};
+inline RankVector Shrink(std::span<const double> a, std::span<const float> x,
+                         std::size_t rank, bool half_input,
+                         bool round_a = false) {
+  RankVector r{std::vector<double>(rank), std::vector<double>(rank),
+               std::vector<double>(rank), std::vector<double>(rank)};
+  const std::size_t steps = x.size() / 16;
+  std::vector<double> top(x.size());
+  for (std::size_t c = 0; c < 8; ++c) {
+    const std::size_t first = c * steps / 8 * 16,
+                      end = c == 7 ? x.size() : (c + 1) * steps / 8 * 16;
+    double largest = 0;
+    for (std::size_t i = first; i < end; ++i)
+      largest = std::max(largest, std::abs(static_cast<double>(x[i])));
+    std::fill(top.begin() + first, top.begin() + end, largest);
+  }
+  for (std::size_t k = 0; k < rank; ++k) {
+    for (std::size_t i = 0; i < x.size(); ++i) {
+      const double v = a[k * x.size() + i] * static_cast<double>(x[i]);
+      r.t[k] += v;
+      r.magnitude[k] += std::abs(v);
+      r.a_error[k] +=
+          StorageError(a[k * x.size() + i], round_a) * std::abs(double(x[i]));
+      if (!half_input)
+        r.input_error[k] +=
+            std::abs(a[k * x.size() + i]) *
+            (0x1p-11 * std::abs(double(x[i])) + 0x1p-39 * top[i]);
+    }
+    r.largest = std::max(r.largest, r.magnitude[k] + r.input_error[k]);
+  }
+  return r;
+}
+
+// The tile is lossy. Relative L2 vs FP64 on gfx1151 with F16 factors,
+// original mean -> tile mean / worst (128 rows unless noted):
+// Pi attn_output r48 1.8e-7 -> 2.3e-4 / 3.2e-4, trial-217 r50
+// 5.2e-8 -> 7.1e-5 / 2.6e-4, AtomicChat r16 (32 rows) 1.1e-7 ->
+// 2.9e-4 / 3.9e-4. Our 140 synthetic cells had median 2.2e-4, max 3.3e-4.
+// This is a per-output bound. A rank sum of 1 + 2^-11 rounded to 1
+// used 97.6% of the extra allowance after the float32 bound.
+//
+// The F16 tile's error beyond the float32 oracle's, for one output with
+// weights w_k = multiplier * b_ok and float32 bound sum_k |w_k| magnitude_k:
+// the input error above; the rank vector rounded to half after a per-row
+// scale set by its largest computed |t_k|, within (2^-11 + 2^-39) of the
+// largest absolute sum (RankVector::largest); and float32 accumulation over
+// at most 64 ranks in the expand and over 16-wide steps, class chains of
+// in / 128 steps and eight classes in the shrink.
+inline double TileSlack(const RankVector& r, std::span<const double> w,
+                        double bound, std::size_t in) {
+  constexpr double eps = std::numeric_limits<float>::epsilon();
+  double weights = 0, input = 0;
+  for (std::size_t k = 0; k < w.size(); ++k) {
+    weights += std::abs(w[k]);
+    input += std::abs(w[k]) * r.input_error[k];
+  }
+  return input + (0x1p-11 + 0x1p-39 + 64 * eps) * r.largest * weights +
+         (static_cast<double>(in) / 128 + 24) * eps * bound;
+}
+
 // FP64 dot products against the original file, with separate allowances
-// for float32 arithmetic and storage.
-inline double ErrorRatio(const Site& site, std::span<const Adapter> adapters,
-                         std::span<const float> x, std::span<const float> base,
-                         std::span<const float> actual) {
+// for float32 arithmetic, factor storage and (where used) the F16 tile.
+inline double ErrorRatio(
+    const Site& site, std::span<const Adapter> adapters,
+    std::span<const float> x, std::span<const float> base,
+    std::span<const float> actual,
+    hip::LowRankRegime regime = hip::LowRankRegime::SmallRows,
+    bool half_input = false) {
   std::vector<double> expected(base.begin(), base.end()), bound(base.size()),
       slack(base.size());
   for (const auto& adapter : adapters) {
@@ -132,26 +206,30 @@ inline double ErrorRatio(const Site& site, std::span<const Adapter> adapters,
         adapter.scale *
         adapter.reference->GetMetadataFloat32("adapter.lora.alpha").value() /
         static_cast<float>(rank);
+    // As LaunchLowRankAdd routes: FP32 input wider than 2,048 takes the tile
+    // only from rank 16, and multipliers outside [2^-80, 2^24] never.
+    const bool tile = regime == hip::LowRankRegime::Matrix &&
+                      rank > hip::kLowRankChunk && pair.a.half && pair.b.half &&
+                      site.inputs != 0 && site.inputs % 16 == 0 &&
+                      (half_input || site.inputs <= 2048 || rank >= 16) &&
+                      std::abs(m) >= 0x1p-80 && std::abs(m) <= 0x1p24;
+    std::vector<double> w(rank);
     for (std::size_t row = 0; row < x.size() / site.inputs; ++row) {
-      std::vector<double> t(rank), magnitude(rank), a_error(rank);
-      for (std::size_t k = 0; k < rank; ++k)
-        for (std::size_t i = 0; i < site.inputs; ++i) {
-          const double xi = x[row * site.inputs + i];
-          const double ai = a[k * site.inputs + i];
-          const double v = xi * ai;
-          a_error[k] += StorageError(ai, round_a) * std::abs(xi);
-          t[k] += v;
-          magnitude[k] += std::abs(v);
-        }
+      const auto r = Shrink(a, x.subspan(row * site.inputs, site.inputs), rank,
+                            half_input, round_a);
       for (std::size_t o = 0; o < site.outputs; ++o) {
         auto out = row * site.outputs + o;
+        double pair_bound = 0;
         for (std::size_t k = 0; k < rank; ++k) {
-          const double w = m * b[o * rank + k];
-          expected[out] += w * t[k];
-          bound[out] += std::abs(w) * magnitude[k];
-          slack[out] += StorageSlack(m, b[o * rank + k], round_b, magnitude[k],
-                                     a_error[k]);
+          w[k] = m * b[o * rank + k];
+          expected[out] += w[k] * r.t[k];
+          pair_bound += std::abs(w[k]) * r.magnitude[k];
+          slack[out] += StorageSlack(m, b[o * rank + k], round_b,
+                                     r.magnitude[k], r.a_error[k]);
         }
+        bound[out] += pair_bound;
+        if (tile)
+          slack[out] += TileSlack(r, w, pair_bound, site.inputs);
       }
     }
   }
@@ -168,58 +246,76 @@ inline double ErrorRatio(const Site& site, std::span<const Adapter> adapters,
   return worst;
 }
 
+// Each regime with both input types: batched rows equal rows alone, bit for
+// bit, and every row is within its regime's FP64 bound.
 inline void CheckSites(const hip::DeviceLoraPlan& plan,
                        std::span<const Site> sites,
                        std::span<const Adapter> adapters) {
-  double worst = 0, half_worst = 0;
   constexpr unsigned rows = 5;
-  for (std::size_t i = 0; i < sites.size(); ++i) {
-    const auto& site = sites[i];
-    Generator gen(0x9E3779B9U ^ static_cast<unsigned>(i));
-    std::vector<float> x(rows * site.inputs), y(rows * site.outputs);
-    for (auto& v : x)
-      v = gen.Next();
-    for (auto& v : y)
-      v = gen.Next();
-    DeviceBuffer<float> input(x), output(y), single(y);
-    plan.Add(i, input.data(), output.data(), rows,
-             hip::LowRankRegime::SmallRows, nullptr);
-    for (unsigned row = 0; row < rows; ++row)
-      plan.Add(i, input.data() + row * site.inputs,
-               single.data() + row * site.outputs, 1,
-               hip::LowRankRegime::SmallRows, nullptr);
-    const auto result = output.CopyToHost();
-    Require(BitEqual(result, single.CopyToHost()),
-            site.name + " single and batched rows differ");
-    worst = std::max(worst, ErrorRatio(site, adapters, x, y, result));
-    std::vector<__half> half(x.size());
-    for (std::size_t j = 0; j < x.size(); ++j) {
-      half[j] = __float2half(x[j]);
-      x[j] = __half2float(half[j]);
+  for (const auto regime :
+       {hip::LowRankRegime::SmallRows, hip::LowRankRegime::Matrix}) {
+    double worst = 0, half_worst = 0;
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+      const auto& site = sites[i];
+      Generator gen(0x9E3779B9U ^ static_cast<unsigned>(i));
+      std::vector<float> x(rows * site.inputs), y(rows * site.outputs);
+      for (auto& v : x)
+        v = gen.Next();
+      for (auto& v : y)
+        v = gen.Next();
+      std::vector<__half> half(x.size());
+      std::vector<float> rounded(x.size());
+      for (std::size_t j = 0; j < x.size(); ++j) {
+        half[j] = __float2half(x[j]);
+        rounded[j] = __half2float(half[j]);
+      }
+      DeviceBuffer<float> input(x), output(y), single(y);
+      DeviceBuffer<__half> fp16(half);
+      for (const bool is_half : {false, true}) {
+        const auto add = [&](unsigned first, unsigned count, float* out) {
+          if (is_half)
+            plan.AddFp16(i, fp16.data() + first * site.inputs, out, count,
+                         regime, nullptr);
+          else
+            plan.Add(i, input.data() + first * site.inputs, out, count, regime,
+                     nullptr);
+        };
+        output.CopyFrom(y);
+        single.CopyFrom(y);
+        add(0, rows, output.data());
+        for (unsigned row = 0; row < rows; ++row)
+          add(row, 1, single.data() + row * site.outputs);
+        const auto result = output.CopyToHost();
+        Require(BitEqual(result, single.CopyToHost()),
+                site.name + " single and batched rows differ");
+        const double ratio = ErrorRatio(site, adapters, is_half ? rounded : x,
+                                        y, result, regime, is_half);
+        (is_half ? half_worst : worst) =
+            std::max(is_half ? half_worst : worst, ratio);
+      }
     }
-    DeviceBuffer<__half> fp16(half);
-    output.CopyFrom(y);
-    plan.AddFp16(i, fp16.data(), output.data(), rows,
-                 hip::LowRankRegime::SmallRows, nullptr);
-    half_worst = std::max(
-        half_worst, ErrorRatio(site, adapters, x, y, output.CopyToHost()));
+    std::cout << "sites=" << sites.size() << " rows/site=" << rows
+              << (regime == hip::LowRankRegime::Matrix ? " matrix"
+                                                       : " small rows")
+              << " FP32 worst=" << worst << " FP16 worst=" << half_worst
+              << " limit=1\n";
+    Require(worst <= 1 && half_worst <= 1, "per-site FP64 delta mismatch");
   }
-  std::cout << "sites=" << sites.size() << " rows/site=" << rows
-            << " FP32 worst=" << worst << " FP16 worst=" << half_worst
-            << " limit=1\n";
-  Require(worst <= 1 && half_worst <= 1, "per-site FP64 delta mismatch");
 }
 
 inline void WriteDenseFixture(std::string_view arch,
                               std::span<const Site> sites,
-                              const std::filesystem::path& path,
-                              unsigned seed) {
+                              const std::filesystem::path& path, unsigned seed,
+                              unsigned fixed_rank = 0) {
   std::vector<test_fixture::FactorFixture> factors;
   auto metadata = test_fixture::TextLoraMetadata(arch);
   metadata.AddMetadataFloat32("adapter.lora.alpha", 0.0625F);
   for (const auto& s : sites) {
-    constexpr std::array ranks{1U, 3U, 7U};
-    auto rank = ranks[(s.layer + seed + s.down) % ranks.size()];
+    // Around the 4-wide chunk; 7 and 16 take the F16 tile in prefill.
+    constexpr std::array ranks{1U, 3U, 7U, 16U};
+    const auto rank = fixed_rank
+                          ? fixed_rank
+                          : ranks[(s.layer + seed + s.down) % ranks.size()];
     factors.push_back({s.name + ".lora_a", {s.inputs, rank}});
     factors.push_back({s.name + ".lora_b", {rank, s.outputs}});
   }

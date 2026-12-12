@@ -536,7 +536,7 @@ void WriteFixture(const q::Config& c, std::span<const Site> sites,
   auto metadata = test_fixture::TextLoraMetadata("qwen4exp");
   metadata.AddMetadataFloat32("adapter.lora.alpha", 0.0625F);
   for (const auto& s : sites) {
-    constexpr std::array ranks{1U, 3U, 7U};
+    constexpr std::array ranks{1U, 3U, 7U, 16U};
     auto rank = ranks[(s.layer + seed + s.down) % ranks.size()];
     factors.push_back({s.name + ".lora_a", {s.inputs, rank}});
     factors.push_back({s.name + ".lora_b", {rank, s.outputs}});

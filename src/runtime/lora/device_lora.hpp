@@ -16,7 +16,7 @@ struct DeviceLoraFactor {
   std::uint32_t site, inputs, outputs, rank;
 };
 
-struct DeviceLoraAdapter final : ext::TextLoraHandle {
+struct DeviceLoraAdapter final : DeviceLoraHandle {
   DeviceLoraAdapter() = default;
   DeviceLoraAdapter(const DeviceLoraAdapter&) = delete;
   DeviceLoraAdapter& operator=(const DeviceLoraAdapter&) = delete;

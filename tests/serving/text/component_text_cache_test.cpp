@@ -31,6 +31,7 @@
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/hip/component_cache_resources.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/runtime/lora/lora_leases.hpp"
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
@@ -8199,12 +8200,11 @@ void SharedStateReserveCreditsContinuedFrontier() {
   assert(ledger.ChargedBytes() == 0);
   ledger.SetPromiseCap(0);
 }
-// The adapted cache identity names the factor numerics, so records an
-// FP32-factor build wrote never match an F16-factor selection. Stock keeps no
-// selection identity.
+// Only selected handles that can change the arithmetic advance the cache tag.
 void AdaptedIdentityNamesFactorNumerics() {
   auto snapshot = std::make_shared<ResolvedLora>();
-  snapshot->terms = std::make_shared<ext::TextLoraSelection>();
+  auto terms = std::make_shared<ext::TextLoraSelection>();
+  snapshot->terms = terms;
   snapshot->identity = {1, 2, 3};
   const auto keyed = [&](std::string_view tag) {
     crypto::Sha256Hasher hasher;
@@ -8215,9 +8215,20 @@ void AdaptedIdentityNamesFactorNumerics() {
     const auto digest = hasher.Finish();
     return std::vector<std::uint8_t>(digest.begin(), digest.end());
   };
-  const RequestLora adapted(snapshot, nullptr), stock;
-  assert(adapted.Selection() == keyed("gufo-text-lora-f16-v1"));
-  assert(adapted.Selection() != keyed("gufo-text-lora-fp32-v1"));
+  const auto add = [&](hip::LoraNumerics numerics) {
+    auto handle = std::make_shared<hip::DeviceLoraHandle>();
+    handle->numerics = numerics;
+    terms->push_back({handle, 1, {1}});
+    return RequestLora(snapshot, nullptr);
+  };
+  const RequestLora stock;
+  const auto original = add(hip::LoraNumerics::Factors);
+  assert(original.Selection() == keyed("gufo-text-lora-f16-v1"));
+  assert(original.Selection() != keyed("gufo-text-lora-fp32-v1"));
+  assert(add(hip::LoraNumerics::DenseTile).Selection() ==
+         keyed("gufo-text-lora-f16-v2"));
+  assert(add(hip::LoraNumerics::Factors).Selection() ==
+         keyed("gufo-text-lora-f16-v2"));
   assert(stock.Selection().empty() && stock.Inputs(nullptr) == nullptr);
 }
 
