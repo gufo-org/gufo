@@ -1,5 +1,6 @@
 #include "src/cli/transcribe/transcribe.hpp"
 
+#include <cstdint>
 #include <gufo/ext/asr.hpp>
 #include <gufo/ext/registry.hpp>
 #include <iostream>
@@ -13,7 +14,8 @@ namespace {
 
 bool created = false;
 bool transcribed = false;
-enum class Mode { kLegacy, kTimed, kInvalidTime };
+bool live_opened = false;
+enum class Mode { kLegacy, kTimed, kInvalidTime, kLiveOneSecond };
 Mode mode = Mode::kLegacy;
 const std::string raw_model_text =
     "<spk0>Héllo \"quoted\"\n<spk1>ASR transcript<end>";
@@ -63,6 +65,19 @@ public:
   }
   std::string BackendName() const override {
     return mode == Mode::kLegacy ? "native-hip" : "test-native";
+  }
+  std::uint64_t MaximumAudioSeconds() const override {
+    return mode == Mode::kLiveOneSecond ? 1 : 1800;
+  }
+  bool SupportsLiveTranscription() const override {
+    return mode == Mode::kLiveOneSecond;
+  }
+  using gufo::ext::AsrRunner::CreateLiveTranscription;
+  std::unique_ptr<gufo::ext::LiveTranscription> CreateLiveTranscription(
+      std::uint32_t, std::string* error) override {
+    live_opened = true;
+    *error = "test provider has no live stream";
+    return nullptr;
   }
 };
 
@@ -160,5 +175,19 @@ int main(int argc, char** argv) {
           "timestamps dropped: segment 0 ends at 4 s, after the 2 s of audio; "
           "mock unaligned words")
     return 1;
+  // --live decodes the file itself: the provider's duration limit applies.
+  mode = Mode::kLiveOneSecond;
+  output.str("");
+  output.clear();
+  auto* saved_error = std::cerr.rdbuf(output.rdbuf());
+  const int live_status = gufo::cli::RunTranscribe(
+      registry, {.model = "test-model", .audio = argv[1], .live = true});
+  std::cerr.rdbuf(saved_error);
+  if (live_status != 1 || live_opened ||
+      output.str().find("audio must be at most 1 seconds") ==
+          std::string::npos) {
+    std::cerr << "FAIL: --live must apply the provider's duration limit\n";
+    return 1;
+  }
   return 0;
 }
