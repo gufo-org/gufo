@@ -137,6 +137,10 @@ struct TextHiddenStateEncoding {
   std::size_t width{0};
   /// Most tokens one `EncodeHiddenStates` call accepts.
   std::size_t max_tokens{0};
+  /// Decoder layers `TextHiddenStateRequest::layers` may select, numbered
+  /// from zero at the input; the last is `layer_count - 1`. Zero when the
+  /// runner returns only the last layer and rejects any selection.
+  std::size_t layer_count{0};
 };
 
 /// One complete prompt, framed and tokenized by the caller.
@@ -146,15 +150,30 @@ struct TextHiddenStateRequest {
   /// Polled during execution; returning true stops the call with
   /// `TextHiddenStateStatus::kCancelled`.
   std::function<bool()> is_cancelled;
+  /// Decoder layers to return, strictly ascending, each below
+  /// `TextHiddenStateEncoding::layer_count`. Empty returns the last layer
+  /// alone in the single-layer layout. Any other list is
+  /// `TextHiddenStateStatus::kInvalidInput` and nothing is executed.
+  std::span<const std::uint32_t> layers{};
 };
 
-/// Hidden states of one request. `values` holds `rows * width` FP32 scalars
-/// in row-major order; row `i` belongs to request token `i`, so rows follow
-/// token order and `rows` equals the request's token count.
+/// Hidden states of one request. Row `i` belongs to request token `i`, so
+/// rows follow token order and `rows` equals the request's token count.
 ///
-/// Each row is the residual stream after the last decoder layer, before the
-/// model's final output norm. Runners apply no normalization: a consumer that
-/// conditions on normalized states applies that final norm exactly once.
+/// With empty `layers`, `values` holds `rows * width` FP32 scalars in
+/// row-major order, and each row is the residual stream after the last
+/// decoder layer, before the model's final output norm.
+///
+/// With `layers` (the request's selection, echoed), `values` holds
+/// `rows * layers.size() * width` FP32 scalars ordered
+/// `[token][layer][width]`: row `i` holds one `width` block per selected
+/// layer, in `layers` order, and block `j` is the residual stream after
+/// decoder layer `layers[j]`, which the next layer or the final output norm
+/// reads. Selecting only the last layer returns the same values as an empty
+/// selection.
+///
+/// Runners apply no normalization: a consumer that conditions on normalized
+/// states applies the final norm exactly once.
 ///
 /// The result owns its storage; it never aliases runner memory and remains
 /// valid after the runner is destroyed.
@@ -162,14 +181,16 @@ struct TextHiddenStates {
   std::size_t rows{0};
   std::size_t width{0};
   std::vector<float> values;
+  std::vector<std::uint32_t> layers{};
 };
 
 enum class TextHiddenStateStatus : std::uint8_t {
   kOk,
   /// `is_cancelled` returned true; no states are returned.
   kCancelled,
-  /// Empty prompt, more than `max_tokens` tokens, or a token outside the
-  /// model's vocabulary. Nothing was executed.
+  /// Empty prompt, more than `max_tokens` tokens, a token outside the
+  /// model's vocabulary, or an invalid `layers` selection. Nothing was
+  /// executed.
   kInvalidInput,
   /// Execution failed. A later call may succeed.
   kFailed,

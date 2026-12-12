@@ -6,6 +6,7 @@
 // tests/models/qwen/hip/text_hidden_states_test.cpp.
 
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <gufo/ext/text.hpp>
@@ -98,17 +99,26 @@ public:
   }
 };
 
-// A conforming encoder with a known answer: row i, column c holds
-// token_i * 100 + c, so order and layout are observable.
+// A conforming encoder with a known answer: layer l of token t holds
+// t * 100 + (kLayers - 1 - l) * 10 + c in column c, so the last layer, the
+// default, holds t * 100 + c, and order and layout are observable.
 class EncoderRunner final : public PlainRunner {
 public:
   static constexpr std::size_t kWidth = 3;
   static constexpr std::size_t kMaxTokens = 4;
+  static constexpr std::size_t kLayers = 3;
   static constexpr TextRunnerToken kVocabulary = 50;
+
+  [[nodiscard]] static float Value(TextRunnerToken token, std::uint32_t layer,
+                                   std::size_t column) {
+    return static_cast<float>((token * 100) + ((kLayers - 1 - layer) * 10) +
+                              column);
+  }
 
   [[nodiscard]] std::optional<TextHiddenStateEncoding> HiddenStateEncoding()
       const override {
-    return TextHiddenStateEncoding{.width = kWidth, .max_tokens = kMaxTokens};
+    return TextHiddenStateEncoding{
+        .width = kWidth, .max_tokens = kMaxTokens, .layer_count = kLayers};
   }
   [[nodiscard]] TextHiddenStateStatus EncodeHiddenStates(
       const TextHiddenStateRequest& request, TextHiddenStates* states,
@@ -125,13 +135,25 @@ public:
       if (token >= kVocabulary)
         return reject(TextHiddenStateStatus::kInvalidInput, "vocabulary");
     }
+    for (std::size_t i = 0; i < request.layers.size(); ++i) {
+      if (request.layers[i] >= kLayers ||
+          (i > 0 && request.layers[i] <= request.layers[i - 1]))
+        return reject(TextHiddenStateStatus::kInvalidInput, "layers");
+    }
     if (request.is_cancelled && request.is_cancelled())
       return reject(TextHiddenStateStatus::kCancelled, "cancelled");
+    const std::vector<std::uint32_t> last{kLayers - 1};
+    const auto selected = request.layers.empty()
+                              ? std::span<const std::uint32_t>(last)
+                              : request.layers;
     states->rows = request.tokens.size();
     states->width = kWidth;
+    states->layers.assign(request.layers.begin(), request.layers.end());
     for (const auto token : request.tokens) {
-      for (std::size_t column = 0; column < kWidth; ++column)
-        states->values.push_back(static_cast<float>(token * 100 + column));
+      for (const auto layer : selected) {
+        for (std::size_t column = 0; column < kWidth; ++column)
+          states->values.push_back(Value(token, layer, column));
+      }
     }
     return TextHiddenStateStatus::kOk;
   }
@@ -172,8 +194,10 @@ void CheckLayoutOrderAndOwnership() {
   auto runner = provider->create({}, &error);
   const auto encoding = runner->HiddenStateEncoding();
   Expect(encoding.has_value() && encoding->width == EncoderRunner::kWidth &&
-             encoding->max_tokens == EncoderRunner::kMaxTokens,
-         "the capability reports width and prompt limit before encoding");
+             encoding->max_tokens == EncoderRunner::kMaxTokens &&
+             encoding->layer_count == EncoderRunner::kLayers,
+         "the capability reports width, prompt limit and layer count before "
+         "encoding");
 
   const std::vector<TextRunnerToken> tokens{7, 3, 9};
   TextHiddenStates states;
@@ -185,8 +209,9 @@ void CheckLayoutOrderAndOwnership() {
   runner.reset();
   Expect(states.rows == tokens.size() &&
              states.width == EncoderRunner::kWidth &&
-             states.values.size() == states.rows * states.width,
-         "states are rows x width");
+             states.values.size() == states.rows * states.width &&
+             states.layers.empty(),
+         "states are rows x width without a layer selection");
   bool ordered = true;
   for (std::size_t row = 0; row < states.rows; ++row) {
     for (std::size_t column = 0; column < states.width; ++column) {
@@ -199,6 +224,63 @@ void CheckLayoutOrderAndOwnership() {
   Expect(copy.values == states.values && copy.values.data() != nullptr &&
              copy.values.data() != states.values.data(),
          "states are an owned value");
+}
+
+void CheckLayerSelection() {
+  const TextHiddenStateEncoding unlayered{.width = 1, .max_tokens = 1};
+  Expect(TextHiddenStateRequest{}.layers.empty() &&
+             unlayered.layer_count == 0 && TextHiddenStates{}.layers.empty(),
+         "layer selection is off unless requested or offered");
+
+  const EncoderRunner runner;
+  const std::vector<TextRunnerToken> tokens{7, 3};
+  TextHiddenStates all;
+  Expect(runner.EncodeHiddenStates({.tokens = tokens, .is_cancelled = {}}, &all,
+                                   nullptr) == TextHiddenStateStatus::kOk,
+         "the default request encodes");
+
+  const std::vector<std::uint32_t> pair{0, EncoderRunner::kLayers - 1};
+  TextHiddenStates states;
+  Expect(runner.EncodeHiddenStates(
+             {.tokens = tokens, .is_cancelled = {}, .layers = pair}, &states,
+             nullptr) == TextHiddenStateStatus::kOk,
+         "an ascending selection encodes");
+  Expect(states.rows == tokens.size() &&
+             states.width == EncoderRunner::kWidth && states.layers == pair &&
+             states.values.size() == states.rows * pair.size() * states.width,
+         "states are rows x layers x width and echo the selection");
+  bool ordered = true;
+  for (std::size_t row = 0; row < states.rows; ++row) {
+    for (std::size_t block = 0; block < pair.size(); ++block) {
+      for (std::size_t column = 0; column < states.width; ++column) {
+        ordered = ordered &&
+                  states.values[(((row * pair.size()) + block) * states.width) +
+                                column] ==
+                      EncoderRunner::Value(tokens[row], pair[block], column);
+      }
+    }
+  }
+  Expect(ordered, "values are ordered [token][layer][width]");
+
+  const std::vector<std::uint32_t> last{EncoderRunner::kLayers - 1};
+  Expect(runner.EncodeHiddenStates(
+             {.tokens = tokens, .is_cancelled = {}, .layers = last}, &states,
+             nullptr) == TextHiddenStateStatus::kOk &&
+             states.values == all.values && states.layers == last,
+         "selecting only the last layer returns the default values");
+
+  const std::vector<std::vector<std::uint32_t>> invalid{
+      {1, 0}, {1, 1}, {0, EncoderRunner::kLayers}};
+  for (const auto& layers : invalid) {
+    std::string error;
+    states = all;
+    Expect(runner.EncodeHiddenStates(
+               {.tokens = tokens, .is_cancelled = {}, .layers = layers},
+               &states, &error) == TextHiddenStateStatus::kInvalidInput &&
+               states.values.empty() && states.layers.empty() && !error.empty(),
+           "an unordered, repeated or out-of-range selection is invalid "
+           "input and leaves no states");
+  }
 }
 
 void CheckInvalidInputAndCancellation() {
@@ -232,6 +314,7 @@ void CheckInvalidInputAndCancellation() {
 int main() {
   CheckUnsupportedIsNotAFailure();
   CheckLayoutOrderAndOwnership();
+  CheckLayerSelection();
   CheckInvalidInputAndCancellation();
   return failures == 0 ? 0 : 1;
 }
