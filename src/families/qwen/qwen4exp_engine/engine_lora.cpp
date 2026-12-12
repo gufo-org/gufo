@@ -59,6 +59,27 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
                                  qwen::kHadamardMetadataKeys);
 }
 
+ext::TextLoraRegistration Model::RegisterSteering(const std::string& path,
+                                                  ext::TextAdapterKind kind) {
+  const std::string model(traits().display_name());
+  // Custom stages can replace the writes steering edits; a Hadamard-folded
+  // residual basis is rotated away from the file's directions.
+  if (!builtin_traversal_)
+    throw std::invalid_argument(
+        path + ": " + model +
+        " steering requires the built-in GGUF weights and stages");
+  if (weights_->hadamard_folded)
+    throw std::invalid_argument(path + ": Hadamard-folded " + model +
+                                " bases are unsupported");
+  std::vector<hip::SteeringLayerSites> layers;
+  for (std::uint32_t il = 0; il < config().num_layers; ++il)
+    layers.push_back({{rocm::Executor::SteerSite(il, false),
+                       rocm::Executor::SteerSite(il, true)},
+                      rocm::Executor::SteerSite(il, true)});
+  return hip::RegisterDeviceSteering(*lora_model_, path, "qwen4exp",
+                                     config().hidden_size, layers, kind);
+}
+
 bool Session::InstallLora(
     std::shared_ptr<const ext::TextLoraSelection> selection) {
   if ((!selection && !session_->lora_) ||

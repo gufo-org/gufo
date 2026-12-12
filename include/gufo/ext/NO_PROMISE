@@ -128,6 +128,7 @@ src/runtime/lora/adapter.hpp
 src/runtime/lora/device_lora.hpp
 src/runtime/lora/lora_leases.hpp
 src/runtime/lora/low_rank.hpp
+src/runtime/lora/steering_kernels.hpp
 src/runtime/lora/text_adapter.hpp
 src/runtime/mem/ledger.hpp
 src/runtime/mem/remap_barrier.hpp

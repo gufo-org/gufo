@@ -120,7 +120,7 @@ bool DefaultStages::LinearAttention(const StageContext& ctx,
 }
 
 bool DefaultStages::MoeDefersEpilogue(const StageContext& ctx) const {
-  return !impl_->executor->reduce_output_hook_ &&
+  return !impl_->executor->KeepsOutputs() &&
          impl_->executor->WmmaExperts(LayerAccess::Device(ctx.layer),
                                       ctx.n_tokens);
 }

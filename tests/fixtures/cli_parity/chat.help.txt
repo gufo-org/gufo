@@ -53,9 +53,11 @@ Execution:
       --cpu  Force CPU execution even when GPU is available
 
 Text adapters:
-      --lora <PATH>               Register text GGUF adapters at scale 1, in CSV order
-      --lora-scaled <PATH:SCALE>  Register text GGUF adapters at their scales, in CSV order
-      --lora-init-without-apply   Register adapters with all default scales zero
+      --lora <PATH>                     Register text GGUF adapters at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>        Register text GGUF adapters at their scales, in CSV order
+      --steering-ablation <PATH:SCALE>  Register control-vector GGUFs that remove each layer's direction from its residual writes, in CSV order
+      --steering-addition <PATH:SCALE>  Register control-vector GGUFs added to each layer's output write, in CSV order
+      --lora-init-without-apply         Register adapters with all default scales zero
 
 General:
   -v, --verbose  Enable verbose diagnostic output

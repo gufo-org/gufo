@@ -2301,6 +2301,8 @@ facts through six turns, with streaming and memory-cache reuse.
 
 `GET /lora-adapters` returns the registered files in order with `id`, configured `path`, current `scale`, `task_name` and `prompt_prefix`. POST an array such as `[{"id":0,"scale":0.5}]` to the same route to replace all defaults. Omitted IDs get scale zero. An empty array clears the defaults. An invalid entry rejects the entire replacement.
 
+Steering vectors registered with `--steering-ablation` or `--steering-addition` are entries of the same list: they take IDs in argument order across all four adapter flags, and their listing adds `"steering": "ablation"` or `"steering": "addition"`. LoRA entries have no `steering` field. A steering entry's `scale` is its coefficient `s`; see [steering](steering.md).
+
 Chat Completions, Responses and raw completions accept the same array in the `lora` field, and their input-token routes and `/apply-template` validate it. An omitted, null or empty field inherits the defaults when Gufo admits the request, as llama-server does; an empty image `lora` list instead disables image adapters. A nonempty list replaces them for that request. Use a registered ID with scale zero to select stock. Queued requests and streams retain their selection. Anthropic Messages and its count route ignore a `lora` field and use the defaults. A replayed answer is aligned only to a live or retained frontier sampled with the same selection (#1154).
 
 Gufo validates a selection more strictly than llama-server. Each of these returns 400, in a request and in `POST /lora-adapters`:

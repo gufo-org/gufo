@@ -1480,6 +1480,11 @@ void HttpServer::register_routes() {
           item["scale"] = static_cast<double>(entry.scale);
           item["task_name"] = entry.task_name;
           item["prompt_prefix"] = entry.prompt_prefix;
+          if (entry.kind != ext::TextAdapterKind::kLora)
+            item["steering"] =
+                entry.kind == ext::TextAdapterKind::kSteeringAblation
+                    ? "ablation"
+                    : "addition";
           list.push_back(std::move(item));
         }
         return Ok(list);

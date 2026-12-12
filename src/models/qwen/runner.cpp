@@ -754,6 +754,13 @@ public:
     leases_.Get();
     return registration;
   }
+  TextLoraRegistration RegisterSteering(const std::string& path,
+                                        TextAdapterKind kind) override {
+    auto registration = factors_.Track(
+        [&] { return hip::RegisterQwenSteering(*model_, path, kind); });
+    leases_.Get();
+    return registration;
+  }
   void Install(
       TextRunnerState& state,
       std::shared_ptr<const TextLoraSelection> selection) const override {

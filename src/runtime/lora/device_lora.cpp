@@ -6,6 +6,7 @@
 #include <gufo/ext/host_budget.hpp>
 #include <gufo/ext/sha256.hpp>
 
+#include "src/runtime/lora/steering.hpp"
 #include "src/runtime/sampling/sampling.hpp"
 
 namespace gufo::hip {
@@ -76,6 +77,49 @@ ext::TextLoraRegistration RegisterDeviceLora(
                              pair.rank});
     result.ranks.push_back(pair.rank);
   }
+  return result;
+}
+
+ext::TextLoraRegistration RegisterDeviceSteering(
+    const DeviceLoraModel& model, const std::string& path,
+    std::string_view architecture, std::uint64_t hidden,
+    std::span<const SteeringLayerSites> layers, ext::TextAdapterKind kind) {
+  if (kind == ext::TextAdapterKind::kLora)
+    throw std::invalid_argument(path + ": not a steering vector kind");
+  if (!std::in_range<std::uint32_t>(hidden) ||
+      !std::in_range<std::uint32_t>(layers.size()))
+    throw std::invalid_argument(path + ": unsupported steering dimensions");
+  const bool ablate = kind == ext::TextAdapterKind::kSteeringAblation;
+  auto parsed = lora::ReadSteeringVector(
+      path, architecture, hidden, static_cast<std::uint32_t>(layers.size()),
+      ablate ? lora::SteeringMode::kAblation : lora::SteeringMode::kAddition,
+      ext::HostSnapshotCeilingBytes());
+  auto device = std::make_shared<DeviceLoraAdapter>();
+  device->model = model.id();
+  device->fingerprint = parsed.fingerprint;
+  device->bytes = parsed.layers.size() * hidden * sizeof(float);
+  const auto memory = QueryAdmissionMemory();
+  if (!memory || device->bytes > memory->free_bytes)
+    throw std::runtime_error(
+        path + ": insufficient memory to upload steering vectors");
+  HIP_CHECK(hipMalloc(&device->storage, device->bytes));
+  float* next = device->storage;
+  for (const auto& direction : parsed.layers) {
+    HIP_CHECK(hipMemcpy(next, direction.values.data(), hidden * sizeof(float),
+                        hipMemcpyHostToDevice));
+    const auto& sites = layers[direction.layer];
+    const auto width = static_cast<std::uint32_t>(hidden);
+    if (ablate)
+      for (const auto site : sites.writes)
+        device->steers.push_back({next, site, width, true});
+    else
+      device->steers.push_back({next, sites.output, width, false});
+    next += hidden;
+  }
+  ext::TextLoraRegistration result{
+      device, std::move(parsed.fingerprint), {}, {}, 0, {}};
+  result.kind = kind;
+  result.warnings = std::move(parsed.warnings);
   return result;
 }
 
@@ -161,6 +205,12 @@ bool DeviceLoraPlan::Install(
         const auto& pair = adapter->pairs[i];
         next->sites.at(pair.site).push_back({pair, term.multipliers[i]});
       }
+      for (const auto& steer : adapter->steers) {
+        if (next->steers.size() <= steer.site)
+          next->steers.resize(steer.site + 1);
+        next->steers[steer.site].push_back(
+            {steer.v, steer.width, term.scale, steer.ablate});
+      }
       hash.Update(
           {reinterpret_cast<const std::uint8_t*>(adapter->fingerprint.data()),
            adapter->fingerprint.size()});
@@ -210,6 +260,24 @@ void DeviceLoraPlan::AddIndexedFp16(std::size_t site, const void* x, void* y,
   for (const auto& [f, m] : sites[site])
     LaunchIndexedLowRankAddFp16(x, f.a, f.b, m, y, pairs, f.inputs, f.outputs,
                                 f.rank, routes, stream);
+}
+void DeviceLoraPlan::Steer(std::size_t site, float* y, SteeringRows rows,
+                           hipStream_t stream) const {
+  if (!Steers(site))
+    return;
+  for (const auto& s : steers[site]) {
+    rows.width = s.width;
+    LaunchSteer(y, rows, s.v, s.coefficient, s.ablate, stream);
+  }
+}
+void DeviceLoraPlan::SteerFp16(std::size_t site, void* y, SteeringRows rows,
+                               hipStream_t stream) const {
+  if (!Steers(site))
+    return;
+  for (const auto& s : steers[site]) {
+    rows.width = s.width;
+    LaunchSteerFp16(y, rows, s.v, s.coefficient, s.ablate, stream);
+  }
 }
 void DeviceLoraPlan::AddEmbedding(std::size_t site, const int* ids, float* y,
                                   std::uint32_t rows,

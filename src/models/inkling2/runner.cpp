@@ -429,6 +429,13 @@ public:
     active_feedback_.Get(has_drafter_);
     return registration;
   }
+  g::TextLoraRegistration RegisterSteering(const std::string& path,
+                                           g::TextAdapterKind kind) override {
+    auto registration =
+        factors_.Track([&] { return engine_->RegisterSteering(path, kind); });
+    active_feedback_.Get(has_drafter_);
+    return registration;
+  }
   void Install(
       g::TextRunnerState& state,
       std::shared_ptr<const g::TextLoraSelection> selection) const override {
