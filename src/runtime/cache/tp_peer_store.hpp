@@ -58,7 +58,9 @@ using TpDiskFile = std::pair<bool, std::array<std::uint8_t, 16>>;
 /// unlinks (`Removed`). A key is written to disk once a published file refers
 /// to it and deleted once none does; the file-to-key index persists, so the
 /// tier survives a restart, and rank 0's startup list (`Live`) drops whatever
-/// it no longer has. The tier therefore needs no eviction policy of its own.
+/// it no longer has. The tier therefore needs no eviction policy of its own
+/// beyond the spill copies below, which share its bound and give way to a
+/// half a published file refers to.
 ///
 /// Notices travel apart from stashes, so one may arrive before its stash; it
 /// applies once the stash does. A stash never waits for the disk: once
@@ -177,8 +179,14 @@ private:
   /// Queues writes of the least recently used unwritten RAM copies once they
   /// pass half of the RAM bound, so MakeRoomLocked finds written ones.
   void QueueSpillsLocked();
-  /// Queues `key`'s write if the disk tier has room for it.
+  /// Queues `key`'s write if the disk tier has room for it. A write for a
+  /// published file makes room by displacing spill-only disk copies: rank 0's
+  /// disk tier, which the bound mirrors, comes before copies written ahead of
+  /// RAM pressure.
   [[nodiscard]] bool QueueWriteLocked(std::uint64_t key, Entry& entry);
+  /// Unlinks spill-only disk copies, least needed first, until `bytes` more
+  /// fit; false, displacing none, when they cannot make the room.
+  [[nodiscard]] bool DisplaceSpillsLocked(std::size_t bytes);
   /// Settles an entry after the writer's write of its `bytes`; true when
   /// the entry went meanwhile and the caller removes the written file.
   [[nodiscard]] bool FinishWriteLocked(std::uint64_t key, std::size_t bytes,

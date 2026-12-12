@@ -13,6 +13,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <tuple>
 #include <unordered_set>
 #include <utility>
 
@@ -223,7 +224,8 @@ void TpPeerStore::Stash(std::uint64_t key, const PayloadRequest& request,
 }
 
 bool TpPeerStore::QueueWriteLocked(std::uint64_t key, Entry& entry) {
-  if (disk_bytes_ + pending_disk_bytes_ + entry.bytes > options_.disk_bytes) {
+  if (disk_bytes_ + pending_disk_bytes_ + entry.bytes > options_.disk_bytes &&
+      (entry.files == 0 || !DisplaceSpillsLocked(entry.bytes))) {
     ++counters_.disk_full;
     return false;
   }
@@ -231,6 +233,42 @@ bool TpPeerStore::QueueWriteLocked(std::uint64_t key, Entry& entry) {
   pending_disk_bytes_ += entry.bytes;
   writes_.emplace_back(key, entry.bytes);
   wake_.notify_one();
+  return true;
+}
+
+bool TpPeerStore::DisplaceSpillsLocked(std::size_t bytes) {
+  const std::uint64_t used = disk_bytes_ + pending_disk_bytes_;
+  const std::uint64_t needed = used + bytes - options_.disk_bytes;
+  // Spill-only copies: on disk with no file referring to them. Those whose
+  // RAM copy is still there go first, at no cost; then the least recently
+  // used of the others, whose loads will miss.
+  std::vector<std::tuple<bool, std::uint64_t, std::uint64_t>> spills;
+  std::uint64_t available = 0;
+  for (const auto& [key, entry] : entries_) {
+    if (entry.on_disk && entry.files == 0) {
+      spills.emplace_back(entry.ram == nullptr, entry.used, key);
+      available += entry.bytes;
+    }
+  }
+  if (bytes > options_.disk_bytes || available < needed) {
+    return false;  // displacing them all would not make the room
+  }
+  std::ranges::sort(spills);
+  std::uint64_t freed = 0;
+  for (const auto& [dropped, used_at, key] : spills) {
+    if (freed >= needed) {
+      break;
+    }
+    const auto found = entries_.find(key);
+    auto& entry = found->second;
+    freed += entry.bytes;
+    UnlinkLocked(key, entry);
+    entry.spill = false;
+    if (dropped) {
+      entries_.erase(found);
+      ++counters_.dropped;
+    }
+  }
   return true;
 }
 

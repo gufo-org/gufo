@@ -589,6 +589,32 @@ void TestPressure() {
   }
 }
 
+void TestSpillDisplaced() {
+  // Copies written ahead of RAM pressure fill the disk tier; a half a
+  // published file refers to still finds room, taking a spill copy's place.
+  const auto root = TemporaryRoot("spill-displaced");
+  Pool pool(8, 256);
+  TpPeerStore store(
+      pool.Allocator(),
+      {.ram_bytes = 4 * 32, .disk_directory = root, .disk_bytes = 2 * 32});
+  for (std::uint64_t key = 101; key <= 104; ++key) {
+    Stash(store, key, 4);
+  }
+  Settle(store);
+  Require(Halves(root) == 2 && store.Snapshot().disk_bytes == 64,
+          "spill copies fill the disk tier");
+  Publish(store, 10, {104});
+  Settle(store);
+  store.Release(104);
+  const auto stats = store.Snapshot();
+  Require(stats.disk_full == 0 && stats.disk_bytes == 64 && Halves(root) == 2 &&
+              !store.InRam(104) && Loads(store, 104, 0, 4),
+          "a published half displaces a spill copy");
+  Require(Loads(store, 101, 0, 4) && Loads(store, 102, 0, 4),
+          "the displaced spill copies keep their RAM copies");
+  std::filesystem::remove_all(root);
+}
+
 void TestDiskBound() {
   const auto root = TemporaryRoot("disk-bound");
   {
@@ -765,6 +791,7 @@ int main() {
   TestCorruptEntry();
   TestSmallScratch();
   TestPressure();
+  TestSpillDisplaced();
   TestDiskBound();
   TestTornIndexRecord();
   TestRecoverMany();
