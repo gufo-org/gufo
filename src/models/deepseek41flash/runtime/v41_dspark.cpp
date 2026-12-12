@@ -1017,12 +1017,17 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests,
   const float* head_x = jobs.size() > 1 ? sc.head_x : sc.xn;
   const bool fast_head = m->draft_head != nullptr && m->markov_w2_qs != nullptr;
   if (fast_head) {
-    for (uint32_t r = 0; r < head_rows && ok; r += DS41_V41_Q2S64_MAX_TOKENS)
-      ok = ds41_v41_gemv_q2s64(
-               m->draft_head, head_x + (uint64_t)r * kDim,
-               sc.logits + (uint64_t)r * DS41_N_VOCAB, DS41_N_VOCAB, kDim,
-               std::min<uint32_t>(DS41_V41_Q2S64_MAX_TOKENS, head_rows - r)) ==
-           0;
+    if (head_rows >= 8 && DS41_N_VOCAB % 256 == 0) {
+      ok = ds41_v41_dense_f16_q2s64(m->draft_head, head_x, sc.logits,
+                                    DS41_N_VOCAB, head_rows, kDim) == 0;
+    } else {
+      for (uint32_t r = 0; r < head_rows && ok; r += DS41_V41_Q2S64_MAX_TOKENS)
+        ok = ds41_v41_gemv_q2s64(m->draft_head, head_x + (uint64_t)r * kDim,
+                                 sc.logits + (uint64_t)r * DS41_N_VOCAB,
+                                 DS41_N_VOCAB, kDim,
+                                 std::min<uint32_t>(DS41_V41_Q2S64_MAX_TOKENS,
+                                                    head_rows - r)) == 0;
+    }
   } else {
     constexpr uint32_t kHeadRows = 8;
     for (uint32_t r = 0; r < head_rows && ok; r += kHeadRows)

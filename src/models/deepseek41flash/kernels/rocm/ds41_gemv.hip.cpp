@@ -577,7 +577,6 @@ __global__ void __launch_bounds__(kWave* kWaves)
     counter[tile] = 0;  // ready for the next launch
   if (!valid)
     return;
-#pragma unroll
   for (int c = 0; c < kCols; ++c) {
     if (c >= (int)n)
       break;
@@ -1129,7 +1128,6 @@ __global__ void __launch_bounds__(kWave* kWaves)
   }
   if (t != 0 || row0 + (uint32_t)lane >= m)
     return;
-#pragma unroll
   for (int c = 0; c < kCols; ++c) {
     if (c >= (int)n)
       break;
@@ -1713,11 +1711,8 @@ extern "C" int ds41_v41_gemv_q2s64(const void* w, const float* x, float* y,
   else if (n == 10)
     task_gemv_q2s64_kernel<10, true>
         <<<blocks, kWave * kWaves>>>(wp, xh, y, m, k, n);
-  else if (n <= 16)
-    task_gemv_q2s64_kernel<16, false>
-        <<<blocks, kWave * kWaves>>>(wp, xh, y, m, k, n);
   else
-    task_gemv_q2s64_kernel<20, false>
+    task_gemv_q2s64_kernel<16, false>
         <<<blocks, kWave * kWaves>>>(wp, xh, y, m, k, n);
   const hipError_t err = hipGetLastError();
   if (err == hipSuccess)

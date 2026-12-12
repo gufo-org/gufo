@@ -54,7 +54,7 @@ int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,
  * MALL-resident 4-bit symmetric Markov W2 (Q4_M256: 128 B qs + 16 B scales per
  * 256-dim row) with top-128 exact target-head reranking. */
 #define DS41_V41_Q2S64_BLOCK_BYTES 72u
-#define DS41_V41_Q2S64_MAX_TOKENS 20u
+#define DS41_V41_Q2S64_MAX_TOKENS 16u
 #define DS41_V41_MARKOV_RERANK_SCRATCH_BYTES 8192u
 #define DS41_V41_MARKOV_MAX_BATCH 8u
 struct ds41_v41_proposal;
@@ -66,6 +66,8 @@ int ds41_v41_quantize_q2s64(int src_type, const void* src, void* dst,
                             uint32_t m, uint32_t k);
 int ds41_v41_gemv_q2s64(const void* w, const float* x, float* y, uint32_t m,
                         uint32_t k, uint32_t n);
+int ds41_v41_dense_f16_q2s64(const void* w, const float* x, float* out,
+                             uint32_t m, uint32_t n, uint32_t k);
 int ds41_v41_quantize_markov_q4(const uint16_t* w2_f16, uint32_t* dst_qs,
                                 uint16_t* dst_scales, uint32_t vocab);
 int ds41_v41_markov_q4_rerank(const uint32_t* w2_qs, const uint16_t* w2_scales,
