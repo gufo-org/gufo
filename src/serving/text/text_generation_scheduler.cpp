@@ -81,6 +81,30 @@ void EndPublicationWait(const std::shared_ptr<ScheduledRequest>& request,
   }
 }
 
+/// Adds the timed prefill and decode work in `result` since the last call to
+/// the request's session series and to the copies `/slots` reads. By the end
+/// of a successful or cancelled request the series hold the prefill_ms and
+/// decode_ms that RecordRequestMetrics then adds to the aggregate counters; a
+/// failed request keeps the time it already recorded, as its tokens stay in
+/// both token counters.
+void RecordSessionTime(ScheduledRequest& request) noexcept {
+  const auto record = [](std::atomic<double>& recorded, double total,
+                         const core::metrics::FloatCounter* counter) {
+    const double delta = total - recorded.load(std::memory_order_relaxed);
+    if (delta <= 0.0)
+      return;
+    if (counter != nullptr)
+      counter->Add(delta / 1e3);
+    recorded.store(total, std::memory_order_relaxed);
+  };
+  const auto* slot =
+      request.slot_metrics.has_value() ? &*request.slot_metrics : nullptr;
+  record(request.live_prefill_ms, request.result.prefill_ms,
+         slot != nullptr ? &slot->prefill_seconds : nullptr);
+  record(request.live_decode_ms, request.result.decode_ms,
+         slot != nullptr ? &slot->decode_seconds : nullptr);
+}
+
 bool IsTerminal(const std::shared_ptr<ScheduledRequest>& request) noexcept {
   return request->phase.load(std::memory_order_acquire) ==
          TextRequestPhase::kTerminal;
@@ -460,6 +484,7 @@ struct TextGenerationScheduler::Impl {
           "text generation scheduler runner pool must not be null");
     }
     sessions = std::make_shared<SessionTable>(runner_pool->capacity());
+    slot_metrics = Metrics().Slots(runner_pool->capacity());
     if (scheduler_policy.max_pending_requests_per_client >
             scheduler_policy.max_pending_requests ||
         scheduler_policy.max_output_bytes_per_request == 0 ||
@@ -626,6 +651,7 @@ struct TextGenerationScheduler::Impl {
       if (free != sessions->requests.end()) {
         request->session =
             static_cast<std::size_t>(free - sessions->requests.begin());
+        request->slot_metrics = slot_metrics[request->session];
         *free = request;
       }
     }
@@ -681,6 +707,9 @@ struct TextGenerationScheduler::Impl {
       state.processed_prompt_tokens =
           request->live_prefill_tokens.load(std::memory_order_relaxed);
       state.generated_tokens = generated;
+      state.prefill_ms =
+          request->live_prefill_ms.load(std::memory_order_relaxed);
+      state.decode_ms = request->live_decode_ms.load(std::memory_order_relaxed);
       state.remaining_tokens =
           request->token_limit - std::min(generated, request->token_limit);
     }
@@ -748,6 +777,7 @@ struct TextGenerationScheduler::Impl {
       request->result.cancelled = true;
       FinalizeResult(request, TextGenerationBackend::FinishReason::kCancelled);
       LogDecodeProgress(request, true);
+      RecordSessionTime(*request);
       RecordRequestMetrics(request->result);
       PublishTerminal(request, {}, true);
     } catch (...) {
@@ -776,6 +806,7 @@ struct TextGenerationScheduler::Impl {
     }
     request->result.completion_tokens = request->result.tokens.size();
     LogDecodeProgress(request, true);
+    RecordSessionTime(*request);
     PublishTerminal(request, std::move(failure), true);
   }
 
@@ -960,6 +991,7 @@ struct TextGenerationScheduler::Impl {
     LogDecodeProgress(request, true);
     // Recorded here rather than by the HTTP adapter, so a client that leaves
     // before reading the result still counts.
+    RecordSessionTime(*request);
     RecordRequestMetrics(request->result);
     auto& metrics = Metrics();
     metrics.e2e_request_seconds.Observe(
@@ -1613,6 +1645,9 @@ struct TextGenerationScheduler::Impl {
       request->live_prefill_tokens.store(request->result.prefill_tokens,
                                          std::memory_order_relaxed);
       Metrics().prompt_tokens.Add(step.consumed_tokens);
+      if (request->slot_metrics)
+        request->slot_metrics->prompt_tokens.Add(step.consumed_tokens);
+      RecordSessionTime(*request);
       prefilled_tokens += step.consumed_tokens;
       ++request->result.prefill_chunks;
       request->result.max_prefill_chunk_tokens = std::max(
@@ -1761,6 +1796,8 @@ struct TextGenerationScheduler::Impl {
     request->live_generated_tokens.store(request->result.tokens.size(),
                                          std::memory_order_relaxed);
     Metrics().gen_tokens.Add(1);
+    if (request->slot_metrics)
+      request->slot_metrics->generated_tokens.Add(1);
     const auto piece = request->stop_filter.enabled()
                            ? request->stop_filter.Push(selection.piece)
                            : selection.piece;
@@ -1788,6 +1825,7 @@ struct TextGenerationScheduler::Impl {
     request->result.decode_ms +=
         std::chrono::duration<double, std::milli>(Clock::now() - decode_start)
             .count();
+    RecordSessionTime(*request);
     LogDecodeProgress(request);
     if (CompleteIfStopped(request)) {
       return;
@@ -1877,6 +1915,7 @@ struct TextGenerationScheduler::Impl {
       request->result.decode_ms +=
           std::chrono::duration<double, std::milli>(Clock::now() - decode_start)
               .count();
+      RecordSessionTime(*request);
       LogDecodeProgress(request);
       if (request->stop_filter.stopped()) {
         CompleteSuccess(request,
@@ -1914,6 +1953,7 @@ struct TextGenerationScheduler::Impl {
       request->result.decode_ms += std::chrono::duration<double, std::milli>(
                                        Clock::now() - preview_start)
                                        .count();
+      RecordSessionTime(*request);
       LogDecodeProgress(request);
     }
     if (request->stop_filter.stopped()) {
@@ -2200,6 +2240,7 @@ struct TextGenerationScheduler::Impl {
           std::chrono::duration<double, std::milli>(Clock::now() -
                                                     item.decode_start)
               .count();
+      RecordSessionTime(*item.request);
       LogDecodeProgress(item.request);
       if (!published || IsTerminal(item.request)) {
         continue;
@@ -2742,6 +2783,7 @@ struct TextGenerationScheduler::Impl {
   std::shared_ptr<PromptBudget> prompt_budget =
       std::make_shared<PromptBudget>();
   std::shared_ptr<SessionTable> sessions;
+  std::vector<SlotMetrics> slot_metrics;
   bool incremental_prefill_supported{false};
   bool skip_final_advance{false};
   bool incremental_text_is_exact{false};
