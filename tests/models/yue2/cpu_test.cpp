@@ -1,14 +1,17 @@
 // CPU contracts of the YuE2 port: the torch-compatible noise, the sampler's
 // masks and budgets, the song protocol and, when the checkpoint is present,
 // the tokenizer against upstream encodings.
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <limits>
 #include <string>
 #include <vector>
 
+#include "src/models/yue2/config.hpp"
 #include "src/models/yue2/noise.hpp"
 #include "src/models/yue2/protocol.hpp"
 #include "src/models/yue2/sampler.hpp"
@@ -158,8 +161,59 @@ void TestTokenizer() {
 
 }  // namespace
 
+void Write(const std::filesystem::path& path, const std::string& text) {
+  std::filesystem::create_directories(path.parent_path());
+  std::ofstream(path, std::ios::binary) << text;
+}
+
+void WriteModel(const std::filesystem::path& root) {
+  Write(root / "config.json", R"({"model_type":"yue2"})");
+  Write(root / "yue2_generation_config.json",
+        std::string(R"({"version":")") + std::string(yue2::kProtocolVersion) +
+            "\"}");
+  Write(root / "qwen.tiktoken", "");
+  Write(root / "model.safetensors", "");
+}
+
+void WriteVae(const std::filesystem::path& root) {
+  Write(root / "config.json", R"({"model_type":"yue2_vae"})");
+  Write(root / "model.safetensors", "");
+}
+
+void TestModelPaths() {
+  const auto root =
+      std::filesystem::temp_directory_path() /
+      ("yue2-paths-" +
+       std::to_string(
+           std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::filesystem::remove_all(root);
+  std::string error;
+  // A Hugging Face download: the decoder is a sibling YuE2-Vae.
+  WriteModel(root / "hf" / "YuE2-3B");
+  WriteVae(root / "hf" / "YuE2-Vae");
+  auto paths = yue2::ResolveModelPaths(root / "hf" / "YuE2-3B", {}, &error);
+  Expect(paths && paths->vae == root / "hf" / "YuE2-Vae", "sibling decoder");
+  // `gufo model install`: the decoder repository sits in vae/.
+  WriteModel(root / "store" / "yue2-3b");
+  WriteVae(root / "store" / "yue2-3b" / "vae");
+  paths = yue2::ResolveModelPaths(root / "store" / "yue2-3b", {}, &error);
+  Expect(paths && paths->vae == root / "store" / "yue2-3b" / "vae",
+         "installed decoder in vae/");
+  // --vae-model wins over both.
+  paths = yue2::ResolveModelPaths(root / "store" / "yue2-3b",
+                                  root / "hf" / "YuE2-Vae", &error);
+  Expect(paths && paths->vae == root / "hf" / "YuE2-Vae", "explicit decoder");
+  // No decoder anywhere names the option.
+  WriteModel(root / "bare" / "YuE2-3B");
+  paths = yue2::ResolveModelPaths(root / "bare" / "YuE2-3B", {}, &error);
+  Expect(!paths && error.find("--vae-model") != std::string::npos,
+         "missing decoder: " + error);
+  std::filesystem::remove_all(root);
+}
+
 int main() {
   TestNoise();
+  TestModelPaths();
   TestSampler();
   TestProtocol();
   TestTokenizer();

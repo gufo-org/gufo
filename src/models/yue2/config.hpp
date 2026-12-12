@@ -60,8 +60,9 @@ struct ModelPaths {
     const std::filesystem::path& root);
 
 /// Resolves the model directory and its decoder: an explicit `vae_root`,
-/// else a saved pipeline (`<root>/pipeline.json` naming both), else a
-/// sibling `YuE2-Vae` directory.
+/// else a saved pipeline (`<root>/pipeline.json` naming both), else the
+/// `vae` subdirectory `gufo model install` writes, else a sibling `YuE2-Vae`
+/// directory.
 [[nodiscard]] std::optional<ModelPaths> ResolveModelPaths(
     const std::filesystem::path& root, const std::filesystem::path& vae_root,
     std::string* error);

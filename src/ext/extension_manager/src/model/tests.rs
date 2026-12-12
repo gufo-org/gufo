@@ -530,6 +530,57 @@ fn install_update_remove_verify() {
 }
 
 #[test]
+fn whole_repository_components_install_beside_the_model() {
+    // Two repositories that both hold config.json: the second, a decoder the
+    // model's own `--vae` option names, goes into a directory of its role.
+    let source = format!(r#"{{"hf":"o/r","revision":"{REV}"}}"#);
+    let vae = format!(r#"{{"hf":"o/vae","revision":"{REV}"}}"#);
+    let file = |path: &str, n: u8| format!(r#"{{"path":"{path}","sha256":"{}","size":3}}"#, sha(n));
+    let catalog = format!(
+        r#"[{{"name":"e","version":"1.0.0","models":[{{"id":"m","provider":"p","license":"mit","description":"d","components":[
+          {{"role":"weights","option":"--model","install":"required","entry":".","source":{source}}},
+          {{"role":"vae","option":"--vae","install":"required","entry":".","source":{vae}}}]}}],
+          "lock":{{"models":{{"m":{{"weights":{{"source":{source},"files":[{},{}]}},
+          "vae":{{"source":{vae},"files":[{},{}]}}}}}}}}}}]"#,
+        file("config.json", 1),
+        file("model.bin", 2),
+        file("config.json", 3),
+        file("decoder/model.bin", 4),
+    );
+    let models = parse_one(&catalog[1..catalog.len() - 1]).unwrap();
+    let vae = &models[0].components[1];
+    assert_eq!(vae.entry, "vae");
+    let paths: Vec<&str> = vae.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["vae/config.json", "vae/decoder/model.bin"]);
+    assert_eq!(vae.repository_path(&vae.files[1]), "decoder/model.bin");
+
+    let fixture = Fixture::new("model-whole-repositories");
+    let store = fixture.store();
+    let with = config(&catalog);
+    let mut host = Script::default();
+    assert_eq!(run_with(&mut host, &with, &["install", "m"]), 0);
+    let fetched: Vec<(&str, &str)> =
+        host.fetched.iter().map(|i| (i.repo.as_str(), i.path.as_str())).collect();
+    assert_eq!(
+        fetched,
+        [
+            ("o/r", "config.json"),
+            ("o/r", "model.bin"),
+            ("o/vae", "config.json"),
+            ("o/vae", "decoder/model.bin")
+        ]
+    );
+    let vae_directory = store.join("m").join("vae");
+    assert!(host.out_text().ends_with(&format!("  --vae {}\n", vae_directory.display())));
+    for path in ["config.json", "model.bin", "vae/config.json", "vae/decoder/model.bin"] {
+        assert!(store.join("m").join(path).is_file(), "{path}");
+    }
+    let mut host = Script::default();
+    assert_eq!(run_with(&mut host, &with, &["update"]), 0);
+    assert_eq!(host.out_text(), "m is up to date\n");
+}
+
+#[test]
 fn clean_lists_then_deletes() {
     let fixture = Fixture::new("model-clean");
     let store = fixture.store();

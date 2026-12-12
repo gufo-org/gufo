@@ -114,7 +114,10 @@ std::optional<ModelPaths> ResolveModelPaths(
   ModelPaths paths;
   if (IsModelDirectory(root)) {
     paths.model = root;
-    paths.vae = root.parent_path() / "YuE2-Vae";
+    // `gufo model install` puts the decoder in vae/; a Hugging Face download
+    // beside the model is a sibling YuE2-Vae.
+    paths.vae = IsVaeDirectory(root / "vae") ? root / "vae"
+                                             : root.parent_path() / "YuE2-Vae";
   } else if (auto pipeline = PipelinePaths(root);
              pipeline && IsModelDirectory(pipeline->model)) {
     paths = *pipeline;
