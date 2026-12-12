@@ -34,6 +34,7 @@ gufo-png = { path = "../../../formats/png" }
 gufo-realtime-voice = { path = "../../../protocol/realtime_voice" }
 gufo-safetensors = { path = "../../../formats/safetensors" }
 gufo-speech-request = { path = "../../../protocol/speech_request" }
+gufo-tp-wire = { path = "../../../protocol/tp_wire" }
 gufo-speech-stream = { path = "../../../protocol/speech_stream" }
 gufo-tokenizer-json = { path = "../../../formats/tokenizer_json" }
 gufo-video-jobs = { path = "../../../serving/vision/video_jobs" }

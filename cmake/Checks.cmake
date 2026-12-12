@@ -16,6 +16,7 @@ set(gufo_pr_targets
   cache_streaming_test
   cache_tiered_test
   cache_retention_test
+  tp_peer_store_test tp_control_test
   sched_policy_test
   extension_runtime_test extension_role_test
   transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test text_lora_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
@@ -117,7 +118,8 @@ if (WIN32)
     cache_disk_test
     cache_streaming_test cache_tiered_test cache_tiered_oracle_test
     cache_disk_publication_test cli_parity_test
-    video_jobs_reference_test)
+    video_jobs_reference_test
+    tp_peer_store_test tp_control_test)
   list(REMOVE_ITEM gufo_pr_targets ${gufo_pr_linux_only})
   list(REMOVE_ITEM gufo_pr_tests ${gufo_pr_linux_only})
 endif()

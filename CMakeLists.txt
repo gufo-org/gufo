@@ -613,6 +613,19 @@ add_subdirectory(src/ext)
 # src/ext on its own stay free of Rust.
 target_link_libraries(gufo_ext_runtime PUBLIC gufo_json gufo_safetensors)
 
+# TP=2 rank control (Linux only, like TP=2 itself): the authenticated control
+# channel between the two ranks and the bulk connection that mirrors rank 0's
+# disk cache on rank 1, over TCP or an RDMA queue pair. The wire protocol is
+# the Rust tp_wire component in gufo_rust.
+if(NOT WIN32)
+add_library(gufo_tp_control STATIC src/serving/text/tp_control.cpp
+  src/serving/text/tp_bulk.cpp
+  src/serving/text/tp_link.cpp)
+target_include_directories(gufo_tp_control PUBLIC ${PROJECT_SOURCE_DIR})
+target_compile_features(gufo_tp_control PUBLIC cxx_std_20)
+target_link_libraries(gufo_tp_control PUBLIC gufo_core gufo_platform
+  gufo_logging gufo_rust Threads::Threads)
+endif()
 # The text-serving tier the gufo executable used to compile into
 # itself. Scheduler, runner pool, component text cache and InferenceBackend
 # live here; queueing, retention/admission and API policy stay on this core
@@ -629,6 +642,10 @@ add_library(gufo_serving STATIC
   src/serving/text/speculative_settings.cpp)
 target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
   gufo_core gufo_cache gufo_sched gufo_mem)
+# Rank 1's store of rank 0's cache entries, mirrored over the bulk connection.
+if(NOT WIN32)
+  target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store)
+endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
 # re-compiled these sources forced assertions on. One library can only pick
 # one: test builds keep assertions, so a test-preset `gufo` now asserts where it
@@ -1112,6 +1129,32 @@ endfunction()
 
   add_test(NAME strix_prompt_smoke COMMAND gufo prompt "Hello world")
   set_tests_properties(strix_prompt_smoke PROPERTIES LABELS "cpu;server;cli")
+
+  if(NOT WIN32)
+  add_executable(tp_control_test tests/serving/text/tp_control_test.cpp)
+  target_link_libraries(tp_control_test PRIVATE gufo_tp_control)
+  add_test(NAME tp_control_test COMMAND tp_control_test)
+  set_tests_properties(tp_control_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 30)
+
+  # Two hosts, so never run by CTest: pairing, control latency and bulk
+  # throughput of a TP=2 pair over TCP or RDMA.
+  if (GUFO_BUILD_TOOLS)
+    add_executable(tp_link_bench tests/serving/text/tp_link_bench.cpp)
+    target_link_libraries(tp_link_bench PRIVATE gufo_tp_control)
+  endif()
+
+  # A measurement, not a gate: it asserts no threshold and never fails on a
+  # slow result. It takes well under a second, so the cpu run keeps it; it is
+  # not in check-pr.
+  add_executable(tp_instruction_latency_test
+    tests/serving/text/tp_instruction_latency_test.cpp)
+  target_link_libraries(tp_instruction_latency_test PRIVATE gufo_tp_control)
+  add_test(NAME tp_instruction_latency_test
+    COMMAND tp_instruction_latency_test)
+  set_tests_properties(tp_instruction_latency_test PROPERTIES
+    LABELS "cpu;tp2;performance" TIMEOUT 300)
+
+  endif()
 
   add_executable(transcribe_cli_test
     tests/cli/transcribe/transcribe_test.cpp
