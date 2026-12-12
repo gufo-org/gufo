@@ -4,6 +4,12 @@ Rejected or neutral changes, measured November 22–29, 2026 on Strix Halo
 against the build they modified. Every variant is exact unless noted. Kept
 changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 
+## Indexed text LoRA prefill, December 12, 2026
+
+| Variant | Result |
+| --- | --- |
+| Reuse the dense F16 tile within one expert run above rank 4 | **Retained.** At the Inkling expert width, hot time for 16,384 slots fell from 20.898 to 2.305 ms at rank 64. The runtime reads the router's existing offsets and pair map. See [benchmarks](BENCHMARKS.md#indexed-text-lora-prefill-december-12-2026). |
+
 ## Prefill
 
 | Variant | Result |

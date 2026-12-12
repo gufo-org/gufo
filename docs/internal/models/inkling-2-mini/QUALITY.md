@@ -36,6 +36,12 @@ python3 src/models/inkling2/tests/oracle/compare_dumps.py ref.bin ours.bin 1024 
 
 ### Text adapters
 
+On December 12, 2026, the indexed tile build before the revised F16 storage cutoff passed `inkling2_text_lora_test` with rank 16 at the first routed down projection and the first attention output. Across 49 sites, the small-row oracle measured at most 7.613e-8 absolute error for FP32 outputs and combines; F16 pair rows passed their separate rounding bound. The 520-token prefill matched across 511/512 splits, and a checkpoint at token 300 of 600 matched a prefill stopped there. With AtomicChat Uncensored (rank 1), `inkling2_dflash2_lora_test` accepted 21 of 35 greedy and 19 of 27 sampled drafts on the adapted target.
+
+On December 12, 2026, the dense tile build before the revised F16 storage cutoff passed `inkling2_text_lora_test`. The fixture's `blk.0.attn_output` is now rank 16, so it splits in decode and takes the F16 tile in prefill. The maximum absolute error was 7.873e-8 across 49 sites at ranks 1, 2, 3 and 16 (small-row oracle). The 520-token prefill was identical across 511/512 splits, and split decode overwrote all 16 rank entries of the slot's scratch. With AtomicChat Uncensored (rank 1), `inkling2_dflash2_lora_test` passed with 21 of 35 greedy and 19 of 27 sampled drafts accepted on the adapted target.
+
+On December 12, 2026, the split decode build before the revised F16 storage cutoff passed `inkling2_text_lora_test` with a maximum absolute error of 7.7645e-8 across 49 generated sites at ranks 1, 2, 3 and 8. The only rank-8 site, `blk.0.attn_output`, replaced all eight NaNs in the slot’s scratch with finite values during single-token decode. With AtomicChat Uncensored, `inkling2_dflash2_lora_test` passed with 21 of 35 greedy and 19 of 27 sampled drafts accepted on the adapted target.
+
 As of December 11, 2026: the same comparison with a GGUF LoRA applied on both
 sides (llama.cpp `1579b025`, CPU backend; Gufo `712900ff`) over 512 tokens of
 English documentation prose. "Pi" is a GGUF holding only the `attn_output`

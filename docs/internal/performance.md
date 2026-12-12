@@ -374,8 +374,31 @@ nix develop -c tools/bench/build.sh tools/qwen27b/prefill_gemm_bench.hip
 
 /tmp/bf16_gemm_bench -b 2048     # hipBLAS / hipBLASLt bar to beat
 /tmp/asr_decode_gemv_bench       # batch-one decode GEMV vs the DRAM ceiling
-/tmp/low_rank_bench              # LoRA update per launch on the text adapter sites
+/tmp/low_rank_bench              # LoRA prefill update per site
+/tmp/low_rank_bench --indexed --rows 16384 --ranks 4,5,16,64
+/tmp/low_rank_bench --decode --ranks 1,4,8,16,64 --rows 1,8  # decode/verify, both launches above rank 4
+/tmp/low_rank_bench --ranks 16,64 --rows 2048 --threads 512   # the F16 tile with another block size
 ```
+
+The dense LoRA probe checks each site against FP64 using the stored factors. Rows must be bit-identical across batch sizes within a regime. Pass `--decode` for decode and verification, or omit it for matrix work, including short prefill tails. Above rank 4 the decode time includes both the shrink and the expand.
+
+Above rank 4, a dense term's matrix work takes a row-tiled F16 WMMA kernel when both factors are stored as F16, the input width is a nonzero multiple of 16, the multiplier's magnitude lies in [2^-80, 2^24], and `x` and `A` are 16-byte aligned. It is one launch per term, with one block per 16 rows and no scratch. FP32 input wider than 2,048 keeps the original kernel below rank 16, where the tile measured slower on gfx1151 on most wide sites (27B FFN down was already faster at ranks 8 and 12). The tile reads F16 input as is. It scales FP32 input per class of inputs, and the rank vector per row, by a power of two before rounding them to F16, so its bound against FP64 is wider than the original kernel's. The bound holds for finite activations with |x| below 2^64. Larger activations already overflow RMSNorm's float32 sum of squares, and the base prefill projections convert activations to F16. Beyond that limit a row's results may be nonfinite, and NaN or infinity stays in its own row. A row's bits do not depend on its tile, its position in the tile or the block size; the probe's `--threads` changes only the time.
+
+Indexed expert updates use the same prefill tile and eligibility rules when the caller supplies the device offsets of each expert's run. Inkling passes compact input and scatters through the original pair map. Qwen4 gathers and scatters through its 16-padded slot map. Each block finds its run from the offsets and processes up to 16 rows of one expert. The caller still weights the updated F16 rows in the combine. Decode, verification, ungrouped updates and embeddings keep the original kernel. The `--indexed` probe times FP32 input and output on both expert widths with a prebuilt padded slot map.
+
+The tile is lossy. Against FP64 on gfx1151 with F16 factors, the relative L2 error of the update increased as follows across the sites of three adapters. The synthetic probe routed 140 cells to the tile at 128 and 2,048 rows, with median error 2.2e-4 and maximum 3.3e-4.
+
+| Adapter | Rank | Rows | Original mean | Tile mean | Tile worst |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pi `attn_output` | 48 | 128 | 1.8e-7 | 2.3e-4 | 3.2e-4 |
+| trial-217 | 50 | 128 | 5.2e-8 | 7.1e-5 | 2.6e-4 |
+| AtomicChat | 16 | 32 | 1.1e-7 | 2.9e-4 | 3.9e-4 |
+
+The oracle checks each output individually. `TileSlack` accounts for half rounding of FP32 inputs and the rank vector, including subnormals after scaling, plus FP32 accumulation. After subtracting the original FP32 tolerance, the largest error in the dense sweep used 5.40% of this allowance and the multi-tile cases used up to 13.83%. A rank-5 dot product of 1 + 2^-11 with F16 input, width 16 and unit output weight rounded to 1, using 97.60%. This halfway case requires the full half-ulp term even when aggregate relative L2 is smaller.
+
+Cache and snapshot tags use v3 for any selection with an eligible indexed pair, v2 for an eligible dense pair alone and v1 otherwise. Embeddings never qualify. Registration checks for rank above 4, two F16 factors and a positive input width divisible by 16. The identity covers every possible input type and batch size of the selected plan.
+
+A slot that supports text LoRA reserves one FP32 buffer for 64 verification rows at the maximum rank (16 KiB at rank 64). Admission includes it even with no adapter selected because a caller may register adapters later. Dense updates share the buffer in stream order. In qwen4exp the shared expert waits for the mixer and rejoins before the next dense update. The next active plan waits for the previous plan's submission event before reusing the buffer.
 
 The Qwen prefill probe calls the production kernels and requires exact bytes,
 including quantization scales and sums. Other probes report their numerical
@@ -391,6 +414,24 @@ weight footprint and time a full token pass, which is what
 to non-temporal loads: `__builtin_nontemporal_load` bypasses the MALL, and on
 every streaming kernel measured so far it has cost more than half the achieved
 bandwidth rather than helping.
+
+### Text LoRA factor storage
+
+Use `low_rank_bench --factors f16` (the default) or `--factors f32` to compare dense and indexed launches at the two factor widths.
+
+On December 12, 2026, a scan of these F32 files compared two rules for rounding to F16. The strict rule keeps a whole tensor in FP32 if any nonzero value rounds to zero. The [registration rule](../cli.md#text-models) allows that rounding up to 2^-11 of the tensor’s largest magnitude. Both reject overflow. In these files each affected tensor switches to F16, and the largest value rounded to zero was at most 1.32e-6 of its tensor’s peak. A uniformly tiny tensor stays FP32.
+
+| Adapter | Tensors stored as F16 | Tensors with values rounded to zero | Values rounded to zero | Resident bytes, strict → relative cutoff |
+| --- | ---: | ---: | ---: | ---: |
+| Flash-Next HUIHUI-V2, rank 1 | 192 / 192 | 2 | 2 | 1,167,360 → 1,142,784 |
+| Inkling 2 Mini AtomicChat Uncensored, rank 1 | 98 / 98 | 2 | 2 | 22,488,192 → 21,898,368 |
+| Qwen4 rockerBOO trial-217, rank 50 | 160 / 160 | 19 | 25 | 40,396,800 → 34,816,000 |
+| Qwen4 OS-Software Heretic, rank 200 | 80 / 80 | 65 | 386 | 134,963,200 → 69,632,000 |
+| Qwen4 Japanese fix, ranks 200–265 plus routed rank 2 | 98 / 98 | 65 | 484 | 196,608,000 → 117,596,160 |
+| Qwen3.8 27B SoloSpec, rank 512 | 128 / 128 | 127 | 734 | 1,470,103,552 → 738,197,504 |
+| Inkling 2 Mini electroglyph, rank 100 | 48 / 48 | 14 | 20 | 32,716,800 → 25,804,800 |
+
+The byte counts include 16-byte alignment per tensor. This file scan is independent of the runtime rank limit. The Japanese fix omits `output.weight`. SoloSpec and electroglyph use GGUF conversions from PEFT. Clef’s 96 supported tensors fit under both rules (441,030,656 bytes). F16 files keep every bit, including subnormal values.
 
 ### Profiling
 

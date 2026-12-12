@@ -8,10 +8,35 @@
 #include <memory>
 #include <mutex>
 #include <span>
+#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace gufo::hip {
+// Only registered pairs determine which arithmetic a selection can use.
+// Keep this part of the device handle visible to the HIP-free prompt cache.
+enum class LoraNumerics { Factors, DenseTile, IndexedTile };
+struct DeviceLoraHandle : ext::TextLoraHandle {
+  LoraNumerics numerics = LoraNumerics::Factors;
+};
+
+struct LoraTags {
+  std::string_view cache, snapshot;
+};
+
+inline LoraTags PlanTags(const ext::TextLoraSelection& terms) {
+  auto numerics = LoraNumerics::Factors;
+  for (const auto& term : terms)
+    if (const auto* handle =
+            dynamic_cast<const DeviceLoraHandle*>(term.handle.get()))
+      numerics = std::max(numerics, handle->numerics);
+  if (numerics == LoraNumerics::IndexedTile)
+    return {"gufo-text-lora-f16-v3", "gufo-device-lora-f16-v3"};
+  if (numerics == LoraNumerics::DenseTile)
+    return {"gufo-text-lora-f16-v2", "gufo-device-lora-f16-v2"};
+  return {"gufo-text-lora-f16-v1", "gufo-device-lora-f16-v1"};
+}
+
 // A loaded model's identity for its adapter registrations. Each registration
 // keeps it, so a model loaded later at the same address has another one.
 class DeviceLoraModel {

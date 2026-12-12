@@ -234,6 +234,7 @@ private:
   /// The request adapter plan of this session's target passes (null:
   /// stock), and the plan it replaced, kept until that plan's work ends.
   std::unique_ptr<hip::DeviceLoraPlan> lora_, retired_lora_;
+  std::span<float> lora_scratch_;
   qwen::vision::DeviceInput vision_input_;
   std::uint32_t max_context_{0};
   bool mtp_enabled_{false};
@@ -387,6 +388,8 @@ public:
     /// Wide prefill passes keep the residual as BF16 between their combines
     /// (ModelTraits::bf16_prefill_residual).
     bool bf16_prefill_residual{false};
+    /// Reserve a rank vector per verification row in adapter-capable slots.
+    bool text_lora{false};
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -570,6 +573,7 @@ public:
   /// Rows a single session may verify at once when every proposal after the
   /// anchor is copied from its history (ForwardWide), or 0 without MTP.
   static constexpr std::uint32_t kWideRows = 64;
+  static_assert(kWideRows <= hip::kLoraScratchFloats / hip::kLowRankMaxRank);
   /// Every decode route, wide copy verification and batched MTP chains
   /// included, stays below this row of the shared scratch; a layer hook
   /// parks these rows of the prefill pass it interrupts.
@@ -814,7 +818,7 @@ private:
         : state(margin_tokens) {}
     gufo::mem::StateDeclaration state;
     std::vector<Layer> layers;
-    std::optional<gufo::mem::StateBufferId> ple_history;
+    std::optional<gufo::mem::StateBufferId> ple_history, lora_scratch;
     gufo::mem::StateBufferId control{0};
     /// MTP sessions only: `mtp` holds k, v, index_k and block_k.
     std::optional<Layer> mtp;

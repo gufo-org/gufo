@@ -145,7 +145,6 @@ private:
   Session() = default;
   // An active lease holds one reference to the engine's shared activity marker.
   std::shared_ptr<const ext::TextLoraSelection> active_lease_;
-  std::unique_ptr<::gufo::hip::DeviceLoraPlan> lora_, retired_lora_;
 
   SessionHooks* hooks_ = nullptr;
   std::size_t pos_ = 0;
@@ -171,6 +170,8 @@ private:
   void* tbl_ = nullptr;  // device table of the 48 slots (fast::SlotEntry[48])
   /// The declared state (Engine::DeclareState), allocated by the core.
   std::unique_ptr<mem::SessionState> state_;
+  std::span<float> lora_scratch_;
+  std::unique_ptr<::gufo::hip::DeviceLoraPlan> lora_, retired_lora_;
   /// Regions of the global-attention K and V rows, backed as rows are written.
   std::vector<std::shared_ptr<mem::Region>> regions_;
 };
@@ -420,7 +421,7 @@ private:
     std::array<mem::StateBufferId, Drafter::kMaxLayers> dk{},
         dv{};  // with a drafter
     mem::StateBufferId df{};
-    mem::StateBufferId logits{};
+    mem::StateBufferId logits{}, lora_scratch{};
   };
   [[nodiscard]] StateLayout DeclareState() const;
   /// Measures whether the decode weight prefetch pays on this device and

@@ -435,8 +435,8 @@ public:
         .resident_weights_bytes = model_->ResidentBytes() + factors_.Bytes(),
         .state_capacity_bytes = capacity,
         .per_request_state_bytes = session_bytes,
-        // Runtime scratch is shared and already allocated at model load;
-        // reserve its remaining lazy buffers once from aggregate capacity.
+        // SessionBytes includes the slot's fixed LoRA scratch. Only shared
+        // deferred buffers need a separate reservation from capacity.
         .temporary_scratch_bytes = 0,
         .retained_snapshot_capacity_bytes = HostSnapshotBudgetBytes(),
         .retained_snapshot_ceiling_bytes = HostSnapshotCeilingBytes(),

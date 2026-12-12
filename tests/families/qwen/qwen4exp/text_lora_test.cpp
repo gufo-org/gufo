@@ -176,9 +176,13 @@ struct ExecutorTestAccess {
         Executor::LoraSite(c.num_layers - 1, Executor::kLoraSharedDown);
     hip::DeviceLoraPlan plan;
     plan.sites.resize(c.num_layers * Executor::kLoraSlots);
-    plan.sites[site].push_back(
-        {{da.data(), db.data(), site, c.shared_expert_ff, c.hidden_size, 1},
-         1});
+    plan.sites[site].push_back({{{.single = da.data()},
+                                 {.single = db.data()},
+                                 site,
+                                 c.shared_expert_ff,
+                                 c.hidden_size,
+                                 1},
+                                1});
     std::string error;
     auto run = [&](const hip::DeviceLoraPlan* selection) {
       exec.DropReadyQ8();
@@ -301,27 +305,11 @@ struct ExecutorTestAccess {
       result.out = widen(output.data(), std::size_t{n} * hidden, false);
       return result;
     };
-    // The original factors by name, widened from F32 or F16 storage.
-    const auto factor = [](const core::GgufReader& gguf,
-                           const std::string& name) {
-      const auto* t = gguf.FindTensor(name);
-      Require(t != nullptr && (t->type == core::GgmlType::kF32 ||
-                               t->type == core::GgmlType::kF16),
-              name + ": missing or unsupported factor");
-      std::vector<float> v(t->ElementCount());
-      if (t->type == core::GgmlType::kF32) {
-        std::memcpy(v.data(), t->data, v.size() * sizeof(float));
-      } else {
-        const auto* h = static_cast<const __half*>(t->data);
-        for (std::size_t i = 0; i < v.size(); ++i)
-          v[i] = __half2float(h[i]);
-      }
-      return v;
-    };
     struct Term {
-      std::vector<float> a, b;
+      std::vector<double> a, b;
       std::size_t rank;
       double multiplier;
+      bool round_a, round_b, half_factors;
     };
     double worst_f32 = 0, worst_f16 = 0, worst_weighted = 0;
     // decode, WMMA, tiled, prefill WMMA, prefill tiled, vector, chunked,
@@ -335,17 +323,24 @@ struct ExecutorTestAccess {
           "blk." + std::to_string(il) + ".ffn_down_exps.weight";
       std::vector<Term> terms;
       for (const auto& adapter : adapters) {
-        if (adapter.reference->FindTensor(name + ".lora_a") == nullptr)
+        const auto* ta = adapter.reference->FindTensor(name + ".lora_a");
+        if (!ta)
           continue;
-        auto a = factor(*adapter.reference, name + ".lora_a");
-        const std::size_t rank = a.size() / (std::size_t{ff} * c.num_experts);
+        const auto* tb = adapter.reference->FindTensor(name + ".lora_b");
+        Require(tb != nullptr, name + ": missing B factor");
+        const auto& pair = test::dense_lora::DeviceFactor(adapter, site);
+        const auto rank = ta->dimensions.at(1);
         // As registration and serving: either alpha key, and the scale
         // alone without a nonzero alpha.
         const double alpha = Alpha(*adapter.reference);
-        terms.push_back(
-            {std::move(a), factor(*adapter.reference, name + ".lora_b"), rank,
-             alpha == 0 ? adapter.scale
-                        : double(adapter.scale) * alpha / double(rank)});
+        terms.push_back({test::dense_lora::OriginalFactor(*ta),
+                         test::dense_lora::OriginalFactor(*tb), rank,
+                         alpha == 0
+                             ? adapter.scale
+                             : double(adapter.scale) * alpha / double(rank),
+                         pair.a.half && ta->type == core::GgmlType::kF32,
+                         pair.b.half && tb->type == core::GgmlType::kF32,
+                         pair.a.half && pair.b.half});
       }
       if (terms.empty())
         continue;
@@ -401,24 +396,29 @@ struct ExecutorTestAccess {
             for (std::uint32_t o = 0; o < hidden; ++o)
               expected[o] = stock.down[s * hidden + o];
             for (const auto& term : terms) {
-              std::vector<double> dot(term.rank), magnitude(term.rank);
-              for (std::size_t r = 0; r < term.rank; ++r)
-                for (std::uint32_t i = 0; i < ff; ++i) {
-                  const double v =
-                      double(term.a[(expert * term.rank + r) * ff + i]) * x[i];
-                  dot[r] += v;
-                  magnitude[r] += std::abs(v);
-                }
+              const auto dot = test::dense_lora::Shrink(
+                  std::span(term.a).subspan(expert * term.rank * ff,
+                                            term.rank * ff),
+                  std::span(x, ff), term.rank, true, term.round_a);
+              const bool tile = half && term.half_factors && term.rank > 4 &&
+                                std::abs(term.multiplier) >= 0x1p-80 &&
+                                std::abs(term.multiplier) <= 0x1p24;
+              std::vector<double> w(term.rank);
               for (std::uint32_t o = 0; o < hidden; ++o) {
                 double delta = 0, size = 0;
                 for (std::size_t r = 0; r < term.rank; ++r) {
-                  const double w =
-                      term.multiplier *
+                  const double b =
                       term.b[(expert * hidden + o) * term.rank + r];
-                  delta += w * dot[r];
-                  size += std::abs(w) * magnitude[r];
+                  w[r] = term.multiplier * b;
+                  bound[o] += test::dense_lora::StorageSlack(
+                      term.multiplier, b, term.round_b, dot.magnitude[r],
+                      dot.a_error[r]);
+                  delta += w[r] * dot.t[r];
+                  size += std::abs(w[r]) * dot.magnitude[r];
                 }
                 expected[o] += delta;
+                if (tile)
+                  bound[o] += test::dense_lora::TileSlack(dot, w, size, ff);
                 // An F16 row rounds after each term: half a unit each (with
                 // slack for the rounded partial sum), at least half the
                 // subnormal step.
@@ -519,9 +519,10 @@ std::vector<Site> Sites(const q::Config& c) {
     sites.push_back(
         {block + (recurrent ? "ssm_out.weight" : "attn_output.weight"), i,
          recurrent ? c.SsmValueDim() : c.AttentionQDim(), c.hidden_size,
-         recurrent, false});
+         recurrent, false, Exec::LoraSite(i, Exec::kLoraMixerOut)});
     sites.push_back({block + "ffn_down_shexp.weight", i, c.shared_expert_ff,
-                     c.hidden_size, false, true});
+                     c.hidden_size, false, true,
+                     Exec::LoraSite(i, Exec::kLoraSharedDown)});
   }
   return sites;
 }
@@ -534,14 +535,14 @@ void WriteFixture(const q::Config& c, std::span<const Site> sites,
   auto metadata = test_fixture::TextLoraMetadata("qwen4exp");
   metadata.AddMetadataFloat32("adapter.lora.alpha", 0.0625F);
   for (const auto& s : sites) {
-    constexpr std::array ranks{1U, 3U, 7U};
+    constexpr std::array ranks{1U, 3U, 7U, 16U};
     auto rank = ranks[(s.layer + seed + s.down) % ranks.size()];
     factors.push_back({s.name + ".lora_a", {s.inputs, rank}});
     factors.push_back({s.name + ".lora_b", {rank, s.outputs}});
   }
   if (QWEN4EXP_TEST_MODEL_NS::Traits().TextLoraSites().routed_down)
     for (unsigned i = 0; i < c.num_layers; ++i) {
-      const std::uint64_t rank = 1 + (i + seed) % 2;
+      const std::uint64_t rank = i == 0 ? 5 : 1 + (i + seed) % 2;
       const auto name = "blk." + std::to_string(i) + ".ffn_down_exps.weight";
       factors.push_back({name + ".lora_a", {c.expert_ff, rank, c.num_experts}});
       factors.push_back(
@@ -554,16 +555,17 @@ void WriteFixture(const q::Config& c, std::span<const Site> sites,
 // oracle helpers index them.
 std::unique_ptr<hip::DeviceLoraPlan> DensePlan(
     q::Model& model, std::span<const Site> sites,
-    std::span<const Adapter> adapters) {
+    std::span<const Adapter> adapters, DeviceBuffer<float>& scratch) {
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
                                model.config().num_layers * Exec::kLoraSlots,
-                               Select(adapters));
-  auto dense = std::make_unique<hip::DeviceLoraPlan>();
+                               Select(adapters),
+                               {scratch.data(), scratch.size()});
+  decltype(plan->sites) dense;
   for (const auto& site : sites)
-    dense->sites.push_back(plan->sites[Exec::LoraSite(
-        site.layer, site.down ? Exec::kLoraSharedDown : Exec::kLoraMixerOut)]);
-  return dense;
+    dense.push_back(std::move(plan->sites[site.id]));
+  plan->sites = std::move(dense);
+  return plan;
 }
 
 std::vector<Adapter> Register(q::Model& model,
@@ -582,7 +584,8 @@ std::vector<Adapter> Register(q::Model& model,
 
 void CheckSiteOracle(q::Model& model, std::span<const Site> sites,
                      std::span<const Adapter> adapters) {
-  CheckSites(*DensePlan(model, sites, adapters), sites, adapters);
+  DeviceBuffer<float> scratch(hip::kLoraScratchFloats);
+  CheckSites(*DensePlan(model, sites, adapters, scratch), sites, adapters);
 }
 
 void CheckRoutedOracle(q::Model& model, std::span<const Adapter> adapters) {
@@ -600,7 +603,7 @@ void CheckRoutedOracle(q::Model& model, std::span<const Adapter> adapters) {
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
                                model.config().num_layers * Exec::kLoraSlots,
-                               std::move(selection));
+                               std::move(selection), {});
   q::rocm::ExecutorTestAccess::CheckRoutedRoutes(
       q::LoraTestAccess::Executor(model), *plan, adapters);
 }
@@ -613,7 +616,7 @@ void CheckInactiveSlot(q::Model& model, std::span<const Adapter> adapters) {
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
                                c.num_layers * Exec::kLoraSlots,
-                               Select(adapters));
+                               Select(adapters), {});
   const auto site = Exec::LoraSite(0, Exec::kLoraRoutedDown);
   const std::array<int, 2> experts{-1, 17};
   Generator gen(6113);
@@ -665,7 +668,8 @@ bool DenseOracleReads(const core::GgufReader& adapter,
 void CheckRecurrentBasis(q::Model& model, std::span<const Site> sites,
                          std::span<const Adapter> adapters) {
   const auto& c = model.config();
-  const auto plan = DensePlan(model, sites, adapters);
+  DeviceBuffer<float> lora_scratch(hip::kLoraScratchFloats);
+  const auto plan = DensePlan(model, sites, adapters, lora_scratch);
   const unsigned keys = c.ssm_num_k_heads, heads = c.ssm_num_v_heads,
                  dim = c.ssm_head_dim, inner = heads * dim;
   const auto row = MakeGdnOracleRow(
@@ -820,16 +824,20 @@ void CheckHookInputs(const std::string& path) {
       q::cpu::DequantizeRow(w, 0, source[k], a.data() + k * w.cols);
       b[target[k] * kRank + k] = 1;
     }
-    DeviceBuffer<float> da(a), db(b);
+    DeviceBuffer<float> da(a), db(b), scratch(kRank);
     const auto site = Exec::LoraSite(probe.layer, probe.slot);
     for (const std::size_t rows : {1U, 40U, 1025U}) {
       const auto stock = run(rows, probe.slot, nullptr);
-      auto plan = std::make_unique<hip::DeviceLoraPlan>();
+      auto plan = std::make_unique<hip::DeviceLoraPlan>(
+          std::span(scratch.data(), scratch.size()));
       plan->sites.resize(c.num_layers * Exec::kLoraSlots);
-      plan->sites[site].push_back(
-          {{da.data(), db.data(), site, static_cast<std::uint32_t>(w.cols),
-            c.hidden_size, kRank},
-           kMultiplier});
+      plan->sites[site].push_back({{{.single = da.data()},
+                                    {.single = db.data()},
+                                    site,
+                                    static_cast<std::uint32_t>(w.cols),
+                                    c.hidden_size,
+                                    kRank},
+                                   kMultiplier});
       const auto half_adds = q::rocm::ExecutorTestAccess::LoraHalfAdds(exec);
       const auto adapted = run(rows, probe.slot, std::move(plan));
       const bool half_route =
