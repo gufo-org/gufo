@@ -14,6 +14,10 @@
 
 namespace gufo::models::qwen4exp {
 
+namespace detail {
+struct ModelWeightsTestAccess;
+}  // namespace detail
+
 /// Optional host destinations for independent predictor qualification.
 /// Every populated span contains the final complete row of its stage.
 struct MtpTrace {
@@ -158,6 +162,13 @@ struct ModelWeights {
   /// untouched; only headers are read.
   [[nodiscard]] static std::optional<ModelWeights> Bind(
       const core::GgufReader& reader, std::string* error_msg = nullptr);
+
+private:
+  friend struct detail::ModelWeightsTestAccess;
+  /// Shared dense-binding helper for the token embedding and LM head.
+  [[nodiscard]] static std::optional<TensorRef> BindDense(
+      const core::GgufReader& reader, std::string_view name,
+      const Config& config, bool required, std::string* error_msg);
 };
 
 /// The MTP draft block from the `shared-*` sidecar: one attention layer with

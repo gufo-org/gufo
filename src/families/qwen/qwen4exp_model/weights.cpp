@@ -12,6 +12,18 @@ namespace {
 
 using core::GgmlType;
 
+// Dense matrices may use any format whose dequantizer the CPU and upload
+// paths understand. Routed experts keep their own native-MMQ list.
+constexpr std::initializer_list<GgmlType> kDenseFormats = {
+    GgmlType::kQ8_0,  GgmlType::kQ6_K,   GgmlType::kBF16,  GgmlType::kF16,
+    GgmlType::kF32,   GgmlType::kQ4_K,   GgmlType::kQ5_K,  GgmlType::kQ5_1,
+    GgmlType::kIQ3_S, GgmlType::kIQ4_XS, GgmlType::kIQ4_NL};
+
+}  // namespace
+namespace {
+
+using core::GgmlType;
+
 struct Format {
   std::uint32_t block;
   std::uint32_t bytes;
@@ -32,6 +44,10 @@ struct Format {
       return {32, 24};
     case GgmlType::kIQ4_NL:
       return {32, 18};
+    case GgmlType::kIQ4_XS:
+      return {256, 136};
+    case GgmlType::kIQ3_S:
+      return {256, 110};
     case GgmlType::kQ4_K:
       return {256, 144};
     case GgmlType::kQ5_K:
@@ -135,10 +151,13 @@ struct Binder {
   HcMixer Mixer(const std::string& prefix, const Config& c, bool with_inject) {
     HcMixer m;
     const std::uint64_t hc_dim = c.HcDim();
-    // Q5_K / Q6_K (the model file's own MTP block) are re-encoded as Q8_0 at
-    // upload, as is a BF16 down projection (UD-Q8_K_XL's MTP block).
-    const auto mixer_types = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                              GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    // Dense I/K-quants are re-encoded to Q8_0 at upload; the other formats
+    // run natively. F16 convolution and inject weights widen to F32. A BF16
+    // down projection (UD-Q8_K_XL's MTP block) is re-encoded too.
+    const auto mixer_types = {
+        GgmlType::kQ8_0,  GgmlType::kBF16,   GgmlType::kF16,   GgmlType::kF32,
+        GgmlType::kQ4_K,  GgmlType::kQ5_K,   GgmlType::kQ6_K,  GgmlType::kQ5_1,
+        GgmlType::kIQ3_S, GgmlType::kIQ4_XS, GgmlType::kIQ4_NL};
     m.norm = Get(prefix + "_norm.weight", hc_dim, 1, 1, {GgmlType::kF32});
     // Newer converters write [down | inject] as one weight, since both read
     // the same normalized streams.
@@ -169,8 +188,7 @@ struct Binder {
     const std::string p = "blk." + std::to_string(il) + ".";
     const std::uint64_t hidden = c.hidden_size;
     const std::uint64_t hc_dim = c.HcDim();
-    const auto dense = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                        GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    const auto dense = kDenseFormats;
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
     // re-encoded as Q8_0 at upload, in any layer.
     const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
@@ -194,8 +212,9 @@ struct Binder {
         l.ssm_gate =
             Get(p + "attn_gate.weight", hidden, c.SsmValueDim(), 1, dense);
       }
-      l.ssm_conv1d = Get(p + "ssm_conv1d.weight", c.ssm_conv_kernel,
-                         c.SsmConvChannels(), 1, {GgmlType::kF32});
+      l.ssm_conv1d =
+          Get(p + "ssm_conv1d.weight", c.ssm_conv_kernel, c.SsmConvChannels(),
+              1, {GgmlType::kF32, GgmlType::kF16, GgmlType::kBF16});
       const auto gate_types = {GgmlType::kF32, GgmlType::kBF16,
                                GgmlType::kQ8_0};
       if (reader.FindTensor(p + "ssm_beta_alpha.weight") != nullptr) {
@@ -291,6 +310,19 @@ std::size_t TensorRef::RowBytes() const noexcept {
   return static_cast<std::size_t>(cols / f.block) * f.bytes;
 }
 
+std::optional<TensorRef> ModelWeights::BindDense(const core::GgufReader& reader,
+                                                 std::string_view name,
+                                                 const Config& config,
+                                                 bool required,
+                                                 std::string* error_msg) {
+  Binder b{reader, error_msg};
+  TensorRef tensor = b.Get(std::string(name), config.hidden_size,
+                           config.vocab_size, 1, kDenseFormats, required);
+  if (!b.ok)
+    return std::nullopt;
+  return tensor;
+}
+
 std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
                                                std::string* error_msg) {
   auto config = Config::FromGguf(reader, true, error_msg);
@@ -304,8 +336,7 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
       qwen::kHadamardMetadataKeys,
       [&](auto key) { return reader.FindMetadata(key) != nullptr; });
   const Config& c = w.config;
-  const auto dense = {GgmlType::kQ8_0, GgmlType::kQ6_K, GgmlType::kBF16,
-                      GgmlType::kF16, GgmlType::kF32};
+  const auto dense = kDenseFormats;
 
   {
     // The vocabulary is the embedding row count; no metadata key carries it.
@@ -316,11 +347,15 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
     }
     w.config.vocab_size = static_cast<std::uint32_t>(info->dimensions[1]);
   }
-  w.token_embd = b.Get("token_embd.weight", c.hidden_size, c.vocab_size, 1,
-                       {GgmlType::kQ8_0, GgmlType::kIQ4_NL, GgmlType::kQ6_K,
-                        GgmlType::kBF16, GgmlType::kF16, GgmlType::kF32});
-  w.output =
-      b.Get("output.weight", c.hidden_size, c.vocab_size, 1, dense, false);
+  const auto token_embd =
+      BindDense(reader, "token_embd.weight", c, true, error_msg);
+  if (!token_embd)
+    return std::nullopt;
+  w.token_embd = *token_embd;
+  const auto output = BindDense(reader, "output.weight", c, false, error_msg);
+  if (!output)
+    return std::nullopt;
+  w.output = *output;
   if (w.output.empty()) {
     w.output = w.token_embd;
   }

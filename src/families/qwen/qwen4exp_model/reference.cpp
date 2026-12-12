@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <numeric>
 
 #include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
@@ -43,6 +44,22 @@ std::vector<float> QuantizedInput(std::span<const float> input) {
           peak == 0 ? 0 : stored * std::round(input[base + j] / scale);
   }
   return result;
+}
+
+/// Small convolution weights are F32, or F16/BF16 in Swift-style quants.
+/// Decodes rows through the CPU path, which reuses Gufo's binary16 helper.
+/// The caller keeps the returned storage alive.
+std::vector<float> ConvWeightsF32(const TensorRef& t) {
+  std::vector<float> out(static_cast<std::size_t>(t.cols) * t.rows * t.experts);
+  for (std::uint64_t row = 0; row < t.rows; ++row) {
+    for (std::uint64_t expert = 0; expert < t.experts; ++expert) {
+      cpu::DequantizeRow(
+          t, expert, row,
+          out.data() +
+              (static_cast<std::size_t>(expert) * t.rows + row) * t.cols);
+    }
+  }
+  return out;
 }
 }  // namespace
 
@@ -198,13 +215,8 @@ bool ReferenceModel::Ple(const LayerWeights& l, std::int32_t token,
   const std::uint32_t hist = c_.PleConvHistory();
   const std::uint32_t kern = c_.ple_conv_kernel;
   const std::uint32_t dil = c_.ple_ngram_size;
-  // Qwen4 stores the taps as F16; widen every row ([kernel] per channel).
-  std::vector<float> conv_taps(static_cast<std::size_t>(hc_dim) * kern);
-  for (std::uint32_t ch = 0; ch < hc_dim; ++ch) {
-    cpu::DequantizeRow(l.ple_conv1d, 0, ch,
-                       conv_taps.data() + static_cast<std::size_t>(ch) * kern);
-  }
-  const float* conv_w = conv_taps.data();
+  const std::vector<float> conv_f32 = ConvWeightsF32(l.ple_conv1d);
+  const auto* conv_w = conv_f32.data();
   std::vector<float> conv_out(hc_dim, 0.0F);
   for (std::uint32_t k = 0; k < kern; ++k) {
     const std::uint32_t back = (kern - 1 - k) * dil;
@@ -248,7 +260,8 @@ void ReferenceModel::LinearAttention(const LayerWeights& l, LinearState& s,
   MatVec(l.ssm_beta, 0, x, beta);
 
   // Causal depthwise conv over the last `kern` projections, then SiLU.
-  const auto* conv_w = static_cast<const float*>(l.ssm_conv1d.data);
+  const std::vector<float> conv_f32 = ConvWeightsF32(l.ssm_conv1d);
+  const auto* conv_w = conv_f32.data();
   std::vector<float> conv(channels);
   for (std::uint32_t ch = 0; ch < channels; ++ch) {
     float acc =
