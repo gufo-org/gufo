@@ -17,6 +17,7 @@ struct LoraListing {
   std::string path;
   float scale;
   std::string task_name, prompt_prefix;
+  ext::TextAdapterKind kind{ext::TextAdapterKind::kLora};
 };
 
 class TextLoraRegistry {

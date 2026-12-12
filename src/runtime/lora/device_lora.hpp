@@ -7,12 +7,27 @@
 
 #include "src/runtime/lora/lora_leases.hpp"
 #include "src/runtime/lora/low_rank.hpp"
+#include "src/runtime/lora/steering_kernels.hpp"
 #include "src/runtime/lora/text_adapter.hpp"
 
 namespace gufo::hip {
 struct DeviceLoraFactor {
   const float *a, *b;
   std::uint32_t site, inputs, outputs, rank;
+};
+
+// One layer's uploaded steering direction at one residual-write site.
+struct DeviceSteer {
+  const float* v;
+  std::uint32_t site, width;
+  bool ablate;
+};
+
+// A layer's residual-write sites: ablation projects every write, addition
+// lands once on the layer's output write.
+struct SteeringLayerSites {
+  std::vector<std::uint32_t> writes;
+  std::uint32_t output;
 };
 
 struct DeviceLoraAdapter final : ext::TextLoraHandle {
@@ -25,12 +40,21 @@ struct DeviceLoraAdapter final : ext::TextLoraHandle {
   float* storage{};
   std::size_t bytes{};
   std::vector<DeviceLoraFactor> pairs;
+  // A steering vector's directions; it has no pairs.
+  std::vector<DeviceSteer> steers;
 };
 
 ext::TextLoraRegistration RegisterDeviceLora(
     const DeviceLoraModel& model, const std::string& path,
     std::string_view architecture, std::span<const lora::TextSite> sites,
     std::span<const std::string_view> unsupported_metadata = {});
+
+// Reads a control-vector GGUF and uploads its FP32 directions. `layers` holds
+// each layer's sites in the executor's steering-site numbering.
+ext::TextLoraRegistration RegisterDeviceSteering(
+    const DeviceLoraModel& model, const std::string& path,
+    std::string_view architecture, std::uint64_t hidden,
+    std::span<const SteeringLayerSites> layers, ext::TextAdapterKind kind);
 
 // A direct caller may omit the row outcome and receive the error as an
 // exception.
@@ -75,12 +99,21 @@ struct DeviceLoraPlan {
     DeviceLoraFactor factor;
     float multiplier;
   };
+  struct SteerUpdate {
+    const float* v;
+    std::uint32_t width;
+    float coefficient;
+    bool ablate;
+  };
   std::shared_ptr<const ext::TextLoraSelection> selection;
   // SHA-256 of the adapters and coefficients, equal for compatible
   // selections.
   std::vector<std::uint8_t> identity;
   // Updates at each physical site, in registration order.
   std::vector<std::vector<Update>> sites;
+  // Steering terms at each steering site, in registration order; empty when
+  // the selection holds no steering vector.
+  std::vector<std::vector<SteerUpdate>> steers;
 
   static bool Compatible(const DeviceLoraPlan* first,
                          const DeviceLoraPlan* second);
@@ -88,6 +121,19 @@ struct DeviceLoraPlan {
            hipStream_t stream) const;
   void AddFp16(std::size_t site, const void* x, float* y, std::size_t rows,
                hipStream_t stream) const;
+
+  // Whether the selection steers any residual write. An executor then keeps
+  // every steered write materialized in its F32 (or FP16 row) buffer.
+  [[nodiscard]] bool Steering() const noexcept { return !steers.empty(); }
+  [[nodiscard]] bool Steers(std::size_t site) const noexcept {
+    return site < steers.size() && !steers[site].empty();
+  }
+  // Applies the site's steering terms in place to `rows` (its width is the
+  // direction's).
+  void Steer(std::size_t site, float* y, SteeringRows rows,
+             hipStream_t stream) const;
+  void SteerFp16(std::size_t site, void* y, SteeringRows rows,
+                 hipStream_t stream) const;
 
   void AddEmbedding(std::size_t site, const int* ids, float* y,
                     std::uint32_t rows, hipStream_t stream) const;

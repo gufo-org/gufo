@@ -553,6 +553,12 @@ public:
       std::uint32_t layer, LoraSlot slot) noexcept {
     return layer * kLoraSlots + slot;
   }
+  /// Steering sites: each trunk layer's single-stream F32 writes before
+  /// they join the hyper-connection streams, its mixer then its MoE output.
+  [[nodiscard]] static constexpr std::uint32_t SteerSite(std::uint32_t layer,
+                                                         bool moe) noexcept {
+    return 2 * layer + (moe ? 1 : 0);
+  }
 
   struct BatchItem {
     Session* session;
@@ -1125,6 +1131,16 @@ private:
   /// updates it (never the draft block's).
   [[nodiscard]] std::optional<std::uint32_t> LoraAt(
       const DeviceLayer& l, LoraSlot slot) const noexcept;
+  /// Whether trunk outputs must be materialized in `out` before their
+  /// combine: an output hook or a steering plan (no deferred epilogues).
+  [[nodiscard]] bool KeepsOutputs() const noexcept {
+    return reduce_output_hook_ ||
+           (pass_lora_ != nullptr && pass_lora_->Steering());
+  }
+  /// Applies the pass plan's steering to trunk layer `l`'s F32 write `out`
+  /// ([rows][hidden]); a no-op for a stock pass and the draft block.
+  void SteerOutput(const DeviceLayer& l, float* out, std::uint32_t rows,
+                   bool moe) const;
   /// Queues the pass plan's nonfinite-row flags of `rows` logit rows into
   /// tokens_host_ (zero: finite), read once the pass synchronizes.
   bool ReadLoraStatus(const float* logits, std::uint32_t rows,

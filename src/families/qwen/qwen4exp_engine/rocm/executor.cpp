@@ -1033,6 +1033,17 @@ std::optional<std::uint32_t> Executor::LoraAt(const DeviceLayer& l,
   return site;
 }
 
+void Executor::SteerOutput(const DeviceLayer& l, float* out, std::uint32_t rows,
+                           bool moe) const {
+  if (pass_lora_ == nullptr || !pass_lora_->Steering())
+    return;
+  const auto layer = LayerHandle(l).index();
+  if (layer == ext::qwen::qwen4exp::Layer::kMtp)
+    return;
+  pass_lora_->Steer(SteerSite(layer, moe), out, {rows, 0, config().hidden_size},
+                    stream_);
+}
+
 ext::qwen::qwen4exp::StageContext Executor::StageCtx(
     const DeviceLayer* l, std::uint32_t n_tokens,
     std::string* error_msg) const noexcept {

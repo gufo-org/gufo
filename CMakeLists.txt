@@ -490,6 +490,7 @@ add_library(gufo_core STATIC
   src/runtime/constraint/json_schema_lexeme.cpp
   src/runtime/constraint/json_schema_regex.cpp
   src/runtime/lora/text_adapter.cpp
+  src/runtime/lora/steering.cpp
   src/runtime/lora/adapter.cpp
   src/runtime/sampling/sampling.cpp
   src/runtime/hip/hipblaslt_plan_database.cpp
@@ -556,6 +557,7 @@ if (ENGINE_ENABLE_HIP)
   target_sources(gufo_core PRIVATE
     src/runtime/lora/device_lora.cpp
     src/runtime/lora/low_rank.hip
+    src/runtime/lora/steering.hip
     src/runtime/hip/weight_upload.cpp
     src/runtime/speculative/speculative_verifier.cpp
   )
@@ -1910,6 +1912,11 @@ endfunction()
   target_link_libraries(text_lora_test PRIVATE gufo_core)
   add_test(NAME text_lora_test COMMAND text_lora_test)
   set_tests_properties(text_lora_test PROPERTIES LABELS "cpu;core;gguf")
+
+  add_executable(steering_test tests/runtime/lora/steering_test.cpp)
+  target_link_libraries(steering_test PRIVATE gufo_core)
+  add_test(NAME steering_test COMMAND steering_test)
+  set_tests_properties(steering_test PROPERTIES LABELS "cpu;core;gguf")
 
   add_executable(gguf_header_test tests/formats/gguf/gguf_header_test.cpp)
   target_link_libraries(gguf_header_test PRIVATE gufo_core)

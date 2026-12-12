@@ -212,9 +212,12 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
                  attention_scratch.output.data(), hidden_size, ssm_inner_size,
                  arena.stream);
     }
-    if constexpr (Adapted)
+    if constexpr (Adapted) {
       lora->Add(MixerSite(l), ssm_scratch.out.data(),
                 attention_scratch.output.data(), 1, arena.stream);
+      SteerRows(*lora, MixerSite(l), attention_scratch.output.data(), 1,
+                hidden_size, arena.stream);
+    }
 
     {
       gufo::models::qwen::ResidualAdd(module_ctx, decode_scratch.hidden,
@@ -240,9 +243,12 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
           module_ctx, ffn_view, decode_scratch.normed, ffn_scratch.activation,
           ffn_scratch.activation, ffn_scratch.activation, ffn_scratch.out);
     }
-    if constexpr (Adapted)
+    if constexpr (Adapted) {
       lora->Add(DownSite(l), ffn_scratch.activation.data(),
                 ffn_scratch.out.data(), 1, arena.stream);
+      SteerRows(*lora, DownSite(l), ffn_scratch.out.data(), 1, hidden_size,
+                arena.stream);
+    }
 
     // Residual Add
     gufo::models::qwen::ResidualAdd(module_ctx, decode_scratch.hidden,

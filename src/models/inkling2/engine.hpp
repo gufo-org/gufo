@@ -184,6 +184,10 @@ public:
       std::string* error);
   ~Engine();
   ext::TextLoraRegistration RegisterLora(const std::string& path);
+  // Ablation projects each physical layer's attention and expert writes in
+  // every visit; addition lands on its attention write.
+  ext::TextLoraRegistration RegisterSteering(const std::string& path,
+                                             ext::TextAdapterKind kind);
   [[nodiscard]] bool HasActiveLora() const {
     return active_leases_.use_count() > 1;
   }

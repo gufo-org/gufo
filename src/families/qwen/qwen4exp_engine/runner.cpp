@@ -401,6 +401,10 @@ public:
   TextLoraRegistration Register(const std::string& path) override {
     return factors_.Track([&] { return model_->RegisterLora(path); });
   }
+  TextLoraRegistration RegisterSteering(const std::string& path,
+                                        TextAdapterKind kind) override {
+    return factors_.Track([&] { return model_->RegisterSteering(path, kind); });
+  }
   void Install(
       TextRunnerState& state,
       std::shared_ptr<const TextLoraSelection> selection) const override {

@@ -187,6 +187,10 @@ public:
   /// Uploads a GGUF adapter declaring only the supported trunk sites.
   /// Throws std::invalid_argument for an unsupported model or adapter.
   ext::TextLoraRegistration RegisterLora(const std::string& path);
+  /// A control-vector GGUF steering every trunk layer's mixer and MoE
+  /// writes (ablation) or its MoE write (addition).
+  ext::TextLoraRegistration RegisterSteering(const std::string& path,
+                                             ext::TextAdapterKind kind);
   [[nodiscard]] const hip::DeviceLoraModel& LoraModel() const noexcept {
     return *lora_model_;
   }

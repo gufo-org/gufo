@@ -292,6 +292,25 @@ void TestAdapterOptions() {
   assert(files[1].path == "b,b" && files[2].path == R"(C:\weights.gguf)" &&
          files[2].scale == -2);
   assert(files[3].path == "a\"b.gguf" && !std::signbit(files[3].scale));
+  for (const auto& file : files)
+    assert(file.kind == gufo::ext::TextAdapterKind::kLora);
+  // Steering vectors share the ID sequence in argument order.
+  opt = gufo::test::ParsePromptOptions(
+      std::array{"-m", "base", "--steering-addition", "add.gguf:4", "--lora",
+                 "a", "--steering-ablation", "abl.gguf:1,b.gguf:0.5"},
+      &error);
+  assert(opt && opt->lora.files.size() == 4);
+  using Kind = gufo::ext::TextAdapterKind;
+  assert(opt->lora.files[0].kind == Kind::kSteeringAddition &&
+         opt->lora.files[0].path == "add.gguf" &&
+         opt->lora.files[0].scale == 4);
+  assert(opt->lora.files[1].kind == Kind::kLora);
+  assert(opt->lora.files[2].kind == Kind::kSteeringAblation &&
+         opt->lora.files[3].kind == Kind::kSteeringAblation &&
+         opt->lora.files[3].scale == 0.5F);
+  // Steering takes an explicit scale.
+  assert(!gufo::test::ParsePromptOptions(
+      std::array{"-m", "base", "--steering-ablation", "abl.gguf"}, &error));
   for (const auto* value :
        {"x:1e40", "x:nan", "x:+-1", "x:1e-60", "x", "x:1,", "\":1", "x:\"3\""})
     assert(!gufo::test::ParsePromptOptions(

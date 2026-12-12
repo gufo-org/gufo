@@ -219,9 +219,12 @@ typedef struct GufoCliServeServer {
 /* `gufo serve llm` (`TextServeConfig`). Without
    `max_pending_requests_per_client`, the host uses `max_pending_requests`;
    `cache_ram` is already checked: `off` or a byte count. */
+/* `kind`: 0 LoRA, 1 steering ablation, 2 steering addition
+   (`ext::TextAdapterKind`). */
 typedef struct GufoCliLoraFile {
   GufoCliBytes path;
   float scale;
+  uint8_t kind;
 } GufoCliLoraFile;
 
 typedef struct GufoCliLora {

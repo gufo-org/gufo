@@ -957,6 +957,7 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,
                 c.num_experts_used, c.hidden_size, stream_);
+    SteerOutput(l, out, rows, true);
     if (reduce_output_hook_ && &l != &model_->mtp()) {
       return stages_->ReduceOutput(StageCtx(&l, rows, error), out, rows,
                                    c.hidden_size,
@@ -973,6 +974,7 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     if (!ok)
       return false;
   }
+  SteerOutput(l, out, rows, true);
   if (reduce_output_hook_ && &l != &model_->mtp()) {
     return stages_->ReduceOutput(StageCtx(&l, rows, error), out, rows,
                                  c.hidden_size,
@@ -1463,6 +1465,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       if (const auto site = LoraAt(l, kLoraMixerOut))
         pass_lora_->Add(*site, l.linear ? base.gdn_out : base.ctx,
                         base.block_out, rows, stream_);
+      SteerOutput(l, base.block_out, rows, false);
       if (reduce_output_hook_ && &l != &model_->mtp() &&
           !stages_->ReduceOutput(
               StageCtx(&l, rows, error), base.block_out, rows, c.hidden_size,
