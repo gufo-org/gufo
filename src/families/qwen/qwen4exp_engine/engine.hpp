@@ -73,6 +73,9 @@ struct ModelOptions {
   /// Maximum proposals per cycle; acceptance history selects the length.
   std::uint32_t max_draft_tokens = kMaxMtpDraftTokens;
   std::string vision_model_path;
+  /// Load the PLE n-gram table fully into host memory at load instead of
+  /// reading its rows from disk on demand.
+  bool ngram_resident = false;
   /// Fixed serving capacity used by the calibrated MTP cost model. Keeping
   /// it independent of scheduler timing preserves seeded request replay.
   std::uint32_t decode_concurrency = 1;
@@ -168,6 +171,10 @@ public:
   [[nodiscard]] std::size_t ExpandedQ8_0Tensors() const noexcept;
   [[nodiscard]] std::uint32_t DecodeConcurrency() const noexcept {
     return options_.decode_concurrency;
+  }
+  /// Whether the n-gram table was loaded fully into host memory at load.
+  [[nodiscard]] bool NgramResident() const noexcept {
+    return options_.ngram_resident;
   }
   [[nodiscard]] std::string ModelName() const;
   /// Cache identity the weight source reports; empty for GGUF artifacts,

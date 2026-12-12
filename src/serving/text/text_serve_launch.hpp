@@ -56,6 +56,8 @@ struct TextServeConfig {
   std::size_t cache_disk_staging_bytes = 0;
   bool log_progress = false;
   bool enable_yarn = false;
+  /// --ngram-resident: load the model's n-gram table fully into RAM.
+  bool ngram_resident = false;
   std::string trace_path;
   /// Deprecated options given on the command line; each is logged and
   /// ignored.

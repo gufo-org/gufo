@@ -855,6 +855,12 @@ public:
 
   [[nodiscard]] TextRunnerNgramRows NgramRows(
       const TextRunnerState& state) const override {
+    if (model_->NgramResident()) {
+      // A resident table serves every gather from memory, so the per-request
+      // accounting would only report memory hits; leave it out of the
+      // request metrics.
+      return {};
+    }
     const auto totals = RequireQwen4expState(state).session().NgramRowTotals();
     return {totals.rows, totals.dedup_rows, totals.cache_hits,
             totals.disk_reads};
@@ -1001,6 +1007,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .dflash_model_path =
               use_dflash ? options.speculative.draft_model_path : std::string{},
           .vision_model_path = options.vision_model_path,
+          .ngram_resident = options.ngram_resident,
           .decode_concurrency =
               DecodeConcurrencyForSessions(options.session_count),
           .rope_scaling = rope_scaling,

@@ -340,7 +340,7 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
                             const TextDiskCacheConfig& disk_cache_config,
                             const std::string& vision_model_path,
                             TextRunnerRamCacheOptions ram_cache_config,
-                            bool enable_yarn,
+                            bool enable_yarn, bool ngram_resident,
                             const PrepareRunnerOptions& prepare_runner_options,
                             const LoadProgress& on_progress) {
   // Stage boundaries, as rough shares of a typical load: the runner loads the
@@ -384,6 +384,7 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
       .disk_cache = disk_cache_config,
       .ram_cache = ram_cache_config,
       .enable_yarn = enable_yarn,
+      .ngram_resident = ngram_resident,
   };
   if (prepare_runner_options &&
       !prepare_runner_options(*provider, reader.get(), &options, error)) {
@@ -404,7 +405,7 @@ bool InferenceBackend::load(const std::string&, std::string* error,
                             std::uint32_t, std::size_t, TextSchedulerPolicy,
                             const TextSpeculativeConfig&,
                             const TextDiskCacheConfig&, const std::string&,
-                            TextRunnerRamCacheOptions, bool,
+                            TextRunnerRamCacheOptions, bool, bool,
                             const PrepareRunnerOptions&, const LoadProgress&) {
   SetError(error, "HIP engine is disabled");
   return false;

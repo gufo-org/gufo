@@ -258,6 +258,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
           .model_artifact_fingerprint = {},
       },
       config.vision_model_path, config.cache_ram, config.enable_yarn,
+      config.ngram_resident,
       [&](const ext::TextProvider& provider, const core::GgufReader*,
           ext::TextRunnerOptions* options, std::string* error) {
         try {
