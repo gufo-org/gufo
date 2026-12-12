@@ -6556,6 +6556,39 @@ void OverBudgetCaptureReclaimsForItsMetadata() {
                       runner.ledger->Snapshot().ram_bytes - spare;
     return runner.ledger->Reserve(cache::ResourceCategory::kMetadata, room);
   };
+  // A retained prefix makes the disk-step lookup reserve metadata before
+  // the job itself does. Pressure at commit must only refuse persistence.
+  {
+    const TemporaryDirectory temp("gufo-component-prefix-pressure-test");
+    const TextRunnerDiskCacheOptions disk{.directory = temp.path().string(),
+                                          .capacity_bytes = 1 << 26,
+                                          .min_checkpoint_step_tokens = 1};
+    auto runner = make_runner();
+    ComponentTextCache cache(runner, 2, kRam, disk);
+    const auto prefix = std::span(prompt).first(64);
+    {
+      auto first = cache.Acquire(prefix, {}, {}, true, 0, true, false);
+      append(*runner, first, prefix);
+      publish(first, prefix);
+      (void)first->Commit({}, {}, {prefix.begin(), prefix.end()});
+    }
+    auto lease = cache.Acquire(prompt, {}, {}, true, 0, true);
+    assert(lease->cached_tokens() == prefix.size());
+    append(*runner, lease, std::span(prompt).subspan(prefix.size()));
+    assert(lease->CaptureBytes() > kRam);
+    assert(lease->TryReserveSnapshot(lease->CaptureBytes(), prompt.size(),
+                                     false, SnapshotPurpose::kContinuation,
+                                     prompt));
+    auto snapshot = lease->Capture();
+    assert(snapshot);
+    const auto log = CaptureCacheLog([&] {
+      const auto full = hold(*runner);
+      assert(lease->Commit(prompt, std::move(snapshot), prompt) == 0);
+    });
+    assert(lease->Metrics().disk_queued_bytes == 0);
+    assert(log.find("event=persistence_refused reason=allocation") !=
+           std::string::npos);
+  }
   // The bytes the capture's metadata asks for, from a cache that has no RAM
   // checkpoint to reclaim.
   std::size_t requested = 0;
