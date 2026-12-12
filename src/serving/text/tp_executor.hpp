@@ -100,6 +100,12 @@ private:
 /// none. A call that ends after an incomplete exchange (it threw, or its peer
 /// left mid-exchange) must fail its peer's scope too, so neither rank waits
 /// for an exchange the other will never make.
+///
+/// Known gap: nothing bounds an exchange yet. When one rank's forward fails
+/// inside a collective (a device error between two all-reduces), it ends its
+/// scope, but the peer, already waiting in the next exchange, hangs until its
+/// process is stopped. A collective timeout and abort will fail the peer's
+/// scope instead.
 class TpCallScope {
 public:
   virtual ~TpCallScope() = default;

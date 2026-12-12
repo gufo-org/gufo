@@ -82,6 +82,10 @@ public:
   /// Bind and release the collective scope of one TP2 model call, named by
   /// its channel-wide instruction index, so its exchanges pair only with the
   /// same call on the peer. Runners without collectives need nothing.
+  ///
+  /// A forward that fails inside a collective on one rank leaves the peer
+  /// waiting in its next exchange: nothing aborts it yet (see TpCallScope),
+  /// so the peer hangs until its process is stopped.
   [[nodiscard]] virtual bool BeginTpOperation(std::uint64_t,
                                               std::string*) const {
     return true;
