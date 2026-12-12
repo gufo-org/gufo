@@ -337,6 +337,34 @@ void TestLiveRewrite() {
   std::filesystem::remove_all(root);
 }
 
+void TestIndexCompaction() {
+  // Published and removed files leave records behind; the writer rewrites
+  // the index from the live files before it grows without bound.
+  const auto root = TemporaryRoot("compaction");
+  const TpPeerStoreOptions options{.disk_directory = root, .disk_bytes = kDisk};
+  {
+    Pool pool(4, 256);
+    TpPeerStore store(pool.Allocator(), options);
+    Stash(store, 95, 4);
+    Publish(store, 1, {95});
+    store.Release(95);
+    // 3000 publications and removals: about 200 KiB of records.
+    for (int i = 0; i < 3000; ++i) {
+      store.Published(File(2, i % 2 == 0), std::array{std::uint64_t{96}});
+      store.Removed(File(2, i % 2 == 0));
+    }
+    Settle(store);
+    Require(std::filesystem::file_size(root / "tp2-peer" / "files.idx") <
+                (std::uint64_t{128} << 10),
+            "the index is compacted to its live records");
+  }
+  Pool pool(4, 256);
+  TpPeerStore store(pool.Allocator(), options);
+  Require(store.Snapshot().files == 1 && Loads(store, 95, 0, 4),
+          "a compacted index keeps the live file");
+  std::filesystem::remove_all(root);
+}
+
 /// Loads `key` and returns false only when it loads wrong bytes.
 [[nodiscard]] bool LoadsRightOrMisses(TpPeerStore& store, std::uint64_t key) {
   std::vector<std::byte> scratch;
@@ -732,6 +760,7 @@ int main() {
   TestMirror();
   TestSharedAndLive();
   TestLiveRewrite();
+  TestIndexCompaction();
   TestEarlyNotices();
   TestCorruptEntry();
   TestSmallScratch();

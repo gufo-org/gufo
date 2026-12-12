@@ -37,7 +37,9 @@ struct TpPeerStoreOptions {
   std::filesystem::path disk_directory;
   /// Required with a disk tier: the store's files stay within this many
   /// bytes, as rank 0's disk tier does. A half that does not fit is not
-  /// written, and a load of it misses.
+  /// written, and a load of it misses. The file index is not charged: the
+  /// writer compacts it to its live records once it passes twice their size
+  /// (and 64 KiB), a few bytes per key against the half each key names.
   std::uint64_t disk_bytes{0};
 };
 
@@ -225,6 +227,8 @@ private:
   /// touches the file.
   platform::PlatformFile index_{platform::kInvalidFile};
   std::uint64_t index_size_{0};
+  /// The size of a rewrite: one record per live file.
+  std::uint64_t live_index_bytes_{0};
   /// Notices' records the writer has not taken yet.
   std::vector<std::byte> index_records_;
   /// Index work waits for the writer.

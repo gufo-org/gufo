@@ -34,6 +34,14 @@ constexpr std::size_t kRecoverPerThread = 256;
 constexpr std::string_view kIndexName = "files.idx";
 /// Index records are op, private flag, file id, key count, keys, checksum.
 constexpr std::size_t kMaxIndexKeys = std::size_t{1} << 24;
+/// The index is rewritten from the live files once it passes twice their
+/// records, and at least this many bytes.
+constexpr std::uint64_t kIndexFloor = std::uint64_t{64} << 10;
+
+[[nodiscard]] constexpr std::uint64_t IndexRecordBytes(std::size_t keys) {
+  return 1 + 1 + 16 + sizeof(std::uint32_t) + keys * sizeof(std::uint64_t) +
+         sizeof(std::uint64_t);
+}
 
 /// The fixed header in front of every disk entry's bytes.
 struct FileHeader {
@@ -516,6 +524,7 @@ void TpPeerStore::AddFileLocked(const TpDiskFile& file,
       ++EarlyLocked(key).files;
     }
   }
+  live_index_bytes_ += IndexRecordBytes(keys.size());
   files_.emplace(file, std::move(keys));
 }
 
@@ -535,6 +544,7 @@ void TpPeerStore::RemoveFileLocked(const TpDiskFile& file) {
   }
   const auto keys = std::move(found->second);
   files_.erase(found);
+  live_index_bytes_ -= IndexRecordBytes(keys.size());
   for (const auto key : keys) {
     if (const auto entry = entries_.find(key); entry != entries_.end()) {
       if (entry->second.files != 0) {
@@ -681,7 +691,10 @@ void TpPeerStore::Writer() {
         // The notices' records in one batch: the store's lock is never held
         // over the index's writes or flushes.
         index_pending_ = false;
-        rewrite = index_rewrite_ || index_ == platform::kInvalidFile;
+        // Compaction: removed files' records would grow it without bound.
+        rewrite = index_rewrite_ || index_ == platform::kInvalidFile ||
+                  index_size_ + index_records_.size() >
+                      std::max(2 * live_index_bytes_, kIndexFloor);
         if (rewrite) {
           index_rewrite_ = false;
           index_records_.clear();
@@ -847,6 +860,7 @@ void TpPeerStore::Recover() {
   }
   std::unordered_map<std::uint64_t, std::uint32_t> referred;
   for (const auto& [file, keys] : files_) {
+    live_index_bytes_ += IndexRecordBytes(keys.size());
     for (const auto key : keys) {
       ++referred[key];
     }
