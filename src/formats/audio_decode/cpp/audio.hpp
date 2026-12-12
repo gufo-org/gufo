@@ -22,7 +22,13 @@ enum class AudioFormats : std::uint8_t {
   // libsndfile does, and WebM (Matroska) Vorbis and Opus, which libsndfile
   // does not read. Opus decodes at the lowest Opus rate (8, 12, 16, 24 or
   // 48 kHz) that is at least the header's input rate. WebM keeps the
-  // encoder's end padding, which its DiscardPadding marks.
+  // encoder's end padding, which its DiscardPadding marks. MP4 (M4A, MOV)
+  // AAC-LC, ALAC and Opus play the track's edit list as FFmpeg does, without
+  // the encoder delay and padding; without an edit, as in a fragmented file,
+  // every decoded frame plays. HE-AAC (v1 and v2) decodes its AAC-LC core
+  // at half the output rate, without SBR or parametric stereo. Raw AAC
+  // (ADTS) keeps every decoded frame. AAC with more than two channels is
+  // unsupported.
   kAll,
 };
 
