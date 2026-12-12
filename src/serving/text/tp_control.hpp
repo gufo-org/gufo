@@ -356,6 +356,9 @@ public:
                                          std::uint64_t index,
                                          std::string* error);
   [[nodiscard]] bool WaitForInstruction(std::string* error);
+  /// Withdraws the registered acknowledgement when its instruction was never
+  /// sent; false (and the broker stops) when one already arrived for it.
+  [[nodiscard]] bool CancelUnsentInstruction(std::string* error);
 
   [[nodiscard]] bool RegisterPendingResponse(std::uint64_t sequence,
                                              std::string* error);

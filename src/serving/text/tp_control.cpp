@@ -830,6 +830,31 @@ bool TpResponseBroker::WaitForInstruction(std::string* error) {
   return impl_->ack_error.empty();
 }
 
+bool TpResponseBroker::CancelUnsentInstruction(std::string* error) {
+  bool interrupt = false;
+  {
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->ack_expected) {
+      SetError(error, "TP cache acknowledgement is not registered");
+      return false;
+    }
+    impl_->ack_expected = false;
+    if (impl_->ack_ready) {
+      impl_->stopping = true;
+      impl_->poisoned = true;
+      impl_->failure =
+          "TP cache acknowledgement arrived before its instruction was sent";
+      impl_->condition.notify_all();
+      SetError(error, impl_->failure);
+      interrupt = true;
+    }
+  }
+  if (interrupt) {
+    impl_->control->Interrupt();
+  }
+  return !interrupt;
+}
+
 bool TpResponseBroker::RegisterPendingResponse(std::uint64_t sequence,
                                                std::string* error) {
   std::lock_guard<std::mutex> lock(impl_->mutex);
@@ -907,7 +932,8 @@ bool TpResponseBroker::WaitForResponse(std::uint64_t sequence,
   if (pending->ready) {
     pending->delivered = true;
     *response = std::move(pending->response);
-    impl_->pending.erase(found);
+    // Another registration may have rehashed the map while this one waited.
+    impl_->pending.erase(sequence);
     return true;
   }
   SetError(error, impl_->failure.empty() ? "TP response broker is stopped"
