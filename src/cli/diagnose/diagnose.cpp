@@ -1,5 +1,6 @@
 #include "src/cli/diagnose/diagnose.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
@@ -13,6 +14,7 @@
 
 #include "src/cli/extension_diagnostics.hpp"
 #include "src/platform/npu/npu.hpp"
+#include "src/platform/os/rdma.hpp"
 #include "src/runtime/diagnostics/allocation_benchmark.hpp"
 #include "src/runtime/diagnostics/artifact_validator.hpp"
 #include "src/runtime/diagnostics/bandwidth.hpp"
@@ -63,6 +65,69 @@ std::string FormatGib(std::uint64_t bytes) {
   out << std::fixed << std::setprecision(1)
       << static_cast<double>(bytes) / static_cast<double>(1ull << 30);
   return out.str();
+}
+
+std::string_view LinkLayerName(platform::rdma::LinkLayer layer) {
+  switch (layer) {
+    case platform::rdma::LinkLayer::kInfiniBand:
+      return "infiniband";
+    case platform::rdma::LinkLayer::kEthernet:
+      return "ethernet";
+    default:
+      return "unspecified";
+  }
+}
+
+/// One line per port: state, MTU, link layer and GIDs by type.
+std::string DescribePort(const platform::rdma::PortInfo& port) {
+  int roce_v2 = 0;
+  for (const auto& gid : port.gids) {
+    roce_v2 += gid.type == platform::rdma::GidType::kRoceV2 ? 1 : 0;
+  }
+  std::string text = std::string(port.active ? "active" : "down") + ", mtu " +
+                     std::to_string(128U << std::min(port.mtu, 5U)) + ", " +
+                     std::string(LinkLayerName(port.link_layer)) + ", " +
+                     std::to_string(port.gids.size()) + " GIDs";
+  if (roce_v2 != 0) {
+    text += " (" + std::to_string(roce_v2) + " RoCE v2)";
+  }
+  return text;
+}
+
+void AddRdmaCheck(diagnostics::DiagnosticReport& report) {
+  diagnostics::DiagnosticCheck check;
+  check.name = "rdma";
+  std::string error;
+  std::vector<platform::rdma::DeviceInfo> devices;
+  if (!platform::rdma::Available(&error)) {
+    check.status = diagnostics::DiagnosticStatus::kWarn;
+    check.message = "TP=2 cannot use RDMA: " + error +
+                    " (install rdma-core, or run the Nix package, which "
+                    "carries it)";
+  } else if (!platform::rdma::ListDevices(&devices, &error)) {
+    check.status = diagnostics::DiagnosticStatus::kWarn;
+    check.message =
+        "libibverbs loads, but RDMA devices cannot be queried: " + error +
+        " (check /dev/infiniband permissions)";
+  } else {
+    check.status = diagnostics::DiagnosticStatus::kPass;
+    check.details["devices"] = std::to_string(devices.size());
+    std::size_t active = 0;
+    for (const auto& device : devices) {
+      for (const auto& port : device.ports) {
+        active += port.active ? 1 : 0;
+        check.details[device.name + ":" + std::to_string(port.number)] =
+            DescribePort(port);
+      }
+    }
+    check.message =
+        devices.empty()
+            ? "libibverbs loads; no RDMA device (only TP=2 over RDMA needs one)"
+            : "libibverbs loads; " + std::to_string(devices.size()) +
+                  " RDMA device(s), " + std::to_string(active) +
+                  " active port(s)";
+  }
+  report.AddCheck(std::move(check));
 }
 
 }  // namespace
@@ -243,7 +308,14 @@ diagnostics::DiagnosticReport CollectDiagnostics(
     report.AddCheck(std::move(check));
   }
 
-  // 5. Toolchain Check
+  // 5. RDMA Check: libibverbs and the verbs devices a TP=2 link over RDMA
+  // uses. Only that link needs them; a library that cannot load is a
+  // warning, so a TP=2 user learns why before the pair fails to connect.
+  if (section == "all" || section == "rdma" || section == "inventory") {
+    AddRdmaCheck(report);
+  }
+
+  // 6. Toolchain Check
   if (section == "all" || section == "inventory") {
     diagnostics::DiagnosticCheck check;
     check.name = "toolchain";

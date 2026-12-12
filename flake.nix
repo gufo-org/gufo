@@ -509,6 +509,9 @@
               rustToolchain
               pkgsSys.ffmpeg-headless
               pkgsSys.openssl
+              # Headers for platform_rdma_abi_test, which checks the RDMA
+              # leaf's transcribed libibverbs ABI; nothing links it.
+              pkgsSys.rdma-core
               # The NPU runtime links XRT on Linux.
               gufoPackages.${system}.xrt-amdxdna
               pkgsSys.libuuid

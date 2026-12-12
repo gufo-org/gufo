@@ -2177,6 +2177,20 @@ endfunction()
       LABELS "cpu;platform"
       ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_library_fixture>")
   endif()
+  add_executable(platform_rdma_test tests/platform/os/platform_rdma_test.cpp)
+  target_link_libraries(platform_rdma_test PRIVATE gufo_platform)
+  add_test(NAME platform_rdma_test COMMAND platform_rdma_test)
+  set_tests_properties(platform_rdma_test PROPERTIES LABELS "cpu;platform")
+  if(NOT WIN32)
+    # The leaf transcribes the libibverbs ABI; this compares it with
+    # rdma-core's header wherever the compiler finds one (the Nix test build
+    # has it) and skips elsewhere.
+    add_executable(platform_rdma_abi_test
+      tests/platform/os/platform_rdma_abi_test.cpp)
+    add_test(NAME platform_rdma_abi_test COMMAND platform_rdma_abi_test)
+    set_tests_properties(platform_rdma_abi_test PROPERTIES
+      LABELS "cpu;platform" SKIP_RETURN_CODE 77)
+  endif()
 
   add_library(npu_dispatch_fixture SHARED tests/platform/npu/npu_dispatch_fixture.cpp)
   set_target_properties(npu_dispatch_fixture PROPERTIES
