@@ -135,6 +135,9 @@ public:
   [[nodiscard]] std::uint32_t VocabSize() const noexcept;
   [[nodiscard]] std::uint32_t PrefillCapacity() const noexcept;
   [[nodiscard]] std::uint32_t PrefillThroughCapacity() const noexcept;
+  /// Rows one shared prefill pass may take in total; zero when a stage hook
+  /// replaces prompt layers, which a shared pass does not apply.
+  [[nodiscard]] std::uint32_t PrefillBatchCapacity() const noexcept;
   /// Rows the next prompt step over `remaining` tokens may take under a
   /// scheduler budget of `budget`: a wide pass when the budget allows more
   /// than a narrow one (no session decodes beside it) and the executor can
@@ -356,6 +359,35 @@ public:
   /// sessions whose persistent state was partly mutated become invalid.
   [[nodiscard]] static bool DecodeBatch(std::span<const DecodeRequest> requests,
                                         std::string* error_msg = nullptr);
+  /// One session's share of a shared prefill pass.
+  struct PrefillShare {
+    Session* session{nullptr};
+    /// Prompt tokens from this session's frontier. A share takes what fits
+    /// the pass width; the rest waits for the next pass.
+    std::span<const std::int32_t> pending{};
+    /// Receives the last row's logits when non-null. The session keeps them
+    /// either way, as a serial pass leaves them for the following decode.
+    float* logits{nullptr};
+    /// Rows this share took (written by PrefillBatch).
+    std::size_t consumed{0};
+  };
+  /// Whether this session's next prompt pass can join a shared pass: a valid
+  /// context, no DFlash2 drafter and no layer hook. An MTP session's draft
+  /// block catches up before the pass.
+  [[nodiscard]] bool BatchPrefillEligible() const noexcept;
+  /// Rows one share may take from `remaining`, ending on a selection block so
+  /// the following pass starts one.
+  [[nodiscard]] std::size_t BatchPrefillRows(std::size_t remaining,
+                                             std::size_t capacity) const;
+  /// Runs one eager prefill pass over several sessions' rows, then advances
+  /// each frontier by the rows it took. This is the scheduler's entry point
+  /// for prefilling requests together; every share must be eligible and the
+  /// rows must fit one pass. Nothing is fed unless every share fits, and
+  /// `started` (when given) reports whether this call began touching session
+  /// state: a caller may retry serially only when it did not.
+  [[nodiscard]] static bool PrefillBatch(std::span<PrefillShare> shares,
+                                         std::string* error_msg = nullptr,
+                                         bool* started = nullptr);
   struct AdvanceRequest {
     Session* session;
     std::int32_t token;
@@ -453,6 +485,11 @@ private:
                                  std::span<const std::uint32_t> boundaries,
                                  std::string* error_msg) const;
 
+  /// The prologue of a shared pass: request bookkeeping, the context reset a
+  /// fresh session needs, and the frontier check.
+  [[nodiscard]] bool BeginBatchPrefill(std::string* error_msg);
+  /// The epilogue of a shared pass: the rows joined the context.
+  void EndBatchPrefill(std::span<const std::int32_t> rows);
   bool Feed(
       std::span<const std::int32_t> tokens, std::string* error_msg,
       bool prefill = false, std::span<const std::uint32_t> boundaries = {},

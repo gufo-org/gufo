@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/engine_internal.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
@@ -53,12 +54,6 @@ constexpr std::uint32_t kGrammarVerifyRows = 8;
 // A prompt ending this close past a chunk finishes in that chunk: a separate
 // tail pass costs about as much as this many more chunk rows.
 constexpr std::uint32_t kPrefillTailTokens = 128;
-
-void AssignError(std::string* error_msg, std::string_view message) {
-  if (error_msg != nullptr) {
-    *error_msg = message;
-  }
-}
 
 constexpr std::array<char, 8> kSessionSnapshotMagic{'Q', 'F', 'N', 'S',
                                                     'E', 'S', 'S', '1'};
@@ -458,6 +453,10 @@ std::uint32_t Model::PrefillCapacity() const noexcept {
 
 std::uint32_t Model::PrefillThroughCapacity() const noexcept {
   return std::min(prefill_chunk_ + kPrefillTailTokens, options_.max_context);
+}
+
+std::uint32_t Model::PrefillBatchCapacity() const noexcept {
+  return executor_->prompt_layer_hook() ? 0 : executor_->max_batch();
 }
 
 std::size_t Model::StepThrough(std::size_t remaining,

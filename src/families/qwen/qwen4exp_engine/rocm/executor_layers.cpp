@@ -768,11 +768,15 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
   q8t_src_ = nullptr;
   half_src_ = nullptr;
   if (xn_half_) {
+    // A pass that carries several items runs this mixer once for all rows but
+    // its consumers once per item, and each item narrows its own rows from
+    // `mixed`; skipping that write is only safe when one item sees them all.
+    const bool skip_mixed = (half_only || no_f32) && prefill_batch_items_ <= 1;
     if (fused_projection) {
       if (!HcMixF16Gemm(m.up.data, reinterpret_cast<const __half*>(s_.hc_gate),
                         s_.xn_half,
                         fused_inject && !inject_done ? m.inject.f32() : nullptr,
-                        half_only || no_f32 ? nullptr : mixed,
+                        skip_mixed ? nullptr : mixed,
                         static_cast<__half*>(s_.x_half),
                         half_only ? nullptr : s_.x_q8t, inject, n_tokens,
                         c.hidden_size, c.hc_low_rank, stream_)) {

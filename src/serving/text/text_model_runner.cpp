@@ -4,6 +4,7 @@
 #include <cassert>
 #include <charconv>
 #include <chrono>
+#include <exception>
 #include <future>
 #include <iomanip>
 #include <limits>
@@ -757,6 +758,23 @@ struct TextRunnerPool::Request::Impl {
     prompt_snapshot_attempted = false;
   }
 
+  /// A shared prefill pass ran past the prompt target, which it cannot
+  /// capture in place. Move the target to the next one still ahead, as
+  /// admission does for a frontier already past it, so the stable boundary
+  /// or the complete prompt is still captured.
+  void SkipPassedPromptTarget() noexcept {
+    if (prompt_snapshot_attempted || prefill_offset <= snapshot_tokens.size())
+      return;
+    if (stable_prefix_position > prefill_offset &&
+        stable_prefix_position < prompt.size()) {
+      snapshot_tokens.assign(prompt.begin(),
+                             prompt.begin() + stable_prefix_position);
+    } else {
+      snapshot_tokens = prompt;
+    }
+    stable_prefix_position = 0;
+  }
+
   void StartPromptSnapshot(bool wait) noexcept {
     if (prompt_snapshot_attempted || prefill_offset != snapshot_tokens.size()) {
       return;
@@ -1198,6 +1216,74 @@ void TextRunnerPool::Request::PrepareBatchExecution() {
   }
   impl_->runner->PrepareBatchExecution(
       dynamic_cast<TextRunnerState&>(impl_->lease->state()));
+}
+
+std::size_t TextRunnerPool::Request::BatchPrefillChunk(
+    std::size_t max_input_tokens) const {
+  if (!*this)
+    return 0;
+  const auto& impl = *impl_;
+  const auto* batch = dynamic_cast<const TextPrefillBatch*>(impl.runner.get());
+  if (batch == nullptr || batch->BatchPrefillRows() == 0 || impl.decode_ready ||
+      impl.stopped || impl.pending_selection.has_value() ||
+      max_input_tokens == 0)
+    return 0;
+  const auto remaining = impl.prompt.size() - impl.prefill_offset;
+  if (remaining == 0)
+    return 0;
+  max_input_tokens = std::min(max_input_tokens, remaining);
+  // The same alignment and indivisible-input clamps Prefill applies.
+  if (const auto end = impl.prefill_offset + max_input_tokens;
+      end < impl.prompt.size() && end % impl.alignment != 0) {
+    const auto over = end % impl.alignment;
+    max_input_tokens =
+        max_input_tokens > over
+            ? max_input_tokens - over
+            : std::min(max_input_tokens + impl.alignment - over, remaining);
+  }
+  if (const auto end = impl.prefill_offset + max_input_tokens;
+      impl.context && end < impl.prompt.size()) {
+    auto stop = impl.Aligned(end);
+    if (stop <= impl.prefill_offset)
+      stop = impl.NextStop(impl.prefill_offset + 1);
+    max_input_tokens = stop - impl.prefill_offset;
+  }
+  if (max_input_tokens == 0)
+    return 0;
+  auto end = impl.prefill_offset + max_input_tokens;
+  const std::size_t min_rows = batch->BatchPrefillMinRows();
+  // The prompt's own snapshot targets end a shared chunk, as they end a
+  // serial chunk on a runner that cannot capture in place: PrefillBatch
+  // captures the target after the pass. Running past the stable boundary
+  // would leave only the complete prompt, and a client that rewrites the
+  // assistant turn, as one dropping reasoning does, reuses only that
+  // boundary on its next turn. The tail costs one more pass. A tail under
+  // the runner's minimum would take a narrower route than the one pass a
+  // serial prefill captures in, so such a request keeps its own pass.
+  std::size_t target = 0;
+  for (const auto candidate :
+       {impl.prompt_snapshot_attempted ? 0 : impl.snapshot_tokens.size(),
+        impl.stable_prefix_position})
+    if (candidate > impl.prefill_offset && candidate < end &&
+        (target == 0 || candidate < target))
+      target = candidate;
+  if (target != 0) {
+    if (impl.prompt.size() - target < min_rows)
+      return 0;
+    end = target;
+  }
+  // An intermediate checkpoint would have to be captured in place, which a
+  // shared pass does not do: such a request runs its own chunk. So does one
+  // whose chunk ends on a checkpoint, which Prefill captures after its pass
+  // and the shared pass would skip.
+  if (!impl.checkpoints.empty() && impl.checkpoints.front() <= end)
+    return 0;
+  // Below the runner's own minimum, a shared pass would route the chunk like
+  // a pass of the whole group instead of like a pass of this chunk alone:
+  // the request keeps its own pass and its serial rows.
+  if (end - impl.prefill_offset < min_rows)
+    return 0;
+  return end - impl.prefill_offset;
 }
 
 TextPrefillStep TextRunnerPool::Request::Prefill(std::size_t max_input_tokens,
@@ -2008,6 +2094,135 @@ std::vector<TextDecodeStep> TextRunnerPool::DecodeBatch(
     }
     request.stopped = step.stop;
     request.state_reusable = true;
+  }
+  return steps;
+}
+
+std::size_t TextRunnerPool::BatchPrefillRows() const {
+  const auto* batch =
+      dynamic_cast<const TextPrefillBatch*>(impl_->validated.runner.get());
+  return batch != nullptr ? batch->BatchPrefillRows() : 0;
+}
+
+std::size_t TextRunnerPool::BatchPrefillMinRows() const {
+  const auto* batch =
+      dynamic_cast<const TextPrefillBatch*>(impl_->validated.runner.get());
+  return batch != nullptr ? batch->BatchPrefillMinRows() : 0;
+}
+
+std::vector<TextPrefillStep> TextRunnerPool::PrefillBatch(
+    std::span<Request*> requests, std::size_t max_input_tokens) {
+  const auto* batch =
+      dynamic_cast<const TextPrefillBatch*>(impl_->validated.runner.get());
+  if (batch == nullptr)
+    throw std::logic_error("runner does not batch prefill");
+  if (requests.size() < 2 || requests.size() > 8)
+    throw std::invalid_argument("invalid batched text prefill size");
+  std::vector<std::size_t> chunks(requests.size());
+  for (std::size_t index = 0; index < requests.size(); ++index) {
+    auto* request = requests[index];
+    if (request == nullptr || !*request ||
+        request->impl_->runner != impl_->validated.runner)
+      throw std::logic_error("invalid request in batched text prefill");
+    const auto previous = requests.first(index);
+    if (std::find(previous.begin(), previous.end(), request) != previous.end())
+      throw std::invalid_argument(
+          "batched text prefill contains a duplicate request");
+    chunks[index] = request->BatchPrefillChunk(max_input_tokens);
+    if (chunks[index] == 0)
+      throw std::invalid_argument("request cannot join a batched text prefill");
+  }
+
+  std::vector<TextRunnerPrefill> prefills;
+  prefills.reserve(requests.size());
+  std::vector<char> reusable(requests.size());
+  for (std::size_t index = 0; index < requests.size(); ++index)
+    reusable[index] = requests[index]->impl_->state_reusable;
+  // Until the runner feeds a row, every state is where it was, and as
+  // reusable.
+  const auto restore_reusable = [&] {
+    for (std::size_t index = 0; index < requests.size(); ++index)
+      requests[index]->impl_->state_reusable = reusable[index] != 0;
+  };
+  // A shared pass is never interrupted: a request cancelled during it must
+  // not fail its peers. As in a serial step that finishes, each share runs
+  // without its cancellation check, and the caller completes a cancelled
+  // request after the pass.
+  struct Rearm {
+    std::vector<std::pair<TextRunnerState*, const CancellationCheck*>> states;
+    ~Rearm() {
+      for (const auto& [state, check] : states)
+        state->SetCancellationCheck(*check);
+    }
+  } rearm;
+  rearm.states.reserve(requests.size());
+  struct ClearPromptEnd {
+    std::vector<TextRunnerPrefill>& prefills;
+    ~ClearPromptEnd() {
+      for (auto& prefill : prefills)
+        prefill.state.get().SetPrefillPromptEnd(0);
+    }
+  } clear_prompt_end{prefills};
+  try {
+    for (std::size_t index = 0; index < requests.size(); ++index) {
+      auto& impl = *requests[index]->impl_;
+      impl.CapturePromptSnapshot();
+      impl.state_reusable = false;
+      const std::size_t remaining = impl.prompt.size() - impl.prefill_offset;
+      impl.lease->PreparePrefill(std::min(remaining, chunks[index]));
+      auto& state = dynamic_cast<TextRunnerState&>(impl.lease->state());
+      if (impl.cancelled) {
+        rearm.states.emplace_back(&state, &impl.cancelled);
+        state.SetCancellationCheck({});
+      }
+      state.SetPrefillPromptEnd(impl.prompt.size());
+      prefills.push_back({
+          .state = state,
+          .prompt = std::span<const TextRunnerToken>(impl.prompt),
+          .offset = impl.prefill_offset,
+          .limit = chunks[index],
+      });
+    }
+  } catch (...) {
+    // Preparing a share fed nothing. The caller retries the requests one at
+    // a time, so only a request whose own preparation fails fails.
+    restore_reusable();
+    std::throw_with_nested(
+        std::invalid_argument("shared prefill preparation failed"));
+  }
+  std::vector<TextPrefillStep> steps;
+  try {
+    steps = batch->PrefillBatch(prefills);
+  } catch (const std::invalid_argument&) {
+    restore_reusable();
+    throw;
+  }
+  if (steps.size() != requests.size())
+    throw std::runtime_error(
+        "text runner returned an invalid prefill batch size");
+  for (std::size_t index = 0; index < requests.size(); ++index) {
+    auto& impl = *requests[index]->impl_;
+    auto& step = steps[index];
+    if (step.interrupted)
+      throw std::runtime_error("shared prefill cannot be interrupted");
+    if (step.consumed_tokens == 0 || step.consumed_tokens > chunks[index])
+      throw std::runtime_error(
+          "text runner returned an invalid prefill token count");
+    impl.prefill_offset += step.consumed_tokens;
+    if (impl.LegalStop(impl.prefill_offset, false) != impl.prefill_offset)
+      throw std::runtime_error(
+          "text runner stopped prefill inside an indivisible input");
+    const bool reached_frontier = impl.prefill_offset == impl.prompt.size();
+    if (step.decode_ready != reached_frontier)
+      throw std::runtime_error(
+          "text runner returned an inconsistent prefill boundary");
+    impl.decode_ready = reached_frontier;
+    impl.state_reusable = true;
+    impl.snapshot_metrics.snapshot_ms += step.checkpoint_ms;
+    impl.SkipPassedPromptTarget();
+    // As after a serial chunk: one that ends on the target captures it.
+    if (!reached_frontier && impl.prefill_offset == impl.snapshot_tokens.size())
+      impl.CapturePromptSnapshot(false);
   }
   return steps;
 }

@@ -38,6 +38,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   drivers.cpp
   engine.cpp
   engine_lora.cpp
+  prefill_batch.cpp
   rocm/batch.cpp
   rocm/blaslt.cpp
   rocm/device_model.cpp

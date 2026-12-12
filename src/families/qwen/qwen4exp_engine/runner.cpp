@@ -19,6 +19,7 @@
 #include "gufo/ext/component_cache_resources.hpp"
 #include "gufo/ext/experimental/admission_query.hpp"
 #include "gufo/ext/experimental/device_lora.hpp"
+#include "gufo/ext/experimental/text_prefill.hpp"
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host.hpp"
 #include "gufo/ext/host_budget.hpp"
@@ -281,6 +282,7 @@ constexpr std::size_t kMaxPrefillLayerGroups = 8;
 constexpr std::size_t kMaxBatchWidth = 8;
 
 class Qwen4expTextRunner final : public HipTextModelRunner,
+                                 public ext::experimental::TextPrefillBatch,
                                  public TextLoraCapability {
 public:
   sampling::JsonConstraint::ToolFormat ToolFormat() const override {
@@ -783,6 +785,57 @@ public:
     }
   }
 
+  [[nodiscard]] std::size_t BatchPrefillRows() const override {
+    return SharedPrefill() ? model_->PrefillBatchCapacity() : 0;
+  }
+
+  [[nodiscard]] std::size_t BatchPrefillMinRows() const override {
+    return rocm::kMinSharedPrefillRows;
+  }
+
+  [[nodiscard]] std::vector<TextPrefillStep> PrefillBatch(
+      std::span<const ext::experimental::TextRunnerPrefill> prefills)
+      const override {
+    if (prefills.size() < 2)
+      throw std::invalid_argument("shared prefill needs at least two requests");
+    std::vector<std::vector<std::int32_t>> rows(prefills.size());
+    std::vector<Qwen4expSession::PrefillShare> shares;
+    shares.reserve(prefills.size());
+    for (std::size_t i = 0; i < prefills.size(); ++i) {
+      auto& qfn = RequireQwen4expState(prefills[i].state.get());
+      const auto limit = std::min(
+          prefills[i].limit, prefills[i].prompt.size() - prefills[i].offset);
+      if (prefills[i].offset != qfn.position() ||
+          prefills[i].offset >= prefills[i].prompt.size() || limit == 0) {
+        throw std::logic_error(Named(
+            *model_, "a batched prefill offset does not match its state"));
+      }
+      rows[i] = Qwen4expEngineTokens(
+          prefills[i].prompt.subspan(prefills[i].offset, limit));
+      shares.push_back({.session = &qfn.session(), .pending = rows[i]});
+    }
+    std::string error;
+    bool started = false;
+    if (!Qwen4expSession::PrefillBatch(shares, &error, &started)) {
+      const auto message = Named(*model_, "prefill failed: ") + error;
+      // A pass that never began (too wide for the mapped scratch, say) leaves
+      // every session where it was, so the caller may retry the front
+      // request alone; one that began may have mutated them.
+      if (started)
+        throw std::runtime_error(message);
+      throw std::invalid_argument(message);
+    }
+    std::vector<TextPrefillStep> steps(prefills.size());
+    for (std::size_t i = 0; i < prefills.size(); ++i) {
+      auto& qfn = RequireQwen4expState(prefills[i].state.get());
+      const auto next = prefills[i].offset + shares[i].consumed;
+      qfn.set_position(next);
+      steps[i].consumed_tokens = shares[i].consumed;
+      steps[i].decode_ready = next == prefills[i].prompt.size();
+    }
+    return steps;
+  }
+
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
       std::span<const TextRunnerDecode> decodes) const override {
     if (decodes.size() < 2 || !speculative_) {
@@ -909,6 +962,15 @@ private:
         count < remaining && count > over)
       count -= over;
     return count;
+  }
+
+  /// DFlash2 sessions and prompt-layer stage hooks never join a shared
+  /// prefill pass (Session::BatchPrefillEligible), so such a runner does not
+  /// offer one: the scheduler would hold each lone prompt for arrivals it
+  /// cannot share.
+  [[nodiscard]] bool SharedPrefill() const noexcept {
+    return (use_mtp_ || !model_->HasDflash2()) &&
+           model_->PrefillBatchCapacity() != 0;
   }
 
   mutable models::qwen::vision::ImageCache image_cache_;

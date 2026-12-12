@@ -17,6 +17,7 @@
 #include <string_view>
 #include <vector>
 
+#include "gufo/ext/experimental/text_prefill.hpp"
 #include "gufo/ext/text.hpp"
 #include "src/ext/host_budget.hpp"
 #include "src/runtime/mem/account.hpp"
@@ -60,6 +61,8 @@ using ext::TextRunnerRamCacheOptions;
 using ext::TextRunnerResourceClaim;
 using ext::TextRunnerState;
 using ext::TextRunnerToken;
+using ext::experimental::TextPrefillBatch;
+using ext::experimental::TextRunnerPrefill;
 
 /// Bounded pool of opaque runner states with exact-prefix continuation reuse.
 class TextRunnerPool {
@@ -132,6 +135,14 @@ public:
     [[nodiscard]] TextPrefillStep Prefill(std::size_t max_input_tokens,
                                           std::size_t layer_groups = 1,
                                           const PrefillYield& yield = {});
+    /// The chunk a shared prefill pass would feed this request, or 0 when it
+    /// cannot join one: prefill finished, a pending decode token, a
+    /// checkpoint inside the chunk or at its end, or a runner without
+    /// batched prefill. A shared pass cannot capture those in place or yield
+    /// between layer groups. A prompt-snapshot target inside the chunk does
+    /// not stop it; the shared pass skips that capture.
+    [[nodiscard]] std::size_t BatchPrefillChunk(
+        std::size_t max_input_tokens) const;
     [[nodiscard]] TextDecodeSelection SelectNext();
     void Advance();
     [[nodiscard]] TextDecodeStep DecodeStep(std::size_t max_tokens);
@@ -208,6 +219,17 @@ public:
   [[nodiscard]] std::vector<TextDecodeStep> DecodeBatch(
       std::span<Request*> requests, std::span<const std::size_t> max_tokens,
       const TextExecutionPlan& plan);
+  /// Prefills several requests in one shared pass and returns one step per
+  /// request, in order. Every request must have a nonzero
+  /// `BatchPrefillChunk` under the same budget and none may repeat. The pass
+  /// runs unsplit: it cannot yield between layer groups.
+  [[nodiscard]] std::vector<TextPrefillStep> PrefillBatch(
+      std::span<Request*> requests, std::size_t max_input_tokens);
+  /// Rows one shared prefill pass may take in total, 0 when the runner does
+  /// not implement experimental::TextPrefillBatch or cannot share a pass.
+  [[nodiscard]] std::size_t BatchPrefillRows() const;
+  /// Narrowest share a shared pass may take, 0 when any width fits.
+  [[nodiscard]] std::size_t BatchPrefillMinRows() const;
   std::vector<std::exception_ptr> AdvanceBatch(std::span<Request*> requests,
                                                const TextExecutionPlan& plan);
   /// State a request reserved ahead of its session (ReserveState).

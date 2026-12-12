@@ -87,6 +87,7 @@ using gufo::server::TextRunnerAdvance;
 using gufo::server::TextRunnerCapabilities;
 using gufo::server::TextRunnerDescriptor;
 using gufo::server::TextRunnerPool;
+using gufo::server::TextRunnerPrefill;
 using gufo::server::TextRunnerResourceClaim;
 using gufo::server::TextRunnerState;
 using gufo::server::TextRunnerToken;
@@ -136,6 +137,7 @@ void TestPublicationWaitUsesRecentSubstantialPrefill() {
 
 enum class EventKind : std::uint8_t {
   kPrefill,
+  kPrefillBatch,
   kAdvance,
   kYield,
   kResume,
@@ -257,6 +259,16 @@ struct FakeControl {
   bool multi_token_decode{false};
   bool constrained_multi_token_decode{false};
   bool batched_multi_token_decode{false};
+  bool batched_prefill{false};
+  std::size_t batch_prefill_rows{16};
+  // Shares under this many rows keep their own pass, as a runner whose fused
+  // routes differ from a serial pass of that width asks.
+  std::size_t batched_prefill_min_rows{0};
+  // Shared passes to refuse before the first one runs, as an engine that
+  // cannot map its wide scratch does.
+  std::atomic<int> refuse_batched_prefill{0};
+  // Runs inside every shared pass, before its rows.
+  std::function<void()> during_prefill_batch;
   std::size_t actual_batch_width{4};
   bool prefix_reuse{true};
   bool preview_first_token{false};
@@ -415,9 +427,14 @@ public:
       throw std::runtime_error("state memory exhausted");
   }
 
+  void SetCancellationCheck(const CancellationCheck& check) override {
+    cancellation = check;
+  }
+
   gufo::cache::testing::FakeAdapter& adapter;
   gufo::cache::Slot& slot;
   std::shared_ptr<gufo::mem::StateAccount> account;
+  CancellationCheck cancellation;
   // Executor selection survives lease facade destruction.
   const int* installed_delta{};
   int AdapterDelta() const { return installed_delta ? *installed_delta : 0; }
@@ -439,7 +456,8 @@ const FakeState& RequireFakeState(const TextRunnerState& state) {
   return *fake;
 }
 
-class FakeRunner : public TextModelRunner {
+class FakeRunner : public TextModelRunner,
+                   public gufo::ext::experimental::TextPrefillBatch {
 public:
   explicit FakeRunner(std::shared_ptr<FakeControl> control)
       : control_(std::move(control)) {}
@@ -661,6 +679,69 @@ public:
         .consumed_tokens = consumed,
         .decode_ready = ready,
     };
+  }
+
+  [[nodiscard]] std::size_t BatchPrefillRows() const override {
+    return control_->batched_prefill ? control_->batch_prefill_rows : 0;
+  }
+
+  [[nodiscard]] std::size_t BatchPrefillMinRows() const override {
+    return control_->batched_prefill_min_rows;
+  }
+
+  [[nodiscard]] std::vector<TextPrefillStep> PrefillBatch(
+      std::span<const TextRunnerPrefill> prefills) const override {
+    if (!control_->batched_prefill || prefills.size() < 2)
+      throw std::invalid_argument("the fake does not share this pass");
+    if (control_->refuse_batched_prefill > 0) {
+      --control_->refuse_batched_prefill;
+      throw std::invalid_argument("injected shared prefill refusal");
+    }
+    control_->Log({.kind = EventKind::kPrefillBatch,
+                   .label = 0,
+                   .index = 0,
+                   .count = prefills.size()});
+    // Inside the pass, as a model checks each session's cancellation while
+    // it runs that session's rows.
+    if (control_->during_prefill_batch)
+      control_->during_prefill_batch();
+    for (const auto& prefill : prefills) {
+      const auto& fake = RequireFakeState(prefill.state.get());
+      if (fake.cancellation && fake.cancellation())
+        throw std::runtime_error("generation cancelled");
+    }
+    std::vector<TextPrefillStep> steps(prefills.size());
+    for (std::size_t i = 0; i < prefills.size(); ++i) {
+      auto& fake = RequireFakeState(prefills[i].state.get());
+      const auto prompt = prefills[i].prompt;
+      const auto offset = prefills[i].offset;
+      if (offset != fake.position || prompt.empty())
+        throw std::logic_error("invalid scheduler fake prefill");
+      fake.label = prompt.front();
+      const std::size_t consumed =
+          std::min({prefills[i].limit, prompt.size() - offset,
+                    control_->prefill_capacity});
+      {
+        const std::lock_guard<std::mutex> lock(control_->mutex);
+        control_->slot_labels[&fake.slot] = fake.label;
+        control_->events.push_back({
+            .kind = EventKind::kPrefill,
+            .label = fake.label,
+            .index = fake.position,
+            .count = consumed,
+        });
+      }
+      const auto rows = prompt.subspan(offset, consumed);
+      fake.adapter.Append(fake.slot, rows, rows);
+      fake.position += consumed;
+      fake.MapRows();
+      const bool ready = fake.position == prompt.size();
+      if (ready)
+        fake.frontier = fake.label * 100;
+      Remember(fake);
+      steps[i] = {.consumed_tokens = consumed, .decode_ready = ready};
+    }
+    return steps;
   }
 
   [[nodiscard]] TextDecodeSelection SelectNext(
@@ -1021,6 +1102,281 @@ void TestConcurrentSharedPrefixesPrefillOnce() {
   Expect(e.cached_prompt_tokens == 0 && e.prefill_tokens == 1000 &&
              e.shared_prefix_wait_ms == 0.0,
          "a short shared prefix is prefilled without waiting");
+}
+
+void TestQueuedPromptsShareOnePrefillPass() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->prefill_capacity = 4;
+  control->batched_prefill = true;
+  control->batch_prefill_rows = 32;
+  control->block_prefill_label = 2;
+  auto scheduler = MakeScheduler(control, 4);
+  const auto prompt = [](TextRunnerToken label) {
+    std::vector<TextRunnerToken> tokens{label};
+    for (std::size_t index = 1; index < 9; ++index)
+      tokens.push_back(2000 + label * 10 + index);
+    return tokens;
+  };
+  // The first prompt holds the worker mid-chunk; the other three queue
+  // behind it and share every later pass with it.
+  auto first = scheduler->Submit(prompt(2), 2, 0.0F);
+  control->WaitForPrefill(2);
+  auto second = scheduler->Submit(prompt(3), 2, 0.0F);
+  auto third = scheduler->Submit(prompt(4), 2, 0.0F);
+  auto fourth = scheduler->Submit(prompt(5), 2, 0.0F);
+  control->ReleasePrefill();
+  Expect(first.Wait().tokens == ExpectedTokens(2, 2),
+         "the gated prompt keeps its output");
+  for (const auto [request, label] : {std::pair{&second, TextRunnerToken{3}},
+                                      std::pair{&third, TextRunnerToken{4}},
+                                      std::pair{&fourth, TextRunnerToken{5}}}) {
+    const auto result = request->Wait();
+    Expect(result.tokens == ExpectedTokens(label, 2),
+           "a batched prompt keeps its output");
+    Expect(result.prefill_tokens == 9, "a batched prompt prefills once");
+  }
+  std::size_t batches = 0;
+  std::size_t widest = 0;
+  for (const auto& event : control->Events()) {
+    if (event.kind != EventKind::kPrefillBatch)
+      continue;
+    ++batches;
+    widest = std::max(widest, event.count);
+  }
+  Expect(batches >= 2 && widest == 4,
+         "the queued prompts share their prefill passes");
+}
+
+// A runner whose fused routes differ from a serial pass below one vector
+// batch keeps such a request out of every shared pass, so its rows always
+// come from the serial route.
+void TestNarrowShareKeepsItsOwnPass() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->prefill_capacity = 4;
+  control->batched_prefill = true;
+  control->batch_prefill_rows = 32;
+  control->batched_prefill_min_rows = 9;
+  control->block_prefill_label = 2;
+  auto scheduler = MakeScheduler(control, 4);
+  const auto prompt = [](TextRunnerToken label, std::size_t tokens) {
+    std::vector<TextRunnerToken> out{label};
+    for (std::size_t index = 1; index < tokens; ++index)
+      out.push_back(2000 + label * 10 + index);
+    return out;
+  };
+  auto wide = scheduler->Submit(prompt(2, 9), 2, 0.0F);
+  control->WaitForPrefill(2);
+  auto narrow = scheduler->Submit(prompt(3, 8), 2, 0.0F);
+  control->ReleasePrefill();
+  Expect(wide.Wait().tokens == ExpectedTokens(2, 2),
+         "the wide prompt keeps its output");
+  const auto narrow_result = narrow.Wait();
+  Expect(narrow_result.tokens == ExpectedTokens(3, 2),
+         "the narrow prompt keeps its output");
+  Expect(narrow_result.prefill_tokens == 8,
+         "the narrow prompt prefills once, on its own");
+  std::size_t batches = 0;
+  for (const auto& event : control->Events())
+    if (event.kind == EventKind::kPrefillBatch)
+      ++batches;
+  Expect(batches == 0, "a share under the runner's minimum keeps its own pass");
+}
+
+// A shared pass the engine refuses before feeding anything leaves every
+// session where it was, so the scheduler retries the front request alone and
+// the rest keep their places.
+void TestRefusedSharedPrefillFallsBackToSerial() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->prefill_capacity = 4;
+  control->batched_prefill = true;
+  control->batch_prefill_rows = 32;
+  control->refuse_batched_prefill = 1;
+  control->block_prefill_label = 2;
+  auto scheduler = MakeScheduler(control, 4);
+  const auto prompt = [](TextRunnerToken label) {
+    std::vector<TextRunnerToken> tokens{label};
+    for (std::size_t index = 1; index < 9; ++index)
+      tokens.push_back(2000 + label * 10 + index);
+    return tokens;
+  };
+  auto first = scheduler->Submit(prompt(2), 2, 0.0F);
+  control->WaitForPrefill(2);
+  auto second = scheduler->Submit(prompt(3), 2, 0.0F);
+  auto third = scheduler->Submit(prompt(4), 2, 0.0F);
+  auto fourth = scheduler->Submit(prompt(5), 2, 0.0F);
+  control->ReleasePrefill();
+  Expect(first.Wait().tokens == ExpectedTokens(2, 2),
+         "the gated prompt keeps its output across a refused shared pass");
+  for (const auto [request, label] : {std::pair{&second, TextRunnerToken{3}},
+                                      std::pair{&third, TextRunnerToken{4}},
+                                      std::pair{&fourth, TextRunnerToken{5}}}) {
+    const auto result = request->Wait();
+    Expect(result.tokens == ExpectedTokens(label, 2),
+           "a prompt behind a refused shared pass keeps its output");
+    Expect(result.prefill_tokens == 9,
+           "a prompt behind a refused shared pass prefills once");
+    Expect(result.prefill_fallback_reason == "shared_prefill_unavailable",
+           "a refused shared pass records why it degraded");
+  }
+  Expect(control->refuse_batched_prefill == 0,
+         "the refused pass was attempted once");
+}
+
+// A request cancelled while a shared pass runs its rows must not fail the
+// peers in that pass: the pass finishes, as a serial step that retains its
+// frontier does, and the cancelled request completes after it.
+void TestCancelledShareDoesNotFailItsPeers() {
+  auto control = std::make_shared<FakeControl>();
+  control->max_context = 4096;
+  control->batched_prefill = true;
+  control->batch_prefill_rows = 32;
+  control->block_prefill_label = 2;
+  std::atomic<bool> cancel{false};
+  // The gated prompt is still prefilling when the others join it, so no
+  // decoder holds the shared pass back.
+  control->prefill_capacity = 4;
+  control->during_prefill_batch = [&] { cancel = true; };
+  auto scheduler = MakeScheduler(control, 4);
+  const auto prompt = [](TextRunnerToken label) {
+    std::vector<TextRunnerToken> tokens{label};
+    for (std::size_t index = 1; index < 9; ++index)
+      tokens.push_back(2000 + label * 10 + index);
+    return tokens;
+  };
+  auto first = scheduler->Submit(prompt(2), 2, 0.0F);
+  control->WaitForPrefill(2);
+  auto second = scheduler->Submit(prompt(3), 2, 0.0F);
+  auto cancelled =
+      scheduler->Submit(prompt(4), 2, 0.0F, [&] { return cancel.load(); });
+  auto fourth = scheduler->Submit(prompt(5), 2, 0.0F);
+  control->ReleasePrefill();
+  Expect(first.Wait().tokens == ExpectedTokens(2, 2),
+         "the gated prompt keeps its output");
+  for (const auto [request, label] : {std::pair{&second, TextRunnerToken{3}},
+                                      std::pair{&fourth, TextRunnerToken{5}}}) {
+    const auto result = request->Wait();
+    Expect(!result.cancelled && result.tokens == ExpectedTokens(label, 2),
+           "a peer of a cancelled share keeps its output");
+  }
+  Expect(cancelled.Wait().cancelled,
+         "the share cancelled during the pass completes as cancelled");
+  Expect(cancel.load(), "the shared pass ran");
+}
+
+// A shared pass runs past the prompt's stable boundary, which it cannot
+// capture in place. The complete prompt is still captured: an unchanged
+// retry of a batched prompt reuses as much as after a serial prefill.
+void TestSharedPrefillKeepsCompletePromptSnapshot() {
+  std::vector<std::size_t> retry_cached;
+  std::vector<std::size_t> batches;
+  for (const bool batched : {false, true}) {
+    auto control = std::make_shared<FakeControl>();
+    control->max_context = 4096;
+    control->batched_prefill = batched;
+    control->batch_prefill_rows = 32;
+    control->prefill_capacity = 4;
+    control->snapshots = true;
+    control->block_prefill_label = 2;
+    auto scheduler = MakeScheduler(control, 4);
+    const auto prompt = [](TextRunnerToken label) {
+      std::vector<TextRunnerToken> tokens{label};
+      for (std::size_t index = 1; index < 9; ++index)
+        tokens.push_back(2000 + label * 10 + index);
+      return tokens;
+    };
+    TextGenerationScheduler::RequestMetadata metadata;
+    metadata.cache_prefix_tokens = 5;
+    auto first = scheduler->Submit(prompt(2), 2, 0.0F, {}, false, metadata);
+    control->WaitForPrefill(2);
+    std::vector<TextGenerationScheduler::Request> queued;
+    for (const TextRunnerToken label : {3, 4, 5})
+      queued.push_back(
+          scheduler->Submit(prompt(label), 2, 0.0F, {}, false, metadata));
+    control->ReleasePrefill();
+    (void)first.Wait();
+    for (auto& request : queued)
+      (void)request.Wait();
+    std::size_t shared = 0;
+    for (const auto& event : control->Events())
+      shared += event.kind == EventKind::kPrefillBatch;
+    batches.push_back(shared);
+    const auto retry =
+        scheduler->Submit(prompt(4), 2, 0.0F, {}, false, metadata).Wait();
+    Expect(retry.tokens == ExpectedTokens(4, 2), "the retry keeps its output");
+    retry_cached.push_back(retry.cached_prompt_tokens);
+  }
+  Expect(batches[0] == 0 && batches[1] != 0,
+         "only the batched run shares a prefill pass");
+  Expect(retry_cached[0] > 5 && retry_cached[1] == retry_cached[0],
+         "an unchanged retry of a batched prompt reuses the complete prompt");
+}
+
+// A shared pass ends at the prompt's stable boundary and captures it, as a
+// serial prefill does. A next turn that rewrites everything after the
+// boundary, as a client dropping reasoning sends, reuses it either way. A
+// tail under the runner's minimum width keeps its request out of the shared
+// pass, since the serial pass captures the boundary in place.
+void TestSharedPrefillCapturesStableBoundary() {
+  struct Case {
+    std::size_t min_rows;
+    std::size_t prompt_tokens;
+    std::size_t boundary;
+    bool shared;
+  };
+  for (const auto& test :
+       {Case{0, 9, 5, true}, Case{9, 20, 10, true}, Case{9, 20, 15, false}}) {
+    std::vector<std::size_t> next_cached;
+    std::vector<std::size_t> batches;
+    for (const bool batched : {false, true}) {
+      auto control = std::make_shared<FakeControl>();
+      control->max_context = 4096;
+      control->batched_prefill = batched;
+      control->batched_prefill_min_rows = test.min_rows;
+      control->batch_prefill_rows = 64;
+      control->prefill_capacity = 4;
+      control->snapshots = true;
+      control->block_prefill_label = 2;
+      auto scheduler = MakeScheduler(control, 4);
+      const auto prompt = [&](TextRunnerToken label) {
+        std::vector<TextRunnerToken> tokens{label};
+        for (std::size_t index = 1; index < test.prompt_tokens; ++index)
+          tokens.push_back(2000 + label * 100 + index);
+        return tokens;
+      };
+      TextGenerationScheduler::RequestMetadata metadata;
+      metadata.cache_prefix_tokens = test.boundary;
+      auto first = scheduler->Submit(prompt(2), 2, 0.0F, {}, false, metadata);
+      control->WaitForPrefill(2);
+      std::vector<TextGenerationScheduler::Request> queued;
+      for (const TextRunnerToken label : {3, 4, 5})
+        queued.push_back(
+            scheduler->Submit(prompt(label), 2, 0.0F, {}, false, metadata));
+      control->ReleasePrefill();
+      (void)first.Wait();
+      for (auto& request : queued)
+        (void)request.Wait();
+      std::size_t shared = 0;
+      for (const auto& event : control->Events())
+        shared += event.kind == EventKind::kPrefillBatch;
+      batches.push_back(shared);
+      auto next = prompt(4);
+      next.resize(test.boundary);
+      for (const TextRunnerToken token : {7001, 7002, 7003, 7004})
+        next.push_back(token);
+      const auto result =
+          scheduler->Submit(next, 2, 0.0F, {}, false, metadata).Wait();
+      Expect(result.tokens == ExpectedTokens(4, 2),
+             "the rewritten turn keeps its output");
+      next_cached.push_back(result.cached_prompt_tokens);
+    }
+    Expect(batches[0] == 0 && (batches[1] != 0) == test.shared,
+           "a shared pass forms unless the boundary leaves a narrow tail");
+    Expect(next_cached[0] == test.boundary && next_cached[1] == next_cached[0],
+           "a rewritten turn after a shared pass reuses the stable boundary");
+  }
 }
 
 // The leader is cancelled while the worker is still inside its first prefill
@@ -5901,6 +6257,12 @@ int main() {
   TestFirstTokenPrecedesSnapshotAndPreservesBudget();
   TestIdlePrefillUsesBulkWorkUnit();
   TestConcurrentSharedPrefixesPrefillOnce();
+  TestQueuedPromptsShareOnePrefillPass();
+  TestNarrowShareKeepsItsOwnPass();
+  TestRefusedSharedPrefillFallsBackToSerial();
+  TestCancelledShareDoesNotFailItsPeers();
+  TestSharedPrefillKeepsCompletePromptSnapshot();
+  TestSharedPrefillCapturesStableBoundary();
   TestLeaderCancelledBeforeFollowerIsAdmitted();
   TestParkedFollowerSurvivesLeaderCancellation();
   TestSharedPrefixWaitRequiresPrefixReuse();

@@ -56,6 +56,11 @@ struct DefaultStagesImpl {
 
 namespace gufo::models::qwen4exp::rocm {
 
+/// The narrowest share a shared prefill pass may take. Below this width the
+/// pass's fused routes are not the ones a serial pass of the same size takes,
+/// so such a share prefills on its own; one vector batch of rows is 8.
+inline constexpr std::uint32_t kMinSharedPrefillRows = 9;
+
 class Session;
 class SnapshotAllocator;
 struct ArgmaxCandidate;
@@ -564,6 +569,30 @@ public:
   /// Logit rows remain in batch order until SelectBatchLogits is called.
   [[nodiscard]] bool ForwardBatch(std::span<const BatchItem> items,
                                   std::string* error_msg) const;
+  /// One request of a batched prefill pass: its tokens and the logits row
+  /// its caller wants for the last token.
+  struct PrefillItem {
+    Session* session;
+    std::span<const std::int32_t> tokens;
+    float* logits;
+  };
+  /// Backs and materializes the K/V and recurrent state every item of a
+  /// shared prefill pass will write, without feeding a row. A false return
+  /// leaves every session where it was and names the item that does not fit,
+  /// so the caller can retry the same items one at a time.
+  /// ForwardPrefillBatch repeats these calls; they are idempotent.
+  [[nodiscard]] bool ReservePrefillBatch(std::span<const PrefillItem> items,
+                                         std::string* error_msg) const;
+  /// Runs one eager autoregressive prefill pass over several sessions at
+  /// once. Shared projections read their weights once for every row, while
+  /// attention, recurrent state, PLE and KV stay per session, each on its
+  /// own row range. Items take at most `pass_rows()` tokens each, their sum
+  /// at most `max_batch()`, and none may carry checkpoints or a layer hook.
+  /// An MTP session joins once its draft block consumed the preceding
+  /// frontier; its draft rows for this pass are run here, after the trunk
+  /// pass, over its own row range.
+  [[nodiscard]] bool ForwardPrefillBatch(std::span<const PrefillItem> items,
+                                         std::string* error_msg) const;
   [[nodiscard]] bool SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
                                        float* logits,
                                        std::string* error_msg) const;
@@ -758,6 +787,11 @@ public:
   }
   [[nodiscard]] std::uint32_t narrow_batch() const noexcept {
     return narrow_batch_;
+  }
+  /// Stages::Hooks() has kPromptLayers, which a shared prefill pass does
+  /// not apply.
+  [[nodiscard]] bool prompt_layer_hook() const noexcept {
+    return prompt_layer_hook_;
   }
   /// Rows one pass may take now: the mapped wide set's, otherwise
   /// narrow_batch.
@@ -1329,6 +1363,11 @@ private:
   mutable std::uint32_t scratch_rows_{1};
   /// Set while a pass wider than narrow_batch_ is in flight.
   mutable bool wide_pass_running_{false};
+  /// Items in the running batched prefill pass. A consumer inside the pass
+  /// sees one item's rows, not the pass's, so a producer that would skip the
+  /// F32 `mixed` rows (the fused mixer's half_only/no_f32 routes) must write
+  /// them when more than one item shares the pass.
+  mutable std::uint32_t prefill_batch_items_{0};
   [[nodiscard]] Scratch RowScratch(const Scratch& base,
                                    std::uint32_t offset) const;
   /// The same view for rows whose GDN and attention activations have the

@@ -31,18 +31,25 @@
 #include "src/runtime/sched/policy.hpp"
 #include "src/serving/text/decode_round.hpp"
 #include "src/serving/text/generation_metrics.hpp"
+#include "src/serving/text/generation_trace.hpp"
 #include "src/serving/text/scheduled_text_request.hpp"
+#include "src/serving/text/shared_prefill.hpp"
+#include "src/serving/text/stop_sequences.hpp"
 
 namespace gufo::server {
 namespace {
 
 constexpr std::size_t kDecodeProgressInterval = 50;
 using detail::kNoSession;
+using detail::kSharedPrefillGather;
 using detail::OutputBudget;
 using detail::OutputPiece;
 using detail::PromptBudget;
 using detail::ScheduledRequest;
 using detail::SessionTable;
+using detail::SharedPrefillMembers;
+using detail::SharedPrefillSink;
+using detail::StepSharedPrefill;
 
 struct PendingClient {
   std::string client_id;
@@ -251,140 +258,6 @@ bool CancellationRequested(const std::shared_ptr<ScheduledRequest>& request) {
 bool DeadlineExceeded(const std::shared_ptr<ScheduledRequest>& request) {
   return request->deadline.has_value() &&
          TextGenerationScheduler::Clock::now() >= *request->deadline;
-}
-
-/// The `--trace` generation record as known at submission: the effective
-/// limits and sampling, and the prompt as the model reads it. Captured on the
-/// submitting thread before the scheduler takes the prompt over.
-struct GenerationTrace {
-  json::Value record;
-  std::string prompt;
-  /// The end offset of each piece delivered to the consumer, which the
-  /// output parser read one at a time.
-  std::vector<std::size_t> piece_ends;
-};
-
-const char* InitialOutputStateName(
-    TextGenerationBackend::InitialOutputState state) {
-  using State = TextGenerationBackend::InitialOutputState;
-  switch (state) {
-    case State::kAuto:
-      return "auto";
-    case State::kReasoning:
-      return "reasoning";
-    case State::kContent:
-      return "content";
-    case State::kContentAfterReasoning:
-      return "content_after_reasoning";
-  }
-  return "auto";
-}
-
-// The shortest decimal that round-trips the float, so a configured 0.7 reads
-// 0.7 rather than its widened 0.699999988.
-double TraceFloat(float value) {
-  std::array<char, 32> buffer{};
-  const auto [end, error] =
-      std::to_chars(buffer.data(), buffer.data() + buffer.size(), value);
-  if (error != std::errc{}) {
-    return value;
-  }
-  return std::strtod(std::string(buffer.data(), end).c_str(), nullptr);
-}
-
-GenerationTrace StartGenerationTrace(
-    const ScheduledRequest& request, const TextModelRunner& runner,
-    std::optional<TextGenerationBackend::InitialOutputState> initial) {
-  GenerationTrace trace{
-      .record = Trace::Record("generation", Trace::CurrentRequest()),
-      // Special tokens decode to their spelling, so this is the rendered
-      // template for every model without a per-model hook.
-      .prompt = Trace::Text(runner.Decode(request.prompt)),
-  };
-  trace.record["generation"] = request.id;
-  trace.record["max_tokens"] = request.token_limit;
-  json::Value sampling = json::Value::object();
-  sampling["temperature"] = TraceFloat(request.sampling.temperature);
-  sampling["top_k"] = request.sampling.top_k;
-  sampling["top_p"] = TraceFloat(request.sampling.top_p);
-  sampling["min_p"] = TraceFloat(request.sampling.min_p);
-  sampling["seed"] = request.sampling.seed;
-  sampling["repeat_penalty"] = TraceFloat(request.sampling.repeat_penalty);
-  sampling["repeat_last_n"] = request.sampling.repeat_last_n;
-  sampling["frequency_penalty"] =
-      TraceFloat(request.sampling.frequency_penalty);
-  sampling["presence_penalty"] = TraceFloat(request.sampling.presence_penalty);
-  sampling["constrained"] = request.sampling.constraint != nullptr;
-  trace.record["sampling"] = std::move(sampling);
-  // What the output parser reads the generated text with.
-  trace.record["tool_dialect"] = runner.ToolDialectId();
-  const auto reasoning = runner.ReasoningDelimiters();
-  json::Value markup = json::Value::object();
-  markup["open"] = Trace::Text(reasoning.open);
-  markup["close"] = Trace::Text(reasoning.close);
-  trace.record["reasoning"] = std::move(markup);
-  if (initial)
-    trace.record["initial_output_state"] = InitialOutputStateName(*initial);
-  return trace;
-}
-
-const char* FinishName(const TextGenerationScheduler::Result& result) {
-  if (result.cancelled) {
-    return "cancelled";
-  }
-  switch (result.finish_reason) {
-    case TextGenerationBackend::FinishReason::kStop:
-      return "stop";
-    case TextGenerationBackend::FinishReason::kStopSequence:
-      return "stop_sequence";
-    case TextGenerationBackend::FinishReason::kLength:
-      return "length";
-    case TextGenerationBackend::FinishReason::kCancelled:
-      return "cancelled";
-  }
-  return "stop";
-}
-
-void WriteGenerationTrace(GenerationTrace trace,
-                          const TextGenerationScheduler::Result& result,
-                          const std::exception_ptr& failure) {
-  auto& record = trace.record;
-  if (result.component_cache)
-    record["component_cache"] = ComponentCacheJson(*result.component_cache);
-  record["prompt_tokens"] = result.prompt_tokens;
-  record["cache"] = result.cache_disk_hit ? "disk"
-                    : result.cache_hit    ? "memory"
-                                          : "miss";
-  record["cached_tokens"] = result.cached_prompt_tokens;
-  if (!result.cache_hit && !result.cache_miss_reason.empty()) {
-    record["cache_miss_reason"] = result.cache_miss_reason;
-    record["common_prefix_tokens"] = result.cache_common_prefix_tokens;
-    record["nearest_checkpoint_tokens"] = result.cache_checkpoint_tokens;
-  }
-  record["generated_tokens"] = result.tokens.size();
-  record["finish"] = FinishName(result);
-  if (!result.stop_sequence.empty()) {
-    record["stop_sequence"] = Trace::Text(result.stop_sequence);
-  }
-  if (failure != nullptr) {
-    try {
-      std::rethrow_exception(failure);
-    } catch (const std::exception& error) {
-      record["error"] = Trace::Text(error.what());
-    } catch (...) {
-      record["error"] = "unknown";
-    }
-  }
-  record["prompt"] = std::move(trace.prompt);
-  record["output"] = Trace::Text(result.text);
-  // Piece boundaries as delivered, else as generated (byte offsets into the
-  // raw output, before malformed UTF-8 is replaced).
-  json::Value pieces = json::Value::array();
-  for (const auto end :
-       trace.piece_ends.empty() ? result.piece_ends : trace.piece_ends)
-    pieces.push_back(end);
-  record["pieces"] = std::move(pieces);
-  Trace::Write(record);
 }
 
 std::size_t ResidentKiB() {
@@ -1567,6 +1440,21 @@ struct TextGenerationScheduler::Impl {
     }
   }
 
+  void AccountPrefillStep(const std::shared_ptr<ScheduledRequest>& request,
+                          const TextPrefillStep& step, double step_ms) {
+    request->result.prefill_ms += step_ms;
+    request->result.prefill_tokens += step.consumed_tokens;
+    request->live_prefill_tokens.store(request->result.prefill_tokens,
+                                       std::memory_order_relaxed);
+    Metrics().prompt_tokens.Add(step.consumed_tokens);
+    prefilled_tokens += step.consumed_tokens;
+    ++request->result.prefill_chunks;
+    request->result.max_prefill_chunk_tokens = std::max(
+        request->result.max_prefill_chunk_tokens, step.consumed_tokens);
+    LogPrefillProgress(request, step.consumed_tokens, step_ms);
+    PublishPromptProgress(request);
+  }
+
   void StepPrefill(const std::shared_ptr<ScheduledRequest>& request,
                    const sched::PrefillWork& work,
                    const PrefillYield& yield = {}) {
@@ -1602,22 +1490,12 @@ struct TextGenerationScheduler::Impl {
           std::chrono::duration<double, std::milli>(Clock::now() - start)
               .count() -
           (yield_ms - yield_ms_before);
-      request->result.prefill_ms += step_ms;
-      request->result.prefill_tokens += step.consumed_tokens;
+      AccountPrefillStep(request, step, step_ms);
       if (!decoder_runnable && !peer_waiting)
         publication_prefill.Observe(step.consumed_tokens, step_ms);
       // A pass costs the same beside decoders, whose rounds between its
       // groups are not counted in it.
       publication_prefill.ObserveContext(step.consumed_tokens, depth, step_ms);
-      request->live_prefill_tokens.store(request->result.prefill_tokens,
-                                         std::memory_order_relaxed);
-      Metrics().prompt_tokens.Add(step.consumed_tokens);
-      prefilled_tokens += step.consumed_tokens;
-      ++request->result.prefill_chunks;
-      request->result.max_prefill_chunk_tokens = std::max(
-          request->result.max_prefill_chunk_tokens, step.consumed_tokens);
-      LogPrefillProgress(request, step.consumed_tokens, step_ms);
-      PublishPromptProgress(request);
 
       if (decoder_runnable) {
         ++request->result.active_decode_prefill_chunks;
@@ -2587,15 +2465,9 @@ struct TextGenerationScheduler::Impl {
     }
 
     const auto& prefill = std::get<sched::PrefillWork>(work);
-    const auto chosen =
-        prefilling.begin() + static_cast<std::ptrdiff_t>(prefill.request);
-    auto request = std::move(*chosen);
-    prefilling.erase(chosen);
-    StepPrefill(request, prefill,
-                prefill.layer_groups > 1
-                    ? PrefillYield([&] { RunYieldRound(decoding, capturing); })
-                    : PrefillYield());
-    if (!IsTerminal(request)) {
+    const auto requeue = [&](std::shared_ptr<ScheduledRequest> request) {
+      if (IsTerminal(request))
+        return;
       if (request->runner_request.SnapshotPending()) {
         LeaveRunnable(*request);
         capturing.push_back(std::move(request));
@@ -2605,7 +2477,50 @@ struct TextGenerationScheduler::Impl {
       } else {
         prefilling.push_back(std::move(request));
       }
+    };
+    const std::size_t budget =
+        prefill.max_tokens.value_or(policy.options().profile.pass_tokens);
+    auto members = !Grouped && prefill.layer_groups == 1
+                       ? SharedPrefillMembers(prefilling, prefill.request,
+                                              budget, prefill.beside_decoders,
+                                              *runner_pool, publication_prefill,
+                                              policy.options().unit_tokens)
+                       : std::vector<std::shared_ptr<ScheduledRequest>>{};
+    if (members.size() >= 2) {
+      for (const auto& member : members) {
+        const auto it = std::find(prefilling.begin(), prefilling.end(), member);
+        prefilling.erase(it);
+      }
+      StepSharedPrefill(
+          members, prefill, budget, *runner_pool, incremental_prefill_supported,
+          consecutive_active_prefill_chunks,
+          {.complete_if_stopped =
+               [&](const auto& member) { return CompleteIfStopped(member); },
+           .step_alone = [&](const auto& member,
+                             const auto& unit) { StepPrefill(member, unit); },
+           .fail =
+               [&](const auto& member, std::exception_ptr failure) {
+                 CompleteFailure(member, std::move(failure));
+               },
+           .account_step =
+               [&](const auto& member, const auto& step, double step_ms) {
+                 AccountPrefillStep(member, step, step_ms);
+               }});
+      for (auto& member : members)
+        requeue(std::move(member));
+      if (prefill.beside_decoders)
+        MarkAllDecodersDue(decoding);
+      return;
     }
+    const auto chosen =
+        prefilling.begin() + static_cast<std::ptrdiff_t>(prefill.request);
+    auto request = std::move(*chosen);
+    prefilling.erase(chosen);
+    StepPrefill(request, prefill,
+                prefill.layer_groups > 1
+                    ? PrefillYield([&] { RunYieldRound(decoding, capturing); })
+                    : PrefillYield());
+    requeue(std::move(request));
     if (prefill.beside_decoders)
       MarkAllDecodersDue(decoding);
   }
@@ -2631,6 +2546,32 @@ struct TextGenerationScheduler::Impl {
       if (shared_state)
         ExtendDecodeState(decoding, paused);
       Admit(prefilling, decoding, capturing, waiting, stop_token);
+      // One prompt alone with free sessions and nothing to decode waits a
+      // moment for simultaneous arrivals: a shared prefill pass reads the
+      // weights once for every prompt in it, and an arrival that misses this
+      // window pays a pass of its own. Only before its first chunk, and only
+      // when that chunk could be shared: later chunks of a long prompt, and
+      // a prompt that cannot join, gain nothing from waiting.
+      if (prefilling.size() == 1 && decoding.empty() && capturing.empty() &&
+          runner_pool->BatchPrefillRows() != 0 &&
+          prefilling.size() + waiting.size() < runner_pool->capacity() &&
+          prefilling.front()->result.prefill_chunks == 0 &&
+          prefilling.front()->runner_request.BatchPrefillChunk(
+              policy.options().profile.pass_tokens) != 0) {
+        std::unique_lock<std::mutex> lock(queue_mutex);
+        const auto deadline =
+            std::chrono::steady_clock::now() + kSharedPrefillGather;
+        // Keep waiting for further arrivals until the window closes or the
+        // free sessions are spoken for.
+        while (queued_count + prefilling.size() < runner_pool->capacity() &&
+               !stop_token.stop_requested()) {
+          if (queue_condition.wait_until(lock, deadline) ==
+              std::cv_status::timeout)
+            break;
+        }
+        lock.unlock();
+        Admit(prefilling, decoding, capturing, waiting, stop_token);
+      }
       if (device_lost.load(std::memory_order_acquire))
         break;
       if (active_lora_residents) {
