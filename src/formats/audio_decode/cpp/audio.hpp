@@ -28,7 +28,8 @@ enum class AudioFormats : std::uint8_t {
   // every decoded frame plays. HE-AAC (v1 and v2) decodes its AAC-LC core
   // at half the output rate, without SBR or parametric stereo. Raw AAC
   // (ADTS) keeps every decoded frame. AAC with more than two channels is
-  // unsupported.
+  // unsupported. MP4 fragments whose track runs declare more samples than
+  // the file has bytes, or point outside it, are malformed.
   kAll,
 };
 

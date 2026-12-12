@@ -96,10 +96,59 @@ fn full_box(payload: &[u8]) -> Option<(u8, &[u8])> {
     Some((*payload.first()?, payload.get(4..)?))
 }
 
+/// Whether the movie fragments in `bytes` stay within it: their track runs
+/// declare no more samples in all than the file has bytes, and every run's
+/// data starts inside the file. Symphonia's demuxer loops once per declared
+/// sample while it reads a run, about 2.6 s for a run of 2^32 samples, and
+/// panics on a run that points far outside the file.
+pub fn fragments_fit(bytes: &[u8]) -> bool {
+    let len = bytes.len() as u64;
+    let mut samples = 0u64;
+    for (start, _, moof) in boxes_at(bytes).filter(|(_, kind, _)| kind == b"moof") {
+        for (_, traf) in boxes(moof).filter(|(kind, _)| kind == b"traf") {
+            let Some(tfhd) = child(traf, b"tfhd") else { continue };
+            // tfhd: base-data-offset-present (0x1), else the moof is the base.
+            let base = match flags(tfhd) {
+                Some(flags) if flags & 1 != 0 => read_u64(tfhd, 8),
+                Some(_) => Some(start as u64),
+                None => None,
+            };
+            let Some(base) = base else { continue };
+            if base > len {
+                return false;
+            }
+            for (_, trun) in boxes(traf).filter(|(kind, _)| kind == b"trun") {
+                let Some(count) = read_u32(trun, 4) else { continue };
+                samples += u64::from(count);
+                // trun: data-offset-present (0x1), a signed offset from the base.
+                if flags(trun).is_some_and(|flags| flags & 1 != 0) {
+                    let Some(offset) = read_u32(trun, 8) else { continue };
+                    let at = i128::from(base) + i128::from(offset as i32);
+                    if !(0..=i128::from(len)).contains(&at) {
+                        return false;
+                    }
+                }
+            }
+        }
+    }
+    samples <= len
+}
+
+/// The 24 flag bits of a full box.
+fn flags(payload: &[u8]) -> Option<u32> {
+    read_u32(payload, 0).map(|word| word & 0x00ff_ffff)
+}
+
 /// The boxes in `bytes` as (type, payload), up to the first malformed one.
 /// A box of size 0 extends to the end.
 fn boxes(bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
+    boxes_at(bytes).map(|(_, kind, payload)| (kind, payload))
+}
+
+/// `boxes`, with the offset of each box in `bytes`.
+fn boxes_at(bytes: &[u8]) -> impl Iterator<Item = (usize, [u8; 4], &[u8])> {
     let mut rest = bytes;
+    let mut at = 0;
     std::iter::from_fn(move || {
         let size = read_u32(rest, 0)?;
         let kind: [u8; 4] = rest.get(4..8)?.try_into().ok()?;
@@ -115,7 +164,9 @@ fn boxes(bytes: &[u8]) -> impl Iterator<Item = ([u8; 4], &[u8])> {
         };
         let payload = &rest[header..size];
         rest = &rest[size..];
-        Some((kind, payload))
+        let start = at;
+        at += size;
+        Some((start, kind, payload))
     })
 }
 
@@ -261,5 +312,44 @@ mod tests {
         let mut open = moov.clone();
         open[at..at + 4].copy_from_slice(&[0; 4]);
         assert!(edit(&open, 1).is_some());
+    }
+
+    /// A fragmented file: one moof whose track run of `count` samples has
+    /// `data_offset` from the base, which tfhd gives as `base` or, without
+    /// it, is the moof; then 64 bytes of media data.
+    fn fragmented(base: Option<u64>, count: u32, data_offset: Option<i32>) -> Vec<u8> {
+        let mut tfhd = 1u32.to_be_bytes().to_vec();
+        tfhd.extend(base.map(u64::to_be_bytes).unwrap_or_default());
+        let mut trun = count.to_be_bytes().to_vec();
+        trun.extend(data_offset.map(i32::to_be_bytes).unwrap_or_default());
+        let mut traf = full(b"tfhd", 0, &tfhd);
+        traf[11] = u8::from(base.is_some());
+        let mut run = full(b"trun", 0, &trun);
+        run[11] = u8::from(data_offset.is_some());
+        traf.extend(run);
+        let mut moof = header(b"mfhd", 1);
+        moof.extend(mp4_box(b"traf", &traf));
+        let mut out = file(48_000, &[trak(1, 48_000, None)]);
+        out.extend(mp4_box(b"moof", &moof));
+        out.extend(mp4_box(b"mdat", &[0; 64]));
+        out
+    }
+
+    #[test]
+    fn fragments_stay_in_the_file() {
+        assert!(fragments_fit(&file(1000, &[trak(1, 1000, None)])), "not fragmented");
+        assert!(fragments_fit(&fragmented(None, 8, Some(100))));
+        assert!(fragments_fit(&fragmented(Some(64), 8, Some(-64))));
+        assert!(fragments_fit(&fragmented(None, 8, None)));
+        // More samples than bytes: symphonia loops once per sample.
+        assert!(!fragments_fit(&fragmented(None, u32::MAX, Some(100))));
+        let len = fragmented(None, 0, None).len() as u32;
+        assert!(fragments_fit(&fragmented(None, len, None)));
+        assert!(!fragments_fit(&fragmented(None, len + 1, None)));
+        // Data before the file, past its end, or a base past its end.
+        assert!(!fragments_fit(&fragmented(Some(0), 8, Some(-1))));
+        assert!(!fragments_fit(&fragmented(None, 8, Some(i32::MAX))));
+        assert!(!fragments_fit(&fragmented(Some(u64::MAX - 8), 8, Some(16))));
+        assert!(!fragments_fit(&fragmented(Some(1 << 40), 8, None)));
     }
 }

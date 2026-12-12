@@ -628,6 +628,35 @@ void TestMp4() {
         (void)Decode(Fixture("aac-lc.m4a"), limits);
       },
       Status::kTooLong);
+
+  // Fragments that leave the file are malformed. Symphonia's demuxer loops
+  // once per sample a track run declares, for seconds at 2^32 - 1, and
+  // panicked on a run whose data offset points before the file.
+  const Bytes fragmented = Fixture("aac-lc-fragmented.mp4");
+  const std::string_view kind = "trun";
+  const auto trun = static_cast<std::size_t>(
+      std::search(fragmented.begin(), fragmented.end(), kind.begin(),
+                  kind.end()) -
+      fragmented.begin());
+  Check(trun + 16 <= fragmented.size(), "fragmented MP4 has a track run");
+  ExpectStatus(
+      "MP4 run of 2^32 - 1 samples",
+      [&] {
+        Bytes bytes = fragmented;
+        // Flags: only data-offset-present; then the sample count.
+        std::ranges::copy(Bytes{0, 0, 0, 1, 0xff, 0xff, 0xff, 0xff},
+                          bytes.begin() + trun + 4);
+        (void)Decode(bytes);
+      },
+      Status::kMalformedHeader);
+  ExpectStatus(
+      "MP4 run before the file",
+      [&] {
+        Bytes bytes = fragmented;
+        std::ranges::copy(Bytes{0x80, 0, 0, 1}, bytes.begin() + trun + 12);
+        (void)Decode(bytes);
+      },
+      Status::kMalformedHeader);
 }
 
 // libsndfile returns only the first physical stream of a chained Ogg file.

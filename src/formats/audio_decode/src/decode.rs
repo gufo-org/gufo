@@ -173,9 +173,15 @@ fn decode_all(
     path: PcmPath,
 ) -> Result<Info, Error> {
     let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
-    let mut format = symphonia::default::get_probe()
-        .probe(&Hint::new(), source, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|_| Error::Unrecognized)?;
+    let mut format = untrusted(Error::Unrecognized, || {
+        symphonia::default::get_probe().probe(
+            &Hint::new(),
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+    })?
+    .map_err(|_| Error::Unrecognized)?;
     let track = format.default_track(TrackType::Audio).ok_or(Error::Unrecognized)?;
     let (id, declared) = (track.id, track.num_frames);
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or(Error::Unrecognized)?;
@@ -183,6 +189,9 @@ fn decode_all(
     // Symphonia's MP4 demuxer neither applies the edit list nor knows a
     // fragmented file's length; the edit gives both.
     let mp4 = container == FORMAT_ID_ISOMP4;
+    if mp4 && !mp4::fragments_fit(bytes) {
+        return Err(Error::MalformedHeader);
+    }
     let edit = if mp4 { mp4::edit(bytes, id) } else { None };
     if params.codec == CODEC_ID_OPUS {
         let extra = params.extra_data.as_deref();
@@ -266,7 +275,7 @@ fn decode_all(
         let (decoded, float) = match pcm {
             Some(pcm) => (pcm.convert(&packet.data, channels, &mut block) as u64, pcm == Pcm::F32),
             None => {
-                let decoded = match decoder.decode(&packet) {
+                let decoded = match untrusted(Error::Truncated, || decoder.decode(&packet))? {
                     Ok(decoded) => decoded,
                     // An MPEG decoder resynchronises at the next frame, as
                     // mpg123 does under libsndfile.
@@ -321,7 +330,7 @@ fn decode_all(
 /// Like libsndfile, stop at the first physical stream of a chained Ogg file.
 fn next_packet(format: &mut dyn FormatReader, id: u32) -> Result<Option<Packet>, Error> {
     loop {
-        match format.next_packet() {
+        match untrusted(Error::Truncated, || format.next_packet())? {
             Ok(Some(packet)) if packet.track_id == id => return Ok(Some(packet)),
             Ok(Some(_)) => {}
             Ok(None) | Err(SymphoniaError::IoError(_)) => return Ok(None),
@@ -331,6 +340,14 @@ fn next_packet(format: &mut dyn FormatReader, id: u32) -> Result<Option<Packet>,
             Err(_) => return Err(Error::Truncated),
         }
     }
+}
+
+/// Runs a symphonia demuxer or decoder call. Symphonia can panic on
+/// malformed input, such as an MP4 track run whose data offset points far
+/// outside the file; such input is rejected as `error`, not reported as an
+/// internal failure.
+fn untrusted<T>(error: Error, call: impl FnOnce() -> T) -> Result<T, Error> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|_| error)
 }
 
 /// An Opus track as its container describes it.
