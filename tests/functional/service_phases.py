@@ -24,6 +24,10 @@ IMAGE_STEPS = 8
 # The server loads image weights on the first request, not at startup.
 # A second prompt at the same size adds no phase the warm replay lacks.
 IMAGE_REQUESTS = {'short': 'First 512×512 image (loads weights)', 'repeat': 'Warm 512×512 replay'}
+# Music jobs: a bounded plan, an 8 s song from that score, and its warm replay.
+# Times come from the runner's job telemetry; the HTTP requests only queue and poll.
+MUSIC_REQUESTS = {'plan': 'Plan-only score (at most 300 ABC tokens)',
+                  'song': 'First 8 s song from that score', 'repeat': 'Warm replay of the song'}
 # ASR and TTS also stream over WebSocket; milestones are timed from the send they answer.
 WEBSOCKET = {'websocket': 'WebSocket events'}
 TTS_VOICES = {'base': 'narrator', 'custom': 'ryan', 'design': 'voice-design'}
@@ -185,6 +189,46 @@ def websocket_row(model, root, audio_root, output):
     return {'metrics': websocket_metrics(stream.events, reference), 'work': work}
 
 
+def music_job(evidence, url, label, body, timeout=600):
+    """Submit a music job, poll it to completion and return the finished job."""
+    status, data, _ = evidence.call(url + '/audio/music', label=label, json={'model': 'phases', **body})
+    assert status == 202, (status, data[:1000])
+    job_id = json.loads(data)['id']
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        job = evidence.json(f'{url}/audio/music/{job_id}', label=label + '-poll', method='GET')
+        if job['status'] in ('completed', 'failed', 'cancelled'):
+            assert job['status'] == 'completed', job
+            return job_id, job
+        time.sleep(.5)
+    raise AssertionError(f'{label}: job {job_id} did not finish in {timeout} s')
+
+
+def music_rows(evidence, url):
+    from music_service import LYRICS, SECONDS, SEED, STYLE
+    rows = {}
+    plan_id, job = music_job(evidence, url, 'plan', {'prompt': STYLE, 'lyrics': LYRICS, 'plan_only': True,
+                                                     'seed': SEED, 'gufo': {'abc_max_tokens': 300}})
+    telemetry = job['gufo']['telemetry']
+    rows['plan'] = {'metrics': {'server_ms': number(telemetry['total_ms'], 'total_ms'),
+                                'plan_ms': number(telemetry['plan_ms'], 'plan_ms')},
+                    'work': {'plan_tokens': telemetry['plan_tokens']}}
+    status, score, _ = evidence.call(f'{url}/audio/music/{plan_id}/score', label='plan-score', method='GET')
+    assert status == 200 and score.startswith(b'X:'), score[:200]
+    # A kernel change may plan another score; the song's work then differs and is not compared.
+    song = {'prompt': STYLE, 'lyrics': LYRICS, 'duration': SECONDS, 'seed': SEED,
+            'score': score.decode(), 'score_format': 'abc'}
+    for label in ('song', 'repeat'):
+        _, job = music_job(evidence, url, label, song)
+        telemetry = job['gufo']['telemetry']
+        rows[label] = {'metrics': {'server_ms': number(telemetry['total_ms'], 'total_ms'),
+                                   **{phase + '_ms': number(telemetry[phase + '_ms'], phase + '_ms')
+                                      for phase in ('semantic', 'acoustic', 'decode')}},
+                       'work': {'score_sha256': hashlib.sha256(score).hexdigest(),
+                                **{key: telemetry[key] for key in ('prefix_tokens', 'semantic_tokens')}}}
+    return rows
+
+
 def measure_arm(model_id, binary, assets, output, audio_root):
     from service_http import Evidence, audio_check
     output.mkdir(parents=True, exist_ok=False)
@@ -192,13 +236,18 @@ def measure_arm(model_id, binary, assets, output, audio_root):
     report = {'status': 'running', 'model': model_id}
     evidence = Evidence(output, report)
     launch = service_command(model_id, binary, assets, audio_root, 'phases')
+    if model['category'] == 'music':
+        launch += ['--root', str(output / 'jobs')]  # not the working directory
     server = Server(binary, None, output / 'server.log', launch)
     rows = {}
     try:
         server.start(600)
         startup = server.startup()
         url = f'http://127.0.0.1:{server.port}/v1'
-        for label in IMAGE_REQUESTS if model['category'] == 'image' else REQUESTS:
+        if model['category'] == 'music':
+            rows = music_rows(evidence, url)  # timed by the runner; no per-request log lines
+        labels = () if model['category'] == 'music' else IMAGE_REQUESTS if model['category'] == 'image' else REQUESTS
+        for label in labels:
             if model['category'] == 'embedding':
                 text = 'The river flows past the garden.' if label != 'second' else ' '.join(['river stone garden'] * 100)
                 payload = evidence.json(url + '/embeddings', label=label,
@@ -388,7 +437,7 @@ def main():
                                            lambda: summarize(arms)[0], args.timing_checks)
     phases, diverged = summarize(arms)
     category = registry()['models'][args.model_id]['category']
-    requests = (IMAGE_REQUESTS if category == 'image'
+    requests = (IMAGE_REQUESTS if category == 'image' else MUSIC_REQUESTS if category == 'music'
                 else {**REQUESTS, **WEBSOCKET} if category in ('asr', 'tts') else REQUESTS)
     result = {'schema': 1, 'status': 'passed', 'model': args.model_id,
               'revisions': {'base': args.base_revision, 'head': args.head_revision},

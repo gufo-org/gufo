@@ -60,7 +60,9 @@ Music takes an installed `yue2-3b` directory (its decoder is in `vae/`), the
 YuE2-3B snapshot with `YuE2-Vae` beside it, or the decoder
 snapshot as `--vae-model DIR` (needed for Hugging Face cache snapshots), and
 keeps the server's jobs under the evidence directory. Songs ask for at most 8 seconds,
-so the suite takes a few minutes.
+so the suite takes about a minute. Devlab downloads the decoder as the entry's
+`vae_asset`, passes it as `--vae-model`, and starts the entry's `serve`
+subcommand (`audio-generation`) where it differs from the service name.
 
 Image takes the complete Qwen-Image-2.1 or Turbo snapshot. `--image-suite smoke`
 (Devlab's PR tier) stops after discovery, OpenAI/sdapi parity, seeded replay, one
@@ -124,7 +126,10 @@ runner, toolchain, weights, settings and request histories. `service_phases.py`
 uses server-emitted request timings and work counters: ASR `Server-Timing`
 phases, TTS synthesis time and codec/audio work, image prompt encoding, denoising
 and VAE decoding with the size and step count (a first image, which loads the
-weights, and a warm replay), and embedding request duration
+weights, and a warm replay), the music runner's job telemetry (a plan-only
+score of at most 300 ABC tokens, then an 8-second song from that score and its
+warm replay: semantic, acoustic and decoder time with the score and token
+counts as work), and embedding request duration
 and token/input counts. ASR and TTS arms also time milestones of one WebSocket
 session: the first transcript delta and the completion from the commit, and
 each sentence's first audio frame and the session's end from the `input.text`
@@ -376,6 +381,7 @@ Selections from separate paths are combined:
 | Private Qwen27, Flash-Next or DeepSeek implementation | That model |
 | Embedding, ASR or TTS code | Every model in the category, NPU variants included |
 | Image generation code | Qwen-Image-2.1-Turbo smoke; both image models in the full tier |
+| YuE2 or the shared media jobs and audio-generation capability | YuE2-3B music suite |
 | Shared infrastructure or unmapped paths | Every model above |
 | Documentation or H3-only paths | No GPU job in this workflow |
 
