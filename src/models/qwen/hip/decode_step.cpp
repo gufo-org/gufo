@@ -214,7 +214,8 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
     }
     if constexpr (Adapted)
       lora->Add(MixerSite(l), ssm_scratch.out.data(),
-                attention_scratch.output.data(), 1, arena.stream);
+                attention_scratch.output.data(), 1, LowRankRegime::SmallRows,
+                arena.stream);
 
     {
       gufo::models::qwen::ResidualAdd(module_ctx, decode_scratch.hidden,
@@ -242,7 +243,8 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
     }
     if constexpr (Adapted)
       lora->Add(DownSite(l), ffn_scratch.activation.data(),
-                ffn_scratch.out.data(), 1, arena.stream);
+                ffn_scratch.out.data(), 1, LowRankRegime::SmallRows,
+                arena.stream);
 
     // Residual Add
     gufo::models::qwen::ResidualAdd(module_ctx, decode_scratch.hidden,

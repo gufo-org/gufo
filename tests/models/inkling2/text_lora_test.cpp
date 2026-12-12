@@ -26,6 +26,7 @@
 namespace gufo::models::inkling2 {
 struct LoraTestAccess {
   static auto& Plan(Session& s) { return *s.lora_; }
+  static auto Scratch(Session& s) { return s.lora_scratch_; }
 };
 }  // namespace gufo::models::inkling2
 
@@ -58,7 +59,7 @@ void Write(const std::filesystem::path& path, bool mixed,
   for (unsigned s = embedding_only ? kEmbed : 0; s <= kEmbed; ++s) {
     if (experts_only && s % 2 == 0)
       continue;
-    const unsigned r = mixed ? 2 + s % 2 : 1;
+    const unsigned r = mixed ? 2 + s % 2 : (s == 0 ? 8 : 1);
     std::vector<std::uint64_t> a{Width(s), r}, b{r, kHidden};
     if (s == kEmbed)
       std::swap(a[0], a[1]);
@@ -133,9 +134,10 @@ std::vector<double> Reference(unsigned site, const std::vector<float>& x,
   return y;
 }
 void Oracle(Engine& engine, std::span<const Adapter> files) {
+  DeviceBuffer<float> scratch(hip::kLoraScratchFloats);
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, engine.lora_model(), 49,
-                               Select(files));
+                               Select(files), {scratch.data(), scratch.size()});
   const std::array<int, 2> tokens{199317, 283};
   DeviceBuffer<int> ids{std::span<const int>(kExperts)},
       compact{std::span<const int>(kCompact)},
@@ -254,21 +256,30 @@ void Oracle(Engine& engine, std::span<const Adapter> files) {
                              {ids.data(), nullptr, compact.data()}, nullptr);
       });
     } else {
-      check([&](float* y) { plan->Add(site, in.data(), y, 2, nullptr); },
-            false);
-      check([&](float* y) { plan->AddFp16(site, h.data(), y, 2, nullptr); },
-            false, true);
+      check(
+          [&](float* y) {
+            plan->Add(site, in.data(), y, 2,
+                      ::gufo::hip::LowRankRegime::SmallRows, nullptr);
+          },
+          false);
+      check(
+          [&](float* y) {
+            plan->AddFp16(site, h.data(), y, 2,
+                          ::gufo::hip::LowRankRegime::SmallRows, nullptr);
+          },
+          false, true);
     }
   }
-  std::cout << "49 sites, ranks 1/2/3, signed adapters; maximum absolute error "
-            << worst << "\n";
+  std::cout
+      << "49 sites, ranks 1/2/3/8, signed adapters; maximum absolute error "
+      << worst << "\n";
 }
 // An inactive routed slot (expert -1) keeps its F32 or F16 row, and the
 // valid slot beside it still takes its update.
 void InactiveSlot(Engine& engine, std::span<const Adapter> files) {
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, engine.lora_model(), 49,
-                               Select(files));
+                               Select(files), {});
   const std::array<int, 2> experts{-1, 7};
   std::vector<float> x(2 * 1152), y(2 * kHidden);
   for (std::size_t i = 0; i < x.size(); ++i)
@@ -343,7 +354,17 @@ void Sessions(Engine& engine, Selection active, const Adapter& embed,
   auto reference = engine.NewSession();
   engine.InstallLora(*reference, active);
   engine.Forward(*reference, prompt);
+  // Only blk.0.attn_output has rank above four. Its split decode must
+  // overwrite all eight entries of the slot's rank vector.
+  const auto scratch = LoraTestAccess::Scratch(*reference);
+  std::array<float, 8> t;
+  HIP_CHECK(hipMemset(scratch.data(), 0xff, sizeof(t)));
+  HIP_CHECK(hipStreamSynchronize(nullptr));
   engine.DecodeBatch(std::array{reference.get()}, std::array{23});
+  HIP_CHECK(
+      hipMemcpy(t.data(), scratch.data(), sizeof(t), hipMemcpyDeviceToHost));
+  Check(std::ranges::all_of(t, [](float v) { return std::isfinite(v); }),
+        "rank-8 attention decode did not write the split scratch");
   engine.DecodeBatch(std::array{reference.get()}, std::array{42});
   engine.InstallLora(*slot, active);
   for (bool verify : {false, true}) {
@@ -814,7 +835,7 @@ int main(int argc, char** argv) try {
   std::shared_ptr<const core::GgufReader> target =
       core::GgufReader::OpenFile(model, &why, open);
   Check(bool(target), why);
-  const auto bad = dir / "unaligned.gguf";
+  const auto bad = dir / "unsupported-width.gguf";
   auto meta = test_fixture::TextLoraMetadata("test");
   meta.AddMetadataFloat32("adapter.lora.alpha", 1.0F);
   const test_fixture::FactorFixture factors[] = {{"a.weight.lora_a", {4, 1}},
@@ -825,15 +846,14 @@ int main(int argc, char** argv) try {
   std::array<lora::TextSite, 2> bad_sites{
       {{"a.weight", 0, lora::TextLayout::Dense, 4, 3},
        {"b.weight", 1, lora::TextLayout::Dense, 4, 4}}};
-  for (const auto width : {4ULL, 5ULL, 1ULL << 32}) {
+  for (const auto width : {5ULL, 1ULL << 32}) {
     bad_sites[0].inputs = width;
     try {
       (void)hip::RegisterDeviceLora(hip::DeviceLoraModel{}, bad.string(),
                                     "test", bad_sites);
       throw std::runtime_error("unsupported factor shape accepted");
     } catch (const std::invalid_argument& e) {
-      Check(std::string_view(e.what()).find(width == 4 ? "packed A"
-                                                       : "factor dimensions") !=
+      Check(std::string_view(e.what()).find("factor dimensions") !=
                 std::string_view::npos,
             e.what());
     }

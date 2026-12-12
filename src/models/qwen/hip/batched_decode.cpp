@@ -379,7 +379,7 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
     if constexpr (Adapted)
       coordinator->lora_->Add(MixerSite(layer_index), scratch.ssm.out.data(),
                               scratch.attention.output.data(), batch_size,
-                              arena.stream);
+                              LowRankRegime::SmallRows, arena.stream);
 
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.attention.output.data(),
@@ -397,7 +397,8 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
     if constexpr (Adapted)
       coordinator->lora_->Add(DownSite(layer_index),
                               scratch.ffn.activation.data(),
-                              scratch.ffn.out.data(), batch_size, arena.stream);
+                              scratch.ffn.out.data(), batch_size,
+                              LowRankRegime::SmallRows, arena.stream);
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.ffn.out.data(),
         scratch.decode.hidden.data(), batch_size, hidden_size, arena.stream);
@@ -832,7 +833,7 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
     if constexpr (Adapted)
       coordinator.lora_->Add(MixerSite(layer_index), scratch.ssm.out.data(),
                              scratch.attention.output.data(), batch_size,
-                             arena_.stream);
+                             LowRankRegime::SmallRows, arena_.stream);
 
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.attention.output.data(),
@@ -850,7 +851,8 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
     if constexpr (Adapted)
       coordinator.lora_->Add(DownSite(layer_index),
                              scratch.ffn.activation.data(),
-                             scratch.ffn.out.data(), batch_size, arena_.stream);
+                             scratch.ffn.out.data(), batch_size,
+                             LowRankRegime::SmallRows, arena_.stream);
     LaunchBatchedResidualAdd(
         scratch.decode.hidden.data(), scratch.ffn.out.data(),
         scratch.decode.hidden.data(), batch_size, hidden_size, arena_.stream);

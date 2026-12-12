@@ -1,14 +1,44 @@
 #include "src/runtime/lora/device_lora.hpp"
 
+#include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
 #include <gufo/ext/experimental/admission_query.hpp>
 #include <gufo/ext/experimental/hip_utils.hpp>
 #include <gufo/ext/experimental/text_lora.hpp>
 #include <gufo/ext/host_budget.hpp>
 #include <gufo/ext/sha256.hpp>
+#include <span>
+#include <string_view>
 
 #include "src/runtime/sampling/sampling.hpp"
 
 namespace gufo::hip {
+namespace {
+// F16 files stay exact. Reject overflow and allow rounding to zero only
+// for values at most 2^-11 times the tensor's peak magnitude (the half
+// rounding error bound at the peak). Compare magnitude bits so x86
+// denormals-are-zero cannot hide a nonzero factor.
+bool FitsHalf(const std::vector<float>& factor) {
+  std::uint32_t peak = 0, flushed = 0;
+  for (float value : factor) {
+    const auto magnitude = std::bit_cast<std::uint32_t>(value) & 0x7FFFFFFFU;
+    const auto half = std::bit_cast<std::uint16_t>(__float2half(value)) &
+                      std::uint16_t{0x7FFF};
+    if (half >= 0x7C00)
+      return false;
+    peak = std::max(peak, magnitude);
+    if (half == 0)
+      flushed = std::max(flushed, magnitude);
+  }
+  // Subtract 11 from the exponent only for a normal result. Below that
+  // range the peak itself would round to zero.
+  return flushed == 0 || ((peak >> 23) > 11 && flushed <= peak - (11U << 23));
+}
+}  // namespace
+
 DeviceLoraAdapter::~DeviceLoraAdapter() {
   if (storage)
     LogCleanupError(hipFree(storage));
@@ -26,24 +56,40 @@ ext::TextLoraRegistration RegisterDeviceLora(
       throw std::invalid_argument(path + ": " + site.name +
                                   ": unsupported HIP factor dimensions");
   }
-  auto parsed = lora::ReadTextAdapter(path, architecture, sites,
-                                      ext::HostSnapshotCeilingBytes(),
-                                      unsupported_metadata);
+  return UploadDeviceLora(model, path, sites,
+                          lora::ReadTextAdapter(path, architecture, sites,
+                                                ext::HostSnapshotCeilingBytes(),
+                                                unsupported_metadata));
+}
+
+ext::TextLoraRegistration UploadDeviceLora(
+    const DeviceLoraModel& model, const std::string& path,
+    std::span<const lora::TextSite> sites, lora::TextAdapter parsed) {
   auto device = std::make_shared<DeviceLoraAdapter>();
   device->model = model.id();
   device->fingerprint = parsed.fingerprint;
+  // Each factor tensor is half or float32 (FitsHalf) and starts 16-byte
+  // aligned in one allocation.
+  struct Placement {
+    std::size_t offset;
+    bool half;
+  };
+  std::vector<Placement> placements;
+  std::size_t bytes = 0;
   for (const auto& pair : parsed.pairs) {
     const auto& site = sites[pair.declaration];
-    if (site.layout != lora::TextLayout::Embedding && device->bytes % 16 != 0)
-      throw std::invalid_argument(path + ": " + site.name +
-                                  ": packed A must be 16-byte aligned");
     for (const auto* factor : {&pair.a, &pair.b}) {
-      if (factor->size() > (SIZE_MAX - device->bytes) / sizeof(float))
+      const bool half = FitsHalf(*factor);
+      const std::size_t start = (bytes + 15) / 16 * 16,
+                        width = half ? sizeof(__half) : sizeof(float);
+      if (start < bytes || factor->size() > (SIZE_MAX - start) / width)
         throw std::invalid_argument(path + ": " + site.name +
                                     ": upload too large");
-      device->bytes += factor->size() * sizeof(float);
+      placements.push_back({start, half});
+      bytes = start + factor->size() * width;
     }
   }
+  device->bytes = bytes;
   const auto memory = QueryAdmissionMemory();
   int ordinal = 0, integrated = 0;
   HIP_CHECK(hipGetDevice(&ordinal));
@@ -51,29 +97,48 @@ ext::TextLoraRegistration RegisterDeviceLora(
                                   ordinal));
   if (!memory || device->bytes > memory->free_bytes ||
       (integrated && device->bytes > ext::HostSnapshotCeilingBytes()))
-    throw std::runtime_error(
-        path + ": insufficient memory to upload FP32 adapter factors");
+    throw std::runtime_error(path +
+                             ": insufficient memory to upload adapter factors");
   HIP_CHECK(hipMalloc(&device->storage, device->bytes));
-  float* next = device->storage;
+  // Uploads come from the parsed values, with no host buffer: a half
+  // tensor is converted in place into the front of its own float vector (each
+  // half lands at or before the float it was read from).
+  auto* base = static_cast<std::byte*>(device->storage);
+  std::size_t next = 0;
+  for (auto& pair : parsed.pairs)
+    for (auto* factor : {&pair.a, &pair.b}) {
+      const auto [offset, half] = placements[next++];
+      const auto raw = std::as_writable_bytes(std::span{*factor});
+      if (half)
+        for (std::size_t i = 0; i < factor->size(); ++i) {
+          const __half value = __float2half((*factor)[i]);
+          std::memcpy(&raw[i * sizeof(__half)], &value, sizeof(value));
+        }
+      HIP_CHECK(
+          hipMemcpy(base + offset, raw.data(),
+                    factor->size() * (half ? sizeof(__half) : sizeof(float)),
+                    hipMemcpyHostToDevice));
+    }
   ext::TextLoraRegistration result{device,
                                    std::move(parsed.fingerprint),
                                    std::move(parsed.task_name),
                                    std::move(parsed.prompt_prefix),
                                    parsed.alpha,
                                    {}};
-  for (const auto& pair : parsed.pairs) {
-    auto copy = [&](const std::vector<float>& factor) {
-      float* start = next;
-      HIP_CHECK(hipMemcpy(start, factor.data(), factor.size() * sizeof(float),
-                          hipMemcpyHostToDevice));
-      next += factor.size();
-      return start;
-    };
+  const auto stored = [&](const Placement& placement) {
+    const auto* data =
+        static_cast<const std::byte*>(device->storage) + placement.offset;
+    return placement.half
+               ? LowRankFactor{.half = reinterpret_cast<const __half*>(data)}
+               : LowRankFactor{.single = reinterpret_cast<const float*>(data)};
+  };
+  for (std::size_t p = 0; p < parsed.pairs.size(); ++p) {
+    const auto& pair = parsed.pairs[p];
     const auto& site = sites[pair.declaration];
-    device->pairs.push_back({copy(pair.a), copy(pair.b), site.id,
-                             static_cast<std::uint32_t>(site.inputs),
-                             static_cast<std::uint32_t>(site.outputs),
-                             pair.rank});
+    device->pairs.push_back(
+        {stored(placements[2 * p]), stored(placements[2 * p + 1]), site.id,
+         static_cast<std::uint32_t>(site.inputs),
+         static_cast<std::uint32_t>(site.outputs), pair.rank});
     result.ranks.push_back(pair.rank);
   }
   return result;
@@ -95,7 +160,7 @@ std::size_t ResidentLoraFactors::Bytes() const {
   return total;
 }
 
-DeviceLoraPlan::DeviceLoraPlan() {
+DeviceLoraPlan::DeviceLoraPlan(std::span<float> scratch) : scratch_(scratch) {
   HIP_CHECK(hipEventCreateWithFlags(&completed_, hipEventDisableTiming));
 }
 
@@ -136,15 +201,21 @@ bool DeviceLoraPlan::Install(
     std::unique_ptr<DeviceLoraPlan>& current,
     std::unique_ptr<DeviceLoraPlan>& retired, const DeviceLoraModel& model,
     std::size_t site_count,
-    std::shared_ptr<const ext::TextLoraSelection> selection) {
+    std::shared_ptr<const ext::TextLoraSelection> selection,
+    std::span<float> scratch) {
   if ((!selection && !current) || (current && current->selection == selection))
     return false;
   std::unique_ptr<DeviceLoraPlan> next;
   if (selection && !selection->empty()) {
-    next = std::make_unique<DeviceLoraPlan>();
+    next = std::make_unique<DeviceLoraPlan>(scratch);
     next->selection = std::move(selection);
     next->sites.resize(site_count);
     crypto::Sha256Hasher hash;
+    // The numerics of the stored factors: a snapshot taken with another
+    // factor precision must not restore into this plan.
+    constexpr std::string_view numerics = "gufo-device-lora-f16-v1";
+    hash.Update({reinterpret_cast<const std::uint8_t*>(numerics.data()),
+                 numerics.size()});
     // Compatible compares coefficients numerically: hash -0.0 as 0.0.
     const auto update = [&hash](float value) {
       const float canonical = value == 0.0F ? 0.0F : value;
@@ -185,16 +256,18 @@ bool DeviceLoraPlan::Install(
 }
 
 void DeviceLoraPlan::Add(std::size_t site, const float* x, float* y,
-                         std::size_t rows, hipStream_t stream) const {
+                         std::size_t rows, LowRankRegime regime,
+                         hipStream_t stream) const {
   for (const auto& [f, m] : sites[site])
     LaunchLowRankAdd(x, f.a, f.b, m, y, static_cast<std::uint32_t>(rows),
-                     f.inputs, f.outputs, f.rank, stream);
+                     f.inputs, f.outputs, f.rank, regime, scratch_, stream);
 }
 void DeviceLoraPlan::AddFp16(std::size_t site, const void* x, float* y,
-                             std::size_t rows, hipStream_t stream) const {
+                             std::size_t rows, LowRankRegime regime,
+                             hipStream_t stream) const {
   for (const auto& [f, m] : sites[site])
     LaunchLowRankAddFp16(x, f.a, f.b, m, y, static_cast<std::uint32_t>(rows),
-                         f.inputs, f.outputs, f.rank, stream);
+                         f.inputs, f.outputs, f.rank, regime, scratch_, stream);
 }
 
 void DeviceLoraPlan::AddIndexed(std::size_t site, const float* x, float* y,

@@ -241,3 +241,24 @@ UD-Q4_K_XL on gfx1151 in the balanced power profile, `gufo serve` with one sessi
 | DFlash2 | +2.0% / +2.1% | −2.7% / +1.5% (accepted/drafted 116/135, 120/120) |
 
 Adapted targets run without decode graphs. Since #1935, an eager pass after a stock graph capture runs as fast as before it, so the AR cost no longer depends on whether the server has served a stock request. Each paired standard error is under 0.3 points, except DFlash2 decode on the 2,120-token prompt. There the second request accepted 119 of 120 drafts on the branch against 120 of 120 on main in all six rounds, with the same tokens and logprobs, and its extra verification step made it 3.7% slower; the first request of that prompt measured −0.7%.
+
+## Text LoRA factor storage (December 12, 2026)
+
+UD-Q4_K_XL, 128 generated tokens. Registration now stores each factor tensor as F16 where it fits (see the [CLI](../../../cli.md)). One-session `gufo serve` legs of release builds of this change and its parent on gfx1151 in the balanced power profile, a 16,384-token context, `--speculative off` and the adapter registered without applying; each request selected it at scale 1e-20, so both builds emitted the same text, and decoded greedy tokens with top-5 logprobs for the 1,917- and 2,120-token prompts after a short warm-up. Three rounds per adapter. Each pair ran back to back under one lock hold, the parent first in rounds 1 and 3. The rank-64 rows are from the earlier F16-file run. The table gives the mean paired difference against the parent, ± standard error over rounds.
+
+| Adapter | Prefill, 1,917 / 2,120 tokens | Decode, 1,917 / 2,120 tokens |
+| --- | --- | --- |
+| HUIHUI-V2, rank 1 (F32 file, all 192 tensors stored as F16) | +0.41 ± 0.32% / +0.01 ± 0.20% | +0.04 ± 0.02% / +0.02 ± 0.05% (parent 33.05 / 33.57 ms per token) |
+| Synthetic rank 64 at all 96 sites (F16 file) | −2.1 ± 0.7% / −2.2 ± 0.3% | −1.25 ± 0.07% / −1.26 ± 0.04% (parent 36.6 / 37.2 ms per token) |
+
+The refreshed HUIHUI-V2 run recorded no desktop GPU time on any request. In the earlier rank-64 run the desktop overlapped all 12 requests, three above 20 ms (at most 27 ms). Excluding them preserves the direction of the changes.
+
+## Split text LoRA decode (December 12, 2026)
+
+On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and after the split decode change served the same two prompts in `gufo serve --sessions 1` with a 16,384-token context and speculation off. After a stock warm-up, each request skipped the prompt cache and generated 128 greedy tokens with top-5 logprobs. HUIHUI-V2 ran at scale 1 and synthetic F16 adapters at all 96 sites ran at 1e-20. To reproduce the comparison, use the split decode commit and its parent. These measurements predate slot-owned scratch and the revised F16 storage cutoff. Dense sites now reuse the same scratch address within a slot. Kernel signatures and launch shapes are unchanged. The table gives mean times and paired changes over two back-to-back comparisons, reversing build order in the second round. The returned choices matched byte for byte. All 24 measured requests recorded 0 ms of desktop GPU time.
+
+| Adapter | Prefill change, 1,917 / 2,120 tokens | Decode, 1,917 tokens (ms/token) | Decode, 2,120 tokens (ms/token) |
+| --- | ---: | ---: | ---: |
+| HUIHUI-V2, rank 1 | −0.42% / −0.08% | 32.50 → 32.48 (−0.07%) | 33.04 → 33.03 (−0.02%) |
+| Synthetic rank 16 | −0.58% / −0.12% | 32.96 → 32.66 (−0.91%) | 33.51 → 33.19 (−0.96%) |
+| Synthetic rank 64 | −0.34% / +0.01% | 35.78 → 32.85 (−8.19%) | 36.40 → 33.39 (−8.28%) |

@@ -374,8 +374,13 @@ nix develop -c tools/bench/build.sh tools/qwen27b/prefill_gemm_bench.hip
 
 /tmp/bf16_gemm_bench -b 2048     # hipBLAS / hipBLASLt bar to beat
 /tmp/asr_decode_gemv_bench       # batch-one decode GEMV vs the DRAM ceiling
-/tmp/low_rank_bench              # LoRA update per launch on the text adapter sites
+/tmp/low_rank_bench              # LoRA prefill update per site
+/tmp/low_rank_bench --decode --ranks 1,4,8,16,64 --rows 1,8  # decode/verify, both launches above rank 4
 ```
+
+The dense LoRA probe checks each site against FP64 using the stored factors. Rows must be bit-identical across batch sizes within a regime. Pass `--decode` for decode and verification, or omit it for matrix work, including short prefill tails. Above rank 4 the decode time includes both the shrink and the expand.
+
+A slot that supports text LoRA reserves one FP32 buffer for 64 verification rows at the maximum rank (16 KiB at rank 64). Admission includes it even with no adapter selected because a caller may register adapters later. Dense updates share the buffer in stream order. In qwen4exp the shared expert waits for the mixer and rejoins before the next dense update. The next active plan waits for the previous plan's submission event before reusing the buffer.
 
 The Qwen prefill probe calls the production kernels and requires exact bytes,
 including quantization scales and sums. Other probes report their numerical
@@ -391,6 +396,24 @@ weight footprint and time a full token pass, which is what
 to non-temporal loads: `__builtin_nontemporal_load` bypasses the MALL, and on
 every streaming kernel measured so far it has cost more than half the achieved
 bandwidth rather than helping.
+
+### Text LoRA factor storage
+
+Use `low_rank_bench --factors f16` (the default) or `--factors f32` to compare dense and indexed launches at the two factor widths.
+
+On December 12, 2026, a scan of these F32 files compared two rules for rounding to F16. The strict rule keeps a whole tensor in FP32 if any nonzero value rounds to zero. The [registration rule](../cli.md#text-models) allows that rounding up to 2^-11 of the tensor’s largest magnitude. Both reject overflow. In these files each affected tensor switches to F16, and the largest value rounded to zero was at most 1.32e-6 of its tensor’s peak. A uniformly tiny tensor stays FP32.
+
+| Adapter | Tensors stored as F16 | Tensors with values rounded to zero | Values rounded to zero | Resident bytes, strict → relative cutoff |
+| --- | ---: | ---: | ---: | ---: |
+| Flash-Next HUIHUI-V2, rank 1 | 192 / 192 | 2 | 2 | 1,167,360 → 1,142,784 |
+| Inkling 2 Mini AtomicChat Uncensored, rank 1 | 98 / 98 | 2 | 2 | 22,488,192 → 21,898,368 |
+| Qwen4 rockerBOO trial-217, rank 50 | 160 / 160 | 19 | 25 | 40,396,800 → 34,816,000 |
+| Qwen4 OS-Software Heretic, rank 200 | 80 / 80 | 65 | 386 | 134,963,200 → 69,632,000 |
+| Qwen4 Japanese fix, ranks 200–265 plus routed rank 2 | 98 / 98 | 65 | 484 | 196,608,000 → 117,596,160 |
+| Qwen3.8 27B SoloSpec, rank 512 | 128 / 128 | 127 | 734 | 1,470,103,552 → 738,197,504 |
+| Inkling 2 Mini electroglyph, rank 100 | 48 / 48 | 14 | 20 | 32,716,800 → 25,804,800 |
+
+The byte counts include 16-byte alignment per tensor. This file scan is independent of the runtime rank limit. The Japanese fix omits `output.weight`. SoloSpec and electroglyph use GGUF conversions from PEFT. Clef’s 96 supported tensors fit under both rules (441,030,656 bytes). F16 files keep every bit, including subnormal values.
 
 ### Profiling
 

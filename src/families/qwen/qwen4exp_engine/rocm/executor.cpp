@@ -298,6 +298,8 @@ Session::~Session() {
   for (auto& [key, exec] : graphs_) {
     (void)hipGraphExecDestroy(exec);
   }
+  lora_.reset();
+  retired_lora_.reset();
   state_.reset();
 }
 
@@ -1364,6 +1366,9 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
   if (layout.ple_history)
     s->ple_history_ = state.data<float>(*layout.ple_history);
   s->control_ = state.data<Session::Control>(layout.control);
+  if (layout.lora_scratch)
+    s->lora_scratch_ = {state.data<float>(*layout.lora_scratch),
+                        hip::kLoraScratchFloats};
   if (layout.mtp) {
     const auto& ids = *layout.mtp;
     s->mtp_.target_hidden = state.data<float>(layout.mtp_target_hidden);
@@ -1836,6 +1841,8 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
     layout.ple_history = state.Fixed(std::size_t{c.PleConvHistory()} *
                                      c.HcDim() * sizeof(float));
   layout.control = state.Fixed(sizeof(Session::Control));
+  if (options_.text_lora)
+    layout.lora_scratch = state.Fixed(hip::kLoraScratchBytes);
   if (mode == core::SessionMode::kSpeculative) {
     // Wide copy verification keeps every verified trunk hidden row for the
     // draft catch-up (target_hidden); h is the draft block's own row.

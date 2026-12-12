@@ -10,8 +10,9 @@
 #include "src/runtime/lora/text_adapter.hpp"
 
 namespace gufo::hip {
+// A pair's factors, each 16-byte aligned (see RegisterDeviceLora).
 struct DeviceLoraFactor {
-  const float *a, *b;
+  LowRankFactor a, b;
   std::uint32_t site, inputs, outputs, rank;
 };
 
@@ -22,7 +23,7 @@ struct DeviceLoraAdapter final : ext::TextLoraHandle {
   ~DeviceLoraAdapter() override;
   std::shared_ptr<const void> model;
   std::string fingerprint;
-  float* storage{};
+  void* storage{};
   std::size_t bytes{};
   std::vector<DeviceLoraFactor> pairs;
 };
@@ -31,6 +32,13 @@ ext::TextLoraRegistration RegisterDeviceLora(
     const DeviceLoraModel& model, const std::string& path,
     std::string_view architecture, std::span<const lora::TextSite> sites,
     std::span<const std::string_view> unsupported_metadata = {});
+// The second half of RegisterDeviceLora, for an adapter already read against
+// sites that passed its dimension checks: the admission check and the upload.
+// Beyond bookkeeping it allocates no host memory; half tensors are converted
+// in place in `parsed`, which is consumed.
+ext::TextLoraRegistration UploadDeviceLora(
+    const DeviceLoraModel& model, const std::string& path,
+    std::span<const lora::TextSite> sites, lora::TextAdapter parsed);
 
 // A direct caller may omit the row outcome and receive the error as an
 // exception.
@@ -59,9 +67,15 @@ private:
   std::vector<std::weak_ptr<const DeviceLoraAdapter>> factors_;
 };
 
+// One FP32 rank vector per verification row (up to eight chains of eight).
+// A slot reserves this even before its first adapter is registered.
+inline constexpr std::size_t kLoraScratchFloats = 64 * kLowRankMaxRank;
+inline constexpr std::size_t kLoraScratchBytes =
+    kLoraScratchFloats * sizeof(float);
+
 struct DeviceLoraPlan {
   decltype(&CheckLoraLogits) check_logits = CheckLoraLogits;
-  DeviceLoraPlan();
+  explicit DeviceLoraPlan(std::span<float> scratch = {});
   ~DeviceLoraPlan();
   DeviceLoraPlan(const DeviceLoraPlan&) = delete;
   DeviceLoraPlan& operator=(const DeviceLoraPlan&) = delete;
@@ -85,9 +99,9 @@ struct DeviceLoraPlan {
   static bool Compatible(const DeviceLoraPlan* first,
                          const DeviceLoraPlan* second);
   void Add(std::size_t site, const float* x, float* y, std::size_t rows,
-           hipStream_t stream) const;
+           LowRankRegime regime, hipStream_t stream) const;
   void AddFp16(std::size_t site, const void* x, float* y, std::size_t rows,
-               hipStream_t stream) const;
+               LowRankRegime regime, hipStream_t stream) const;
 
   void AddEmbedding(std::size_t site, const int* ids, float* y,
                     std::uint32_t rows, hipStream_t stream) const;
@@ -101,9 +115,13 @@ struct DeviceLoraPlan {
   static bool Install(std::unique_ptr<DeviceLoraPlan>& current,
                       std::unique_ptr<DeviceLoraPlan>& retired,
                       const DeviceLoraModel& model, std::size_t site_count,
-                      std::shared_ptr<const ext::TextLoraSelection> selection);
+                      std::shared_ptr<const ext::TextLoraSelection> selection,
+                      std::span<float> scratch);
 
 private:
   hipEvent_t completed_{};
+  // Borrowed from the slot. Dense updates in a pass are ordered, including
+  // across any stream fork and join. Retirement fences reuse by the next plan.
+  std::span<float> scratch_;
 };
 }  // namespace gufo::hip
