@@ -244,6 +244,7 @@ public:
   }
   void FailNextRestore() { options_.fail_restore_once = true; }
   std::size_t prefill_calls() const { return prefill_calls_.load(); }
+  std::size_t select_calls() const { return select_calls_.load(); }
   std::size_t cancellation_checks() const { return cancellation_checks_; }
   void CountCancellationCheck() const { ++cancellation_checks_; }
 
@@ -418,6 +419,7 @@ public:
       TextRunnerState& state,
       gufo::sampling::SamplerState& sampler) const override {
     auto& toy = Toy(state);
+    ++select_calls_;
     if (options_.select_needs_logits && !toy.has_logits) {
       throw std::logic_error("toy state has no logits");
     }
@@ -598,6 +600,7 @@ private:
   mutable CallLog log_;
   mutable std::unordered_map<const gufo::cache::Slot*, std::size_t> slot_ids_;
   mutable std::atomic<std::size_t> prefill_calls_{0};
+  mutable std::atomic<std::size_t> select_calls_{0};
   mutable std::atomic<std::size_t> cancellation_checks_{0};
 };
 
@@ -1445,6 +1448,31 @@ int main(int argc, char** argv) {
     Require(verdict.has_value() && verdict->empty(),
             "a reuse without logits does not fail a greedy request: " +
                 verdict.value_or("none"));
+  }
+
+  // Rank 1 chooses right after the forward that left logits, while rank 0
+  // selects, not on the next advance's path.
+  {
+    auto runner = std::make_shared<ToyRunner>(ToyOptions{});
+    const auto executor_owner = HandExecutor(runner, 1);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    Require(executor.Execute(
+                {.sequence = 1, .max_tokens = 2, .prompt_tokens = {5, 9}},
+                respond, &error),
+            error);
+    Require(executor.Execute({.sequence = 1,
+                              .kind = TpControlCommandKind::kInstruction,
+                              .instruction = {.op = TpInstructionOp::kPrefill,
+                                              .count = 2,
+                                              .prompt_size = 2}},
+                             respond, &error),
+            error);
+    Require(runner->select_calls() == 1,
+            "rank 1 chooses once the prefill left logits");
   }
 
   // A failed call on a lost device breaks the pair: every later call would

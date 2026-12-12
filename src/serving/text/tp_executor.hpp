@@ -430,6 +430,10 @@ public:
                              const Respond& respond, std::string* error);
 
 private:
+  struct OwnChoice {
+    bool stop{false};
+    TextRunnerToken token{0};
+  };
   struct Request;
   class Bulk;
 
@@ -466,11 +470,13 @@ private:
   [[nodiscard]] bool TakeIndex(const TpControlCommand& command,
                                std::string* error);
   [[nodiscard]] TextRunnerState& StateFor(std::uint32_t id);
-  /// Checks rank 0's greedy `token` against rank 1's own choice from the
-  /// state's current logits, where rank 0 selected it; a difference fails
-  /// the request.
-  void CheckGreedy(Request& request, TextRunnerState& state,
-                   TextRunnerToken token, const std::string& where) const;
+  /// Rank 1's own greedy choice from state `id`'s current logits, made right
+  /// after the call that left them; none when the state has no logits.
+  void ChooseEagerly(std::uint32_t id) noexcept;
+  /// Checks rank 0's greedy `token` against rank 1's choice for state `id`
+  /// (made now if there was none); a difference fails the request.
+  void CheckGreedy(Request& request, std::uint32_t id, TextRunnerToken token,
+                   const std::string& where);
   /// Binds or releases a forward's collective scope; false when the pair's
   /// collectives can no longer be trusted.
   [[nodiscard]] bool BeginScope(std::uint64_t index, std::string* error);
@@ -484,6 +490,8 @@ private:
   std::unique_ptr<cache::MutationGuard> guard_;
   std::vector<std::unique_ptr<cache::Slot>> slots_;
   std::vector<std::unique_ptr<TextRunnerState>> states_;
+  /// Per state: rank 1's greedy choice from the logits its last call left.
+  std::vector<std::optional<OwnChoice>> choices_;
   std::unordered_map<std::uint64_t, std::unique_ptr<Request>> requests_;
   std::uint64_t next_index_{0};
   /// Holds payloads from `resources_`' pool.

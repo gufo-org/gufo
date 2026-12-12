@@ -60,8 +60,9 @@ struct TpExecutor::Request {
   /// Under greedy decoding the logits are bit-identical on both ranks, so rank
   /// 1's own choice must equal every token rank 0 advances. Rank 0's token is
   /// what both ranks feed, so without this check a numerical divergence (the
-  /// full-Q8 bug was one) would go unnoticed. Rank 1 chooses where rank 0
-  /// selected, from the same logits: just before advancing rank 0's token.
+  /// full-Q8 bug was one) would go unnoticed. Rank 1 chooses right after each
+  /// call that leaves logits, while rank 0 is still selecting, and checks the
+  /// choice where rank 0 selected: at the advance of rank 0's token.
   bool greedy;
   /// Built as rank 0's pool builds the request's sampler, and fed the same
   /// accepted tokens, so a multi-token decode sees the same history; each
@@ -506,6 +507,7 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
     }
     states_.push_back(std::move(state));
   }
+  choices_.resize(states_.size());
   // As rank 0's cache does: backing is sized and committed once the slots
   // exist, from what the host still holds then.
   {
@@ -567,26 +569,45 @@ TextRunnerState& TpExecutor::StateFor(std::uint32_t id) {
   return *states_[id];
 }
 
-void TpExecutor::CheckGreedy(Request& request, TextRunnerState& state,
-                             TextRunnerToken token,
-                             const std::string& where) const {
-  // Rank 0 selected `token` from these logits just before sending it.
-  std::string choice;
+void TpExecutor::ChooseEagerly(std::uint32_t id) noexcept {
+  // Right after the forward, while rank 0 is still selecting: off the next
+  // advance's path. A state without logits (a mid-prompt reuse) has no
+  // choice; rank 0 does not select there either.
+  auto& choice = choices_[id];
+  choice.reset();
   try {
     sampling::SamplerState greedy{sampling::SamplingConfig{}};
-    const auto selection = runner_->SelectNext(state, greedy);
-    if (!selection.stop && selection.token == token) {
+    const auto selection = runner_->SelectNext(*states_[id], greedy);
+    choice = OwnChoice{.stop = selection.stop, .token = selection.token};
+  } catch (...) {
+  }
+}
+
+void TpExecutor::CheckGreedy(Request& request, std::uint32_t id,
+                             TextRunnerToken token, const std::string& where) {
+  // Rank 0 selected `token` from these logits just before sending it. Without
+  // an eager choice, rank 1 chooses now.
+  auto choice = std::exchange(choices_[id], std::nullopt);
+  std::string failure;
+  if (!choice.has_value()) {
+    try {
+      sampling::SamplerState greedy{sampling::SamplingConfig{}};
+      const auto selection = runner_->SelectNext(*states_[id], greedy);
+      choice = OwnChoice{.stop = selection.stop, .token = selection.token};
+    } catch (const std::exception& exception) {
+      failure = std::string("could not select (") + exception.what() + ")";
+    } catch (...) {
+      failure = "could not select";
+    }
+  }
+  if (choice.has_value()) {
+    if (!choice->stop && choice->token == token) {
       return;
     }
-    choice = selection.stop
-                 ? std::string("stopped")
-                 : "selected token " + std::to_string(selection.token);
-  } catch (const std::exception& exception) {
-    choice = std::string("could not select (") + exception.what() + ")";
-  } catch (...) {
-    choice = "could not select";
+    failure = choice->stop ? std::string("stopped")
+                           : "selected token " + std::to_string(choice->token);
   }
-  request.Note("rank 1 " + choice + " where rank 0 advanced token " +
+  request.Note("rank 1 " + failure + " where rank 0 advanced token " +
                std::to_string(token) + where);
 }
 
@@ -640,6 +661,19 @@ bool TpExecutor::ExecuteCommand(const TpControlCommand& command,
     return false;
   }
   const auto& instruction = command.instruction;
+  // Any other call on a state outdates the choice made from its logits; an
+  // advance consumes it, and the calls that leave fresh logits choose again.
+  const bool advance = instruction.op == TpInstructionOp::kAdvance ||
+                       instruction.op == TpInstructionOp::kAdvanceBatch;
+  if (!advance && instruction.op != TpInstructionOp::kEnd &&
+      instruction.state < choices_.size()) {
+    choices_[instruction.state].reset();
+  }
+  for (const auto& member : instruction.batch) {
+    if (!advance && member.state < choices_.size()) {
+      choices_[member.state].reset();
+    }
+  }
   if (instruction.op == TpInstructionOp::kBeginRestore ||
       instruction.op == TpInstructionOp::kValidate ||
       instruction.op == TpInstructionOp::kReconcile ||
@@ -891,6 +925,9 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
             state, std::span<const TextRunnerToken>(request.prompt)
                        .first(instruction.prompt_size));
         request.digest.Add(runner_->CheckpointPosition(state));
+        if (request.greedy) {
+          ChooseEagerly(instruction.state);
+        }
         break;
       case TpInstructionOp::kCancelPrepare:
         runner_->PrepareCancellation(state);
@@ -923,17 +960,23 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
             state, prefill_prompt, instruction.offset, instruction.count);
         DigestTpPrefill(request.digest, step,
                         runner_->CheckpointPosition(state));
+        if (request.greedy && step.decode_ready) {
+          ChooseEagerly(instruction.state);
+        }
         break;
       }
       case TpInstructionOp::kAdvance: {
         const auto token = static_cast<TextRunnerToken>(instruction.token);
         if (request.greedy) {
-          CheckGreedy(request, state, token,
+          CheckGreedy(request, instruction.state, token,
                       " at instruction " + std::to_string(instruction.index));
         }
         runner_->Advance(state, token);
         request.sampler.Accept(token);
         DigestTpAdvance(request.digest, runner_->CheckpointPosition(state));
+        if (request.greedy) {
+          ChooseEagerly(instruction.state);
+        }
         break;
       }
       case TpInstructionOp::kDecode: {
@@ -951,6 +994,9 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
         }
         DigestTpDecode(request.digest, step,
                        runner_->CheckpointPosition(state));
+        if (request.greedy) {
+          ChooseEagerly(instruction.state);
+        }
         break;
       }
       case TpInstructionOp::kAdvanceBatch:
@@ -1044,7 +1090,7 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
     const auto token = static_cast<TextRunnerToken>(member.token);
     if (request.greedy) {
       CheckGreedy(
-          request, *states_[member.state], token,
+          request, member.state, token,
           " in batched instruction " + std::to_string(instruction.index));
     }
     advances.push_back({.state = *states_[member.state],
@@ -1121,6 +1167,9 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
       request.Note("rank 1 " + std::string(OpName(instruction.op)) +
                    " failed: " + Describe(std::current_exception()));
       continue;
+    }
+    if (request.greedy) {
+      ChooseEagerly(member.state);
     }
   }
   return true;
