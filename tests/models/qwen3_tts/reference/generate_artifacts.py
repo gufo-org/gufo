@@ -41,11 +41,31 @@ def main():
     )
     ap.add_argument("--model", default="/home/fbozzo/projects/Qwen3-TTS-12Hz-1.7B-CustomVoice")
     ap.add_argument("--out", default="/home/fbozzo/projects/gufo/artifacts/qwen3_tts")
+    ap.add_argument(
+        "--variant",
+        choices=("custom_voice", "voice_design", "base_xvector"),
+        default="custom_voice",
+        help="non-ICL Qwen3-TTS variant to run",
+    )
     ap.add_argument("--speaker", default="vivian")
     ap.add_argument("--language", default="english")
+    ap.add_argument("--instruct", default="")
+    ap.add_argument(
+        "--ref-audio",
+        help="reference WAV path for --variant base_xvector",
+    )
+    ap.add_argument(
+        "--text",
+        help="inline UTF-8 input text (overrides --text-file and default)",
+    )
     ap.add_argument(
         "--text-file",
         help="UTF-8 input text; defaults to the checked-in canonical sentence",
+    )
+    ap.add_argument(
+        "--live",
+        action="store_true",
+        help="use upstream dual-track text streaming layout (non_streaming_mode=False)",
     )
     ap.add_argument("--dtype", default="bfloat16")
     ap.add_argument(
@@ -71,11 +91,19 @@ def main():
     if max_new_tokens <= 0:
         ap.error("--max-new-tokens must be positive")
     text = TEXT
-    if args.text_file:
+    if args.text is not None:
+        text = args.text
+        if not text:
+            ap.error("--text must be non-empty")
+    elif args.text_file:
         with open(args.text_file, encoding="utf-8") as stream:
             text = stream.read().strip()
         if not text:
             ap.error("--text-file must contain non-empty UTF-8 text")
+    if args.variant == "voice_design" and not args.instruct:
+        ap.error("--instruct is required for --variant voice_design")
+    if args.variant == "base_xvector" and not args.ref_audio:
+        ap.error("--ref-audio is required for --variant base_xvector")
 
     compat_root = os.path.join(os.path.dirname(__file__), "compat")
     sys.path.insert(0, compat_root)
@@ -117,28 +145,48 @@ def main():
     model.model.generate = _capture_generate
 
     synthesis_start = time.perf_counter()
+    non_streaming_mode = not args.live
+    common_kwargs = {
+        "text": text,
+        "language": args.language,
+        "non_streaming_mode": non_streaming_mode,
+        "max_new_tokens": max_new_tokens,
+        "do_sample": not args.greedy,
+        "subtalker_dosample": not args.greedy,
+        "seed": args.seed,
+    }
     try:
-        wavs, fs = model.generate_custom_voice(
-            text=text,
-            speaker=args.speaker,
-            language=args.language,
-            max_new_tokens=max_new_tokens,
-            do_sample=not args.greedy,
-            subtalker_dosample=not args.greedy,
-            seed=args.seed,
-        )
+        if args.variant == "custom_voice":
+            wavs, fs = model.generate_custom_voice(
+                speaker=args.speaker,
+                instruct=args.instruct or None,
+                **common_kwargs,
+            )
+        elif args.variant == "voice_design":
+            wavs, fs = model.generate_voice_design(
+                instruct=args.instruct,
+                **common_kwargs,
+            )
+        else:
+            wavs, fs = model.generate_voice_clone(
+                ref_audio=args.ref_audio,
+                x_vector_only_mode=True,
+                **common_kwargs,
+            )
     finally:
         model.model.generate = original_generate
     synthesis_seconds = time.perf_counter() - synthesis_start
 
     suffix = "_greedy" if args.greedy else ""
+    if args.live:
+        suffix = f"_live{suffix}"
     codes = captured["codes"][0]  # (T, num_code_groups)
     code_np = codes.detach().cpu().numpy()
     np.save(os.path.join(args.out, f"talker_codes{suffix}.npy"), code_np)
 
     wav = wavs[0].astype(np.float32)
     np.save(os.path.join(args.out, f"waveform{suffix}.npy"), wav)
-    mode = "greedy" if args.greedy else "sampled"
+    mode = ("live_" if args.live else "") + ("greedy" if args.greedy else "sampled")
     reference_commit = subprocess.run(
         ["git", "-C", args.reference_root, "rev-parse", "HEAD"],
         check=True,
@@ -172,12 +220,16 @@ def main():
                 "device": args.device,
                 "load_seconds": load_seconds,
                 "synthesis_seconds": synthesis_seconds,
-                "speaker": args.speaker,
+                "speaker": args.speaker if args.variant == "custom_voice" else "",
+                "variant": args.variant,
+                "instruct": args.instruct,
+                "non_streaming_mode": non_streaming_mode,
                 "greedy": args.greedy,
                 "subtalker_greedy": args.greedy,
                 "talker_codes_sha256": sha256(codes_path),
                 "waveform_sha256": sha256(waveform_path),
                 "first_codes": code_np[:5, :6].tolist(),
+                "codes": code_np.tolist() if args.live and args.greedy else [],
             },
             f,
             indent=2,

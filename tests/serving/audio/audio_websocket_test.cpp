@@ -1862,6 +1862,106 @@ void SegmenterMatchesFrozenCopy() {
 }
 }  // namespace
 
+// Live text through a text-streaming runner: audio starts before
+// input.done, a runner failure is reported without waiting for the client's
+// next message, and session.close mid-utterance ends without an error.
+void LiveTextStreams() {
+  std::mutex mutex;
+  std::string spoken;
+  auto tts = std::make_shared<TtsService>(TtsServiceOptions{
+      .validate_model = false,
+      .voices = {"ryan"},
+      .runner =
+          [&](const gufo::ext::SynthesisRequest& request, const auto&,
+              auto* result, std::string* error) {
+            assert(request.next_text && request.text.empty());
+            result->sample_rate = 24000;
+            result->code_groups = 16;
+            std::string text;
+            for (;;) {
+              std::string chunk;
+              const auto input =
+                  request.next_text(&chunk, std::chrono::milliseconds(10));
+              if (input == gufo::ext::TtsTextInput::kCancelled) {
+                *error = "cancelled";
+                return false;
+              }
+              if (input == gufo::ext::TtsTextInput::kEnd)
+                break;
+              if (input == gufo::ext::TtsTextInput::kWaiting)
+                continue;
+              text += chunk;
+              if (text.find("fail") != std::string::npos) {
+                *error = "runner failed";
+                return false;
+              }
+              const std::vector<float> audio = {0.25F};
+              if (!request.on_audio(audio))
+                return false;
+            }
+            std::lock_guard<std::mutex> lock(mutex);
+            spoken = text;
+            return true;
+          },
+      .concurrent = true,
+      .supports_text_streaming = true});
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, tts, nullptr, {});
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(); });
+  const std::string config =
+      R"({"type":"session.config","voice":"ryan","response_format":"pcm","stream_audio":true})";
+  {
+    Client client(server.port(), "/v1/audio/speech/stream");
+    client.Text(config);
+    client.Text(R"({"type":"input.text","text":"Hello "})");
+    const auto start = client.Event("audio.start");
+    assert(start.member_str("sentence_text").empty());
+    // Audio for the first word, before any more text or input.done.
+    assert(client.Receive().first == 2);
+    client.Text(R"({"type":"input.text","text":"world"})");
+    assert(client.Receive().first == 2);
+    client.Text(R"({"type":"input.done"})");
+    client.Event("audio.done");
+    client.Event("session.done");
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      assert(spoken == "Hello world");
+    }
+    // A second live utterance on the same socket starts a new synthesis.
+    client.Text(R"({"type":"input.text","text":"Again "})");
+    assert(client.Event("audio.start").member_size("utterance_index") == 1);
+    assert(client.Receive().first == 2);
+    client.Text(R"({"type":"input.done"})");
+    client.Event("audio.done");
+    assert(client.Event("session.done").member_size("total_sentences") == 1);
+    std::lock_guard<std::mutex> lock(mutex);
+    assert(spoken == "Again ");
+  }
+  {
+    Client client(server.port(), "/v1/audio/speech/stream");
+    client.Text(config);
+    client.Text(R"({"type":"input.text","text":"then fail "})");
+    client.Event("audio.start");
+    // Reported while the client sends nothing more.
+    assert(client.Event("error").member_str("message") == "runner failed");
+    const auto [opcode, close] = client.Receive();
+    assert(opcode == 8 && close.starts_with(std::string("\x03\xF3", 2)));
+  }
+  {
+    Client client(server.port(), "/v1/audio/speech/stream");
+    client.Text(config);
+    client.Text(R"({"type":"input.text","text":"Hold "})");
+    client.Event("audio.start");
+    assert(client.Receive().first == 2);
+    client.Text(R"({"type":"session.close"})");
+    const auto [opcode, close] = client.Receive();
+    assert(opcode == 8 && close.starts_with(std::string("\x03\xE8", 2)));
+  }
+  server.stop();
+  worker.join();
+}
+
 int main() {
   ListeningClientIsNotIdle();
   WebSocketHoldsConnectionSlot();
@@ -2165,4 +2265,5 @@ int main() {
   OpenWebUiVoiceCall();
   GoldenSequences();
   SegmenterMatchesFrozenCopy();
+  LiveTextStreams();
 }
