@@ -259,6 +259,16 @@ On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and a
 
 | Adapter | Prefill change, 1,917 / 2,120 tokens | Decode, 1,917 tokens (ms/token) | Decode, 2,120 tokens (ms/token) |
 | --- | ---: | ---: | ---: |
-| HUIHUI-V2, rank 1 | −0.42% / −0.08% | 32.50 → 32.48 (−0.07%) | 33.04 → 33.03 (−0.02%) |
+| HUIHUI-V2, rank 1 | 1052.79 → 1052.87 (+0.01%) | 1174.71 → 1174.55 (-0.01%) | -0.04% / -0.02% |
 | Synthetic rank 16 | −0.58% / −0.12% | 32.96 → 32.66 (−0.91%) | 33.51 → 33.19 (−0.96%) |
 | Synthetic rank 64 | −0.34% / +0.01% | 35.78 → 32.85 (−8.19%) | 36.40 → 33.39 (−8.28%) |
+
+## Tiled text LoRA prefill (December 12, 2026)
+
+On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and after the dense tile change, both with the revised F16 storage cutoff, served the same two prompts in `gufo serve --sessions 1` with a 16,384-token context and speculation off. After a stock warm-up, each request skipped the prompt cache and generated 32 greedy tokens with top-5 logprobs. HUIHUI-V2 ran at scale 1. HUIHUI-V2 is rank 1 and stays on the original kernel. The synthetic rows below use unchanged F16 files and come from the earlier comparison of the same kernels at scale 1e-20. Each pair ran back to back under one GPU lock, base first in rounds 1 and 3. The table gives mean times and the mean paired change over three rounds. In the refreshed run the maximum desktop GPU time per request was 0 ms (20 ms cutoff).
+
+| Adapter | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode change, 1,917 / 2,120 tokens |
+| --- | ---: | ---: | ---: |
+| HUIHUI-V2, rank 1 | 1058.90 → 1051.28 (−0.72%) | 1171.95 → 1174.01 (+0.18%) | +0.06% / −0.03% |
+| Synthetic rank 16 | 1069.48 → 1057.39 (−1.13%) | 1193.40 → 1175.90 (−1.47%) | −0.02% / −0.05% |
+| Synthetic rank 64 | 1170.39 → 1064.57 (−9.04%) | 1306.27 → 1185.41 (−9.25%) | −0.06% / −0.05% |

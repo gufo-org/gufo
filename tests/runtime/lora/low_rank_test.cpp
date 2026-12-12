@@ -16,12 +16,14 @@
 #include <cstring>
 #include <filesystem>
 #include <future>
+#include <initializer_list>
 #include <iostream>
 #include <limits>
 #include <memory>
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -249,42 +251,55 @@ private:
   std::uint32_t state_;
 };
 
+// Which bound ExpectDense applies: float32 arithmetic, or the F16 tile's
+// with the input as F16 or FP32.
+enum class Bound { Float32, TileF16, TileFp32 };
+
+// The bound of matrix work with half factors, as LaunchLowRankAdd routes it:
+// the tile above rank 4 for widths that are a multiple of 16, except FP32
+// input wider than 2,048 below rank 16.
+Bound MatrixBound(std::uint32_t in, std::uint32_t rank, bool half_input) {
+  if (rank <= 4 || in == 0 || in % 16 != 0 ||
+      (!half_input && in > 2048 && rank < 16))
+    return Bound::Float32;
+  return half_input ? Bound::TileF16 : Bound::TileFp32;
+}
+
 // Checks y0 + m * B (A x) against FP64 with the site oracle's
-// magnitude-weighted bound: 2 eps (|y0| + |expected|) + 1e-6 sum |m b a x|.
+// magnitude-weighted bound, 2 eps (|y0| + |expected|) + 1e-6 sum |m b a x|,
+// and for the tile its TileSlack.
 void ExpectDense(const std::vector<float>& x, const std::vector<float>& a,
                  const std::vector<float>& b, double m,
                  const std::vector<float>& initial,
                  const std::vector<float>& got, std::uint32_t rows,
                  std::uint32_t in, std::uint32_t out, std::uint32_t rank,
-                 const std::string& what) {
-  std::vector<double> t(rank), magnitude(rank);
+                 const std::string& what, Bound kind = Bound::Float32) {
+  namespace oracle = gufo::test::dense_lora;
+  const std::vector<double> wide(a.begin(), a.end());
+  std::vector<double> w(rank);
   for (std::uint32_t r = 0; r < rows; ++r) {
-    for (std::uint32_t k = 0; k < rank; ++k) {
-      t[k] = magnitude[k] = 0;
-      for (std::uint32_t i = 0; i < in; ++i) {
-        const double v = static_cast<double>(a[std::size_t{k} * in + i]) *
-                         x[std::size_t{r} * in + i];
-        t[k] += v;
-        magnitude[k] += std::abs(v);
-      }
-    }
+    const auto row =
+        oracle::Shrink(wide, std::span(x).subspan(std::size_t{r} * in, in),
+                       rank, kind != Bound::TileFp32);
     for (std::uint32_t o = 0; o < out; ++o) {
       double expected = 0, bound = 0;
       for (std::uint32_t k = 0; k < rank; ++k) {
-        const double w = m * b[std::size_t{o} * rank + k];
-        expected += w * t[k];
-        bound += std::abs(w) * magnitude[k];
+        w[k] = m * b[std::size_t{o} * rank + k];
+        expected += w[k] * row.t[k];
+        bound += std::abs(w[k]) * row.magnitude[k];
       }
       const std::size_t at = std::size_t{r} * out + o;
       const double base = initial[at];
       const double tolerance =
           2 * std::numeric_limits<float>::epsilon() *
               (std::abs(base) + std::abs(base + expected)) +
-          1e-6 * bound;
+          1e-6 * bound +
+          (kind == Bound::Float32 ? 0 : oracle::TileSlack(row, w, bound, in));
       if (!(std::abs(got[at] - (base + expected)) <= tolerance))
-        throw std::runtime_error(what + ": incorrect update at row " +
-                                 std::to_string(r) + " output " +
-                                 std::to_string(o));
+        throw std::runtime_error(
+            what + ": incorrect update at row " + std::to_string(r) +
+            " output " + std::to_string(o) + ": " + std::to_string(got[at]) +
+            " against " + std::to_string(base + expected));
     }
   }
 }
@@ -324,8 +339,8 @@ void CheckDenseSweep() {
         for (const bool half : {false, true}) {
           // Rounding in Upload changes these copies only.
           auto a_values = a_host, b_values = b_host;
-          const auto a = Upload(a_values, half_factors),
-                     b = Upload(b_values, half_factors);
+          auto a = Upload(a_values, half_factors),
+               b = Upload(b_values, half_factors);
           const std::string what =
               shape + (half ? " F16" : " F32") +
               (half_factors ? " input, F16 factors" : " input, FP32 factors");
@@ -354,17 +369,12 @@ void CheckDenseSweep() {
             single.CopyFrom(initial);
             for (std::uint32_t r = 0; r < count; ++r)
               launch(r, 1, single.data() + std::size_t{r} * out);
-            const auto alone = single.CopyToHost();
+            auto alone = single.CopyToHost();
+            const Bound bound = small || !half_factors
+                                    ? Bound::Float32
+                                    : MatrixBound(in, rank, half);
             ExpectDense(half ? x16_values : x, a_values, b_values, multiplier,
-                        initial, alone, count, in, out, rank, what);
-            // Both regimes share a plan identity. A change in accumulation
-            // order can pass the FP64 tolerance and still break that promise.
-            if (small)
-              small_alone = alone;
-            else if (std::memcmp(small_alone.data(), alone.data(),
-                                 std::size_t{count} * out * sizeof(float)))
-              throw std::runtime_error(what +
-                                       ": small-row and matrix updates differ");
+                        initial, alone, count, in, out, rank, what, bound);
             for (std::uint32_t n = small ? 2 : count; n <= count; ++n) {
               batch.CopyFrom(initial);
               launch(0, n, batch.data());
@@ -375,9 +385,338 @@ void CheckDenseSweep() {
                     what + ": a row alone differs in a batch of " +
                     std::to_string(n));
             }
+            if (small) {
+              small_alone = std::move(alone);
+              continue;
+            }
+            if (bound != Bound::Float32) {
+              // Widen the same rounded factors to force the original matrix
+              // kernel. The tile is lossy and has its own FP64 check above.
+              a = Upload(a_values, false);
+              b = Upload(b_values, false);
+              single.CopyFrom(initial);
+              launch(0, count, single.data());
+              alone = single.CopyToHost();
+            }
+            if (std::memcmp(small_alone.data(), alone.data(),
+                            std::size_t{count} * out * sizeof(float)))
+              throw std::runtime_error(what +
+                                       ": small-row and matrix updates differ");
           }
         }
     }
+}
+
+// One matrix-regime update of `rows` rows from row `first`, with FP32 or F16
+// input, into y.
+struct MatrixCase {
+  std::uint32_t in, out, rank;
+  DeviceBuffer<float> x32;
+  DeviceBuffer<__half> x16;
+  gufo::hip::LowRankFactor a, b;
+  void Launch(bool half, std::uint32_t first, std::uint32_t rows, float* y,
+              std::uint32_t threads = 0) const {
+    if (half)
+      gufo::hip::LaunchLowRankAddFp16(
+          x16.data() + std::size_t{first} * in, a, b, 0.75F, y, rows, in, out,
+          rank, LowRankRegime::Matrix, {}, nullptr, threads);
+    else
+      gufo::hip::LaunchLowRankAdd(x32.data() + std::size_t{first} * in, a, b,
+                                  0.75F, y, rows, in, out, rank,
+                                  LowRankRegime::Matrix, {}, nullptr, threads);
+  }
+};
+
+// The F16 tile at ranks taking each B load width (5: one half, 50: two, 16
+// and 64: eight), a narrow and a wide input and an output count that is not
+// a multiple of 16 (FP32 input at 6,144 and rank 5 takes the original
+// kernel). Every row of 37 (two whole tiles and a tail of five) computed
+// alone equals the same row in the whole batch and in a batch shifted by
+// three rows (each row at two tile positions), and with every block size,
+// bit for bit, and lies within its kernel's FP64 bound.
+void CheckTile() {
+  constexpr std::uint32_t rows = 37;
+  for (const auto [in, out] :
+       {std::pair<std::uint32_t, std::uint32_t>{80, 259}, {6144, 2560}})
+    for (const std::uint32_t rank : {5U, 16U, 50U, 64U}) {
+      Generator gen(in + rank);
+      std::vector<float> x(std::size_t{rows} * in), initial(rows * out);
+      std::vector<float> a_values(std::size_t{rank} * in),
+          b_values(std::size_t{out} * rank);
+      // Rows 2^-18 to 2^12 in size: a scale shared by a tile would push the
+      // smaller rows' t below the half normal range.
+      for (std::size_t i = 0; i < x.size(); ++i)
+        x[i] = std::ldexp(gen.Next(1), static_cast<int>(i / in % 7) * 5 - 18);
+      for (auto& v : initial)
+        v = gen.Next(1);
+      for (auto& v : a_values)
+        v = gen.Next(1 / std::sqrt(static_cast<float>(in)));
+      for (auto& v : b_values)
+        v = gen.Next(0.05F);
+      std::vector<__half> x16(x.size());
+      std::vector<float> x16_values(x.size());
+      for (std::size_t i = 0; i < x.size(); ++i) {
+        x16[i] = __float2half(x[i]);
+        x16_values[i] = __half2float(x16[i]);
+      }
+      const auto a = Upload(a_values, true), b = Upload(b_values, true);
+      const MatrixCase c{in,
+                         out,
+                         rank,
+                         DeviceBuffer<float>(x),
+                         DeviceBuffer<__half>(x16),
+                         a.view,
+                         b.view};
+      DeviceBuffer<float> y(initial);
+      for (const bool half : {false, true}) {
+        const Bound bound = MatrixBound(in, rank, half);
+        const std::string what =
+            std::to_string(in) + "->" + std::to_string(out) + " rank " +
+            std::to_string(rank) + (half ? " F16" : " F32") + " input" +
+            (bound == Bound::Float32 ? ", original kernel" : ", tile");
+        y.CopyFrom(initial);
+        for (std::uint32_t r = 0; r < rows; ++r)
+          c.Launch(half, r, 1, y.data() + std::size_t{r} * out);
+        const auto alone = y.CopyToHost();
+        ExpectDense(half ? x16_values : x, a_values, b_values, 0.75, initial,
+                    alone, rows, in, out, rank, what, bound);
+        // Whole, shifted by three rows, and each block size.
+        for (const auto [first, threads] :
+             {std::pair<std::uint32_t, std::uint32_t>{0, 0},
+              {3, 0},
+              {0, 256},
+              {0, 512},
+              {0, 1024}}) {
+          y.CopyFrom(initial);
+          c.Launch(half, first, rows - first,
+                   y.data() + std::size_t{first} * out, threads);
+          const auto got = y.CopyToHost();
+          if (std::memcmp(got.data() + std::size_t{first} * out,
+                          alone.data() + std::size_t{first} * out,
+                          std::size_t{rows - first} * out * sizeof(float)))
+            throw std::runtime_error(what +
+                                     ": a row alone differs from rows from " +
+                                     std::to_string(first) + " with " +
+                                     std::to_string(threads) + " threads");
+        }
+      }
+    }
+}
+
+// Activations above the half range and below its normal range, and rank
+// vectors above and below them, stay finite and within the tile's bound:
+// FP32 input is scaled per class before it becomes half, and t per row. Row 0
+// holds |x| up to 2^20, row 1 below 2^-22 (2.4e-7), row 2 both in different
+// classes. Rank 0 of A follows the signs of rows 0 and 3, so their t reach
+// about 2^27 and 2^22, and row 4's F16 input of at most 2^-22 keeps its t
+// near 2^-20, below the half normal range.
+void CheckTileRange() {
+  constexpr std::uint32_t in = 256, out = 48, rank = 16, rows = 5;
+  Generator gen(97);
+  std::vector<float> x(std::size_t{rows} * in), a_values(rank * in),
+      b_values(out * rank), initial(rows * out, 0.0F);
+  for (std::uint32_t i = 0; i < in; ++i) {
+    const float sign = gen.Next(1) < 0 ? -1.0F : 1.0F;
+    x[i] = sign * std::ldexp(1.0F + std::abs(gen.Next(1)), 19);
+    x[in + i] = gen.Next(0x1p-22F);
+    x[2 * in + i] = i < in / 2 ? gen.Next(0x1p20F) : gen.Next(0x1p-24F);
+    x[3 * in + i] = sign * 0x1p15F;
+    x[4 * in + i] = gen.Next(0x1p-22F);
+  }
+  for (std::uint32_t k = 0; k < rank; ++k)
+    for (std::uint32_t i = 0; i < in; ++i)
+      a_values[k * in + i] = k == 0 ? (x[3 * in + i] < 0 ? -0.6875F : 0.6875F)
+                                    : gen.Next(0x1p-12F);
+  for (auto& v : b_values)
+    v = gen.Next(1);
+  std::vector<__half> x16(x.size());
+  std::vector<float> x16_values(x.size());
+  for (std::size_t i = 0; i < x.size(); ++i) {
+    x16[i] = __float2half(x[i]);
+    x16_values[i] = __half2float(x16[i]);
+  }
+  const auto a = Upload(a_values, true), b = Upload(b_values, true);
+  const MatrixCase c{
+      in,     out,   rank, DeviceBuffer<float>(x), DeviceBuffer<__half>(x16),
+      a.view, b.view};
+  DeviceBuffer<float> y(initial);
+  // FP32 rows 0-2; F16 rows 3-4, whose input half holds exactly.
+  c.Launch(false, 0, 3, y.data());
+  c.Launch(true, 3, 2, y.data() + 3 * out);
+  const auto got = y.CopyToHost();
+  if (!std::ranges::all_of(got, [](float v) { return std::isfinite(v); }))
+    throw std::runtime_error("the tile overflowed on extreme magnitudes");
+  ExpectDense(x, a_values, b_values, 0.75, initial, got, 3, in, out, rank,
+              "extreme FP32 input", Bound::TileFp32);
+  ExpectDense(std::vector<float>(x16_values.begin() + 3 * in, x16_values.end()),
+              a_values, b_values, 0.75,
+              std::vector<float>(initial.begin() + 3 * out, initial.end()),
+              std::vector<float>(got.begin() + 3 * out, got.end()), 2, in, out,
+              rank, "extreme rank vector", Bound::TileF16);
+}
+
+// Exact single-path updates: A and B are zero but for the listed entries,
+// FP32 input, zero base. Returns y for `rows` input rows of `in`, 16 outputs.
+std::vector<float> SinglePath(
+    std::uint32_t in, std::uint32_t rank, const std::vector<float>& x,
+    float multiplier, std::initializer_list<std::pair<int, int>> a_at,
+    std::initializer_list<std::tuple<int, int, float>> b_at) {
+  constexpr std::uint32_t out = 16;
+  const auto rows = static_cast<std::uint32_t>(x.size() / in);
+  std::vector<float> a_values(std::size_t{rank} * in), b_values(out * rank);
+  for (const auto [k, i] : a_at)
+    a_values[std::size_t(k) * in + i] = 1;
+  for (const auto [o, k, v] : b_at)
+    b_values[std::size_t(o) * rank + k] = v;
+  const auto a = Upload(a_values, true), b = Upload(b_values, true);
+  DeviceBuffer<float> input(x), y(std::vector<float>(rows * out));
+  gufo::hip::LaunchLowRankAdd(input.data(), a.view, b.view, multiplier,
+                              y.data(), rows, in, out, rank,
+                              LowRankRegime::Matrix, {}, nullptr);
+  return y.CopyToHost();
+}
+
+// Exact answers at the routing boundary and the range limits. 1 + 2^-12
+// survives float32 arithmetic but rounds to 1 in half, which tells the tile
+// from the original kernel: FP32 input of 6,144 takes the tile from rank 16,
+// of 640 from rank 5. Multipliers outside the tile's window take the
+// original kernel, a class keeps its own scale beside a far larger one, and
+// infinite, zero, float32 subnormal and NaN rows keep their own results.
+void CheckTileExact() {
+  std::string failed;
+  const auto expect = [&](bool ok, const std::string& what) {
+    if (!ok)
+      failed += (failed.empty() ? "" : "; ") + what;
+  };
+  const float above = 1 + 0x1p-12F;
+  for (const auto [in, rank, want] : {std::tuple{6144U, 15U, above},
+                                      {6144U, 16U, 1.0F},
+                                      {640U, 4U, above},
+                                      {640U, 5U, 1.0F}}) {
+    std::vector<float> x(in);
+    x[0] = above;
+    expect(SinglePath(in, rank, x, 1, {{0, 0}}, {{0, 0, 1}})[0] == want,
+           "width " + std::to_string(in) + " rank " + std::to_string(rank) +
+               " took the wrong kernel");
+  }
+  constexpr std::uint32_t in = 128, rank = 16;
+  // Multipliers outside [2^-80, 2^24] take the original kernel and stay
+  // exact: an update of 1 at 2^120, and 2^-44 at 2^-126 from t = (2^120,
+  // 2^82), which the tile would overflow and flush.
+  std::vector<float> one(in);
+  one[0] = 0x1p-120F;
+  expect(SinglePath(in, rank, one, 0x1p120F, {{0, 0}}, {{0, 0, 1}})[0] == 1,
+         "an update of 1 at multiplier 2^120");
+  std::vector<float> small(in);
+  small[0] = 0x1p120F;
+  small[1] = 0x1p82F;
+  expect(SinglePath(in, rank, small, 0x1p-126F, {{0, 0}, {1, 1}},
+                    {{0, 1, 1}})[0] == 0x1p-44F,
+         "an update of 2^-44 at multiplier 2^-126");
+  // Class 1 alone feeds the update; class 0 holds a value 2^50 larger.
+  std::vector<float> classes(in);
+  classes[0] = 0x1p20F;
+  classes[16] = 0x1.004p-30F;
+  expect(SinglePath(in, rank, classes, 1, {{0, 16}}, {{0, 0, 1}})[0] ==
+             0x1.004p-30F,
+         "a small class beside a large one");
+  // Rows: infinity, zero, float32 subnormal, NaN, ordinary. Output 0 reads
+  // 2^-12 x[0] (2^-152 rounds to zero), output 1 half of x[0]. Nonfinite
+  // input reaches its own row's outputs only. Bits, not float equality, so
+  // a host flushing subnormals cannot pass a zero for 2^-141.
+  std::vector<float> rows(5 * in);
+  rows[0] = std::numeric_limits<float>::infinity();
+  rows[2 * in] = 0x1p-140F;
+  rows[3 * in] = std::numeric_limits<float>::quiet_NaN();
+  rows[4 * in] = 1.5F;
+  const auto got =
+      SinglePath(in, rank, rows, 1, {{0, 0}}, {{0, 0, 0x1p-12F}, {1, 0, 0.5F}});
+  const auto bits = [&](std::size_t i) {
+    return std::bit_cast<std::uint32_t>(got[i]);
+  };
+  expect(!std::isfinite(got[0]) && !std::isfinite(got[1]), "the infinite row");
+  expect(bits(16) == 0 && bits(17) == 0 && bits(32) == 0 &&
+             bits(33) == std::bit_cast<std::uint32_t>(0x1p-141F) &&
+             std::isnan(got[48]) && std::isnan(got[49]) &&
+             got[64] == 0x1.8p-12F && got[65] == 0.75F,
+         "the zero, subnormal, NaN or ordinary row");
+  if (!failed.empty())
+    throw std::runtime_error("incorrect exact tile updates: " + failed);
+}
+
+// Cancellation in one rank sets the scale of another: rank 0's class
+// partials are 2^37, 2^12, -2^37 and -2^12, so float32 accumulation leaves
+// it at -4096 instead of 0, and rank 1's 2^-28 then rounds away in half. The
+// tile bounds rank-vector rounding by the largest sum_i |a_ki x_i|, the usual
+// F16 GEMM bound, which covers this; the result must stay finite and within
+// it at each width.
+void CheckTileCancellation() {
+  constexpr std::uint32_t rank = 16, out = 16;
+  for (const std::uint32_t in : {1024U, 6144U}) {
+    const std::uint32_t c = in / 8;
+    std::vector<float> x(in), a_values(rank * in), b_values(out * rank);
+    for (std::uint32_t i = 0; i < c; ++i) {
+      x[i] = 0x1p15F;
+      x[2 * c + i] = -0x1p15F;
+      a_values[i] = a_values[2 * c + i] = 0x1p15F;
+    }
+    x[c] = 0x1p12F;
+    x[3 * c] = -0x1p12F;
+    a_values[c] = a_values[3 * c] = 1;
+    x[4 * c] = 0x1p-14F;
+    a_values[in + 4 * c] = 0x1p-14F;
+    b_values[1] = 0x1p8F;     // output 0 reads rank 1
+    b_values[rank] = 0x1p8F;  // output 1 reads rank 0
+    std::vector<__half> x16(x.begin(), x.end());
+    const auto a = Upload(a_values, true), b = Upload(b_values, true);
+    DeviceBuffer<__half> input(x16);
+    DeviceBuffer<float> y{std::vector<float>(out)};
+    gufo::hip::LaunchLowRankAddFp16(input.data(), a.view, b.view, 0x1p20F,
+                                    y.data(), 1, in, out, rank,
+                                    LowRankRegime::Matrix, {}, nullptr);
+    const auto got = y.CopyToHost();
+    if (!std::ranges::all_of(got, [](float v) { return std::isfinite(v); }))
+      throw std::runtime_error("cancellation made the tile nonfinite");
+    ExpectDense(x, a_values, b_values, 0x1p20, std::vector<float>(out), got, 1,
+                in, out, rank, "cancellation at width " + std::to_string(in),
+                Bound::TileF16);
+  }
+}
+
+// Matrix work the tile does not take keeps float32 arithmetic and batch
+// invariance: a factor stored as float32 (either one) and an input width
+// that is not a multiple of 16.
+void CheckTileFallback() {
+  constexpr std::uint32_t rows = 20, out = 40, rank = 16;
+  for (const auto [in, a_half, b_half] :
+       {std::tuple{68U, true, true}, {64U, true, false}, {64U, false, true}}) {
+    Generator gen(in + a_half + 2 * b_half);
+    std::vector<float> x(std::size_t{rows} * in), initial(rows * out);
+    std::vector<float> a_values(rank * in), b_values(out * rank);
+    for (auto* values : {&x, &initial, &a_values, &b_values})
+      for (auto& v : *values)
+        v = gen.Next(1);
+    const auto a = Upload(a_values, a_half), b = Upload(b_values, b_half);
+    const MatrixCase c{in,
+                       out,
+                       rank,
+                       DeviceBuffer<float>(x),
+                       DeviceBuffer<__half>(std::vector<__half>(x.size())),
+                       a.view,
+                       b.view};
+    DeviceBuffer<float> y(initial), single(initial);
+    c.Launch(false, 0, rows, y.data());
+    for (std::uint32_t r = 0; r < rows; ++r)
+      c.Launch(false, r, 1, single.data() + std::size_t{r} * out);
+    const auto got = y.CopyToHost();
+    const std::string what = "width " + std::to_string(in) +
+                             (a_half ? " half" : " float32") + " A, " +
+                             (b_half ? "half" : "float32") + " B";
+    if (got != single.CopyToHost())
+      throw std::runtime_error(what + ": a row alone differs in a batch");
+    ExpectDense(x, a_values, b_values, 0.75, initial, got, rows, in, out, rank,
+                what);
+  }
 }
 
 // Keep a nonblocking peer busy until the switch returns. Bound the wait so
@@ -720,33 +1059,46 @@ void CheckUploadStaging(const std::filesystem::path& dir) {
   }
 }
 
-// The snapshot identity names the factor numerics, so an FP32-factor build's
-// identity for the same selection does not match.
-void CheckPlanIdentity(const std::filesystem::path& dir) {
-  const auto path = dir / "packing.gguf";  // From CheckFactorPacking.
-  const gufo::lora::TextSite sites[] = {
-      {"a.weight", 0, gufo::lora::TextLayout::Dense, 4, 3},
-      {"b.weight", 1, gufo::lora::TextLayout::Dense, 4, 4}};
+// A plan keeps its earlier snapshot identity unless a registered pair
+// can use the tile.
+void CheckPlanIdentity() {
+  using gufo::lora::TextLayout;
   const gufo::hip::DeviceLoraModel model;
-  const auto registration =
-      gufo::hip::RegisterDeviceLora(model, path.string(), "test", sites);
-  const float scale = 0.5F;
-  const std::vector<float> multipliers{2, 2};
-  const auto selection = std::make_shared<const gufo::ext::TextLoraSelection>(
-      1, gufo::ext::TextLoraTerm{registration.handle, scale, multipliers});
-  std::unique_ptr<gufo::hip::DeviceLoraPlan> plan, retired;
-  gufo::hip::DeviceLoraPlan::Install(plan, retired, model, 2, selection, {});
-  // The FP32-factor build hashed the fingerprint and coefficients alone.
-  gufo::crypto::Sha256Hasher fp32;
-  const auto& fingerprint = registration.fingerprint;
-  fp32.Update({reinterpret_cast<const std::uint8_t*>(fingerprint.data()),
-               fingerprint.size()});
-  for (const float value : {scale, multipliers[0], multipliers[1]})
-    fp32.Update({reinterpret_cast<const std::uint8_t*>(&value), sizeof(value)});
-  const auto old = fp32.Finish();
-  if (plan->identity.size() != old.size() ||
-      std::ranges::equal(plan->identity, old))
-    throw std::runtime_error("the F16 plan kept the FP32 snapshot identity");
+  // Hold the fingerprint and coefficients fixed to isolate the numerics tag.
+  const std::string fingerprint(64, 'a');
+  const auto check = [&](TextLayout layout, std::uint32_t in,
+                         std::uint32_t rank, float a, std::string_view tag) {
+    const unsigned experts = layout == TextLayout::ExpertStack ? 2 : 1;
+    const gufo::lora::TextSite sites[] = {
+        {"a.weight", 0, layout, in, 8, experts}};
+    gufo::lora::TextAdapter adapter{fingerprint, {}, {}, 1, {}};
+    adapter.pairs.push_back({0, rank,
+                             std::vector<float>(in * rank * experts, a),
+                             std::vector<float>(rank * 8 * experts, 1)});
+    const auto registration = gufo::hip::UploadDeviceLora(
+        model, "identity", sites, std::move(adapter));
+    const auto selection = std::make_shared<const gufo::ext::TextLoraSelection>(
+        1, gufo::ext::TextLoraTerm{registration.handle, 0.5F, {2}});
+    std::unique_ptr<gufo::hip::DeviceLoraPlan> plan, retired;
+    gufo::hip::DeviceLoraPlan::Install(plan, retired, model, 1, selection, {});
+    gufo::crypto::Sha256Hasher hasher;
+    hasher.Update(
+        {reinterpret_cast<const std::uint8_t*>(tag.data()), tag.size()});
+    hasher.Update({reinterpret_cast<const std::uint8_t*>(fingerprint.data()),
+                   fingerprint.size()});
+    for (const float value : {0.5F, 2.0F})
+      hasher.Update(
+          {reinterpret_cast<const std::uint8_t*>(&value), sizeof(value)});
+    if (!std::ranges::equal(plan->identity, hasher.Finish()))
+      throw std::runtime_error("incorrect LoRA snapshot identity");
+  };
+  constexpr auto v1 = "gufo-device-lora-f16-v1";
+  check(TextLayout::Dense, 16, 4, 1, v1);
+  check(TextLayout::Dense, 16, 5, 65536, v1);
+  check(TextLayout::Dense, 12, 5, 1, v1);
+  check(TextLayout::Embedding, 16, 5, 1, v1);
+  check(TextLayout::ExpertStack, 16, 5, 1, v1);
+  check(TextLayout::Dense, 16, 5, 1, "gufo-device-lora-f16-v2");
 }
 }  // namespace
 
@@ -756,11 +1108,16 @@ int main() {
     CheckEmbedding(half_factors);
   }
   CheckDenseSweep();
+  CheckTile();
+  CheckTileRange();
+  CheckTileExact();
+  CheckTileCancellation();
+  CheckTileFallback();
   TemporaryDirectory dir("gufo-low-rank-test");
   CheckSlotScratch(dir.path());
   CheckFactorPacking(dir.path());
   CheckFactorStorage(dir.path());
-  CheckPlanIdentity(dir.path());
+  CheckPlanIdentity();
   CheckOracleUnderDaz(dir.path());
   CheckUploadStaging(dir.path());
 }

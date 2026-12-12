@@ -4,6 +4,7 @@
 //   tools/bench/build.sh low_rank_bench && /tmp/low_rank_bench
 //   /tmp/low_rank_bench --filter q27-down --ranks 1,64 --rows 1,2048
 //   /tmp/low_rank_bench --decode --ranks 1,4,8,16,64 --rows 1,8
+//   /tmp/low_rank_bench --ranks 16,64 --rows 2048 --threads 256
 //   /tmp/low_rank_bench --indexed
 //
 // One TSV line per (shape, rank, rows, input type). hot = back-to-back
@@ -13,10 +14,11 @@
 // same loop of reads alone (only for updates under 2 ms, 0 otherwise). err
 // is the relative L2 error of the update of the first 16 rows against an
 // FP64 reference using the factors and inputs exactly as the kernel reads
-// them; a cell above kMaxError fails the run. --filter, --ranks and --rows
-// select cells in all modes; a selection without cells is an error.
-// Dense cells use the matrix regime unless --decode selects small rows,
-// timing both launches together above rank 4.
+// them; a cell above kMaxError (kTileMaxError for the tile) fails the run.
+// --filter, --ranks and --rows select cells in all modes; a selection without
+// cells is an error. Dense cells use the matrix regime, which takes the F16
+// tile above rank 4 (--threads sets its block size), unless --decode selects
+// small rows, timing both launches together above rank 4.
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -41,6 +43,8 @@ namespace lora = gufo::hip;
 // FP32 accumulation measures 1e-7 typically and up to 6e-6 where a one-row,
 // rank-1 update nearly cancels; a wrong factor or layout is far above this.
 constexpr double kMaxError = 1e-4;
+// The tile rounds the input and the rank vector to half: about 4e-4.
+constexpr double kTileMaxError = 2e-3;
 constexpr unsigned kSets = 8;
 
 void Check(hipError_t e, const char* what) {
@@ -217,6 +221,7 @@ struct Dense {
   unsigned rank, rows;
   bool half;
   lora::LowRankRegime regime;
+  unsigned threads;
   std::span<float> scratch{};
   float* x32{};
   __half* x16{};
@@ -264,10 +269,11 @@ struct Dense {
     const auto [name, in, out] = shape;
     if (half)
       lora::LaunchLowRankAddFp16(x16, View(a[set]), View(b[set]), 0.5F, y, rows,
-                                 in, out, rank, regime, scratch, stream);
+                                 in, out, rank, regime, scratch, stream,
+                                 threads);
     else
       lora::LaunchLowRankAdd(x32, View(a[set]), View(b[set]), 0.5F, y, rows, in,
-                             out, rank, regime, scratch, stream);
+                             out, rank, regime, scratch, stream, threads);
   }
   double Error(hipStream_t stream) const {
     const auto [name, in, out] = shape;
@@ -400,6 +406,7 @@ int main(int argc, char** argv) {
   std::string filter;
   bool indexed = false, half_factors = true;
   auto regime = lora::LowRankRegime::Matrix;
+  unsigned threads = 0;
   Timer timer{nullptr, 0.15, true};
   std::vector<unsigned> ranks{1, 3, 16, 64}, rows_list;
   bool ok = true;
@@ -421,7 +428,12 @@ int main(int argc, char** argv) {
       ok = List(argv[++i], &rows_list);
     else if (arg == "--no-cold")
       timer.cold = false;
-    else if (arg == "--decode")
+    else if (arg == "--threads" && i + 1 < argc) {
+      std::vector<unsigned> t;
+      ok = List(argv[++i], &t) && t.size() == 1 &&
+           (t[0] == 256 || t[0] == 512 || t[0] == 1024);
+      threads = ok ? t[0] : 0;
+    } else if (arg == "--decode")
       regime = lora::LowRankRegime::SmallRows;
     else if (arg == "--indexed")
       indexed = true;
@@ -432,7 +444,8 @@ int main(int argc, char** argv) {
     std::fprintf(
         stderr,
         "usage: %s [--factors f16|f32] [--filter TEXT] [--ranks 1,3,16,64] "
-        "[--rows 1,8,128,2048] [--ms N] [--no-cold] [--indexed | --decode]\n"
+        "[--rows 1,8,128,2048] [--ms N] [--no-cold] [--threads 256|512|1024] "
+        "[--indexed | --decode]\n"
         "(--indexed rows default to 8,64,1024,16384)\n",
         argv[0]);
     return 2;
@@ -477,10 +490,15 @@ int main(int argc, char** argv) {
           if (!filter.empty() && id.find(filter) == std::string::npos)
             continue;
           ++cells;
-          Dense c{shape, rank, rows, half, regime};
+          Dense c{shape, rank, rows, half, regime, threads};
           c.Fill(rng, half_factors);
           const double err = c.Error(timer.stream);
-          const bool passed = err <= kMaxError;
+          const bool tile = half_factors &&
+                            regime == lora::LowRankRegime::Matrix &&
+                            rank > lora::kLowRankChunk && shape.in % 16 == 0 &&
+                            (half || shape.in <= lora::kTileNarrow ||
+                             rank >= lora::kTileWideFp32Rank);
+          const bool passed = err <= (tile ? kTileMaxError : kMaxError);
           const auto [hot, cold] = timer.Both(
               [&](unsigned i) { c.Launch(i % kSets, timer.stream); });
           // Useful bytes per site, excluding intermediate scratch traffic.
