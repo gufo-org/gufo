@@ -1245,8 +1245,10 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       !joint && n > d->decode_rows && dense_f16(wqb->type, qb_rows, qb_k, n)
           ? reinterpret_cast<uint16_t*>(d->o)
           : nullptr;
-  const bool q_half = qr16 != nullptr && n >= DS41_V41_ATTN_SPLIT_TOKENS &&
-                      kHeadDim == 512 && DS41_N_HEAD % 32 == 0;
+  /* Its matrix-core attention then takes q in FP16 except the rope
+   * dimensions (the values it would round to): 44% fewer Q bytes. */
+  const bool q_rope = qr16 != nullptr && n >= DS41_V41_ATTN_SPLIT_TOKENS &&
+                      kHeadDim == 512 && kRot == 64 && DS41_N_HEAD % 32 == 0;
   if (!each([&](ds41_decoder* e, uint32_t m) {
         return ds41_v41_q_kv_norm(e->qa, f32(e, l->attn_q_a_norm), e->qr, qr16,
                                   DS41_N_LORA_Q, e->kv,
@@ -1258,7 +1260,7 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                  ds41_v41_dense_f16((int)wqb->type, dev(d, wqb), qr16, d->q,
                                     qb_rows, n, qb_k, 1,
                                     DS41_V41_DENSE_X_HALF |
-                                        (q_half ? DS41_V41_DENSE_OUT_HALF : 0))
+                                        (q_rope ? DS41_V41_DENSE_OUT_QROPE : 0))
            : !linear(d, wqb, d->qr, d->q, n))
     return false;
 
@@ -1397,12 +1399,12 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         float* partial = m < DS41_V41_ATTN_SPLIT_TOKENS || m <= e->decode_rows
                              ? e->attn_partial
                              : nullptr;
+        /* q_rope holds a single batch: m is n, so partial is null. */
         const int attn_rc =
-            q_half && !partial
-                ? ds41_v41_attention_q16(
-                      reinterpret_cast<const uint16_t*>(e->q), s.window, e->kvn,
-                      DS41_N_SWA, floor, comp, e->topk, DS41_N_INDEXER_TOP_K,
-                      ratio, f32(e, l->attn_sinks), e->o,
+            q_rope
+                ? ds41_v41_attention_qrope(
+                      e->q, s.window, e->kvn, DS41_N_SWA, floor, comp, e->topk,
+                      DS41_N_INDEXER_TOP_K, ratio, f32(e, l->attn_sinks), e->o,
                       o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
                       e->pos, m, DS41_N_HEAD, kHeadDim,
                       1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope)
