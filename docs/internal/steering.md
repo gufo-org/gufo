@@ -61,10 +61,22 @@ write therefore equals replacing the layer's output projections with
 `(I - s v v^T) W`. At `s = 1` this is the weight-orthogonalized (abliterated)
 model. Inkling's depthwise post-convolution has per-channel weights and does
 not commute with the projection, so there, as in the weight-orthogonalized
-model, the residual keeps a component along `v`. Addition follows
-llama.cpp's layer-output semantics where the engine materializes the FFN
-write in F32; Inkling adds to its attention write, the one F32 write every
-route keeps before the post-convolution.
+model, the residual keeps a component along `v`.
+
+Addition matches llama.cpp `--control-vector` only on Qwen3.8-27B: adding
+`s v` to the FFN down write before the residual add equals llama.cpp's add to
+the layer output after it. Elsewhere it is engine-specific:
+
+- `qwen4exp` adds to the MoE `block_out` before the hyper-connection combine,
+  so each residual stream receives `s v` times that stream's per-token
+  post-combine weight.
+- Inkling 2 adds to the attention write, the one F32 write every route keeps,
+  before its post-convolution. The depthwise convolution reshapes the vector
+  per channel (and differently over the first tokens, while its history
+  fills), the same layer's MoE reads it, and a looped layer adds it once per
+  pass.
+
+Layers come only from the file: there is no layer-range option.
 
 Neither the embedding, Qwen4's per-layer embedding injection, the MTP draft
 block nor the DFlash2 drafter is steered. Drafters read target features
