@@ -287,3 +287,7 @@ hold the drafter's context) against `94ef8903` (a restore dropped it).
 | 3,875 | 76.0 | 52.7 / 53.5 | 78.1 / 76.8 |
 | 15,694 | 75.8 | 50.7 / 50.8 | 76.0 / 76.3 |
 | 30,177 | 57.7 | 44.2 / 44.8 | 59.4 / 60.1 |
+
+## Split text LoRA decode (December 12, 2026)
+
+At the 3,072 → 2,304 attention output site, the rank-48 update fell from 20.72 to 6.20 µs hot and from 27.77 to 8.99 µs after a 64 MiB cache eviction. This measures a single site with synthetic F16 factors and one FP32 input row. Both launches are included. The standalone `low_rank_bench` compared the split decode change with its parent (`--decode`) on gfx1151 in the balanced power profile. The measurements predate slot-owned scratch and the revised F16 storage cutoff. Whole-model timings above predate this change.

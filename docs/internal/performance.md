@@ -374,8 +374,13 @@ nix develop -c tools/bench/build.sh tools/qwen27b/prefill_gemm_bench.hip
 
 /tmp/bf16_gemm_bench -b 2048     # hipBLAS / hipBLASLt bar to beat
 /tmp/asr_decode_gemv_bench       # batch-one decode GEMV vs the DRAM ceiling
-/tmp/low_rank_bench              # LoRA update per launch on the text adapter sites
+/tmp/low_rank_bench              # LoRA prefill update per site
+/tmp/low_rank_bench --decode --ranks 1,4,8,16,64 --rows 1,8  # decode/verify, both launches above rank 4
 ```
+
+The dense LoRA probe checks each site against FP64 using the stored factors. Rows must be bit-identical across batch sizes within a regime. Pass `--decode` for decode and verification, or omit it for matrix work, including short prefill tails. Above rank 4 the decode time includes both the shrink and the expand.
+
+A slot that supports text LoRA reserves one FP32 buffer for 64 verification rows at the maximum rank (16 KiB at rank 64). Admission includes it even with no adapter selected because a caller may register adapters later. Dense updates share the buffer in stream order. In qwen4exp the shared expert waits for the mixer and rejoins before the next dense update. The next active plan waits for the previous plan's submission event before reusing the buffer.
 
 The Qwen prefill probe calls the production kernels and requires exact bytes,
 including quantization scales and sums. Other probes report their numerical

@@ -379,7 +379,7 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
     if constexpr (Adapted) {
       coordinator->lora_->Add(MixerSite(layer_index), scratch.ssm.out.data(),
                               scratch.attention.output.data(), batch_size,
-                              arena.stream);
+                              LowRankRegime::SmallRows, arena.stream);
       SteerRows(*coordinator->lora_, MixerSite(layer_index),
                 scratch.attention.output.data(), batch_size, hidden_size,
                 arena.stream);
@@ -401,7 +401,8 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
     if constexpr (Adapted) {
       coordinator->lora_->Add(DownSite(layer_index),
                               scratch.ffn.activation.data(),
-                              scratch.ffn.out.data(), batch_size, arena.stream);
+                              scratch.ffn.out.data(), batch_size,
+                              LowRankRegime::SmallRows, arena.stream);
       SteerRows(*coordinator->lora_, DownSite(layer_index),
                 scratch.ffn.out.data(), batch_size, hidden_size, arena.stream);
     }
@@ -839,7 +840,7 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
     if constexpr (Adapted) {
       coordinator.lora_->Add(MixerSite(layer_index), scratch.ssm.out.data(),
                              scratch.attention.output.data(), batch_size,
-                             arena_.stream);
+                             LowRankRegime::SmallRows, arena_.stream);
       SteerRows(*coordinator.lora_, MixerSite(layer_index),
                 scratch.attention.output.data(), batch_size, hidden_size,
                 arena_.stream);
@@ -861,7 +862,8 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
     if constexpr (Adapted) {
       coordinator.lora_->Add(DownSite(layer_index),
                              scratch.ffn.activation.data(),
-                             scratch.ffn.out.data(), batch_size, arena_.stream);
+                             scratch.ffn.out.data(), batch_size,
+                             LowRankRegime::SmallRows, arena_.stream);
       SteerRows(*coordinator.lora_, DownSite(layer_index),
                 scratch.ffn.out.data(), batch_size, hidden_size, arena_.stream);
     }

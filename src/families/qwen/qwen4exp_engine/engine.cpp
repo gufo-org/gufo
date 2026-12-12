@@ -383,6 +383,7 @@ std::shared_ptr<Model> Model::Load(
   }
   exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
   exec.ops = options.ops;
+  exec.text_lora = m->SupportsTextLora();
   if (options.tp_communicator != nullptr) {
     auto reduce = distributed::MakeTpAllReduce(options.tp_communicator);
     exec.all_reduce = std::move(reduce.reduce);

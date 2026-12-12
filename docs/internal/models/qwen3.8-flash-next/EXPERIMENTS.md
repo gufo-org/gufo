@@ -1,5 +1,9 @@
 # Qwen3.8 Flash-Next experiments
 
+## Split text LoRA decode (December 12, 2026)
+
+**Retained.** Splitting the reduction across compute units and expanding in a second launch cut one-row rank-64 mixer time from 38.11 to 7.40 µs. Small updates can still pay for that extra launch. At rank 5 the mixer cost 0.27 µs more and shared down cost 0.40 µs more. These are hot `low_rank_bench` times with F16 factors and FP32 input on gfx1151. Ranks 1–4 keep the original kernel. See the [paired server runs](BENCHMARKS.md#split-text-lora-decode-december-12-2026) for the revisions and the impact on full decode.
+
 ## Text LoRA factor storage (December 12, 2026)
 
 | Experiment | Outcome |

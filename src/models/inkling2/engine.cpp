@@ -395,6 +395,10 @@ struct Engine::Impl {
   // rows per decode step: sessions of a batch (up to kMaxDecodeBatch) or one
   // session's verification rows (up to kMaxVerifyRows)
   static constexpr int kMaxB = 64;
+  static_assert(kMaxVerifyRows <=
+                ::gufo::hip::kLoraScratchFloats / ::gufo::hip::kLowRankMaxRank);
+  static_assert(kMaxB <=
+                ::gufo::hip::kLoraScratchFloats / ::gufo::hip::kLowRankMaxRank);
   // rows a weight GEMV or attention launch takes; wider steps run as
   // consecutive launches of at most this many rows (same per-row arithmetic)
   static constexpr int kChunk = 8;
@@ -1373,9 +1377,11 @@ struct Engine::Impl {
     }
     if constexpr (Adapted) {
       if (F.oproj)
-        ss.lora_->AddFp16(AttentionSite(ip), p_ob16, AOp, T, s);
+        ss.lora_->AddFp16(AttentionSite(ip), p_ob16, AOp, T,
+                          ::gufo::hip::LowRankRegime::Matrix, s);
       else
-        ss.lora_->Add(AttentionSite(ip), Ob, AOp, T, s);
+        ss.lora_->Add(AttentionSite(ip), Ob, AOp, T,
+                      ::gufo::hip::LowRankRegime::Matrix, s);
       ss.lora_->Steer(AttentionSite(ip), AOp, SteerRows(T), s);
     }
     // E. residual / block bookkeeping
@@ -1966,7 +1972,8 @@ struct Engine::Impl {
     else
       GenericG(L.attn_output, d_ob, d_ao);
     if constexpr (Adapted) {
-      plan->Add(AttentionSite(ip), d_ob, d_ao, nb, ds);
+      plan->Add(AttentionSite(ip), d_ob, d_ao, nb,
+                ::gufo::hip::LowRankRegime::SmallRows, ds);
       plan->Steer(AttentionSite(ip), d_ao, SteerRows(nb), ds);
     }
     {
@@ -2974,7 +2981,7 @@ bool Engine::InstallLora(
     return false;
   const bool changed = ::gufo::hip::DeviceLoraPlan::Install(
       session.lora_, session.retired_lora_, impl_->lora_model,
-      kEmbeddingSite + 1, std::move(selection));
+      kEmbeddingSite + 1, std::move(selection), session.lora_scratch_);
   // Rows verified under the old selection must not commit under the new one.
   if (changed)
     session.verify_rows_ = 0;
@@ -3083,6 +3090,7 @@ Engine::StateLayout Engine::DeclareState() const {
         state.Fixed(static_cast<std::size_t>(kConvChannels) * 3 * 4);
   }
   layout.table = state.Fixed(48 * sizeof(fs::SlotEntry));
+  layout.lora_scratch = state.Fixed(::gufo::hip::kLoraScratchBytes);
   layout.logits =
       state.Fixed(static_cast<std::size_t>(weights_.config.n_vocab_text) * 4);
   if (impl_ != nullptr && impl_->dsp) {
@@ -3136,6 +3144,8 @@ std::unique_ptr<Session> Engine::NewSession() {
     host[i] = {sl.k, sl.v, sl.conv, static_cast<int>(sl.rows), 0};
   }
   s->tbl_ = state.data(layout.table);
+  s->lora_scratch_ = {state.data<float>(layout.lora_scratch),
+                      ::gufo::hip::kLoraScratchFloats};
   s->dlogits_ = state.data<float>(layout.logits);
   s->vocab_ = weights_.config.n_vocab_text;
   if (impl_->dsp) {
