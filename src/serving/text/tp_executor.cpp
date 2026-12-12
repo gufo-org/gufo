@@ -2167,6 +2167,24 @@ void TpMirroredRunner::Idle() const {
   inner_->Idle();
 }
 
+ext::TextLoraCapability* TpMirroredRunner::TextLora() {
+  return &no_lora_;
+}
+
+ext::TextLoraRegistration TpMirroredRunner::NoTp2Lora::Register(
+    const std::string& path) {
+  throw std::invalid_argument(path + ": text LoRA is not supported under TP2");
+}
+
+void TpMirroredRunner::NoTp2Lora::Install(
+    TextRunnerState&,
+    std::shared_ptr<const ext::TextLoraSelection> selection) const {
+  // Nothing registers, so only stock reaches here.
+  if (selection != nullptr && !selection->empty()) {
+    throw std::invalid_argument("text LoRA is not supported under TP2");
+  }
+}
+
 void TpMirroredRunner::PrepareCancellation(TextRunnerState& state) const {
   const std::lock_guard<std::recursive_mutex> call_lock(call_mutex_);
   auto& mirrored = Mirrored(state);

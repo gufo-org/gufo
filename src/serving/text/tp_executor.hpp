@@ -278,8 +278,18 @@ public:
       const TextRunnerState& state) const override;
   void PrepareCancellation(TextRunnerState& state) const override;
   void Idle() const override;
+  /// Rank 1 does not mirror adapters yet: registering one fails, naming TP2,
+  /// rather than reporting that the model has no text LoRA.
+  [[nodiscard]] ext::TextLoraCapability* TextLora() override;
 
 private:
+  class NoTp2Lora final : public ext::TextLoraCapability {
+  public:
+    ext::TextLoraRegistration Register(const std::string& path) override;
+    void Install(
+        TextRunnerState&,
+        std::shared_ptr<const ext::TextLoraSelection> selection) const override;
+  };
   [[nodiscard]] std::unique_ptr<ComponentCacheResources>
   WrapComponentCacheResources(
       std::unique_ptr<ComponentCacheResources> resources) const;
@@ -350,6 +360,7 @@ private:
   std::shared_ptr<TextModelRunner> inner_;
   std::shared_ptr<TpInstructionSink> sink_;
   std::shared_ptr<TpCallScope> scope_;
+  NoTp2Lora no_lora_;
   mutable std::recursive_mutex call_mutex_;
   bool multi_token_decode_{false};
   mutable std::mutex mutex_;

@@ -1084,7 +1084,13 @@ struct ComponentTextCache::Impl {
             if (success && resources->disk_published) {
               try {
                 resources->disk_published(*disk, id);
+              } catch (const std::exception& exception) {
+                Logger::Warn("cache",
+                             std::string("event=disk_published_observer_failed "
+                                         "reason=") +
+                                 exception.what());
               } catch (...) {
+                Logger::Warn("cache", "event=disk_published_observer_failed");
               }
             }
             // The job releases its staged backing as it completes; waiting

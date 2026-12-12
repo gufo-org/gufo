@@ -319,14 +319,15 @@ private:
 /// with (none for a provider syntax) and `tool_dialect` the runner's dialect
 /// identity, which the response parsers select by. Throws
 /// std::invalid_argument for an identity that is neither built in nor
-/// registered. `initial` replaces runner.InitialOutputState(request), for a
-/// TP2 worker that rebuilds rank 0's constraint without the request's messages.
+/// registered. `initial_override` replaces runner.InitialOutputState(request),
+/// for a TP2 worker that rebuilds rank 0's constraint without the request's
+/// messages.
 [[nodiscard]] std::optional<ChatRequest> ConstrainChatRequest(
     const ChatRequest& request, const TextModelRunner& runner,
     sampling::SamplingConfig* sampling,
     std::optional<sampling::JsonConstraint::ToolFormat>* tool_format = nullptr,
     std::string* tool_dialect = nullptr,
-    std::optional<InitialOutputState> initial = std::nullopt);
+    std::optional<InitialOutputState> initial_override = std::nullopt);
 
 }  // namespace gufo::server
 

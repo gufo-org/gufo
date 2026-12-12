@@ -172,8 +172,9 @@ std::optional<ChatRequest> ConstrainChatRequest(
   // reasoning reports a text state, so kAuto with reasoning disabled is a
   // model whose lowest effort still thinks (Inkling): the grammar leaves it
   // room, as the response parsers do.
-  const auto initial =
-      initial_override.value_or(runner.InitialOutputState(request));
+  const auto initial = initial_override.has_value()
+                           ? *initial_override
+                           : runner.InitialOutputState(request);
   if (initial == ext::InitialOutputState::kReasoning)
     grammar = sampling::JsonConstraint::WithReasoning(grammar, reasoning.close,
                                                       {}, strict_close);

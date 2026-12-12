@@ -1128,6 +1128,14 @@ int main(int argc, char** argv) {
     const auto& runner = *direct.runner;
     Require(runner.RenderPrompt(ChatRequest{}) == "toy rendered prompt",
             "TP runner forwards rendered prompts");
+    std::string lora_refusal;
+    try {
+      (void)direct.runner->TextLora()->Register("adapter.gguf");
+    } catch (const std::invalid_argument& exception) {
+      lora_refusal = exception.what();
+    }
+    Require(lora_refusal.find("TP2") != std::string::npos,
+            "a LoRA refusal names TP2: " + lora_refusal);
     using Status = TextModelRunner::DeviceProbeStatus;
     for (const auto status :
          {Status::kUsable, Status::kPending, Status::kLost}) {
