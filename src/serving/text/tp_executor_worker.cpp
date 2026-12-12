@@ -78,20 +78,18 @@ struct TpExecutor::Request {
 class TpExecutor::LoadReaders {
 public:
   explicit LoadReaders(std::size_t threads) {
-    for (std::size_t i = 0; i < threads; ++i) {
-      threads_.emplace_back([this] { Run(); });
+    try {
+      threads_.reserve(threads);
+      for (std::size_t i = 0; i < threads; ++i) {
+        threads_.emplace_back([this] { Run(); });
+      }
+    } catch (...) {
+      // No destructor runs for a constructor that throws: join what started.
+      Join();
+      throw;
     }
   }
-  ~LoadReaders() {
-    {
-      const std::lock_guard<std::mutex> lock(mutex_);
-      stop_ = true;
-    }
-    ready_.notify_all();
-    for (auto& thread : threads_) {
-      thread.join();
-    }
-  }
+  ~LoadReaders() { Join(); }
   LoadReaders(const LoadReaders&) = delete;
   LoadReaders& operator=(const LoadReaders&) = delete;
 
@@ -109,6 +107,18 @@ public:
   }
 
 private:
+  void Join() noexcept {
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    ready_.notify_all();
+    for (auto& thread : threads_) {
+      if (thread.joinable()) {
+        thread.join();
+      }
+    }
+  }
   void Run() noexcept {
     for (;;) {
       std::packaged_task<std::span<const std::byte>()> task;
@@ -666,6 +676,18 @@ bool TpExecutor::ExecuteCommand(const TpControlCommand& command,
     return false;
   }
   const auto& instruction = command.instruction;
+  // Rank 0 sends a multi-token decode only with its draft counts: without
+  // them each rank would choose its own cycle width.
+  if ((instruction.op == TpInstructionOp::kDecode && instruction.drafts == 0) ||
+      (instruction.op == TpInstructionOp::kDecodeBatch &&
+       instruction.batch_drafts == 0 &&
+       std::ranges::any_of(instruction.batch, [](const TpBatchMember& member) {
+         return member.drafts == 0;
+       }))) {
+    SetError(error, "TP instruction " + std::to_string(instruction.index) +
+                        " decodes without rank 0's draft count");
+    return false;
+  }
   // Any other call on a state outdates the choice made from its logits; an
   // advance consumes it, and the calls that leave fresh logits choose again.
   const bool advance = instruction.op == TpInstructionOp::kAdvance ||

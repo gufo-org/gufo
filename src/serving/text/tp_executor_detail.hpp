@@ -200,19 +200,18 @@ public:
     return !tombstones_.contains(file) && announced_.insert(file).second;
   }
   /// Whether rank 1 must hear of the removal: only of an announced file.
+  /// While a publication reads, the file is tombstoned even if announced: it
+  /// may hold a chunk that publication shares, and must not announce again.
   [[nodiscard]] bool Remove(const File& file) {
-    if (announced_.erase(file) != 0) {
-      return true;
-    }
     if (publishing_ != 0) {
       tombstones_.insert(file);
     }
-    return false;
+    return announced_.erase(file) != 0;
   }
 
 private:
   std::set<File> announced_;
-  /// Files removed before an in-flight publication announced them.
+  /// Files removed while a publication reads.
   std::set<File> tombstones_;
   std::size_t publishing_{0};
 };

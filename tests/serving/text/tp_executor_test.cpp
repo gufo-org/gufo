@@ -1168,6 +1168,13 @@ int main(int argc, char** argv) {
             "an announced file's removal reaches rank 1");
     Require(!files.Remove(racing) && files.Announce(racing),
             "tombstones last only while a publication reads");
+    // A shared chunk: announced earlier, removed while another publication
+    // that holds it reads.
+    files.BeginPublish();
+    Require(files.Remove(racing), "an announced file's removal is sent");
+    Require(!files.Announce(racing),
+            "the reading publication does not announce it again");
+    files.EndPublish();
   }
 
   // TP2 keeps up with one host: the wrapper reports every capability of the
@@ -1555,6 +1562,45 @@ int main(int argc, char** argv) {
     }
     Require(broken && error.find("malformed") != std::string::npos,
             "a malformed bulk frame fails rank 1: " + error);
+  }
+
+  // A multi-token decode without rank 0's draft counts is a protocol
+  // failure: each rank would choose its own cycle width.
+  for (const bool batch : {false, true}) {
+    auto runner = std::make_shared<ToyRunner>(ToyOptions{.mtp = true});
+    const auto executor_owner = HandExecutor(runner, 2);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    Require(
+        executor.Execute({.sequence = 1, .max_tokens = 4, .prompt_tokens = {5}},
+                         respond, &error),
+        error);
+    Require(
+        executor.Execute({.sequence = 2, .max_tokens = 4, .prompt_tokens = {5}},
+                         respond, &error),
+        error);
+    const TpControlCommand unplanned =
+        batch ? TpControlCommand{.sequence = 0,
+                                 .kind = TpControlCommandKind::kInstruction,
+                                 .instruction =
+                                     {.op = TpInstructionOp::kDecodeBatch,
+                                      .batch = {{.sequence = 1,
+                                                 .state = 0,
+                                                 .count = 4,
+                                                 .drafts = 3},
+                                                {.sequence = 2,
+                                                 .state = 1,
+                                                 .count = 4}}}}
+              : TpControlCommand{.sequence = 1,
+                                 .kind = TpControlCommandKind::kInstruction,
+                                 .instruction = {.op = TpInstructionOp::kDecode,
+                                                 .count = 4}};
+    Require(!executor.Execute(unplanned, respond, &error) &&
+                error.find("draft count") != std::string::npos,
+            "an unplanned multi-token decode is refused: " + error);
   }
 
   // Rank 1 refuses a stream that names requests it does not know.
