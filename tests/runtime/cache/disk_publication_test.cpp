@@ -572,7 +572,25 @@ void StreamedManifestAdmissionAndRetry() {
         after_failure = snapshot.ram_bytes;
         store.CheckClaimsForTesting();
       }
-      (void)store.PublishStream(Id(100), f.manifest, sources, staging);
+      // A failure after rename can leave the entire budget in orphans.
+      // If the next job's sweep fails, it must consume none of its inputs.
+      store.SetCrashHook([](DiskPublicationStep step) {
+        if (step == DiskPublicationStep::kManifestRenamed)
+          throw std::runtime_error("injected manifest barrier failure");
+      });
+      auto publish = [&] {
+        (void)store.PublishStream(Id(100), f.manifest, sources, staging);
+      };
+      Reject(publish);
+      store.SetCrashHook({});
+      assert(store.Entries().empty() && Managed(dir.path) == total);
+      reads = 0;
+      fail_sync = 0;
+      Reject(publish);
+      fail_sync = -1;
+      assert(reads == 0 && store.Entries().empty());
+      publish();
+      assert(reads > 0);
       assert(store.Stats().managed_bytes == total &&
              Managed(dir.path) == total);
       assert(store.Entries().size() == 1 &&

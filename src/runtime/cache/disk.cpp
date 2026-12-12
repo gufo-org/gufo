@@ -650,7 +650,10 @@ struct DiskStore::Impl {
   std::vector<DurableEntry> entries;
   std::uint64_t budget_bytes;
   DiskPublicationStats publication_stats;
-  bool recovery_required{};
+  // Only a failed durability barrier can be retried by a streamed writer.
+  // Startup and inconsistent claim counts still need explicit recovery.
+  enum class Recovery { kNone, kExplicit, kBeforeStream };
+  Recovery recovery{Recovery::kNone};
   // Publications batch durability with one syncfs until it fails other than
   // with a writeback error; then they fsync each payload. Under the publish
   // lock.
@@ -795,7 +798,7 @@ struct DiskStore::Impl {
         // A live entry's reference missing from the index means table and
         // entries disagree: hand the store to recovery rather than unlink
         // payload on a count that cannot be trusted.
-        recovery_required = true;
+        recovery = Recovery::kExplicit;
         return;
       }
       if (--it->second.owners == 0) {
@@ -1012,7 +1015,8 @@ struct DiskStore::Impl {
     // Rejected manifests still own on-disk claims until durably reclaimed. A
     // new write could otherwise fill their missing dependencies and resurrect
     // conflicting checkpoint identities on the next restart.
-    recovery_required = stats.rejected_manifests != 0;
+    if (stats.rejected_manifests != 0)
+      recovery = Recovery::kExplicit;
     // A process abort can leave unsynced renames or deletions in any managed
     // namespace. Persist the discovered namespace before exposing entries or
     // spending deletion credits; no payload reads or orphan cleanup are needed.
@@ -1375,7 +1379,7 @@ struct DiskStore::Impl {
     }
   }
   void RequireRecovered() const {
-    if (recovery_required)
+    if (recovery != Recovery::kNone)
       throw std::runtime_error(
           "cache durability outcome uncertain; run orphan recovery before "
           "publication or retirement");
@@ -1383,7 +1387,8 @@ struct DiskStore::Impl {
   void Reclaim() {
     // Any incomplete cleanup must establish deletion durability before its
     // released byte capacity can fund another publication.
-    recovery_required = true;
+    if (recovery == Recovery::kNone)
+      recovery = Recovery::kExplicit;
     if (const auto listed = std::exchange(listed_orphans, std::nullopt)) {
       // The constructor listed the cache and nothing has changed it since:
       // remove what it found. The managed bytes it counted stay exact.
@@ -1400,7 +1405,7 @@ struct DiskStore::Impl {
         }
         Sync(*order[d]);
       }
-      recovery_required = false;
+      recovery = Recovery::kNone;
       return;
     }
     // One pass over the manifests, then every directory sweep below is a
@@ -1435,7 +1440,7 @@ struct DiskStore::Impl {
       std::lock_guard guard(stats_mutex);
       stats.managed_bytes = managed;
     }
-    recovery_required = false;
+    recovery = Recovery::kNone;
   }
   void Rename(const platform::Directory& target, const std::string& name) {
     CostTimer timer(publication_stats.filesystem_ns);
@@ -2122,7 +2127,7 @@ struct DiskStore::Impl {
       if (!index_guard.owns_lock())
         index_guard.lock();
       if (manifest_attempted)
-        recovery_required = true;
+        recovery = Recovery::kBeforeStream;
       entries.pop_back();
       RollbackClaims(claims_registered);
       // Conservatively retain every byte as an orphan once the manifest may
@@ -2361,6 +2366,14 @@ DiskPublicationStats DiskStore::PublishStream(
           .count();
   if (stop.stop_requested())
     throw std::runtime_error("cache publication cancelled");
+  if (impl_->recovery == Impl::Recovery::kBeforeStream) {
+    // The failed job may have consumed its sources. Sweep under the store
+    // lock before reading any of this new job's sources. A failed sweep
+    // leaves the barrier in place for the next job.
+    impl_->Reclaim();
+    if (stop.stop_requested())
+      throw std::runtime_error("cache publication cancelled");
+  }
   impl_->Publish(file, manifest, {}, sources, staging, access);
   return Difference(impl_->publication_stats, before);
 }
@@ -2572,7 +2585,7 @@ bool DiskStore::TryRecordUseAt(CheckpointId id, const DiskUseHistory& history,
   if (history.reused_at && *history.reused_at > history.admitted_bytes)
     return false;
   std::unique_lock guard(impl_->mutex, std::try_to_lock);
-  if (!guard.owns_lock() || impl_->recovery_required)
+  if (!guard.owns_lock() || impl_->recovery != Impl::Recovery::kNone)
     return false;
   std::unique_lock index_guard(impl_->index_mutex);
   const auto& entries = impl_->entries;
@@ -2665,7 +2678,7 @@ DiskRetireResult DiskStore::Impl::Retire(CheckpointId id, std::uint64_t epoch) {
     gone_claims = UnlinkClaimRefs(*retired.manifest_);
   } catch (...) {
     // The entry left the index but its counts did not all follow.
-    recovery_required = true;
+    recovery = Recovery::kExplicit;
     throw;
   }
   index_guard.unlock();
@@ -2697,7 +2710,8 @@ DiskRetireResult DiskStore::Impl::Retire(CheckpointId id, std::uint64_t epoch) {
   } catch (...) {
     // Both checkpoint identities and freed payload capacity remain uncertain
     // until every deletion has crossed its directory durability barrier.
-    recovery_required = true;
+    if (recovery == Recovery::kNone)
+      recovery = Recovery::kBeforeStream;
     throw;
   }
 }
