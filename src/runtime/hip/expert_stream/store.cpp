@@ -1698,9 +1698,9 @@ void append_projection(const Store::Impl* store, uint32_t layer, uint32_t p,
 /* Fills the room the grant leaves with Policy::ranking first, then every
  * expert it leaves out, interleaved across layers, as far as the cache's
  * limit and free memory reach. Allocates all target slots up front in ranking
- * order and reads every layer in one RunPhase so both drives stay saturated
- * with no inter-layer stalls. Startup work: it does not count as inference
- * in the statistics. */
+ * order and reads every layer in one RunPhase, so the readers stay busy
+ * across layers. Startup work: it does not count as inference in the
+ * statistics. */
 static bool seed_cache(Store::Impl* store) {
   const uint32_t n_layer = store->n_layer;
   const char* source = store->policy.ranking_source.empty()
