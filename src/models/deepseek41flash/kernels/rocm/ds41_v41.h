@@ -310,6 +310,14 @@ int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys, const float* w,
                            float w_scale, float* score, uint64_t score_stride,
                            uint32_t pos0, uint32_t n, uint32_t ratio,
                            uint32_t heads, uint32_t head_dim);
+/* Masked WMMA indexer scoring for candidate-filtered layers (block size 8):
+ * skips zero-mask tiles/waves and writes -inf for masked-out positions. */
+int ds41_v41_indexer_score_masked(const float* q, ds41_fp4_rows keys,
+                                  const float* w, float w_scale, float* score,
+                                  uint64_t score_stride, const uint32_t* mask,
+                                  uint64_t mask_stride, uint32_t pos0,
+                                  uint32_t n, uint32_t ratio, uint32_t heads,
+                                  uint32_t head_dim);
 /* Small-batch (1-4 rows), 32-head, D128 scores restricted to 8-row
  * candidate blocks. The mask must select min(candidate_stride, visible
  * blocks) blocks. Scratch holds n * candidate_stride uint32 block ids.
@@ -368,6 +376,16 @@ int ds41_v41_attention(float* q, const float* ring, const float* chunk,
                        uint32_t heads, uint32_t head_dim, float scale,
                        const float* inv_freq, uint32_t rope_dim,
                        float* rope_scratch);
+/* Matrix-core prefill attention taking FP16 queries (written by dense_f16 with
+ * DS41_V41_DENSE_OUT_HALF), halving Q DRAM traffic. */
+int ds41_v41_attention_q16(const uint16_t* q16, const float* ring,
+                           const float* chunk, uint32_t window, uint32_t floor,
+                           ds41_fp4_rows comp, const uint32_t* idx, uint32_t k,
+                           uint32_t ratio, const float* sinks, float* out,
+                           uint16_t* out_half, uint32_t pos0, uint32_t n,
+                           uint32_t heads, uint32_t head_dim, float scale,
+                           const float* inv_freq, uint32_t rope_dim,
+                           float* rope_scratch);
 
 /* Routing per token: scores = sqrt(softplus(logits)); top-k of scores + bias;
  * weights normalized and multiplied by route_scale. ids/weights are [n, k]. */

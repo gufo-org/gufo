@@ -122,9 +122,17 @@ struct Format<8> {  // Q8_0, eight 34-byte blocks per 256 values
     const auto* words =
         reinterpret_cast<const uint32_t*>(b + 34 * t - (t & 1 ? 2 : 0));
     SplitRaw r;
-#pragma unroll
-    for (int i = 0; i < 9; ++i)
-      r.r[i] = words[i];
+    const uint4 v0 = *reinterpret_cast<const uint4*>(words);
+    const uint4 v1 = *reinterpret_cast<const uint4*>(words + 4);
+    r.r[0] = v0.x;
+    r.r[1] = v0.y;
+    r.r[2] = v0.z;
+    r.r[3] = v0.w;
+    r.r[4] = v1.x;
+    r.r[5] = v1.y;
+    r.r[6] = v1.z;
+    r.r[7] = v1.w;
+    r.r[8] = words[8];
     return r;
   }
   static __device__ __forceinline__ void DecodeSplit(const SplitRaw& raw, int t,

@@ -1245,6 +1245,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       !joint && n > d->decode_rows && dense_f16(wqb->type, qb_rows, qb_k, n)
           ? reinterpret_cast<uint16_t*>(d->o)
           : nullptr;
+  const bool q_half = qr16 != nullptr && n >= DS41_V41_ATTN_SPLIT_TOKENS &&
+                      kHeadDim == 512 && DS41_N_HEAD % 32 == 0;
   if (!each([&](ds41_decoder* e, uint32_t m) {
         return ds41_v41_q_kv_norm(e->qa, f32(e, l->attn_q_a_norm), e->qr, qr16,
                                   DS41_N_LORA_Q, e->kv,
@@ -1254,7 +1256,9 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     return false;
   if (qr16 ? !dev(d, wqb) ||
                  ds41_v41_dense_f16((int)wqb->type, dev(d, wqb), qr16, d->q,
-                                    qb_rows, n, qb_k, 1, DS41_V41_DENSE_X_HALF)
+                                    qb_rows, n, qb_k, 1,
+                                    DS41_V41_DENSE_X_HALF |
+                                        (q_half ? DS41_V41_DENSE_OUT_HALF : 0))
            : !linear(d, wqb, d->qr, d->q, n))
     return false;
 
@@ -1328,6 +1332,15 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                   e->scores, e->score_stride, mask, e->mask_words,
                   e->block_select, DS41_CANDIDATE_TOPK_BLOCKS, p0, m, ratio))
             return false;
+        } else if (il > DS41_CANDIDATE_SOURCE_LAYER &&
+                   DS41_CANDIDATE_BLOCK_SIZE == 8) {
+          if (ds41_v41_indexer_score_masked(
+                  e->iq + (uint64_t)t0 * kIndexQDim,
+                  {source.index_k, source.index_scale},
+                  e->iw + (uint64_t)t0 * DS41_N_INDEXER_HEAD, w_scale,
+                  e->scores, e->score_stride, mask, e->mask_words, p0, m, ratio,
+                  DS41_N_INDEXER_HEAD, DS41_N_INDEXER_HEAD_DIM))
+            return false;
         } else {
           if (ds41_v41_indexer_score(e->iq + (uint64_t)t0 * kIndexQDim,
                                      {source.index_k, source.index_scale},
@@ -1384,12 +1397,22 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         float* partial = m < DS41_V41_ATTN_SPLIT_TOKENS || m <= e->decode_rows
                              ? e->attn_partial
                              : nullptr;
-        return ds41_v41_attention(
-                   e->q, s.window, e->kvn, DS41_N_SWA, floor, comp, e->topk,
-                   DS41_N_INDEXER_TOP_K, ratio, f32(e, l->attn_sinks), e->o,
-                   o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
-                   partial, e->pos, m, DS41_N_HEAD, kHeadDim,
-                   1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope) == 0 &&
+        const int attn_rc =
+            q_half && !partial
+                ? ds41_v41_attention_q16(
+                      reinterpret_cast<const uint16_t*>(e->q), s.window, e->kvn,
+                      DS41_N_SWA, floor, comp, e->topk, DS41_N_INDEXER_TOP_K,
+                      ratio, f32(e, l->attn_sinks), e->o,
+                      o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
+                      e->pos, m, DS41_N_HEAD, kHeadDim,
+                      1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope)
+                : ds41_v41_attention(
+                      e->q, s.window, e->kvn, DS41_N_SWA, floor, comp, e->topk,
+                      DS41_N_INDEXER_TOP_K, ratio, f32(e, l->attn_sinks), e->o,
+                      o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
+                      partial, e->pos, m, DS41_N_HEAD, kHeadDim,
+                      1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope);
+        return attn_rc == 0 &&
                (e->spec_eval
                     ? (windows.add(spec_rows(e, e->spec_window, il, 0), e->kvn,
                                    (uint64_t)m * kHeadDim),
