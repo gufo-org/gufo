@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <csignal>
 #include <cstdlib>
 #include <filesystem>
@@ -269,6 +270,7 @@ void TestMirror() {
     Require(Loads(store, 21, 0, 8) && store.Snapshot().files == 1,
             "a restart recovers the index and its halves");
     store.Removed(File(1));
+    Settle(store);
     Require(!Loads(store, 21, 0, 8) && Halves(root) == 0,
             "a half goes with the last file that names it");
   }
@@ -307,10 +309,107 @@ void TestSharedAndLive() {
             "a torn index tail keeps the records before it");
     const std::array live{File(9)};
     store.Live(live);
+    Settle(store);
     Require(!Loads(store, 32, 0, 4) && !Loads(store, 33, 0, 4) &&
                 Halves(root) == 0 && store.Snapshot().files == 0,
             "rank 0's startup list drops every file it no longer has");
   }
+  std::filesystem::remove_all(root);
+}
+
+void TestLiveRewrite() {
+  // Rank 0's startup list rewrites the index once from the live files
+  // instead of appending a record per gone file.
+  const auto root = TemporaryRoot("live-rewrite");
+  Pool pool(4, 256);
+  TpPeerStore store(pool.Allocator(),
+                    {.disk_directory = root, .disk_bytes = kDisk});
+  for (std::uint8_t file = 1; file <= 3; ++file) {
+    Publish(store, file, {std::uint64_t{90} + file});
+  }
+  const std::array live{File(2)};
+  store.Live(live);
+  Settle(store);
+  // One record: op, private flag, file id, key count, one key, checksum.
+  Require(std::filesystem::file_size(root / "tp2-peer" / "files.idx") ==
+              1 + 1 + 16 + 4 + 8 + 8,
+          "the startup list leaves one record per live file");
+  std::filesystem::remove_all(root);
+}
+
+/// Loads `key` and returns false only when it loads wrong bytes.
+[[nodiscard]] bool LoadsRightOrMisses(TpPeerStore& store, std::uint64_t key) {
+  std::vector<std::byte> scratch;
+  bool exact = true;
+  try {
+    store.Load(
+        key, ComponentId{3}, false, 0, 4,
+        [&](std::size_t bytes) {
+          scratch.resize(bytes);
+          return std::span(scratch);
+        },
+        [&](std::span<const std::byte> bytes) {
+          for (std::size_t i = 0; exact && i < bytes.size(); ++i) {
+            exact = bytes[i] == static_cast<std::byte>((key * 31 + i) & 0xff);
+          }
+        });
+  } catch (const std::runtime_error&) {
+  }
+  return exact;
+}
+
+void TestConcurrent() {
+  // Stashes, notices and loads from several threads while the writer spills,
+  // writes, unlinks and appends the index: every load is right or misses,
+  // and the store settles to the files that are left.
+  const auto root = TemporaryRoot("concurrent");
+  constexpr std::uint64_t kPerThread = 200;
+  constexpr std::uint64_t kThreads = 3;
+  Pool pool(64, 64);
+  TpPeerStore store(
+      pool.Allocator(),
+      {.ram_bytes = 16 * 32, .disk_directory = root, .disk_bytes = 40 * 32});
+  std::atomic<std::uint64_t> newest{0};
+  std::atomic<bool> wrong{false};
+  {
+    std::vector<std::jthread> threads;
+    for (std::uint64_t t = 0; t < kThreads; ++t) {
+      threads.emplace_back([&, t] {
+        for (std::uint64_t i = 1; i <= kPerThread; ++i) {
+          const std::uint64_t key = t * 1000 + i;
+          try {
+            Stash(store, key, 4);
+          } catch (const std::exception&) {
+            continue;  // no room: the pool is shared
+          }
+          newest = key;
+          const auto file = static_cast<std::uint8_t>(key % 251);
+          if (i % 3 == 0) {
+            store.Removed(File(file));
+            Publish(store, file, {key, key - 1});
+          }
+          if (i % 2 == 0) {
+            store.Release(key - 1);
+          }
+        }
+      });
+    }
+    threads.emplace_back([&] {
+      for (int i = 0; i < 2000; ++i) {
+        const auto key = newest.load();
+        if (key != 0 && !LoadsRightOrMisses(store, key)) {
+          wrong = true;
+        }
+        (void)store.InRam(key);
+      }
+    });
+  }
+  Settle(store);
+  Require(!wrong, "a concurrent load is right or misses");
+  const auto stats = store.Snapshot();
+  Require(stats.disk_bytes <= 40 * 32 && stats.ram_bytes <= 16 * 32 &&
+              Halves(root) == stats.disk_entries,
+          "concurrent work keeps the bounds and the files in step");
   std::filesystem::remove_all(root);
 }
 
@@ -359,6 +458,7 @@ void TestCorruptEntry() {
     file.put('\x5a');
   }
   Require(!Loads(store, 61, 0, 8), "a corrupt disk entry is refused");
+  Settle(store);
   Require(store.Snapshot().disk_entries == 0 && Halves(root) == 0,
           "a corrupt disk entry is removed");
   std::filesystem::remove_all(root);
@@ -427,6 +527,7 @@ void TestPressure() {
             "pressure takes a written half's RAM, and it still loads");
     Settle(store);
     store.Release(51);
+    Settle(store);
     Require(Halves(root) == 1 && !Loads(store, 51, 0, 4),
             "a spilled half no file names goes on release");
     std::filesystem::remove_all(root);
@@ -630,6 +731,7 @@ int main() {
   TestDuplicateKey();
   TestMirror();
   TestSharedAndLive();
+  TestLiveRewrite();
   TestEarlyNotices();
   TestCorruptEntry();
   TestSmallScratch();
@@ -638,6 +740,7 @@ int main() {
   TestTornIndexRecord();
   TestRecoverMany();
   TestWarmDisk();
+  TestConcurrent();
   std::cout << "PASS: TP peer store keeps rank 1's checkpoint halves\n";
   return 0;
 }

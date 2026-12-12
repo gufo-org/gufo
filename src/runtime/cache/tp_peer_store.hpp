@@ -67,10 +67,13 @@ using TpDiskFile = std::pair<bool, std::array<std::uint8_t, 16>>;
 /// has fails, and rank 0's cache then drops its own copy and computes the
 /// state again, so a lost half costs time, never correctness.
 ///
-/// Entry files are flushed and published whole; each index record is
-/// flushed, and one that fails to write is cut back, so a crash loses at most
-/// the last record. Thread safe. Disk writes run on one background thread;
-/// destruction finishes the writes already queued.
+/// Entry files are flushed and published whole. Notices apply in memory; the
+/// writer appends their index records in batches, one flush per batch, and
+/// cuts a batch that fails to write back, rewriting the index whole with the
+/// next one, so a crash loses at most the records not yet flushed. Thread
+/// safe. Every disk operation (writes, unlinks, the index) runs on one
+/// background thread, never under the lock a stash takes; destruction
+/// finishes the work already queued.
 class TpPeerStore final {
 public:
   using Allocate = std::function<cache::ComponentCaptureBuffer(
@@ -120,8 +123,8 @@ public:
   void Removed(const TpDiskFile& file);
   /// Rank 0's disk tier at its startup: every other file is gone.
   void Live(std::span<const TpDiskFile> files);
-  /// Waits up to `timeout` for every queued disk write; false if some are
-  /// still pending. For a pair about to exit.
+  /// Waits up to `timeout` for every queued disk write, unlink and index
+  /// record; false if some are still pending. For a pair about to exit.
   [[nodiscard]] bool Flush(std::chrono::milliseconds timeout);
 
   struct Stats {
@@ -174,21 +177,30 @@ private:
   void QueueSpillsLocked();
   /// Queues `key`'s write if the disk tier has room for it.
   [[nodiscard]] bool QueueWriteLocked(std::uint64_t key, Entry& entry);
-  /// Writes an entry to disk on the writer thread, which counted itself in
-  /// `active_`, then settles what the entry still needs.
-  void Write(std::uint64_t key, std::shared_ptr<Ram> ram, Entry header);
+  /// Settles an entry after the writer's write of its `bytes`; true when
+  /// the entry went meanwhile and the caller removes the written file.
+  [[nodiscard]] bool FinishWriteLocked(std::uint64_t key, std::size_t bytes,
+                                       bool written);
   [[nodiscard]] bool WriteFile(std::uint64_t key, const Entry& entry,
                                std::span<const std::byte> bytes) const;
   /// Brings an entry in line with its references and RAM copy: queues the
   /// write it needs, deletes a disk copy nothing refers to, or erases it.
   void SettleLocked(std::uint64_t key) noexcept;
-  void UnlinkLocked(std::uint64_t key, Entry& entry) noexcept;
+  /// Drops the entry's disk copy; the writer removes the file.
+  void UnlinkLocked(std::uint64_t key, Entry& entry);
   void AddFileLocked(const TpDiskFile& file, std::vector<std::uint64_t> keys);
   void RemoveFileLocked(const TpDiskFile& file);
-  void AppendIndexLocked(char op, const TpDiskFile& file,
-                         std::span<const std::uint64_t> keys);
-  /// Replaces the index with one record per live file and reopens it.
-  [[nodiscard]] bool RewriteIndexLocked(std::string* error);
+  /// Queues a notice's index record for the writer.
+  void QueueIndexLocked(char op, const TpDiskFile& file,
+                        std::span<const std::uint64_t> keys);
+  /// One record per live file.
+  [[nodiscard]] std::vector<std::byte> IndexSnapshotLocked() const;
+  /// Appends and flushes records on the writer; cuts a failed append back.
+  [[nodiscard]] bool AppendIndex(std::span<const std::byte> records);
+  /// Replaces the index with `records` and reopens it, on the writer (or in
+  /// Recover, before it starts).
+  [[nodiscard]] bool RewriteIndex(std::span<const std::byte> records,
+                                  std::string* error);
   [[nodiscard]] Early& EarlyLocked(std::uint64_t key);
   void Recover();
   void Writer();
@@ -208,13 +220,20 @@ private:
   /// Rank 0's published files that refer to keys, and those keys.
   std::unordered_map<TpDiskFile, std::vector<std::uint64_t>, TpDiskFileHash>
       files_;
-  /// Appended file records; rewritten whole at startup and after a record
-  /// that failed to write.
+  /// Appended file records; rewritten whole at startup, after Live and after
+  /// a batch that failed to write. Only the writer (and Recover, before it)
+  /// touches the file.
   platform::PlatformFile index_{platform::kInvalidFile};
   std::uint64_t index_size_{0};
-  /// A record was applied in memory but not written: the next one rewrites
+  /// Notices' records the writer has not taken yet.
+  std::vector<std::byte> index_records_;
+  /// Index work waits for the writer.
+  bool index_pending_{false};
+  /// Records are applied in memory but not written: the next batch rewrites
   /// the index whole instead of appending.
   bool index_rewrite_{false};
+  /// Halves whose files the writer removes before its next write.
+  std::vector<std::uint64_t> unlinks_;
   std::unordered_map<std::uint64_t, Early> early_;
   std::deque<std::uint64_t> early_order_;
   static constexpr std::size_t kEarly = 1U << 16;
@@ -230,8 +249,8 @@ private:
   std::condition_variable written_;
   /// Queued writes: key and bytes.
   std::deque<std::pair<std::uint64_t, std::size_t>> writes_;
-  /// Writes in progress, on the writer or a stash's thread.
-  std::size_t active_{0};
+  /// The writer is doing work it took from the queues.
+  bool busy_{false};
   bool stopping_{false};
   std::thread writer_;
 };
