@@ -1767,19 +1767,17 @@ struct ComponentTextCache::Impl {
       }
       return std::size_t{0};
     };
-    // A refused capture lets go of its sources at once: rows it observes
-    // in place would otherwise read as a pending write.
-    if (WithinDiskStep(capture->manifest.tokens, capture->manifest.input,
-                       capture->manifest.compatibility) &&
-        capture->manifest.purpose != cache::CheckpointPurpose::kLearned &&
-        capture->manifest.purpose != cache::CheckpointPurpose::kGenerated) {
-      capture->sources.clear();
-      return skipped("disk_step");
-    }
-    // The job's metadata is optional too: a full ledger refuses the write,
-    // not the request that captured it.
+    // Both the prefix lookup and the job reserve metadata. If either
+    // fails, release the observed rows and ancestor pins immediately.
     std::optional<cache::PersistenceJob> job;
     try {
+      if (WithinDiskStep(capture->manifest.tokens, capture->manifest.input,
+                         capture->manifest.compatibility) &&
+          capture->manifest.purpose != cache::CheckpointPurpose::kLearned &&
+          capture->manifest.purpose != cache::CheckpointPurpose::kGenerated) {
+        capture->sources.clear();
+        return skipped("disk_step");
+      }
       job.emplace(ledger, File(1, capture->manifest.checkpoint.value),
                   capture->manifest, std::move(capture->sources),
                   capture->dependencies);
