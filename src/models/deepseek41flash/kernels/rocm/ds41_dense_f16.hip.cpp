@@ -123,8 +123,65 @@ __device__ __forceinline__ void q5_decode8(const Q5Lane& q, int j, int part,
         uint32_t, (__builtin_bit_cast(half2_t, p[i]) + magic) * scale + bias);
 }
 
+/* The bytes of one Q4_K block a half-wave decodes: the header (d, dmin and
+ * the packed 6-bit scales and mins, identical to Q5_K), and for value offsets
+ * 8 h .. 8 h + 7 and 16 + 8 h .. 16 + 8 h + 7 of each sub-block pair, the
+ * low-nibble bytes. */
+struct Q4Lane {
+  u32x4 head;
+  uint2 qs[4][2];
+};
+
+__device__ __forceinline__ Q4Lane load_q4(const uint8_t* b, int h) {
+  Q4Lane q;
+  q.head = *reinterpret_cast<const u32x4*>(b);
+#pragma unroll
+  for (int part = 0; part < 2; ++part)
+#pragma unroll
+    for (int pair = 0; pair < 4; ++pair)
+      q.qs[pair][part] = *reinterpret_cast<const uint2*>(b + 16 + 32 * pair +
+                                                         16 * part + 8 * h);
+  return q;
+}
+
+__device__ __forceinline__ void q4_decode8(const Q4Lane& q, int j, int part,
+                                           uint32_t affine, uint32_t* out) {
+  const uint2 low = q.qs[j / 2][part];
+  const uint32_t b0 = (low.x >> (4 * (j % 2))) & 0x0f0f0f0fu;
+  const uint32_t b1 = (low.y >> (4 * (j % 2))) & 0x0f0f0f0fu;
+  const half2_t s = __builtin_bit_cast(half2_t, affine);
+  const half2_t scale = {s.x, s.x}, bias = {s.y, s.y};
+  const half2_t magic = {static_cast<_Float16>(-1024.0f),
+                         static_cast<_Float16>(-1024.0f)};
+  const uint32_t p[4] = {__builtin_amdgcn_perm(b0, kHalfMagic, 0x01050004u),
+                         __builtin_amdgcn_perm(b0, kHalfMagic, 0x03070206u),
+                         __builtin_amdgcn_perm(b1, kHalfMagic, 0x01050004u),
+                         __builtin_amdgcn_perm(b1, kHalfMagic, 0x03070206u)};
+#pragma unroll
+  for (int i = 0; i < 4; ++i)
+    out[i] = __builtin_bit_cast(
+        uint32_t, (__builtin_bit_cast(half2_t, p[i]) + magic) * scale + bias);
+}
+
 /* The weight formats: a lane's bytes of a super-block, the per-sub-block
  * scale word, and eight weights of part `part` of sub-block j as four half2. */
+struct Q4K {
+  static constexpr int kBlockBytes = 144;  // d, dmin, scales[12], qs[128]
+  static constexpr bool kWide = false;
+  using Lane = Q4Lane;
+  static __device__ __forceinline__ Lane load(const uint8_t* b, int h) {
+    return load_q4(b, h);
+  }
+  static __device__ __forceinline__ uint32_t affine(const Lane& q, int j) {
+    return q5_affine(q.head, j);
+  }
+  static __device__ __forceinline__ void decode8(const Lane& q, int j, int part,
+                                                 uint32_t affine,
+                                                 uint32_t* out) {
+    q4_decode8(q, j, part, affine, out);
+  }
+};
+
 struct Q5K {
   static constexpr int kBlockBytes =
       176;  // d, dmin, scales[12], qh[32], qs[128]
@@ -549,12 +606,13 @@ int dense_io(const DenseArgs& a, uint32_t io, const DenseChunks* order) {
 /* `order` replaces dense_chunks' choice (benchmarks). */
 int dense_run(int type, const DenseArgs& a, uint32_t io,
               const DenseChunks* order = nullptr) {
-  if ((type != 8 && type != 13 && type != 14) || a.m % kRows != 0 ||
-      a.m2 % kRows != 0 || a.k % 256 != 0 || a.n == 0 || a.groups == 0 ||
-      (a.m2 && a.groups != 1) ||
+  if ((type != 8 && type != 12 && type != 13 && type != 14) ||
+      a.m % kRows != 0 || a.m2 % kRows != 0 || a.k % 256 != 0 || a.n == 0 ||
+      a.groups == 0 || (a.m2 && a.groups != 1) ||
       (io & ~(DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF)))
     return 1;
   return type == 8    ? dense_io<Q8>(a, io, order)
+         : type == 12 ? dense_io<Q4K>(a, io, order)
          : type == 13 ? dense_io<Q5K>(a, io, order)
                       : dense_io<Q6K>(a, io, order);
 }

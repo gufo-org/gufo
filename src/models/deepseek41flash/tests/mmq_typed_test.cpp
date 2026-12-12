@@ -1220,6 +1220,9 @@ int main(int argc, char** argv) {
       }
     }
   }
+  ok = DenseF16Case(kQ4K, 256, 37, 1280, 1, rng) && ok;
+  ok = DenseF16Case(kQ4K, 512, 300, 2304, 1, rng) && ok;
+  ok = DenseF16Case(kQ4K, 256, 130, 512, 4, rng) && ok;
   for (const auto& t : kExpertOnlyTypes) {
     ok = MoeVecCase(t, 256, 1024, 1, 6, rng) && ok;
     ok = MoeVecCase(t, 128, 2304, 6, 1, rng) && ok;

@@ -472,6 +472,29 @@ __device__ __forceinline__ uint32_t other_half(uint32_t v) {
                                       true);
 }
 
+__device__ __forceinline__ void lds_barrier() {
+  asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory");
+}
+
+template<typename Sub>
+__device__ __forceinline__ void share_sub(const Sub& mine, int h,
+                                          Sub (&sub)[2]) {
+  constexpr int kWords = sizeof(Sub) / 4;
+  struct Words {
+    uint32_t w[kWords];
+  };
+  const Words mw = __builtin_bit_cast(Words, mine);
+  Words w0, w1;
+#pragma unroll
+  for (int i = 0; i < kWords; ++i) {
+    const uint32_t o = other_half(mw.w[i]);
+    w0.w[i] = h ? o : mw.w[i];
+    w1.w[i] = h ? mw.w[i] : o;
+  }
+  sub[0] = __builtin_bit_cast(Sub, w0);
+  sub[1] = __builtin_bit_cast(Sub, w1);
+}
+
 __device__ __forceinline__ float finite_or_zero(float v) {
   return __builtin_isfinite(v) ? v : 0.0f;
 }
@@ -549,36 +572,21 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
   __syncthreads();
 
   /* Weights: half-wave h loads the blocks of projection h (gate or up, or
-   * the second 16 rows) two blocks ahead; the halves swap their words across
-   * lanes. Ordinary loads: the 50-byte blocks share cache lines with the
-   * next block, which nontemporal loads fetched again from DRAM. */
+   * the second 16 rows) one block ahead, realigns its own block once, and
+   * swaps only the compact 3-5 word Sub across halves. Ordinary loads: the
+   * 50-byte blocks share cache lines with the next block, which nontemporal
+   * loads fetched again from DRAM. */
   const int h = lane / 16;
   const uint8_t* own = h ? wp[1] : wp[0];
   const uint32_t blocks = k / 256;
-  Block ring[2];
-  ring[0] = load_raw<F::kWords>(own);
-  if (blocks > 1)
-    ring[1] = load_raw<F::kWords>(own + F::kBytes);
-  /* One copy of the block body (the kernel's code stays within the
-   * instruction cache); the ring shifts by register moves. */
+  Block next_blk = load_raw<F::kWords>(own);
   for (uint32_t sb = 0; sb < blocks; ++sb) {
-    const Block mine = ring[0];
-    ring[0] = ring[1];
-    if (sb + 2 < blocks)
-      ring[1] = load_raw<F::kWords>(own + (uint64_t)(sb + 2) * F::kBytes);
-    Block blk[2];
-#pragma unroll
-    for (int i = 0; i < F::kWords; ++i) {
-      const uint32_t other = other_half(mine.w[i]);
-      blk[0].w[i] = h ? other : mine.w[i];
-      blk[1].w[i] = h ? mine.w[i] : other;
-    }
-    if constexpr (!F::kAligned) {
-#pragma unroll
-      for (int p = 0; p < 2; ++p)
-        blk[p] = realign(
-            blk[p], (reinterpret_cast<uintptr_t>(wp[p]) + sb * F::kBytes) & 3);
-    }
+    Block mine = next_blk;
+    if (sb + 1 < blocks)
+      next_blk = load_raw<F::kWords>(own + (uint64_t)(sb + 1) * F::kBytes);
+    if constexpr (!F::kAligned)
+      mine = realign(mine,
+                     (reinterpret_cast<uintptr_t>(own) + sb * F::kBytes) & 3);
 #pragma unroll
     for (int stage = 0; stage < kStages; ++stage) {
       const uint32_t k_next = sb * 256 + (stage + 1) * kStageK;
@@ -593,9 +601,7 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
       for (int jj = 0; jj < kStageK / 32; ++jj) {
         const int ib = stage * (kStageK / 32) + jj;
         typename F::Sub sub[2];
-#pragma unroll
-        for (int p = 0; p < 2; ++p)
-          sub[p] = F::sub(blk[p], ib);
+        share_sub(F::sub(mine, ib), h, sub);
 #pragma unroll
         for (int e2 = 0; e2 < 2; ++e2) {
           /* Each half-wave decodes one of the two groups (half h group
@@ -641,7 +647,7 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
         for (int c = 0; c < kVec; ++c)
           reinterpret_cast<u32x4*>(act[1 - stage % 2] + as)[c] = next[c];
       }
-      __syncthreads();
+      lds_barrier();
     }
   }
 

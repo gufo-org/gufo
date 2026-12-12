@@ -154,30 +154,49 @@ __device__ __forceinline__ float Iq1DotR(uint32_t grid, float c,
   return __builtin_fmaf(c, sum, dot);
 }
 
-/* Accumulate<32> over a register-resident x slice (same FMA chain). */
-__device__ __forceinline__ float AccumulateR(float acc, const float (&w)[32],
-                                             const float (&xr)[32]) {
-#pragma unroll
-  for (int i = 0; i < 32; i += 4) {
-    acc = __builtin_fmaf(w[i], xr[i], acc);
-    acc = __builtin_fmaf(w[i + 1], xr[i + 1], acc);
-    acc = __builtin_fmaf(w[i + 2], xr[i + 2], acc);
-    acc = __builtin_fmaf(w[i + 3], xr[i + 3], acc);
-  }
+/* Accumulate 8 weights over a register-resident x slice or memory slice
+ * (identical FMA chain so grouped and ungrouped launches agree bit for bit). */
+__device__ __forceinline__ float Accumulate8(float acc, const float* w,
+                                             const float* x) {
+#pragma clang fp reassociate(off)
+  const float4 a = *reinterpret_cast<const float4*>(x);
+  const float4 b = *reinterpret_cast<const float4*>(x + 4);
+  acc = __builtin_fmaf(w[0], a.x, acc);
+  acc = __builtin_fmaf(w[1], a.y, acc);
+  acc = __builtin_fmaf(w[2], a.z, acc);
+  acc = __builtin_fmaf(w[3], a.w, acc);
+  acc = __builtin_fmaf(w[4], b.x, acc);
+  acc = __builtin_fmaf(w[5], b.y, acc);
+  acc = __builtin_fmaf(w[6], b.z, acc);
+  acc = __builtin_fmaf(w[7], b.w, acc);
   return acc;
 }
 
-/* Eight grid magnitudes (one per byte) with the sign bits of `signs`. The
- * entry arrives as its u32 halves (never cast the u64 entry to float: the
- * conversion lowers to a quarter-rate ldexp); -v is the float with its sign
- * bit flipped, one xor instead of a compare and select. */
+__device__ __forceinline__ float AccumulateR8(float acc, const float* w,
+                                              const float (&xr)[32], int base) {
+#pragma clang fp reassociate(off)
+  acc = __builtin_fmaf(w[0], xr[base], acc);
+  acc = __builtin_fmaf(w[1], xr[base + 1], acc);
+  acc = __builtin_fmaf(w[2], xr[base + 2], acc);
+  acc = __builtin_fmaf(w[3], xr[base + 3], acc);
+  acc = __builtin_fmaf(w[4], xr[base + 4], acc);
+  acc = __builtin_fmaf(w[5], xr[base + 5], acc);
+  acc = __builtin_fmaf(w[6], xr[base + 6], acc);
+  acc = __builtin_fmaf(w[7], xr[base + 7], acc);
+  return acc;
+}
+
+/* Eight signed grid magnitudes (one per byte) with the sign bits of `signs`.
+ * The sub-block scale is factored out onto the dot product (1-2 FMAs instead
+ * of 32 multiplies). The entry arrives as its u32 halves (never cast the u64
+ * entry to float: the conversion lowers to a quarter-rate ldexp); -v is the
+ * float with its sign bit flipped, one xor instead of a compare and select. */
 __device__ __forceinline__ void Iq2Group(uint32_t glo, uint32_t ghi,
-                                         uint32_t signs, float scale,
-                                         float* w) {
+                                         uint32_t signs, float* w) {
 #pragma unroll
   for (int i = 0; i < 8; ++i) {
     const uint32_t b = (((i < 4) ? glo : ghi) >> (8 * (i & 3))) & 0xFFu;
-    const float v = static_cast<float>(b) * scale;
+    const float v = static_cast<float>(b);
     w[i] = __uint_as_float(__float_as_uint(v) ^ (((signs >> i) & 1u) << 31));
   }
 }
@@ -374,7 +393,7 @@ struct Format<16> {
   static constexpr int kBlockBytes = 66;
   static constexpr bool kIq1Grid = false;
   static constexpr int kIq2Words = 512;
-  static constexpr bool kXReg = true;
+  static constexpr bool kXReg = false;
   struct Raw {
     uint32_t d, qs, aux;
   };
@@ -388,6 +407,7 @@ struct Format<16> {
     return r;
   }
   struct Decoded {
+    float scale;
     float w[32];
   };
   static __device__ __forceinline__ Decoded Decode(const Raw& a, int,
@@ -396,30 +416,48 @@ struct Format<16> {
     Decoded r;
     const float d = HalfBits(a.d);
     const uint32_t qs = a.qs, aux = a.aux;
-    const float scale = d * (0.5f + static_cast<float>(aux >> 28)) * 0.25f;
+    r.scale = d * (0.5f + static_cast<float>(aux >> 28)) * 0.25f;
 #pragma unroll
     for (int l = 0; l < 4; ++l) {
       const uint32_t idx = (qs >> (8 * l)) & 0xFF;
       Iq2Group(tab.words[2 * idx], tab.words[2 * idx + 1],
-               tab.signs[(aux >> (7 * l)) & 127], scale, r.w + 8 * l);
+               tab.signs[(aux >> (7 * l)) & 127], r.w + 8 * l);
     }
     return r;
   }
   static __device__ __forceinline__ float AccDecoded(float acc,
                                                      const Decoded& r, int,
                                                      const float* x) {
-    return acc + Accumulate<32>(0.0f, r.w, x);
+#pragma clang fp reassociate(off)
+    float dot = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l)
+      dot = Accumulate8(dot, r.w + 8 * l, x + 8 * l);
+    return __builtin_fmaf(r.scale, dot, acc);
   }
   template<bool kReg>
   static __device__ __forceinline__ float AccT(float acc, const Raw& a, int,
                                                const float* x,
                                                const float (&xr)[32],
-                                               const uint32_t* g,
+                                               const uint32_t*,
                                                const Iq2Tab& tab) {
-    const Decoded r = Decode(a, 0, g, tab);
-    if constexpr (kReg)
-      return acc + AccumulateR(0.0f, r.w, xr);
-    return acc + Accumulate<32>(0.0f, r.w, x);
+#pragma clang fp reassociate(off)
+    const float d = HalfBits(a.d);
+    const uint32_t qs = a.qs, aux = a.aux;
+    const float scale = d * (0.5f + static_cast<float>(aux >> 28)) * 0.25f;
+    float dot = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+      float w[8];
+      const uint32_t idx = (qs >> (8 * l)) & 0xFF;
+      Iq2Group(tab.words[2 * idx], tab.words[2 * idx + 1],
+               tab.signs[(aux >> (7 * l)) & 127], w);
+      if constexpr (kReg)
+        dot = AccumulateR8(dot, w, xr, 8 * l);
+      else
+        dot = Accumulate8(dot, w, x + 8 * l);
+    }
+    return __builtin_fmaf(scale, dot, acc);
   }
   static __device__ __forceinline__ float Acc(float acc, const Raw& a, int t,
                                               const float* x, const uint32_t* g,
@@ -457,6 +495,7 @@ struct Format<17> {
     return r;
   }
   struct Decoded {
+    float low, high;
     float w[32];
   };
   static __device__ __forceinline__ Decoded Decode(const Raw& a, int t,
@@ -465,31 +504,53 @@ struct Format<17> {
     Decoded r;
     const float d = HalfBits(a.d);
     const uint32_t sc = (a.sc >> (8 * (t & 1))) & 0xFF;
-    const float low = d * (0.5f + static_cast<float>(sc & 0xF)) * 0.25f;
-    const float high = d * (0.5f + static_cast<float>(sc >> 4)) * 0.25f;
+    r.low = d * (0.5f + static_cast<float>(sc & 0xF)) * 0.25f;
+    r.high = d * (0.5f + static_cast<float>(sc >> 4)) * 0.25f;
 #pragma unroll
     for (int l = 0; l < 4; ++l) {
       const uint32_t q = ((l < 2 ? a.s0 : a.s1) >> (16 * (l & 1))) & 0xFFFF;
       Iq2Group(tab.words[2 * (q & 0x1FF)], tab.words[2 * (q & 0x1FF) + 1],
-               tab.signs[q >> 9], l < 2 ? low : high, r.w + 8 * l);
+               tab.signs[q >> 9], r.w + 8 * l);
     }
     return r;
   }
   static __device__ __forceinline__ float AccDecoded(float acc,
                                                      const Decoded& r, int,
                                                      const float* x) {
-    return acc + Accumulate<32>(0.0f, r.w, x);
+#pragma clang fp reassociate(off)
+    float dot0 = Accumulate8(0.0f, r.w, x);
+    dot0 = Accumulate8(dot0, r.w + 8, x + 8);
+    float dot1 = Accumulate8(0.0f, r.w + 16, x + 16);
+    dot1 = Accumulate8(dot1, r.w + 24, x + 24);
+    acc = __builtin_fmaf(r.low, dot0, acc);
+    return __builtin_fmaf(r.high, dot1, acc);
   }
   template<bool kReg>
   static __device__ __forceinline__ float AccT(float acc, const Raw& a, int t,
                                                const float* x,
                                                const float (&xr)[32],
-                                               const uint32_t* g,
+                                               const uint32_t*,
                                                const Iq2Tab& tab) {
-    const Decoded r = Decode(a, t, g, tab);
-    if constexpr (kReg)
-      return acc + AccumulateR(0.0f, r.w, xr);
-    return acc + Accumulate<32>(0.0f, r.w, x);
+#pragma clang fp reassociate(off)
+    const float d = HalfBits(a.d);
+    const uint32_t sc = (a.sc >> (8 * (t & 1))) & 0xFF;
+    const float low = d * (0.5f + static_cast<float>(sc & 0xF)) * 0.25f;
+    const float high = d * (0.5f + static_cast<float>(sc >> 4)) * 0.25f;
+    float dot0 = 0.0f, dot1 = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+      float w[8];
+      const uint32_t q = ((l < 2 ? a.s0 : a.s1) >> (16 * (l & 1))) & 0xFFFF;
+      Iq2Group(tab.words[2 * (q & 0x1FF)], tab.words[2 * (q & 0x1FF) + 1],
+               tab.signs[q >> 9], w);
+      float& dot = l < 2 ? dot0 : dot1;
+      if constexpr (kReg)
+        dot = AccumulateR8(dot, w, xr, 8 * l);
+      else
+        dot = Accumulate8(dot, w, x + 8 * l);
+    }
+    acc = __builtin_fmaf(low, dot0, acc);
+    return __builtin_fmaf(high, dot1, acc);
   }
   static __device__ __forceinline__ float Acc(float acc, const Raw& a, int t,
                                               const float* x, const uint32_t* g,
@@ -526,6 +587,7 @@ struct Format<22> {
     return r;
   }
   struct Decoded {
+    float low, high;
     float w[32];
   };
   static __device__ __forceinline__ Decoded Decode(const Raw& a, int t,
@@ -535,32 +597,56 @@ struct Format<22> {
     const float d = HalfBits(a.d);
     const uint32_t qh = (a.qh >> (8 * (t & 1))) & 0xFF;
     const uint32_t sc = (a.sc >> (8 * (t & 1))) & 0xFF;
-    const float low = d * (0.5f + static_cast<float>(sc & 0xF)) * 0.25f;
-    const float high = d * (0.5f + static_cast<float>(sc >> 4)) * 0.25f;
+    r.low = d * (0.5f + static_cast<float>(sc & 0xF)) * 0.25f;
+    r.high = d * (0.5f + static_cast<float>(sc >> 4)) * 0.25f;
 #pragma unroll
     for (int l = 0; l < 4; ++l) {
       const uint32_t idx =
           ((a.qs >> (8 * l)) & 0xFF) | ((qh << (8 - 2 * l)) & 0x300);
       Iq2Group(tab.words[2 * idx], tab.words[2 * idx + 1],
-               (a.signs >> (8 * l)) & 0xFF, l < 2 ? low : high, r.w + 8 * l);
+               (a.signs >> (8 * l)) & 0xFF, r.w + 8 * l);
     }
     return r;
   }
   static __device__ __forceinline__ float AccDecoded(float acc,
                                                      const Decoded& r, int,
                                                      const float* x) {
-    return acc + Accumulate<32>(0.0f, r.w, x);
+#pragma clang fp reassociate(off)
+    float dot0 = Accumulate8(0.0f, r.w, x);
+    dot0 = Accumulate8(dot0, r.w + 8, x + 8);
+    float dot1 = Accumulate8(0.0f, r.w + 16, x + 16);
+    dot1 = Accumulate8(dot1, r.w + 24, x + 24);
+    acc = __builtin_fmaf(r.low, dot0, acc);
+    return __builtin_fmaf(r.high, dot1, acc);
   }
   template<bool kReg>
   static __device__ __forceinline__ float AccT(float acc, const Raw& a, int t,
                                                const float* x,
                                                const float (&xr)[32],
-                                               const uint32_t* g,
+                                               const uint32_t*,
                                                const Iq2Tab& tab) {
-    const Decoded r = Decode(a, t, g, tab);
-    if constexpr (kReg)
-      return acc + AccumulateR(0.0f, r.w, xr);
-    return acc + Accumulate<32>(0.0f, r.w, x);
+#pragma clang fp reassociate(off)
+    const float d = HalfBits(a.d);
+    const uint32_t qh = (a.qh >> (8 * (t & 1))) & 0xFF;
+    const uint32_t sc = (a.sc >> (8 * (t & 1))) & 0xFF;
+    const float low = d * (0.5f + static_cast<float>(sc & 0xF)) * 0.25f;
+    const float high = d * (0.5f + static_cast<float>(sc >> 4)) * 0.25f;
+    float dot0 = 0.0f, dot1 = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+      float w[8];
+      const uint32_t idx =
+          ((a.qs >> (8 * l)) & 0xFF) | ((qh << (8 - 2 * l)) & 0x300);
+      Iq2Group(tab.words[2 * idx], tab.words[2 * idx + 1],
+               (a.signs >> (8 * l)) & 0xFF, w);
+      float& dot = l < 2 ? dot0 : dot1;
+      if constexpr (kReg)
+        dot = AccumulateR8(dot, w, xr, 8 * l);
+      else
+        dot = Accumulate8(dot, w, x + 8 * l);
+    }
+    acc = __builtin_fmaf(low, dot0, acc);
+    return __builtin_fmaf(high, dot1, acc);
   }
   static __device__ __forceinline__ float Acc(float acc, const Raw& a, int t,
                                               const float* x, const uint32_t* g,
@@ -600,6 +686,7 @@ struct Format<18> {
     return r;
   }
   struct Decoded {
+    float scale;
     float w[32];
   };
   static __device__ __forceinline__ Decoded Decode(const Raw& a, int,
@@ -608,32 +695,52 @@ struct Format<18> {
     Decoded r;
     const float d = HalfBits(a.d);
     const uint32_t aux = a.aux;
-    const float scale = d * (0.5f + static_cast<float>(aux >> 28)) * 0.5f;
+    r.scale = d * (0.5f + static_cast<float>(aux >> 28)) * 0.5f;
 #pragma unroll
     for (int l = 0; l < 4; ++l) {
       const uint32_t q = l < 2 ? a.q0 : a.q1;
       const uint32_t lo = (q >> (16 * (l & 1))) & 0xFF,
                      hi = (q >> (16 * (l & 1) + 8)) & 0xFF;
       Iq2Group(tab.words[lo], tab.words[hi], tab.signs[(aux >> (7 * l)) & 127],
-               scale, r.w + 8 * l);
+               r.w + 8 * l);
     }
     return r;
   }
   static __device__ __forceinline__ float AccDecoded(float acc,
                                                      const Decoded& r, int,
                                                      const float* x) {
-    return acc + Accumulate<32>(0.0f, r.w, x);
+#pragma clang fp reassociate(off)
+    float dot = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l)
+      dot = Accumulate8(dot, r.w + 8 * l, x + 8 * l);
+    return __builtin_fmaf(r.scale, dot, acc);
   }
   template<bool kReg>
   static __device__ __forceinline__ float AccT(float acc, const Raw& a, int,
                                                const float* x,
                                                const float (&xr)[32],
-                                               const uint32_t* g,
+                                               const uint32_t*,
                                                const Iq2Tab& tab) {
-    const Decoded r = Decode(a, 0, g, tab);
-    if constexpr (kReg)
-      return acc + AccumulateR(0.0f, r.w, xr);
-    return acc + Accumulate<32>(0.0f, r.w, x);
+#pragma clang fp reassociate(off)
+    const float d = HalfBits(a.d);
+    const uint32_t aux = a.aux;
+    const float scale = d * (0.5f + static_cast<float>(aux >> 28)) * 0.5f;
+    float dot = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+      float w[8];
+      const uint32_t q = l < 2 ? a.q0 : a.q1;
+      const uint32_t lo = (q >> (16 * (l & 1))) & 0xFF,
+                     hi = (q >> (16 * (l & 1) + 8)) & 0xFF;
+      Iq2Group(tab.words[lo], tab.words[hi], tab.signs[(aux >> (7 * l)) & 127],
+               w);
+      if constexpr (kReg)
+        dot = AccumulateR8(dot, w, xr, 8 * l);
+      else
+        dot = Accumulate8(dot, w, x + 8 * l);
+    }
+    return __builtin_fmaf(scale, dot, acc);
   }
   static __device__ __forceinline__ float Acc(float acc, const Raw& a, int t,
                                               const float* x, const uint32_t* g,

@@ -165,14 +165,22 @@ bool lin(const ds41_dspark_tensor& t, const float* x, float* out, uint32_t n) {
   return ds41_v41_linear(t.type, t.p, (uint32_t)t.rows, t.k, x, out, n);
 }
 
+bool dense_f16_q4(const ds41_dspark_tensor& t, uint32_t n) {
+  return n > DS41_V41_GEMV_MAX_TOKENS && t.type == DS41_TENSOR_Q4_K &&
+         t.rows % 256 == 0 && t.k % 256 == 0;
+}
+
 /* lin over the blocks of a batch, every row as in its own block's launch:
  * the Q4_K GEMV keeps each token's arithmetic for up to
- * DS41_V41_GEMV_MAX_TOKENS tokens and the FP32 matmul for any count; other
- * types run block by block. */
+ * DS41_V41_GEMV_MAX_TOKENS tokens; larger Q4_K batches use the FP16 matrix-core
+ * kernel so weights are read once instead of per 16-token chunk. */
 bool lin_rows(const ds41_dspark_tensor& t, const float* x, float* out,
               uint32_t n) {
   if (n <= kRows)
     return lin(t, x, out, n);
+  if (dense_f16_q4(t, n))
+    return ds41_v41_dense_f16((int)t.type, t.p, x, out, (uint32_t)t.rows, n,
+                              t.k, 1, 0) == 0;
   const bool q4 = t.type == DS41_TENSOR_Q4_K && t.k % 256 == 0;
   if (t.type == DS41_TENSOR_F32)
     return lin(t, x, out, n);
@@ -287,9 +295,15 @@ bool attention(const ds41_dspark_stage& st, ds41_dspark_scratch& s,
                uint32_t stage, const std::vector<Job>& jobs) {
   const uint32_t n = (uint32_t)jobs.size() * kRows;
   const float eps = DS41_RMS_EPS;
-  if (st.q_a.type == DS41_TENSOR_Q4_K && st.kv.type == DS41_TENSOR_Q4_K &&
-      st.q_a.k == st.kv.k && st.q_a.k % 256 == 0 &&
-      slices(st.q_a) == slices(st.kv)) {
+  if (dense_f16_q4(st.q_a, n) && dense_f16_q4(st.kv, n) &&
+      st.q_a.k == st.kv.k) {
+    if (ds41_v41_dense_f16_pair((int)st.q_a.type, st.q_a.p, s.qa,
+                                (uint32_t)st.q_a.rows, st.kv.p, s.kv,
+                                (uint32_t)st.kv.rows, s.xn, n, st.q_a.k, 0))
+      return false;
+  } else if (st.q_a.type == DS41_TENSOR_Q4_K &&
+             st.kv.type == DS41_TENSOR_Q4_K && st.q_a.k == st.kv.k &&
+             st.q_a.k % 256 == 0 && slices(st.q_a) == slices(st.kv)) {
     const uint32_t chunk = DS41_V41_GEMV_MAX_TOKENS;
     const int sl = slices(st.q_a);
     for (uint32_t r = 0; r < n; r += chunk) {
@@ -331,18 +345,25 @@ bool attention(const ds41_dspark_stage& st, ds41_dspark_scratch& s,
   }
   /* Grouped LoRA output: group g maps head slice g of every row. */
   const uint32_t o_rows = DS41_N_OUT_GROUP * DS41_N_LORA_O;
-  const bool gemv = gemv_type(st.o_a.type);
-  const uint32_t chunk = gemv ? DS41_V41_GEMV_MAX_TOKENS : kRows;
-  for (uint32_t r = 0; r < n; r += chunk) {
-    const uint32_t m = std::min(chunk, n - r);
-    const float* o = s.o + (uint64_t)r * kQDim;
-    float* oa = s.oa + (uint64_t)r * o_rows;
-    if (gemv ? ds41_v41_gemv((int)st.o_a.type, st.o_a.p, o, oa, o_rows,
-                             kGroupDim, DS41_N_LORA_O, 0, m, kQDim, o_rows)
-             : ds41_mmq_grouped_vec_typed((int)st.o_a.type, st.o_a.p, o, oa,
-                                          DS41_N_LORA_O, (int)m, kGroupDim,
-                                          DS41_N_OUT_GROUP, 0))
+  if (n > DS41_V41_GEMV_MAX_TOKENS && st.o_a.type == DS41_TENSOR_Q4_K &&
+      DS41_N_LORA_O % 256 == 0 && kGroupDim % 256 == 0) {
+    if (ds41_v41_dense_f16((int)st.o_a.type, st.o_a.p, s.o, s.oa, DS41_N_LORA_O,
+                           n, kGroupDim, DS41_N_OUT_GROUP, 0))
       return false;
+  } else {
+    const bool gemv = gemv_type(st.o_a.type);
+    const uint32_t chunk = gemv ? DS41_V41_GEMV_MAX_TOKENS : kRows;
+    for (uint32_t r = 0; r < n; r += chunk) {
+      const uint32_t m = std::min(chunk, n - r);
+      const float* o = s.o + (uint64_t)r * kQDim;
+      float* oa = s.oa + (uint64_t)r * o_rows;
+      if (gemv ? ds41_v41_gemv((int)st.o_a.type, st.o_a.p, o, oa, o_rows,
+                               kGroupDim, DS41_N_LORA_O, 0, m, kQDim, o_rows)
+               : ds41_mmq_grouped_vec_typed((int)st.o_a.type, st.o_a.p, o, oa,
+                                            DS41_N_LORA_O, (int)m, kGroupDim,
+                                            DS41_N_OUT_GROUP, 0))
+        return false;
+    }
   }
   return lin_rows(st.o_b, s.oa, s.attn_out, n);
 }
@@ -457,7 +478,16 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
         return false;
     }
   }
-  if (st.gate_shexp.type == st.up_shexp.type && gemv_type(st.gate_shexp.type)) {
+  if (dense_f16_q4(st.gate_shexp, n) && dense_f16_q4(st.up_shexp, n) &&
+      st.gate_shexp.k == st.up_shexp.k) {
+    if (ds41_v41_dense_f16_pair((int)st.gate_shexp.type, st.gate_shexp.p, s.sg,
+                                DS41_N_FF_EXP, st.up_shexp.p, s.su,
+                                DS41_N_FF_EXP, s.xn, n, kDim, 0) ||
+        ds41_v41_swiglu(s.sg, s.su, nullptr, s.sm, n, DS41_N_FF_EXP,
+                        kSwigluLimit))
+      return false;
+  } else if (st.gate_shexp.type == st.up_shexp.type &&
+             gemv_type(st.gate_shexp.type)) {
     for (uint32_t r = 0; r < n; r += DS41_V41_GEMV_MAX_TOKENS)
       if (ds41_v41_gemv_swiglu(
               (int)st.gate_shexp.type, st.gate_shexp.p, st.up_shexp.p,

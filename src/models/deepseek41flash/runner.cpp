@@ -157,15 +157,15 @@ public:
     const std::lock_guard lock(mutex_);
     auto* store = model_->ExpertStore();
     const std::uint64_t bytes = session.WideScratchBytes();
-    if (owner_ || refused_ == &session || !store || !bytes)
+    if (owner_ || refused_ == &session || !bytes)
       return;
     const auto start = std::chrono::steady_clock::now();
     const std::uint64_t need =
-        bytes + store->FloorBytes() + kWidePrefillMarginBytes;
+        bytes + (store ? store->FloorBytes() : 0) + kWidePrefillMarginBytes;
     const std::uint64_t available = ext::HostAvailableBytes();
     const std::uint64_t released =
-        available < need ? store->Release(need - available) : 0;
-    const bool held = available < need;
+        store && available < need ? store->Release(need - available) : 0;
+    const bool held = store && available < need;
     const auto mapping = std::chrono::steady_clock::now();
     const std::uint64_t after = ext::HostAvailableBytes();
     const bool mapped = after >= need && session.MapWideScratch();

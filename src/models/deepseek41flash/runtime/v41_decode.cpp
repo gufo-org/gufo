@@ -2270,8 +2270,8 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
    * rest mapped only while a long prompt runs wide. Phase buffers share pages
    * in both pools, as they share the region. The batch's smaller buffers are
    * allocated wide; the score groups stay narrow. */
-  const bool wide = ok && engine->expert_store &&
-                    cap == engine->prefill_batch / 16 * 16 && cap < kMaxBatch;
+  const bool wide =
+      ok && cap == engine->prefill_batch / 16 * 16 && cap < kMaxBatch;
   const uint64_t wcap = wide ? kMaxBatch : cap;
   struct Plan {
     void** p;
@@ -2556,7 +2556,9 @@ uint64_t ds41_decoder_wide_bytes(const ds41_decoder* d) {
 uint32_t ds41_decoder_prefill_width(const ds41_decoder* d, uint64_t remaining) {
   if (!d)
     return 0;
-  return ds41_decoder_wide_bytes(d) && remaining >= kWidePrefillTokens
+  const uint64_t threshold =
+      d->engine && !d->engine->expert_store ? kMaxBatch : kWidePrefillTokens;
+  return ds41_decoder_wide_bytes(d) && remaining >= threshold
              ? d->shared->wide.capacity
              : ds41_decoder_batch_capacity(d);
 }
