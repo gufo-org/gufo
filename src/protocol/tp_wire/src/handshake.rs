@@ -4,9 +4,14 @@
 //! hellos that carry fresh 32-byte nonces. Rank 1 then proves the token with
 //! HMAC-SHA256 over the channel, its rank and both nonces. Rank 0 answers with
 //! its own proof only after checking rank 1's, and closes the connection
-//! otherwise, so a stranger that connects learns nothing it could test token
-//! guesses against. Both proofs name the sender's rank, so one cannot be
-//! reflected back as the other's.
+//! otherwise, so a stranger that connects to rank 0 learns nothing it could
+//! test token guesses against. Both proofs name the sender's rank, so one
+//! cannot be reflected back as the other's.
+//!
+//! Rank 1's proof, like everything else here, crosses the link in clear: an
+//! eavesdropper, or an impostor rank 1 connects to, can test guesses against
+//! it offline. The token must therefore be random (at least 32 bytes from a
+//! secure source), never a passphrase; the length bound cannot check that.
 //!
 //! Both ranks then derive a session key from the token and both nonces, and
 //! one frame key per sending rank from it: every frame after the handshake

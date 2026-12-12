@@ -18,6 +18,11 @@ extern "C" {
    only then sends its own, closing the connection otherwise. Each rank then
    takes a sealer for its frames and an opener for the peer's.
 
+   Security: the token must be random (at least GUFO_TP_MIN_TOKEN_BYTES from
+   a secure source), because rank 1's proof lets an eavesdropper test guesses
+   offline. Frames are authenticated, not encrypted: run the pair on a
+   network both hosts trust.
+
    A frame is GUFO_TP_HEADER_BYTES of header, then the body the opener reports
    (payload and tag). Read the header, call gufo_tp_open_header, read the
    body, then call the open function of the expected kind. After any refusal

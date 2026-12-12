@@ -4,7 +4,12 @@
 //! position in its direction (a counter both ranks keep, never sent), the
 //! header and the payload. A changed, injected, replayed, reordered or dropped
 //! frame therefore fails its tag, and the channel refuses every frame after
-//! it.
+//! it. A connection that ends cleanly right after a frame looks like an
+//! ordinary close: the request/response protocol notices the missing answer.
+//!
+//! Frames are authenticated, not encrypted: prompts, generated tokens and
+//! cache contents cross the link in clear, so it must run on a network both
+//! hosts trust (a direct cable, or a private route).
 
 use crate::error::{Error, Result};
 use crate::wire::Writer;
