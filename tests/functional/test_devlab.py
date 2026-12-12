@@ -610,6 +610,21 @@ class ShardTest(unittest.TestCase):
         self.assertEqual(merged['status'], 'passed')
         self.assertEqual(set(merged['shards'].values()), {'passed'})
 
+    def test_a_lone_report_artifact_unpacked_without_its_directory_is_collected(self):
+        # download-artifact v8 (#1951) unpacks a pattern matching one artifact
+        # straight into its path; PR #1983's single-shard run then read as missing.
+        import devlab_merge
+        plan = self.plan('src/models/embedding_gemma2/model.cpp', tier='pr')
+        plan['shards'] = devlab_plan.shard(plan, self.TABLE)
+        self.assertEqual(len(plan['shards']), 1)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.write_shard(root / 'artifacts', plan['shards'][0])
+            devlab_merge.collect(plan, root / 'artifacts', root / 'results')
+            merged = devlab_merge.merge(plan, root / 'results', root / 'out')
+        self.assertEqual(merged['status'], 'passed')
+        self.assertEqual(set(merged['shards'].values()), {'passed'})
+
     def test_an_untimed_model_passes_without_speed_evidence(self):
         import devlab_merge
         plan = self.plan('src/models/loom/loom_runner.cpp')
