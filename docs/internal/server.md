@@ -656,7 +656,7 @@ OpenAI transcript delta/done events. Long uploads are split within model
 capacity; `max_tokens` applies per chunk. Timestamp (`timestamp_granularities[]`)
 and logprobs (`include[]`) requests are rejected; unknown fields are ignored.
 Serve decodes the `file` (WAV, FLAC, MP3, Ogg Vorbis or Opus, WebM Vorbis or
-Opus; up to 8 channels, 192 kHz and 30 minutes) and passes every provider
+Opus, M4A/MP4 AAC, ALAC or Opus, raw AAC; up to 8 channels, 192 kHz and 30 minutes) and passes every provider
 16 kHz mono PCM, so extensions take the same formats as Qwen3-ASR. A `file`
 that cannot be decoded returns 400 `invalid_audio_input` before the provider
 runs; a provider that rejects its audio does too (an `invalid_audio_input`

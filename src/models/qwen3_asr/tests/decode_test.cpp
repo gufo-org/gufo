@@ -184,7 +184,7 @@ void TestEncoded(const std::filesystem::path& speech_root,
   Bytes text;
   Append(text, "not audio at all, just some bytes");
   Check(Rejection(text) ==
-            "Qwen3-ASR input must be WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus",
+            "Qwen3-ASR input must be WAV, FLAC, MP3, Ogg, WebM or M4A",
         "unknown input");
 }
 

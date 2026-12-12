@@ -189,7 +189,8 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   }
 
   // Every provider gets 16 kHz mono PCM, whatever the client uploaded:
-  // Open WebUI sends MP3, browsers record WebM/Opus (#1418).
+  // Open WebUI sends MP3, browsers record WebM/Opus (#1418), Signal and
+  // iPhone voice notes are M4A/AAC (#1959).
   const auto decode_begin = std::chrono::steady_clock::now();
   std::vector<float> pcm;
   {

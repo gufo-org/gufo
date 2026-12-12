@@ -1138,9 +1138,10 @@ DEALINGS IN THE SOFTWARE.
 ==============================================================================
 symphonia 0.6.1 (MPL-2.0), https://github.com/pdeljanov/Symphonia
 Crates symphonia, symphonia-bundle-flac, symphonia-bundle-mp3,
-symphonia-codec-adpcm, symphonia-codec-pcm, symphonia-codec-vorbis,
-symphonia-common, symphonia-core, symphonia-format-ogg, symphonia-format-riff
-and symphonia-metadata, all 0.6.1 and unmodified. Their source code is
+symphonia-codec-aac, symphonia-codec-adpcm, symphonia-codec-alac,
+symphonia-codec-pcm, symphonia-codec-vorbis, symphonia-common, symphonia-core,
+symphonia-format-isomp4, symphonia-format-mkv, symphonia-format-ogg,
+symphonia-format-riff and symphonia-metadata, all 0.6.1 and unmodified. Their source code is
 available from crates.io and from the repository above at tag v0.6.1.
 License file: LICENSE (the same in every crate)
 ==============================================================================

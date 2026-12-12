@@ -12,11 +12,15 @@ gufo-resample = { path = "../resample" }
 gufo-wav-decode = { path = "../wav_decode" }
 # The containers and codecs libsndfile decoded for EmbeddingGemma 2, except
 # GSM 6.10 and G.72x, which symphonia does not decode, plus WebM (mkv), which
-# browsers record. Ogg and WebM Opus packets go to libopus (src/opus.rs).
+# browsers record, and MP4/M4A (isomp4) AAC and ALAC, which phones record.
+# Ogg, WebM and MP4 Opus packets go to libopus (src/opus.rs).
 symphonia = { version = "=0.6.1", default-features = false, features = [
+  "aac",
   "adpcm",
+  "alac",
   "flac",
   "id3v2",
+  "isomp4",
   "mkv",
   "mp1",
   "mp2",

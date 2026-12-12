@@ -43,10 +43,10 @@ constexpr core::AudioLimits kWavLimits{
     .max_pcm_bits = 32,
 };
 
-// Everything else the shared decoder reads: FLAC, MP3, Ogg Vorbis and Opus,
-// and 8-bit, float64, A-law, mu-law and ADPCM WAV. ASR only needs mono, so
-// the channels are mixed down while decoding instead of being held until
-// resampling.
+// Everything else the shared decoder reads: FLAC, MP3, Ogg and WebM Vorbis
+// and Opus, MP4/M4A AAC, ALAC and Opus, ADTS AAC, and 8-bit, float64, A-law,
+// mu-law and ADPCM WAV. ASR only needs mono, so the channels are mixed down
+// while decoding instead of being held until resampling.
 constexpr core::AudioLimits kEncodedLimits{
     .formats = core::AudioFormats::kAll,
     .max_channels = kWavLimits.max_channels,
@@ -60,7 +60,7 @@ std::string_view AudioMessage(core::AudioStatus status) {
     case core::AudioStatus::kUnrecognized:
     case core::AudioStatus::kUnsupportedCodec:
     case core::AudioStatus::kUnsupportedLayout:
-      return "Qwen3-ASR input must be WAV, FLAC, MP3, Ogg Vorbis or Ogg Opus";
+      return "Qwen3-ASR input must be WAV, FLAC, MP3, Ogg, WebM or M4A";
     case core::AudioStatus::kMalformedHeader:
       return "Qwen3-ASR audio header is invalid";
     case core::AudioStatus::kOutOfBounds:

@@ -4,21 +4,29 @@
 //! to III and Ogg or WebM Vorbis through symphonia, which converts integer
 //! samples to floats with the same power-of-two scale as libsndfile, and Ogg
 //! or WebM Opus through symphonia's demuxers and libopus. Symphonia does not
-//! read WebM's DiscardPadding, so WebM keeps the encoder's end padding. WAV integer PCM, float, A-law and mu-law
-//! packets are converted to symphonia's floats here, without its PCM decoder.
+//! read WebM's DiscardPadding, so WebM keeps the encoder's end padding. MP4
+//! (M4A, MOV) AAC-LC and ALAC decode through symphonia, and MP4 Opus through
+//! libopus, without the encoder delay and padding the track's edit list
+//! marks (src/mp4.rs), as FFmpeg plays them; HE-AAC decodes its AAC-LC core
+//! (src/aac.rs). Raw AAC in ADTS keeps every decoded frame. WAV integer PCM,
+//! float, A-law and mu-law packets are converted to symphonia's floats here,
+//! without its PCM decoder.
 
 use std::io::Cursor;
 
 use symphonia::core::audio::GenericAudioBufferRef;
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::codecs::audio::well_known::{
-    CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_OPUS,
+    CODEC_ID_AAC, CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3, CODEC_ID_OPUS,
 };
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::well_known::{FORMAT_ID_ADTS, FORMAT_ID_ISOMP4};
 use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::packet::Packet;
 
+use crate::aac;
+use crate::mp4;
 use crate::opus;
 use crate::pcm::Pcm;
 use symphonia::core::io::MediaSourceStream;
@@ -165,31 +173,82 @@ fn decode_all(
     path: PcmPath,
 ) -> Result<Info, Error> {
     let source = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
-    let mut format = symphonia::default::get_probe()
-        .probe(&Hint::new(), source, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|_| Error::Unrecognized)?;
+    let mut format = untrusted(Error::Unrecognized, || {
+        symphonia::default::get_probe().probe(
+            &Hint::new(),
+            source,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+    })?
+    .map_err(|_| Error::Unrecognized)?;
     let track = format.default_track(TrackType::Audio).ok_or(Error::Unrecognized)?;
     let (id, declared) = (track.id, track.num_frames);
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or(Error::Unrecognized)?;
-    if params.codec == CODEC_ID_OPUS {
-        let head = params.extra_data.as_deref().and_then(opus::Head::parse);
-        return decode_opus(&mut *format, id, head, declared, limits, stop, sink);
+    let container = format.format_info().format;
+    // Symphonia's MP4 demuxer neither applies the edit list nor knows a
+    // fragmented file's length; the edit gives both.
+    let mp4 = container == FORMAT_ID_ISOMP4;
+    if mp4 && !mp4::fragments_fit(bytes) {
+        return Err(Error::MalformedHeader);
     }
+    let edit = if mp4 { mp4::edit(bytes, id) } else { None };
+    if params.codec == CODEC_ID_OPUS {
+        let extra = params.extra_data.as_deref();
+        let head = extra.and_then(if mp4 { opus::Head::parse_mp4 } else { opus::Head::parse });
+        let (pre_skip, declared) = match (mp4, edit) {
+            (false, _) => (None, declared),
+            (true, None) => (None, None),
+            (true, Some(edit)) => {
+                let start = edit.scale(edit.start, 48_000);
+                let end = edit.length.map(|n| start.saturating_add(edit.scale(n, 48_000)));
+                (Some(start), end)
+            }
+        };
+        let stream = OpusStream { head, pre_skip, declared };
+        return decode_opus(&mut *format, id, stream, limits, stop, sink);
+    }
+    // HE-AAC decodes its AAC-LC core, at the core's rate and channels.
+    let core = params
+        .extra_data
+        .as_deref()
+        .filter(|_| params.codec == CODEC_ID_AAC)
+        .and_then(aac::core_config)
+        .map(|config| {
+            let mut core = params.clone();
+            core.with_extra_data(config.into_boxed_slice());
+            core
+        });
+    let params = core.as_ref().unwrap_or(params);
     // Made for every codec, so that a codec `Pcm` converts is rejected as
     // symphonia rejects it.
     let mut decoder = symphonia::default::get_codecs()
         .make_audio_decoder(params, &AudioDecoderOptions::default())
         .map_err(|_| Error::UnsupportedCodec)?;
+    // The AAC decoder states the rate and channels of its configuration,
+    // which an HE-AAC sample entry gives at the output rate.
+    let params = if params.codec == CODEC_ID_AAC { decoder.codec_params() } else { params };
     let pcm = match path {
         PcmPath::Direct => Pcm::of(params),
         PcmPath::Symphonia => None,
     };
     let channels = params.channels.as_ref().map(|c| c.count()).ok_or(Error::Unrecognized)?;
     let rate = params.sample_rate.ok_or(Error::Unrecognized)?;
-    // An MPEG stream without a Xing/Info header only has an estimated length;
-    // keep the samples that decode, as soundfile under librosa does.
-    let estimated = [CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3].contains(&params.codec);
-    let declared = if estimated { None } else { declared };
+    // An MPEG stream without a Xing/Info header, and an ADTS stream, only
+    // have an estimated length; keep the samples that decode, as soundfile
+    // under librosa does.
+    let estimated = [CODEC_ID_MP1, CODEC_ID_MP2, CODEC_ID_MP3].contains(&params.codec)
+        || container == FORMAT_ID_ADTS;
+    // An MP4 track plays its edit: the encoder delay is skipped and the
+    // stream ends after the edit's length, as FFmpeg plays it. Without an
+    // edit, every decoded frame plays.
+    let (mut skip, declared) = match edit {
+        _ if estimated => (0, None),
+        Some(edit) => (edit.scale(edit.start, rate), edit.length.map(|n| edit.scale(n, rate))),
+        None if mp4 => (0, None),
+        None => (0, declared),
+    };
+    let end = if mp4 { declared } else { None };
     if channels == 0
         || channels > limits.max_channels as usize
         || !(limits.min_sample_rate.max(1)..=limits.max_sample_rate).contains(&rate)
@@ -216,7 +275,7 @@ fn decode_all(
         let (decoded, float) = match pcm {
             Some(pcm) => (pcm.convert(&packet.data, channels, &mut block) as u64, pcm == Pcm::F32),
             None => {
-                let decoded = match decoder.decode(&packet) {
+                let decoded = match untrusted(Error::Truncated, || decoder.decode(&packet))? {
                     Ok(decoded) => decoded,
                     // An MPEG decoder resynchronises at the next frame, as
                     // mpg123 does under libsndfile.
@@ -236,17 +295,25 @@ fn decode_all(
                 (decoded.frames() as u64, float)
             }
         };
-        if frames + decoded > max_frames {
+        let first = skip.min(decoded);
+        skip -= first;
+        let last = end.map_or(decoded, |end| decoded.min(first + (end - frames)));
+        let kept = last - first;
+        if frames + kept > max_frames {
             return Err(Error::TooLong);
         }
+        let block = &block[first as usize * channels..last as usize * channels];
         // Integer samples convert to finite floats.
         if float && !block.iter().all(|value| value.is_finite()) {
             return Err(Error::NonFinite);
         }
-        if !block.is_empty() && !sink(&info, &block) {
+        if !block.is_empty() && !sink(&info, block) {
             return Err(Error::Stopped);
         }
-        frames += decoded;
+        frames += kept;
+        if end == Some(frames) {
+            break;
+        }
     }
     if frames == 0 {
         return Err(Error::NoAudio);
@@ -263,7 +330,7 @@ fn decode_all(
 /// Like libsndfile, stop at the first physical stream of a chained Ogg file.
 fn next_packet(format: &mut dyn FormatReader, id: u32) -> Result<Option<Packet>, Error> {
     loop {
-        match format.next_packet() {
+        match untrusted(Error::Truncated, || format.next_packet())? {
             Ok(Some(packet)) if packet.track_id == id => return Ok(Some(packet)),
             Ok(Some(_)) => {}
             Ok(None) | Err(SymphoniaError::IoError(_)) => return Ok(None),
@@ -275,18 +342,36 @@ fn next_packet(format: &mut dyn FormatReader, id: u32) -> Result<Option<Packet>,
     }
 }
 
+/// Runs a symphonia demuxer or decoder call. Symphonia can panic on
+/// malformed input, such as an MP4 track run whose data offset points far
+/// outside the file; such input is rejected as `error`, not reported as an
+/// internal failure.
+fn untrusted<T>(error: Error, call: impl FnOnce() -> T) -> Result<T, Error> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).map_err(|_| error)
+}
+
+/// An Opus track as its container describes it.
+struct OpusStream {
+    head: Option<opus::Head>,
+    /// 48 kHz samples to drop from the stream's start, when the container
+    /// states them instead of the header: MP4 takes them from its edit.
+    pre_skip: Option<u64>,
+    /// 48 kHz samples from the stream's start, pre-skip included.
+    declared: Option<u64>,
+}
+
 /// Ogg Opus as libsndfile decodes it: at the rate the header's input rate
 /// selects, without the header's pre-skip and the end padding the last
 /// granule position marks, and no further than the declared length.
 fn decode_opus(
     format: &mut dyn FormatReader,
     id: u32,
-    head: Option<opus::Head>,
-    declared: Option<u64>,
+    stream: OpusStream,
     limits: &Limits,
     stop: &mut dyn FnMut() -> bool,
     sink: &mut dyn FnMut(&Info, &[f32]) -> bool,
 ) -> Result<Info, Error> {
+    let OpusStream { head, pre_skip, declared } = stream;
     let head = head.ok_or(Error::MalformedHeader)?;
     let factor = head.rate_factor();
     let rate = 48_000 / factor;
@@ -298,7 +383,7 @@ fn decode_opus(
     let max_frames = u64::from(rate).saturating_mul(limits.max_seconds);
     // The declared length counts 48 kHz samples from the stream's start to
     // its last granule position, pre-skip included.
-    let pre_skip = u64::from(head.pre_skip);
+    let pre_skip = pre_skip.unwrap_or(u64::from(head.pre_skip));
     let expected = declared.map(|frames| frames.saturating_sub(pre_skip) / u64::from(factor));
     match expected {
         Some(0) => return Err(Error::NoAudio),
