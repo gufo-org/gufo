@@ -57,14 +57,16 @@ struct Uploaded {
   DeviceLayer mtp;
 };
 
-/// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks) in C12Weights'
-/// layout at `out`. A block whose exponents span more than 16 values is kept
-/// as its F16 values (`half`, HalfProjection's narrowing) in `side`; returns
-/// false when more than `side_capacity` blocks need that.
+/// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks, or one 512-wide
+/// chunk) in C12Weights' layout at `out`. A block whose exponents span more
+/// than 16 values is kept as its F16 values (`half`, HalfProjection's
+/// narrowing) in `side`; returns false when more than `side_capacity` blocks
+/// need that.
 bool EncodeC12(const std::uint16_t* bf, const _Float16* half, std::size_t rows,
                std::size_t cols, std::uint8_t* out, std::vector<_Float16>* side,
                std::size_t side_capacity) {
   const std::size_t row_bytes = cols / 32 * kC12BlockBytes;
+  const std::size_t chunk_k = std::min<std::size_t>(cols, kC12ChunkK);
   const std::size_t workers =
       std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 32);
   const std::size_t chunk = (rows + workers - 1) / workers;
@@ -80,7 +82,7 @@ bool EncodeC12(const std::uint16_t* bf, const _Float16* half, std::size_t rows,
     for (std::size_t r = w * chunk; r < last; ++r) {
       std::uint8_t* row = out + r * row_bytes;
       for (std::size_t b0 = 0; b0 < cols; b0 += 32) {
-        const std::size_t k0 = b0 / kC12ChunkK * kC12ChunkK;
+        const std::size_t k0 = b0 / chunk_k * chunk_k;
         const std::size_t in = b0 - k0;  // within the chunk
         std::uint8_t* c = row + k0 / 32 * kC12BlockBytes;
         const std::uint16_t* src = bf + r * cols + b0;
@@ -97,17 +99,17 @@ bool EncodeC12(const std::uint16_t* bf, const _Float16* half, std::size_t rows,
             c[in + j] = static_cast<std::uint8_t>(((src[j] >> 8) & 0x80) |
                                                   (src[j] & 0x7f));
             const int code = ((src[j] >> 7) & 0xff) - h;
-            c[kC12ChunkK + (in + j) / 2] |=
+            c[chunk_k + (in + j) / 2] |=
                 static_cast<std::uint8_t>(code << (4 * (j & 1)));
           }
-          c[kC12ChunkK * 3 / 2 + in / 32] = static_cast<std::uint8_t>(h);
+          c[chunk_k * 3 / 2 + in / 32] = static_cast<std::uint8_t>(h);
         } else {
           const auto index = static_cast<std::uint32_t>(l.side.size() / 32);
           l.side.insert(l.side.end(), half + r * cols + b0,
                         half + r * cols + b0 + 32);
           std::memcpy(c + in, &index, sizeof(index));
           l.positions.push_back(static_cast<std::size_t>(c + in - out));
-          c[kC12ChunkK * 3 / 2 + in / 32] = 0;
+          c[chunk_k * 3 / 2 + in / 32] = 0;
         }
       }
     }
@@ -561,7 +563,7 @@ struct Uploader {
     }
     // The 12.25-bit decode copy (DeviceTensor::c12): rows, then room for
     // escaped blocks (0.2% of Qwen4's; past 1% the tensor goes without).
-    const bool c12 = cols % kC12ChunkK == 0;
+    const bool c12 = cols % kC12ChunkK == 0 || cols == kC12NarrowK;
     const std::size_t c12_bytes = rows * cols / 32 * kC12BlockBytes;
     const std::size_t c12_side_blocks = rows * cols / 32 / 100 + 16;
     const std::size_t c12_total =

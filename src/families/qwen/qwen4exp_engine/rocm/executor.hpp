@@ -870,9 +870,13 @@ private:
   /// leaves only that projection's staged input form (F16 rows in
   /// s_.x_half or the tiled Q8 layout in s_.x_q8t, registered in the input
   /// cache); `out` then holds the gate projection, not the result.
+  /// `defer_swiglu` (decode rows of F16 projections) leaves the gate
+  /// projection in `out` and the up projection in s_.shexp_gate for a down
+  /// projection that forms SwiGLU itself (SmallGemmC12Swiglu).
   bool GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
                   const float* x, float* out, std::uint32_t n_tokens,
-                  const DeviceTensor* down, std::string* error_msg) const;
+                  const DeviceTensor* down, std::string* error_msg,
+                  bool defer_swiglu = false) const;
   /// Reuse or populate the F16 activation staging buffer.
   void PrepareHalfInput(const float* x, std::uint32_t rows,
                         std::uint32_t cols) const;

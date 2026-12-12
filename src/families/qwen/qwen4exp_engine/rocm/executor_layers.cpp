@@ -26,8 +26,8 @@ bool Executor::Dense(const DeviceTensor& w, const Q8Input& q, float* out,
 
 bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
                           const float* x, float* out, std::uint32_t n_tokens,
-                          const DeviceTensor* down,
-                          std::string* error_msg) const {
+                          const DeviceTensor* down, std::string* error_msg,
+                          bool defer_swiglu) const {
   // Decode and verification use the same fused projections and activation.
   // A different SwiGLU rounding can change later activation quantization.
   if (!MatrixRows(n_tokens) && up.type == GgmlType::kQ8_0 &&
@@ -62,6 +62,9 @@ bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
   if (!paired && (!Dense(gate, x, out, n_tokens, error_msg) ||
                   !Dense(up, x, s_.shexp_gate, n_tokens, error_msg))) {
     return false;
+  }
+  if (defer_swiglu && small_pair) {
+    return true;
   }
   // A wide batch writes the down projection's staged input directly (the
   // F32 rows are read by nothing else): F16 rows for the F16 route, else
@@ -1645,12 +1648,26 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
   shexp_half_ready_ = false;
   // The tiled Q8 SwiGLU keeps no rows an adapted down projection can read.
   const auto lora = LoraAt(l, kLoraSharedDown);
+  // Decode rows of a 12.25-bit 512-wide down projection form SwiGLU as they
+  // read their input (an adapter reads the stored rows instead).
+  const bool fused_swiglu =
+      !lora && !MatrixRows(n_tokens) && l.shexp_down.c12 != nullptr &&
+      l.shexp_down.cols == kC12NarrowK && l.shexp_gate.f16_projection &&
+      l.shexp_up.f16_projection && l.shexp_up.rows == kC12NarrowK;
   if (!GatedDense(l.shexp_up, l.shexp_gate, x, s_.shexp_up, n_tokens,
                   lora && !DenseF16Route(l.shexp_down, n_tokens)
                       ? nullptr
                       : &l.shexp_down,
-                  error_msg)) {
+                  error_msg, fused_swiglu)) {
     return false;
+  }
+  if (fused_swiglu) {
+    if (SmallGemmC12Swiglu({l.shexp_down.c12, l.shexp_down.c12_side},
+                           s_.shexp_up, s_.shexp_gate, s_.shexp_out, n_tokens,
+                           l.shexp_down.rows, stream_))
+      return true;
+    Swiglu(s_.shexp_up, s_.shexp_gate,
+           static_cast<std::size_t>(n_tokens) * l.shexp_up.rows, stream_);
   }
   if (shexp_half_ready_) {
     shexp_half_ready_ = false;

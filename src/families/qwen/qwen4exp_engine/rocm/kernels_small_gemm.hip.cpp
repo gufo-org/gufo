@@ -327,6 +327,123 @@ void LaunchSmallGemmC12(const C12Weights& a, const C12Weights& b,
       static_cast<const uint4*>(b.side), x, out_a, out_b, m_a, m_b, k);
 }
 
+/// A 512-wide copy (kC12NarrowK): 64 threads decode each of a block's four
+/// rows at once, then wave t multiplies all four with token t in
+/// SmallGemmRow<kWhole>'s order. kSwiglu forms the input from gate and up.
+template<unsigned tokens, bool kSwiglu>
+__launch_bounds__(kC12Threads) __global__
+    void SmallGemmC12NarrowKernel(const std::uint8_t* __restrict__ w,
+                                  const uint4* __restrict__ side,
+                                  const float* __restrict__ x,
+                                  const float* __restrict__ up,
+                                  float* __restrict__ out, std::uint32_t m) {
+  static_assert(tokens <= kC12Threads / 32);
+  constexpr unsigned kK = kC12NarrowK;
+  constexpr unsigned kSteps = kK / 128;
+  constexpr unsigned kRows = kC12Threads * 8 / kK;  // 4
+  constexpr std::size_t kRowBytes = kK / 32 * kC12BlockBytes;
+  __shared__ uint4 w_lds[kRows][kK / 8];
+  const std::uint32_t tid = threadIdx.x;
+  const std::uint32_t lane = tid & 31u;
+  const std::uint32_t tok = tid >> 5;
+  const std::uint32_t row0 = blockIdx.x * kRows;
+  const std::uint32_t dr = tid / (kK / 8);
+  const std::uint32_t u = tid % (kK / 8);
+  if (row0 + dr < m) {
+    const std::uint8_t* cb = w + std::size_t{row0 + dr} * kRowBytes;
+    const uint2 mv = *reinterpret_cast<const uint2*>(cb + 8 * u);
+    const std::uint32_t nv =
+        *reinterpret_cast<const std::uint32_t*>(cb + kK + 4 * u);
+    const std::uint32_t h = cb[kK * 3 / 2 + (u >> 2)];
+    uint4 d;
+    if (h == 0) [[unlikely]] {
+      const std::uint32_t idx =
+          *reinterpret_cast<const std::uint32_t*>(cb + 32 * (u >> 2));
+      d = side[idx * 4 + (u & 3)];
+    } else {
+      d = C12Decode8(mv.x, mv.y, nv, h);
+    }
+    w_lds[dr][u] = d;
+  }
+  const bool active = tok < tokens;
+  float4 xr[kSteps];
+#pragma unroll
+  for (unsigned s = 0; s < kSteps && active; ++s) {
+    const std::size_t i = std::size_t{tok} * kK / 4 + s * 32 + lane;
+    const float4 g = reinterpret_cast<const float4*>(x)[i];
+    if constexpr (kSwiglu) {
+      // Swiglu's gate[i] = SiluF(gate[i]) * up[i], each value as stored.
+      const float4 v = reinterpret_cast<const float4*>(up)[i];
+      xr[s] = make_float4(
+          Materialize(SiluF(g.x) * v.x), Materialize(SiluF(g.y) * v.y),
+          Materialize(SiluF(g.z) * v.z), Materialize(SiluF(g.w) * v.w));
+    } else {
+      xr[s] = g;
+    }
+  }
+  __syncthreads();
+  if (!active) {
+    return;
+  }
+#pragma unroll
+  for (unsigned r = 0; r < kRows; ++r) {
+    if (row0 + r >= m) {
+      break;
+    }
+    const auto* my_w = reinterpret_cast<const uint2*>(w_lds[r]);
+    float acc = 0.0f;
+#pragma unroll
+    for (unsigned s = 0; s < kSteps; ++s) {
+      const uint2 wr = my_w[s * 32 + lane];
+      const float2 lo = __half22float2(__builtin_bit_cast(__half2, wr.x));
+      const float2 hi = __half22float2(__builtin_bit_cast(__half2, wr.y));
+      acc = __builtin_fmaf(lo.x, xr[s].x, acc);
+      acc = __builtin_fmaf(lo.y, xr[s].y, acc);
+      acc = __builtin_fmaf(hi.x, xr[s].z, acc);
+      acc = __builtin_fmaf(hi.y, xr[s].w, acc);
+      acc = Materialize(acc);
+    }
+    const float total = WaveSum(acc);
+    if (lane == 0) {
+      out[std::size_t{tok} * m + row0 + r] = total;
+    }
+  }
+}
+
+template<bool kSwiglu>
+bool LaunchSmallGemmC12Narrow(const C12Weights& w, const float* x,
+                              const float* up, float* out,
+                              std::uint32_t n_tokens, std::uint32_t m,
+                              hipStream_t stream) {
+  if (w.rows == nullptr || (reinterpret_cast<std::uintptr_t>(x) |
+                            reinterpret_cast<std::uintptr_t>(up)) %
+                                   16 !=
+                               0)
+    return false;
+  const dim3 grid((m + 3) / 4);
+  const auto* rows = static_cast<const std::uint8_t*>(w.rows);
+  const auto* side = static_cast<const uint4*>(w.side);
+  switch (n_tokens) {
+#define GUFO_C12_NARROW(T)                                                   \
+  case T:                                                                    \
+    hipLaunchKernelGGL((SmallGemmC12NarrowKernel<T, kSwiglu>), grid,         \
+                       dim3(kC12Threads), 0, stream, rows, side, x, up, out, \
+                       m);                                                   \
+    return true;
+    GUFO_C12_NARROW(1)
+    GUFO_C12_NARROW(2)
+    GUFO_C12_NARROW(3)
+    GUFO_C12_NARROW(4)
+    GUFO_C12_NARROW(5)
+    GUFO_C12_NARROW(6)
+    GUFO_C12_NARROW(7)
+    GUFO_C12_NARROW(8)
+#undef GUFO_C12_NARROW
+    default:
+      return false;
+  }
+}
+
 bool SmallGemmC12Launch(const C12Weights& a, const C12Weights& b,
                         const float* x, float* out_a, float* out_b,
                         std::uint32_t n_tokens, std::uint32_t m_a,
@@ -481,7 +598,15 @@ bool SmallGemmPair(const void* a, const void* b, WeightType type,
 bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
                   std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
                   hipStream_t stream) {
+  if (k == kC12NarrowK)
+    return LaunchSmallGemmC12Narrow<false>(w, x, x, out, n_tokens, m, stream);
   return SmallGemmC12Launch(w, {}, x, out, nullptr, n_tokens, m, 0, k, stream);
+}
+
+bool SmallGemmC12Swiglu(const C12Weights& w, const float* gate, const float* up,
+                        float* out, std::uint32_t n_tokens, std::uint32_t m,
+                        hipStream_t stream) {
+  return LaunchSmallGemmC12Narrow<true>(w, gate, up, out, n_tokens, m, stream);
 }
 
 bool SmallGemmC12Pair(const C12Weights& a, const C12Weights& b, const float* x,

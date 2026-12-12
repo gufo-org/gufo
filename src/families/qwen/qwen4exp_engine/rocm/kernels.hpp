@@ -442,6 +442,9 @@ struct C12Weights {
 };
 inline constexpr std::size_t kC12BlockBytes = 49;  // per 32 weights
 inline constexpr std::uint32_t kC12ChunkK = 2048;
+/// A 512-wide projection (the shared expert's down rows) is one chunk of 512:
+/// 512 code bytes, 256 nibble bytes, 16 block bytes per row.
+inline constexpr std::uint32_t kC12NarrowK = 512;
 
 /// SmallGemm of an F16 projection's 12.25-bit copy, one to eight token rows:
 /// the same outputs at fewer bytes read. Returns false (launching nothing)
@@ -449,6 +452,12 @@ inline constexpr std::uint32_t kC12ChunkK = 2048;
 bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
                   std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
                   hipStream_t stream);
+/// SmallGemmC12 of a 512-wide copy whose input is SwiGLU(gate, up) of
+/// [n_tokens][512] rows: SiluF(gate) * up, rounded as Swiglu stores it (the
+/// rows are not written).
+bool SmallGemmC12Swiglu(const C12Weights& w, const float* gate, const float* up,
+                        float* out, std::uint32_t n_tokens, std::uint32_t m,
+                        hipStream_t stream);
 /// SmallGemmPair of two such copies (any width SmallGemmC12 takes).
 bool SmallGemmC12Pair(const C12Weights& a, const C12Weights& b, const float* x,
                       float* out_a, float* out_b, std::uint32_t n_tokens,
