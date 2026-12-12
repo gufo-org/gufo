@@ -501,7 +501,8 @@ void TestDiskBound() {
 
 void TestTornIndexRecord() {
   // An index append that fails part way is cut back, so the records after
-  // it survive a restart.
+  // it survive a restart, and the record itself is written again with them:
+  // the store already applied it.
   const auto root = TemporaryRoot("torn-index");
   const auto index = root / "tp2-peer" / "files.idx";
   {
@@ -510,6 +511,7 @@ void TestTornIndexRecord() {
                       {.disk_directory = root, .disk_bytes = kDisk});
     Stash(store, 81, 4);
     Stash(store, 82, 4);
+    Publish(store, 7, {81, 82});
     Settle(store);
     // Let the next record write only a few bytes.
     std::signal(SIGXFSZ, SIG_IGN);
@@ -519,8 +521,10 @@ void TestTornIndexRecord() {
     limited.rlim_cur = std::filesystem::file_size(index) + 5;
     Require(::setrlimit(RLIMIT_FSIZE, &limited) == 0, "setrlimit");
     Publish(store, 8, {81});
+    Settle(store);
     Require(::setrlimit(RLIMIT_FSIZE, &original) == 0, "restore rlimit");
     Publish(store, 9, {82});
+    store.Removed(File(7));
     store.Release(81);
     store.Release(82);
     Settle(store);
@@ -530,6 +534,8 @@ void TestTornIndexRecord() {
                     {.disk_directory = root, .disk_bytes = kDisk});
   Require(Loads(store, 82, 0, 4),
           "the record after a failed append survives a restart");
+  Require(Loads(store, 81, 0, 4) && store.Snapshot().files == 2,
+          "the failed record is rewritten with the next one");
   std::filesystem::remove_all(root);
 }
 

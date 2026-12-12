@@ -512,8 +512,9 @@ void TpPeerStore::Published(const TpDiskFile& file,
   if (options_.disk_directory.empty() || files_.contains(file)) {
     return;
   }
-  AppendIndexLocked('P', file, distinct);
+  // In memory first, so a rewrite of the index includes the file.
   AddFileLocked(file, std::move(distinct));
+  AppendIndexLocked('P', file, files_.at(file));
 }
 
 void TpPeerStore::AddFileLocked(const TpDiskFile& file,
@@ -534,8 +535,8 @@ void TpPeerStore::Removed(const TpDiskFile& file) {
   if (!files_.contains(file)) {
     return;
   }
-  AppendIndexLocked('R', file, {});
   RemoveFileLocked(file);
+  AppendIndexLocked('R', file, {});
 }
 
 void TpPeerStore::RemoveFileLocked(const TpDiskFile& file) {
@@ -570,8 +571,8 @@ void TpPeerStore::Live(std::span<const TpDiskFile> files) {
     }
   }
   for (const auto& file : gone) {
-    AppendIndexLocked('R', file, {});
     RemoveFileLocked(file);
+    AppendIndexLocked('R', file, {});
   }
   server::Logger::Info("tp",
                        "event=tp_peer_store_reconciled live_files=" +
@@ -587,13 +588,15 @@ void TpPeerStore::AppendIndexLocked(char op, const TpDiskFile& file,
   // A torn one would end the index at recovery and lose every later record,
   // so a failed append is cut back, or the index rewritten whole.
   std::string error;
-  if (index_ == platform::kInvalidFile) {
-    if (!RewriteIndexLocked(&error)) {
+  if (index_ == platform::kInvalidFile || index_rewrite_) {
+    // Callers apply the record in memory first: the rewrite includes it.
+    index_rewrite_ = !RewriteIndexLocked(&error);
+    if (index_rewrite_) {
       server::Logger::Warn(
           "tp",
           "event=tp_peer_store_index_write_failed error=\"" + error + "\"");
     }
-    return;  // the rewrite holds every live file, this one included next
+    return;
   }
   const auto record = IndexRecord(op, file, keys);
   std::error_code code;
@@ -611,6 +614,9 @@ void TpPeerStore::AppendIndexLocked(char op, const TpDiskFile& file,
     return;
   }
   const std::string reason = code ? code.message() : std::string("short write");
+  // The record is applied in memory but cut from the file: the next record
+  // rewrites the index whole, this one included.
+  index_rewrite_ = true;
   if (!platform::Truncate(index_, index_size_, code)) {
     platform::CloseFile(index_);
     index_ = platform::kInvalidFile;

@@ -209,9 +209,12 @@ private:
   std::unordered_map<TpDiskFile, std::vector<std::uint64_t>, TpDiskFileHash>
       files_;
   /// Appended file records; rewritten whole at startup and after a record
-  /// that could not be cut back.
+  /// that failed to write.
   platform::PlatformFile index_{platform::kInvalidFile};
   std::uint64_t index_size_{0};
+  /// A record was applied in memory but not written: the next one rewrites
+  /// the index whole instead of appending.
+  bool index_rewrite_{false};
   std::unordered_map<std::uint64_t, Early> early_;
   std::deque<std::uint64_t> early_order_;
   static constexpr std::size_t kEarly = 1U << 16;
