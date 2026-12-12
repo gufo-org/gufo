@@ -711,6 +711,55 @@ __global__ void __launch_bounds__(kQkvThreads)
                  pos0 + token, 0);
 }
 
+constexpr uint32_t kQkvBatchMaxJobs = 8;
+struct QkvNormBatch {
+  const float* inv_freq[kQkvBatchMaxJobs];
+  uint32_t pos0[kQkvBatchMaxJobs];
+};
+
+__global__ void __launch_bounds__(kQkvThreads)
+    q_kv_norm_batch_kernel(const float* qa, const float* q_weight, float* qr,
+                           _Float16* qr_half, uint32_t q_dim, const float* kv,
+                           const float* kv_weight, float* kvn, uint32_t kv_dim,
+                           uint32_t rope_dim, QkvNormBatch batch,
+                           uint32_t rows_per_job, float eps) {
+  const uint32_t token = blockIdx.y;
+  const bool is_kv = blockIdx.x == 1;
+  const uint32_t n = is_kv ? kv_dim : q_dim;
+  const float* r = (is_kv ? kv : qa) + (uint64_t)token * n;
+  const float* weight = is_kv ? kv_weight : q_weight;
+  float ss = 0.0f;
+  for (uint32_t i = threadIdx.x; i < n; i += blockDim.x)
+    ss += r[i] * r[i];
+  const float scale = rsqrtf(block_sum(ss) / (float)n + eps);
+  if (!is_kv) {
+    float* o = qr + (uint64_t)token * n;
+    _Float16* oh = qr_half ? qr_half + (uint64_t)token * n : nullptr;
+    for (uint32_t i = threadIdx.x; i < n; i += blockDim.x) {
+      const float v = weight[i] * (r[i] * scale);
+      o[i] = v;
+      if (oh)
+        oh[i] = static_cast<_Float16>(v);
+    }
+    return;
+  }
+  __shared__ float row[kQkvMaxKv];
+  for (uint32_t i = threadIdx.x; i < n; i += blockDim.x)
+    row[i] = weight[i] * (r[i] * scale);
+  __syncthreads();
+  const uint32_t col = threadIdx.x * 32;
+  if (col >= n)
+    return;
+  float b[32];
+#pragma unroll
+  for (int i = 0; i < 32; i++)
+    b[i] = row[col + i];
+  const uint32_t job = token / rows_per_job;
+  const uint32_t local_t = token % rows_per_job;
+  rope_fp8_block(b, kvn + (uint64_t)token * n + col, col, n, rope_dim,
+                 batch.inv_freq[job], batch.pos0[job] + local_t, 0);
+}
+
 /* With codes set, the quantized values are packed there (ds41_fp4_rows) and
  * x is left unchanged. */
 __global__ void fp4_fake_quant_kernel(float* x, uint8_t* codes, uint8_t* scales,
@@ -3265,6 +3314,185 @@ __global__ void __launch_bounds__(512)
       }
 }
 
+constexpr uint32_t kDsparkAttnMaxJobs = 8;
+struct DsparkAttnBatch {
+  ds41_dspark_attn_job jobs[kDsparkAttnMaxJobs];
+};
+
+/* Fused and batched DSpark block attention: applies forward rope_tail(q) on
+ * shared-memory load and inverse rope_fp8(out) on store (8-lane warp amax) for
+ * blockIdx.y's session, eliminating 2 launches and 2 global round-trips per
+ * job.
+ */
+template<uint32_t kMaxT>
+__global__ void __launch_bounds__(512)
+    dspark_attention_head_rope_batch_kernel(DsparkAttnBatch batch,
+                                            uint32_t window, uint32_t n_block,
+                                            const float* sinks, uint32_t heads,
+                                            uint32_t head_dim,
+                                            uint32_t rope_dim, float scale) {
+  extern __shared__ float smem[];
+  const ds41_dspark_attn_job job = batch.jobs[blockIdx.y];
+  const uint32_t head = blockIdx.x;
+  const uint32_t n_ring = job.n_ring;
+  const uint32_t n = n_ring + n_block;
+  const uint32_t dim4 = head_dim / 4;
+  float4* qs = (float4*)smem;
+  float* scores = smem + n_block * head_dim;
+  float* inv = scores + n_block * n;
+  auto key = [&](uint32_t j) {
+    return (
+        const float4*)(j < n_ring
+                           ? job.ring +
+                                 (uint64_t)((job.first + j) % window) * head_dim
+                           : job.block_kv + (uint64_t)(j - n_ring) * head_dim);
+  };
+  for (uint32_t i = threadIdx.x; i < n_block * dim4; i += blockDim.x) {
+    const uint32_t t = i / dim4, d = i % dim4;
+    float4 qd =
+        ((const float4*)(job.q + ((uint64_t)t * heads + head) * head_dim))[d];
+    const uint32_t d0 = 4 * d;
+    if (job.inv_freq && d0 >= head_dim - rope_dim) {
+      const uint32_t pair0 = (d0 - (head_dim - rope_dim)) / 2;
+      const uint32_t pos = job.pos0 + t;
+      const float a0 = (float)pos * job.inv_freq[pair0];
+      const float c0 = cosf(a0), s0 = sinf(a0);
+      const float re0 = qd.x, im0 = qd.y;
+      qd.x = re0 * c0 - im0 * s0;
+      qd.y = re0 * s0 + im0 * c0;
+      const float a1 = (float)pos * job.inv_freq[pair0 + 1];
+      const float c1 = cosf(a1), s1 = sinf(a1);
+      const float re1 = qd.z, im1 = qd.w;
+      qd.z = re1 * c1 - im1 * s1;
+      qd.w = re1 * s1 + im1 * c1;
+    }
+    qs[i] = qd;
+  }
+  __syncthreads();
+  const uint32_t warps = blockDim.x / warpSize;
+  const uint32_t warp = threadIdx.x / warpSize;
+  const uint32_t lane = threadIdx.x % warpSize;
+  for (uint32_t j = warp; j < n; j += warps) {
+    const float4* k = key(j);
+    float dot[kMaxT] = {};
+    for (uint32_t d = lane; d < dim4; d += warpSize) {
+      const float4 kd = k[d];
+#pragma unroll
+      for (uint32_t t = 0; t < kMaxT; t++)
+        if (t < n_block) {
+          const float4 qd = qs[t * dim4 + d];
+          dot[t] += qd.x * kd.x + qd.y * kd.y + qd.z * kd.z + qd.w * kd.w;
+        }
+    }
+#pragma unroll
+    for (uint32_t t = 0; t < kMaxT; t++) {
+      if (t >= n_block)
+        break;
+      float v = dot[t];
+      for (int o = warpSize / 2; o > 0; o >>= 1)
+        v += __shfl_xor(v, o);
+      if (lane == 0)
+        scores[t * n + j] = v * scale;
+    }
+  }
+  __syncthreads();
+  for (uint32_t t = warp; t < n_block; t += warps) {
+    float* row = scores + t * n;
+    float m = sinks[head];
+    for (uint32_t j = lane; j < n; j += warpSize)
+      m = fmaxf(m, row[j]);
+    for (int o = warpSize / 2; o > 0; o >>= 1)
+      m = fmaxf(m, __shfl_xor(m, o));
+    float sum = 0.0f;
+    for (uint32_t j = lane; j < n; j += warpSize) {
+      const float e = expf(row[j] - m);
+      row[j] = e;
+      sum += e;
+    }
+    for (int o = warpSize / 2; o > 0; o >>= 1)
+      sum += __shfl_xor(sum, o);
+    if (lane == 0)
+      inv[t] = 1.0f / (sum + expf(sinks[head] - m));
+  }
+  __syncthreads();
+  constexpr uint32_t kParts = 4;
+  const uint32_t part = threadIdx.x / dim4;
+  const uint32_t d = threadIdx.x % dim4;
+  float4 acc[kMaxT];
+#pragma unroll
+  for (uint32_t t = 0; t < kMaxT; t++)
+    acc[t] = make_float4(0.0f, 0.0f, 0.0f, 0.0f);
+  if (part < kParts)
+    for (uint32_t j = part; j < n; j += kParts) {
+      const float4 kd = key(j)[d];
+#pragma unroll
+      for (uint32_t t = 0; t < kMaxT; t++)
+        if (t < n_block) {
+          const float p = scores[t * n + j];
+          acc[t].x += p * kd.x;
+          acc[t].y += p * kd.y;
+          acc[t].z += p * kd.z;
+          acc[t].w += p * kd.w;
+        }
+    }
+  for (uint32_t from = 1; from < kParts; from++) {
+    if (part == from)
+#pragma unroll
+      for (uint32_t t = 0; t < kMaxT; t++)
+        if (t < n_block)
+          qs[t * dim4 + d] = acc[t];
+    __syncthreads();
+    if (part == 0)
+#pragma unroll
+      for (uint32_t t = 0; t < kMaxT; t++)
+        if (t < n_block) {
+          const float4 o = qs[t * dim4 + d];
+          acc[t].x += o.x;
+          acc[t].y += o.y;
+          acc[t].z += o.z;
+          acc[t].w += o.w;
+        }
+    __syncthreads();
+  }
+  if (part == 0) {
+    const uint32_t d0 = 4 * d;
+#pragma unroll
+    for (uint32_t t = 0; t < kMaxT; t++)
+      if (t < n_block) {
+        const float s = inv[t];
+        float v[4] = {acc[t].x * s, acc[t].y * s, acc[t].z * s, acc[t].w * s};
+        if (job.inv_freq) {
+          if (d0 >= head_dim - rope_dim) {
+            const uint32_t pair0 = (d0 - (head_dim - rope_dim)) / 2;
+            const uint32_t pos = job.pos0 + t;
+#pragma unroll
+            for (uint32_t k = 0; k < 2; k++) {
+              const float angle = (float)pos * job.inv_freq[pair0 + k];
+              const float c = cosf(angle);
+              const float sn = -sinf(angle);
+              const float re = v[2 * k];
+              const float im = v[2 * k + 1];
+              v[2 * k] = __builtin_fmaf(re, c, -(im * sn));
+              v[2 * k + 1] = __builtin_fmaf(im, c, re * sn);
+            }
+          }
+          float amax = fmaxf(fmaxf(fabsf(v[0]), fabsf(v[1])),
+                             fmaxf(fabsf(v[2]), fabsf(v[3])));
+#pragma unroll
+          for (int off = 1; off < 8; off <<= 1)
+            amax = fmaxf(amax, __shfl_xor(amax, off, 32));
+          const float scale_fp8 = pow2_ceil(fmaxf(amax, 1.0e-4f) / 448.0f);
+#pragma unroll
+          for (uint32_t i = 0; i < 4; i++)
+            v[i] = round_e4m3(fminf(fmaxf(v[i] / scale_fp8, -448.0f), 448.0f)) *
+                   scale_fp8;
+        }
+        ((float4*)(job.out + ((uint64_t)t * heads + head) * head_dim))[d] =
+            make_float4(v[0], v[1], v[2], v[3]);
+      }
+  }
+}
+
 __global__ void hc_mean_kernel(const float* h, float* out, uint64_t out_stride,
                                uint32_t hc, uint32_t dim) {
   const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -3856,6 +4084,37 @@ extern "C" int ds41_v41_q_kv_norm(const float* qa, const float* q_weight,
   return launch_ok("q kv norm");
 }
 
+extern "C" int ds41_v41_q_kv_norm_batch(
+    const float* qa, const float* q_weight, float* qr, uint16_t* qr_half,
+    uint32_t q_dim, const float* kv, const float* kv_weight, float* kvn,
+    uint32_t kv_dim, uint32_t rope_dim, const float* const* inv_freqs,
+    const uint32_t* pos0s, uint32_t n_jobs, uint32_t rows_per_job, float eps) {
+  if (kv_dim > kQkvMaxKv || kv_dim % 32 != 0 || rope_dim % 32 != 0 ||
+      rope_dim > kv_dim)
+    return 1;
+  if (n_jobs == 0 || rows_per_job == 0)
+    return 0;
+  for (uint32_t j0 = 0; j0 < n_jobs; j0 += kQkvBatchMaxJobs) {
+    const uint32_t chunk =
+        n_jobs - j0 < kQkvBatchMaxJobs ? n_jobs - j0 : kQkvBatchMaxJobs;
+    QkvNormBatch batch{};
+    for (uint32_t j = 0; j < chunk; j++) {
+      batch.inv_freq[j] = inv_freqs[j0 + j];
+      batch.pos0[j] = pos0s[j0 + j];
+    }
+    const uint64_t row_off = (uint64_t)j0 * rows_per_job;
+    q_kv_norm_batch_kernel<<<dim3(2, chunk * rows_per_job), kQkvThreads>>>(
+        qa + row_off * q_dim, q_weight, qr + row_off * q_dim,
+        qr_half ? reinterpret_cast<_Float16*>(qr_half) + row_off * q_dim
+                : nullptr,
+        q_dim, kv + row_off * kv_dim, kv_weight, kvn + row_off * kv_dim, kv_dim,
+        rope_dim, batch, rows_per_job, eps);
+    if (launch_ok("q kv norm batch") != 0)
+      return 1;
+  }
+  return 0;
+}
+
 extern "C" int ds41_v41_fp4_fake_quant(float* x, uint32_t n, uint32_t block,
                                        int e4m3_scale) {
   if (n == 0)
@@ -4318,6 +4577,42 @@ extern "C" int ds41_v41_dspark_attention(const float* q, const float* ring,
       q, ring, first, n_ring, window, block_kv, n_block, sinks, out, heads,
       head_dim, scale);
   return launch_ok("dspark attention");
+}
+
+extern "C" int ds41_v41_dspark_attention_rope_batch(
+    const ds41_dspark_attn_job* jobs, uint32_t n_jobs, uint32_t window,
+    uint32_t n_block, const float* sinks, uint32_t heads, uint32_t head_dim,
+    uint32_t rope_dim, float scale) {
+  if (n_jobs == 0 || n_block == 0)
+    return 0;
+  constexpr uint32_t kMaxT = 8;
+  if (n_block > kMaxT || head_dim != 512 || rope_dim % 32 != 0 ||
+      rope_dim > head_dim)
+    return 1;
+  for (uint32_t j0 = 0; j0 < n_jobs; j0 += kDsparkAttnMaxJobs) {
+    const uint32_t chunk =
+        n_jobs - j0 < kDsparkAttnMaxJobs ? n_jobs - j0 : kDsparkAttnMaxJobs;
+    DsparkAttnBatch batch{};
+    uint32_t max_n_ring = 0;
+    for (uint32_t j = 0; j < chunk; j++) {
+      batch.jobs[j] = jobs[j0 + j];
+      if (batch.jobs[j].n_ring > window)
+        return 1;
+      if (batch.jobs[j].n_ring > max_n_ring)
+        max_n_ring = batch.jobs[j].n_ring;
+    }
+    const size_t head_shared =
+        ((size_t)n_block * (head_dim + max_n_ring + n_block) + n_block) *
+        sizeof(float);
+    if (head_shared > 60 * 1024)
+      return 1;
+    dspark_attention_head_rope_batch_kernel<kMaxT>
+        <<<dim3(heads, chunk), 512, head_shared>>>(
+            batch, window, n_block, sinks, heads, head_dim, rope_dim, scale);
+    if (launch_ok("dspark attention rope batch") != 0)
+      return 1;
+  }
+  return 0;
 }
 
 extern "C" int ds41_v41_hc_mean(const float* h, float* out, uint64_t out_stride,

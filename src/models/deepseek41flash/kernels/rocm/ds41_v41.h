@@ -253,6 +253,15 @@ int ds41_v41_q_kv_norm(const float* qa, const float* q_weight, float* qr,
                        const float* kv_weight, float* kvn, uint32_t kv_dim,
                        uint32_t rope_dim, const float* inv_freq, uint32_t pos0,
                        uint32_t n, float eps);
+/* Batched q_kv_norm over n_jobs contiguous chunks of rows_per_job tokens each,
+ * where job j uses inv_freqs[j] and pos0s[j]. */
+int ds41_v41_q_kv_norm_batch(const float* qa, const float* q_weight, float* qr,
+                             uint16_t* qr_half, uint32_t q_dim, const float* kv,
+                             const float* kv_weight, float* kvn,
+                             uint32_t kv_dim, uint32_t rope_dim,
+                             const float* const* inv_freqs,
+                             const uint32_t* pos0s, uint32_t n_jobs,
+                             uint32_t rows_per_job, float eps);
 
 /* mHC per token. mixes[t, 24] = (fn . flatten(h[t])) * rsqrt(mean(h[t]^2) +
  * eps). */
@@ -438,6 +447,24 @@ int ds41_v41_dspark_attention(const float* q, const float* ring, uint32_t first,
                               const float* block_kv, uint32_t n_block,
                               const float* sinks, float* out, uint32_t heads,
                               uint32_t head_dim, float scale);
+/* Fused and batched DSpark block attention: applies forward rope_tail(q) on
+ * load and inverse rope_fp8(out) on store (when job.inv_freq is non-NULL) for
+ * n_jobs independent sessions in one launch. */
+typedef struct ds41_dspark_attn_job {
+  const float* q;
+  const float* ring;
+  const float* block_kv;
+  float* out;
+  const float* inv_freq;
+  uint32_t first;
+  uint32_t n_ring;
+  uint32_t pos0;
+} ds41_dspark_attn_job;
+int ds41_v41_dspark_attention_rope_batch(const ds41_dspark_attn_job* jobs,
+                                         uint32_t n_jobs, uint32_t window,
+                                         uint32_t n_block, const float* sinks,
+                                         uint32_t heads, uint32_t head_dim,
+                                         uint32_t rope_dim, float scale);
 /* out[t * out_stride + i] = mean over the hc streams of h[t, :, i]. */
 int ds41_v41_hc_mean(const float* h, float* out, uint64_t out_stride,
                      uint32_t hc, uint32_t dim, uint32_t n);

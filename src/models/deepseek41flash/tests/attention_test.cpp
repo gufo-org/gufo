@@ -638,6 +638,84 @@ double DsparkCase(uint32_t first, uint32_t n_ring, uint32_t n_block,
   return err / norm;
 }
 
+double DsparkRopeBatchCase(std::mt19937& rng) {
+  constexpr uint32_t kHeads = 32;
+  constexpr uint32_t kDim = 512;
+  constexpr uint32_t kRope = 64;
+  constexpr uint32_t kWindow = 128;
+  constexpr uint32_t kRows = 5;
+  constexpr uint32_t kJobs = 3;
+  const uint32_t firsts[kJobs] = {1743, 0, 60};
+  const uint32_t n_rings[kJobs] = {128, 3, 61};
+  const uint32_t pos0s[kJobs] = {1871, 3, 121};
+  std::normal_distribution<float> dist(0.0f, 1.0f);
+  auto fill = [&](std::size_t n, float scale) {
+    std::vector<float> v(n);
+    for (float& x : v)
+      x = scale * dist(rng);
+    return v;
+  };
+  const std::vector<float> q =
+      fill((std::size_t)kJobs * kRows * kHeads * kDim, 0.05f);
+  const std::vector<float> ring =
+      fill((std::size_t)kJobs * kWindow * kDim, 1.0f);
+  const std::vector<float> block =
+      fill((std::size_t)kJobs * kRows * kDim, 1.0f);
+  const std::vector<float> sinks = fill(kHeads, 1.0f);
+  std::vector<float> freq(kRope / 2);
+  for (uint32_t i = 0; i < kRope / 2; i++)
+    freq[i] = std::pow(10000.0f, -2.0f * (float)i / (float)kRope);
+
+  float* dq_ref = Device(q);
+  float* dq_bat = Device(q);
+  float* dring = Device(ring);
+  float* dblock = Device(block);
+  float* dsinks = Device(sinks);
+  float* dfreq = Device(freq);
+  std::vector<float> out_ref(q.size(), 0.0f);
+  std::vector<float> out_bat(q.size(), 0.0f);
+  float* dout_ref = Device(out_ref);
+  float* dout_bat = Device(out_bat);
+  const float scale = 1.0f / std::sqrt((float)kDim);
+  const std::size_t q_stride = (std::size_t)kRows * kHeads * kDim;
+  ds41_dspark_attn_job jobs[kJobs];
+  for (uint32_t j = 0; j < kJobs; j++) {
+    float* qj = dq_ref + j * q_stride;
+    float* oj = dout_ref + j * q_stride;
+    const float* rj = dring + (std::size_t)j * kWindow * kDim;
+    const float* bj = dblock + (std::size_t)j * kRows * kDim;
+    if (ds41_v41_rope_tail(qj, kRows * kHeads, kDim, kRope, dfreq, pos0s[j],
+                           kHeads, 1, 0) ||
+        ds41_v41_dspark_attention(qj, rj, firsts[j], n_rings[j], kWindow, bj,
+                                  kRows, dsinks, oj, kHeads, kDim, scale) ||
+        ds41_v41_rope_fp8(oj, kRows * kHeads, kDim, kRope, dfreq, pos0s[j],
+                          kHeads, 1, 1))
+      return 1.0;
+    jobs[j] = {dq_bat + j * q_stride,
+               rj,
+               bj,
+               dout_bat + j * q_stride,
+               dfreq,
+               firsts[j],
+               n_rings[j],
+               pos0s[j]};
+  }
+  if (ds41_v41_dspark_attention_rope_batch(jobs, kJobs, kWindow, kRows, dsinks,
+                                           kHeads, kDim, kRope, scale) ||
+      hipMemcpy(out_ref.data(), dout_ref, out_ref.size() * sizeof(float),
+                hipMemcpyDeviceToHost) != hipSuccess ||
+      hipMemcpy(out_bat.data(), dout_bat, out_bat.size() * sizeof(float),
+                hipMemcpyDeviceToHost) != hipSuccess)
+    return 1.0;
+  for (float* p :
+       {dq_ref, dq_bat, dring, dblock, dsinks, dfreq, dout_ref, dout_bat})
+    (void)hipFree(p);
+  double max_diff = 0.0;
+  for (std::size_t i = 0; i < out_ref.size(); i++)
+    max_diff = std::max(max_diff, std::abs((double)out_bat[i] - out_ref[i]));
+  return max_diff;
+}
+
 /* hc mean into a strided row, and the biased argmax: first index of the
  * largest finite sum, non-finite values skipped, -1 when none is finite. */
 bool DsparkHelpers(std::mt19937& rng) {
@@ -842,6 +920,11 @@ int main(int argc, char** argv) {
     std::printf("dspark attention first=%u ring=%u block=%u rel_err=%.2e\n",
                 c[0], c[1], c[2], e);
     ok = e < 1e-5 && ok;
+  }
+  {
+    const double e = DsparkRopeBatchCase(rng);
+    std::printf("dspark attention rope batch max_abs_diff=%.2e\n", e);
+    ok = e == 0.0 && ok;
   }
   ok = DsparkHelpers(rng) && ok;
   ok = F16Matmul(rng) && ok;
