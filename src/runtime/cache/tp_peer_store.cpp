@@ -424,6 +424,11 @@ void TpPeerStore::Load(std::uint64_t key, ComponentId component,
   // Read and verify the whole entry: a partial load still checks every byte
   // its checksum covers.
   const auto bytes = scratch(header.bytes);
+  if (bytes.size() < header.bytes) {
+    throw std::runtime_error(
+        "TP stash key " + Hex(key) + " needs " + std::to_string(header.bytes) +
+        " bytes of scratch, given " + std::to_string(bytes.size()));
+  }
   FileHeader file{};
   std::ifstream in(PathOf(key), std::ios::binary);
   in.read(reinterpret_cast<char*>(&file), sizeof(file));

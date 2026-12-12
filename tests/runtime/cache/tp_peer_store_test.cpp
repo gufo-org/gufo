@@ -316,6 +316,35 @@ void TestCorruptEntry() {
   std::filesystem::remove_all(root);
 }
 
+void TestSmallScratch() {
+  // A disk read never writes past the scratch it was given; the half stays.
+  const auto root = TemporaryRoot("scratch");
+  Pool pool(4, 256);
+  TpPeerStore store(pool.Allocator(),
+                    {.disk_directory = root, .disk_bytes = kDisk});
+  Stash(store, 62, 8);
+  Publish(store, 6, {62});
+  store.Release(62);
+  Settle(store);
+  std::vector<std::byte> buffer(256, std::byte{0x7e});
+  bool refused = false;
+  try {
+    store.Load(
+        62, ComponentId{3}, false, 0, 8,
+        [&](std::size_t) { return std::span(buffer).first(16); },
+        [](std::span<const std::byte>) {});
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  Require(refused && std::ranges::all_of(buffer,
+                                         [](std::byte value) {
+                                           return value == std::byte{0x7e};
+                                         }),
+          "a load refuses scratch smaller than the half");
+  Require(Loads(store, 62, 0, 8), "a refused load keeps the half");
+  std::filesystem::remove_all(root);
+}
+
 void TestPressure() {
   {
     // Without a disk tier the least recently used entry is dropped.
@@ -548,6 +577,7 @@ int main() {
   TestSharedAndLive();
   TestEarlyNotices();
   TestCorruptEntry();
+  TestSmallScratch();
   TestPressure();
   TestDiskBound();
   TestTornIndexRecord();
