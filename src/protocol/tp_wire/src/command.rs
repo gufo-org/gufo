@@ -206,7 +206,9 @@ fn validate_instruction(sequence: u64, instruction: &Instruction) -> Result<()> 
         return Err(Error::invalid("TP instruction batch does not match its operation"));
     }
     if i.op != op::PREFILL && (i.lookahead != 0 || i.prompt_end != 0) {
-        return Err(Error::invalid("TP instruction carries a lookahead it does not use"));
+        return Err(Error::invalid(
+            "TP instruction carries a lookahead or prompt end it does not use",
+        ));
     }
     let max_prompt = MAX_PROMPT_TOKENS as u64;
     let valid = match i.op {

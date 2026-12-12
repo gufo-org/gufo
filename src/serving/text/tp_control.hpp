@@ -167,7 +167,8 @@ struct TpInstruction {
   /// changes no result, so the execution digest leaves it out.
   std::uint32_t lookahead{0};
   /// kPrefill only: rank 0's TextRunnerState::prefill_prompt_end, which a
-  /// runner may use to shape its passes (zero when unset).
+  /// runner may use to shape its passes (zero when unset). It can change
+  /// results, so the execution digest covers it.
   std::uint32_t prompt_end{0};
 
   bool operator==(const TpInstruction&) const = default;

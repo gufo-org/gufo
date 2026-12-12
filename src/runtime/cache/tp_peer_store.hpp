@@ -127,7 +127,9 @@ public:
   /// Rank 0's disk tier at its startup: every other file is gone.
   void Live(std::span<const TpDiskFile> files);
   /// Waits up to `timeout` for every queued disk write, unlink and index
-  /// record; false if some are still pending. For a pair about to exit.
+  /// record; false if some are still pending. For a pair about to exit. An
+  /// index cut back after a failed append is rewritten whole at the next
+  /// notice or when the store closes, not by Flush.
   [[nodiscard]] bool Flush(std::chrono::milliseconds timeout);
 
   struct Stats {

@@ -487,8 +487,6 @@ void BulkConnection() {
   }
 }
 
-/// A control send to a rank that stopped reading fails within the send
-/// timeout and closes the channel.
 /// The broker routes cache acknowledgements and final responses, withdraws
 /// an acknowledgement whose instruction was never sent, and stops on an
 /// acknowledgement nobody waits for.
@@ -535,6 +533,8 @@ void BrokerAcknowledgements(const TpControlConfig& rank0_config,
   Require(!broker.Failure().empty(), "TP broker reports why it stopped");
 }
 
+/// A control send to a rank that stopped reading fails within the send
+/// timeout and closes the channel.
 void StalledControlSend(const TpControlConfig& rank0_config,
                         const TpControlConfig& rank1_config,
                         const TpControlCommand& command) {
