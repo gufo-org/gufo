@@ -372,11 +372,14 @@ public:
   /// Sends rank 1's cache components over `bulk`, then allocates the states
   /// and the store's backing (`store.ram_bytes` of pinned host memory). A
   /// disk tier (`store.disk_directory`) needs `store.disk_bytes`, as rank 0's
-  /// disk tier does; the store refuses one without it.
+  /// disk tier does; the store refuses one without it. `load_read_ahead`
+  /// bounds the disk loads read ahead of the channel (at most 32); none reads
+  /// 8 ahead with a disk tier and loads each inline without one.
   TpExecutor(std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
              std::shared_ptr<TpBulkSocket> bulk,
              std::shared_ptr<TpCallScope> scope = {},
-             cache::TpPeerStoreOptions store = {});
+             cache::TpPeerStoreOptions store = {},
+             std::optional<std::size_t> load_read_ahead = std::nullopt);
   ~TpExecutor();
 
   using Respond = std::function<bool(const TpControlResponse&, std::string*)>;
@@ -462,7 +465,7 @@ private:
   std::unordered_set<std::uint32_t> failed_restores_;
   std::shared_ptr<void> staging_owner_;
   std::span<std::byte> staging_;
-  /// Read-ahead of queued disk loads (GUFO_TP_LOAD_READAHEAD, default 8).
+  /// Read-ahead of queued disk loads (`load_read_ahead`).
   struct LoadBuffer {
     std::shared_ptr<void> owner;
     std::span<std::byte> bytes;
@@ -476,9 +479,11 @@ private:
   std::mutex load_buffer_mutex_;
   std::vector<LoadBuffer> load_buffers_;
   std::vector<std::size_t> free_load_buffers_;
-  /// After the buffers and the store it reads: its futures wait on
-  /// destruction.
   std::deque<PendingLoad> pending_loads_;
+  /// The threads that read queued loads. After the buffers and the store
+  /// they read, so it joins them first.
+  class LoadReaders;
+  std::unique_ptr<LoadReaders> readers_;
   /// Last: its thread uses the store above.
   std::unique_ptr<Bulk> bulk_;
 };

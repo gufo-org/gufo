@@ -89,6 +89,10 @@ gufo::server::TpLinkOptions LinkOptions() {
   return options;
 }
 
+/// Rank 1's disk-load read-ahead in Pair: `--load-read-ahead N`, else the
+/// executor's default.
+std::optional<std::size_t> g_load_read_ahead;
+
 constexpr std::size_t kVocab = 32;
 constexpr TextRunnerToken kEos = 0;
 constexpr TextRunnerToken kThinkOpen = 30;
@@ -655,8 +659,9 @@ public:
       store.disk_directory = disk / "rank1";
       store.disk_bytes = 1U << 22;
     }
-    executor_ = std::make_unique<TpExecutor>(runner1_, sessions, bulk1, nullptr,
-                                             std::move(store));
+    executor_ =
+        std::make_unique<TpExecutor>(runner1_, sessions, bulk1, nullptr,
+                                     std::move(store), g_load_read_ahead);
     mirrored_ = std::make_shared<TpMirroredRunner>(inner0_, sink_, bulk0);
     std::optional<gufo::server::TextRunnerDiskCacheOptions> disk_options;
     if (!disk.empty()) {
@@ -1070,7 +1075,12 @@ gufo::sampling::SamplingConfig Sampled() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+  for (int i = 1; i + 1 < argc; ++i) {
+    if (std::string_view(argv[i]) == "--load-read-ahead") {
+      g_load_read_ahead = std::stoul(argv[i + 1]);
+    }
+  }
   {
     auto toy = std::make_shared<ToyRunner>(ToyOptions{});
     Direct direct(toy);

@@ -8,6 +8,8 @@
 #include <cstring>
 #include <deque>
 #include <exception>
+#include <functional>
+#include <future>
 #include <limits>
 #include <optional>
 #include <stdexcept>
@@ -68,6 +70,65 @@ struct TpExecutor::Request {
   TpExecutionDigest digest;
   std::uint64_t count{0};
   std::string failure;
+};
+
+/// A few threads that read queued disk loads in submission order, so reads
+/// overlap without a thread per load.
+class TpExecutor::LoadReaders {
+public:
+  explicit LoadReaders(std::size_t threads) {
+    for (std::size_t i = 0; i < threads; ++i) {
+      threads_.emplace_back([this] { Run(); });
+    }
+  }
+  ~LoadReaders() {
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      stop_ = true;
+    }
+    ready_.notify_all();
+    for (auto& thread : threads_) {
+      thread.join();
+    }
+  }
+  LoadReaders(const LoadReaders&) = delete;
+  LoadReaders& operator=(const LoadReaders&) = delete;
+
+  /// Its future is broken if the readers stop before it runs.
+  [[nodiscard]] std::future<std::span<const std::byte>> Submit(
+      std::function<std::span<const std::byte>()> read) {
+    std::packaged_task<std::span<const std::byte>()> task(std::move(read));
+    auto future = task.get_future();
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      tasks_.push_back(std::move(task));
+    }
+    ready_.notify_one();
+    return future;
+  }
+
+private:
+  void Run() noexcept {
+    for (;;) {
+      std::packaged_task<std::span<const std::byte>()> task;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        ready_.wait(lock, [this] { return stop_ || !tasks_.empty(); });
+        if (stop_) {
+          return;
+        }
+        task = std::move(tasks_.front());
+        tasks_.pop_front();
+      }
+      task();  // stores its result or exception in the future
+    }
+  }
+
+  std::mutex mutex_;
+  std::condition_variable ready_;
+  std::deque<std::packaged_task<std::span<const std::byte>()>> tasks_;
+  bool stop_{false};
+  std::vector<std::thread> threads_;
 };
 
 namespace {
@@ -319,8 +380,7 @@ void TpExecutor::QueueLoad(const TpInstruction& job) {
     return out;
   };
   try {
-    pending_loads_.push_back(
-        {job, index, std::async(std::launch::async, std::move(read))});
+    pending_loads_.push_back({job, index, readers_->Submit(std::move(read))});
   } catch (...) {
     free_load_buffers_.push_back(index);
     throw;
@@ -346,8 +406,23 @@ void TpExecutor::DrainOneLoad() noexcept {
 }
 
 void TpExecutor::DrainLoads() noexcept {
+  if (pending_loads_.empty()) {
+    return;
+  }
   while (!pending_loads_.empty()) {
     DrainOneLoad();
+  }
+  // Idle buffers sit outside the store's budget: keep a few for the next
+  // restore and free the rest.
+  constexpr std::size_t kKeptBytes = std::size_t{64} << 20;
+  std::size_t kept = 0;
+  const std::lock_guard<std::mutex> lock(load_buffer_mutex_);
+  for (auto& buffer : load_buffers_) {
+    kept += buffer.bytes.size();
+    if (kept > kKeptBytes) {
+      kept -= buffer.bytes.size();
+      buffer = {};
+    }
   }
 }
 
@@ -365,7 +440,8 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
                        std::size_t state_count,
                        std::shared_ptr<TpBulkSocket> bulk,
                        std::shared_ptr<TpCallScope> scope,
-                       cache::TpPeerStoreOptions store)
+                       cache::TpPeerStoreOptions store,
+                       std::optional<std::size_t> load_read_ahead)
     : runner_(std::move(runner)), scope_(std::move(scope)) {
   if (runner_ == nullptr || state_count == 0 || bulk == nullptr) {
     throw std::invalid_argument(
@@ -413,14 +489,16 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
   store_ = std::make_unique<cache::TpPeerStore>(resources_->allocate,
                                                 std::move(store));
   // Disk loads are separate small reads; reading several ahead overlaps them
-  // (GUFO_TP_LOAD_READAHEAD=0 loads each inline, as before).
-  read_ahead_ = disk_tier ? 8 : 0;
-  if (const char* value = std::getenv("GUFO_TP_LOAD_READAHEAD")) {
-    read_ahead_ = std::min<std::size_t>(std::strtoul(value, nullptr, 10), 32);
-  }
+  // (zero loads each inline).
+  read_ahead_ =
+      std::min<std::size_t>(load_read_ahead.value_or(disk_tier ? 8 : 0), 32);
   load_buffers_.resize(read_ahead_);
   for (std::size_t i = read_ahead_; i > 0; --i) {
     free_load_buffers_.push_back(i - 1);
+  }
+  if (read_ahead_ != 0) {
+    readers_ =
+        std::make_unique<LoadReaders>(std::min<std::size_t>(read_ahead_, 4));
   }
   Logger::Info("tp",
                "event=tp_load_read_ahead depth=" + std::to_string(read_ahead_));
