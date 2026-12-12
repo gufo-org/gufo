@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <chrono>
 #include <condition_variable>
@@ -421,6 +422,8 @@ public:
     }
   }
   ~Bulk() {
+    // An orderly end: the reader's wake-up is no lost peer.
+    stopping_ = true;
     socket_->Shutdown();
     if (reader_.joinable()) {
       reader_.join();
@@ -518,11 +521,14 @@ private:
     if (socket_->ReceiveHeader(&header, &error)) {
       error = "unexpected frame";
     }
-    owner_->Fail("TP bulk connection lost: " + error);
+    if (!stopping_.load()) {
+      owner_->Fail("TP bulk connection lost: " + error);
+    }
   }
 
   const TpMirroredRunner* owner_;
   std::shared_ptr<TpBulkSocket> socket_;
+  std::atomic<bool> stopping_{false};
   std::thread reader_;
 };
 
@@ -545,7 +551,7 @@ public:
 
   void Post(const TpBulkHeader& header,
             std::span<const std::byte> payload) noexcept {
-    std::function<void(const std::string&)> fail;
+    bool full = false;
     try {
       const std::lock_guard<std::mutex> lock(mutex_);
       if (stopping_ || failed_) {
@@ -554,7 +560,7 @@ public:
       if (queue_.size() >= kMaxQueued) {
         failed_ = true;
         queue_.clear();
-        fail = fail_;
+        full = true;
       } else {
         queue_.push_back({header, {payload.begin(), payload.end()}});
       }
@@ -562,8 +568,8 @@ public:
       Failed("TP bulk notice could not be queued");
       return;
     }
-    if (fail) {
-      fail("TP bulk notices backed up past " + std::to_string(kMaxQueued));
+    if (full) {
+      Notify("TP bulk notices backed up past " + std::to_string(kMaxQueued));
     } else {
       ready_.notify_one();
     }
@@ -582,7 +588,8 @@ public:
     if (thread_.joinable()) {
       thread_.join();
     }
-    const std::lock_guard<std::mutex> lock(mutex_);
+    // Waits for a callback another thread is running.
+    const std::lock_guard<std::mutex> lock(fail_mutex_);
     fail_ = nullptr;
   }
 
@@ -618,16 +625,20 @@ private:
     }
   }
   void Failed(const std::string& reason) noexcept {
-    std::function<void(const std::string&)> fail;
     try {
       const std::lock_guard<std::mutex> lock(mutex_);
       failed_ = true;
       queue_.clear();
-      fail = fail_;
     } catch (...) {
     }
-    if (fail) {
-      fail(reason);
+    Notify(reason);
+  }
+  /// Calls the owner's failure callback, unless Stop cleared it: under
+  /// `fail_mutex_`, so Stop never returns while it runs.
+  void Notify(const std::string& reason) noexcept {
+    const std::lock_guard<std::mutex> lock(fail_mutex_);
+    if (fail_) {
+      fail_(reason);
     }
   }
 
@@ -635,6 +646,7 @@ private:
   std::mutex mutex_;
   std::condition_variable ready_;
   std::deque<Notice> queue_;
+  std::mutex fail_mutex_;
   std::function<void(const std::string&)> fail_;
   bool stopping_{false};
   bool failed_{false};
