@@ -79,6 +79,13 @@ curl -N http://127.0.0.1:8080/v1/audio/speech \
 Add `"stream_format": "sse"` to receive the PCM as OpenAI `speech.audio.delta`
 events, ending with `speech.audio.done`.
 
+With `--npu`, read continuously even if you play the audio later. The server
+can queue up to 128 chunks or 2 MiB of float samples per stream, whichever
+limit it reaches first. If synthesis spends two seconds in total waiting
+for space, the server cancels that utterance so the next request can run.
+An interrupted PCM response can contain partial audio. This limit applies
+to time waiting for queue space, not to the total time spent generating audio.
+
 ## Text that arrives in pieces
 
 When the text comes from an LLM as it is written, open a WebSocket to
