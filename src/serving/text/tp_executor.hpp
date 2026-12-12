@@ -401,10 +401,6 @@ public:
                              const Respond& respond, std::string* error);
 
 private:
-  struct OwnChoice {
-    bool stop{false};
-    TextRunnerToken token{0};
-  };
   struct Request;
   class Bulk;
 
@@ -439,8 +435,11 @@ private:
   [[nodiscard]] bool TakeIndex(const TpControlCommand& command,
                                std::string* error);
   [[nodiscard]] TextRunnerState& StateFor(std::uint32_t id);
-  /// Rank 1's own greedy choice from the state's current logits.
-  [[nodiscard]] OwnChoice ChooseGreedy(TextRunnerState& state) const;
+  /// Checks rank 0's greedy `token` against rank 1's own choice from the
+  /// state's current logits, where rank 0 selected it; a difference fails
+  /// the request.
+  void CheckGreedy(Request& request, TextRunnerState& state,
+                   TextRunnerToken token, const std::string& where) const;
   /// Binds or releases a forward's collective scope; false when the pair's
   /// collectives can no longer be trusted.
   [[nodiscard]] bool BeginScope(std::uint64_t index, std::string* error);

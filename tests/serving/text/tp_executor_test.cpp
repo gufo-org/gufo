@@ -133,6 +133,9 @@ struct ToyOptions {
   /// reasoning delimiters, so a grammar that leaves room for an opener
   /// accepts kThinkOpen first.
   bool think_pieces{false};
+  /// SelectNext throws on a state without logits: after a reuse or a reset,
+  /// until a prefill completes the prompt or a token advances.
+  bool select_needs_logits{false};
   /// Reported instead of the capabilities the options above imply.
   std::optional<TextRunnerCapabilities> capabilities;
 };
@@ -197,6 +200,7 @@ public:
   void SetCancellationCheck(const CancellationCheck&) override;
 
   std::vector<TextRunnerToken> tokens;
+  bool has_logits{false};
   /// The bound context's shade, zero without one.
   std::uint8_t shade{0};
   std::size_t id() const { return id_; }
@@ -379,6 +383,7 @@ public:
       std::span<const TextRunnerToken> prefix) const override {
     Require(std::ranges::equal(Toy(state).tokens, prefix),
             "reused prefix equals state");
+    Toy(state).has_logits = false;
     Record("reuse " + std::to_string(prefix.size()));
   }
   [[nodiscard]] TextPrefillStep Prefill(
@@ -393,6 +398,7 @@ public:
     const auto consumed = std::min(
         {max_input_tokens, prompt.size() - offset, options_.prefill_chunk});
     Append(toy, prompt.subspan(offset, consumed));
+    toy.has_logits = toy.tokens.size() == prompt.size();
     ++prefill_calls_;
     Record("prefill s" + std::to_string(toy.id()) + " @" +
            std::to_string(offset) + " +" + std::to_string(consumed) + "/" +
@@ -405,6 +411,9 @@ public:
       TextRunnerState& state,
       gufo::sampling::SamplerState& sampler) const override {
     auto& toy = Toy(state);
+    if (options_.select_needs_logits && !toy.has_logits) {
+      throw std::logic_error("toy state has no logits");
+    }
     const auto logits = Logits(toy.tokens, toy.shade);
     const auto token = static_cast<TextRunnerToken>(sampler.Sample(logits));
     if (token == kEos) {
@@ -532,6 +541,7 @@ private:
   }
   /// Advances the sequence and the slot's rows together.
   static void Append(ToyState& toy, std::span<const TextRunnerToken> rows) {
+    toy.has_logits = true;
     toy.adapter.Append(toy.slot, rows, rows);
     toy.tokens.insert(toy.tokens.end(), rows.begin(), rows.end());
     const std::lock_guard<std::mutex> lock(FrontierMutex());
@@ -587,6 +597,7 @@ private:
 void ToyState::Invalidate() noexcept {
   (void)adapter.Invalidate(slot);
   tokens.clear();
+  has_logits = false;
 }
 
 void ToyState::SetCancellationCheck(const CancellationCheck&) {
@@ -1303,6 +1314,56 @@ int main() {
     Require(outcome.has_value() && outcome->empty() == (mutation == 0),
             "instruction mutation is detected: " + outcome.value_or("none"));
     Require(executor.open_requests() == 0, "the verdict closes the request");
+  }
+
+  // Rank 1 checks rank 0's greedy choice only where rank 0 selects: a reuse
+  // that leaves no logits (a mid-prompt checkpoint) is no selection point.
+  {
+    auto runner =
+        std::make_shared<ToyRunner>(ToyOptions{.select_needs_logits = true});
+    TpExecutor executor(runner, 1, UnreadBulk());
+    const std::vector<TextRunnerToken> whole{5, 9, 13, 17};
+    std::vector<TpInstruction> calls{
+        {.op = TpInstructionOp::kPrefill, .count = 2, .prompt_size = 2},
+        {.op = TpInstructionOp::kReuse, .prompt_size = 2},
+        {.op = TpInstructionOp::kPrefill,
+         .offset = 2,
+         .count = 2,
+         .prompt_size = 4}};
+    gufo::server::TpExecutionDigest digest;
+    gufo::server::DigestTpCall(digest, calls[0], std::span(whole).first(2));
+    gufo::server::DigestTpPrefill(
+        digest, {.consumed_tokens = 2, .decode_ready = true}, 2);
+    gufo::server::DigestTpCall(digest, calls[1]);
+    digest.Add(2);
+    gufo::server::DigestTpCall(digest, calls[2], whole);
+    gufo::server::DigestTpPrefill(
+        digest, {.consumed_tokens = 2, .decode_ready = true}, 4);
+    calls.push_back(
+        {.op = TpInstructionOp::kEnd, .count = 3, .digest = digest.value()});
+    std::optional<std::string> verdict;
+    const auto respond = [&](const TpControlResponse& response, std::string*) {
+      if (response.kind == gufo::server::TpControlResponseKind::kSingle)
+        verdict = response.error;
+      return true;
+    };
+    std::string error;
+    Require(
+        executor.Execute(
+            {.sequence = 1, .max_tokens = 1, .prompt_tokens = {5, 9, 13, 17}},
+            respond, &error),
+        error);
+    for (std::size_t next = 0; next < calls.size(); ++next) {
+      calls[next].index = next;
+      Require(executor.Execute({.sequence = 1,
+                                .kind = TpControlCommandKind::kInstruction,
+                                .instruction = calls[next]},
+                               respond, &error),
+              error);
+    }
+    Require(verdict.has_value() && verdict->empty(),
+            "a reuse without logits does not fail a greedy request: " +
+                verdict.value_or("none"));
   }
 
   // Rank 1 refuses a stream that names requests it does not know.
