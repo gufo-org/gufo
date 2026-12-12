@@ -81,7 +81,8 @@ pub struct GufoTpConstraintSource {
     pub tool_count: usize,
     pub response_format_responses: u8,
     pub parallel_tool_calls: u8,
-    pub reasoning: u8,
+    /// `ext::InitialOutputState`, 0 to 3.
+    pub initial_output_state: u8,
     pub history_tool_calls: u8,
     pub tool_choice: u8,
 }
@@ -111,6 +112,7 @@ pub struct GufoTpInstruction {
     pub batch_drafts: u32,
     pub drafts: u32,
     pub lookahead: u32,
+    pub prompt_end: u32,
     pub op: u8,
 }
 

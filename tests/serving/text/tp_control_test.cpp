@@ -766,7 +766,7 @@ int main() {
                   {.name = "empty"}},
         .tool_choice = 2,
         .parallel_tool_calls = false,
-        .reasoning = true,
+        .initial_output_state = gufo::ext::InitialOutputState::kAuto,
         .history_tool_calls = true,
     };
     Require(server->SendCommand(sourced, &server_error), server_error);
@@ -818,7 +818,8 @@ int main() {
                       .offset = 512,
                       .count = 512,
                       .prompt_size = 2054,
-                      .lookahead = 1024}};
+                      .lookahead = 1024,
+                      .prompt_end = 3078}};
   round_trip(prefill);
   round_trip(
       {.sequence = command.sequence,

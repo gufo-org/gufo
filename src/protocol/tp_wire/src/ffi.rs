@@ -289,17 +289,16 @@ unsafe fn command_from_c(c: &GufoTpCommand) -> Option<Command<'_>> {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
-        let flags =
-            [s.response_format_responses, s.parallel_tool_calls, s.reasoning, s.history_tool_calls];
-        if flags.iter().any(|&flag| flag > 1) {
+        let flags = [s.response_format_responses, s.parallel_tool_calls, s.history_tool_calls];
+        if flags.iter().any(|&flag| flag > 1) || s.initial_output_state > 3 {
             return None;
         }
         Some(ConstraintSource {
             response_format_json: text(s.response_format_json)?,
             response_format_responses: flags[0] != 0,
             parallel_tool_calls: flags[1] != 0,
-            reasoning: flags[2] != 0,
-            history_tool_calls: flags[3] != 0,
+            initial_output_state: s.initial_output_state,
+            history_tool_calls: flags[2] != 0,
             tool_choice: s.tool_choice,
             tools,
         })
@@ -356,6 +355,7 @@ unsafe fn command_from_c(c: &GufoTpCommand) -> Option<Command<'_>> {
             batch_drafts: i.batch_drafts,
             drafts: i.drafts,
             lookahead: i.lookahead,
+            prompt_end: i.prompt_end,
         },
     })
 }
@@ -392,7 +392,7 @@ fn command_to_c(command: &Command, tools: &mut Vec<GufoTpTool>) -> GufoTpCommand
                 .is_some_and(|source| source.response_format_responses)
                 .into(),
             parallel_tool_calls: source.is_some_and(|source| source.parallel_tool_calls).into(),
-            reasoning: source.is_some_and(|source| source.reasoning).into(),
+            initial_output_state: source.map_or(0, |source| source.initial_output_state),
             history_tool_calls: source.is_some_and(|source| source.history_tool_calls).into(),
             tool_choice: source.map_or(0, |source| source.tool_choice),
         },
@@ -419,6 +419,7 @@ fn command_to_c(command: &Command, tools: &mut Vec<GufoTpTool>) -> GufoTpCommand
             batch_drafts: i.batch_drafts,
             drafts: i.drafts,
             lookahead: i.lookahead,
+            prompt_end: i.prompt_end,
             op: i.op,
         },
         max_tokens: command.max_tokens,

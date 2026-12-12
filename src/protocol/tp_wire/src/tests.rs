@@ -236,7 +236,7 @@ fn request<'a>() -> Command<'a> {
             response_format_json: b"{\"type\":\"json_object\"}",
             response_format_responses: true,
             parallel_tool_calls: false,
-            reasoning: true,
+            initial_output_state: 3,
             history_tool_calls: true,
             tool_choice: 2,
             tools: vec![Tool {
@@ -281,6 +281,7 @@ fn instructions() -> Vec<Command<'static>> {
                 count: 4,
                 prompt_size: 8,
                 lookahead: 2,
+                prompt_end: 10,
                 index: 1,
                 ..Default::default()
             },
@@ -537,6 +538,7 @@ fn instruction_validation_refuses_each_broken_rule() {
             "batch does not match",
         ),
         (i(1, Instruction { op: op::ADVANCE, lookahead: 1, ..Default::default() }), "lookahead"),
+        (i(1, Instruction { op: op::ADVANCE, prompt_end: 1, ..Default::default() }), "lookahead"),
         (
             i(
                 0,
@@ -854,7 +856,8 @@ fn command_decoder_refuses_each_malformed_request() {
     let source = logprobs + 8;
     let source_flags =
         source + 4 + command.constraint_source.as_ref().unwrap().response_format_json.len();
-    refused_u32(&payload, 9, source_flags, 16, "constraint is invalid");
+    refused_u32(&payload, 9, source_flags, 4, "constraint is invalid");
+    refused_u32(&payload, 9, source_flags, 64, "constraint is invalid");
     refused_u32(&payload, 9, source_flags + 4, 256, "constraint is invalid");
     refused_u32(&payload, 9, source_flags + 8, 1 << 20, "constraint is invalid");
 }
@@ -874,10 +877,10 @@ fn command_decoder_refuses_each_malformed_instruction() {
     for len in 0..payload.len() {
         assert!(command::decode(&payload[..len], 0).is_err(), "prefix {len}");
     }
-    // op 12, position count 104, batch size after the position and 3 words.
+    // op 12, position count 104, batch size after the position and 4 words.
     refused_u32(&payload, 0, 12, 21, "instruction is invalid");
     refused_u32(&payload, 0, 104, 4097, "instruction is invalid");
-    refused_u32(&payload, 0, 108 + 12 + 12, 9, "instruction is invalid");
+    refused_u32(&payload, 0, 108 + 12 + 16, 9, "instruction is invalid");
     refused_u32(&payload, 0, 12, u32::from(op::VALIDATE) + 100, "instruction is invalid");
     // A valid layout whose values break the rules is refused by validation.
     refused_u32(&payload, 0, 12, u32::from(op::ADVANCE), "component positions");

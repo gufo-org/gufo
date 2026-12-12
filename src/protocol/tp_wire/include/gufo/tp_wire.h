@@ -117,14 +117,15 @@ typedef struct GufoTpTool {
   GufoTpText definition_json;
 } GufoTpTool;
 
-/* Flags are 0 or 1. */
+/* Flags are 0 or 1; initial_output_state is ext::InitialOutputState (0 to
+   3). */
 typedef struct GufoTpConstraintSource {
   GufoTpText response_format_json;
   const GufoTpTool* tools;
   size_t tool_count;
   uint8_t response_format_responses;
   uint8_t parallel_tool_calls;
-  uint8_t reasoning;
+  uint8_t initial_output_state;
   uint8_t history_tool_calls;
   uint8_t tool_choice;
 } GufoTpConstraintSource;
@@ -153,6 +154,7 @@ typedef struct GufoTpInstruction {
   uint32_t batch_drafts;
   uint32_t drafts;
   uint32_t lookahead;
+  uint32_t prompt_end;
   uint8_t op;
 } GufoTpInstruction;
 

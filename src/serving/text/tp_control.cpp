@@ -97,7 +97,8 @@ void Describe(const TpControlCommand& from, CommandView* view) {
             static_cast<std::uint8_t>(source->response_format_responses),
         .parallel_tool_calls =
             static_cast<std::uint8_t>(source->parallel_tool_calls),
-        .reasoning = static_cast<std::uint8_t>(source->reasoning),
+        .initial_output_state =
+            static_cast<std::uint8_t>(source->initial_output_state),
         .history_tool_calls =
             static_cast<std::uint8_t>(source->history_tool_calls),
         .tool_choice = source->tool_choice,
@@ -147,6 +148,7 @@ void Describe(const TpControlCommand& from, CommandView* view) {
       .batch_drafts = instruction.batch_drafts,
       .drafts = instruction.drafts,
       .lookahead = instruction.lookahead,
+      .prompt_end = instruction.prompt_end,
       .op = static_cast<std::uint8_t>(instruction.op),
   };
 }
@@ -186,7 +188,8 @@ TpControlCommand Command(const GufoTpCommand& from) {
     to.response_format_json = String(source.response_format_json);
     to.response_format_responses = source.response_format_responses != 0;
     to.parallel_tool_calls = source.parallel_tool_calls != 0;
-    to.reasoning = source.reasoning != 0;
+    to.initial_output_state =
+        static_cast<ext::InitialOutputState>(source.initial_output_state);
     to.history_tool_calls = source.history_tool_calls != 0;
     to.tool_choice = source.tool_choice;
     to.tools.reserve(source.tool_count);
@@ -221,6 +224,7 @@ TpControlCommand Command(const GufoTpCommand& from) {
   to.batch_drafts = instruction.batch_drafts;
   to.drafts = instruction.drafts;
   to.lookahead = instruction.lookahead;
+  to.prompt_end = instruction.prompt_end;
   to.positions.reserve(instruction.position_count);
   for (std::size_t at = 0; at < instruction.position_count; ++at) {
     to.positions.emplace_back(instruction.positions[at].component,

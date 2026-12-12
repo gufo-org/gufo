@@ -50,7 +50,9 @@ pub struct ConstraintSource<'a> {
     pub response_format_json: &'a [u8],
     pub response_format_responses: bool,
     pub parallel_tool_calls: bool,
-    pub reasoning: bool,
+    /// `ext::InitialOutputState`: 0 auto, 1 thought, 2 text, 3 text after
+    /// thought.
+    pub initial_output_state: u8,
     pub history_tool_calls: bool,
     pub tool_choice: u8,
     pub tools: Vec<Tool<'a>>,
@@ -79,6 +81,7 @@ pub struct Instruction<'a> {
     pub batch_drafts: u32,
     pub drafts: u32,
     pub lookahead: u32,
+    pub prompt_end: u32,
 }
 
 impl Default for Instruction<'_> {
@@ -106,6 +109,7 @@ impl Default for Instruction<'_> {
             batch_drafts: 0,
             drafts: 0,
             lookahead: 0,
+            prompt_end: 0,
         }
     }
 }
@@ -201,7 +205,7 @@ fn validate_instruction(sequence: u64, instruction: &Instruction) -> Result<()> 
     if batch == i.batch.is_empty() || (i.op != op::DECODE_BATCH && i.batch_drafts != 0) {
         return Err(Error::invalid("TP instruction batch does not match its operation"));
     }
-    if i.op != op::PREFILL && i.lookahead != 0 {
+    if i.op != op::PREFILL && (i.lookahead != 0 || i.prompt_end != 0) {
         return Err(Error::invalid("TP instruction carries a lookahead it does not use"));
     }
     let max_prompt = MAX_PROMPT_TOKENS as u64;
@@ -249,6 +253,7 @@ fn validate_instruction(sequence: u64, instruction: &Instruction) -> Result<()> 
                 && i.prompt_size > i.offset
                 && u64::from(i.prompt_size) <= max_prompt
                 && u64::from(i.lookahead) <= max_prompt - u64::from(i.prompt_size)
+                && u64::from(i.prompt_end) <= max_prompt
         }
         op::ADVANCE => only(true, false, false, false, false) && i.token >= 0,
         op::DECODE => only(false, false, true, false, false) && i.count > 1 && i.pending >= -1,
@@ -301,6 +306,7 @@ pub fn validate(command: &Command) -> Result<()> {
                     // Every string must fit its 32-bit length.
                     source.response_format_json.len() > u32::MAX as usize
                         || source.tools.len() > u32::MAX as usize
+                        || source.initial_output_state > 3
                 })
             {
                 return Err(Error::invalid("TP control request is invalid"));
@@ -368,8 +374,8 @@ pub fn encode(command: &Command, out: &mut Writer) -> Result<()> {
             out.u32(
                 u32::from(source.response_format_responses)
                     | u32::from(source.parallel_tool_calls) << 1
-                    | u32::from(source.reasoning) << 2
-                    | u32::from(source.history_tool_calls) << 3,
+                    | u32::from(source.history_tool_calls) << 3
+                    | u32::from(source.initial_output_state) << 4,
             );
             out.u32(u32::from(source.tool_choice));
             out.u32(source.tools.len() as u32);
@@ -412,6 +418,7 @@ pub fn encode(command: &Command, out: &mut Writer) -> Result<()> {
         }
         out.u32(i.batch_drafts);
         out.u32(i.lookahead);
+        out.u32(i.prompt_end);
         out.u32(i.drafts);
         out.u32(i.batch.len() as u32);
         for member in i.batch.iter() {
@@ -486,7 +493,11 @@ fn decode_request<'a>(read: &mut Reader<'a>, command: &mut Command<'a>) -> Resul
         let (format, source_flags, tool_choice, tool_count) =
             fields.ok_or_else(|| truncated("request constraint"))?;
         // Each tool takes at least its four string sizes.
-        if source_flags > 15 || tool_choice > 0xff || tool_count as usize > read.remaining() / 16 {
+        // Bits 0, 1 and 3 are flags, bits 4-5 the initial output state.
+        if source_flags & !0x3b != 0
+            || tool_choice > 0xff
+            || tool_count as usize > read.remaining() / 16
+        {
             return Err(Error::invalid("TP control request constraint is invalid"));
         }
         let mut tools = Vec::new();
@@ -506,7 +517,7 @@ fn decode_request<'a>(read: &mut Reader<'a>, command: &mut Command<'a>) -> Resul
             response_format_json: format,
             response_format_responses: source_flags & 1 != 0,
             parallel_tool_calls: source_flags & 2 != 0,
-            reasoning: source_flags & 4 != 0,
+            initial_output_state: (source_flags >> 4) as u8,
             history_tool_calls: source_flags & 8 != 0,
             tool_choice: tool_choice as u8,
             tools,
@@ -552,12 +563,13 @@ fn decode_instruction<'a>(read: &mut Reader<'a>, command: &mut Command<'a>) -> R
         positions.push(position.ok_or_else(invalid)?);
     }
     i.positions = Cow::Owned(positions);
-    let tail = (|| Some((read.u32()?, read.u32()?, read.u32()?, read.u32()?)))();
-    let (batch_drafts, lookahead, drafts, batch_size) = tail.ok_or_else(invalid)?;
+    let tail = (|| Some((read.u32()?, read.u32()?, read.u32()?, read.u32()?, read.u32()?)))();
+    let (batch_drafts, lookahead, prompt_end, drafts, batch_size) = tail.ok_or_else(invalid)?;
     if batch_size as usize > MAX_BATCH_MEMBERS {
         return Err(invalid());
     }
-    (i.batch_drafts, i.lookahead, i.drafts) = (batch_drafts, lookahead, drafts);
+    (i.batch_drafts, i.lookahead, i.prompt_end, i.drafts) =
+        (batch_drafts, lookahead, prompt_end, drafts);
     let mut batch = Vec::with_capacity(batch_size as usize);
     for _ in 0..batch_size {
         let member = (|| {

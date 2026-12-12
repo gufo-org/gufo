@@ -15,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/ext/text.hpp"
 #include "src/platform/os/net.hpp"
 #include "src/runtime/sampling/sampling.hpp"
 #include "src/serving/text/tp_link.hpp"
@@ -165,6 +166,9 @@ struct TpInstruction {
   /// runner may read ahead (TextRunnerState::prefill_lookahead). A hint: it
   /// changes no result, so the execution digest leaves it out.
   std::uint32_t lookahead{0};
+  /// kPrefill only: rank 0's TextRunnerState::prefill_prompt_end, which a
+  /// runner may use to shape its passes (zero when unset).
+  std::uint32_t prompt_end{0};
 
   bool operator==(const TpInstruction&) const = default;
 };
@@ -194,8 +198,9 @@ struct TpConstraintSource {
   /// ChatRequest::ToolChoice.
   std::uint8_t tool_choice{0};
   bool parallel_tool_calls{true};
-  /// The output starts in reasoning (the runner's initial output state).
-  bool reasoning{false};
+  /// The runner's initial output state for the request, which decides how
+  /// the grammar treats reasoning (kAuto leaves room for an opener).
+  ext::InitialOutputState initial_output_state{ext::InitialOutputState::kText};
   /// The history holds tool calls: without allowed calls the constraint bans
   /// the call marker (#1232), which rank 1 cannot see without the messages.
   bool history_tool_calls{false};
