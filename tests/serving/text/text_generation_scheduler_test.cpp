@@ -892,11 +892,19 @@ public:
   }
   gufo::ext::TextLoraRegistration RegisterSteering(
       const std::string& path, gufo::ext::TextAdapterKind kind) override {
-    if (path != "s")
+    // "wrong-kind" and "with-ranks" return registrations the registry must
+    // refuse: another kind than requested, and LoRA ranks on a steering file.
+    if (path != "s" && path != "wrong-kind" && path != "with-ranks")
       throw std::invalid_argument("unrecognized fake steering vector");
     gufo::ext::TextLoraRegistration result{
         std::make_shared<Handle>(100), std::string(64, 'c'), {}, {}, 0, {}};
     result.kind = kind;
+    if (path == "wrong-kind")
+      result.kind = kind == gufo::ext::TextAdapterKind::kSteeringAddition
+                        ? gufo::ext::TextAdapterKind::kSteeringAblation
+                        : gufo::ext::TextAdapterKind::kSteeringAddition;
+    if (path == "with-ranks")
+      result.ranks = {4};
     result.warnings = {"fake hint"};
     return result;
   }
@@ -2595,14 +2603,20 @@ void TestSteeringSharesLoraSelection() {
                  .Wait()
                  .completion_tokens == 4,
          "a steered request completes");
-  bool rejected = false;
-  try {
-    server::TextLoraRegistry wrong(
-        *runner, {{{"a", 1, Kind::kSteeringAddition}}, false});
-  } catch (const std::invalid_argument&) {
-    rejected = true;
+  // The fake accepts these paths; only the registry's own checks refuse them.
+  for (const char* path : {"wrong-kind", "with-ranks"}) {
+    std::string error;
+    try {
+      server::TextLoraRegistry wrong(
+          *runner, {{{path, 1, Kind::kSteeringAddition}}, false});
+    } catch (const std::invalid_argument& e) {
+      error = e.what();
+    }
+    Expect(
+        error.find("invalid steering vector registration") != std::string::npos,
+        "a steering registration of another kind or with ranks is "
+        "rejected");
   }
-  Expect(rejected, "a LoRA file registered as steering is rejected");
 }
 
 // A caller without an adapter snapshot runs stock on a slot an adapted

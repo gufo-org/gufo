@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "tests/fixtures/gguf_builder.hpp"
+#include "tests/support/temporary_directory.hpp"
 
 using namespace gufo;
 using core::GgmlType;
@@ -47,10 +48,10 @@ std::filesystem::path Write(const std::string& file,
   auto bytes = builder.Build(payload.size());
   std::copy(payload.begin(), payload.end(),
             bytes.end() - static_cast<std::ptrdiff_t>(payload.size()));
-  const auto dir =
-      std::filesystem::temp_directory_path() / "gufo_steering_test";
-  std::filesystem::create_directories(dir);
-  const auto path = dir / file;
+  // One unique directory per process, removed at exit: concurrent ctest
+  // runs from several build trees never share files.
+  static const TemporaryDirectory dir("gufo-steering-test");
+  const auto path = dir.path() / file;
   std::ofstream out(path, std::ios::binary);
   out.write(reinterpret_cast<const char*>(bytes.data()), bytes.size());
   return path;
