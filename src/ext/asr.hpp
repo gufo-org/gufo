@@ -114,6 +114,9 @@ struct TranscriptionResult {
   /// Exact generated-token usage when the provider does not expose token IDs.
   /// Absent: generated_ids.size() is the available usage count.
   std::optional<std::size_t> generated_token_count;
+  /// Reports a non-empty `decoded` as `raw_model_text` in JSON results. Off by
+  /// default: decoder output can hold internal markup clients should not see.
+  bool report_raw_model_text{false};
 };
 
 using CancellationCheck = std::function<bool()>;

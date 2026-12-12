@@ -10,8 +10,8 @@ timed, speaker-attributed results and declare its own limits:
 - `TranscriptionResult` appends `segments`, `words`,
   `segment_timestamp_source` and `word_timestamp_source` (required when the
   matching vector is non-empty), `incomplete`, `alignment_status`,
-  `unaligned_words`, `timestamp_failure_reason`, `inference_provenance` and
-  `generated_token_count`.
+  `unaligned_words`, `timestamp_failure_reason`, `inference_provenance`,
+  `generated_token_count` and `report_raw_model_text`.
 - `TranscriptionInferenceProvenance` and `TranscriptionDeviceProof` carry the
   provider's evidence of the backend and device that ran the audio encoder and
   the text decoder. A default proof is unverified and may have fallen back to
@@ -26,8 +26,9 @@ timed, speaker-attributed results and declare its own limits:
 a request sends no `max_tokens`, bounds `max_tokens` and the decoded duration
 by the provider's limits and reports `BackendName()` in `X-Gufo-ASR-Backend`.
 `verbose_json`, the streamed `transcript.text.done` event and
-`gufo transcribe --format json` carry the typed fields, the exact
-`generated_tokens` count and a non-empty `decoded` as `raw_model_text`.
+`gufo transcribe --format json` carry the typed fields and the exact
+`generated_tokens` count. A non-empty `decoded` appears as `raw_model_text`
+only when the provider sets `report_raw_model_text`.
 `transcript.text.done` also reports `streaming_capabilities`. Gufo invents no
 times or speakers; a bound outside the audio, an empty speaker or a missing
 timestamp source fails with `invalid_transcription_result`.

@@ -83,6 +83,13 @@ void TestRawModelText() {
   assert(!expected.contains("raw_model_text"));
   const std::string raw = "<spk0>Héllo \"quoted\"\n<spk1>Yes<end>";
   result.decoded = raw;
+  // Decoder output stays internal unless the provider opts in, as Qwen3-ASR's
+  // "language English<asr_text>" prefix does.
+  auto internal = Value::object();
+  internal["text"] = "Hello Yes";
+  assert(AppendTranscriptionTimestamps(result, &internal, nullptr));
+  assert(internal.dump() == expected.dump());
+  result.report_raw_model_text = true;
   auto actual = Value::object();
   actual["text"] = "Hello Yes";
   assert(AppendTranscriptionTimestamps(result, &actual, nullptr));
@@ -360,6 +367,7 @@ void TestSseResult(SseMode mode) {
          result->text =
              mode == SseMode::kChangedPrefix ? "Changed" : "Hello Yes";
          result->decoded = "<spk:0> Hello <spk:1> Yes";
+         result->report_raw_model_text = true;
          result->words.push_back({1.0, 1.0, "point", "speaker-0"});
          result->alignment_status = "aligned";
          const gufo::ext::TranscriptionDeviceProof proof{

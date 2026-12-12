@@ -28,8 +28,11 @@ public:
     *result = {};
     result->text = "registered ASR transcript";
     result->generated_ids = {11, 12, 13};
+    // As Qwen3-ASR's decoder output: internal, so not reported by default.
+    result->decoded = "language English<asr_text>registered ASR transcript";
     if (mode != Mode::kLegacy) {
       result->decoded = raw_model_text;
+      result->report_raw_model_text = true;
       using Source = gufo::ext::TranscriptionTimestampSource;
       result->audio_samples = 32000;
       result->generated_ids.clear();

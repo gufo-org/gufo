@@ -66,7 +66,7 @@ inline bool AppendTranscriptionTimestamps(
   (*body)["duration"] = duration;
   if (result.generated_token_count)
     (*body)["generated_tokens"] = *result.generated_token_count;
-  if (!result.decoded.empty())
+  if (result.report_raw_model_text && !result.decoded.empty())
     (*body)["raw_model_text"] = core::Utf8Decoder{}.Push(result.decoded, true);
   (*body)["segments"] = std::move(segments);
   if (!result.segments.empty())

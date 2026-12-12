@@ -687,7 +687,9 @@ CLI's 256 MiB file limit.
   backend alone is not evidence.
 - `generated_tokens` when the provider reports an exact count without token
   IDs, and `raw_model_text`, the provider's non-empty
-  `TranscriptionResult::decoded`.
+  `TranscriptionResult::decoded`, only when the provider opts in with
+  `report_raw_model_text`. Qwen3-ASR doesn't: its decoder output holds an
+  internal language prefix.
 
 The host never invents times or speakers. A non-finite, negative, reversed
 or out-of-range bound, an empty speaker or a missing timestamp source fails
