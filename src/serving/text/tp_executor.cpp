@@ -1136,8 +1136,8 @@ TpMirroredRunner::PairSlot::~PairSlot() {
 TpMirroredRunner::TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
                                    std::shared_ptr<TpInstructionSink> sink,
                                    std::shared_ptr<TpBulkSocket> bulk,
-                                   std::shared_ptr<TpCallScope> scope,
-                                   std::chrono::milliseconds hello_timeout)
+                                   const TpLinkOptions& link,
+                                   std::shared_ptr<TpCallScope> scope)
     : inner_(std::move(inner)),
       sink_(std::move(sink)),
       scope_(std::move(scope)),
@@ -1149,7 +1149,7 @@ TpMirroredRunner::TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
   const auto capabilities = inner_->Descriptor().capabilities;
   multi_token_decode_ = capabilities.multi_token_decode;
   nonce_ = RandomNonzero();
-  peer_components_ = bulk_->ReceiveHello(hello_timeout);
+  peer_components_ = bulk_->ReceiveHello(link.pair_timeout);
   sender_ = std::make_shared<BulkSender>(
       bulk_->Socket(), [this](const std::string& reason) { Fail(reason); });
   bulk_->Start();

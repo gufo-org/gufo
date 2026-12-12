@@ -706,7 +706,8 @@ public:
     executor_ =
         std::make_unique<TpExecutor>(runner1_, sessions, bulk1, nullptr,
                                      std::move(store), g_load_read_ahead);
-    mirrored_ = std::make_shared<TpMirroredRunner>(inner0_, sink_, bulk0);
+    mirrored_ =
+        std::make_shared<TpMirroredRunner>(inner0_, sink_, bulk0, options);
     std::optional<gufo::server::TextRunnerDiskCacheOptions> disk_options;
     if (!disk.empty()) {
       disk_options = gufo::server::TextRunnerDiskCacheOptions{
@@ -1098,8 +1099,8 @@ public:
     Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
     executor_ = std::make_unique<TpExecutor>(
         std::make_shared<ToyRunner>(ToyOptions{}), 1, bulk1);
-    runner = std::make_shared<TpMirroredRunner>(std::move(inner),
-                                                std::move(sink), bulk0, scope);
+    runner = std::make_shared<TpMirroredRunner>(
+        std::move(inner), std::move(sink), bulk0, LinkOptions(), scope);
   }
   std::unique_ptr<TextRunnerState> NewState() {
     if (resources_ == nullptr) {
@@ -1586,13 +1587,15 @@ int main(int argc, char** argv) {
     std::shared_ptr<TpBulkSocket> bulk0, bulk1;
     std::string error;
     Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    // The pair's own pairing bound.
+    auto link = LinkOptions();
+    link.pair_timeout = std::chrono::milliseconds(50);
     const auto started = std::chrono::steady_clock::now();
     bool refused = false;
     try {
       (void)std::make_shared<TpMirroredRunner>(
           std::make_shared<ToyRunner>(ToyOptions{}),
-          std::make_shared<CaptureSink>(), bulk0, nullptr,
-          std::chrono::milliseconds(50));
+          std::make_shared<CaptureSink>(), bulk0, link);
     } catch (const std::runtime_error& exception) {
       refused = std::string_view(exception.what()).find("did not arrive") !=
                 std::string_view::npos;
