@@ -42,8 +42,10 @@ jobs:
       matrix:
         variant: ${{ fromJSON(inputs.checked && '["release", "checked"]' || '["release"]') }}
     env:
-      # Release builds share one compiler cache. The checked build also
-      # restores it: its production libraries keep NDEBUG and hit it.
+      # Release builds share one compiler cache, HIP objects included
+      # (cmake/hip_ccache_device.py). The checked build keeps its own, seeded
+      # by main's checked build (checks.yml), and falls back to the release
+      # one: its production libraries keep NDEBUG and hit it.
       CCACHE_PREFIX: ${{ matrix.variant == 'checked' && 'gufo-checked-ccache-v1' || 'gufo-package-ccache-v1' }}
       # Outside a pull request, caches land in the calling ref's scope. A
       # dispatched Devlab run builds a PR's merge commit from main, so only a
@@ -105,14 +107,18 @@ jobs:
             extra-trusted-public-keys = gufo.cachix.org-1:rfZe3n4lHINgyoACKzs5EthIZmBNvEyCCtufUpth0PE=
             extra-sandbox-paths = /tmp/gufo-ccache
 
-      # Only a build of main's own revision pushes to Cachix and receives the
-      # token; pull requests and dispatched builds of other revisions only pull.
+      # Only the release build of main's own revision pushes to Cachix and
+      # receives the token; pull requests, dispatched builds of other revisions
+      # and checked builds only pull. That push is what a pull request's
+      # baseline build substitutes: tools/ci/linux-baseline.nix evaluates to
+      # main's own package derivation while the candidate leaves the package
+      # definition alone.
       - name: Enable Cachix
         uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
           name: gufo
-          authToken: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.revision == github.sha) && secrets.CACHIX_AUTH_TOKEN || '' }}
-          skipPush: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' || inputs.revision != github.sha }}
+          authToken: ${{ (github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && inputs.revision == github.sha && matrix.variant == 'release') && secrets.CACHIX_AUTH_TOKEN || '' }}
+          skipPush: ${{ github.event_name == 'pull_request' || github.ref != 'refs/heads/main' || inputs.revision != github.sha || matrix.variant != 'release' }}
           pushFilter: '(-source$|\.tar\.gz$)'
 
       # Each NPU design has its own derivation (.devops/nix/npu-designs.nix).

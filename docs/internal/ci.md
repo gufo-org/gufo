@@ -88,6 +88,26 @@ Which runs save each cache:
 | Check compiler caches (`gufo-ccache`, `gufo-rust`) | Toolchain, per run | `warm-caches.yml`, when the run added at least 32 MiB or nothing was restored | `checks.yml`, when the run added at least 32 MiB |
 | Other compiler caches (`gufo-package-ccache`, `gufo-checked-ccache`, `gufo-windows-ccache`) | Toolchain, per run | Always | When the run added at least 32 MiB |
 
+The Linux package caches hold HIP objects as well as C and C++ ones. ccache
+alone tracks only the host pass of a HIP compile (and ccache 4.13.6 recorded
+no headers for it at all), so a header change could return a stale kernel.
+`cmake/hip_ccache_device.py`, enabled by `GUFO_CCACHE_HIP` in the Nix package,
+preprocesses the host pass and every GPU target's device pass and adds the
+results to the key: a kernel is reused only when everything its compiles read
+is unchanged. A pull request that touches no kernel then recompiles none.
+A cached kernel object has the same host and device code, data and debug
+sections as an uncached one. Only symbol-table sections differ: ccache passes
+the compiler its arguments in another order, and clang names each HIP
+compilation unit (`__hip_cuid_<hash>`) after a hash of them.
+
+`main`'s package build also builds the checked package, only to save
+`gufo-checked-ccache` for pull requests; it pushes nothing to Cachix. The
+release package it does push is what a pull request substitutes for its timing
+baseline: `tools/ci/linux-baseline.nix` evaluates to `main`'s own derivation
+as long as the pull request leaves the package definition and `flake.lock`
+alone. If `main`'s build of that commit was cancelled by a newer push or has
+not finished, the baseline builds as before, from the compiler cache.
+
 `tools/ci/cache_growth.py` measures what a run added: new files, or files whose
 size changed, since the restore. A failed measurement saves. Outside a pull
 request, a Linux build saves only when it built the calling ref's own revision:

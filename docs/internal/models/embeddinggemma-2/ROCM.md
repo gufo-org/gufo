@@ -126,3 +126,7 @@ Linux CMake policy, while retaining C/C++ caching. This prevents reuse of stale
 HIP objects from the main timing baseline or an earlier CI cache. No model
 code, compiler flags or numerical bounds change; the migration measurements
 above already used uncached HIP compilation.
+
+Since the hosted builds moved to `GUFO_CCACHE_HIP` (see
+`docs/internal/ci.md`), HIP objects are cached again, keyed on their
+preprocessed host and device passes rather than on ccache's header list.
