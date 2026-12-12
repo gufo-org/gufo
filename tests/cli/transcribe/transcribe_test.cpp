@@ -129,6 +129,7 @@ int main(int argc, char** argv) {
       timed.member_str("raw_model_text") != raw_model_text ||
       timed.find("segments")->items().size() != 2 ||
       timed.find("segments")->items()[1].member_double("start") != 0.5 ||
+      timed.find("segments")->items()[1].member_size("id") != 1 ||
       timed.find("words")->items()[0].member_str("word") != "registered" ||
       timed.member_str("word_timestamp_source") != "forced_alignment" ||
       !timed.find("incomplete")->as_bool() ||

@@ -675,7 +675,9 @@ CLI's 256 MiB file limit.
 
 - `segments` and `words`: start and end seconds from the beginning of the
   input, the text (`text` for a segment, `word` for a word) and an optional
-  anonymous `speaker`. Overlapping speakers stay separate rows.
+  anonymous `speaker`. Overlapping speakers stay separate rows. Each segment
+  also has an integer `id`, its position in `segments`, as in OpenAI's
+  `verbose_json`.
   `segment_timestamp_source` and `word_timestamp_source` name the origin of
   the times: `native`, `forced_alignment` or `chunk_bounds`. A provider
   without timing returns `segments: []` and no `words`.

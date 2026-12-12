@@ -37,8 +37,11 @@ inline bool AppendTranscriptionTimestamps(
     }
     return "";
   };
+  // Segments are numbered by position, as OpenAI verbose_json segments are;
+  // words are not.
   const auto serialize = [&](const auto& rows, const auto& source,
-                             std::string_view text_key, json::Value* output) {
+                             std::string_view text_key, bool numbered,
+                             json::Value* output) {
     if (!rows.empty() && (!source || *source_name(*source) == '\0'))
       return false;
     for (const auto& row : rows) {
@@ -47,6 +50,8 @@ inline bool AppendTranscriptionTimestamps(
           (row.speaker && row.speaker->empty()))
         return false;
       auto item = json::Value::object();
+      if (numbered)
+        item["id"] = output->size();
       item["start"] = row.start;
       item["end"] = row.end;
       item[std::string(text_key)] = core::Utf8Decoder{}.Push(row.text, true);
@@ -59,8 +64,9 @@ inline bool AppendTranscriptionTimestamps(
   auto segments = json::Value::array();
   auto words = json::Value::array();
   if (!serialize(result.segments, result.segment_timestamp_source, "text",
-                 &segments) ||
-      !serialize(result.words, result.word_timestamp_source, "word", &words))
+                 true, &segments) ||
+      !serialize(result.words, result.word_timestamp_source, "word", false,
+                 &words))
     return fail(
         "invalid transcription timestamp bounds, speaker or provenance");
   (*body)["duration"] = duration;

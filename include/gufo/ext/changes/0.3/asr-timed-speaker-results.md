@@ -27,7 +27,8 @@ a request sends no `max_tokens`, bounds `max_tokens` and the decoded duration
 by the provider's limits and reports `BackendName()` in `X-Gufo-ASR-Backend`.
 `verbose_json`, the streamed `transcript.text.done` event and
 `gufo transcribe --format json` carry the typed fields and the exact
-`generated_tokens` count. A non-empty `decoded` appears as `raw_model_text`
+`generated_tokens` count; each segment row has an integer `id`, its position in
+`segments`. A non-empty `decoded` appears as `raw_model_text`
 only when the provider sets `report_raw_model_text`.
 `transcript.text.done` also reports `streaming_capabilities`. Gufo invents no
 times or speakers; a bound outside the audio, an empty speaker or a missing

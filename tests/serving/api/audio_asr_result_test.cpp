@@ -46,12 +46,17 @@ void TestTimedResult() {
   assert(body.member_str("word_timestamp_source") == "forced_alignment");
   const auto& segments = body.find("segments")->items();
   assert(segments.size() == 2);
+  // Segment IDs are positions, first in each row; words have none.
+  assert(segments[0].members().front().first == "id");
+  assert(segments[0].member_size("id", 99) == 0);
+  assert(segments[1].member_size("id") == 1);
   assert(segments[0].member_double("end") == 1.5);
   assert(segments[1].member_double("start") == 0.5);
   assert(segments[1].member_str("speaker") == "speaker-1");
   const auto& words = body.find("words")->items();
   assert(words[0].member_str("word") == "Hello");
   assert(!words[0].contains("text"));
+  assert(!words[0].contains("id"));
   assert(!body.dump().empty());
 }
 
@@ -430,6 +435,7 @@ void TestSseResult(SseMode mode) {
   assert(terminal.member_double("duration") == 2.0);
   const auto& segments = terminal.find("segments")->items();
   assert(segments[0].member_double("end") > segments[1].member_double("start"));
+  assert(segments[1].member_size("id") == 1);
   assert(terminal.find("words")->items().size() == 3);
   const auto& point = terminal.find("words")->items().back();
   assert(point.member_double("start") == point.member_double("end"));
