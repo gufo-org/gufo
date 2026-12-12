@@ -22,6 +22,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -617,7 +618,8 @@ public:
   /// With `disk`, rank 0's cache persists there, and rank 1's store keeps its
   /// halves under `disk`/rank1.
   Pair(ToyOptions rank0_options, ToyOptions rank1_options,
-       std::size_t sessions = 1, std::filesystem::path disk = {})
+       std::size_t sessions = 1, std::filesystem::path disk = {},
+       std::uint64_t disk_bytes = 1U << 22)
       : inner0_(std::make_shared<ToyRunner>(rank0_options)),
         runner1_(std::make_shared<ToyRunner>(rank1_options)) {
     auto options = LinkOptions();
@@ -659,7 +661,7 @@ public:
     gufo::cache::TpPeerStoreOptions store;
     if (!disk.empty()) {
       store.disk_directory = disk / "rank1";
-      store.disk_bytes = 1U << 22;
+      store.disk_bytes = disk_bytes;
     }
     executor_ =
         std::make_unique<TpExecutor>(runner1_, sessions, bulk1, nullptr,
@@ -668,7 +670,7 @@ public:
     std::optional<gufo::server::TextRunnerDiskCacheOptions> disk_options;
     if (!disk.empty()) {
       disk_options = gufo::server::TextRunnerDiskCacheOptions{
-          .directory = disk, .capacity_bytes = 1U << 22};
+          .directory = disk, .capacity_bytes = disk_bytes};
     }
     pool_ = std::make_shared<TextRunnerPool>(mirrored_, sessions,
                                              std::move(disk_options));
@@ -695,6 +697,25 @@ public:
   };
   [[nodiscard]] gufo::cache::TpPeerStore::Stats PeerStore() const {
     return executor_->PeerStoreStats();
+  }
+  /// Waits until rank 1's store, with every write and unlink done, is as
+  /// `done` asks: rank 0's notices arrive asynchronously.
+  void WaitForPeerStore(
+      const std::function<bool(const gufo::cache::TpPeerStore::Stats&)>& done,
+      const std::string& what) {
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (executor_->FlushPeerStore(std::chrono::seconds(1)) &&
+          done(PeerStore())) {
+        return;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    const auto stats = PeerStore();
+    Require(false, what + ": rank 1 holds " + std::to_string(stats.files) +
+                       " of rank 0's files and " +
+                       std::to_string(stats.disk_entries) + " disk entries");
   }
 
   /// A request that finished on rank 0 but has not ended on rank 1 yet.
@@ -1069,32 +1090,18 @@ private:
   std::vector<std::unique_ptr<gufo::cache::Slot>> slots_;
 };
 
-/// The rank-1 end of a bulk connection no rank 0 reads, for an executor driven
-/// by hand. The other end stays open for the whole test.
-std::shared_ptr<TpBulkSocket> UnreadBulk() {
-  static std::vector<std::shared_ptr<TpBulkSocket>> kept;
+/// An executor driven by hand. Rank 0's end of its bulk connection reads
+/// nothing and closes once rank 1 said hello, as when rank 0 goes away, so the
+/// executor does not wait for rank 0's last releases when it ends.
+std::unique_ptr<TpExecutor> HandExecutor(std::shared_ptr<ToyRunner> runner,
+                                         std::size_t states) {
   std::shared_ptr<TpBulkSocket> bulk0, bulk1;
   std::string error;
   Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
-  kept.push_back(std::move(bulk0));
-  return bulk1;
-}
-
-/// Waits until rank 0's cache has published a disk entry.
-void WaitForDisk(const std::filesystem::path& directory) {
-  const auto deadline =
-      std::chrono::steady_clock::now() + std::chrono::seconds(10);
-  while (std::chrono::steady_clock::now() < deadline) {
-    std::error_code error;
-    for (const auto& entry :
-         std::filesystem::recursive_directory_iterator(directory, error)) {
-      if (entry.is_regular_file(error) && entry.path().extension() == ".bin") {
-        return;
-      }
-    }
-    std::this_thread::sleep_for(std::chrono::milliseconds(5));
-  }
-  Require(false, "rank 0 persists the pair's checkpoint");
+  auto executor =
+      std::make_unique<TpExecutor>(std::move(runner), states, std::move(bulk1));
+  bulk0->Shutdown();
+  return executor;
 }
 
 gufo::sampling::SamplingConfig Sampled() {
@@ -1333,7 +1340,8 @@ int main(int argc, char** argv) {
   // frame is valid on its own and has a freshly contiguous transport index.
   for (int mutation = 0; mutation < 4; ++mutation) {
     auto runner = std::make_shared<ToyRunner>(ToyOptions{.cache = true});
-    TpExecutor executor(runner, 1, UnreadBulk());
+    const auto executor_owner = HandExecutor(runner, 1);
+    auto& executor = *executor_owner;
     const TpControlCommand begin{
         .sequence = 1, .max_tokens = 1, .prompt_tokens = {5, 9}};
     std::vector<gufo::server::TpInstruction> calls{
@@ -1385,7 +1393,8 @@ int main(int argc, char** argv) {
   {
     auto runner =
         std::make_shared<ToyRunner>(ToyOptions{.select_needs_logits = true});
-    TpExecutor executor(runner, 1, UnreadBulk());
+    const auto executor_owner = HandExecutor(runner, 1);
+    auto& executor = *executor_owner;
     const std::vector<TextRunnerToken> whole{5, 9, 13, 17};
     std::vector<TpInstruction> calls{
         {.op = TpInstructionOp::kPrefill, .count = 2, .prompt_size = 2},
@@ -1434,7 +1443,8 @@ int main(int argc, char** argv) {
   // fail too. On a usable device it fails only its request.
   for (const bool lost : {false, true}) {
     auto runner = std::make_shared<ToyRunner>(ToyOptions{});
-    TpExecutor executor(runner, 1, UnreadBulk());
+    const auto executor_owner = HandExecutor(runner, 1);
+    auto& executor = *executor_owner;
     const auto respond = [](const TpControlResponse&, std::string*) {
       return true;
     };
@@ -1514,7 +1524,8 @@ int main(int argc, char** argv) {
   // Rank 1 refuses a stream that names requests it does not know.
   {
     auto runner = std::make_shared<ToyRunner>(ToyOptions{});
-    TpExecutor executor(runner, 2, UnreadBulk());
+    const auto executor_owner = HandExecutor(runner, 2);
+    auto& executor = *executor_owner;
     const auto respond = [](const TpControlResponse&, std::string*) {
       return true;
     };
@@ -1528,7 +1539,8 @@ int main(int argc, char** argv) {
                 error.find("not open") != std::string::npos,
             "an instruction for an unknown request is a protocol failure: " +
                 error);
-    TpExecutor batch_executor(runner, 2, UnreadBulk());
+    const auto batch_executor_owner = HandExecutor(runner, 2);
+    auto& batch_executor = *batch_executor_owner;
     Require(batch_executor.Execute(
                 {.sequence = 1, .max_tokens = 1, .prompt_tokens = {5}}, respond,
                 &error),
@@ -1550,7 +1562,8 @@ int main(int argc, char** argv) {
   {
     auto runner =
         std::make_shared<ToyRunner>(ToyOptions{.width = 2, .constraint = true});
-    TpExecutor executor(runner, 2, UnreadBulk());
+    const auto executor_owner = HandExecutor(runner, 2);
+    auto& executor = *executor_owner;
     std::optional<std::string> verdict;
     const auto respond = [&](const TpControlResponse& response, std::string*) {
       if (response.kind == gufo::server::TpControlResponseKind::kSingle)
@@ -1612,7 +1625,8 @@ int main(int argc, char** argv) {
     (void)gufo::server::ConstrainChatRequest(chat, *runner, &rank0_config);
     gufo::sampling::SamplerState rank0_sampler{rank0_config};
     rank0_sampler.Accept(kThinkOpen);  // throws if rank 0 refused it
-    TpExecutor executor(runner, 1, UnreadBulk());
+    const auto executor_owner = HandExecutor(runner, 1);
+    auto& executor = *executor_owner;
     std::optional<std::string> verdict;
     const auto respond = [&](const TpControlResponse& response, std::string*) {
       if (response.kind == gufo::server::TpControlResponseKind::kSingle)
@@ -1678,7 +1692,8 @@ int main(int argc, char** argv) {
             "rank 0's runner sees the prompt end");
 
     auto runner1 = std::make_shared<ToyRunner>(ToyOptions{});
-    TpExecutor executor(runner1, 1, UnreadBulk());
+    const auto executor_owner = HandExecutor(runner1, 1);
+    auto& executor = *executor_owner;
     const auto respond = [](const TpControlResponse&, std::string*) {
       return true;
     };
@@ -2109,14 +2124,15 @@ int main(int argc, char** argv) {
   // no verdict is overdue (a long-running request must not fail its reuser).
   {
     Pair pair({.cache = true}, {.cache = true});
-    pair.SetDependencyGrace(std::chrono::milliseconds(20));
+    // No signal says the waiter went through its grace, so wait ten of them.
+    pair.SetDependencyGrace(std::chrono::milliseconds(5));
     auto first = pair.RunOpen(prompt, 6, {}, {}, {}, true);
     auto second = pair.RunOpen(prompt, 6, {}, {}, {}, true);
     Require(second.outcome.result.cached_prompt_tokens == prompt.size(),
             "the reuse the wait is about");
     auto second_end = std::async(std::launch::async,
                                  [&] { return pair.Close(std::move(second)); });
-    Require(second_end.wait_for(std::chrono::milliseconds(200)) ==
+    Require(second_end.wait_for(std::chrono::milliseconds(50)) ==
                 std::future_status::timeout,
             "a reuser outlasts the grace while its producer stays open");
     const auto first_end = pair.Close(std::move(first));
@@ -2240,7 +2256,12 @@ int main(int argc, char** argv) {
       const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
       Require(run.worker_error.empty(), what + ": " + run.worker_error);
       first = run.result.tokens;
-      WaitForDisk(root);
+      // Rank 0 published the entry and rank 1 wrote its half.
+      pair.WaitForPeerStore(
+          [](const auto& stats) {
+            return stats.files > 0 && stats.disk_entries > 0;
+          },
+          what + " save");
       pair.RequireSameCalls(what + " save");
     }
     {
@@ -2267,6 +2288,52 @@ int main(int argc, char** argv) {
     Require(next.worker_error.empty(),
             "the next request succeeds: " + next.worker_error);
   }
+
+  // Rank 0's disk tier evicts an entry to make room: rank 1 unlinks its half
+  // of it too (the removal notice).
+  {
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("tp2-disk-evict-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    const auto halves = [&] {
+      std::set<std::string> names;
+      std::error_code error;
+      for (const auto& entry : std::filesystem::recursive_directory_iterator(
+               root / "rank1", error)) {
+        if (entry.is_regular_file(error) &&
+            entry.path().filename().string().rfind("files", 0) != 0) {
+          names.insert(entry.path().filename().string());
+        }
+      }
+      return names;
+    };
+    // Room for one entry on either rank.
+    Pair pair({.cache = true}, {.cache = true}, 1, root, 3000);
+    const auto first = pair.Run(prompt, 6, {}, {}, {}, true);
+    Require(first.worker_error.empty(), "evict: " + first.worker_error);
+    pair.WaitForPeerStore(
+        [](const auto& stats) {
+          return stats.files > 0 && stats.disk_entries > 0;
+        },
+        "evict first");
+    const auto evicted = halves();
+    Require(!evicted.empty(), "rank 1 wrote its half of the first entry");
+    auto other_prompt = prompt;
+    other_prompt[0] += 1;
+    const auto second = pair.Run(other_prompt, 6, {}, {}, {}, true);
+    Require(second.worker_error.empty(), "evict: " + second.worker_error);
+    pair.WaitForPeerStore(
+        [&](const auto&) {
+          const auto now = halves();
+          return std::ranges::none_of(evicted, [&](const std::string& name) {
+            return now.contains(name);
+          });
+        },
+        "evict second");
+    pair.RequireSameCalls("disk eviction");
+  }
+  std::filesystem::remove_all(std::filesystem::temp_directory_path() /
+                              ("tp2-disk-evict-" + std::to_string(::getpid())));
 
   std::puts(
       "PASS: TP2 executor mirrors greedy, sampled, stopped, cancelled, "
