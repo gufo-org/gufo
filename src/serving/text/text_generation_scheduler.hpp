@@ -98,6 +98,9 @@ public:
     /// retaining a live frontier.
     bool cache_capture{true};
     std::size_t cache_prefix_tokens{0};
+    /// Ends the prefix new prompts are expected to repeat
+    /// (TextPreparedPrompt::shared_prefix_tokens), or 0.
+    std::size_t shared_prefix_tokens{0};
     bool stop_at_eos{true};
     std::vector<std::string> stop_sequences;
     bool return_progress{false};

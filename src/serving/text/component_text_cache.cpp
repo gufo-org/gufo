@@ -4048,8 +4048,9 @@ void ComponentTextCache::Lease::Invalidate() noexcept {
   impl_->active = false;
 }
 
-std::vector<std::size_t> ComponentTextCache::Lease::PlannedCaptures(
-    std::size_t stable) const {
+std::vector<ComponentTextCache::Lease::PlannedCapture>
+ComponentTextCache::Lease::PlannedCaptures(
+    std::size_t stable, std::span<const std::size_t> branch_points) const {
   // Off with no disk cache, or a read-only lease, keeps no checkpoint.
   if (!impl_->capture || (!impl_->cache->ram_enabled && !impl_->cache->queue))
     return {};
@@ -4057,6 +4058,8 @@ std::vector<std::size_t> ComponentTextCache::Lease::PlannedCaptures(
   // Checkpoints closer than a window share their window rows, so this bound
   // can only plan fewer captures than RAM holds.
   const auto private_bytes = FixedCheckpointBytes(adapter.Components());
+  const std::vector<cache::Rows> branches(branch_points.begin(),
+                                          branch_points.end());
   const auto plan = cache::PlanCaptures(
       adapter, impl_->slot.Execution(),
       {impl_->prompt.size(),
@@ -4066,14 +4069,17 @@ std::vector<std::size_t> ComponentTextCache::Lease::PlannedCaptures(
        true,
        false,
        {},
-       cache::GridLimit(impl_->cache->budget, private_bytes)});
-  std::vector<std::size_t> boundaries;
+       cache::GridLimit(impl_->cache->budget, private_bytes),
+       branches});
+  std::vector<PlannedCapture> captures;
   for (const auto& capture : plan)
     if (!capture.required &&
         !HasSnapshotFor(std::span<const cache::Token>(impl_->prompt)
                             .first(capture.boundary)))
-      boundaries.push_back(capture.boundary);
-  return boundaries;
+      captures.push_back(
+          {static_cast<std::size_t>(capture.boundary),
+           capture.purpose == cache::CheckpointPurpose::kLearned});
+  return captures;
 }
 void ComponentTextCache::Lease::PersistGrid(
     std::span<const std::size_t> planned, std::size_t boundary) {

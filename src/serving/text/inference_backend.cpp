@@ -216,7 +216,8 @@ struct InferenceBackend::Impl {
       const std::vector<std::string>& stop_sequences = {},
       InitialOutputState initial = InitialOutputState::kContent,
       bool cache_persist = true, bool chat_template = false,
-      bool cache_capture = true, LoraSnapshot lora = {}) {
+      bool cache_capture = true, LoraSnapshot lora = {},
+      std::size_t shared_prefix_tokens = 0) {
     Result result;
     result.prompt_tokens = prompt_tokens.size();
     result.client_id = client_id.empty() ? "anonymous" : client_id;
@@ -241,6 +242,7 @@ struct InferenceBackend::Impl {
             .cache_persist = cache_persist,
             .cache_capture = cache_capture,
             .cache_prefix_tokens = cache_prefix_tokens,
+            .shared_prefix_tokens = shared_prefix_tokens,
             .stop_sequences = stop_sequences,
             .chat_template = chat_template,
             .initial_output_state = {},
@@ -630,7 +632,8 @@ InferenceBackend::Result InferenceBackend::Impl::Chat(
       effective_sampling, is_cancelled, on_token, request.client_id,
       std::move(prompt->context), request.cache_prompt,
       prompt->cache_prefix_tokens, request.stop_sequences, initial,
-      request.cache_persist, true, request.cache_capture, std::move(selection));
+      request.cache_persist, true, request.cache_capture, std::move(selection),
+      prompt->shared_prefix_tokens);
 }
 
 std::shared_ptr<InferenceBackend::GenerationRequest>
@@ -729,6 +732,7 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
           .cache_persist = request.cache_persist,
           .cache_capture = request.cache_capture,
           .cache_prefix_tokens = prompt->cache_prefix_tokens,
+          .shared_prefix_tokens = prompt->shared_prefix_tokens,
           .stop_sequences = request.stop_sequences,
           .return_progress = request.return_progress,
           .chat_template = true,

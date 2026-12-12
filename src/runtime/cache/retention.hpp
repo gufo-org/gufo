@@ -30,6 +30,11 @@ struct CapturePlanRequest {
   std::span<const Rows> already_retained;
   // Keeps the shallowest eligible grid points, including retained ones.
   std::size_t grid_limit{4};
+  // Boundaries other prompts are expected to share, such as the end of a
+  // leading system message, planned like learned points. Unlike `common`,
+  // one may lie close to the prompt's end: a short question still diverges
+  // there.
+  std::span<const Rows> branch_points;
 };
 // One optional grid point per twelve private states the RAM budget holds,
 // up to four. Speculative edit boundaries then cannot crowd out the
@@ -38,7 +43,8 @@ struct CapturePlanRequest {
                                     std::size_t private_bytes);
 // Queries the adapter once. Required stable/prompt/reused boundaries remain
 // exact. Optional grids reuse a preceding pass end within 128 tokens; learned
-// points coalesce with a planned capture within the existing 64-token slack.
+// points and branch points coalesce with a planned capture within the
+// existing 64-token slack.
 [[nodiscard]] std::vector<CaptureCandidate> PlanCaptures(
     const Adapter&, const Slot&, const CapturePlanRequest&);
 

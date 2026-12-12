@@ -53,6 +53,8 @@ struct Prompt {
   std::vector<tokenization::TokenId> tokens;
   /// Frontier unchanged when an interrupted assistant is followed by a user.
   std::size_t stable_prefix_tokens{0};
+  /// End of the leading system turns new conversations repeat, or 0.
+  std::size_t shared_prefix_tokens{0};
   RopeLayout rope;
   std::vector<PreparedImage> images;
   /// SHA-256 covers decoded pixels, grid placement, preprocessing version,

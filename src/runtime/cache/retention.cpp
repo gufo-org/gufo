@@ -38,7 +38,9 @@ std::size_t GridLimit(std::size_t ram_bytes, std::size_t private_bytes) {
 std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
                                            const Slot& slot,
                                            const CapturePlanRequest& r) {
-  if (r.reused > r.prompt || r.stable > r.prompt || r.common > r.prompt)
+  if (r.reused > r.prompt || r.stable > r.prompt || r.common > r.prompt ||
+      std::ranges::any_of(r.branch_points,
+                          [&](Rows position) { return position > r.prompt; }))
     throw std::invalid_argument("capture boundary outside prompt");
   const auto passes = adapter.PlanPrefill(slot, r.reused, r.prompt);
   Rows previous = r.reused;
@@ -88,9 +90,9 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
       }
     }
   }
-  if (r.learn && r.common >= r.reused && r.common - r.reused >= 512 &&
-      r.prompt - r.common > 64) {
-    Rows position = r.common;
+  const auto learned = [&](Rows position) {
+    if (position < r.reused || position - r.reused < 512)
+      return;
     Rows planned = 0;
     for (const auto& c : result)
       if (c.boundary > r.reused && c.boundary <= position)
@@ -98,7 +100,12 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
     if (planned && position - planned <= 64)
       position = planned;
     add(position, CheckpointPurpose::kLearned, false);
-  }
+  };
+  for (const auto position : r.branch_points)
+    if (position < r.prompt)
+      learned(position);
+  if (r.learn && r.common >= r.reused && r.prompt - r.common > 64)
+    learned(r.common);
   std::ranges::sort(result, {}, &CaptureCandidate::boundary);
   return result;
 }
