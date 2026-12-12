@@ -192,6 +192,54 @@ void TestRamOnly() {
   Require(rejected, "a key is stored once");
 }
 
+void TestDuplicateKey() {
+  {
+    // A duplicate is refused before it makes room: the held copy stays.
+    Pool pool(1, 256);
+    TpPeerStore store(pool.Allocator(), {});
+    Stash(store, 13, 4);
+    bool rejected = false;
+    try {
+      Stash(store, 13, 4);
+    } catch (const std::logic_error&) {
+      rejected = true;
+    }
+    Require(rejected && store.Snapshot().dropped == 0 && Loads(store, 13, 0, 4),
+            "a duplicate stash evicts nothing");
+  }
+  // A stash of a key held only on disk replaces that copy and keeps the
+  // files that refer to it.
+  const auto root = TemporaryRoot("duplicate");
+  const TpPeerStoreOptions options{.disk_directory = root, .disk_bytes = kDisk};
+  {
+    Pool pool(4, 256);
+    TpPeerStore store(pool.Allocator(), options);
+    Stash(store, 14, 4);
+    Publish(store, 1, {14});
+    store.Release(14);
+    Settle(store);
+  }
+  {
+    Pool pool(4, 256);
+    TpPeerStore store(pool.Allocator(), options);
+    Require(!store.InRam(14) && store.Snapshot().disk_entries == 1,
+            "the restart recovers the half on disk only");
+    Stash(store, 14, 4);
+    Require(store.InRam(14), "a stash replaces a disk-only copy");
+    store.Release(14);
+    Settle(store);
+    const auto stats = store.Snapshot();
+    Require(Loads(store, 14, 0, 4) && stats.disk_entries == 1 &&
+                stats.disk_bytes == 32 && Halves(root) == 1,
+            "the replacement is written for the file that names it");
+    store.Removed(File(1));
+    Settle(store);
+    Require(!Loads(store, 14, 0, 4) && Halves(root) == 0,
+            "the replacement goes with the file");
+  }
+  std::filesystem::remove_all(root);
+}
+
 void TestMirror() {
   const auto root = TemporaryRoot("mirror");
   const TpPeerStoreOptions options{.disk_directory = root, .disk_bytes = kDisk};
@@ -573,6 +621,7 @@ void TestWarmDisk() {
 
 int main() {
   TestRamOnly();
+  TestDuplicateKey();
   TestMirror();
   TestSharedAndLive();
   TestEarlyNotices();

@@ -126,6 +126,11 @@ void TpPeerStore::Stash(std::uint64_t key, const PayloadRequest& request,
   // never from a disk write on this thread.
   {
     const std::lock_guard<std::mutex> lock(mutex_);
+    // Before any room is made or backing filled: a duplicate costs nothing.
+    if (const auto held = entries_.find(key);
+        held != entries_.end() && HeldLocked(held->second)) {
+      throw std::logic_error("TP stash key " + Hex(key) + " is already held");
+    }
     if (options_.ram_bytes != 0) {
       if (request.bytes > options_.ram_bytes) {
         throw std::runtime_error("TP stash of " +
@@ -173,8 +178,19 @@ void TpPeerStore::Stash(std::uint64_t key, const PayloadRequest& request,
     fill(bytes);
     auto ram = std::make_shared<Ram>(Ram{buffer.finish(), bytes});
     const std::lock_guard<std::mutex> lock(mutex_);
-    if (entries_.contains(key)) {
-      throw std::logic_error("TP stash key " + Hex(key) + " is already held");
+    // A concurrent stash of the key may have won since the check above.
+    std::uint32_t files = 0;
+    if (const auto held = entries_.find(key); held != entries_.end()) {
+      if (HeldLocked(held->second)) {
+        throw std::logic_error("TP stash key " + Hex(key) + " is already held");
+      }
+      // Only a disk copy (recovered, or released): the stash replaces it,
+      // and the files that refer to the key now refer to the new bytes.
+      files = held->second.files;
+      if (held->second.on_disk) {
+        UnlinkLocked(key, held->second);
+      }
+      entries_.erase(held);
     }
     Entry entry{
         .component = request.component.value,
@@ -182,11 +198,12 @@ void TpPeerStore::Stash(std::uint64_t key, const PayloadRequest& request,
         .rows = rows,
         .bytes = request.bytes,
         .ram = std::move(ram),
+        .files = files,
         .used = ++tick_};
     // Notices travel on another connection and may have come first.
     if (const auto early = early_.find(key); early != early_.end()) {
       entry.released = early->second.released;
-      entry.files = early->second.files;
+      entry.files += early->second.files;
       early_.erase(early);
     }
     ram_bytes_ += request.bytes;

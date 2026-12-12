@@ -95,7 +95,13 @@ public:
   TpPeerStore& operator=(const TpPeerStore&) = delete;
 
   /// Stores `bytes` for `key`: rows [0, rows) of `component`, or its private
-  /// state. Throws when no backing can be found or `fill` throws.
+  /// state. Throws when no backing can be found or `fill` throws, and
+  /// std::logic_error, before taking any room, when the store already holds
+  /// `key` in RAM. A key held only on disk (recovered, or released) is
+  /// replaced: its disk copy goes and the files that refer to the key keep
+  /// referring to it, now to these bytes. A key names one state, so rank 0
+  /// never stashes other bytes under a key its disk files still name, also
+  /// across its restarts; the store cannot tell them apart.
   void Stash(std::uint64_t key, const cache::PayloadRequest& request,
              std::size_t rows, const Fill& fill);
   /// Loads `key`'s rows [first, end) (whole for private state) through
@@ -156,6 +162,10 @@ private:
   };
 
   [[nodiscard]] std::filesystem::path PathOf(std::uint64_t key) const;
+  /// Whether a stash of the entry's key would duplicate a RAM copy.
+  [[nodiscard]] static bool HeldLocked(const Entry& entry) noexcept {
+    return entry.ram != nullptr || entry.writing;
+  }
   /// Frees the least recently used RAM copy without touching the disk;
   /// false when there is none.
   [[nodiscard]] bool MakeRoomLocked();
