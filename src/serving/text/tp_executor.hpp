@@ -68,6 +68,9 @@ public:
   [[nodiscard]] virtual bool Send(std::uint64_t sequence,
                                   TpInstruction instruction,
                                   std::uint64_t* index, std::string* error) = 0;
+  /// Rank 0 found the pair broken: stop the channel, so whatever waits on
+  /// rank 1 fails now. Must not call back into the runner.
+  virtual void Fail(const std::string& /*reason*/) noexcept {}
 };
 
 class TpControlInstructionSink final : public TpInstructionSink {
@@ -77,6 +80,7 @@ public:
       : channel_(std::move(channel)), broker_(std::move(broker)) {}
   void Synchronize(std::uint64_t sequence, TpInstruction instruction,
                    const std::function<void()>& local) override;
+  void Fail(const std::string& reason) noexcept override;
 
   [[nodiscard]] bool Send(std::uint64_t sequence, TpInstruction instruction,
                           std::uint64_t* index, std::string* error) override;
@@ -92,7 +96,9 @@ private:
 /// index of the call's instruction around it, so an exchange of one call can
 /// never pair with an exchange of another, whichever requests are open.
 /// Serving binds the communicator's operation scope; tests without one pass
-/// none.
+/// none. A call that ends after an incomplete exchange (it threw, or its peer
+/// left mid-exchange) must fail its peer's scope too, so neither rank waits
+/// for an exchange the other will never make.
 class TpCallScope {
 public:
   virtual ~TpCallScope() = default;
@@ -325,7 +331,10 @@ private:
   /// acknowledged. Both throw when the channel failed.
   void SendCacheOp(const TpInstruction& instruction) const;
   void SyncCacheOp(const TpInstruction& instruction) const;
-  void FailBulk(const std::string& reason) const noexcept;
+  /// Fails the pair: records the first reason, stops the sink's channel and
+  /// wakes `AwaitDependencies`. `FailLocked` needs `mutex_` held.
+  void Fail(const std::string& reason) const noexcept;
+  void FailLocked(const std::string& reason) const noexcept;
   /// The request that last changed the state, recorded in its checkpoints.
   [[nodiscard]] std::uint64_t ProducerOf(std::uint32_t state) const;
   /// A restore into `state` completed; false refuses what a rejected request

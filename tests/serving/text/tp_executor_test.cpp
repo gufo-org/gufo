@@ -896,6 +896,38 @@ private:
   std::uint64_t next_{0};
 };
 
+/// Accepts instructions until `refuse` is set, then fails every send, and
+/// records how the runner failed the channel.
+class RefusingSink final : public TpInstructionSink {
+public:
+  void Synchronize(std::uint64_t, TpInstruction,
+                   const std::function<void()>& local) override {
+    local();
+  }
+  bool Send(std::uint64_t, TpInstruction, std::uint64_t* index,
+            std::string* error) override {
+    if (index != nullptr) {
+      *index = next_;
+    }
+    ++next_;
+    if (refuse.load()) {
+      *error = "injected send failure";
+      return false;
+    }
+    return true;
+  }
+  void Fail(const std::string& reason) noexcept override {
+    const std::lock_guard<std::mutex> lock(mutex);
+    failed = reason;
+  }
+  std::atomic<bool> refuse{false};
+  std::mutex mutex;
+  std::string failed;
+
+private:
+  std::uint64_t next_{0};
+};
+
 /// Records which instruction indices had a collective scope bound.
 class RecordingScope final : public TpCallScope {
 public:
@@ -1663,6 +1695,43 @@ int main(int argc, char** argv) {
       unleased = true;
     }
     Require(unleased, "an ended request releases its state");
+  }
+
+  // A failed send fails the pair at once: the sink stops its channel, and a
+  // request waiting for a verdict wakes instead of waiting out its grace.
+  {
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{.cache = true});
+    auto sink = std::make_shared<RefusingSink>();
+    Direct direct(toy, sink);
+    auto runner = direct.runner;
+    auto state = direct.NewState();
+    const std::vector<TextRunnerToken> short_prompt{4, 5, 6};
+    runner->BeginRequest(7);
+    runner->SetPromptContext(*state, std::make_shared<TpRequestContext>(7));
+    (void)runner->Prefill(*state, short_prompt, 0, 3);
+    // Request 9 reuses what the still-open request 7 left.
+    runner->BeginRequest(9);
+    runner->SetPromptContext(*state, std::make_shared<TpRequestContext>(9));
+    auto waiting = std::async(std::launch::async,
+                              [&] { return runner->AwaitDependencies(9); });
+    sink->refuse = true;
+    bool threw = false;
+    try {
+      runner->Advance(*state, 5);
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    Require(threw, "a failed send fails the call");
+    Require(waiting.wait_for(std::chrono::seconds(5)) ==
+                    std::future_status::ready &&
+                !waiting.get(),
+            "a request waiting for a verdict fails with the pair");
+    {
+      const std::lock_guard<std::mutex> lock(sink->mutex);
+      Require(sink->failed.find("injected send failure") != std::string::npos,
+              "the runner stops the sink's channel: " + sink->failed);
+    }
+    Require(!runner->Failure().empty(), "the runner reports the failure");
   }
 
   // A batched multi-token decode is one instruction carrying each member's

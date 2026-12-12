@@ -187,11 +187,23 @@ void TpControlInstructionSink::Synchronize(std::uint64_t sequence,
   if (!broker_->RegisterInstruction(sequence, instruction.index, &error)) {
     throw std::runtime_error(error);
   }
-  if (!channel_->SendCommand({.sequence = sequence,
-                              .kind = TpControlCommandKind::kInstruction,
-                              .instruction = instruction},
-                             &error)) {
-    broker_->FailAll("TP cache instruction send failed: " + error);
+  bool sent = false;
+  try {
+    sent = channel_->SendCommand({.sequence = sequence,
+                                  .kind = TpControlCommandKind::kInstruction,
+                                  .instruction = std::move(instruction)},
+                                 &error);
+  } catch (...) {
+    // Never sent: withdraw its acknowledgement, which would otherwise wait
+    // for ever and take the next instruction's.
+    std::string cancel_error;
+    if (!broker_->CancelUnsentInstruction(&cancel_error)) {
+      Fail("TP cache instruction withdrawal failed: " + cancel_error);
+    }
+    throw;
+  }
+  if (!sent) {
+    Fail("TP cache instruction send failed: " + error);
     throw std::runtime_error(error);
   }
   ++next_index_;
@@ -208,6 +220,14 @@ void TpControlInstructionSink::Synchronize(std::uint64_t sequence,
     std::rethrow_exception(local_failure);
   if (!ok)
     throw std::runtime_error("TP cache worker failed: " + error);
+}
+
+void TpControlInstructionSink::Fail(const std::string& reason) noexcept {
+  try {
+    broker_->FailAll(reason);
+  } catch (...) {
+  }
+  channel_->Interrupt();
 }
 
 bool TpControlInstructionSink::Send(std::uint64_t sequence,
@@ -299,10 +319,7 @@ public:
     try {
       std::string error;
       if (!owner_.scope_->End(index_, &error)) {
-        const std::lock_guard<std::mutex> lock(owner_.mutex_);
-        if (owner_.failure_.empty()) {
-          owner_.failure_ = "TP collective scope release failed: " + error;
-        }
+        owner_.Fail("TP collective scope release failed: " + error);
       }
     } catch (...) {
     }
@@ -310,12 +327,7 @@ public:
 
 private:
   [[noreturn]] void Fail(const std::string& message) const {
-    {
-      const std::lock_guard<std::mutex> lock(owner_.mutex_);
-      if (owner_.failure_.empty()) {
-        owner_.failure_ = message;
-      }
-    }
+    owner_.Fail(message);
     throw std::runtime_error(message);
   }
 
@@ -331,7 +343,7 @@ void TpMirroredRunner::SendCacheOp(const TpInstruction& instruction) const {
   }
   std::string error;
   if (!sink_->Send(0, instruction, nullptr, &error)) {
-    failure_ = error.empty() ? "send failed" : error;
+    FailLocked(error.empty() ? "send failed" : error);
     throw std::runtime_error("TP instruction send failed: " + failure_);
   }
 }
@@ -346,14 +358,25 @@ void TpMirroredRunner::SyncCacheOp(const TpInstruction& instruction) const {
   sink_->Synchronize(0, instruction, [] {});
 }
 
-void TpMirroredRunner::FailBulk(const std::string& reason) const noexcept {
+void TpMirroredRunner::Fail(const std::string& reason) const noexcept {
   try {
     const std::lock_guard<std::mutex> lock(mutex_);
+    FailLocked(reason);
+  } catch (...) {
+  }
+}
+
+void TpMirroredRunner::FailLocked(const std::string& reason) const noexcept {
+  try {
     if (failure_.empty()) {
       failure_ = reason;
     }
   } catch (...) {
   }
+  // Rank 1 can no longer be trusted: stop the channel, so waiters for its
+  // responses fail now, and wake requests waiting for verdicts.
+  sink_->Fail(reason);
+  settled_.notify_all();
 }
 
 std::uint64_t TpMirroredRunner::ProducerOf(std::uint32_t state) const {
@@ -460,7 +483,7 @@ private:
     if (socket_->ReceiveHeader(&header, &error)) {
       error = "unexpected frame";
     }
-    owner_->FailBulk("TP bulk connection lost: " + error);
+    owner_->Fail("TP bulk connection lost: " + error);
   }
 
   const TpMirroredRunner* owner_;
@@ -1007,7 +1030,7 @@ bool TpMirroredRunner::EndRequest(std::uint64_t sequence, std::string* error) {
                           .digest = request.digest.value()};
   std::string send_error;
   if (!sink_->Send(sequence, end, nullptr, &send_error)) {
-    failure_ = send_error.empty() ? "send failed" : send_error;
+    FailLocked(send_error.empty() ? "send failed" : send_error);
     SetError(error, "TP request end send failed: " + failure_);
     return false;
   }
@@ -1126,7 +1149,7 @@ TpMirroredRunner::Sent TpMirroredRunner::Send(
   producers_[state] = sent.sequence;
   std::string error;
   if (!sink_->Send(sent.sequence, instruction, &sent.index, &error)) {
-    failure_ = error.empty() ? "send failed" : error;
+    FailLocked(error.empty() ? "send failed" : error);
     throw std::runtime_error("TP instruction send failed: " + failure_);
   }
   return sent;
@@ -1156,7 +1179,7 @@ TpMirroredRunner::Sent TpMirroredRunner::SendBatch(
   Sent sent;
   std::string error;
   if (!sink_->Send(0, instruction, &sent.index, &error)) {
-    failure_ = error.empty() ? "send failed" : error;
+    FailLocked(error.empty() ? "send failed" : error);
     throw std::runtime_error("TP instruction send failed: " + failure_);
   }
   return sent;
@@ -1184,14 +1207,11 @@ void TpMirroredRunner::SendInvalidate(std::uint32_t state) const noexcept {
     producers_.erase(state);
     std::string error;
     if (!sink_->Send(sequence, instruction, nullptr, &error)) {
-      failure_ = error.empty() ? "reset send failed" : error;
+      FailLocked(error.empty() ? "reset send failed" : error);
     }
   } catch (...) {
     if (lock.owns_lock()) {
-      try {
-        failure_ = "reset send failed";
-      } catch (...) {
-      }
+      FailLocked("reset send failed");
     }
   }
 }
@@ -1346,7 +1366,7 @@ void TpMirroredRunner::SetPromptContext(
     }
     std::string error;
     if (!sink_->Send(sequence, instruction, nullptr, &error)) {
-      failure_ = error.empty() ? "send failed" : error;
+      FailLocked(error.empty() ? "send failed" : error);
       throw std::runtime_error("TP instruction send failed: " + failure_);
     }
   }
