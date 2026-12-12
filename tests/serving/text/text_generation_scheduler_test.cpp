@@ -219,6 +219,8 @@ struct FakeControl {
   std::vector<Event> events;
   std::vector<std::vector<TextRunnerToken>> advance_batches;
   std::optional<TextRunnerToken> block_advance_label;
+  // The labelled request's advance that blocks, counted from its first.
+  std::size_t block_advance_at{0};
   std::optional<TextRunnerToken> block_prefill_label;
   std::optional<TextRunnerToken> throw_advance_label;
   std::optional<TextRunnerToken> throw_held_text_label;
@@ -729,7 +731,8 @@ public:
     {
       std::unique_lock<std::mutex> lock(control_->mutex);
       if (control_->block_advance_label == fake.label &&
-          fake.decode_count == 0 && !control_->advance_gate_entered) {
+          fake.decode_count == control_->block_advance_at &&
+          !control_->advance_gate_entered) {
         control_->advance_gate_entered = true;
         control_->advance_gate_label = fake.label;
         control_->condition.notify_all();
@@ -1846,6 +1849,49 @@ void TestSessionMetrics() {
   Expect(scheduler->SessionStates()[0].decode_ms == 0.0 &&
              scheduler->SessionStates()[1].prefill_ms == 0.0,
          "idle sessions report no request time");
+}
+
+void TestSessionSecondsLiveAndOnFailure() {
+  namespace metrics = gufo::server::testing;
+  {
+    auto control = std::make_shared<FakeControl>();
+    control->block_advance_label = 1;
+    control->block_advance_at = 2;
+    auto scheduler = MakeScheduler(control, 1);
+    const auto before = SlotSamples(0);
+    auto request = scheduler->Submit({1, 10}, 6, 0.0F);
+    control->WaitForAdvance(1);
+    const auto live = SlotSamples(0);
+    const auto state = scheduler->SessionStates()[0];
+    Expect(state.decode_ms > 0.0 &&
+               NearlyEqual(live.decode_seconds - before.decode_seconds,
+                           state.decode_ms / 1e3),
+           "a running session's decode seconds advance after each step");
+    control->ReleaseAdvance();
+    (void)request.Wait();
+  }
+  {
+    auto control = std::make_shared<FakeControl>();
+    control->throw_advance_label = 2;
+    auto scheduler = MakeScheduler(control, 1);
+    const auto before = SlotSamples(0);
+    const auto generated_before = metrics::TotalGenTokens();
+    const auto decode_before = metrics::TotalGenSeconds();
+    bool failed = false;
+    try {
+      (void)scheduler->Submit({2, 20}, 4, 0.0F).Wait();
+    } catch (const std::runtime_error&) {
+      failed = true;
+    }
+    const auto after = SlotSamples(0);
+    Expect(failed && after.decode_seconds > before.decode_seconds &&
+               after.generated_tokens - before.generated_tokens ==
+                   static_cast<double>(metrics::TotalGenTokens() -
+                                       generated_before) &&
+               metrics::TotalGenSeconds() == decode_before,
+           "a failed request keeps its session seconds and tokens, while "
+           "the aggregate seconds omit it");
+  }
 }
 
 void TestRequestLatencyMetrics() {
@@ -6008,6 +6054,7 @@ int main() {
   TestMultiTokenRunnerCanSwitchToBatchedExecution();
   TestModelOwnedBatchMetrics();
   TestSessionMetrics();
+  TestSessionSecondsLiveAndOnFailure();
   TestRequestLatencyMetrics();
   TestRequestDistributionMetrics();
   TestBatchFailureIsolation();
