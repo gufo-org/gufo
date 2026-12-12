@@ -5,6 +5,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <set>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -176,6 +177,45 @@ inline std::shared_ptr<const sampling::TokenConstraint> RebuildConstraint(
     throw std::invalid_argument("the source describes no constraint");
   return config.constraint;
 }
+
+/// Which of rank 0's disk files rank 1 was told about. The caller serializes
+/// calls (DiskMirror's mutex), so a notice's decision and its send keep one
+/// order.
+class TpDiskAnnouncements {
+public:
+  using File = cache::TpDiskFile;
+  /// A publication starts or ends reading its files. While any reads, a
+  /// removal of a file not yet announced leaves a tombstone.
+  void BeginPublish() noexcept { ++publishing_; }
+  void EndPublish() noexcept {
+    if (--publishing_ == 0) {
+      tombstones_.clear();
+    }
+  }
+  [[nodiscard]] bool Announced(const File& file) const {
+    return announced_.contains(file);
+  }
+  /// Whether to announce `file`: false once announced, or removed meanwhile.
+  [[nodiscard]] bool Announce(const File& file) {
+    return !tombstones_.contains(file) && announced_.insert(file).second;
+  }
+  /// Whether rank 1 must hear of the removal: only of an announced file.
+  [[nodiscard]] bool Remove(const File& file) {
+    if (announced_.erase(file) != 0) {
+      return true;
+    }
+    if (publishing_ != 0) {
+      tombstones_.insert(file);
+    }
+    return false;
+  }
+
+private:
+  std::set<File> announced_;
+  /// Files removed before an in-flight publication announced them.
+  std::set<File> tombstones_;
+  std::size_t publishing_{0};
+};
 
 }  // namespace gufo::server::tp_detail
 

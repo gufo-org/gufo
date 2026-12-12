@@ -491,6 +491,121 @@ private:
   std::thread reader_;
 };
 
+/// Sends rank 0's bulk notices (disk files and releases) from one thread, in
+/// the order they were posted, so the cache paths that post them (the disk
+/// store's removal observer, under its locks, and payload destructors) never
+/// wait on the connection. A full queue or a failed send fails the pair.
+class TpMirroredRunner::BulkSender {
+public:
+  static constexpr std::size_t kMaxQueued = std::size_t{1} << 16;
+
+  BulkSender(std::shared_ptr<TpBulkSocket> socket,
+             std::function<void(const std::string&)> fail)
+      : socket_(std::move(socket)), fail_(std::move(fail)) {
+    thread_ = std::thread([this] { Run(); });
+  }
+  ~BulkSender() { Stop(); }
+  BulkSender(const BulkSender&) = delete;
+  BulkSender& operator=(const BulkSender&) = delete;
+
+  void Post(const TpBulkHeader& header,
+            std::span<const std::byte> payload) noexcept {
+    std::function<void(const std::string&)> fail;
+    try {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_ || failed_) {
+        return;
+      }
+      if (queue_.size() >= kMaxQueued) {
+        failed_ = true;
+        queue_.clear();
+        fail = fail_;
+      } else {
+        queue_.push_back({header, {payload.begin(), payload.end()}});
+      }
+    } catch (...) {
+      Failed("TP bulk notice could not be queued");
+      return;
+    }
+    if (fail) {
+      fail("TP bulk notices backed up past " + std::to_string(kMaxQueued));
+    } else {
+      ready_.notify_one();
+    }
+  }
+
+  /// Sends what is queued, then stops; later posts are dropped.
+  void Stop() noexcept {
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_ && !thread_.joinable()) {
+        return;
+      }
+      stopping_ = true;
+    }
+    ready_.notify_all();
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    const std::lock_guard<std::mutex> lock(mutex_);
+    fail_ = nullptr;
+  }
+
+private:
+  struct Notice {
+    TpBulkHeader header;
+    std::vector<std::byte> payload;
+  };
+  void Run() noexcept {
+    for (;;) {
+      Notice notice;
+      {
+        std::unique_lock<std::mutex> lock(mutex_);
+        ready_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
+        if (queue_.empty()) {
+          return;  // stopping, and everything was sent
+        }
+        notice = std::move(queue_.front());
+        queue_.pop_front();
+      }
+      std::string error;
+      bool sent = false;
+      try {
+        sent = socket_->Send(notice.header, notice.payload, &error);
+      } catch (const std::exception& exception) {
+        error = exception.what();
+      } catch (...) {
+      }
+      if (!sent) {
+        Failed("TP bulk notice send failed: " + error);
+        return;
+      }
+    }
+  }
+  void Failed(const std::string& reason) noexcept {
+    std::function<void(const std::string&)> fail;
+    try {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      failed_ = true;
+      queue_.clear();
+      fail = fail_;
+    } catch (...) {
+    }
+    if (fail) {
+      fail(reason);
+    }
+  }
+
+  std::shared_ptr<TpBulkSocket> socket_;
+  std::mutex mutex_;
+  std::condition_variable ready_;
+  std::deque<Notice> queue_;
+  std::function<void(const std::string&)> fail_;
+  bool stopping_{false};
+  bool failed_{false};
+  std::thread thread_;
+};
+
 /// One execution slot of the pair: rank 0's own, and the id of the slot at the
 /// same index on rank 1.
 class TpMirroredRunner::PairSlot final : public cache::Slot {
@@ -976,10 +1091,18 @@ TpMirroredRunner::TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
   multi_token_decode_ = capabilities.multi_token_decode;
   nonce_ = RandomNonzero();
   peer_components_ = bulk_->ReceiveHello();
+  sender_ = std::make_shared<BulkSender>(
+      bulk_->Socket(), [this](const std::string& reason) { Fail(reason); });
   bulk_->Start();
 }
 
-TpMirroredRunner::~TpMirroredRunner() = default;
+TpMirroredRunner::~TpMirroredRunner() {
+  // What the cache released so far still reaches rank 1; payloads that
+  // outlive this runner release nothing more.
+  if (sender_ != nullptr) {
+    sender_->Stop();
+  }
+}
 
 void TpMirroredRunner::BeginRequest(std::uint64_t sequence,
                                     bool constraint_mirrored) {
@@ -1399,8 +1522,8 @@ std::string TpMirroredRunner::Decode(
 /// halves: once published, with the keys they name, and once unlinked.
 class TpMirroredRunner::DiskMirror {
 public:
-  explicit DiskMirror(std::shared_ptr<TpBulkSocket> socket)
-      : socket_(std::move(socket)) {}
+  explicit DiskMirror(std::shared_ptr<BulkSender> sender)
+      : sender_(std::move(sender)) {}
 
   void Opened(cache::DiskStore& store) {
     std::vector<std::byte> list;
@@ -1408,7 +1531,7 @@ public:
     for (const auto& entry : store.Entries()) {
       ForEachPeerFile(entry.Manifest(), [&](bool private_file,
                                             const cache::DiskPayload& payload) {
-        if (announced_.insert({private_file, payload.file}).second) {
+        if (announced_.Announce({private_file, payload.file})) {
           const auto* id =
               reinterpret_cast<const std::byte*>(payload.file.data());
           list.insert(list.end(), id, id + payload.file.size());
@@ -1421,6 +1544,19 @@ public:
   }
 
   void Published(cache::DiskStore& store, cache::CheckpointId id) {
+    // While a publication reads its files, a removal of one it has not
+    // announced yet leaves a tombstone, so it never announces a dead file.
+    struct Publishing {
+      DiskMirror& mirror;
+      explicit Publishing(DiskMirror& owner) : mirror(owner) {
+        const std::lock_guard<std::mutex> lock(mirror.mutex_);
+        mirror.announced_.BeginPublish();
+      }
+      ~Publishing() {
+        const std::lock_guard<std::mutex> lock(mirror.mutex_);
+        mirror.announced_.EndPublish();
+      }
+    } publishing(*this);
     const auto snapshot = store.Open(id);
     if (!snapshot) {
       return;
@@ -1432,7 +1568,7 @@ public:
           const cache::TpDiskFile file{private_file, payload.file};
           {
             const std::lock_guard<std::mutex> lock(mutex_);
-            if (announced_.contains(file)) {
+            if (announced_.Announced(file)) {
               return;  // an earlier checkpoint's chunk, already announced
             }
           }
@@ -1453,7 +1589,7 @@ public:
             std::memcpy(message.data() + file.second.size(), keys.data(),
                         keys.size() * sizeof(std::uint64_t));
             const std::lock_guard<std::mutex> lock(mutex_);
-            if (announced_.insert(file).second) {
+            if (announced_.Announce(file)) {
               Send({.kind = TpBulkKind::kPublished,
                     .is_private = private_file ? 1U : 0U,
                     .bytes = message.size()},
@@ -1468,11 +1604,12 @@ public:
         });
   }
 
-  /// Runs under the disk store's locks: no store calls, one small send.
+  /// Runs under the disk store's locks: no store calls, and the notice is
+  /// only queued.
   void Removed(bool private_file, const cache::DiskFileId& id) noexcept {
     try {
       const std::lock_guard<std::mutex> lock(mutex_);
-      if (announced_.erase({private_file, id}) != 0) {
+      if (announced_.Remove({private_file, id})) {
         Send({.kind = TpBulkKind::kRemoved,
               .is_private = private_file ? 1U : 0U,
               .bytes = id.size()},
@@ -1500,15 +1637,14 @@ private:
       }
     }
   }
+  /// Queued under `mutex_`, so notices keep the order of their decisions.
   void Send(const TpBulkHeader& header, std::span<const std::byte> payload) {
-    std::string ignored;
-    // A lost connection fails the pair anyway: nothing to mirror then.
-    (void)socket_->Send(header, payload, &ignored);
+    sender_->Post(header, payload);
   }
 
-  std::shared_ptr<TpBulkSocket> socket_;
+  std::shared_ptr<BulkSender> sender_;
   std::mutex mutex_;
-  std::set<cache::TpDiskFile> announced_;
+  tp_detail::TpDiskAnnouncements announced_;
 };
 
 std::unique_ptr<ComponentCacheResources>
@@ -1547,53 +1683,47 @@ TpMirroredRunner::WrapComponentCacheResources(
   // (`TpPeerStore::Release`).
   struct PeerRefs {
     PeerRefs(cache::Payload references, std::vector<std::uint64_t> stored,
-             std::shared_ptr<TpBulkSocket> connection)
+             std::shared_ptr<BulkSender> notices)
         : payload(std::move(references)),
           keys(std::move(stored)),
-          socket(std::move(connection)) {}
+          sender(std::move(notices)) {}
     PeerRefs(const PeerRefs&) = delete;
     PeerRefs& operator=(const PeerRefs&) = delete;
     ~PeerRefs() {
       for (const auto key : keys) {
-        try {
-          std::string ignored;
-          // A lost connection fails the pair anyway: nothing to release then.
-          (void)socket->Send({.kind = TpBulkKind::kRelease, .transfer = key},
-                             {}, &ignored);
-        } catch (...) {
-        }
+        sender->Post({.kind = TpBulkKind::kRelease, .transfer = key}, {});
       }
     }
     cache::Payload payload;
     std::vector<std::uint64_t> keys;
-    std::shared_ptr<TpBulkSocket> socket;
+    std::shared_ptr<BulkSender> sender;
   };
   auto allocate = std::move(resources->allocate);
-  resources->allocate =
-      [allocate = std::move(allocate), largest = largest_component,
-       socket = bulk_->Socket()](cache::PayloadRequest request) {
-        if (!PairAdapter::IsPair(request.component)) {
-          return allocate(request);
-        }
-        request.component = largest;
-        auto buffer = allocate(request);
-        const auto refs = buffer.bytes.first(request.bytes);
-        buffer.finish = [finish = std::move(buffer.finish), refs, socket] {
-          auto holder = std::make_shared<PeerRefs>(
-              finish(), PairAdapter::RefKeys(refs), socket);
-          auto charge = holder->payload.CommittedCharge();
-          // The owner's address is the payload's bytes to the cache: keep it,
-          // under the holder's lifetime.
-          const void* data = holder->payload.Owner().get();
-          return cache::Payload::Committed(
-              std::move(charge),
-              std::shared_ptr<const void>(std::move(holder), data));
-        };
-        buffer.borrow = {};
-        return buffer;
-      };
+  resources->allocate = [allocate = std::move(allocate),
+                         largest = largest_component,
+                         sender = sender_](cache::PayloadRequest request) {
+    if (!PairAdapter::IsPair(request.component)) {
+      return allocate(request);
+    }
+    request.component = largest;
+    auto buffer = allocate(request);
+    const auto refs = buffer.bytes.first(request.bytes);
+    buffer.finish = [finish = std::move(buffer.finish), refs, sender] {
+      auto holder = std::make_shared<PeerRefs>(
+          finish(), PairAdapter::RefKeys(refs), sender);
+      auto charge = holder->payload.CommittedCharge();
+      // The owner's address is the payload's bytes to the cache: keep it,
+      // under the holder's lifetime.
+      const void* data = holder->payload.Owner().get();
+      return cache::Payload::Committed(
+          std::move(charge),
+          std::shared_ptr<const void>(std::move(holder), data));
+    };
+    buffer.borrow = {};
+    return buffer;
+  };
   // Rank 1's disk tier mirrors this one (`TpPeerStore`).
-  auto mirror = std::make_shared<DiskMirror>(bulk_->Socket());
+  auto mirror = std::make_shared<DiskMirror>(sender_);
   resources->disk_opened = [mirror](cache::DiskStore& store) {
     mirror->Opened(store);
   };

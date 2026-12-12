@@ -283,6 +283,7 @@ private:
   class State;
   class CallScope;
   class Bulk;
+  class BulkSender;
   class PairSlot;
   class PairAdapter;
   class DiskMirror;
@@ -368,6 +369,8 @@ private:
   std::uint64_t nonce_{0};
   /// Rank 1's cache components, as it reported them.
   std::vector<cache::ComponentDescriptor> peer_components_;
+  /// Rank 0's bulk notices, shared with the payloads that release.
+  std::shared_ptr<BulkSender> sender_;
   /// Last: its reader thread uses everything above.
   std::unique_ptr<Bulk> bulk_;
 };

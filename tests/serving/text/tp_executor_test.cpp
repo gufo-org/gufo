@@ -34,6 +34,7 @@
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/tp_bulk.hpp"
 #include "src/serving/text/tp_control.hpp"
+#include "src/serving/text/tp_executor_detail.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 #include "tests/serving/text/fake_cache_resources.hpp"
 
@@ -1129,6 +1130,26 @@ int main(int argc, char** argv) {
     }
   }
   const std::vector<TextRunnerToken> prompt{5, 9, 13, 17, 21, 3, 8};
+
+  // A disk file removed while its publication still reads it is never
+  // announced to rank 1, which would keep a dead file's halves; an announced
+  // one is removed on rank 1 too.
+  {
+    gufo::server::tp_detail::TpDiskAnnouncements files;
+    const gufo::cache::TpDiskFile racing{false, {1}};
+    const gufo::cache::TpDiskFile kept{true, {2}};
+    files.BeginPublish();
+    Require(files.Announce(kept), "a new file is announced");
+    Require(!files.Remove(racing),
+            "a file not yet announced needs no removal notice");
+    Require(!files.Announce(racing),
+            "a file removed during its publication is not announced");
+    files.EndPublish();
+    Require(files.Remove(kept) && !files.Announced(kept),
+            "an announced file's removal reaches rank 1");
+    Require(!files.Remove(racing) && files.Announce(racing),
+            "tombstones last only while a publication reads");
+  }
 
   // TP2 keeps up with one host: the wrapper reports every capability of the
   // runner it wraps, apart from the listed gaps.
