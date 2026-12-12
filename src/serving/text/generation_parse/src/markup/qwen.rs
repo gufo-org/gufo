@@ -116,9 +116,14 @@ pub fn parse_calls(
         }
         let quoted = tracking && call_quotes.quoted_at(cursor);
         let unclosed = tracking && call_quotes.unclosed_at(cursor);
-        if quoted || (partial && unclosed) {
+        if quoted {
             cursor += open.len();
             continue;
+        }
+        if partial && unclosed {
+            // The final grammar check may accept this marker as a call.
+            // Publishing a later call now could give it the wrong index.
+            return Ok(());
         }
         let marker_begin = cursor;
         let scan = host.qwen_scan(&text[marker_begin..])?;

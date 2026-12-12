@@ -118,5 +118,10 @@
   "stream": [["reasoning","r"],["content","body",[[21,4]]],["final_reasoning","r"],["final_content","body"],["final_end","show"]],
   "buffered": [["reasoning","r"],["content","body",[[21,4]]],["final_reasoning","r"],["final_content","body"],["final_end","show"]],
   "parse": [["final_reasoning","r"],["final_content","body"],["final_end","show"]],
+  "split_dependence": {}},
+ {"name": "unclosed quote before two declared calls",
+  "stream": [["content","See `here",[[0,9]]],["content"," ",[[9,1]]],["tool",0,"f","{\"a\":1}","begin","complete"],["tool",1,"f","{\"a\":2}","begin","complete"],["final_reasoning",""],["final_content","See `here "],["final_call",0,"f","{\"a\":1}"],["final_call",1,"f","{\"a\":2}"],["final_end","hide"]],
+  "buffered": [["content","See `here",[[0,9]]],["content"," ",[[9,1]]],["tool",0,"f","{\"a\":1}","begin","complete"],["tool",1,"f","{\"a\":2}","begin","complete"],["final_reasoning",""],["final_content","See `here "],["final_call",0,"f","{\"a\":1}"],["final_call",1,"f","{\"a\":2}"],["final_end","hide"]],
+  "parse": [["final_reasoning",""],["final_content","See `here "],["final_call",0,"f","{\"a\":1}"],["final_call",1,"f","{\"a\":2}"],["final_end","hide"]],
   "split_dependence": {}}
 ]}
