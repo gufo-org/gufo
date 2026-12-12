@@ -634,10 +634,9 @@ void TestMp4() {
   // panicked on a run whose data offset points before the file.
   const Bytes fragmented = Fixture("aac-lc-fragmented.mp4");
   const std::string_view kind = "trun";
-  const auto trun = static_cast<std::size_t>(
-      std::search(fragmented.begin(), fragmented.end(), kind.begin(),
-                  kind.end()) -
-      fragmented.begin());
+  const auto found = std::ranges::search(fragmented, kind);
+  const auto trun =
+      static_cast<std::size_t>(found.begin() - fragmented.begin());
   Check(trun + 16 <= fragmented.size(), "fragmented MP4 has a track run");
   ExpectStatus(
       "MP4 run of 2^32 - 1 samples",
