@@ -670,6 +670,16 @@ error event when streaming). Other failures return 500 `transcription_failed`.
 A longer `MaximumAudioSeconds()` doesn't raise the request body limit or the
 CLI's 256 MiB file limit.
 
+The default request body limit, 8 MiB, holds about 4 minutes of 16 kHz mono
+PCM16 WAV; a larger upload gets 413 `payload_too_large` before it is decoded.
+An hour of that WAV is about 115 MB and an hour of 128 kbit/s MP3 about 58 MB,
+so raise the limit with `--max-request-bytes` to serve long recordings, here to
+256 MiB:
+
+```sh
+./result/bin/gufo serve asr --model <model-dir> --max-request-bytes 268435456
+```
+
 `verbose_json`, the streamed `transcript.text.done` event and
 `gufo transcribe --format json` (schema `gufo.transcription.v1`, whatever the
 provider) carry the provider's typed result:
