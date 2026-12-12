@@ -1404,6 +1404,208 @@ dim3 Grid(std::size_t count) {
   return dim3(static_cast<unsigned int>((count + block_size - 1) / block_size));
 }
 
+using WmmaBf16Frag = __attribute__((__vector_size__(16 * sizeof(short)))) short;
+using WmmaF32Acc = __attribute__((__vector_size__(8 * sizeof(float)))) float;
+
+__device__ __forceinline__ WmmaBf16Frag LoadWmmaFragFromReg(uint4 own, int hi) {
+  uint4 peer;
+  peer.x = __builtin_amdgcn_permlanex16(own.x, own.x, 0x76543210u, 0xfedcba98u,
+                                        false, false);
+  peer.y = __builtin_amdgcn_permlanex16(own.y, own.y, 0x76543210u, 0xfedcba98u,
+                                        false, false);
+  peer.z = __builtin_amdgcn_permlanex16(own.z, own.z, 0x76543210u, 0xfedcba98u,
+                                        false, false);
+  peer.w = __builtin_amdgcn_permlanex16(own.w, own.w, 0x76543210u, 0xfedcba98u,
+                                        false, false);
+  union {
+    WmmaBf16Frag f;
+    uint4 u[2];
+  } c;
+  c.u[0] = hi ? peer : own;
+  c.u[1] = hi ? own : peer;
+  return c.f;
+}
+
+__device__ __forceinline__ WmmaBf16Frag LoadWmmaFragLds(const short* p,
+                                                        int hi) {
+  return LoadWmmaFragFromReg(*reinterpret_cast<const uint4*>(p + hi * 8), hi);
+}
+
+/// Batch-invariant BF16 WMMA GEMM: accumulates each `(token, row)` output over
+/// `k = 0, 16, 32, ..., K-16` in FP32 with no split-K, so every row produces
+/// the exact same FP32 sum independent of `M` (`batch`).
+template<int kWf, int kWt, int kTf, int kTt, int kKb, int kDepth>
+__launch_bounds__(kWf * kWt * 32) __global__
+    void Bfloat16PrefillWmmaKernel(const short* __restrict__ w,
+                                   const short* __restrict__ x,
+                                   float* __restrict__ y, int M, int N, int K,
+                                   int grp) {
+  constexpr int kNt = kWf * kWt * 32;
+  constexpr int kBm = kWf * kTf * 16;
+  constexpr int kBn = kWt * kTt * 16;
+  constexpr int kRf = kWf * kTf;
+  constexpr int kCpr = kKb * 2;
+  constexpr int kKst = 16 * kKb;
+  constexpr int kPw = kBm * kCpr / kNt;
+  static_assert((kBm * kCpr) % kNt == 0, "staging must divide evenly");
+  static_assert(kDepth >= 1 && kDepth < kKb, "prefetch depth out of range");
+
+  __shared__ __align__(16) short s_w[2][kKb][kRf][16][16];
+  const int tid = threadIdx.x;
+  const int wave = tid >> 5;
+  const int lane = tid & 31;
+  const int sl = lane & 15;
+  const int hi = lane >> 4;
+  const int wf = wave / kWt;
+  const int wt = wave % kWt;
+  const int n_tok = (M + kBn - 1) / kBn;
+  const int n_feat = N / kBm;
+  const int pid = blockIdx.x;
+  const int gsz0 = grp * n_tok;
+  const int g = pid / gsz0;
+  const int ff = g * grp;
+  const int gsz = min(grp, n_feat - ff);
+  const int loc = pid - g * gsz0;
+  const int f_base = (ff + loc % gsz) * kBm;
+  const int t_base = (loc / gsz) * kBn;
+  const int nst = K / kKst;
+  const int tok_w = t_base + wt * kTt * 16;
+  const bool active = tok_w < M;
+
+  const short* xr[kTt];
+#pragma unroll
+  for (int i = 0; i < kTt; ++i) {
+    const int t = tok_w + i * 16 + sl;
+    xr[i] = x + static_cast<std::size_t>(t < M ? t : M - 1) * K + hi * 8;
+  }
+  const short* wp[kPw];
+#pragma unroll
+  for (int p = 0; p < kPw; ++p) {
+    const int c = p * kNt + tid;
+    wp[p] =
+        w + static_cast<std::size_t>(f_base + c / kCpr) * K + (c % kCpr) * 8;
+  }
+
+  uint4 ra[kKb][kTt];
+  uint4 rw[kPw];
+  const auto issue_a = [&](int st, int ksv, int slot) {
+    const std::size_t ko = static_cast<std::size_t>(st) * kKst +
+                           static_cast<std::size_t>(ksv) * 16;
+#pragma unroll
+    for (int i = 0; i < kTt; ++i) {
+      ra[slot][i] = *reinterpret_cast<const uint4*>(xr[i] + ko);
+    }
+  };
+  const auto load_w = [&](int s) {
+    const std::size_t ko = static_cast<std::size_t>(s) * kKst;
+#pragma unroll
+    for (int p = 0; p < kPw; ++p) {
+      rw[p] = *reinterpret_cast<const uint4*>(wp[p] + ko);
+    }
+  };
+  const auto store_w = [&](int buf) {
+#pragma unroll
+    for (int p = 0; p < kPw; ++p) {
+      const int c = p * kNt + tid;
+      const int r = c / kCpr;
+      const int kk = c % kCpr;
+      *reinterpret_cast<uint4*>(
+          &s_w[buf][kk >> 1][r >> 4][r & 15][(kk & 1) * 8]) = rw[p];
+    }
+  };
+
+  WmmaF32Acc acc[kTt][kTf] = {};
+  load_w(0);
+  store_w(0);
+  __syncthreads();
+  if (active) {
+#pragma unroll
+    for (int d = 0; d < kDepth; ++d) {
+      issue_a(0, d, d);
+    }
+  }
+  for (int s = 0; s < nst; ++s) {
+    load_w(min(s + 1, nst - 1));
+    const short* sb = &s_w[s & 1][0][0][0][0];
+    if (active) {
+#pragma unroll
+      for (int ks = 0; ks < kKb; ++ks) {
+        issue_a(min(s + ((ks + kDepth) >= kKb ? 1 : 0), nst - 1),
+                (ks + kDepth) % kKb, (ks + kDepth) % kKb);
+        WmmaBf16Frag a[kTt];
+#pragma unroll
+        for (int i = 0; i < kTt; ++i) {
+          a[i] = LoadWmmaFragFromReg(ra[ks][i], hi);
+        }
+#pragma unroll
+        for (int j = 0; j < kTf; ++j) {
+          const WmmaBf16Frag bj = LoadWmmaFragLds(
+              sb + ((ks * kRf + wf * kTf + j) * 16 + sl) * 16, hi);
+#pragma unroll
+          for (int i = 0; i < kTt; ++i) {
+            acc[i][j] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[i], bj,
+                                                                    acc[i][j]);
+          }
+        }
+      }
+    }
+    store_w((s & 1) ? 0 : 1);
+    __syncthreads();
+  }
+
+  if (active) {
+    const int feat0 = f_base + wf * kTf * 16;
+#pragma unroll
+    for (int i = 0; i < kTt; ++i) {
+#pragma unroll
+      for (int j = 0; j < kTf; ++j) {
+#pragma unroll
+        for (int l = 0; l < 8; ++l) {
+          const int t = tok_w + i * 16 + 2 * l + hi;
+          if (t < M) {
+            y[static_cast<std::size_t>(t) * N + feat0 + j * 16 + sl] =
+                acc[i][j][l];
+          }
+        }
+      }
+    }
+  }
+}
+
+__global__ void SaveKvPrefixBf16Kernel(
+    const float* __restrict__ key_cache, const float* __restrict__ value_cache,
+    std::uint16_t* __restrict__ snapshot_key,
+    std::uint16_t* __restrict__ snapshot_value, std::size_t capacity,
+    std::size_t tokens, std::size_t head_dim) {
+  const std::size_t pos = blockIdx.x;
+  const std::size_t lh = blockIdx.y;
+  const std::size_t src_base = (lh * capacity + pos) * head_dim;
+  const std::size_t dst_base = (lh * tokens + pos) * head_dim;
+  for (std::size_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
+    snapshot_key[dst_base + d] = static_cast<std::uint16_t>(
+        __float_as_uint(key_cache[src_base + d]) >> 16U);
+    snapshot_value[dst_base + d] = static_cast<std::uint16_t>(
+        __float_as_uint(value_cache[src_base + d]) >> 16U);
+  }
+}
+
+__global__ void RestoreKvPrefixBf16Kernel(
+    const std::uint16_t* __restrict__ snapshot_key,
+    const std::uint16_t* __restrict__ snapshot_value,
+    float* __restrict__ key_cache, float* __restrict__ value_cache,
+    std::size_t capacity, std::size_t snapshot_tokens, std::size_t head_dim) {
+  const std::size_t pos = blockIdx.x;
+  const std::size_t lh = blockIdx.y;
+  const std::size_t src_base = (lh * snapshot_tokens + pos) * head_dim;
+  const std::size_t dst_base = (lh * capacity + pos) * head_dim;
+  for (std::size_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
+    key_cache[dst_base + d] = __uint_as_float(
+        static_cast<std::uint32_t>(snapshot_key[src_base + d]) << 16U);
+    value_cache[dst_base + d] = __uint_as_float(
+        static_cast<std::uint32_t>(snapshot_value[src_base + d]) << 16U);
+  }
+}
+
 }  // namespace
 
 void LaunchBfloat16Attention(const float* query, const float* key,
@@ -1915,6 +2117,49 @@ bool LaunchPrecomputeProjectedEmbeddings(
   return true;
 }
 
+bool LaunchBfloat16PrefillGemm(const void* weights_bfloat16,
+                               const void* inputs_bfloat16, float* output,
+                               std::size_t batch, std::size_t rows,
+                               std::size_t columns, hipStream_t stream) {
+  if (weights_bfloat16 == nullptr || inputs_bfloat16 == nullptr ||
+      output == nullptr || batch == 0 || rows == 0 || columns == 0 ||
+      rows % 64 != 0 || columns % 64 != 0 ||
+      reinterpret_cast<std::uintptr_t>(weights_bfloat16) % 16 != 0 ||
+      reinterpret_cast<std::uintptr_t>(inputs_bfloat16) % 16 != 0) {
+    return false;
+  }
+  const int m = static_cast<int>(batch);
+  const int n = static_cast<int>(rows);
+  const int k = static_cast<int>(columns);
+  int grp = (8 << 20) / (128 * k);
+  if (grp < 8) {
+    grp = 8;
+  } else if (grp > 48) {
+    grp = 48;
+  }
+  const auto launch = [&]<int kWf, int kWt, int kTf, int kTt>() {
+    constexpr int kBm = kWf * kTf * 16;
+    constexpr int kBn = kWt * kTt * 16;
+    const int blocks = ((m + kBn - 1) / kBn) * (n / kBm);
+    Bfloat16PrefillWmmaKernel<kWf, kWt, kTf, kTt, 4, 2>
+        <<<blocks, kWf * kWt * 32, 0, stream>>>(
+            static_cast<const short*>(weights_bfloat16),
+            static_cast<const short*>(inputs_bfloat16), output, m, n, k, grp);
+  };
+  if (m <= 16) {
+    launch.template operator()<2, 1, 2, 1>();
+  } else if (m <= 48) {
+    launch.template operator()<2, 1, 2, 2>();
+  } else if (m <= 128 && n % 128 == 0) {
+    launch.template operator()<2, 2, 4, 4>();
+  } else if (n % 128 == 0) {
+    launch.template operator()<2, 4, 4, 4>();
+  } else {
+    launch.template operator()<2, 2, 2, 2>();
+  }
+  return true;
+}
+
 void LaunchProjectedPredictorLookupIndirect(const void* table_bfloat16,
                                             const std::uint32_t* device_code,
                                             std::uint32_t vocab_size,
@@ -2095,6 +2340,42 @@ bool LaunchBfloat16GemvSwiGlu(const void* gate_weights_bfloat16,
     default:
       return false;
   }
+}
+
+void LaunchSaveKvPrefixBf16(const float* key_cache, const float* value_cache,
+                            std::uint16_t* snapshot_key,
+                            std::uint16_t* snapshot_value,
+                            std::size_t total_heads, std::size_t capacity,
+                            std::size_t tokens, std::size_t head_dim,
+                            hipStream_t stream) {
+  if (total_heads == 0 || tokens == 0 || head_dim == 0 || tokens > capacity) {
+    return;
+  }
+  const unsigned int threads = head_dim <= 128 ? 128U : 256U;
+  SaveKvPrefixBf16Kernel<<<dim3(static_cast<unsigned int>(tokens),
+                                static_cast<unsigned int>(total_heads)),
+                           threads, 0, stream>>>(key_cache, value_cache,
+                                                 snapshot_key, snapshot_value,
+                                                 capacity, tokens, head_dim);
+}
+
+void LaunchRestoreKvPrefixBf16(const std::uint16_t* snapshot_key,
+                               const std::uint16_t* snapshot_value,
+                               float* key_cache, float* value_cache,
+                               std::size_t total_heads, std::size_t capacity,
+                               std::size_t snapshot_tokens,
+                               std::size_t copy_tokens, std::size_t head_dim,
+                               hipStream_t stream) {
+  if (total_heads == 0 || copy_tokens == 0 || head_dim == 0 ||
+      copy_tokens > snapshot_tokens || copy_tokens > capacity) {
+    return;
+  }
+  const unsigned int threads = head_dim <= 128 ? 128U : 256U;
+  RestoreKvPrefixBf16Kernel<<<dim3(static_cast<unsigned int>(copy_tokens),
+                                   static_cast<unsigned int>(total_heads)),
+                              threads, 0, stream>>>(
+      snapshot_key, snapshot_value, key_cache, value_cache, capacity,
+      snapshot_tokens, head_dim);
 }
 
 }  // namespace gufo::models::qwen3_tts::hip

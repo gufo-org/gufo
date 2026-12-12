@@ -502,6 +502,108 @@ void CheckBfloat16Operators() {
           "launch GPU predictor sampler on NaN");
     Check(d_nf.Read().front() != 0U, "NaN logit must set nonfinite flag");
   }
+
+  // Batch-invariant WMMA prefill GEMM: every shared token row must match
+  // bit-for-bit across all tile dispatch regimes (M = 1..16, 17..48, 49..128,
+  // >128) and agree with an independent FP64 dot product.
+  {
+    constexpr std::size_t rows = 128, cols = 128, max_batch = 135;
+    std::vector<std::uint16_t> w_bf16(rows * cols);
+    std::vector<std::uint16_t> x_bf16(max_batch * cols);
+    for (std::size_t r = 0; r < rows; ++r) {
+      for (std::size_t c = 0; c < cols; ++c) {
+        w_bf16[r * cols + c] = Bf16Bits(
+            static_cast<float>(static_cast<int>((r * 7 + c * 3) % 19) - 9) /
+            16.0F);
+      }
+    }
+    for (std::size_t b = 0; b < max_batch; ++b) {
+      for (std::size_t c = 0; c < cols; ++c) {
+        x_bf16[b * cols + c] = Bf16Bits(
+            static_cast<float>(static_cast<int>((b * 5 + c * 11) % 17) - 8) /
+            16.0F);
+      }
+    }
+    DeviceArray<std::uint16_t> d_w(w_bf16), d_x(x_bf16);
+    DeviceArray<float> d_full{std::vector<float>(max_batch * rows, 0.0F)};
+    Check(qwen3_tts_hip::LaunchBfloat16PrefillGemm(
+              d_w.data, d_x.data, d_full.data, max_batch, rows, cols, nullptr),
+          "launch full WMMA prefill GEMM");
+    const auto full_out = d_full.Read();
+    for (std::size_t b = 0; b < 4; ++b) {
+      for (std::size_t r = 0; r < rows; ++r) {
+        double ref = 0.0;
+        for (std::size_t c = 0; c < cols; ++c) {
+          const float wf = std::bit_cast<float>(
+              static_cast<std::uint32_t>(w_bf16[r * cols + c]) << 16U);
+          const float xf = std::bit_cast<float>(
+              static_cast<std::uint32_t>(x_bf16[b * cols + c]) << 16U);
+          ref += static_cast<double>(wf) * static_cast<double>(xf);
+        }
+        Check(
+            std::abs(static_cast<double>(full_out[b * rows + r]) - ref) < 1e-5,
+            "WMMA prefill GEMM FP64 reference agreement");
+      }
+    }
+    for (const std::size_t sub : {1UL, 5UL, 16UL, 17UL, 48UL, 49UL, 128UL}) {
+      DeviceArray<float> d_sub{std::vector<float>(sub * rows, 0.0F)};
+      Check(qwen3_tts_hip::LaunchBfloat16PrefillGemm(
+                d_w.data, d_x.data, d_sub.data, sub, rows, cols, nullptr),
+            "launch sub-batch WMMA prefill GEMM");
+      const auto sub_out = d_sub.Read();
+      Check(std::equal(sub_out.begin(), sub_out.end(), full_out.begin()),
+            "WMMA prefill GEMM must be bit-identical across batch sizes");
+    }
+  }
+
+  // Lossless BF16 KV prefix snapshot save/restore round-trip.
+  {
+    constexpr std::size_t total_heads = 4, cap = 32, snap_tokens = 11,
+                          copy_tokens = 7, hd = 128;
+    std::vector<float> src_k(total_heads * cap * hd, 0.0F);
+    std::vector<float> src_v(total_heads * cap * hd, 0.0F);
+    for (std::size_t lh = 0; lh < total_heads; ++lh) {
+      for (std::size_t p = 0; p < snap_tokens; ++p) {
+        for (std::size_t d = 0; d < hd; ++d) {
+          const std::size_t idx = (lh * cap + p) * hd + d;
+          src_k[idx] = Bf16(
+              static_cast<float>(static_cast<int>((lh + p * 3 + d) % 29) - 14) /
+              8.0F);
+          src_v[idx] =
+              Bf16(static_cast<float>(
+                       static_cast<int>((lh * 5 + p + d * 2) % 31) - 15) /
+                   8.0F);
+        }
+      }
+    }
+    DeviceArray<float> d_sk(src_k), d_sv(src_v);
+    DeviceArray<std::uint16_t> d_pack_k{
+        std::vector<std::uint16_t>(total_heads * snap_tokens * hd, 0)};
+    DeviceArray<std::uint16_t> d_pack_v{
+        std::vector<std::uint16_t>(total_heads * snap_tokens * hd, 0)};
+    qwen3_tts_hip::LaunchSaveKvPrefixBf16(d_sk.data, d_sv.data, d_pack_k.data,
+                                          d_pack_v.data, total_heads, cap,
+                                          snap_tokens, hd, nullptr);
+    DeviceArray<float> d_dk{std::vector<float>(src_k.size(), -99.0F)};
+    DeviceArray<float> d_dv{std::vector<float>(src_v.size(), -99.0F)};
+    qwen3_tts_hip::LaunchRestoreKvPrefixBf16(
+        d_pack_k.data, d_pack_v.data, d_dk.data, d_dv.data, total_heads, cap,
+        snap_tokens, copy_tokens, hd, nullptr);
+    const auto out_k = d_dk.Read();
+    const auto out_v = d_dv.Read();
+    for (std::size_t lh = 0; lh < total_heads; ++lh) {
+      for (std::size_t p = 0; p < copy_tokens; ++p) {
+        for (std::size_t d = 0; d < hd; ++d) {
+          const std::size_t idx = (lh * cap + p) * hd + d;
+          Check(std::bit_cast<std::uint32_t>(out_k[idx]) ==
+                        std::bit_cast<std::uint32_t>(src_k[idx]) &&
+                    std::bit_cast<std::uint32_t>(out_v[idx]) ==
+                        std::bit_cast<std::uint32_t>(src_v[idx]),
+                "BF16 KV snapshot round-trip must be bit-identical");
+        }
+      }
+    }
+  }
   std::cout << "PASS independent BF16 operator boundaries\n";
 }
 
@@ -728,7 +830,8 @@ void CheckPredictorHistory(qwen3_tts_hip::TalkerHipRuntime& runtime,
             << hidden.shape[0] * 15 << '\n';
 }
 
-void CheckFastPredictorAndOracle(const std::filesystem::path& model_root) {
+void CheckFastPredictorOracleAndPrefixCache(
+    const std::filesystem::path& model_root) {
   std::string error;
   auto runtime =
       qwen3_tts_hip::TalkerHipRuntime::Create(model_root.string(), 512, &error);
@@ -804,6 +907,52 @@ void CheckFastPredictorAndOracle(const std::filesystem::path& model_root) {
               << " frames=" << second_run.frames << " total_ms=" << ms
               << " ms_per_frame=" << (ms / second_run.frames) << '\n';
   }
+
+  // Multi-prefix KV snapshot exactness: compare cold generation of target2
+  // against prefix-snapshot-restored generation after switching instructions.
+  std::vector<std::uint32_t> inst_a, inst_b, text_1, text_2, text_b;
+  Check(tokenizer.EncodeInstructionPrompt(
+            "Speak warmly with clear diction and steady conversational pace.",
+            &inst_a, &error) &&
+            tokenizer.EncodeInstructionPrompt(
+                "Speak softly with calm empathy and gentle reassurance.",
+                &inst_b, &error) &&
+            tokenizer.EncodeAssistantPrompt("First warm sentence here.",
+                                            &text_1, &error) &&
+            tokenizer.EncodeAssistantPrompt(
+                "Second warm sentence testing prefix cache restore parity.",
+                &text_2, &error) &&
+            tokenizer.EncodeAssistantPrompt("Different empathetic turn.",
+                                            &text_b, &error),
+        "encode prefix-cache test prompts: " + error);
+  qwen3_tts_hip::CustomVoicePromptOutput p_a1, p_a2, p_b;
+  Check(runtime->BuildCustomVoicePrompt(text_1, inst_a, "vivian", "english",
+                                        &p_a1, &error) &&
+            runtime->BuildCustomVoicePrompt(text_2, inst_a, "vivian", "english",
+                                            &p_a2, &error) &&
+            runtime->BuildCustomVoicePrompt(text_b, inst_b, "vivian", "english",
+                                            &p_b, &error),
+        "build prefix-cache test prompts: " + error);
+  const qwen3_tts::SamplingOptions sampled{
+      .sample = true, .seed = 42, .predictor_sample = true};
+  // Cold reference for p_a2 (preceded by unrelated p_b so prefix_tokens == 0).
+  qwen3_tts_hip::TalkerGenerationOutput unused, cold_a2, restored_a2;
+  Check(runtime->Generate(p_b, 8, sampled, &unused, &error), "warm p_b");
+  Check(runtime->Generate(p_a2, 24, sampled, &cold_a2, &error), "cold p_a2");
+  // Now prime p_a1 (same instruction prefix as p_a2), switch to p_b (evicts
+  // active in-place KV, forcing snapshot restore), then run p_a2.
+  auto runtime2 =
+      qwen3_tts_hip::TalkerHipRuntime::Create(model_root.string(), 512, &error);
+  Check(runtime2 != nullptr, "create second HIP runtime: " + error);
+  Check(runtime2->Generate(p_a1, 8, sampled, &unused, &error), "prime p_a1");
+  Check(runtime2->Generate(p_b, 8, sampled, &unused, &error), "switch to p_b");
+  Check(runtime2->Generate(p_a2, 24, sampled, &restored_a2, &error),
+        "snapshot-restored p_a2");
+  Check(cold_a2.frames == restored_a2.frames &&
+            cold_a2.codes == restored_a2.codes,
+        "KV prefix snapshot restore must match cold prefill bit-for-bit");
+  std::cout << "PASS prefix-cache snapshot bit-exact parity frames="
+            << restored_a2.frames << '\n';
 }
 
 }  // namespace
@@ -820,7 +969,7 @@ int main(int argc, char** argv) {
       artifacts / "internals" / "prefill_inputs_embeds.npy";
   if (std::filesystem::is_regular_file(model_root / "model.safetensors") &&
       !std::filesystem::is_regular_file(embeddings_path)) {
-    CheckFastPredictorAndOracle(model_root);
+    CheckFastPredictorOracleAndPrefixCache(model_root);
     return 0;
   }
   if (!std::filesystem::is_regular_file(model_root / "model.safetensors") ||

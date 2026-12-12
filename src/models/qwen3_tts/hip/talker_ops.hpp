@@ -289,6 +289,38 @@ void LaunchBfloat16AttentionIndirectPos(
     const void* inputs_bfloat16, void* output_bfloat16, std::size_t batch,
     std::size_t rows, std::size_t columns, hipStream_t stream);
 
+/// Batch-invariant BF16 WMMA GEMM (`output[b][row] = sum_k weights[row][k] *
+/// inputs[b][k]`). Accumulates in FP32 over strictly increasing 16-wide K
+/// steps with no split-K, so every output row is bit-identical regardless of
+/// `batch` — required for exact Talker KV prefix reuse across varying suffix
+/// lengths. Returns false without launching if shape/alignment is unsupported.
+[[nodiscard]] bool LaunchBfloat16PrefillGemm(const void* weights_bfloat16,
+                                             const void* inputs_bfloat16,
+                                             float* output, std::size_t batch,
+                                             std::size_t rows,
+                                             std::size_t columns,
+                                             hipStream_t stream);
+
+/// Packs positions `[0, tokens)` of the talker's already BF16-rounded FP32
+/// key/value caches into contiguous `[layers * kv_heads, tokens, head_dim]`
+/// BF16 bit snapshots without precision loss.
+void LaunchSaveKvPrefixBf16(const float* key_cache, const float* value_cache,
+                            std::uint16_t* snapshot_key,
+                            std::uint16_t* snapshot_value,
+                            std::size_t total_heads, std::size_t capacity,
+                            std::size_t tokens, std::size_t head_dim,
+                            hipStream_t stream);
+
+/// Restores `[0, copy_tokens)` from a `[layers * kv_heads, snapshot_tokens,
+/// head_dim]` BF16 bit snapshot back into the talker's FP32 key/value caches.
+void LaunchRestoreKvPrefixBf16(const std::uint16_t* snapshot_key,
+                               const std::uint16_t* snapshot_value,
+                               float* key_cache, float* value_cache,
+                               std::size_t total_heads, std::size_t capacity,
+                               std::size_t snapshot_tokens,
+                               std::size_t copy_tokens, std::size_t head_dim,
+                               hipStream_t stream);
+
 }  // namespace gufo::models::qwen3_tts::hip
 #endif
 
