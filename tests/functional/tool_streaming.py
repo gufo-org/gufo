@@ -169,7 +169,9 @@ def check_tool_streaming(client, model, checks, chat_result):
             assert len(result["arguments"]) == 1, result
             assert json.loads(result["arguments"][0]) == EXPECTED, result
             assert not result["content"].strip(), result
-            assert bool(result["reasoning"].strip()) == thinking, result
+            # Thinking allows reasoning but cannot require it: at low effort a
+            # model may close its reasoning at once and call the tool.
+            assert thinking or not result["reasoning"].strip(), result
             assert len(result["fragments"]) > 3, ("tool arguments were buffered", result)
             assert result["fragments"][0]["ms"] < result["fragments"][-1]["ms"] < result["terminal_ms"], result
 
@@ -225,7 +227,7 @@ def check_tool_streaming(client, model, checks, chat_result):
                 raise AssertionError("no partial argument reached the cancelling client")
         checks[f"tool_streaming_cancel_{thinking}"] = {
             "partial_arguments": received, "reasoning": reasoning}
-        assert bool(reasoning.strip()) == thinking, reasoning
+        assert thinking or not reasoning.strip(), reasoning
         resumed = chat_result(client, body, True)
         checks[f"tool_streaming_after_cancel_{thinking}"] = resumed
         assert resumed["finish"] == "tool_calls" and len(resumed["tools"]) == 1, resumed

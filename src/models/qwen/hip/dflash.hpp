@@ -6,6 +6,8 @@
 #include <cstdint>
 #include <functional>
 #include <gufo/ext/draft_backend.hpp>
+#include <gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp>
+#include <gufo/ext/families/qwen/text/tokenizer.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/prompt_lookup.hpp>
 #include <memory>
@@ -14,8 +16,6 @@
 #include <string_view>
 #include <vector>
 
-#include "src/families/qwen/draft_vocab/draft_vocab.hpp"
-#include "src/families/qwen/text/tokenizer.hpp"
 #include "src/models/qwen/dflash_policy.hpp"
 #include "src/models/qwen/dflash_weights.hpp"
 #include "src/models/qwen/hip/executor.hpp"
@@ -438,6 +438,12 @@ private:
   [[nodiscard]] std::optional<speculative::DraftProposal> TryLookup(
       std::span<const tokenization::TokenId> tokens, std::uint32_t position,
       std::uint32_t limit, bool sampled, std::uint32_t cap);
+  [[nodiscard]] std::optional<speculative::DraftProposal> TryGrammarDraft(
+      std::uint32_t position, std::uint32_t limit, bool sampled,
+      const sampling::SamplerState* sampler, std::size_t minimum);
+  void FitGreedyGrammarDraft(speculative::DraftProposal& proposal,
+                             std::uint32_t limit,
+                             const sampling::SamplerState* sampler);
   [[nodiscard]] std::uint32_t OrdinaryRows() const noexcept {
     return config_.max_draft_tokens + 1;
   }
@@ -460,6 +466,7 @@ private:
   speculative::PromptLookup<tokenization::TokenId> lookup_;
   std::size_t lookup_start_{0};
   bool lookup_proposal_{false};
+  bool grammar_proposal_{false};
   /// The pending copy may verify wider than an ordinary block.
   bool lookup_wide_{false};
   /// Rows (anchor included) the next wide-eligible copy may verify; 0 means

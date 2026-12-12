@@ -1,0 +1,872 @@
+{
+ "license": "MIT",
+ "source": {
+  "repo": "gufo-org/gufo",
+  "commit": "c14cef2d",
+  "note": "Passages are verbatim sections of Gufo's MIT-licensed docs/**/*.md at commit c14cef2 (paths per doc), except docs marked with an 'edit'. Queries are original. Per-document source file and heading-section index are in `documents` below (section_index is the number of the heading-delimited section within the file; null with an `edit` means a whole file or a cut of one). Documents with a non-null `edit` are not verbatim sections. Some passages quote file paths (for example under /home/) that appear in Gufo's public documentation; they are public MIT text, not paths of this project's machines.",
+  "copyright": "Copyright (c) 2026 gufo contributors"
+ },
+ "reference": {
+  "torch": "2.15.0+cpu",
+  "transformers": "5.24.1",
+  "dtype": "float32",
+  "model": "Qwen3-Reranker-0.6B e61197ed BF16 weights run as fp32",
+  "attn": "sdpa",
+  "rerun": {
+   "torch": "2.14.1",
+   "transformers": "5.17.0",
+   "dtype": "float32",
+   "attn": "sdpa",
+   "why": "query, instruction and document tokenized as text",
+   "ids": [
+    "q05-d9",
+    "q09-d6",
+    "q10-d1",
+    "q10-d2",
+    "q10-d6"
+   ]
+  }
+ },
+ "documents": {
+  "q00-d0": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q00-d1": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 27,
+    "edit": null
+   }
+  ],
+  "q00-d2": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 16,
+    "edit": null
+   }
+  ],
+  "q00-d3": [
+   {
+    "file": "docs/cache.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q00-d4": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q00-d5": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q00-d6": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/QUALITY.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q00-d7": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q00-d8": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 28,
+    "edit": null
+   }
+  ],
+  "q00-d9": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q01-d0": [
+   {
+    "file": "docs/internal/models/qwen3-tts/BENCHMARKS.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q01-d1": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/BENCHMARKS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q01-d2": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q01-d3": [
+   {
+    "file": "docs/internal/npu.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q01-d4": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/QUALITY.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q01-d5": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q01-d6": [
+   {
+    "file": "docs/server.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q01-d7": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q01-d8": [
+   {
+    "file": "docs/benchmarks.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q01-d9": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 22,
+    "edit": null
+   }
+  ],
+  "q02-d0": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q02-d1": [
+   {
+    "file": "docs/internal/extension-distribution.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q02-d2": [
+   {
+    "file": "docs/internal/development.md",
+    "section_index": 9,
+    "edit": null
+   }
+  ],
+  "q02-d3": [
+   {
+    "file": "docs/models/minimax-h3.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q02-d4": [
+   {
+    "file": "docs/install.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q02-d5": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q02-d6": [
+   {
+    "file": "docs/install.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q02-d7": [
+   {
+    "file": null,
+    "section_index": null,
+    "edit": "empty document"
+   }
+  ],
+  "q02-d8": [
+   {
+    "file": "docs/install.md",
+    "section_index": 9,
+    "edit": null
+   }
+  ],
+  "q02-d9": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/README.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q03-d0": [
+   {
+    "file": "docs/internal/extension-distribution.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q03-d1": [
+   {
+    "file": "docs/internal/extension-distribution.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q03-d2": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q03-d3": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 25,
+    "edit": null
+   }
+  ],
+  "q03-d4": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q03-d5": [
+   {
+    "file": "docs/internal/extension-distribution.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q03-d6": [
+   {
+    "file": "docs/internal/extension-distribution.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q03-d7": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q03-d8": [
+   {
+    "file": "docs/internal/state-memory.md",
+    "section_index": 11,
+    "edit": null
+   }
+  ],
+  "q03-d9": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q04-d0": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/PROMPT-CHECKPOINTS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q04-d1": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q04-d2": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "q04-d3": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q04-d4": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 10,
+    "edit": null
+   }
+  ],
+  "q04-d5": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q04-d6": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/QUALITY.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "q04-d7": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q04-d8": [
+   {
+    "file": "docs/internal/models/qwen3-tts/QUALITY.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q04-d9": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q05-d0": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 13,
+    "edit": null
+   }
+  ],
+  "q05-d1": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 10,
+    "edit": null
+   }
+  ],
+  "q05-d2": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 14,
+    "edit": null
+   }
+  ],
+  "q05-d3": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "q05-d4": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q05-d5": [
+   {
+    "file": "docs/internal/models/loom/README.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q05-d6": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 16,
+    "edit": null
+   }
+  ],
+  "q05-d7": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/BENCHMARKS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q05-d8": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 15,
+    "edit": null
+   }
+  ],
+  "q05-d9": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/PROMPT-CHECKPOINTS.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q06-d0": [
+   {
+    "file": "docs/internal/releasing.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q06-d1": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q06-d2": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/BENCHMARKS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q06-d3": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 9,
+    "edit": null
+   }
+  ],
+  "q06-d4": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/CONTINUATION-ADAPTER.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q06-d5": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 17,
+    "edit": null
+   }
+  ],
+  "q06-d6": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q06-d7": [
+   {
+    "file": "docs/internal/state-memory.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q06-d8": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q06-d9": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 21,
+    "edit": null
+   }
+  ],
+  "q07-d0": [
+   {
+    "file": "docs/internal/target-ownership.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q07-d1": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 17,
+    "edit": null
+   }
+  ],
+  "q07-d2": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 18,
+    "edit": null
+   }
+  ],
+  "q07-d3": [
+   {
+    "file": "docs/install.md",
+    "section_index": 9,
+    "edit": null
+   }
+  ],
+  "q07-d4": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/QUALITY.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q07-d5": [
+   {
+    "file": "docs/internal/extension-build.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q07-d6": [
+   {
+    "file": "docs/install.md",
+    "section_index": 10,
+    "edit": null
+   }
+  ],
+  "q07-d7": [
+   {
+    "file": "docs/models/minimax-h3.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q07-d8": [
+   {
+    "file": "docs/install.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q07-d9": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 16,
+    "edit": null
+   }
+  ],
+  "q08-d0": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/BENCHMARKS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q08-d1": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/CONTINUATION-ADAPTER.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q08-d2": [
+   {
+    "file": "docs/install.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q08-d3": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q08-d4": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q08-d5": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/README.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q08-d6": [
+   {
+    "file": "docs/cache.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q08-d7": [
+   {
+    "file": "docs/internal/releasing.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q08-d8": [
+   {
+    "file": "docs/internal/models/qwen3-tts/QUALITY.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q08-d9": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 5,
+    "edit": "synthetic NFD (decomposed) non-ASCII note prepended"
+   }
+  ],
+  "q09-d0": [
+   {
+    "file": "docs/internal/performance.md",
+    "section_index": 18,
+    "edit": null
+   }
+  ],
+  "q09-d1": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q09-d2": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 10,
+    "edit": null
+   }
+  ],
+  "q09-d3": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "q09-d4": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "q09-d5": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 13,
+    "edit": null
+   }
+  ],
+  "q09-d6": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 8,
+    "edit": "synthetic special-token strings appended"
+   }
+  ],
+  "q09-d7": [
+   {
+    "file": "docs/internal/models/minimax-h3/ROCM.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q09-d8": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "q09-d9": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q10-d0": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q10-d1": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "whole file"
+   }
+  ],
+  "q10-d2": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "prefix cut to hit 8144 body tokens"
+   }
+  ],
+  "q10-d3": [
+   {
+    "file": "docs/server.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q10-d4": [
+   {
+    "file": "docs/internal/releasing.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "q10-d5": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q10-d6": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": null,
+    "edit": "prefix cut to hit 8145 body tokens"
+   }
+  ],
+  "q10-d7": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q10-d8": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q10-d9": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/BENCHMARKS.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q11-d0": [
+   {
+    "file": "docs/troubleshooting.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "q11-d1": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q11-d2": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 22,
+    "edit": null
+   }
+  ],
+  "q11-d3": [
+   {
+    "file": null,
+    "section_index": null,
+    "edit": "empty document"
+   }
+  ],
+  "q11-d4": [
+   {
+    "file": "docs/internal/ci.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q11-d5": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "q11-d6": [
+   {
+    "file": "docs/troubleshooting.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "q11-d7": [
+   {
+    "file": "docs/models/qwen3.8-27b.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "q11-d8": [
+   {
+    "file": "docs/troubleshooting.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "q11-d9": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/README.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ]
+ }
+}

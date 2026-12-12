@@ -31,7 +31,7 @@ constexpr std::size_t kPackChunkBytes = 8ULL << 20;
 [[nodiscard]] const void* QuantizedRow(const models::QwenTensorRef& tensor,
                                        std::size_t row,
                                        std::size_t columns) noexcept {
-  const std::size_t row_bytes = quant::QuantizedRowBytes(tensor.type, columns);
+  const std::size_t row_bytes = core::QuantizedRowBytes(tensor.type, columns);
   if (row_bytes == 0) {
     return nullptr;
   }
@@ -169,7 +169,7 @@ models::QwenTensorRef PackBlockMatrix(const models::QwenTensorRef& source,
     return PackMatrixBf16(source, rows, columns, allocations, packed_bytes);
   }
 
-  const std::size_t row_bytes = quant::QuantizedRowBytes(source.type, columns);
+  const std::size_t row_bytes = core::QuantizedRowBytes(source.type, columns);
   if (source.empty() || rows == 0 || columns == 0 || row_bytes == 0) {
     return {};
   }
@@ -192,10 +192,10 @@ models::QwenTensorRef PackBlockMatrix(const models::QwenTensorRef& source,
     const models::QwenTensorRef& source, std::vector<void*>& allocations,
     std::size_t& packed_bytes) {
   const std::size_t block_elements =
-      quant::QuantizedBlockElements(core::GgmlType::kQ8_0);
+      core::QuantizedBlockElements(core::GgmlType::kQ8_0);
   const std::size_t blocks = source.num_elements / block_elements;
   const std::size_t total_bytes =
-      blocks * quant::QuantizedRowBytes(core::GgmlType::kQ8_0, block_elements);
+      blocks * core::QuantizedRowBytes(core::GgmlType::kQ8_0, block_elements);
   void* device = detail::AllocateDevice(total_bytes);
   allocations.push_back(device);
   kernels::LaunchDFlashQuantizeBf16ToQ8_0(source.data, device,
@@ -306,11 +306,11 @@ QwenDFlashGpuModel::QwenDFlashGpuModel(
   const auto& config = weights_.config;
   const auto& head = weights_.output;
   const std::size_t row_bytes =
-      quant::EncodedSizeBytes(head.type, config.hidden_size);
+      core::EncodedSizeBytes(head.type, config.hidden_size);
   if (head.data == nullptr ||
       config.vocab_size <= speculative::kDraftVocabPrefix || row_bytes == 0 ||
       row_bytes % sizeof(std::uint32_t) != 0 ||
-      quant::EncodedSizeBytes(head.type, head.num_elements) !=
+      core::EncodedSizeBytes(head.type, head.num_elements) !=
           row_bytes * config.vocab_size)
     return;
   std::vector<std::int32_t> specials;
@@ -390,7 +390,7 @@ std::shared_ptr<const QwenDFlashGpuModel> QwenDFlashGpuModel::Create(
     weights.output = target_model->GetWeights().output;
     if (weights.output.type == core::GgmlType::kBF16 &&
         weights.output.num_elements %
-                quant::QuantizedBlockElements(core::GgmlType::kQ8_0) ==
+                core::QuantizedBlockElements(core::GgmlType::kQ8_0) ==
             0) {
       weights.output =
           QuantizeDraftHead(weights.output, allocations, packed_bytes);

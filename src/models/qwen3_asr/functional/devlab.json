@@ -40,9 +40,11 @@
       "priority": 20,
       "paths": [
         "src/models/qwen3_asr/**",
-        "src/cli/serve/asr*",
-        "src/cli/serve/audio_asr*",
+        "src/serving/*/asr*",
+        "src/serving/*/audio_asr*",
+        "src/serving/*/voice_*",
         "src/cli/transcribe*",
+        "src/protocol/realtime_voice/**",
         "tests/functional/asr_service.py"
       ],
       "owners": [

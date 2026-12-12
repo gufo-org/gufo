@@ -7,7 +7,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/image.hpp"
+#include "src/formats/image/image.hpp"
 #include "src/models/qwen_image_21/model.hpp"
 
 int main(int argc, char** argv) {

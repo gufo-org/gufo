@@ -1,5 +1,5 @@
 #include <filesystem>
-#include <gufo/ext/music.hpp>
+#include <gufo/ext/experimental/audio_generation.hpp>
 #include <gufo/ext/registry.hpp>
 #include <string>
 #include <string_view>
@@ -30,10 +30,12 @@ bool ResolveYue2Artifacts(std::string_view model_root, std::string* error) {
 
 void yue2_register(gufo::ext::Registry& registry) {
   using namespace gufo::models::yue2;
-  registry.AddMusicProvider({
+  (void)registry;
+  // The GPU target (provider.cpp) registers the same ID with its factory.
+  gufo::ext::experimental::RegisterAudioGenerationProvider({
       .id = "yue2",
       .probe = &ProbeYue2,
       .resolve = &ResolveYue2Artifacts,
-      .create_with_options = nullptr,
+      .create = nullptr,
   });
 }

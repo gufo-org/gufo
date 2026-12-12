@@ -744,7 +744,7 @@ bool EncoderRuntime::Embed(
 bool EncoderRuntime::EmbedMultimodal(
     const std::vector<EncoderSequence>& sequences,
     std::vector<std::vector<float>>* embeddings, std::string* error,
-    const std::function<bool()>& is_cancelled) {
+    const std::function<bool()>& is_cancelled, double* queue_ms) {
   const auto fail = [&](const std::string& message) {
     if (error != nullptr) {
       *error = message;
@@ -809,8 +809,8 @@ bool EncoderRuntime::EmbedMultimodal(
     }
   }
   std::string failure;
-  const auto outcome =
-      impl_->scheduler.Run(sequences, is_cancelled, embeddings, &failure);
+  const auto outcome = impl_->scheduler.Run(sequences, is_cancelled, embeddings,
+                                            &failure, queue_ms);
   if (outcome == BatchScheduler::Outcome::kOk) {
     return true;
   }

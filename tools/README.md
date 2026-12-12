@@ -11,7 +11,7 @@ benchmark/tuning executables; Python tools run from this source tree.
 | `bench/` | Kernel microbenchmarks, hipBLASLt tuning, and direct speculative-corpus checks; `model-bench.py` drives per-model BENCHMARKS.md tables against each model's reference |
 | `prof/` | rocprofv3 capture, stage summaries, and ISA inspection |
 | `serving/` | HTTP serving benchmarks |
-| `ds4/` | DeepSeek-specific validation and experiments |
+| `expert_stream/` | Offline replay of the experimental expert store's routing traces |
 | `qwen27b/` | Qwen27B/DFlash2 kernels, reference checks, and vision validation |
 | `qwen-flash/` | Flash-Next projection and MoE microbenchmarks |
 | `h3/` | MiniMax inventory and quality-artifact commands |
@@ -69,7 +69,7 @@ Injection repeats one weight matrix and uses the production cache hint
 `qwen27b/deltanet_bench.hip` checks exact recurrence and state-only replay
 while rotating the 144 MiB target state; `qwen27b/prefill_deltanet_bench.hip`
 contains the separate prefill ablations. Both use the same fast Nix builder.
-`qwen27b/attention_bench.hip` compares scalar and batched attention. It checks exact outputs
+`qwen27b/attention_bench.hip` compares per-row and batched decode attention. It checks exact outputs
 beside component timings, including the 4K split-K boundary; its `rope` mode
 compares separate and fused draft normalization/RoPE.
 `qwen27b/prefill_gemm_bench.hip` compares production Q8_0 gate/up GEMM
@@ -87,3 +87,6 @@ post-norm last-layer states for `qwen_text_hidden_states_test`, which checks
 `--device cuda --dtype bfloat16` loads the checkpoint onto the GPU instead of
 host RAM (needs `accelerate`). See
 `docs/internal/models/qwen3.8-27b/BENCHMARKS.md` and its quality report for commands and evidence.
+`models/inkling2/convert_dflash2.py` converts incoai's Inkling 2 Mini DFlash2
+drafter (safetensors) to a BF16 GGUF for `llama-quantize ... Q4_K_M`; see
+`docs/models/inkling-2-mini.md`.

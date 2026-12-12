@@ -1,0 +1,12 @@
+[package]
+name = "gufo-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[features]
+# The allocation failure allocator for tests; enable it from
+# [dev-dependencies] only, so it never ships.
+testing = []

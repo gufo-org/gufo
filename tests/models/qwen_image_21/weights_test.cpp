@@ -11,7 +11,7 @@
 #include <string>
 #include <vector>
 
-#include "src/core/platform/mapped_file.hpp"
+#include "src/platform/os/mapped_file.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 #ifdef GUFO_TEST_WEIGHT_UPLOAD

@@ -20,9 +20,9 @@
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
 
-#include "src/core/hip/hip_utils.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/models/qwen/hip/support/bfloat16.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
 

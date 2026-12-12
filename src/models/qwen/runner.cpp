@@ -22,18 +22,18 @@
 #include "gufo/ext/component_cache_resources.hpp"
 #include "gufo/ext/experimental/admission_query.hpp"
 #include "gufo/ext/experimental/state_memory.hpp"
+#include "gufo/ext/families/qwen/control_tokens/control_tokens.hpp"
+#include "gufo/ext/families/qwen/text/chat_template.hpp"
+#include "gufo/ext/families/qwen/text/tokenizer.hpp"
+#include "gufo/ext/families/qwen/vision/encoder.hpp"
+#include "gufo/ext/families/qwen/vision/image_cache.hpp"
+#include "gufo/ext/families/qwen/vision/prompt.hpp"
 #include "gufo/ext/gguf_identity.hpp"
 #include "gufo/ext/host_budget.hpp"
 #include "gufo/ext/speculative_verifier.hpp"
 #include "src/families/qwen/config/qwen_config.hpp"
-#include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/hip_common/execution_policy.hpp"
-#include "src/families/qwen/text/chat_template.hpp"
-#include "src/families/qwen/text/tokenizer.hpp"
-#include "src/families/qwen/vision/encoder.hpp"
-#include "src/families/qwen/vision/image_cache.hpp"
-#include "src/families/qwen/vision/prompt.hpp"
 #include "src/models/qwen/continuation_adapter.hpp"
 #include "src/models/qwen/continuation_identity.hpp"
 #include "src/models/qwen/hip/dflash.hpp"
@@ -58,12 +58,42 @@ static_assert(kQwenMaxResumeTokens ==
           [](std::string_view) {}, [](std::string_view) {}};
 }
 
+std::size_t ExtraReplayBytes(const core::ModelConfig& config,
+                             std::uint32_t rows) {
+  const auto ring = std::bit_ceil(std::size_t{rows});
+  if (ring <= hip::kSsmReplayCapacity)
+    return 0;
+  return hip::QwenGpuArena::SsmReplayLogBytes(config, ring) -
+         hip::QwenGpuArena::SsmReplayLogBytes(config, hip::kSsmReplayCapacity);
+}
+
 template<typename State, typename Tokens>
 bool EndsTurn(const State& state, const Tokens& tokens, int token) {
   return state.stop_at_eos() && tokens.IsStopToken(token);
 }
 
 struct QwenImageContext final : TextPromptContext {
+  explicit QwenImageContext(
+      std::shared_ptr<const models::qwen::vision::Prompt> image_prompt)
+      : prompt(std::move(image_prompt)) {
+    cache_identity = prompt->cache_identity;
+    for (const auto& image : prompt->images) {
+      const auto identity = prompt->IdentityForPrefix(image.grid.offset);
+      cache_prefixes.push_back(
+          {image.grid.offset, {identity.begin(), identity.end()}});
+    }
+  }
+  [[nodiscard]] std::shared_ptr<const TextPromptContext> Realigned(
+      std::span<const TextRunnerToken> tokens, std::size_t common,
+      std::size_t seam, std::size_t aligned_seam) const override {
+    auto moved = models::qwen::vision::Realign(*prompt, tokens, common, seam,
+                                               aligned_seam);
+    if (!moved)
+      return nullptr;
+    return std::make_shared<QwenImageContext>(
+        std::make_shared<const models::qwen::vision::Prompt>(
+            std::move(*moved)));
+  }
   std::shared_ptr<const models::qwen::vision::Prompt> prompt;
 };
 
@@ -136,20 +166,15 @@ TextPreparedPrompt PrepareQwenPrompt(
           encoder && has_images ? encoder->identity() : std::string_view{},
           max_context, request.cache_prompt ? &image_cache : nullptr));
   const auto cache_prefix = prompt->stable_prefix_tokens;
+  const auto shared_prefix = prompt->shared_prefix_tokens;
   if (prompt->images.empty())
-    return {std::move(prompt->tokens), {}, cache_prefix};
+    return {std::move(prompt->tokens), {}, cache_prefix, shared_prefix};
   if (!encoder)
     throw std::invalid_argument(
         "image input requires a matching --mmproj BF16 sidecar");
-  auto context = std::make_shared<QwenImageContext>();
-  context->cache_identity = prompt->cache_identity;
-  for (const auto& image : prompt->images) {
-    const auto identity = prompt->IdentityForPrefix(image.grid.offset);
-    context->cache_prefixes.push_back(
-        {image.grid.offset, {identity.begin(), identity.end()}});
-  }
-  context->prompt = prompt;
-  return {prompt->tokens, std::move(context), cache_prefix};
+  auto tokens = prompt->tokens;
+  return {std::move(tokens), std::make_shared<QwenImageContext>(prompt),
+          cache_prefix, shared_prefix};
 }
 
 std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
@@ -185,7 +210,8 @@ public:
                       models::qwen::ContinuationAdapter& adapter,
                       cache::Slot& slot,
                       speculative::SpeculativeOptions options)
-      : model_(std::move(model)),
+      : reset_selection(adapter.GetFrontier(slot).reset_selection),
+        model_(std::move(model)),
         executor_(&adapter.GetExecutor(slot)),
         draft_backend_(adapter.GetDraftBackend(slot)),
         adapter_(&adapter),
@@ -213,6 +239,10 @@ public:
     return executor_->state_account();
   }
 
+  std::shared_ptr<const int> active_lease;
+  // The slot's pending reset (ContinuationFrontier::reset_selection).
+  bool& reset_selection;
+
   class PrefillScope {
   public:
     explicit PrefillScope(QwenTextRunnerState& state)
@@ -236,8 +266,9 @@ public:
   };
   [[nodiscard]] PrefillScope BeginPrefill() { return PrefillScope(*this); }
 
-  void Invalidate() noexcept override {
-    (void)adapter_->Invalidate(*slot_);
+  void Invalidate() noexcept override { (void)ResetContinuation(); }
+  bool ResetContinuation() noexcept {
+    const bool ok = adapter_->Invalidate(*slot_);
     sequence_.clear();
     position_ = 0;
     frontier_.reset();
@@ -247,6 +278,7 @@ public:
     rollback_position_.reset();
     rollback_tokens_.clear();
     rollback_logits_.clear();
+    return ok;
   }
 
   [[nodiscard]] TextRunnerMeasuredResources MeasuredResources()
@@ -269,6 +301,11 @@ public:
 
   [[nodiscard]] bool HasDecodeFrontier() const {
     return adapter_->HasDecodeFrontier(*slot_);
+  }
+  // Whether the slot holds rows or a frontier, including rows an unfinished
+  // prefill wrote through an earlier wrapper of the same slot.
+  [[nodiscard]] bool Populated() const {
+    return position_ || frontier_ || adapter_->CommittedPosition(*slot_);
   }
 
   [[nodiscard]] bool speculative() const noexcept {
@@ -637,7 +674,8 @@ constexpr std::size_t kMaxInPassCheckpoints = 4;
 // stream from construction, with the 5 s bound the scheduler expects.
 
 // === RUNNER ===
-class QwenTextRunner final : public HipTextModelRunner {
+class QwenTextRunner final : public HipTextModelRunner,
+                             public TextLoraCapability {
 public:
   sampling::JsonConstraint::ToolFormat ToolFormat() const override {
     return sampling::JsonConstraint::ToolFormat::kQwen;
@@ -702,12 +740,41 @@ public:
       verifier_options.max_draft_tokens = copy_rows_ - 1;
       verifier_options.initial_draft_tokens = copy_rows_ - 1;
     }
-    return std::make_unique<QwenTextRunnerState>(
+    auto state = std::make_unique<QwenTextRunnerState>(
         model_, dynamic_cast<models::qwen::ContinuationAdapter&>(adapter), slot,
         verifier_options);
+    if (state->executor().adapted())
+      state->active_lease = leases_.Get();
+    return state;
   }
-  /// Caps wide copy verification; call before any state is bound.
-  void LimitCopyRows(std::uint32_t rows) noexcept { copy_rows_ = rows; }
+  TextLoraCapability* TextLora() override { return this; }
+  TextLoraRegistration Register(const std::string& path) override {
+    auto registration =
+        factors_.Track([&] { return hip::RegisterQwenLora(*model_, path); });
+    leases_.Get();
+    return registration;
+  }
+  TextLoraRegistration RegisterSteering(const std::string& path,
+                                        TextAdapterKind kind) override {
+    auto registration = factors_.Track(
+        [&] { return hip::RegisterQwenSteering(*model_, path, kind); });
+    leases_.Get();
+    return registration;
+  }
+  void Install(
+      TextRunnerState& state,
+      std::shared_ptr<const TextLoraSelection> selection) const override {
+    auto& bound = RequireQwenState(state);
+    const bool changed = leases_.Install(
+        bound.active_lease, std::move(selection), [&](auto next) {
+          return bound.executor().InstallLora(std::move(next));
+        });
+    bound.reset_selection |= changed;
+    if (bound.reset_selection && bound.Populated() &&
+        !bound.ResetContinuation())
+      throw std::runtime_error("Qwen cannot reset changed selection");
+    bound.reset_selection = false;
+  }
   void ReconcileComponentState(TextRunnerState& state,
                                std::size_t position) const override {
     auto& qwen = RequireQwenState(state);
@@ -762,11 +829,17 @@ public:
   }
 
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override {
+    return ClaimForWidth(copy_rows_);
+  }
+
+  [[nodiscard]] TextRunnerResourceClaim ClaimForWidth(
+      std::uint32_t rows) const {
     auto usage = hip::QwenGpuExecutor::EstimateMemoryUsage(
         model_->GetConfig(), max_context_, execution_policy_);
     usage.request_state_bytes += hip::QwenGpuArena::RecurrentStateBytes(
         model_->GetConfig(), execution_policy_);
-    std::size_t resident_weights = model_->GetResidentBytes();
+    std::size_t resident_weights =
+        model_->GetResidentBytes() + factors_.Bytes();
     if (dflash_model_ != nullptr) {
       const auto draft = hip::QwenDFlashGpuExecutor::EstimateMemoryUsage(
           *dflash_model_, max_context_, MaximumDecodeBatchWidth());
@@ -775,12 +848,8 @@ public:
       resident_weights += dflash_model_->GetPackedWeightBytes();
       // A wide copy grows the session's SSM replay ring to every one of its
       // rows (QwenGpuArena::EnsureSsmReplayCapacity).
-      if (const auto ring = std::bit_ceil(std::size_t{copy_rows_});
-          ring > hip::kSsmReplayCapacity)
-        usage.temporary_scratch_bytes +=
-            hip::QwenGpuArena::SsmReplayLogBytes(model_->GetConfig(), ring) -
-            hip::QwenGpuArena::SsmReplayLogBytes(model_->GetConfig(),
-                                                 hip::kSsmReplayCapacity);
+      usage.temporary_scratch_bytes +=
+          ExtraReplayBytes(model_->GetConfig(), rows);
     }
     std::optional<std::size_t> capacity;
     // Snapshot buffers are device allocations, but on a unified-memory APU
@@ -1191,6 +1260,13 @@ public:
         decodes.size() > MaximumDecodeBatchWidth()) {
       return TextModelRunner::DecodeBatch(decodes);
     }
+    return leases_.Active() ? DecodeBoundBatch<true>(decodes)
+                            : DecodeBoundBatch<false>(decodes);
+  }
+
+  template<bool MayHaveAdapters>
+  std::vector<TextDecodeStep> DecodeBoundBatch(
+      std::span<const TextRunnerDecode> decodes) const {
     std::vector<TextDecodeStep> steps(decodes.size());
     std::vector<QwenTextRunnerState*> states;
     std::vector<sampling::SamplerState> samplers;
@@ -1200,26 +1276,48 @@ public:
     samplers.reserve(decodes.size());
     requests.reserve(decodes.size());
     indices.reserve(decodes.size());
+    if constexpr (MayHaveAdapters) {
+      QwenTextRunnerState* first = nullptr;
+      for (const auto& decode : decodes) {
+        auto& state = RequireQwenState(decode.state.get());
+        states.push_back(&state);
+        if (!decode.max_tokens)
+          continue;
+        if (first && !first->executor().SameSelection(state.executor()))
+          throw std::invalid_argument(
+              "Qwen batch has incompatible LoRA selections");
+        first = &state;
+      }
+    }
     for (std::size_t index = 0; index < decodes.size(); ++index) {
       const auto& decode = decodes[index];
-      auto& state = RequireQwenState(decode.state.get());
-      states.push_back(&state);
+      auto& state = MayHaveAdapters ? *states[index]
+                                    : RequireQwenState(decode.state.get());
+      if constexpr (!MayHaveAdapters)
+        states.push_back(&state);
       auto& sampler = samplers.emplace_back(decode.sampler.get());
       if (state.PrepareSpeculativeDecode(decode.max_tokens, sampler,
                                          steps[index])) {
         requests.push_back(state.VerificationRequest(
             decode.max_tokens - steps[index].selections.size(), sampler));
+        if constexpr (MayHaveAdapters)
+          requests.back().failure = &steps[index].failure;
         indices.push_back(index);
       }
     }
     auto verified = speculative::SpeculativeVerifier::VerifyBatch(requests);
     for (std::size_t item = 0; item < indices.size(); ++item) {
       const std::size_t index = indices[item];
+      if (MayHaveAdapters && steps[index].failure) {
+        states[index]->Invalidate();
+        continue;
+      }
       states[index]->FinishSpeculativeDecode(std::move(verified[item]),
                                              samplers[index], steps[index]);
     }
     for (std::size_t index = 0; index < decodes.size(); ++index)
-      decodes[index].sampler.get().SetRngState(samplers[index].rng_state());
+      if (!MayHaveAdapters || !steps[index].failure)
+        decodes[index].sampler.get().SetRngState(samplers[index].rng_state());
     return steps;
   }
 
@@ -1247,7 +1345,9 @@ public:
       items.push_back({
           .executor = &qwen.executor(),
           .token_id = advance.token,
+
           .position = static_cast<std::uint32_t>(qwen.position()),
+          .failure = advance.failure,
       });
     }
 
@@ -1257,6 +1357,10 @@ public:
           "Qwen batched decode returned an invalid frontier count");
     }
     for (std::size_t index = 0; index < states.size(); ++index) {
+      if (advances[index].failure && *advances[index].failure) {
+        states[index]->Invalidate();
+        continue;
+      }
       states[index]->set_position(states[index]->position() + 1);
       states[index]->set_frontier(frontiers[index]);
     }
@@ -1337,6 +1441,15 @@ private:
     return std::clamp<std::size_t>(max_context_ / rows_per_session, 1, 8);
   }
 
+  void FinalizeRegistration(std::size_t sessions) override {
+    if (dflash_model_) {
+      const auto ordinary = ClaimForWidth(hip::kSsmReplayCapacity);
+      copy_rows_ = FitVerifierRows(model_->GetConfig(), sessions, ordinary)
+                       .value_or(hip::kSsmReplayCapacity);
+    }
+  }
+  mutable hip::LoraLeases<const int> leases_;
+  hip::ResidentLoraFactors factors_;
   mutable models::qwen::vision::ImageCache image_cache_;
   std::shared_ptr<const hip::QwenGpuModel> model_;
   std::shared_ptr<const hip::QwenDFlashGpuModel> dflash_model_;
@@ -1354,6 +1467,30 @@ private:
 };
 
 }  // namespace
+
+std::optional<std::uint32_t> FitVerifierRows(
+    const core::ModelConfig& config, std::size_t sessions,
+    const ext::TextRunnerResourceClaim& ordinary) {
+  constexpr auto widest = static_cast<std::uint32_t>(
+      hip::QwenGpuExecutor::kMaxWideVerificationRows);
+  if (!ordinary.state_capacity_bytes || !ordinary.per_request_state_bytes ||
+      !ordinary.temporary_scratch_bytes)
+    return widest;
+  const auto state =
+      *ordinary.per_request_state_bytes + *ordinary.temporary_scratch_bytes;
+  std::optional<std::uint32_t> shared;
+  for (auto rows = widest; rows >= hip::kSsmReplayCapacity; rows /= 2) {
+    const auto fit =
+        mem::FitSessions(sessions, state + ExtraReplayBytes(config, rows),
+                         ordinary.demand_mapped_state_bytes.value_or(0),
+                         *ordinary.state_capacity_bytes);
+    if (fit.kind == mem::SessionFit::Kind::kFits)
+      return rows;
+    if (!shared && fit.kind == mem::SessionFit::Kind::kShared)
+      shared = rows;
+  }
+  return shared;
+}
 
 std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
     std::shared_ptr<const hip::QwenGpuModel> model, std::uint32_t max_context,
@@ -1498,42 +1635,11 @@ std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(
       options.speculative.dflash_policy == ext::TextDFlashDraftPolicy::kFixed
           ? speculative::DFlashDraftPolicy::kFixed
           : speculative::DFlashDraftPolicy::kAdaptive;
-  const bool speculative = dflash_model != nullptr;
   auto runner = std::make_shared<QwenTextRunner>(
       std::move(model), max_context, std::move(dflash_model),
       speculative_options, dflash_policy, model_fingerprint, draft_fingerprint);
-  // Each session's wide copies need a larger SSM replay ring (ResourceClaim).
-  // Narrow the width until the configured sessions fit, rather than refusing
-  // a session count the ordinary verifier width fits.
-  const std::size_t sessions = std::max<std::size_t>(options.session_count, 1);
-  const auto fit = [&](std::uint32_t rows) {
-    runner->LimitCopyRows(rows);
-    const auto claim = runner->ResourceClaim();
-    if (!claim.state_capacity_bytes || !claim.per_request_state_bytes ||
-        !claim.temporary_scratch_bytes)
-      return mem::SessionFit::Kind::kFits;
-    return mem::FitSessions(
-               sessions,
-               *claim.per_request_state_bytes + *claim.temporary_scratch_bytes,
-               claim.demand_mapped_state_bytes.value_or(0),
-               *claim.state_capacity_bytes)
-        .kind;
-  };
-  if (speculative) {
-    const auto widest = static_cast<std::uint32_t>(
-        hip::QwenGpuExecutor::kMaxWideVerificationRows);
-    auto rows = widest;
-    while (rows > hip::kSsmReplayCapacity &&
-           fit(rows) != mem::SessionFit::Kind::kFits)
-      rows /= 2;
-    // When no width fits every session at full context, the sessions share
-    // their K/V (mem::FitSessions): keep the widest width that allows it.
-    if (fit(rows) != mem::SessionFit::Kind::kFits)
-      for (rows = widest; rows > hip::kSsmReplayCapacity &&
-                          fit(rows) == mem::SessionFit::Kind::kRefused;)
-        rows /= 2;
-    runner->LimitCopyRows(rows);
-  }
+  runner->TextLora()->FinalizeRegistration(
+      std::max<std::size_t>(options.session_count, 1));
   return runner;
 }
 

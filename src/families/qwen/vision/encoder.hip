@@ -1,7 +1,6 @@
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_runtime.h>
 #include <hipblas/hipblas.h>
-#include <openssl/evp.h>
 
 #include <algorithm>
 #include <array>
@@ -16,10 +15,12 @@
 #include <unordered_map>
 #include <utility>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/hip/host_allocations.hpp"
-#include "src/core/hip/managed_alloc.hpp"
-#include "src/core/logging/logging.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/platform/os/prefault.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/hip/host_allocations.hpp"
+#include "src/runtime/hip/managed_alloc.hpp"
+#include "src/runtime/logging/logging.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "src/families/qwen/vision/encoder.hpp"
 
@@ -425,7 +426,7 @@ struct Encoder::Impl {
     expect("clip.vision.attention.head_count", kHeads);
     expect("clip.vision.spatial_merge_size", 2);
     expect("clip.vision.image_size", 768);
-    if ((width != 5120 && width != 2560) ||
+    if ((width != 5120 && width != 2560 && width != 2048) ||
         reader->GetMetadataString("general.architecture") != "clip" ||
         reader->GetMetadataString("general.type") != "mmproj" ||
         reader->GetMetadataBool("clip.has_vision_encoder") != true ||
@@ -433,7 +434,7 @@ struct Encoder::Impl {
         reader->GetMetadataFloat32(
             "clip.vision.attention.layer_norm_epsilon") != 1e-6F) {
       throw std::invalid_argument(
-          "vision sidecar does not match the Qwen3.8 model");
+          "vision sidecar does not match the Qwen model");
     }
     for (const auto key : {"clip.vision.image_mean", "clip.vision.image_std"}) {
       const auto* value = reader->FindMetadata(key);
@@ -536,7 +537,8 @@ struct Encoder::Impl {
       CheckBlas(hipblasCreate(&blas));
     CheckBlas(hipblasSetStream(blas, stream));
     lt = std::make_unique<gufo::hip::HipblasLtGemm>(
-        gufo::hip::HipblasLtGemmOptions{.ignore_environment = true});
+        gufo::hip::HipblasLtGemmOptions{.ignore_environment = true,
+                                        .instance = "vision"});
     PinnedUpload upload(stream);
     for (const auto& tensor : reader->GetTensors()) {
       if (tensor.name == "v.patch_embd.weight" ||
@@ -570,6 +572,9 @@ struct Encoder::Impl {
                 patch.size() * sizeof(std::uint16_t));
     weights.emplace("patch", std::move(buffer));
     Check(hipStreamSynchronize(stream));
+    for (const auto& region : reader->GetMappedRegions()) {
+      platform::ReleaseMappedPages(region.data, region.size);
+    }
     resident_bytes.store(bytes_uploaded + patch.size() * sizeof(std::uint16_t));
     uploaded = true;
   }
@@ -609,27 +614,19 @@ std::shared_ptr<Encoder> Encoder::Open(const std::filesystem::path& target,
 }
 const std::string& Encoder::identity() const {
   std::call_once(impl_->identity_once, [&] {
-    // Hash the complete projector once. OpenSSL uses the CPU's SHA
+    // Hash the complete projector once. The hasher uses the CPU's SHA
     // instructions, avoiding seconds of scalar hashing on the first image.
-    const std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> hash(
-        EVP_MD_CTX_new(), EVP_MD_CTX_free);
-    if (!hash || EVP_DigestInit_ex(hash.get(), EVP_sha256(), nullptr) != 1)
-      throw std::runtime_error("cannot initialize vision fingerprint");
+    crypto::Sha256Hasher hash;
     for (const auto& region : impl_->reader->GetMappedRegions()) {
-      if (EVP_DigestUpdate(hash.get(), region.data, region.size) != 1)
-        throw std::runtime_error("cannot hash vision projector");
+      hash.Update(std::span(static_cast<const std::uint8_t*>(region.data),
+                            region.size));
     }
-    std::array<unsigned char, 32> digest{};
-    unsigned length = 0;
-    if (EVP_DigestFinal_ex(hash.get(), digest.data(), &length) != 1 ||
-        length != digest.size())
-      throw std::runtime_error("cannot finish vision fingerprint");
-    constexpr std::string_view hex = "0123456789abcdef";
-    impl_->identity.reserve(digest.size() * 2);
-    for (const auto byte : digest) {
-      impl_->identity.push_back(hex[byte >> 4]);
-      impl_->identity.push_back(hex[byte & 15]);
+    if (impl_->resident_bytes.load() != 0) {
+      for (const auto& region : impl_->reader->GetMappedRegions()) {
+        platform::ReleaseMappedPages(region.data, region.size);
+      }
     }
+    impl_->identity = hash.FinishHex();
   });
   return impl_->identity;
 }

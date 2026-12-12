@@ -1,0 +1,66 @@
+# DeepSeek V4.1 Flash experiments
+
+The engine was developed as the `deepseek41flash` extension, through 142
+numbered experiments up to its release 0.7.0. The
+[full log](https://github.com/franzmoca/ds41-gufo-extension/blob/v0.7.0/docs/models/deepseek-v4.1-flash/EXPERIMENTS.md)
+keeps each one's method, numbers and rejected variants; this page keeps the
+decisions that shape the current engine. `E<n>` numbers refer to that log.
+
+## Engine
+
+| Area | Retained | Evidence |
+| --- | --- | --- |
+| Oracle | Plain-torch port of the official `model.py` and `engram.py` over the GGUF weights, with the official FP8 window and FP4 compressed and indexer KV quantization | Engine 3K perplexity 6.306 against the oracle's 6.309 on `IQ1_M` (M1) |
+| Prefill | Layer-major batches on the FP16 matrix cores; decoder layers replay only the last 140 positions (DeepInfer's default) | pp2048 703 → 1,177 tok/s, continuation NLL within 0.008 (M5) |
+| Prefill | FP16 sums in weight-row order, so batched logits don't depend on the batch size | Bit-identical 2,048- and 4,096-token batches (E114) |
+| Prefill | Resident experts run while the misses read; Engram rows of the next batch read ahead | pp2048 at 8K 1,109 → 1,160 tok/s; Engram waits 1,213 → 500 ms (E82-E85) |
+| Prefill | 4,096-row passes for prompts of 8,192 uncached tokens or more, with memory borrowed from the expert cache | E134; a fixed 4,096 default was slower on short prompts (E115) |
+| Decode | Split attention over 10 partials, one per four CUs | Halves the partials' writeback (E138) |
+| Decode | Fused HC expand, collapse and norm; fused BF16 router and route; read-ahead 1-row `Q8_0` GEMV | Bit-identical (E141, E142) |
+| Decode | Grouped expert GEMVs with uniform offsets; shared expert during the route copy; HC mixes on a side stream | E56, E57, E136 |
+
+## In tree
+
+| Area | Change | Evidence |
+| --- | --- | --- |
+| Prefill | Gufo's runner evaluates a prompt one step at a time, so E85's read-ahead now spans steps: each step reads the next step's Engram rows, from its own prompt or, at a cache frontier, from the host's prefill lookahead | Second batches wait under 1 ms instead of 50-60 ms; 16,404-token prompt 14.48 → 14.18 s (−2.1%), 11,146 tokens −0.5%; identical replies |
+| Engram | `Q5_K` table | Matches the oracle like `MXFP8` ([quality](QUALITY.md#teacher-forced-scores)); decode never waits on either table |
+| Decode | E142's read-ahead extended to multi-row `Q8_0` GEMV (DSpark verification, joint decode); DSpark drafter stages use E141's fused HC expand and collapse-norm | Bit-identical. Against the branch before them (two sessions, ABBA): code decode +1.9%, 26K-token decode +1.0%, chat flat. Against the extension (prefill, decode, repetition, 53-request agent replay): identical replies and replay draft counts, timings equal within noise; gain inconclusive |
+| Prefill | A batch served by the Engram read-ahead skips hashing its tokens; the read-ahead hashes from the history's last two entries instead of a copy of it, serves a batch shorter than it covered, and pool workers claim four rows at a time | Bit-identical; host-side only, no measurable change on 1.5K-26K prompts |
+
+## Speculation
+
+| Area | Retained | Evidence |
+| --- | --- | --- |
+| DSpark | Drafts verified with decode numerics: output never changes | Greedy +21% on a document, +61-67% on code (M5) |
+| DSpark | Greedy width from the learned plain-step and draft cost, reset per request | Streamed chat +4-7% (E87, E99) |
+| DSpark | Draft-only `Q2_S64` head, MALL-resident `Q4_M256` Markov selection reranked against the target head's top 128 | E139 |
+| Prompt lookup | Up to 15 copied tokens verified in one 16-row batch | Repeated-source rename 58.5 → 67.6 tok/s (E15) |
+| Concurrency | One joint verification and one drafter pass for concurrent sessions | Mixed text C8 44.7 → 57.8 tok/s (E27, E42) |
+| Sampling | Device draws for verification, top-p totals and grammar-masked selections | E12, E88, E131 |
+
+## Streaming
+
+| Area | Retained | Evidence |
+| --- | --- | --- |
+| Store | The expert cache, reads and prefetch moved into Gufo as its experimental expert store; the extension keeps the DeepSeek layout and policy | E124-E130 |
+| Eviction | Use counts decaying over 2,048 tokens, victim by age / 2^class | E105 |
+| Stages | 64-row demand stage, 96-row prefetch stage in alternating halves | E104, E119, E130 |
+| Prefetch | Next-layer prediction for prefill batches, and for decode and verification after a read stall | E31, E68 |
+| Split launches | Resident experts' gate+up and down during the read stall, bit-identical | E135 |
+| Sizing | The expert cache takes what the sessions and the prompt cache leave, above Gufo's host floor | E126, E128, E129 |
+| Second drive | Optional `.expert-tails` file splits each miss across two NVMe drives | One cold miss 1.32-1.47 → 0.87 ms (E61) |
+
+## Rejected
+
+- Multi-token BF16 matmuls for verification: faster by 0.2-0.35 ms per cycle,
+  but they change rounding (E66).
+- Every admitted miss read straight into its slot: replies took 1.2% longer
+  and the agent replay 1.8% (E120).
+- `Q8_0` matrix cores at verification widths: the split GEMV is already at
+  1.00-1.10 × one token's time (E133).
+- Side-stream MALL weight prefetch from Inkling 2 and Flash-Next: AR decode
+  5-6% slower, as the routed experts already saturate DRAM (E140).
+- A router-free sweep of the next layer's uncached experts: it read 3.6× the
+  demand volume.
+- Direction and LoRA adapters (E97, E98) are not part of the core engine.

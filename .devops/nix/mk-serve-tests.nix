@@ -80,6 +80,17 @@ let
     outPath = "/fixture";
     extensionMetadata = fixtureMetadata;
   };
+  mediaPackage = {
+    outPath = "/media";
+    extensionMetadata = metadata // {
+      providers = metadata.providers ++ [
+        {
+          id = "media-fixture";
+          capability = "audio_generation";
+        }
+      ];
+    };
+  };
   tests = {
     default = render { } == "/gufo-test/bin/gufo serve llm --model /models/main";
     qwen = contains "--dflash-model /draft" {
@@ -93,18 +104,18 @@ let
       mtpModel = "/draft";
     };
     deepseek = contains "--dspark-model /draft" {
-      provider = "deepseek4";
+      provider = "deepseek41";
       speculative = "dspark";
       dsparkModel = "/draft";
     };
-    providerValidationOnly = !(contains "--provider" { provider = "deepseek4"; });
+    providerValidationOnly = !(contains "--provider" { provider = "deepseek41"; });
     missingDraft = fails { speculative = "mtp"; };
     emptyDraft = fails {
       speculative = "dflash2";
       dflashModel = "";
     };
     wrongDraft = fails {
-      provider = "deepseek4";
+      provider = "deepseek41";
       dflashModel = "/draft";
     };
     wrongMode = fails {
@@ -152,6 +163,17 @@ let
       context = 1024;
     };
     wrongVideoOption = fails { manifest = "/manifest.json"; };
+    mediaJobRoot = contains "audio-generation --model /models/main --root /var/lib/media --ttl 60" {
+      modality = "audio-generation";
+      root = "/var/lib/media";
+      ttl = 60;
+      gufoPackage = mediaPackage;
+    };
+    mediaManifest = fails {
+      modality = "audio-generation";
+      manifest = "/manifest.json";
+      gufoPackage = mediaPackage;
+    };
     wrongVoices = fails { voices.narrator = "/voice.wav"; };
     speechSessions = fails {
       modality = "asr";

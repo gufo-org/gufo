@@ -1,0 +1,229 @@
+//! The `/v1/audio/speech/stream` protocol: configure once, stream text, and
+//! receive each speech segment's audio as soon as it is synthesized.
+
+use std::cell::Cell;
+
+use gufo_json::{Limits, Numbers, Object, Value, ValueError, dump, parse_value};
+
+use crate::config::{self, Config, Service, member_str, set_member};
+use crate::segments::Segmenter;
+
+/// A host call into the speech service.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Call {
+    Ok,
+    /// The protocol's failure path, with the error to report.
+    Failed(String),
+    /// The service threw this message.
+    Threw(String),
+}
+
+/// The socket and the speech service. Methods take `&self` because audio
+/// reaches `synthesize`'s sink while that call runs.
+pub trait Host {
+    fn send_text(&self, text: &str) -> bool;
+    fn send_binary(&self, data: &[u8]) -> bool;
+    fn cancelled(&self) -> bool;
+    fn log_info(&self, line: &str);
+    fn validate(&self, body: &str) -> Call;
+    /// The host sets `chunked` before the first `on_audio` call: chunks of a
+    /// streamed response follow, or else the whole body once.
+    fn synthesize(
+        &self,
+        body: &str,
+        chunked: &Cell<bool>,
+        on_audio: &mut dyn FnMut(&[u8]) -> bool,
+    ) -> Call;
+}
+
+/// Close codes `handle` returns: keep reading, end the session (on
+/// `session.close` or a failed send), or close it as failed.
+pub const KEEP_READING: u16 = 0;
+pub const END: u16 = 1000;
+pub const FAILED: u16 = 1011;
+
+enum Stop {
+    /// Report the error and keep reading.
+    Error(String),
+    Close(u16),
+}
+
+impl From<&str> for Stop {
+    fn from(message: &str) -> Self {
+        Stop::Error(message.into())
+    }
+}
+
+#[derive(Default)]
+pub struct Session {
+    service: Service,
+    config: Option<Config>,
+    in_utterance: bool,
+    segments: Segmenter,
+    input_bytes: usize,
+    utterance: usize,
+    sentence: usize,
+}
+
+impl Session {
+    pub fn new(service: Service) -> Self {
+        Self { service, ..Self::default() }
+    }
+
+    /// Handles one client text message and returns the close code.
+    pub fn handle(&mut self, host: &dyn Host, raw: &[u8]) -> u16 {
+        match self.dispatch(host, raw) {
+            Ok(()) => KEEP_READING,
+            Err(Stop::Close(code)) => code,
+            Err(Stop::Error(message)) if send_error(host, &message) => KEEP_READING,
+            Err(Stop::Error(_)) => END,
+        }
+    }
+
+    fn dispatch(&mut self, host: &dyn Host, raw: &[u8]) -> Result<(), Stop> {
+        let message = match parse_value(raw, Limits::NONE) {
+            Ok(Value::Object(message)) => message,
+            Ok(_) => return Err("message must be an object".into()),
+            Err(ValueError::Rejected(reason)) => {
+                return Err(Stop::Error(format!("JSON parse error: {reason}")));
+            }
+            // As `gufo::json::parse` throws; `Limits::NONE` never gives
+            // `TooLarge`, and `Internal` is a parser bug.
+            Err(_) => return Err("std::bad_alloc".into()),
+        };
+        let kind = member_str(&message, "type");
+        if let Some((name, _)) = message.members().iter().find(|(name, _)| {
+            kind != "session.config" && name != "type" && !(kind == "input.text" && name == "text")
+        }) {
+            return Err(Stop::Error(format!("unsupported speech stream field: {name}")));
+        }
+        if kind == "session.close" {
+            return Err(Stop::Close(END));
+        }
+        if kind == "session.config" {
+            return self.configure(host, &message);
+        }
+        if kind != "input.text" && kind != "input.done" {
+            return Err("unsupported speech stream event".into());
+        }
+        let granularity = self.config.as_ref().ok_or("send session.config first")?.granularity;
+        if kind == "input.text" {
+            let text =
+                message.get("text").and_then(Value::as_str).ok_or("input.text requires text")?;
+            if text.len() > (16 << 10) - self.input_bytes {
+                return Err("utterance exceeds 16384 UTF-8 bytes".into());
+            }
+            self.input_bytes += text.len();
+            self.in_utterance = true;
+            self.segments.push(text.as_bytes());
+        }
+        let done = kind == "input.done";
+        for segment in self.segments.take(granularity, done) {
+            self.synthesize(host, String::from_utf8_lossy(&segment).into_owned())?;
+        }
+        if !done {
+            return Ok(());
+        }
+        let event = format!(
+            r#"{{"type":"session.done","utterance_index":{},"total_sentences":{}}}"#,
+            self.utterance, self.sentence
+        );
+        self.utterance += 1;
+        if !host.send_text(&event) {
+            return Err(Stop::Close(END));
+        }
+        host.log_info(&format!(
+            "event=utterance_complete segments={} input_bytes={}",
+            self.sentence, self.input_bytes
+        ));
+        self.sentence = 0;
+        self.input_bytes = 0;
+        self.in_utterance = false;
+        Ok(())
+    }
+
+    fn configure(&mut self, host: &dyn Host, message: &Object) -> Result<(), Stop> {
+        if self.in_utterance {
+            return Err("finish the utterance before reconfiguring".into());
+        }
+        let next = config::parse(message, &self.service)?;
+        match host.validate(&dump_json(&Value::Object(next.body.clone()))) {
+            Call::Ok => self.config = Some(next),
+            Call::Failed(message) | Call::Threw(message) => return Err(Stop::Error(message)),
+        }
+        Ok(())
+    }
+
+    /// Synthesizes one segment. A thrown call reports its error and drops the
+    /// remaining segments; any other failure closes the session.
+    fn synthesize(&mut self, host: &dyn Host, text: String) -> Result<(), Stop> {
+        if text.bytes().all(|b| matches!(b, b' ' | b'\r' | b'\n' | b'\t')) {
+            return Ok(());
+        }
+        let fail = |message: &str| {
+            let _ = send_error(host, message);
+            Err(Stop::Close(FAILED))
+        };
+        if self.sentence >= 64 {
+            return fail("utterance exceeds 64 speech segments");
+        }
+        let config = self.config.as_ref().expect("configured before speaking");
+        let mut body = config.body.clone();
+        let format = json_string(member_str(&body, "response_format"));
+        let sentence_text = json_string(&text);
+        set_member(&mut body, "input", Value::String(text));
+        let body = dump_json(&Value::Object(body));
+        let checked = |call| match call {
+            Call::Ok => Ok(()),
+            Call::Failed(message) => fail(&message),
+            Call::Threw(message) => Err(Stop::Error(message)),
+        };
+        checked(host.validate(&body))?;
+        let (utterance, sentence) = (self.utterance, self.sentence);
+        let start = format!(
+            r#"{{"type":"audio.start","utterance_index":{utterance},"sentence_index":{sentence},"sentence_text":{sentence_text},"format":{format},"sample_rate":{}}}"#,
+            self.service.sample_rate
+        );
+        if !host.send_text(&start) {
+            return Err(Stop::Close(FAILED));
+        }
+        let (chunked, streaming) = (Cell::new(false), config.streaming);
+        let (mut buffered, mut sent) = (Vec::new(), true);
+        checked(host.synthesize(&body, &chunked, &mut |audio| {
+            if !chunked.get() {
+                sent = host.send_binary(audio);
+                sent
+            } else if streaming {
+                host.send_binary(audio)
+            } else if host.cancelled() {
+                false
+            } else {
+                buffered.extend_from_slice(audio);
+                true
+            }
+        }))?;
+        self.sentence += 1;
+        let done = format!(
+            r#"{{"type":"audio.done","utterance_index":{utterance},"sentence_index":{sentence}}}"#
+        );
+        if !sent
+            || (chunked.get() && !streaming && !host.send_binary(&buffered))
+            || !host.send_text(&done)
+        {
+            return Err(Stop::Close(FAILED));
+        }
+        Ok(())
+    }
+}
+
+fn send_error(host: &dyn Host, message: &str) -> bool {
+    host.send_text(&format!(r#"{{"type":"error","message":{}}}"#, json_string(message)))
+}
+
+fn json_string(text: &str) -> String {
+    dump_json(&Value::String(text.into()))
+}
+
+fn dump_json(value: &Value) -> String {
+    dump(value, Numbers::Canonical).expect("JSON serialization out of memory")
+}

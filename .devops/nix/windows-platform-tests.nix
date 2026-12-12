@@ -17,11 +17,11 @@ stdenv.mkDerivation {
     fileset = lib.fileset.unions [
       ../../CMakeLists.txt
       ../../cmake
-      ../../src/cache
-      ../../src/core/platform
-      ../../tests/cache
-      ../../tests/core/platform_fs_test.cpp
-      ../../tests/core/platform_mapped_file_test.cpp
+      ../../src/runtime/cache
+      ../../src/platform/os
+      ../../tests/runtime/cache
+      ../../tests/platform/os/platform_fs_test.cpp
+      ../../tests/platform/os/platform_mapped_file_test.cpp
     ];
   };
 

@@ -8,13 +8,13 @@
 #include <sstream>
 #include <stdexcept>
 
-#include "src/core/hip/hip_utils.hpp"
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/models/embedding_gemma2/audio_decoder.hpp"
 #include "src/models/embedding_gemma2/audio_processor.hpp"
 #include "src/models/embedding_gemma2/hip/audio_runtime.hpp"
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"
 #include "src/models/embedding_gemma2/image_processor.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 
 namespace model = gufo::models::embedding_gemma2;
 namespace {

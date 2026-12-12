@@ -1,5 +1,5 @@
+#include <gufo/ext/experimental/audio_generation.hpp>
 #include <gufo/ext/generated/yue2_constants.hpp>
-#include <gufo/ext/music.hpp>
 #include <gufo/ext/registry.hpp>
 
 #include "probe.hpp"
@@ -45,95 +45,105 @@ double Milliseconds(std::chrono::steady_clock::time_point since) {
       .count();
 }
 
-/// Validated `MusicRequest::provider_json`.
+namespace experimental = ext::experimental;
+
+/// The request options under `gufo`, flat as the host declares them.
 struct ProviderRequest {
   Planning planning{Planning::kFull};
   Sampling abc;
   Sampling semantic;
 };
 
-bool ApplySampling(const json::Value* value, Sampling* sampling,
-                   std::string* error) {
-  if (value == nullptr)
-    return true;
-  if (!value->is_object()) {
-    *error = "sampling overrides must be an object";
-    return false;
+/// The per-stage sampling overrides, as `<stage>_<field>` request options.
+constexpr std::string_view kSamplingNumbers[] = {"temperature", "top_p",
+                                                 "repetition_penalty"};
+constexpr std::string_view kSamplingCounts[] = {"top_k", "penalty_window",
+                                                "min_tokens", "max_tokens"};
+
+experimental::MediaRequestOptions RequestOptions() {
+  experimental::MediaRequestOptions options{
+      {.name = "planning",
+       .type = ext::OptionType::kString,
+       .commands = {},
+       .help = "full (default), melody or off: whether the model writes an "
+               "ABC plan before the song"},
+  };
+  for (const std::string_view stage : {"abc", "semantic"}) {
+    const std::string label =
+        stage == "abc" ? "ABC planning stage" : "semantic codec stage";
+    for (const std::string_view field : kSamplingNumbers)
+      options.push_back({.name = std::string(stage) + "_" + std::string(field),
+                         .type = ext::OptionType::kNumber,
+                         .commands = {},
+                         .help = std::string(field) + " of the " + label});
+    for (const std::string_view field : kSamplingCounts)
+      options.push_back({.name = std::string(stage) + "_" + std::string(field),
+                         .type = ext::OptionType::kInteger,
+                         .commands = {},
+                         .help = std::string(field) + " of the " + label});
   }
-  for (const auto& [key, field] : value->members()) {
-    if (!field.is_number()) {
-      *error = "sampling option '" + key + "' must be a number";
-      return false;
-    }
-    const double number = field.as_double(0.0);
-    const bool integral = std::floor(number) == number && number >= 0.0;
-    if (key == "temperature") {
-      sampling->temperature = static_cast<float>(number);
-    } else if (key == "top_p") {
-      sampling->top_p = static_cast<float>(number);
-    } else if (key == "repetition_penalty") {
-      sampling->repetition_penalty = static_cast<float>(number);
-    } else if (key == "top_k" || key == "penalty_window" ||
-               key == "min_tokens" || key == "max_tokens") {
-      if (!integral || number > 1e6) {
-        *error = "sampling option '" + key + "' must be a whole number";
-        return false;
-      }
-      const auto count = static_cast<std::uint32_t>(number);
-      (key == "top_k"            ? sampling->top_k
-       : key == "penalty_window" ? sampling->penalty_window
-       : key == "min_tokens"     ? sampling->min_tokens
-                                 : sampling->max_tokens) = count;
-    } else {
-      *error = "unknown sampling option '" + key + "'";
-      return false;
-    }
-  }
-  return ValidateSampling(*sampling, error);
+  return options;
 }
 
-bool ParseProviderRequest(std::string_view text,
-                          const GenerationDefaults& defaults,
-                          ProviderRequest* output, std::string* error) {
-  output->abc = defaults.abc;
-  output->semantic = defaults.semantic;
-  if (text.empty())
-    return true;
-  json::Value value;
-  try {
-    value = json::parse(text);
-  } catch (const std::exception& exception) {
-    *error = std::string("invalid provider options: ") + exception.what();
-    return false;
+bool ApplySampling(const ext::ParsedOptions& options, std::string_view stage,
+                   Sampling* sampling, std::string* field, std::string* error) {
+  const auto name = [&](std::string_view key) {
+    return std::string(stage) + "_" + std::string(key);
+  };
+  for (const std::string_view key : kSamplingNumbers) {
+    const double* number = ext::FindOption<double>(options, name(key));
+    if (number == nullptr)
+      continue;
+    (key == "temperature" ? sampling->temperature
+     : key == "top_p"     ? sampling->top_p
+                          : sampling->repetition_penalty) =
+        static_cast<float>(*number);
   }
-  if (!value.is_object()) {
-    *error = "provider options must be an object";
-    return false;
-  }
-  for (const auto& [key, field] : value.members()) {
-    if (key == "planning") {
-      const auto planning =
-          field.is_string() ? ParsePlanning(field.str()) : std::nullopt;
-      if (!planning) {
-        *error = "planning must be full, melody or off";
-        return false;
-      }
-      output->planning = *planning;
-    } else if (key == "abc_sampling") {
-      if (!ApplySampling(&field, &output->abc, error))
-        return false;
-    } else if (key == "semantic_sampling") {
-      if (!ApplySampling(&field, &output->semantic, error))
-        return false;
-    } else {
-      *error = "unknown provider option '" + key + "'";
+  for (const std::string_view key : kSamplingCounts) {
+    const std::int64_t* count =
+        ext::FindOption<std::int64_t>(options, name(key));
+    if (count == nullptr)
+      continue;
+    if (*count < 0 || *count > 1000000) {
+      *field = "gufo." + name(key);
+      *error = *field + " must be in [0, 1000000]";
       return false;
     }
+    (key == "top_k"            ? sampling->top_k
+     : key == "penalty_window" ? sampling->penalty_window
+     : key == "min_tokens"     ? sampling->min_tokens
+                               : sampling->max_tokens) =
+        static_cast<std::uint32_t>(*count);
+  }
+  if (!ValidateSampling(*sampling, error)) {
+    *field = "gufo";
+    *error = std::string(stage) + " sampling: " + *error;
+    return false;
   }
   return true;
 }
 
-class Yue2Runner final : public ext::MusicRunner {
+bool ParseProviderRequest(const ext::ParsedOptions& options,
+                          const GenerationDefaults& defaults,
+                          ProviderRequest* output, std::string* field,
+                          std::string* error) {
+  output->abc = defaults.abc;
+  output->semantic = defaults.semantic;
+  if (const auto* planning =
+          ext::FindOption<std::string>(options, "planning")) {
+    const auto parsed = ParsePlanning(*planning);
+    if (!parsed) {
+      *field = "gufo.planning";
+      *error = "gufo.planning must be full, melody or off";
+      return false;
+    }
+    output->planning = *parsed;
+  }
+  return ApplySampling(options, "abc", &output->abc, field, error) &&
+         ApplySampling(options, "semantic", &output->semantic, field, error);
+}
+
+class Yue2Runner final : public experimental::AudioGenerationRunner {
 public:
   Yue2Runner(ModelPaths paths, GenerationDefaults defaults,
              std::unique_ptr<TextTokenizer> tokenizer,
@@ -145,27 +155,41 @@ public:
         backbone_(std::move(backbone)),
         vae_(std::move(vae)) {}
 
-  ext::MusicCapabilities Capabilities() const override {
-    ext::MusicCapabilities capabilities;
-    capabilities.lyrics = ext::MusicSupport::kOptional;
-    capabilities.score = ext::MusicSupport::kOptional;
+  experimental::AudioGenerationCapabilities Capabilities() const override {
+    experimental::AudioGenerationCapabilities capabilities;
+    capabilities.music = true;
+    capabilities.sound_effects = false;
+    capabilities.prompt = experimental::MediaSupport::kRequired;
+    capabilities.lyrics = experimental::MediaSupport::kOptional;
+    capabilities.score = experimental::MediaSupport::kOptional;
     capabilities.score_formats = {"abc"};
     capabilities.score_output = true;
     capabilities.plan_only = true;
     capabilities.guidance = true;
     capabilities.steps = true;
-    capabilities.duration = ext::MusicDurationControl::kMaximum;
+    capabilities.seed = true;
+    capabilities.duration = experimental::AudioDurationControl::kMaximum;
     capabilities.max_seconds = kMaxSeconds;
+    capabilities.request_options = RequestOptions();
     return capabilities;
   }
 
-  bool ValidateRequest(const ext::MusicRequest& request,
-                       std::string* error) const override {
-    std::string message;
+  bool ValidateRequest(const experimental::AudioGenerationRequest& request,
+                       std::string* field, std::string* error) const override {
+    std::string ignored_field;
+    std::string ignored_error;
+    if (field == nullptr)
+      field = &ignored_field;
+    if (error == nullptr)
+      error = &ignored_error;
     ProviderRequest options;
-    if (!ParseProviderRequest(request.provider_json, defaults_, &options,
-                              &message)) {
-      *error = message;
+    if (!ParseProviderRequest(request.options, defaults_, &options, field,
+                              error))
+      return false;
+    *field = "score";
+    if (!request.score.empty() && request.score_format != "abc") {
+      *field = "score_format";
+      *error = "YuE2 plays ABC scores";
       return false;
     }
     if (!request.score.empty() && options.planning == Planning::kOff) {
@@ -178,15 +202,18 @@ public:
       *error = "the score is empty";
       return false;
     }
+    *field = "plan_only";
     if (request.plan_only && options.planning == Planning::kOff) {
       *error = "plan_only needs planning full or melody";
       return false;
     }
+    *field = "guidance";
     if (request.guidance &&
         (*request.guidance < 0.0F || *request.guidance > 20.0F)) {
-      *error = "guidance_scale must be in [0, 20]";
+      *error = "guidance must be in [0, 20]";
       return false;
     }
+    *field = "seed";
     if (request.seed && *request.seed >= (1ULL << 63U)) {
       *error = "seed must be below 2^63";
       return false;
@@ -197,11 +224,13 @@ public:
   std::uint32_t SampleRate() const override {
     return static_cast<std::uint32_t>(vae_->config().sample_rate);
   }
+  std::uint32_t Channels() const override { return 2; }
   std::string ModelId() const override { return "YuE2-3B"; }
 
-  bool Generate(const ext::MusicRequest& request,
+  bool Generate(const experimental::AudioGenerationRequest& request,
                 const ext::CancellationCheck& is_cancelled,
-                const ext::MusicProgress& progress, ext::MusicResult* result,
+                const experimental::MediaProgress& progress,
+                experimental::AudioGenerationResult* result,
                 std::string* error) override {
     try {
       return Run(request, is_cancelled, progress, result, error);
@@ -225,7 +254,7 @@ private:
               std::vector<float> logits, hip::KvCache* negative,
               std::vector<float> negative_logits,
               const ext::CancellationCheck& is_cancelled,
-              const ext::MusicProgress& progress, Stage* stage,
+              const experimental::MediaProgress& progress, Stage* stage,
               std::string* error) {
     const auto start = std::chrono::steady_clock::now();
     const VocabularyWindow window = PhaseWindow(phase);
@@ -263,17 +292,19 @@ private:
     return true;
   }
 
-  bool Run(const ext::MusicRequest& request,
+  bool Run(const experimental::AudioGenerationRequest& request,
            const ext::CancellationCheck& is_cancelled,
-           const ext::MusicProgress& progress, ext::MusicResult* result,
-           std::string* error) {
+           const experimental::MediaProgress& progress,
+           experimental::AudioGenerationResult* result, std::string* error) {
     const auto start = std::chrono::steady_clock::now();
     ProviderRequest options;
-    if (!ParseProviderRequest(request.provider_json, defaults_, &options,
+    std::string field;
+    if (!ParseProviderRequest(request.options, defaults_, &options, &field,
                               error))
       return false;
     const SongPrompt prompt{request.prompt, request.lyrics, options.planning};
     const std::uint64_t seed = request.seed.value_or(kDefaultSeed);
+    result->seed = seed;
     const float guidance =
         request.guidance.value_or(DefaultGuidance(options.planning));
     const int steps = request.steps.value_or(defaults_.ode_steps);
@@ -319,12 +350,12 @@ private:
     result->score =
         planning ? tokenizer_->Decode(abc_ids) : std::string(request.score);
     if (request.plan_only) {
-      result->finish = plan.truncated ? ext::MusicFinish::kTruncated
-                                      : ext::MusicFinish::kComplete;
-      result->total_ms = Milliseconds(start);
+      result->finish = plan.truncated
+                           ? experimental::AudioGenerationFinish::kTruncated
+                           : experimental::AudioGenerationFinish::kComplete;
       result->telemetry_json =
           Telemetry(plan, {}, 0, 0, 0, abc_ids.size(), plan_prefix.size(), seed,
-                    result->total_ms);
+                    Milliseconds(start));
       return true;
     }
 
@@ -435,12 +466,11 @@ private:
     result->audio.channels = 2;
     result->audio.samples = std::move(audio);
     result->finish = plan.truncated || codes.truncated
-                         ? ext::MusicFinish::kTruncated
-                         : ext::MusicFinish::kComplete;
-    result->total_ms = Milliseconds(start);
+                         ? experimental::AudioGenerationFinish::kTruncated
+                         : experimental::AudioGenerationFinish::kComplete;
     result->telemetry_json =
         Telemetry(plan, codes, acoustic_ms, decode_ms, frames, abc_ids.size(),
-                  prefix.size(), seed, result->total_ms);
+                  prefix.size(), seed, Milliseconds(start));
     return true;
   }
 
@@ -473,8 +503,9 @@ private:
   std::unique_ptr<hip::VaeDecoder> vae_;
 };
 
-std::unique_ptr<ext::MusicRunner> CreateYue2Runner(
-    const ext::MusicRunnerOptions& options, std::string* error) {
+std::unique_ptr<experimental::AudioGenerationRunner> CreateYue2Runner(
+    const experimental::AudioGenerationRunnerOptions& options,
+    std::string* error) {
   const std::string* vae =
       ext::FindOption<std::string>(options.options, "--vae-model");
   const auto paths = ResolveModelPaths(
@@ -510,11 +541,11 @@ void yue2_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(gufo::ext::generated::extension_yue2::kProvider_yue2);
 #if defined(ENGINE_ENABLE_HIP)
   using namespace gufo::models::yue2;
-  registry.AddMusicProvider({
+  gufo::ext::experimental::RegisterAudioGenerationProvider({
       .id = "yue2",
       .probe = &ProbeYue2,
       .resolve = &ResolveYue2Artifacts,
-      .create_with_options = &CreateYue2Runner,
+      .create = &CreateYue2Runner,
   });
 #endif
 }

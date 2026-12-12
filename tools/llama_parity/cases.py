@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Write the schema/output cases of the llama.cpp tool-grammar goldens.
 
-Usage: cases.py OUTPUT_DIR  ->  cases_qwen.tsv and cases_deepseek.tsv, one row
-per tool schema: label, parameters JSON, then four candidate outputs (a valid
+Usage: cases.py OUTPUT_DIR  ->  cases_qwen.tsv, one row per tool schema: label, parameters JSON, then four candidate outputs (a valid
 value, an invalid value, no arguments, an undeclared argument).
 """
 
@@ -14,20 +13,6 @@ import sys
 def qwen(args):
     body = "".join(f"<parameter={k}>\n{v}\n</parameter>\n" for k, v in args)
     return f"<tool_call>\n<function=record>\n{body}</function>\n</tool_call>"
-
-
-def deepseek(args):
-    body = ""
-    for k, v in args:
-        try:
-            string = isinstance(json.loads(v), str)
-        except ValueError:
-            string = True
-        flag = "true" if string else "false"
-        body += (f'<\uff5cDSML\uff5cparameter name="{k}" string="{flag}">{v}'
-                 f'</\uff5cDSML\uff5cparameter>\n')
-    return (f'<\uff5cDSML\uff5ctool_calls>\n<\uff5cDSML\uff5cinvoke name="record">\n{body}'
-            f'</\uff5cDSML\uff5cinvoke>\n</\uff5cDSML\uff5ctool_calls>')
 
 
 props = [
@@ -98,7 +83,7 @@ def rows(call):
     # duplicated closers, even though llama.cpp's parser rejects the call.
     schema = {"type": "object", "properties": {"v": {"type": "string"}},
               "required": ["v"], "additionalProperties": False}
-    overlap = "\n</parameter>" if call is qwen else "</｜DSML｜parameter>"
+    overlap = "\n</parameter>"
     cands = [call([("v", "archive.txt\n")]), call([("v", "archive.txt" + overlap)]),
              call([]), call([("v", "archive.txt"), ("zz", "1")])]
     result.append(["delimiter_overlap", json.dumps(schema), *map(json.dumps, cands)])
@@ -147,6 +132,6 @@ def rows(call):
 
 if __name__ == "__main__":
     directory = Path(sys.argv[1])
-    for name, call in (("qwen", qwen), ("deepseek", deepseek)):
+    for name, call in (("qwen", qwen),):
         (directory / f"cases_{name}.tsv").write_text(
             "\n".join("\t".join(row) for row in rows(call)) + "\n")

@@ -9,7 +9,7 @@
 #include <hipcub/hipcub.hpp>
 #include <stdexcept>
 
-#include "src/core/hip/hip_utils.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/kernels/ops/token.hpp"
 
 namespace gufo::hip {

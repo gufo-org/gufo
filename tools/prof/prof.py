@@ -128,12 +128,14 @@ STAGE_MAPS: dict[str, list[tuple[str, str]]] = {
     ],
     "qwen-flash": [
         ("mul_mat_q8_decode_batch", "dense: quantized vectors"),
+        ("RoutedPair", "moe: gate+up"),
+        ("RoutedDown", "moe: down"),
         ("RoutedF16", "moe: f16 projections"),
         ("mul_mat_vec_moe_batch", "moe: grouped gate/up"),
         ("mul_mat_vec_moe_grouped", "moe: grouped gate/up"),
         ("mul_mat_vec_q_moe", "moe: quantized vectors"),
         ("mul_mat_q", "moe/dense: mmq"),
-        ("qfn_q8_hc_down", "hyperconnections: down projection"),
+        ("q8_hc_down", "hyperconnections: down projection"),
         ("mul_mat_vec_q8", "dense: quantized vectors"),
         ("DenseF16", "dense: f16 projections"),
         ("WKQuantA8", "dense: int8 projections"),
@@ -158,30 +160,6 @@ STAGE_MAPS: dict[str, list[tuple[str, str]]] = {
         ("Moe", "moe: routing/layout"),
         ("Router", "moe: routing/layout"),
         ("Expert", "moe: routing/layout"),
-        ("fillBuffer", "runtime: fill"),
-        ("copyBuffer", "runtime: copy"),
-    ],
-    "ds4": [
-        ("moe_gate_up", "moe: gate+up"),
-        ("moe_down", "moe: down"),
-        ("moe_sum", "moe: reduce"),
-        ("moe_", "moe: routing/layout"),
-        ("mul_mat_q", "moe/dense: mmq"),
-        ("dspark", "support: markov/fusion"),
-        ("indexer", "attention: indexer"),
-        ("compress", "attention: compressor"),
-        ("attention", "attention"),
-        ("attn_", "attention"),
-        ("flash_attn", "attention"),
-        ("hc_", "hyperconnections"),
-        ("matmul", "dense projections"),
-        ("Cijk", "dense: hipblaslt"),
-        ("gemm", "dense: gemm"),
-        ("rms", "norm"),
-        ("rope", "rope"),
-        ("quantize", "quantize"),
-        ("f16", "convert/dense"),
-        ("argmax", "sample"),
         ("fillBuffer", "runtime: fill"),
         ("copyBuffer", "runtime: copy"),
     ],
@@ -283,6 +261,7 @@ class Profile:
     gaps: list[tuple[float, str, str]]  # (ns, before, after)
     invalid_dispatches: int = 0
     passes: list[Pass] = field(default_factory=list)
+    intervals: list[tuple[float, float, str]] = field(default_factory=list)
 
     @property
     def total_ns(self) -> float:
@@ -381,7 +360,7 @@ def load(db_path: str, pass_gap_ms: float | None = None, pass_index: int | None 
     busy += cur_end - cur_start
     wall = cur_end - intervals[0][0]
     gaps.sort(reverse=True)
-    return Profile(dict(kernels), busy, wall, gaps, invalid_dispatches, passes)
+    return Profile(dict(kernels), busy, wall, gaps, invalid_dispatches, passes, intervals)
 
 
 def rollup(prof: Profile, stages: list[tuple[str, str]]) -> dict[str, tuple[int, float]]:
@@ -391,6 +370,60 @@ def rollup(prof: Profile, stages: list[tuple[str, str]]) -> dict[str, tuple[int,
         entry[0] += st.calls
         entry[1] += st.ns
     return {k: (int(v[0]), v[1]) for k, v in out.items()}
+
+
+def stage_times(
+    prof: Profile, stages: list[tuple[str, str]]
+) -> dict[str, tuple[int, float, float, float]]:
+    """Per stage: calls, summed ns, union ns and exclusive ns.
+
+    Summed time adds every dispatch of the stage, so two streams running at
+    once are counted twice. Union is the wall time the stage has any kernel
+    running; exclusive is the wall time only that stage runs, which bounds
+    what a change to the stage can save.
+    """
+    spans: dict[str, list[tuple[float, float]]] = defaultdict(list)
+    for start, end, name in prof.intervals:
+        spans[stage_of(name, stages)].append((start, end))
+
+    events: list[tuple[float, str, int]] = []
+    for stage, ranges in spans.items():
+        for start, end in ranges:
+            events.append((start, stage, 1))
+            events.append((end, stage, -1))
+    events.sort()
+
+    active: dict[str, int] = defaultdict(int)
+    union: dict[str, float] = defaultdict(float)
+    exclusive: dict[str, float] = defaultdict(float)
+    previous: float | None = None
+    index = 0
+    while index < len(events):
+        now = events[index][0]
+        # The active set holds for the whole interval that ends here, so the
+        # events stamped at `now` are applied after it is accumulated.
+        if previous is not None and now > previous:
+            running = [s for s, count in active.items() if count > 0]
+            for stage in running:
+                union[stage] += now - previous
+            if len(running) == 1:
+                exclusive[running[0]] += now - previous
+        while index < len(events) and events[index][0] == now:
+            _, stage, change = events[index]
+            active[stage] += change
+            index += 1
+        previous = now
+
+    summed = rollup(prof, stages)
+    return {
+        stage: (
+            calls,
+            ns,
+            union.get(stage, 0.0),
+            exclusive.get(stage, 0.0),
+        )
+        for stage, (calls, ns) in summed.items()
+    }
 
 
 def cmd_show(args: argparse.Namespace) -> int:
@@ -424,7 +457,17 @@ def cmd_show(args: argparse.Namespace) -> int:
                         n: {"calls": s.calls, "ms": s.ns / 1e6, "shape": s.shape}
                         for n, s in prof.kernels.items()
                     },
-                    "stages": {k: {"calls": c, "ms": ns / 1e6} for k, (c, ns) in rollup(prof, stages).items()},
+                    "stages": {
+                        stage: {
+                            "calls": calls,
+                            "ms": ns / 1e6,
+                            "union_ms": union / 1e6,
+                            "exclusive_ms": exclusive / 1e6,
+                        }
+                        for stage, (calls, ns, union, exclusive) in stage_times(
+                            prof, stages
+                        ).items()
+                    },
                 },
                 indent=2,
             )
@@ -448,9 +491,17 @@ def cmd_show(args: argparse.Namespace) -> int:
 
     if stages:
         print("\n-- pipeline stages --")
-        print(f"{'stage':<28} {'calls':>7} {'total ms':>10} {'%':>7}")
-        for stage, (calls, ns) in sorted(rollup(prof, stages).items(), key=lambda kv: -kv[1][1]):
-            print(f"{stage:<28} {calls:>7} {ns / 1e6:>10.2f} {100.0 * ns / total:>6.1f}%")
+        print(
+            f"{'stage':<28} {'calls':>7} {'total ms':>10} {'union ms':>10} "
+            f"{'excl ms':>10} {'%':>7} {'excl %':>7}"
+        )
+        ranked = stage_times(prof, stages).items()
+        for stage, (calls, ns, union, exclusive) in sorted(ranked, key=lambda kv: -kv[1][3]):
+            print(
+                f"{stage:<28} {calls:>7} {ns / 1e6:>10.2f} {union / 1e6:>10.2f} "
+                f"{exclusive / 1e6:>10.2f} {100.0 * ns / total:>6.1f}% "
+                f"{100.0 * exclusive / prof.wall_ns:>6.1f}%"
+            )
 
     print(f"\n-- kernels (top {args.top}) --")
     print(f"{'kernel':<52} {'calls':>6} {'total ms':>10} {'mean us':>9} {'%':>7}  shape")
@@ -490,18 +541,25 @@ def cmd_diff(args: argparse.Namespace) -> int:
     )
 
     if stages:
-        ra, rb = rollup(a, stages), rollup(b, stages)
+        ta, tb = stage_times(a, stages), stage_times(b, stages)
         print("\n-- stage delta (ms, sorted by absolute change) --")
-        print(f"{'stage':<28} {'before':>10} {'after':>10} {'delta':>10} {'%':>8}")
-        keys = set(ra) | set(rb)
+        print(
+            f"{'stage':<28} {'before':>10} {'after':>10} {'delta':>10} "
+            f"{'%':>8} {'excl d':>10}"
+        )
+        empty = (0, 0.0, 0.0, 0.0)
         deltas = []
-        for k in keys:
-            before = ra.get(k, (0, 0.0))[1] / 1e6
-            after = rb.get(k, (0, 0.0))[1] / 1e6
-            deltas.append((abs(after - before), k, before, after))
-        for _, k, before, after in sorted(deltas, reverse=True):
+        for k in set(ta) | set(tb):
+            before = ta.get(k, empty)[1] / 1e6
+            after = tb.get(k, empty)[1] / 1e6
+            excl = (tb.get(k, empty)[3] - ta.get(k, empty)[3]) / 1e6
+            deltas.append((abs(after - before), k, before, after, excl))
+        for _, k, before, after, excl in sorted(deltas, reverse=True):
             pct = (100.0 * (after - before) / before) if before else float("inf")
-            print(f"{k:<28} {before:>10.2f} {after:>10.2f} {after - before:>+10.2f} {pct:>+7.1f}%")
+            print(
+                f"{k:<28} {before:>10.2f} {after:>10.2f} {after - before:>+10.2f} "
+                f"{pct:>+7.1f}% {excl:>+10.2f}"
+            )
 
     print(f"\n-- kernel delta (top {args.top} by absolute change) --")
     print(f"{'kernel':<52} {'before':>10} {'after':>10} {'delta':>10}")

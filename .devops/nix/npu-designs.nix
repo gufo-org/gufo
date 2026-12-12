@@ -1,6 +1,7 @@
-# The in-tree NPU designs (src/core/npu/kernels), compiled with IRON on their
-# own (cmake/npu-designs), one derivation per design. Changing one kernel
-# preserves cached outputs for the others; Gufo installs their combined result.
+# The in-tree NPU designs (src/platform/npu/kernels, src/families/*/npu/kernels),
+# compiled with IRON on their own (cmake/npu-designs), one derivation per
+# design. Changing one kernel preserves cached outputs for the others; Gufo
+# installs their combined result.
 # Compilation needs no NPU; qwen3pre alone takes many minutes.
 {
   lib,
@@ -22,6 +23,15 @@ let
     )
   );
   names = map builtins.head declarations;
+  # The kernel directories GUFO_NPU_KERNELS lists; a design's sources are
+  # <directory>/<name> in whichever holds it.
+  kernelDirectories = map builtins.head (
+    builtins.filter builtins.isList (
+      builtins.split "[$][{]CMAKE_CURRENT_LIST_DIR[}]/[.][.]/(src/[a-z0-9_/]+/kernels)" (
+        builtins.readFile (sourceRoot + "/cmake/GufoNpuDesigns.cmake")
+      )
+    )
+  );
   buildDesign =
     name:
     let
@@ -29,8 +39,8 @@ let
         "cmake/GufoNpuDesigns.cmake"
         "cmake/GufoNpuDesignList.cmake"
         "cmake/npu-designs"
-        "src/core/npu/kernels/${name}"
-      ];
+      ]
+      ++ map (directory: "${directory}/${name}") kernelDirectories;
     in
     stdenv.mkDerivation (
       {

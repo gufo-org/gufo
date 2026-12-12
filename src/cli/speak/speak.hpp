@@ -1,13 +1,18 @@
 #ifndef GUFO_CLI_SPEAK_HPP_
 #define GUFO_CLI_SPEAK_HPP_
 
-#include <span>
-#include <string_view>
+#include <string>
+#include <vector>
+
+#include "gufo/ext/tts.hpp"
 
 namespace gufo::cli {
 
-void PrintSpeakHelp(std::string_view program_name);
-[[nodiscard]] int RunSpeak(std::span<const char* const> args);
+/// `gufo speak` after its command line was read (src/cli/dispatch):
+/// validates the options and runs the speech model's driver; returns the
+/// exit code.
+[[nodiscard]] int RunSpeak(ext::SpeakOptions o,
+                           const std::vector<std::string>& positionals);
 
 }  // namespace gufo::cli
 

@@ -12,6 +12,45 @@ function(_gufo_sdk_copy source destination)
   file(COPY_FILE "${source}" "${destination}" ONLY_IF_DIFFERENT)
 endfunction()
 
+function(_gufo_sdk_rewrite source destination)
+  file(READ "${source}" text)
+  string(REGEX REPLACE "(#[ \t]*include[ \t]*\")src/" "\\1gufo/ext/internal/" text "${text}")
+  get_filename_component(directory "${destination}" DIRECTORY)
+  file(MAKE_DIRECTORY "${directory}")
+  _gufo_write_if_different("${destination}" "${text}")
+endfunction()
+
+# Sets _gufo_public_owner_<header> in the caller to a public header that
+# includes each internal header directly: the one with the same file name
+# (its dedicated forwarding header) if any, else the first in path order.
+function(_gufo_sdk_public_owners root api_files internal)
+  list(SORT api_files)
+  foreach(file IN LISTS api_files)
+    if(NOT file MATCHES "\\.(h|hpp)$")
+      continue()
+    endif()
+    file(STRINGS "${root}/${file}" lines REGEX "^[ \t]*#[ \t]*include[ \t]*\"src/")
+    foreach(line IN LISTS lines)
+      string(REGEX REPLACE "^[ \t]*#[ \t]*include[ \t]*\"(src/[^\"]+)\".*" "\\1" header "${line}")
+      if(NOT header IN_LIST internal)
+        continue()
+      endif()
+      string(MAKE_C_IDENTIFIER "${header}" key)
+      get_filename_component(header_name "${header}" NAME)
+      get_filename_component(file_name "${file}" NAME)
+      if(NOT _gufo_public_owner_${key} OR
+         (file_name STREQUAL header_name AND NOT _gufo_public_owner_named_${key}))
+        string(REGEX REPLACE "^include/" "" public "${file}")
+        set(_gufo_public_owner_${key} "${public}")
+        set(_gufo_public_owner_${key} "${public}" PARENT_SCOPE)
+        if(file_name STREQUAL header_name)
+          set(_gufo_public_owner_named_${key} TRUE)
+        endif()
+      endif()
+    endforeach()
+  endforeach()
+endfunction()
+
 function(_gufo_sdk_cache out)
   set(text "")
   foreach(variable IN LISTS ARGN)
@@ -34,22 +73,59 @@ function(gufo_extension_sdk target)
   endforeach()
   # Official selection is fixed in the host; modules are never part of it.
   file(WRITE "${sdk}/extensions.lock" "{\"schema\": 1, \"extensions\": []}\n")
-  _gufo_sdk_copy("${root}/src/core/hip/libstdcxx_noinline.hpp"
+  # The in-tree extensions built into the executable, which modules may list
+  # in `depends`, and the usage requirements of their exports.
+  _gufo_host_extensions_record(host_extensions)
+  _gufo_write_if_different("${sdk}/host-extensions.cmake" "${host_extensions}")
+  _gufo_sdk_copy("${root}/src/runtime/hip/libstdcxx_noinline.hpp"
     "${sdk}/support/libstdcxx_noinline.hpp")
+  # Extensions include only <gufo/ext/...>. The private headers the public ones
+  # reach (the non-include/ SURFACE entries) ship under gufo/ext/internal/,
+  # mirroring their source paths, and every staged header's `#include "src/..."`
+  # is rewritten to match. Internal paths are therefore never part of the
+  # extension contract and may move between Gufo releases.
   file(GLOB_RECURSE api_files RELATIVE "${root}"
     "${root}/include/gufo/ext/*")
-  set(staged)
-  foreach(file IN LISTS api_files)
-    _gufo_sdk_copy("${root}/${file}" "${sdk}/${file}")
-    list(APPEND staged "${sdk}/${file}")
-  endforeach()
   file(STRINGS "${root}/include/gufo/ext/SURFACE" headers REGEX "^[^#].+")
+  set(staged)
+  set(internal)
   foreach(header IN LISTS headers)
     if(NOT header MATCHES "^include/")
-      _gufo_sdk_copy("${root}/${header}" "${sdk}/public-include/${header}")
-      list(APPEND staged "${sdk}/public-include/${header}")
+      list(APPEND internal "${header}")
     endif()
   endforeach()
+  foreach(file IN LISTS api_files)
+    if(file MATCHES "\\.(h|hpp)$")
+      _gufo_sdk_rewrite("${root}/${file}" "${sdk}/${file}")
+    else()
+      _gufo_sdk_copy("${root}/${file}" "${sdk}/${file}")
+    endif()
+    list(APPEND staged "${sdk}/${file}")
+  endforeach()
+  foreach(header IN LISTS internal)
+    string(REGEX REPLACE "^src/" "include/gufo/ext/internal/" destination "${header}")
+    _gufo_sdk_rewrite("${root}/${header}" "${sdk}/${destination}")
+    list(APPEND staged "${sdk}/${destination}")
+  endforeach()
+  # The old spelling of each internal header is a stub that fails with the
+  # public header to include instead, so an extension that reached into src/
+  # gets a fix, not a bare "file not found".
+  _gufo_sdk_public_owners("${root}" "${api_files}" "${internal}")
+  foreach(header IN LISTS internal)
+    string(MAKE_C_IDENTIFIER "${header}" key)
+    if(_gufo_public_owner_${key})
+      set(hint "Include <${_gufo_public_owner_${key}}> instead.")
+    else()
+      set(hint "Include the <gufo/ext/...> header that declares what you need.")
+    endif()
+    _gufo_write_if_different("${sdk}/public-include/${header}"
+      "#error \"${header} is internal to Gufo and not part of the extension API. ${hint}\"\n")
+    list(APPEND staged "${sdk}/public-include/${header}")
+  endforeach()
+  # The build identity hashes the SURFACE sources; the SDK carries their
+  # digests because its staged copies are rewritten.
+  _gufo_surface_material("${root}" surface_material)
+  _gufo_write_if_different("${sdk}/surface-digests.txt" "${surface_material}")
   # A removed API header must not stay reachable in a reused build tree.
   file(GLOB_RECURSE previous LIST_DIRECTORIES FALSE "${sdk}/include/*" "${sdk}/public-include/*")
   foreach(file IN LISTS previous)
@@ -86,7 +162,7 @@ function(gufo_extension_sdk target)
   get_cmake_property(cache_variables CACHE_VARIABLES)
   foreach(variable IN LISTS cache_variables)
     if(variable MATCHES "^[A-Za-z0-9_-]+_DIR$" AND NOT variable MATCHES "^(CMAKE|gufo|GUFO)_"
-        OR variable MATCHES "^(ICU|OPENSSL|PNG|JPEG|ZLIB|CURL|HIPCUB|ROCPRIM|ROCWMMA)_(INCLUDE_DIR|LIBRARY|.*_LIBRARY|.*_LIBRARY_RELEASE|LIBRARY_RELEASE)$"
+        OR variable MATCHES "^(ICU|OPENSSL|ZLIB|HIPCUB|ROCPRIM|ROCWMMA)_(INCLUDE_DIR|LIBRARY|.*_LIBRARY|.*_LIBRARY_RELEASE|LIBRARY_RELEASE)$"
         OR variable MATCHES "^(VCPKG_|OpenMP_)")
       get_property(type CACHE "${variable}" PROPERTY TYPE)
       if(NOT type STREQUAL "INTERNAL" AND NOT "${${variable}}" MATCHES "-NOTFOUND$")
@@ -161,6 +237,20 @@ function(gufo_extension_sdk target)
       string(JSON sdk_json SET "${sdk_json}" environment ${variable} "\"${value}\"")
     endif()
   endforeach()
+  # The extensions a module may list in `depends` (host-extensions.cmake).
+  _gufo_module_host_extensions(host_names)
+  list(SORT host_names)
+  string(JSON sdk_json SET "${sdk_json}" host_extensions "[]")
+  set(index 0)
+  foreach(name IN LISTS host_names)
+    string(JSON sdk_json SET "${sdk_json}" host_extensions ${index} "\"${name}\"")
+    math(EXPR index "${index}+1")
+  endforeach()
+  if(WIN32)
+    # Why `host_extensions` is empty: `gufo extension install` says so before building.
+    string(JSON sdk_json SET "${sdk_json}" host_extensions_unavailable
+      "\"Windows modules cannot have depends yet; compile the extension into gufo with GUFO_EXTENSION_DIRS instead\"")
+  endif()
   # Paths the profile pins; `gufo extension install` checks they still exist.
   string(JSON sdk_json SET "${sdk_json}" dependencies "[]")
   set(index 0)

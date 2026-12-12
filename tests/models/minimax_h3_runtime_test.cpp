@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -16,7 +17,6 @@
 
 #include "src/models/minimax_h3/json.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
-#include "src/models/minimax_h3/sha256.hpp"
 #include "tests/support/temporary_directory.hpp"
 
 namespace {
@@ -291,11 +291,6 @@ void TestStrictJson() {
     duplicate_rejected = true;
   }
   Expect(duplicate_rejected, "JSON duplicate keys rejected");
-  const std::string abc = "abc";
-  Expect(gufo::minimax_h3::Sha256(std::span(
-             reinterpret_cast<const unsigned char*>(abc.data()), abc.size())) ==
-             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-         "SHA-256 known-answer test");
 }
 
 void TestInspectionAndInventory() {

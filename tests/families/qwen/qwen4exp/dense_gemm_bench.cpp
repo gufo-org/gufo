@@ -1,0 +1,557 @@
+// Times the dense F16 prefill projections on synthetic weights
+// (diagnostic): the Q8_0 2560 x 6144 output projection, the 2560 x 640
+// shared-expert down projection, the fused SSM projection (16384 x 2560 with
+// its convolution, and Qwen4-35B-A3B's 12288 x 2048 as `ssm4`), the stacked
+// attention projection (13312 x 2560 with norms and RoPE), and the F16
+// router (513 x 2560) and recurrent gates (96 x 2560).
+// The `w8a8` mode instead sweeps the int8-activation route over Q8_0 weights
+// at the Qwen4-35B-A3B projection shapes, one batch width per line.
+//
+// dense_gemm_bench [tokens] [reps] [w8a8]
+//
+// Each line prints the median launch time, TFLOPS and an FNV-1a hash of the
+// output, so launch-order changes can be checked for identical results.
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <functional>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+
+namespace {
+
+namespace q = gufo::models::qwen4exp::rocm;
+
+void CheckHip(hipError_t error, const char* operation) {
+  if (error != hipSuccess)
+    throw std::runtime_error(std::string(operation) + ": " +
+                             hipGetErrorString(error));
+}
+
+std::uint32_t Next(std::uint32_t* state) {
+  *state ^= *state << 13;
+  *state ^= *state >> 17;
+  *state ^= *state << 5;
+  return *state;
+}
+
+template<typename T>
+T* Upload(const std::vector<T>& host) {
+  void* p = nullptr;
+  CheckHip(hipMalloc(&p, host.size() * sizeof(T)), "hipMalloc");
+  CheckHip(
+      hipMemcpy(p, host.data(), host.size() * sizeof(T), hipMemcpyHostToDevice),
+      "hipMemcpy");
+  return static_cast<T*>(p);
+}
+
+void* Zeros(std::size_t bytes) {
+  void* p = nullptr;
+  CheckHip(hipMalloc(&p, bytes), "hipMalloc");
+  CheckHip(hipMemset(p, 0, bytes), "hipMemset");
+  return p;
+}
+
+// Q8_0 rows: per 32 codes a F16 scale near 1/256 and random codes.
+std::vector<std::uint8_t> Q8Weights(std::size_t rows, std::size_t k,
+                                    std::uint32_t seed) {
+  const std::size_t blocks = rows * (k / 32);
+  std::vector<std::uint8_t> w(blocks * 34);
+  for (std::size_t b = 0; b < blocks; ++b) {
+    const __half d = __float2half(
+        (1.0F + static_cast<float>(Next(&seed) % 64) / 64.0F) / 256.0F);
+    std::memcpy(&w[b * 34], &d, 2);
+    for (int i = 0; i < 32; ++i)
+      w[b * 34 + 2 + i] = static_cast<std::uint8_t>(Next(&seed));
+  }
+  return w;
+}
+
+std::vector<__half> Activations(std::size_t count, std::uint32_t seed) {
+  std::vector<__half> x(count);
+  for (auto& v : x)
+    v = __float2half(
+        static_cast<float>(static_cast<int>(Next(&seed) % 2001) - 1000) /
+        1000.0F);
+  return x;
+}
+
+std::vector<float> FloatActivations(std::size_t count, std::uint32_t seed) {
+  std::vector<float> x(count);
+  for (auto& v : x)
+    v = static_cast<float>(static_cast<int>(Next(&seed) % 2001) - 1000) /
+        1000.0F;
+  return x;
+}
+
+std::uint64_t Hash(const void* device, std::size_t bytes) {
+  std::vector<std::uint8_t> host(bytes);
+  CheckHip(hipMemcpy(host.data(), device, bytes, hipMemcpyDeviceToHost),
+           "hipMemcpy");
+  std::uint64_t h = 1469598103934665603ULL;
+  for (std::uint8_t c : host)
+    h = (h ^ c) * 1099511628211ULL;
+  return h;
+}
+
+double MedianMs(const std::function<void()>& launch, int reps) {
+  hipEvent_t start;
+  hipEvent_t stop;
+  CheckHip(hipEventCreate(&start), "hipEventCreate");
+  CheckHip(hipEventCreate(&stop), "hipEventCreate");
+  for (int i = 0; i < 2; ++i)
+    launch();
+  std::vector<float> ms(reps);
+  for (int i = 0; i < reps; ++i) {
+    CheckHip(hipEventRecord(start, nullptr), "hipEventRecord");
+    launch();
+    CheckHip(hipEventRecord(stop, nullptr), "hipEventRecord");
+    CheckHip(hipEventSynchronize(stop), "hipEventSynchronize");
+    CheckHip(hipEventElapsedTime(&ms[i], start, stop), "hipEventElapsedTime");
+  }
+  std::sort(ms.begin(), ms.end());
+  return ms[reps / 2];
+}
+
+/// Median of one launch per repetition, each preceded by a copy larger than
+/// the last-level cache so the operands are re-read from memory. The model's
+/// own passes share the cache with a 56 GB weight stream, so a kernel's
+/// in-model time is closer to this than to the warm median above.
+double ColdMedianMs(const std::function<void()>& launch,
+                    const std::function<void()>& evict, int reps) {
+  hipEvent_t start;
+  hipEvent_t stop;
+  CheckHip(hipEventCreate(&start), "hipEventCreate");
+  CheckHip(hipEventCreate(&stop), "hipEventCreate");
+  std::vector<float> ms(reps);
+  for (int i = 0; i < reps; ++i) {
+    evict();
+    CheckHip(hipEventRecord(start, nullptr), "hipEventRecord");
+    launch();
+    CheckHip(hipEventRecord(stop, nullptr), "hipEventRecord");
+    CheckHip(hipEventSynchronize(stop), "hipEventSynchronize");
+    CheckHip(hipEventElapsedTime(&ms[i], start, stop), "hipEventElapsedTime");
+  }
+  std::sort(ms.begin(), ms.end());
+  return ms[reps / 2];
+}
+
+/// Sweeps the W8A8 route (int8 activations over Q8_0 weights) across prompt
+/// widths for the Qwen4-35B-A3B projection shapes that take it. One kernel
+/// instance serves every width in a row, so a superlinear row is the
+/// kernel's own scaling, not a different route.
+void RunW8A8Sweep(const std::vector<std::uint32_t>& batches, int reps) {
+  struct Shape {
+    const char* name;
+    std::size_t m;
+    std::size_t k;
+  };
+  const Shape shapes[] = {
+      {"shexp", 512, 2048},    // shared-expert gate and up
+      {"mixdown", 256, 8192},  // HC mixer down, 4 x hidden
+      {"ssmout", 2048, 4096},  // SSM output
+      {"attn", 9216, 2048},    // stacked 16-head attention QKV+gate
+  };
+  // 256 MB, eight times the 32 MiB MALL: a copy evicts every operand.
+  auto* evict_src = Zeros(std::size_t{128} << 20);
+  auto* evict_dst = Zeros(std::size_t{128} << 20);
+  const auto evict = [&] {
+    CheckHip(hipMemcpy(evict_dst, evict_src, std::size_t{128} << 20,
+                       hipMemcpyDeviceToDevice),
+             "evict");
+  };
+  for (const Shape& s : shapes) {
+    auto* w = Upload(Q8Weights(s.m, s.k, 61U));
+    for (const std::uint32_t batch : batches) {
+      auto* x = Upload(FloatActivations(std::size_t{batch} * s.k, 62U));
+      auto* xt = Zeros(q::Q8TiledBytes(batch, s.k));
+      auto* y =
+          static_cast<float*>(Zeros(std::size_t{batch} * s.m * sizeof(float)));
+      q::QuantizeQ8Tiled(x, xt, batch, s.k, nullptr);
+      CheckHip(hipDeviceSynchronize(), "setup");
+      const auto gemm = [&] {
+        if (!q::W8A8Gemm(w, xt, y, batch, s.m, s.k, nullptr))
+          throw std::runtime_error("W8A8Gemm");
+      };
+      const double hot = MedianMs(gemm, reps);
+      const double cold = ColdMedianMs(gemm, evict, reps);
+      const std::size_t out_bytes = std::size_t{batch} * s.m * sizeof(float);
+      std::printf(
+          "%-8s batch %5u  m %5zu  k %5zu  hot %8.3f ms  cold %8.3f ms  "
+          "%6.2f / %6.2f TFLOPS  hash %016llx\n",
+          s.name, batch, s.m, s.k, hot, cold,
+          2.0 * batch * s.m * s.k / hot / 1e9,
+          2.0 * batch * s.m * s.k / cold / 1e9,
+          static_cast<unsigned long long>(Hash(y, out_bytes)));
+      CheckHip(hipFree(x), "hipFree");
+      CheckHip(hipFree(xt), "hipFree");
+      CheckHip(hipFree(y), "hipFree");
+    }
+    CheckHip(hipFree(w), "hipFree");
+  }
+  CheckHip(hipFree(evict_src), "hipFree");
+  CheckHip(hipFree(evict_dst), "hipFree");
+}
+
+/// Sweeps the dense F16 route at the Qwen4-35B-A3B projection shapes, one
+/// line per shape and width. The engine picks its tile plan from (m, k), so
+/// a line here is one launch configuration on its own.
+void RunDenseSweep(const std::vector<std::uint32_t>& batches, int reps) {
+  struct Shape {
+    const char* name;
+    std::size_t m;
+    std::size_t k;
+  };
+  const Shape shapes[] = {
+      {"ssm_qkv", 8192, 2048}, {"ssm_z", 4096, 2048},   {"attn_in", 9216, 2048},
+      {"outproj", 2048, 4096}, {"shexp_dn", 2048, 512}, {"hcmix", 8192, 256},
+      {"shexp_gu", 512, 2048},
+  };
+  auto* evict_src = Zeros(std::size_t{128} << 20);
+  auto* evict_dst = Zeros(std::size_t{128} << 20);
+  const auto evict = [&] {
+    CheckHip(hipMemcpy(evict_dst, evict_src, std::size_t{128} << 20,
+                       hipMemcpyDeviceToDevice),
+             "evict");
+  };
+  for (const Shape& s : shapes) {
+    auto* w = Upload(Q8Weights(s.m, s.k, 71U));
+    for (const std::uint32_t batch : batches) {
+      auto* x = Upload(Activations(std::size_t{batch} * s.k, 72U));
+      auto* y =
+          static_cast<float*>(Zeros(std::size_t{batch} * s.m * sizeof(float)));
+      const auto gemm = [&] {
+        if (!q::DenseF16Gemm(w, x, y, batch, s.m, s.k, nullptr))
+          throw std::runtime_error("DenseF16Gemm");
+      };
+      const double hot = MedianMs(gemm, reps);
+      const double cold = ColdMedianMs(gemm, evict, reps);
+      const std::size_t out_bytes = std::size_t{batch} * s.m * sizeof(float);
+      std::printf(
+          "%-8s batch %5u  m %5zu  k %5zu  hot %8.3f ms  cold %8.3f ms  "
+          "%6.2f / %6.2f TFLOPS  hash %016llx\n",
+          s.name, batch, s.m, s.k, hot, cold,
+          2.0 * batch * s.m * s.k / hot / 1e9,
+          2.0 * batch * s.m * s.k / cold / 1e9,
+          static_cast<unsigned long long>(Hash(y, out_bytes)));
+      CheckHip(hipFree(x), "hipFree");
+      CheckHip(hipFree(y), "hipFree");
+    }
+    CheckHip(hipFree(w), "hipFree");
+  }
+  CheckHip(hipFree(evict_src), "hipFree");
+  CheckHip(hipFree(evict_dst), "hipFree");
+}
+
+}  // namespace
+
+int main(int argc, char** argv) try {
+  const std::uint32_t tokens = argc > 1 ? std::atoi(argv[1]) : 4096;
+  const int reps = argc > 2 ? std::atoi(argv[2]) : 10;
+  if (argc > 3 && std::string(argv[3]) == "w8a8") {
+    RunW8A8Sweep({512, 1024, 2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "dense") {
+    RunDenseSweep({2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  const auto report = [&](const char* name, double ms, double flops,
+                          std::uint64_t hash) {
+    std::printf("%-5s tokens %u  %8.3f ms  %6.2f TFLOPS  hash %016llx\n", name,
+                tokens, ms, flops / ms / 1e9,
+                static_cast<unsigned long long>(hash));
+  };
+
+  // Output projection: [tokens][6144] -> [tokens][2560].
+  {
+    constexpr std::size_t m = 2560;
+    constexpr std::size_t k = 6144;
+    auto* w = Upload(Q8Weights(m, k, 11U));
+    auto* x = Upload(Activations(tokens * k, 12U));
+    auto* y = static_cast<float*>(Zeros(tokens * m * sizeof(float)));
+    const double ms = MedianMs(
+        [&] {
+          if (!q::DenseF16Gemm(w, x, y, tokens, m, k, nullptr))
+            throw std::runtime_error("DenseF16Gemm");
+        },
+        reps);
+    report("out", ms, 2.0 * tokens * m * k,
+           Hash(y, tokens * m * sizeof(float)));
+    if (tokens >= 1024) {
+      constexpr auto stride = k + 32;
+      auto* padded =
+          static_cast<__half*>(Zeros(tokens * stride * sizeof(__half)));
+      CheckHip(
+          hipMemcpy2D(padded, stride * sizeof(__half), x, k * sizeof(__half),
+                      k * sizeof(__half), tokens, hipMemcpyDeviceToDevice),
+          "padded activation");
+      const auto expected = Hash(y, tokens * m * sizeof(float));
+      const double padded_ms = MedianMs(
+          [&] {
+            if (!q::DenseF16Gemm(w, padded, y, tokens, m, k, nullptr, stride))
+              throw std::runtime_error("strided DenseF16Gemm");
+          },
+          reps);
+      const auto actual = Hash(y, tokens * m * sizeof(float));
+      if (actual != expected)
+        throw std::runtime_error("strided projection changed output");
+      report("out-padded", padded_ms, 2.0 * tokens * m * k, actual);
+      CheckHip(hipFree(padded), "hipFree");
+    }
+    CheckHip(hipFree(w), "hipFree");
+    CheckHip(hipFree(x), "hipFree");
+    CheckHip(hipFree(y), "hipFree");
+  }
+
+  // Shared-expert down projection: [tokens][640] -> [tokens][2560].
+  {
+    constexpr std::size_t m = 2560;
+    constexpr std::size_t k = 640;
+    auto* w = Upload(Q8Weights(m, k, 41U));
+    auto* x = Upload(Activations(tokens * k, 42U));
+    auto* y = static_cast<float*>(Zeros(tokens * m * sizeof(float)));
+    const double ms = MedianMs(
+        [&] {
+          if (!q::DenseF16Gemm(w, x, y, tokens, m, k, nullptr))
+            throw std::runtime_error("DenseF16Gemm");
+        },
+        reps);
+    report("down", ms, 2.0 * tokens * m * k,
+           Hash(y, tokens * m * sizeof(float)));
+    CheckHip(hipFree(w), "hipFree");
+    CheckHip(hipFree(x), "hipFree");
+    CheckHip(hipFree(y), "hipFree");
+  }
+
+  // F16 router and recurrent gates (unquantized weights).
+  for (const std::size_t m : {std::size_t{513}, std::size_t{96}}) {
+    constexpr std::size_t k = 2560;
+    auto* w = Upload(Activations(m * k, 51U));
+    auto* x = Upload(Activations(tokens * k, 52U));
+    auto* y = static_cast<float*>(Zeros(tokens * m * sizeof(float)));
+    const double ms = MedianMs(
+        [&] {
+          if (!q::UnquantizedF16Gemm(w, x, y, tokens, m, k, nullptr))
+            throw std::runtime_error("UnquantizedF16Gemm");
+        },
+        reps);
+    report(m == 513 ? "route" : "gates", ms, 2.0 * tokens * m * k,
+           Hash(y, tokens * m * sizeof(float)));
+    CheckHip(hipFree(w), "hipFree");
+    CheckHip(hipFree(x), "hipFree");
+    CheckHip(hipFree(y), "hipFree");
+  }
+
+  // HC up projection fused with the stream mixer: [tokens][rank] gates over
+  // four hidden-wide F16 streams into F16 and tiled Q8 mixer rows; Flash-Next
+  // (2560, rank 320), then Qwen4-35B-A3B (2048, rank 256) as `hcmix4`.
+  for (const auto [hidden, rank] : {std::array<std::uint32_t, 2>{2560, 320},
+                                    std::array<std::uint32_t, 2>{2048, 256}}) {
+    auto* w = Upload(Q8Weights(4 * hidden, rank, 51U));
+    auto* low = Upload(Activations(std::size_t{tokens} * rank, 52U));
+    auto* xn = Upload(Activations(std::size_t{tokens} * 4 * hidden, 53U));
+    auto* mixed = static_cast<__half*>(
+        Zeros(std::size_t{tokens} * hidden * sizeof(__half)));
+    const std::size_t q8_bytes =
+        ((tokens + 15) / 16) * std::size_t{hidden / 32} * 576;
+    auto* mixed_q8 = Zeros(q8_bytes);
+    const double ms = MedianMs(
+        [&] {
+          if (!q::HcMixF16Gemm(w, low, xn, nullptr, nullptr, mixed, mixed_q8,
+                               nullptr, tokens, hidden, rank, nullptr))
+            throw std::runtime_error("HcMixF16Gemm");
+        },
+        reps);
+    report(hidden == 2560 ? "hcmix" : "hcmix4", ms,
+           2.0 * tokens * 4 * hidden * rank,
+           Hash(mixed, std::size_t{tokens} * hidden * sizeof(__half)) ^
+               Hash(mixed_q8, q8_bytes));
+    for (void* p :
+         {static_cast<void*>(w), static_cast<void*>(low),
+          static_cast<void*>(xn), static_cast<void*>(mixed), mixed_q8})
+      CheckHip(hipFree(p), "hipFree");
+  }
+
+  // SSM projection fused with the four-tap convolution: Flash-Next, then
+  // Qwen4-35B-A3B.
+  for (const auto [m, k, channels] :
+       {std::array<std::uint32_t, 3>{16384, 2560, 10240},
+        std::array<std::uint32_t, 3>{12288, 2048, 8192}}) {
+    auto* w = Upload(Q8Weights(m, k, 21U));
+    auto* x = Upload(Activations(std::size_t{tokens} * k, 22U));
+    std::vector<float> conv(channels * 4);
+    std::uint32_t seed = 23U;
+    for (auto& v : conv)
+      v = static_cast<float>(Next(&seed) % 1000) / 2000.0F;
+    auto* conv_w = Upload(conv);
+    auto* history =
+        static_cast<float*>(Zeros(std::size_t{3} * channels * sizeof(float)));
+    auto* qkvz =
+        static_cast<float*>(Zeros(std::size_t{tokens} * m * sizeof(float)));
+    auto* convolved = static_cast<float*>(
+        Zeros(std::size_t{tokens} * channels * sizeof(float)));
+    const double ms = MedianMs(
+        [&] {
+          if (!q::DenseF16SsmGemm(w, x, conv_w, history, qkvz, convolved,
+                                  tokens, m, k, channels, 4, nullptr))
+            throw std::runtime_error("DenseF16SsmGemm");
+        },
+        reps);
+    report(m == 16384 ? "ssm" : "ssm4", ms, 2.0 * tokens * m * k,
+           Hash(convolved, std::size_t{tokens} * channels * sizeof(float)) ^
+               Hash(qkvz, std::size_t{tokens} * m * sizeof(float)));
+    for (void* p : {static_cast<void*>(w), static_cast<void*>(x),
+                    static_cast<void*>(conv_w), static_cast<void*>(history),
+                    static_cast<void*>(qkvz), static_cast<void*>(convolved)})
+      CheckHip(hipFree(p), "hipFree");
+  }
+
+  // Stacked attention projection: 24 query, 24 gate, 2 key and 2 value heads.
+  {
+    constexpr std::uint32_t heads = 24;
+    constexpr std::uint32_t kv_heads = 2;
+    constexpr std::uint32_t m = 2 * (heads + kv_heads) * 256;
+    constexpr std::uint32_t k = 2560;
+    auto* w = Upload(Q8Weights(m, k, 31U));
+    auto* x = Upload(Activations(std::size_t{tokens} * k, 32U));
+    std::vector<float> gamma(256, 1.0F);
+    auto* q_gamma = Upload(gamma);
+    auto* k_gamma = Upload(gamma);
+    auto* position = Upload(std::vector<std::uint32_t>{0U});
+    const std::size_t q_bytes =
+        std::size_t{tokens} * heads * 256 * sizeof(float);
+    const std::size_t kv_bytes =
+        std::size_t{tokens} * kv_heads * 256 * sizeof(__half);
+    auto* query = static_cast<float*>(Zeros(q_bytes));
+    auto* gate = static_cast<float*>(Zeros(q_bytes));
+    auto* keys = static_cast<__half*>(Zeros(kv_bytes));
+    auto* values = static_cast<__half*>(Zeros(kv_bytes));
+    const double ms = MedianMs(
+        [&] {
+          if (!q::AttentionF16Gemm(w, x, q_gamma, k_gamma, query, gate, keys,
+                                   values, tokens, position, 1.0e7F, 1.0e-6F,
+                                   heads, k, nullptr))
+            throw std::runtime_error("AttentionF16Gemm");
+        },
+        reps);
+    const std::uint64_t hash = Hash(query, q_bytes) ^ Hash(gate, q_bytes) ^
+                               Hash(keys, kv_bytes) ^ Hash(values, kv_bytes);
+    report("attn", ms, 2.0 * tokens * m * k, hash);
+    for (void* p : {static_cast<void*>(w), static_cast<void*>(x),
+                    static_cast<void*>(q_gamma), static_cast<void*>(k_gamma),
+                    static_cast<void*>(position), static_cast<void*>(query),
+                    static_cast<void*>(gate), static_cast<void*>(keys),
+                    static_cast<void*>(values)})
+      CheckHip(hipFree(p), "hipFree");
+  }
+
+  // BF16 indexer projections (query 512 x 2560, key 128 x 2560, and a TP2
+  // rank's halves): the library kernel against BlasLt::Gemm's own kernel,
+  // which sums every token in K order. Timed at the requested tokens; the two
+  // agree to rounding, and the own kernel's rows must not depend on where a
+  // token sits in the batch.
+  {
+    std::string error;
+    auto blas = q::BlasLt::Create(nullptr, &error);
+    if (!blas)
+      throw std::runtime_error(error);
+    constexpr int k = 2560;
+    const auto bf16 = [](std::size_t count, std::uint32_t seed, float scale) {
+      std::vector<std::uint16_t> v(count);
+      for (auto& e : v) {
+        const float f =
+            scale *
+            static_cast<float>(static_cast<int>(Next(&seed) % 2001) - 1000) /
+            1000.0F;
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &f, 4);
+        e = static_cast<std::uint16_t>((bits + 0x7FFFU + ((bits >> 16) & 1U)) >>
+                                       16);
+      }
+      return v;
+    };
+    const auto host = [](const float* d, std::size_t count) {
+      std::vector<float> h(count);
+      CheckHip(hipMemcpy(h.data(), d, count * 4, hipMemcpyDeviceToHost),
+               "hipMemcpy");
+      return h;
+    };
+    for (const int m : {512, 128, 256, 64}) {
+      auto* w = Upload(bf16(std::size_t{512} * k, 51U + m, 0.05F));
+      auto* x = Upload(bf16(std::size_t{tokens} * k, 52U, 3.0F));
+      const std::size_t bytes = std::size_t{tokens} * m * sizeof(float);
+      auto* y_lib = static_cast<float*>(Zeros(bytes));
+      auto* y_own = static_cast<float*>(Zeros(bytes));
+      const auto lib = [&](int n) {
+        if (!blas->LibraryGemm(w, x, y_lib, HIP_R_16BF, m, n, k, &error))
+          throw std::runtime_error(error);
+      };
+      const auto own = [&](int n) {
+        if (!blas->Gemm(w, x, y_own, HIP_R_16BF, m, n, k, &error))
+          throw std::runtime_error(error);
+      };
+      const int t = static_cast<int>(tokens);
+      char name[16];
+      std::snprintf(name, sizeof(name), "bf%d", m);
+      std::printf("%s-lib", name);
+      report("", MedianMs([&] { lib(t); }, reps), 2.0 * tokens * m * k,
+             Hash(y_lib, bytes));
+      std::printf("%s-own", name);
+      report("", MedianMs([&] { own(t); }, reps), 2.0 * tokens * m * k,
+             Hash(y_own, bytes));
+      if (!q::BlasLt::UsesOwnKernel(HIP_R_16BF, m, k))
+        throw std::runtime_error(std::string(name) + " runs the library");
+      lib(t);
+      own(t);
+      CheckHip(hipDeviceSynchronize(), "hipDeviceSynchronize");
+      const std::size_t count = std::size_t{static_cast<unsigned>(t)} * m;
+      const auto library = host(y_lib, count);
+      const auto whole = host(y_own, count);
+      double worst = 0.0;
+      for (std::size_t i = 0; i < count; ++i)
+        worst = std::max(worst, std::abs(double{library[i]} - whole[i]));
+      // The same rows at other offsets and batch widths.
+      int moved = 0;
+      for (const int offset : {1, 31, 37, 128, 777}) {
+        if (offset >= t)
+          continue;
+        const int n = t - offset;
+        if (!blas->Gemm(
+                w, static_cast<std::uint16_t*>(x) + std::size_t(offset) * k,
+                y_own, HIP_R_16BF, m, n, k, &error))
+          throw std::runtime_error(error);
+        CheckHip(hipDeviceSynchronize(), "hipDeviceSynchronize");
+        const auto part =
+            host(y_own, std::size_t{static_cast<unsigned>(n)} * m);
+        if (std::memcmp(part.data(), whole.data() + std::size_t(offset) * m,
+                        part.size() * 4) != 0) {
+          ++moved;
+          std::printf("%s offset %d DIFF\n", name, offset);
+        }
+      }
+      std::printf(
+          "%s n %d: max |own - library| %.3g; rows changed with their "
+          "batch offset at %d of 5 offsets\n",
+          name, t, worst, moved);
+      for (void* p : {static_cast<void*>(w), static_cast<void*>(x),
+                      static_cast<void*>(y_lib), static_cast<void*>(y_own)})
+        CheckHip(hipFree(p), "hipFree");
+    }
+  }
+  return 0;
+} catch (const std::exception& e) {
+  std::fprintf(stderr, "dense_gemm_bench: %s\n", e.what());
+  return 1;
+}

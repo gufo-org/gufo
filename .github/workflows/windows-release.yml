@@ -1,0 +1,68 @@
+name: Windows release
+
+# Builds the Windows release ZIP of a Gufo tag for Toolboxes, which starts it
+# with a windows-release dispatch and downloads the ZIP from this run. Actions
+# caches belong to the repository that runs the workflow: here, on main, the
+# build restores main's compiler, vcpkg, IRON, NPU design and Loom caches,
+# where a build in Toolboxes started almost cold and took over an hour.
+# The tag's release PR has passed all checks; the package and the release
+# CPU checks still build the tag itself, as two parallel jobs.
+run-name: >-
+  Windows release ${{ github.event.client_payload.tag || inputs.tag }}${{
+  github.event.client_payload.request && format(' (toolboxes {0})', github.event.client_payload.request) || '' }}
+
+on:
+  repository_dispatch:
+    types: [ windows-release ]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Gufo release tag, for example v0.2.0
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    name: Validate release tag
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.release.outputs.tag }}
+    steps:
+      - name: Validate release tag
+        id: release
+        env:
+          RELEASE_TAG: ${{ github.event.client_payload.tag || inputs.tag }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo "Expected a Gufo release tag like v0.2.0, got: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          echo "tag=$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+
+  # Uploads windows-release-<tag>-<run attempt>: the ZIP and its checksum.
+  build:
+    name: Build
+    needs: prepare
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      release-tag: ${{ needs.prepare.outputs.tag }}
+      part: bundle
+
+  checks:
+    name: Check
+    needs: prepare
+    permissions:
+      actions: read
+      contents: read
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      release-tag: ${{ needs.prepare.outputs.tag }}
+      part: checks

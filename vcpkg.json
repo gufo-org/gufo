@@ -4,16 +4,10 @@
   "builtin-baseline": "07f4812200df3d3c931c0c8a6081d3b21fe2bf9f",
   "dependencies": [
     "icu",
-    "curl",
     "openssl",
-    "libpng",
-    "libjpeg-turbo",
     "libwebp",
     "opus",
     {"name": "ffmpeg", "default-features": false, "features": ["avcodec", "avformat", "swscale"]},
     "pkgconf"
-  ],
-  "overrides": [
-    {"name": "curl", "version": "8.23.0"}
   ]
 }

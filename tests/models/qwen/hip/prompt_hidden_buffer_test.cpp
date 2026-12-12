@@ -6,8 +6,8 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
 
-#include "src/cache/ledger.hpp"
 #include "src/models/qwen/hip/prompt_hidden_buffer.hpp"
+#include "src/runtime/cache/ledger.hpp"
 #include "tests/models/qwen/hip/support/device.hpp"
 
 namespace {

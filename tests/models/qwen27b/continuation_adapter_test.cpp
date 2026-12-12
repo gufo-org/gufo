@@ -10,8 +10,8 @@
 #include <utility>
 #include <vector>
 
-#include "src/cache/slot.hpp"
-#include "src/core/gguf_reader.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/cache/slot.hpp"
 
 namespace cache = gufo::cache;
 namespace hip = gufo::hip;

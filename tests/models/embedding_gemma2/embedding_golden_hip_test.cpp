@@ -16,7 +16,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
 #include "src/models/embedding_gemma2/hip/encoder_runtime.hpp"
 #include "src/models/embedding_gemma2/tokenizer.hpp"
 

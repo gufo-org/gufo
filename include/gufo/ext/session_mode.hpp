@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/session_mode.hpp"
+#include "src/runtime/model/session_mode.hpp"

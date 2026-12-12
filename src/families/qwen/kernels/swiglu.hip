@@ -8,9 +8,9 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/hip/detail/dispatch_telemetry.hpp"
-#include "src/core/hip/detail/gemv_dispatcher.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/hip/detail/dispatch_telemetry.hpp"
+#include "src/runtime/hip/detail/gemv_dispatcher.hpp"
 #include "src/families/qwen/kernels/ops/swiglu.hpp"
 #include "src/families/qwen/hip_common/quant_ops.hpp"
 

@@ -1,0 +1,32 @@
+{
+  "profiles": {
+    "deepseek41/off": {
+      "model": "deepseek41",
+      "mode": "off",
+      "vision": true
+    },
+    "deepseek41/dspark": {
+      "model": "deepseek41",
+      "mode": "dspark",
+      "vision": true
+    }
+  },
+  "rules": [
+    {
+      "id": "deepseek41-runtime",
+      "paths": [
+        "src/models/deepseek41flash/**"
+      ],
+      "priority": 10,
+      "profiles": [
+        "deepseek41/off",
+        "deepseek41/dspark"
+      ],
+      "affects": [
+        "*"
+      ],
+      "obligations": [],
+      "ignored": false
+    }
+  ]
+}

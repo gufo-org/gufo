@@ -1,8 +1,8 @@
 # Development
 
 How the repository is laid out, how to build and test it, and the conventions
-for adding code. Production targets Linux x86-64 on AMD Strix Halo
-(`gfx1151`); CMake owns compiler flags, dependencies and installation, and Nix
+for adding code. Production targets Linux x86-64 on an AMD RDNA 3.5 integrated
+GPU (`gfx1151` Strix Halo or `gfx1150` Strix Point); CMake owns compiler flags, dependencies and installation, and Nix
 supplies the pinned toolchain. Dependencies and versions are in
 [install](../install.md#build-from-source); repository rules for agents and
 contributors are in [AGENTS.md](../../AGENTS.md).
@@ -12,15 +12,19 @@ contributors are in [AGENTS.md](../../AGENTS.md).
 | Path | Ownership |
 | --- | --- |
 | `src/cli` | Executable commands, terminal interfaces and HTTP adapters |
-| `src/core` | Shared runtime: GGUF loading, sampling, quantization, HIP helpers, diagnostics |
-| `src/cache` | Continuation cache: tiers, ledger and the neutral capture/backing contract |
-| `src/sched` | Text scheduling policy: work-unit decisions and prefill rate, without serving or model code |
-| `src/mem` | State memory: the ledger of promised, mapped and pooled state, and the host floor, without HIP; its page pool and regions are `src/core/hip/state_*` (see [state memory](state-memory.md)) |
+| `src/serving` | Application layer: HTTP handlers, per-capability services, the text generation pipeline |
+| `src/protocol` | Rust wire-format crates: HTTP server and client, WebSocket, request and response parsers |
+| `src/formats` | Byte formats: JSON, Base64, UTF-8, GGUF and safetensors headers, images, audio |
+| `src/runtime` | Engine core: model config and GGUF reader, sampling, constraints, speculation, LoRA, quantization, HIP resources, diagnostics, logging |
+| `src/runtime/cache` | Continuation cache: tiers, ledger and the neutral capture/backing contract |
+| `src/runtime/sched` | Text scheduling policy: work-unit decisions and prefill rate, without serving or model code |
+| `src/runtime/mem` | State memory: the ledger of promised, mapped and pooled state, and the host floor, without HIP; its page pool and regions are `src/runtime/hip/state_*` (see [state memory](state-memory.md)) |
 | `src/ext` | Extension runtime: registry, options, neutral continuation and host-service contracts |
 | `src/models/<model>` | One model extension: manifest, config, weights, engine, kernels, CPU reference |
 | `src/families/<family>` | Libraries shared by several models of one family, such as Qwen |
-| `src/eval` | HTTP capability evaluation |
-| `src/testing` | Test-only comparison helpers |
+| `src/platform` | OS leaves, the NPU runtime, hashing and the Rust FFI layer |
+| `src/tooling/eval` | HTTP capability evaluation |
+| `src/tooling/logit_compare` | Test-only logit comparison helpers |
 | `tests` | Maintained fixtures and focused checks, mirroring `src` |
 | `tools` | CI entrypoints, profiling, microbenchmarks, offline evaluation and reference runners |
 | `cmake` | Shared CMake modules, including the hosted `check-pr` selection |
@@ -35,10 +39,12 @@ the libraries its `extension.cmake` declares, and links them into `gufo` through
 the generated registry (see [extension build](extension-build.md)). Heavy CPU
 oracles are `EXCLUDE_FROM_ALL` so routine builds stay cheap.
 
-`gufo_serving` (`src/cli/serve`: scheduler, model runner, cache facade, model
-selection) and `gufo_http` are the top of the graph. Nothing under
+`gufo_serving` (`src/serving/text`: scheduler, model runner, cache facade, model
+selection), `gufo_http` and `gufo_serve_launch` (`src/serving/launch` and the `*_serve_launch.cpp`
+launchers beside each serving context) are the
+top of the graph. Nothing under
 `gufo_ext_runtime` includes `src/cli/**` or links either library, which
-`extension_serving_boundary_gate` and `extension_link_graph_gate` enforce; see
+`extension_layer_rules_gate` and `extension_link_graph_gate` enforce; see
 [testing](testing.md#boundary-and-link-graph-gates) and
 [target ownership](target-ownership.md).
 
@@ -69,7 +75,10 @@ cmake --build --preset release --parallel 4
 CMake compiles C and C++ through `ccache` when it is on `PATH`, so reconfigured
 builds and header changes reuse cached objects; the configure log reports either
 `gufo: compiling C and CXX through ...` or `gufo: ccache not found`. HIP kernels
-are not launched through the cache.
+are not launched through the cache unless you configure with
+`-DGUFO_CCACHE_HIP=ON`, as the hosted Linux builds do. ccache sees only the
+host pass of a HIP compile, so `cmake/hip_ccache_device.py` adds the
+preprocessed host pass and each GPU target's device pass to the cache key.
 
 ### Presets
 
@@ -83,14 +92,14 @@ are not launched through the cache.
 Build preset `pr` configures against `cpu-test` and runs the hosted contract
 target `check-pr`. Test presets: `cpu-test` (label `cpu`), `cpu-sanitizer`,
 `gpu-fast` (excludes `slow` and `external-model`), `gpu-full` (complete GPU
-tree), `deepseek-gpu` and `qwen-gpu-kernel-oracle`. Definitions live in
+tree) and `qwen-gpu-kernel-oracle`. Definitions live in
 [CMakePresets.json](../../CMakePresets.json).
 
 ### Options
 
 | Option | Default | Effect |
 | --- | --- | --- |
-| `ENGINE_ENABLE_HIP` | `ON` | Build the gfx1151 HIP backend; only `gfx1151` is accepted |
+| `ENGINE_ENABLE_HIP` | `ON` | Build the RDNA 3.5 HIP backend; `CMAKE_HIP_ARCHITECTURES` lists `gfx1151`, `gfx1150` or both |
 | `BUILD_TESTING` | `OFF` | Build correctness tests |
 | `GUFO_BUILD_TOOLS` | `OFF` | Build kernel benchmarks and tuning executables |
 | `GUFO_ENABLE_WARNINGS` | `ON` | Compiler warnings |

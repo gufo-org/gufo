@@ -8,7 +8,7 @@
 //
 // The GGUF and binary-vocabulary constructors are omitted: this model loads a
 // safetensors checkpoint and only ever builds from an explicit vocabulary, and
-// dropping the GGUF path is what removes the last src/core dependency.
+// dropping the GGUF path is what removes the last src/runtime dependency.
 
 #ifndef GUFO_MODELS_QWEN3_ASR_BPE_HPP_
 #define GUFO_MODELS_QWEN3_ASR_BPE_HPP_

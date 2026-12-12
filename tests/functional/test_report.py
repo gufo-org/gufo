@@ -78,18 +78,18 @@ class ReportTest(unittest.TestCase):
             {"profile": "flash-next-q4/off", "configuration": "standard",
              "suites": ["stops", "tools", "discovery"], "status": "failed", "error": None,
              "failures": {"stops": "sync close", "tools": "sync close"}, "log_tail": "noise"},
-            {"profile": "flash-next-q4/mtp", "configuration": "cache-pressure",
+            {"profile": "flash-next-q4/dflash2", "configuration": "cache-pressure",
              "suites": ["cache-bridge"], "status": "failed", "error": "server exited 1",
              "failures": {}, "log_tail": "Failed to open GGUF"},
-            {"profile": "flash-next-q4/mtp", "configuration": "standard", "suites": ["stops"],
+            {"profile": "flash-next-q4/dflash2", "configuration": "standard", "suites": ["stops"],
              "status": "passed"}]}
         with tempfile.TemporaryDirectory() as directory:
             status, comment = self.run_report(directory, self.plan, summary, smoke="failure")
         self.assertEqual(status["state"], "failure")
         self.assertTrue(comment.startswith(report.MARKER))
         self.assertIn("| ❌ | AR · standard | 1/3 | `stops`, `tools` |", comment)
-        self.assertIn("| ⚠️ | MTP · cache-pressure | — | server or runner error |", comment)
-        self.assertIn("| ✅ | MTP · standard | 1/1 |  |", comment)
+        self.assertIn("| ⚠️ | DFlash2 · cache-pressure | — | server or runner error |", comment)
+        self.assertIn("| ✅ | DFlash2 · standard | 1/1 |  |", comment)
         self.assertIn("- `stops`, `tools`: sync close", comment)
         self.assertEqual(report.suite_list(["a", "b", "c", "d"], 3), "`a`, `b`, `c` +1 more")
         self.assertIn("Failed to open GGUF", comment)
@@ -97,7 +97,7 @@ class ReportTest(unittest.TestCase):
         self.assertIn("only the automatic release merge waits for it", comment)
 
     def test_pr_tier_is_named_with_its_release_suites(self):
-        summary = {"groups": [{"profile": "flash-next-q4/mtp", "configuration": "standard",
+        summary = {"groups": [{"profile": "flash-next-q4/dflash2", "configuration": "standard",
                                "suites": ["stops"], "status": "passed"}]}
         plan = {**self.plan, "tier": "pr", "release_only": [{"suite": "cache-stalls"}]}
         with tempfile.TemporaryDirectory() as directory:

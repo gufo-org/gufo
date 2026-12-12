@@ -35,6 +35,10 @@ add_qwen27b_test(qwen27b_continuation_layout_test continuation_layout_test.cpp
 add_qwen27b_test(qwen_mtp_reference_test mtp_reference_test.cpp
   "cpu;mtp;external-model")
 if (ENGINE_ENABLE_HIP)
+  add_qwen27b_test(qwen27b_text_lora_test text_lora_test.cpp
+    "hip;gpu;external-model;correctness")
+  target_link_libraries(qwen27b_text_lora_test PRIVATE gufo_serving)
+  set_tests_properties(qwen27b_text_lora_test PROPERTIES RUN_SERIAL TRUE)
   add_executable(qwen27b_continuation_adapter_test EXCLUDE_FROM_ALL
     continuation_adapter_test.cpp continuation_fault.cpp)
   target_link_libraries(qwen27b_continuation_adapter_test PRIVATE
@@ -85,13 +89,16 @@ if (ENGINE_ENABLE_HIP)
   # the models they drive directly.
   add_executable(inference_backend_gpu_test serving_test.cpp)
   target_link_libraries(inference_backend_gpu_test PRIVATE gufo_serving)
-  add_executable(qwen_vision_serving_test ../qwen/vision_serving_test.cpp)
-  target_link_libraries(qwen_vision_serving_test PRIVATE gufo_serving
-    gufo_qwen_hip gufo_qwen38_flash_next_hip gufo_qwen_vision)
-  add_test(NAME qwen_vision_serving_test COMMAND qwen_vision_serving_test)
-  set_tests_properties(qwen_vision_serving_test PROPERTIES
-    LABELS "qwen27b;qwen38-flash-next;hip;gpu;vision;external-model"
-    SKIP_RETURN_CODE 77)
+  # Drives both Qwen vision models, so it needs Flash-Next too.
+  if (TARGET gufo_qwen38_flash_next_hip)
+    add_executable(qwen_vision_serving_test ../qwen/vision_serving_test.cpp)
+    target_link_libraries(qwen_vision_serving_test PRIVATE gufo_serving
+      gufo_qwen_hip gufo_qwen38_flash_next_hip gufo_qwen_vision)
+    add_test(NAME qwen_vision_serving_test COMMAND qwen_vision_serving_test)
+    set_tests_properties(qwen_vision_serving_test PROPERTIES
+      LABELS "qwen27b;qwen38-flash-next;hip;gpu;vision;external-model"
+      SKIP_RETURN_CODE 77)
+  endif()
   add_qwen27b_test(qwen_vision_prepare_test ../qwen/vision_prepare_test.cpp
     "qwen38-flash-next;gpu;hip;vision;external-model")
   target_link_libraries(qwen_vision_prepare_test PRIVATE hip::host)

@@ -1,7 +1,8 @@
 # IRON (mlir-aie with the Peano AIE compiler) for compiling the in-tree NPU
-# designs (src/core/npu/kernels) on Windows, for Python 3.12. The same
-# versions as .devops/nix/iron/default.nix; update both together. pip checks
-# each wheel's sha256. Used by BUILD-WINDOWS.md and windows-build.yml:
+# designs (src/platform/npu/kernels, src/families/qwen/npu/kernels) on Windows,
+# for Python 3.12. The same versions as .devops/nix/iron/default.nix; update
+# both together. pip checks each wheel's sha256. Used by BUILD-WINDOWS.md and
+# windows-build.yml:
 #   py -3.12 -m venv C:\iron
 #   C:\iron\Scripts\python -m pip install -r tools\windows\iron-requirements.txt
 mlir_aie @ https://github.com/Xilinx/mlir-aie/releases/download/v1.4.5/mlir_aie-1.4.5-cp312-cp312-win_amd64.whl#sha256=07dccca5acceda8e731679a220b892e27c0c8b20a5114bc6e71194dbfb746038

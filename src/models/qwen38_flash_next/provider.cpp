@@ -3,26 +3,43 @@
 #include <gufo/ext/text.hpp>
 
 #include "src/models/qwen38_flash_next/probe.hpp"
-#include "src/models/qwen38_flash_next/runner.hpp"
-
-namespace gufo::models::qwen38_flash_next {
 
 #if defined(ENGINE_ENABLE_HIP)
-int RunQwen38FlashNextBenchmark(
-    const ext::TextBenchOptions& opt,
-    const std::shared_ptr<const core::GgufReader>& reader,
-    std::chrono::steady_clock::time_point model_load_start);
+#include "src/families/qwen/qwen4exp_engine/runner.hpp"
+#include "src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp"
+#include "src/models/qwen38_flash_next/runner.hpp"
+#include "src/models/qwen38_flash_next/traits.hpp"
 
-int RunFlashNextPrompt(const ext::TextPromptOptions& opt,
-                       const core::GgufReader& reader,
-                       std::chrono::steady_clock::time_point model_load_start);
+namespace gufo::models::qwen38_flash_next {
+namespace {
 
-int RunFlashNextChat(const ext::TextPromptOptions& opt,
-                     const core::GgufReader& reader,
-                     std::chrono::steady_clock::time_point model_load_start);
-#endif
+int RunBenchmark(const ext::TextBenchOptions& opt,
+                 const std::shared_ptr<const core::GgufReader>& reader,
+                 std::chrono::steady_clock::time_point model_load_start) {
+  return qwen4exp::RunQwen4expBenchmark(Traits(), rocm::Ops(), opt, reader,
+                                        model_load_start);
+}
 
+int RunPrompt(const ext::TextPromptOptions& opt, const core::GgufReader& reader,
+              std::chrono::steady_clock::time_point model_load_start) {
+  return qwen4exp::RunQwen4expPrompt(Traits(), rocm::Ops(), opt, reader,
+                                     model_load_start);
+}
+
+int RunChat(const ext::TextPromptOptions& opt, const core::GgufReader& reader,
+            std::chrono::steady_clock::time_point model_load_start) {
+  return qwen4exp::RunQwen4expChat(Traits(), rocm::Ops(), opt, reader,
+                                   model_load_start);
+}
+
+std::shared_ptr<ext::TextModelRunner> CreateRunner(
+    const ext::TextRunnerOptions& options, std::string* error) {
+  return CreateQwenFlashNextTextRunner(options, error);
+}
+
+}  // namespace
 }  // namespace gufo::models::qwen38_flash_next
+#endif
 
 void qwen38_flash_next_provider_register(gufo::ext::Registry& registry) {
   registry.AddProvider(gufo::ext::generated::extension_qwen38_flash_next::
@@ -32,11 +49,10 @@ void qwen38_flash_next_provider_register(gufo::ext::Registry& registry) {
       .id = "flash-next-q4",
       .probe = &gufo::models::qwen38_flash_next::ProbeFlashNext,
       .probe_gguf = &gufo::models::qwen38_flash_next::ProbeFlashNextGguf,
-      .create = &gufo::models::qwen38_flash_next::CreateQwenFlashNextTextRunner,
-      .bench_driver =
-          &gufo::models::qwen38_flash_next::RunQwen38FlashNextBenchmark,
-      .prompt_driver = &gufo::models::qwen38_flash_next::RunFlashNextPrompt,
-      .chat_driver = &gufo::models::qwen38_flash_next::RunFlashNextChat,
+      .create = &gufo::models::qwen38_flash_next::CreateRunner,
+      .bench_driver = &gufo::models::qwen38_flash_next::RunBenchmark,
+      .prompt_driver = &gufo::models::qwen38_flash_next::RunPrompt,
+      .chat_driver = &gufo::models::qwen38_flash_next::RunChat,
       .sampling_defaults =
           &gufo::models::qwen38_flash_next::FlashNextSamplingDefaults,
       .speculative_defaults = {{.backend = "mtp",

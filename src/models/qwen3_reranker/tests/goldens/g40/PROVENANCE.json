@@ -1,0 +1,2268 @@
+{
+ "license": "MIT",
+ "source": {
+  "repo": "gufo-org/gufo",
+  "commit": "c14cef2d",
+  "copyright": "Copyright (c) 2026 gufo contributors",
+  "note": "Passages are verbatim, unmodified, heading-delimited sections (200-900 Qwen tokens) of Gufo's MIT-licensed docs/**/*.md at the pinned commit; per-doc file and section index recorded. Queries are original. rel: 2 = answers the query, 1 = adjacent/same topic, 0 = not judged relevant (hard negatives from the same docs directories plus random sections; a few may be incidentally related). The fp32 reference margin is the ground truth, labels are for readability only. Per-document source file and heading-section index are in `documents` below (section_index is the number of the heading-delimited section within the file; null with an `edit` means a whole file or a cut of one). Documents with a non-null `edit` are not verbatim sections. Some passages quote file paths (for example under /home/) that appear in Gufo's public documentation; they are public MIT text, not paths of this project's machines."
+ },
+ "reference": {
+  "torch": "2.15.0+cpu",
+  "transformers": "5.24.1",
+  "dtype": "float32",
+  "model": "Qwen3-Reranker-0.6B e61197ed BF16 weights run as fp32",
+  "attn": "sdpa",
+  "rerun": {
+   "torch": "2.14.1",
+   "transformers": "5.17.0",
+   "dtype": "float32",
+   "attn": "sdpa",
+   "why": "query, instruction and document tokenized as text",
+   "ids": [
+    "t07-d28"
+   ]
+  }
+ },
+ "documents": {
+  "t00-d00": [
+   {
+    "file": "docs/install.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t00-d01": [
+   {
+    "file": "docs/extensions.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t00-d02": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t00-d03": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t00-d04": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t00-d05": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t00-d06": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/PROMPT-CHECKPOINTS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t00-d07": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/EXPERIMENTS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t00-d08": [
+   {
+    "file": "docs/extensions.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t00-d09": [
+   {
+    "file": "docs/cli.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t00-d10": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 23,
+    "edit": null
+   }
+  ],
+  "t00-d11": [
+   {
+    "file": "docs/server.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t00-d12": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 19,
+    "edit": null
+   }
+  ],
+  "t00-d13": [
+   {
+    "file": "docs/internal/performance.md",
+    "section_index": 26,
+    "edit": null
+   }
+  ],
+  "t00-d14": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/QUALITY.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t00-d15": [
+   {
+    "file": "docs/extension-api.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t00-d16": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/QUALITY.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t00-d17": [
+   {
+    "file": "docs/internal/development.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t00-d18": [
+   {
+    "file": "docs/internal/cache-1130-1136.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t00-d19": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t00-d20": [
+   {
+    "file": "docs/install.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t00-d21": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/BENCHMARKS.md",
+    "section_index": 9,
+    "edit": null
+   }
+  ],
+  "t00-d22": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t00-d23": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t00-d24": [
+   {
+    "file": "docs/internal/models/qwen3-asr/EXPERIMENTS.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t00-d25": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/BENCHMARKS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t00-d26": [
+   {
+    "file": "docs/cli.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t00-d27": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t00-d28": [
+   {
+    "file": "docs/internal/hrx-migration.md",
+    "section_index": 14,
+    "edit": null
+   }
+  ],
+  "t00-d29": [
+   {
+    "file": "docs/extension-api.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t00-d30": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 23,
+    "edit": null
+   }
+  ],
+  "t00-d31": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/BENCHMARKS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t00-d32": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 26,
+    "edit": null
+   }
+  ],
+  "t00-d33": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t00-d34": [
+   {
+    "file": "docs/internal/state-memory.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t00-d35": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t00-d36": [
+   {
+    "file": "docs/internal/models/qwen-image-2.1/README.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t00-d37": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/BENCHMARKS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t00-d38": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t00-d39": [
+   {
+    "file": "docs/extension-api.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t01-d00": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t01-d01": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t01-d02": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 18,
+    "edit": null
+   }
+  ],
+  "t01-d03": [
+   {
+    "file": "docs/extensions.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t01-d04": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/BENCHMARKS.md",
+    "section_index": 10,
+    "edit": null
+   }
+  ],
+  "t01-d05": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t01-d06": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 22,
+    "edit": null
+   }
+  ],
+  "t01-d07": [
+   {
+    "file": "docs/internal/models/minimax-h3/BENCHMARKS.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t01-d08": [
+   {
+    "file": "docs/models/qwen3-tts.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t01-d09": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t01-d10": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/QUALITY.md",
+    "section_index": 15,
+    "edit": null
+   }
+  ],
+  "t01-d11": [
+   {
+    "file": "docs/cli.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t01-d12": [
+   {
+    "file": "docs/internal/state-memory.md",
+    "section_index": 12,
+    "edit": null
+   }
+  ],
+  "t01-d13": [
+   {
+    "file": "docs/models/embeddinggemma-2.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t01-d14": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 26,
+    "edit": null
+   }
+  ],
+  "t01-d15": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/PROMPT-CHECKPOINTS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t01-d16": [
+   {
+    "file": "docs/models/inkling-2-mini.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t01-d17": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t01-d18": [
+   {
+    "file": "docs/internal/development.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t01-d19": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 11,
+    "edit": null
+   }
+  ],
+  "t01-d20": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t01-d21": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t01-d22": [
+   {
+    "file": "docs/internal/hrx-migration.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t01-d23": [
+   {
+    "file": "docs/models/qwen3.8-flash-next.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t01-d24": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 22,
+    "edit": null
+   }
+  ],
+  "t01-d25": [
+   {
+    "file": "docs/models/embeddinggemma-2.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t01-d26": [
+   {
+    "file": "docs/models/embeddinggemma-2.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t01-d27": [
+   {
+    "file": "docs/internal/performance.md",
+    "section_index": 18,
+    "edit": null
+   }
+  ],
+  "t01-d28": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 13,
+    "edit": null
+   }
+  ],
+  "t01-d29": [
+   {
+    "file": "docs/patches/batched-hc-q8-upstream.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t01-d30": [
+   {
+    "file": "docs/internal/models/qwen3-asr/BENCHMARKS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t01-d31": [
+   {
+    "file": "docs/install.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t01-d32": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/README.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t01-d33": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t01-d34": [
+   {
+    "file": "docs/internal/extension-distribution.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t01-d35": [
+   {
+    "file": "docs/server.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t01-d36": [
+   {
+    "file": "docs/troubleshooting.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t01-d37": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 11,
+    "edit": null
+   }
+  ],
+  "t01-d38": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 18,
+    "edit": null
+   }
+  ],
+  "t01-d39": [
+   {
+    "file": "docs/cli.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t02-d00": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t02-d01": [
+   {
+    "file": "docs/models/qwen3.8-flash-next.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t02-d02": [
+   {
+    "file": "docs/internal/state-memory-shared-pages.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t02-d03": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 10,
+    "edit": null
+   }
+  ],
+  "t02-d04": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 35,
+    "edit": null
+   }
+  ],
+  "t02-d05": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t02-d06": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t02-d07": [
+   {
+    "file": "docs/internal/development.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t02-d08": [
+   {
+    "file": "docs/internal/cache-1130-1136.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t02-d09": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t02-d10": [
+   {
+    "file": "docs/internal/performance.md",
+    "section_index": 18,
+    "edit": null
+   }
+  ],
+  "t02-d11": [
+   {
+    "file": "docs/models/inkling-2-mini.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t02-d12": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t02-d13": [
+   {
+    "file": "docs/server.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t02-d14": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 15,
+    "edit": null
+   }
+  ],
+  "t02-d15": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/ROCM.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t02-d16": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t02-d17": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/BENCHMARKS.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t02-d18": [
+   {
+    "file": "docs/internal/releasing.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t02-d19": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t02-d20": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t02-d21": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/BENCHMARKS.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t02-d22": [
+   {
+    "file": "docs/internal/models/qwen-image-2.1/ROCM.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t02-d23": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t02-d24": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/README.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t02-d25": [
+   {
+    "file": "docs/internal/npu.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t02-d26": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 39,
+    "edit": null
+   }
+  ],
+  "t02-d27": [
+   {
+    "file": "docs/models/README.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t02-d28": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t02-d29": [
+   {
+    "file": "docs/cache.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t02-d30": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/BENCHMARKS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t02-d31": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 14,
+    "edit": null
+   }
+  ],
+  "t02-d32": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 10,
+    "edit": null
+   }
+  ],
+  "t02-d33": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/ROCM.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t02-d34": [
+   {
+    "file": "docs/models/qwen3-tts.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t02-d35": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 20,
+    "edit": null
+   }
+  ],
+  "t02-d36": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/PROMPT-CHECKPOINTS.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t02-d37": [
+   {
+    "file": "docs/cache.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t02-d38": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t02-d39": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t03-d00": [
+   {
+    "file": "docs/internal/models/qwen3-asr/BENCHMARKS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t03-d01": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t03-d02": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 13,
+    "edit": null
+   }
+  ],
+  "t03-d03": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/BENCHMARKS.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t03-d04": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t03-d05": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 16,
+    "edit": null
+   }
+  ],
+  "t03-d06": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 29,
+    "edit": null
+   }
+  ],
+  "t03-d07": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t03-d08": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 24,
+    "edit": null
+   }
+  ],
+  "t03-d09": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t03-d10": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t03-d11": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t03-d12": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 22,
+    "edit": null
+   }
+  ],
+  "t03-d13": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t03-d14": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t03-d15": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/BENCHMARKS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t03-d16": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 19,
+    "edit": null
+   }
+  ],
+  "t03-d17": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/QUALITY.md",
+    "section_index": 14,
+    "edit": null
+   }
+  ],
+  "t03-d18": [
+   {
+    "file": "docs/internal/performance.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t03-d19": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 10,
+    "edit": null
+   }
+  ],
+  "t03-d20": [
+   {
+    "file": "docs/internal/models/qwen3-tts/BENCHMARKS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t03-d21": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/CONTINUATION-ADAPTER.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t03-d22": [
+   {
+    "file": "docs/models/qwen3.8-flash-next.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t03-d23": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 17,
+    "edit": null
+   }
+  ],
+  "t03-d24": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t03-d25": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 15,
+    "edit": null
+   }
+  ],
+  "t03-d26": [
+   {
+    "file": "docs/internal/models/qwen-image-2.1/BENCHMARKS.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t03-d27": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 9,
+    "edit": null
+   }
+  ],
+  "t03-d28": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/QUALITY.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t03-d29": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 20,
+    "edit": null
+   }
+  ],
+  "t03-d30": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 14,
+    "edit": null
+   }
+  ],
+  "t03-d31": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 21,
+    "edit": null
+   }
+  ],
+  "t03-d32": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/ROCM.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t03-d33": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/BENCHMARKS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t03-d34": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/PROMPT-CHECKPOINTS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t03-d35": [
+   {
+    "file": "docs/internal/models/embeddinggemma-2/QUALITY.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t03-d36": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/BENCHMARKS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t03-d37": [
+   {
+    "file": "docs/extensions.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t03-d38": [
+   {
+    "file": "docs/troubleshooting.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t03-d39": [
+   {
+    "file": "docs/internal/cache-1130-1136.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t04-d00": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t04-d01": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 14,
+    "edit": null
+   }
+  ],
+  "t04-d02": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 11,
+    "edit": null
+   }
+  ],
+  "t04-d03": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t04-d04": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t04-d05": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t04-d06": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 21,
+    "edit": null
+   }
+  ],
+  "t04-d07": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 21,
+    "edit": null
+   }
+  ],
+  "t04-d08": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/BENCHMARKS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t04-d09": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 13,
+    "edit": null
+   }
+  ],
+  "t04-d10": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t04-d11": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t04-d12": [
+   {
+    "file": "docs/extension-api.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t04-d13": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/QUALITY.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t04-d14": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/QUALITY.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t04-d15": [
+   {
+    "file": "docs/internal/models/qwen-image-2.1/README.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t04-d16": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/BENCHMARKS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t04-d17": [
+   {
+    "file": "docs/internal/nix-serving.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t04-d18": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t04-d19": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/QUALITY.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t04-d20": [
+   {
+    "file": "docs/internal/testing.md",
+    "section_index": 17,
+    "edit": null
+   }
+  ],
+  "t04-d21": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/PROMPT-CHECKPOINTS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t04-d22": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 21,
+    "edit": null
+   }
+  ],
+  "t04-d23": [
+   {
+    "file": "docs/internal/rust-ci-validation/README.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t04-d24": [
+   {
+    "file": "docs/server.md",
+    "section_index": 11,
+    "edit": null
+   }
+  ],
+  "t04-d25": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/README.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t04-d26": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t04-d27": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 20,
+    "edit": null
+   }
+  ],
+  "t04-d28": [
+   {
+    "file": "docs/cli.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t04-d29": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 22,
+    "edit": null
+   }
+  ],
+  "t04-d30": [
+   {
+    "file": "docs/patches/batched-hc-q8-upstream.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t04-d31": [
+   {
+    "file": "docs/internal/npu.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t04-d32": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t04-d33": [
+   {
+    "file": "docs/internal/ci.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t04-d34": [
+   {
+    "file": "docs/internal/testing.md",
+    "section_index": 19,
+    "edit": null
+   }
+  ],
+  "t04-d35": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t04-d36": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t04-d37": [
+   {
+    "file": "docs/internal/benchmarks.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t04-d38": [
+   {
+    "file": "docs/reference-projects.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t04-d39": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/QUALITY.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t05-d00": [
+   {
+    "file": "docs/extensions.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t05-d01": [
+   {
+    "file": "docs/models/loom.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t05-d02": [
+   {
+    "file": "docs/internal/state-memory.md",
+    "section_index": 11,
+    "edit": null
+   }
+  ],
+  "t05-d03": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/README.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t05-d04": [
+   {
+    "file": "docs/extension-api.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t05-d05": [
+   {
+    "file": "docs/internal/cache-1130-1136.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t05-d06": [
+   {
+    "file": "docs/internal/extension-build.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t05-d07": [
+   {
+    "file": "docs/internal/models/minimax-h3/BENCHMARKS.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t05-d08": [
+   {
+    "file": "docs/models/qwen3.8-flash-next.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d09": [
+   {
+    "file": "docs/install.md",
+    "section_index": 9,
+    "edit": null
+   }
+  ],
+  "t05-d10": [
+   {
+    "file": "docs/internal/state-memory.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t05-d11": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 25,
+    "edit": null
+   }
+  ],
+  "t05-d12": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/ROCM.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t05-d13": [
+   {
+    "file": "docs/internal/models/minimax-h3/BENCHMARKS.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t05-d14": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/BENCHMARKS.md",
+    "section_index": 9,
+    "edit": null
+   }
+  ],
+  "t05-d15": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/PROMPT-CHECKPOINTS.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t05-d16": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 48,
+    "edit": null
+   }
+  ],
+  "t05-d17": [
+   {
+    "file": "docs/internal/extension-distribution.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t05-d18": [
+   {
+    "file": "docs/internal/extension-distribution.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d19": [
+   {
+    "file": "docs/internal/development.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t05-d20": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/BENCHMARKS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d21": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t05-d22": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d23": [
+   {
+    "file": "docs/internal/extension-build.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t05-d24": [
+   {
+    "file": "docs/internal/performance.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d25": [
+   {
+    "file": "docs/internal/models/qwen3-tts/QUALITY.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t05-d26": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d27": [
+   {
+    "file": "docs/extensions.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d28": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/CONTINUATION-ADAPTER.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d29": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d30": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t05-d31": [
+   {
+    "file": "docs/internal/models/qwen-image-2.1/BENCHMARKS.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t05-d32": [
+   {
+    "file": "docs/troubleshooting.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t05-d33": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 40,
+    "edit": null
+   }
+  ],
+  "t05-d34": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 39,
+    "edit": null
+   }
+  ],
+  "t05-d35": [
+   {
+    "file": "docs/internal/nix-serving.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t05-d36": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 23,
+    "edit": null
+   }
+  ],
+  "t05-d37": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 29,
+    "edit": null
+   }
+  ],
+  "t05-d38": [
+   {
+    "file": "docs/internal/hrx-migration.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t05-d39": [
+   {
+    "file": "docs/internal/extension-build.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t06-d00": [
+   {
+    "file": "docs/models/minimax-h3.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t06-d01": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 10,
+    "edit": null
+   }
+  ],
+  "t06-d02": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t06-d03": [
+   {
+    "file": "docs/internal/models/minimax-h3/QUALITY.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t06-d04": [
+   {
+    "file": "docs/models/qwen3-tts.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t06-d05": [
+   {
+    "file": "docs/models/qwen3.8-flash-next.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t06-d06": [
+   {
+    "file": "docs/internal/models/loom/BENCHMARKS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t06-d07": [
+   {
+    "file": "docs/server.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t06-d08": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/FORWARD.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t06-d09": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 13,
+    "edit": null
+   }
+  ],
+  "t06-d10": [
+   {
+    "file": "docs/models/minimax-h3.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t06-d11": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/BENCHMARKS.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t06-d12": [
+   {
+    "file": "docs/models/qwen3-tts.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t06-d13": [
+   {
+    "file": "docs/server.md",
+    "section_index": 15,
+    "edit": null
+   }
+  ],
+  "t06-d14": [
+   {
+    "file": "docs/internal/performance.md",
+    "section_index": 25,
+    "edit": null
+   }
+  ],
+  "t06-d15": [
+   {
+    "file": "docs/internal/testing.md",
+    "section_index": 12,
+    "edit": null
+   }
+  ],
+  "t06-d16": [
+   {
+    "file": "docs/models/qwen3-tts.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t06-d17": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t06-d18": [
+   {
+    "file": "docs/patches/batched-hc-q8-upstream.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t06-d19": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 14,
+    "edit": null
+   }
+  ],
+  "t06-d20": [
+   {
+    "file": "docs/models/inkling-2-mini.md",
+    "section_index": 8,
+    "edit": null
+   }
+  ],
+  "t06-d21": [
+   {
+    "file": "docs/internal/models/qwen-image-2.1/README.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t06-d22": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/QUALITY.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t06-d23": [
+   {
+    "file": "docs/models/README.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t06-d24": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t06-d25": [
+   {
+    "file": "docs/models/embeddinggemma-2.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t06-d26": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 23,
+    "edit": null
+   }
+  ],
+  "t06-d27": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 37,
+    "edit": null
+   }
+  ],
+  "t06-d28": [
+   {
+    "file": "docs/models/loom.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t06-d29": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t06-d30": [
+   {
+    "file": "docs/models/qwen3.8-27b.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t06-d31": [
+   {
+    "file": "docs/internal/server.md",
+    "section_index": 21,
+    "edit": null
+   }
+  ],
+  "t06-d32": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t06-d33": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t06-d34": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/BENCHMARKS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t06-d35": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t06-d36": [
+   {
+    "file": "docs/models/minimax-h3.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t06-d37": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 39,
+    "edit": null
+   }
+  ],
+  "t06-d38": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t06-d39": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t07-d00": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 32,
+    "edit": null
+   }
+  ],
+  "t07-d01": [
+   {
+    "file": "docs/cli.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t07-d02": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t07-d03": [
+   {
+    "file": "docs/internal/models/qwen-image-2.1/ROCM.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t07-d04": [
+   {
+    "file": "docs/internal/design/cache-redesign/RFC.md",
+    "section_index": 49,
+    "edit": null
+   }
+  ],
+  "t07-d05": [
+   {
+    "file": "docs/models/minimax-h3.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t07-d06": [
+   {
+    "file": "docs/models/embeddinggemma-2.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t07-d07": [
+   {
+    "file": "docs/models/minimax-h3.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t07-d08": [
+   {
+    "file": "docs/internal/models/qwen-image-2.1/BENCHMARKS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t07-d09": [
+   {
+    "file": "docs/writing-extensions.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t07-d10": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/QUALITY.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t07-d11": [
+   {
+    "file": "docs/models/qwen3-tts.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t07-d12": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t07-d13": [
+   {
+    "file": "docs/internal/models/qwen3-tts/ROCM.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t07-d14": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/EXPERIMENTS.md",
+    "section_index": 22,
+    "edit": null
+   }
+  ],
+  "t07-d15": [
+   {
+    "file": "docs/internal/models/inkling-2-mini/BENCHMARKS.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t07-d16": [
+   {
+    "file": "docs/models/qwen3-tts.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t07-d17": [
+   {
+    "file": "docs/internal/models/qwen3.8-27b/BENCHMARKS.md",
+    "section_index": 7,
+    "edit": null
+   }
+  ],
+  "t07-d18": [
+   {
+    "file": "docs/internal/hrx-migration/EXPERIMENTS.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t07-d19": [
+   {
+    "file": "docs/extensions.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t07-d20": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t07-d21": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/ROCM.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t07-d22": [
+   {
+    "file": "docs/models/qwen3.8-flash-next.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t07-d23": [
+   {
+    "file": "docs/internal/design/expert-stream/RFC.md",
+    "section_index": 1,
+    "edit": null
+   }
+  ],
+  "t07-d24": [
+   {
+    "file": "docs/internal/models/qwen3-tts/BENCHMARKS.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t07-d25": [
+   {
+    "file": "docs/models/qwen3-tts.md",
+    "section_index": 5,
+    "edit": null
+   }
+  ],
+  "t07-d26": [
+   {
+    "file": "docs/internal/development.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t07-d27": [
+   {
+    "file": "docs/internal/models/deepseek-v4-flash/QUALITY.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t07-d28": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/PROMPT-CHECKPOINTS.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t07-d29": [
+   {
+    "file": "docs/models/minimax-h3.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ],
+  "t07-d30": [
+   {
+    "file": "docs/internal/cache.md",
+    "section_index": 16,
+    "edit": null
+   }
+  ],
+  "t07-d31": [
+   {
+    "file": "docs/internal/models/qwen3-tts/ROCM.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t07-d32": [
+   {
+    "file": "docs/internal/design/model-extensions/RFC.md",
+    "section_index": 43,
+    "edit": null
+   }
+  ],
+  "t07-d33": [
+   {
+    "file": "docs/models/qwen3-asr.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t07-d34": [
+   {
+    "file": "docs/models/embeddinggemma-2.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t07-d35": [
+   {
+    "file": "docs/internal/models/qwen3.8-flash-next/QUALITY.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t07-d36": [
+   {
+    "file": "docs/models/inkling-2-mini.md",
+    "section_index": 6,
+    "edit": null
+   }
+  ],
+  "t07-d37": [
+   {
+    "file": "docs/models/minimax-h3.md",
+    "section_index": 4,
+    "edit": null
+   }
+  ],
+  "t07-d38": [
+   {
+    "file": "docs/models/qwen-image-2.1.md",
+    "section_index": 3,
+    "edit": null
+   }
+  ],
+  "t07-d39": [
+   {
+    "file": "docs/internal/cache-1130-1136.md",
+    "section_index": 2,
+    "edit": null
+   }
+  ]
+ }
+}

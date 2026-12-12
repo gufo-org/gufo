@@ -11,8 +11,8 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 
 namespace gufo::test_fixture {
 
@@ -71,6 +71,17 @@ public:
     AppendPod(static_cast<std::uint32_t>(gufo::core::GgufValueType::kBool));
     std::uint8_t b = val ? 1 : 0;
     AppendPod(b);
+    metadata_count_++;
+  }
+
+  void AddMetadataStringArray(std::string_view key,
+                              const std::vector<std::string_view>& values) {
+    AppendString(key);
+    AppendPod(static_cast<std::uint32_t>(gufo::core::GgufValueType::kArray));
+    AppendPod(static_cast<std::uint32_t>(gufo::core::GgufValueType::kString));
+    AppendPod(static_cast<std::uint64_t>(values.size()));
+    for (const auto value : values)
+      AppendString(value);
     metadata_count_++;
   }
 
@@ -137,7 +148,7 @@ public:
       payload_bytes =
           std::max(payload_bytes,
                    static_cast<std::size_t>(tensor.offset) +
-                       gufo::quant::EncodedSizeBytes(tensor.type, elements));
+                       gufo::core::EncodedSizeBytes(tensor.type, elements));
     }
     // Append payload dummy data
     buffer_.resize(buffer_.size() + payload_bytes, 0xAB);
@@ -174,7 +185,6 @@ private:
   std::uint64_t metadata_count_{0};
   std::vector<TensorRecord> tensors_to_write_;
 };
-
 
 }  // namespace gufo::test_fixture
 

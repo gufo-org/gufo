@@ -33,7 +33,7 @@ struct QwenTensorRef {
   }
 
   [[nodiscard]] std::size_t EncodedSizeBytes() const noexcept {
-    return gufo::quant::EncodedSizeBytes(type, num_elements);
+    return gufo::core::EncodedSizeBytes(type, num_elements);
   }
 
   [[nodiscard]] bool FitsAvailableStorage() const noexcept {

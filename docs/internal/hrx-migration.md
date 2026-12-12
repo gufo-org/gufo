@@ -214,7 +214,7 @@ counts, so both runtimes take the same kernel routes. These are ruled out:
 - **Hardware ceilings.** `tools/bench/gfx1151_peak.hip` gives the same WMMA
   int8/bf16/fp16, FP32 FMA, LDS and DRAM rates on both runtimes.
 - **Kernel speed in isolation.** In
-  `qwen38_flash_next_dense_gemm_bench`, rebuilt with 20 chained launches per
+  `qwen4exp_dense_gemm_bench`, rebuilt with 20 chained launches per
   event pair ([`dense-chain.diff`](hrx-migration/dense-chain.diff)), the large
   GEMM kernels traced 2.5-3.2% faster under HRX than under rocprof.
 - **L2 barriers.** `HRX_PROBE_NO_GL2=1` moved pp2048 by +0.7%, within noise.
@@ -370,7 +370,7 @@ down gaps, queues and kernel families. Set `CXXFILT` to a `c++filt` binary.
    comparison inside the full prefill pass.
 3. Switch only after a thermally controlled A/B/A/B matches HIP on prefill and
    decode for every shipped model family, and the functional suites pass.
-   Any route that calls hipBLASLt (DeepSeek V4 Flash, Qwen, EmbeddingGemma 2,
+   Any route that calls hipBLASLt (DeepSeek V4.1 Flash vision, Qwen, EmbeddingGemma 2,
    Qwen3-ASR, MiniMax H3, Qwen-Image and some Flash-Next shapes) is blocked
    until the code-object fix from item 1 lands.
 4. Then promote `.#gufo-hrx` from an experimental wrapper to a supported

@@ -21,7 +21,6 @@ from typing import Any, Dict, List, Tuple
 
 
 GUIDE_LABELS = {
-    "deepseek-v4-flash": "Usage and modes",
     "embeddinggemma-2": "Usage",
     "minimax-h3": "Presets and usage",
     "qwen-image-2.1": "Usage",
@@ -59,7 +58,38 @@ def load_manifests(root: Path) -> List[Dict[str, Any]]:
         data["_manifest_path"] = path
         manifests.append(data)
     manifests.sort(key=lambda m: m["name"])
+    check_dependencies(manifests)
     return manifests
+
+
+def check_dependencies(manifests: List[Dict[str, Any]]) -> None:
+    """Reject in-tree `depends` that name no in-tree extension, or form a cycle.
+
+    CMake checks the same at configure time, but only for selected manifests;
+    this covers every in-tree manifest. Gufo's tree must build on its own, so
+    an in-tree extension never depends on an external one.
+    """
+    graph = {m["name"]: m.get("depends", []) for m in manifests}
+    for manifest in manifests:
+        for dependency in graph[manifest["name"]]:
+            if dependency not in graph:
+                raise ValueError(f"Manifest {manifest['_manifest_path']}: unknown dependency "
+                                 f"'{dependency}' (no in-tree extension has that name)")
+    state: Dict[str, str] = {}
+
+    def visit(name: str, path: List[str]) -> None:
+        if state.get(name) == "done":
+            return
+        if state.get(name) == "visiting":
+            cycle = path[path.index(name):] + [name]
+            raise ValueError("Cyclic extension dependency: " + " -> ".join(cycle))
+        state[name] = "visiting"
+        for dependency in sorted(graph[name]):
+            visit(dependency, path + [name])
+        state[name] = "done"
+
+    for name in sorted(graph):
+        visit(name, [])
 
 
 def replace_marked_block(
@@ -162,6 +192,11 @@ def generate_check_format(root: Path, manifests: List[Dict[str, Any]]) -> str:
     for manifest in manifests:
         for vp in manifest.get("vendored_paths", []):
             vendored_paths.add(vp)
+    # A family library (src/families/<family>/<library>/library.json) that
+    # holds only vendored code marks itself "vendored": true.
+    for library in sorted((root / "src/families").glob("*/*/library.json")):
+        if json.loads(library.read_text(encoding="utf-8")).get("vendored"):
+            vendored_paths.add(f"{library.parent.relative_to(root).as_posix()}/")
 
     sorted_paths = sorted(vendored_paths)
     lines = ["    excluded = ("]
@@ -188,7 +223,7 @@ def generate_check_docs(root: Path, manifests: List[Dict[str, Any]]) -> str:
         docs = manifest.get("docs")
         if docs and "guide" in docs:
             guide_path = docs["guide"]
-            # e.g. "docs/models/deepseek-v4-flash.md" -> "deepseek-v4-flash"
+            # e.g. "docs/models/deepseek-v4.1-flash.md" -> "deepseek-v4.1-flash"
             parts = Path(guide_path).parts
             if len(parts) == 3 and parts[0] == "docs" and parts[1] == "models":
                 model_dirs.add(Path(parts[2]).stem)
@@ -295,8 +330,6 @@ def generate_devlab_registry(root: Path, manifests: List[Dict[str, Any]]) -> str
         "flash-next",
         "qwen27",
         "dflash2",
-        "deepseek4",
-        "dspark",
         "embedding",
         "asr",
         "tts-base",
@@ -316,7 +349,6 @@ def generate_devlab_registry(root: Path, manifests: List[Dict[str, Any]]) -> str
     MODEL_ORDER = [
         "flash-next-q4",
         "qwen27-q4",
-        "deepseek4",
         "embedding-gemma2",
         "qwen3-asr",
         "qwen3-tts-base",
@@ -339,14 +371,13 @@ def generate_devlab_registry(root: Path, manifests: List[Dict[str, Any]]) -> str
     # Combine rules:
     # 1. documentation (from core)
     # 2. outside-current-scope (from core)
-    # 3. model rules (qwen27, flash-next, deepseek, embedding, asr, tts, image)
-    # 4. shared rules (shared-audio, service-harness, shared-qwen, shared-text, functional-text, hosted-checks, shared-infrastructure, devlab-orchestration)
+    # 3. model rules (qwen27, flash-next, embedding, asr, tts, image)
+    # 4. shared rules (shared-audio, service-harness, shared-qwen, shared-qwen-tokens, shared-text, functional-text, hosted-checks, shared-infrastructure, devlab-orchestration)
     RULE_ORDER = [
         "documentation",
         "outside-current-scope",
         "private-qwen27",
         "private-flash-next",
-        "private-deepseek",
         "embedding",
         "asr",
         "tts",
@@ -355,6 +386,7 @@ def generate_devlab_registry(root: Path, manifests: List[Dict[str, Any]]) -> str
         "npu",
         "service-harness",
         "shared-qwen",
+        "shared-qwen-tokens",
         "shared-text",
         "functional-text",
         "hosted-checks",
@@ -414,9 +446,7 @@ def generate_impact_registry(root: Path, manifests: List[Dict[str, Any]]) -> str
         "qwen27-q8/off",
         "qwen27-q8/dflash2",
         "flash-next-q4/off",
-        "flash-next-q4/mtp",
-        "deepseek4/off",
-        "deepseek4/dspark",
+        "flash-next-q4/dflash2",
     ]
     ordered_profiles = {}
     for p in PROFILE_ORDER:
@@ -433,7 +463,6 @@ def generate_impact_registry(root: Path, manifests: List[Dict[str, Any]]) -> str
         "build-and-toolchain",
         "qwen27-runtime",
         "flash-next-runtime",
-        "deepseek-runtime",
         "shared-qwen-framing",
         "shared-qwen-vision",
         "dflash2",

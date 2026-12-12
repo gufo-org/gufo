@@ -13,7 +13,7 @@
   "providers": [
     {
       "id": "yue2",
-      "capability": "music_generation",
+      "capability": "audio_generation",
       "keys": [
         "safetensors:yue2",
         "safetensors:YuE2ForCausalLM"
@@ -30,13 +30,12 @@
       "name": "--vae-model",
       "type": "path",
       "commands": [
-        "serve music",
-        "music"
+        "serve audio-generation"
       ],
       "providers": [
         "yue2"
       ],
-      "help": "YuE2 audio decoder directory (default: YuE2-Vae beside the model)"
+      "help": "YuE2 audio decoder directory (default: vae/ in the model, else YuE2-Vae beside it)"
     }
   ],
   "models": [

@@ -8,15 +8,16 @@
 #include <gufo/ext/text.hpp>
 #include <iostream>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
-#include "src/cli/arg_parser.hpp"
 #include "src/cli/provider_options.hpp"
-#include "src/cli/serve/inference_backend.hpp"
-#include "src/cli/speculative_settings.hpp"
-#include "src/core/platform/os_info.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/serving/text/inference_backend.hpp"
+#include "src/serving/text/speculative_settings.hpp"
 #include "tests/fixtures/gguf_builder.hpp"
 
 namespace {
@@ -74,27 +75,27 @@ bool Expect(bool condition, std::string_view what) {
   return condition;
 }
 
-// Parses `flags` as `gufo serve` would and loads `model` with the resolver.
+// The draft flags of a command line that gave `max_draft_tokens` and
+// `draft_policy`.
+gufo::server::SpeculativeFlags Flags(
+    std::optional<std::uint32_t> max_draft_tokens,
+    std::optional<std::string> draft_policy = std::nullopt) {
+  gufo::server::SpeculativeFlags flags;
+  flags.max_draft_tokens = max_draft_tokens;
+  flags.draft_policy = std::move(draft_policy);
+  return flags;
+}
+
+// Loads `model` with the resolver, given the provider option `tokens` and
+// the draft `speculative` flags the `gufo serve` command line (Rust) hands
+// over.
 bool Load(const gufo::ext::Registry& registry, const std::string& model,
-          std::vector<const char*> flags, std::string* error) {
-  gufo::cli::ArgParser parser("gufo serve");
-  std::uint32_t draft_tokens = 7;
-  std::uint32_t min_draft_tokens = 1;
-  std::string draft_policy;
-  parser.AddOption("-d", "--draft-tokens", "N", "", "Speculative",
-                   &draft_tokens);
-  parser.AddOption("", "--min-draft-tokens", "N", "", "Speculative",
-                   &min_draft_tokens);
-  parser.AddOption("", "--draft-policy", "NAME", "", "Speculative",
-                   &draft_policy);
+          std::vector<std::string> tokens,
+          const gufo::server::SpeculativeFlags& speculative,
+          std::string* error) {
   gufo::cli::ProviderOptions provider_options(registry, "serve");
-  provider_options.Register(parser);
-  if (!parser.Parse(flags, error)) {
-    return false;
-  }
+  provider_options.SetTokens(std::move(tokens));
   provider_options.Parse();
-  const auto speculative = gufo::cli::SpeculativeFlags::Given(
-      parser, draft_tokens, min_draft_tokens, draft_policy);
   created = 0;
   received.clear();
   gufo::server::InferenceBackend backend;
@@ -103,13 +104,13 @@ bool Load(const gufo::ext::Registry& registry, const std::string& model,
       {.backend = gufo::ext::TextSpeculativeBackend::kDFlash}, {}, {}, {},
       false,
       [&](const gufo::ext::TextProvider& provider,
-          const gufo::core::GgufReader&, gufo::ext::TextRunnerOptions* options,
+          const gufo::core::GgufReader*, gufo::ext::TextRunnerOptions* options,
           std::string* message) {
         try {
           options->provider_options = provider_options.Select(provider.id);
-          gufo::cli::ApplySpeculativeSettings(
-              gufo::cli::ResolveSpeculativeSettings(provider, "dflash2",
-                                                    speculative),
+          gufo::server::ApplySpeculativeSettings(
+              gufo::server::ResolveSpeculativeSettings(provider, "dflash2",
+                                                       speculative),
               &options->speculative);
           return true;
         } catch (const std::invalid_argument& exception) {
@@ -140,38 +141,38 @@ int main() {
   std::string error;
 
   ok &= Expect(
-      !Load(registry, model, {"--fixture-tokens", "0", "-d", "9"}, &error) &&
+      !Load(registry, model, {"--fixture-tokens=0"}, Flags(9), &error) &&
           created == 1 && error == "fixture runner" && received.size() == 1 &&
           *FindOption<std::int64_t>(received, "--fixture-tokens") == 0,
       "the factory must receive the explicit provider values, and core-owned "
       "spellings stay with core");
-  ok &= Expect(
-      !Load(registry, model, {}, &error) && created == 1 && received.empty(),
-      "absent options must stay absent");
-  ok &= Expect(!Load(registry, model, {"--other-only", "x"}, &error) &&
+  ok &= Expect(!Load(registry, model, {}, {}, &error) && created == 1 &&
+                   received.empty(),
+               "absent options must stay absent");
+  ok &= Expect(!Load(registry, model, {"--other-only=x"}, {}, &error) &&
                    created == 0 &&
                    error ==
                        "provider serve-text does not support --other-only for "
                        "serve",
                "another provider's option must fail before the runner");
-  ok &= Expect(!Load(registry, model, {}, &error) && created == 1 &&
+  ok &= Expect(!Load(registry, model, {}, {}, &error) && created == 1 &&
                    received_speculative.max_draft_tokens == 15 &&
                    received_speculative.draft_policy == "fixed" &&
                    received_speculative.dflash_policy ==
                        gufo::ext::TextDFlashDraftPolicy::kFixed,
                "the factory must receive the provider's draft defaults");
-  ok &= Expect(!Load(registry, model, {"-d", "9", "--draft-policy", "adaptive"},
-                     &error) &&
+  ok &= Expect(!Load(registry, model, {}, Flags(9, "adaptive"), &error) &&
                    created == 1 && received_speculative.max_draft_tokens == 9 &&
                    received_speculative.draft_policy == "adaptive" &&
                    received_speculative.dflash_policy ==
                        gufo::ext::TextDFlashDraftPolicy::kAdaptive,
                "explicit draft settings must win over the defaults");
-  ok &= Expect(!Load(registry, model, {"--draft-policy", "unknown"}, &error) &&
-                   created == 0 &&
-                   error.find("does not support --draft-policy unknown") !=
-                       std::string::npos,
-               "an unsupported policy must fail before the runner");
+  ok &= Expect(
+      !Load(registry, model, {}, Flags(std::nullopt, "unknown"), &error) &&
+          created == 0 &&
+          error.find("does not support --draft-policy unknown") !=
+              std::string::npos,
+      "an unsupported policy must fail before the runner");
   std::filesystem::remove(path);
   return ok ? 0 : 1;
 }

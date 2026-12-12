@@ -271,7 +271,8 @@ void QwenDFlashGpuExecutor::Allocate() {
   if (block_size > kDFlashMaxSharedBatch) {
     HIPBLAS_CHECK(hipblasCreate(&hipblas_handle_));
     HIPBLAS_CHECK(hipblasSetStream(hipblas_handle_, stream_));
-    hipblaslt_gemm_ = std::make_unique<HipblasLtGemm>();
+    hipblaslt_gemm_ = std::make_unique<HipblasLtGemm>(
+        HipblasLtGemmOptions{.instance = "dflash"});
   }
 
   // Attention only reads the sliding window. Preserve FP32 values and global

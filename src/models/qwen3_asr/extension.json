@@ -108,6 +108,12 @@
       "ctest": "qwen3_asr_decode_test",
       "check_pr": true,
       "windows_build": true
+    },
+    {
+      "target": "qwen3_asr_live_text_test",
+      "ctest": "qwen3_asr_live_text_test",
+      "check_pr": true,
+      "windows_build": true
     }
   ],
   "test_labels": [

@@ -1,7 +1,9 @@
 #include "src/cli/diagnose/diagnose.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <iomanip>
 #include <iostream>
 #include <span>
 #include <sstream>
@@ -9,16 +11,16 @@
 #include <string_view>
 #include <vector>
 
-#include "src/cli/arg_parser.hpp"
 #include "src/cli/extension_diagnostics.hpp"
-#include "src/core/diagnostics/allocation_benchmark.h"
-#include "src/core/diagnostics/artifact_validator.h"
-#include "src/core/diagnostics/bandwidth.h"
-#include "src/core/diagnostics/compatibility.h"
-#include "src/core/diagnostics/fingerprint.h"
-#include "src/core/diagnostics/linux_sysfs.h"
-#include "src/core/diagnostics/system_inventory.h"
-#include "src/core/npu/npu.hpp"
+#include "src/platform/npu/npu.hpp"
+#include "src/runtime/diagnostics/allocation_benchmark.hpp"
+#include "src/runtime/diagnostics/artifact_validator.hpp"
+#include "src/runtime/diagnostics/bandwidth.hpp"
+#include "src/runtime/diagnostics/compatibility.hpp"
+#include "src/runtime/diagnostics/fingerprint.hpp"
+#include "src/runtime/diagnostics/linux_sysfs.hpp"
+#include "src/runtime/diagnostics/system_inventory.hpp"
+#include "src/runtime/hip/arch.hpp"
 
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
@@ -27,40 +29,6 @@
 namespace gufo::cli {
 
 namespace {
-
-void PrintDiagnoseHelp(std::string_view program_name) {
-  std::cout
-      << "Usage: " << program_name << " diagnose [OPTIONS]\n\n"
-      << "Run non-interactive system, hardware, and benchmark diagnostics for "
-         "Strix Halo.\n\n"
-      << "Options:\n"
-      << "  --json                       Emit structured JSON output "
-         "conforming "
-         "to diagnostics schema v1.0.0\n"
-      << "  --fingerprint                Generate canonical machine "
-         "fingerprint "
-         "and SHA-256 ID\n"
-      << "  --validate-artifact <path>   Validate a diagnostic/benchmark "
-         "artifact against schema & fingerprint\n"
-      << "  --benchmark <name>           Run benchmark suite: bandwidth, "
-         "allocation\n"
-      << "  --backends <csv>             Backends to benchmark (default: "
-         "cpu,hip)\n"
-      << "  --warmup <n>                 Number of warmup iterations (default: "
-         "3)\n"
-      << "  --repetitions <n>            Minimum benchmark repetitions "
-         "(default: 10)\n"
-      << "  --duration-ms <ms>           Minimum duration per bandwidth path "
-         "in ms "
-         "(default: 2000)\n"
-      << "  --working-set-mib <csv>      Allocation diagnostic sizes in MiB "
-         "(default: 64)\n"
-      << "  --output <path>              Write command output to specified "
-         "file\n"
-      << "  --section <name>             Diagnostic section to run: all, "
-         "inventory, platform, gpu, npu, extensions\n"
-      << "  -h, --help                   Print help information\n";
-}
 
 void OutputContent(std::string_view content, std::string_view output_file) {
   std::cout << content;
@@ -88,6 +56,13 @@ std::vector<std::string> SplitCommaSeparated(std::string_view csv) {
     start = end + 1;
   }
   return result;
+}
+
+std::string FormatGib(std::uint64_t bytes) {
+  std::ostringstream out;
+  out << std::fixed << std::setprecision(1)
+      << static_cast<double>(bytes) / static_cast<double>(1ull << 30);
+  return out.str();
 }
 
 }  // namespace
@@ -167,19 +142,75 @@ diagnostics::DiagnosticReport CollectDiagnostics(
     check.details["driverName"] = inventory.gpu.driver_name;
     check.details["pciId"] = inventory.gpu.pci_id;
     check.details["powerMode"] = inventory.gpu.power_mode;
+    if (inventory.gpu.hip_device_index >= 0) {
+      check.details["hipDeviceIndex"] =
+          std::to_string(inventory.gpu.hip_device_index);
+    }
 
-    if (inventory.gpu.architecture == "gfx1151") {
+    if (gufo::hip::IsRdna35(inventory.gpu.architecture)) {
       check.status = diagnostics::DiagnosticStatus::kPass;
-      check.message = "Detected AMD Strix Halo GPU (gfx1151)";
+      check.message = std::string(
+          gufo::hip::Rdna35MarketingName(inventory.gpu.architecture));
+      // Inference opens HIP device 0. When the RDNA 3.5 part is enumerable but
+      // sits at another index — a discrete AMD GPU in the same machine is
+      // first in ROCr order — the run would land on the wrong device.
+      if (inventory.gpu.availability.starts_with("available (no HIP device")) {
+        // HIP enumerates devices but none is this card, so inference would
+        // run on another GPU.
+        check.status = diagnostics::DiagnosticStatus::kWarn;
+        check.message = std::string(gufo::hip::Rdna35MarketingName(
+                            inventory.gpu.architecture)) +
+                        " is " + inventory.gpu.availability;
+      } else if (inventory.gpu.hip_device_index > 0) {
+        check.status = diagnostics::DiagnosticStatus::kWarn;
+        check.message =
+            std::string(
+                gufo::hip::Rdna35MarketingName(inventory.gpu.architecture)) +
+            " is HIP device " + std::to_string(inventory.gpu.hip_device_index) +
+            "; inference uses device 0, run with ROCR_VISIBLE_DEVICES=" +
+            std::to_string(inventory.gpu.hip_device_index);
+      }
     } else {
       check.status = diagnostics::DiagnosticStatus::kFail;
       check.message =
-          "Unsupported GPU architecture: expected gfx1151, detected " +
+          "Unsupported GPU architecture: expected gfx1151 (Strix Halo) or "
+          "gfx1150 (Strix Point), detected " +
           inventory.gpu.architecture;
       report.AddError("Unsupported GPU architecture: " +
                       inventory.gpu.architecture);
     }
     report.AddCheck(std::move(check));
+
+    // The GTT pool caps how much system memory the GPU can map. The amdgpu
+    // default is half of RAM; docs/install.md recommends RAM less 4 GiB.
+    if (inventory.gpu.gtt && inventory.memory.total_bytes != 0) {
+      diagnostics::DiagnosticCheck gtt_check;
+      gtt_check.name = "gtt";
+      const auto& gtt = *inventory.gpu.gtt;
+      const auto recommended =
+          diagnostics::RecommendedGttBytes(inventory.memory.total_bytes);
+      gtt_check.details["totalBytes"] = std::to_string(gtt.total_bytes);
+      gtt_check.details["usedBytes"] = std::to_string(gtt.used_bytes);
+      gtt_check.details["recommendedBytes"] = std::to_string(recommended);
+      if (diagnostics::GttBelowRecommended(gtt.total_bytes,
+                                           inventory.memory.total_bytes)) {
+        const auto recommended_mib = recommended >> 20;
+        gtt_check.status = diagnostics::DiagnosticStatus::kWarn;
+        gtt_check.message =
+            "GTT limit " + FormatGib(gtt.total_bytes) +
+            " GiB is well below RAM less 4 GiB (" + FormatGib(recommended) +
+            " GiB); boot with amdgpu.gttsize=" +
+            std::to_string(recommended_mib) +
+            " ttm.pages_limit=" + std::to_string(recommended_mib * 256) +
+            " (see docs/install.md)";
+      } else {
+        gtt_check.status = diagnostics::DiagnosticStatus::kPass;
+        gtt_check.message = "GTT limit " + FormatGib(gtt.total_bytes) +
+                            " GiB reaches RAM less 4 GiB (" +
+                            FormatGib(recommended) + " GiB)";
+      }
+      report.AddCheck(std::move(gtt_check));
+    }
   }
 
   // 4. NPU Check: XDNA accel nodes (sysfs) and whether XRT opens the device.
@@ -227,133 +258,18 @@ diagnostics::DiagnosticReport CollectDiagnostics(
   return report;
 }
 
-int RunDiagnose(std::span<const char* const> args) {
-  bool json_mode = false;
-  bool fingerprint_mode = false;
-  std::string validate_artifact_path;
-  std::string benchmark_name;
-  std::string backends_csv = "cpu,hip";
-  std::uint32_t warmup = 3;
-  std::uint32_t repetitions = 10;
-  std::uint32_t duration_ms = 2000;
-  std::string working_set_mib = "64";
-  std::string output_file;
-  std::string section = "all";
-  std::size_t start_idx = 0;
-
-  if (!args.empty()) {
-    const std::string_view first = args[0];
-    if (first == "gufo" || first.ends_with("/gufo")) {
-      start_idx = 1;
-    }
-  }
-  if (start_idx < args.size()) {
-    const std::string_view cmd = args[start_idx];
-    if (cmd == "diagnose" || cmd == "probe") {
-      start_idx++;
-    }
-  }
-
-  for (std::size_t i = start_idx; i < args.size(); ++i) {
-    const std::string_view arg = args[i];
-    if (arg == "--json") {
-      json_mode = true;
-    } else if (arg == "--fingerprint") {
-      fingerprint_mode = true;
-    } else if (arg == "--validate-artifact") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --validate-artifact requires a path argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      validate_artifact_path = args[++i];
-    } else if (arg.starts_with("--validate-artifact=")) {
-      validate_artifact_path = std::string(arg.substr(20));
-    } else if (arg == "--benchmark") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --benchmark requires an argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      benchmark_name = args[++i];
-    } else if (arg.starts_with("--benchmark=")) {
-      benchmark_name = std::string(arg.substr(12));
-    } else if (arg == "--backends") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --backends requires an argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      backends_csv = args[++i];
-    } else if (arg.starts_with("--backends=")) {
-      backends_csv = std::string(arg.substr(11));
-    } else if (arg == "--warmup") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --warmup requires an integer argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      warmup = static_cast<std::uint32_t>(std::stoul(args[++i]));
-    } else if (arg.starts_with("--warmup=")) {
-      warmup =
-          static_cast<std::uint32_t>(std::stoul(std::string(arg.substr(9))));
-    } else if (arg == "--repetitions") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --repetitions requires an integer argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      repetitions = static_cast<std::uint32_t>(std::stoul(args[++i]));
-    } else if (arg.starts_with("--repetitions=")) {
-      repetitions =
-          static_cast<std::uint32_t>(std::stoul(std::string(arg.substr(14))));
-    } else if (arg == "--duration-ms") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --duration-ms requires an integer argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      duration_ms = static_cast<std::uint32_t>(std::stoul(args[++i]));
-    } else if (arg.starts_with("--duration-ms=")) {
-      duration_ms =
-          static_cast<std::uint32_t>(std::stoul(std::string(arg.substr(14))));
-    } else if (arg == "--working-set-mib") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --working-set-mib requires a comma-separated "
-                     "size list\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      working_set_mib = args[++i];
-    } else if (arg.starts_with("--working-set-mib=")) {
-      working_set_mib = std::string(arg.substr(18));
-    } else if (arg == "--output") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --output requires a file path argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      output_file = args[++i];
-    } else if (arg.starts_with("--output=")) {
-      output_file = std::string(arg.substr(9));
-    } else if (arg == "--help" || arg == "-h") {
-      PrintDiagnoseHelp("gufo");
-      return 0;
-    } else if (arg == "--section") {
-      if (i + 1 >= args.size()) {
-        std::cerr << "Error: --section requires an argument\n";
-        PrintDiagnoseHelp("gufo");
-        return 2;
-      }
-      section = args[++i];
-    } else if (arg.starts_with("--section=")) {
-      section = std::string(arg.substr(10));
-    } else {
-      std::cerr << "Error: unknown diagnose option '" << arg << "'\n";
-      PrintDiagnoseHelp("gufo");
-      return 2;
-    }
-  }
+int RunDiagnose(const DiagnoseOptions& options) {
+  const bool json_mode = options.json;
+  const bool fingerprint_mode = options.fingerprint;
+  const std::string& validate_artifact_path = options.validate_artifact;
+  const std::string& benchmark_name = options.benchmark;
+  const std::string& backends_csv = options.backends;
+  const std::uint32_t warmup = options.warmup;
+  const std::uint32_t repetitions = options.repetitions;
+  const std::uint32_t duration_ms = options.duration_ms;
+  const std::string& working_set_mib = options.working_set_mib;
+  const std::string& output_file = options.output;
+  const std::string& section = options.section;
 
   if (section != "all" && section != "inventory" && section != "platform" &&
       section != "gpu" && section != "npu" && section != "extensions") {
@@ -513,17 +429,7 @@ static void CheckGpu() {
 }
 #endif
 
-int RunProbe(std::span<const char* const> args) {
-  ArgParser parser("gufo probe", "Probe GPU availability.");
-  std::string error;
-  if (!parser.Parse(args, &error)) {
-    std::cerr << "Error: " << error << '\n';
-    return 2;
-  }
-  if (parser.IsHelpRequested()) {
-    parser.PrintHelp();
-    return 0;
-  }
+int RunProbe() {
   std::printf("Hello, Strix Halo!\n");
 
 #if defined(ENGINE_ENABLE_HIP)

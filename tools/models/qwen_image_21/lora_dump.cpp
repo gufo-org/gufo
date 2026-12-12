@@ -12,7 +12,7 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/crypto/sha256.hpp"
+#include "src/platform/crypto/sha256.hpp"
 #include "src/models/qwen_image_21/hip/runtime.hpp"
 #include "src/models/qwen_image_21/lora.hpp"
 #include "src/models/qwen_image_21/weights.hpp"

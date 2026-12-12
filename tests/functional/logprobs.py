@@ -72,6 +72,29 @@ def check_logprobs(client, model, checks, completion_frame):
                             assert 1 <= len(alternatives) <= count + 1
                 assert seen >= baseline["usage"]["completion_tokens"], (name, seen, baseline["usage"])
 
+    # Without a drafter, greedy json_schema output verifies grammar-forced
+    # tokens several rows per pass (#1774); each row still reports logprobs.
+    schema = {"type": "object", "additionalProperties": False, "required": ["color", "count"],
+              "properties": {"color": {"type": "string", "enum": ["red", "blue", "green"]},
+                             "count": {"type": "integer"}}}
+    constrained = dict(model=model, temperature=0, max_tokens=48, reasoning_effort="none",
+                       messages=[{"role": "user", "content": "Pick a color and a count."}],
+                       response_format={"type": "json_schema", "json_schema": {
+                           "name": "pick", "strict": True, "schema": schema}},
+                       extra_body={"cache_prompt": False})
+    plain = client.chat.completions.create(**constrained).model_dump()
+    result = client.chat.completions.create(**constrained, logprobs=True, top_logprobs=2).model_dump()
+    choice = result["choices"][0]
+    content = choice["message"]["content"]
+    assert content == plain["choices"][0]["message"]["content"], result
+    tokens = choice["logprobs"]["content"]
+    assert len(tokens) >= result["usage"]["completion_tokens"], result
+    assert "".join(token["token"] for token in tokens).startswith(content), result
+    for token in tokens:
+        assert math.isfinite(token["logprob"]) and -9999 <= token["logprob"] <= 0
+        assert len(token["top_logprobs"]) == 2
+    checks["logprobs_chat_json_schema_t0"] = result
+
     # Twenty candidates per token once exceeded the default 1 MiB text byte
     # limit near 560 Qwen tokens. Bytes per token depend on the tokenizer, so a
     # short request measures them and the long one is sized to cross the limit.

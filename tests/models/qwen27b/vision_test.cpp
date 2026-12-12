@@ -10,9 +10,9 @@
 #include <string>
 #include <unordered_map>
 
-#include "src/core/platform/net.hpp"
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
+#include "src/platform/os/net.hpp"
 
 using gufo::tokenization::kImagePad;
 using gufo::tokenization::kImEnd;

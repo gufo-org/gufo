@@ -11,6 +11,12 @@
   <a href="LICENSE"><img alt="MIT license" src="https://img.shields.io/github/license/gufo-org/gufo?logo=opensourceinitiative&amp;logoColor=white&amp;style=flat&amp;labelColor=141714&amp;color=2f5d3a"></a>
 </p>
 
+<p align="center">
+  <a href="https://gufo.blog/blog"><img alt="Blog" src="https://img.shields.io/badge/blog-gufo.blog-2f5d3a?logo=rss&amp;logoColor=white&amp;style=flat&amp;labelColor=141714"></a>
+  <a href="https://huggingface.co/gufo-org"><img alt="Hugging Face" src="https://img.shields.io/badge/hugging%20face-gufo--org-2f5d3a?logo=huggingface&amp;style=flat&amp;labelColor=141714"></a>
+  <a href="https://x.com/gufoengine"><img alt="Follow on X" src="https://img.shields.io/badge/follow-%40gufoengine-2f5d3a?logo=x&amp;logoColor=white&amp;style=flat&amp;labelColor=141714"></a>
+</p>
+
 Gufo is an open-source inference engine for one machine: AMD Strix Halo, the
 Ryzen AI MAX+ 395 with its Radeon 8060S (`gfx1151`) and up to 128 GiB of
 unified memory. It serves text, embedding, speech, image and video models over
@@ -28,13 +34,17 @@ that resend long conversations, and extensions let you bring your own model.
 | --- | --- | --- |
 | [Qwen3.8 Flash-Next](docs/models/qwen3.8-flash-next.md) | Text and images | [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE) |
 | [Qwen3.8 27B](docs/models/qwen3.8-27b.md) | Text and images | Apache 2.0 |
-| [DeepSeek V4 Flash](docs/models/deepseek-v4-flash.md) | Text | MIT |
+| [Qwen4 35B-A3B](docs/models/qwen4-35b-a3b.md) | Text and images | Apache 2.0 |
+| [DeepSeek V4.1 Flash](docs/models/deepseek-v4.1-flash.md) | Text and images, experts streamed from SSD | MIT |
+| [Inkling 2 Mini](docs/models/inkling-2-mini.md) | Text and images | Apache 2.0 |
 | [EmbeddingGemma 2](docs/models/embeddinggemma-2.md) | Embeddings for text, images, audio and video | Apache 2.0 |
+| [Qwen3-Reranker 0.6B](docs/models/qwen3-reranker-0.6b.md) | Reranking search results | Apache 2.0 |
 | [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | Apache 2.0 |
 | [Qwen3-TTS 1.7B](docs/models/qwen3-tts.md) | Text to speech and voice cloning | Apache 2.0 |
 | [Qwen-Image-2.1](docs/models/qwen-image-2.1.md) | Image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE), non-commercial |
 | [Qwen-Image-2.1-Turbo](docs/models/qwen-image-2.1.md#qwen-image-21-turbo) | Eight-step image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE), non-commercial |
 | [MiniMax H3](docs/models/minimax-h3.md) | Video with sound | [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) |
+| [Loom packages](docs/models/loom.md) | Every [loom-fun](https://huggingface.co/loom-fun) text package on AMD Loom kernels | Each model's own |
 
 Each model page lists the files to download, the modes and the measured speed.
 Gufo's own code is MIT; the weights keep their publishers' terms.
@@ -53,13 +63,16 @@ extensions.
 
 ## Quickstart
 
-Download Qwen3.8 Flash-Next and its MTP head:
+Download Qwen3.8 Flash-Next and its DFlash2 draft model:
 
 ```sh
 hf download unsloth/Qwen3.8-Flash-Next-GGUF \
   --revision d96201194f103c906994f283f504209dc8d2a10c \
   --include "UD-Q4_K_XL/*" \
-  --include "MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf" \
+  --local-dir models/flash-next
+hf download incoai/Qwen3.8-Flash-Next-DFlash2-GGUF \
+  --revision 4f5a39be8f0a9e9a573ac9824251830a8f4096d9 \
+  --include "Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf" \
   --local-dir models/flash-next
 ```
 
@@ -82,7 +95,7 @@ Serve the model, then ask it something from another terminal:
 ```sh
 gufo serve llm --served-model-name flash-next \
   --model /models/flash-next/UD-Q4_K_XL/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf \
-  --speculative mtp --mtp-model /models/flash-next/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
+  --speculative dflash2 --dflash-model /models/flash-next/Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf
 
 curl http://localhost:8080/v1/chat/completions -H "Content-Type: application/json" \
   -d '{"model": "flash-next", "messages": [{"role": "user", "content": "Say something"}]}'
@@ -91,7 +104,8 @@ curl http://localhost:8080/v1/chat/completions -H "Content-Type: application/jso
 Any OpenAI client works with the base URL `http://localhost:8080/v1`: Open
 WebUI, the OpenAI SDKs, Codex and other agents. If the GPU isn't found, see
 [troubleshooting](docs/troubleshooting.md#the-gpu-isnt-found). For the Debian
-package, Nix, a source build or Windows, see [install](docs/install.md).
+or Arch Linux package, Nix, a source build or Windows, see
+[install](docs/install.md).
 
 ## Documentation
 
@@ -128,9 +142,8 @@ list what changed.
 ## Contributing
 
 Contributions are welcome: Gufo needs the Strix Halo community to keep
-improving. Start with [development](docs/internal/development.md) and
-[testing](docs/internal/testing.md); [AGENTS.md](AGENTS.md) holds the rules
-that people and coding agents follow. To add a model without changing Gufo,
+improving. [CONTRIBUTING.md](CONTRIBUTING.md) explains what belongs in Gufo
+and what belongs in an extension. To add a model without changing Gufo,
 [write an extension](docs/writing-extensions.md).
 
 Community projects built on Gufo include

@@ -1,9 +1,10 @@
-#include "src/models/qwen38_flash_next/continuation_adapter.hpp"
+#include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 
 #include <hip/hip_fp16.h>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -15,19 +16,24 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
-#include "src/cache/slot.hpp"
+#include "src/families/qwen/qwen4exp_engine/dflash2.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
+#include "src/runtime/cache/slot.hpp"
+#include "src/runtime/constraint/json_constraint.hpp"
+#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 #include "tests/models/qwen38_flash_next/mtp_replay.hpp"
 #include "tests/models/qwen38_flash_next/split_plan.hpp"
 
-namespace qfn = gufo::models::qwen38_flash_next;
+namespace qfn = gufo::models::qwen4exp;
 namespace cache = gufo::cache;
 namespace sampling = gufo::sampling;
 void FailNextResetSubmission();
 void FailNextTransferWait();
 void LimitReportedDeviceFree(std::size_t bytes);
+hipStream_t LastCaptureStream();
 namespace {
 void Require(bool ok, const std::string& message) {
   if (!ok)
@@ -47,6 +53,8 @@ constexpr std::uint32_t kYarnContext = 5120;
 // Measured on the repeated-text prompt: 0.31 with native cached keys, 0.72 when
 // scaled keys are cached as they are, 0 for a byte-exact restore.
 constexpr double kYarnLogitBound = 0.5;
+// Rows a drafterless pass verifies (kGrammarVerifyRows).
+constexpr std::size_t kGrammarSpan = 8;
 struct IncompatibleStream final : cache::Stream {
   cache::TransferResult Synchronize() noexcept override {
     return cache::TransferResult::kSucceeded;
@@ -319,6 +327,82 @@ void CheckDynamicYarn(const std::shared_ptr<qfn::Model>& model, bool mtp) {
   Require(loaded->RestoreSnapshot(payload, &error), error);
   Require(Decode(*saved, 16) == Decode(*loaded, 16),
           "snapshot lost a fractional YaRN factor");
+}
+// A drafterless session verifies grammar forced tokens in one pass
+// (Session::AppendForcedSpan). Near a dynamic YaRN level boundary the pass
+// must stop there, so every row keeps the factor one-token decode gives it:
+// same tokens and the same logprobs as one-token steps.
+void CheckDynamicYarnForcedSpan(const std::shared_ptr<qfn::Model>& model) {
+  const auto mode = gufo::core::SessionMode::kAutoregressive;
+  std::string error;
+  const auto pattern = model->Tokenize(
+      "The quick brown fox jumps over the lazy dog. Strix Halo executes this "
+      "deterministic benchmark sequence. ");
+  auto constraint = std::make_shared<sampling::TokenConstraint>();
+  constraint->grammar = sampling::JsonConstraint::Compile(
+      gufo::json::parse(
+          R"({"type":"object","required":["s"],"additionalProperties":false,)"
+          R"("properties":{"s":{"enum":["the quick brown fox jumps over )"
+          R"(the lazy dog and runs back home"]}}})"),
+      true);
+  constraint->vocabulary = std::make_shared<sampling::ConstraintVocabulary>(
+      model->VocabSize(), [&](std::uint32_t token) {
+        const auto& tokenizer = model->tokenizer();
+        return sampling::ConstraintVocabulary::Piece{
+            tokenizer.DecodeTokenCopy(token), tokenizer.IsStopToken(token)};
+      });
+  sampling::SamplingConfig config;
+  config.temperature = 0.0F;
+  config.logprobs = 0;
+  config.constraint = std::move(constraint);
+  // One-token decode of the row at position p takes YarnLevelFor(p + 2),
+  // which reaches level 2 (original context 2048) at p = 2047. Prompts
+  // ending shortly before it put the reply's forced spans across it.
+  std::size_t clamped = 0;
+  for (std::size_t length = 2016; length < 2048; length += 2) {
+    std::vector<std::int32_t> prompt(length);
+    for (std::size_t i = 0; i < prompt.size(); ++i)
+      prompt[i] = pattern[i % pattern.size()];
+    const std::vector<sampling::TokenId> history(prompt.begin(), prompt.end());
+    const auto decode = [&](std::size_t budget, std::size_t* widest) {
+      auto session = model->CreateSession(mode, kYarnContext, &error);
+      Require(session && session->Sync(prompt, &error), error);
+      sampling::SamplerState sampler(config, history);
+      std::vector<sampling::TokenLogprobs> rows;
+      for (std::size_t steps = 512; steps != 0; --steps) {
+        const std::size_t anchor = prompt.size() + rows.size();
+        qfn::Session::DecodeResult step;
+        Require(session->DecodeStep(budget, sampler, &step, &error), error);
+        *widest = std::max(*widest, step.tokens.size());
+        // A multi-token step within a full span of the boundary was clamped.
+        clamped += step.tokens.size() > 1 && anchor + 1 < 2047 &&
+                   anchor + kGrammarSpan > 2047;
+        Require(step.logprobs.size() == step.tokens.size(),
+                "forced span logprobs");
+        rows.insert(rows.end(), step.logprobs.begin(), step.logprobs.end());
+        if (step.stop)
+          return rows;
+      }
+      throw std::runtime_error("forced span fixture did not stop");
+    };
+    std::size_t span_width = 0, step_width = 0;
+    const auto spanned = decode(32, &span_width);
+    const auto stepped = decode(1, &step_width);
+    Require(span_width > 1 && step_width == 1,
+            "fixture did not verify forced tokens in one pass");
+    Require(spanned.size() == stepped.size(),
+            "forced span changed the reply length");
+    for (std::size_t i = 0; i < spanned.size(); ++i) {
+      Require(spanned[i].selected.token == stepped[i].selected.token &&
+                  spanned[i].selected.logprob == stepped[i].selected.logprob,
+              "prompt " + std::to_string(length) + " row " + std::to_string(i) +
+                  ": a forced span took another YaRN factor than one-token "
+                  "decode");
+    }
+  }
+  Require(clamped > 0, "no forced span reached the YaRN level boundary");
+  std::cout << "dynamic YaRN forced spans: " << clamped
+            << " steps at the level boundary\n";
 }
 void CheckSlotReuse(const std::shared_ptr<qfn::Model>& model, bool mtp) {
   const auto mode = mtp ? gufo::core::SessionMode::kSpeculative
@@ -1083,8 +1167,109 @@ void CheckLearnedDraftPolicy(const std::shared_ptr<qfn::Model>& model) {
   SameLogits(live, restored);
   std::cout << "MTP,learned_draft_policy,PASS\n";
 }
+/// The scheduler captures a parked DFlash2 session's snapshot on a worker
+/// while it records another session's decode graph on the shared execution
+/// stream. The capture must not operate on that stream: it once synchronized
+/// it for the drafter window, which failed the peer's graph as unjoined work
+/// and left the stream capturing, failing every later request. Here a peer
+/// thread holds a capture open on the stream the decode recorded its graphs
+/// on, for the whole snapshot.
+void CheckPeerGraphCapture(const std::shared_ptr<qfn::Model>& model) {
+  gufo::hip::TransferPool streams(2);
+  qfn::ContinuationAdapter adapter(model, gufo::core::SessionMode::kSpeculative,
+                                   4096, {'p', 'e', 'e', 'r'});
+  Guard source_guard, destination_guard;
+  auto source = adapter.CreateSlot(source_guard);
+  auto destination = adapter.CreateSlot(destination_guard);
+  auto& live = adapter.GetSession(*source);
+  auto& restored = adapter.GetSession(*destination);
+  std::string error;
+  const auto prompt = model->Tokenize(
+      "Continue the list with ten more entries: red, blue, red, blue,");
+  Require(live.Sync(prompt, &error), error);
+  (void)Decode(live, 48);
+  const hipStream_t execution = LastCaptureStream();
+  Require(execution != nullptr, "decode recorded no graph");
+
+  std::atomic<int> phase{0};
+  hipError_t begun = hipErrorUnknown, ended = hipErrorUnknown;
+  hipGraph_t graph = nullptr;
+  std::thread peer([&] {
+    begun = hipStreamBeginCapture(execution, hipStreamCaptureModeThreadLocal);
+    phase = 1;
+    phase.notify_all();
+    phase.wait(1);
+    if (begun == hipSuccess)
+      ended = hipStreamEndCapture(execution, &graph);
+  });
+  phase.wait(0);
+  std::optional<Checkpoint> checkpoint;
+  std::string failure;
+  try {
+    checkpoint = Capture(adapter, *source, streams);
+  } catch (const std::exception& e) {
+    failure = e.what();
+  }
+  phase = 2;
+  phase.notify_all();
+  peer.join();
+  if (graph != nullptr)
+    (void)hipGraphDestroy(graph);
+  hipStreamCaptureStatus status = hipStreamCaptureStatusActive;
+  Require(hipStreamIsCapturing(execution, &status) == hipSuccess &&
+              status == hipStreamCaptureStatusNone,
+          "the execution stream was left capturing");
+  Require(failure.empty(),
+          "snapshot beside a peer's graph capture failed: " + failure);
+  Require(begun == hipSuccess && ended == hipSuccess,
+          std::string("the peer's graph capture failed: ") +
+              hipGetErrorString(begun == hipSuccess ? ended : begun));
+
+  // The drafter window was captured live, not skipped.
+  bool window = false;
+  for (std::size_t i = 0; i < adapter.Components().size(); ++i) {
+    const auto& bytes = checkpoint->bytes[i];
+    if (adapter.Components()[i].row_bytes != 0 ||
+        bytes.size() != qfn::Dflash2::WindowBytes(2560))
+      continue;
+    qfn::Dflash2::WindowHeader header;
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    window = header.magic == qfn::Dflash2::kWindowMagic && header.rows != 0;
+  }
+  Require(window, "the snapshot held no live drafter window");
+  Load(adapter, *destination, *checkpoint, streams);
+  Require(adapter.Validate(*destination, checkpoint->positions),
+          "DFlash2 checkpoint rejected");
+  SameLogits(live, restored);
+  Require(Decode(live, 32) == Decode(restored, 32),
+          "restored DFlash2 session diverged");
+  std::cout << "DFlash2,peer_graph_capture,PASS\n";
+}
 }  // namespace
 int main(int argc, char** argv) {
+  if (argc == 2 && std::string_view(argv[1]) == "--peer-capture-only") {
+    const char* first = std::getenv("QWEN38_FLASH_NEXT_MODEL");
+    const char* dflash = std::getenv("QWEN38_FLASH_NEXT_DFLASH_MODEL");
+    if (!first || !*first || !dflash || !*dflash) {
+      std::cerr << "QWEN38_FLASH_NEXT_MODEL and "
+                   "QWEN38_FLASH_NEXT_DFLASH_MODEL are not set; skipping\n";
+      return 77;
+    }
+    try {
+      std::string error;
+      auto model = qfn::Model::Load(
+          first,
+          qwen38_flash_next_test::FlashNext(
+              {.max_context = 16384, .dflash_model_path = dflash}),
+          &error);
+      Require(bool(model), error);
+      CheckPeerGraphCapture(model);
+      return 0;
+    } catch (const std::exception& e) {
+      std::cerr << e.what() << '\n';
+      return 1;
+    }
+  }
   // ctest runs the in-pass checks with the model named by the environment and
   // skips them without it.
   std::array<char*, 6> from_env{};
@@ -1127,20 +1312,33 @@ int main(int argc, char** argv) {
     std::string error;
     if (yarn_only) {
       // The fractional ceiling is the common shape: --context 409600 is 1.5625.
+      const qfn::RopeScaling yarn{.factor = 2.5F, .original_context = 2048};
+      {
+        auto model = qfn::Model::Load(
+            argv[2],
+            qwen38_flash_next_test::FlashNext({.max_context = kYarnContext,
+                                               .mtp_model_path = argv[4],
+                                               .rope_scaling = yarn}),
+            &error);
+        Require(bool(model), error);
+        CheckDynamicYarn(model, false);
+        CheckDynamicYarn(model, true);
+      }
+      // Served without a drafter, as autoregressive serving loads it.
       auto model = qfn::Model::Load(
           argv[2],
-          {.max_context = kYarnContext,
-           .mtp_model_path = argv[4],
-           .rope_scaling =
-               qfn::RopeScaling{.factor = 2.5F, .original_context = 2048}},
+          qwen38_flash_next_test::FlashNext(
+              {.max_context = kYarnContext, .rope_scaling = yarn}),
           &error);
       Require(bool(model), error);
-      CheckDynamicYarn(model, false);
-      CheckDynamicYarn(model, true);
+      CheckDynamicYarnForcedSpan(model);
       return 0;
     }
-    auto model = qfn::Model::Load(
-        argv[2], {.max_context = 16384, .mtp_model_path = argv[4]}, &error);
+    auto model =
+        qfn::Model::Load(argv[2],
+                         qwen38_flash_next_test::FlashNext(
+                             {.max_context = 16384, .mtp_model_path = argv[4]}),
+                         &error);
     Require(bool(model), error);
     if (policy_only) {
       CheckLearnedDraftPolicy(model);

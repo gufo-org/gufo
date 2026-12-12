@@ -1,4 +1,6 @@
-# NPU designs (IRON, src/core/npu/kernels/<name>/<name>.py), listed in
+# NPU designs (IRON, <kernels>/<name>/<name>.py for a directory in
+# GUFO_NPU_KERNELS: the generic ones in src/platform/npu/kernels, model-family ones
+# such as src/families/qwen/npu/kernels), listed in
 # GufoNpuDesignList.cmake, compiled at build time when an mlir-aie Python is
 # available: GUFO_IRON_PYTHON (the dev shell sets it; on Windows the venv
 # C:\iron from tools/windows/iron-requirements.txt is found by default), with
@@ -10,8 +12,16 @@
 # (<dir>/<name>/, e.g. the Nix npu-designs derivation) instead.
 include_guard(GLOBAL)
 
-set(GUFO_NPU_KERNELS "${CMAKE_CURRENT_LIST_DIR}/../src/core/npu/kernels")
-get_filename_component(GUFO_NPU_KERNELS "${GUFO_NPU_KERNELS}" ABSOLUTE)
+# .devops/nix/npu-designs.nix reads these paths to select each design's sources.
+set(GUFO_NPU_KERNELS
+  "${CMAKE_CURRENT_LIST_DIR}/../src/platform/npu/kernels"
+  "${CMAKE_CURRENT_LIST_DIR}/../src/families/qwen/npu/kernels")
+set(_gufo_npu_kernels)
+foreach(kernels IN LISTS GUFO_NPU_KERNELS)
+  get_filename_component(kernels "${kernels}" ABSOLUTE)
+  list(APPEND _gufo_npu_kernels "${kernels}")
+endforeach()
+set(GUFO_NPU_KERNELS ${_gufo_npu_kernels})
 
 set(GUFO_NPU_PREBUILT_DESIGNS "" CACHE PATH
   "Directory of compiled NPU designs (<name>/ each) to install instead of compiling")
@@ -99,8 +109,9 @@ endif()
 # `<python> <kernels>/<name>/<name>.py <dir>` into ${CMAKE_BINARY_DIR}/npu/<name>,
 # rerun when any file in <kernels>/<name> changes, and adds the target
 # npu_design_<name> (built by default, and by npu_designs). The design writes
-# <program>.xclbin and <program>_dispatch.so there for each program (default:
-# just <name>), or the files OUTPUTS names, plus EXTRA_OUTPUTS. VARIANTS
+# <program>.xclbin and <program>_dispatch.so (Windows: <program>_dispatch.dll,
+# IRON's suffix) there for each program (default: just <name>), or the files
+# OUTPUTS names, plus EXTRA_OUTPUTS. VARIANTS
 # get separate build rules passing the variant as the second script argument.
 # All declared files install to
 # share/gufo/npu/<name> (Windows: bin/npu/<name>, beside gufo.exe). Sets
@@ -124,9 +135,15 @@ function(gufo_npu_design name)
   else()
     set(destination "share/gufo/npu/${name}")
   endif()
+  # A DLL keeps its own suffix: antivirus heuristics flag PE files named .so.
+  if(WIN32)
+    set(dispatch_suffix ".dll")
+  else()
+    set(dispatch_suffix ".so")
+  endif()
   set(outputs)
   foreach(program IN LISTS ARG_PROGRAMS)
-    list(APPEND outputs "${program}.xclbin" "${program}_dispatch.so")
+    list(APPEND outputs "${program}.xclbin" "${program}_dispatch${dispatch_suffix}")
   endforeach()
   if(ARG_OUTPUTS)
     set(outputs ${ARG_OUTPUTS})
@@ -151,7 +168,16 @@ function(gufo_npu_design name)
     install(FILES ${outputs} DESTINATION "${destination}")
     return()
   endif()
-  set(source_dir "${GUFO_NPU_KERNELS}/${name}")
+  set(source_dir "")
+  foreach(kernels IN LISTS GUFO_NPU_KERNELS)
+    if(EXISTS "${kernels}/${name}/${name}.py")
+      set(source_dir "${kernels}/${name}")
+      break()
+    endif()
+  endforeach()
+  if(NOT source_dir)
+    message(FATAL_ERROR "NPU design ${name}: no ${name}/${name}.py in ${GUFO_NPU_KERNELS}")
+  endif()
   file(GLOB_RECURSE sources CONFIGURE_DEPENDS
     "${source_dir}/*.py" "${source_dir}/*.cc" "${source_dir}/*.h")
   if(ARG_VARIANTS)
@@ -174,7 +200,7 @@ function(gufo_npu_design name)
   elseif(NOT ARG_OUTPUTS)
     foreach(program IN LISTS ARG_PROGRAMS)
       set(program_outputs ${outputs})
-      list(FILTER program_outputs INCLUDE REGEX "/${program}([.]|_dispatch[.]so$|_layout[.]txt$)")
+      list(FILTER program_outputs INCLUDE REGEX "/${program}([.]|_dispatch[.](so|dll)$|_layout[.]txt$)")
       add_custom_command(
         OUTPUT ${program_outputs}
         COMMAND ${CMAKE_COMMAND} -E env ${_gufo_npu_env}

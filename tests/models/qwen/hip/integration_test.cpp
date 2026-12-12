@@ -9,7 +9,7 @@
 // SCOPE NOTE (module seam reality, recorded so this gate is honest):
 //   On the HIP module seam only NormForward / QuantGemm / ResidualAdd (and
 //   FfnForward, which is BF16/quantized-only on HIP) carry a HIP branch.
-//   EmbedForward / UnembedForward / SampleForward are CPU-only today, and
+//   EmbedForward / UnembedForward are CPU-only today, and
 //   Attention/SSM are fused or not yet moduleized. Consequently a pure-GPU
 //   decode that emits *real* logits through the module seam alone is not yet
 //   complete. This L2 test therefore drives the HIP-complete modules across a
@@ -27,10 +27,10 @@
 #include <span>
 #include <vector>
 
-#include "src/core/hip/hip_utils.hpp"  // HIP_CHECK
 #include "src/models/qwen/modules/modules.hpp"
+#include "src/runtime/hip/hip_utils.hpp"  // HIP_CHECK
 #include "tests/models/qwen/support/synthetic_weights.hpp"
-#include "tests/testing/test_common.hpp"
+#include "tests/support/test_common.hpp"
 
 namespace {
 

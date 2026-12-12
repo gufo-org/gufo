@@ -24,11 +24,11 @@
 #include <vector>
 
 #include "gufo/ext/transfer_pool.hpp"
-#include "src/cache/adapter.hpp"
-#include "src/cache/component_resources.hpp"
-#include "src/cache/ledger.hpp"
-#include "src/core/sampling.hpp"
 #include "src/models/qwen/runner.hpp"
+#include "src/runtime/cache/adapter.hpp"
+#include "src/runtime/cache/component_resources.hpp"
+#include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 
 namespace {
 namespace cache = gufo::cache;

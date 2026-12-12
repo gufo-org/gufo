@@ -17,7 +17,7 @@ version 0.1.6 (`src/yue2/pipeline.py`, `nar.py`, `sampling.py`,
 | `hip/backbone.cpp` | AR prefill/decode and the NAR velocity on the shared `src/families/qwen/eager` operators; the midpoint ODE |
 | `hip/kernels.hip` | The acoustic attention, the 12-bit decode rows and their GEMV, the latent input and output, and the decoder's element-wise operators |
 | `hip/vae.cpp` | Oobleck decoder: weight norm folded at load, k7 convolutions as seven shifted SGEMMs, transposed convolutions as polyphase SGEMMs |
-| `provider.cpp` | `MusicRunner`: plan, semantic, acoustic, decode |
+| `provider.cpp` | The experimental `AudioGenerationRunner` (music route): request options, plan, semantic, acoustic, decode |
 
 ## Numerics
 

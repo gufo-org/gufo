@@ -7,11 +7,12 @@
 #include <string>
 #include <vector>
 
-#include "src/core/hip/committed_backing.hpp"
-#include "src/models/qwen38_flash_next/continuation_adapter.hpp"
+#include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
+#include "src/runtime/hip/committed_backing.hpp"
+#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 
 namespace cache = gufo::cache;
-namespace qfn = gufo::models::qwen38_flash_next;
+namespace qfn = gufo::models::qwen4exp;
 namespace {
 using Clock = std::chrono::steady_clock;
 void Require(bool ok, const std::string& error) {
@@ -82,17 +83,18 @@ int main(int argc, char** argv) {
     Check(hipInit(0));
     hipDeviceProp_t device{};
     Check(hipGetDeviceProperties(&device, 0));
-    Require(std::string_view(device.gcnArchName).starts_with("gfx1151"),
-            "requires gfx1151");
+    Require(std::string_view(device.gcnArchName).starts_with("gfx115"),
+            "requires an RDNA 3.5 GPU (gfx1151 or gfx1150)");
     std::cout << "device," << device.gcnArchName << ",visible_bytes,"
               << device.totalGlobalMem << '\n';
     std::string error;
     const auto slot_context = round_trip ? context + 128 : context;
     auto model =
         qfn::Model::Load(model_path,
-                         {.max_context = slot_context,
-                          .mtp_model_path = mode == "mtp" ? mtp_path : "",
-                          .decode_concurrency = count},
+                         qwen38_flash_next_test::FlashNext(
+                             {.max_context = slot_context,
+                              .mtp_model_path = mode == "mtp" ? mtp_path : "",
+                              .decode_concurrency = count}),
                          &error);
     Require(bool(model), error);
     const auto session_mode = mode == "mtp"

@@ -13,10 +13,10 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/hip/host_allocations.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/hip/dflash.hpp"
 #include "src/models/qwen/hip/executor.hpp"
+#include "src/runtime/hip/host_allocations.hpp"
 
 namespace {
 

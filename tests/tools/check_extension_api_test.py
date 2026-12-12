@@ -16,13 +16,13 @@ spec.loader.exec_module(api)
 
 class ApiPolicyTests(unittest.TestCase):
     def fixture(self):
-        return {api.SURFACE: "include/gufo/ext/version.hpp\nsrc/cache/forward.hpp\n",
+        return {api.SURFACE: "include/gufo/ext/version.hpp\nsrc/runtime/cache/forward.hpp\n",
                 api.SERIES: json.dumps({"major": 0, "minor": 1, "revision_base": 0}),
-                "src/cache/forward.hpp": "struct State { int bytes; };"}
+                "src/runtime/cache/forward.hpp": "struct State { int bytes; };"}
 
     def test_forwarded_declaration_requires_all_policy_parts(self):
         old = self.fixture(); new = old.copy()
-        new["src/cache/forward.hpp"] = "struct State { long bytes; };"
+        new["src/runtime/cache/forward.hpp"] = "struct State { long bytes; };"
         self.assertEqual(len(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), [])), 4)
         records = {f"{api.RECORDS}/0.1/test-change.md": "Describe the API change.\n"}
         self.assertEqual(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), ["ext-api"], {}, records), [])
@@ -34,11 +34,11 @@ class ApiPolicyTests(unittest.TestCase):
                          api.tokens('set(X "#value") #[=[ new ]=]', 'x.cmake'))
         self.assertNotEqual(api.tokens('auto s = R"x(//old)x";'),
                             api.tokens('auto s = R"x(//new)x";'))
-        old = self.fixture(); new = old.copy(); new["src/cache/forward.hpp"] += "\n// comment"
+        old = self.fixture(); new = old.copy(); new["src/runtime/cache/forward.hpp"] += "\n// comment"
         self.assertEqual(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), []), [])
 
     def test_deleted_and_cmake_contracts(self):
-        old = self.fixture(); new = old.copy(); del new["src/cache/forward.hpp"]
+        old = self.fixture(); new = old.copy(); del new["src/runtime/cache/forward.hpp"]
         new[api.SURFACE] = "include/gufo/ext/version.hpp\n"
         errors = api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), [])
         self.assertEqual(len(errors), 4)
@@ -50,9 +50,9 @@ class ApiPolicyTests(unittest.TestCase):
 
     def test_transitive_addition_requires_policy(self):
         old = self.fixture(); new = old.copy()
-        new[api.SURFACE] += "include/gufo/ext/platform/fs.hpp\nsrc/core/platform/fs.hpp\n"
-        new["include/gufo/ext/platform/fs.hpp"] = '#pragma once\n#include "src/core/platform/fs.hpp"\n'
-        new["src/core/platform/fs.hpp"] = 'namespace gufo::platform { bool Exists(const char*); }\n'
+        new[api.SURFACE] += "include/gufo/ext/platform/fs.hpp\nsrc/platform/os/fs.hpp\n"
+        new["include/gufo/ext/platform/fs.hpp"] = '#pragma once\n#include "src/platform/os/fs.hpp"\n'
+        new["src/platform/os/fs.hpp"] = 'namespace gufo::platform { bool Exists(const char*); }\n'
         errors = api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), [])
         self.assertEqual(len(errors), 4)
         records = {f"{api.RECORDS}/0.1/test-change.md": "Describe the API change.\n"}
@@ -60,11 +60,11 @@ class ApiPolicyTests(unittest.TestCase):
 
     def test_subdirectories_declaration_modification_requires_policy(self):
         old = self.fixture()
-        old[api.SURFACE] += "include/gufo/ext/experimental/hip_utils.hpp\nsrc/core/hip/hip_utils.hpp\n"
-        old["include/gufo/ext/experimental/hip_utils.hpp"] = '#pragma once\n#include "src/core/hip/hip_utils.hpp"\n'
-        old["src/core/hip/hip_utils.hpp"] = 'namespace gufo::hip { void Sync(); }\n'
+        old[api.SURFACE] += "include/gufo/ext/experimental/hip_utils.hpp\nsrc/runtime/hip/hip_utils.hpp\n"
+        old["include/gufo/ext/experimental/hip_utils.hpp"] = '#pragma once\n#include "src/runtime/hip/hip_utils.hpp"\n'
+        old["src/runtime/hip/hip_utils.hpp"] = 'namespace gufo::hip { void Sync(); }\n'
         new = old.copy()
-        new["src/core/hip/hip_utils.hpp"] = 'namespace gufo::hip { void Sync(int stream); }\n'
+        new["src/runtime/hip/hip_utils.hpp"] = 'namespace gufo::hip { void Sync(int stream); }\n'
         errors = api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), [])
         self.assertEqual(len(errors), 4)
         records = {f"{api.RECORDS}/0.1/test-change.md": "Describe the API change.\n"}
@@ -78,7 +78,7 @@ class ApiPolicyTests(unittest.TestCase):
         self.assertEqual(api.computed_version(series, b), "0.1.1")
         self.assertEqual(api.computed_version(series, a | b), "0.1.2")
         old = self.fixture(); new = old.copy()
-        new["src/cache/forward.hpp"] += " void Added();"
+        new["src/runtime/cache/forward.hpp"] += " void Added();"
         self.assertEqual(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""),
                                         ["ext-api"], a, a | b), [])
 
@@ -262,31 +262,173 @@ target_include_directories(identity PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
     def test_transitive_forward_closure(self):
         with tempfile.TemporaryDirectory() as temp:
-            root = Path(temp); (root / "include/gufo/ext").mkdir(parents=True); (root / "src/cache").mkdir(parents=True)
-            (root / "include/gufo/ext/api.hpp").write_text('#include "src/cache/forward.hpp"\n')
-            (root / "src/cache/forward.hpp").write_text('#include "detail.hpp"\n')
-            (root / "src/cache/detail.hpp").write_text('struct State {};')
-            self.assertEqual(api.closure(root), ["include/gufo/ext/api.hpp", "src/cache/detail.hpp", "src/cache/forward.hpp"])
+            root = Path(temp); (root / "include/gufo/ext").mkdir(parents=True); (root / "src/runtime/cache").mkdir(parents=True)
+            (root / "include/gufo/ext/api.hpp").write_text('#include "src/runtime/cache/forward.hpp"\n')
+            (root / "src/runtime/cache/forward.hpp").write_text('#include "detail.hpp"\n')
+            (root / "src/runtime/cache/detail.hpp").write_text('struct State {};')
+            self.assertEqual(api.closure(root), ["include/gufo/ext/api.hpp", "src/runtime/cache/detail.hpp", "src/runtime/cache/forward.hpp"])
 
     def test_transitive_forward_closure_with_subdirectories(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "include/gufo/ext/platform").mkdir(parents=True)
             (root / "include/gufo/ext/experimental").mkdir(parents=True)
-            (root / "src/core/platform").mkdir(parents=True)
-            (root / "src/core/hip/detail").mkdir(parents=True)
-            (root / "include/gufo/ext/platform/fs.hpp").write_text('#include "src/core/platform/fs.hpp"\n')
-            (root / "src/core/platform/fs.hpp").write_text('namespace gufo::platform {}\n')
-            (root / "include/gufo/ext/experimental/hip_utils.hpp").write_text('#include "src/core/hip/hip_utils.hpp"\n')
-            (root / "src/core/hip/hip_utils.hpp").write_text('#include "detail/dispatch.hpp"\n')
-            (root / "src/core/hip/detail/dispatch.hpp").write_text('namespace gufo::hip {}\n')
+            (root / "src/platform/os").mkdir(parents=True)
+            (root / "src/runtime/hip/detail").mkdir(parents=True)
+            (root / "include/gufo/ext/platform/fs.hpp").write_text('#include "src/platform/os/fs.hpp"\n')
+            (root / "src/platform/os/fs.hpp").write_text('namespace gufo::platform {}\n')
+            (root / "include/gufo/ext/experimental/hip_utils.hpp").write_text('#include "src/runtime/hip/hip_utils.hpp"\n')
+            (root / "src/runtime/hip/hip_utils.hpp").write_text('#include "detail/dispatch.hpp"\n')
+            (root / "src/runtime/hip/detail/dispatch.hpp").write_text('namespace gufo::hip {}\n')
             self.assertEqual(api.closure(root), [
                 "include/gufo/ext/experimental/hip_utils.hpp",
                 "include/gufo/ext/platform/fs.hpp",
-                "src/core/hip/detail/dispatch.hpp",
-                "src/core/hip/hip_utils.hpp",
-                "src/core/platform/fs.hpp",
+                "src/platform/os/fs.hpp",
+                "src/runtime/hip/detail/dispatch.hpp",
+                "src/runtime/hip/hip_utils.hpp",
             ])
 
+    def no_promise_fixture(self):
+        surface = ["include/gufo/ext/experimental/x.hpp", "include/gufo/ext/families/qwen/t.hpp",
+                   "include/gufo/ext/v.hpp", "src/core/only.hpp", "src/core/shared.hpp"]
+        free = ["include/gufo/ext/experimental/x.hpp", "include/gufo/ext/families/qwen/t.hpp",
+                "src/core/only.hpp"]
+        return {api.SURFACE: "# generated\n" + "".join(p + "\n" for p in surface),
+                api.NO_PROMISE: "# generated\n" + "".join(p + "\n" for p in free),
+                api.SERIES: json.dumps({"major": 0, "minor": 1, "revision_base": 0}),
+                "include/gufo/ext/experimental/x.hpp": '#include "src/core/only.hpp"\n#include "src/core/shared.hpp"\n',
+                "include/gufo/ext/families/qwen/t.hpp": '#include "src/core/only.hpp"\n',
+                "include/gufo/ext/v.hpp": '#include "src/core/shared.hpp"\n',
+                "src/core/only.hpp": "struct Only { int x; };",
+                "src/core/shared.hpp": "struct Shared { int x; };"}
+
+    def assertGated(self, errors):
+        self.assertIn("extension API changes require the ext-api PR label", errors)
+        self.assertIn("extension API changes require a new permanent change record", errors)
+
+    def diff_errors(self, edit, labels=()):
+        old = self.no_promise_fixture(); new = old.copy(); edit(new)
+        return api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), list(labels))
+
+    def test_no_promise_path_changes_need_no_record(self):
+        def edit(files):
+            files["src/core/only.hpp"] = "struct Only { long x; };"
+            files["include/gufo/ext/experimental/x.hpp"] += "int added();\n"
+            files["include/gufo/ext/families/qwen/t.hpp"] += "int added();\n"
+        self.assertEqual(self.diff_errors(edit), [])
+
+    def test_no_promise_paths_added_and_removed_need_no_record(self):
+        def edit(files):
+            files[api.SURFACE] += "src/core/new_only.hpp\n"
+            files[api.NO_PROMISE] += "src/core/new_only.hpp\n"
+            files["src/core/new_only.hpp"] = "struct New {};"
+            files["include/gufo/ext/experimental/x.hpp"] += '#include "src/core/new_only.hpp"\n'
+        self.assertEqual(self.diff_errors(edit), [])
+
+    def test_shared_path_change_needs_record(self):
+        def edit(files):
+            files["src/core/shared.hpp"] = "struct Shared { long x; };"
+        self.assertGated(self.diff_errors(edit))
+
+    def test_versioned_header_change_needs_record(self):
+        def edit(files):
+            files["include/gufo/ext/v.hpp"] += "int added();\n"
+        self.assertGated(self.diff_errors(edit))
+        records = {f"{api.RECORDS}/0.1/test-change.md": "Describe the API change.\n"}
+        old = self.no_promise_fixture(); new = old.copy(); edit(new)
+        self.assertEqual(api.check_diff(lambda p: old.get(p, ""), lambda p: new.get(p, ""), ["ext-api"],
+                                        {}, records), [])
+
+    def test_promoting_a_no_promise_path_needs_record(self):
+        def edit(files):
+            files["include/gufo/ext/v.hpp"] += '#include "src/core/only.hpp"\n'
+            files[api.NO_PROMISE] = files[api.NO_PROMISE].replace("src/core/only.hpp\n", "")
+        self.assertGated(self.diff_errors(edit))
+
+    def test_no_promise_inventory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for path, text in self.no_promise_fixture().items():
+                if path.endswith(".hpp"):
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text(text)
+            self.assertEqual(api.no_promise(root), ["include/gufo/ext/experimental/x.hpp",
+                                                    "include/gufo/ext/families/qwen/t.hpp",
+                                                    "src/core/only.hpp"])
+
+    def layer_fixture(self, files, sources=None):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for path, text in files.items():
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text(text)
+            saved = api.MODEL_SOURCES
+            api.MODEL_SOURCES = sources or {}
+            try:
+                return api.layer_errors(root)
+            finally:
+                api.MODEL_SOURCES = saved
+
+    def test_family_layers(self):
+        family = "include/gufo/ext/families/qwen"
+        files = {
+            f"{family}/text/tokenizer.hpp": '#include "src/families/qwen/text/tokenizer.hpp"\n',
+            "src/families/qwen/text/tokenizer.hpp": "namespace gufo::tokenization {}\n",
+            f"{family}/models/a/model.hpp": '#include "gufo/ext/families/qwen/text/tokenizer.hpp"\n',
+            f"{family}/models/b/model.hpp": '#include "../a/model.hpp"\n',
+            f"{family}/vision/prompt.hpp": '#include "src/families/qwen/vision/prompt.hpp"\n',
+            "src/families/qwen/vision/prompt.hpp":
+                '#include "gufo/ext/families/qwen/models/a/model.hpp"\n#include "src/models/qwen/runner.hpp"\n',
+            "src/models/qwen/runner.hpp": "",
+        }
+        self.assertEqual(self.layer_fixture(files), [
+            f"{family}/models/b/model.hpp: model qwen/b reaches another model's header {family}/models/a/model.hpp",
+            f"{family}/vision/prompt.hpp: the qwen family layer reaches model header {family}/models/a/model.hpp",
+            f"{family}/vision/prompt.hpp: the qwen family layer reaches model header src/models/qwen/runner.hpp",
+        ])
+        files["src/families/qwen/vision/prompt.hpp"] = '#include "src/families/qwen/text/tokenizer.hpp"\n'
+        files[f"{family}/models/b/model.hpp"] = '#include "gufo/ext/families/qwen/vision/prompt.hpp"\n'
+        self.assertEqual(self.layer_fixture(files), [])
+
+    def test_family_layer_models_and_sources(self):
+        root = "include/gufo/ext/families"
+        model = f"{root}/qwen/models/a/model.hpp"
+        reach = {model: '#include "src/models/qwen38_flash_next/engine.hpp"\n',
+                 "src/models/qwen38_flash_next/engine.hpp": ""}
+        self.assertEqual(self.layer_fixture(reach), [
+            f"{model}: model qwen/a reaches src/models/qwen38_flash_next/engine.hpp, outside its "
+            "declared source directory (MODEL_SOURCES)"])
+        self.assertEqual(self.layer_fixture(reach, {("qwen", "a"): "src/models/qwen38_flash_next"}), [])
+        self.assertEqual(len(self.layer_fixture(reach, {("qwen", "b"): "src/models/qwen38_flash_next"})), 1)
+        cross = {model: '#include "gufo/ext/families/gemma/models/a/model.hpp"\n',
+                 f"{root}/gemma/models/a/model.hpp": ""}
+        self.assertEqual(self.layer_fixture(cross), [
+            f"{model}: model qwen/a reaches another model's header {root}/gemma/models/a/model.hpp"])
+        source_model = {f"{root}/qwen/text/t.hpp": '#include "src/families/qwen/models/x.hpp"\n',
+                        "src/families/qwen/models/x.hpp": ""}
+        self.assertEqual(self.layer_fixture(source_model), [
+            f"{root}/qwen/text/t.hpp: the qwen family layer reaches model header src/families/qwen/models/x.hpp"])
+
+    def test_family_layer_misplaced_headers(self):
+        root = "include/gufo/ext/families"
+        self.assertEqual(self.layer_fixture({f"{root}/common.hpp": ""}), [
+            f"{root}/common.hpp: a family header belongs in families/<family>/"])
+        self.assertEqual(self.layer_fixture({f"{root}/qwen/models/m.hpp": ""}), [
+            f"{root}/qwen/models/m.hpp: a model header belongs in families/<family>/models/<model>/"])
+
+    def test_include_scanner(self):
+        text = ('/**/ #include "a.hpp"\n// #include "b.hpp"\n/* #include "c.hpp" */\n'
+                '#include_next <d.hpp>\n#  include "e.hpp" // note\n#include H\n'
+                'auto s = "#include \\"f.hpp\\"";\n')
+        self.assertEqual(list(api.includes(text)),
+                         [(True, "a.hpp"), (False, "d.hpp"), (True, "e.hpp"), (None, "H")])
+        family = "include/gufo/ext/families/qwen/text/t.hpp"
+        self.assertEqual(self.layer_fixture({family: '#include "src/models/qwen/generated.hpp"\n#include <vector>\n'}),
+                         [f'{family}: unresolved include "src/models/qwen/generated.hpp"'])
+        self.assertEqual(self.layer_fixture({family: '#define H "x.hpp"\n#include H\n'}),
+                         [f"{family}: macro include H cannot be audited; spell the path"])
+        self.assertEqual(self.layer_fixture({family: '/**/ #include "src/models/qwen/r.hpp"\n',
+                                             "src/models/qwen/r.hpp": ""}),
+                         [f"{family}: the qwen family layer reaches model header src/models/qwen/r.hpp"])
 
 if __name__ == "__main__": unittest.main()

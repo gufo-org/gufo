@@ -1,6 +1,7 @@
 #include "batch_scheduler.hpp"
 
 #include <cassert>
+#include <chrono>
 #include <exception>
 #include <optional>
 #include <utility>
@@ -35,8 +36,11 @@ struct BatchScheduler::Caller {
   /// First sequence not yet taken into a batch.
   std::size_t next{0};
   std::size_t remaining_tokens{0};
-  std::optional<Outcome> outcome;
-  std::string error;
+  std::optional<Outcome> outcome{};
+  std::string error{};
+  /// When the caller last entered the queue, and its total time queued.
+  std::chrono::steady_clock::time_point queued_at{};
+  double queue_ms{0.0};
 };
 
 /// The sequences `[first, last)` of one caller within a batch.
@@ -62,7 +66,9 @@ struct BatchScheduler::Unwind {
         return;
       }
       caller->outcome = Outcome::kFailed;
-      std::erase(scheduler.queue_, caller);
+      if (std::erase(scheduler.queue_, caller) != 0) {
+        Dequeued(*caller);
+      }
       try {
         caller->error = "embedding batch failed";
       } catch (...) {  // The caller still fails, with no message.
@@ -92,7 +98,8 @@ BatchScheduler::BatchScheduler(std::size_t max_batch_tokens, Runner runner)
 BatchScheduler::Outcome BatchScheduler::Run(
     const std::vector<EncoderSequence>& sequences,
     const std::function<bool()>& is_cancelled,
-    std::vector<std::vector<float>>* embeddings, std::string* error) {
+    std::vector<std::vector<float>>* embeddings, std::string* error,
+    double* queue_ms) {
   embeddings->clear();
   if (sequences.empty()) {
     return Outcome::kOk;
@@ -118,13 +125,16 @@ BatchScheduler::Outcome BatchScheduler::Run(
   if (outcome != Outcome::kOk) {
     embeddings->clear();
   }
+  if (queue_ms != nullptr) {
+    *queue_ms = caller.queue_ms;
+  }
   return outcome;
 }
 
 BatchScheduler::Outcome BatchScheduler::Wait(Caller& caller,
                                              std::string* error) {
   std::unique_lock lock(mutex_);
-  queue_.push_back(&caller);
+  Enqueue(caller);
   while (true) {
     changed_.wait(lock, [&] {
       return caller.outcome.has_value() ||
@@ -139,6 +149,17 @@ BatchScheduler::Outcome BatchScheduler::Wait(Caller& caller,
     *error = std::move(caller.error);
   }
   return *caller.outcome;
+}
+
+void BatchScheduler::Enqueue(Caller& caller) {
+  caller.queued_at = std::chrono::steady_clock::now();
+  queue_.push_back(&caller);
+}
+
+void BatchScheduler::Dequeued(Caller& caller) {
+  caller.queue_ms += std::chrono::duration<double, std::milli>(
+                         std::chrono::steady_clock::now() - caller.queued_at)
+                         .count();
 }
 
 std::size_t BatchScheduler::queued() const {
@@ -172,6 +193,7 @@ void BatchScheduler::RunNextBatch(std::unique_lock<std::mutex>& lock) {
       break;
     }
     queue_.pop_front();
+    Dequeued(caller);
     unwind.popped = &caller;
     if (caller.is_cancelled && caller.is_cancelled()) {
       caller.outcome = Outcome::kCancelled;
@@ -219,7 +241,7 @@ void BatchScheduler::RunNextBatch(std::unique_lock<std::mutex>& lock) {
     if (caller.next == caller.sequences.size()) {
       caller.outcome = Outcome::kOk;
     } else {
-      queue_.push_back(&caller);
+      Enqueue(caller);
     }
   }
   running_ = false;

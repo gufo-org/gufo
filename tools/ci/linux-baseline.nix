@@ -6,6 +6,17 @@ let
 in
 assert builtins.match "[0-9a-f]{40}" revision != null;
 package.override {
-  sourceRoot = builtins.toPath source;
+  # Both arms carry the same GPU targets. A baseline that predates
+  # multi-target builds accepts only gfx1151, the part Devlab times on.
+  gpuTargets =
+    if builtins.length (builtins.split "gufo_hip_architectures_ok"
+        (builtins.readFile (source + "/CMakeLists.txt"))) > 1
+    then package.gpuTargets
+    else [ "gfx1151" ];
+  # A path, not a string: package.nix then copies the files it names (the
+  # Cargo lock) into the store, exactly as main's own package build does.
+  # The baseline is then that same derivation whenever the candidate leaves
+  # the package definition alone, and comes from Cachix once main pushed it.
+  sourceRoot = /. + source;
   revision = builtins.substring 0 7 revision;
 }

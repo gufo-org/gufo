@@ -93,9 +93,12 @@ let
         text_generation = "llm";
         embeddings = "embedding";
         decision = "decision";
+        rerank = "rerank";
+        audio_generation = "audio-generation";
+        frame_postprocess = "frame-postprocess";
+        object_generation = "object-generation";
         image_generation = "image";
         video_generation = "video";
-        music_generation = "music";
         speech_synthesis = "tts";
         speech_recognition = "asr";
       };
@@ -125,6 +128,12 @@ let
       optionNames = lib.unique (map (o: camelName o.name) options);
       supplied = builtins.removeAttrs args (builtins.attrNames (builtins.functionArgs serve));
       supports = p: o: !(o ? providers) || o.providers == [ ] || builtins.elem p.id o.providers;
+      # Job-store modalities that take --root and --ttl like video.
+      mediaJobModalities = [
+        "audio-generation"
+        "frame-postprocess"
+        "object-generation"
+      ];
       llmOnlyNames = [
         "enableYarn"
         "maxTokens"
@@ -273,6 +282,10 @@ let
                 "asr"
                 "embedding"
                 "decision"
+                "rerank"
+                "audio-generation"
+                "frame-postprocess"
+                "object-generation"
               ]
             )
             [
@@ -410,20 +423,20 @@ let
             (toString maxBufferedOutputTotal)
           ]
         )
-        ++ lib.optionals (modality == "video") (
+        ++ lib.optionals (modality == "video" || lib.elem modality mediaJobModalities) (
           lib.optionals (root != null) [
             "--root"
             (toString root)
-          ]
-          ++ lib.optionals (manifest != null) [
-            "--manifest"
-            (toString manifest)
           ]
           ++ lib.optionals (ttl != null) [
             "--ttl"
             (toString ttl)
           ]
         )
+        ++ lib.optionals (modality == "video" && manifest != null) [
+          "--manifest"
+          (toString manifest)
+        ]
         ++
           lib.optionals
             (
@@ -497,6 +510,10 @@ let
         "asr"
         "embedding"
         "decision"
+        "rerank"
+        "audio-generation"
+        "frame-postprocess"
+        "object-generation"
       ]
       || sessions == null
     ) "gufo.mkServe: image and speech requests are queued; 'sessions' is an LLM/video option";
@@ -508,11 +525,13 @@ let
     ) "gufo.mkServe: LLM options are unsupported for modality '${modality}'";
     assert lib.assertMsg (
       modality == "video"
-      || !lib.any active [
-        "root"
-        "manifest"
-        "ttl"
-      ]
+      || !lib.any active (
+        [ "manifest" ]
+        ++ lib.optionals (!lib.elem modality mediaJobModalities) [
+          "root"
+          "ttl"
+        ]
+      )
     ) "gufo.mkServe: video options are unsupported for modality '${modality}'";
     assert lib.assertMsg (
       context == null

@@ -1,0 +1,164 @@
+# DeepSeek V4.1 Flash quality
+
+**The GPU engine matches an independent port of the official forward on the
+same weights: teacher-forced perplexity within 0.01 nats per token and 93-95%
+argmax agreement on 3K and 18.5K tokens of real text.** Greedy DSpark and
+prompt-lookup output is token-identical to plain decoding.
+
+## Oracle
+
+`tools/models/deepseek41flash/reference.py` ports the official
+`inference/model.py` and `inference/engram.py` of DeepSeek-V4.1-Flash-1017 to
+plain PyTorch. It dequantizes the same GGUF (`quants.py`, bit-exact with
+llama.cpp's dequantizers) and keeps the official FP8 window KV and FP4
+compressed and indexer KV quantization, so the comparison measures the engine,
+not the quantization. It runs one sequence in FP32 activations: prefill at
+position 0, then single-token steps.
+
+The texts are 2,999 and 18,499 tokens of repository documentation and source
+([token ids](artifacts/oracle/)). Past 16,384 tokens layer 20's candidate
+blocks start masking the rescoring layers, so the 18.5K text covers both
+regimes. `compare_logits.py --oracle` reports, against the oracle's per-token
+NLL and argmax: perplexity, the mean NLL difference with its standard error
+over 100-token blocks, the mean absolute difference, and argmax agreement.
+
+## Teacher-forced scores
+
+Streamed `UD-IQ2_XXS` with the `MXFP8` Engram, December 3, 2026, on the
+in-tree build. `batched` prefills the text in 2,048-token batches;
+`decode` evaluates it one token at a time
+(`ds41_load_probe MODEL --decode IDS [--batch] --out DIR`):
+
+| Positions | Path | Perplexity | Top-1 | Mean ΔNLL ± s.e. | Mean \|ΔNLL\| | Argmax agreement |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 2,999 | oracle | 6.194 | 58.6% | | | |
+| 2,999 | batched | 6.201 | 58.9% | +0.0011 ± 0.0042 | 0.124 | 93.4% |
+| 2,999 | decode | 6.151 | 59.0% | −0.0069 ± 0.0048 | 0.121 | 93.4% |
+| 18,499 | oracle | 5.708 | 60.9% | | | |
+| 18,499 | batched | 5.721 | 61.0% | +0.0023 ± 0.0015 | 0.103 | 94.9% |
+
+Each row equals the extension's last measurement on the same text and path to
+the reported digits. Neither path is biased: the mean differences are within
+1.6 standard errors of zero.
+
+With the `Q5_K` Engram (December 4, 2026), against the oracle over the same
+weights and Engram:
+
+| Positions | Path | Perplexity | Top-1 | Mean ΔNLL ± s.e. | Mean \|ΔNLL\| | Argmax agreement |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 2,999 | oracle | 6.167 | 58.8% | | | |
+| 2,999 | batched | 6.151 | 58.8% | −0.0025 ± 0.0050 | 0.131 | 93.9% |
+| 2,999 | decode | 6.165 | 59.2% | −0.0003 ± 0.0048 | 0.119 | 93.8% |
+| 18,499 | oracle | 5.712 | 61.1% | | | |
+| 18,499 | batched | 5.718 | 60.9% | +0.0012 ± 0.0016 | 0.103 | 94.6% |
+
+The oracle's perplexity with either Engram is within 0.5% on both texts.
+
+Batched logits are bit-identical between 2,048- and 4,096-token batches: the
+FP16 prefill kernels sum in weight-row order regardless of the batch.
+
+## Bounded replay
+
+Prompts run the decoder layers over their last 140 positions only, as
+DeepInfer does with its V4.1 defaults ([ROCm design](ROCM.md#prefill)).
+`ds41_load_probe --replay-check 256` prefills all but the last 256 tokens once
+over every position and once with the bounded replay, then scores the last
+256 teacher-forced after each:
+
+| Prompt | NLL, every position | NLL, replay | Top-1 agreement | Mean KL (max) |
+| --- | ---: | ---: | ---: | ---: |
+| Documentation, 8,863 tokens | 1.9495 | 1.9488 | 255 / 256 | 0.00097 (0.0135) |
+| Source, 8,192 tokens | 0.4029 | 0.4106 | 254 / 256 | 0.0023 (0.10) |
+| Source, 23,848 tokens | 0.2147 | 0.2159 | 254 / 256 | 0.00021 (0.0073) |
+
+Measured on ISTA-DASLab's `IQ1_M` build during development.
+
+## Exactness
+
+- **DSpark and prompt lookup.** The target evaluates the anchor and the drafts
+  in one batch with single-token arithmetic per row, and the request's sampler
+  draws every row, so drafts never change the output. `--spec-check` keeps
+  verification rows bit-identical to serial decode at widths 8, 12 and 16,
+  also on 3K and 18.5K histories, and two joint sessions keep 168 of 168 rows
+  bit-identical to their isolated evaluations.
+- **Drafter.** `dspark_reference.py` recomputes a draft on the CPU from the
+  inputs `ds41_load_probe --dspark-dump` writes; the drafts match the GPU
+  exactly, and the head logits agree to cosine 0.9995-0.9998.
+- **Kernels.** `deepseek41flash.attention` checks the attention kernels
+  against FP64 (≤ 7e-7 relative); `hc_state_pass` and `mmq_typed` check the
+  fused HC, router and `Q8_0` kernels bit for bit against their unfused forms.
+
+## Chat template
+
+`src/models/deepseek41flash/tests/fixtures/encoding-1017.json` holds 12
+conversations rendered by the official `encoding/encoding.py`: chat and
+thinking modes, every reasoning effort, history with and without tools,
+parallel calls whose results arrive out of order, a mid-conversation system
+message, Unicode and escapes. `deepseek41flash.chat_template` renders all 12
+byte for byte.
+
+## Vision
+
+`vision_reference.py` runs the official preprocessing, ViT and aligner on the
+CPU in the official BF16 dtype; `ds41_vision_probe` writes the GPU span. Every
+grid matches, and the padded pixels are byte-identical to PIL's. Over six
+images (the official examples and synthetic extremes, 189-1,001 tokens) the
+GPU span is 1.5-4.3% RMS from the BF16 reference, with median row cosine
+0.9999. That is BF16 rounding sensitivity: on the official carrots example the
+official BF16 forward itself is 5.66% from its FP32 forward, and the GPU span
+5.55%.
+
+Image positions route with the gates' image bias (`exp_probs_b_vl`), which
+the Unsloth GGUF carries, and take no Engram term.
+
+## Benchmark method
+
+[Benchmarks](BENCHMARKS.md) come from `tools/bench/model-bench.py` with
+[`artifacts/bench.json`](artifacts/bench.json): HTTP, greedy, seed 1,
+`--think off`. Gufo is `result/bin/gufo` from `nix build` at `94c194fb`
+(`.gufo-wrapped` SHA-256 `65289a32…`), served as `serve llm --think off
+--max-pending-per-client 8`, with `--speculative dspark --dspark-model` for
+DSpark. Experts stream because the model does not fit memory; no streaming
+option is passed.
+
+Files: Unsloth `UD-IQ2_XXS` at `dfcee0ec`, the five backbone shards and the
+`Q5_K` Engram as the sixth, on a Samsung 990 PRO; the expert-tails sidecar
+(`pack_expert_tails.py`) on a second NVMe drive; Lucebox's
+`DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf` at `ba58445f`. Tuned
+profile `accelerator-performance`, GPU DPM level `auto`, Tctl 47.5 °C before the
+first table. A fresh server per table; the expert cache starts cold, so each
+table's first rows include its warm-up.
+
+Deep-context prefill varies between runs of the same build by up to 15%
+(the extension at 32,768 tokens: 918 and 1,057 tok/s), so the single-user
+tables average three runs. Against the extension (0.7.0, same Gufo revision,
+same files), four alternated runs at 16,384-131,072 tokens differ by +0.1 to
++1.3% in prefill and −0.1 to +0.4% in decode.
+
+llama.cpp `59b716523` (ROCm, `gfx1151`), the only other engine that loads
+this build, cannot fill the reference columns
+([`artifacts/unavailable.json`](artifacts/unavailable.json)). It runs with
+`-ngl 999 -cmoe -lm mmap --moe-cache-mib 92160`: experts stay in the mapped
+files and a 90 GiB cache serves decode. Without `-lm mmap` it pins the experts
+and runs out of memory while loading. On the benchmark's 7,800-word tokenizer
+probe it aborts (`MUL_MAT_ID`: no kernel image is available for execution on
+the device). With an 8 GiB cache it decodes a short prompt at 3.6 tok/s from a cold
+page cache; with the 90 GiB cache a 2,048-token prompt was still prefilling
+after about 7 minutes: prefill batches
+read their experts from the mapped files, and the cache leaves about 20 GiB of
+page cache for a 154 GiB backbone.
+
+```sh
+FILES="--gguf DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf \
+  --dspark DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+python3 tools/bench/model-bench.py --model deepseek-v4.1-flash --gufo result/bin/gufo $FILES \
+  run --target gufo --fresh --repetitions 3 --table single-ar,single-dspark
+python3 tools/bench/model-bench.py --model deepseek-v4.1-flash --gufo result/bin/gufo $FILES \
+  run --target gufo --fresh --table multi-ar,multi-dspark,loading,memory \
+  --drop-caches "sync; echo 3 > /proc/sys/vm/drop_caches"
+python3 tools/bench/model-bench.py --model deepseek-v4.1-flash render
+```
+
+`multi-dspark` compares each completion with an isolated AR run; measure that
+reference first with a `--config` copy of `bench.json` whose `multi-dspark`
+has `"modes": ["ar"]` and `"concurrency": [1]`.

@@ -1,16 +1,30 @@
 #include "src/cli/banner.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <cstdlib>
 #include <iostream>
 #include <span>
 #include <string_view>
 
-#include "src/core/platform/os_info.hpp"
+#include "src/platform/os/os_info.hpp"
 
 namespace gufo::cli {
 
 namespace {
+
+// glibc folds the codeset's case and skips punctuation.
+bool CodesetIsUtf8(std::string_view codeset) {
+  std::string_view expected = "utf8";
+  for (const unsigned char byte : codeset) {
+    if (std::isalnum(byte) == 0)
+      continue;
+    if (expected.empty() || std::tolower(byte) != expected.front())
+      return false;
+    expected.remove_prefix(1);
+  }
+  return expected.empty();
+}
 
 /// True when the environment advertises a UTF-8 locale, so the banner can use
 /// the rounded eyes and the middle dot without risking mojibake.
@@ -19,9 +33,17 @@ bool SupportsUnicode() {
     const char* value = std::getenv(name);
     if (value == nullptr || *value == '\0')
       continue;
+    // The codeset field is what the C library resolves, between '.' and the
+    // optional '@modifier'; a name without one advertises no codeset.
     const std::string_view locale(value);
-    return locale.find("UTF-8") != std::string_view::npos ||
-           locale.find("utf8") != std::string_view::npos;
+    const std::size_t dot = locale.find('.');
+    if (dot == std::string_view::npos)
+      return false;
+    std::string_view codeset = locale.substr(dot + 1);
+    const std::size_t modifier = codeset.find('@');
+    if (modifier != std::string_view::npos)
+      codeset = codeset.substr(0, modifier);
+    return CodesetIsUtf8(codeset);
   }
   return false;
 }
@@ -57,10 +79,12 @@ void PrintStartupBanner(std::string_view version,
   const char* bold = color ? "\033[1m" : "";
   const char* reset = color ? "\033[0m" : "";
 
+  // No device query here: serve prints this before it exports
+  // GPU_MAX_HW_QUEUES, which HIP reads once when it starts.
   std::clog << "  " << tint << ",___," << reset << "   " << bold << "gufo"
             << reset << ' ' << version << '\n'
             << "  " << tint << eyes << reset << "   Fast LLM & DiT inference"
-            << separator << "gfx1151\n"
+            << separator << "RDNA 3.5\n"
             << std::flush;
 }
 

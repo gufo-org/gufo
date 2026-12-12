@@ -6,12 +6,20 @@
 #include <filesystem>
 #include <string>
 
+#include "src/models/qwen38_flash_next/traits.hpp"
+
 namespace gufo::models::qwen38_flash_next {
 
 bool ProbeFlashNextGguf(const core::GgufReader& reader) {
   const auto architecture =
       reader.GetMetadataString("general.architecture").value_or("");
   if (architecture != "qwen4exp") {
+    return false;
+  }
+  // Qwen4-35B-A3B shares the architecture at a 2048-wide stream and has its
+  // own extension (src/models/qwen4_35b_a3b); claim only this model's width.
+  const auto width = reader.GetMetadataUint32("qwen4exp.embedding_length");
+  if (width.has_value() && *width != 2560) {
     return false;
   }
   const auto block_count = reader.GetMetadataUint32("qwen4exp.block_count");
@@ -53,7 +61,7 @@ bool ProbeFlashNextGguf(const core::GgufReader& reader) {
 }
 
 std::optional<sampling::TextSamplingDefaults> FlashNextSamplingDefaults() {
-  return sampling::PresetDefaults(sampling::TextModelPreset::kQwen38);
+  return Traits().SamplingDefaults();
 }
 
 std::optional<sampling::TextSamplingDefaults> FlashNextSamplingDefaults(

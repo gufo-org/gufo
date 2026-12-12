@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "qwen4exp_kernels",
+  "target": "gufo_qwen_qwen4exp_kernels",
+  "kind": "interface",
+  "purpose": "Header-only HIP kernels of the qwen4exp models templated on their Geometry, and the Qwen4expOps launch table each model instantiates (DefaultOps<G>) and may override per entry. Holds the fused decode hyper-connection mixer today.",
+  "depends": ["qwen4exp_model"]
+}

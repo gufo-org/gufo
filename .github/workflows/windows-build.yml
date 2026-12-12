@@ -1,13 +1,14 @@
 name: Windows build
 
-# Reusable native build for Windows validation and Toolboxes release packaging.
-# Keep caches here so both callers share the SDK, compiler and vcpkg archives.
+# Reusable native build for Windows validation (devlab-windows.yml) and the
+# release ZIP (windows-release.yml). Keep caches here so both callers share the
+# SDK, compiler and vcpkg archives.
 
 on:
   workflow_call:
     inputs:
       release-tag:
-        description: Exact Gufo release tag to build for Toolboxes
+        description: Exact Gufo release tag to build the release ZIP of
         required: false
         default: ''
         type: string
@@ -21,6 +22,14 @@ on:
         required: false
         default: 'main'
         type: string
+      # Windows validation splits the build into two parallel jobs: the GPU
+      # validation bundle, which the model checks wait for, and the CPU and
+      # application checks.
+      part:
+        description: all, or bundle or checks for one of the two split jobs
+        required: false
+        default: all
+        type: string
     outputs:
       bundle-id:
         description: Windows bundle artifact for model validation
@@ -33,12 +42,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: windows-${{ inputs.release-tag || github.ref }}
+  group: windows-${{ inputs.release-tag || github.ref }}${{ inputs.part != 'all' && format('-{0}', inputs.part) || '' }}
   cancel-in-progress: ${{ !inputs.release-tag }}
 
 jobs:
   build:
-    name: Windows package
+    name: ${{ inputs.part == 'checks' && 'Windows CPU checks' || 'Windows package' }}
     runs-on: windows-latest
     timeout-minutes: 120
     outputs:
@@ -49,12 +58,17 @@ jobs:
       run:
         shell: pwsh
     env:
-      # TheRock 10.0.0, the SDK validated at full speed on gfx1151. AMD's
-      # index no longer serves it: the job restores it from the Actions cache
-      # and downloads the Windows port's mirror only on a miss.
-      SDK_TARBALL: therock-dist-windows-gfx1151-10.0.0.tar.gz
-      SDK_URL: https://github.com/endyjasmi/gufo/releases/download/toolchain/therock-10.0.0/therock-dist-windows-gfx1151-10.0.0.tar.gz
-      SDK_SHA256: 1293927b06b3b8d4bd7e0265823fb998bc9e0d83c68f33dcfa5d32663b30ce38
+      # The checks job also builds every object the bundle job does, so of a
+      # split build it alone saves caches. A release build restores main's
+      # caches and saves none: an older tag's objects would become main's
+      # newest compiler cache.
+      SAVE_CACHES: ${{ inputs.part != 'bundle' && !inputs.release-tag }}
+      # TheRock 10.1.0, the ROCm release the Linux build uses. The job
+      # restores it from the Actions cache and downloads AMD's archive only on
+      # a miss.
+      SDK_TARBALL: therock-dist-windows-gfx1151-10.1.0.tar.gz
+      SDK_URL: https://stable.repo.amd.com/rocm/core/tarball/therock-dist-windows-gfx1151-10.1.0.tar.gz
+      SDK_SHA256: 42698635d66eee273fd0ef580b68494aa2363a4fa6cf733db7806438863a8136
       # Forward slashes: CMake reads backslashes in -D values as escapes.
       SDK_ROOT: C:/TheRock/build
       # Xilinx's Windows XRT SDK: headers and import library for the NPU
@@ -75,7 +89,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A reusable workflow otherwise checks out its caller (Toolboxes).
+          # A release builds its tag, not the calling ref.
           repository: ${{ inputs.release-tag && 'gufo-org/gufo' || github.repository }}
           ref: ${{ inputs.release-tag && format('refs/tags/{0}', inputs.release-tag) || github.ref }}
 
@@ -191,14 +205,30 @@ jobs:
           # GITHUB_ENV applies from the next step on.
           ccache --dir "$env:RUNNER_TEMP\ccache" --zero-stats
 
+      # A pull request saves its compiler cache only when the build added at
+      # least 32 MiB to it; otherwise it keeps no duplicate of main's cache.
+      - name: Snapshot restored compiler cache
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: python tools/ci/cache_growth.py snapshot "$env:RUNNER_TEMP\ccache" "$env:RUNNER_TEMP\cache-growth.json"
+
       - name: Restore vcpkg binary cache
+        id: vcpkg-cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\vcpkg-archives
-          key: gufo-vcpkg-v4-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: gufo-vcpkg-v4-${{ runner.os }}-${{ env.SDK_TARBALL }}-${{ hashFiles('vcpkg.json', 'cmake/toolchains/windows-therock.cmake') }}-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
-            gufo-vcpkg-v4-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-
+            gufo-vcpkg-v4-${{ runner.os }}-${{ env.SDK_TARBALL }}-${{ hashFiles('vcpkg.json', 'cmake/toolchains/windows-therock.cmake') }}-
             gufo-vcpkg-v4-${{ runner.os }}-
+
+      # Port ABIs also depend on the chain-loaded TheRock toolchain, so the key
+      # covers it. A pull request also saves when it built any new archive,
+      # in case an ABI input the key misses changed.
+      - name: Snapshot restored vcpkg binary cache
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        run: python tools/ci/cache_growth.py snapshot "$env:RUNNER_TEMP\vcpkg-archives" "$env:RUNNER_TEMP\vcpkg-growth.json"
 
       # A full clone: the manifest baseline resolves through vcpkg's history.
       # vcvars points VCPKG_ROOT at the VS-bundled copy, which is not one.
@@ -274,7 +304,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/q8gemm
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-q8gemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/q8gemm/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-q8gemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/platform/npu/kernels/q8gemm/**') }}
 
       - name: Restore compiled qwen3dec
         id: npu-qwen3dec
@@ -282,7 +312,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/qwen3dec
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3dec-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/qwen3dec/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3dec-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/families/qwen/npu/kernels/qwen3dec/**') }}
 
       - name: Restore compiled qwen3pre
         id: npu-qwen3pre
@@ -290,7 +320,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/qwen3pre
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3pre-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/qwen3pre/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3pre-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/families/qwen/npu/kernels/qwen3pre/**') }}
 
       - name: Restore compiled bfpgemm
         id: npu-bfpgemm
@@ -298,7 +328,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/bfpgemm
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-bfpgemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/bfpgemm/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-bfpgemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/platform/npu/kernels/bfpgemm/**') }}
 
       - name: Set up Python for IRON
         id: iron-python
@@ -327,7 +357,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'cannot install IRON' }
 
       - name: Save IRON
-        if: steps.iron-python.outcome == 'success' && steps.iron-cache.outputs.cache-hit != 'true'
+        if: steps.iron-python.outcome == 'success' && steps.iron-cache.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ env.IRON_ROOT }}
@@ -357,11 +387,11 @@ jobs:
           Copy-Item build/npu-installed-q8gemm/bin/npu/q8gemm C:/gufo-npu/q8gemm -Recurse
 
       - name: Save compiled q8gemm
-        if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-q8gemm.outputs.cache-hit != 'true'
+        if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-q8gemm.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/q8gemm
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-q8gemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/q8gemm/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-q8gemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/platform/npu/kernels/q8gemm/**') }}
 
       - name: Compile qwen3dec on cache miss
         if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3dec.outputs.cache-hit != 'true'
@@ -378,11 +408,11 @@ jobs:
           Copy-Item build/npu-installed-qwen3dec/bin/npu/qwen3dec C:/gufo-npu/qwen3dec -Recurse
 
       - name: Save compiled qwen3dec
-        if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3dec.outputs.cache-hit != 'true'
+        if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3dec.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/qwen3dec
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3dec-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/qwen3dec/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3dec-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/families/qwen/npu/kernels/qwen3dec/**') }}
 
       - name: Compile qwen3pre on cache miss
         if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3pre.outputs.cache-hit != 'true'
@@ -399,11 +429,11 @@ jobs:
           Copy-Item build/npu-installed-qwen3pre/bin/npu/qwen3pre C:/gufo-npu/qwen3pre -Recurse
 
       - name: Save compiled qwen3pre
-        if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3pre.outputs.cache-hit != 'true'
+        if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-qwen3pre.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/qwen3pre
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3pre-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/qwen3pre/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-qwen3pre-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/families/qwen/npu/kernels/qwen3pre/**') }}
 
       - name: Compile bfpgemm on cache miss
         if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-bfpgemm.outputs.cache-hit != 'true'
@@ -420,11 +450,11 @@ jobs:
           Copy-Item build/npu-installed-bfpgemm/bin/npu/bfpgemm C:/gufo-npu/bfpgemm -Recurse
 
       - name: Save compiled bfpgemm
-        if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-bfpgemm.outputs.cache-hit != 'true'
+        if: hashFiles('cmake/npu-designs/CMakeLists.txt') != '' && steps.npu-bfpgemm.outputs.cache-hit != 'true' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: C:/gufo-npu/bfpgemm
-          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-bfpgemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/core/npu/kernels/bfpgemm/**') }}
+          key: gufo-npu-output-windows-v1-${{ steps.iron.outputs.key }}-${{ env.XRT_SDK_SHA256 }}-${{ env.SDK_SHA256 }}-bfpgemm-${{ hashFiles('cmake/GufoNpuDesigns.cmake', 'cmake/GufoNpuDesignList.cmake', 'cmake/npu-designs/**', 'src/platform/npu/kernels/bfpgemm/**') }}
 
       - name: Check out external extension
         if: ${{ inputs.extension-repo != '' }}
@@ -435,8 +465,29 @@ jobs:
           path: external-extension
           persist-credentials: false
 
+      # Building the Loom runtime from hrx-system takes most of the build step,
+      # and HRX's configure downloads pinned sources, one of them from a host
+      # without a mirror. A cached library takes the loom-text-embed
+      # pkg-config path in src/models/loom/runtime.cmake instead.
+      - name: Restore Loom runtime
+        id: loom-runtime
+        if: hashFiles('src/models/loom/runtime.cmake') != ''
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:/gufo-loom-runtime
+          key: gufo-loom-runtime-windows-v1-${{ env.SDK_SHA256 }}-${{ hashFiles('src/models/loom/runtime.cmake', 'src/models/loom/embed/**') }}
+
+      - name: Use cached Loom runtime
+        if: steps.loom-runtime.outputs.cache-hit == 'true'
+        run: |
+          "PKG_CONFIG_PATH=C:/gufo-loom-runtime/lib/pkgconfig" >> $env:GITHUB_ENV
+          "GUFO_LOOM_RUNTIME_CACHED=1" >> $env:GITHUB_ENV
+
+      # Step limits stay below the job's 120 minutes so the cache saves at the
+      # end still run after a slow or cold build.
       - name: Configure Windows build
         id: configure
+        timeout-minutes: 40
         env:
           EXTERNAL_EXTENSION_REPO: ${{ inputs.extension-repo }}
         run: |
@@ -466,23 +517,70 @@ jobs:
             "-DGUFO_IRON_PYTHON=$env:IRON_ROOT/Scripts/python.exe" -DGUFO_NPU_DESIGNS_REQUIRED=ON `
             "-DGUFO_NPU_CACHE_HOME=$env:RUNNER_TEMP/npu-cache" @identity
           if ($LASTEXITCODE -ne 0) { throw 'configure failed' }
+          if ($env:GUFO_LOOM_RUNTIME_CACHED -and -not (Select-String -Quiet -SimpleMatch 'GUFO_LOOM_PC_FOUND:INTERNAL=1' build/windows-release/CMakeCache.txt)) {
+            throw 'configure did not take the cached Loom runtime'
+          }
           "$PWD\build\windows-release\vcpkg_installed\x64-windows-release\bin" >> $env:GITHUB_PATH
           "$PWD\build\windows-release" >> $env:GITHUB_PATH
 
+      # A cold Loom runtime build (a new hrx-system revision, before main
+      # caches it) takes about 50 minutes on its own.
       - name: Build application and test binaries
         id: build
+        timeout-minutes: 75
         run: |
-          $targets = @('gufo', 'gufo-server', 'component_text_cache_test', 'qwen38_flash_next_ngram_test', 'gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
+          $targets = @('gufo', 'gufo-server', 'component_text_cache_test', 'qwen4exp_ngram_test', 'gpu_queues_test', 'bandwidth_test', 'allocation_benchmark_test')
           # Release tags from before the in-tree NPU designs have no such target.
           if (Select-String -Quiet -Pattern 'npu_designs' -Path cmake/GufoNpuDesigns.cmake -ErrorAction SilentlyContinue) {
             # The on-device design checks run in Devlab (devlab-windows.yml).
             $targets += 'npu_designs', 'npu_device_test', 'npu_bfp_device_test', 'npu_qwen3dec_device_test'
           }
+          # The bundle carries the video decoder's CPU test; a split build's bundle
+          # job runs no check-pr to build it.
+          if (Test-Path build/windows-release/gufo-video-libraries.txt) {
+            $targets += 'embedding_gemma2_video_processor_test'
+          }
           cmake --build --preset windows-release --parallel $env:NUMBER_OF_PROCESSORS --target @targets
           if ($LASTEXITCODE -ne 0) { throw 'build failed' }
           ccache --show-stats
 
+      # Lay out the library as the Nix package does (.devops/nix/hrx/loom-runtime.nix).
+      - name: Stage Loom runtime
+        id: loom-runtime-stage
+        if: steps.loom-runtime.outcome == 'success' && steps.loom-runtime.outputs.cache-hit != 'true'
+        run: |
+          $built = 'build/windows-release/loom'
+          if (-not (Test-Path "$built/b/loom_text_embed.dll")) {
+            "Release without the Loom runtime build; nothing to cache."
+            exit 0
+          }
+          $version = (Select-String -Path src/models/loom/runtime.cmake -Pattern '^set\(GUFO_LOOM_HRX_VERSION (\S+)\)').Matches[0].Groups[1].Value
+          if (-not $version) { throw 'cannot read GUFO_LOOM_HRX_VERSION' }
+          $root = 'C:/gufo-loom-runtime'
+          New-Item -ItemType Directory -Force -Path "$root/lib/pkgconfig", "$root/share/licenses/loom-runtime" | Out-Null
+          Copy-Item "$built/b/loom_text_embed.dll" "$root/lib"
+          Copy-Item "$built/s/LICENSE" "$root/share/licenses/loom-runtime/LICENSE"
+          @(
+            "prefix=$root"
+            'libdir=${prefix}/lib'
+            ''
+            'Name: loom-text-embed'
+            'Description: Loom text model layer for Gufo, built from hrx-system'
+            "Version: $version"
+            'Libs: -L${libdir} -lloom_text_embed'
+          ) | Set-Content "$root/lib/pkgconfig/loom-text-embed.pc" -Encoding ascii
+          "staged=true" >> $env:GITHUB_OUTPUT
+
+      - name: Save Loom runtime
+        if: steps.loom-runtime-stage.outputs.staged == 'true' && env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: C:/gufo-loom-runtime
+          key: ${{ steps.loom-runtime.outputs.cache-primary-key }}
+
       - name: Run CPU and application checks
+        if: inputs.part != 'bundle'
+        timeout-minutes: 20
         run: |
           $gufo = 'build\windows-release\gufo.exe'
           if (-not (Test-Path $gufo)) { throw "$gufo was not built" }
@@ -501,7 +599,7 @@ jobs:
               Select-String 'discovery timing:'
           }
           if ($checkExit -ne 0) { throw 'check-pr failed' }
-          ctest --test-dir build/windows-release --output-on-failure --no-tests=error --timeout 60 -R '^(qwen38_flash_next\.ngram|gpu_queues_test|bandwidth_test|allocation_benchmark_test)$'
+          ctest --test-dir build/windows-release --output-on-failure --no-tests=error --timeout 60 -R '^(qwen4exp\.ngram|gpu_queues_test|bandwidth_test|allocation_benchmark_test)$'
           if ($LASTEXITCODE -ne 0) { throw 'diagnostics and ngram tests failed' }
 
       # Everything gufo.exe loads, so the Devlab runner downloads one artifact
@@ -510,6 +608,7 @@ jobs:
       # the weight-free GPU tests and the model smoke checks with their
       # references (Devlab checks out only the download tools).
       - name: Package GPU validation bundle
+        if: inputs.part != 'checks'
         run: |
           $dist = "$env:RUNNER_TEMP\windows-gufo"
           $build = 'build\windows-release'
@@ -519,15 +618,29 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'install failed' }
           Copy-Item "$install/bin/*" $dist -Recurse -Force
           if (Test-Path "$install/share") { Copy-Item "$install/share" $dist -Recurse }
-          Copy-Item "$build\gufo.exe", "$build\*.dll", "$env:SDK_ROOT\bin\hipInfo.exe" $dist
+          # OpenSSL, with its legacy provider module, is for tests only;
+          # check_bundle.py proves nothing here needs it.
+          $testOnly = 'libcrypto*', 'libssl*', 'legacy.dll'
+          Copy-Item "$build\gufo.exe", "$build\*.dll", "$env:SDK_ROOT\bin\hipInfo.exe" $dist -Exclude $testOnly
           foreach ($dir in 'rocblas', 'hipblaslt') {
             if (Test-Path "$build\$dir") { Copy-Item "$build\$dir" $dist -Recurse }
           }
-          Copy-Item "$build\vcpkg_installed\x64-windows-release\bin\*.dll" $dist -Force
+          Get-ChildItem "$build\vcpkg_installed\x64-windows-release\bin\*.dll" -Exclude $testOnly |
+            Copy-Item -Destination $dist -Force
           # cmake --install put the NPU designs in bin\npu, now npu\ beside gufo.exe.
           if (Test-Path "$build/npu-artifacts.txt") {
             python tools/ci/npu_artifacts.py "$dist/npu" --manifest "$build/npu-artifacts.txt"
             if ($LASTEXITCODE -ne 0) { throw 'incomplete NPU bundle' }
+            # IRON links the dispatch DLLs without a version resource, and
+            # antivirus heuristics distrust anonymous DLLs (#1804). Stamp the
+            # copies here: the cached designs carry no release version.
+            $dispatch = @(Get-ChildItem "$dist/npu/*/*_dispatch.dll")
+            if ($dispatch) {
+              $version = (Get-Content version.txt -Raw).Trim()
+              python "$env:GUFO_PACKAGING_ROOT/tools/windows/stamp_version.py" --version $version `
+                --description 'Gufo NPU dispatch library' @($dispatch.FullName)
+              if ($LASTEXITCODE -ne 0) { throw 'cannot stamp the NPU dispatch libraries' }
+            }
           }
           if (Test-Path "$build\gufo-video-libraries.txt") {
             Copy-Item "$build\gufo-video-libraries.txt" $dist
@@ -567,11 +680,14 @@ jobs:
       # Inspect imports rather than trusting PATH: the hosted builder may
       # already have a dependency in System32. Run this on PR bundles too.
       - name: Validate GPU validation bundle
+        if: inputs.part != 'checks'
         run: |
           python -m pip install pefile==2024.8.26
           if ($LASTEXITCODE -ne 0) { throw 'cannot install PE inspection tool' }
           python -m unittest discover -s "$env:GUFO_PACKAGING_ROOT/tests/tools" -p windows_bundle_test.py
           if ($LASTEXITCODE -ne 0) { throw 'bundle checker tests failed' }
+          python -m unittest discover -s "$env:GUFO_PACKAGING_ROOT/tests/tools" -p stamp_version_test.py
+          if ($LASTEXITCODE -ne 0) { throw 'version stamp tests failed' }
           $archive = "$env:RUNNER_TEMP/windows-bundle-test.zip"
           $extracted = "$env:RUNNER_TEMP/windows-bundle-test"
           tar -a -cf $archive -C "$env:RUNNER_TEMP/windows-gufo" .
@@ -601,9 +717,9 @@ jobs:
           } finally { Pop-Location }
 
       - name: Upload GPU validation bundle
-        if: ${{ !inputs.release-tag }}
+        if: ${{ !inputs.release-tag && inputs.part != 'checks' }}
         id: bundle
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-gufo-${{ github.run_attempt }}
           path: ${{ runner.temp }}\windows-gufo
@@ -611,7 +727,7 @@ jobs:
           retention-days: 3
 
       - name: Package Windows release
-        if: inputs.release-tag
+        if: inputs.release-tag && inputs.part != 'checks'
         id: release-package
         env:
           RELEASE_TAG: ${{ inputs.release-tag }}
@@ -627,7 +743,7 @@ jobs:
             Copy-Item "$bundle/gufo-video-libraries.txt" $dist
           }
           Copy-Item licenses "$dist\third-party" -Recurse
-          Copy-Item src\models\deepseek_v4_flash\LICENSE.ds4 "$dist\third-party"
+          Copy-Item src\models\deepseek41flash\LICENSE.ds4 "$dist\third-party"
           foreach ($dir in 'rocblas', 'hipblaslt', 'npu') {
             if (Test-Path "$bundle\$dir") { Copy-Item "$bundle\$dir" $dist -Recurse }
           }
@@ -681,8 +797,8 @@ jobs:
           "archive=$archive" >> $env:GITHUB_OUTPUT
 
       - name: Upload Windows release
-        if: inputs.release-tag
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: inputs.release-tag && inputs.part != 'checks'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.release-package.outputs.artifact-name }}
           path: |
@@ -694,7 +810,7 @@ jobs:
 
       - name: Upload build logs on failure
         if: failure()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-build-logs-${{ github.run_attempt }}
           path: |
@@ -704,33 +820,61 @@ jobs:
           if-no-files-found: ignore
 
       - name: Save TheRock SDK archive
-        if: always() && steps.therock-cache.outputs.cache-hit != 'true' && steps.sdk.outputs.archive == 'ready'
+        if: always() && steps.therock-cache.outputs.cache-hit != 'true' && steps.sdk.outputs.archive == 'ready' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\therock-archive
           key: gufo-therock-v2-${{ env.SDK_TARBALL }}
 
+      # An empty result, such as from a failed measurement, saves.
+      - name: Measure compiler cache growth
+        id: ccache-growth
+        if: always() && github.event_name == 'pull_request' && (steps.openmp.outcome == 'success' || steps.configure.outcome == 'success')
+        continue-on-error: true
+        run: python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\ccache" "$env:RUNNER_TEMP\cache-growth.json" >> $env:GITHUB_OUTPUT
+
       # Save both OpenMP and Gufo objects, even if a later stage fails. A fresh
       # key preserves this run's new entries alongside the restored set.
       - name: Save compiler cache
-        if: always() && (steps.openmp.outcome == 'success' || steps.configure.outcome == 'success')
+        if: >-
+          always() && (steps.openmp.outcome == 'success' || steps.configure.outcome == 'success') &&
+          steps.ccache-growth.outputs.save != 'false' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\ccache
           key: gufo-windows-ccache-v1-${{ env.SDK_TARBALL }}-${{ github.run_id }}-${{ github.run_attempt }}
 
       # Saved even when the build fails or times out, so a rerun keeps every
-      # design that finished; IRON drops failed compilations itself.
+      # design that finished; IRON drops failed compilations itself. A pull
+      # request saves the compiled designs above instead, so its rerun skips
+      # the compilation and needs none of these.
       - name: Save NPU design cache
-        if: always() && steps.iron-python.outcome == 'success'
+        if: always() && steps.iron-python.outcome == 'success' && github.event_name != 'pull_request' && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\npu-cache
           key: gufo-npu-windows-v1-${{ steps.iron.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
 
+      # Any new archive is a port build a rerun would repeat, so the threshold
+      # is 1 MiB. An empty result, such as from a failed measurement, saves.
+      - name: Measure vcpkg binary cache growth
+        id: vcpkg-growth
+        if: always() && github.event_name == 'pull_request' && steps.configure.outcome != 'skipped'
+        continue-on-error: true
+        run: python tools/ci/cache_growth.py check "$env:RUNNER_TEMP\vcpkg-archives" "$env:RUNNER_TEMP\vcpkg-growth.json" --min-mib 1 >> $env:GITHUB_OUTPUT
+
+      # A pull request saves when it built new archives. Without a measurement
+      # it saves only when nothing for its manifest and toolchain was restored,
+      # such as after it changed vcpkg.json or TheRock.
       - name: Save vcpkg binary cache
-        if: always() && steps.configure.outcome != 'skipped'
+        if: >-
+          always() && steps.configure.outcome != 'skipped' && env.SAVE_CACHES == 'true' &&
+          (github.event_name != 'pull_request' ||
+          steps.vcpkg-growth.outputs.save == 'true' ||
+          steps.vcpkg-growth.outputs.save != 'false' &&
+          !startsWith(steps.vcpkg-cache.outputs.cache-matched-key,
+          format('gufo-vcpkg-v4-{0}-{1}-{2}-', runner.os, env.SDK_TARBALL, hashFiles('vcpkg.json', 'cmake/toolchains/windows-therock.cmake'))))
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}\vcpkg-archives
-          key: gufo-vcpkg-v4-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          key: gufo-vcpkg-v4-${{ runner.os }}-${{ env.SDK_TARBALL }}-${{ hashFiles('vcpkg.json', 'cmake/toolchains/windows-therock.cmake') }}-${{ github.run_id }}-${{ github.run_attempt }}

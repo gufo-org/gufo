@@ -16,7 +16,7 @@
     },
     "api_version": {
       "type": "string",
-      "pattern": "^>= [0-9]+\\.[0-9]+\\.[0-9]+$"
+      "pattern": "^>= [0-9]+\\.[0-9]+\\.[0-9]+(, < [0-9]+\\.[0-9]+\\.[0-9]+)?$"
     },
     "version": {
       "type": "string",
@@ -155,8 +155,11 @@
               "speech_synthesis",
               "image_generation",
               "video_generation",
-              "music_generation",
-              "decision"
+              "decision",
+              "rerank",
+              "audio_generation",
+              "frame_postprocess",
+              "object_generation"
             ]
           },
           "keys": {
@@ -311,6 +314,9 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 7
+              },
+              "hip": {
+                "type": "boolean"
               }
             },
             "additionalProperties": false

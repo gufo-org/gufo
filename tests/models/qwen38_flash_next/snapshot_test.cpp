@@ -11,13 +11,14 @@
 #include <string>
 #include <vector>
 
-#include "src/core/sampling.hpp"
-#include "src/models/qwen38_flash_next/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/runtime/sampling/sampling.hpp"
+#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 #include "tests/models/qwen38_flash_next/split_plan.hpp"
 
 void LimitReportedDeviceFree(std::size_t bytes);
 
-namespace qfn = gufo::models::qwen38_flash_next;
+namespace qfn = gufo::models::qwen4exp;
 namespace sampling = gufo::sampling;
 
 namespace {
@@ -486,10 +487,11 @@ int main(int argc, char** argv) {
     const std::uint32_t kContext = extended ? 409600 : deep ? 32768 : 8192;
     auto model = qfn::Model::Load(
         argv[2],
-        {.max_context = kContext,
-         .mtp_model_path = argv[4],
-         .max_draft_tokens = 7,
-         .rope_scaling = qfn::RopeScalingForContext(kContext, 262144)},
+        qwen38_flash_next_test::FlashNext(
+            {.max_context = kContext,
+             .mtp_model_path = argv[4],
+             .max_draft_tokens = 7,
+             .rope_scaling = qfn::RopeScalingForContext(kContext, 262144)}),
         &error);
     Require(model != nullptr, error);
     if (extended) {

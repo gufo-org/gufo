@@ -7,8 +7,8 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "src/core/hip/detail/dispatch_telemetry.hpp"
-#include "src/core/hip/hip_utils.hpp"
+#include "src/runtime/hip/detail/dispatch_telemetry.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
 #include "src/families/qwen/hip_common/attention_policy.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 
@@ -147,7 +147,7 @@ __launch_bounds__(256, 3) __global__ void QwenTiledAttentionKernel(
   constexpr std::size_t kv_width =
       kTileAttentionKvHeads * kTileAttentionHeadDim;
   constexpr std::size_t kv_half2_stride = kv_width / 2;
-  constexpr float attention_scale = 1.0F / 16.0F;
+  const float attention_scale = detail::AttentionScale(kTileAttentionHeadDim);
 
   __shared__ __half2 q_tile[kTileAttentionColumns][kTileAttentionHalf2Dim];
   __shared__ __half2

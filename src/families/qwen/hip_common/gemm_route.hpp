@@ -6,8 +6,8 @@
 #include <limits>
 #include <string_view>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/quant/ggml_dequant.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/quant/ggml_dequant.hpp"
 
 namespace gufo::models::qwen {
 
@@ -53,7 +53,7 @@ struct QwenGemmFormatCapabilities {
 };
 
 /// Static format capability metadata. Runtime byte geometry remains owned by
-/// quant::QuantizedRowBytes/EncodedSizeBytes; this descriptor only states the
+/// core::QuantizedRowBytes/EncodedSizeBytes; this descriptor only states the
 /// logical block alignment required before a route can be selected.
 [[nodiscard]] constexpr QwenGemmFormatCapabilities DescribeQwenGemmFormat(
     core::GgmlType type) noexcept {
@@ -83,7 +83,7 @@ struct QwenGemmFormatCapabilities {
     case core::GgmlType::kQ6_K:
     case core::GgmlType::kQ8_K:
       return {.quantized = true,
-              .block_elements = ::gufo::quant::QuantizedBlockElements(type),
+              .block_elements = ::gufo::core::QuantizedBlockElements(type),
               .cpu_direct = true,
               .hip_decode_direct = true,
               .hip_prefill_direct = true};

@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "models": {
+    "deepseek41": {
+      "weights": {
+        "source": {
+          "hf": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+          "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8"
+        },
+        "include": [
+          "UD-IQ2_XXS/*"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+            "size": 5780923,
+            "sha256": "22ad51c224e499883c1a753ad35719af44c296bbc8bcb9c931de6bdf950fa3aa"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00002-of-00006.gguf",
+            "size": 49955895008,
+            "sha256": "6880d0483490504a530b72686d79c92daa46e58ca5b71763bbfa3778d8a6131a"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00003-of-00006.gguf",
+            "size": 49950675200,
+            "sha256": "04b3ec7947255efaf789da77557da9180e93128948644828798d07b8a6e7a60a"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00004-of-00006.gguf",
+            "size": 48971469632,
+            "sha256": "318762f39cd7ebf03e3d7b30feaf938fab0464a9c2d6c0e0e99fc030bbfcd820"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00005-of-00006.gguf",
+            "size": 16419622240,
+            "sha256": "34fa48fbe2237b1b71a4f18a04bbe10946f6b1c76b7bbff21c76da630da677b6"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf",
+            "size": 135172021792,
+            "sha256": "406103485a7a7193337adee38b7178d3b636940aaa3ca033bc91e0d3687e3031"
+          }
+        ]
+      },
+      "dspark": {
+        "source": {
+          "hf": "Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF",
+          "revision": "ba58445f0818edfc69e680390bc9b4873af8a621"
+        },
+        "include": [
+          "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+            "size": 4923041440,
+            "sha256": "fa71f5455ec1405dac5fb6938b5af5102c9724ac50fcacf8ad5dd1aed367edaa"
+          }
+        ]
+      },
+      "mmproj": {
+        "source": {
+          "hf": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
+          "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8"
+        },
+        "include": [
+          "mmproj-BF16.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "mmproj-BF16.gguf",
+            "size": 972208288,
+            "sha256": "9a1ef7c40d0d702c7ed8c5f863f60abae64091387ba3fce0ad19ce9beeda3bf9"
+          }
+        ]
+      }
+    }
+  }
+}

@@ -90,6 +90,7 @@ class RequestObservation:
     whole_request_tokens_per_second: float | None
     started_at: float
     finished_at: float
+    finish_reason: str | None = None
 
     def public(self) -> dict[str, Any]:
         result = asdict(self)
@@ -191,6 +192,8 @@ def load_prompt_suite(
     categories: set[str] | None = None,
     excluded_categories: set[str] | None = None,
 ) -> list[PromptCase]:
+    if limit is not None and limit <= 0:
+        raise ValueError("limit must be positive")
     document = json.loads(path.read_text(encoding="utf-8"))
     prompts = document.get("prompts") if isinstance(document, dict) else None
     if not isinstance(prompts, list) or not prompts:
@@ -323,6 +326,16 @@ def benchmark_sampling(temperature: float, endpoint_profile: str) -> dict[str, A
     return config
 
 
+def _completion_sha256(reasoning: list[str], content: list[str]) -> str:
+    """Hash of a completion's text. A model that streamed reasoning (one that
+    thinks even with thinking off) hashes it too, so its exactness checks are
+    not vacuous; text-only completions keep their plain content hash."""
+    text = "".join(content)
+    if reasoning:
+        text = "reasoning:" + "".join(reasoning) + "\ncontent:" + text
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
 def run_request(
     *,
     base_url: str,
@@ -343,18 +356,28 @@ def run_request(
     cache_prompt: bool | None = None,
     messages: list[dict[str, str]] | None = None,
     extra_body: dict[str, Any] | None = None,
+    raw: bool = False,
 ) -> RequestObservation:
     if endpoint_profile not in ENDPOINT_PROFILES:
         raise ValueError("endpoint profile must be gufo or openai")
+    if raw and messages:
+        raise ValueError("a raw completion takes a prompt, not messages")
     payload: dict[str, Any] = {
         "model": model,
-        # `messages` overrides the single-turn prompt for cached-prefix workloads.
-        "messages": messages or [{"role": "user", "content": prompt}],
         "max_tokens": max_tokens,
+    }
+    if raw:
+        # A text completion: the prompt is the model's input as is (no chat
+        # template), so a task's output starts at the first generated token.
+        payload["prompt"] = prompt
+    else:
+        # `messages` overrides the single-turn prompt for cached-prefix workloads.
+        payload["messages"] = messages or [{"role": "user", "content": prompt}]
+    payload.update({
         **benchmark_sampling(temperature, endpoint_profile),
         "stream": True,
         "stream_options": {"include_usage": True},
-    }
+    })
     if cache_prompt is not None:
         # Both Gufo and llama-server honor this request-level cache policy.
         payload["cache_prompt"] = cache_prompt
@@ -362,7 +385,7 @@ def run_request(
         payload.update(extra_body)
     body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
     request = urllib.request.Request(
-        base_url.rstrip("/") + "/v1/chat/completions",
+        base_url.rstrip("/") + ("/v1/completions" if raw else "/v1/chat/completions"),
         data=body,
         headers={
             **_authorization_headers(),
@@ -380,6 +403,8 @@ def run_request(
     timings: dict[str, Any] | None = None
     useful_event_times: list[float] = []
     completion_parts: list[str] = []
+    reasoning_parts: list[str] = []
+    finish_reason: str | None = None
     saw_done = False
     try:
         with urllib.request.urlopen(
@@ -406,10 +431,22 @@ def run_request(
                     )
                 choices = chunk.get("choices")
                 if isinstance(choices, list) and choices:
+                    reason = choices[0].get("finish_reason")
+                    if isinstance(reason, str) and reason:
+                        finish_reason = reason
+                if raw and isinstance(choices, list) and choices:
+                    text = choices[0].get("text")
+                    if isinstance(text, str) and text:
+                        completion_parts.append(text)
+                        useful_event_times.append(clock())
+                elif isinstance(choices, list) and choices:
                     delta = choices[0].get("delta", {})
                     if isinstance(delta, dict):
                         content = delta.get("content")
                         tool_calls = delta.get("tool_calls")
+                        reasoning = delta.get("reasoning_content")
+                        if isinstance(reasoning, str) and reasoning:
+                            reasoning_parts.append(reasoning)
                         if isinstance(content, str) and content:
                             completion_parts.append(content)
                         if content or tool_calls:
@@ -444,7 +481,10 @@ def run_request(
 
     prompt_tokens = usage.get("prompt_tokens")
     completion_tokens = usage.get("completion_tokens")
-    details = usage.get("prompt_tokens_details", {})
+    # Some endpoints send null for omitted optional usage fields.
+    details = usage.get("prompt_tokens_details")
+    if details is None:
+        details = {}
     metrics = usage.get("gufo")
     if endpoint_profile == "openai" and not isinstance(metrics, dict):
         metrics = None
@@ -456,11 +496,15 @@ def run_request(
         or not isinstance(completion_tokens, int)
         or completion_tokens < 0
         or not isinstance(details, dict)
-        or (metrics is None and endpoint_profile == "gufo")
+        # (Gufo's text completions carry no `gufo` block: their prefill
+        # follows from the token counts)
+        or (metrics is None and endpoint_profile == "gufo" and not raw)
         or (metrics is not None and not isinstance(metrics, dict))
     ):
         raise RuntimeError("terminal usage has an incompatible schema")
-    cached_prompt_tokens = details.get("cached_tokens", 0)
+    cached_prompt_tokens = details.get("cached_tokens")
+    if cached_prompt_tokens is None:
+        cached_prompt_tokens = 0
     if (
         isinstance(cached_prompt_tokens, bool)
         or not isinstance(cached_prompt_tokens, int)
@@ -515,20 +559,28 @@ def run_request(
             raise RuntimeError(
                 "terminal usage is missing string gufo.execution_plan"
             )
-        cache_hit = bool(metrics.get("cache_hit", cache_hit))
+        if (reported_hit := metrics.get("cache_hit")) is not None:
+            cache_hit = bool(reported_hit)
     elif timings is not None:
         # llama-server `timings`: prompt_n counts prompt tokens actually
-        # evaluated, cache_n the tokens reused from its prompt cache.
+        # evaluated, cache_n the tokens reused from its prompt cache.  When a
+        # partial timings object omits prompt_n, the evaluated count falls
+        # back to the partition of prompt_tokens left after the adopted
+        # cached tokens, as in the "none" branch below.
         metrics_source = "llama_timings"
-        prefill_tokens = _optional_integer(timings, "prompt_n", prompt_tokens)
         llama_cached = _optional_integer(timings, "cache_n", 0)
         if llama_cached > cached_prompt_tokens:
             cached_prompt_tokens = min(llama_cached, prompt_tokens)
         cache_hit = cache_hit or llama_cached > 0
+        prefill_tokens = _optional_integer(
+            timings, "prompt_n", prompt_tokens - cached_prompt_tokens
+        )
         prefill_ms = _optional_number(timings, "prompt_ms")
         decode_ms = _optional_number(timings, "predicted_ms")
         predicted_n = _optional_integer(timings, "predicted_n", 0)
-        if decode_ms is not None and predicted_n > 1:
+        # Only pair the server's duration with the usage count when they
+        # describe the same number of generated tokens.
+        if decode_ms is not None and predicted_n == completion_tokens > 1:
             server_inter_token_ms = decode_ms / (predicted_n - 1)
         if draft_tokens == 0:
             draft_tokens = _optional_integer(timings, "draft_n", 0)
@@ -587,9 +639,7 @@ def run_request(
         ),
         case_id=case_id,
         category=category,
-        completion_sha256=hashlib.sha256(
-            "".join(completion_parts).encode("utf-8")
-        ).hexdigest(),
+        completion_sha256=_completion_sha256(reasoning_parts, completion_parts),
         prefill_tokens_per_second=(
             None if prefill_ms is None else _rate(prefill_tokens, prefill_ms)
         ),
@@ -599,6 +649,7 @@ def run_request(
         whole_request_tokens_per_second=_rate(useful_tokens, wall_ms),
         started_at=started_at,
         finished_at=finished_at,
+        finish_reason=finish_reason,
     )
 
 
@@ -623,6 +674,24 @@ def _round_from_samples(
         ),
         samples=samples,
     )
+
+
+def _run_workers(
+    execute: Callable[[int], RequestObservation],
+    concurrency: int,
+    start_gate: threading.Barrier,
+) -> tuple[RequestObservation, ...]:
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=concurrency
+    ) as executor:
+        try:
+            futures = [executor.submit(execute, index) for index in range(concurrency)]
+            start_gate.wait()
+        except BaseException:
+            # Release any workers already waiting before the executor joins them.
+            start_gate.abort()
+            raise
+        return tuple(future.result() for future in futures)
 
 
 def _run_round(
@@ -662,12 +731,7 @@ def _run_round(
             cache_prompt=cache_prompt,
         )
 
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=concurrency
-    ) as executor:
-        futures = [executor.submit(execute, index) for index in range(concurrency)]
-        start_gate.wait()
-        samples = tuple(future.result() for future in futures)
+    samples = _run_workers(execute, concurrency, start_gate)
     return _round_from_samples(concurrency, repetition, samples)
 
 
@@ -714,12 +778,7 @@ def _run_corpus_round(
             extra_body={"id_slot": index} if pin_slots else None,
         )
 
-    with concurrent.futures.ThreadPoolExecutor(
-        max_workers=concurrency
-    ) as executor:
-        futures = [executor.submit(execute, index) for index in range(concurrency)]
-        start_gate.wait()
-        samples = tuple(future.result() for future in futures)
+    samples = _run_workers(execute, concurrency, start_gate)
     return _round_from_samples(concurrency, repetition, samples)
 
 
@@ -1171,6 +1230,9 @@ def run_corpus_benchmark(
         raise ValueError("temperature must be between zero and two")
     if corpus_layout not in {"distinct", "homogeneous"}:
         raise ValueError("corpus layout must be distinct or homogeneous")
+    if corpus_layout == "distinct" and any(level > len(cases) for level in concurrency_levels):
+        raise ValueError("distinct layout needs at least one selected case per concurrent request; "
+                         "select more cases, lower concurrency, or use homogeneous layout")
     if endpoint_profile not in ENDPOINT_PROFILES:
         raise ValueError("endpoint profile must be gufo or openai")
     if prefill_first and cache_prompt is not True:
@@ -1370,8 +1432,9 @@ def run_corpus_benchmark(
                 "individual rounds"
             ),
             "completion_sha256": (
-                "SHA-256 of generated text for cross-concurrency exactness "
-                "checks; generated text itself is omitted"
+                "SHA-256 of generated text (and of the reasoning, when the "
+                "model streamed any) for cross-concurrency exactness checks; "
+                "generated text itself is omitted"
             ),
         },
         "results": results,
@@ -1512,12 +1575,15 @@ def print_human(report: dict[str, Any]) -> None:
             for category, summary in categories.items():
                 acceptance = summary["acceptance"]
                 rendered = "-" if acceptance is None else f"{acceptance * 100:.1f}%"
+                drafted_per_output = summary["draftedPerOutputToken"]
+                drafted_rate = (
+                    "-" if drafted_per_output is None else f"{drafted_per_output:.2f}"
+                )
                 print(
                     f"   {category}: {rendered} "
                     f"({summary['acceptedTokens']}/"
                     f"{summary['draftedTokens']}), "
-                    f"draft/output="
-                    f"{summary['draftedPerOutputToken']:.2f}, "
+                    f"draft/output={drafted_rate}, "
                     f"decode p50={_median(summary['decode_tokens_per_second'])}"
                 )
     reference = report.get("reference")

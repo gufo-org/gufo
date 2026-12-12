@@ -14,7 +14,7 @@
 #include <string>
 #include <vector>
 
-#include "src/sched/policy.hpp"
+#include "src/runtime/sched/policy.hpp"
 
 static_assert(gufo::models::qwen::kPrefillUnitTokens ==
                   gufo::sched::kPrefillUnitTokens,

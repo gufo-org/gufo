@@ -288,12 +288,10 @@ __global__ void SnakeBetaKernel(const float* input, const float* alpha,
   }
 }
 
-__global__ void CausalConv1dIm2ColKernel(const float* input, float* columns,
-                                         std::size_t input_length,
-                                         std::size_t input_channels,
-                                         std::size_t output_length,
-                                         std::size_t kernel,
-                                         std::size_t dilation) {
+__global__ void CausalConv1dIm2ColKernel(
+    const float* input, float* columns, std::size_t input_length,
+    std::size_t input_channels, std::size_t output_length, std::size_t kernel,
+    std::size_t dilation, std::size_t output_offset) {
   const std::size_t reduction = input_channels * kernel;
   const std::size_t elements = output_length * reduction;
   const std::size_t index =
@@ -306,9 +304,10 @@ __global__ void CausalConv1dIm2ColKernel(const float* input, float* columns,
   const std::size_t channel = remaining % input_channels;
   const std::size_t output_time = remaining / input_channels;
   const std::size_t padding = (kernel - 1) * dilation;
-  const std::int64_t input_time = static_cast<std::int64_t>(output_time) -
-                                  static_cast<std::int64_t>(padding) +
-                                  static_cast<std::int64_t>(tap * dilation);
+  const std::int64_t input_time =
+      static_cast<std::int64_t>(output_time + output_offset) -
+      static_cast<std::int64_t>(padding) +
+      static_cast<std::int64_t>(tap * dilation);
   columns[index] =
       input_time < 0 || input_time >= static_cast<std::int64_t>(input_length)
           ? 0.0F
@@ -471,7 +470,8 @@ void LaunchSlidingCausalAttention(const float* query, const float* key,
                                   std::size_t sliding_window,
                                   hipStream_t stream, std::size_t query_offset,
                                   std::size_t key_frames) {
-  if (key_frames == 0) key_frames = frames;
+  if (key_frames == 0)
+    key_frames = frames;
   constexpr std::size_t threads = 128;
   const std::size_t shared_bytes = (key_frames + threads) * sizeof(float);
   hipLaunchKernelGGL(SlidingCausalAttentionKernel, dim3(frames * heads),
@@ -503,11 +503,13 @@ void LaunchCausalConv1dIm2Col(const float* input, float* columns,
                               std::size_t input_length,
                               std::size_t input_channels,
                               std::size_t output_length, std::size_t kernel,
-                              std::size_t dilation, hipStream_t stream) {
+                              std::size_t dilation, hipStream_t stream,
+                              std::size_t output_offset) {
   const std::size_t elements = output_length * input_channels * kernel;
   hipLaunchKernelGGL(CausalConv1dIm2ColKernel, dim3(Blocks(elements)),
                      dim3(kThreads), 0, stream, input, columns, input_length,
-                     input_channels, output_length, kernel, dilation);
+                     input_channels, output_length, kernel, dilation,
+                     output_offset);
 }
 
 void LaunchCausalDepthwiseConv1d(const float* input, const float* weight,

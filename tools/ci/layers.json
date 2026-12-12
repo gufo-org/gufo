@@ -1,0 +1,66 @@
+{
+  "layers": {
+    "cli": ["src/cli/"],
+    "serving": ["src/serving/"],
+    "runtime": [
+      "src/runtime/cache/",
+      "src/runtime/constraint/",
+      "src/runtime/diagnostics/",
+      "src/runtime/hip/",
+      "src/runtime/logging/",
+      "src/runtime/lora/",
+      "src/runtime/model/",
+      "src/runtime/quant/",
+      "src/runtime/sampling/",
+      "src/runtime/sched/",
+      "src/runtime/speculative/"
+    ],
+    "protocol": ["src/protocol/"],
+    "formats": ["src/formats/"],
+    "ext": ["src/ext/"],
+    "public-api": ["include/gufo/ext/"],
+    "models": ["src/models/"],
+    "families": ["src/families/"],
+    "platform": ["src/platform/"]
+  },
+  "unlayered": ["src/runtime/mem/", "src/tooling/"],
+  "rules": [
+    {
+      "name": "platform-is-lowest",
+      "sources": ["platform"],
+      "forbidden": ["cli", "serving", "runtime", "protocol", "formats", "ext", "public-api", "models", "families"],
+      "fix": "src/platform is the lowest layer: it includes only itself, the standard library and third-party headers. Move the dependency into src/platform or invert it through a callback."
+    },
+    {
+      "name": "protocol-and-formats-are-leaves",
+      "sources": ["protocol", "formats"],
+      "forbidden": ["cli", "serving", "runtime", "ext", "public-api", "models", "families"],
+      "fix": "src/protocol and src/formats turn bytes into values and include only each other and src/platform. Keep the code that needs runtime, serving or model types in that layer, beside its caller."
+    },
+    {
+      "name": "runtime-excludes-models",
+      "sources": ["runtime"],
+      "forbidden": ["models", "families"],
+      "fix": "The runtime must not depend on a model or model family. Put the dependency behind a runtime-owned contract."
+    },
+    {
+      "name": "runtime-excludes-cli-and-serving",
+      "sources": ["models", "families", "runtime", "ext", "public-api"],
+      "forbidden": ["cli", "serving"],
+      "fix": "Only the CLI and serving layers include src/cli or src/serving headers. Use the neutral contracts in gufo_ext_runtime or gufo_cache, or gufo_test_support in tests."
+    },
+    {
+      "name": "models-exclude-runtime",
+      "sources": ["models"],
+      "forbidden": ["runtime", "protocol", "formats", "platform"],
+      "production_only": true,
+      "fix": "Production model code includes the extension API as <gufo/ext/...>, not private runtime, protocol, format or platform headers."
+    },
+    {
+      "name": "cli-and-serving-exclude-models",
+      "sources": ["cli", "serving"],
+      "forbidden": ["models"],
+      "fix": "The CLI and serving layers reach models only through ext::Registry and the neutral extension interfaces."
+    }
+  ]
+}

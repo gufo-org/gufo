@@ -22,20 +22,20 @@
 #include <vector>
 
 #include "gufo/ext/crypto.hpp"
+#include "gufo/ext/families/qwen/control_tokens/control_tokens.hpp"
+#include "gufo/ext/families/qwen/text/chat_template.hpp"
+#include "gufo/ext/families/qwen/text/tokenizer.hpp"
+#include "gufo/ext/families/qwen/vision/encoder.hpp"
+#include "gufo/ext/families/qwen/vision/prompt.hpp"
 #include "gufo/ext/text.hpp"
 #include "src/families/qwen/config/qwen_config.hpp"
-#include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/hip_common/execution_policy.hpp"
-#include "src/families/qwen/text/chat_template.hpp"
-#include "src/families/qwen/text/tokenizer.hpp"
-#include "src/families/qwen/vision/encoder.hpp"
-#include "src/families/qwen/vision/prompt.hpp"
 #include "src/models/qwen/generator.hpp"
 #include "src/models/qwen/hip/dflash.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/hip/mtp.hpp"
 #include "src/models/qwen/hip/qwen_speculative_verifier.hpp"
-#include "src/testing/compare/logit_comparator.hpp"
+#include "src/tooling/logit_compare/logit_comparator.hpp"
 
 namespace gufo::models::qwen {
 namespace {
@@ -832,7 +832,7 @@ int RunQwenPromptImpl(const ext::TextPromptOptions& opt,
 
       if (opt.verbose) {
         const auto& config = gpu_exec->GetConfig();
-        std::cout << "[Engine]: AMD Strix Halo gfx1151 GPU Executor\n"
+        std::cout << "[Engine]: AMD RDNA 3.5 GPU Executor\n"
                   << "Model: " << config.architecture << " ("
                   << config.num_layers
                   << " layers, hidden=" << config.hidden_size
@@ -959,7 +959,7 @@ int RunQwenChatImpl(const ext::TextPromptOptions& opt,
     tokenizer = &gpu_executor->GetTokenizer();
     architecture = gpu_executor->GetConfig().architecture;
     if (opt.verbose)
-      std::cout << "[Engine]: AMD Strix Halo gfx1151 GPU Executor\n";
+      std::cout << "[Engine]: AMD RDNA 3.5 GPU Executor\n";
   }
 #endif
   if (tokenizer == nullptr) {

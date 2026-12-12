@@ -14,6 +14,8 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <gufo/ext/experimental/arch.hpp>
+#include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
 #include <initializer_list>
@@ -279,7 +281,9 @@ public:
     // sum tree, changing audio when a stream or cached reference splits here.
     // A separate C disables that shortcut; beta=0 leaves C unread. Reserve it
     // with the weights so a streamed tail never allocates or synchronizes.
-    const float* accumulation = rows == 1 ? zero_beta_input_.get() : output;
+    const float* accumulation =
+        rows == 1 ? zero_beta_input_.get()
+                  : gufo::hip::BetaZeroGemmC(output, output_columns, rows);
     RequireRocblas(
         rocblas_gemm_ex(
             handle_, rocblas_operation_transpose, rocblas_operation_none,
@@ -478,10 +482,11 @@ struct SpeechDecoderHipRuntime::Impl {
     hipDeviceProp_t properties{};
     RequireHip(hipGetDeviceProperties(&properties, device),
                "hipGetDeviceProperties");
-    if (!std::string_view(properties.gcnArchName).starts_with("gfx1151") ||
+    if (!gufo::hip::IsRdna35(properties.gcnArchName) ||
         properties.integrated == 0) {
       throw std::runtime_error(
-          "Qwen3-TTS speech decoder supports integrated gfx1151 Strix Halo");
+          "Qwen3-TTS speech decoder supports integrated RDNA 3.5 APUs "
+          "(gfx1151 Strix Halo, gfx1150 Strix Point)");
     }
     const auto decoder_regions = model.RegionsFor("decoder.");
     if (decoder_regions.size() != 1) {
@@ -767,11 +772,8 @@ struct SpeechDecoderHipRuntime::Impl {
     const std::size_t rows = previous + input_length;
     const std::size_t stride = weights.transpose ? weights.stride : 1;
     const std::size_t input_elements = rows * weights.input_channels;
-    const std::size_t output_elements = rows * stride * weights.output_channels;
     if (workspace.history_input.size() < input_elements)
       workspace.history_input.Reset(input_elements);
-    if (workspace.history_output.size() < output_elements)
-      workspace.history_output.Reset(output_elements);
     float* joined = workspace.history_input.get();
     if (previous != 0) {
       RequireHip(
@@ -792,6 +794,23 @@ struct SpeechDecoderHipRuntime::Impl {
                        history.rows * weights.input_channels * sizeof(float),
                        hipMemcpyDeviceToDevice, stream),
         "retain convolution history");
+    if (!weights.transpose && !weights.depthwise) {
+      if (input_length != output_length) {
+        throw std::length_error("invalid Qwen3-TTS causal convolution length");
+      }
+      const std::size_t reduction = weights.input_channels * weights.kernel;
+      LaunchCausalConv1dIm2Col(
+          joined, workspace.columns.get(), rows, weights.input_channels,
+          output_length, weights.kernel, weights.dilation, stream, previous);
+      gemm.Run(weights.weight, workspace.columns.get(), output, output_length,
+               weights.output_channels, reduction, stream);
+      LaunchAddBias(output, weights.bias, output_length,
+                    weights.output_channels, stream);
+      return;
+    }
+    const std::size_t output_elements = rows * stride * weights.output_channels;
+    if (workspace.history_output.size() < output_elements)
+      workspace.history_output.Reset(output_elements);
     RunConvRaw(weights, joined, workspace.history_output.get(), rows,
                rows * stride);
     RequireHip(
@@ -835,10 +854,14 @@ struct SpeechDecoderHipRuntime::Impl {
       throw std::length_error("invalid Qwen3-TTS causal convolution length");
     }
     const std::size_t reduction = weights.input_channels * weights.kernel;
-    LaunchCausalConv1dIm2Col(input, workspace.columns.get(), input_length,
-                             weights.input_channels, output_length,
-                             weights.kernel, weights.dilation, stream);
-    gemm.Run(weights.weight, workspace.columns.get(), output, output_length,
+    const float* gemm_input = input;
+    if (weights.kernel != 1) {
+      LaunchCausalConv1dIm2Col(input, workspace.columns.get(), input_length,
+                               weights.input_channels, output_length,
+                               weights.kernel, weights.dilation, stream);
+      gemm_input = workspace.columns.get();
+    }
+    gemm.Run(weights.weight, gemm_input, output, output_length,
              weights.output_channels, reduction, stream);
     LaunchAddBias(output, weights.bias, output_length, weights.output_channels,
                   stream);
@@ -1074,12 +1097,27 @@ struct SpeechDecoderHipRuntime::Impl {
     return samples;
   }
 
+  DecoderHistory& HistoryForSlot(std::size_t slot) {
+    if (slot == 0) {
+      return history;
+    }
+    const std::size_t index = slot - 1;
+    if (extra_histories.size() <= index) {
+      extra_histories.resize(index + 1);
+    }
+    if (!extra_histories[index]) {
+      extra_histories[index] = std::make_unique<DecoderHistory>();
+    }
+    return *extra_histories[index];
+  }
+
   LoadResult model;
   DeviceRegion speech_weights;
   hipStream_t stream{nullptr};
   F32Gemm gemm;
   Workspace workspace;
   DecoderHistory history;
+  std::vector<std::unique_ptr<DecoderHistory>> extra_histories;
   std::unique_ptr<DecoderHistory> reference_history;
   DecoderHistory* active_history{nullptr};
 
@@ -1123,6 +1161,12 @@ std::unique_ptr<SpeechDecoderHipRuntime> SpeechDecoderHipRuntime::Create(
 bool SpeechDecoderHipRuntime::DecodeIncremental(
     std::span<const std::uint32_t> codes, std::size_t frames,
     std::size_t begin_frame, SpeechDecoderOutput* output, std::string* error) {
+  return DecodeIncrementalSlot(0, codes, frames, begin_frame, output, error);
+}
+
+bool SpeechDecoderHipRuntime::DecodeIncrementalSlot(
+    std::size_t slot, std::span<const std::uint32_t> codes, std::size_t frames,
+    std::size_t begin_frame, SpeechDecoderOutput* output, std::string* error) {
   if (output == nullptr || frames == 0 || begin_frame > frames ||
       frames > std::numeric_limits<std::size_t>::max() / kSamplesPerCode ||
       codes.size() != frames * kCodeGroups) {
@@ -1130,7 +1174,7 @@ bool SpeechDecoderHipRuntime::DecodeIncremental(
     return false;
   }
   *output = {};
-  auto& history = impl_->history;
+  auto& history = impl_->HistoryForSlot(slot);
   if (begin_frame == 0) {
     history.codes.clear();
     history.ResetBlock();
@@ -1260,6 +1304,14 @@ bool SpeechDecoderHipRuntime::DecodeAfterReference(
     std::span<const std::uint32_t> codes, std::size_t frames,
     std::size_t reference_frames, SpeechDecoderOutput* output,
     std::string* error) {
+  return DecodeAfterReferenceSlot(0, codes, frames, reference_frames, output,
+                                  error);
+}
+
+bool SpeechDecoderHipRuntime::DecodeAfterReferenceSlot(
+    std::size_t slot, std::span<const std::uint32_t> codes, std::size_t frames,
+    std::size_t reference_frames, SpeechDecoderOutput* output,
+    std::string* error) {
   if (output == nullptr || reference_frames >= frames ||
       frames > std::numeric_limits<std::size_t>::max() / kSamplesPerCode ||
       codes.size() != frames * kCodeGroups) {
@@ -1272,6 +1324,7 @@ bool SpeechDecoderHipRuntime::DecodeAfterReference(
   // continues with generated codes in the same chunks as a cold request.
   const std::size_t prefix_frames =
       reference_frames - (reference_frames % kChunkFrames) % 16;
+  auto& slot_history = impl_->HistoryForSlot(slot);
   try {
     if (prefix_frames != 0) {
       const auto prefix = codes.first(prefix_frames * kCodeGroups);
@@ -1282,20 +1335,22 @@ bool SpeechDecoderHipRuntime::DecodeAfterReference(
       if (saved == nullptr || saved->codes.size() != prefix.size() ||
           !std::equal(prefix.begin(), prefix.end(), saved->codes.begin())) {
         SpeechDecoderOutput discarded;
-        if (!DecodeIncremental(prefix, prefix_frames, 0, &discarded, error))
+        if (!DecodeIncrementalSlot(slot, prefix, prefix_frames, 0, &discarded,
+                                   error))
           return false;
         auto replacement = std::make_unique<DecoderHistory>();
-        replacement->CopyFrom(impl_->history, width, impl_->history.position,
+        replacement->CopyFrom(slot_history, width, slot_history.position,
                               impl_->stream);
         RequireHip(hipStreamSynchronize(impl_->stream),
                    "capture decoder reference state");
         saved = std::move(replacement);
       } else {
-        impl_->history.CopyFrom(
-            *saved, width, kChunkFrames + kLeftContextFrames, impl_->stream);
+        slot_history.CopyFrom(*saved, width, kChunkFrames + kLeftContextFrames,
+                              impl_->stream);
       }
     }
-    if (!DecodeIncremental(codes, frames, prefix_frames, output, error))
+    if (!DecodeIncrementalSlot(slot, codes, frames, prefix_frames, output,
+                               error))
       return false;
     const std::size_t drop =
         (reference_frames - prefix_frames) * kSamplesPerCode;
@@ -1309,12 +1364,33 @@ bool SpeechDecoderHipRuntime::DecodeAfterReference(
     return true;
   } catch (const std::exception& exception) {
     (void)hipStreamSynchronize(impl_->stream);
-    impl_->history.codes.clear();
-    impl_->history.ResetBlock();
+    slot_history.codes.clear();
+    slot_history.ResetBlock();
     *output = {};
     SetError(error, exception.what());
     return false;
   }
+}
+
+void SpeechDecoderHipRuntime::ReleaseSlot(std::size_t slot) {
+  if (slot == 0) {
+    impl_->history.codes.clear();
+    impl_->history.ResetBlock();
+    return;
+  }
+  const std::size_t index = slot - 1;
+  if (index < impl_->extra_histories.size() && impl_->extra_histories[index]) {
+    impl_->extra_histories[index]->codes.clear();
+    impl_->extra_histories[index]->ResetBlock();
+  }
+}
+
+void SpeechDecoderHipRuntime::ReleaseExtraSlots() {
+  if (impl_->extra_histories.empty()) {
+    return;
+  }
+  (void)hipStreamSynchronize(impl_->stream);
+  impl_->extra_histories.clear();
 }
 
 }  // namespace gufo::models::qwen3_tts::hip
@@ -1363,6 +1439,26 @@ bool SpeechDecoderHipRuntime::DecodeAfterReference(
     *error = "Qwen3-TTS speech decoder requires a HIP-enabled build";
   return false;
 }
+
+bool SpeechDecoderHipRuntime::DecodeIncrementalSlot(
+    std::size_t, std::span<const std::uint32_t>, std::size_t, std::size_t,
+    SpeechDecoderOutput*, std::string* error) {
+  if (error != nullptr)
+    *error = "Qwen3-TTS speech decoder requires a HIP-enabled build";
+  return false;
+}
+
+bool SpeechDecoderHipRuntime::DecodeAfterReferenceSlot(
+    std::size_t, std::span<const std::uint32_t>, std::size_t, std::size_t,
+    SpeechDecoderOutput*, std::string* error) {
+  if (error != nullptr)
+    *error = "Qwen3-TTS speech decoder requires a HIP-enabled build";
+  return false;
+}
+
+void SpeechDecoderHipRuntime::ReleaseSlot(std::size_t) {}
+
+void SpeechDecoderHipRuntime::ReleaseExtraSlots() {}
 
 }  // namespace gufo::models::qwen3_tts::hip
 

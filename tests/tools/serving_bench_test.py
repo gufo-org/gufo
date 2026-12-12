@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 
 import json
+from contextlib import redirect_stdout
 import io
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -24,6 +26,55 @@ from gufo.model_bench.servers import HipMemory, Server
 def check(condition, message):
     if not condition:
         raise AssertionError(message)
+
+# A subprocess keeps the suite bounded if executor shutdown ever deadlocks.
+subprocess.run(
+    [sys.executable, "-c", """
+import sys
+import threading
+from unittest.mock import patch
+
+sys.path.insert(0, sys.argv[1])
+from gufo import serving_bench
+
+def check_partial_launch(run, **kwargs):
+    original_start = threading.Thread.start
+    started = False
+    passed_gate = threading.Event()
+    error = RuntimeError("worker creation failed")
+
+    def wait_for_start(*, start_gate, **kwargs):
+        start_gate.wait()
+        passed_gate.set()
+
+    def start(thread):
+        nonlocal started
+        if started:
+            raise error
+        original_start(thread)
+        started = True
+
+    with patch.object(threading.Thread, "start", start), \\
+         patch.object(serving_bench, "run_request", wait_for_start):
+        try:
+            run(base_url="http://localhost", model="test", max_tokens=1,
+                temperature=0, timeout_seconds=1, concurrency=2,
+                repetition=0, **kwargs)
+        except RuntimeError as caught:
+            assert caught is error
+        else:
+            raise AssertionError("the original launch failure must propagate")
+        assert not passed_gate.is_set()
+
+check_partial_launch(serving_bench._run_round, prompt="test", run_nonce="test")
+check_partial_launch(
+    serving_bench._run_corpus_round, group_index=0,
+    cases=[serving_bench.PromptCase("id", "test", "test")] * 2,
+)
+""", str(ROOT / "tools")],
+    check=True,
+    timeout=10,
+)
 
 
 with tempfile.TemporaryDirectory() as temporary:
@@ -98,7 +149,8 @@ LLAMA_TIMINGS = {
 class FakeResponse:
     status = 200
 
-    def __init__(self, usage=None, timings=None, content=("one", " two")):
+    def __init__(self, usage=None, timings=None, content=("one", " two"),
+                 finish_reason=None):
         usage = GUFO_USAGE if usage is None else usage
         chunks = [
             {
@@ -123,6 +175,9 @@ class FakeResponse:
                     ]
                 }
             )
+        if finish_reason is not None:
+            chunks.append({"choices": [{"index": 0, "delta": {},
+                                        "finish_reason": finish_reason}]})
         final = {"choices": [], "usage": usage}
         if timings is not None:
             final["timings"] = timings
@@ -393,6 +448,12 @@ def request_with(fake, **overrides):
         serving_bench.urllib.request.urlopen = original_urlopen
 
 
+for reported, expected in ((None, True), (False, False), (True, True)):
+    usage = {**GUFO_USAGE, "gufo": {**GUFO_USAGE["gufo"], "cache_hit": reported}}
+    observation = request_with(lambda *_args, **_kwargs: FakeResponse(usage=usage))
+    check(observation.cache_hit is expected, "cache_hit falls back to cached tokens only for null")
+
+
 def neutral_benchmark(request, timeout):
     body = json.loads(request.data)
     check(body["temperature"] == 0 and body["top_p"] == 1
@@ -405,6 +466,22 @@ def neutral_benchmark(request, timeout):
 
 request_with(neutral_benchmark)
 
+# The terminal choice precedes the usage-only chunk. Retain the actual
+# reason rather than inferring EOS from [DONE] or a token count below the limit.
+for profile, usage in (("gufo", GUFO_USAGE), ("openai", OPENAI_USAGE)):
+    for reason in ("stop", "length", "tool_calls"):
+        observed = request_with(
+            lambda request, timeout: FakeResponse(
+                usage=usage, finish_reason=reason),
+            endpoint_profile=profile,
+        )
+        check(observed.finish_reason == reason,
+              "terminal finish reason survives the empty-choices usage chunk")
+        check(observed.public()["finish_reason"] == reason,
+              "public per-request samples retain the finish reason")
+check(request_with(fake_urlopen).finish_reason is None,
+      "a stream without a finish reason remains unknown")
+
 
 def overridden_benchmark(request, timeout):
     body = json.loads(request.data)
@@ -416,6 +493,53 @@ def overridden_benchmark(request, timeout):
 
 request_with(overridden_benchmark,
              extra_body={"temperature": .7, "presence_penalty": .5, "top_k": 7})
+
+
+# Raw text completions: /v1/completions with the prompt as is, streamed text
+# chunks, and Gufo usage without the chat endpoint's `gufo` block.
+class FakeTextResponse(FakeResponse):
+    def __init__(self, usage, finish_reason=None):
+        super().__init__(usage=usage, content=())
+        chunks = [{"choices": [{"index": 0, "text": part, "finish_reason": None}]}
+                  for part in ("one", " two")]
+        if finish_reason is not None:
+            chunks.append({"choices": [{"index": 0, "text": "",
+                                        "finish_reason": finish_reason}]})
+        chunks.append({"choices": [], "usage": usage})
+        self.lines = []
+        for chunk in chunks:
+            self.lines.extend([f"data: {json.dumps(chunk)}\n".encode(), b"\n"])
+        self.lines.extend([b"data: [DONE]\n", b"\n"])
+
+
+def fake_urlopen_raw(request, timeout):
+    del timeout
+    body = json.loads(request.data)
+    check(request.full_url.endswith("/v1/completions"),
+          "raw requests use the text completion endpoint")
+    check(body["prompt"] == "p" and "messages" not in body,
+          "raw requests send the prompt without chat messages")
+    return FakeTextResponse({**OPENAI_USAGE, "prompt_tokens_details": {"cached_tokens": 2}})
+
+
+raw = request_with(fake_urlopen_raw, raw=True)
+for reason in ("stop", "length"):
+    observed = request_with(
+        lambda request, timeout: FakeTextResponse(
+            OPENAI_USAGE, finish_reason=reason),
+        raw=True,
+    )
+    check(observed.finish_reason == reason,
+          "raw text completions retain the terminal finish reason")
+check(raw.completion_tokens == 2 and raw.cached_prompt_tokens == 2
+      and raw.prefill_tokens == 10,
+      "raw usage without a gufo block takes prefill from the token counts")
+try:
+    request_with(fake_urlopen, raw=True, messages=[{"role": "user", "content": "p"}])
+except ValueError:
+    pass
+else:
+    raise AssertionError("raw requests reject chat messages")
 
 
 
@@ -447,12 +571,34 @@ check(
 )
 check(llama.server_inter_token_ms == 10.0, "llama ITL derived from timings")
 
+partial = dict(LLAMA_TIMINGS)
+del partial["prompt_n"]
+cached = request_with(
+    lambda request, timeout: FakeResponse(usage=OPENAI_USAGE, timings=partial),
+    endpoint_profile="openai",
+)
+check(
+    cached.cached_prompt_tokens == 2 and cached.prefill_tokens == 10,
+    "partial timings account for the cache before filling in prefill tokens",
+)
+
 try:
     request_with(fake_urlopen_llama, endpoint_profile="gufo")
 except RuntimeError as exception:
     check("incompatible schema" in str(exception), "gufo profile is strict")
 else:
     raise AssertionError("gufo profile must reject a missing gufo block")
+
+mismatch = request_with(
+    lambda request, timeout: FakeResponse(
+        usage=OPENAI_USAGE, timings={**LLAMA_TIMINGS, "predicted_n": 4}
+    ),
+    endpoint_profile="openai",
+)
+check(
+    mismatch.server_inter_token_ms is None and mismatch.decode_ms == 10,
+    "mismatched token counts leave the derived interval unavailable",
+)
 
 # Aggregate throughput: total completion tokens over the slowest request.
 fast = serving_bench.RequestObservation(
@@ -606,6 +752,12 @@ prepared_args = dict(
     cache_prompt=True, prefill_first=True, pin_slots=True,
 )
 with patch.object(serving_bench.urllib.request, "urlopen", prepared_response):
+    try:
+        serving_bench.run_corpus_benchmark(**{**prepared_args, "corpus_layout": "distinct"})
+    except ValueError as exc:
+        check("distinct" in str(exc), "explain why this selection cannot fill a distinct wave")
+    else:
+        raise AssertionError("one case cannot fill a two-request distinct wave")
     prepared_report = serving_bench.run_corpus_benchmark(**prepared_args)
 check(len(prepared_report["results"]["c2"]["samples"]) == 2,
       "preparation is excluded from timed samples")
@@ -732,6 +884,15 @@ check(
     "external reference identity is recorded without hashes",
 )
 
+# Empty completions have no draft-per-output rate, even within a report that
+# also contains measured categories.
+summary = diverging_report["results"]["c1"]["categories"]["code"]
+with patch.dict(summary, {"draftedPerOutputToken": None}):
+    printed = io.StringIO()
+    with redirect_stdout(printed):
+        serving_bench.print_human(diverging_report)
+    check("draft/output=-" in printed.getvalue(), "missing category rate renders as '-'")
+
 # Suite category filters.
 with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as handle:
     json.dump(
@@ -757,6 +918,17 @@ try:
         [case.identifier for case in rest] == ["a", "c"],
         "--exclude-category filter",
     )
+    limited = serving_bench.load_prompt_suite(
+        suite_path, limit=1, excluded_categories={"code"}
+    )
+    check([case.identifier for case in limited] == ["b"], "limit after selection")
+    for limit in (0, -1):
+        try:
+            serving_bench.load_prompt_suite(suite_path, limit=limit)
+        except ValueError as exception:
+            check("limit must be positive" in str(exception), "invalid limit")
+        else:
+            raise AssertionError(f"suite accepted limit={limit}")
     try:
         serving_bench.load_prompt_suite(suite_path, categories={"missing"})
     except ValueError as exception:
@@ -1021,6 +1193,29 @@ with tempfile.TemporaryDirectory() as directory:
     for table_id in ("single-ar", "multi-ar", "loading", "memory"):
         layout_for(config, config.table(table_id))
 
+# raw-copy: the prefix is stored by a raw one-token completion, then the
+# measured raw request continues it with the passage and the copy cue.
+with tempfile.TemporaryDirectory() as directory:
+    config = load_config(ROOT, "qwen3.8-flash-next")
+    config.artifacts_override = Path(directory)
+    session = Session(
+        config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
+        source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+        log_dir=Path(directory), document="", todo_only=False, fresh=True,
+    )
+    session.request = MagicMock(return_value=MagicMock(
+        prefill_tokens=2048, cached_prompt_tokens=4096, completion_tokens=128))
+    session.chat_text = MagicMock()
+    _measure_depth(session, "http://unused", MagicMock(overhead=12, ratio=1.3), depth=4096,
+                   prompt_tokens=2048, output_tokens=128, fraction=0.005,
+                   seed=1, repetition=0, task="raw-copy")
+    warm, measured = session.request.call_args_list
+    check(warm.kwargs["raw"] and warm.args[2] == 1 and measured.kwargs["raw"]
+          and measured.args[1].startswith(warm.args[1])
+          and measured.args[1].endswith("repeated word for word:\n\n")
+          and "messages" not in measured.kwargs and not session.chat_text.called,
+          "raw-copy stores the prefix raw and continues it with the copy cue")
+
 # Single-user d0 and concurrency C1 must send the same pp2048 prompt.
 with tempfile.TemporaryDirectory() as directory:
     config = load_config(ROOT, "qwen3.8-flash-next")
@@ -1086,79 +1281,23 @@ with tempfile.TemporaryDirectory() as directory:
             ar_reference.unlink()
             table.spec["modes"] = ["ar"]
 
-# Optional reference builds use their native flags and reject unsupported metrics
-# before spending time loading the model.
-with tempfile.TemporaryDirectory() as directory:
-    config = load_config(ROOT, "deepseek-v4-flash")
-    config.files = {role: {"default": Path(directory) / role} for role in ("gguf", "dspark")}
-    session = Session(
-        config, "reference", gufo_binary=Path("gufo"), reference_binary="ds4-server",
-        source={"revision": "a" * 40, "dirty": False}, fingerprint={},
-        log_dir=Path(directory), document="", todo_only=False,
-    )
-    command = session.reference_command(config.table("multi-ar"), mode="ar",
-                                        context=4 * 4096, parallel=4, port=8081)
-    check(command[command.index("--ctx") + 1] == "4096"
-          and command[command.index("--batched-session") + 1] == "4",
-          "ds4 context is per session, not the total llama.cpp allocation")
-    command = session.reference_command(config.table("single-dspark"), mode="dspark",
-                                        context=4096, parallel=1, port=8081)
-    check("--dspark" in command and "--mtp-model" in command and "--batched-session" not in command
-          and "--alias" not in command and "-np" not in command,
-          "C1 DSpark omits the upstream flag that silently disables speculation")
-    try:
-        session.reference_command(config.table("multi-dspark"), mode="dspark",
-                                  context=8192, parallel=2, port=8081)
-    except RuntimeError as failure:
-        check("disables DSpark" in str(failure), "unsupported speculation must not become an AR baseline")
-    else:
-        raise AssertionError("the pinned reference cannot batch DSpark")
-    session.active_log = Path(directory) / "server.log"
-    session.active_log.write_text("")
-    with patch("gufo.model_bench.llm.run_request") as request, \
-            patch("ds4.server_metrics.request_metrics"):
-        session.request("http://unused", "prompt", 1)
-        check(request.call_args.kwargs["extra_body"]["thinking"] == {"type": "disabled"},
-              "reference HTTP requests disable DeepSeek's default thinking")
-    session.server = MagicMock()
-    config.data["reference"]["stage_timings"] = False
-    try:
-        run_table(session, config.table("single-ar"))
-    except RuntimeError as failure:
-        check("stage timings" in str(failure), "missing reference metrics fail explicitly")
-    else:
-        raise AssertionError("missing reference stage timing must not become a benchmark")
-    check(not session.server.called, "unsupported timing fails before model loading")
-
-    config.artifacts_override = Path(directory)
-    config.files = {"gguf": {"default": Path(__file__)}}
-    table = config.table("multi-ar")
-    table.spec["concurrency"] = [2]
-    session.target = "gufo"
-    session.server = MagicMock(return_value=MagicMock())
-    session.reference_version = lambda mode: None
-    phases = []
-    session.request = lambda *args, **kwargs: phases.append("C1 checkpoint")
-    report = {"artifactType": "servingBenchmark", "workload": {}, "results": {
-        "c2": {"samples": [{"prompt_tokens": 2048, "completion_tokens": 128}] * 2}}}
-
-    def prepared_cohort(**kwargs):
-        phases.append("prepared cohort")
-        check(kwargs["prefill_first"] and kwargs["preparation_tokens"] == 1,
-              "Gufo DS4 still prepares every session before timing decoding")
-        return report
-
-    with patch("gufo.model_bench.llm.Tokenizer", return_value=MagicMock(overhead=4, ratio=1.143)), \
-            patch("gufo.model_bench.llm.run_corpus_benchmark", side_effect=prepared_cohort), \
-            patch("gufo.model_bench.llm.wait_process_exit"), \
-            patch("gufo.model_bench.llm.save_artifact"), \
-            patch("sys.stdout", new=io.StringIO()):
-        run_multi(session, table)
-    check(phases == ["C1 checkpoint", "prepared cohort"],
-          "DS4 builds the scalar prompt checkpoint before concurrent preparation")
-    check(report["results"]["c2"]["promptPreparation"] ==
-          "C1 checkpoint followed by concurrent preparation",
-          "the artifact records the prefill arithmetic control")
+# A reference without qualified stage timings fails before loading the model.
+config = load_config(ROOT, "qwen3.8-flash-next")
+config.files = {"gguf": {"default": Path("target.gguf")}}
+session = Session(
+    config, "reference", gufo_binary=Path("gufo"), reference_binary="llama-server",
+    source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+    log_dir=Path("/tmp"), document="", todo_only=False,
+)
+session.server = MagicMock()
+config.data["reference"]["stage_timings"] = False
+try:
+    run_table(session, config.table("single-ar"))
+except RuntimeError as failure:
+    check("stage timings" in str(failure), "missing reference metrics fail explicitly")
+else:
+    raise AssertionError("missing reference stage timing must not become a benchmark")
+check(not session.server.called, "unsupported timing fails before model loading")
 
 # An AR-only benchmark must not require the optional MTP build on PATH.
 config = load_config(ROOT, "qwen3.8-flash-next")
@@ -1173,26 +1312,13 @@ with patch("gufo.model_bench.llm.shutil.which", return_value="/bin/llama-server"
     session.server(config.table("single-ar"), mode="ar", context=4096, sessions=1, tag="test")
     which.assert_called_once_with("llama-server")
 
-# Existing server log timers must match HTTP counts; never infer stage time from wall time.
-from ds4.server_metrics import request_metrics, cohort_metrics
-log = (
-    "0924 01:00:00 ds4-server: chat ctx=2..12:10 prompt done 0.020s\n"
-    "0924 01:00:00 ds4-server: chat ctx=12..14:2 gen=2 decoding chunk=200.00 t/s avg=200.00 t/s 0.010s\n"
-)
-parsed = request_metrics(log, sample)
-check(parsed.prefill_ms == 20 and parsed.decode_ms == 10, "native stage timers are milliseconds")
-check(parsed.prefill_tokens_per_second == 500 and parsed.decode_tokens_per_second == 200,
-      "native pp/tg use HTTP counts and independent timers")
-for invalid in (log + log, log.replace("2..12:10", "0..12:12"), log.replace("0.010s", "0.000s")):
-    try:
-        request_metrics(invalid, sample)
-    except RuntimeError:
-        pass
-    else:
-        raise AssertionError("ambiguous, mismatched or invalid native timers must fail")
-cohort = {"samples": [sample.public(), sample.public()], "rounds": [{"sampleCount": 2}]}
-cohort_metrics(log + log.replace("0.010s", "0.020s"), cohort, 2)
-check(_serving_rate({"results": {"c2": cohort}}, 2) == 300,
-      "concurrency sums logged per-request rates without inventing client/log ID mapping")
+import hashlib
+plain = serving_bench._completion_sha256([], ["Hel", "lo"])
+check(plain == hashlib.sha256(b"Hello").hexdigest(),
+      "a completion without reasoning keeps its plain content hash")
+thought = serving_bench._completion_sha256(["think"], [])
+check(thought != hashlib.sha256(b"").hexdigest()
+      and thought != serving_bench._completion_sha256(["other"], []),
+      "streamed reasoning is part of the hash, so thought-only completions differ")
 
 print("Serving benchmark harness tests passed.")

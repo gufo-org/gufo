@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run bounded embedding/ASR/TTS/image/music HTTP checks against an owned production server.
+"""Run bounded embedding/ASR/TTS/image/rerank/music HTTP checks against an owned production server.
 
 No downloads. Each invocation creates a fresh evidence directory and retains
 request bodies, model identity, configuration, timings and server logs.
@@ -29,7 +29,7 @@ NPU_REFERENCE_COSINE = 0.998
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('service', choices=('embedding', 'asr', 'tts', 'image', 'music'))
+    parser.add_argument('service', choices=('embedding', 'asr', 'tts', 'image', 'rerank', 'music'))
     parser.add_argument('--embedding-suite', choices=('smoke', 'full'), default='smoke')
     parser.add_argument('--image-suite', choices=('smoke', 'full'), default='full')
     parser.add_argument('--binary', type=Path, required=True)
@@ -79,7 +79,9 @@ def main():
         reserve.bind(('127.0.0.1', 0))
         port = reserve.getsockname()[1]
     public_model = 'functional-' + args.service
-    command = [str(args.binary), 'serve', args.service, '--model', str(args.model),
+    # The music suite drives the experimental audio_generation server.
+    subcommand = 'audio-generation' if args.service == 'music' else args.service
+    command = [str(args.binary), 'serve', subcommand, '--model', str(args.model),
                '--host', '127.0.0.1', '--port', str(port), '--served-model-name', public_model]
     if args.npu:
         command += ['--npu']
@@ -116,7 +118,7 @@ def main():
               'timing_qualification': 'observations only; no matched baseline comparison',
               'service_harness_sha256': {name: sha256(HERE / name) for name in
                   ('model_services.py', 'service_http.py', 'asr_service.py', 'tts_service.py',
-                   'image_service.py', 'music_service.py',
+                   'image_service.py', 'rerank_service.py', 'music_service.py',
                    'embeddings.py', 'embedding_images.py', 'embedding_audio.py', 'embedding_video.py')}}
     evidence = Evidence(output, report)
     evidence.save()
@@ -160,6 +162,9 @@ def main():
                         assert f'event=generated mode={mode} ' in log, mode
                     assert all(' references=1 ' in line for line in log.splitlines()
                                if 'event=generated mode=edit ' in line), 'edits use one reference'
+            elif args.service == 'rerank':
+                import rerank_service
+                rerank_service.run(evidence, url, public_model)
             elif args.service == 'music':
                 import music_service
                 music_service.run(evidence, url, public_model, output / 'server.log')

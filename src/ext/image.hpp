@@ -12,7 +12,7 @@
 #include <vector>
 
 #include "gufo/ext/options.hpp"
-#include "src/core/image.hpp"
+#include "src/formats/image/image.hpp"
 
 namespace gufo::ext {
 

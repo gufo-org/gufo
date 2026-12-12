@@ -1,0 +1,9 @@
+{
+  "schema": 1,
+  "name": "qwen4exp_mmq",
+  "target": "gufo_qwen_qwen4exp_mmq",
+  "kind": "static",
+  "purpose": "Vendored llama.cpp quantized GEMM/GEMV tier (Q8_0 dense, Q4_K/Q5_K/Q5_1/Q8_0 routed experts, Q6_K dense head) shared by the qwen4exp models, Qwen3.8-Flash-Next and Qwen4-35B-A3B.",
+  "depends": [],
+  "vendored": true
+}

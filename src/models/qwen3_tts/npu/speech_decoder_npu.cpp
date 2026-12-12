@@ -12,6 +12,7 @@
 #include <cstring>
 #include <limits>
 #include <stdexcept>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -20,6 +21,7 @@
 #include "src/models/qwen3_tts/loader.hpp"
 #include "src/models/qwen3_tts/npu/cpu_conv.hpp"
 #include "src/models/qwen3_tts/npu/npu_conv.hpp"
+#include "src/models/qwen3_tts/npu/pooled.hpp"
 #include "src/models/qwen3_tts/tensor.hpp"
 
 namespace gufo::models::qwen3_tts::npu {
@@ -351,33 +353,36 @@ struct SpeechDecoderNpuRuntime::Impl {
   }
 
   // A convolution with the streaming history of hip::SpeechDecoderHipRuntime.
-  std::vector<float> Conv(const CpuConv& c, const std::vector<float>& x,
-                          std::size_t length) {
+  PooledVector<float> Conv(const CpuConv& c, const PooledVector<float>& x,
+                           std::size_t length) {
     const std::size_t keep = c.Keep();
-    std::vector<float> y(length * c.stride * c.out);
+    PooledVector<float> y(length * c.stride * c.out);
     if (active == nullptr || keep == 0) {
       RunConv(c, x.data(), length, y.data());
       return y;
     }
     ConvHistory& h = active->convolutions[&c];
     const std::size_t previous = h.rows, rows = previous + length;
-    std::vector<float> joined(rows * c.in);
+    PooledVector<float> joined(rows * c.in);
     std::copy_n(h.input.data(), previous * c.in, joined.data());
     std::copy_n(x.data(), length * c.in, joined.data() + previous * c.in);
     h.rows = std::min(keep, rows);
     h.input.assign(joined.end() - std::ptrdiff_t(h.rows * c.in), joined.end());
-    std::vector<float> all(rows * c.stride * c.out);
+    PooledVector<float> all(rows * c.stride * c.out);
     RunConv(c, joined.data(), rows, all.data());
     std::copy_n(all.data() + previous * c.stride * c.out, y.size(), y.data());
     return y;
   }
 
-  std::vector<float> DecodeChunk(std::span<const std::uint32_t> codes,
-                                 std::size_t frames) {
+  PooledVector<float> DecodeChunk(std::span<const std::uint32_t> codes,
+                                  std::size_t frames) {
     const auto& config = model.config.speech_tokenizer;
     const auto t0 = Clock::now();
+    // Eight threads are as fast as all of them and take half the CPU time.
+    const host::SharePool pool(
+        0, std::max(1u, std::thread::hardware_concurrency() / 8));
     // Quantizer: semantic + acoustic sums, projected and added.
-    std::vector<float> semantic(frames * kCodebookDimension),
+    PooledVector<float> semantic(frames * kCodebookDimension),
         acoustic(frames * kCodebookDimension, 0.0f);
     for (std::size_t f = 0; f < frames; ++f) {
       const std::uint32_t* fc = codes.data() + f * kCodeGroups;
@@ -391,17 +396,17 @@ struct SpeechDecoderNpuRuntime::Impl {
           acoustic[f * kCodebookDimension + i] += row[i];
       }
     }
-    std::vector<float> hidden(frames * 512), projected(frames * 512);
+    PooledVector<float> hidden(frames * 512), projected(frames * 512);
     Gemm(semantic_projection, semantic.data(), frames, hidden.data());
     Gemm(acoustic_projection, acoustic.data(), frames, projected.data());
     for (std::size_t i = 0; i < hidden.size(); ++i)
       hidden[i] += projected[i];
-    std::vector<float> pre = Conv(pre_conv, hidden, frames);
+    PooledVector<float> pre = Conv(pre_conv, hidden, frames);
     // Transformer.
     const std::size_t heads = config.num_attention_heads,
                       head_dim = config.head_dim, width = heads * head_dim;
     const float eps = config.rms_norm_eps;
-    std::vector<float> x(frames * 512), norm(frames * 512),
+    PooledVector<float> x(frames * 512), norm(frames * 512),
         qkv(frames * 3 * width), attn(frames * width), proj(frames * 512),
         gate_up(frames * 2 * config.intermediate_size),
         act(frames * config.intermediate_size);
@@ -425,7 +430,7 @@ struct SpeechDecoderNpuRuntime::Impl {
       host::RopeNeox(qkv.data(), frames, 3 * width, 2 * heads, head_dim,
                      head_dim, positions.data(), config.rope_theta);
       // Keys and values of this chunk, after any cached ones.
-      std::vector<float> local_k, local_v;
+      PooledVector<float> local_k, local_v;
       const float* keys;
       const float* values;
       std::size_t key_stride;
@@ -462,7 +467,10 @@ struct SpeechDecoderNpuRuntime::Impl {
                        .kv_heads = heads,
                        .dim = head_dim,
                        .dim_v = head_dim,
-                       .scale = 1.0F / std::sqrt(float(head_dim))},
+                       .scale = 1.0F / std::sqrt(float(head_dim)),
+                       // Streamed and buffered audio cut the frames into
+                       // different chunks and must match.
+                       .row_invariant = true},
                       [&](std::size_t r, std::size_t* b, std::size_t* e) {
                         // Key indices are absolute positions in the cache (or
                         // the chunk when no history is kept).
@@ -489,15 +497,15 @@ struct SpeechDecoderNpuRuntime::Impl {
     }
     host::RmsNormRows(x.data(), norm.data(), frames, 512,
                       transformer_norm.data(), eps);
-    std::vector<float> h(frames * 1024);
+    PooledVector<float> h(frames * 1024);
     Gemm(transformer_output, norm.data(), frames, h.data());
     const auto t_transformer = Clock::now();
     // Upsampling stages with ConvNeXt blocks.
     std::size_t length = frames;
     for (const UpsampleStage& s : upsample_stages) {
-      std::vector<float> up = Conv(s.upsample, h, length);
+      PooledVector<float> up = Conv(s.upsample, h, length);
       length *= s.upsample.stride;
-      std::vector<float> dw(length * 1024), normed(length * 1024),
+      PooledVector<float> dw(length * 1024), normed(length * 1024),
           wide(length * 4096), back(length * 1024);
       // The depthwise convolution keeps 6 rows of history.
       {
@@ -509,7 +517,7 @@ struct SpeechDecoderNpuRuntime::Impl {
         } else {
           ConvHistory& hist = active->convolutions[&s.convnext];
           const std::size_t previous = hist.rows, rows = previous + length;
-          std::vector<float> joined(rows * 1024), all(rows * 1024);
+          PooledVector<float> joined(rows * 1024), all(rows * 1024);
           std::copy_n(hist.input.data(), previous * 1024, joined.data());
           std::copy_n(up.data(), length * 1024,
                       joined.data() + previous * 1024);
@@ -534,19 +542,19 @@ struct SpeechDecoderNpuRuntime::Impl {
           up[r * 1024 + i] += back[r * 1024 + i] * s.convnext.gamma[i];
       h = std::move(up);
     }
-    std::vector<float> hidden_d = Conv(decoder_input, h, length);
+    PooledVector<float> hidden_d = Conv(decoder_input, h, length);
     std::size_t channels = 1536;
     for (const DecoderBlock& block : blocks) {
-      std::vector<float> activated(length * channels);
+      PooledVector<float> activated(length * channels);
       SnakeBeta(block.activation, hidden_d.data(), activated.data(), length,
                 channels);
-      std::vector<float> up = Conv(block.upsample, activated, length);
+      PooledVector<float> up = Conv(block.upsample, activated, length);
       length *= block.upsample.stride;
       channels /= 2;
-      std::vector<float> branch(length * channels);
+      PooledVector<float> branch(length * channels);
       for (const ResidualUnit& r : block.residuals) {
         SnakeBeta(r.activation1, up.data(), branch.data(), length, channels);
-        std::vector<float> work = Conv(r.conv1, branch, length);
+        PooledVector<float> work = Conv(r.conv1, branch, length);
         SnakeBeta(r.activation2, work.data(), branch.data(), length, channels);
         work = Conv(r.conv2, branch, length);
         for (std::size_t i = 0; i < up.size(); ++i)
@@ -554,9 +562,9 @@ struct SpeechDecoderNpuRuntime::Impl {
       }
       hidden_d = std::move(up);
     }
-    std::vector<float> activated(length * 96);
+    PooledVector<float> activated(length * 96);
     SnakeBeta(output_activation, hidden_d.data(), activated.data(), length, 96);
-    std::vector<float> samples = Conv(output_conv, activated, length);
+    PooledVector<float> samples = Conv(output_conv, activated, length);
     for (float& s : samples)
       s = std::clamp(s, -1.0F, 1.0F);
     if (active != nullptr)
@@ -697,8 +705,7 @@ bool SpeechDecoderNpuRuntime::Decode(std::span<const std::uint32_t> codes,
       const std::size_t chunk_frames = end - chunk_start;
       const auto chunk_codes =
           codes.subspan(chunk_start * kCodeGroups, chunk_frames * kCodeGroups);
-      std::vector<float> decoded =
-          impl_->DecodeChunk(chunk_codes, chunk_frames);
+      const auto decoded = impl_->DecodeChunk(chunk_codes, chunk_frames);
       const std::size_t drop = context * kSamplesPerCode;
       const std::size_t keep = (end - start) * kSamplesPerCode;
       if (drop > decoded.size() || keep > decoded.size() - drop)

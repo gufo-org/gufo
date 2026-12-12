@@ -1,6 +1,6 @@
 # Performance engineering
 
-The measurement and promotion rules for performance work on Strix Halo, and the
+The measurement and promotion rules for performance work on RDNA 3.5, and the
 commands that support it. Current model numbers belong in
 `docs/internal/models/<model>/BENCHMARKS.md` under the
 [benchmark methodology](benchmarks.md); experiment history stays in issues and
@@ -9,10 +9,14 @@ applies these rules step by step.
 
 ## Target
 
-The only production target is Linux x86-64 on AMD Strix Halo:
+The production targets are Linux x86-64 on AMD RDNA 3.5 integrated GPUs:
 
-- `gfx1151` GPU using Wave32 HIP kernels.
-- Unified LPDDR5X shared by CPU and GPU.
+- `gfx1151` (Strix Halo, Radeon 8060S/8050S, 40 CU, LPDDR5X 256-bit) or
+  `gfx1150` (Strix Point, Radeon 890M, 16 CU, DDR5 128-bit), using Wave32 HIP
+  kernels. Both share the instruction set; they differ in CU count and memory
+  bandwidth, which is what separates their measured numbers.
+- Unified memory shared by CPU and GPU (LPDDR5X on Strix Halo, DDR5 on
+  Strix Point).
 - Nix-provided compilers, libraries, profilers, and test tools.
 
 Runtime probes, not assumed peak specifications, determine the available CUs,
@@ -86,7 +90,8 @@ cost in the result.
 
 ### HIP
 
-- Compile production kernels for `gfx1151` and treat Wave32 as explicit.
+- Compile production kernels for the RDNA 3.5 target (`gfx1151` or `gfx1150`)
+  and treat Wave32 as explicit.
 - Prove alignment before vector loads and provide bounded tail paths.
 - Track VGPR, LDS, occupancy, and scratch for retained kernels.
   `kernel_resources_test` fails if a kernel uses more scratch than
@@ -95,7 +100,8 @@ cost in the result.
 - Read only live KV spans and reuse GQA/MQA K/V across query heads.
 - Retain hipBLASLt or rocBLAS as the baseline for supported matrix shapes.
 - Do not inherit launch geometry from CUDA or another RDNA target without a
-  new measurement on `gfx1151`.
+  new measurement on the target part. Launch geometry tuned for 40 CU does not
+  transfer to 16 CU; measure on the part you ship.
 
 ### Quantization
 
@@ -231,6 +237,28 @@ written to the artifact. `gufo bench` remains the direct model-path
 microbenchmark; use this serving harness for TTFT, ITL, queueing, and
 concurrency decisions.
 
+### Interface benchmark
+
+Use the interface harness against the same server to separate transport and
+HTTP framing from model speed. It reports connect, first byte, client TTFT,
+token-arrival gaps and events per read, and compares fresh with reused
+connections on a small overhead request:
+
+```sh
+tools/serving/gufo-interface-bench.py \
+  --base-url http://127.0.0.1:8080 \
+  --model "$MODEL" \
+  --requests 20 \
+  --concurrency 1,2,4 \
+  --max-tokens 128 \
+  --output artifacts/serving/interface.json
+```
+
+Add `--no-cache-prompt` when prompt-cache hits would hide prefill in TTFT.
+
+Compare it with the server's `usage.gufo.ttft_ms` before attributing a stall to
+generation.
+
 ### Kernel resource check
 
 The check reads the code objects in a binary. It does not use a GPU. Run it
@@ -251,6 +279,16 @@ python3 tools/ci/check-kernel-resources.py new/bin/gufo --compare old/bin/gufo
 
 Change the baseline only after you decide that a new allowance is correct.
 Use `--write-baseline` and record the reason with `--note`.
+
+The allowances are measured per target, so the committed baseline is only
+meaningful for the toolchain and architecture that produced it: the Nix
+release build for `gfx1151`. A local build against a different ROCm, or a
+build for `gfx1150`, reports higher scratch for many kernels and fails the
+check. That is a property of the comparison, not a regression: register
+allocation differs between compiler versions, and `gfx1150` has 1024 VGPRs per
+SIMD against 1536 on `gfx1151`. Compare such a build with `--compare`
+against a binary built the same way, or write a separate baseline for that
+target.
 
 ### HIP allocation diagnostic
 
@@ -336,6 +374,7 @@ nix develop -c tools/bench/build.sh tools/qwen27b/prefill_gemm_bench.hip
 
 /tmp/bf16_gemm_bench -b 2048     # hipBLAS / hipBLASLt bar to beat
 /tmp/asr_decode_gemv_bench       # batch-one decode GEMV vs the DRAM ceiling
+/tmp/low_rank_bench              # LoRA update per launch on the text adapter sites
 ```
 
 The Qwen prefill probe calls the production kernels and requires exact bytes,
@@ -343,7 +382,7 @@ including quantization scales and sums. Other probes report their numerical
 error beside timings. Retained changes are validated with Nix release model
 measurements and the affected operator checks.
 
-**Size the working set like the model does.** Strix Halo has a 32 MB MALL, and a
+**Size the working set like the model does.** RDNA 3.5 parts have a 32 MB MALL, and a
 single decoder projection is 4-25 MB. Timing one shape in a repeat loop leaves it
 cache resident and reports 400-860 GB/s for a kernel that sustains 124 GB/s in
 the model. A decode-bandwidth harness must therefore allocate the whole per-token
@@ -386,9 +425,13 @@ ten times slower than the timed one, so attribute kernels within the timed pass.
 `run` and `show` print a pipeline-stage rollup (kernel names grouped by model
 stage), a per-kernel table with launch geometry, GPU-busy-versus-wall-span with
 the idle percentage, and the largest idle gaps attributed to the dispatch on
-either side. A large idle share means launch- or host-bound; a small one means
-the remaining work is genuinely in the kernels. `--stages ''` disables grouping
-for a non-Qwen workload; `--json` emits the same data for scripting.
+either side. Each stage reports summed time and the wall time it owns: union is
+the wall time the stage has any kernel running, exclusive is the wall time only
+that stage runs, and the table is ordered by exclusive because that bounds what
+a change to the stage can save. A large idle share means launch- or host-bound;
+a small one means the remaining work is genuinely in the kernels. `--stages ''`
+disables grouping for a non-Qwen workload; `--json` emits the same data for
+scripting.
 
 For raw rocprofv3 with counters or ROCTx markers:
 
@@ -430,6 +473,13 @@ experiment (`opt-c163-lowoverhead`); confirm a hypothesis with an ablation in th
 microbenchmark before acting on the mix.
 
 ### Offline tuning and replay
+
+Each hipBLASLt GEMM object logs one line at start-up, for example
+`event=hipblaslt plan_cache instance=arena enabled=true path=<file>
+status=loaded entries=<n>`. A configured database path wins over
+`GUFO_HIPBLASLT_PLAN_CACHE`; `status` is `disabled`, `loaded`, `not_found`,
+`invalid` or `incompatible`, and `incompatible` means the file was tuned on
+other hardware or another ROCm or hipBLASLt version.
 
 ```sh
 ./build/gpu-test/tune_hipblaslt \

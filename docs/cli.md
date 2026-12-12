@@ -39,6 +39,10 @@ gufo serve [server options] <modality> [model options]
 | `image` | Image generation and editing | `/v1/images/generations`, `/v1/images/edits` |
 | `video` | Video generation | `/v1/videos` |
 | `decision` | Decision models | `/v1/systemone` |
+| `rerank` | Reranking models | `/v1/rerank`, `/v1/reranking`, `/rerank`, `/reranking`, `/v2/rerank` |
+| `audio-generation` | Music and sound effects (experimental) | `/v1/audio/music`, `/v1/audio/sound-effects` |
+| `frame-postprocess` | Upscaling and frame interpolation (experimental) | `/v1/images/upscale`, `/v1/videos/upscale`, `/v1/videos/interpolate` |
+| `object-generation` | 3D objects (experimental) | `/v1/3d/generations` |
 
 One process serves one model. To offer several models under one URL, put
 them behind [llama-swap](server.md#llama-swap).
@@ -49,7 +53,7 @@ These server options work with every modality:
 | --- | --- | --- |
 | `--host`, `-i` | `127.0.0.1` | Address to listen on. Use `0.0.0.0` inside a container, or `::` for IPv6 and IPv4. |
 | `--port`, `-p` | `8080` | Port to listen on. |
-| `--max-connections` | 16 | Open HTTP connections; more wait or are refused. |
+| `--max-connections` | 16 | HTTP connections serving a request; more are refused. Idle kept-alive connections are closed to admit new ones. |
 | `--max-request-bytes` | 8 MiB | Largest request body. Raise it for audio and image uploads. |
 | `--log-level` | `info` | `error`, `warn`, `info` or `debug`; `-v` means `debug`. |
 | `--served-model-name` | per model | The model ID clients send. Repeat it to accept aliases. |
@@ -64,6 +68,7 @@ These server options work with every modality:
 **Model and memory**
 
 - `--model`, `-m`: the GGUF file. For sharded files, pass the first shard.
+  An extension's provider can also accept a model directory.
 - `--context`, `-c`: tokens per request. The default is the model's native
   context; lower it to fit more sessions in memory.
 - `--sessions`, `-j` (server only): requests that compute at the same time,
@@ -72,6 +77,16 @@ These server options work with every modality:
   share the memory of those that do: a request runs when its prompt and the
   first 8,192 generated tokens fit, and waits otherwise. `/props` reports the
   longest prompt as `max_prompt_tokens`.
+
+**Text LoRA adapters**
+
+For a text provider that supports GGUF LoRA, pass `--lora PATH` for scale 1 or `--lora-scaled PATH:SCALE` to `serve llm`, `prompt`, `chat` or `bench`. Repeat either flag or supply a CSV row. Quote fields containing commas and double embedded quotes. For example, pass the row as one shell argument with `--lora-scaled '"a,b.gguf:0.5",c.gguf:1'`. A scaled field ends at its last colon, so Windows drive letters are preserved. IDs start at zero in argument order. Add `--lora-init-without-apply` to register every file with a zero default scale. A configured file requires a capable runner even at zero scale. Qwen3.8 27B supports attention output, recurrent output and FFN down on its Q4 and Q8 targets. Inkling 2 Mini accepts token embedding, attention output and routed expert down factors. Qwen3.8 Flash-Next accepts attention output, GDN output and shared-expert down factors on its 48 trunk layers. Qwen4-35B-A3B accepts the same on its 40 trunk layers plus routed expert down factors. Their MTP heads and the DFlash2 drafter keep their original weights.
+
+**Text steering vectors**
+
+A **steering vector** changes a text model's behavior at run time without new weights. Pass a llama.cpp control-vector GGUF (`direction.N` F32 tensors of the model's hidden width) to the same commands with `--steering-ablation PATH:SCALE` or `--steering-addition PATH:SCALE`. Ablation removes each layer's direction from that layer's writes to the residual stream; with an abliteration (refusal) direction at scale 1 it reproduces the abliterated model. Addition adds the scaled vector to each layer's output write; on Qwen3.8-27B this matches llama.cpp `--control-vector`, while the other engines place it differently (see [steering internals](internal/steering.md#placement)). Both flags take CSV rows like `--lora-scaled` and share its ID sequence, so requests select a vector by ID in the same `lora` list. Qwen3.8-Flash-Next, Qwen4-35B-A3B, Qwen3.8-27B and Inkling-2-Mini support them; see [steering internals](internal/steering.md).
+
+Adapter-configured commands use the shared text runner. Native benchmark depth, prefill validation and concurrency, and prompt image attachments, require the native driver. For stock comparisons through the shared benchmark, add `--lora-init-without-apply` to a configured file. Alone, the flag registers nothing and keeps the native driver. With an adapter file configured, the shared benchmark supports single-axis workloads. With only `-n` it uses a one-token seed prompt, and with only `-p` it generates one token to measure prefill. A rate without a timed interval is shown as `n/a`; a context-capped workload reports the actual token counts and fails.
 
 **Sampling**
 
@@ -104,10 +119,14 @@ Greedy output is identical to decoding without a draft; sampled output follows
 the same distribution.
 
 - `--speculative`: `off`, or the mode a model offers: `dflash2`
-  ([Qwen3.8 27B](models/qwen3.8-27b.md)), `mtp`
-  ([Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md)), `dspark`
-  ([DeepSeek V4 Flash](models/deepseek-v4-flash.md)).
-- `--dflash-model`, `--mtp-model`, `--dspark-model`: the draft file.
+  ([Qwen3.8 27B](models/qwen3.8-27b.md),
+  [Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md),
+  [Inkling 2 Mini](models/inkling-2-mini.md)), `mtp`
+  ([Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md); DFlash2 is faster), `dspark`
+  ([DeepSeek V4.1 Flash](models/deepseek-v4.1-flash.md)).
+- `--dflash-model`, `--mtp-model`, `--dspark-model`: the draft file. Without
+  `--speculative`, `--dspark-model` selects `dspark`, else `--dflash-model`
+  selects `dflash2`.
 - `--draft-tokens`, `--min-draft-tokens`, `--draft-policy`: deprecated and
   ignored; they will be removed. Each model sets how many tokens it proposes.
 
@@ -117,7 +136,7 @@ the same distribution.
 | --- | --- | --- |
 | `--prefill-chunk` | ignored | Deprecated and ignored; it will be removed. A prompt beside decoding requests is split by layers, so they keep decoding. |
 | `--max-pending` | 16 | Requests waiting for a session. `0` turns the queue off: when every session is busy, a request gets `429` at once, so a router can fail over. |
-| `--max-pending-per-client` | `--max-pending` | Waiting requests per client IP. At most `--max-pending`; `0` lets a client run only on a free session. |
+| `--max-pending-per-client` | `--max-pending` | Waiting requests per client IP. At most `--max-pending`; `0` lets a client run only on a free session. Behind a reverse proxy on the same host, the client is the address the proxy appends to `X-Forwarded-For`; a local forwarder that passes the header through unchanged, such as `ssh -L` or socat, lets clients choose it. |
 | `--request-timeout-ms` | off | Cancel a request after this long, waiting included. |
 | `--stall-timeout-ms` | off | Exit as `device_lost` when generation stops progressing, so a supervisor restarts the server. At least 60000. |
 | `--max-output-bytes` | 1 MiB | Largest response. |
@@ -148,6 +167,9 @@ broken output, then delete the file: it holds whole conversations.
   ([LoRA adapters](models/qwen-image-2.1.md#lora-adapters)).
 - **Video:** `gufo serve video` and `gufo video`; see
   [MiniMax H3](models/minimax-h3.md).
+- **Reranking:** `gufo serve rerank --model DIR` scores documents against a
+  query; see [Qwen3-Reranker 0.6B](models/qwen3-reranker-0.6b.md). Models from
+  extensions may add their own options.
 - **Decisions:** `gufo serve decision --model PATH` answers at
   `POST /v1/systemone`, and `gufo decide --model PATH --request request.json`
   (or `--jsonl` on standard input) answers without HTTP. `--context` limits
@@ -165,3 +187,52 @@ gufo bench --model "$MODEL" --n-prompt 2048 --n-gen 128
 
 `gufo eval` sends a pinned set of questions to a running server and grades the
 answers, to check that a setup gives correct results as well as fast ones.
+
+When a request fails before an HTTP status arrives, the report sets that
+question's `execution.status` to `transport_error` and `execution.error_code`
+to one of: `request_timeout`, `invalid_request`, `resolve_failed`,
+`connect_failed`, `proxy_unsupported`, `proxy_failed`, `tls_failed`,
+`certificate_invalid`, `tls_roots_unavailable`, `transfer_failed`,
+`response_incomplete`, `protocol_error`, `response_too_large` or
+`internal_error`. Redirects are not followed.
+
+`gufo eval` uses [proxies and certificates](#proxies-and-certificates) as the
+other commands do.
+
+## Cleaning model files
+
+`gufo model clean` lists what in the [model directory](install.md#model-files)
+no installed model needs: unused files, partial downloads and leftovers of
+interrupted installs. It deletes nothing until you add `--delete`, and even then
+it leaves to you any entry `gufo model` did not write, such as weights you
+copied there. Hidden entries are neither listed nor deleted.
+
+```sh
+gufo model clean                               # list
+gufo model clean --keep qwen3-asr              # also list every other installed model
+gufo model clean --keep qwen3-asr --delete     # delete what that lists
+```
+
+`--keep ID` takes an installed model or one an extension offers; repeat it for
+each model. An ID that is neither makes the command fail without deleting
+anything.
+
+> **Warning:** `--delete` with `--keep` removes every installed model you did
+> not name. The [scheduled NixOS sync](install.md#scheduled-models-on-nixos)
+> does the same with `clean = true;`. Give it its own model directory if people
+> or other tools install models there.
+
+## Proxies and certificates
+
+`gufo eval`, `gufo model` and `gufo extension` read proxies as curl does:
+`http_proxy` for `http://` servers (`HTTP_PROXY` is ignored except on Windows,
+where variable names ignore case), `https_proxy` or `HTTPS_PROXY` for
+`https://` servers, then `all_proxy` or `ALL_PROXY`, and skip hosts listed in
+`no_proxy` or `NO_PROXY`. `http://` and SOCKS5 proxies work: `socks5://`
+resolves names locally and `socks5h://` leaves that to the proxy. SOCKS4 and
+HTTPS proxies fail with `proxy_unsupported`. The server fetches image URLs
+without a proxy.
+
+HTTPS servers are verified against `NIX_SSL_CERT_FILE` when it is set,
+otherwise `SSL_CERT_FILE` or `SSL_CERT_DIR`, otherwise the system's
+certificates.

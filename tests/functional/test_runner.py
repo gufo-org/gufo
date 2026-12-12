@@ -625,7 +625,7 @@ class FunctionalRunnerTest(unittest.TestCase):
             if repeated and retry_work:
                 cached = total - 1
             seen.add(key)
-            code = messages[-1]["content"].rsplit("only ", 1)[-1].rstrip(".")
+            code = messages[-1]["content"].rsplit("only ", 1)[-1].split(".")[0]
             if contaminated and cached:
                 code = "WRONG"
             return {"text": code, "reasoning": "", "tools": [], "finish": "stop",
@@ -681,8 +681,9 @@ class FunctionalRunnerTest(unittest.TestCase):
     def test_cache_depth_single_slot_keeps_branch_admission_order(self):
         requests, checks = self.run_cache_depth(concurrency=1)
         self.assertEqual([body["messages"][-1]["content"] for body in requests[3:6]],
-                         ["Reply with only RED.", "Reply with only GREEN.",
-                          "Reply with only BLUE."])
+                         ["Reply with only RED. No explanation.",
+                          "Reply with only GREEN. No explanation.",
+                          "Reply with only BLUE. No explanation."])
         self.assertEqual(set(checks["depth_branches"]), {"RED", "GREEN", "BLUE"})
 
     def test_cache_depth_rejects_lost_frontiers_and_retry_work(self):
@@ -853,7 +854,7 @@ class FunctionalRunnerTest(unittest.TestCase):
             self.run_cache_growth(astray=lambda turn, cold: "BETA" if cold or turn != 2 else "")
 
     def test_cache_growth_expects_messages_replay_reuse_only_where_thinking_renders(self):
-        # DeepSeek V4 drops earlier turns' thinking, so its reuse stops at the
+        # DeepSeek V4.1 drops earlier turns' thinking, so its reuse stops at the
         # previous prompt (#670); a template that renders it must reuse more.
         self.run_cache_growth(drops_thinking=True, replay_reuse=-3)
         with self.assertRaisesRegex(AssertionError, "did not cover the replayed turn"):
@@ -937,7 +938,7 @@ class FunctionalRunnerTest(unittest.TestCase):
     def test_cache_concurrency_admits_distinct_tasks_in_a_fixed_order(self):
         requests, _ = self.run_cache_concurrency()
         tasks = [body["messages"][-1]["content"] for body in requests
-                 if body["messages"][0]["content"].startswith("cache_concurrency_fanout\n")
+                 if body["messages"][0]["content"].startswith("Session label: cache_concurrency_fanout\n")
                  and not body.get("extra_body", {}).get("cache_prompt") is False]
         self.assertEqual(tasks, [f"Task {index}. Reply with only the code {code}."
                                  for index, code in enumerate(("ALPHA", "BETA", "GAMMA", "DELTA"))])
@@ -1364,11 +1365,16 @@ class FunctionalRunnerTest(unittest.TestCase):
             root = Path(directory)
             log = root / "server.log"
             records = root / "state-edges.requests.json"
-            def prepare(mode, proposed, accepted):
-                log.write_text(f"[loader] event=load_completed kind=text speculative={mode}\n")
-                records.write_text(json.dumps({"requests": [{"metrics": {
-                    "completion_tokens": 32, "draft_tokens": proposed,
-                    "draft_tokens_accepted": accepted}}]}))
+            capability = ("[loader] event=runner_capability "
+                          "constrained_multi_token_decode=on\n")
+            def prepare(mode, proposed, accepted, constrained=False, greedy=True,
+                        forced_spans=True):
+                log.write_text((capability if forced_spans else "")
+                               + f"[loader] event=load_completed kind=text speculative={mode}\n")
+                records.write_text(json.dumps({"requests": [{
+                    "constrained": constrained, "greedy": greedy, "metrics": {
+                        "completion_tokens": 32, "draft_tokens": proposed,
+                        "draft_tokens_accepted": accepted}}]}))
             prepare("off", 0, 0)
             self.assertFalse(functional.execution_coverage(root, "off")["draft_execution_observed"])
             for mode in ("dflash2", "mtp", "dspark"):
@@ -1379,6 +1385,32 @@ class FunctionalRunnerTest(unittest.TestCase):
             prepare("off", 7, 4)
             with self.assertRaisesRegex(ValueError, "AR request"):
                 functional.execution_coverage(root, "off")
+            # Without a drafter, a greedy constrained request verifies forced
+            # tokens; a sampled one keeps one-token steps.
+            prepare("off", 7, 4, constrained=True)
+            functional.execution_coverage(root, "off")
+            prepare("off", 7, 4, constrained=True, greedy=False)
+            with self.assertRaisesRegex(ValueError, "AR request"):
+                functional.execution_coverage(root, "off")
+            # A request without a temperature follows the server defaults.
+            prepare("off", 7, 4, constrained=True, greedy=None)
+            with self.assertRaisesRegex(ValueError, "AR request"):
+                functional.execution_coverage(root, "off")
+            functional.execution_coverage(root, "off", {"temperature": 0.0})
+            # Other drafterless runners keep one-token steps for every request.
+            prepare("off", 7, 4, constrained=True, forced_spans=False)
+            with self.assertRaisesRegex(ValueError, "AR request"):
+                functional.execution_coverage(root, "off")
+            # A restart must load a runner with the capability too.
+            prepare("off", 7, 4, constrained=True)
+            (root / "server-restarted.log").write_text(
+                "[loader] event=load_completed kind=text speculative=off\n")
+            with self.assertRaisesRegex(ValueError, "AR request"):
+                functional.execution_coverage(root, "off")
+            (root / "server-restarted.log").write_text(
+                capability + "[loader] event=load_completed kind=text speculative=off\n")
+            functional.execution_coverage(root, "off")
+            (root / "server-restarted.log").unlink()
             prepare("mtp", 4, 7)
             with self.assertRaisesRegex(ValueError, "counters"):
                 functional.execution_coverage(root, "mtp")

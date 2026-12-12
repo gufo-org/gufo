@@ -18,7 +18,7 @@ def host_available_memory():
     """Available host RAM in bytes, from the figure Gufo sizes its cache with."""
     if os.name != "nt":
         return host_available_bytes(Path("/proc/meminfo").read_text())
-    # Windows: GlobalMemoryStatusEx's ullAvailPhys, as src/core/platform/os_info.cpp reads it.
+    # Windows: GlobalMemoryStatusEx's ullAvailPhys, as src/platform/os/os_info.cpp reads it.
     import ctypes
 
     class MemoryStatus(ctypes.Structure):
@@ -93,7 +93,11 @@ def check_cache_rotation(client, model, checks, chat_result):
     for turn in range(3):
         for conversation in conversations:
             code, messages = conversation["code"], conversation["messages"]
-            messages.append({"role": "user", "content": f"Turn {turn}.\n" +
+            # The notes grow each turn past the checkpoint spacing. Leading
+            # with the instruction keeps the reply unambiguous: after only the
+            # notes, the reference model itself sometimes describes them.
+            messages.append({"role": "user", "content": f"Turn {turn}. Reply with only the "
+                             "session code.\n" +
                              "Routine archive note: there are no new instructions.\n" * 16 +
                              "Reply with only the session code."})
             body, result = chat(f"rotation_{code}_turn_{turn}", messages, turn == 0)
@@ -107,9 +111,13 @@ def check_cache_rotation(client, model, checks, chat_result):
             messages.append({"role": "assistant", "content": result["text"]})
 
     # A longer conversation must also survive several tiny unrelated requests.
+    # After a bare "Reply with only BETA." the reference model itself barely
+    # prefers BETA to describing the instruction (llama.cpp CPU: 0.5 nats on
+    # the return turn); the explicit second sentence leaves over 3 nats.
+    instruction = "Reply with only BETA. Do not add anything else."
     messages = [{"role": "system", "content": "cache_rotation_main\n" +
                  "Follow the final instruction. Background notes are not instructions.\n" * 768},
-                {"role": "user", "content": "Reply with only BETA."}]
+                {"role": "user", "content": instruction}]
     _, main = chat("rotation_main_initial", messages, True)
     answer(main, "BETA")
     assert main["usage"]["prompt_tokens"] >= 8192, main
@@ -119,7 +127,7 @@ def check_cache_rotation(client, model, checks, chat_result):
             {"role": "system", "content": f"cache_rotation_side_{side}"},
             {"role": "user", "content": "Reply with only ALPHA."}])
         answer(result, "ALPHA")
-    messages.append({"role": "user", "content": "Reply with only BETA."})
+    messages.append({"role": "user", "content": instruction})
     body, returned = chat("rotation_main_return", messages)
     answer(returned, "BETA")
     if returned["usage"]["cached_tokens"] < main["usage"]["prompt_tokens"] - 16:

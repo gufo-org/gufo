@@ -32,6 +32,12 @@
 | Upload only talker and waveform-decoder components | Retained: unused encoder weights excluded; all variants load and preserve exact synthesis/decoder replay. |
 | Compact reference snapshots | Retained: only live convolution/attention rows, exact replacement/cancellation and 300-frame boundary replay. |
 | Speaker softmax scratch synchronization | Corrected: independent FP64 check and fresh-process voice-cloning replay; cached references previously hid nondeterminism. |
+| Continuous batched talker and code predictor (`B = 1..8`) | Retained: frame-level GPU batch worker shares one BF16 weight read per step across up to 8 slots with unchanged `B = 1` reduction order and byte-exact WAV/PCM output (`2.44x–2.64x` at `C = 4`, `3.13x–3.43x` at `C = 8`, zero `C = 1` regression). Extra slots allocate compactly from prompt length, copy-grow on demand during decode, and free on worker idle (`+0 MiB` steady-state GTT). |
+| Code predictor on four CPU threads (`--npu`) | Retained; logit error against FP32 falls from 1.4% on the NPU to 0.6%, 38 to 10 ms per frame. |
+| Fused gate/up GEMV with SwiGLU (`B = 1..4`) | Retained: same per-row reduction as the grouped GEMV, so codes and waveforms are identical to the separate kernels; eliminates a launch and FP32 gate/up round trip for `B <= 4` while keeping grouped GEMV for `B > 4`. |
+| Wave-shuffle softmax maximum in talker attention (single and batched) | Retained: `fmaxf` is order-independent, so output is bit-exact; attention kernels 2–3% faster. |
+| Register cache for post-residual RMSNorm rows | Rejected: the runtime-indexed array spilled to 48 B of scratch and made the kernel about 5% slower. |
+| Incremental causal convolution over new rows only | Retained: im2col starts at the history offset across `Decode*Slot` incremental paths and kernel-1 convolutions skip im2col; exact streamed waveform. |
 
 Next: broaden long-request replay coverage and qualify long reference clips
 before wider optimization. See [quality](QUALITY.md); no lower-precision

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package Linux binaries with a relocatable gfx1151 runtime; Nix is build-host only."""
+"""Package Linux binaries with a relocatable RDNA 3.5 runtime; Nix is build-host only."""
 
 import argparse
 import hashlib
@@ -17,6 +17,12 @@ import ctest_bundle
 
 
 STORE = Path('/nix/store')
+# RDNA 3.5 parts Gufo supports, mirroring src/runtime/hip/arch.hpp. Tensile and
+# hipBLASLt libraries carry the target architecture in their file name, and the
+# ROCm closure also holds kernels for other GPUs (gfx942, gfx1030, gfx1101).
+# Keep the kernels for either supported part and drop the rest: a package built
+# for gfx1150 must not lose its GEMM kernels just because it is not gfx1151.
+RDNA35_ARCHES = ('gfx1150', 'gfx1151')
 
 
 def output(*args):
@@ -29,7 +35,7 @@ def runtime_path(source, root):
 
 def runtime_file(path):
     architectures = re.findall(r'gfx[0-9a-f]+', path.name)
-    if architectures and any(arch != 'gfx1151' for arch in architectures):
+    if architectures and not all(arch in RDNA35_ARCHES for arch in architectures):
         return False
     return ('.so' in path.name or 'rocblas/library' in path.as_posix()
             or 'hipblaslt/library' in path.as_posix())
@@ -158,7 +164,7 @@ def pack(package, revision, destination):
     libraries += [path for path in directories if path not in libraries]
     environment = {}
     for dependency in closure:
-        # HIPBLASLT_TENSILE_LIBPATH stays unset. hipBLASLt finds its gfx1151
+        # HIPBLASLT_TENSILE_LIBPATH stays unset. hipBLASLt finds its RDNA 3.5
         # library beside libhipblaslt.so, as in the Nix package.
         if (dependency / 'lib/rocblas/library').is_dir():
             environment['ROCBLAS_TENSILE_LIBPATH'] = runtime_path(
@@ -205,7 +211,7 @@ def pack(package, revision, destination):
         manifest['npu_artifacts'] = read_manifest(npu / 'npu-artifacts.txt')
         check_artifacts(npu, manifest['npu_artifacts'])
     (destination / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
-    print(f'{version}: portable executable and gfx1151 runtime prepared', flush=True)
+    print(f'{version}: portable executable and RDNA 3.5 runtime prepared', flush=True)
 
 
 def verify(source, revision):

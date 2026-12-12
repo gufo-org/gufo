@@ -30,45 +30,15 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Restore vcpkg binary cache
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ runner.temp }}\vcpkg-archives
-          key: gufo-windows-extension-vcpkg-${{ hashFiles('vcpkg.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: |
-            gufo-windows-extension-vcpkg-${{ hashFiles('vcpkg.json') }}-
-            gufo-vcpkg-v4-${{ runner.os }}-${{ hashFiles('vcpkg.json') }}-
-
-      # The fixture needs only OpenSSL, at the same baseline as the application.
-      # Do not install the full media stack or the HIP SDK for header checks.
-      - name: Prepare fixture dependencies
-        run: |
-          git clone --quiet https://github.com/microsoft/vcpkg.git C:\vcpkg-gufo
-          if ($LASTEXITCODE -ne 0) { throw 'cannot clone vcpkg' }
-          & C:\vcpkg-gufo\bootstrap-vcpkg.bat -disableMetrics
-          if ($LASTEXITCODE -ne 0) { throw 'cannot bootstrap vcpkg' }
-          $manifest = Get-Content vcpkg.json -Raw | ConvertFrom-Json
-          $deps = "$env:RUNNER_TEMP\extension-deps"
-          New-Item -ItemType Directory -Force $deps | Out-Null
-          @{
-            name = 'gufo-extension-fixture'
-            'version-string' = '0'
-            'builtin-baseline' = $manifest.'builtin-baseline'
-            dependencies = @('openssl')
-          } | ConvertTo-Json | Set-Content "$deps\vcpkg.json"
-          New-Item -ItemType Directory -Force "$env:RUNNER_TEMP\vcpkg-archives" | Out-Null
-          "VCPKG_ROOT=C:\vcpkg-gufo" >> $env:GITHUB_ENV
-          "VCPKG_DEFAULT_BINARY_CACHE=$env:RUNNER_TEMP\vcpkg-archives" >> $env:GITHUB_ENV
-
       - name: Configure standalone extension fixture
+        timeout-minutes: 8
         run: |
           cmake -S tests/extensions/fixture -B build/windows-extensions -A x64 -T ClangCL `
-            -DCMAKE_TOOLCHAIN_FILE=C:/vcpkg-gufo/scripts/buildsystems/vcpkg.cmake `
-            "-DVCPKG_MANIFEST_DIR=$env:RUNNER_TEMP/extension-deps" `
-            -DVCPKG_TARGET_TRIPLET=x64-windows-release -DGUFO_ENABLE_WARNINGS=OFF
+            -DGUFO_ENABLE_WARNINGS=OFF
           if ($LASTEXITCODE -ne 0) { throw 'extension fixture configuration failed' }
 
       - name: Build and run extension contracts
+        timeout-minutes: 4
         run: |
           cmake --build build/windows-extensions --config RelWithDebInfo --parallel 4 `
             --target extension_runtime_test extension_role_test ext_runtime_neutral_contracts_test
@@ -77,9 +47,32 @@ jobs:
             --no-tests=error --timeout 60 -R '^(extension_runtime_test|extension_role_test|ext_runtime_neutral_contracts_test)$'
           if ($LASTEXITCODE -ne 0) { throw 'extension fixture tests failed' }
 
+  # Two parallel builds: the model checks need only the bundle, so they
+  # start without waiting for the CPU and application checks.
   build:
     name: Build
     uses: ./.github/workflows/windows-build.yml
+    with:
+      part: bundle
+
+  checks:
+    name: Check
+    uses: ./.github/workflows/windows-build.yml
+    with:
+      part: checks
+
+  # After the hosted caches save; the Devlab job saves none.
+  prune-caches:
+    name: Prune superseded caches
+    needs: [ extension-contracts, build, checks ]
+    if: >-
+      always() &&
+      (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    permissions:
+      actions: write
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/caches.yml
 
   devlab:
     name: Run Windows model checks
@@ -197,9 +190,9 @@ jobs:
       # Devlab job downloads them.
       - name: Download model weights
         env:
-          # One small model per family. Flash-Next (107 GiB) and DeepSeek V4
-          # (81 GiB) are deferred.
-          GUFO_ASSETS: embedding,asr,tts-base,qwen27
+          # One small model per family. Flash-Next (107 GiB) and DeepSeek
+          # V4.1 Flash are deferred.
+          GUFO_ASSETS: embedding,asr,tts-base,qwen27,loom-qwen35-2b,loom-qwen35-2b-gguf
           HF_HUB_DOWNLOAD_TIMEOUT: '120'
           HF_HUB_ETAG_TIMEOUT: '60'
         run: |
@@ -263,6 +256,7 @@ jobs:
             'asr-npu' = @('asr', '--model', $assets.asr, '--npu')
             'tts-npu' = @('tts', '--model', $assets.'tts-base', '--asr-model', $assets.asr, '--npu')
             qwen27    = @('llm', '--model', (Join-Path $assets.qwen27 'Qwen3.8-27B-UD-Q4_K_XL.gguf'))
+            loom      = @('loom', '--model', $assets.'loom-qwen35-2b', '--checkpoint', $assets.'loom-qwen35-2b-gguf')
           }
           $failed = @()
           foreach ($name in $checks.Keys) {
@@ -274,7 +268,7 @@ jobs:
 
       - name: Upload model smoke logs
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: windows-smoke-logs-${{ github.run_attempt }}
           path: ${{ runner.temp }}/smoke-logs

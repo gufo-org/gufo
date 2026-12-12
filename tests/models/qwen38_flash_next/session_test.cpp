@@ -12,16 +12,18 @@
 #include <utility>
 #include <vector>
 
-#include "src/cli/serve/inference_backend.hpp"
-#include "src/cli/serve/text_model_runner.hpp"
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/runner.hpp"
 #include "src/families/qwen/text/chat_template.hpp"
-#include "src/models/qwen38_flash_next/engine.hpp"
-#include "src/models/qwen38_flash_next/runner.hpp"
+#include "src/runtime/mem/account.hpp"
+#include "src/serving/text/inference_backend.hpp"
+#include "src/serving/text/text_model_runner.hpp"
 #include "tests/models/qwen27b/sampling_cases.hpp"
+#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 #include "tests/models/qwen38_flash_next/mtp_replay.hpp"
 
-namespace qfn = gufo::models::qwen38_flash_next;
+namespace qfn = gufo::models::qwen4exp;
 namespace sampling = gufo::sampling;
 
 void Require(bool condition, const std::string& message) {
@@ -374,8 +376,7 @@ void CheckUnalignedContinuationPasses(
   namespace server = gufo::server;
   std::string error;
   const std::size_t ratio = model->config().compress_ratio;
-  server::TextRunnerPool pool(qfn::CreateQwenFlashNextTextRunner(model, 6145),
-                              1);
+  server::TextRunnerPool pool(qfn::CreateQwen4expTextRunner(model, 6145), 1);
   const auto pattern = model->Tokenize(
       "Virtual memory maps pages to physical storage. "
       "A train travels sixty kilometers per hour. ");
@@ -1664,6 +1665,24 @@ void CheckExecutionModes(const std::shared_ptr<qfn::Model>& model,
   auto mtp = model->CreateSession(SessionMode::kSpeculative, prompt_tokens + 16,
                                   &error);
   Require(ar && mtp, error);
+  const auto check_claim = [&](const qfn::Session& session, SessionMode mode) {
+    const auto account = session.StateAccount();
+    const auto demand = model->DemandMappedBytes(mode, prompt_tokens + 16);
+    Require(account && demand == account->full_bytes(),
+            "Flash-Next demand claim differs from the session's page charge");
+    if (demand == 0)
+      return;
+    // At 4100 tokens the pooled keys grow by one row within the same page.
+    // K/V pages and index capacity are constant across all three contexts.
+    // Any per-token vision storage grows equally on both steps.
+    const auto before = model->SessionBytes(mode, 4098);
+    const auto middle = model->SessionBytes(mode, 4099);
+    const auto after = model->SessionBytes(mode, 4100);
+    Require(after - middle == middle - before,
+            "a pooled-key row within an existing page changed the page budget");
+  };
+  check_claim(*ar, SessionMode::kAutoregressive);
+  check_claim(*mtp, SessionMode::kSpeculative);
   Require(ar->AllocatedBytes() < mtp->AllocatedBytes(),
           "AR allocated predictor state");
   const auto pattern = model->Tokenize(
@@ -1756,7 +1775,7 @@ void CheckServingEos(const std::shared_ptr<qfn::Model>& model) {
   std::string error;
   server::TextSpeculativeConfig options;
   options.backend = server::TextSpeculativeBackend::kMtp;
-  Require(backend.load(qfn::CreateQwenFlashNextTextRunner(model, 128, options),
+  Require(backend.load(qfn::CreateQwen4expTextRunner(model, 128, options),
                        &error, 2),
           error);
   // Synthetic grammar pieces make the boundary deterministic: any ordinary
@@ -1855,13 +1874,13 @@ void CheckServingSampling(const std::shared_ptr<qfn::Model>& model) {
   using Backend = server::InferenceBackend;
   Backend ar, mtp;
   std::string error;
-  Require(ar.load(qfn::CreateQwenFlashNextTextRunner(model, 6145), &error, 2),
+  Require(ar.load(qfn::CreateQwen4expTextRunner(model, 6145), &error, 2),
           error);
   server::TextSpeculativeConfig options;
   options.backend = server::TextSpeculativeBackend::kMtp;
-  Require(mtp.load(qfn::CreateQwenFlashNextTextRunner(model, 6145, options),
-                   &error, 2),
-          error);
+  Require(
+      mtp.load(qfn::CreateQwen4expTextRunner(model, 6145, options), &error, 2),
+      error);
   struct Reference {
     gufo::test::SamplingCase test;
     std::string prompt;
@@ -2074,8 +2093,8 @@ void CheckPreallocatedStateClaim(const std::shared_ptr<qfn::Model>& model) {
   speculative.backend = gufo::ext::TextSpeculativeBackend::kMtp;
   for (const bool mtp : {false, true}) {
     const auto runner =
-        mtp ? qfn::CreateQwenFlashNextTextRunner(model, 6145, speculative)
-            : qfn::CreateQwenFlashNextTextRunner(model, 6145);
+        mtp ? qfn::CreateQwen4expTextRunner(model, 6145, speculative)
+            : qfn::CreateQwen4expTextRunner(model, 6145);
     const auto claim = runner->ResourceClaim();
     Require(claim.per_request_state_bytes.value_or(0) > 0,
             "Flash-Next claims its full-context session state");
@@ -2129,10 +2148,11 @@ int main(int argc, char** argv) {
     std::string error;
     auto model = qfn::Model::Load(
         argv[2],
-        {.max_context = execution_only ? execution_tokens + 16 : 6145,
-         .mtp_model_path = argv[4],
-         .max_draft_tokens = 7,
-         .decode_concurrency = 8},
+        qwen38_flash_next_test::FlashNext(
+            {.max_context = execution_only ? execution_tokens + 16 : 6145,
+             .mtp_model_path = argv[4],
+             .max_draft_tokens = 7,
+             .decode_concurrency = 8}),
         &error);
     Require(model != nullptr, error);
     CheckPreallocatedStateClaim(model);
@@ -2191,10 +2211,11 @@ int main(int argc, char** argv) {
     const auto load = [&](std::uint32_t decode_concurrency) {
       model.reset();
       model = qfn::Model::Load(argv[2],
-                               {.max_context = 6145,
-                                .mtp_model_path = argv[4],
-                                .max_draft_tokens = 7,
-                                .decode_concurrency = decode_concurrency},
+                               qwen38_flash_next_test::FlashNext(
+                                   {.max_context = 6145,
+                                    .mtp_model_path = argv[4],
+                                    .max_draft_tokens = 7,
+                                    .decode_concurrency = decode_concurrency}),
                                &error);
       Require(model != nullptr, error);
     };
@@ -2363,12 +2384,13 @@ int main(int argc, char** argv) {
     // Recreate device weights, executor and plans. Reverse request order so
     // a previous shape cannot silently determine this request's arithmetic.
     model.reset();
-    model = qfn::Model::Load(argv[2],
-                             {.max_context = 6145,
-                              .mtp_model_path = argv[4],
-                              .max_draft_tokens = 7,
-                              .decode_concurrency = 8},
-                             &error);
+    model = qfn::Model::Load(
+        argv[2],
+        qwen38_flash_next_test::FlashNext({.max_context = 6145,
+                                           .mtp_model_path = argv[4],
+                                           .max_draft_tokens = 7,
+                                           .decode_concurrency = 8}),
+        &error);
     Require(model != nullptr, error);
     std::reverse(replays.begin(), replays.end());
     for (const auto& saved : replays) {

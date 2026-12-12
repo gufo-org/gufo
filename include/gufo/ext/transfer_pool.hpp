@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/hip/transfer_pool.hpp"
+#include "src/runtime/hip/transfer_pool.hpp"

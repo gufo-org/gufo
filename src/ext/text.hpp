@@ -7,6 +7,7 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -30,12 +31,15 @@
 #include "gufo/ext/sampling.hpp"
 #include "gufo/ext/scheduling.hpp"
 #include "gufo/ext/text_contracts.hpp"
-#include "src/cache/component_resources.hpp"
-#include "src/core/text_sampling_defaults.hpp"
+#include "src/runtime/cache/component_resources.hpp"
+#include "src/runtime/sampling/text_sampling_defaults.hpp"
 
 namespace gufo::mem {
 class StateAccount;
 }  // namespace gufo::mem
+namespace gufo::expert_stream {
+class Store;
+}  // namespace gufo::expert_stream
 
 namespace gufo::ext {
 
@@ -53,6 +57,29 @@ struct TextPromptContext {
   [[nodiscard]] std::span<const std::uint8_t> CacheIdentity(
       std::size_t token_count) const {
     return PrefixInputIdentity(cache_identity, cache_prefixes, token_count);
+  }
+  /// True when the context stays correct for any tokenization of the same
+  /// prompt text: no token positions, input rows or prepared handles. The
+  /// host may then rewrite a replayed answer to the tokens a live frontier
+  /// sampled for that text (#1154), as for a request without a context. A
+  /// context with cache inputs is rewritten only through `Realigned`. The
+  /// default keeps the rendered tokens.
+  [[nodiscard]] virtual bool TokenizationIndependent() const { return false; }
+  /// The context for `tokens`, another tokenization of this prompt's text that
+  /// keeps its first `common` tokens and continues with its tokens from `seam`
+  /// on at `aligned_seam` (#1539). Inputs before `common` stay, inputs at or
+  /// after `seam` move by `aligned_seam - seam`, and inputs inside
+  /// `[common, seam)` move, in order, to where `tokens` repeats their
+  /// placeholders before `aligned_seam`; their cache identities follow the
+  /// moved positions. The host keeps the rewrite only when the identity up to
+  /// the frontier's end is the frontier's own. Returns null when an input
+  /// straddles `common` or `seam`, when its placeholders are not found, or
+  /// when the context cannot move its inputs, as the default does: the host
+  /// then keeps the rendered tokens.
+  [[nodiscard]] virtual std::shared_ptr<const TextPromptContext> Realigned(
+      std::span<const TextRunnerToken> /*tokens*/, std::size_t /*common*/,
+      std::size_t /*seam*/, std::size_t /*aligned_seam*/) const {
+    return nullptr;
   }
   /// Moves a candidate prefill stop, a token count, to a position where
   /// prefill may end: the nearest legal one at or before `position`, or at or
@@ -73,11 +100,33 @@ struct TextPromptContext {
   }
 };
 
+/// For `TextPromptContext::Realigned`: the first run of exactly `count`
+/// `placeholder` tokens in `tokens` at or after `from`.
+[[nodiscard]] inline std::optional<std::size_t> FindPlaceholderRun(
+    std::span<const TextRunnerToken> tokens, std::size_t from,
+    TextRunnerToken placeholder, std::size_t count) {
+  for (std::size_t i = from; i + count <= tokens.size(); ++i) {
+    if (tokens[i] != placeholder || (i != 0 && tokens[i - 1] == placeholder))
+      continue;
+    std::size_t end = i;
+    while (end < tokens.size() && tokens[end] == placeholder)
+      ++end;
+    if (end - i == count)
+      return i;
+    i = end;
+  }
+  return std::nullopt;
+}
+
 struct TextPreparedPrompt {
   std::vector<TextRunnerToken> tokens;
   std::shared_ptr<const TextPromptContext> context;
   /// Snapshot before mutable assistant framing. Zero uses the complete prompt.
   std::size_t cache_prefix_tokens{0};
+  /// End of the prefix new conversations are expected to repeat verbatim,
+  /// such as leading system turns, or zero for none. The prompt cache may
+  /// keep a checkpoint there for them.
+  std::size_t shared_prefix_tokens{0};
 };
 
 /// Optional hidden-state encoding, which lets another model use a text
@@ -177,6 +226,12 @@ struct TextRunnerCapabilities {
   std::size_t prefill_alignment{1};
   /// Boundaries one PrefillThrough call may capture in place.
   std::size_t max_in_pass_checkpoints{1};
+  /// Without multi_token_decode, the host still decodes a request through
+  /// DecodeStep when its sampler has a constraint and draws no random
+  /// numbers (greedy), unless other requests decode beside it: the runner
+  /// may then return several tokens per step, for example grammar-forced
+  /// tokens verified in one pass. Its other requests keep one-token steps.
+  bool constrained_multi_token_decode{false};
 };
 
 struct TextRunnerDescriptor {
@@ -193,6 +248,26 @@ struct TextRunnerDescriptor {
   /// Prompt scheduling beside other sessions' decoding. Required: the host
   /// rejects a runner that leaves `pass_tokens` (or any field) zero.
   TextSchedulingProfile scheduling{};
+};
+
+/// Experimental: a runner that streams mixture-of-experts weights through
+/// `expert_stream::Store` lets serving size its expert cache together with
+/// the prompt cache. Once the sessions and the prompt cache's backing exist,
+/// serving grants the store what it holds plus the host memory available,
+/// less `headroom_bytes` and the prompt-cache budget still to commit, and
+/// calls `Store::Fit` with it.
+struct TextRunnerExpertCacheClaim {
+  /// The store to size; it must outlive the runner's sessions. Null: the
+  /// runner does not stream experts and the other fields are ignored.
+  expert_stream::Store* store{nullptr};
+  /// Host memory left free after the expert cache: buffers the first prompt
+  /// still allocates, transient prefill peaks and margin against swap.
+  std::size_t headroom_bytes{0};
+  /// The automatic RAM prompt-cache budget per session while experts stream:
+  /// it bounds `retained_snapshot_capacity_bytes` times the sessions. An
+  /// explicit --cache-ram-bytes replaces it. Missing keeps the automatic
+  /// budget as without streaming.
+  std::optional<std::size_t> prompt_cache_share_per_session_bytes;
 };
 
 struct TextRunnerResourceClaim {
@@ -219,10 +294,29 @@ struct TextRunnerResourceClaim {
   /// sessions do not all fit at full context, the host lets them share this
   /// memory instead of refusing the configuration (mem::FitSessions), and
   /// admits each request against its own tokens. Missing or zero keeps the
-  /// full-context check. Declared last, so positional initializers of the
-  /// earlier fields keep their meaning.
+  /// full-context check. Declared after the fields above, so their
+  /// positional initializers keep their meaning.
   std::optional<std::size_t> demand_mapped_state_bytes;
+  /// Experimental: the expert cache serving sizes with the prompt cache.
+  /// Declared last for the same reason.
+  TextRunnerExpertCacheClaim expert_cache{};
 };
+
+/// The automatic RAM prompt-cache budget the claim allows for `sessions`:
+/// `retained_snapshot_capacity_bytes`, bounded by the expert-cache claim's
+/// share per session when it streams experts.
+[[nodiscard]] inline std::size_t AutomaticRetainedBytes(
+    const TextRunnerResourceClaim& claim, std::size_t sessions) {
+  const auto measured = claim.retained_snapshot_capacity_bytes.value_or(0);
+  const auto& experts = claim.expert_cache;
+  if (!experts.store || !experts.prompt_cache_share_per_session_bytes)
+    return measured;
+  const auto share = *experts.prompt_cache_share_per_session_bytes;
+  const auto most = std::numeric_limits<std::size_t>::max();
+  const auto total =
+      sessions && share > most / sessions ? most : share * sessions;
+  return std::min(measured, total);
+}
 
 struct TextRunnerMeasuredResources {
   std::optional<std::size_t> per_request_state_bytes;
@@ -406,6 +500,22 @@ struct ChatMessage {
   };
   std::vector<ImagePart> images;
 
+  /// The text and thought parts in the order the client sent them, when that
+  /// order says more than `thought` followed by `content`: several text parts
+  /// (each its own block in templates that render parts as blocks), or a
+  /// thought after text, as a turn written as blocks replays it. A text part
+  /// ends at `end` bytes of `content`, a thought part at `end` bytes of
+  /// `thought`; ends grow, and the last of each kind is that string's size.
+  /// Images keep their content offsets. Empty: the legacy order. `content`
+  /// and `thought` hold the parts joined, so a renderer may ignore this.
+  struct Part {
+    bool thought{false};
+    std::size_t end{0};
+
+    friend bool operator==(const Part&, const Part&) = default;
+  };
+  std::vector<Part> parts;
+
   struct ToolArgument {
     std::string name;
     std::string value;
@@ -425,6 +535,90 @@ struct ChatTool {
   std::string description;
   std::string parameters_json{"{}"};
   std::string definition_json;
+};
+
+struct TextLoraScale {
+  bool operator==(const TextLoraScale&) const = default;
+  std::size_t id;
+  float scale;
+};
+
+/// What a registered request adapter does. Steering vectors are llama.cpp
+/// control-vector GGUFs applied to the selected layers' residual writes:
+/// ablation removes the component along each layer's unit direction,
+/// w <- w - s*(w.v)*v, and addition adds the scaled vector to the layer's
+/// output write, w <- w + s*v.
+enum class TextAdapterKind : std::uint8_t {
+  kLora,
+  kSteeringAblation,
+  kSteeringAddition,
+};
+
+struct TextLoraFile {
+  std::string path;
+  float scale{1};
+  TextAdapterKind kind{TextAdapterKind::kLora};
+};
+
+struct TextLoraOptions {
+  std::vector<TextLoraFile> files;
+  bool init_without_apply{false};
+  /// Adapters to register. The flag alone registers none, as in llama-server.
+  bool Requested() const { return !files.empty(); }
+};
+
+/// Provider-owned allocations. Destruction releases an unsuccessful
+/// registration too.
+struct TextLoraHandle {
+  virtual ~TextLoraHandle() = default;
+};
+
+struct TextLoraRegistration {
+  std::shared_ptr<const TextLoraHandle> handle;
+  /// Lowercase GgufIdentityHex of the mapped file, stable across path changes.
+  std::string fingerprint, task_name, prompt_prefix;
+  float alpha{};
+  /// LoRA ranks in pair order; empty for a steering vector.
+  std::vector<std::uint32_t> ranks;
+  TextAdapterKind kind{TextAdapterKind::kLora};
+  /// Nonfatal registration findings for the host log, such as a steering
+  /// vector's mismatched model hint.
+  std::vector<std::string> warnings;
+};
+
+struct TextLoraTerm {
+  std::shared_ptr<const TextLoraHandle> handle;
+  /// A steering vector's coefficient s.
+  float scale;
+  // In the registration's pair order; empty for a steering vector.
+  std::vector<float> multipliers;
+};
+using TextLoraSelection = std::vector<TextLoraTerm>;
+
+class TextLoraCapability {
+public:
+  virtual ~TextLoraCapability() = default;
+  /// Validate, allocate and account for the factors before fitting sessions.
+  virtual TextLoraRegistration Register(const std::string& path) = 0;
+  /// Validate and upload a steering vector of a kind other than kLora. Its
+  /// terms join the same selections, install and cache identity as LoRA
+  /// terms. The default rejects steering.
+  virtual TextLoraRegistration RegisterSteering(const std::string& path,
+                                                TextAdapterKind) {
+    throw std::invalid_argument(path +
+                                ": runner does not support steering vectors");
+  }
+  /// Null selects stock. Keep the selection alive through executor completion.
+  /// A changed selection invalidates a populated continuation. Replay its
+  /// prompt before selecting or appending a token. Equivalent ordered factors
+  /// and coefficients preserve the frontier, including a restored frontier.
+  /// Fail the execution if applying an update produces nonfinite logits, so
+  /// the host invalidates the affected state before its next acquisition.
+  virtual void Install(TextRunnerState&,
+                       std::shared_ptr<const TextLoraSelection>) const = 0;
+  /// Fit session resources after all registrations and defaults validate,
+  /// before the pool reads the claim or allocates any slots.
+  virtual void FinalizeRegistration(std::size_t /*sessions*/) {}
 };
 
 struct ChatRequest {
@@ -450,10 +644,12 @@ struct ChatRequest {
   bool add_vision_id{false};
   bool cache_prompt{true};
   bool cache_persist{true};
+  bool cache_capture{true};
   bool return_progress{false};
   std::vector<std::string> stop_sequences;
   std::shared_ptr<const sampling::JsonConstraint> response_format;
   std::string response_format_description;
+  std::vector<TextLoraScale> lora{};
 };
 
 class TextModelRunner {
@@ -504,6 +700,17 @@ public:
   /// `close`. `open` must not begin with whitespace, which parsers skip.
   using ReasoningMarkup = ext::ReasoningMarkup;
   [[nodiscard]] virtual ReasoningMarkup ReasoningDelimiters() const;
+  /// For a runner that publishes ToolDialectId() and ReasoningDelimiters()
+  /// markup but whose model writes another spelling: the spelling grammars
+  /// must constrain. std::nullopt (the default) uses the published one.
+  [[nodiscard]] virtual std::optional<sampling::JsonConstraint::ToolSyntax>
+  ToolGrammarSyntax(const ChatRequest&) const {
+    return std::nullopt;
+  }
+  [[nodiscard]] virtual std::optional<ReasoningMarkup> ReasoningGrammarMarkers(
+      const ChatRequest&) const {
+    return std::nullopt;
+  }
   [[nodiscard]] virtual std::uint32_t VocabularySize() const { return 0; }
   [[nodiscard]] std::shared_ptr<const sampling::ReasoningBudget>
   BuildReasoningBudget(std::size_t tokens,
@@ -661,6 +868,16 @@ public:
   [[nodiscard]] virtual std::vector<TextDecodeStep> DecodeBatch(
       std::span<const TextRunnerDecode> decodes) const;
   virtual void AdvanceBatch(std::span<const TextRunnerAdvance> advances) const;
+  /// Text the selections' pieces have held back so far (a runner that lets
+  /// later tokens decide what earlier ones mean, such as Inkling's block
+  /// headers), as of the advanced tokens plus `unadvanced`, a selected token
+  /// not advanced yet. Generation that ends on a stop token or the token
+  /// limit publishes it as the reply's last text.
+  [[nodiscard]] virtual std::string HeldText(
+      const TextRunnerState&, std::optional<TextRunnerToken> unadvanced) const {
+    (void)unadvanced;
+    return {};
+  }
   [[nodiscard]] virtual std::size_t CheckpointPosition(
       const TextRunnerState& state) const = 0;
   virtual void PrepareCancellation(TextRunnerState&) const {}
@@ -674,6 +891,8 @@ public:
     return DeviceProbeStatus::kUsable;
   }
   [[nodiscard]] virtual bool DeviceUsable() const { return true; }
+
+  virtual TextLoraCapability* TextLora() { return nullptr; }
 
 private:
   mutable std::mutex constraint_mutex_;
@@ -743,6 +962,11 @@ struct TextSpeculativeConfig {
   /// The provider's draft policy (see `TextSpeculativeDefaults`); empty when
   /// the backend has no policy.
   std::string draft_policy{};
+  /// `--speculative off` was given (`backend` is then `kDisabled`). A model
+  /// that drafts without being asked, such as a Loom package with its own
+  /// drafter, decodes without drafting; without the option it keeps its
+  /// default.
+  bool off{false};
 };
 
 struct TextDiskCacheConfig {
@@ -770,10 +994,13 @@ struct TextRunnerOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 };
 
 struct TextBenchOptions {
   std::string model_path;
+  /// Context tokens per session; 0 keeps the model's native context.
+  std::uint32_t max_context{0};
   std::vector<std::size_t> n_prompts{2048};
   std::vector<std::size_t> n_gens{128};
   std::vector<std::size_t> n_depths{0};
@@ -798,10 +1025,13 @@ struct TextBenchOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 };
 
 struct TextPromptOptions {
   std::string model_path;
+  /// Context tokens per session; 0 keeps the model's native context.
+  std::uint32_t max_context{0};
   std::string vision_model_path;
   std::vector<std::string> image_paths;
   bool add_vision_id{false};
@@ -829,6 +1059,7 @@ struct TextPromptOptions {
   /// declares for this command (see `ext::FindOption`). An option that was not
   /// given is absent and keeps the provider's default.
   ParsedOptions provider_options{};
+  TextLoraOptions lora{};
 
   /// Thinking mode these options select; a reasoning effort implies enabled.
   [[nodiscard]] std::optional<bool> thinking_mode() const {
@@ -858,18 +1089,18 @@ struct ScannedToolCall {
 /// the grammar that constrains calls and the parser that reads them back.
 ///
 /// Identity: `id` (or, when empty, BuiltinToolDialectId(format)). `json` and
-/// `qwen` are parsed by the host and cannot be registered; `deepseek` is the
-/// DeepSeek extension's registration. A TextModelRunner selects a dialect with
-/// ToolDialectId(), and that one identity drives both constrained generation
-/// and the buffered and streamed parsers of every OpenAI-compatible and
-/// Messages endpoint. Only the selected dialect's `markers` start calls; other
-/// dialects' markup is ordinary text.
+/// `qwen` are parsed by the host and cannot be registered. A TextModelRunner
+/// selects a dialect with ToolDialectId(), and that one identity drives both
+/// constrained generation and the buffered and streamed parsers of every
+/// OpenAI-compatible and Messages endpoint. Only the selected dialect's
+/// `markers` start calls; other dialects' markup is ordinary text.
 ///
 /// Grammar: `syntax` describes the native call syntax (JsonConstraint::
 /// ToolSyntax), compiled from each tool's JSON schema for tool_choice
-/// required/auto, strict and best-effort tools; tool_choice none leaves the
-/// output unconstrained. Without `syntax`, the built-in grammar of `format`
-/// (kQwen or kDeepSeek) is used.
+/// required/auto, strict and best-effort tools; a request that allows no calls
+/// (no tools or tool_choice none) after earlier calls admits text that never
+/// completes `syntax->open`, and is otherwise unconstrained. Without `syntax`,
+/// the built-in grammar of `format` (kQwen) is used.
 ///
 /// Parsing: `markers` open a call (each must contain '<' and `syntax->open`
 /// must be one of them); `reasoning_markers` are complete native call headers
@@ -914,7 +1145,7 @@ struct ToolDialect {
   std::optional<sampling::JsonConstraint::ToolSyntax> syntax;
 };
 
-/// `json`, `qwen` or `deepseek`: the identity of a built-in format.
+/// `json` or `qwen`: the identity of a built-in format.
 [[nodiscard]] std::string_view BuiltinToolDialectId(
     sampling::JsonConstraint::ToolFormat format);
 
@@ -976,6 +1207,10 @@ struct TextProvider {
 void RegisterTextProvider(TextProvider provider);
 const TextProvider* FindTextProvider(std::string_view id);
 const TextProvider* ProbeTextProvider(std::string_view model_root);
+/// For a directory path: sets `*provider` to the provider with a runner whose
+/// `probe` accepts it (or null) and returns true. False for any other path.
+bool ProbeModelDirectory(const std::string& path,
+                         const TextProvider** provider);
 /// The first provider whose `probe_gguf` accepts `reader`, skipping providers
 /// without `accepts_unsized_tensors` when the file has unsized tensors.
 const TextProvider* ProbeTextProvider(const core::GgufReader& reader);

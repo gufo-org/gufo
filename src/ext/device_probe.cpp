@@ -10,8 +10,8 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
 
-#include "src/core/hip/hip_utils.hpp"
-#include "src/core/logging/logging.hpp"
+#include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/logging/logging.hpp"
 #endif
 
 namespace gufo::ext {

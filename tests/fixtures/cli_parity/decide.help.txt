@@ -1,0 +1,15 @@
+Answer typed decision questions about text, images and audio with a decision model.
+
+Usage: gufo decide [OPTIONS] [OPTIONS]
+
+Options:
+  -h, --help  Print help
+
+Model:
+  -m, --model <PATH>   Decision model artifact
+      --mmproj <GGUF>  Image/audio projector sidecar of models that take one
+  -c, --context <N>    Longest complete decision prompt (default: 8192)
+
+Input:
+  -f, --request <JSON>  Request file (default: standard input)
+      --jsonl           Read and answer one JSON request per line, keeping the model loaded

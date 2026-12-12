@@ -1,0 +1,331 @@
+#ifndef GUFO_SERVING_TEXT_COMPONENT_CACHE_SUPPORT_HPP_
+#define GUFO_SERVING_TEXT_COMPONENT_CACHE_SUPPORT_HPP_
+
+#include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <exception>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <span>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "src/ext/host_budget.hpp"
+#include "src/runtime/cache/disk_catalog.hpp"
+#include "src/runtime/cache/retention.hpp"
+#include "src/runtime/logging/logging.hpp"
+#include "src/runtime/mem/ledger.hpp"
+#include "src/serving/text/component_text_cache.hpp"
+
+namespace gufo::server::component_cache_detail {
+
+using Clock = std::chrono::steady_clock;
+
+inline long long MillisecondsSince(Clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
+                                                               start)
+      .count();
+}
+
+inline std::size_t SaturatingAdd(std::size_t a, std::size_t b) {
+  return a + std::min(b, std::numeric_limits<std::size_t>::max() - a);
+}
+
+class SettledSignal final : public cache::CompletionSignal {
+public:
+  bool Ready() const noexcept override { return true; }
+  cache::TransferResult Wait() noexcept override {
+    return cache::TransferResult::kSucceeded;
+  }
+};
+
+inline cache::InputIdentity Inputs(std::size_t count,
+                                   const TextPromptContext* context) {
+  std::vector<cache::InputPrefix> prefixes;
+  if (context)
+    for (const auto& p : context->cache_prefixes)
+      prefixes.push_back({p.token_count, p.identity});
+  return cache::InputIdentity(
+      count, context ? context->cache_identity : cache::Identity{},
+      std::move(prefixes));
+}
+
+inline cache::Identity At(const cache::InputIdentity& input,
+                          std::size_t boundary) {
+  const auto bytes = input.At(boundary);
+  return {bytes.begin(), bytes.end()};
+}
+
+// How long a restore of `bytes` stops the thread that runs it: RAM restores
+// copy ~55 GB/s, disk restores read ~13 GB/s from the page cache (Flash-Next
+// and Qwen 27B, November 2026).
+inline std::chrono::microseconds RestoreEstimate(std::size_t bytes, bool disk) {
+  return std::chrono::microseconds(bytes / (disk ? 13'000 : 55'000));
+}
+
+inline std::size_t PayloadBytes(const cache::DiskManifest& manifest) {
+  std::size_t bytes = 0;
+  for (const auto& component : manifest.components) {
+    for (const auto& chunk : component.chunks)
+      bytes += chunk.bytes;
+    if (component.tail)
+      bytes += component.tail->bytes;
+    if (component.private_state)
+      bytes += component.private_state->bytes;
+  }
+  return bytes;
+}
+
+// Disk eviction for admission or for the metadata allowance decides which
+// conversations survive a restart; name every retired entry so retention
+// losses can be traced.
+inline bool LogDiskEviction(const cache::DiskEviction& eviction,
+                            std::string_view reason) {
+  if (!eviction)
+    return false;
+  const auto& manifest = eviction.description->Manifest();
+  Logger::Info(
+      "cache",
+      "schema=component-cache-v1 event=disk_entry_evicted reason=" +
+          std::string(reason) +
+          " tokens=" + std::to_string(eviction.description->TokenCount()) +
+          " checkpoint_id=" + std::to_string(manifest.checkpoint.value) +
+          " purpose=" +
+          std::to_string(static_cast<unsigned>(manifest.purpose)) +
+          " superseded=" + std::to_string(eviction.superseded) +
+          " reused=" + std::to_string(eviction.reused) +
+          " payload_bytes=" + std::to_string(PayloadBytes(manifest)));
+  return true;
+}
+
+class FrontierHeadroomRefused final : public std::runtime_error {
+public:
+  FrontierHeadroomRefused() : std::runtime_error("frontier capture headroom") {}
+};
+
+// Where the disk-only capture stopped for lack of room, with the bytes that
+// step asked for (zero when it asked for none). what() is the logged site.
+class DurableCaptureRefused final : public cache::ResourceExhausted {
+public:
+  DurableCaptureRefused(const char* site, std::size_t requested) noexcept
+      : site_(site), requested_(requested) {}
+  [[nodiscard]] const char* what() const noexcept override { return site_; }
+  [[nodiscard]] std::size_t Requested() const noexcept { return requested_; }
+
+private:
+  const char* site_;
+  std::size_t requested_;
+};
+
+// A capture the cache refused for lack of room, as `capture_refused` logged
+// it. what() is the reason; Site() names where the capture stopped.
+class CaptureRefused final : public cache::ResourceExhausted {
+public:
+  CaptureRefused(const char* reason, const char* site) noexcept
+      : reason_(reason), site_(site) {}
+  [[nodiscard]] const char* what() const noexcept override { return reason_; }
+  [[nodiscard]] const char* Site() const noexcept { return site_; }
+
+private:
+  const char* reason_;
+  const char* site_;
+};
+
+// The reason and site of a refused frontier capture, appended to its event.
+inline std::string FrontierRefusal(const std::exception& error) {
+  auto text = std::string("reason=") + error.what();
+  if (const auto* refused = dynamic_cast<const CaptureRefused*>(&error))
+    text += std::string(" site=") + refused->Site();
+  return text;
+}
+
+// RAM a checkpoint holds at any depth: each private state, plus at most a
+// window and the partial chunk before it for each window component.
+inline std::size_t FixedCheckpointBytes(
+    std::span<const cache::ComponentDescriptor> components) {
+  std::size_t bytes = 0;
+  for (const auto& d : components)
+    if (d.kind == cache::ComponentKind::kPrivateState)
+      bytes += d.state_bytes;
+    else if (d.kind == cache::ComponentKind::kWindowRows)
+      bytes += (d.window_rows + d.rows_per_chunk - 1) * d.row_bytes;
+  return bytes;
+}
+
+// Keeps published chunks on disk for the captures that inherit them: pins on
+// published checkpoints, and the coverage of a still-queued capture they
+// inherit from. Under the serving mutex.
+struct ChunkCoverage {
+  std::vector<cache::DiskReadPin> pins;
+  std::shared_ptr<ChunkCoverage> pending;
+  std::vector<cache::PersistenceDependency> provides;
+};
+
+struct DurableCapture {
+  cache::ResourceCharge metadata;
+  std::shared_ptr<const void> branch;
+  std::shared_ptr<ChunkCoverage> inherits, coverage;
+  std::vector<cache::PersistenceDependency> dependencies;
+  bool discarding{};
+  cache::DiskManifest manifest;
+  std::vector<cache::PersistenceSource> sources;
+  std::uint64_t queued{};
+};
+
+class ComponentSnapshot final : public ContinuationSnapshot {
+public:
+  std::shared_ptr<const cache::Checkpoint> checkpoint;
+  std::shared_ptr<DurableCapture> durable;
+  std::size_t bytes{};
+  std::size_t PayloadBytes() const noexcept override { return bytes; }
+};
+
+inline cache::RetentionPurpose Purpose(SnapshotPurpose purpose) {
+  switch (purpose) {
+    case SnapshotPurpose::kRetry:
+      return cache::RetentionPurpose::kRetry;
+    case SnapshotPurpose::kHistory:
+      return cache::RetentionPurpose::kHistory;
+    case SnapshotPurpose::kBranchPoint:
+      return cache::RetentionPurpose::kBranchPoint;
+    case SnapshotPurpose::kContinuation:
+      return cache::RetentionPurpose::kContinuation;
+  }
+  throw std::logic_error("unknown retention purpose");
+}
+
+inline void Check(cache::Completion completion) {
+  if (completion.Wait() != cache::TransferResult::kSucceeded)
+    throw std::runtime_error("component cache transfer failed");
+}
+
+// A published checkpoint that is still resident restores from RAM, so its
+// candidate carries no disk description; its availability still marks every
+// component durable.
+inline bool Published(const cache::PrefixCandidate& candidate) {
+  if (candidate.durable)
+    return true;
+  return candidate.availability &&
+         !candidate.availability->components.empty() &&
+         std::ranges::all_of(candidate.availability->components,
+                             &cache::ComponentAvailability::durable);
+}
+
+// Only prompt checkpoints space later disk writes on the same prefix.
+inline bool Spaced(cache::CheckpointPurpose purpose) {
+  return purpose == cache::CheckpointPurpose::kPrompt;
+}
+
+inline bool SpacedCheckpoint(const cache::PrefixCandidate& candidate) {
+  if (candidate.checkpoint && !Spaced(candidate.checkpoint->Purpose()))
+    return false;
+  if (candidate.durable && !Spaced(candidate.durable->Manifest().purpose))
+    return false;
+  return true;
+}
+
+inline bool SameOwner(const std::shared_ptr<const void>& a,
+                      const std::shared_ptr<const void>& b) {
+  return !a.owner_before(b) && !b.owner_before(a);
+}
+
+class TransferBatch {
+public:
+  explicit TransferBatch(std::size_t capacity) : capacity_(capacity) {
+    if (!capacity || capacity > jobs_.size())
+      throw std::invalid_argument("invalid cache transfer batch size");
+  }
+  template<class Acquire, class Submit>
+  void Add(Acquire acquire, Submit submit) {
+    if (size_ == capacity_)
+      Finish();
+    auto stream = acquire();
+    if (!stream && size_) {
+      Finish();
+      stream = acquire();
+    }
+    if (!stream)
+      throw std::runtime_error("component cache transfer pool exhausted");
+    auto completion = submit(*stream);
+    jobs_[size_++].emplace(Job{std::move(stream), std::move(completion)});
+  }
+  void Finish() {
+    for (std::size_t i = 0; i < size_; ++i) {
+      Check(std::move(jobs_[i]->completion));
+      jobs_[i].reset();
+    }
+    size_ = 0;
+  }
+
+private:
+  struct Job {
+    std::unique_ptr<cache::Stream> stream;
+    cache::Completion completion;
+  };
+  std::array<std::optional<Job>, 16> jobs_;
+  std::size_t capacity_, size_{};
+};
+
+class Events final : public cache::RetentionEventSink {
+public:
+  void Emit(const cache::RetentionEvent& e) noexcept override {
+    try {
+      Logger::Info(
+          "cache",
+          "schema=component-cache-v1 event=retention action=" +
+              std::to_string(static_cast<unsigned>(e.action)) +
+              " reason=" + std::to_string(static_cast<unsigned>(e.reason)) +
+              " tokens=" + std::to_string(e.boundary) +
+              " purpose=" + std::to_string(static_cast<unsigned>(e.purpose)) +
+              " rank=" + std::to_string(e.rank) +
+              " unique_bytes_freed=" + std::to_string(e.unique_bytes_freed) +
+              " ledger_bytes=" + std::to_string(e.ledger_bytes));
+    } catch (...) {
+    }
+  }
+};
+
+inline std::string HostReserveMessage(std::size_t sessions,
+                                      std::size_t requested,
+                                      std::size_t available) {
+  constexpr std::size_t kMiB = std::size_t{1} << 20;
+  return std::to_string(sessions) +
+         (sessions == 1 ? " session leaves " : " sessions leave ") +
+         std::to_string(available / kMiB) +
+         " MiB for the RAM cache above the " +
+         std::to_string(mem::HostReserveBytes() / kMiB) + " MiB host reserve" +
+         (requested
+              ? " (" + std::to_string(requested / kMiB) + " MiB requested)"
+              : std::string()) +
+         ". Use fewer --sessions, a smaller --context, a smaller "
+         "--cache-ram-reserve-bytes, or --cache-ram-bytes off to serve "
+         "without RAM checkpoints";
+}
+
+inline void LogRestoreFailure(std::size_t tokens,
+                              std::exception_ptr error) noexcept {
+  try {
+    std::string reason = "unknown";
+    try {
+      std::rethrow_exception(error);
+    } catch (const std::exception& e) {
+      reason = e.what();
+    } catch (...) {
+    }
+    Logger::Info("cache",
+                 "schema=component-cache-v1 event=restore_failed tokens=" +
+                     std::to_string(tokens) + " reason=" + reason);
+  } catch (...) {
+  }
+}
+
+}  // namespace gufo::server::component_cache_detail
+
+#endif  // GUFO_SERVING_TEXT_COMPONENT_CACHE_SUPPORT_HPP_

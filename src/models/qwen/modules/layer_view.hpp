@@ -61,7 +61,7 @@ struct FfnLayerView {
 };
 
 /// Quantized-GEMM call parameters. Proxies the unified quant:: dispatch
-/// (src/core/quant/ggml_gemm.hpp); carries no weights view of its own — the
+/// (src/runtime/quant/ggml_gemm.hpp); carries no weights view of its own — the
 /// caller passes the weight QwenTensorRef to QuantGemm directly.
 struct QuantGemmLayerView {
   std::size_t M = 0;

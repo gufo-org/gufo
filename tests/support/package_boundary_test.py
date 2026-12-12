@@ -1,6 +1,6 @@
 """Check project includes and reviewed CPU dependencies of a common package.
 
-The component cache (src/cache) and the scheduler policy (src/sched) are built
+The component cache (src/runtime/cache) and the scheduler policy (src/runtime/sched) are built
 without serving, model or HIP code. Usage:
 
     package_boundary_test.py SOURCE_DIR LINK_METADATA [ALLOWED_LINK ...]
@@ -38,7 +38,8 @@ def strip_comments(source: str) -> str:
 def violations(root: Path, project_root: Path | None = None) -> list[str]:
     if not root.is_dir():
         return [f"{root}: package source directory is missing"]
-    project_root = (project_root or root.parents[1]).resolve()
+    # The package lives at src/<layer>/<package>, so the repository is three levels up.
+    project_root = (project_root or root.parents[2]).resolve()
     failures = []
     visited = set()
 
@@ -83,23 +84,23 @@ def link_violations(metadata: Path, allowed: set[str], target: str = "gufo_cache
 class BoundaryTests(unittest.TestCase):
     def test_forbidden_direct_and_transitive_includes(self):
         for suffix in SOURCE_SUFFIXES:
-            for include in ("src/cli/serve/logging.hpp", "src/models/qwen/config.hpp",
-                            "text_model_runner.hpp", "hip/hip_runtime.h", "src/core/hip/stream.hpp",
+            for include in ("src/cli/serve/serve.hpp", "src/models/qwen/config.hpp",
+                            "text_model_runner.hpp", "hip/hip_runtime.h", "src/runtime/hip/stream.hpp",
                             "hipblas/hipblas.h", "rocblas/rocblas.h", "hipcub/hipcub.hpp"):
                 with self.subTest(suffix=suffix, include=include), tempfile.TemporaryDirectory() as tmp:
                     project = Path(tmp)
-                    root = project / "src/cache"
+                    root = project / "src/runtime/cache"
                     root.mkdir(parents=True)
-                    (project / "src/core").mkdir()
-                    (root / ("adapter" + suffix)).write_text('#include "src/core/relay.hpp"\n')
-                    (project / "src/core/relay.hpp").write_text('# include \\\n"' + include + '"\n')
+                    (project / "src/runtime/model").mkdir(parents=True)
+                    (root / ("adapter" + suffix)).write_text('#include "src/runtime/model/relay.hpp"\n')
+                    (project / "src/runtime/model/relay.hpp").write_text('# include \\\n"' + include + '"\n')
                     self.assertEqual(len(violations(root, project)), 1)
 
     def test_forbidden_system_headers(self):
         for include in ("hip/hip_runtime.h", "hipblas/hipblas.h", "rocblas/rocblas.h", "hipcub/hipcub.hpp"):
             with self.subTest(include=include), tempfile.TemporaryDirectory() as tmp:
                 project = Path(tmp)
-                root = project / "src/cache"
+                root = project / "src/runtime/cache"
                 root.mkdir(parents=True)
                 (root / "adapter.hpp").write_text(f"#include <{include}>\n")
                 self.assertEqual(len(violations(root, project)), 1)
@@ -107,7 +108,7 @@ class BoundaryTests(unittest.TestCase):
     def test_comment_markers_in_literals(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
-            root = project / "src/cache"
+            root = project / "src/runtime/cache"
             root.mkdir(parents=True)
             source = ('const char* text = "/*";\n'
                       'const char* url = "https://example.com";\n'
@@ -121,7 +122,7 @@ class BoundaryTests(unittest.TestCase):
     def test_allowed_comments_cycles_and_missing_directory(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
-            root = project / "src/cache"
+            root = project / "src/runtime/cache"
             root.mkdir(parents=True)
             (root / "adapter.hpp").write_text('#include <span>\n#include "types.ipp"\n/*\n#include "src/models/unused.hpp"\n*/\n')
             (root / "types.ipp").write_text('#include "adapter.hpp"\n')

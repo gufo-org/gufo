@@ -45,7 +45,7 @@ Every library here is one directory with a `library.json` manifest and a
 a second core, and keep the graph acyclic:
 
 - A family library may use `gufo_core` and the libraries listed in its own
-  `depends`; it must never include a header from `src/models/**`, and `src/core`
+  `depends`; it must never include a header from `src/models/**`, and `src/runtime`
   must never include one from here.
 - `depends` names the libraries whose files this library actually includes —
   no more (an unused declaration fails) and no less (an undeclared edge fails).

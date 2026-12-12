@@ -40,3 +40,13 @@ fixed-score song is byte-identical.
 `tests/functional/model_services.py music` against `gufo serve music` passed
 on 2026-11-15 in about 65 s. The 8-second song from an edited score measured
 RMS 0.16 with no clipped samples, and a same-seed replay was byte-identical.
+
+On 2026-12-12, after merging `main` at edae4b01 and moving onto the
+experimental `audio_generation` capability, the oracle test printed the same
+digits on regenerated fixtures: logits worst cosine 0.99989 (teacher-forced)
+and 0.99991 (decode), velocity relative error 1.155%, latents 1.016%, audio
+6.1e-7. The upstream `examples/song.json` request with `examples/score.abc`
+and seed 831001 gave byte-identical PCM before and after the merge.
+`tests/functional/model_services.py music` passed against
+`gufo serve audio-generation` on a `gufo model install yue2-3b` directory in
+46 s.

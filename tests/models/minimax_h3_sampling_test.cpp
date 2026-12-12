@@ -10,10 +10,11 @@
 #include <vector>
 
 #include "src/models/minimax_h3/sampling.hpp"
-#include "src/models/minimax_h3/sha256.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 namespace {
 
+using gufo::crypto::Sha256Hex;
 using gufo::minimax_h3::BuildConditionedTimeRowSchedule;
 using gufo::minimax_h3::BuildEulerPlan;
 using gufo::minimax_h3::BuildInitialNoise;
@@ -31,7 +32,6 @@ using gufo::minimax_h3::PackedLayoutSha256;
 using gufo::minimax_h3::ResolveCanvasSize;
 using gufo::minimax_h3::ResolveGenerationGeometry;
 using gufo::minimax_h3::SegmentKind;
-using gufo::minimax_h3::Sha256;
 using gufo::minimax_h3::SigmaSchedule;
 
 int failures = 0;
@@ -58,7 +58,7 @@ std::string ScheduleSha256(const SigmaSchedule& schedule) {
   };
   append(schedule.video);
   append(schedule.audio);
-  return Sha256(bytes);
+  return Sha256Hex(bytes);
 }
 
 std::string NoiseSha256(const std::vector<float>& video,
@@ -75,7 +75,7 @@ std::string NoiseSha256(const std::vector<float>& video,
   };
   append(video);
   append(audio);
-  return Sha256(bytes);
+  return Sha256Hex(bytes);
 }
 
 GenerationGeometry Geometry(int width, int height, int frames) {

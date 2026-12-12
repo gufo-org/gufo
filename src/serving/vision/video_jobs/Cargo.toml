@@ -1,0 +1,12 @@
+[package]
+name = "gufo-video-jobs"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+
+[dependencies]
+gufo-crypto = { path = "../../../platform/crypto" }
+gufo-ffi = { path = "../../../platform/ffi" }
+gufo-json = { path = "../../../formats/json" }

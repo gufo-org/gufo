@@ -235,7 +235,8 @@ def key(mangled: str) -> str:
     return re.sub(r"\d+ROCPRIM_\d+_NS", "ROCPRIM_NS", mangled)
 
 
-def binary_kernels(path: str, bundler: str | None) -> dict[str, dict]:
+def binary_kernels(path: str, bundler: str | None, target: str = "gfx1151") -> dict[str, dict]:
+    """Kernels of one GPU target; a multi-target binary holds each kernel once per target."""
     data = Path(path).read_bytes()
     sections = elf_sections(data)
     if ".hip_fatbin" not in sections:
@@ -249,6 +250,8 @@ def binary_kernels(path: str, bundler: str | None) -> dict[str, dict]:
             if not triple.startswith(("hip", "hipv4")) or "amdgcn" not in triple or not payload:
                 continue
             arch = triple.rsplit("-", 1)[-1]
+            if arch.split(":")[0] != target:
+                continue
             for k in code_object_kernels(payload):
                 kernels[key(k[".name"])] = {
                     "arch": arch,
@@ -258,7 +261,7 @@ def binary_kernels(path: str, bundler: str | None) -> dict[str, dict]:
                     "sgpr_spill": int(k.get(".sgpr_spill_count", 0)),
                 }
     if not kernels:
-        raise SystemExit(f"{path}: no AMDGPU kernels found")
+        raise SystemExit(f"{path}: no AMDGPU kernels found for {target}")
     return kernels
 
 
@@ -293,7 +296,10 @@ def demangle(names):
 
 
 def waves(vgpr: int) -> int:
-    """Return the VGPR-limited waves per SIMD on gfx1151 (1536 VGPRs, granule 24, maximum 16)."""
+    """Return the VGPR-limited waves per SIMD on gfx1151 (1536 VGPRs, granule 24, maximum 16).
+
+    gfx1150 has 1024 VGPRs per SIMD, so this does not hold for a gfx1150 build.
+    """
     granule = -(-max(vgpr, 1) // 24) * 24
     return min(16, 1536 // granule)
 
@@ -330,16 +336,18 @@ def main() -> int:
     ap.add_argument("--write-baseline", help="write a JSON file that allows the current scratch of each kernel")
     ap.add_argument("--report", nargs="?", const="", help="list the kernels that use scratch (optional name filter)")
     ap.add_argument("--bundler", default=None, help="path of clang-offload-bundler, for compressed bundles")
+    ap.add_argument("--arch", default="gfx1151",
+                    help="GPU target whose code objects to check (the baseline is gfx1151's)")
     ap.add_argument("--note", default="", help="text that --write-baseline records in the file")
     ap.add_argument("--compare", metavar="BASE_BINARY", help="list the kernels that are worse than in BASE_BINARY")
     args = ap.parse_args()
 
     bundler = find_bundler(args.bundler)
-    kernels = binary_kernels(args.binary, bundler)
+    kernels = binary_kernels(args.binary, bundler, args.arch)
     using = {n: k for n, k in kernels.items() if k["scratch"] > 0}
 
     if args.compare:
-        return compare(binary_kernels(args.compare, bundler), kernels)
+        return compare(binary_kernels(args.compare, bundler, args.arch), kernels)
 
     if args.write_baseline:
         allow = {n: {"max_scratch": k["scratch"]} for n, k in sorted(using.items())}

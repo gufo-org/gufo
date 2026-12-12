@@ -32,11 +32,11 @@
 #include <utility>
 #include <vector>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/speculative/speculative_verifier.hpp"
 #include "src/ext/text.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/models/qwen/hip/executor.hpp"
 #include "src/models/qwen/runner.hpp"
+#include "src/runtime/speculative/speculative_verifier.hpp"
 
 namespace {
 

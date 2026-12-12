@@ -6,8 +6,8 @@
 #include <span>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/engine.hpp"
-#include "src/models/qwen38_flash_next/kernels/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 
 namespace gufo::test {
 
@@ -22,7 +22,7 @@ namespace gufo::test {
 /// depend on where a pass starts, so a split only at the boundaries is not the
 /// same arithmetic once a prompt spans several passes.
 inline std::vector<std::uint32_t> SplitPlan(
-    const models::qwen38_flash_next::Model& model, std::uint32_t start,
+    const models::qwen4exp::Model& model, std::uint32_t start,
     std::uint32_t end, std::span<const std::uint32_t> boundaries,
     bool in_pass = true) {
   // The current pass width: wide while the executor holds the wide scratch.
@@ -31,7 +31,7 @@ inline std::vector<std::uint32_t> SplitPlan(
   const std::uint32_t ratio =
       std::max<std::uint32_t>(1, model.config().compress_ratio);
   const std::size_t per_pass =
-      in_pass ? models::qwen38_flash_next::rocm::kMaxPassCheckpoints : 1;
+      in_pass ? models::qwen4exp::rocm::kMaxPassCheckpoints : 1;
   std::vector<std::uint32_t> splits;
   std::size_t next = 0;
   for (std::uint32_t pos = start; pos < end;) {

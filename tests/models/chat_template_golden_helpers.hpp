@@ -7,8 +7,8 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/crypto/sha256.hpp"
-#include "src/core/json.hpp"
+#include "src/formats/json/cpp/json.hpp"
+#include "src/platform/crypto/sha256.hpp"
 namespace gufo::testing::chat_goldens {
 namespace json = gufo::json;
 inline void Expect(bool condition, std::string_view message) {

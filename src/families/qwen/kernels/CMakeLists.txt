@@ -6,9 +6,9 @@ add_library(gufo_qwen_kernels STATIC
   attention_batched.hip
   attention_decode_graph.hip
   attention_decode.hip
-  attention_decode_verify_wave64.hip
   attention_tile.hip
   attention_wmma.hip
+  attention_wmma_decode.hip
   dflash_kernels.hip
   embed.hip
   fused.hip
@@ -48,8 +48,12 @@ target_include_directories(gufo_qwen_kernels PUBLIC ${PROJECT_SOURCE_DIR})
 target_include_directories(gufo_qwen_kernels SYSTEM PUBLIC
   ${HIPCUB_INCLUDE_DIR}
   ${ROCPRIM_INCLUDE_DIR})
+# The hipBLASLt kernel unit reports plan-cache and refusal notices through the
+# process logger, so the edge is declared here rather than left to whichever
+# model library a consumer happens to link beside these kernels.
 target_link_libraries(gufo_qwen_kernels PUBLIC
   gufo_core
+  gufo_logging
   gufo_qwen_hip_common)
 
 # HIP helpers must share the kernel's wave size, so compile this unit
@@ -57,7 +61,6 @@ target_link_libraries(gufo_qwen_kernels PUBLIC
 set_source_files_properties(
   ${CMAKE_CURRENT_SOURCE_DIR}/small_batch_wave64.hip
   ${CMAKE_CURRENT_SOURCE_DIR}/prefill_quant_wave64.hip
-  ${CMAKE_CURRENT_SOURCE_DIR}/attention_decode_verify_wave64.hip
   TARGET_DIRECTORY gufo_qwen_kernels
   PROPERTIES COMPILE_OPTIONS -mwavefrontsize64)
 # Iterative ILP improves Q4/Q5 groups of sixteen without changing arithmetic.

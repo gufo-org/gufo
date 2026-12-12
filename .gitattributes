@@ -7,6 +7,11 @@ tests/models/*/fixtures/continuation_identity/** text eol=lf
 *.npz binary
 *.mp4 binary
 *.webm binary
+# Audio fixtures are decoded byte for byte.
+*.m4a binary
+*.aac binary
+*.ogg binary
+*.wav binary
 # Captured multipart requests keep their CRLF bytes.
 tests/fixtures/multipart/*.form binary
 # cmd.exe parses batch files reliably only with CRLF line endings.
@@ -14,5 +19,6 @@ tests/fixtures/multipart/*.form binary
 # Numeric and image model fixtures are binary payloads.
 *.f32 binary
 *.png binary
+*.jpg binary
 # Model source manifests are hashed against a compiled SHA-256 at runtime.
 *.source-manifest.json text eol=lf

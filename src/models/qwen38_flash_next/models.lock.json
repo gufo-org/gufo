@@ -51,6 +51,23 @@
           }
         ]
       },
+      "dflash": {
+        "source": {
+          "hf": "incoai/Qwen3.8-Flash-Next-DFlash2-GGUF",
+          "revision": "4f5a39be8f0a9e9a573ac9824251830a8f4096d9"
+        },
+        "include": [
+          "Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf",
+            "size": 362124704,
+            "sha256": "2f174e593998c77df0eb7ca13961915a26f25f7944d784a1838e1856e857ff0d"
+          }
+        ]
+      },
       "mmproj": {
         "source": {
           "hf": "unsloth/Qwen3.8-Flash-Next-GGUF",

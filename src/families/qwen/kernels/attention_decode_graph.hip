@@ -6,7 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 
-#include "src/core/hip/detail/dispatch_telemetry.hpp"
+#include "src/runtime/hip/detail/dispatch_telemetry.hpp"
 #include "src/families/qwen/kernels/ops/attention.hpp"
 
 namespace gufo::hip {

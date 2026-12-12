@@ -19,7 +19,13 @@ struct TranscriptionTimings {
   double feature_extraction_ms{0.0};
   double audio_encoder_ms{0.0};
   double text_decoder_ms{0.0};
+  /// Wall time of the call, including `queue_ms`.
   double total_ms{0.0};
+  /// Total time the request spent blocked behind other requests, summed over
+  /// every wait in the runner, including waits between its own chunks.
+  /// Negative when the runner does not report it. Set on failure and
+  /// cancellation too where the runner measured it.
+  double queue_ms{-1.0};
 };
 
 struct TranscriptionRequest {
@@ -68,6 +74,21 @@ public:
   virtual const std::string& text() const = 0;
 };
 
+/// How a live transcription stream is opened.
+struct LiveTranscriptionOptions {
+  /// Sample rate of the pushed audio, in Hz.
+  std::uint32_t rate{16000};
+  /// As TranscriptionRequest::language; empty lets the model detect it.
+  std::optional<std::string> language{};
+  /// As TranscriptionRequest::context.
+  std::string context{};
+  /// Maximum generated tokens per live audio piece; zero uses the runner's
+  /// default budget.
+  std::size_t max_new_tokens{0};
+  /// Optional cancellation predicate polled while a live pass waits or decodes.
+  CancellationCheck is_cancelled{};
+};
+
 /// One spoken conversation with a model that hears and speaks. User audio
 /// is consumed as it arrives (prefilling the model while the user speaks),
 /// replies stream text and speech, and the context keeps every turn.
@@ -82,6 +103,16 @@ public:
     bool reasoning{false};
     std::size_t max_output_tokens{4096};
     std::optional<std::uint64_t> seed;
+    /// One of voices() for spoken replies; empty: the conversation's own.
+    std::string voice;
+    /// Respond only, when supports_response_options(): instructions for this
+    /// reply, given after the conversation as a system message.
+    std::string response_instructions;
+    /// False: the reply must not call tools, though the context lists them.
+    bool call_tools{true};
+    /// Respond only, when supports_response_options(): the reply leaves the
+    /// context when it ends (an out-of-band reply), with its instructions.
+    bool out_of_band{false};
   };
   struct ToolCall {
     std::string name;
@@ -122,6 +153,20 @@ public:
   /// Keeps only the first samples (24 kHz) of the last reply's speech in the
   /// context, as far as the user heard it; the turn stays closed.
   virtual bool TruncateReply(std::size_t samples, std::string* error) = 0;
+  /// Names a client may select as Settings::voice. Empty: replies speak only
+  /// the conversation's own voice, which has no name.
+  virtual std::vector<std::string> voices() const { return {}; }
+  /// Removes the latest user turn (audio or text) from the context. Gufo calls
+  /// it only when that turn is closed and nothing followed it. Conversations
+  /// that cannot remove turns keep the default, which fails.
+  /// Whether Respond honours Settings::response_instructions and
+  /// out_of_band, and Configure and Respond honour call_tools. Without them a
+  /// client asking for these gets an error.
+  virtual bool supports_response_options() const { return false; }
+  virtual bool DeleteUserTurn(std::string* error) {
+    *error = "this conversation cannot delete items";
+    return false;
+  }
 };
 
 /// Abstract capability runner for speech recognition models.
@@ -145,6 +190,14 @@ public:
     if (error != nullptr)
       *error = "live transcription is not supported by this model";
     return nullptr;
+  }
+  /// Live transcription with a language and context. The default ignores
+  /// both and opens CreateLiveTranscription(options.rate); override it to
+  /// honour them.
+  [[nodiscard]] virtual std::unique_ptr<LiveTranscription>
+  CreateLiveTranscription(const LiveTranscriptionOptions& options,
+                          std::string* error) {
+    return CreateLiveTranscription(options.rate, error);
   }
   [[nodiscard]] virtual bool SupportsLiveTranscription() const { return false; }
   /// A spoken conversation whose user audio arrives at rate Hz.

@@ -4,7 +4,7 @@
 #include <string_view>
 #include <vector>
 
-#include "src/core/sampling.hpp"
+#include "src/runtime/sampling/sampling.hpp"
 
 namespace gufo::test {
 

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <charconv>
 #include <deque>
+#include <filesystem>
 #include <stdexcept>
 #include <utility>
 
@@ -138,8 +139,14 @@ TextModelRunner::BuildReasoningBudget(std::size_t tokens,
   } else {
     const auto opened =
         std::ranges::find(prompt.rbegin(), prompt.rend(), start.front());
-    if (opened != prompt.rend())
-      budget->prompt.assign(opened.base(), prompt.end());
+    if (opened != prompt.rend()) {
+      const auto tail =
+          prompt.last(static_cast<std::size_t>(prompt.end() - opened.base()));
+      if (std::ranges::none_of(tail, [&](auto token) {
+            return std::ranges::find(budget->ends, token) != budget->ends.end();
+          }))
+        budget->prompt.assign(tail.begin(), tail.end());
+    }
   }
   const std::lock_guard lock(constraint_mutex_);
   if (!partial_utf8_ && VocabularySize() != 0) {
@@ -206,6 +213,17 @@ const TextProvider* ProbeTextProvider(std::string_view model_root) {
   return nullptr;
 }
 
+bool ProbeModelDirectory(const std::string& path,
+                         const TextProvider** provider) {
+  std::error_code error;
+  if (!std::filesystem::is_directory(path, error))
+    return false;
+  const auto* claimed = ProbeTextProvider(std::string_view(path));
+  *provider =
+      claimed != nullptr && claimed->create != nullptr ? claimed : nullptr;
+  return true;
+}
+
 const TextProvider* ProbeTextProvider(const core::GgufReader& reader) {
   const bool unsized = reader.FirstUnsizedTensor() != nullptr;
   for (const auto& provider : g_text_providers) {
@@ -224,8 +242,6 @@ std::string_view BuiltinToolDialectId(
   switch (format) {
     case Format::kQwen:
       return "qwen";
-    case Format::kDeepSeek:
-      return "deepseek";
     case Format::kJson:
       break;
   }

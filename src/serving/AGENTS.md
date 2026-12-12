@@ -1,0 +1,54 @@
+# Serving
+
+`src/serving/` is the application layer between the HTTP and CLI front ends and
+the engine: request handling, per-capability services and the text generation
+pipeline. The `gufo serve` command line (its options, help and subcommands) is
+Rust in `src/cli/dispatch/src/serve/`; `src/cli/serve/serve_request.cpp` turns
+what it parsed into the `ServeConfig` that `launch/` runs.
+
+## Contexts
+
+| Directory | Holds |
+| --- | --- |
+| `api/` | `HttpServer` and the thin HTTP handlers: OpenAI-compatible chat and Responses, embeddings, rerank, image, video, audio, sdapi, multipart, the WebSocket upgrade |
+| `text/` | Text generation scheduler, model runner, component text cache, `InferenceBackend`, sampling, logprob, stop-sequence and response-format plumbing, speculative draft settings, the chat request decoder over the `chat_request` C ABI, and the `generation_parse` crate with its facade in `text/generation_parse/cpp/` |
+| `audio/` | ASR and TTS services, voice activity, voice and audio WebSockets, audio buffers |
+| `vision/` | Image generation service, and the `video_jobs` crate (the MiniMax H3 job queue and storage) with its C++ side in `vision/video_jobs/cpp/` |
+| `embed/` | Embedding and rerank services and their metrics |
+| `media/` | The experimental media service (`audio_generation`, `frame_postprocess`, `object_generation`): a capability-neutral job store, FFmpeg video input and output, and the steps around a runner; its HTTP handlers are `api/media_api.cpp` |
+| `decision/` | Decision service |
+| `launch/` | `gufo serve` after parsing: `RunServer` dispatches a `ServeConfig` to its modality's launcher and runs `HttpServer` until shutdown (`ServeLaunchContext`); `PrepareServeProcess` and `serve_process` hold the process handlers and the model load log. Each modality's launcher and configuration live with its context (`text/text_serve_launch`, `audio/speech_serve_launch`, `vision/{image,video}_serve_launch`, `embed/{embedding,rerank}_serve_launch`, `decision/decision_serve_launch`, `media/media_serve_launch`) and are compiled into `gufo_serve_launch` |
+| `metrics/` | The `gufo-metrics` crate and its C++ facade (`metrics/cpp/`) |
+
+Name a new file after its context and concept (`embedding_service.cpp`, not
+`service.cpp`); `tools/ci/check-source-layout.py` rejects a C++ file name
+already used elsewhere under `src/`.
+
+## Boundaries
+
+`tools/ci/layers.json` defines the `serving` layer; CTest
+`extension_layer_rules_gate` enforces it:
+
+- Serving reaches models only through `ext::Registry` and the neutral
+  extension interfaces, never by including `src/models/` or `src/families/`
+  model code.
+- Nothing below serving (`src/runtime/`, `src/protocol/`, `src/formats/`, `src/platform/`, `src/ext/`,
+  models, families, the public extension API) includes `src/serving/`.
+- Wire formats stop at the Rust request and response crates (`src/protocol/*_request`,
+  `src/protocol/chat_response`, `src/protocol/http_server`); handlers here receive
+  parsed C++ values.
+
+## Build and test
+
+`gufo_serving` (text pipeline), `gufo_http` (handlers and services) and
+`gufo_serve_launch` (`launch/` plus each context's `*_serve_launch.cpp`) are the
+CMake targets; `CMakeLists.txt` lists their sources.
+
+```sh
+cmake --preset cpu-test
+cmake --build --preset cpu-test --target gufo http_server_test text_generation_scheduler_test component_text_cache_test
+ctest --preset cpu-test -R '^(http_server_test|text_generation_scheduler_test|component_text_cache_test|extension_layer_rules_gate)$' --output-on-failure
+```
+
+Tests for serving code are under `tests/serving/<context>/`, matching the
+source directory.

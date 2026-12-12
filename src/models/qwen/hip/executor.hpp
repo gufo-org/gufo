@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <exception>
 #include <functional>
+#include <gufo/ext/families/qwen/text/tokenizer.hpp>
 #include <gufo/ext/model_config.hpp>
 #include <memory>
 #include <optional>
@@ -16,7 +17,6 @@
 #include <vector>
 
 #include "src/families/qwen/hip_common/continuation_hooks.hpp"
-#include "src/families/qwen/text/tokenizer.hpp"
 #include "src/models/qwen/forward.hpp"
 #include "src/models/qwen/generator.hpp"
 #include "src/models/qwen/state.hpp"
@@ -28,12 +28,13 @@
 
 #include <gufo/ext/experimental/hip_graph_decode_executor.hpp>
 #include <gufo/ext/experimental/state_memory.hpp>
+#include <gufo/ext/families/qwen/kernels/ops/token.hpp>
+#include <gufo/ext/families/qwen/vision/device_input.hpp>
 
 #include "src/families/qwen/hip_common/execution_policy.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 #include "src/families/qwen/kernels/ops/ssm.hpp"
-#include "src/families/qwen/kernels/ops/token.hpp"
-#include "src/families/qwen/vision/device_input.hpp"
+#include "src/models/qwen/hip/lora.hpp"
 #include "src/models/qwen/hip/prompt_hidden_buffer.hpp"
 
 namespace gufo::hip {
@@ -50,6 +51,7 @@ struct QwenGpuBatchItem {
   QwenGpuExecutor* executor{nullptr};
   tokenization::TokenId token_id{0};
   std::uint32_t position{0};
+  std::exception_ptr* failure{};
 };
 
 struct QwenGpuVerificationItem {
@@ -57,6 +59,7 @@ struct QwenGpuVerificationItem {
   std::span<const tokenization::TokenId> tokens;
   std::uint32_t position{0};
   bool capture_logits{false};
+  std::exception_ptr* failure{};
 };
 
 struct QwenSampledVerificationResult {
@@ -120,10 +123,14 @@ public:
   [[nodiscard]] const core::ModelConfig& GetConfig() const noexcept {
     return weights_.config;
   }
+  [[nodiscard]] const core::GgufReader& Reader() const { return *reader_; }
   [[nodiscard]] std::size_t GetWeightRegionCount() const noexcept {
     return weight_regions_.size();
   }
   [[nodiscard]] std::size_t GetResidentBytes() const noexcept;
+  [[nodiscard]] const DeviceLoraModel& LoraModel() const noexcept {
+    return lora_model_;
+  }
 
 private:
   // Keep the mapped GGUF storage alive until every registered region is
@@ -133,6 +140,7 @@ private:
   std::shared_ptr<const tokenization::QwenTokenizer> tokenizer_;
   std::vector<QwenGpuWeightRegion> weight_regions_;
   std::shared_ptr<models::qwen::vision::Encoder> vision_;
+  DeviceLoraModel lora_model_;
 };
 
 class QwenGpuSnapshot final {
@@ -254,6 +262,11 @@ template<typename T>
   return pointer == nullptr ? nullptr : pointer + offset;
 }
 
+/// Queue a pitched Qwen KV transfer within each operand's backing pages.
+void CopyKvRows(void* destination, std::size_t dst_pitch, const void* source,
+                std::size_t src_pitch, std::size_t width, std::size_t rows,
+                hipMemcpyKind kind, hipStream_t stream);
+
 /// Preallocated, zero-allocation GPU execution arena on gfx1151.
 class QwenGpuArena {
 public:
@@ -374,8 +387,16 @@ public:
       QwenExecutionPolicy policy = QwenExecutionPolicy::Production());
   [[nodiscard]] static std::size_t RecurrentStateBytes(
       const core::ModelConfig& config, QwenExecutionPolicy policy);
-  /// Attention K/V bytes at `max_context`: the demand-mapped part of
-  /// EstimateMemoryUsage().
+  /// The state of one arena the core allocates (mem::SessionState): the
+  /// attention K/V, one region whose segments are FP16 planes
+  /// [layer][position][width] or FP32 planes [layer][head][position][dim],
+  /// buffer 0. Recurrent state stays the arena's own: it swaps between two
+  /// buffers for replay (RecurrentStateBytes).
+  [[nodiscard]] static gufo::mem::StateDeclaration DeclareState(
+      const core::ModelConfig& config, std::uint32_t max_context,
+      QwenExecutionPolicy policy);
+  /// Attention K/V bytes at `max_context` (DeclareState): the demand-mapped
+  /// part of EstimateMemoryUsage().
   [[nodiscard]] static std::size_t KvBytes(const core::ModelConfig& config,
                                            std::uint32_t max_context,
                                            QwenExecutionPolicy policy);
@@ -412,6 +433,8 @@ private:
   [[nodiscard]] bool AllocateSsmReplayLog();
 
   core::ModelConfig config_;
+  /// The declared state (DeclareState); account_ and kv_region_ are its.
+  std::unique_ptr<gufo::mem::SessionState> state_;
   std::shared_ptr<gufo::mem::StateAccount> account_;
   std::shared_ptr<gufo::mem::Region> kv_region_;
   std::uint32_t max_context_;
@@ -503,6 +526,11 @@ public:
       tokenization::TokenId token_id, std::uint32_t pos,
       bool compute_logits = true);
 
+  [[nodiscard]] bool SameSelection(const QwenGpuExecutor& peer) const {
+    return DeviceLoraPlan::Compatible(lora_.get(), peer.lora_.get());
+  }
+  [[nodiscard]] bool adapted() const { return lora_ != nullptr; }
+  bool InstallLora(std::shared_ptr<const ext::TextLoraSelection> selection);
   /// Advances two to eight independent retained sessions in one
   /// layer-synchronous decode step. Stateless projections share weight reads;
   /// every row still addresses its own KV cache and recurrent state.
@@ -647,6 +675,7 @@ public:
   void FinishVerification();
 
 private:
+  friend class QwenGpuExecutorTestAccess;
   friend class models::qwen::ContinuationAdapter;
   models::qwen::ContinuationHooks* continuation_hooks_{nullptr};
   void CheckPrefillCancellation() const;
@@ -661,6 +690,21 @@ private:
     if (continuation_hooks_)
       continuation_hooks_->BeforeExecution();
   }
+  template<bool Adapted>
+  static tokenization::TokenId ForwardTokenImpl(QwenGpuExecutor&,
+                                                tokenization::TokenId,
+                                                std::uint32_t, bool);
+  decltype(&ForwardTokenImpl<false>) forward_token_ = &ForwardTokenImpl<false>;
+  std::unique_ptr<DeviceLoraPlan> lora_, retired_lora_;
+  template<bool Adapted>
+  tokenization::TokenId ForwardPromptChunkImpl(
+      std::span<const tokenization::TokenId>, std::uint32_t, bool);
+  template<bool Adapted>
+  static std::vector<tokenization::TokenId> ForwardTokenBatchImpl(
+      std::span<const QwenGpuBatchItem>);
+  template<bool Adapted>
+  static std::vector<std::vector<tokenization::TokenId>>
+      ForwardVerificationBatchImpl(std::span<const QwenGpuVerificationItem>);
   std::exception_ptr reset_failure_;
   void ReplaySsmState(std::uint32_t position, std::uint32_t count = 1);
   void EnsureVerificationLogits(std::size_t batch_size);
@@ -676,6 +720,7 @@ private:
       std::uint32_t start_pos, bool capture_logits);
 
   std::shared_ptr<const QwenGpuModel> model_;
+  const QwenGpuModel* stock_batch_model_{model_.get()};
   const models::QwenModelWeights& weights_;
   const tokenization::QwenTokenizer* tokenizer_;
   const QwenExecutionPolicy policy_;

@@ -1,0 +1,64 @@
+Interactive conversation.
+
+Usage: gufo chat [OPTIONS]
+
+Model:
+  -m, --model <PATH>   Path to GGUF model file
+      --mmproj <PATH>  Qwen BF16 vision sidecar (auto-discovered beside model)
+  -c, --context <N>    Context tokens per session (default: 0 = model native context)
+
+Prompt:
+      --add-vision-id    Prefix image inputs with Picture N: in the chat template
+      --image <PATH>     PNG/JPEG attached before text in the first user turn; repeat for multiple images
+      --system <PROMPT>  Optional system role instructions prepended to the prompt
+
+Sampling:
+  -n, --max-tokens <N>         Maximum tokens to generate (default: 128)
+  -t, --temperature <T>        Randomness scale; 0 selects greedy (default: model/thinking preset)
+      --top-k <K>              Highest-logit token limit; 0 disables (default: model preset)
+      --top-p <P>              Cumulative probability cutoff (default: model/thinking preset)
+      --min-p <P>              Keep tokens with probability at least P times the best token (default: model preset, otherwise 0.0 = disabled)
+      --min-keep <N>           Minimum candidates retained by enabled sampling filters (default: model preset, otherwise 0)
+  -s, --seed <N>               RNG seed for reproducible generation (default: -1 = random)
+      --repeat-penalty <N>     Multiplicative penalty for recently used tokens (default: model preset, otherwise 1.0 = disabled)
+      --repeat-last-n <N>      Trailing token window used by repetition penalties (default: model preset, otherwise 64; 0 = disabled)
+      --frequency-penalty <N>  Penalty multiplied by each token's generated occurrence count (default: model preset, otherwise 0.0 = disabled)
+      --presence-penalty <N>   Generated-token presence penalty (default: model/thinking preset)
+
+Reasoning:
+      --think <MODE>
+          Reasoning mode: on, off, or auto (default: model)
+      --reasoning-effort <auto|minimal|low|medium|high>
+          Reasoning effort budget selector (default: auto)
+      --preserve-thinking <auto|off|on>
+          Preserve thinking trace tokens across turns (default: auto)
+
+Speculative:
+      --speculative <none|mtp|dflash2|dspark>
+          Speculative decoding backend (default: none)
+      --mtp-model <PATH>
+          Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B does: the model then drafts from itself.
+      --dflash-model <PATH>
+          Path to the DFlash2 drafter
+      --draft-policy <POLICY>
+          Deprecated and ignored: each model sets its draft length
+      --dspark-model <PATH>
+          Path to GGUF model containing DSpark support weights
+      --draft-tokens <N>
+          Deprecated and ignored: each model sets its draft length
+      --min-draft-tokens <N>
+          Deprecated and ignored: each model sets its draft length
+
+Execution:
+      --cpu  Force CPU execution even when GPU is available
+
+Text adapters:
+      --lora <PATH>                     Register text GGUF adapters at scale 1, in CSV order
+      --lora-scaled <PATH:SCALE>        Register text GGUF adapters at their scales, in CSV order
+      --steering-ablation <PATH:SCALE>  Register control-vector GGUFs that remove each layer's direction from its residual writes, in CSV order
+      --steering-addition <PATH:SCALE>  Register control-vector GGUFs added to each layer's output write, in CSV order
+      --lora-init-without-apply         Register adapters with all default scales zero
+
+General:
+  -v, --verbose  Enable verbose diagnostic output
+  -h, --help     Print help

@@ -1,3 +1,3 @@
 #pragma once
 
-#include "src/core/hip/detail/dispatch_telemetry.hpp"
+#include "src/runtime/hip/detail/dispatch_telemetry.hpp"

@@ -17,6 +17,8 @@ add_qwen_cpu_test(qwen_vision_cache_test
 add_qwen_cpu_test(qwen_tokenizer_test
   tests/models/qwen/tokenization/tokenizer_test.cpp
   "cpu;tokenization;qwen")
+target_compile_definitions(qwen_tokenizer_test PRIVATE
+  GUFO_QWEN3_SPLIT_GOLDENS="${PROJECT_SOURCE_DIR}/tests/fixtures/tokenization/qwen3_split_goldens.json")
 add_qwen_cpu_test(qwen_chat_template_test
   tests/models/qwen/tokenization/chat_template_test.cpp
   "cpu;tokenization;chat_template")
@@ -51,7 +53,7 @@ add_qwen_cpu_test(qwen_l1_ssm_module_test
   "cpu;models;qwen;module;ssm")
 
 # These four report candidate logits through the shared comparison support
-# (src/testing/compare) via tests/testing/test_common.hpp.
+# (src/tooling/logit_compare) via tests/support/test_common.hpp.
 target_link_libraries(qwen_oracle_test PRIVATE gufo_compare)
 target_link_libraries(qwen_l1_norm_module_test PRIVATE gufo_compare)
 target_link_libraries(qwen_l1_ffn_module_test PRIVATE gufo_compare)
@@ -110,6 +112,9 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_attention_fusion_ops_test
     tests/models/qwen/hip/attention/qk_rope_kv_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;fusion;opt-c010-qk-rope-kv")
+  add_qwen_hip_test(qwen_attention_wmma_decode_ops_test
+    tests/models/qwen/hip/attention/wmma_decode_ops_test.cpp
+    "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;decode")
   add_qwen_hip_test(qwen_attention_wmma_prefill_ops_test
     tests/models/qwen/hip/attention/wmma_prefill_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;prefill;opt-c177-attn-wmma")
@@ -119,6 +124,9 @@ if (ENGINE_ENABLE_HIP)
   add_qwen_hip_test(qwen_attention_component_ops_test
     tests/models/qwen/hip/attention/component_ops_test.cpp
     "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;component")
+  add_qwen_hip_test(qwen_attention_bf16_context_ops_test
+    tests/models/qwen/hip/attention/bf16_context_ops_test.cpp
+    "hip;gpu;kernels;qwen;qwen-kernel-oracle;slow;attention;bf16;context")
 
   add_qwen_hip_test(qwen_ssm_ops_test
     tests/models/qwen/hip/ssm_ops_test.cpp

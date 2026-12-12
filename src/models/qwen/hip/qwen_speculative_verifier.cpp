@@ -115,7 +115,7 @@ public:
         return ISpeculativeTargetExecutor::ForwardVerificationBatch(items);
       targets.push_back(target);
       gpu_items.push_back({&target->executor_, item.tokens, item.position,
-                           item.capture_logits});
+                           item.capture_logits, item.failure});
       rows += item.tokens.size();
     }
     if (items.size() > 8 ||
@@ -127,6 +127,10 @@ public:
     result.physical_width = items.size();
     result.chunks.reserve(items.size());
     for (std::size_t index = 0; index < items.size(); ++index) {
+      if (items[index].failure && *items[index].failure) {
+        result.chunks.emplace_back();
+        continue;
+      }
       result.chunks.push_back(targets[index]->CaptureVerification(
           std::move(predictions[index]), items[index].capture_hidden,
           items[index].capture_logits));

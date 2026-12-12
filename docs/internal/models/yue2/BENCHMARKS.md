@@ -4,6 +4,20 @@ Windows gfx1151 (Strix Halo, 96 GB carve-out), TheRock 10.0.0, `build/rock10`
 release binary. One `gufo music` request, model load excluded:
 `examples/song.json` (style and lyrics, seed 831001).
 
+## 2026-12-12: merge with main
+
+Linux, release builds, `main` at edae4b01. Upstream `examples/song.json` with
+`examples/score.abc` (227 score tokens, 357-token prefix, 1091 codec tokens),
+seed 831001; old = the PR before the merge (`gufo music`), new = after it
+(`gufo serve audio-generation`), run old, new, new, old:
+
+| Build | Semantic | Acoustic | Decode | Total |
+| --- | --- | --- | --- | --- |
+| Before the merge | 12.57 s | 10.38-10.40 s | 0.84 s | 23.99-24.03 s |
+| After the merge | 12.58 s | 10.36-10.39 s | 0.84 s | 23.99-24.03 s |
+
+A 43.6 s song takes 24.0 s (0.55x real time) on both; the audio bytes match.
+
 ## 2026-11-20: 12-bit decode rows
 
 Windows, the fixed-score request (929-token score, 1059-token prefix, 1995

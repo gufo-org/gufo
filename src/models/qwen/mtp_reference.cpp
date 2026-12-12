@@ -70,7 +70,7 @@ const void* OutputRow(const models::QwenTensorRef& output, std::size_t token_id,
            (token_id * hidden_size);
   }
   const std::size_t row_bytes =
-      quant::QuantizedRowBytes(output.type, hidden_size);
+      core::QuantizedRowBytes(output.type, hidden_size);
   return static_cast<const std::uint8_t*>(output.data) + (token_id * row_bytes);
 }
 

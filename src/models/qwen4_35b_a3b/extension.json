@@ -1,0 +1,219 @@
+{
+  "schema": 1,
+  "name": "qwen4_35b_a3b",
+  "version": "0.1.0",
+  "api_version": ">= 0.3.90",
+  "entry": "qwen4_35b_a3b_register",
+  "registration_target": "gufo_qwen4_35b_a3b",
+  "depends": [],
+  "platforms": [
+    "linux",
+    "windows"
+  ],
+  "providers": [
+    {
+      "id": "qwen4-35b-a3b-q4",
+      "capability": "text_generation",
+      "keys": [
+        "gguf:qwen4exp"
+      ],
+      "model_ids": [
+        "qwen4-35b-a3b-q4"
+      ],
+      "speculative": [
+        "dflash2",
+        "mtp"
+      ],
+      "target": "gufo_qwen4_35b_a3b_hip",
+      "entry": "qwen4_35b_a3b_provider_register",
+      "serving": {
+        "draft_options": {
+          "dflash2": "--dflash-model",
+          "mtp": "--mtp-model"
+        }
+      }
+    }
+  ],
+  "models": [
+    {
+      "id": "qwen4-35b-a3b-q4",
+      "provider": "qwen4-35b-a3b-q4",
+      "license": "apache-2.0",
+      "description": "Qwen4 35B-A3B, UD-Q4_K_XL GGUF, with RadixArk's DFlash2 drafter",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+          },
+          "include": [
+            "UD-Q4_K_XL/*"
+          ],
+          "entry": "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+        },
+        {
+          "role": "dflash2",
+          "option": "--dflash-model",
+          "install": "default",
+          "source": {
+            "hf": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+            "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a"
+          },
+          "include": [
+            "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+          ]
+        },
+        {
+          "role": "mtp",
+          "option": "--mtp-model",
+          "install": "optional",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+          },
+          "include": [
+            "MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+          },
+          "include": [
+            "mmproj-BF16.gguf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "qwen4-35b-a3b-q8",
+      "provider": "qwen4-35b-a3b-q4",
+      "license": "apache-2.0",
+      "description": "Qwen4 35B-A3B, UD-Q8_K_XL GGUF, with RadixArk's DFlash2 drafter",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+          },
+          "include": [
+            "UD-Q8_K_XL/*"
+          ],
+          "entry": "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf"
+        },
+        {
+          "role": "dflash2",
+          "option": "--dflash-model",
+          "install": "default",
+          "source": {
+            "hf": "gufo-org/Qwen4-35B-A3B-DFlash2-GGUF",
+            "revision": "66d7eb473e4a26ce6331e7cf78a2551b439e341a"
+          },
+          "include": [
+            "Qwen4-35B-A3B-DFlash2-Q4_K_M.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/Qwen4-35B-A3B-GGUF",
+            "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b"
+          },
+          "include": [
+            "mmproj-BF16.gguf"
+          ]
+        }
+      ]
+    }
+  ],
+  "options": [
+    {
+      "name": "--dflash-model",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "qwen4-35b-a3b-q4"
+      ],
+      "help": "DFlash2 drafter GGUF for speculative decoding"
+    },
+    {
+      "name": "--mtp-model",
+      "type": "path",
+      "commands": [
+        "serve",
+        "bench",
+        "prompt"
+      ],
+      "providers": [
+        "qwen4-35b-a3b-q4"
+      ],
+      "help": "MTP draft model path for speculative decoding"
+    }
+  ],
+  "targets": {
+    "gufo_qwen4_35b_a3b": {
+      "requires": []
+    },
+    "gufo_qwen4_35b_a3b_hip": {
+      "requires": [
+        "hip"
+      ]
+    },
+    "qwen4_35b_a3b_probe_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    }
+  },
+  "production_paths": {
+    "include": [
+      "**/*.cpp",
+      "**/*.h",
+      "**/*.hpp",
+      "**/*.hip",
+      "extension.*",
+      "models.lock.json"
+    ],
+    "exclude": [
+      "tests/",
+      "functional/",
+      "tools/",
+      "fixtures/"
+    ]
+  },
+  "vendored_paths": [],
+  "docs": {
+    "title": "Qwen4 35B-A3B",
+    "inputs": "Sharded Q4/Q8 GGUF; text/images",
+    "guide": "docs/models/qwen4-35b-a3b.md"
+  },
+  "tests": [
+    {
+      "target": "qwen4_35b_a3b_probe_test",
+      "ctest": "qwen4_35b_a3b\\.probe",
+      "check_pr": true,
+      "windows_build": true
+    }
+  ],
+  "test_labels": [
+    "qwen4_35b_a3b"
+  ],
+  "functional": "functional/"
+}

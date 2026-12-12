@@ -12,16 +12,20 @@ namespace gufo::models::qwen3_tts {
 class Qwen3TtsRunnerImpl : public ext::TtsRunner {
 public:
   Qwen3TtsRunnerImpl(std::unique_ptr<hip::SynthesisHipRuntime> runtime,
-                     ext::TtsVariant variant, std::vector<std::string> voices)
+                     ext::TtsVariant variant, std::vector<std::string> voices,
+                     bool concurrent)
       : runtime_(std::move(runtime)),
         variant_(variant),
-        voices_(std::move(voices)) {}
+        voices_(std::move(voices)),
+        concurrent_(concurrent) {}
 
   bool Synthesize(const ext::SynthesisRequest& request,
                   const ext::CancellationCheck& is_cancelled,
                   ext::SynthesisResult* result, std::string* error) override {
     return runtime_->Generate(request, is_cancelled, result, error);
   }
+
+  bool Concurrent() const override { return concurrent_; }
 
   std::vector<std::string> Voices() const override {
     if (!voices_.empty()) {
@@ -42,6 +46,7 @@ private:
   std::unique_ptr<hip::SynthesisHipRuntime> runtime_;
   ext::TtsVariant variant_;
   std::vector<std::string> voices_;
+  bool concurrent_{false};
 };
 
 std::unique_ptr<ext::TtsRunner> CreateRunner(const std::string& model_root,
@@ -71,8 +76,9 @@ std::unique_ptr<ext::TtsRunner> CreateRunner(const std::string& model_root,
                                 : config->variant == ModelVariant::kCustomVoice
                                     ? ext::TtsVariant::kCustomVoice
                                     : ext::TtsVariant::kUnsupported;
-  return std::make_unique<Qwen3TtsRunnerImpl>(std::move(runtime), ext_variant,
-                                              std::move(voices));
+  return std::make_unique<Qwen3TtsRunnerImpl>(
+      std::move(runtime), ext_variant, std::move(voices),
+      device == hip::SynthesisDevice::kGpu);
 }
 
 std::unique_ptr<ext::TtsRunner> CreateQwen3TtsRunner(

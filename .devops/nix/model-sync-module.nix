@@ -8,7 +8,7 @@
 let
   cfg = config.services.gufo-model-sync;
   sync = pkgs.callPackage ./mk-model-sync.nix { gufo = cfg.package; } {
-    inherit (cfg) models directory;
+    inherit (cfg) models directory clean;
   };
 in
 {
@@ -28,6 +28,16 @@ in
       type = lib.types.str;
       default = "/var/lib/gufo/models";
       description = "Absolute directory shared by model sync and inference processes.";
+    };
+    clean = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        After a sync in which every model succeeded, run
+        `gufo model clean --delete` keeping only `models`: undeclared installed
+        models, and files Gufo wrote that no declared model needs, are deleted.
+        Entries Gufo did not write stay.
+      '';
     };
     user = lib.mkOption {
       type = lib.types.str;

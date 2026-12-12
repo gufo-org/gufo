@@ -66,6 +66,18 @@ class ConfigureTests(unittest.TestCase):
         manifests[0]["providers"][0]["capability"] = "decision"
         self.configure(manifests)
 
+    def test_rerank_capability(self):
+        manifests = copy.deepcopy(BASE)
+        manifests[0]["providers"][0]["capability"] = "rerank"
+        self.configure(manifests)
+
+    def test_media_capabilities(self):
+        for capability in ("audio_generation", "frame_postprocess", "object_generation"):
+            with self.subTest(capability=capability):
+                manifests = copy.deepcopy(BASE)
+                manifests[0]["providers"][0]["capability"] = capability
+                self.configure(manifests)
+
     def test_serving_metadata(self):
         manifests = copy.deepcopy(BASE)
         provider = manifests[0]["providers"][0]
@@ -106,6 +118,16 @@ class ConfigureTests(unittest.TestCase):
         invalid = copy.deepcopy(BASE)
         invalid[0]["providers"][0]["serving"] = {"hardware_queues": 2}
         self.configure(invalid, "serving hardware_queues requires speech_synthesis or speech_recognition")
+
+    def test_serving_hip(self):
+        manifests = copy.deepcopy(BASE)
+        manifests[0]["providers"][0]["serving"] = {"hip": False}
+        self.configure(manifests)
+        for value in (0, "false", None):
+            invalid = copy.deepcopy(manifests)
+            invalid[0]["providers"][0]["serving"]["hip"] = value
+            with self.subTest(value=value):
+                self.configure(invalid, "serving hip must be a boolean")
 
     def test_names_and_collisions(self):
         cases = [
@@ -188,7 +210,7 @@ class ConfigureTests(unittest.TestCase):
                      f'include("{ROOT.as_posix()}/cmake/CompilerCache.cmake")',
                      "set(CMAKE_CXX_STANDARD 20)", "set(CMAKE_CXX_STANDARD_REQUIRED ON)",
                      f'set(PROJECT_SOURCE_DIR "{ROOT.as_posix()}")', "find_package(Threads REQUIRED)",
-                     f'add_subdirectory("{ROOT.as_posix()}/src/core/platform" platform)',
+                     f'add_subdirectory("{ROOT.as_posix()}/src/platform/os" platform)',
                      f'add_subdirectory("{ROOT.as_posix()}/src/ext" runtime)', f'include("{MODULE.as_posix()}")']
             names = ("off", "no", "false", "ignore", "notfound", "namespace")
             for name in names:
@@ -247,13 +269,22 @@ class ConfigureTests(unittest.TestCase):
             current[0]["api_version"] = f">= {major}.{minor}.{floor}"
             with self.subTest(accepted_api=current[0]["api_version"]):
                 self.configure(current)
+        current = copy.deepcopy(BASE)
+        current[0]["api_version"] = f">= {major}.{minor}.0, < {major}.{minor}.{revision + 1}"
+        with self.subTest(accepted_api=current[0]["api_version"]):
+            self.configure(current)
         self.invalid(lambda m: m[0].update(depends=["absent"]), "missing dependency absent")
         self.invalid(lambda m: m[2].update(depends=["alpha"]), "cyclic dependency")
         self.invalid(lambda m: m[2].update(platforms=["linux"]), "unsatisfiable dependency platforms")
         for api in (f">= {major}.{minor + 1}.0", f">= {major}.{minor}.{revision + 1}",
-                    f">= {major + 1}.0.0", "0.1", ">= 0.01.0"):
+                    f">= {major + 1}.0.0", f">= {major}.{minor}.0, < {major}.{minor}.{revision}",
+                    "0.1", ">= 0.01.0"):
             with self.subTest(api=api):
                 self.invalid(lambda m: m[0].update(api_version=api), "API" if api.startswith(">= ") else "api_version")
+        for api in (f">= {major}.{minor}.0, < {major}.{minor + 1}.0", f">= {major}.{minor}.1, < {major}.{minor}.1",
+                    f">= {major}.{minor}.0, <{major}.{minor}.9", f">= {major}.{minor}.0, <= {major}.{minor}.9"):
+            with self.subTest(api=api):
+                self.invalid(lambda m: m[0].update(api_version=api), "api_version")
 
     def test_target_conditions(self):
         self.invalid(lambda m: m[0]["targets"]["alpha_hip"].update(requires=["unknown"]), "unknown target condition")
@@ -327,6 +358,22 @@ class SchemaTests(unittest.TestCase):
         decision["providers"][0]["capability"] = "decision"
         schema = json.loads((ROOT / "schemas/extension.schema.json").read_text())
         jsonschema.Draft202012Validator(schema).validate(decision)
+
+    def test_rerank_capability(self):
+        import jsonschema
+        rerank = copy.deepcopy(BASE[0])
+        rerank["providers"][0]["capability"] = "rerank"
+        schema = json.loads((ROOT / "schemas/extension.schema.json").read_text())
+        jsonschema.Draft202012Validator(schema).validate(rerank)
+
+    def test_media_capabilities(self):
+        import jsonschema
+        schema = json.loads((ROOT / "schemas/extension.schema.json").read_text())
+        for capability in ("audio_generation", "frame_postprocess", "object_generation"):
+            with self.subTest(capability=capability):
+                media = copy.deepcopy(BASE[0])
+                media["providers"][0]["capability"] = capability
+                jsonschema.Draft202012Validator(schema).validate(media)
 
     def test_full_schema(self):
         import jsonschema

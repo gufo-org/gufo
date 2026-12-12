@@ -26,11 +26,15 @@ def retry_copy_refused(server_log, start, end, prompt_tokens):
         window = log.read(end - start).decode(errors="replace")
     legacy = re.search(r"event=snapshot action=skipped reason=(?:byte|entry)_capacity "
                        rf"bytes=\d+ tokens={prompt_tokens} ", window)
+    # A capture larger than the RAM budget, or any capture with the RAM cache
+    # off, goes to disk only; its refusal is pressure too. The bytes and site
+    # follow the tokens.
     component = re.search(r"schema=component-cache-v1 event=capture_refused "
-                          rf"reason=(?:byte|entry)_capacity tokens={prompt_tokens}(?:\s|$)", window)
+                          r"reason=(?:byte_capacity|entry_capacity|over_budget|ram_off) "
+                          rf"tokens={prompt_tokens}(?:\s|$)", window)
     # Retention admission refuses a copy once every record or byte is taken:
     # action=1 is refused, reason=1 byte and reason=2 record capacity
-    # (src/cache/retention.hpp).
+    # (src/runtime/cache/retention.hpp).
     admission = re.search(r"schema=component-cache-v1 event=retention action=1 "
                           rf"reason=[12] tokens={prompt_tokens}(?:\s|$)", window)
     return legacy is not None or component is not None or admission is not None
@@ -244,7 +248,7 @@ def check_messages_growth(client, model, checks, chat_result, failures, server_l
                 assert total > previous_total, (total, previous_total)
                 # An unchanged replay reproduces the generated assistant turn,
                 # so reuse must reach past the previous prompt into that turn.
-                # A template that drops earlier turns' thinking (DeepSeek V4,
+                # A template that drops earlier turns' thinking (DeepSeek V4.1,
                 # #670) renders a different turn; reuse then stops at the
                 # previous prompt, as it does without thinking.
                 floor = previous_total + (previous_completion // 2

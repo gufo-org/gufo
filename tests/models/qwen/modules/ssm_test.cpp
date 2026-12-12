@@ -10,7 +10,7 @@
 //   (4) emits finite, non-trivial output.
 //
 // CPU-only; no HIP dependency. Shared deterministic data and comparisons live
-// in the Qwen support builder and tests/testing/test_common.hpp.
+// in the Qwen support builder and tests/support/test_common.hpp.
 
 #include "src/models/qwen/ssm.hpp"
 
@@ -30,7 +30,7 @@
 #include "src/models/qwen/modules/modules.hpp"
 #include "src/models/qwen/state.hpp"
 #include "tests/models/qwen/support/synthetic_weights.hpp"
-#include "tests/testing/test_common.hpp"
+#include "tests/support/test_common.hpp"
 
 namespace {
 

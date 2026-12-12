@@ -20,6 +20,7 @@
 
 #include "gufo/ext/experimental/npu.hpp"
 #include "src/models/qwen3_tts/npu/cpu_conv.hpp"
+#include "src/models/qwen3_tts/npu/pooled.hpp"
 
 namespace gufo::models::qwen3_tts::npu {
 
@@ -109,6 +110,16 @@ struct NpuConv {
       });
   }
 
+  void AddBias(std::size_t length, float* y) const {
+    if (bias.empty())
+      return;
+    gufo::npu::host::ParallelFor(length, 64, [&](std::size_t b, std::size_t e) {
+      for (std::size_t t = b; t < e; ++t)
+        for (std::size_t o = 0; o < out; ++o)
+          y[t * out + o] += bias[o];
+    });
+  }
+
   /// x [length][in] -> y [length * stride][out].
   void Run(gufo::npu::BfpGemm& gemm, const float* x, std::size_t length,
            float* y) const {
@@ -116,7 +127,16 @@ struct NpuConv {
     if (!transpose) {
       // Receptive fields (bf16, as the NPU reads them): row t holds
       // x[t - (k - 1) d + j d] for taps j.
-      std::vector<std::uint16_t> cols(length * kernel * in);
+      PooledVector<std::uint16_t> rounded(length * in);
+      host::ParallelFor(length, 64, [&](std::size_t b, std::size_t e) {
+        host::FloatToBf16(x + b * in, rounded.data() + b * in, (e - b) * in);
+      });
+      if (kernel == 1) {
+        Run16(gemm, rounded.data(), length, y);
+        AddBias(length, y);
+        return;
+      }
+      PooledVector<std::uint16_t> cols(length * kernel * in);
       host::ParallelFor(length, 16, [&](std::size_t b, std::size_t e) {
         for (std::size_t t = b; t < e; ++t)
           for (std::size_t j = 0; j < kernel; ++j) {
@@ -127,20 +147,15 @@ struct NpuConv {
             if (s < 0)
               std::fill_n(dst, in, std::uint16_t(0));
             else
-              host::FloatToBf16(x + std::size_t(s) * in, dst, in);
+              std::copy_n(rounded.data() + std::size_t(s) * in, in, dst);
           }
       });
       Run16(gemm, cols.data(), length, y);
-      if (!bias.empty())
-        host::ParallelFor(length, 64, [&](std::size_t b, std::size_t e) {
-          for (std::size_t t = b; t < e; ++t)
-            for (std::size_t o = 0; o < out; ++o)
-              y[t * out + o] += bias[o];
-        });
+      AddBias(length, y);
       return;
     }
     // Transposed: z[t][j][o] = x[t] . w[j][o]; y[t s + j] += z[t][j].
-    std::vector<float> z(length * kernel * out);
+    PooledVector<float> z(length * kernel * out);
     gemm.Run(id, x, int(length), z.data());
     const std::size_t rows = length * stride;
     host::ParallelFor(rows, 64, [&](std::size_t b, std::size_t e) {

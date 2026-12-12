@@ -203,6 +203,33 @@ void CheckSharedBatch(embedding_gemma2::hip::EncoderRuntime& runtime) {
                  second_alone[0]);
 }
 
+// A call that queues behind a busy device reports the wait; a lone call
+// barely waits.
+void CheckQueueTime(embedding_gemma2::hip::EncoderRuntime& runtime) {
+  const std::vector<embedding_gemma2::EncoderSequence> call = {
+      {.tokens = RandomTokens(16, 31)}};
+  std::vector<std::vector<float>> result;
+  std::string error;
+  double lone = -1.0;
+  Check(runtime.EmbedMultimodal(call, &result, &error, {}, &lone), error);
+  double queued = -1.0;
+  bool queued_ok = false;
+  std::jthread queued_thread;
+  EmbedBehindBlocker(runtime, 32, [&] {
+    queued_thread = std::jthread([&] {
+      std::vector<std::vector<float>> queued_result;
+      std::string queued_error;
+      queued_ok = runtime.EmbedMultimodal(call, &queued_result, &queued_error,
+                                          {}, &queued);
+    });
+  });
+  queued_thread.join();
+  std::cout << "queue_ms lone " << lone << " behind blocker " << queued << '\n';
+  Check(queued_ok, "the queued call succeeds");
+  Check(lone >= 0.0 && queued > lone,
+        "a call behind a busy device reports a longer wait than a lone one");
+}
+
 // One sequence with a 6 x 6 patch image of random pixels, four soft tokens.
 embedding_gemma2::EncoderSequence ImageSequence(unsigned seed) {
   std::mt19937 random(seed);
@@ -395,6 +422,7 @@ int main(int argc, char** argv) {
 
   CheckTurns(*runtime);
   CheckSharedBatch(*runtime);
+  CheckQueueTime(*runtime);
   if (runtime->config().supported_vision) {
     CheckImageAndTextCalls(*runtime);
   } else {

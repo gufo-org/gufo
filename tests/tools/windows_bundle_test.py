@@ -139,14 +139,14 @@ class WindowsBundleTest(unittest.TestCase):
             root = Path(tmp)
             (root / "gufo.exe").touch()
             (root / "npu" / "q8gemm").mkdir(parents=True)
-            (root / "npu" / "q8gemm" / "q8gemm_dispatch.so").touch()
-            imports = {"gufo.exe": {"kernel32.dll"}, "q8gemm_dispatch.so": {"kernel32.dll"}}
+            (root / "npu" / "q8gemm" / "q8gemm_dispatch.dll").touch()
+            imports = {"gufo.exe": {"kernel32.dll"}, "q8gemm_dispatch.dll": {"kernel32.dll"}}
             with patch.object(bundle, "imported_dlls", side_effect=lambda p: imports[p.name]):
                 self.assertEqual(bundle.check_bundle(root), [])
-                imports["q8gemm_dispatch.so"].add("vcruntime140.dll")
+                imports["q8gemm_dispatch.dll"].add("vcruntime140.dll")
                 self.assertEqual(
                     bundle.check_bundle(root),
-                    ["npu/q8gemm/q8gemm_dispatch.so requires non-system vcruntime140.dll"],
+                    ["npu/q8gemm/q8gemm_dispatch.dll requires non-system vcruntime140.dll"],
                 )
 
     def test_missing_executable_fails(self):

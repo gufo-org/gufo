@@ -8,8 +8,8 @@
 #include <cstdint>
 #include <cstdlib>
 
-#include "src/core/gguf_reader.hpp"
-#include "src/core/hip/detail/dispatch_telemetry.hpp"
+#include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/hip/detail/dispatch_telemetry.hpp"
 #include "src/families/qwen/hip_common/gemm_route.hpp"
 #include "src/families/qwen/kernels/ops/gemm.hpp"
 

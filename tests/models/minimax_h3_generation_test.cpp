@@ -13,9 +13,9 @@
 #include <string>
 #include <vector>
 
-#include "src/core/platform/os_info.hpp"
 #include "src/models/minimax_h3/generation.hpp"
 #include "src/models/minimax_h3/json.hpp"
+#include "src/platform/os/os_info.hpp"
 
 namespace {
 

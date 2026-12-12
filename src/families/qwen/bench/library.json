@@ -1,0 +1,8 @@
+{
+  "schema": 1,
+  "name": "bench",
+  "target": "gufo_kernel_bench_support",
+  "kind": "static",
+  "purpose": "Qwen HIP kernel microbenchmark harness: the gufo-kernel-bench tool and its statistics/report support library.",
+  "depends": ["hip_common", "kernels"]
+}

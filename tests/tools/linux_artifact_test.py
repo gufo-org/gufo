@@ -59,29 +59,29 @@ class ArtifactTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root, manifest = self.fixture(directory)
             (root / 'tests/libexec').mkdir(parents=True)
-            (root / 'tests/libexec/ds4_quality_test').write_bytes(b'test ELF')
-            manifest['tests'] = {'ds4_quality_test': hashlib.sha256(b'test ELF').hexdigest()}
+            (root / 'tests/libexec/ds41_quality_test').write_bytes(b'test ELF')
+            manifest['tests'] = {'ds41_quality_test': hashlib.sha256(b'test ELF').hexdigest()}
             (root / 'manifest.json').write_text(json.dumps(manifest))
             with patch.object(artifact, 'output', side_effect=[manifest['version'], 'libc.so.6 => runtime',
                     'libcrypto.so.3 => /nix/store/host-openssl/lib/libcrypto.so.3']) as execute:
-                with self.assertRaisesRegex(ValueError, 'ds4_quality_test depends on an unbundled'):
+                with self.assertRaisesRegex(ValueError, 'ds41_quality_test depends on an unbundled'):
                     artifact.verify(root, 'a' * 40)
-                self.assertEqual(execute.call_args.args[-1], str(root / 'tests/libexec/ds4_quality_test'))
-            (root / 'tests/libexec/ds4_quality_test').write_bytes(b'tampered')
+                self.assertEqual(execute.call_args.args[-1], str(root / 'tests/libexec/ds41_quality_test'))
+            (root / 'tests/libexec/ds41_quality_test').write_bytes(b'tampered')
             with patch.object(artifact, 'output', side_effect=[manifest['version'], 'libc.so.6 => runtime']):
-                with self.assertRaisesRegex(ValueError, 'ds4_quality_test checksum mismatch'):
+                with self.assertRaisesRegex(ValueError, 'ds41_quality_test checksum mismatch'):
                     artifact.verify(root, 'a' * 40)
 
     def test_test_launchers_find_the_bundle_root(self):
         with tempfile.TemporaryDirectory() as directory:
             tests = Path(directory) / 'candidate/tests'
             tests.mkdir(parents=True)
-            artifact.launcher(tests, 'ds4_quality_test', 'runtime/ld.so', ['runtime/lib'],
+            artifact.launcher(tests, 'ds41_quality_test', 'runtime/ld.so', ['runtime/lib'],
                               {'ROCBLAS_TENSILE_LIBPATH': 'runtime/rocblas'}, depth=2)
-            text = (tests / 'ds4_quality_test').read_text()
+            text = (tests / 'ds41_quality_test').read_text()
         self.assertIn('root=$(CDPATH= cd -- "$here/../.." && pwd -P)', text)
         self.assertIn('exec "$root/runtime/ld.so" --library-path "$root/runtime/lib" '
-                      '"$here/libexec/ds4_quality_test" "$@"', text)
+                      '"$here/libexec/ds41_quality_test" "$@"', text)
 
     def test_missing_library_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -91,6 +91,25 @@ class ArtifactTest(unittest.TestCase):
                     'libhsa-runtime64.so.1 => not found']):
                 with self.assertRaisesRegex(ValueError, 'unbundled runtime'):
                     artifact.verify(root, 'a' * 40)
+
+    def test_kernels_for_either_rdna35_part_are_kept(self):
+        # A gfx1150 package must keep its own Tensile kernels. Dropping every
+        # name that is not gfx1151 silently produced a gfx1150 archive with no
+        # GEMM kernels at all.
+        for name in ('librocblas.so.1',
+                     'libhsa-runtime64.so.1',
+                     'rocblas/library/TensileLibrary_gfx1150.co',
+                     'rocblas/library/TensileLibrary_gfx1151.dat',
+                     'rocblas/library/Kernels_gfx1150-xnack-.hsaco',
+                     'hipblaslt/library/TensileLibrary_gfx1151.yaml'):
+            self.assertTrue(artifact.runtime_file(Path('/nix/store/x/lib/' + name)), name)
+
+    def test_kernels_for_other_architectures_are_dropped(self):
+        for name in ('rocblas/library/TensileLibrary_gfx942.co',
+                     'rocblas/library/TensileLibrary_gfx1030.hsaco',
+                     'hipblaslt/library/TensileLibrary_gfx1101.dat',
+                     'libmiopen_gfx90a.so'):
+            self.assertFalse(artifact.runtime_file(Path('/nix/store/x/lib/' + name)), name)
 
     def test_multiline_extension_provenance_retains_revision_validation(self):
         with tempfile.TemporaryDirectory() as directory:

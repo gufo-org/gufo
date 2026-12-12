@@ -31,7 +31,10 @@
         "tests/models/minimax_h3*",
         "tools/h3/**",
         "tools/gufo/h3*",
-        "tests/cli/video*"
+        "tests/cli/video/**",
+        "tests/serving/api/video_*",
+        "tests/serving/vision/video_*",
+        "src/protocol/video_request/**"
       ],
       "owners": []
     },
@@ -39,9 +42,9 @@
       "id": "shared-audio",
       "priority": 20,
       "paths": [
-        "src/cli/serve/audio_stream*",
-        "src/cli/serve/audio_websocket*",
-        "tests/cli/audio_websocket*",
+        "src/serving/*/audio_stream*",
+        "src/serving/*/audio_websocket*",
+        "tests/serving/audio/audio_websocket*",
         "tests/functional/fixtures/audio/**"
       ],
       "owners": [
@@ -60,12 +63,25 @@
         "qwen3-tts-custom-npu"
       ],
       "paths": [
-        "src/core/npu/**",
+        "src/platform/npu/**",
         "include/gufo/ext/experimental/npu.hpp",
         "cmake/GufoNpuDesigns.cmake",
         ".devops/nix/xrt/**",
         ".devops/nix/iron/**",
-        "tests/core/npu*"
+        "tests/platform/npu/**"
+      ]
+    },
+    {
+      "id": "qwen-npu",
+      "priority": 30,
+      "owners": [
+        "qwen3-asr-npu",
+        "qwen3-tts-custom-npu"
+      ],
+      "paths": [
+        "src/families/qwen/npu/**",
+        "include/gufo/ext/families/qwen/npu/**",
+        "tests/families/qwen/npu*"
       ]
     },
     {
@@ -91,38 +107,66 @@
       "priority": 30,
       "paths": [
         "src/families/qwen/text/chat_template.*",
-        "src/families/qwen/text/tokenizer.*",
-        "src/families/qwen/control_tokens/control_tokens.hpp",
         "src/families/qwen/vision/**"
       ],
       "owners": [
-        "llm"
+        "flash-next-q4",
+        "qwen4-35b-a3b-q4",
+        "qwen27-q4"
+      ]
+    },
+    {
+      "id": "shared-qwen4exp",
+      "priority": 30,
+      "paths": [
+        "src/families/qwen/qwen4exp_*/**",
+        "tests/families/qwen/qwen4exp/**",
+        "include/gufo/ext/families/qwen/qwen4exp_*/**",
+        "include/gufo/ext/families/qwen/models/flash_next/**"
+      ],
+      "owners": [
+        "flash-next-q4",
+        "qwen4-35b-a3b-q4"
+      ]
+    },
+    {
+      "id": "shared-qwen-tokens",
+      "priority": 30,
+      "paths": [
+        "src/families/qwen/text/tokenizer.*",
+        "src/families/qwen/control_tokens/control_tokens.hpp"
+      ],
+      "owners": [
+        "flash-next-q4",
+        "qwen4-35b-a3b-q4",
+        "qwen27-q4",
+        "image",
+        "tts"
       ]
     },
     {
       "id": "shared-text",
       "priority": 20,
       "paths": [
-        "src/cache/**",
-        "src/core/sampling*",
-        "src/core/speculative/**",
-        "src/core/json_constraint*",
-        "src/core/json_schema*",
-        "src/core/text_sampling*",
-        "src/cli/serve/text*",
-        "src/cli/serve/component_text*",
-        "src/cli/serve/continuation*",
-        "src/cli/serve/openai*",
-        "src/cli/serve/messages*",
-        "src/cli/serve/response*",
-        "src/cli/serve/stop_sequences*",
-        "src/cli/serve/quote_tracker*",
-        "src/cli/sampling_options.hpp",
-        "src/cli/serve/sampling_request.hpp",
-        "src/cli/serve/chat*",
-        "src/cli/serve/token*",
-        "src/cli/serve/tool*",
-        "src/cli/serve/json*"
+        "src/runtime/cache/**",
+        "src/runtime/sampling/**",
+        "src/runtime/speculative/**",
+        "src/runtime/constraint/**",
+        "src/serving/*/text*",
+        "src/serving/*/component_text*",
+        "src/serving/*/continuation*",
+        "src/serving/*/openai*",
+        "src/serving/*/messages*",
+        "src/serving/*/response*",
+        "src/serving/*/stop_sequences*",
+        "src/serving/*/generation_parse*",
+        "src/serving/text/generation_parse/**",
+        "src/cli/dispatch/src/sampling.rs",
+        "src/serving/text/sampling_request.hpp",
+        "src/serving/*/chat*",
+        "src/serving/*/token*",
+        "src/serving/*/tool*",
+        "src/serving/*/json*"
       ],
       "owners": [
         "llm"
@@ -143,20 +187,19 @@
       "priority": 20,
       "paths": [
         "cmake/Checks.cmake",
-        "tests/cli/arg_parser_test.cpp",
-        "tests/cli/bench_test.cpp",
-        "tests/cli/component_text_cache_test.cpp",
-        "tests/cli/http_server_signals_test.cpp",
-        "tests/cli/http_server_test.cpp",
-        "tests/cli/http_server_test_support.hpp",
-        "tests/cli/logit_sampler_test.cpp",
-        "tests/cli/openai_chat_test.cpp",
-        "tests/cli/prompt_test.cpp",
-        "tests/cli/quote_tracker_test.cpp",
-        "tests/cli/serve_test.py",
-        "tests/cli/text_generation_scheduler_test.cpp",
-        "tests/cli/text_model_runner_test.cpp",
-        "tests/cli/trace_test.cpp"
+        "tests/cli/bench/bench_test.cpp",
+        "tests/serving/text/component_text_cache_test.cpp",
+        "tests/protocol/http_server/http_server_signals_test.cpp",
+        "tests/serving/api/http_server_test.cpp",
+        "tests/serving/api/http_server_test_support.hpp",
+        "tests/runtime/sampling/logit_sampler_test.cpp",
+        "tests/serving/text/generation_parse_*",
+        "tests/serving/api/openai_chat_test.cpp",
+        "tests/cli/prompt/prompt_test.cpp",
+        "tests/cli/serve/serve_test.py",
+        "tests/serving/text/text_generation_scheduler_test.cpp",
+        "tests/serving/text/text_model_runner_test.cpp",
+        "tests/runtime/logging/trace_test.cpp"
       ],
       "owners": []
     },
@@ -164,8 +207,10 @@
       "id": "shared-infrastructure",
       "priority": 10,
       "paths": [
-        "src/core/**",
+        "src/protocol/**",
+        "src/formats/**",
         "src/runtime/**",
+        "src/platform/**",
         "src/cli/**",
         "CMakeLists.txt",
         "CMakePresets.json",
@@ -185,18 +230,6 @@
         "asr",
         "tts",
         "image"
-      ]
-    },
-    {
-      "id": "gpu-test-bundles",
-      "priority": 30,
-      "paths": [
-        "tools/ci/ctest_bundle.py",
-        "tests/support/source_path.hpp",
-        "tests/functional/devlab_run.py"
-      ],
-      "owners": [
-        "deepseek4"
       ]
     },
     {

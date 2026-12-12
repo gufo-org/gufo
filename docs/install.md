@@ -1,13 +1,11 @@
 # Install
 
-Gufo runs on Linux x86-64 with an AMD Strix Halo GPU (`gfx1151`). This page
-covers the container, the Debian package, Nix, a build from source and the
-Windows ZIP.
+Gufo runs on Linux x86-64 with an AMD RDNA 3.5 GPU: `gfx1151` (Strix Halo) or `gfx1150` (Strix Point).
+This page covers the container, the Debian and Arch Linux packages, Nix, a build from source and the Windows ZIP.
 
 ## Prepare the host
 
-Gufo needs a recent kernel and firmware, and access to the GPU and NPU
-devices:
+Gufo needs a recent kernel and firmware, and access to the GPU and NPU devices:
 
 ```sh
 sudo usermod -aG video,render "$USER"   # then log out and back in
@@ -30,31 +28,29 @@ BIOS:
 1. In the BIOS, set the GPU's dedicated memory (UMA frame buffer or iGPU
    memory size) to its minimum, 512 MiB.
 2. Add these kernel parameters to the boot command line (on NixOS,
-   `boot.kernelParams`). For 128 GiB of RAM they give the GPU 124 GiB and leave
-   4 GiB to the system:
+   `boot.kernelParams`): the GPU gets all the memory the kernel manages
+   (`MemTotal`, less than the installed RAM) except 4 GiB for the system.
+   With 128 GiB of RAM and a `MemTotal` of 125,635 MiB, that is
+   `amdgpu.gttsize=121539 ttm.pages_limit=31113984`. For another `MemTotal`:
 
-   ```text
-   amdgpu.gttsize=126976 ttm.pages_limit=32505856
+   ```sh
+   gtt=$(( $(awk '/^MemTotal:/ {print $2}' /proc/meminfo) / 1024 - 4096 ))
+   echo "amdgpu.gttsize=$gtt ttm.pages_limit=$(( gtt * 256 ))"
    ```
+3. Allow unlimited locked memory: `LimitMEMLOCK=infinity` for a systemd service,
+   or `memlock unlimited` in `/etc/security/limits.d/` for your user.
 
-   For another size, `amdgpu.gttsize` is your RAM in MiB minus 4096, and
-   `ttm.pages_limit` is that value times 256 (4 KiB pages).
-3. Allow unlimited locked memory: `LimitMEMLOCK=infinity` for a systemd
-   service, or `memlock unlimited` in `/etc/security/limits.d/` for your
-   user.
-
-Reboot and check:
+Reboot and check (`gufo diagnose` warns on a low GTT and prints these values):
 
 ```sh
 cat /sys/class/drm/card*/device/mem_info_vram_total   # 536870912 (512 MiB)
-cat /sys/class/drm/card*/device/mem_info_gtt_total    # about your RAM minus 4 GiB
+cat /sys/class/drm/card*/device/mem_info_gtt_total    # MemTotal minus 4 GiB, in bytes
 ulimit -l                                             # unlimited
 ```
 
-Gufo runs with other values, but with a GTT limit well below your RAM the RAM
-cache cannot borrow memory that sessions have reserved and not used yet, and
-with locked memory limited, GPU work can stall for seconds while the kernel
-compacts memory.
+Gufo runs with other values, but a GTT limit well below your RAM keeps the RAM
+cache from borrowing memory that sessions reserved and haven't used, and limited
+locked memory can stall GPU work for seconds while the kernel compacts memory.
 
 For `--npu`, keep the NPU out of runtime suspend. Otherwise, the first request
 after 5 s idle takes about 110 ms longer. The setting resets at boot:
@@ -62,9 +58,6 @@ after 5 s idle takes about 110 ms longer. The setting resets at boot:
 ```sh
 echo on | sudo tee /sys/class/accel/accel0/device/power/control
 ```
-
-The NPU power mode (`sudo xrt-smi configure --pmode performance`) is optional.
-As of November 2026 it made no measurable difference to EmbeddingGemma 2.
 
 > **Warning:** Heavy GPU and NPU work at the same time can hang some Strix
 > Halo hosts until power-cycled
@@ -99,20 +92,27 @@ podman run --rm \
 
 ## Debian package
 
-Each release attaches `gufo_<version>-1_amd64.deb` to its
-[GitHub release](https://github.com/gufo-org/gufo/releases), built for Debian
-13 (trixie) with AMD's ROCm 10.1 packages:
+[`apt.gufo.blog`](https://github.com/gufo-org/apt#install) serves every release
+for Debian 13 (trixie), and `apt upgrade` installs new ones. With [AMD's ROCm 10.1 repository](https://rocm.docs.amd.com/projects/install-on-linux/en/latest/) set up:
 
 ```sh
-sudo apt install ./gufo_<version>-1_amd64.deb
-gufo diagnose
+curl -fsSLo /tmp/gufo-keyring.deb https://apt.gufo.blog/gufo-archive-keyring.deb
+sudo apt install /tmp/gufo-keyring.deb && sudo apt update && sudo apt install gufo
 ```
+
+## Arch Linux
+
+The community-maintained [`gufo` AUR package](https://aur.archlinux.org/packages/gufo)
+is updated after each release is published and builds it from source, with
+ROCm from Arch's repositories, for Strix Halo (`gfx1151`) only; on Strix Point,
+use the container or Nix. Install it with an AUR helper (`paru -S gufo`), or
+clone `https://aur.archlinux.org/gufo.git` and run `makepkg -si`. For NPU features,
+also install `xrt` and `xrt-plugin-amdxdna`; without them, Gufo runs on the GPU.
 
 ## Nix
 
 ```sh
 nix profile install github:gufo-org/gufo#release
-gufo diagnose
 ```
 
 `#release` is the shipped build with the official extensions; the default
@@ -134,10 +134,11 @@ toolchain: GCC 16.2 and ROCm 10.1.0. Without Nix, install these first:
 | --- | --- |
 | C++20 compiler, CMake 3.21+, Ninja, pkg-config | Building |
 | ROCm HIP, hipBLAS, hipBLASLt, rocBLAS, hipCUB, rocPRIM, rocWMMA | GPU execution |
-| XRT with the amdxdna plugin | NPU execution |
-| ICU, libcurl, OpenSSL, libpng, libjpeg, libwebp | Tokenization, HTTPS, hashing, images |
-| Rust 1.88 or newer, libopus | PNG, WAV and audio decoding |
+| XRT with the amdxdna plugin, libuuid headers | NPU execution |
+| ICU, libwebp, OpenSSL (tests only) | Tokenization, images, test hash references |
+| Rust 1.89 or newer, libopus | PNG encoding; PNG, JPEG, WAV and audio decoding |
 | FFmpeg libraries | EmbeddingGemma 2 only |
+| CMake 3.26+ (4.2+ on Windows), Python 3.12+, network access | Building the [Loom runtime](models/loom.md#platforms) from its pinned release |
 | `ffmpeg` and `ffprobe` | Video and audio output |
 
 On Debian or Ubuntu, with
@@ -146,11 +147,10 @@ set up:
 
 ```sh
 sudo apt install build-essential cmake ninja-build pkg-config \
-  libicu-dev libcurl4-openssl-dev libssl-dev libpng-dev libjpeg-dev libwebp-dev \
-  libopus-dev \
+  libicu-dev libssl-dev libwebp-dev libopus-dev uuid-dev \
   libavformat-dev libavcodec-dev libavutil-dev libswscale-dev ffmpeg \
-  hipblas-dev hipblaslt-dev rocblas-dev \
-  hipcub-dev rocprim-dev rocwmma-dev
+  libhipblas-dev libhipblaslt-dev librocblas-dev \
+  libhipcub-dev librocprim-dev librocwmma-dev
 cmake --preset release -DCMAKE_INSTALL_PREFIX="$HOME/.local"
 cmake --build --preset release --parallel 4
 cmake --install build/release
@@ -159,6 +159,7 @@ cmake --install build/release
 - Add `-DGUFO_EXTENSIONS_FROM_LOCK=ON` to build only the official extensions,
   as releases do, or `-DGUFO_EXTENSIONS=<list>` to choose; each extension
   needs only its own libraries.
+- The default targets Strix Halo. On Strix Point (`gfx1150`), add `-DCMAKE_HIP_ARCHITECTURES=gfx1150`, or `"gfx1150;gfx1151"` for a binary that runs on both, as the Nix package and the container do. ROCm's BLAS libraries must carry the same targets.
 - XRT has no distribution package. Build it with its plugin from
   [xdna-driver](https://github.com/amd/xdna-driver), which installs to
   `/opt/xilinx/xrt`; for another prefix, set `XILINX_XRT` to it. The Nix
@@ -190,9 +191,11 @@ Extensions can pin weights by Hugging Face revision, file size and SHA-256.
 ```sh
 gufo model list                   # every model and the extension that offers it
 gufo model install qwen3-asr      # download it
+gufo model install loom-fun/<name>   # an extension resolves the repository
 gufo transcribe --model qwen3-asr --audio speech.wav
 gufo model update                 # move to the files extensions pin now
 gufo model remove qwen3-asr
+gufo model clean                  # list what no installed model needs
 ```
 
 `gufo model list --registry` adds the models of [registry](extensions.md)
@@ -212,7 +215,8 @@ store it once.
 
 A Hugging Face token is optional. Set `HF_TOKEN`, or run `hf auth login`, for
 gated models and higher rate limits; Gufo sends it only to Hugging Face, never
-to the download servers it redirects to. `HF_ENDPOINT` selects a mirror.
+to the download servers it redirects to. `HF_ENDPOINT` selects a mirror; see
+[proxies and certificates](cli.md#proxies-and-certificates).
 
 ## Scheduled models on NixOS
 
@@ -232,10 +236,9 @@ Import `gufo.nixosModules.model-sync` from your Gufo flake input:
 
 Only the calendar timer starts sync; activation and boot do not start it or
 catch up missed runs. It installs missing models and calls `gufo model update`
-for installed ones, following the files pinned by their local extensions.
-It never installs extensions, deletes undeclared models or starts Gufo.
-llama-swap can launch Gufo independently using `--model <ID>`.
-
+for installed ones, following the files pinned by their local extensions. It
+never installs extensions or starts Gufo; `clean = true;` makes a fully
+successful run also [delete what `models` does not need](cli.md#cleaning-model-files).
 The default account is `gufo` and the model directory is `/var/lib/gufo/models`.
 Set `user`, `group` and `directory` to share readable files with your inference
 process; give that process the same `GUFO_MODELS_DIR`.
@@ -243,6 +246,5 @@ process; give that process the same `GUFO_MODELS_DIR`.
 Evaluation rejects IDs that no extension built into `package` offers. To sync
 an external extension's model, [compile it in](extensions.md#compiling-an-extension-in)
 and pass that package as `package`. Each run still checks `gufo model list --json`
-before downloading. For custom deployment hooks, `gufo.lib.mkModelSync {
-inherit pkgs; models = [ "qwen27-q4" ]; }` returns the same executable without
-configuring a service or timer.
+before downloading. For custom hooks, `gufo.lib.mkModelSync { inherit pkgs;
+models = [ "qwen27-q4" ]; }` returns the same executable without a service or timer.

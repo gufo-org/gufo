@@ -19,6 +19,12 @@ ISOLATION = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(ISOLATION)
 
 
+def rule_violations(name, report):
+    """Return the violations of one layer rule from tools/ci/layers.json."""
+    rule = next(rule for rule in ISOLATION.load_layer_rules() if rule["name"] == name)
+    return ISOLATION.layer_rule_violations(report, rule)
+
+
 @cache
 def repository_inventory():
     # These tests inspect one immutable checkout; scratch-tree tests still scan
@@ -29,7 +35,7 @@ def repository_inventory():
 class ExtensionIsolationTest(unittest.TestCase):
     def test_inventory_snapshot_keeps_boundary_enforcement(self):
         files = {"src/models/demo/model.hpp": "struct Model {};\n",
-                 "src/core/use.cpp": '#include "src/models/demo/model.hpp"\n'}
+                 "src/runtime/sampling/use.cpp": '#include "src/models/demo/model.hpp"\n'}
         report = self.inventory(files)
         with tempfile.TemporaryDirectory() as directory:
             snapshot = Path(directory) / "inventory.json"
@@ -38,7 +44,7 @@ class ExtensionIsolationTest(unittest.TestCase):
                 with self.subTest(expected=expected):
                     snapshot.write_text(json.dumps(dict(report, includes=includes)))
                     arguments = ["checker", "--inventory", str(snapshot), "--details",
-                                 "--fail-on-core-model-includes"]
+                                 "--fail-on-layer-rules"]
                     with patch.object(sys, "argv", arguments), \
                             patch.object(ISOLATION, "inventory", side_effect=AssertionError("rescanned")), \
                             contextlib.redirect_stdout(io.StringIO()):
@@ -131,9 +137,9 @@ qwen::Real real;
             "src/core/types.hpp": "struct Type {};\n",
             "src/families/shared/tokens.hpp": "struct Tokens {};\n",
             "src/models/other/run.cpp": '#include "src/families/shared/tokens.hpp"\nqwen::Run();\n',
-            "src/cache/use.cpp": '#include "src/models/qwen/a.hpp"\n',
+            "src/runtime/cache/use.cpp": '#include "src/models/qwen/a.hpp"\n',
             "src/cli/use.cpp": '#include "src/models/qwen/a.hpp"\n',
-            "tests/core/use.cpp": '#include "src/models/qwen/a.hpp"\n',
+            "tests/runtime/sched/use.cpp": '#include "src/models/qwen/a.hpp"\n',
             "tests/fixtures/use.cpp": '#include "src/models/qwen/a.hpp"\n',
             "tools/tune.cpp": '#include "src/models/qwen/a.hpp"\n',
             "tools/quality.py": 'MODEL = "qwen27b" # ignored qwen::Comment\n',
@@ -155,7 +161,7 @@ qwen::Real real;
         self.assertEqual(header["unresolved"], ["vector"])
         self.assertIn("tools/tune.cpp", header["consumers"])
         edges = report["cross_owner_counts"]
-        for owner in ("src/cache", "src/cli", "tests/core", "tests/fixtures", "tools/tune.cpp"):
+        for owner in ("src/runtime/cache", "src/cli", "tests/runtime", "tests/fixtures", "tools/tune.cpp"):
             self.assertIn(f"{owner} -> models/qwen", edges)
         self.assertIn("models/other -> families/shared", edges)
         self.assertEqual(report["namespace_references"], [{
@@ -168,18 +174,18 @@ qwen::Real real;
         self.assertTrue(any(item["path"] == "tests/functional/devlab.json" for item in mentions))
         self.assertFalse(any("ignored" in item["text"] for item in mentions))
 
-    def test_core_boundary_blocks_model_and_family_includes(self):
+    def test_runtime_boundary_blocks_model_and_family_includes(self):
         files = {
             "src/models/qwen/verifier.hpp": "struct Verifier {};\n",
             "src/families/qwen/speculation.hpp": "struct Spec {};\n",
-            "src/core/speculative/verifier.cpp":
+            "src/runtime/speculative/verifier.cpp":
                 '#include "src/models/qwen/verifier.hpp"\n',
-            "src/core/speculative/near.cpp":
+            "src/runtime/speculative/near.cpp":
                 '#include "../../families/qwen/speculation.hpp"\n',
-            "src/core/sampling.hpp": '#include "src/core/json.hpp"\n',
-            "src/core/json.hpp": "struct Json {};\n",
+            "src/runtime/sampling/sampling.hpp": '#include "src/formats/json/cpp/json.hpp"\n',
+            "src/formats/json/cpp/json.hpp": "struct Json {};\n",
             "src/cli/serve/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
-            "tests/core/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
+            "tests/runtime/sched/use.cpp": '#include "src/models/qwen/verifier.hpp"\n',
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -187,11 +193,11 @@ qwen::Real real;
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            violations = ISOLATION.core_boundary_violations(
-                ISOLATION.inventory(root))
+            violations = rule_violations("runtime-excludes-models",
+                                         ISOLATION.inventory(root))
         self.assertEqual(violations, [
-            "src/core/speculative/near.cpp:1: ../../families/qwen/speculation.hpp",
-            "src/core/speculative/verifier.cpp:1: src/models/qwen/verifier.hpp",
+            "src/runtime/speculative/near.cpp:1: ../../families/qwen/speculation.hpp",
+            "src/runtime/speculative/verifier.cpp:1: src/models/qwen/verifier.hpp",
         ])
 
     @staticmethod
@@ -208,7 +214,7 @@ qwen::Real real;
     @staticmethod
     def manifest(name, target, kind, depends):
         return json.dumps({"name": name, "target": target, "kind": kind,
-                           "purpose": f"Card 07 fixture library {name}",
+                           "purpose": f"fixture library {name}",
                            "depends": depends})
 
     def family_fixture(self):
@@ -322,13 +328,13 @@ qwen::Real real;
                       violations)
 
     def test_repository_satisfies_the_family_graph(self):
-        # Card 07 split the Qwen family into libraries under src/families/qwen/.
+        # The Qwen family is split into libraries under src/families/qwen/.
         # If this fails, a family header moved or started including a model without
         # updating the owning library.json manifest, or the family graph became cyclic.
         self.assertEqual(repository_inventory()["family_violations"], [])
 
     def test_repository_inventories_both_qwen_trees(self):
-        # The RFC step-1 header analysis moved with the shared code: it must keep
+        # The Qwen header analysis follows the shared code: it must keep
         # covering the family libraries and the Qwen 27B model directory.
         report = repository_inventory()
         headers = report["qwen_headers"]
@@ -513,7 +519,7 @@ qwen::Real real;
             self.assertIn("demo <- demo_model_test (links gufo_demo)", edges)
 
     def test_repository_satisfies_target_ownership(self):
-        # Card 08 gave the model, comparison and eval tiers their own targets.
+        # The model, comparison and eval tiers have their own targets.
         # If this fails, a target started reaching a library that never claimed
         # it: claim it in that library.json, or move the dependency out.
         _, _, violations = ISOLATION.target_ownership(ROOT)
@@ -522,23 +528,23 @@ qwen::Real real;
     def test_serving_boundary_blocks_cli_includes_from_production_layers(self):
         files = {
             "src/cli/serve/scheduler.hpp": "struct Scheduler {};\n",
-            "src/cli/serve/http_server.hpp": "struct Http {};\n",
-            "src/cli/serve/logging.hpp": "struct Logger {};\n",
+            "src/serving/api/api_routes.hpp": "struct Http {};\n",
+            "src/cli/serve/serve.hpp": "struct Logger {};\n",
             "src/models/deepseek/engine.cpp":
-                '#include "src/cli/serve/logging.hpp"\n',
+                '#include "src/cli/serve/serve.hpp"\n',
             "src/families/qwen/text/template.cpp":
                 '#include "../http.hpp"\n',
-            "src/families/qwen/http.hpp": '#include "src/cli/serve/http_server.hpp"\n',
-            "src/cache/pool.cpp": '#include "src/cli/serve/scheduler.hpp"\n',
+            "src/families/qwen/http.hpp": '#include "src/serving/api/api_routes.hpp"\n',
+            "src/runtime/cache/pool.cpp": '#include "src/cli/serve/scheduler.hpp"\n',
             "src/ext/runtime.cpp": '#include "src/cli/serve/scheduler.hpp"\n',
             "include/gufo/ext/serving.hpp":
                 '#include "src/cli/serve/scheduler.hpp"\n',
-            # Serving reaching a model is the interim step-6 edge, not this gate.
-            "src/cli/serve/inference_backend.cpp":
+            # Serving reaching a model is the cli-and-serving-exclude-models rule, not this one.
+            "src/serving/text/inference_backend.cpp":
                 '#include "src/models/deepseek/engine.hpp"\n',
-            # Model test executables in src/models/ are forbidden from reaching serving (step 7b).
+            # Model test executables in src/models/ must not reach serving either.
             "src/models/qwen3_asr/tests/audio_api_test.cpp":
-                '#include "src/cli/serve/http_server.hpp"\n',
+                '#include "src/serving/api/api_routes.hpp"\n',
             # CLI test executables under tests/ keep reaching serving directly.
             "tests/cli/scheduler_test.cpp":
                 '#include "src/cli/serve/scheduler.hpp"\n',
@@ -549,53 +555,29 @@ qwen::Real real;
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            violations = ISOLATION.serving_boundary_violations(
-                ISOLATION.inventory(root))
+            violations = rule_violations("runtime-excludes-cli-and-serving",
+                                         ISOLATION.inventory(root))
         # The family header reached through `../http.hpp` is itself reported, so
         # the parent-relative edge to it is not a serving edge.
         self.assertEqual(violations, [
             "include/gufo/ext/serving.hpp:1: src/cli/serve/scheduler.hpp",
-            "src/cache/pool.cpp:1: src/cli/serve/scheduler.hpp",
             "src/ext/runtime.cpp:1: src/cli/serve/scheduler.hpp",
-            "src/families/qwen/http.hpp:1: src/cli/serve/http_server.hpp",
-            "src/models/deepseek/engine.cpp:1: src/cli/serve/logging.hpp",
-            "src/models/qwen3_asr/tests/audio_api_test.cpp:1: src/cli/serve/http_server.hpp",
+            "src/families/qwen/http.hpp:1: src/serving/api/api_routes.hpp",
+            "src/models/deepseek/engine.cpp:1: src/cli/serve/serve.hpp",
+            "src/models/qwen3_asr/tests/audio_api_test.cpp:1: src/serving/api/api_routes.hpp",
+            "src/runtime/cache/pool.cpp:1: src/cli/serve/scheduler.hpp",
         ])
 
-    def test_repository_satisfies_the_serving_boundary(self):
-        # Card 09 moved the continuation bases, host budgets and device probe to
-        # gufo_ext_runtime and the capture/backing contract to gufo_cache. If
-        # this fails, production model, cache or runtime code started including
-        # a serving or HTTP header again; use the neutral contract instead.
-        violations = ISOLATION.serving_boundary_violations(
-            repository_inventory())
-        self.assertEqual(violations, [])
-
-    def test_repository_satisfies_the_core_boundary(self):
-        # Card 06 moved Qwen-specific speculation out of src/core/speculative/.
-        # If this fails, a core source started including a model or family
-        # header again; move the dependency behind a core-owned contract.
-        violations = ISOLATION.core_boundary_violations(
-            repository_inventory())
-        self.assertEqual(violations, [])
-
-    def test_model_core_boundary_blocks_core_and_cache_includes_from_production_models(self):
+    def test_platform_is_lowest_blocks_includes_from_higher_layers(self):
         files = {
-            "src/core/json.hpp": "struct Json {};\n",
-            "src/cache/types.hpp": "struct Types {};\n",
-            "src/core/hip/hip_utils.hpp": "struct HipUtils {};\n",
-            "src/models/demo/demo.hpp": '#include "src/cache/types.hpp"\n',
-            "src/models/demo/demo.cpp": '#include "src/core/json.hpp"\n',
-            "src/models/demo/hip/ops.hip": '#include "src/core/hip/hip_utils.hpp"\n',
-            "src/models/demo/valid.cpp": (
-                '#include <gufo/ext/json.hpp>\n'
-                '#include "src/models/demo/demo.hpp"\n'
-                '#include "src/families/qwen/foo.hpp"\n'),
-            "src/families/qwen/foo.hpp": "struct Foo {};\n",
-            "include/gufo/ext/json.hpp": "struct ExtJson {};\n",
-            # Test files are exempt from this ratchet (governed by test-support in Card 12)
-            "src/models/demo/tests/demo_test.cpp": '#include "src/core/json.hpp"\n',
-            "tests/models/demo/other_test.cpp": '#include "src/core/json.hpp"\n',
+            "src/platform/ffi/cpp/rust_callback.hpp": "struct Failure {};\n",
+            "src/formats/json/cpp/json.hpp": "struct Json {};\n",
+            "src/platform/os/files.cpp":
+                '#include "src/platform/ffi/cpp/rust_callback.hpp"\n#include <vector>\n',
+            "src/platform/ffi/cpp/bad.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
+            # Every layer may include platform.
+            "src/formats/json/cpp/json.cpp": '#include "src/platform/ffi/cpp/rust_callback.hpp"\n',
+            "src/models/m/engine.hpp": "struct Engine {};\n",
         }
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -603,23 +585,42 @@ qwen::Real real;
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            violations = ISOLATION.model_core_boundary_violations(
-                ISOLATION.inventory(root))
+            violations = rule_violations("platform-is-lowest", ISOLATION.inventory(root))
+        self.assertEqual(violations, ["src/platform/ffi/cpp/bad.cpp:1: src/formats/json/cpp/json.hpp"])
+
+    def test_model_boundary_blocks_runtime_and_format_includes_from_production_models(self):
+        files = {
+            "src/formats/json/cpp/json.hpp": "struct Json {};\n",
+            "src/runtime/cache/types.hpp": "struct Types {};\n",
+            "src/runtime/hip/hip_utils.hpp": "struct HipUtils {};\n",
+            "src/models/demo/demo.hpp": '#include "src/runtime/cache/types.hpp"\n',
+            "src/models/demo/demo.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
+            "src/models/demo/hip/ops.hip": '#include "src/runtime/hip/hip_utils.hpp"\n',
+            "src/models/demo/valid.cpp": (
+                '#include <gufo/ext/json.hpp>\n'
+                '#include "src/models/demo/demo.hpp"\n'
+                '#include "src/families/qwen/foo.hpp"\n'),
+            "src/families/qwen/foo.hpp": "struct Foo {};\n",
+            "include/gufo/ext/json.hpp": "struct ExtJson {};\n",
+            # Test files are exempt from this rule; they use gufo_test_support.
+            "src/models/demo/tests/demo_test.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
+            "tests/models/demo/other_test.cpp": '#include "src/formats/json/cpp/json.hpp"\n',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name, content in files.items():
+                path = root / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(content)
+            violations = rule_violations("models-exclude-runtime",
+                                         ISOLATION.inventory(root))
         self.assertEqual(violations, [
-            "src/models/demo/demo.cpp:1: src/core/json.hpp",
-            "src/models/demo/demo.hpp:1: src/cache/types.hpp",
-            "src/models/demo/hip/ops.hip:1: src/core/hip/hip_utils.hpp",
+            "src/models/demo/demo.cpp:1: src/formats/json/cpp/json.hpp",
+            "src/models/demo/demo.hpp:1: src/runtime/cache/types.hpp",
+            "src/models/demo/hip/ops.hip:1: src/runtime/hip/hip_utils.hpp",
         ])
 
-    def test_repository_satisfies_the_model_core_boundary(self):
-        # Card 11 migrated all models to public extension headers under include/gufo/ext.
-        # If this fails, a production model source started including a private core
-        # or cache header; include <gufo/ext/...> instead.
-        violations = ISOLATION.model_core_boundary_violations(
-            repository_inventory())
-        self.assertEqual(violations, [])
-
-    def test_extension_boundary_blocks_cli_includes_of_migrated_extensions(self):
+    def test_cli_excludes_every_model(self):
         files = {
             "src/models/embedding_gemma2/config.hpp": "struct Config {};\n",
             "src/models/embedding_gemma2/loader.hpp": "struct Loader {};\n",
@@ -627,12 +628,14 @@ qwen::Real real;
             "src/models/qwen3_asr/audio.hpp": "struct Audio {};\n",
             "src/models/qwen3_tts/synthesis.hpp": "struct Synthesis {};\n",
             "src/models/qwen_image_21/image.hpp": "struct Image {};\n",
+            "src/models/inkling2/engine.hpp": "struct Engine {};\n",
             "src/cli/serve/bad_service.hpp": '#include "src/models/embedding_gemma2/config.hpp"\n',
             "src/cli/serve/bad_handler.cpp": '#include "src/models/embedding_gemma2/loader.hpp"\n',
             "src/cli/serve/bad_h3.cpp": '#include "src/models/minimax_h3/runtime.hpp"\n',
             "src/cli/serve/bad_asr.cpp": '#include "src/models/qwen3_asr/audio.hpp"\n',
             "src/cli/serve/bad_tts.cpp": '#include "src/models/qwen3_tts/synthesis.hpp"\n',
             "src/cli/serve/bad_image.cpp": '#include "src/models/qwen_image_21/image.hpp"\n',
+            "src/cli/serve/bad_inkling.cpp": '#include "src/models/inkling2/engine.hpp"\n',
             "src/cli/serve/good_service.hpp": '#include <gufo/ext/embeddings.hpp>\n',
             "include/gufo/ext/embeddings.hpp": "struct Embeddings {};\n",
         }
@@ -642,33 +645,86 @@ qwen::Real real;
                 path = root / name
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content)
-            violations = ISOLATION.extension_boundary_violations(
-                ISOLATION.inventory(root))
+            violations = rule_violations("cli-and-serving-exclude-models",
+                                         ISOLATION.inventory(root))
         self.assertEqual(violations, [
             "src/cli/serve/bad_asr.cpp:1: src/models/qwen3_asr/audio.hpp",
             "src/cli/serve/bad_h3.cpp:1: src/models/minimax_h3/runtime.hpp",
             "src/cli/serve/bad_handler.cpp:1: src/models/embedding_gemma2/loader.hpp",
             "src/cli/serve/bad_image.cpp:1: src/models/qwen_image_21/image.hpp",
+            "src/cli/serve/bad_inkling.cpp:1: src/models/inkling2/engine.hpp",
             "src/cli/serve/bad_service.hpp:1: src/models/embedding_gemma2/config.hpp",
             "src/cli/serve/bad_tts.cpp:1: src/models/qwen3_tts/synthesis.hpp",
         ])
 
-    def test_repository_satisfies_the_extension_boundary(self):
-        # Card 13 migrated EmbeddingGemma 2 to the neutral extension runtime.
-        # If this fails, a CLI or serving source started including a migrated
-        # model extension header directly; use ext::Registry and neutral
-        # extension interfaces instead.
-        violations = ISOLATION.extension_boundary_violations(
-            repository_inventory())
-        self.assertEqual(violations, [])
+    def test_repository_satisfies_the_layer_rules(self):
+        # If this fails, an include crossed a boundary in tools/ci/layers.json.
+        # The rule's "fix" text says which contract to use instead.
+        for rule in ISOLATION.load_layer_rules():
+            with self.subTest(rule=rule["name"]):
+                self.assertEqual(
+                    ISOLATION.layer_rule_violations(repository_inventory(), rule), [])
+
+    def test_layer_map_rejects_unknown_layers_and_bare_prefixes(self):
+        cases = (
+            ({"core": ["src/core/"]},
+             [{"name": "r", "sources": ["core"], "forbidden": ["nowhere"], "fix": ""}],
+             "unknown layers"),
+            ({"core": ["src/core"]}, [], "ending in '/'"),
+            ({"core": []}, [], "ending in '/'"),
+        )
+        for layers, rules, message in cases:
+            with self.subTest(message=message), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "layers.json"
+                path.write_text(json.dumps({"layers": layers, "rules": rules}))
+                with self.assertRaisesRegex(ValueError, message):
+                    ISOLATION.load_layer_rules(path)
+
+    def test_layer_map_matches_the_repository(self):
+        # If this fails, a directory moved or appeared without an update to
+        # tools/ci/layers.json; the message says which entry to change.
+        self.assertEqual(ISOLATION.layer_map_violations(ROOT), [])
+
+    def test_layer_map_reports_moved_unclassified_and_duplicate_directories(self):
+        layer_map = {
+            "layers": {"cli": ["src/cli/"], "runtime": ["src/runtime/hip/"],
+                       "serving": ["src/cli/"]},
+            "unlayered": ["src/tooling/eval/"],
+            "rules": [],
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ("src/serving", "src/runtime/hip", "src/tooling/eval", "src/__pycache__"):
+                (root / name).mkdir(parents=True)
+            (root / "src/notes.md").write_text("not a directory\n")
+            path = root / "layers.json"
+            path.write_text(json.dumps(layer_map))
+            violations = ISOLATION.layer_map_violations(root, path)
+        self.assertEqual(violations, [
+            'layer "cli" points to src/cli/, which does not exist. '
+            "Moved or removed it? Update layers.json.",
+            'layer "serving" points to src/cli/, which does not exist. '
+            "Moved or removed it? Update layers.json.",
+            "src/cli/ is listed 2 times in layers.json; keep it in one place.",
+            'src/serving/ is in no layer. Add it to a layer, or to "unlayered", '
+            "in layers.json.",
+        ])
+
+    def test_layer_map_rules_name_every_field(self):
+        for rule in ISOLATION.load_layer_rules():
+            with self.subTest(rule=rule.get("name")):
+                self.assertTrue(rule["name"] and rule["sources"] and rule["forbidden"]
+                                and rule["fix"])
 
     def test_edge_classification(self):
         # Strict boundary violations
-        status, icon, _ = ISOLATION.classify_edge("src/core", "models/qwen")
+        status, icon, _ = ISOLATION.classify_edge("src/runtime/sampling", "models/qwen")
         self.assertEqual((status, icon), ("FAIL", "❌"))
         status, icon, _ = ISOLATION.classify_edge("models/qwen", "src/cli")
         self.assertEqual((status, icon), ("FAIL", "❌"))
-        status, icon, _ = ISOLATION.classify_edge("models/qwen", "src/core")
+        status, icon, _ = ISOLATION.classify_edge("models/qwen", "src/formats")
+        self.assertEqual((status, icon), ("FAIL", "❌"))
+        status, icon, _ = ISOLATION.classify_edge("models/qwen", "src/runtime/cache")
         self.assertEqual((status, icon), ("FAIL", "❌"))
         status, icon, _ = ISOLATION.classify_edge("src/cli", "models/embedding_gemma2")
         self.assertEqual((status, icon), ("FAIL", "❌"))
@@ -678,7 +734,7 @@ qwen::Real real;
         self.assertEqual((status, icon), ("WARN", "⚠️ "))
         status, icon, _ = ISOLATION.classify_edge("tests/models/qwen38_flash_next", "tests/models/qwen27b")
         self.assertEqual((status, icon), ("WARN", "⚠️ "))
-        status, icon, _ = ISOLATION.classify_edge("tests/cli", "models/deepseek_v4_flash")
+        status, icon, _ = ISOLATION.classify_edge("tests/cli", "models/deepseek41flash")
         self.assertEqual((status, icon), ("WARN", "⚠️ "))
 
         # Compliant / expected
@@ -686,7 +742,9 @@ qwen::Real real;
         self.assertEqual((status, icon), ("OK", "✅"))
         status, icon, _ = ISOLATION.classify_edge("models/qwen", "families/qwen")
         self.assertEqual((status, icon), ("OK", "✅"))
-        status, icon, _ = ISOLATION.classify_edge("src/cli", "src/core")
+        status, icon, _ = ISOLATION.classify_edge("src/cli", "src/runtime/cache")
+        self.assertEqual((status, icon), ("OK", "✅"))
+        status, icon, _ = ISOLATION.classify_edge("models/deepseek41flash", "src/runtime/mem")
         self.assertEqual((status, icon), ("OK", "✅"))
         status, icon, _ = ISOLATION.classify_edge("tests/models/qwen38_flash_next", "tests/support")
         self.assertEqual((status, icon), ("OK", "✅"))

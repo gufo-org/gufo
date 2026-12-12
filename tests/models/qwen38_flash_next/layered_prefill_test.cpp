@@ -9,11 +9,12 @@
 #include <string_view>
 #include <vector>
 
-#include "src/models/qwen38_flash_next/engine.hpp"
-#include "src/models/qwen38_flash_next/runner.hpp"
+#include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/families/qwen/qwen4exp_engine/runner.hpp"
+#include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 #include "tests/support/layered_prefill_conformance.hpp"
 
-namespace qfn = gufo::models::qwen38_flash_next;
+namespace qfn = gufo::models::qwen4exp;
 
 namespace {
 
@@ -73,7 +74,9 @@ int main(int argc, char** argv) {
     std::string error;
     auto model = qfn::Model::Load(
         first,
-        {.max_context = kContext, .mtp_model_path = mtp, .max_draft_tokens = 7},
+        qwen38_flash_next_test::FlashNext({.max_context = kContext,
+                                           .mtp_model_path = mtp,
+                                           .max_draft_tokens = 7}),
         &error);
     if (!model)
       throw std::runtime_error(error);
@@ -93,9 +96,9 @@ int main(int argc, char** argv) {
 
     gufo::ext::TextSpeculativeConfig speculative;
     speculative.backend = gufo::ext::TextSpeculativeBackend::kMtp;
-    const auto ar = qfn::CreateQwenFlashNextTextRunner(model, kContext);
+    const auto ar = qfn::CreateQwen4expTextRunner(model, kContext);
     const auto with_mtp =
-        qfn::CreateQwenFlashNextTextRunner(model, kContext, speculative);
+        qfn::CreateQwen4expTextRunner(model, kContext, speculative);
     bool passed = true;
     // Three decoders batched in every round, as the profile lets the host
     // run them: batched AR and batched MTP chains inside the hook.

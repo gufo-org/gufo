@@ -3,6 +3,9 @@
 Record every public extension API declaration or contract change here. This
 includes public headers and their transitive `SURFACE` closure, the extension
 metadata schema, and public CMake contracts. The PR requires the `ext-api` label.
+Paths reachable only through `include/gufo/ext/experimental/` or
+`include/gufo/ext/families/` (generated into `NO_PROMISE`) carry no promise and
+need no record; a new public CMake contract for them still does.
 
 ## Create a record
 
@@ -24,7 +27,11 @@ Publish capability-neutral embedding contracts (`include/gufo/ext/embeddings.hpp
 
 Describe the contracts and any compatibility or rebuilding implications. Keep
 implementation history, test logs and unrelated changes out of the record.
-Existing merged records remain permanent and immutable. The one-time conversion
+Existing merged records remain permanent and immutable.
+Paths in a record are historical: they were correct when the record merged,
+and later moves do not update them. For example, records before the
+`src/core/` split name `src/core/...` headers. Find a file's current path by
+its name or with `git log --follow`. The one-time conversion
 of the original records to descriptive filenames/headings preserves their
 contract descriptions and does not advance the API revision.
 

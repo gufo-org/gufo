@@ -13,6 +13,7 @@ prefill_attention=visible-causal-tail-v1
 attention_split_min_context=128
 attention_split_count=32
 kv_storage=fp16
+decode_attention=wmma-fp16-partition256-v1
 recurrent_storage=bf16
 context_tokens=4096
 position_policy=absolute-v1

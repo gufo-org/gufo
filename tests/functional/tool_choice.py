@@ -43,15 +43,23 @@ def check_tool_choice_cache(client, model, checks, chat_result, server_log=None)
         call = first["tools"][0]
         assert call["function"]["name"] == "read", first
         assert json.loads(call["function"]["arguments"]) == {"path": "fixture.txt"}, first
+        # A model that thinks with thinking off (thinking.py) generated a
+        # thought: the client replays and keeps it, so the generated frontier
+        # is the same tokens.
+        thought = ({"reasoning_content": first["reasoning"]} if first["reasoning"] else {})
         continued = {**common, "messages": [
             *messages,
-            {"role": "assistant", "content": first["text"] or None, "tool_calls": [call]},
+            {"role": "assistant", "content": first["text"] or None, "tool_calls": [call],
+             **thought},
             {"role": "tool", "tool_call_id": call["id"], "content": "The file says DONE."},
             {"role": "user", "content": (
                 "Call read once more with path verified.txt." if after == "required"
                 else "Reply with only DONE. Do not call a tool.")}]}
         if after is not None:
             continued["tool_choice"] = after
+        if thought:
+            continued["extra_body"] = {**common["extra_body"],
+                                       "chat_template_kwargs": {"preserve_thinking": True}}
         # Clients may replace the final user turn of an agent history. Count
         # that turn and its assistant opening in a separate request, as
         # tool-history does.
@@ -96,3 +104,35 @@ def check_tool_choice_cache(client, model, checks, chat_result, server_log=None)
         assert call["function"]["name"] == "read", forced
         arguments = json.loads(call["function"]["arguments"])
         assert isinstance(arguments.get("path"), str), forced
+
+    # A call without parallel calls, sampled after the model's own thought:
+    # once the call is written, a model that opens another block must still
+    # find a token both the runner and the grammar allow (#1528: Inkling
+    # failed with "logit distribution contains no finite values"), and the
+    # reply ends there (under `auto` Inkling went on thinking about a second
+    # call until the token limit). A runaway thought before any call may still
+    # reach the limit; `auto` may also answer in text.
+    lookup = {
+        "name": "get_attributes", "description": "Get attributes of an entity",
+        "parameters": {"type": "object", "properties": {"entity_id": {"type": "string"}},
+                       "required": ["entity_id"]}}
+    calls = 0
+    for choice in ({"type": "function", "function": {"name": "get_attributes"}}, "required", "auto"):
+        for seed in range(1, 9):
+            label = f"choice_sampled_{'named' if isinstance(choice, dict) else choice}_{seed}"
+            sampled = record(label, {
+                "model": model, "temperature": 0.3, "seed": seed, "max_completion_tokens": 400,
+                "parallel_tool_calls": False, "tool_choice": choice,
+                "tools": [{"type": "function", "function": lookup}],
+                "messages": [{"role": "user", "content": (
+                    "What is the state of sensor.bedroom_temperature? Use the tool.")}]})
+            if sampled["finish"] == "length" and not sampled["tools"]:
+                continue
+            if choice == "auto" and sampled["finish"] == "stop" and not sampled["tools"]:
+                continue
+            assert sampled["finish"] == "tool_calls" and len(sampled["tools"]) == 1, sampled
+            function = sampled["tools"][0]["function"]
+            assert function["name"] == "get_attributes", sampled
+            assert isinstance(json.loads(function["arguments"]).get("entity_id"), str), sampled
+            calls += 1
+    assert calls >= 12, ("too few sampled calls finished", calls)

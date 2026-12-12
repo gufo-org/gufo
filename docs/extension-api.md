@@ -14,15 +14,16 @@ prints the exact version.
 - A **revision** only adds things. An extension built for 0.2.10 builds against
   any later 0.2 revision.
 - A **minor** bump may break extensions. The minor in your `api_version` must
-  equal the host's, so `">= 0.1.12"` doesn't build against 0.2.
-- Headers under `include/gufo/ext/experimental/` carry no promise; check them
-  whenever you update.
+  equal the host's, so `">= 0.1.12"` doesn't build against 0.2. An optional
+  exclusive bound in that series, `">= 0.1.12, < 0.1.20"`, refuses later hosts.
+- Headers under `include/gufo/ext/experimental/` and `families/`, and what only
+  they include, carry no promise and change without a record; check them when
+  you update. Family headers reach no model and models no other model; a model
+  forwards only to its directory in `MODEL_SOURCES` (check-extension-api.py).
 
 The promise is source compatibility: rebuild against a new Gufo and your
 extension compiles. Binaries built for one Gufo don't load into another.
-
-Every change to the API adds a record under
-[`include/gufo/ext/changes/`](../include/gufo/ext/changes/README.md), and the
+Every change to the API adds a record under [`include/gufo/ext/changes/`](../include/gufo/ext/changes/README.md), and the
 revision is the number of records, so the records are the changelog.
 
 ## The boundary
@@ -37,9 +38,26 @@ uses:
 
 | Target | Provides | Builds |
 | --- | --- | --- |
-| `gufo_ext_core` | GGUF reading, sampling, JSON constraints, dequantization, SHA-256, image decoding, hipBLASLt plans and, with HIP, `WeightUpload` | all |
+| `gufo_ext_core` | GGUF reading, sampling, JSON constraints, dequantization, SHA-256, image decoding, hipBLASLt plans and, with HIP, `WeightUpload` and the experimental text LoRA device operators | all |
 | `gufo_ext_cache` | The component cache and, with HIP, its transfer and host-memory helpers | all |
 | `gufo_ext_hip` | The HIP compile definitions and include paths the public HIP headers need | HIP only |
+| `gufo::qwen_family` | Experimental: the Qwen tokenizer, chat template, control tokens, draft vocabulary, vision, the Qwen3 NPU decoder and prefill and, with HIP, kernels behind `<gufo/ext/families/qwen/...>`. Extensions and Linux loadable modules link it too | all |
+| `gufo::<name>` | Another extension's export, outside this boundary with no API promise ([depend on another extension](writing-extensions.md#depend-on-another-extension)) | per export |
+
+## Model directories
+
+`--model` can name a directory instead of a GGUF. The provider whose
+`probe(model_root)` accepts it creates the runner, with
+`TextRunnerOptions::model_path` set to the directory and no GGUF reader. A
+provider with a runner but no drivers of its own gets `prompt`, `chat` and
+`bench` through the server's backend.
+
+## Session state
+
+Declare a session's buffers in a `mem::StateDeclaration` (`gufo/ext/state.hpp`)
+and allocate them with `mem::SessionState::Create`; return its account from
+`state_account()`, claim the declaration's `Bytes` and `ContextBytes`, and call
+`Ensure` before each write ([state memory](internal/state-memory.md)).
 
 ## Continuation
 
@@ -88,8 +106,7 @@ Choose the groups from the time of a full pass:
 - **Up to about half a second:** declare `max_layer_groups` 1. Decoders wait
   for one pass, which is no longer than a few decode steps.
 - **Longer:** split the pass by layers. Decoders otherwise stall for the whole
-  pass: 2 s on Qwen3.8-Flash-Next, 6.5 s on Qwen3.8-27B and 8 s on DeepSeek V4
-  Flash at 4,096 tokens. Allow enough groups for about 250 ms each: the
+  pass: 2 s on Qwen3.8-Flash-Next and 6.5 s on Qwen3.8-27B at 4,096 tokens. Allow enough groups for about 250 ms each: the
   in-tree models declare 8 (Flash-Next) or 16.
 
 To split, before such a pass Gufo calls `SetPrefillYield(groups, yield)` on the
@@ -144,7 +161,7 @@ streamed:
   calls in the text, including an unfinished call while streaming.
 
 `ToolDialect` in [`text.hpp`](../include/gufo/ext/text.hpp) states the rules.
-Runners that use a built-in format (`json`, `qwen`, `deepseek`) need nothing.
+Runners that use a built-in format (`json`, `qwen`) need nothing.
 
 ## Options
 
@@ -216,7 +233,7 @@ change, `DiffInstructions` turns two generated streams into patches for
 
 `npu::Q8Gemm` runs Q8_0 matrix products on the NPU for any row count, with
 the weights resident in one arena. It loads the IRON design in
-`src/core/npu/kernels/q8gemm`, which `q8gemm.py <dir>` compiles:
+`src/platform/npu/kernels/q8gemm`, which `q8gemm.py <dir>` compiles:
 
 ```cpp
 npu::Q8Gemm gemm = npu::Q8Gemm::Open(device, dir);

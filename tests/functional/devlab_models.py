@@ -39,6 +39,8 @@ def asset_keys(plan, data):
         keys.add(model['asset'])
         if 'draft_asset' in model:
             keys.add(model['draft_asset'])
+        if 'checkpoint_asset' in model:
+            keys.add(model['checkpoint_asset'])
         if model['category'] == 'tts':
             keys.add('asr')  # The main binary is the fixed intelligibility evaluator.
     return sorted(keys)
@@ -50,7 +52,7 @@ def allow_large_http_downloads():
     xet = importlib.util.find_spec('hf_xet') is not None and not constants.HF_HUB_DISABLE_XET
     route = f'Hub endpoint {constants.ENDPOINT}; Xet {"enabled" if xet else "disabled"}'
     print(route, flush=True)
-    # Without Xet headers or hf_xet, files over 50 GB (DeepSeek V4 Flash is 86.7 GB) come over HTTP.
+    # Without Xet headers or hf_xet, files over 50 GB come over HTTP.
     constants.MAX_HTTP_DOWNLOAD_SIZE = 1 << 40
     return route
 
