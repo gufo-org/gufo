@@ -46,11 +46,12 @@ set(gufo_pr_targets
   minimax_h3_sampling_test qwen27b_continuation_identity_test qwen27b_continuation_layout_test
   qwen27b_prefill_groups_test qwen38_flash_next_config_test qwen38_flash_next_continuation_identity_test
   qwen38_flash_next_mtp_sampling_test qwen38_flash_next_probe_test qwen3_asr_audio_api_test
-  qwen3_asr_config_test qwen3_asr_decode_test qwen3_asr_live_text_test qwen3_reranker_probe_test
-  qwen3_reranker_prompt_test qwen3_tts_audio_api_test qwen3_tts_config_test
-  qwen3_tts_predictor_cpu_test qwen4_35b_a3b_probe_test qwen_chat_template_test
-  qwen_image_21_lora_test qwen_image_21_test qwen_image_21_weights_test qwen_tokenizer_test
-  video_api_test video_jobs_reference_test video_request_test
+  qwen3_asr_config_test qwen3_asr_decode_test qwen3_asr_live_text_test qwen3_embedding_probe_test
+  qwen3_embedding_q8_test qwen3_reranker_probe_test qwen3_reranker_prompt_test
+  qwen3_tts_audio_api_test qwen3_tts_config_test qwen3_tts_predictor_cpu_test
+  qwen4_35b_a3b_probe_test qwen_chat_template_test qwen_image_21_lora_test
+  qwen_image_21_test qwen_image_21_weights_test qwen_tokenizer_test video_api_test
+  video_jobs_reference_test video_request_test
   # END GENERATED MODEL PR TARGETS
 )
 set(gufo_pr_tests ${gufo_pr_targets})
@@ -78,13 +79,13 @@ list(APPEND gufo_pr_tests
 list(REMOVE_ITEM gufo_pr_tests
   deepseek41flash_chat_template_test deepseek41flash_text_contract_test inkling2_policy_test
   inkling2_probe_test inkling2_text_test qwen38_flash_next_config_test qwen38_flash_next_mtp_sampling_test
-  qwen38_flash_next_probe_test qwen3_reranker_probe_test qwen3_reranker_prompt_test
-  qwen4_35b_a3b_probe_test)
+  qwen38_flash_next_probe_test qwen3_embedding_probe_test qwen3_embedding_q8_test
+  qwen3_reranker_probe_test qwen3_reranker_prompt_test qwen4_35b_a3b_probe_test)
 list(APPEND gufo_pr_tests
   "deepseek41flash\.chat_template" "deepseek41flash\.text_contract" "inkling2\.policy"
   "inkling2\.probe" "inkling2\.text" "qwen38_flash_next\.config" "qwen38_flash_next\.mtp_sampling"
-  "qwen38_flash_next\.probe" "qwen3_reranker\.probe" "qwen3_reranker\.prompt"
-  "qwen4_35b_a3b\.probe")
+  "qwen38_flash_next\.probe" "qwen3_embedding\.probe" "qwen3_embedding\.q8"
+  "qwen3_reranker\.probe" "qwen3_reranker\.prompt" "qwen4_35b_a3b\.probe")
 # END GENERATED MODEL CTEST OVERRIDES
 list(APPEND gufo_pr_tests
   gufo_version gufo_help serve_cli_test cli_parity_test eval_http_test functional_runner_test

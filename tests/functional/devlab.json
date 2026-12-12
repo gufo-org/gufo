@@ -258,6 +258,22 @@
         "mmproj-F16.gguf"
       ]
     },
+    "qwen3-embedding": {
+      "repo": "Qwen/Qwen3-Embedding-0.6B",
+      "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+      "patterns": [
+        "*.json",
+        "*.safetensors",
+        "*.txt",
+        "*.jinja"
+      ],
+      "required": [
+        "config.json",
+        "model.safetensors",
+        "tokenizer.json",
+        "1_Pooling/config.json"
+      ]
+    },
     "qwen4-35b-a3b": {
       "repo": "unsloth/Qwen4-35B-A3B-GGUF",
       "revision": "400b9113d44de8dfb8541a690aebbeaf8f597d3b",
@@ -502,6 +518,24 @@
       "category": "loom",
       "asset": "loom-qwen35-2b",
       "checkpoint_asset": "loom-qwen35-2b-gguf"
+    },
+    "qwen3-embedding-0.6b": {
+      "title": "Qwen3-Embedding-0.6B",
+      "category": "embedding",
+      "own_paths_on_pr": true,
+      "asset": "qwen3-embedding",
+      "service": "embedding",
+      "ctest": {
+        "labels": [
+          "qwen3-embedding-gpu"
+        ],
+        "rules": [
+          "qwen3-embedding"
+        ],
+        "environment": {
+          "GUFO_QWEN3_EMBEDDING_MODEL": "asset"
+        }
+      }
     },
     "qwen3-reranker-0.6b": {
       "title": "Qwen3-Reranker-0.6B",
@@ -948,6 +982,18 @@
         "src/families/qwen/npu/**",
         "include/gufo/ext/families/qwen/npu/**",
         "tests/families/qwen/npu*"
+      ]
+    },
+    {
+      "id": "qwen3-embedding",
+      "priority": 20,
+      "paths": [
+        "src/models/qwen3_embedding/**",
+        "src/cli/serve/embedding*",
+        "tests/functional/embedding*"
+      ],
+      "owners": [
+        "qwen3-embedding-0.6b"
       ]
     },
     {

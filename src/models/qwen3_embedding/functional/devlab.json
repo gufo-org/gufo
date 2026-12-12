@@ -1,0 +1,54 @@
+{
+    "assets": {
+        "qwen3-embedding": {
+            "repo": "Qwen/Qwen3-Embedding-0.6B",
+            "revision": "97b0c614be4d77ee51c0cef4e5f07c00f9eb65b3",
+            "patterns": [
+                "*.json",
+                "*.safetensors",
+                "*.txt",
+                "*.jinja"
+            ],
+            "required": [
+                "config.json",
+                "model.safetensors",
+                "tokenizer.json",
+                "1_Pooling/config.json"
+            ]
+        }
+    },
+    "models": {
+        "qwen3-embedding-0.6b": {
+            "title": "Qwen3-Embedding-0.6B",
+            "category": "embedding",
+            "own_paths_on_pr": true,
+            "asset": "qwen3-embedding",
+            "service": "embedding",
+            "ctest": {
+                "labels": [
+                    "qwen3-embedding-gpu"
+                ],
+                "rules": [
+                    "qwen3-embedding"
+                ],
+                "environment": {
+                    "GUFO_QWEN3_EMBEDDING_MODEL": "asset"
+                }
+            }
+        }
+    },
+    "rules": [
+        {
+            "id": "qwen3-embedding",
+            "priority": 20,
+            "paths": [
+                "src/models/qwen3_embedding/**",
+                "src/cli/serve/embedding*",
+                "tests/functional/embedding*"
+            ],
+            "owners": [
+                "qwen3-embedding-0.6b"
+            ]
+        }
+    ]
+}
