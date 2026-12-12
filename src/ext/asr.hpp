@@ -96,8 +96,11 @@ struct TranscriptionResult {
   bool invalid_audio{false};
   /// Optional timed results; empty keeps text-only providers unchanged.
   /// Bounds must be finite, 0 <= start <= end <= audio_samples/sample_rate.
-  /// Provider order and overlapping speakers are preserved. No chunk-local
-  /// speaker renumbering or generated word timing is performed by the host.
+  /// The host clamps a bound at most one second outside the audio; any other
+  /// invalid row drops every time, never the text, and marks the result
+  /// incomplete. Provider order and overlapping speakers are preserved. No
+  /// chunk-local speaker renumbering or generated word timing is performed by
+  /// the host.
   std::vector<TranscriptionSegment> segments;
   std::vector<TranscriptionWord> words;
   /// Required when the corresponding vector is non-empty.

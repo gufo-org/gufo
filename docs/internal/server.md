@@ -693,12 +693,14 @@ CLI's 256 MiB file limit.
   `report_raw_model_text`. Qwen3-ASR doesn't: its decoder output holds an
   internal language prefix.
 
-The host never invents times or speakers. A non-finite, negative, reversed
-or out-of-range bound, an empty speaker or a missing timestamp source fails
-with 500 `invalid_transcription_result`, and the CLI exits with status 1
-without printing JSON. When streaming, an error event replaces
-`transcript.text.done`, as it does when the final text revises a streamed
-prefix. Deltas stay provisional until the done event, which also reports
+The host never invents times or speakers. It clamps a bound at most 1 s
+outside the audio to its start or end, which absorbs frame and chunk rounding.
+Any other non-finite, negative, reversed or out-of-range bound, an empty
+speaker or a missing timestamp source keeps the transcript but drops every
+time: `segments` is empty, `words` is absent, `incomplete` is `true` and
+`timestamp_failure_reason` names the first rejected row. When streaming, an
+error event replaces `transcript.text.done` if the final text revises a
+streamed prefix. Deltas stay provisional until the done event, which also reports
 `streaming_capabilities.generated_text` (always `true`) and
 `streaming_capabilities.incremental_audio` (whether the provider accepts live
 audio). The `X-Gufo-ASR-Backend` header, buffered or streamed, and the CLI's

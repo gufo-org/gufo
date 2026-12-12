@@ -119,44 +119,85 @@ void TestRawModelText() {
          "<spk0>\xEF\xBF\xBD");
 }
 
-void Reject(const TranscriptionResult& result) {
+// One bad row keeps the text and every other field but drops every time.
+void ExpectTimesDropped(const TranscriptionResult& result,
+                        std::string_view reason) {
   auto body = Value::object();
-  body["text"] = "unchanged";
-  const auto original = body.dump();
+  body["text"] = "kept";
   std::string error;
-  assert(!AppendTranscriptionTimestamps(result, &body, &error));
-  assert(!error.empty());
-  assert(body.dump() == original);
+  assert(AppendTranscriptionTimestamps(result, &body, &error));
+  assert(error.empty());
+  assert(body.member_str("text") == "kept");
+  assert(body.member_double("duration") == 2.0);
+  assert(body.member_size("generated_tokens") == 37);
+  assert(body.find("segments")->is_array() && body.find("segments")->empty());
+  assert(!body.contains("words"));
+  assert(!body.contains("segment_timestamp_source"));
+  assert(!body.contains("word_timestamp_source"));
+  assert(body.find("incomplete")->as_bool());
+  const auto failure = body.member_str("timestamp_failure_reason");
+  assert(failure.starts_with("timestamps dropped: "));
+  assert(failure.find(reason) != std::string::npos);
 }
 
 void TestInvalidProviderResults() {
   auto result = TimedResult();
-  result.segments[0].start = -0.1;
-  Reject(result);
+  result.segments[0].start = -1.5;
+  ExpectTimesDropped(result, "segment 0 starts at -1.5 s, before the audio");
   result = TimedResult();
   result.words[0].end = std::numeric_limits<double>::infinity();
-  Reject(result);
+  ExpectTimesDropped(result, "word 0 has a non-finite bound");
   result = TimedResult();
-  result.segments[0].start = std::numeric_limits<double>::quiet_NaN();
-  Reject(result);
+  result.segments[1].start = std::numeric_limits<double>::quiet_NaN();
+  ExpectTimesDropped(result, "segment 1 has a non-finite bound");
   result = TimedResult();
-  result.words[0].end = 2.1;
-  Reject(result);
+  result.words[1].end = 3.25;
+  ExpectTimesDropped(result, "word 1 ends at 3.25 s, after the 2 s of audio");
   result = TimedResult();
   result.words[0].start = 1.0;
-  Reject(result);
-  result = TimedResult();
-  result.sample_rate = 0;
-  Reject(result);
+  ExpectTimesDropped(result, "word 0 ends before it starts");
   result = TimedResult();
   result.segment_timestamp_source.reset();
-  Reject(result);
+  ExpectTimesDropped(result, "segments have no timestamp source");
   result = TimedResult();
   result.word_timestamp_source = static_cast<Source>(100);
-  Reject(result);
+  ExpectTimesDropped(result, "words have no timestamp source");
   result = TimedResult();
   result.words[0].speaker = "";
-  Reject(result);
+  ExpectTimesDropped(result, "word 0 has an empty speaker");
+  // The provider's own reason follows the host's.
+  result = TimedResult();
+  result.words[0].start = 1.0;
+  result.timestamp_failure_reason = "aligner stopped early";
+  ExpectTimesDropped(result,
+                     "word 0 ends before it starts; aligner stopped early");
+  // Only a result without a sample rate still fails, leaving the body as is.
+  result = TimedResult();
+  result.sample_rate = 0;
+  auto body = Value::object();
+  body["text"] = "unchanged";
+  std::string error;
+  assert(!AppendTranscriptionTimestamps(result, &body, &error));
+  assert(!error.empty());
+  assert(body.dump() == "{\"text\":\"unchanged\"}");
+}
+
+void TestRoundingClamped() {
+  // Up to a second outside the 2 s of audio is rounding: clamped, not dropped.
+  auto result = TimedResult();
+  result.segments[1].end = 2.75;
+  result.words[0].start = -0.25;
+  result.words.push_back({2.5, 3.0, "tail", "speaker-1"});
+  auto body = Value::object();
+  assert(AppendTranscriptionTimestamps(result, &body, nullptr));
+  assert(!body.contains("incomplete"));
+  assert(!body.contains("timestamp_failure_reason"));
+  const auto& segments = body.find("segments")->items();
+  assert(segments[1].member_double("end") == 2.0);
+  const auto& words = body.find("words")->items();
+  assert(words[0].member_double("start") == 0.0);
+  assert(words[2].member_double("start") == 2.0);
+  assert(words[2].member_double("end") == 2.0);
 }
 
 void TestIncompleteAlignment() {
@@ -392,7 +433,7 @@ void TestSseResult(SseMode mode) {
            result->alignment_status = "partial";
          }
          if (mode == SseMode::kInvalidBounds)
-           result->words[0].end = 3.0;
+           result->words[0].end = 4.0;
          return true;
        }});
   assert(service.ready());
@@ -421,16 +462,26 @@ void TestSseResult(SseMode mode) {
   assert(events[0].member_str("type") == "transcript.text.delta");
   assert(events[0].member_str("delta") == "Hello");
   const auto& terminal = events.back();
-  if (mode == SseMode::kInvalidBounds || mode == SseMode::kChangedPrefix) {
+  if (mode == SseMode::kChangedPrefix) {
     assert(terminal.member_str("type") == "error");
     assert(response.stream_log->error_event_sent);
-    assert(terminal.member_str("code") == (mode == SseMode::kInvalidBounds
-                                               ? "invalid_transcription_result"
-                                               : "transcription_failed"));
+    assert(terminal.member_str("code") == "transcription_failed");
     return;
   }
   assert(terminal.member_str("type") == "transcript.text.done");
   assert(terminal.member_str("text") == "Hello Yes");
+  assert(response.stream_log->error_code.empty());
+  if (mode == SseMode::kInvalidBounds) {
+    // The decoded transcript survives a bad time; only the times are dropped.
+    assert(terminal.find("segments")->empty());
+    assert(!terminal.contains("words"));
+    assert(terminal.find("incomplete")->as_bool());
+    assert(terminal.member_str("timestamp_failure_reason")
+               .find("word 0 ends at 4 s") != std::string::npos);
+    assert(terminal.member_str("raw_model_text") ==
+           "<spk:0> Hello <spk:1> Yes");
+    return;
+  }
   assert(terminal.member_str("raw_model_text") == "<spk:0> Hello <spk:1> Yes");
   assert(terminal.member_double("duration") == 2.0);
   const auto& segments = terminal.find("segments")->items();
@@ -457,6 +508,7 @@ int main() {
   TestTextOnlyAndOptionalSpeakers();
   TestRawModelText();
   TestInvalidProviderResults();
+  TestRoundingClamped();
   TestIncompleteAlignment();
   TestProviderCapabilities();
   TestProviderTokenBudget();

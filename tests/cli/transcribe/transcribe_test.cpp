@@ -13,7 +13,7 @@ namespace {
 
 bool created = false;
 bool transcribed = false;
-enum class Mode { kLegacy, kTimed, kInvalid };
+enum class Mode { kLegacy, kTimed, kInvalidTime };
 Mode mode = Mode::kLegacy;
 const std::string raw_model_text =
     "<spk0>Héllo \"quoted\"\n<spk1>ASR transcript<end>";
@@ -56,8 +56,8 @@ public:
                                 .cpu_fallback = false},
               .text_decoder = {},
           };
-      if (mode == Mode::kInvalid)
-        result->segments[0].end = 3.0;
+      if (mode == Mode::kInvalidTime)
+        result->segments[0].end = 4.0;
     }
     return transcribed;
   }
@@ -147,10 +147,17 @@ int main(int argc, char** argv) {
   std::cout.rdbuf(saved);
   if (text_status != 0 || output.str() != "registered ASR transcript\n")
     return 1;
-  if (json_run(Mode::kInvalid) != 1 || !output.str().empty()) {
-    std::cerr
-        << "FAIL: CLI must reject invalid typed results without partial JSON\n";
+  if (json_run(Mode::kInvalidTime) != 0) {
+    std::cerr << "FAIL: an invalid time must not lose the transcript\n";
     return 1;
   }
+  const auto dropped = gufo::json::parse(output.str());
+  if (dropped.member_str("text") != "registered ASR transcript" ||
+      !dropped.find("segments")->empty() || dropped.contains("words") ||
+      !dropped.find("incomplete")->as_bool() ||
+      dropped.member_str("timestamp_failure_reason") !=
+          "timestamps dropped: segment 0 ends at 4 s, after the 2 s of audio; "
+          "mock unaligned words")
+    return 1;
   return 0;
 }

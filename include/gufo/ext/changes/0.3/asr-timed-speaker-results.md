@@ -31,8 +31,9 @@ by the provider's limits and reports `BackendName()` in `X-Gufo-ASR-Backend`.
 `segments`. A non-empty `decoded` appears as `raw_model_text`
 only when the provider sets `report_raw_model_text`.
 `transcript.text.done` also reports `streaming_capabilities`. Gufo invents no
-times or speakers; a bound outside the audio, an empty speaker or a missing
-timestamp source fails with `invalid_transcription_result`.
+times or speakers. It clamps a bound at most one second outside the audio; any
+other invalid bound, an empty speaker or a missing timestamp source drops every
+time but keeps the text, and sets `incomplete` and `timestamp_failure_reason`.
 
 Additive: existing providers leave the new members empty and keep their limits,
 backend label and output after rebuilding. Binary compatibility is not promised.
