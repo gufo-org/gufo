@@ -916,6 +916,20 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     return Moe(l, x, out, rows, error);
   const auto& c = config();
   const Scratch base = s_;
+  // Experts in a format of their own run in the MoeFfn stage, kDecodeRows
+  // rows at a time (the scratch holds that many).
+  if (l.ffn_gate_exps.format_state != nullptr) {
+    for (std::uint32_t r = 0; r < rows; r += kDecodeRows) {
+      UseScratch(RowScratch(base, r));
+      const bool ok = Moe(l, x + std::size_t{r} * c.hidden_size,
+                          out + std::size_t{r} * c.hidden_size,
+                          std::min(kDecodeRows, rows - r), error);
+      UseScratch(base);
+      if (!ok)
+        return false;
+    }
+    return true;
+  }
   if (!DenseBatch(l.router, x, base.router, rows, error))
     return false;
   RouterTopK(base.router, c.num_experts + 1, base.ids, base.weights, rows,

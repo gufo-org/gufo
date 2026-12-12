@@ -24,6 +24,7 @@ bool IsQuantized(core::GgmlType type) noexcept {
     case core::GgmlType::kQ6_K:
     case core::GgmlType::kQ8_K:
     case core::GgmlType::kQ8_0:
+    case core::GgmlType::kI4R128:
       return true;
     default:
       return false;
@@ -75,6 +76,9 @@ void Dequantize(core::GgmlType type, const void* src, float* dst,
     case core::GgmlType::kQ8_0:
       DequantizeQ8_0(src, dst, k);
       return;
+    case core::GgmlType::kI4R128:
+      DequantizeI4R128(src, dst, k);
+      return;
     default:
       assert(false && "quant::Dequantize: unsupported GgmlType");
       std::abort();
@@ -120,6 +124,8 @@ float Dot(core::GgmlType type, const void* row, std::span<const float> x,
       return DotProductQ8_K(row, x, k);
     case core::GgmlType::kQ8_0:
       return DotProductQ8_0(row, x, k);
+    case core::GgmlType::kI4R128:
+      return DotProductI4R128(row, x, k);
     default:
       assert(false && "quant::Dot: unsupported GgmlType");
       std::abort();

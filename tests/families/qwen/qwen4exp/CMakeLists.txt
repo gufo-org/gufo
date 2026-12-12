@@ -100,6 +100,15 @@ set_tests_properties(qwen4exp.rdma_gid PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_rdma_gid_test)
 
+add_executable(qwen4exp_i4r_experts_test i4r_experts_test.cpp)
+target_include_directories(qwen4exp_i4r_experts_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_i4r_experts_test PRIVATE
+  gufo_qwen_qwen4exp_reference gufo_qwen_vision)
+add_test(NAME qwen4exp.i4r_experts COMMAND qwen4exp_i4r_experts_test)
+set_tests_properties(qwen4exp.i4r_experts PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_i4r_experts_test)
+
 # The F32 oracle alone, under each model's name (reference_probe).
 set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
@@ -142,6 +151,14 @@ add_test(NAME qwen4exp.mtp_ops COMMAND qwen4exp_mtp_ops_test)
 set_tests_properties(qwen4exp.mtp_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_mtp_ops_test)
+
+add_executable(qwen4exp_i4r_experts_ops_test i4r_experts_ops_test.cpp)
+target_include_directories(qwen4exp_i4r_experts_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_i4r_experts_ops_test PRIVATE qwen4exp_test_hip)
+add_test(NAME qwen4exp.i4r_experts_ops COMMAND qwen4exp_i4r_experts_ops_test)
+set_tests_properties(qwen4exp.i4r_experts_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;gfx1151")
+add_dependencies(qwen4exp_tests qwen4exp_i4r_experts_ops_test)
 
 add_executable(qwen4exp_blaslt_ops_test blaslt_ops_test.cpp)
 target_include_directories(qwen4exp_blaslt_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
