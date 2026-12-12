@@ -871,25 +871,26 @@ bool TalkerNpuRuntime::BuildCustomVoicePrompt(
     std::span<const std::uint32_t> input_ids,
     std::span<const std::uint32_t> instruction_ids, std::string_view speaker,
     std::string_view language, hip::CustomVoicePromptOutput* output,
-    std::string* error) {
+    std::string* error, bool dual_track, bool end_of_text) {
   return BuildConditionedPrompt(input_ids, instruction_ids, speaker, language,
-                                true, output, error);
+                                true, dual_track, end_of_text, output, error);
 }
 
 bool TalkerNpuRuntime::BuildVoiceDesignPrompt(
     std::span<const std::uint32_t> input_ids,
     std::span<const std::uint32_t> instruction_ids, std::string_view language,
-    hip::TalkerPromptOutput* output, std::string* error) {
+    hip::TalkerPromptOutput* output, std::string* error, bool dual_track,
+    bool end_of_text) {
   return BuildConditionedPrompt(input_ids, instruction_ids, {}, language, false,
-                                output, error);
+                                dual_track, end_of_text, output, error);
 }
 
 // As TalkerHipRuntime::BuildConditionedPrompt.
 bool TalkerNpuRuntime::BuildConditionedPrompt(
     std::span<const std::uint32_t> input_ids,
     std::span<const std::uint32_t> instruction_ids, std::string_view speaker,
-    std::string_view language, bool include_speaker,
-    hip::TalkerPromptOutput* output, std::string* error) {
+    std::string_view language, bool include_speaker, bool dual_track,
+    bool end_of_text, hip::TalkerPromptOutput* output, std::string* error) {
   if (output == nullptr) {
     SetError(error, "Qwen3-TTS prompt output must not be null");
     return false;
@@ -965,7 +966,9 @@ bool TalkerNpuRuntime::BuildConditionedPrompt(
         .tts_pad = tts_pad,
         .codec_pad = codec_pad_embedding,
     };
-    if (!BuildNonIclPrompt(prompt_input, output, error))
+    if (!(dual_track ? BuildNonIclDualTrackPrompt(prompt_input, end_of_text,
+                                                  output, error)
+                     : BuildNonIclPrompt(prompt_input, output, error)))
       return false;
     if (output->tokens == 0 || output->tokens > impl_->maximum_tokens)
       throw std::length_error("Qwen3-TTS prompt exceeds runtime capacity");
@@ -1055,7 +1058,10 @@ bool TalkerNpuRuntime::BuildVoiceClonePrompt(
           .tts_pad = tts_pad,
           .codec_pad = codec_pad_embedding,
       };
-      if (!BuildNonIclPrompt(prompt_input, output, error))
+      if (!(input.dual_track
+                ? BuildNonIclDualTrackPrompt(prompt_input, input.end_of_text,
+                                             output, error)
+                : BuildNonIclPrompt(prompt_input, output, error)))
         return false;
     } else {
       const auto reference_text_ids =

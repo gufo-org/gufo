@@ -30,6 +30,8 @@ typedef struct GufoSpeechStreamService {
   bool task_base;
   bool task_voice_design;
   bool task_custom_voice;
+  /* Whether the runner supports live dual-track text streaming. */
+  bool supports_text_streaming;
 } GufoSpeechStreamService;
 
 /* Stored by the session; context outlives it. Callbacks never re-enter it.
@@ -52,9 +54,26 @@ typedef struct GufoSpeechStreamHost {
                                GufoSpeechSinkFn on_audio, void* audio_ctx,
                                bool* chunked, GufoSpeechBytesFn on_error,
                                void* error_ctx);
+  /* Starts one live dual-track utterance using a /v1/audio/speech config
+     body. Until finish returns, the host itself sends the utterance's PCM
+     from another thread, between the session's audio.start and audio.done,
+     so send_text and send_binary must be thread-safe. Required, with push
+     and finish, when the service supports text streaming. */
+  GufoSpeechCall (*dual_track_start)(void* context, const uint8_t* body,
+                                     size_t len, GufoSpeechBytesFn on_error,
+                                     void* error_ctx);
+  /* Appends one UTF-8 input.text delta to the active dual-track utterance. */
+  GufoSpeechCall (*dual_track_push)(void* context, const uint8_t* text,
+                                    size_t len, GufoSpeechBytesFn on_error,
+                                    void* error_ctx);
+  /* Signals end-of-text and waits for the active dual-track utterance to
+     finish streaming audio. */
+  GufoSpeechCall (*dual_track_finish)(void* context, GufoSpeechBytesFn on_error,
+                                      void* error_ctx);
 } GufoSpeechStreamHost;
 
-/* NULL on invalid input. */
+/* NULL on invalid input, including a service that supports text streaming
+   with a host that lacks the dual_track callbacks. */
 GufoSpeechStream* gufo_speech_stream_new(const GufoSpeechStreamService* service,
                                          const GufoSpeechStreamHost* host);
 void gufo_speech_stream_free(GufoSpeechStream* stream);

@@ -1871,24 +1871,25 @@ bool TalkerHipRuntime::BuildCustomVoicePrompt(
     std::span<const std::uint32_t> input_ids,
     std::span<const std::uint32_t> instruction_ids, std::string_view speaker,
     std::string_view language, CustomVoicePromptOutput* output,
-    std::string* error) {
+    std::string* error, bool dual_track, bool end_of_text) {
   return BuildConditionedPrompt(input_ids, instruction_ids, speaker, language,
-                                true, output, error);
+                                true, dual_track, end_of_text, output, error);
 }
 
 bool TalkerHipRuntime::BuildVoiceDesignPrompt(
     std::span<const std::uint32_t> input_ids,
     std::span<const std::uint32_t> instruction_ids, std::string_view language,
-    TalkerPromptOutput* output, std::string* error) {
+    TalkerPromptOutput* output, std::string* error, bool dual_track,
+    bool end_of_text) {
   return BuildConditionedPrompt(input_ids, instruction_ids, {}, language, false,
-                                output, error);
+                                dual_track, end_of_text, output, error);
 }
 
 bool TalkerHipRuntime::BuildConditionedPrompt(
     std::span<const std::uint32_t> input_ids,
     std::span<const std::uint32_t> instruction_ids, std::string_view speaker,
-    std::string_view language, bool include_speaker, TalkerPromptOutput* output,
-    std::string* error) {
+    std::string_view language, bool include_speaker, bool dual_track,
+    bool end_of_text, TalkerPromptOutput* output, std::string* error) {
   if (output == nullptr) {
     SetError(error, "Qwen3-TTS prompt output must not be null");
     return false;
@@ -1975,7 +1976,9 @@ bool TalkerHipRuntime::BuildConditionedPrompt(
         .tts_pad = tts_pad,
         .codec_pad = codec_pad_embedding,
     };
-    if (!BuildNonIclPrompt(prompt_input, output, error)) {
+    if (!(dual_track ? BuildNonIclDualTrackPrompt(prompt_input, end_of_text,
+                                                  output, error)
+                     : BuildNonIclPrompt(prompt_input, output, error))) {
       return false;
     }
     if (output->tokens == 0 || output->tokens > impl_->maximum_tokens) {
@@ -2070,7 +2073,10 @@ bool TalkerHipRuntime::BuildVoiceClonePrompt(const VoiceClonePromptInput& input,
           .tts_pad = tts_pad,
           .codec_pad = codec_pad_embedding,
       };
-      if (!BuildNonIclPrompt(prompt_input, output, error)) {
+      if (!(input.dual_track
+                ? BuildNonIclDualTrackPrompt(prompt_input, input.end_of_text,
+                                             output, error)
+                : BuildNonIclPrompt(prompt_input, output, error))) {
         return false;
       }
     } else {
@@ -2123,6 +2129,24 @@ bool TalkerHipRuntime::BuildVoiceClonePrompt(const VoiceClonePromptInput& input,
   } catch (const std::exception& exception) {
     SetError(error, exception.what());
     *output = {};
+    return false;
+  }
+}
+
+bool TalkerHipRuntime::ProjectTextTokens(
+    std::span<const std::uint32_t> token_ids, std::vector<float>* embeddings,
+    std::string* error) {
+  if (embeddings == nullptr) {
+    SetError(error, "Qwen3-TTS text projection output must not be null");
+    return false;
+  }
+  embeddings->clear();
+  try {
+    *embeddings = impl_->ProjectText(token_ids);
+    return true;
+  } catch (const std::exception& exception) {
+    SetError(error, exception.what());
+    embeddings->clear();
     return false;
   }
 }
@@ -3231,7 +3255,7 @@ bool TalkerHipRuntime::BuildCustomVoicePrompt(std::span<const std::uint32_t>,
                                               std::string_view,
                                               std::string_view,
                                               CustomVoicePromptOutput*,
-                                              std::string* error) {
+                                              std::string* error, bool, bool) {
   if (error != nullptr) {
     *error = "Qwen3-TTS HIP support is not enabled";
   }
@@ -3242,7 +3266,7 @@ bool TalkerHipRuntime::BuildVoiceDesignPrompt(std::span<const std::uint32_t>,
                                               std::span<const std::uint32_t>,
                                               std::string_view,
                                               TalkerPromptOutput*,
-                                              std::string* error) {
+                                              std::string* error, bool, bool) {
   if (error != nullptr) {
     *error = "Qwen3-TTS HIP support is not enabled";
   }
@@ -3252,6 +3276,15 @@ bool TalkerHipRuntime::BuildVoiceDesignPrompt(std::span<const std::uint32_t>,
 bool TalkerHipRuntime::BuildVoiceClonePrompt(const VoiceClonePromptInput&,
                                              TalkerPromptOutput*,
                                              std::string* error) {
+  if (error != nullptr) {
+    *error = "Qwen3-TTS HIP support is not enabled";
+  }
+  return false;
+}
+
+bool TalkerHipRuntime::ProjectTextTokens(std::span<const std::uint32_t>,
+                                         std::vector<float>*,
+                                         std::string* error) {
   if (error != nullptr) {
     *error = "Qwen3-TTS HIP support is not enabled";
   }

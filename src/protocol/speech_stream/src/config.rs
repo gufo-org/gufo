@@ -13,6 +13,8 @@ pub struct Service {
     pub task_base: bool,
     pub task_voice_design: bool,
     pub task_custom_voice: bool,
+    /// Whether the runner supports live dual-track text streaming.
+    pub supports_text_streaming: bool,
 }
 
 #[derive(Debug)]
@@ -21,6 +23,8 @@ pub struct Config {
     pub body: Object,
     pub granularity: Granularity,
     pub streaming: bool,
+    /// Text deltas feed one running synthesis (`dual_track_*` host calls).
+    pub dual_track: bool,
 }
 
 pub fn set_member(obj: &mut Object, key: &str, value: Value) {
@@ -90,6 +94,10 @@ pub fn parse(message: &Object, service: &Service) -> Result<Config, &'static str
     if streaming && member_str(&body, "response_format") != "pcm" {
         return Err("stream_audio requires response_format pcm");
     }
+    // Streamed audio of an unsplit utterance starts at its first word when
+    // the model can read text while it speaks.
+    let dual_track =
+        service.supports_text_streaming && streaming && granularity == Granularity::None;
     set_member(&mut body, "input", Value::String("validate".into()));
-    Ok(Config { body, granularity, streaming })
+    Ok(Config { body, granularity, streaming, dual_track })
 }

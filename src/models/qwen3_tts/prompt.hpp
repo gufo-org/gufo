@@ -12,6 +12,7 @@ struct PromptOutput {
   std::vector<float> embeddings;
   std::vector<float> trailing_text;
   std::vector<float> tts_pad;
+  std::vector<float> tts_eos;
   std::size_t tokens{0};
 };
 
@@ -48,6 +49,16 @@ struct IclPromptInput {
 [[nodiscard]] bool BuildNonIclPrompt(const NonIclPromptInput& input,
                                      PromptOutput* output,
                                      std::string* error = nullptr);
+
+/// Builds the official Qwen3-TTS dual-track streaming layout
+/// (`non_streaming_mode = false`): prefills `[prefix | text[0] + codec_bos]`
+/// and places remaining text rows (followed by `tts_eos` when `end_of_text`
+/// is true) into `trailing_text` so audio generation starts on the very first
+/// text token while subsequent text streams one token per codec frame.
+[[nodiscard]] bool BuildNonIclDualTrackPrompt(const NonIclPromptInput& input,
+                                              bool end_of_text,
+                                              PromptOutput* output,
+                                              std::string* error = nullptr);
 
 [[nodiscard]] bool BuildIclPrompt(const IclPromptInput& input,
                                   PromptOutput* output,

@@ -95,10 +95,13 @@ Each segment returns `audio.start`, binary PCM frames and `audio.done`.
 `session.done` ends the utterance and `session.close` the connection. With
 Base, `ref_audio`, `ref_text` and `x_vector_only_mode` pick the voice.
 
-`split_granularity` decides when speech starts. The default, `none`, waits for
-`input.done`; `sentence` and `clause` start at each boundary. Splitting starts
-sooner but can change the intonation compared with speaking the whole text. A
-client that stops reading cancels the generation.
+`split_granularity` decides when speech starts. With the default, `none`, and
+`stream_audio` on the GPU, `audio.start` (empty `sentence_text`) and speech
+start at the first word as the rest arrives; a Base clone with a transcript
+speaks after `input.done`. `--npu` or no `stream_audio` waits for `input.done`.
+`sentence` and `clause` speak each piece alone, which can change intonation.
+A client that stops reading cancels generation; live speech closes with 1011
+after 10 s without text or when it ends before text already sent.
 
 ## Serving
 

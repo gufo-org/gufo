@@ -34,6 +34,9 @@ pub trait Host {
         chunked: &Cell<bool>,
         on_audio: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Call;
+    fn dual_track_start(&self, body: &str) -> Call;
+    fn dual_track_push(&self, text: &str) -> Call;
+    fn dual_track_finish(&self) -> Call;
 }
 
 /// Close codes `handle` returns: keep reading, end the session (on
@@ -59,6 +62,8 @@ pub struct Session {
     service: Service,
     config: Option<Config>,
     in_utterance: bool,
+    dual_track_active: bool,
+    dual_track_pending: String,
     segments: Segmenter,
     input_bytes: usize,
     utterance: usize,
@@ -106,7 +111,10 @@ impl Session {
         if kind != "input.text" && kind != "input.done" {
             return Err("unsupported speech stream event".into());
         }
-        let granularity = self.config.as_ref().ok_or("send session.config first")?.granularity;
+        let (granularity, dual_track) = {
+            let cfg = self.config.as_ref().ok_or("send session.config first")?;
+            (cfg.granularity, cfg.dual_track)
+        };
         if kind == "input.text" {
             let text =
                 message.get("text").and_then(Value::as_str).ok_or("input.text requires text")?;
@@ -115,11 +123,19 @@ impl Session {
             }
             self.input_bytes += text.len();
             self.in_utterance = true;
+            if dual_track {
+                self.push_dual_track(host, text)?;
+                return Ok(());
+            }
             self.segments.push(text.as_bytes());
         }
         let done = kind == "input.done";
-        for segment in self.segments.take(granularity, done) {
-            self.synthesize(host, String::from_utf8_lossy(&segment).into_owned())?;
+        if dual_track {
+            self.finish_dual_track(host)?;
+        } else {
+            for segment in self.segments.take(granularity, done) {
+                self.synthesize(host, String::from_utf8_lossy(&segment).into_owned())?;
+            }
         }
         if !done {
             return Ok(());
@@ -139,6 +155,8 @@ impl Session {
         self.sentence = 0;
         self.input_bytes = 0;
         self.in_utterance = false;
+        self.dual_track_active = false;
+        self.dual_track_pending.clear();
         Ok(())
     }
 
@@ -210,6 +228,69 @@ impl Session {
             || (chunked.get() && !streaming && !host.send_binary(&buffered))
             || !host.send_text(&done)
         {
+            return Err(Stop::Close(FAILED));
+        }
+        Ok(())
+    }
+
+    fn push_dual_track(&mut self, host: &dyn Host, text: &str) -> Result<(), Stop> {
+        let checked = |call| match call {
+            Call::Ok => Ok(()),
+            Call::Failed(message) => {
+                let _ = send_error(host, &message);
+                Err(Stop::Close(FAILED))
+            }
+            Call::Threw(message) => Err(Stop::Error(message)),
+        };
+        if !self.dual_track_active {
+            self.dual_track_pending.push_str(text);
+            if self.dual_track_pending.bytes().all(|b| matches!(b, b' ' | b'\r' | b'\n' | b'\t')) {
+                return Ok(());
+            }
+            let config = self.config.as_ref().expect("configured before speaking");
+            let format = json_string(member_str(&config.body, "response_format"));
+            let body = dump_json(&Value::Object(config.body.clone()));
+            let utterance = self.utterance;
+            let start = format!(
+                r#"{{"type":"audio.start","utterance_index":{utterance},"sentence_index":0,"sentence_text":"","format":{format},"sample_rate":{}}}"#,
+                self.service.sample_rate
+            );
+            // Started first, so a refused start sends only the error; no
+            // audio comes before the first text is pushed.
+            checked(host.dual_track_start(&body))?;
+            self.dual_track_active = true;
+            if !host.send_text(&start) {
+                return Err(Stop::Close(FAILED));
+            }
+            self.sentence = 1;
+            let initial = std::mem::take(&mut self.dual_track_pending);
+            return checked(host.dual_track_push(&initial));
+        }
+        if text.is_empty() {
+            return Ok(());
+        }
+        checked(host.dual_track_push(text))
+    }
+
+    fn finish_dual_track(&mut self, host: &dyn Host) -> Result<(), Stop> {
+        self.dual_track_pending.clear();
+        if !self.dual_track_active {
+            return Ok(());
+        }
+        self.dual_track_active = false;
+        let checked = |call| match call {
+            Call::Ok => Ok(()),
+            Call::Failed(message) => {
+                let _ = send_error(host, &message);
+                Err(Stop::Close(FAILED))
+            }
+            Call::Threw(message) => Err(Stop::Error(message)),
+        };
+        checked(host.dual_track_finish())?;
+        let utterance = self.utterance;
+        let done =
+            format!(r#"{{"type":"audio.done","utterance_index":{utterance},"sentence_index":0}}"#);
+        if !host.send_text(&done) {
             return Err(Stop::Close(FAILED));
         }
         Ok(())
