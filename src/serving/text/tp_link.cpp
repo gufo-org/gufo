@@ -490,6 +490,11 @@ struct RawIo {
   Clock::time_point deadline;
   /// The last failure was the deadline passing (not a refusal).
   bool timed_out{false};
+  /// Rank 1: rank 0's hello arrived, so rank 0 is working on this
+  /// connection and a new one would race it.
+  bool answered{false};
+  /// Rank 1: how far the deadline may move once rank 0 answered.
+  Clock::time_point cap{Clock::time_point::min()};
 
   bool Arm(std::string* error) {
     const auto left =
@@ -607,8 +612,15 @@ bool Prove(TpChannelId channel, std::uint8_t rank, RawIo& io,
         message, "TP pairing", error);
   };
   if (rank == 1) {
-    if (!io.Send(hello, error) || !io.Receive(peer_hello, error) ||
-        !check_peer_hello() ||
+    if (!io.Send(hello, error) || !io.Receive(peer_hello, error)) {
+      return false;
+    }
+    io.answered = true;
+    // Rank 0 now gives this connection its proof timeout; rank 1 does too,
+    // however long it waited to be accepted.
+    io.deadline = std::max(
+        io.deadline, std::min(Clock::now() + options.proof_timeout, io.cap));
+    if (!check_peer_hello() ||
         !Check(gufo_tp_handshake_proof(handshake.handle, proof.data(),
                                        TpErrorSink(&message)),
                message, "TP pairing", error) ||
@@ -847,14 +859,15 @@ bool TpConnect(TpChannelId channel, const TpLinkOptions& options,
     }
     Configure(socket);
     // Rank 0 proves one connection at a time, each for up to proof_timeout,
-    // so this one may wait behind strangers; when rank 0 does not answer in
-    // time, connect again until the pairing deadline. A refused token fails
-    // at once.
+    // so this one may wait behind strangers; when rank 0 has not started on
+    // it in time, connect again until the pairing deadline. Once rank 0
+    // answered, a timeout or a refused token fails at once.
     RawIo io{socket,
              std::min(Clock::now() + options.proof_timeout * 3, deadline)};
+    io.cap = deadline;
     if (!Prove(channel, 1, io, options, &pairing->session, error)) {
       net::CloseSocket(socket);
-      if (io.timed_out && Clock::now() < deadline) {
+      if (io.timed_out && !io.answered && Clock::now() < deadline) {
         continue;
       }
       return false;
