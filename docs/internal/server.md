@@ -653,8 +653,11 @@ Qwen3-ASR serving uses its own model process:
 `max_tokens`, and `stream`. The native route is deterministic (`temperature=0`)
 and supports `json`, `text`, and `verbose_json`. `stream=true` with JSON emits
 OpenAI transcript delta/done events. Long uploads are split within model
-capacity; `max_tokens` applies per chunk, defaults to 256 and is bounded by the
-provider's `MaximumNewTokens()` (512 by default). Timestamp
+capacity; `max_tokens` applies per chunk. A request without `max_tokens`
+(OpenAI clients omit it) gets the provider's `DefaultNewTokens()`, 256 by
+default; `max_tokens` is bounded by the provider's `MaximumNewTokens()`, 512 by
+default. A provider whose default is zero or above its maximum fails to load.
+Timestamp
 (`timestamp_granularities[]`) and logprobs (`include[]`) requests are rejected;
 unknown fields are ignored.
 Serve decodes the `file` (WAV, FLAC, MP3, Ogg Vorbis or Opus, WebM Vorbis or

@@ -16,12 +16,15 @@ timed, speaker-attributed results and declare its own limits:
   provider's evidence of the backend and device that ran the audio encoder and
   the text decoder. A default proof is unverified and may have fallen back to
   the CPU.
-- `AsrRunner` gains virtual `MaximumNewTokens()` (default 512),
-  `MaximumAudioSeconds()` (default 1800, must be positive) and `BackendName()`
-  (default `native-hip`).
+- `AsrRunner` gains virtual `DefaultNewTokens()` (default 256),
+  `MaximumNewTokens()` (default 512), `MaximumAudioSeconds()` (default 1800)
+  and `BackendName()` (default `native-hip`). A provider whose default token
+  budget is zero or above its maximum, or whose duration is zero, fails
+  service initialization.
 
-`POST /v1/audio/transcriptions` bounds `max_tokens` and the decoded duration by
-the provider's limits and reports `BackendName()` in `X-Gufo-ASR-Backend`.
+`POST /v1/audio/transcriptions` takes the provider's `DefaultNewTokens()` when
+a request sends no `max_tokens`, bounds `max_tokens` and the decoded duration
+by the provider's limits and reports `BackendName()` in `X-Gufo-ASR-Backend`.
 `verbose_json`, the streamed `transcript.text.done` event and
 `gufo transcribe --format json` carry the typed fields, the exact
 `generated_tokens` count and a non-empty `decoded` as `raw_model_text`.

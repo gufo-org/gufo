@@ -4,8 +4,10 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "src/serving/api/audio_asr_api.hpp"
@@ -179,6 +181,7 @@ public:
 
 class LongRecordingRunner final : public DefaultRunner {
 public:
+  std::size_t DefaultNewTokens() const override { return 32768; }
   std::size_t MaximumNewTokens() const override { return 65536; }
   std::uint64_t MaximumAudioSeconds() const override { return 3600; }
   std::string BackendName() const override { return "nemo-sdk-vulkan"; }
@@ -187,10 +190,12 @@ public:
 void TestProviderCapabilities() {
   const DefaultRunner legacy;
   const LongRecordingRunner long_recording;
+  assert(legacy.DefaultNewTokens() == 256);
   assert(legacy.MaximumNewTokens() == 512);
   assert(legacy.MaximumAudioSeconds() == 1800);
   assert(legacy.BackendName() == "native-hip");
   const gufo::ext::AsrRunner& provider = long_recording;
+  assert(provider.DefaultNewTokens() == 32768);
   assert(provider.MaximumNewTokens() == 65536);
   assert(provider.MaximumAudioSeconds() == 3600);
   assert(provider.BackendName() == "nemo-sdk-vulkan");
@@ -219,7 +224,8 @@ void TestExecutionProvenance() {
   assert(decoder->find("cpu_fallback")->as_bool());
 }
 
-std::string SseRequestBody() {
+// Two seconds of 16 kHz mono PCM16 silence.
+std::string SilentWav() {
   std::string wav = "RIFF";
   const auto u16 = [&](std::uint16_t value) {
     wav += static_cast<char>(value);
@@ -241,12 +247,92 @@ std::string SseRequestBody() {
   wav += "data";
   u32(64000);
   wav.append(64000, '\0');
-  return "--asr-result-test\r\nContent-Disposition: form-data; "
-         "name=\"stream\"\r\n\r\ntrue\r\n"
-         "--asr-result-test\r\nContent-Disposition: form-data; name=\"file\"; "
-         "filename=\"audio.wav\"\r\n"
-         "Content-Type: audio/wav\r\n\r\n" +
-         wav + "\r\n--asr-result-test--\r\n";
+  return wav;
+}
+
+gufo::server::HttpResponse PostTranscription(
+    gufo::server::AsrService& service,
+    const std::vector<std::pair<std::string, std::string>>& fields) {
+  std::string body;
+  for (const auto& [name, value] : fields)
+    body += "--asr-result-test\r\nContent-Disposition: form-data; name=\"" +
+            name + "\"\r\n\r\n" + value + "\r\n";
+  body +=
+      "--asr-result-test\r\nContent-Disposition: form-data; name=\"file\"; "
+      "filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n" +
+      SilentWav() + "\r\n--asr-result-test--\r\n";
+  const gufo::server::HttpRequest request{
+      .method = "POST",
+      .path = "/v1/audio/transcriptions",
+      .query = {},
+      .body = std::move(body),
+      .headers = {
+          {"Content-Type", "multipart/form-data; boundary=asr-result-test"}}};
+  return gufo::server::HandleAudioAsrApiRequest(request, service);
+}
+
+// A registered provider, so the service reads its declared limits.
+std::size_t budget_default = 256;
+std::size_t budget_maximum = 512;
+std::size_t budget_received = 0;
+
+class BudgetRunner final : public DefaultRunner {
+public:
+  bool Transcribe(const gufo::ext::TranscriptionRequest& request,
+                  const gufo::ext::CancellationCheck&,
+                  TranscriptionResult* result, std::string*) override {
+    budget_received = request.max_new_tokens;
+    result->text = "budget";
+    return true;
+  }
+  std::size_t DefaultNewTokens() const override { return budget_default; }
+  std::size_t MaximumNewTokens() const override { return budget_maximum; }
+};
+
+void TestProviderTokenBudget() {
+  gufo::ext::RegisterAsrProvider(
+      {.id = "asr-budget-test",
+       .create = +[](const std::string&, std::size_t,
+                     std::string*) -> std::unique_ptr<gufo::ext::AsrRunner> {
+         return std::make_unique<BudgetRunner>();
+       }});
+  const auto service = [](std::size_t default_tokens,
+                          std::size_t maximum_tokens) {
+    budget_default = default_tokens;
+    budget_maximum = maximum_tokens;
+    return std::make_unique<gufo::server::AsrService>(
+        gufo::server::AsrServiceOptions{.validate_model = false,
+                                        .model_id = "asr-budget-test"});
+  };
+  // A request without max_tokens gets the provider's default, not 256.
+  auto long_recording = service(20000, 65536);
+  assert(long_recording->ready());
+  assert(long_recording->default_new_tokens() == 20000);
+  budget_received = 0;
+  assert(PostTranscription(*long_recording, {}).status == 200);
+  assert(budget_received == 20000);
+  assert(PostTranscription(*long_recording, {{"max_tokens", "65536"}}).status ==
+         200);
+  assert(budget_received == 65536);
+  auto above = PostTranscription(*long_recording, {{"max_tokens", "65537"}});
+  assert(above.status == 400);
+  assert(above.body.find("between 1 and 65536") != std::string::npos);
+  // The defaults keep today's budget.
+  auto legacy = service(256, 512);
+  assert(legacy->ready());
+  assert(PostTranscription(*legacy, {}).status == 200);
+  assert(budget_received == 256);
+  assert(PostTranscription(*legacy, {{"max_tokens", "513"}}).status == 400);
+  // A default the maximum does not cover, or no default, cannot load.
+  auto small = service(256, 128);
+  assert(!small->ready());
+  assert(small->initialization_error().find("maximum of 128") !=
+         std::string::npos);
+  assert(!service(0, 512)->ready());
+  auto equal = service(128, 128);
+  assert(equal->ready());
+  assert(PostTranscription(*equal, {}).status == 200);
+  assert(budget_received == 128);
 }
 
 enum class SseMode {
@@ -297,14 +383,7 @@ void TestSseResult(SseMode mode) {
          return true;
        }});
   assert(service.ready());
-  const gufo::server::HttpRequest request{
-      .method = "POST",
-      .path = "/v1/audio/transcriptions",
-      .query = {},
-      .body = SseRequestBody(),
-      .headers = {
-          {"Content-Type", "multipart/form-data; boundary=asr-result-test"}}};
-  auto response = gufo::server::HandleAudioAsrApiRequest(request, service);
+  auto response = PostTranscription(service, {{"stream", "true"}});
   assert(response.status == 200 && response.streaming_body);
   bool backend_header = false;
   for (const auto& [name, value] : response.headers)
@@ -366,6 +445,7 @@ int main() {
   TestInvalidProviderResults();
   TestIncompleteAlignment();
   TestProviderCapabilities();
+  TestProviderTokenBudget();
   TestExecutionProvenance();
   for (const auto mode :
        {SseMode::kComplete, SseMode::kPartial, SseMode::kInvalidBounds,

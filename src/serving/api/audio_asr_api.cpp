@@ -180,7 +180,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
     return Error(400, "Bad Request", "streaming transcription requires json",
                  "invalid_response_format");
   }
-  std::size_t maximum_tokens = 256;
+  std::size_t maximum_tokens = service.default_new_tokens();
   if (const MultipartPart* value = Find(parts, "max_tokens");
       value != nullptr &&
       !ParsePositiveSize(value->body, service.maximum_new_tokens(),

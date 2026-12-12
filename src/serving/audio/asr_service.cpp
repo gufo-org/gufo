@@ -169,6 +169,15 @@ struct AsrService::Impl {
           "ASR provider maximum audio duration must be positive";
       return;
     }
+    if (native_runtime && (native_runtime->DefaultNewTokens() == 0 ||
+                           native_runtime->DefaultNewTokens() >
+                               native_runtime->MaximumNewTokens())) {
+      initialization_error =
+          "ASR provider default new tokens must be between 1 and its "
+          "maximum of " +
+          std::to_string(native_runtime->MaximumNewTokens());
+      return;
+    }
     ready = true;
   }
 
@@ -212,6 +221,11 @@ const std::vector<std::string>& AsrService::model_aliases() const {
 std::string AsrService::backend_name() const {
   return impl_->native_runtime ? impl_->native_runtime->BackendName()
                                : "native-hip";
+}
+
+std::size_t AsrService::default_new_tokens() const {
+  return impl_->native_runtime ? impl_->native_runtime->DefaultNewTokens()
+                               : 256;
 }
 
 std::size_t AsrService::maximum_new_tokens() const {
