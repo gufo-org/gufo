@@ -69,6 +69,10 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
     if (enabled.mixer_out)
       declare(rocm::Executor::kLoraMixerOut,
               layer.linear ? layer.ssm_out : layer.attn_out);
+    if (enabled.shared_gate_up) {
+      declare(rocm::Executor::kLoraSharedGate, layer.shexp_gate);
+      declare(rocm::Executor::kLoraSharedUp, layer.shexp_up);
+    }
     if (enabled.shared_down)
       declare(rocm::Executor::kLoraSharedDown, layer.shexp_down);
     if (enabled.routed_down)

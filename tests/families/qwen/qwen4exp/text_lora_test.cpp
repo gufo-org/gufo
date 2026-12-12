@@ -12,11 +12,13 @@
 // MTP pass checks the FP64 site oracle, the GDN basis and the shared-expert
 // gate, each routed expert down route against an FP64 oracle, replay and
 // snapshot identity across selections, adapted MTP against AR, packed and wide
-// verification, lane failure, forced failure cleanup, a peer decoding inside
+// verification, adapted decode with the shared expert overlapped, lane
+// failure, forced failure cleanup, a peer decoding inside
 // an adapted prompt pass, stock graph warm-up after adapted work, a checkpoint
 // after a selection change, prefill chunk invariance, the refusal of a
 // Hadamard-marked adapter and stock beside two adapters on one executor.
-// Capturing stages check projection inputs on 1, 40 and 1,025 rows. The
+// Capturing stages check projection inputs on 1, 40 and 1,025 rows, and the
+// shared expert's activation after gate and up updates on each route. The
 // DFlash2 pass checks adapted DFlash2 against AR, wide verification and that a
 // failed or cancelled lane leaves its neighbours' logits and drafter context
 // intact. A model without a DFlash2 drafter takes DFLASH2 as "-": the MTP pass
@@ -290,6 +292,261 @@ struct ExecutorTestAccess {
           pitch, channels - rank);
     probe(0, Executor::kLoraSsmGate, gdn.ssm_gate, c.SsmValueDim() - rank,
           exec.s_.qkvz, pitch, pitch - rank);
+  }
+
+  /// Forces a decode layout; returns the one Create calibrated.
+  static bool SetDecodeOverlap(Executor& exec, bool overlap) {
+    return std::exchange(exec.decode_overlap_, overlap);
+  }
+
+  // The last layer's shared gate and up on every route that computes them:
+  // one decode row (also on the side stream), five rows, a 40-row prompt
+  // pass and 13 packed rows. Rows of W as A and -2 on B's diagonal negate
+  // gate channels 0-63 and up channels 32-95, together and alone. The up
+  // rows the activation read must hold one negation. SwiGLU overwrites the
+  // gate rows, so the route's projections and updates are replayed, checked
+  // against the captured up rows, and the activation must equal FP64 SwiGLU
+  // of the updated rows, rounded to F16 where the down projection reads F16
+  // rows. A prompt pass that stages tiled Q8 down input keeps no activation
+  // rows, so there only the zero-multiplier down term (F32 rows) is read. The
+  // shared output must not depend on that term and must differ from stock.
+  static void CheckSharedInputs(Executor& exec, const ModelWeights& weights) {
+    using test::DeviceBuffer;
+    using test::dense_lora::BitEqual;
+    using test::dense_lora::Require;
+    const auto& c = exec.config();
+    const std::uint32_t il = c.num_layers - 1, ff = c.shared_expert_ff,
+                        hidden = c.hidden_size;
+    constexpr std::uint32_t rank = 64, kMaxRows = 40;
+    const auto& l = exec.model_->layers()[il];
+    const auto hook = [&](const TensorRef& w, std::uint32_t first) {
+      std::pair<std::vector<float>, std::vector<float>> ab{
+          std::vector<float>(rank * hidden), std::vector<float>(ff * rank)};
+      for (std::uint32_t k = 0; k < rank; ++k) {
+        cpu::DequantizeRow(w, 0, first + k, ab.first.data() + k * hidden);
+        ab.second[(first + k) * rank + k] = -2;
+      }
+      return ab;
+    };
+    constexpr std::uint32_t kGateFirst = 0, kUpFirst = 32;
+    const auto gate = hook(weights.layers[il].shexp_gate, kGateFirst);
+    const auto up = hook(weights.layers[il].shexp_up, kUpFirst);
+    DeviceBuffer<float> gate_a(gate.first), gate_b(gate.second), up_a(up.first),
+        up_b(up.second), down_a(std::vector<float>(ff, 0.25F)),
+        down_b(std::vector<float>(hidden, 1.0F)),
+        scratch(hip::kLoraScratchFloats);
+    struct Pick {
+      bool gate, up, down;
+    };
+    const auto make_plan = [&](Pick pick) {
+      auto plan = std::make_unique<hip::DeviceLoraPlan>(
+          std::span(scratch.data(), scratch.size()));
+      plan->sites.resize(c.num_layers * Executor::kLoraSlots);
+      const auto put = [&](bool on, Executor::LoraSlot slot, const float* a,
+                           const float* b, std::uint32_t in, std::uint32_t out,
+                           std::uint32_t r, float multiplier) {
+        const auto site = Executor::LoraSite(il, slot);
+        if (on)
+          plan->sites[site].push_back(
+              {{{.single = a}, {.single = b}, site, in, out, r}, multiplier});
+      };
+      put(pick.gate, Executor::kLoraSharedGate, gate_a.data(), gate_b.data(),
+          hidden, ff, rank, 1);
+      put(pick.up, Executor::kLoraSharedUp, up_a.data(), up_b.data(), hidden,
+          ff, rank, 1);
+      put(pick.down, Executor::kLoraSharedDown, down_a.data(), down_b.data(),
+          ff, hidden, 1, 0);
+      return plan;
+    };
+    test::dense_lora::Generator gen(7213);
+    std::vector<float> x(kMaxRows * hidden);
+    for (auto& v : x)
+      v = gen.Next() * 0.5F;
+    DeviceBuffer<float> input(x), output(kMaxRows * hidden),
+        replay_gate(kMaxRows * ff), replay_up(kMaxRows * ff);
+    std::string error;
+    const auto clear_caches = [&] {
+      exec.DropReadyQ8();
+      exec.q8t_src_ = nullptr;
+      exec.half_src_ = nullptr;
+    };
+    struct Route {
+      const char* name;
+      std::uint32_t rows;
+      bool prefill, packed, overlap;
+    };
+    struct Result {
+      std::vector<float> act, gate, up, shared, out;
+      bool half{false};
+    };
+    const auto copy = [](const float* from, std::size_t n) {
+      std::vector<float> to(n);
+      HIP_CHECK(
+          hipMemcpy(to.data(), from, n * sizeof(float), hipMemcpyDeviceToHost));
+      return to;
+    };
+    const auto run = [&](const Route& r, const hip::DeviceLoraPlan* plan) {
+      const Executor::Scratch base = exec.s_;
+      clear_caches();
+      const bool calibrated = SetDecodeOverlap(exec, r.overlap);
+      exec.pass_lora_ = plan;
+      const bool ok =
+          r.packed
+              ? exec.MoeBatch(l, input.data(), output.data(), r.rows, &error)
+              : exec.Moe(l, input.data(), output.data(), r.rows, &error);
+      exec.pass_lora_ = nullptr;
+      SetDecodeOverlap(exec, calibrated);
+      Require(ok, error);
+      HIP_CHECK(hipDeviceSynchronize());
+      const std::size_t n = std::size_t{r.rows} * ff;
+      Result result;
+      // The F16 down route reads F16 activation rows and keeps the gate.
+      result.half = !r.packed && MatrixRows(r.rows) &&
+                    exec.DenseF16Route(l.shexp_down, r.rows);
+      if (result.half) {
+        std::vector<__half> h(n);
+        HIP_CHECK(hipMemcpy(h.data(), base.shexp_half, n * sizeof(__half),
+                            hipMemcpyDeviceToHost));
+        result.act.resize(n);
+        std::ranges::transform(h, result.act.begin(),
+                               [](__half e) { return __half2float(e); });
+        result.gate = copy(base.shexp_up, n);
+      } else {
+        result.act = copy(base.shexp_up, n);
+      }
+      result.up = copy(base.shexp_gate, n);
+      result.shared = copy(base.shexp_out, std::size_t{r.rows} * hidden);
+      result.out = copy(output.data(), std::size_t{r.rows} * hidden);
+      return result;
+    };
+    // The route's projections in its own row groups, then the plan's updates.
+    const auto replay = [&](const Route& r, const hip::DeviceLoraPlan& plan) {
+      clear_caches();
+      const std::uint32_t group = r.packed ? kVecBatch : r.rows;
+      for (std::uint32_t r0 = 0; r0 < r.rows; r0 += group) {
+        const auto n = std::min(group, r.rows - r0);
+        const float* xr = input.data() + std::size_t{r0} * hidden;
+        float* g = replay_gate.data() + std::size_t{r0} * ff;
+        float* u = replay_up.data() + std::size_t{r0} * ff;
+        const bool paired =
+            !MatrixRows(n) && l.shexp_gate.f16_projection &&
+            l.shexp_up.f16_projection &&
+            SmallGemmPair(l.shexp_gate.data, l.shexp_up.data, WeightType::kF16,
+                          xr, g, u, n, ff, ff, hidden, exec.stream());
+        Require(paired || (exec.Dense(l.shexp_gate, xr, g, n, &error) &&
+                           exec.Dense(l.shexp_up, xr, u, n, &error)),
+                error);
+        const auto regime = MatrixRows(n) ? hip::LowRankRegime::Matrix
+                                          : hip::LowRankRegime::SmallRows;
+        for (const auto& [slot, y] : {std::pair{Executor::kLoraSharedGate, g},
+                                      std::pair{Executor::kLoraSharedUp, u}}) {
+          const auto site = Executor::LoraSite(il, slot);
+          if (!plan.sites[site].empty())
+            plan.Add(site, xr, y, n, regime, exec.stream());
+        }
+      }
+      HIP_CHECK(hipDeviceSynchronize());
+      const std::size_t n = std::size_t{r.rows} * ff;
+      return std::pair{copy(replay_gate.data(), n), copy(replay_up.data(), n)};
+    };
+    const bool overlaps = l.shexp_gate.type == GgmlType::kQ8_0 &&
+                          l.shexp_up.type == GgmlType::kQ8_0 &&
+                          l.shexp_down.type == GgmlType::kQ8_0;
+    const Route decode{"decode", 1, false, false, false};
+    std::vector<Route> routes{decode,
+                              {"five rows", 5, false, false, false},
+                              {"prompt", kMaxRows, true, false, false},
+                              {"packed", 13, false, true, false}};
+    if (overlaps)
+      routes.push_back({"overlapped decode", 1, false, false, true});
+    constexpr std::array<Pick, 4> picks{{{true, true, true},
+                                         {true, true, false},
+                                         {true, false, false},
+                                         {false, true, false}}};
+    std::array<Result, picks.size()> serial;
+    double worst_act = 0, worst_up = 0;
+    for (const auto& r : routes) {
+      const PrefillPhase phase(r.prefill);
+      const auto stock = run(r, nullptr);
+      const auto u0 = replay(r, *make_plan({false, false, false})).second;
+      std::vector<float> with_down;
+      double route_act = 0, route_up = 0;
+      bool route_half = false;
+      for (std::size_t p = 0; p < picks.size(); ++p) {
+        const auto pick = picks[p];
+        const auto plan = make_plan(pick);
+        const auto got = run(r, plan.get());
+        route_half = got.half;
+        const auto [g, u] = replay(r, *plan);
+        const std::string label =
+            std::string(r.name) + (pick.gate ? " gate" : "") +
+            (pick.up ? " up" : "") + (pick.down ? " down" : "");
+        Require(BitEqual(u, got.up) && (!got.half || BitEqual(g, got.gate)),
+                label + ": replayed projections differ");
+        // The up rows hold one negation on the hooked channels only.
+        double error_sq = 0, norm_sq = 0;
+        for (std::size_t i = 0; i < u.size(); ++i) {
+          const auto o = i % ff;
+          if (pick.up && o >= kUpFirst && o < kUpFirst + rank) {
+            error_sq += (double(u[i]) + u0[i]) * (double(u[i]) + u0[i]);
+            norm_sq += 4.0 * u0[i] * u0[i];
+          } else {
+            Require(u[i] == u0[i], label + ": an unhooked up channel changed");
+          }
+        }
+        if (pick.up) {
+          const double relative = std::sqrt(error_sq / norm_sq);
+          Require(norm_sq > 0 && relative < 0.05,
+                  label + ": up update missing or repeated");
+          route_up = std::max(route_up, relative);
+        }
+        // Tiled Q8 down input leaves no activation rows to read.
+        if (got.half || !r.prefill || pick.down) {
+          for (std::size_t i = 0; i < got.act.size(); ++i) {
+            const double expected =
+                g[i] / (1.0 + std::exp(-double(g[i]))) * u[i];
+            // The engine's fast exp rounds its scaled argument, so its
+            // relative error grows with |g|.
+            const double relative = 5e-7 + std::abs(g[i]) * 0x1p-23;
+            const double tolerance =
+                1e-7 + (got.half ? std::max(std::abs(expected) *
+                                                (1.0 / 2048 + relative),
+                                            0x1p-25)
+                                 : relative * std::abs(expected));
+            const double ratio = std::abs(got.act[i] - expected) / tolerance;
+            Require(ratio <= 1, label +
+                                    ": activation differs from FP64 "
+                                    "SwiGLU of the updated projections");
+            route_act = std::max(route_act, ratio);
+          }
+        }
+        Require(!BitEqual(stock.shared, got.shared),
+                label + ": the shared output kept its stock bytes");
+        if (pick.down)
+          with_down = got.shared;
+        else if (pick.gate && pick.up)
+          Require(BitEqual(with_down, got.shared),
+                  label + ": the shared output depends on a zero down term");
+        if (&r == &routes.front())
+          serial[p] = got;
+        else if (r.overlap)
+          Require(BitEqual(serial[p].act, got.act) &&
+                      BitEqual(serial[p].up, got.up) &&
+                      BitEqual(serial[p].shared, got.shared) &&
+                      BitEqual(serial[p].out, got.out),
+                  label + ": the side stream changed the shared expert");
+      }
+      std::cout << "shared gate/up " << r.name << " (" << r.rows
+                << " rows): up relative error " << route_up << ", "
+                << (route_half ? "F16" : "F32") << " activation " << route_act
+                << " of tolerance\n";
+      worst_up = std::max(worst_up, route_up);
+      worst_act = std::max(worst_act, route_act);
+    }
+    std::cout << "shared gate/up: " << routes.size()
+              << " routes, up relative error " << worst_up
+              << " limit 0.05, activation worst " << worst_act
+              << " of tolerance\n";
   }
 
   // One row through Moe with a unit update at the last layer's shared down
@@ -679,6 +936,8 @@ std::vector<Site> Sites(const q::Config& c) {
       input(Exec::kLoraSsmQkv, "attn_qkv", c.SsmConvChannels());
       input(Exec::kLoraSsmGate, "attn_gate", c.SsmValueDim());
     }
+    input(Exec::kLoraSharedGate, "ffn_gate_shexp", c.shared_expert_ff);
+    input(Exec::kLoraSharedUp, "ffn_up_shexp", c.shared_expert_ff);
   }
   return sites;
 }
@@ -850,14 +1109,18 @@ void CheckRecurrentBasis(q::Model& model, std::span<const Site> sites,
   CheckGdnUpdate(*plan, *site, adapters, row, gated.data());
 }
 
-// Copies one trunk layer's mixer output (after its adapter update) and
-// shared-expert output rows (before the epilogue's gate) on every pass that
-// reaches it; a later pass overwrites them.
+// Copies one trunk layer's mixer output (after its adapter update), its
+// shared-expert up projection rows (after their update) and shared-expert
+// output rows (before the epilogue's gate) on every pass that reaches it; a
+// later pass overwrites them.
 class CaptureStages final : public ext::qwen::qwen4exp::Stages {
 public:
+  // Without `reduce` no mixer output is captured and the MoE epilogue may
+  // defer to the next combine, as with the default stages.
+  explicit CaptureStages(bool reduce) : reduce(reduce) {}
   [[nodiscard]] std::uint32_t Hooks() const override {
     return ext::qwen::qwen4exp::kNoDecodeGraphs |
-           ext::qwen::qwen4exp::kReduceOutputs;
+           (reduce ? ext::qwen::qwen4exp::kReduceOutputs : 0U);
   }
   bool ReduceOutput(const ext::qwen::qwen4exp::StageContext& ctx, float* out,
                     std::uint32_t rows, std::uint32_t cols,
@@ -872,16 +1135,20 @@ public:
               float* out) override {
     if (!ctx.defaults.MoeFfn(ctx, routing, x, out))
       return false;
-    if (ctx.layer.index() == layer)
+    if (ctx.layer.index() == layer) {
       Copy(shared, routing.scratch.shared_out, ctx.n_tokens, hidden);
+      // GatedDense writes the up projection to the shared_gate buffer.
+      Copy(up, routing.scratch.shared_gate, ctx.n_tokens, ff);
+    }
     return true;
   }
   struct Rows {
     std::vector<float> values;
     std::uint32_t rows{0};
   };
-  std::uint32_t layer{0}, hidden{0};
-  Rows mixer, shared;
+  const bool reduce;
+  std::uint32_t layer{0}, hidden{0}, ff{0};
+  Rows mixer, shared, up;
 
 private:
   static void Copy(Rows& to, const float* from, std::uint32_t rows,
@@ -902,39 +1169,62 @@ private:
 // reads. One site per adapted run, at the first layer of each projection
 // kind and weight type; 1-row decode, 40-row and 1,025-row prompts cover the
 // vector, matrix and F16 epilogue routes. Upstream rows are stock, and the
-// adapted base route may differ in rounding only.
+// adapted base route may differ in rounding only. The shared up projection
+// has no stock rows to read on the fused decode route, so its reference is
+// the same plan at multiplier zero. Capturing the mixer output keeps the MoE
+// epilogue in place, so the shared up prompts run again on stages that let
+// it defer. There the fused prefill mixer of a 1,025-row pass can omit the
+// F32 FFN input rows, which a shared gate or up update keeps.
 void CheckHookInputs(const std::string& path) {
-  auto owned = std::make_unique<CaptureStages>();
-  auto& capture = *owned;
   std::string error;
-  auto m =
-      q::Model::Load(path, Options({}, {}), std::move(owned), nullptr, &error);
-  Require(bool(m), error);
-  const auto& c = m->config();
-  const auto& weights = q::LoraTestAccess::Weights(*m);
-  auto& exec = q::LoraTestAccess::Executor(*m);
-  q::rocm::ExecutorTestAccess::CheckMixerInputs(exec, weights);
-  capture.hidden = c.hidden_size;
+  std::shared_ptr<q::Model> m;
+  CaptureStages* capture = nullptr;
+  const auto load = [&](bool reduce) {
+    m.reset();
+    auto owned = std::make_unique<CaptureStages>(reduce);
+    capture = owned.get();
+    m = q::Model::Load(path, Options({}, {}), std::move(owned), nullptr,
+                       &error);
+    Require(bool(m), error);
+    capture->hidden = m->config().hidden_size;
+    capture->ff = m->config().shared_expert_ff;
+  };
+  load(true);
+  const q::Config c = m->config();
+  {
+    const auto& weights = q::LoraTestAccess::Weights(*m);
+    auto& exec = q::LoraTestAccess::Executor(*m);
+    q::rocm::ExecutorTestAccess::CheckMixerInputs(exec, weights);
+    q::rocm::ExecutorTestAccess::CheckSharedInputs(exec, weights);
+  }
   struct Probe {
     std::uint32_t layer;
     Exec::LoraSlot slot;
-    const q::TensorRef* w;
     std::string kind;
+  };
+  const auto tensor = [&](const Probe& probe) -> const q::TensorRef& {
+    const auto& l = q::LoraTestAccess::Weights(*m).layers[probe.layer];
+    return probe.slot == Exec::kLoraMixerOut
+               ? (l.linear ? l.ssm_out : l.attn_out)
+           : probe.slot == Exec::kLoraSharedDown ? l.shexp_down
+                                                 : l.shexp_up;
   };
   std::vector<Probe> probes;
   std::vector<std::string> seen;
   for (std::uint32_t il = 0; il < c.num_layers; ++il) {
-    const auto& l = weights.layers[il];
-    for (const auto& [slot, w, kind] :
-         {std::tuple{Exec::kLoraMixerOut, l.linear ? &l.ssm_out : &l.attn_out,
-                     std::string(l.linear ? "ssm_out" : "attn_output")},
-          std::tuple{Exec::kLoraSharedDown, &l.shexp_down,
-                     std::string("ffn_down_shexp")}}) {
-      const auto key = kind + "/" + std::to_string(static_cast<int>(w->type));
+    const bool linear = q::LoraTestAccess::Weights(*m).layers[il].linear;
+    for (const auto& [slot, kind] :
+         {std::pair{Exec::kLoraMixerOut,
+                    std::string(linear ? "ssm_out" : "attn_output")},
+          std::pair{Exec::kLoraSharedDown, std::string("ffn_down_shexp")},
+          std::pair{Exec::kLoraSharedUp, std::string("ffn_up_shexp")}}) {
+      const Probe probe{il, slot, kind};
+      const auto key =
+          kind + "/" + std::to_string(static_cast<int>(tensor(probe).type));
       if (std::ranges::find(seen, key) != seen.end())
         continue;
       seen.push_back(key);
-      probes.push_back({il, slot, w, kind});
+      probes.push_back(probe);
     }
   }
   const auto text = m->Tokenize(
@@ -961,53 +1251,62 @@ void CheckHookInputs(const std::string& path) {
       q::rocm::ExecutorTestAccess::SetPlan(state, std::move(plan));
       Require(session->Sync(std::span(prompt).first(rows), &error), error);
     }
-    auto& got = slot == Exec::kLoraMixerOut ? capture.mixer : capture.shared;
+    auto& got = slot == Exec::kLoraMixerOut   ? capture->mixer
+                : slot == Exec::kLoraSharedUp ? capture->up
+                                              : capture->shared;
     Require(got.rows == rows, "capture saw " + std::to_string(got.rows) +
                                   " rows, expected " + std::to_string(rows));
     return got.values;
   };
   double worst = 0;
-  for (const auto& probe : probes) {
-    capture.layer = probe.layer;
-    const auto& w = *probe.w;
-    Require(w.rows == c.hidden_size, probe.kind + " output width");
+  unsigned checked = 0;
+  const auto check = [&](const Probe& probe,
+                         std::initializer_list<std::size_t> lengths) {
+    auto& exec = q::LoraTestAccess::Executor(*m);
+    capture->layer = probe.layer;
+    const auto& w = tensor(probe);
+    const auto width = static_cast<std::uint32_t>(w.rows);
     // Factor rows o'_k of W, written to columns o_k: rank kRank.
-    std::vector<float> a(kRank * w.cols), b(c.hidden_size * kRank);
+    std::vector<float> a(kRank * w.cols), b(width * kRank);
     std::array<std::uint32_t, kRank> source{}, target{};
     for (std::uint32_t k = 0; k < kRank; ++k) {
-      source[k] = (3 + 131 * k) % c.hidden_size;
-      target[k] = (7 + 389 * k) % c.hidden_size;
+      source[k] = (3 + 131 * k) % width;
+      target[k] = (7 + 389 * k) % width;
       q::cpu::DequantizeRow(w, 0, source[k], a.data() + k * w.cols);
       b[target[k] * kRank + k] = 1;
     }
     DeviceBuffer<float> da(a), db(b), scratch(kRank);
     const auto site = Exec::LoraSite(probe.layer, probe.slot);
-    for (const std::size_t rows : {1U, 40U, 1025U}) {
-      const auto stock = run(rows, probe.slot, nullptr);
-      auto plan = std::make_unique<hip::DeviceLoraPlan>(
+    const auto plan = [&](float multiplier) {
+      auto result = std::make_unique<hip::DeviceLoraPlan>(
           std::span(scratch.data(), scratch.size()));
-      plan->sites.resize(c.num_layers * Exec::kLoraSlots);
-      plan->sites[site].push_back({{{.single = da.data()},
-                                    {.single = db.data()},
-                                    site,
-                                    static_cast<std::uint32_t>(w.cols),
-                                    c.hidden_size,
-                                    kRank},
-                                   kMultiplier});
+      result->sites.resize(c.num_layers * Exec::kLoraSlots);
+      result->sites[site].push_back({{{.single = da.data()},
+                                      {.single = db.data()},
+                                      site,
+                                      static_cast<std::uint32_t>(w.cols),
+                                      width,
+                                      kRank},
+                                     multiplier});
+      return result;
+    };
+    for (const std::size_t rows : lengths) {
+      const auto stock =
+          run(rows, probe.slot,
+              probe.slot == Exec::kLoraSharedUp ? plan(0) : nullptr);
       const auto half_adds = q::rocm::ExecutorTestAccess::LoraHalfAdds(exec);
-      const auto adapted = run(rows, probe.slot, std::move(plan));
+      const auto adapted = run(rows, probe.slot, plan(kMultiplier));
       const bool half_route =
           q::rocm::ExecutorTestAccess::LoraHalfAdds(exec) != half_adds;
       double error_sq = 0, expected_sq = 0;
       for (std::size_t r = 0; r < rows; ++r)
-        for (std::uint32_t o = 0; o < c.hidden_size; ++o) {
-          const std::size_t i = r * c.hidden_size + o;
+        for (std::uint32_t o = 0; o < width; ++o) {
+          const std::size_t i = r * width + o;
           double expected = 0;
           for (std::uint32_t k = 0; k < kRank; ++k)
             if (target[k] == o)
-              expected +=
-                  kMultiplier *
-                  static_cast<double>(stock[r * c.hidden_size + source[k]]);
+              expected += kMultiplier *
+                          static_cast<double>(stock[r * width + source[k]]);
           const double delta = static_cast<double>(adapted[i]) - stock[i];
           error_sq += (delta - expected) * (delta - expected);
           expected_sq += expected * expected;
@@ -1017,17 +1316,25 @@ void CheckHookInputs(const std::string& path) {
               probe.kind + " uninformative hook probe");
       std::cout << "hook " << probe.kind << " layer " << probe.layer << " type "
                 << static_cast<int>(w.type) << " rows " << rows << " route "
-                << (half_route ? "F16" : "F32") << " relative error "
-                << relative << "\n";
+                << (half_route ? "F16" : "F32")
+                << (capture->reduce ? "" : " deferred epilogue")
+                << " relative error " << relative << "\n";
       worst = std::max(worst, relative);
+      ++checked;
       Require(relative < 0.05, "hook of " + probe.kind + " at layer " +
                                    std::to_string(probe.layer) + " (" +
                                    std::to_string(rows) +
                                    " rows) did not read its projection input");
     }
-  }
-  std::cout << "hook inputs: " << probes.size() << " sites x 3 routes, worst "
-            << worst << " limit 0.05\n";
+  };
+  for (const auto& probe : probes)
+    check(probe, {1, 40, 1025});
+  load(false);
+  for (const auto& probe : probes)
+    if (probe.slot == Exec::kLoraSharedUp)
+      check(probe, {40, 1025});
+  std::cout << "hook inputs: " << checked << " probes, worst " << worst
+            << " limit 0.05\n";
 }
 
 // Greedy tokens; `logits` collects the frontier logits after every step.
@@ -1340,6 +1647,29 @@ void CheckReplay(q::Model& m, const Selection& selected) {
             << " logits)\n";
 }
 
+// Adapted decode keeps its tokens and logits with the shared expert on the
+// side stream, whichever layout Create calibrated.
+void CheckDecodeOverlap(q::Model& m, const Selection& selected) {
+  using Access = q::rocm::ExecutorTestAccess;
+  auto& exec = q::LoraTestAccess::Executor(m);
+  std::string error;
+  const auto prefix = m.Tokenize("Name three rivers that cross a border.");
+  std::array<std::vector<float>, 2> logits;
+  std::array<std::vector<std::int32_t>, 2> ids;
+  for (const bool overlap : {false, true}) {
+    const bool calibrated = Access::SetDecodeOverlap(exec, overlap);
+    auto session = m.CreateSession(Mode::kAutoregressive, 2048, &error);
+    Require(bool(session), error);
+    session->InstallLora(selected);
+    Require(session->Sync(prefix, &error), error);
+    ids[overlap] = Greedy(*session, 8, error, &logits[overlap]);
+    Access::SetDecodeOverlap(exec, calibrated);
+  }
+  Require(ids[0] == ids[1] && BitEqual(logits[0], logits[1]),
+          "the shared-expert overlap changed adapted decode");
+  std::cout << "adapted decode exact with the shared expert overlapped\n";
+}
+
 // An exception in the middle of an adapted pass leaves the shared executor
 // clean: a stock session afterwards matches one before it.
 void CheckForcedFailure(q::Model& m, const Selection& selected) {
@@ -1614,8 +1944,9 @@ void CheckMarkedAdapter(q::Model& m, std::span<const Site> sites,
   std::cout << "Hadamard-marked adapter refused\n";
 }
 
-void CheckInputSites(q::Model& m, std::span<const Site> inputs,
-                     const std::filesystem::path& dir) {
+// Returns the zero-B selection over `inputs`.
+Selection CheckInputSites(q::Model& m, std::span<const Site> inputs,
+                          const std::filesystem::path& dir) {
   const auto& c = m.config();
   const auto refused = dir / "fixture-unsupported.gguf";
   const auto reject = [&](std::string role, unsigned width,
@@ -1649,8 +1980,6 @@ void CheckInputSites(q::Model& m, std::span<const Site> inputs,
   reject("ssm_beta_alpha", 2 * c.ssm_num_v_heads);
   for (const auto* role : {"ffn_gate_exps", "ffn_up_exps"})
     reject(role, c.expert_ff, true);
-  for (const auto* role : {"ffn_gate_shexp", "ffn_up_shexp"})
-    reject(role, c.shared_expert_ff);
   std::cout << "unsupported input names refused\n";
 
   // Unit scale and zero B exercise the adapted routes without changing
@@ -1689,6 +2018,110 @@ void CheckInputSites(q::Model& m, std::span<const Site> inputs,
     std::cout << "zero B at " << inputs.size() << " sites: " << n
               << " rows and decode exact\n";
   }
+  return selected;
+}
+
+// An ablation steering vector on every trunk layer, which steers the mixer
+// and MoE writes of the layers whose inputs `zero` updates. Zero B leaves
+// steered prompt and decode logits byte-equal. One rank-1 update at the last
+// layer's shared-expert up, beside the vector, differs from each term alone
+// after prefill and after the next decode step, and the pair gives the same
+// logits in a packed pass and a 12-row wide verification as alone.
+void CheckSteeredInputs(q::Model& m, const Selection& zero,
+                        std::span<const Site> sites,
+                        const std::filesystem::path& dir) {
+  const auto& c = m.config();
+  const auto file = dir / "fixture-steering.gguf";
+  test_fixture::GgufBuilder metadata;
+  metadata.AddMetadataString("general.architecture", "controlvector");
+  std::vector<test_fixture::FactorFixture> directions;
+  for (unsigned i = 0; i < c.num_layers; ++i)
+    directions.push_back({"direction." + std::to_string(i), {c.hidden_size}});
+  test_fixture::WriteTextLora(file, std::move(metadata), directions, 4107);
+  const ext::TextLoraTerm steering{
+      m.RegisterSteering(file.string(), ext::TextAdapterKind::kSteeringAblation)
+          .handle,
+      1,
+      {}};
+  const auto steered = [&](const Selection& selection) {
+    auto terms = selection
+                     ? std::make_shared<ext::TextLoraSelection>(*selection)
+                     : std::make_shared<ext::TextLoraSelection>();
+    terms->push_back(steering);
+    return Selection(std::move(terms));
+  };
+  std::string error;
+  const auto run = [&](const Selection& selection,
+                       std::span<const std::int32_t> prompt) {
+    auto session = m.CreateSession(Mode::kAutoregressive, 2048, &error);
+    Require(bool(session), error);
+    session->InstallLora(selection);
+    Require(session->Sync(prompt, &error), error);
+    return session;
+  };
+  std::vector<std::int32_t> prompt(1025);
+  for (unsigned i = 0; i < prompt.size(); ++i)
+    prompt[i] = 100 + (i * 13) % 512;
+  for (unsigned n : {40U, 1025U}) {
+    const std::array selections{Selection{}, steered(nullptr), steered(zero)};
+    std::array<std::vector<float>, 3> logits;
+    for (std::size_t i = 0; i < selections.size(); ++i) {
+      auto session = run(selections[i], std::span(prompt).first(n));
+      logits[i].assign(session->Logits().begin(), session->Logits().end());
+      Require(session->Evaluate(42, &error), error);
+      logits[i].insert(logits[i].end(), session->Logits().begin(),
+                       session->Logits().end());
+    }
+    Require(!BitEqual(logits[0], logits[1]), "steering changed no logit");
+    Require(BitEqual(logits[1], logits[2]), "zero B changed steered logits");
+  }
+  const auto up = std::ranges::find(
+      sites, Exec::LoraSite(c.num_layers - 1, Exec::kLoraSharedUp), &Site::id);
+  Require(up != sites.end(), "no last-layer shared up site");
+  const std::filesystem::path input_file[] = {dir / "fixture-shared-up.gguf"};
+  WriteDenseFixture("qwen4exp", std::span(&*up, 1), input_file[0], 1323, 1);
+  const float unit[] = {1};
+  const auto input = Select(Register(m, input_file, unit));
+  const auto both = steered(input);
+  const auto phases = [&](const Selection& selection) {
+    auto session = run(selection, std::span(prompt).first(40));
+    std::array<std::vector<float>, 2> logits;
+    logits[0].assign(session->Logits().begin(), session->Logits().end());
+    Require(session->Evaluate(42, &error), error);
+    logits[1].assign(session->Logits().begin(), session->Logits().end());
+    return logits;
+  };
+  const auto input_only = phases(input);
+  const auto steering_only = phases(steered(nullptr));
+  const auto combined = phases(both);
+  for (const int phase : {0, 1})
+    Require(!BitEqual(combined[phase], input_only[phase]) &&
+                !BitEqual(combined[phase], steering_only[phase]),
+            std::string(phase ? "decode" : "prefill") +
+                ": a steered input update equals one of its terms alone");
+  const auto prefix = m.Tokenize("Name three rivers that cross a border.");
+  const std::array<std::int32_t, 2> tokens{101, 103};
+  std::array<std::unique_ptr<q::Session>, 2> alone, lanes;
+  for (std::size_t i = 0; i < 2; ++i) {
+    alone[i] = run(both, prefix);
+    lanes[i] = run(both, prefix);
+    Require(alone[i]->Evaluate(tokens[i], &error), error);
+  }
+  q::Session::BatchOutcome outcomes[2];
+  q::Session::AdvanceRequest requests[]{
+      {lanes[0].get(), tokens[0], &outcomes[0]},
+      {lanes[1].get(), tokens[1], &outcomes[1]}};
+  Require(q::Session::EvaluateBatch(requests, &error) &&
+              outcomes[0].completed && outcomes[1].completed,
+          error);
+  for (std::size_t i = 0; i < 2; ++i)
+    Require(BitEqual(lanes[i]->Logits(), alone[i]->Logits()),
+            "a steered, adapted lane of a packed pass differs from its solo "
+            "pass");
+  CheckWide(m, both, prefix);
+  std::cout << "steering beside input updates: zero B at 40 and 1025 rows "
+               "and decode exact; shared up with steering differs from each "
+               "term in prefill and decode, packed lanes match solo\n";
 }
 
 // Prompt logits do not depend on where passes split, including the F16 GDN
@@ -2343,8 +2776,10 @@ int main(int argc, char** argv) {
       auto model = q::Model::Load(base, Options(argv[2], {}), &error);
       Require(bool(model), error);
       const auto outputs = 2 * config->num_layers;
-      CheckInputSites(*model, std::span(sites).subspan(outputs), dir);
+      const auto zero =
+          CheckInputSites(*model, std::span(sites).subspan(outputs), dir);
       auto adapters = Register(*model, files, scales);
+      CheckSteeredInputs(*model, zero, sites, dir);
       const bool routed =
           QWEN4EXP_TEST_MODEL_NS::Traits().TextLoraSites().routed_down;
       CheckSiteOracle(*model, sites, adapters);
@@ -2374,6 +2809,7 @@ int main(int argc, char** argv) {
       CheckMarkedAdapter(*model, sites, dir / "fixture-hadamard.gguf");
       const auto selection = Select(adapters);
       CheckReplay(*model, selection);
+      CheckDecodeOverlap(*model, selection);
       CheckSelectionIsolation(*model, selection);
       CheckFailedSwitch(*model, selection);
       CheckForcedFailure(*model, selection);

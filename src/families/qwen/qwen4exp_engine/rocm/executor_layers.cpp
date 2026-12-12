@@ -33,15 +33,22 @@ bool Executor::Dense(const DeviceTensor& w, const Q8Input& q, float* out,
   return Dense(w, q.x, out, q.n, error_msg);
 }
 
-bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
-                          const float* x, float* out, std::uint32_t n_tokens,
-                          const DeviceTensor* down, std::string* error_msg,
-                          bool defer_swiglu) const {
+bool Executor::HasSharedInputLora(const DeviceLayer& l) const noexcept {
+  return LoraAt(l, kLoraSharedGate) || LoraAt(l, kLoraSharedUp);
+}
+
+bool Executor::GatedDense(const DeviceLayer& l, const float* x, float* out,
+                          std::uint32_t n_tokens, const DeviceTensor* down,
+                          std::string* error_msg, bool defer_swiglu) const {
+  const DeviceTensor& up = l.shexp_up;
+  const DeviceTensor& gate = l.shexp_gate;
   // Decode and verification use the same fused projections and activation.
   // A different SwiGLU rounding can change later activation quantization.
-  if (!MatrixRows(n_tokens) && up.type == GgmlType::kQ8_0 &&
-      gate.type == GgmlType::kQ8_0 && up.rows == gate.rows &&
-      up.cols == gate.cols) {
+  // A gate or up update must land before the activation, so such a layer
+  // takes the separate projections in both (GatedDenseBatch).
+  if (!MatrixRows(n_tokens) && !HasSharedInputLora(l) &&
+      up.type == GgmlType::kQ8_0 && gate.type == GgmlType::kQ8_0 &&
+      up.rows == gate.rows && up.cols == gate.cols) {
     Q8Input xq;
     if (!Quantize(x, n_tokens, up.cols, &xq, error_msg)) {
       return false;
@@ -72,6 +79,11 @@ bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
                   !Dense(up, x, s_.shexp_gate, n_tokens, error_msg))) {
     return false;
   }
+  if (const auto site = LoraAt(l, kLoraSharedGate))
+    pass_lora_->Add(*site, x, out, n_tokens, LoraRegime(n_tokens), stream_);
+  if (const auto site = LoraAt(l, kLoraSharedUp))
+    pass_lora_->Add(*site, x, s_.shexp_gate, n_tokens, LoraRegime(n_tokens),
+                    stream_);
   if (defer_swiglu && small_pair) {
     return true;
   }
@@ -1927,7 +1939,8 @@ bool Executor::SharedExpertOverlaps(const DeviceLayer& l,
   // Decode rows of 12.25-bit copies take SmallGemmC12 (or its SmallGemm
   // fallback) on stream_, never a BLAS handle, and no adapter.
   if (l.shexp_gate.c12 == nullptr || l.shexp_up.c12 == nullptr ||
-      l.shexp_down.c12 == nullptr || LoraAt(l, kLoraSharedDown))
+      l.shexp_down.c12 == nullptr || LoraAt(l, kLoraSharedDown) ||
+      HasSharedInputLora(l))
     return false;
   if (!MatrixRows(n_tokens))
     return true;
@@ -1947,12 +1960,13 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
   // The tiled Q8 SwiGLU keeps no rows an adapted down projection can read.
   const auto lora = LoraAt(l, kLoraSharedDown);
   // Decode rows of a 12.25-bit 512-wide down projection form SwiGLU as they
-  // read their input (an adapter reads the stored rows instead).
+  // read their input. Adapted shared experts materialize the activation.
   const bool fused_swiglu =
-      !lora && !MatrixRows(n_tokens) && l.shexp_down.c12 != nullptr &&
-      l.shexp_down.cols == kC12NarrowK && l.shexp_gate.f16_projection &&
-      l.shexp_up.f16_projection && l.shexp_up.rows == kC12NarrowK;
-  if (!GatedDense(l.shexp_up, l.shexp_gate, x, s_.shexp_up, n_tokens,
+      !lora && !HasSharedInputLora(l) && !MatrixRows(n_tokens) &&
+      l.shexp_down.c12 != nullptr && l.shexp_down.cols == kC12NarrowK &&
+      l.shexp_gate.f16_projection && l.shexp_up.f16_projection &&
+      l.shexp_up.rows == kC12NarrowK;
+  if (!GatedDense(l, x, s_.shexp_up, n_tokens,
                   lora && !DenseF16Route(l.shexp_down, n_tokens)
                       ? nullptr
                       : &l.shexp_down,

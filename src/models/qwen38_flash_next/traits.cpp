@@ -116,7 +116,10 @@ public:
   // Qualified with MTP and DFlash2 in
   // tests/families/qwen/qwen4exp/text_lora_test.cpp.
   [[nodiscard]] qwen4exp::LoraSites TextLoraSites() const noexcept override {
-    return {.mixer_in = true, .mixer_out = true, .shared_down = true};
+    return {.mixer_in = true,
+            .mixer_out = true,
+            .shared_gate_up = true,
+            .shared_down = true};
   }
 };
 

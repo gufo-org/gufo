@@ -727,12 +727,13 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       defer_residual_ =
           stages_->MoeDefersEpilogue(StageCtx(&l, rows, error_msg));
       // The wide FFN reads the mix only through its F16 rows (router, routed
-      // experts) and tiled Q8 rows (shared expert).
-      const bool no_f32 = prefill_phase && defer_residual_ &&
-                          rows <= options_.max_batch &&
-                          l.router.type == GgmlType::kF16 &&
-                          l.shexp_gate.type == GgmlType::kQ8_0 &&
-                          l.shexp_up.type == GgmlType::kQ8_0;
+      // experts) and tiled Q8 rows (shared expert). Shared gate and up
+      // updates read the F32 rows.
+      const bool no_f32 =
+          prefill_phase && defer_residual_ && rows <= options_.max_batch &&
+          l.router.type == GgmlType::kF16 &&
+          l.shexp_gate.type == GgmlType::kQ8_0 &&
+          l.shexp_up.type == GgmlType::kQ8_0 && !HasSharedInputLora(l);
       Combine(s_.res, l.hc_ffn.norm.f32(), rows, InjectWeights(l.hc_ffn),
               &l.hc_ffn);
       mix_next_ = &l.router;

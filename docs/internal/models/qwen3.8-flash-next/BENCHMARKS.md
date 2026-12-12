@@ -302,3 +302,20 @@ On Flash-Next UD-Q4_K_XL the runs used the shared Q8_0 MTP sidecar and the incoa
 | Swift 1.5 stripped | 461.7 (+6.6%) | 1287.4 (+12.9%) | 2419.0 (+12.5%) | 33.53 (+1.60) | 15.46 (−0.10) | 96/122 (78.7%) | 13.36 (+0.58) | 100/118 (84.7%) |
 
 At 4,096 tokens, the rank-1 zero-B file already added 9.6% to prefill. Stripped Swift added 12.5% and raised AR decode by 1.60 ms/token. The MTP result is sensitive to order. Stock took 17.15 and 13.97 ms/token with the same 49/59 acceptance in each leg, and Swift's paired changes were −2.03 and +1.82 ms/token. These two observations do not establish an MTP speedup. At each prompt length, stock and zero B returned byte-identical choices including top-5 logprobs. All three decode modes agreed on those bytes for each selection.
+
+## Shared-expert gate and up adapters (December 12, 2026)
+
+On gfx1151 with ROCm 10.1 and the balanced power profile, two fresh release servers per mode ran the same requests in opposite orders, with the AR prompt lengths reversed as well. Each had one session, context 16,384 and every file of the table registered with `--lora-init-without-apply`. After a seven-token stock prompt and eight output tokens, requests used stock or a single adapter at scale 1. Raw completions used C++ source followed by a partial Python merge function, greedy sampling, top-5 logprobs and ignored EOS. Prompt lookup was disabled with `cache_prompt: false` and snapshot capture stayed enabled; every response reported zero reused tokens.
+
+The three prompt-length columns give AR prefill time, with 64, two and two generated tokens respectively. Decode uses the 512-token prompt and 64 generated tokens per leg. Times are means of the two legs. Changes in parentheses are paired against stock within each process, then averaged. Acceptance pools accepted and proposed tokens over both legs. A stripped file is the original without its shared-expert gate and up pairs; its other tensors and alpha are byte-identical to the original. The stripped Swift file is the one measured for the [input sites](#attention-and-gdn-input-adapters-december-12-2026). A layer with a gate or up update runs its shared projections, updates and SwiGLU separately in decode and verification. These figures are paired adapter costs on one prompt; they do not qualify stock speed or speculative acceptance for output-only adapters.
+
+The runs used the shared Q8_0 MTP sidecar and the incoai Q4_K_M DFlash2 drafter on UD-Q4_K_XL. `nchapman/Qwen3.8-Flash-Next-Swift-1.5-LoRA` has 300 rank-32 F16 pairs; the whole file adds 96 shared gate and up pairs on all 48 layers to the 204 of the stripped one. The synthetic file has rank 32 at the same 300 sites, F16, with alpha equal to rank.
+
+| Adapter | 512 tokens (ms) | 2,048 tokens (ms) | 4,096 tokens (ms) | AR (ms/token) | MTP (ms/token) | MTP accepted | DFlash2 (ms/token) | DFlash2 accepted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 437.1 | 1145.8 | 2157.7 | 32.41 | 14.12 | 98/118 (83.1%) | 12.64 | 100/112 (89.3%) |
+| Swift 1.5 stripped | 478.9 (+9.6%) | 1291.8 (+12.7%) | 2443.2 (+13.2%) | 33.96 (+1.55) | 15.39 (+1.26) | 96/122 (78.7%) | 13.23 (+0.59) | 100/118 (84.7%) |
+| Swift 1.5 whole | 471.7 (+7.9%) | 1305.8 (+14.0%) | 2490.6 (+15.4%) | 34.43 (+2.01) | 15.50 (+1.38) | 96/122 (78.7%) | 13.43 (+0.79) | 100/122 (82.0%) |
+| Synthetic rank 32, all Swift sites | 472.2 (+8.0%) | 1300.8 (+13.5%) | 2498.3 (+15.8%) | 34.47 (+2.06) | 13.51 (−0.61) | 104/128 (81.2%) | 12.18 (−0.46) | 104/118 (88.1%) |
+
+Paired in each leg, whole Swift minus stripped Swift was +2.2% and +1.7% of prefill at 4,096 tokens, +0.46 and +0.48 ms/token in AR, +0.08 and +0.15 in MTP and +0.16 and +0.23 in DFlash2. At 512 tokens the two legs disagreed in sign (−3.9% and +0.9%). Each selection returned the same choices, top-5 logprobs included, in both legs and all three modes.
