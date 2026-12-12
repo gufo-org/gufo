@@ -36,7 +36,7 @@ struct DeviceTensor {
   /// Uploader::HalfProjection): the dense F16 WMMA routes take it as they
   /// take Q8_0 weights, with F16 rows in place of the decoded codes.
   bool f16_projection{false};
-  /// The same F16 projection in 12.25 bits per weight, for one to four token
+  /// The same F16 projection in 12.25 bits per weight, for one to eight token
   /// rows (C12Weights in kernels.hpp); null where its K or its blocks do not
   /// allow it.
   void* c12{nullptr};

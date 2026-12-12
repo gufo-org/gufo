@@ -667,8 +667,8 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
           c.rms_eps,
           1.0F / static_cast<float>(c.hc_count)};
       if (mix_next_ != nullptr && !mix_next_->empty()) {
-        // The rows the next projection reads (its 12.25-bit copy up to four).
-        const bool c12 = mix_next_->c12 != nullptr && p.n <= 4;
+        // The rows the next projection reads (its 12.25-bit copy).
+        const bool c12 = mix_next_->c12 != nullptr;
         mix.next = c12 ? mix_next_->c12 : mix_next_->data;
         mix.next_bytes =
             std::min(kMixNextBytes, c12 ? std::size_t{mix_next_->rows} *
@@ -1811,8 +1811,8 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   for (auto [w, bytes] : {std::pair{a, a_bytes}, std::pair{b, b_bytes}}) {
     if (w == nullptr || w->empty() || bytes == 0)
       continue;
-    // One to four rows read a projection's 12.25-bit copy (SmallGemmC12).
-    const bool c12 = w->c12 != nullptr && n_tokens <= 4;
+    // Decode widths read a projection's 12.25-bit copy (SmallGemmC12).
+    const bool c12 = w->c12 != nullptr;
     const std::size_t total =
         c12 ? std::size_t{w->rows} * w->cols / 32 * kC12BlockBytes
             : WeightBytes(*w);

@@ -443,7 +443,7 @@ struct C12Weights {
 inline constexpr std::size_t kC12BlockBytes = 49;  // per 32 weights
 inline constexpr std::uint32_t kC12ChunkK = 2048;
 
-/// SmallGemm of an F16 projection's 12.25-bit copy, one to four token rows:
+/// SmallGemm of an F16 projection's 12.25-bit copy, one to eight token rows:
 /// the same outputs at fewer bytes read. Returns false (launching nothing)
 /// for other widths and shapes.
 bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
