@@ -615,6 +615,51 @@ void TestSpillDisplaced() {
   std::filesystem::remove_all(root);
 }
 
+/// Limits the size of files this process writes while it lives.
+class FileSizeLimit {
+public:
+  explicit FileSizeLimit(rlim_t bytes) {
+    std::signal(SIGXFSZ, SIG_IGN);
+    Require(::getrlimit(RLIMIT_FSIZE, &original_) == 0, "getrlimit");
+    rlimit limited = original_;
+    limited.rlim_cur = bytes;
+    Require(::setrlimit(RLIMIT_FSIZE, &limited) == 0, "setrlimit");
+  }
+  ~FileSizeLimit() { (void)::setrlimit(RLIMIT_FSIZE, &original_); }
+  FileSizeLimit(const FileSizeLimit&) = delete;
+  FileSizeLimit& operator=(const FileSizeLimit&) = delete;
+
+private:
+  rlimit original_{};
+};
+
+void TestFailedWrite() {
+  // A write that fails is not queued again, and spills back off: a failing
+  // device is not fed the same large writes on every stash.
+  const auto root = TemporaryRoot("failed-write");
+  Pool pool(8, 256);
+  TpPeerStore store(
+      pool.Allocator(),
+      {.ram_bytes = 3 * 32, .disk_directory = root, .disk_bytes = kDisk});
+  {
+    const FileSizeLimit limit(16);
+    Stash(store, 111, 4);
+    Stash(store, 112, 4);
+    Settle(store);
+  }
+  Require(Halves(root) == 0, "the spill write failed");
+  for (std::uint64_t key = 113; key <= 117; ++key) {
+    Stash(store, key, 4);
+    store.Release(key);
+  }
+  Settle(store);
+  Require(Halves(root) == 0 && store.Snapshot().write_failed == 1,
+          "a failed write is not retried by later stashes");
+  Require(Loads(store, 111, 0, 4) && Loads(store, 112, 0, 4),
+          "a failed write keeps the RAM copy");
+  std::filesystem::remove_all(root);
+}
+
 void TestDiskBound() {
   const auto root = TemporaryRoot("disk-bound");
   {
@@ -792,6 +837,7 @@ int main() {
   TestSmallScratch();
   TestPressure();
   TestSpillDisplaced();
+  TestFailedWrite();
   TestDiskBound();
   TestTornIndexRecord();
   TestRecoverMany();

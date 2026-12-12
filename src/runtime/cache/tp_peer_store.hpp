@@ -13,6 +13,7 @@
 #include <mutex>
 #include <span>
 #include <stop_token>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -136,6 +137,9 @@ public:
     std::size_t files{0}, spilled{0}, dropped{0}, missed{0};
     /// Halves not written because the disk tier was full.
     std::size_t disk_full{0};
+    /// Disk writes that failed. An entry whose write fails is not written
+    /// again, and no copies are written ahead of RAM pressure for a while.
+    std::size_t write_failed{0};
   };
   [[nodiscard]] Stats Snapshot() const;
 
@@ -158,6 +162,8 @@ private:
     bool spill{false};
     /// Rank 0 dropped its RAM copy.
     bool released{false};
+    /// Its write failed: it keeps its RAM copy and is never queued again.
+    bool failed{false};
     /// Rank 0's published files referring to the key.
     std::uint32_t files{0};
     std::uint64_t used{0};
@@ -192,7 +198,8 @@ private:
   [[nodiscard]] bool FinishWriteLocked(std::uint64_t key, std::size_t bytes,
                                        bool written);
   [[nodiscard]] bool WriteFile(std::uint64_t key, const Entry& entry,
-                               std::span<const std::byte> bytes) const;
+                               std::span<const std::byte> bytes,
+                               std::string* error) const;
   /// Brings an entry in line with its references and RAM copy: queues the
   /// write it needs, deletes a disk copy nothing refers to, or erases it.
   void SettleLocked(std::uint64_t key) noexcept;
@@ -263,6 +270,10 @@ private:
   std::deque<std::pair<std::uint64_t, std::size_t>> writes_;
   /// The writer is doing work it took from the queues.
   bool busy_{false};
+  /// The last write failed: the next failure is not logged again.
+  bool write_failing_{false};
+  /// No spill writes are queued before this.
+  std::chrono::steady_clock::time_point spill_backoff_until_{};
   bool stopping_{false};
   std::thread writer_;
 };

@@ -38,6 +38,9 @@ constexpr std::size_t kMaxIndexKeys = std::size_t{1} << 24;
 /// The index is rewritten from the live files once it passes twice their
 /// records, and at least this many bytes.
 constexpr std::uint64_t kIndexFloor = std::uint64_t{64} << 10;
+/// After a failed write, no copies are written ahead of RAM pressure for this
+/// long: a full or failing device is not fed speculative writes.
+constexpr auto kSpillBackoff = std::chrono::seconds(10);
 
 [[nodiscard]] constexpr std::uint64_t IndexRecordBytes(std::size_t keys) {
   return 1 + 1 + 16 + sizeof(std::uint32_t) + keys * sizeof(std::uint64_t) +
@@ -224,6 +227,9 @@ void TpPeerStore::Stash(std::uint64_t key, const PayloadRequest& request,
 }
 
 bool TpPeerStore::QueueWriteLocked(std::uint64_t key, Entry& entry) {
+  if (entry.failed) {
+    return false;  // its write failed once: it stays in RAM while it lasts
+  }
   if (disk_bytes_ + pending_disk_bytes_ + entry.bytes > options_.disk_bytes &&
       (entry.files == 0 || !DisplaceSpillsLocked(entry.bytes))) {
     ++counters_.disk_full;
@@ -274,13 +280,15 @@ bool TpPeerStore::DisplaceSpillsLocked(std::size_t bytes) {
 
 void TpPeerStore::QueueSpillsLocked() {
   if (options_.disk_directory.empty() || options_.ram_bytes == 0 ||
-      ram_bytes_ <= options_.ram_bytes / 2) {
+      ram_bytes_ <= options_.ram_bytes / 2 ||
+      std::chrono::steady_clock::now() < spill_backoff_until_) {
     return;
   }
   std::size_t unwritten = 0;
   std::vector<std::pair<std::uint64_t, std::uint64_t>> candidates;
   for (const auto& [key, entry] : entries_) {
-    if (entry.ram != nullptr && !entry.on_disk && !entry.writing) {
+    if (entry.ram != nullptr && !entry.on_disk && !entry.writing &&
+        !entry.failed) {
       unwritten += entry.bytes;
       candidates.emplace_back(entry.used, key);
     }
@@ -407,13 +415,16 @@ bool TpPeerStore::FinishWriteLocked(std::uint64_t key, std::size_t bytes,
     entries_.erase(found);
     ++counters_.dropped;
   } else {
+    // Never queued again: a failing device is not retried in a loop.
     entry.spill = false;
+    entry.failed = true;
   }
   return false;
 }
 
 bool TpPeerStore::WriteFile(std::uint64_t key, const Entry& entry,
-                            std::span<const std::byte> bytes) const {
+                            std::span<const std::byte> bytes,
+                            std::string* error) const {
   const auto path = PathOf(key);
   FileHeader header{.key = key,
                     .component = entry.component,
@@ -423,16 +434,10 @@ bool TpPeerStore::WriteFile(std::uint64_t key, const Entry& entry,
                     .checksum = Checksum(bytes)};
   // Flushed and renamed into place, with the directory flushed after: a
   // crash leaves the whole entry or none of it.
-  std::string error;
-  auto file = platform::AtomicPublishedFile::Create(path, &error);
-  if (!file.valid() || !file.Write(&header, sizeof(header), &error) ||
-      !file.Write(bytes.data(), bytes.size(), &error) ||
-      !file.Commit(path, &error)) {
-    server::Logger::Warn("tp", "event=tp_peer_store_write_failed key=" +
-                                   Hex(key) + " error=\"" + error + "\"");
-    return false;
-  }
-  return true;
+  auto file = platform::AtomicPublishedFile::Create(path, error);
+  return file.valid() && file.Write(&header, sizeof(header), error) &&
+         file.Write(bytes.data(), bytes.size(), error) &&
+         file.Commit(path, error);
 }
 
 void TpPeerStore::Load(std::uint64_t key, ComponentId component,
@@ -779,18 +784,35 @@ void TpPeerStore::Writer() {
             "event=tp_peer_store_index_write_failed error=\"" + error + "\"");
       }
     }
-    const bool written = key && WriteFile(*key, header, ram->bytes);
+    std::string write_error;
+    const bool written =
+        key && WriteFile(*key, header, ram->bytes, &write_error);
     ram.reset();
     bool orphan = false;
+    bool first_failure = false;
     {
       const std::lock_guard<std::mutex> lock(mutex_);
       busy_ = false;
+      if (key && !written) {
+        ++counters_.write_failed;
+        spill_backoff_until_ = std::chrono::steady_clock::now() + kSpillBackoff;
+        first_failure = !write_failing_;
+        write_failing_ = true;
+      } else if (key) {
+        write_failing_ = false;
+      }
       if (!indexed) {
         index_rewrite_ = true;  // the next notice rewrites it whole
       }
       if (key) {
         orphan = FinishWriteLocked(*key, header.bytes, written);
       }
+    }
+    if (first_failure) {
+      // Once per run of failures; Stats counts every one.
+      server::Logger::Warn("tp",
+                           "event=tp_peer_store_write_failed key=" + Hex(*key) +
+                               " error=\"" + write_error + "\"");
     }
     if (orphan) {
       // Written for an entry that went meanwhile; a new entry of the key
