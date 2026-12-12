@@ -367,3 +367,15 @@ On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and a
 | Synthetic rank 64 | 3498.38 → 3173.46 (−9.29%) | 3902.57 → 3502.29 (−10.26%) | −0.00% / −0.28% |
 
 Heretic takes the unchanged kernel; its rounds ranged from −0.27% to +0.32%.
+
+## Text LoRA above rank 64 (December 12, 2026)
+
+On gfx1151 in the balanced power profile, a UD-Q4_K_XL release build with the 512-rank cap and revised storage cutoff registered two adapters without applying them. Each of two legs started a fresh one-session server with 16,384 tokens of context and speculation off, and sent each prompt stock and with each adapter at scale 1, back to back. The second leg reversed the order. Requests skipped the prompt cache and generated 16 greedy tokens. The table gives the mean of the two legs and the mean paired change against stock. Each leg began with an eight-token stock warm-up. Across the 12 timed requests and two warm-ups, desktop GPU time peaked at 0 ms per request (20 ms cutoff).
+
+| Adapter | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode, ms/token |
+| --- | ---: | ---: | ---: |
+| Stock | 2993.4 | 3413.1 | 83.68 / 85.01 |
+| Clef (F16, ranks 239–320) at 48 attention output, FFN down and recurrent output sites | 3062.0 (+2.3%) | 3545.0 (+3.9%) | +1.18 / +2.59 |
+| NVIDIA SoloSpec (PEFT F32, rank 512) at 16 attention output and 48 recurrent output sites | 3290.5 (+9.9%) | 3746.4 (+9.8%) | +5.83 / +5.90 |
+
+Both are shape tests. Clef is probably an embedding fine-tune, so a scratch copy kept only the sites Gufo accepts. SoloSpec is a drafter adapter. Its PEFT factors were written to GGUF unchanged, except that the `lora_a` columns of `ssm_out` were permuted from grouped to tiled value-head order (16 key heads, head size 128) to match the base weight. In SoloSpec, 734 values in 127 tensors round to zero within the [storage cutoff](../../../cli.md#text-models). All 128 tensors are stored as F16 and all 64 pairs take the tile. Resident factors take 441,030,656 bytes for Clef and 738,197,504 for SoloSpec.

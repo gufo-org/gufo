@@ -4,6 +4,12 @@ Rejected or neutral changes, measured November 22–29, 2026 on Strix Halo
 against the build they modified. Every variant is exact unless noted. Kept
 changes are in Git history; current speeds are in [benchmarks](BENCHMARKS.md).
 
+## Text LoRA up to rank 512, December 12, 2026
+
+| Variant | Result |
+| --- | --- |
+| The F16 tile in passes of 64 ranks above rank 64 | **Retained.** At the expert width, 16,384 routed slots at rank 512 took 7.65 ms against 378 ms for the original kernel (hot `low_rank_bench --indexed`, gfx1151). See [benchmarks](BENCHMARKS.md#text-lora-above-rank-64-december-12-2026). |
+
 ## Indexed text LoRA prefill, December 12, 2026
 
 | Variant | Result |

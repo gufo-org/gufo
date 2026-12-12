@@ -272,3 +272,15 @@ On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and a
 | HUIHUI-V2, rank 1 | 1058.90 → 1051.28 (−0.72%) | 1171.95 → 1174.01 (+0.18%) | +0.06% / −0.03% |
 | Synthetic rank 16 | 1069.48 → 1057.39 (−1.13%) | 1193.40 → 1175.90 (−1.47%) | −0.02% / −0.05% |
 | Synthetic rank 64 | 1170.39 → 1064.57 (−9.04%) | 1306.27 → 1185.41 (−9.25%) | −0.06% / −0.05% |
+
+## Text LoRA above rank 64 (December 12, 2026)
+
+Two synthetic F16 adapters cover all 96 dense sites at rank 64 and 512 with alpha equal to the rank: standard normal A over the square root of the input width and B times 0.02 over the square root of the rank, from NumPy `default_rng(30)`. On gfx1151 in the balanced power profile, a UD-Q4_K_XL release build with the 512-rank cap before the revised storage cutoff registered two adapters without applying them. Each of two legs started a fresh one-session server with 16,384 tokens of context and speculation off, and sent each prompt stock and with each adapter at scale 1, back to back. The second leg reversed the order. Requests skipped the prompt cache and generated 32 greedy tokens. The table gives the mean of the two legs and the mean paired change against stock. Each leg began with an eight-token stock warm-up. The 12 timed requests and two warm-ups recorded 0 ms of desktop GPU time.
+
+| Adapter | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode, ms/token |
+| --- | ---: | ---: | ---: |
+| Stock | 1032.4 | 1143.6 | 32.17 / 32.70 |
+| Synthetic rank 64 | 1057.3 (+2.4%) | 1178.8 (+3.1%) | +0.70 / +0.71 |
+| Synthetic rank 512 | 1192.0 (+15.5%) | 1327.1 (+16.1%) | +5.26 / +5.29 |
+
+The rank-512 factors take 558 MiB. In separate legs, the rank-64 adapter returned byte-identical choices, logprobs included, from the release builds before and after the rank-cap change; prefill differed by +0.56% and −0.14%.

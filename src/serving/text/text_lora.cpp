@@ -38,8 +38,9 @@ TextLoraRegistry::TextLoraRegistry(ext::TextModelRunner& runner,
             std::string::npos ||
         registered.kind != file.kind || registered.ranks.empty() != steering ||
         !std::isfinite(registered.alpha) ||
-        std::ranges::any_of(registered.ranks,
-                            [](auto r) { return r < 1 || r > 64; }))
+        std::ranges::any_of(registered.ranks, [](auto r) {
+          return r < 1 || r > lora::kTextLoraMaxRank;
+        }))
       throw std::invalid_argument(
           file.path + (steering ? ": invalid steering vector registration"
                                 : ": invalid text LoRA registration"));

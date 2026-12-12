@@ -121,8 +121,9 @@ inline bool BitEqual(std::span<const float> a, std::span<const float> b) {
 struct RankVector {
   std::vector<double> t, magnitude, input_error, a_error;
   // max_k (sum_i |a_ki x_i| + input_error_k): float32 accumulation can leave
-  // a cancelled t_k as large as its absolute sum, and the largest t sets the
-  // half scale of the whole rank vector.
+  // a cancelled t_k as large as its absolute sum, and the largest t of each
+  // pass of 64 ranks sets that pass's half scale; the whole vector's largest
+  // bounds every pass's.
   double largest = 0;
 };
 inline RankVector Shrink(std::span<const double> a, std::span<const float> x,
@@ -167,11 +168,13 @@ inline RankVector Shrink(std::span<const double> a, std::span<const float> x,
 //
 // The F16 tile's error beyond the float32 oracle's, for one output with
 // weights w_k = multiplier * b_ok and float32 bound sum_k |w_k| magnitude_k:
-// the input error above; the rank vector rounded to half after a per-row
-// scale set by its largest computed |t_k|, within (2^-11 + 2^-39) of the
-// largest absolute sum (RankVector::largest); and float32 accumulation over
-// at most 64 ranks in the expand and over 16-wide steps, class chains of
-// in / 128 steps and eight classes in the shrink.
+// the input error above; the rank vector rounded to half after a scale per
+// row and pass of 64 ranks set by the pass's largest computed |t_k|, within
+// (2^-11 + 2^-39) of the largest absolute sum (RankVector::largest); and
+// float32 accumulation over 64 ranks per pass in the expand, one rounding
+// per pass's term, and over 16-wide steps, class chains of in / 128 steps and
+// eight classes in the shrink. Up to eight passes add to y in order; the
+// caller's 2 eps (|y0| + |expected|) and 1e-6 bound terms cover those adds.
 inline double TileSlack(const RankVector& r, std::span<const double> w,
                         double bound, std::size_t in) {
   constexpr double eps = std::numeric_limits<float>::epsilon();
@@ -180,8 +183,9 @@ inline double TileSlack(const RankVector& r, std::span<const double> w,
     weights += std::abs(w[k]);
     input += std::abs(w[k]) * r.input_error[k];
   }
+  const double passes = static_cast<double>((w.size() + 63) / 64);
   return input + (0x1p-11 + 0x1p-39 + 64 * eps) * r.largest * weights +
-         (static_cast<double>(in) / 128 + 24) * eps * bound;
+         (static_cast<double>(in) / 128 + 23 + passes) * eps * bound;
 }
 
 // FP64 dot products against the original file, with separate allowances
