@@ -32,10 +32,13 @@ struct LowRankFactor {
   const float* single{};
 };
 
-/// Adds a LoRA update beside a projection, for `rows` contiguous rows:
-/// y[row][o] += multiplier * sum_k b[o][k] * (sum_i a[k][i] * x[row][i]),
-/// with `a` as [rank][in] and `b` as [out][rank], in float32 arithmetic
-/// except in the matrix tile.
+/// Adds a LoRA update beside a projection, for `rows` contiguous rows of x:
+/// y[row * pitch + o] += multiplier * sum_k b[o][k] * (sum_i a[k][i] *
+/// x[row][i]) for o < out, with `a` as [rank][in] and `b` as [out][rank], in
+/// float32 arithmetic except in the matrix tile. The row pitch in floats is
+/// `y_pitch`, or `out` when it is 0, and must be at least `out`; a wider pitch
+/// lets an update write a column slice of wider rows. No other element of y is
+/// read or written, and a row's bits do not depend on the pitch.
 /// Within a regime each row is bit-identical at any batch size. SmallRows
 /// above kLowRankChunk needs device scratch of at least rows * rank floats,
 /// reserved until both kernels complete on `stream`. Otherwise it is unused.
@@ -53,7 +56,8 @@ void LaunchLowRankAdd(const float* x, LowRankFactor a, LowRankFactor b,
                       float multiplier, float* y, std::uint32_t rows,
                       std::uint32_t in, std::uint32_t out, std::uint32_t rank,
                       LowRankRegime regime, std::span<float> scratch,
-                      hipStream_t stream, std::uint32_t tile_threads = 0);
+                      hipStream_t stream, std::uint32_t tile_threads = 0,
+                      std::uint32_t y_pitch = 0);
 
 /// `LaunchLowRankAdd` reading IEEE half inputs `x` (rows 8-byte aligned).
 void LaunchLowRankAddFp16(const void* x, LowRankFactor a, LowRankFactor b,
@@ -61,7 +65,8 @@ void LaunchLowRankAddFp16(const void* x, LowRankFactor a, LowRankFactor b,
                           std::uint32_t in, std::uint32_t out,
                           std::uint32_t rank, LowRankRegime regime,
                           std::span<float> scratch, hipStream_t stream,
-                          std::uint32_t tile_threads = 0);
+                          std::uint32_t tile_threads = 0,
+                          std::uint32_t y_pitch = 0);
 
 /// Matrix work can reuse the router's device offsets (experts + 1 entries).
 /// Run e covers [offsets[e], offsets[e + 1]). For compact input these are

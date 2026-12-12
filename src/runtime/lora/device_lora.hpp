@@ -134,10 +134,13 @@ struct DeviceLoraPlan {
 
   static bool Compatible(const DeviceLoraPlan* first,
                          const DeviceLoraPlan* second);
+  // `y_pitch` as in LaunchLowRankAdd.
   void Add(std::size_t site, const float* x, float* y, std::size_t rows,
-           LowRankRegime regime, hipStream_t stream) const;
+           LowRankRegime regime, hipStream_t stream,
+           std::uint32_t y_pitch = 0) const;
   void AddFp16(std::size_t site, const void* x, float* y, std::size_t rows,
-               LowRankRegime regime, hipStream_t stream) const;
+               LowRankRegime regime, hipStream_t stream,
+               std::uint32_t y_pitch = 0) const;
 
   // Whether the selection steers any residual write. An executor then keeps
   // every steered write materialized in its F32 (or FP16 row) buffer.
