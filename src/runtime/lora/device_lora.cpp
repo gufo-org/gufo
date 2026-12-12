@@ -10,6 +10,20 @@
 #include "src/runtime/sampling/sampling.hpp"
 
 namespace gufo::hip {
+namespace {
+// Adapter storage must fit free device memory and, on an integrated GPU,
+// the host snapshot ceiling that bounds what the shared memory pool takes.
+bool FitsDeviceUpload(std::size_t bytes) {
+  const auto memory = QueryAdmissionMemory();
+  int ordinal = 0, integrated = 0;
+  HIP_CHECK(hipGetDevice(&ordinal));
+  HIP_CHECK(hipDeviceGetAttribute(&integrated, hipDeviceAttributeIntegrated,
+                                  ordinal));
+  return memory && bytes <= memory->free_bytes &&
+         (!integrated || bytes <= ext::HostSnapshotCeilingBytes());
+}
+}  // namespace
+
 DeviceLoraAdapter::~DeviceLoraAdapter() {
   if (storage)
     LogCleanupError(hipFree(storage));
@@ -45,13 +59,7 @@ ext::TextLoraRegistration RegisterDeviceLora(
       device->bytes += factor->size() * sizeof(float);
     }
   }
-  const auto memory = QueryAdmissionMemory();
-  int ordinal = 0, integrated = 0;
-  HIP_CHECK(hipGetDevice(&ordinal));
-  HIP_CHECK(hipDeviceGetAttribute(&integrated, hipDeviceAttributeIntegrated,
-                                  ordinal));
-  if (!memory || device->bytes > memory->free_bytes ||
-      (integrated && device->bytes > ext::HostSnapshotCeilingBytes()))
+  if (!FitsDeviceUpload(device->bytes))
     throw std::runtime_error(
         path + ": insufficient memory to upload FP32 adapter factors");
   HIP_CHECK(hipMalloc(&device->storage, device->bytes));
@@ -98,8 +106,7 @@ ext::TextLoraRegistration RegisterDeviceSteering(
   device->model = model.id();
   device->fingerprint = parsed.fingerprint;
   device->bytes = parsed.layers.size() * hidden * sizeof(float);
-  const auto memory = QueryAdmissionMemory();
-  if (!memory || device->bytes > memory->free_bytes)
+  if (!FitsDeviceUpload(device->bytes))
     throw std::runtime_error(
         path + ": insufficient memory to upload steering vectors");
   HIP_CHECK(hipMalloc(&device->storage, device->bytes));

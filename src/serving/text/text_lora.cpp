@@ -21,8 +21,11 @@ TextLoraRegistry::TextLoraRegistry(ext::TextModelRunner& runner,
     return;
   auto* capability = runner.TextLora();
   if (!capability)
-    throw std::invalid_argument(options.files.front().path +
-                                ": runner does not support text LoRA");
+    throw std::invalid_argument(
+        options.files.front().path +
+        (options.files.front().kind == ext::TextAdapterKind::kLora
+             ? ": runner does not support text LoRA"
+             : ": runner does not support steering vectors"));
   std::vector<ext::TextLoraScale> scales;
   for (const auto& file : options.files) {
     const bool steering = file.kind != ext::TextAdapterKind::kLora;
