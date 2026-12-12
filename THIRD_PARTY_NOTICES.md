@@ -108,6 +108,7 @@ Nathan Wilson's notice is retained in
 | NumPy / SciPy | Evaluation arrays and signal analysis | `BSD-3-Clause` | flake.lock | [NumPy](https://github.com/numpy/numpy), [SciPy](https://github.com/scipy/scipy) |
 | Requests | Evaluation HTTP client | `Apache-2.0` | flake.lock | [Requests](https://github.com/psf/requests) |
 | OpenAI Python SDK | Local API compatibility checks; not shipped | `Apache-2.0` | 2.41.1; flake.lock | [openai-python](https://github.com/openai/openai-python) |
+| Qwen3-TTS fine-tuning script | Adapted offline training loop in `src/models/qwen3_tts/tools/finetune/train.py`; Copyright 2026 The Alibaba Qwen team; [license text](licenses/qwen.txt) | `Apache-2.0` | `022e286b98fbec7e1e916cb940cdf532cd9f488e` | [QwenLM/Qwen3-TTS](https://github.com/QwenLM/Qwen3-TTS/blob/022e286b98fbec7e1e916cb940cdf532cd9f488e/finetuning/sft_12hz.py) |
 | SoX | Development audio utility | `GPL-2.0-or-later` | flake.lock | [SoX](https://sourceforge.net/projects/sox/) |
 | llama.cpp reference builds | Optional benchmark packages; not shipped with Gufo | `MIT` | Release 1.1.1 `1579b025`; Flash-Next MTP `6fcaa16f` | [Nix recipes](.devops/nix/llama-cpp-reference.nix) |
 | Torchvision AlexNet weights | Evaluation data only; not shipped | `NOASSERTION` | SHA-256 `7be5be791159472b1fbf3c69796f7cb30dca7ad8466c2df70058c37116cdee02` | [PyTorch model distribution](https://download.pytorch.org/models/alexnet-owt-7be5be79.pth) |

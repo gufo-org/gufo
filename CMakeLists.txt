@@ -1018,6 +1018,12 @@ function(gufo_qwen3_asr_register_tests)
       SKIP_RETURN_CODE 77
       RUN_SERIAL TRUE)
   endif()
+
+  add_test(NAME qwen3_asr_finetune_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${PROJECT_SOURCE_DIR}/src/models/qwen3_asr/tests/finetune_test.py)
+  set_tests_properties(qwen3_asr_finetune_test PROPERTIES
+    LABELS "cpu;models;qwen3-asr;tools")
 endfunction()
 
 function(gufo_qwen_image_21_register_tests)
@@ -2027,6 +2033,12 @@ endfunction()
   set_tests_properties(qwen3_tts_reference_artifacts_test PROPERTIES
     LABELS "cpu;models;qwen3-tts;reference;quality;exact"
     SKIP_RETURN_CODE 77)
+
+  add_test(NAME qwen3_tts_finetune_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/models/qwen3_tts/tests/finetune_test.py)
+  set_tests_properties(qwen3_tts_finetune_test PROPERTIES
+    LABELS "cpu;models;qwen3-tts;tools")
   endif()
 
   if (TARGET gufo_minimax_h3)

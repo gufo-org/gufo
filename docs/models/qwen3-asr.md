@@ -102,3 +102,9 @@ requests at once finish in 1.56 s, 3.0× faster than one after another. See the
 XDNA NPU with the GPU off, at about half the GPU's speed: a 10-second
 recording takes about 1.3 s. See the
 [NPU benchmarks](../internal/models/qwen3-asr/BENCHMARKS.md#npu).
+
+## Fine-tuning
+
+To adapt the model to another language, use the
+[fine-tuning tools](../../src/models/qwen3_asr/tools/finetune/README.md).
+`export.py` writes a checkpoint that `gufo serve asr --model DIR` loads.

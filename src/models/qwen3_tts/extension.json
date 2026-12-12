@@ -125,5 +125,6 @@
     "qwen3-tts"
   ],
   "fixtures": "src/models/qwen3_tts/reference/",
-  "functional": "functional/"
+  "functional": "functional/",
+  "tools": "tools/"
 }
