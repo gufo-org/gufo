@@ -1857,7 +1857,10 @@ bool Executor::SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
                error);
   }
   // The pinned staging buffer holds max_logit_rows rows; a wide
-  // verification's rows download through it in pieces.
+  // verification's rows download through it in pieces. Rows an earlier lane
+  // deferred into it reach their destinations first.
+  if (logits != nullptr && !deferred_rows_.empty() && !WaitDeferredRows(error))
+    return false;
   for (std::uint32_t first = 0; logits != nullptr && first < rows;
        first += options_.max_logit_rows) {
     const std::size_t count =
