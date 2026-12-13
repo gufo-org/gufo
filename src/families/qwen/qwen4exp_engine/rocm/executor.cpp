@@ -1105,7 +1105,9 @@ bool Executor::CarveRowScratch(
     return static_cast<std::int32_t*>(bytes(n * sizeof(std::int32_t)));
   };
   s.tokens = i32(T);
-  s.x_half = bytes(T * model.max_half_cols() * sizeof(std::uint16_t));
+  // Room for rows padded by kHalfRowPad (HalfRowsGemm).
+  s.x_half =
+      bytes(T * (model.max_half_cols() + kHalfRowPad) * sizeof(std::uint16_t));
   s.x_q8t = bytes(Q8TiledBytes(T, model.max_q8_cols()));
   s.res = f32(T * hc_dim);
   s.res16 = options_.bf16_prefill_residual

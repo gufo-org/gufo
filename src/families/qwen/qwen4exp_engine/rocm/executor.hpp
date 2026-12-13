@@ -880,6 +880,13 @@ private:
   /// Reuse or populate the F16 activation staging buffer.
   void PrepareHalfInput(const float* x, std::uint32_t rows,
                         std::uint32_t cols) const;
+  /// Halves s_.x_half holds beyond max_half_cols per row (HalfRowsGemm).
+  static constexpr std::size_t kHalfRowPad = 32;
+  /// DenseF16Gemm of `rows` F32 rows of x through s_.x_half: padded rows
+  /// where the GEMM reads them faster (DenseF16PaddedStride) and the staging
+  /// buffer holds them, else PrepareHalfInput's rows.
+  bool HalfRowsGemm(const DeviceTensor& w, const float* x, float* out,
+                    std::uint32_t rows) const;
   /// Whether a wide dense Q8_0 projection takes the F16 WMMA GEMM.
   bool DenseF16Route(const DeviceTensor& w, std::uint32_t n_tokens) const;
   void RoutedHints(const DeviceTensor& w, std::uint32_t n_tokens) const;

@@ -107,6 +107,22 @@ void Executor::PrepareHalfInput(const float* x, std::uint32_t rows,
   half_bf16_ = false;
 }
 
+bool Executor::HalfRowsGemm(const DeviceTensor& w, const float* x, float* out,
+                            std::uint32_t rows) const {
+  auto* half = static_cast<__half*>(s_.x_half);
+  const std::size_t stride = DenseF16PaddedStride(rows, w.rows, w.cols);
+  // s_.x_half holds scratch_rows_ x (max_half_cols + kHalfRowPad) halves.
+  if (stride != 0 && stride <= model_->max_half_cols() + kHalfRowPad) {
+    NarrowActivationRows(x, half, rows, w.cols, stride, stream_);
+    half_src_ = nullptr;  // not PrepareHalfInput's layout
+    return DenseF16Gemm(WeightsOf(w), DenseRowsOf(w), half, out, rows, w.rows,
+                        w.cols, stream_, stride);
+  }
+  PrepareHalfInput(x, rows, w.cols);
+  return DenseF16Gemm(WeightsOf(w), DenseRowsOf(w), half, out, rows, w.rows,
+                      w.cols, stream_);
+}
+
 bool Executor::DenseF16Route(const DeviceTensor& w,
                              std::uint32_t n_tokens) const {
   // A BF16 projection uploaded as F16 has no integer route: every shape
@@ -191,11 +207,8 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
     for (std::uint32_t r0 = 0; r0 < n_tokens; r0 += piece) {
       const std::uint32_t rows = std::min(piece, n_tokens - r0);
       const float* src = x + static_cast<std::size_t>(r0) * w.cols;
-      PrepareHalfInput(src, rows, w.cols);
-      if (!DenseF16Gemm(WeightsOf(w), DenseRowsOf(w),
-                        static_cast<const __half*>(s_.x_half),
-                        out + static_cast<std::size_t>(r0) * w.rows, rows,
-                        w.rows, w.cols, stream_)) {
+      if (!HalfRowsGemm(w, src, out + static_cast<std::size_t>(r0) * w.rows,
+                        rows)) {
         AssignError(error_msg, "dense F16 projection GEMM failed");
         return false;
       }
@@ -221,11 +234,8 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
       // it, or the previous projection read the same rows).
       const float* src = x + static_cast<std::size_t>(r0) * w.cols;
       if (f16) {
-        PrepareHalfInput(src, rows, w.cols);
-        if (!DenseF16Gemm(WeightsOf(w), DenseRowsOf(w),
-                          static_cast<const __half*>(s_.x_half),
-                          out + static_cast<std::size_t>(r0) * w.rows, rows,
-                          w.rows, w.cols, stream_)) {
+        if (!HalfRowsGemm(w, src, out + static_cast<std::size_t>(r0) * w.rows,
+                          rows)) {
           AssignError(error_msg, "dense F16 GEMM failed");
           return false;
         }

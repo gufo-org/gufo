@@ -366,6 +366,29 @@ int main(int argc, char** argv) try {
                 throw std::runtime_error("DenseF16Gemm");
             },
             reps);
+        if (ok == 4096 && tokens >= 1024) {
+          // The same rows 32 halves apart, as the GDN output stores them.
+          const std::size_t stride = ok + 32;
+          auto* padded = static_cast<__half*>(
+              Zeros(std::size_t{tokens} * stride * sizeof(__half)));
+          CheckHip(hipMemcpy2D(padded, stride * sizeof(__half), xo,
+                               ok * sizeof(__half), ok * sizeof(__half), tokens,
+                               hipMemcpyDeviceToDevice),
+                   "padded activation");
+          const double msp = MedianMs(
+              [&] {
+                if (!q::DenseF16Gemm(fmt, wo, padded, qkvz, tokens, om, ok,
+                                     nullptr, stride))
+                  throw std::runtime_error("strided DenseF16Gemm");
+              },
+              reps);
+          report(f16 == 2 ? "outC12p"
+                 : f16    ? "outF16p"
+                          : "outQ8p",
+                 msp, 2.0 * tokens * om * ok,
+                 Hash(qkvz, std::size_t{tokens} * om * 4));
+          CheckHip(hipFree(padded), "hipFree");
+        }
         if (wo != w)
           CheckHip(hipFree(wo), "hipFree");
         report(ok == 4096 ? (f16 == 2 ? "outC12"

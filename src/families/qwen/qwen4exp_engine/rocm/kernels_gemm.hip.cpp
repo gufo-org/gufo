@@ -2888,6 +2888,12 @@ bool DenseF16GemmImpl(const void* w, const __half* x, float* out,
   return true;
 }
 
+std::size_t DenseF16PaddedStride(std::size_t batch, std::size_t m,
+                                 std::size_t k) {
+  // NarrowActivationRows needs k and the stride in multiples of 4.
+  return batch >= 1024 && IsSsmOutShape(m, k) && k % 4 == 0 ? k + 32 : 0;
+}
+
 bool DenseF16Gemm(const void* w, const __half* x, float* out, std::size_t batch,
                   std::size_t m, std::size_t k, hipStream_t stream,
                   std::size_t input_stride) {

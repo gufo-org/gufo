@@ -262,6 +262,12 @@ bool SigmoidMulQ8_1(float* x, const float* g, std::size_t count, void* x_q8,
 /// Converts `count` floats to BF16 (or F16) for a 16-bit hipBLAS GEMM.
 void NarrowActivations(const float* x, void* out, bool bf16, std::size_t count,
                        hipStream_t stream);
+/// NarrowActivations to F16 for `rows` rows of `cols` floats, storing row r
+/// at out + r * stride (stride >= cols, in halves; the gaps are not written).
+/// cols and stride are multiples of 4; x is 16-byte aligned.
+void NarrowActivationRows(const float* x, __half* out, std::size_t rows,
+                          std::size_t cols, std::size_t stride,
+                          hipStream_t stream);
 /// Expands `count` Q8_0 weights (whole 32-element blocks) to F32.
 void ExpandQ8_0(const void* q8, float* out, std::size_t count,
                 hipStream_t stream);
@@ -338,13 +344,21 @@ bool UnquantizedF16Gemm(const void* w, const __half* x, float* out,
                         std::size_t batch, std::size_t m, std::size_t k,
                         hipStream_t stream);
 /// input_stride is in half elements; zero means k. Padded rows are supported
-/// by the wide SSM output projection (batch >= 1024, m=2560, k=6144).
+/// by the wide output projections (DenseF16PaddedStride).
 bool DenseF16Gemm(const void* w, const __half* x, float* out, std::size_t batch,
                   std::size_t m, std::size_t k, hipStream_t stream,
                   std::size_t input_stride = 0);
 bool DenseF16Gemm(DenseWeights weights_format, const void* w, const __half* x,
                   float* out, std::size_t batch, std::size_t m, std::size_t k,
                   hipStream_t stream, std::size_t input_stride = 0);
+/// The input row stride DenseF16Gemm reads fastest for an m x k projection
+/// over `batch` rows when it accepts padded rows (the [hidden, 4,096] and
+/// [hidden, 6,144] output projections from 1,024 rows), else zero. Rows
+/// 32 halves apart leave the 8 and 12 KiB pitches whose token tiles contend
+/// for the same cache sets: the C12 [2048, 4096] GEMM takes 3.6 instead of
+/// 4.8 ms at 7,214 tokens. Only the input addresses change.
+std::size_t DenseF16PaddedStride(std::size_t batch, std::size_t m,
+                                 std::size_t k);
 /// BF16 weight rows [m][k] times BF16 activation rows [batch][k] with one
 /// F32 K16 chain per output, in K order for every token: a row's result does
 /// not depend on its position in the batch (BlasLt::Gemm). out is [batch][m].
