@@ -799,6 +799,10 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     const std::size_t slots = std::size_t{kRouteRows} * c.num_experts_used;
     e->route_groups_ = Alloc<std::int32_t>(a, 2 + 2 * slots * 18, error_msg);
     e->route_order_ = Alloc<std::int32_t>(a, 3 * slots + 1, error_msg);
+    e->moe_side_q8_bytes_ =
+        qwen4exp_mmq_q8_1_bytes(static_cast<int>(kRouteRows + kVecBatch),
+                                static_cast<int>(model.max_q8_cols()));
+    e->moe_side_q8_ = Alloc<std::uint8_t>(a, e->moe_side_q8_bytes_, error_msg);
   }
   e->moe_down_q8_state_ = Alloc<std::uint32_t>(
       a, std::size_t{32} * (kMoeDownQ8Rows / 32), error_msg);

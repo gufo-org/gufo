@@ -835,6 +835,7 @@ __launch_bounds__(kThreads) __global__
   __shared__ std::uint32_t chosen[32];
   __shared__ float chosen_p[32];
   __shared__ std::int32_t lds[2 * kRouterBatchSlots];
+  __shared__ std::int32_t lds_ids[kRouterBatchSlots];
   constexpr std::uint32_t kRows = kThreads / 32;
   const std::uint32_t row_blocks = (m + kRows - 1) / kRows;
   const std::uint32_t gemm_blocks = row_blocks * ((tokens + group - 1) / group);
@@ -869,15 +870,19 @@ __launch_bounds__(kThreads) __global__
     FusedDone(&st->topk);
   } else {
     FusedWait(&st->topk, tokens);
+    // The groupings scan the ids many times over: from LDS.
+    for (std::uint32_t i = threadIdx.x; i < slots; i += kThreads)
+      lds_ids[i] = ids[i];
+    __syncthreads();
     const std::uint32_t r = b - gemm_blocks - tokens;
     if (r < split_blocks) {
       const std::uint32_t anchor = r * kThreads + threadIdx.x;
       if (anchor < slots)
-        moe_batch_split_anchor(ids, groups, static_cast<int>(tokens),
+        moe_batch_split_anchor(lds_ids, groups, static_cast<int>(tokens),
                                static_cast<int>(top_k),
                                static_cast<int>(anchor));
     } else {
-      moe_down_runs_block(ids, order, order + slots, order + 2 * slots,
+      moe_down_runs_block(lds_ids, order, order + slots, order + 2 * slots,
                           static_cast<int>(slots), lds);
     }
   }
