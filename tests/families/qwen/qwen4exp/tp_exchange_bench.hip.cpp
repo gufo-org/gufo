@@ -37,7 +37,6 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
-#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -48,14 +47,13 @@
 
 #include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_kernels.hpp"
-#include "src/platform/os/net.hpp"
-#include "src/serving/text/tp_link.hpp"
+#include "tests/families/qwen/qwen4exp/tp_link_bootstrap.hpp"
 
 namespace {
 
 namespace distributed = gufo::models::qwen4exp::distributed;
-namespace net = gufo::net;
-namespace server = gufo::server;
+using gufo::tests::qwen4exp::LinkBootstrap;
+using gufo::tests::qwen4exp::Pair;
 using Clock = std::chrono::steady_clock;
 
 /// The three exchange forms, in the order each size runs them.
@@ -80,131 +78,6 @@ struct Options {
   Form abort_form{Form::kBlocking};
   std::size_t bulk_bytes{512U << 20};
 };
-
-bool SplitHostPort(const std::string& text, std::string* host,
-                   std::uint16_t* port) {
-  const auto colon = text.rfind(':');
-  if (colon == std::string::npos) {
-    return false;
-  }
-  *host = text.substr(0, colon);
-  *port = static_cast<std::uint16_t>(std::stoul(text.substr(colon + 1)));
-  return !host->empty() && *port != 0;
-}
-
-/// The bootstrap over the authenticated TP=2 link (#1841): each message is
-/// one tagged bulk frame, so the queue pair and memory key descriptions come
-/// only from the rank that proved the token. The link's TCP connection is
-/// also the communicator's watch.
-class LinkBootstrap final : public distributed::TpBootstrap {
-public:
-  explicit LinkBootstrap(server::TpPairing pairing)
-      : pairing_(std::move(pairing)) {
-    // Bounds every receive, as the contract asks of Exchange.
-    pairing_.link->SetReceiveTimeout(std::chrono::minutes(2));
-  }
-  ~LinkBootstrap() override { pairing_.link->Shutdown(); }
-
-  bool Exchange(std::span<const std::uint8_t> local,
-                std::vector<std::uint8_t>* remote,
-                std::string* error) override {
-    return Send(local, error) && Receive(remote, error);
-  }
-  net::Socket watch() const noexcept override {
-    return pairing_.link->watch_socket();
-  }
-
-  bool Send(std::span<const std::uint8_t> message, std::string* error) {
-    server::TpFramer framer(*pairing_.link, pairing_.session);
-    GufoTpBulkHeader header{};
-    header.kind = kMessageKind;
-    header.bytes = message.size();
-    return framer.Send(
-        [&](GufoTpSink frame, GufoTpSink sink) {
-          return gufo_tp_seal_bulk(pairing_.session.sealer(), &header,
-                                   message.data(), message.size(), frame, sink);
-        },
-        error);
-  }
-  bool Receive(std::vector<std::uint8_t>* message, std::string* error) {
-    server::TpFramer framer(*pairing_.link, pairing_.session);
-    std::uint64_t sequence = 0;
-    std::vector<std::uint8_t> body;
-    if (!framer.Receive(GUFO_TP_FRAME_BULK, &sequence, &body, error)) {
-      return false;
-    }
-    message->clear();
-    GufoTpBulkHeader header{};
-    std::string text;
-    const auto status = gufo_tp_open_bulk(
-        pairing_.session.opener(), body.data(), body.size(), &header,
-        GufoTpSink{message, &Append}, server::TpErrorSink(&text));
-    if (status != GUFO_TP_OK) {
-      *error = server::TpStatusText(status, text);
-      return false;
-    }
-    if (header.kind != kMessageKind) {
-      *error = "unexpected bootstrap frame";
-      return false;
-    }
-    return true;
-  }
-
-  /// A barrier, so both ranks time the same window.
-  bool Barrier() {
-    std::vector<std::uint8_t> ignored;
-    std::string error;
-    const std::uint8_t byte = 1;
-    return Exchange({&byte, 1}, &ignored, &error);
-  }
-
-private:
-  /// TpBulkKind::kHello: the bench's link carries nothing else.
-  static constexpr std::uint32_t kMessageKind = 1;
-
-  static int Append(void* context, const std::uint8_t* data,
-                    std::size_t bytes) {
-    auto* out = static_cast<std::vector<std::uint8_t>*>(context);
-    out->insert(out->end(), data, data + bytes);
-    return 0;
-  }
-
-  server::TpPairing pairing_;
-};
-
-std::unique_ptr<LinkBootstrap> Pair(const Options& options) {
-  std::ifstream token_file(options.token_file, std::ios::binary);
-  if (!token_file) {
-    std::fprintf(stderr, "cannot read --token-file %s\n",
-                 options.token_file.c_str());
-    return nullptr;
-  }
-  server::TpLinkOptions link;
-  link.token.assign(std::istreambuf_iterator<char>(token_file), {});
-  link.pair_timeout = std::chrono::minutes(2);
-  std::string error;
-  server::TpPairing pairing;
-  bool paired = false;
-  if (options.rank == 0) {
-    if (!SplitHostPort(options.bind, &link.bind_address, &link.port)) {
-      std::fprintf(stderr, "--bind needs address:port\n");
-      return nullptr;
-    }
-    std::fprintf(stderr, "rank 0 waiting on %s\n", options.bind.c_str());
-    paired = server::TpListen(GUFO_TP_CHANNEL_BULK, link, &pairing, &error);
-  } else {
-    if (!SplitHostPort(options.peer, &link.host, &link.port)) {
-      std::fprintf(stderr, "--peer needs host:port\n");
-      return nullptr;
-    }
-    paired = server::TpConnect(GUFO_TP_CHANNEL_BULK, link, &pairing, &error);
-  }
-  if (!paired) {
-    std::fprintf(stderr, "pairing failed: %s\n", error.c_str());
-    return nullptr;
-  }
-  return std::make_unique<LinkBootstrap>(std::move(pairing));
-}
 
 // Partial element i of rank r in exchange k, exact in float.
 __global__ void FillKernel(float* out, std::size_t count, std::uint32_t rank,
@@ -400,7 +273,8 @@ int Run(const Options& options) {
   if (hipSetDevice(options.config.hip_device) != hipSuccess) {
     return Fail("hipSetDevice", "failed");
   }
-  auto bootstrap = Pair(options);
+  auto bootstrap =
+      Pair(options.rank, options.bind, options.peer, options.token_file);
   if (!bootstrap) {
     return 1;
   }

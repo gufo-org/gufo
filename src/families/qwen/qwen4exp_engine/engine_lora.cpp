@@ -18,10 +18,13 @@ namespace gufo::models::qwen4exp {
 
 bool Model::SupportsTextLora() const noexcept {
   return builtin_traversal_ && !weights_->hadamard_folded &&
-         traits().TextLoraSites().Any();
+         options_.tp_communicator == nullptr && traits().TextLoraSites().Any();
 }
 
 ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
+  // Both ranks would add the update to their partial sums.
+  if (options_.tp_communicator != nullptr)
+    throw std::invalid_argument(path + ": LoRA is not supported under TP=2");
   const std::string model(traits().display_name());
   const auto enabled = traits().TextLoraSites();
   if (!enabled.Any())
@@ -61,6 +64,10 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
 
 ext::TextLoraRegistration Model::RegisterSteering(const std::string& path,
                                                   ext::TextAdapterKind kind) {
+  // Both ranks would add the update to their partial sums.
+  if (options_.tp_communicator != nullptr)
+    throw std::invalid_argument(path +
+                                ": steering is not supported under TP=2");
   const std::string model(traits().display_name());
   // Custom stages can replace the writes steering edits; a Hadamard-folded
   // residual basis is rotated away from the file's directions.

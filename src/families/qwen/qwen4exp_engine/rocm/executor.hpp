@@ -387,6 +387,15 @@ public:
     /// Wide prefill passes keep the residual as BF16 between their combines
     /// (ModelTraits::bf16_prefill_residual).
     bool bf16_prefill_residual{false};
+    /// TP=2: exchanges `bytes` of this rank's partial sum at `data` with the
+    /// peer and adds the peer's partial in place, queued on `stream` without
+    /// waiting (see distributed::MakeTpAllReduce). Required, with
+    /// `reduce_status`, for a split model.
+    std::function<bool(float*, std::size_t, hipStream_t, std::string*)>
+        all_reduce;
+    /// After the stream has drained: false with the first failure of a
+    /// queued exchange.
+    std::function<bool(std::string*)> reduce_status;
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -1119,6 +1128,17 @@ private:
   // Stages (stages.hpp). GGUF projections never reach them; tensors with a
   // format_state go through Linear / LinearGroup.
   ext::qwen::qwen4exp::Stages* stages_{nullptr};
+  /// Sums a split block's `rows` partial rows at `data` with the peer's;
+  /// nothing on one rank.
+  [[nodiscard]] bool AllReduce(float* data, std::uint32_t rows,
+                               std::string* error_msg) const;
+  /// hipStreamSynchronize, then the failure of any exchange it waited for.
+  [[nodiscard]] bool Drained(const char* what, std::string* error_msg) const;
+  /// Rank 0 alone adds a shared expert both ranks hold whole: the other
+  /// clears its output rows.
+  [[nodiscard]] bool ClearPeerSharedExpert(const DeviceLayer& l, float* out,
+                                           std::uint32_t rows,
+                                           std::string* error_msg) const;
   bool allow_decode_graphs_{true};
   bool allow_decode_overlap_{true};
   bool reduce_output_hook_{false};
@@ -1171,7 +1191,9 @@ private:
   /// Whether trunk outputs must be materialized in `out` before their
   /// combine: an output hook or a steering plan (no deferred epilogues).
   [[nodiscard]] bool KeepsOutputs() const noexcept {
-    return reduce_output_hook_ ||
+    // A split block's output is summed with the peer's before the next
+    // combine reads it, so it must be written out.
+    return reduce_output_hook_ || model_->tp_world_size() > 1 ||
            (pass_lora_ != nullptr && pass_lora_->Steering());
   }
   /// Applies the pass plan's steering to trunk layer `l`'s F32 write `out`

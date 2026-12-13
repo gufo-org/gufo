@@ -639,6 +639,15 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     AssignError(error_msg, "executor needs an operator table");
     return nullptr;
   }
+  if (model.tp_world_size() > 1 &&
+      (!options.all_reduce || !options.reduce_status)) {
+    AssignError(error_msg, "a split model needs a TP all-reduce");
+    return nullptr;
+  }
+  if (model.tp_world_size() > 1 && options.dflash2_layers[0] != 0) {
+    AssignError(error_msg, "TP=2 runs without a DFlash2 drafter");
+    return nullptr;
+  }
   std::unique_ptr<Executor> e(new Executor());
   e->model_ = &model;
   e->ngram_ = ngram;
@@ -1022,6 +1031,13 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     e->reduce_output_hook_ = (hooks & fn::kReduceOutputs) != 0;
     if (e->prompt_layer_hook_)
       e->prompt_layers_ = layers;
+  }
+  // A TP pass queues host work for every exchange (QueuePartial), which a
+  // replayed graph would skip, and the two ranks would time their own
+  // decode layouts; TP=2 keeps the serial, eager dispatch.
+  if (model.tp_world_size() > 1) {
+    e->allow_decode_graphs_ = false;
+    e->allow_decode_overlap_ = false;
   }
   if (!e->CalibrateDecodeOverlap(error_msg))
     return nullptr;

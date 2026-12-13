@@ -13,6 +13,9 @@
 #include <type_traits>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/distributed/tp_all_reduce.hpp"
+#include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
+#include "src/families/qwen/qwen4exp_engine/distributed/tp_partition.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
@@ -153,6 +156,19 @@ std::shared_ptr<Model> Model::Load(
     AssignError(error_msg, "draft token limit must be positive");
     return nullptr;
   }
+  if (options.tp_communicator != nullptr) {
+    const char* refusal = options.tp_communicator->world_size() != 2
+                              ? "TP runs exactly two ranks"
+                          : !options.dflash_model_path.empty()
+                              ? "TP=2 does not run a DFlash2 drafter"
+                          : stages != nullptr || weights != nullptr
+                              ? "TP=2 runs the built-in GGUF weights and stages"
+                              : nullptr;
+    if (refusal != nullptr) {
+      AssignError(error_msg, refusal);
+      return nullptr;
+    }
+  }
   if (!options.mtp_model_path.empty() && !options.dflash_model_path.empty()) {
     AssignError(error_msg, "MTP and DFlash2 drafters are exclusive");
     return nullptr;
@@ -236,8 +252,16 @@ std::shared_ptr<Model> Model::Load(
     }
   }
   const bool dflash = !options.dflash_model_path.empty();
+  std::optional<distributed::TpPartition> partition;
+  if (options.tp_communicator != nullptr) {
+    partition = distributed::TpPartition::Create(
+        c.expert_ff, options.tp_communicator->rank(), 2, error_msg);
+    if (!partition)
+      return nullptr;
+  }
   m->device_ = rocm::DeviceModel::Upload(*m->weights_, m->mtp_weights_.get(),
-                                         *m->source_, error_msg, dflash);
+                                         *m->source_, error_msg, dflash,
+                                         partition ? &*partition : nullptr);
   if (!m->device_) {
     return nullptr;
   }
@@ -359,6 +383,11 @@ std::shared_ptr<Model> Model::Load(
   }
   exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
   exec.ops = options.ops;
+  if (options.tp_communicator != nullptr) {
+    auto reduce = distributed::MakeTpAllReduce(options.tp_communicator);
+    exec.all_reduce = std::move(reduce.reduce);
+    exec.reduce_status = std::move(reduce.status);
+  }
   m->executor_ =
       rocm::Executor::Create(*m->device_, m->ngram_.get(), exec, error_msg);
   if (!m->executor_) {
@@ -463,7 +492,9 @@ std::uint32_t Model::PrefillThroughCapacity() const noexcept {
 std::size_t Model::StepThrough(std::size_t remaining,
                                std::size_t budget) const {
   const std::size_t narrow = PrefillThroughCapacity();
+  // Under TP=2 both ranks keep narrow passes: free memory is local.
   const bool wide = budget > narrow && remaining > narrow &&
+                    options_.tp_communicator == nullptr &&
                     executor_->AcquireWidePasses(remaining);
   return wide ? std::size_t{executor_->pass_rows()} : narrow;
 }
@@ -734,7 +765,9 @@ std::uint64_t Session::SnapshotBytes() const {
 }
 
 std::uint64_t Session::PrefillCheckpointBytes(std::uint32_t position) const {
-  if (!session_->VisionLayout().images.empty())
+  // Under TP=2, both ranks would have to capture the same in-pass points.
+  if (!session_->VisionLayout().images.empty() ||
+      model_->TpCommunicator() != nullptr)
     return 0;
   return LoraIdentity().size() +
          SessionSnapshotHostBytes(position, model_->VocabSize(), 0) +
@@ -1055,7 +1088,9 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
       std::max<std::uint32_t>(1, model_->config().compress_ratio);
   // A prompt longer than one narrow pass takes wide passes when the host can
   // spare their scratch (the runner already asked when its step allows it).
-  if (prefill && tokens.size() > exec.narrow_batch())
+  // Under TP=2 both ranks keep narrow passes: free memory is local.
+  if (prefill && tokens.size() > exec.narrow_batch() &&
+      model_->TpCommunicator() == nullptr)
     (void)exec.AcquireWidePasses(tokens.size());
   for (std::size_t off = 0; off < tokens.size();) {
     const auto remaining = tokens.size() - off;
@@ -1984,7 +2019,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   if (d2)  // propose the full block; the policy picks the width after
     drafts = std::min<std::uint32_t>(static_cast<std::uint32_t>(cap - 1),
                                      model_->options_.max_draft_tokens);
-  if (MtpEnabled() && cap > 1) {
+  if (MtpEnabled() && cap > 1 && request.drafts && !batch_drafts) {
+    drafts = std::min<std::uint32_t>(*request.drafts, cap - 1);
+  } else if (MtpEnabled() && cap > 1) {
     drafts = batch_drafts ? std::min<std::uint32_t>(*batch_drafts, cap - 1)
                           : draft_length_.Choose(
                                 static_cast<std::uint32_t>(cap - 1),
@@ -2495,7 +2532,8 @@ bool Session::FinishDecode(const DecodeRequest& request,
 bool Session::DecodeStep(std::size_t max_tokens,
                          sampling::SamplerState& sampler, DecodeResult* result,
                          std::string* error_msg, bool stop_at_eos,
-                         std::uint32_t occupancy) {
+                         std::uint32_t occupancy,
+                         std::optional<std::uint32_t> drafts) {
   // Decoding means the wide passes are over: their scratch goes back to the
   // host before this step, as later passes run beside a decoder.
   model_->ReleaseWidePasses();
@@ -2507,7 +2545,12 @@ bool Session::DecodeStep(std::size_t max_tokens,
     return false;
   }
   valid_ = false;
-  const DecodeRequest request{this, max_tokens, &sampler, result, stop_at_eos};
+  const DecodeRequest request{.session = this,
+                              .max_tokens = max_tokens,
+                              .sampler = &sampler,
+                              .result = result,
+                              .stop_at_eos = stop_at_eos,
+                              .drafts = drafts};
   PendingDecode pending;
   if (!PrepareDecode(request, &pending, error_msg, false, std::nullopt,
                      occupancy)) {
@@ -2548,176 +2591,24 @@ bool Session::DecodeStep(std::size_t max_tokens,
   return ok;
 }
 
-template<class Request>
-bool Session::RunIsolatedBatch(std::span<const Request> requests,
-                               std::string* error_msg) {
-  if (requests.empty() || requests.size() > 8) {
-    AssignError(error_msg, "batch must contain 1..8 sessions");
-    return false;
-  }
-  std::array<BatchOutcome, 8> outcomes{};
-  std::array<std::uint64_t, 8> epochs{};
-  std::array<sampling::SamplerState::DrawState, 8> draws{};
-  std::array<speculative::PromptLookup<>::State, 8> lookup_states{};
-  std::vector<Request> active;
-  active.reserve(requests.size());
-  const Session* first = nullptr;
-  for (std::size_t i = 0; i < requests.size(); ++i) {
-    const auto& r = requests[i];
-    auto& outcome = outcomes[i];
-    if (r.session)
-      epochs[i] = r.session->session_->MutationEpoch();
-    bool valid = r.session && r.session->valid_;
-    if constexpr (std::is_same_v<Request, DecodeRequest>) {
-      valid = valid && r.sampler && r.result && r.max_tokens > 0 &&
-              !r.session->tokens_.empty();
-    } else {
-      valid = valid && r.token >= 0 &&
-              static_cast<std::uint32_t>(r.token) <
-                  r.session->model_->VocabSize() &&
-              r.session->Position() < r.session->ContextSize();
-    }
-    for (std::size_t j = 0; j < requests.size(); ++j) {
-      if (i == j)
-        continue;
-      valid = valid && r.session != requests[j].session;
-      if constexpr (std::is_same_v<Request, DecodeRequest>)
-        valid = valid && r.sampler != requests[j].sampler &&
-                r.result != requests[j].result;
-    }
-    // One pass shares the target projections: the same model and
-    // equivalent adapter selections.
-    if (valid && first &&
-        (r.session->model_ != first->model_ ||
-         !hip::DeviceLoraPlan::Compatible(first->session_->lora_.get(),
-                                          r.session->session_->lora_.get())))
-      valid = false;
-    if (!valid) {
-      outcome.error = "invalid or non-independent batch request";
-      continue;
-    }
-    try {
-      if (r.session->continuation_hooks_)
-        r.session->continuation_hooks_->BeforeExecution();
-    } catch (const std::exception& exception) {
-      outcome.error = exception.what();
-      continue;
-    }
-    if (!r.session->session_->CheckCancellation(&outcome.error))
-      continue;
-    first = r.session;
-    if constexpr (std::is_same_v<Request, DecodeRequest>) {
-      draws[i] = r.sampler->SaveDrawState();
-      lookup_states[i] = r.session->lookup_.Save();
-    }
-    auto copy = r;
-    copy.outcome = &outcome;
-    active.push_back(copy);
-  }
-  std::string shared_error;
-  try {
-    if (!active.empty()) {
-      if constexpr (std::is_same_v<Request, DecodeRequest>)
-        (void)DecodeBatchImpl(active, &shared_error);
-      else
-        (void)EvaluateBatchImpl(active, &shared_error);
-    }
-  } catch (const std::exception& exception) {
-    shared_error = exception.what();
-  }
-  bool success = true;
-  for (std::size_t i = 0; i < requests.size(); ++i) {
-    const auto& r = requests[i];
-    auto& outcome = outcomes[i];
-    if (!outcome.completed && outcome.error.empty()) {
-      auto& session = *r.session;
-      if (session.session_->Cancelled()) {
-        outcome.error = "generation cancelled";
-      } else if (session.session_->MutationEpoch() == epochs[i]) {
-        // A preparation/batch-allocation failure did not touch this peer.
-        // Retry it independently, without changing its cached frontier.
-        session.valid_ = true;
-        if constexpr (std::is_same_v<Request, DecodeRequest>) {
-          r.sampler->RestoreDrawState(draws[i]);
-          session.lookup_.Restore(lookup_states[i]);
-        }
-        try {
-          if constexpr (std::is_same_v<Request, DecodeRequest>)
-            outcome.completed =
-                session.DecodeStep(r.max_tokens, *r.sampler, r.result,
-                                   &outcome.error, r.stop_at_eos);
-          else
-            outcome.completed = session.Evaluate(r.token, &outcome.error);
-        } catch (const std::exception& exception) {
-          outcome.error = exception.what();
-        }
-      } else {
-        outcome.error =
-            shared_error.empty() ? "batch execution failed" : shared_error;
-      }
-    }
-    if (!outcome.completed) {
-      if (outcome.error.empty())
-        outcome.error = "batch request failed";
-      if (r.session && r.session->session_->MutationEpoch() != epochs[i])
-        r.session->valid_ = false;
-      if (success)
-        AssignError(error_msg, outcome.error);
-      success = false;
-    } else {
-      r.session->valid_ = true;
-    }
-    if (r.outcome)
-      *r.outcome = std::move(outcome);
-  }
-  return success;
-}
-
-bool Session::DecodeBatch(std::span<const DecodeRequest> requests,
-                          std::string* error_msg) {
-  if (!requests.empty())
-    requests.front().session->model_->ReleaseWidePasses();
-  return RunIsolatedBatch(requests, error_msg);
-}
-
-bool Session::EvaluateBatch(std::span<const AdvanceRequest> requests,
-                            std::string* error_msg) {
-  if (!requests.empty())
-    requests.front().session->model_->ReleaseWidePasses();
-  return RunIsolatedBatch(requests, error_msg);
-}
-
 bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
+                              const std::optional<std::uint32_t>* plan,
                               std::string* error_msg) {
   if (requests.size() == 1) {
+    // A member left alone runs its own plan; a shared one priced a batch.
     const auto& r = requests.front();
-    r.outcome->completed = r.session->DecodeStep(
-        r.max_tokens, *r.sampler, r.result, &r.outcome->error, r.stop_at_eos);
+    r.outcome->completed =
+        r.session->DecodeStep(r.max_tokens, *r.sampler, r.result,
+                              &r.outcome->error, r.stop_at_eos, 1, r.drafts);
     return r.outcome->completed;
   }
   auto& exec = *requests.front().session->model_->executor_;
-  std::optional<std::uint32_t> batch_drafts;
-  std::uint32_t batch_context = 0;
   auto& policy = requests.front().session->BatchPolicy();
-  if (std::ranges::all_of(
-          requests, [](const auto& r) { return r.session->MtpEnabled(); }) &&
-      std::ranges::none_of(requests, [](const auto& request) {
-        return request.sampler->config().uses_random_sampling();
-      })) {
-    std::array<MtpBatchController::Row, 8> rows{};
-    for (std::size_t i = 0; i < requests.size(); ++i) {
-      const auto& r = requests[i];
-      const auto cap = std::min<std::size_t>(
-          r.max_tokens, r.session->ContextSize() - r.session->Position());
-      rows[i] = {&r.session->draft_length_,
-                 static_cast<std::uint32_t>(
-                     std::min<std::size_t>(cap, exec.max_speculative())) -
-                     (cap != 0)};
-      batch_context = std::max(batch_context, r.session->Position());
-    }
-    batch_drafts =
-        policy.Choose(std::span(rows).first(requests.size()), batch_context);
-  }
+  const std::optional<std::uint32_t> batch_drafts =
+      plan != nullptr ? *plan : PlanBatch(requests);
+  std::uint32_t batch_context = 0;
+  for (const auto& r : requests)
+    batch_context = std::max(batch_context, r.session->Position());
   const auto cycle_start = std::chrono::steady_clock::now();
   std::vector<PendingDecode> pending(requests.size());
   for (std::size_t i = 0; i < requests.size(); ++i) {

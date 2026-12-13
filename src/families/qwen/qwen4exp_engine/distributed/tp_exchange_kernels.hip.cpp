@@ -64,7 +64,29 @@ __global__ void WaitValueKernel(const std::uint64_t* flag, std::uint64_t value,
   }
 }
 
+__global__ void AddPeerPartialKernel(const float* __restrict__ peer,
+                                     float* __restrict__ data,
+                                     std::size_t count) {
+  const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+  for (std::size_t i =
+           static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+       i < count; i += stride) {
+    data[i] += peer[i];
+  }
+}
+
 }  // namespace
+
+void AddPeerPartial(const float* peer, float* data, std::size_t count,
+                    hipStream_t stream) {
+  if (count == 0) {
+    return;
+  }
+  const auto blocks = static_cast<unsigned>(
+      std::min<std::size_t>(1024, (count + kThreads - 1) / kThreads));
+  hipLaunchKernelGGL(AddPeerPartialKernel, dim3(blocks), dim3(kThreads), 0,
+                     stream, peer, data, count);
+}
 
 void StagePartial(const float* partial, float* send, std::size_t count,
                   std::uint32_t* arrivals, std::uint64_t* ready,

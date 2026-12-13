@@ -104,8 +104,7 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
     if (warm)
       session.warmed_.insert(key);
   }
-  return !synchronize ||
-         Check(hipStreamSynchronize(stream_), "forward", error_msg);
+  return !synchronize || Drained("forward", error_msg);
 }
 
 bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
@@ -1923,8 +1922,7 @@ bool Executor::ReadVerificationRows(std::uint32_t row, std::span<float> logits,
                               logits.size_bytes(), hipMemcpyDeviceToHost,
                               stream_),
                "constrained verification row download", error_msg) &&
-         Check(hipStreamSynchronize(stream_), "constrained verification",
-               error_msg);
+         Drained("constrained verification", error_msg);
 }
 
 bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
@@ -2012,8 +2010,7 @@ bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
                      predictions.size_bytes(), hipMemcpyDeviceToHost, stream_),
       "greedy MTP predictions download", error_msg);
   // Drain even after a failed download before releasing the upload source.
-  const bool completed = Check(hipStreamSynchronize(stream_),
-                               "greedy MTP verification", error_msg);
+  const bool completed = Drained("greedy MTP verification", error_msg);
   return copied && completed;
 }
 
@@ -2152,8 +2149,7 @@ bool Executor::SampledMtpCandidates(
                      count * sizeof(sampling::LogitCandidate),
                      hipMemcpyDeviceToHost, stream_),
       "compact verification candidates", error_msg);
-  const bool completed =
-      Check(hipStreamSynchronize(stream_), "compact verification", error_msg);
+  const bool completed = Drained("compact verification", error_msg);
   if (!copied || !completed)
     return false;
   for (std::size_t row = 0; row < rows; ++row)

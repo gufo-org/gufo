@@ -32,6 +32,11 @@ void WaitValue(const std::uint64_t* flag, std::uint64_t value,
                std::uint64_t ticks, std::uint32_t* timed_out,
                hipStream_t stream);
 
+/// Adds `count` floats of the peer's partial to this rank's in place. Both
+/// ranks add the same two operands, so their sums are bit-identical.
+void AddPeerPartial(const float* peer, float* data, std::size_t count,
+                    hipStream_t stream);
+
 }  // namespace gufo::models::qwen4exp::distributed
 
 #endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_KERNELS_HPP_
