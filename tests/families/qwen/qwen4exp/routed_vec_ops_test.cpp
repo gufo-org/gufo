@@ -1,0 +1,289 @@
+// The routed down projection's expert-run kernel (expert rows decoded once
+// per run of slots sharing an expert) must store the same bytes as the
+// per-slot kernel for every slot: Q5_K and Q6_K experts, ragged slot counts,
+// shared, disjoint and inactive routing, runs longer than one entry.
+//
+// routed_vec_ops_test --bench [reps]: times both routes over 256 experts in
+// four weight sets (beyond the MALL) for a sweep of distinct-expert counts.
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <iostream>
+#include <numeric>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+namespace {
+
+constexpr int kQ5K = 13;
+constexpr int kQ6K = 14;
+constexpr int kRows = 2048;  // hidden width
+constexpr int kK = 512;      // expert FF
+
+void CheckHip(hipError_t error, const char* operation) {
+  if (error != hipSuccess)
+    throw std::runtime_error(std::string(operation) + ": " +
+                             hipGetErrorString(error));
+}
+
+std::uint32_t NextRandom(std::uint32_t* state) noexcept {
+  *state ^= *state << 13;
+  *state ^= *state >> 17;
+  *state ^= *state << 5;
+  return *state;
+}
+
+float Uniform(std::uint32_t* state, float scale) {
+  return scale *
+         static_cast<float>(static_cast<int>(NextRandom(state) & 0xFFFFU) -
+                            32768) /
+         32768.0F;
+}
+
+std::size_t BlockBytes(int type) {
+  return type == kQ6K ? 210 : 176;
+}
+
+/// Random K-quant blocks with finite scales (the field layout of ggml's
+/// block_q5_K and block_q6_K).
+std::vector<std::uint8_t> MakeExperts(int type, std::size_t experts,
+                                      std::uint32_t seed, int rows = kRows,
+                                      int k = kK) {
+  const std::size_t blocks = experts * rows * (k / 256);
+  const std::size_t bytes = BlockBytes(type);
+  std::vector<std::uint8_t> w(blocks * bytes);
+  for (std::size_t b = 0; b < blocks; ++b) {
+    std::uint8_t* blk = w.data() + b * bytes;
+    for (std::size_t i = 0; i < bytes; ++i)
+      blk[i] = static_cast<std::uint8_t>(NextRandom(&seed) & 0xFF);
+    if (type == kQ6K) {
+      const __half d = __float2half(Uniform(&seed, 0.0005F) + 0.001F);
+      std::memcpy(blk + 208, &d, 2);
+    } else {
+      const __half d = __float2half(Uniform(&seed, 0.02F) + 0.03F);
+      const __half dmin = __float2half(Uniform(&seed, 0.01F) + 0.015F);
+      std::memcpy(blk, &d, 2);
+      std::memcpy(blk + 2, &dmin, 2);
+    }
+  }
+  return w;
+}
+
+template<typename T>
+T* Upload(const std::vector<T>& host) {
+  T* device = nullptr;
+  CheckHip(hipMalloc(&device, host.size() * sizeof(T) + 4096), "hipMalloc");
+  CheckHip(hipMemcpy(device, host.data(), host.size() * sizeof(T),
+                     hipMemcpyHostToDevice),
+           "upload");
+  return device;
+}
+
+std::vector<float> Inputs(int slots, std::uint32_t seed) {
+  std::vector<float> x(static_cast<std::size_t>(slots) * kK);
+  for (auto& v : x)
+    v = Uniform(&seed, 1.0F);
+  // Repeat one input at several slots: its rows must not depend on where
+  // it sits or which slots share its run.
+  if (slots > 4)
+    std::copy_n(x.begin(), kK,
+                x.begin() + static_cast<std::ptrdiff_t>(kK) * (slots - 1));
+  return x;
+}
+
+std::vector<float> Run(int type, const void* w, const std::vector<float>& x,
+                       const std::vector<std::int32_t>& ids, int experts,
+                       int route) {
+  const int slots = static_cast<int>(ids.size());
+  float* d_x = Upload(x);
+  std::int32_t* d_ids = Upload(ids);
+  const std::size_t n = static_cast<std::size_t>(slots) * kRows;
+  float* d_out = Upload(std::vector<float>(n, 123.0F));
+  if (qwen4exp_mmq_moe_down_vec_route(type, w, d_x, d_ids, d_out, kRows, kK,
+                                      slots, experts, route, nullptr) != 0)
+    throw std::runtime_error("routed down launch failed");
+  std::vector<float> out(n);
+  CheckHip(
+      hipMemcpy(out.data(), d_out, n * sizeof(float), hipMemcpyDeviceToHost),
+      "download");
+  CheckHip(hipFree(d_x), "hipFree");
+  CheckHip(hipFree(d_ids), "hipFree");
+  CheckHip(hipFree(d_out), "hipFree");
+  return out;
+}
+
+const int kRoutes[] = {-1, (4 << 8) | (2 << 4), (4 << 8) | (8 << 4),
+                       (8 << 8) | (2 << 4), (4 << 8) | (2 << 4) | 2};
+
+int Test() {
+  constexpr int kExperts = 24;
+  int failures = 0;
+  int cases = 0;
+  for (const int type : {kQ5K, kQ6K}) {
+    const auto host_w = MakeExperts(type, kExperts, 0x1234U + type);
+    std::uint8_t* w = Upload(host_w);
+    for (const int slots :
+         {2, 8, 9, 15, 16, 17, 24, 32, 33, 64, 65, 176, 512}) {
+      for (int routing = 0; routing < 5; ++routing) {
+        std::uint32_t seed = 977U * slots + 31U * routing + type;
+        std::vector<std::int32_t> ids(slots);
+        for (int s = 0; s < slots; ++s) {
+          switch (routing) {
+            case 0:  // one expert: runs longer than an entry
+              ids[s] = 7;
+              break;
+            case 1:  // disjoint where the experts allow
+              ids[s] = s % kExperts;
+              break;
+            case 2:  // a few shared experts
+              ids[s] = static_cast<std::int32_t>(NextRandom(&seed) % 5) * 3;
+              break;
+            case 3:  // mixed sharing with inactive slots
+              ids[s] =
+                  NextRandom(&seed) % 7 == 0
+                      ? -1
+                      : static_cast<std::int32_t>(NextRandom(&seed) % kExperts);
+              break;
+            default:  // a hot expert plus singles
+              ids[s] =
+                  s % 3 == 0
+                      ? 5
+                      : static_cast<std::int32_t>(NextRandom(&seed) % kExperts);
+              break;
+          }
+        }
+        const auto x = Inputs(slots, seed);
+        const auto want = Run(type, w, x, ids, kExperts, 0);
+        for (const int route : kRoutes) {
+          ++cases;
+          const auto got = Run(type, w, x, ids, kExperts, route);
+          if (std::memcmp(got.data(), want.data(),
+                          want.size() * sizeof(float)) != 0) {
+            std::size_t first = 0;
+            while (std::memcmp(&got[first], &want[first], sizeof(float)) == 0)
+              ++first;
+            std::cerr << "MISMATCH type " << type << " slots " << slots
+                      << " routing " << routing << " route " << route
+                      << " first at slot " << first / kRows << " row "
+                      << first % kRows << ": " << got[first]
+                      << " != " << want[first] << "\n";
+            ++failures;
+          }
+        }
+        // Run-length positions: the slot's rows are the per-slot kernel's
+        // whatever the batch, so an inactive slot reads zero too.
+        if (routing == 3) {
+          for (int s = 0; s < slots; ++s) {
+            if (ids[s] >= 0)
+              continue;
+            for (int r = 0; r < kRows; ++r) {
+              if (want[static_cast<std::size_t>(s) * kRows + r] != 0.0F) {
+                std::cerr << "inactive slot not zero\n";
+                ++failures;
+                break;
+              }
+            }
+          }
+        }
+      }
+    }
+    CheckHip(hipFree(w), "hipFree");
+  }
+  std::cout << (failures == 0 ? "routed down runs match the per-slot kernel: "
+                              : "FAILED: ")
+            << cases - failures << "/" << cases << " cases\n";
+  return failures == 0 ? 0 : 1;
+}
+
+int Bench(int reps) {
+  constexpr int kExperts = 256;
+  constexpr int kSets = 4;
+  for (const int type : {kQ6K, kQ5K}) {
+    std::vector<std::uint8_t*> sets;
+    for (int i = 0; i < kSets; ++i)
+      sets.push_back(Upload(MakeExperts(type, kExperts, 77U + i)));
+    for (const int slots : {16, 32, 64, 128, 176, 256}) {
+      const auto x = Inputs(slots, 5U);
+      float* d_x = Upload(x);
+      float* d_out =
+          Upload(std::vector<float>(static_cast<std::size_t>(slots) * kRows));
+      for (const int distinct : {slots / 8, slots / 4, slots / 2, slots}) {
+        if (distinct < 1 || distinct > kExperts)
+          continue;
+        // reps routings: `distinct` random experts, every slot one of them
+        // (each used at least once).
+        std::uint32_t seed = 4242U + slots + distinct;
+        std::vector<std::int32_t*> routings;
+        for (int r = 0; r < reps; ++r) {
+          std::vector<std::int32_t> pool(kExperts);
+          std::iota(pool.begin(), pool.end(), 0);
+          for (int i = 0; i < distinct; ++i)
+            std::swap(pool[i], pool[i + NextRandom(&seed) % (kExperts - i)]);
+          std::vector<std::int32_t> ids(slots);
+          for (int s = 0; s < slots; ++s)
+            ids[s] =
+                s < distinct ? pool[s] : pool[NextRandom(&seed) % distinct];
+          for (int s = slots - 1; s > 0; --s)
+            std::swap(ids[s], ids[NextRandom(&seed) % (s + 1)]);
+          routings.push_back(Upload(ids));
+        }
+        std::printf("%s slots %3d distinct %3d:",
+                    type == kQ6K ? "Q6_K" : "Q5_K", slots, distinct);
+        for (const int route : {0, (4 << 8) | (2 << 4), (4 << 8) | (8 << 4),
+                                (8 << 8) | (2 << 4)}) {
+          hipEvent_t start;
+          hipEvent_t stop;
+          CheckHip(hipEventCreate(&start), "event");
+          CheckHip(hipEventCreate(&stop), "event");
+          for (int r = 0; r < 4; ++r)
+            qwen4exp_mmq_moe_down_vec_route(type, sets[r % kSets], d_x,
+                                            routings[r], d_out, kRows, kK,
+                                            slots, kExperts, route, nullptr);
+          CheckHip(hipEventRecord(start, nullptr), "record");
+          for (int r = 0; r < reps; ++r)
+            qwen4exp_mmq_moe_down_vec_route(type, sets[r % kSets], d_x,
+                                            routings[r], d_out, kRows, kK,
+                                            slots, kExperts, route, nullptr);
+          CheckHip(hipEventRecord(stop, nullptr), "record");
+          CheckHip(hipEventSynchronize(stop), "sync");
+          float ms = 0.0F;
+          CheckHip(hipEventElapsedTime(&ms, start, stop), "elapsed");
+          const double us = ms * 1000.0 / reps;
+          std::printf(
+              " %x=%.1f(%.0fGB/s)", route, us,
+              distinct * kRows * (kK / 256) * BlockBytes(type) / us / 1000.0);
+          CheckHip(hipEventDestroy(start), "event");
+          CheckHip(hipEventDestroy(stop), "event");
+        }
+        std::printf(" us\n");
+        for (auto* p : routings)
+          CheckHip(hipFree(p), "hipFree");
+      }
+      CheckHip(hipFree(d_x), "hipFree");
+      CheckHip(hipFree(d_out), "hipFree");
+    }
+    for (auto* p : sets)
+      CheckHip(hipFree(p), "hipFree");
+  }
+
+  return 0;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  try {
+    if (argc > 1 && std::string(argv[1]) == "--bench")
+      return Bench(argc > 2 ? std::atoi(argv[2]) : 200);
+    return Test();
+  } catch (const std::exception& e) {
+    std::cerr << "error: " << e.what() << "\n";
+    return 1;
+  }
+}

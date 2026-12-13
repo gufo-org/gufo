@@ -420,7 +420,7 @@ static int moe_vector_projection(int weight_type, const void* W,
   // Over MMVQ_MAX_BATCH_SIZE tokens, gate/up keeps two counters (multi- and
   // single-token expert groups) and room for every slot in each list.
   const size_t group_bytes =
-      by_expert ? 2 * size_t(n_tokens) * sizeof(int32_t)
+      by_expert ? (3 * size_t(n_tokens) + 1) * sizeof(int32_t)
       : gated && n_tokens > 1
           ? (n_tokens > MMVQ_MAX_BATCH_SIZE
                  ? 2 * sizeof(int32_t) + 2 * size_t(n_tokens) * n_expert_used *
@@ -442,6 +442,7 @@ static int moe_vector_projection(int weight_type, const void* W,
       by_expert ? reinterpret_cast<int32_t*>(src1_q8_1_ptr + input_bytes)
                 : nullptr;
   int32_t* const slot_of_rank = by_expert ? sorted_ids + n_tokens : nullptr;
+  int32_t* const down_runs = by_expert ? slot_of_rank + n_tokens : nullptr;
   if (by_expert) {
     quantize_row_q8_1_by_expert_hip(X_f32, ids, (void*)src1_q8_1_ptr,
                                     sorted_ids, slot_of_rank, K, K,
@@ -485,6 +486,18 @@ static int moe_vector_projection(int weight_type, const void* W,
   }
   // Gate and up share one Q8 input. Each projection covers every slot in
   // one grid; the kernel retains the per-format number of waves per block.
+  if (by_expert &&
+      mul_mat_vec_moe_down_runs_dispatch(W, type, input, sorted_ids,
+                                         slot_of_rank, down_runs, out_f32, K,
+                                         M, n_tokens, input_stride, stream)) {
+    err = hipGetLastError();
+    if (err != hipSuccess) {
+      fprintf(stderr, "%s: down run launch failed: %s\n", tag,
+              hipGetErrorString(err));
+      return -3;
+    }
+    return 0;
+  }
   for (int projection = 0; projection < (W_b ? 2 : 1); ++projection) {
     const void* weights = projection == 0 ? W : W_b;
     float* output = projection == 0 ? out_f32 : out_b;
@@ -513,6 +526,19 @@ extern "C" int qwen4exp_mmq_moe_vec(int weight_type, const void* W,
   return moe_vector_projection(weight_type, W, X_f32, ids, out_f32, M, K,
                                n_tokens, n_experts, n_expert_used, stream, W_b,
                                out_b, false);
+}
+
+extern "C" int qwen4exp_mmq_moe_down_vec_route(
+    int weight_type, const void* W, const float* X_f32, const int32_t* ids,
+    float* out_f32, int M, int K, int n_tokens, int n_experts, int route,
+    hipStream_t stream) {
+  const int saved = g_moe_down_route;
+  g_moe_down_route = route;
+  const int rc = moe_vector_projection(weight_type, W, X_f32, ids, out_f32, M,
+                                       K, n_tokens, n_experts, 1, stream,
+                                       nullptr, nullptr, false);
+  g_moe_down_route = saved;
+  return rc;
 }
 
 extern "C" int qwen4exp_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8,
