@@ -108,6 +108,17 @@ set_tests_properties(qwen4exp.tp_exchange_protocol PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_tp_exchange_protocol_test)
 
+# Linux USB4STREAM pair probe. CTest uses only a local socket pair.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+  add_executable(qwen4exp_tp_usb4stream_probe tp_usb4stream_probe.cpp)
+  target_link_libraries(qwen4exp_tp_usb4stream_probe PRIVATE Threads::Threads)
+  add_test(NAME qwen4exp.tp_usb4stream_loopback
+    COMMAND qwen4exp_tp_usb4stream_probe --self-test)
+  set_tests_properties(qwen4exp.tp_usb4stream_loopback PROPERTIES
+    LABELS "qwen4exp;families;qwen;cpu" TIMEOUT 15)
+  add_dependencies(qwen4exp_tests qwen4exp_tp_usb4stream_probe)
+endif()
+
 # The F32 oracle alone, under each model's name (reference_probe).
 set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
