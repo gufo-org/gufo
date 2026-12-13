@@ -99,6 +99,15 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
+/// Closes a DMA-BUF descriptor, such as one HIP exported for RegisterDmabuf,
+/// once its regions are gone.
+void CloseDmabuf(int fd) noexcept;
+
+/// The soft limit on locked memory that registering host memory counts
+/// against (RLIMIT_MEMLOCK), in bytes; unset when unlimited or unknown. A
+/// process with CAP_IPC_LOCK registers past it.
+[[nodiscard]] std::optional<std::uint64_t> LockedMemoryLimit() noexcept;
+
 /// Memory registered with a device; the peer may write it when registered
 /// with `remote_write`.
 class Region {
