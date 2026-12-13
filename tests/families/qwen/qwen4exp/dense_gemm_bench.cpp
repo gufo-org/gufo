@@ -357,17 +357,23 @@ int main(int argc, char** argv) try {
       // [2048, 512] over the same rows' storage.
       for (const auto [om, ok] : {std::array<std::uint32_t, 2>{2048, 4096},
                                   std::array<std::uint32_t, 2>{2048, 512}}) {
-        if (f16 == 2)
-          break;  // a C12 copy is laid out for its own shape
+        // A C12 copy is laid out for its own shape.
+        void* wo = f16 == 2 ? HalfOrC12Weights(om, ok, 22U, true) : w;
         auto* xo = Upload(Activations(std::size_t{tokens} * ok, 24U));
         const double ms3 = MedianMs(
             [&] {
-              if (!q::DenseF16Gemm(fmt, w, xo, qkvz, tokens, om, ok, nullptr))
+              if (!q::DenseF16Gemm(fmt, wo, xo, qkvz, tokens, om, ok, nullptr))
                 throw std::runtime_error("DenseF16Gemm");
             },
             reps);
-        report(ok == 4096 ? (f16 ? "outF16" : "outQ8")
-                          : (f16 ? "dwnF16" : "dwnQ8"),
+        if (wo != w)
+          CheckHip(hipFree(wo), "hipFree");
+        report(ok == 4096 ? (f16 == 2 ? "outC12"
+                             : f16    ? "outF16"
+                                      : "outQ8")
+               : f16 == 2 ? "dwnC12"
+               : f16      ? "dwnF16"
+                          : "dwnQ8",
                ms3, 2.0 * tokens * om * ok,
                Hash(qkvz, std::size_t{tokens} * om * 4));
         CheckHip(hipFree(xo), "hipFree");
