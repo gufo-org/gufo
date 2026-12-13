@@ -54,6 +54,7 @@ struct Hooks {
   void (*set_next_qp_num)(std::uint32_t);
   int (*cq_serial)();
   void (*last_send)(int*, int*, std::uint32_t*);
+  int (*unacked_destroys)();
 };
 
 /// The fake's hooks, from the library the leaf loaded.
@@ -80,6 +81,8 @@ Hooks LoadHooks() {
       reinterpret_cast<decltype(hooks.cq_serial)>(find("gufo_fake_cq_serial"));
   hooks.last_send =
       reinterpret_cast<decltype(hooks.last_send)>(find("gufo_fake_last_send"));
+  hooks.unacked_destroys = reinterpret_cast<decltype(hooks.unacked_destroys)>(
+      find("gufo_fake_unacked_destroys"));
   return hooks;
 }
 
@@ -280,6 +283,29 @@ void Run(bool old) {
   RequireHealthy(*device, "another port's error");
   RequireWaitHealthy(*fresh, "another port's error");
 
+  // 8b. An event that arrives while a wait sleeps wakes it with the failure.
+  {
+    auto sleeping = Made(rdma::CompletionQueue::Create(*device, 16, &error),
+                         "sleeping completion queue", error);
+    RequireWait(*sleeping, 0, rdma::Wait::kCompletion, "arming before sleep");
+    std::thread later([&hooks] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+      Push(hooks, kEventPortError, 1);
+    });
+    const auto start = std::chrono::steady_clock::now();
+    std::string slept;
+    const rdma::Wait got =
+        sleeping->Await(5000, gufo::net::kInvalidSocket, &slept);
+    later.join();
+    const auto waited = std::chrono::steady_clock::now() - start;
+    REQUIRE(got == rdma::Wait::kError && Contains(slept, "port 1") &&
+                waited < std::chrono::seconds(2),
+            std::string("a sleeping wait missed the port going down: ") +
+                WaitName(got) + " " + slept);
+    Push(hooks, kEventPortActive, 1);
+    RequireHealthy(*device, "the port came back after the sleeping wait");
+  }
+
   // 9. An overrun completion queue fails only itself.
   auto overrun = Made(rdma::CompletionQueue::Create(*device, 16, &error),
                       "overrun completion queue", error);
@@ -331,6 +357,15 @@ void Run(bool old) {
               "Await after a fatal device error");
 }
 
+/// After every object is gone: libibverbs waits in destroy for events that
+/// were read and not acknowledged, so the leaf must have acknowledged all.
+void RequireAcknowledged() {
+  const Hooks hooks = LoadHooks();
+  REQUIRE(hooks.unacked_destroys() == 0,
+          std::to_string(hooks.unacked_destroys()) +
+              " queue(s) destroyed with events unacknowledged");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -341,6 +376,7 @@ int main(int argc, char** argv) {
   }
   try {
     Run(variant == "old");
+    RequireAcknowledged();
   } catch (const std::exception& failure) {
     std::cerr << "platform_rdma_events_test (" << variant
               << "): " << failure.what() << '\n';

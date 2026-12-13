@@ -57,11 +57,15 @@ struct FakeCq {
   FakeChannel* channel{nullptr};
   bool armed{false};
   std::deque<abi::ibv_wc> queue;
+  // Events read and not yet acknowledged; libibverbs' destroy waits on them.
+  int unacked_async{0};
+  unsigned int unacked_completion{0};
 };
 
 struct FakeQp {
   abi::ibv_qp base;
   std::deque<std::uint64_t> receives;
+  int unacked_async{0};
 };
 
 struct AsyncRecord {
@@ -80,6 +84,9 @@ int g_cq_serial = 0;
 std::uint32_t g_next_qp_num = 100;
 int g_fail_next_send = 0;
 abi::ibv_send_wr g_last_send{};
+// Queue pairs and completion queues destroyed with events unacknowledged,
+// where libibverbs would hang.
+int g_unacked_destroys = 0;
 
 FakeCq* AsCq(abi::ibv_cq* cq) {
   return reinterpret_cast<FakeCq*>(cq);
@@ -213,6 +220,12 @@ void gufo_fake_fail_next_send(int status) {
   g_fail_next_send = status;
 }
 
+/// Queue pairs and completion queues destroyed with events unacknowledged.
+int gufo_fake_unacked_destroys() {
+  std::lock_guard lock(g_mutex);
+  return g_unacked_destroys;
+}
+
 /// The next queue pair created gets number `number`.
 void gufo_fake_set_next_qp_num(std::uint32_t number) {
   std::lock_guard lock(g_mutex);
@@ -321,17 +334,30 @@ int ibv_get_async_event(abi::ibv_context* context,
   }
   *event = abi::ibv_async_event{};
   event->event_type = record.type;
+  std::lock_guard lock(g_mutex);
   if (record.qp != nullptr) {
     event->element.qp = record.qp;
+    ++reinterpret_cast<FakeQp*>(record.qp)->unacked_async;
   } else if (record.cq != nullptr) {
     event->element.cq = record.cq;
+    ++AsCq(record.cq)->unacked_async;
   } else {
     event->element.port_num = record.port;
   }
   return 0;
 }
 
-void ibv_ack_async_event(abi::ibv_async_event* /*event*/) {}
+void ibv_ack_async_event(abi::ibv_async_event* event) {
+  std::lock_guard lock(g_mutex);
+  // The element is the one ibv_get_async_event filled for this type.
+  const int type = event->event_type;
+  if (type == abi::kEventCqError) {
+    --AsCq(event->element.cq)->unacked_async;
+  } else if (type == abi::kEventQpFatal || type == abi::kEventQpRequestError ||
+             type == abi::kEventQpAccessError) {
+    --reinterpret_cast<FakeQp*>(event->element.qp)->unacked_async;
+  }
+}
 
 abi::ibv_pd* ibv_alloc_pd(abi::ibv_context* context) {
   return new abi::ibv_pd{context};
@@ -380,6 +406,9 @@ abi::ibv_cq* ibv_create_cq(abi::ibv_context* context, int /*entries*/,
 
 int ibv_destroy_cq(abi::ibv_cq* cq) {
   std::lock_guard lock(g_mutex);
+  if (AsCq(cq)->unacked_async != 0 || AsCq(cq)->unacked_completion != 0) {
+    ++g_unacked_destroys;
+  }
   std::erase(g_cqs, AsCq(cq));
   delete AsCq(cq);
   return 0;
@@ -394,10 +423,14 @@ int ibv_get_cq_event(abi::ibv_comp_channel* channel, abi::ibv_cq** cq,
   std::lock_guard lock(g_mutex);
   *cq = reinterpret_cast<FakeChannel*>(channel)->fired;
   *cq_context = nullptr;
+  ++AsCq(*cq)->unacked_completion;
   return 0;
 }
 
-void ibv_ack_cq_events(abi::ibv_cq* /*cq*/, unsigned int /*events*/) {}
+void ibv_ack_cq_events(abi::ibv_cq* cq, unsigned int events) {
+  std::lock_guard lock(g_mutex);
+  AsCq(cq)->unacked_completion -= events;
+}
 
 abi::ibv_qp* ibv_create_qp(abi::ibv_pd* pd, abi::ibv_qp_init_attr* attributes) {
   std::lock_guard lock(g_mutex);
@@ -414,6 +447,9 @@ abi::ibv_qp* ibv_create_qp(abi::ibv_pd* pd, abi::ibv_qp_init_attr* attributes) {
 int ibv_destroy_qp(abi::ibv_qp* qp) {
   std::lock_guard lock(g_mutex);
   auto* fake = reinterpret_cast<FakeQp*>(qp);
+  if (fake->unacked_async != 0) {
+    ++g_unacked_destroys;
+  }
   std::erase(g_qps, fake);
   delete fake;
   return 0;
