@@ -137,6 +137,12 @@ void WindowSendLagsAndPeerRunsAhead() {
   Require(Take(sequence, Sent(0, CompletionKind::kSend)), "late send 0");
   Require(sequence.done(), "held message 1 was lost");
   Require(sequence.sends_done() == 1, "sends counted wrong");
+  // The held message was consumed: exchange 2 waits for its own.
+  Require(Take(sequence, Sent(1, CompletionKind::kSend)), "send 1");
+  Require(sequence.Begin(2, Window(kScope, 2, 64), &error), error);
+  Require(!sequence.done(), "exchange 2 reused the held message of 1");
+  Require(Take(sequence, Message(kScope, 2, 64)), "message 2");
+  Require(sequence.done(), "exchange 2 not done");
 }
 
 void WindowEarlyMessageIsChecked() {
@@ -204,6 +210,27 @@ void HostWritesRepostAndHoldEarly() {
   Require(sequence.done(), "the held write of exchange 1 was lost");
   Require(!Take(sequence, HostWrite(3), nullptr, &error),
           "a write two exchanges ahead was accepted");
+}
+
+void HostHeldWriteIsUsedOnce() {
+  ExchangeSequence sequence(Placement::kHostWrite);
+  std::string error;
+  Require(sequence.Begin(0, {}, &error), error);
+  Require(Take(sequence, HostWrite(1)), "early write");
+  Require(!Take(sequence, HostWrite(1), nullptr, &error),
+          "a second early write of exchange 1 was accepted");
+  ExchangeSequence fresh(Placement::kHostWrite);
+  Require(fresh.Begin(0, {}, &error), error);
+  Require(Take(fresh, HostWrite(1)), "early write");
+  Require(Take(fresh, HostWrite(0)), "write 0");
+  Require(Take(fresh, Sent(0, CompletionKind::kWrite)), "send 0");
+  Require(fresh.Begin(1, {}, &error) && fresh.done(), "held write 1 lost");
+  Require(Take(fresh, Sent(1, CompletionKind::kWrite)), "send 1");
+  // The held write was consumed: exchange 2 waits for its own.
+  Require(fresh.Begin(2, {}, &error), error);
+  Require(!fresh.done(), "exchange 2 reused the held write of 1");
+  Require(Take(fresh, HostWrite(2)), "write 2");
+  Require(fresh.done(), "exchange 2 not done");
 }
 
 void SendsDoNotRunAhead() {
@@ -299,6 +326,7 @@ int main() {
     WindowEarlyMessageIsChecked();
     WindowRejectsWrongIdentitySizeAndOrder();
     HostWritesRepostAndHoldEarly();
+    HostHeldWriteIsUsedOnce();
     SendsDoNotRunAhead();
     HostRejectsDuplicateAndWrongKind();
     WindowRejectsWrongKind();
