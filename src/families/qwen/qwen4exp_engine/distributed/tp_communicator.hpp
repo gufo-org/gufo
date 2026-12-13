@@ -101,7 +101,11 @@ public:
   /// Fails this rank's sequence with `reason` and tells the peer, whose
   /// current or next exchange then fails at once instead of waiting for its
   /// timeout. For a rank whose forward failed between collectives; a failure
-  /// inside the communicator does this itself. Any thread may call it.
+  /// inside the communicator does this itself. Any thread may call it. When
+  /// the abort cannot be posted (the link already failed), the first error
+  /// that later calls report says so; the caller should then tell the peer
+  /// over its control channel, or the peer learns only once its watch
+  /// connection closes or its exchange times out.
   virtual void Abort(const std::string& reason) noexcept = 0;
 };
 

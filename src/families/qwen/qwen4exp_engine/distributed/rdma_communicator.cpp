@@ -646,6 +646,11 @@ public:
       Poison(nullptr, "TP rank aborted: " + reason);
     } catch (...) {
       poisoned_.store(true, std::memory_order_release);
+      try {
+        (void)SendAbort(nullptr);
+      } catch (...) {
+        // Out of memory: the peer learns from its watch or its timeout.
+      }
     }
     // Wakes an exchange waiting on this rank's thread.
     if (cq_) {
@@ -690,8 +695,10 @@ private:
            hipStreamSynchronize(stream) == hipSuccess;
   }
 
-  /// Records the first failure, tells the peer once, and reports `message`.
-  /// Any thread; under no lock but its own.
+  /// Records the first failure, tells the peer once, and reports `message`;
+  /// when the abort could not be posted, every report says so, for the
+  /// caller to tell the peer over its control channel. Any thread; under no
+  /// lock but its own.
   void Poison(std::string* error, std::string message) {
     {
       std::lock_guard lock(error_mutex_);
@@ -700,26 +707,36 @@ private:
       }
     }
     poisoned_.store(true, std::memory_order_release);
-    SendAbort();
+    std::string abort_error;
+    if (!SendAbort(&abort_error)) {
+      abort_error = "the abort did not reach the TP peer (" + abort_error + ")";
+      std::lock_guard lock(error_mutex_);
+      abort_error_ = abort_error;
+      message += "; " + abort_error;
+    }
     SetError(error, std::move(message));
   }
 
   /// A zero-length send with the abort immediate: the peer's current or next
-  /// exchange fails with it instead of waiting. Best effort, once.
-  void SendAbort() noexcept {
+  /// exchange fails with it instead of waiting. Once; false with the reason
+  /// when it could not be posted, for example on a queue pair in error.
+  [[nodiscard]] bool SendAbort(std::string* error) {
     if (!initialized_ || abort_sent_.exchange(true)) {
-      return;
+      return true;
     }
     const rdma::Region* region = placement_ == Placement::kWindowSend
                                      ? send_windows_[0].region.get()
                                      : send_region_.get();
     if (region == nullptr) {
-      return;
+      SetError(error, "no registered send window");
+      return false;
     }
     std::lock_guard lock(send_mutex_);
-    if (qp_->PostSend(kAbortSend, *region, 0, 0, nullptr, kAbortImmediate)) {
-      abort_posted_.store(true, std::memory_order_release);
+    if (!qp_->PostSend(kAbortSend, *region, 0, 0, error, kAbortImmediate)) {
+      return false;
     }
+    abort_posted_.store(true, std::memory_order_release);
+    return true;
   }
 
   /// Polls until the abort send completes, for at most kAbortDrain. Only
@@ -761,9 +778,14 @@ private:
     }
     if (poisoned_.load(std::memory_order_acquire)) {
       std::lock_guard lock(error_mutex_);
-      SetError(error, first_error_.empty()
-                          ? "TP RDMA communicator failed"
-                          : "TP RDMA communicator failed: " + first_error_);
+      std::string message =
+          first_error_.empty() ? "TP RDMA communicator failed"
+                               : "TP RDMA communicator failed: " + first_error_;
+      if (!abort_error_.empty() &&
+          message.find(abort_error_) == std::string::npos) {
+        message += "; " + abort_error_;
+      }
+      SetError(error, std::move(message));
       return false;
     }
     return true;
@@ -1346,6 +1368,8 @@ private:
   std::atomic<bool> poisoned_{false};
   mutable std::mutex error_mutex_;
   std::string first_error_;
+  // Why the abort could not be posted, if it could not.
+  std::string abort_error_;
   std::atomic<bool> abort_sent_{false};
   // The abort send was posted, and its completion seen.
   std::atomic<bool> abort_posted_{false};
