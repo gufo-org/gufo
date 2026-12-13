@@ -88,6 +88,12 @@ struct ComponentCacheResources {
   // it can be refused (host or device-heap reserves), so serving logs it
   // beside the budget.
   std::function<std::size_t()> committed_backing_bytes;
+  // Optional: the part of the committed backing given back to the host under
+  // memory pressure and not committed again yet; it holds no payload.
+  std::function<std::size_t()> surrendered_backing_bytes;
+  // Optional: the payload capacity the backing can grow to, below the budget
+  // by the share kept for index and metadata.
+  std::function<std::size_t()> backing_capacity_bytes;
   // Optional: the reserve that stops the backing from growing now
   // ("host_reserve", "own_share", "device_heap_reserve"), or null. A capture
   // refused below the budget names it.
