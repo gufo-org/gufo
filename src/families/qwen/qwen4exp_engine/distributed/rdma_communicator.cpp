@@ -24,7 +24,7 @@ namespace rdma = platform::rdma;
 using Clock = std::chrono::steady_clock;
 
 constexpr std::uint32_t kMagic = 0x47555443U;  // "GUTC"
-constexpr std::uint32_t kVersion = 1;
+constexpr std::uint32_t kVersion = 2;
 constexpr std::uint32_t kReady = 0x47555244U;        // "GURD"
 constexpr std::uint32_t kHeaderMagic = 0x47554348U;  // "GUCH"
 // Exchanges use the windows in turn. Three, because the add reading an
@@ -62,17 +62,27 @@ constexpr auto kGpuWaitMargin = std::chrono::minutes(1);
 // the queue pair flushes a send still queued.
 constexpr auto kAbortDrain = std::chrono::milliseconds(100);
 
+// The bootstrap runs three rounds: placement, link and ready. A rank that
+// fails between rounds still sends the next round, marked failed, so the
+// peer stops there instead of waiting for a message that never comes.
+constexpr int kSetupRounds = 3;
+constexpr std::uint32_t kSetupOk = 0;
+constexpr std::uint32_t kSetupFailed = 1;
+
 struct PlacementMessage {
   std::uint32_t magic{kMagic};
   std::uint32_t version{kVersion};
+  std::uint32_t status{kSetupOk};
   std::uint32_t rank{0};
   std::uint32_t device_windows{0};
+  std::uint32_t reserved{0};
   std::uint64_t window_bytes{0};
 };
 
 struct LinkMessage {
   std::uint32_t magic{kMagic};
   std::uint32_t version{kVersion};
+  std::uint32_t status{kSetupOk};
   std::uint32_t rank{0};
   std::uint32_t qp_number{0};
   std::uint32_t packet_sequence{0};
@@ -80,11 +90,14 @@ struct LinkMessage {
   std::uint8_t gid[16]{};
   std::uint32_t link_layer{0};
   std::uint32_t receive_key{0};
+  std::uint32_t reserved{0};
   std::uint64_t receive_address{0};
 };
 
 struct ReadyMessage {
   std::uint32_t magic{kMagic};
+  std::uint32_t version{kVersion};
+  std::uint32_t status{kSetupOk};
   std::uint32_t ready{kReady};
 };
 
@@ -137,6 +150,62 @@ bool ExchangeMessage(TpBootstrap& bootstrap, const Message& local,
   }
   std::memcpy(remote, received.data(), sizeof(Message));
   return true;
+}
+
+/// Where the bootstrap is: the next round, and whether the peer waits in it.
+struct SetupRounds {
+  int next{0};
+  bool peer_waits{true};
+};
+
+/// Runs the next bootstrap round. The peer waits in the round after it only
+/// when it answered this one in this protocol and without failing.
+template<typename Message>
+bool SetupRound(TpBootstrap& bootstrap, SetupRounds* rounds,
+                const Message& local, Message* remote, std::string* error) {
+  rounds->peer_waits = false;
+  if (!ExchangeMessage(bootstrap, local, remote, error)) {
+    return false;
+  }
+  if (remote->magic != kMagic || remote->version != kVersion) {
+    SetError(error, "TP RDMA peer speaks another bootstrap protocol version");
+    return false;
+  }
+  if (remote->status != kSetupOk) {
+    SetError(error, "the TP peer failed its setup");
+    return false;
+  }
+  ++rounds->next;
+  rounds->peer_waits = rounds->next < kSetupRounds;
+  return true;
+}
+
+/// After a local failure, sends the round the peer waits in, marked failed.
+void FailSetup(TpBootstrap& bootstrap, const SetupRounds& rounds) {
+  if (!rounds.peer_waits) {
+    return;
+  }
+  std::string ignored;
+  switch (rounds.next) {
+    case 0: {
+      PlacementMessage remote;
+      (void)ExchangeMessage(bootstrap, PlacementMessage{.status = kSetupFailed},
+                            &remote, &ignored);
+      break;
+    }
+    case 1: {
+      LinkMessage remote;
+      (void)ExchangeMessage(bootstrap, LinkMessage{.status = kSetupFailed},
+                            &remote, &ignored);
+      break;
+    }
+    default: {
+      ReadyMessage remote;
+      (void)ExchangeMessage(bootstrap, ReadyMessage{.status = kSetupFailed},
+                            &remote, &ignored);
+      break;
+    }
+  }
 }
 
 /// Chooses the GID: the configured one, else 0 on InfiniBand and the port's
@@ -210,151 +279,22 @@ public:
   RdmaCommunicator(const RdmaCommunicator&) = delete;
   RdmaCommunicator& operator=(const RdmaCommunicator&) = delete;
 
+  /// Sets the link up with the peer; on a failure the peer stops at the same
+  /// bootstrap round.
   [[nodiscard]] bool Initialize(TpBootstrap& bootstrap, std::string* error) {
-    if (config_.rank > 1 || config_.rdma_port == 0 ||
-        config_.window_bytes < (64U << 10) ||
-        config_.window_bytes % 4096 != 0 ||
-        config_.window_bytes > std::numeric_limits<std::uint32_t>::max()) {
-      SetError(error,
-               "TP RDMA communicator needs rank 0 or 1, an RDMA port and "
-               "page-multiple windows of 64 KiB to 4 GiB");
-      return false;
+    SetupRounds rounds;
+    if (Setup(bootstrap, &rounds, error)) {
+      initialized_ = true;
+      return true;
     }
-    if (hipSetDevice(config_.hip_device) != hipSuccess) {
-      SetError(error, "hipSetDevice for the TP RDMA communicator failed");
-      return false;
-    }
-    std::uint32_t gid_index = 0;
-    if (!SelectGid(config_, &link_layer_, &gid_index, error)) {
-      return false;
-    }
-    device_ = rdma::Device::Open(config_.rdma_device, config_.rdma_port,
-                                 static_cast<int>(gid_index), error);
-    if (!device_) {
-      return false;
-    }
-    cq_ = rdma::CompletionQueue::Create(*device_, 64, error);
-    qp_ = cq_ ? rdma::QueuePair::Create(*device_, *cq_, *cq_, 16, 16, error)
-              : nullptr;
-    if (!qp_) {
-      return false;
-    }
-    if (!AllocateFlags(error)) {
-      return false;
-    }
-
-    // Device windows when the RDMA device can register DMA-BUF memory, on
-    // both ranks; otherwise mapped host windows. A device without DMA-BUF
-    // support refuses the registration, so this needs no option.
-    const bool local_device =
-        config_.device_windows &&
-        AllocateDeviceWindows(&send_windows_, &device_unavailable_) &&
-        AllocateDeviceWindows(&receive_windows_, &device_unavailable_);
-    if (!config_.device_windows) {
-      device_unavailable_ = "device windows are off";
-    }
-    PlacementMessage placement{
-        .rank = config_.rank,
-        .device_windows = local_device ? 1U : 0U,
-        .window_bytes = config_.window_bytes,
-    };
-    PlacementMessage peer_placement;
-    if (!ExchangeMessage(bootstrap, placement, &peer_placement, error)) {
-      return false;
-    }
-    if (peer_placement.magic != kMagic || peer_placement.version != kVersion ||
-        peer_placement.rank != 1U - config_.rank ||
-        peer_placement.device_windows > 1 ||
-        peer_placement.window_bytes != config_.window_bytes) {
-      SetError(error,
-               "TP RDMA peer disagrees on rank, protocol version or window "
-               "size");
-      return false;
-    }
-    placement_ = local_device && peer_placement.device_windows != 0
-                     ? Placement::kWindowSend
-                     : Placement::kHostWrite;
-    if (local_device && placement_ == Placement::kHostWrite) {
-      device_unavailable_ = "the peer has no device windows";
-    }
-    if (placement_ == Placement::kWindowSend) {
-      data_offset_ = 0;
-    } else {
-      ReleaseDeviceWindows(&send_windows_);
-      ReleaseDeviceWindows(&receive_windows_);
-      if (!AllocateHostWindows(error)) {
-        return false;
-      }
-    }
-    sequence_.emplace(placement_);
-
-    LinkMessage local{
-        .rank = config_.rank,
-        .qp_number = qp_->number(),
-        .packet_sequence = qp_->packet_sequence(),
-        .mtu = device_->mtu(),
-        .link_layer = static_cast<std::uint32_t>(link_layer_),
-    };
-    std::memcpy(local.gid, device_->gid().data(), sizeof(local.gid));
-    if (placement_ == Placement::kHostWrite) {
-      // The peer writes each partial into this rank's receive windows.
-      local.receive_address = receive_region_->address();
-      local.receive_key = receive_region_->remote_key();
-    }
-    LinkMessage remote;
-    if (!ExchangeMessage(bootstrap, local, &remote, error)) {
-      return false;
-    }
-    if (remote.magic != kMagic || remote.version != kVersion ||
-        remote.rank != 1U - config_.rank || remote.qp_number == 0 ||
-        remote.link_layer != local.link_layer || remote.mtu < 1 ||
-        remote.mtu > 5 ||
-        (placement_ == Placement::kWindowSend) !=
-            (remote.receive_address == 0 && remote.receive_key == 0)) {
-      SetError(error, "TP RDMA bootstrap metadata is invalid");
-      return false;
-    }
-    rdma::Peer peer;
-    std::memcpy(peer.gid.data(), remote.gid, peer.gid.size());
-    peer.qp_number = remote.qp_number;
-    peer.packet_sequence = remote.packet_sequence;
-    peer.mtu = remote.mtu;
-    if (!qp_->Connect(peer, error)) {
-      return false;
-    }
-    remote_address_ = remote.receive_address;
-    remote_key_ = remote.receive_key;
-    // Every exchange consumes a posted receive: a generic one for a write
-    // with immediate data, or its window's. Post them before the peer can be
-    // told this rank is ready; every window is free before the first one.
-    if (placement_ == Placement::kWindowSend) {
-      while (next_window_receive_ < kWindows) {
-        if (!PostWindowReceive(next_window_receive_, error)) {
-          return false;
-        }
-        ++next_window_receive_;
-      }
-    } else {
-      for (std::uint32_t at = 0; at < kGenericReceives; ++at) {
-        if (!qp_->PostReceive(kGenericReceive, error)) {
-          return false;
-        }
-      }
-    }
-    ReadyMessage ready;
-    ReadyMessage peer_ready;
-    if (!ExchangeMessage(bootstrap, ready, &peer_ready, error) ||
-        peer_ready.magic != kMagic || peer_ready.ready != kReady) {
-      SetError(error, "TP RDMA readiness exchange failed");
-      return false;
-    }
-    initialized_ = true;
-    return true;
+    FailSetup(bootstrap, rounds);
+    return false;
   }
 
   [[nodiscard]] std::uint32_t rank() const noexcept override {
     return config_.rank;
   }
+
   [[nodiscard]] int device_index() const noexcept override {
     return config_.hip_device;
   }
@@ -660,6 +600,148 @@ public:
   }
 
 private:
+  /// The bootstrap and the link; `rounds` says where a failure left the
+  /// peer.
+  [[nodiscard]] bool Setup(TpBootstrap& bootstrap, SetupRounds* rounds,
+                           std::string* error) {
+    if (config_.rank > 1 || config_.rdma_port == 0 ||
+        config_.window_bytes < (64U << 10) ||
+        config_.window_bytes % 4096 != 0 ||
+        config_.window_bytes > std::numeric_limits<std::uint32_t>::max()) {
+      SetError(error,
+               "TP RDMA communicator needs rank 0 or 1, an RDMA port and "
+               "page-multiple windows of 64 KiB to 4 GiB");
+      return false;
+    }
+    if (hipSetDevice(config_.hip_device) != hipSuccess) {
+      SetError(error, "hipSetDevice for the TP RDMA communicator failed");
+      return false;
+    }
+    std::uint32_t gid_index = 0;
+    if (!SelectGid(config_, &link_layer_, &gid_index, error)) {
+      return false;
+    }
+    device_ = rdma::Device::Open(config_.rdma_device, config_.rdma_port,
+                                 static_cast<int>(gid_index), error);
+    if (!device_) {
+      return false;
+    }
+    cq_ = rdma::CompletionQueue::Create(*device_, 64, error);
+    qp_ = cq_ ? rdma::QueuePair::Create(*device_, *cq_, *cq_, 16, 16, error)
+              : nullptr;
+    if (!qp_) {
+      return false;
+    }
+    if (!AllocateFlags(error)) {
+      return false;
+    }
+
+    // Device windows when the RDMA device can register DMA-BUF memory, on
+    // both ranks; otherwise mapped host windows. A device without DMA-BUF
+    // support refuses the registration, so this needs no option.
+    const bool local_device =
+        config_.device_windows &&
+        AllocateDeviceWindows(&send_windows_, &device_unavailable_) &&
+        AllocateDeviceWindows(&receive_windows_, &device_unavailable_);
+    if (!config_.device_windows) {
+      device_unavailable_ = "device windows are off";
+    }
+    PlacementMessage placement{
+        .rank = config_.rank,
+        .device_windows = local_device ? 1U : 0U,
+        .window_bytes = config_.window_bytes,
+    };
+    PlacementMessage peer_placement;
+    if (!SetupRound(bootstrap, rounds, placement, &peer_placement, error)) {
+      return false;
+    }
+    if (peer_placement.rank != 1U - config_.rank ||
+        peer_placement.device_windows > 1 ||
+        peer_placement.window_bytes != config_.window_bytes) {
+      SetError(error, "TP RDMA peer disagrees on rank or window size");
+      return false;
+    }
+    placement_ = local_device && peer_placement.device_windows != 0
+                     ? Placement::kWindowSend
+                     : Placement::kHostWrite;
+    if (local_device && placement_ == Placement::kHostWrite) {
+      device_unavailable_ = "the peer has no device windows";
+    }
+    if (placement_ == Placement::kWindowSend) {
+      data_offset_ = 0;
+    } else {
+      ReleaseDeviceWindows(&send_windows_);
+      ReleaseDeviceWindows(&receive_windows_);
+      if (!AllocateHostWindows(error)) {
+        return false;
+      }
+    }
+    sequence_.emplace(placement_);
+
+    LinkMessage local{
+        .rank = config_.rank,
+        .qp_number = qp_->number(),
+        .packet_sequence = qp_->packet_sequence(),
+        .mtu = device_->mtu(),
+        .link_layer = static_cast<std::uint32_t>(link_layer_),
+    };
+    std::memcpy(local.gid, device_->gid().data(), sizeof(local.gid));
+    if (placement_ == Placement::kHostWrite) {
+      // The peer writes each partial into this rank's receive windows.
+      local.receive_address = receive_region_->address();
+      local.receive_key = receive_region_->remote_key();
+    }
+    LinkMessage remote;
+    if (!SetupRound(bootstrap, rounds, local, &remote, error)) {
+      return false;
+    }
+    if (remote.rank != 1U - config_.rank || remote.qp_number == 0 ||
+        remote.link_layer != local.link_layer || remote.mtu < 1 ||
+        remote.mtu > 5 ||
+        (placement_ == Placement::kWindowSend) !=
+            (remote.receive_address == 0 && remote.receive_key == 0)) {
+      SetError(error, "TP RDMA bootstrap metadata is invalid");
+      return false;
+    }
+    rdma::Peer peer;
+    std::memcpy(peer.gid.data(), remote.gid, peer.gid.size());
+    peer.qp_number = remote.qp_number;
+    peer.packet_sequence = remote.packet_sequence;
+    peer.mtu = remote.mtu;
+    if (!qp_->Connect(peer, error)) {
+      return false;
+    }
+    remote_address_ = remote.receive_address;
+    remote_key_ = remote.receive_key;
+    // Every exchange consumes a posted receive: a generic one for a write
+    // with immediate data, or its window's. Post them before the peer can be
+    // told this rank is ready; every window is free before the first one.
+    if (placement_ == Placement::kWindowSend) {
+      while (next_window_receive_ < kWindows) {
+        if (!PostWindowReceive(next_window_receive_, error)) {
+          return false;
+        }
+        ++next_window_receive_;
+      }
+    } else {
+      for (std::uint32_t at = 0; at < kGenericReceives; ++at) {
+        if (!qp_->PostReceive(kGenericReceive, error)) {
+          return false;
+        }
+      }
+    }
+    ReadyMessage ready;
+    ReadyMessage peer_ready;
+    if (!SetupRound(bootstrap, rounds, ready, &peer_ready, error)) {
+      return false;
+    }
+    if (peer_ready.ready != kReady) {
+      SetError(error, "TP RDMA readiness exchange failed");
+      return false;
+    }
+    return true;
+  }
+
   struct Job {
     hipEvent_t ready{nullptr};
     const float* data{nullptr};

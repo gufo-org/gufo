@@ -22,7 +22,10 @@ namespace gufo::models::qwen4exp::distributed {
 class TpBootstrap {
 public:
   virtual ~TpBootstrap() = default;
-  /// Sends `local` and returns the peer's message of the same round.
+  /// Sends `local` and returns the peer's message of the same round. It must
+  /// fail within a bounded time when the peer sends nothing: a peer that
+  /// dies or hangs mid-setup leaves this rank waiting in it. A peer that
+  /// fails its own setup still answers the round, marked failed.
   [[nodiscard]] virtual bool Exchange(std::span<const std::uint8_t> local,
                                       std::vector<std::uint8_t>* remote,
                                       std::string* error) = 0;
