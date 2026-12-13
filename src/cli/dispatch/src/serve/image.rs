@@ -190,11 +190,7 @@ pub(crate) fn parse(
             }
         },
     )?;
-    Ok(parsed.map(|(mut server, tokens, parsed)| {
-        // Edits accept up to 20 MiB of reference images; the 8 MiB default
-        // rejected an 8-reference edit with 413. A given --max-request-bytes
-        // keeps its value.
-        server.max_request_bytes.get_or_insert(32 << 20);
+    Ok(parsed.map(|(server, tokens, parsed)| {
         let config = Config {
             model: parsed.bytes(options.model).unwrap_or_default(),
             served_model_names: names.0,

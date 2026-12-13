@@ -592,6 +592,26 @@ void TestExpectContinue() {
                413);
 }
 
+// The images of a request share 3/4 of the body limit, at least 20 MiB
+// (#1971): two 11 MiB images fit a 32 MiB body in every chat API.
+void TestImageBudgetFollowsBodyLimit() {
+  RunningServer server({.max_request_body_bytes = std::size_t{32} << 20});
+  const auto url = "data:image/png;base64," +
+                   std::string((std::size_t{11} << 20) / 3 * 4, 'A');
+  const auto chat_image =
+      R"({"type":"image_url","image_url":{"url":")" + url + R"("}})";
+  response_body(server.Post("/v1/chat/completions",
+                            R"({"messages":[{"role":"user","content":[)" +
+                                chat_image + "," + chat_image + "]}]}"));
+  assert(server.backend->LastCall().chat.messages.back().images.size() == 2);
+  const auto input_image =
+      R"({"type":"input_image","image_url":")" + url + R"("})";
+  response_body(server.Post(
+      "/v1/responses", R"({"input":[{"role":"user","content":[)" + input_image +
+                           "," + input_image + "]}]}"));
+  assert(server.backend->LastCall().chat.messages.back().images.size() == 2);
+}
+
 void TestFallbackBackendMetrics() {
   namespace metrics = gufo::server::testing;
   RunningServer server;
@@ -4804,6 +4824,7 @@ int main() {
   TestCorsPreflight();
   TestFramingAndMetrics();
   TestExpectContinue();
+  TestImageBudgetFollowsBodyLimit();
   TestFallbackBackendMetrics();
   TestLlamaProps();
   TestApplyTemplate();
