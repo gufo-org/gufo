@@ -31,7 +31,6 @@
 
 namespace {
 
-typedef _Float16 half16 __attribute__((ext_vector_type(16)));
 typedef float float8 __attribute__((ext_vector_type(8)));
 
 constexpr int kSlots = 64;              // slots per tile
@@ -42,6 +41,15 @@ constexpr int kActPitch = kStageK + 8;  // halves; rows land on distinct banks
 
 typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
 typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
+typedef uint32_t u32x8 __attribute__((ext_vector_type(8)));
+
+/* One FP16 matrix-core product on operands held as words. Through the
+ * builtin's half16 type, every word of a freshly built operand passed
+ * through a v_bfi_b32 copy (two per product) without real-true16. */
+__device__ __forceinline__ float8 wmma_f16(u32x8 b, u32x8 a, float8 c) {
+  asm("v_wmma_f32_16x16x16_f16 %0, %1, %2, %0" : "+v"(c) : "v"(b), "v"(a));
+  return c;
+}
 
 /* The words of one block from the aligned word at or below it: kWords words,
  * enough for a 2-byte aligned block, the last of which never crosses a page
@@ -632,22 +640,25 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
            * 2 e2 + h) and takes the other from the opposite half, so
            * half 1 holds the K16 step with its two groups swapped; its
            * activation fragment is read swapped to match. */
-          half16 b[2];
+          u32x8 b[2];
 #pragma unroll
           for (int p = 0; p < 2; ++p) {
-            uint32_t words[8];
+            uint32_t words[4];
             F::decode(sub[p], 2 * e2 + h, tables, words);
-#pragma unroll
-            for (int i = 0; i < 4; ++i)
-              words[4 + i] = other_half(words[i]);
-            b[p] = __builtin_bit_cast(half16, words);
+            b[p] = u32x8{words[0],
+                         words[1],
+                         words[2],
+                         words[3],
+                         other_half(words[0]),
+                         other_half(words[1]),
+                         other_half(words[2]),
+                         other_half(words[3])};
           }
           const int kk = jj * 32 + e2 * 16;
 #pragma unroll
           for (int t = 0; t < 4; ++t) {
             if (t < live) {
               const _Float16* ar = cur + (t * 16 + lane % 16) * kActPitch + kk;
-              typedef _Float16 half8 __attribute__((ext_vector_type(8)));
               const u32x4 a0 = *reinterpret_cast<const u32x4*>(ar + 8 * h);
               u32x4 a1;
               if constexpr (F::kShareActivations)
@@ -655,13 +666,11 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
                            other_half(a0.w)};
               else
                 a1 = *reinterpret_cast<const u32x4*>(ar + 8 - 8 * h);
-              const half16 a = __builtin_bit_cast(
-                  half16,
-                  __builtin_shufflevector(a0, a1, 0, 1, 2, 3, 4, 5, 6, 7));
+              const u32x8 a =
+                  __builtin_shufflevector(a0, a1, 0, 1, 2, 3, 4, 5, 6, 7);
 #pragma unroll
               for (int p = 0; p < 2; ++p)
-                acc[p][t] = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(
-                    b[p], a, acc[p][t]);
+                acc[p][t] = wmma_f16(b[p], a, acc[p][t]);
             }
           }
         }

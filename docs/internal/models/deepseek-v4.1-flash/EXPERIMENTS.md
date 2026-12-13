@@ -27,6 +27,9 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Engram | `Q5_K` table | Matches the oracle like `MXFP8` ([quality](QUALITY.md#teacher-forced-scores)); decode never waits on either table |
 | Decode | E142's read-ahead extended to multi-row `Q8_0` GEMV (DSpark verification, joint decode); DSpark drafter stages use E141's fused HC expand and collapse-norm | Bit-identical. Against the branch before them (two sessions, ABBA): code decode +1.9%, 26K-token decode +1.0%, chat flat. Against the extension (prefill, decode, repetition, 53-request agent replay): identical replies and replay draft counts, timings equal within noise; gain inconclusive |
 | Prefill | A batch served by the Engram read-ahead skips hashing its tokens; the read-ahead hashes from the history's last two entries instead of a copy of it, serves a batch shorter than it covered, and pool workers claim four rows at a time | Bit-identical; host-side only, no measurable change on 1.5K-26K prompts |
+| Prefill | Routed FP16 matrix-core products take their operands as words (inline `v_wmma_f32_16x16x16_f16`): through the builtin's `half16`, each fragment word was copied by a `v_bfi_b32` (256 per kernel body without real-true16) | Same outputs (every format's errors unchanged); 2048 tokens: IQ1_S 19.72 → 18.61 ms gate+up, IQ2_XXS 20.34 → 19.70, IQ2_S 21.73 → 21.19, downs 1-5% faster |
+| DSpark | Q2_S64 draft head: accumulator columns unrolled (a runtime column loop kept 20 accumulators in scratch) and columns past n repeat the last token instead of a per-column guard | Bit-identical at every width 2-20 (new test); 129280 x 5120: n=4 1.07 → 0.89 ms, n=8 1.45 → 1.16, n=16 2.12 → 1.65, n=20 4.22 → 1.87 |
+| Streaming | Expert reads are 1 MiB tasks cut at 4 KiB file offsets over 16 workers, not 32 MiB tasks over 8: a missed expert's piece was one worker's single-stream read (3 MB through dm-crypt: 4.2 ms whole, 2.0 ms as three parallel reads). Pinned bounce buffers 256 → 16 MiB | Same bytes (store tests pass). UD-IQ2_XXS, 32 GiB cache, two alternated pairs: tg128 7.40/7.29 → 8.71/8.78 tok/s, pp2048 225/226 → 233/242, host wait 97/99 → 82/81 ms per token; 96 GiB cache: seed read 33.5 → 28.0 s, tg256 16.71 → 17.44 |
 
 ## Speculation
 
@@ -63,4 +66,9 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
   5-6% slower, as the routed experts already saturate DRAM (E140).
 - A router-free sweep of the next layer's uncached experts: it read 3.6× the
   demand volume.
+- Streamed-cache eviction that keeps a miss in its own size class (32 or 128
+  candidates, with or without a larger-class fallback when none can go):
+  decode +28% on a 64 GiB cache, but prefill 35-47% slower after the first
+  long prompt, as the classes never trade slots and route hits stay at 76%.
+  128 candidates under the current rule: prefill 1-3% slower on a 32 GiB cache.
 - Direction and LoRA adapters (E97, E98) are not part of the core engine.

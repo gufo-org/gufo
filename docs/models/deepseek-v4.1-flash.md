@@ -28,6 +28,23 @@ weights resident and reads routed experts from the SSD into a cache that fills
 the free memory. Put the files on a fast NVMe drive. `--expert-cache-bytes N`
 caps the cache to leave memory for other work.
 
+Downloads write each file over several connections at once, which can leave
+it scattered on the drive. Rewriting each file once with a sequential copy
+makes expert reads faster: as of December 2026, 1 MiB random reads of a
+downloaded shard went from 3.40 to 3.67 GiB/s on Strix Halo. Do it while
+nothing else writes to the drive. Copy each file, then move the copy over the
+original:
+
+```sh
+DIR=~/.local/share/gufo/models/deepseek41
+find "$DIR" -name '*.gguf' | while read -r f; do
+  t=$(readlink -f "$f")
+  dd if="$t" of="$t.tmp" bs=16M iflag=direct oflag=direct conv=fsync &&
+    mv "$t.tmp" "$t"
+done
+gufo model verify deepseek41
+```
+
 ### Engram tables
 
 The last shard is an Engram table, an n-gram memory the model reads a few rows
