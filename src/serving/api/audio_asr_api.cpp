@@ -6,7 +6,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include <cstdint>
 #include <memory>
 #include <optional>
 #include <ranges>
@@ -198,7 +197,6 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   // straight to that rate; 16 kHz goes in pcm16k, any other rate in a mono
   // float32 WAV.
   const auto decode_begin = std::chrono::steady_clock::now();
-  const std::uint32_t input_rate = service.input_sample_rate();
   std::vector<float> pcm;
   std::vector<std::byte> wav;
   {
@@ -215,15 +213,13 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
       return Error(400, "Bad Request", std::move(audio_error),
                    "invalid_audio_input");
     }
-    pcm = ResampleMono(audio, input_rate);
-    if (input_rate != 16000) {
-      try {
-        wav = EncodeMonoFloatWav(pcm, input_rate);
-      } catch (const std::invalid_argument& failure) {
-        // Out-of-range float samples can resample past the float range.
-        return Error(400, "Bad Request", failure.what(), "invalid_audio_input");
-      }
-      pcm = {};
+    try {
+      auto input = ResampleForTranscription(audio, service.input_sample_rate());
+      pcm = std::move(input.pcm16k);
+      wav = std::move(input.wav);
+    } catch (const std::invalid_argument& failure) {
+      // Out-of-range float samples can resample past the float range.
+      return Error(400, "Bad Request", failure.what(), "invalid_audio_input");
     }
   }
   const double decode_ms = std::chrono::duration<double, std::milli>(

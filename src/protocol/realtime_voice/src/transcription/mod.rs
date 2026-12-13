@@ -43,7 +43,8 @@ pub(crate) trait Host {
     /// One info line, without the request id.
     fn log_info(&self, line: &str);
     /// Transcribes PCM16 at 24 kHz; cumulative text goes to `on_text`.
-    /// Also returns the chunks and the 16 kHz samples transcribed.
+    /// Also returns the chunks and the samples transcribed at the model's
+    /// input rate (16 kHz unless its provider declares another).
     fn transcribe(
         &self,
         pcm16: &[u8],

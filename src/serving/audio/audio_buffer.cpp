@@ -362,4 +362,16 @@ std::vector<float> ResampleMono16k(const AudioBuffer& audio) {
   return ResampleMono(audio, 16000);
 }
 
+TranscriptionAudio ResampleForTranscription(const AudioBuffer& audio,
+                                            std::uint32_t input_sample_rate) {
+  TranscriptionAudio result;
+  result.pcm16k = ResampleMono(audio, input_sample_rate);
+  result.samples = result.pcm16k.size();
+  if (input_sample_rate != 16000) {
+    result.wav = EncodeMonoFloatWav(result.pcm16k, input_sample_rate);
+    result.pcm16k = {};
+  }
+  return result;
+}
+
 }  // namespace gufo::server

@@ -227,7 +227,7 @@ typedef struct GufoRealtimeTranscriptionHost {
   bool (*serves_model)(void* context, const uint8_t* name, size_t len);
   /* One info line, without the request id. */
   void (*log_info)(void* context, const uint8_t* line, size_t len);
-  /* Sets the chunks and the 16 kHz samples transcribed. */
+  /* Sets the chunks and the samples transcribed at the model's input rate. */
   GufoRealtimeCall (*transcribe)(void* context, const uint8_t* pcm16,
                                  size_t len, GufoRealtimeVoiceBytes language,
                                  GufoRealtimeVoiceBytes prompt, size_t* chunks,
