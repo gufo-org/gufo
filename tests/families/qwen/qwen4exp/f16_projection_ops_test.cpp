@@ -8,7 +8,8 @@
 // SSM projection with its convolution and the fused attention projection,
 // at Qwen4-35B-A3B's shapes; then the decode F16 GEMV against
 // FP64 and across batch widths, the shared-expert pair launch, and the F16
-// SwiGLU of the Q8_0 routed experts.
+// SwiGLU of the Q8_0 routed experts; then the 12.25-bit decode copies
+// against SmallGemm over the rows they encode.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -273,6 +274,115 @@ void SmallCase(std::uint32_t m, std::uint32_t k) {
   if (worst > 1e-5) {
     std::fprintf(stderr, "FAIL %s: relative error %g\n", what.c_str(), worst);
     ++failures;
+  }
+}
+
+/// BF16 rows with ordinary exponent spans and, every `escape_every` blocks,
+/// a block spanning more than 16 exponents (an escaped C12 block).
+std::vector<std::uint16_t> Bf16Rows(std::size_t rows, std::size_t k,
+                                    std::uint32_t seed,
+                                    std::size_t escape_every) {
+  std::mt19937 rng(seed);
+  std::normal_distribution<float> dist(0.0F, 0.02F);
+  std::vector<std::uint16_t> w(rows * k);
+  for (std::size_t i = 0; i < w.size(); ++i) {
+    float v = dist(rng);
+    if ((i / 32) % escape_every == 0 && i % 32 == 5)
+      v = 3.0e-9F;  // far below the block's largest magnitude
+    w[i] = static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(v) >> 16);
+  }
+  return w;
+}
+
+/// The decode projections over 12.25-bit copies (SmallGemmC12, its pair and
+/// the shared expert's 512-wide down rows with SwiGLU in the load) against
+/// SmallGemm over the F16 rows HalfProjection uploads (or the BF16 rows
+/// themselves), byte for byte at every width, escaped blocks included.
+void C12Case(std::uint32_t m, std::uint32_t k, bool bf16) {
+  const auto bf = Bf16Rows(m, k, 41U + m + k, 151);
+  std::vector<std::uint16_t> half(bf.size());
+  for (std::size_t i = 0; i < bf.size(); ++i) {
+    const auto h = static_cast<_Float16>(
+        std::bit_cast<float>(static_cast<std::uint32_t>(bf[i]) << 16));
+    half[i] = std::bit_cast<std::uint16_t>(h);
+  }
+  const std::vector<std::uint16_t>& values = bf16 ? bf : half;
+  std::vector<std::uint8_t> rows(std::size_t{m} * k / 32 * q::kC12BlockBytes);
+  std::vector<std::uint16_t> side;
+  const std::size_t blocks = std::size_t{m} * k / 32;
+  if (!q::EncodeC12(bf.data(), values.data(), m, k, rows.data(), &side,
+                    blocks / 100 + 16))
+    throw std::runtime_error("EncodeC12 ran out of escape blocks");
+  if (side.empty())
+    throw std::runtime_error("C12 case has no escaped blocks");
+  Device dw(values.size() * 2);
+  dw.Upload(values);
+  Device dc(rows.size());
+  dc.Upload(rows);
+  Device ds(side.size() * 2);
+  ds.Upload(side);
+  const q::C12Weights c12{dc.get(), ds.get(), bf16};
+  const q::WeightType type = bf16 ? q::WeightType::kBF16 : q::WeightType::kF16;
+  std::mt19937 rng(43U + m);
+  std::uniform_real_distribution<float> dist(-1.5F, 1.5F);
+  std::vector<float> x(std::size_t{8} * k), up(std::size_t{8} * k);
+  for (float& v : x)
+    v = dist(rng);
+  for (float& v : up)
+    v = dist(rng);
+  Device dx(x.size() * sizeof(float));
+  dx.Upload(x);
+  Device dup(up.size() * sizeof(float));
+  dup.Upload(up);
+  const std::string what = std::string(bf16 ? "bf16" : "f16") + " c12 " +
+                           std::to_string(m) + "x" + std::to_string(k);
+  for (std::uint32_t n = 1; n <= 8; ++n) {
+    Device ref(std::size_t{n} * m * sizeof(float));
+    Device got(std::size_t{n} * m * sizeof(float));
+    if (k == q::kC12NarrowK && !bf16) {
+      // SwiGLU in the load against Swiglu's stored rows.
+      Device gate(std::size_t{n} * k * sizeof(float));
+      CheckHip(hipMemcpy(gate.get(), dx.get(), gate.bytes(),
+                         hipMemcpyDeviceToDevice),
+               "copy gate");
+      if (!q::SmallGemmC12Swiglu(c12, dx.as<float>(), dup.as<float>(),
+                                 got.as<float>(), n, m, nullptr))
+        throw std::runtime_error("SmallGemmC12Swiglu rejected " + what);
+      q::Swiglu(gate.as<float>(), dup.as<float>(), std::size_t{n} * k, nullptr);
+      q::SmallGemm(dw.get(), type, gate.as<float>(), ref.as<float>(), n, m, k,
+                   nullptr);
+    } else {
+      if (!q::SmallGemmC12(c12, dx.as<float>(), got.as<float>(), n, m, k,
+                           nullptr))
+        throw std::runtime_error("SmallGemmC12 rejected " + what);
+      q::SmallGemm(dw.get(), type, dx.as<float>(), ref.as<float>(), n, m, k,
+                   nullptr);
+    }
+    CheckHip(hipDeviceSynchronize(), "c12 gemm");
+    if (got.Download() != ref.Download()) {
+      std::fprintf(stderr, "FAIL %s n=%u: C12 and SmallGemm differ\n",
+                   what.c_str(), n);
+      ++failures;
+    }
+  }
+  if (bf16 || k == q::kC12NarrowK)
+    return;
+  // The pair launch (gate and up rows of one width) against two launches.
+  Device pa(std::size_t{8} * m * sizeof(float));
+  Device pb(std::size_t{8} * m * sizeof(float));
+  Device sa(std::size_t{8} * m * sizeof(float));
+  for (std::uint32_t n = 1; n <= 8; ++n) {
+    if (!q::SmallGemmC12Pair(c12, c12, dx.as<float>(), pa.as<float>(),
+                             pb.as<float>(), n, m, m, k, nullptr))
+      throw std::runtime_error("SmallGemmC12Pair rejected " + what);
+    q::SmallGemm(dw.get(), type, dx.as<float>(), sa.as<float>(), n, m, k,
+                 nullptr);
+    CheckHip(hipDeviceSynchronize(), "c12 pair");
+    if (pa.Download() != sa.Download() || pb.Download() != sa.Download()) {
+      std::fprintf(stderr, "FAIL %s n=%u: C12 pair and SmallGemm differ\n",
+                   what.c_str(), n);
+      ++failures;
+    }
   }
 }
 
@@ -609,6 +719,10 @@ int main() try {
   SmallEdgeCase();
   SmallLegacyCrossCheck();
   SwigluCase(512 * 2048 + 1);
+  C12Case(2048, 4096, false);  // SSM and attention output (2 chunks)
+  C12Case(512, 2048, false);   // shared-expert gate and up, pair launch
+  C12Case(2048, 512, false);   // shared-expert down, SwiGLU in the load
+  C12Case(1024, 2048, true);   // PLE value rows (BF16 products)
   if (failures != 0) {
     std::fprintf(stderr, "%d F16 projection route(s) differ\n", failures);
     return 1;

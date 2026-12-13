@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <gufo/ext/sampling.hpp>
+#include <vector>
 
 #include "src/families/qwen/hip_common/rope.hpp"
 #include "src/families/qwen/qwen4exp_kernels/hc_mix.hpp"
@@ -455,6 +456,14 @@ inline constexpr std::uint32_t kC12NarrowK = 512;
 bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
                   std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
                   hipStream_t stream);
+/// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks, or one 512-wide
+/// chunk) in C12Weights' layout at `out`. A block whose exponents span more
+/// than 16 values is kept as its decoded values in `side`: `values`, the
+/// F16 narrowing of HalfProjection or the BF16 rows themselves. Returns false
+/// when more than `side_capacity` blocks need that.
+bool EncodeC12(const std::uint16_t* bf, const std::uint16_t* values,
+               std::size_t rows, std::size_t cols, std::uint8_t* out,
+               std::vector<std::uint16_t>* side, std::size_t side_capacity);
 /// SmallGemmC12 of a 512-wide copy whose input is SwiGLU(gate, up) of
 /// [n_tokens][512] rows: SiluF(gate) * up, rounded as Swiglu stores it (the
 /// rows are not written).
