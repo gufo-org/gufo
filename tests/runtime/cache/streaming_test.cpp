@@ -1088,6 +1088,50 @@ void FirstPendingAnchorSurvivesCoalescing() {
                          *destination, timing));
   assert(latest.adapter.RecurrentHash(*destination) == latest.hash);
 }
+// A prompt checkpoint is the disk spacing prior of its conversation: the
+// cache refused the checkpoints within one step above it while it was queued.
+// Only an earlier prompt checkpoint anchors it, so a learned branch point or a
+// generated turn end queued ahead must not let a deeper prompt coalesce it
+// (#2015: the first turn never reached disk).
+void FirstPromptAnchorSurvivesBehindUnspacedCheckpoint() {
+  for (const auto purpose :
+       {CheckpointPurpose::kLearned, CheckpointPurpose::kGenerated}) {
+    Directory dir;
+    ResourceLedger ledger{{1 << 22, 1 << 21, 16, 8192}};
+    DiskStore disk(ledger, dir.path, 1 << 20);
+    StreamedStore streams(ledger, disk, 16, Allocate, Lease);
+    Fixture active(ledger, 1, 120), unspaced(ledger, 2, 30),
+        prompt(ledger, 3, 60, 48), latest(ledger, 4, 90, 56);
+    active.manifest.compatibility[1] = 1;
+    unspaced.manifest.purpose = purpose;
+    std::atomic<bool> idle{}, started{};
+    PersistenceQueue queue(
+        ledger, streams, 4, 4096,
+        [&] {
+          started = true;
+          return idle.load();
+        },
+        {}, {}, std::chrono::hours(1));
+    assert(queue.TrySubmit(
+        PersistenceJob(ledger, Id(1000), active.manifest, active.Sources())));
+    const auto deadline =
+        std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (!started && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::yield();
+    assert(started);
+    assert(queue.TrySubmit(PersistenceJob(ledger, Id(1001), unspaced.manifest,
+                                          unspaced.Sources())));
+    assert(queue.TrySubmit(
+        PersistenceJob(ledger, Id(1002), prompt.manifest, prompt.Sources())));
+    assert(queue.TrySubmit(
+        PersistenceJob(ledger, Id(1003), latest.manifest, latest.Sources())));
+    assert(!queue.Stats().superseded && !queue.Stats().coalesced);
+    idle = true;
+    queue.Drain();
+    assert(disk.Open({1}) && disk.Open({2}) && disk.Open({3}) &&
+           disk.Open({4}));
+  }
+}
 // A capture of `child` that inherits `parent`'s chunk files while the
 // parent's write is still queued, as ComponentTextCache's captures do: its own
 // sources cover the rest, and it depends on the parent's shared sources.
@@ -1803,6 +1847,7 @@ int main() {
   BusyModelYieldIsBounded();
   NewestPendingFrontierSurvives();
   FirstPendingAnchorSurvivesCoalescing();
+  FirstPromptAnchorSurvivesBehindUnspacedCheckpoint();
   DependentWriteWaitsForItsAncestor();
   FailedAncestorFailsItsDependents();
   DiscardedAncestorHandsSourcesToItsDependent();
