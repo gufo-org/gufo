@@ -101,6 +101,21 @@ if (ENGINE_ENABLE_HIP)
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 1800)
+  # Planned decoding (PlanDecode, PlanBatch), as a TP=2 runner runs it,
+  # against unplanned decoding on one host with MTP. Built with
+  # qwen38_flash_next_model_tests; needs the same model variables and is
+  # skipped without them.
+  add_executable(qwen38_flash_next_planned_decode_test EXCLUDE_FROM_ALL
+    planned_decode_test.cpp)
+  target_link_libraries(qwen38_flash_next_planned_decode_test PRIVATE
+    qwen38_flash_next_test_hip)
+  add_test(NAME qwen38_flash_next.planned_decode
+    COMMAND qwen38_flash_next_planned_decode_test)
+  set_tests_properties(qwen38_flash_next.planned_decode PROPERTIES
+    LABELS "qwen38_flash_next;hip;gpu;rdna35;external-model"
+    SKIP_RETURN_CODE 77
+    RUN_SERIAL TRUE
+    TIMEOUT 600)
   add_executable(qwen38_flash_next_continuation_probe EXCLUDE_FROM_ALL
     continuation_probe.cpp)
   target_link_libraries(qwen38_flash_next_continuation_probe PRIVATE
@@ -110,6 +125,7 @@ if (ENGINE_ENABLE_HIP)
       qwen38_flash_next_text_lora_test
       qwen38_flash_next_continuation_adapter_test
       qwen38_flash_next_layered_prefill_test
-      qwen38_flash_next_stage_seam_test)
+      qwen38_flash_next_stage_seam_test
+      qwen38_flash_next_planned_decode_test)
 
 endif()
