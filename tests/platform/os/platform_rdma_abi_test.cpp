@@ -7,7 +7,7 @@
 
 #include <cstdio>
 
-#if __has_include(<infiniband/verbs.h>)
+#if GUFO_RDMA_VERBS_HEADER
 
 #include <infiniband/verbs.h>
 

@@ -886,6 +886,9 @@
               pkgs.${system}.sqlite
               # The test presets diff Gufo's hashes against OpenSSL.
               pkgs.${system}.openssl
+              # Headers for platform_rdma_abi_test, so check-pr compares the
+              # RDMA leaf's verbs ABI here too instead of skipping.
+              pkgs.${system}.rdma-core
               # Debugging and repository work. The test presets build
               # RelWithDebInfo with assertions, and contributors commit with
               pkgs.${system}.gdb

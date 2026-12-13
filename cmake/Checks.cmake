@@ -30,7 +30,7 @@ set(gufo_pr_targets
   admission_memory_test
   platform_publish_test platform_prefault_test platform_mapped_file_test
   platform_fs_test platform_cpu_topology_test platform_library_test
-  platform_rdma_test platform_rdma_abi_test npu_test npu_host_ops_test
+  platform_rdma_test platform_rdma_abi_test platform_rdma_events_test npu_test npu_host_ops_test
   logit_sampler_test ggml_dequant_test
   generation_parse_test logprobs_test sampling_test sampling_parity_test image_api_test sdapi_test
   openai_chat_test http_server_test http_server_signals_test trace_test
@@ -63,7 +63,8 @@ list(APPEND gufo_pr_tests text_cli_dispatch_prompt text_cli_dispatch_chat text_c
 list(REMOVE_ITEM gufo_pr_tests generation_parse_test)
 list(APPEND gufo_pr_tests "generation_parse_.*_test")
 if(NOT WIN32)
-  list(APPEND gufo_pr_tests platform_library_relocated_test extension_schema_test)
+  list(APPEND gufo_pr_tests platform_library_relocated_test extension_schema_test
+    platform_rdma_events_old_test)
 endif()
 # The qwen4exp family tests are named qwen4exp.<name> in CTest.
 list(REMOVE_ITEM gufo_pr_tests
@@ -121,7 +122,8 @@ if (WIN32)
     cache_disk_publication_test cli_parity_test
     video_jobs_reference_test
     tp_peer_store_test tp_control_test tp_executor_test
-    platform_rdma_abi_test)
+    platform_rdma_abi_test platform_rdma_events_test
+    platform_rdma_events_old_test)
   list(REMOVE_ITEM gufo_pr_targets ${gufo_pr_linux_only})
   list(REMOVE_ITEM gufo_pr_tests ${gufo_pr_linux_only})
 endif()
