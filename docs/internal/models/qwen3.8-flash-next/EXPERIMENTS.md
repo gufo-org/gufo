@@ -1,5 +1,9 @@
 # Qwen3.8 Flash-Next experiments
 
+## Tiled text LoRA prefill (December 12, 2026)
+
+**Retained.** Above rank 4, a dense prefill update with F16-stored factors runs as one F16 WMMA launch per term, with one block per 16-row tile. With F16 input on 2,048 rows, the mixer at rank 64 fell from 2,009 to 420 µs and shared down from 1,270 to 96 µs (hot `low_rank_bench`, F16 factors, gfx1151). FP32 input wider than 2,048 keeps the original kernel below rank 16, where the tile measured slower (mixer at rank 8 in an earlier run that sent it through the tile: 619 against 465 µs). Ranks 1–4 keep the original kernel. See the [paired server runs](BENCHMARKS.md#tiled-text-lora-prefill-december-12-2026).
+
 ## Split text LoRA decode (December 12, 2026)
 
 **Retained.** Splitting the reduction across compute units and expanding in a second launch cut one-row rank-64 mixer time from 38.11 to 7.40 µs. Small updates can still pay for that extra launch. At rank 5 the mixer cost 0.27 µs more and shared down cost 0.40 µs more. These are hot `low_rank_bench` times with F16 factors and FP32 input on gfx1151. Ranks 1–4 keep the original kernel. See the [paired server runs](BENCHMARKS.md#split-text-lora-decode-december-12-2026) for the revisions and the impact on full decode.

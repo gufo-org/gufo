@@ -31,7 +31,7 @@ struct SteeringLayerSites {
   std::uint32_t output;
 };
 
-struct DeviceLoraAdapter final : ext::TextLoraHandle {
+struct DeviceLoraAdapter final : DeviceLoraHandle {
   DeviceLoraAdapter() = default;
   DeviceLoraAdapter(const DeviceLoraAdapter&) = delete;
   DeviceLoraAdapter& operator=(const DeviceLoraAdapter&) = delete;

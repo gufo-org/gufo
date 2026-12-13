@@ -376,9 +376,24 @@ nix develop -c tools/bench/build.sh tools/qwen27b/prefill_gemm_bench.hip
 /tmp/asr_decode_gemv_bench       # batch-one decode GEMV vs the DRAM ceiling
 /tmp/low_rank_bench              # LoRA prefill update per site
 /tmp/low_rank_bench --decode --ranks 1,4,8,16,64 --rows 1,8  # decode/verify, both launches above rank 4
+/tmp/low_rank_bench --ranks 16,64 --rows 2048 --threads 512   # the F16 tile with another block size
 ```
 
 The dense LoRA probe checks each site against FP64 using the stored factors. Rows must be bit-identical across batch sizes within a regime. Pass `--decode` for decode and verification, or omit it for matrix work, including short prefill tails. Above rank 4 the decode time includes both the shrink and the expand.
+
+Above rank 4, a dense term's matrix work takes a row-tiled F16 WMMA kernel when both factors are stored as F16, the input width is a nonzero multiple of 16, the multiplier's magnitude lies in [2^-80, 2^24], and `x` and `A` are 16-byte aligned. It is one launch per term, with one block per 16 rows and no scratch. FP32 input wider than 2,048 keeps the original kernel below rank 16, where the tile measured slower on gfx1151 on most wide sites (27B FFN down was already faster at ranks 8 and 12). Indexed (per-expert) and embedding updates are unchanged. The tile reads F16 input as is. It scales FP32 input per class of inputs, and the rank vector per row, by a power of two before rounding them to F16, so its bound against FP64 is wider than the original kernel's. The bound holds for finite activations with |x| below 2^64. Larger activations already overflow RMSNorm's float32 sum of squares, and the base prefill projections convert activations to F16. Beyond that limit a row's results may be nonfinite, and NaN or infinity stays in its own row. A row's bits do not depend on its tile, its position in the tile or the block size; the probe's `--threads` changes only the time.
+
+The tile is lossy. Against FP64 on gfx1151 with F16 factors, the relative L2 error of the update increased as follows across the sites of three adapters. The synthetic probe routed 140 cells to the tile at 128 and 2,048 rows, with median error 2.2e-4 and maximum 3.3e-4.
+
+| Adapter | Rank | Rows | Original mean | Tile mean | Tile worst |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Pi `attn_output` | 48 | 128 | 1.8e-7 | 2.3e-4 | 3.2e-4 |
+| trial-217 | 50 | 128 | 5.2e-8 | 7.1e-5 | 2.6e-4 |
+| AtomicChat | 16 | 32 | 1.1e-7 | 2.9e-4 | 3.9e-4 |
+
+The oracle checks each output individually. `TileSlack` accounts for half rounding of FP32 inputs and the rank vector, including subnormals after scaling, plus FP32 accumulation. After subtracting the original FP32 tolerance, the largest error in the dense sweep used 5.40% of this allowance and the multi-tile cases used up to 13.83%. A rank-5 dot product of 1 + 2^-11 with F16 input, width 16 and unit output weight rounded to 1, using 97.60%. This halfway case requires the full half-ulp term even when aggregate relative L2 is smaller.
+
+Only selections with an eligible dense pair change cache and snapshot identity. Registration checks for rank above 4, two F16 factors and a positive input width divisible by 16. The identity covers every possible input type and batch size of the selected plan.
 
 A slot that supports text LoRA reserves one FP32 buffer for 64 verification rows at the maximum rank (16 KiB at rank 64). Admission includes it even with no adapter selected because a caller may register adapters later. Dense updates share the buffer in stream order. In qwen4exp the shared expert waits for the mixer and rejoins before the next dense update. The next active plan waits for the previous plan's submission event before reusing the buffer.
 

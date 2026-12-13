@@ -145,6 +145,10 @@ ext::TextLoraRegistration UploadDeviceLora(
         {stored(placements[2 * p]), stored(placements[2 * p + 1]), site.id,
          static_cast<std::uint32_t>(site.inputs),
          static_cast<std::uint32_t>(site.outputs), pair.rank});
+    const auto& stored_pair = device->pairs.back();
+    if (site.layout == lora::TextLayout::Dense && stored_pair.a.half &&
+        stored_pair.b.half && TileShape(stored_pair.inputs, pair.rank))
+      device->numerics = LoraNumerics::DenseTile;
     result.ranks.push_back(pair.rank);
   }
   return result;
