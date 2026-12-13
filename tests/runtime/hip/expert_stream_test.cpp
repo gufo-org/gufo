@@ -410,6 +410,90 @@ void ReleaseKeepsHottest(int32_t* routes) {
         "release evicts the coldest");
 }
 
+void EvictionKeepsClass(int32_t* routes) {
+  // Two layers in two size classes, each class filled in its own chunk of two
+  // slots. The larger class's coldest expert is colder than every smaller
+  // one, yet a smaller layer's miss evicts a slot of its own class.
+  Model m(16, 2, {{3072}, {2048}});
+  Check(m.ok, "eviction-class fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 2 * m.Slot(0) + 2 * m.Slot(1);
+  policy.log_tag = "expert_stream_test";
+  policy.ranking_source = "test ranking";
+  policy.ranking = {{1, 0, 1}, {1, 1, 1}, {0, 0, 1}, {0, 1, 1}};
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "eviction-class create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const uint64_t stage = uint64_t{3072} * policy.prefetch_stage_rows;
+  Check(store->Fit(stage + 2 * m.Slot(1)) &&
+            store->Fit(stage + policy.cache_limit_bytes) &&
+            store->GetStats().cache_bytes == policy.cache_limit_bytes,
+        "eviction-class fit fills both classes");
+  // Layer 0's expert 1 ages on its layer's clock; layer 1's experts do not.
+  for (int i = 0; i < 8; ++i)
+    Check(run.Run(0, {0, 0}), "eviction-class ageing bytes");
+  const auto aged = store->GetStats();
+  Check(aged.hits == aged.uses, "eviction-class seeded experts hit");
+  Check(run.Run(1, {2, 2}), "eviction-class miss bytes");
+  const auto admitted = store->GetStats();
+  Check(run.Run(1, {2, 2}) && store->GetStats().hits == admitted.hits + 2,
+        "eviction-class admits the miss");
+  const auto kept = store->GetStats();
+  Check(run.Run(0, {1, 1}) && store->GetStats().hits == kept.hits + 2,
+        "eviction-class keeps the larger class's expert");
+}
+
+void EvictionFollowsBatch(int32_t* routes) {
+  // The same two classes. A prompt-scale batch whose own class is all hits
+  // takes the larger class's coldest slot; decode then returns that slot to
+  // its class before evicting a colder expert of the class itself.
+  Model m(16, 2, {{3072}, {2048}});
+  Check(m.ok, "eviction-batch fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 2 * m.Slot(0) + 2 * m.Slot(1);
+  policy.sweep_tokens = 2;  // two-token batches are prompt-scale
+  policy.log_tag = "expert_stream_test";
+  policy.ranking_source = "test ranking";
+  policy.ranking = {{1, 0, 1}, {1, 1, 1}, {0, 0, 1}, {0, 1, 1}};
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "eviction-batch create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const uint64_t stage = uint64_t{3072} * policy.prefetch_stage_rows;
+  Check(store->Fit(stage + 2 * m.Slot(1)) &&
+            store->Fit(stage + policy.cache_limit_bytes) &&
+            store->GetStats().cache_bytes == policy.cache_limit_bytes,
+        "eviction-batch fit fills both classes");
+  for (int i = 0; i < 8; ++i)
+    Check(run.Run(0, {1, 1}), "eviction-batch ageing layer 0's expert 0");
+  const auto hits = [&] { return store->GetStats().hits; };
+  // Layer 1's resident experts are this batch's hits: its miss can only
+  // take layer 0's expert 0.
+  Check(run.Run(1, {0, 1, 3, 3}), "eviction-batch prompt");
+  uint64_t before = hits();
+  bool hot = true;  // as often as layer 0's expert 1
+  for (int i = 0; i < 8; ++i)
+    hot = run.Run(1, {3, 3}) && hot;
+  Check(hot && hits() == before + 16,
+        "eviction-batch prompt admits into the larger class");
+  // Layer 0's expert 1 is colder than layer 1's expert 3 in its slot, yet
+  // decode evicts the latter.
+  Check(run.Run(0, {0, 0}), "eviction-batch decode miss");
+  before = hits();
+  Check(run.Run(0, {1, 1}) && hits() == before + 2,
+        "eviction-batch decode keeps the class's own expert");
+  before = hits();
+  Check(run.Run(1, {3, 3}) && hits() == before,
+        "eviction-batch decode returns the slot to its class");
+}
+
 void CallerStream(int32_t* routes) {
   // Two pieces, a read margin, and every call on a non-blocking stream: each
   // miss is staged and admitted through copies on that stream.
@@ -756,6 +840,8 @@ int main() {
   FusedLayout(routes);
   OnePieceLayout(routes);
   ReleaseKeepsHottest(routes);
+  EvictionKeepsClass(routes);
+  EvictionFollowsBatch(routes);
   CallerStream(routes);
   FailedPrepareCachesNothing(routes);
   PrefetchWindowWraps(routes);

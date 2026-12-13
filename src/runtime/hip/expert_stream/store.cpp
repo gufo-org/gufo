@@ -235,7 +235,7 @@ constexpr uint32_t kNoSlot = std::numeric_limits<uint32_t>::max();
  * scan when the list runs dry or ages past kVictimsTicks prepares. Pops
  * skip slots freed, reoccupied or used since the build, so the lists need
  * no invalidation and the order among untouched slots is the scan's. */
-constexpr size_t kVictims = 32;
+constexpr size_t kVictims = 128;
 constexpr uint64_t kVictimsTicks = 512;
 constexpr uint32_t kNoLayer = std::numeric_limits<uint32_t>::max();
 
@@ -879,9 +879,15 @@ struct Store::Impl {
   struct VictimList {
     std::vector<Victim> entries;
     size_t next = 0;
-    uint64_t built = 0;  // tick of the build; 0 never built
+    uint64_t built = 0;       // tick of the build; 0 never built
+    bool class_bound = true;  // the rule it was built with
   };
   std::vector<VictimList> victims;  // per class, indexed like free_slots
+  /* Whether evictions keep to the own class (above). A prompt-scale batch
+   * may take larger classes' slots, so the cache follows a long prompt's
+   * expert mix; decode keeps each class's slots, which a prompt's
+   * small-class experts would otherwise fill. Set per prepare. */
+  bool class_bound = true;
   std::array<uint8_t*, kReadWorkers> read_buffers{};
   std::unique_ptr<ReadPool> readers;
   uint64_t cache_limit = 0;
@@ -1097,34 +1103,59 @@ struct Store::Impl {
     return true;
   }
 
-  /* Refills the class's victim list with one pass over the slots: the
-   * kVictims lowest keep values among occupied slots of class `own` or
-   * larger, ascending. A batch's protected hits are handled at pop time
-   * (the protection differs per prepare). */
+  /* Refills the class's victim list: the kVictims lowest keep values among
+   * occupied slots of class `own`, ascending, or among larger classes when
+   * `own` has none, so a smaller class does not take a larger class's slots
+   * while its own can be reused. Without class_bound, among class `own`
+   * and larger at once. With class_bound, the class's slots that hold a
+   * smaller class's expert (a long prompt's, without class_bound) come
+   * first, so decode returns the slots to their class. A batch's protected
+   * hits are handled at pop time (the protection differs per prepare). */
   void rebuild_victims(uint32_t own) {
     VictimList& list = victims[own];
+    list.class_bound = class_bound;
     list.entries.clear();
     list.next = 0;
     list.built = tick;
     const auto lower = [](const Victim& a, const Victim& b) {
       return a.score < b.score;  // max-heap of the kVictims smallest
     };
-    for (uint32_t i = 0; i < slots.size(); ++i) {
-      const Slot& s = slots[i];
-      if (s.layer == kNoSlot || s.size_class < own)
-        continue;
-      const Entry& e = entry(s.layer, s.expert);
-      const Victim v{keep(s.layer, s.expert), i, s.layer, s.expert, e.last};
-      if (list.entries.size() < kVictims) {
-        list.entries.push_back(v);
-        std::push_heap(list.entries.begin(), list.entries.end(), lower);
-      } else if (v.score < list.entries.front().score) {
-        std::pop_heap(list.entries.begin(), list.entries.end(), lower);
-        list.entries.back() = v;
-        std::push_heap(list.entries.begin(), list.entries.end(), lower);
+    enum Pick { kSmaller, kSame, kLarger };
+    const auto scan = [&](Pick pick) {
+      for (uint32_t i = 0; i < slots.size(); ++i) {
+        const Slot& s = slots[i];
+        if (s.layer == kNoSlot ||
+            (pick == kLarger ? s.size_class <= own : s.size_class != own) ||
+            (pick == kSmaller && layer_class[s.layer] >= own))
+          continue;
+        const Entry& e = entry(s.layer, s.expert);
+        const Victim v{keep(s.layer, s.expert), i, s.layer, s.expert, e.last};
+        if (list.entries.size() < kVictims) {
+          list.entries.push_back(v);
+          std::push_heap(list.entries.begin(), list.entries.end(), lower);
+        } else if (v.score < list.entries.front().score) {
+          std::pop_heap(list.entries.begin(), list.entries.end(), lower);
+          list.entries.back() = v;
+          std::push_heap(list.entries.begin(), list.entries.end(), lower);
+        }
       }
+    };
+    std::vector<Victim> first;
+    if (class_bound) {
+      scan(kSmaller);
+      std::sort(list.entries.begin(), list.entries.end(), lower);
+      first.swap(list.entries);
     }
+    scan(kSame);
+    if (list.entries.empty() || !class_bound)
+      scan(kLarger);
     std::sort(list.entries.begin(), list.entries.end(), lower);
+    if (!first.empty()) {
+      // The smaller experts' slots, then the rest of the class (both may
+      // list a slot: the second pop finds it reoccupied or used).
+      first.insert(first.end(), list.entries.begin(), list.entries.end());
+      list.entries.swap(first);
+    }
   }
 
   /* `hits` marks the experts of `layer` the current batch found resident:
@@ -1163,6 +1194,7 @@ struct Store::Impl {
     for (;;) {
       VictimList& list = victims[own];
       if (!rebuilt && (list.built == 0 || tick - list.built >= kVictimsTicks ||
+                       list.class_bound != class_bound ||
                        list.next >= list.entries.size())) {
         rebuild_victims(own);
         rebuilt = true;
@@ -2261,6 +2293,7 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
   std::shared_ptr<PrefetchJob> adopted;
   uint64_t dropped = 0;
   uint64_t trace_demand = 0, trace_adopted = 0, trace_read_wait = 0;
+  store->class_bound = n_tokens < policy.sweep_tokens;
   const bool phase = misses || !store->readers->Idle();
   if (phase)
     adopted = store->readers->Resolve(
