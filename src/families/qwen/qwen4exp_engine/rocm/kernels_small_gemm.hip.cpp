@@ -234,30 +234,32 @@ __launch_bounds__(kC12Threads) __global__
         xr[s] = xj[(k0 >> 2) + s * 32 + lane];
       }
     }
-    uint2 mv;
-    std::uint32_t nv;
-    std::uint32_t h;
-    std::uint32_t idx;
-    const auto load = [&](std::uint32_t r) {
-      const std::uint8_t* cb = chunk(r, k0);
-      mv = *reinterpret_cast<const uint2*>(cb + 8 * tid);
-      nv = *reinterpret_cast<const std::uint32_t*>(cb + kCoopChunkK + 4 * tid);
-      h = cb[kCoopChunkK * 3 / 2 + (tid >> 2)];
-      // An escaped block's index, in its first four code bytes.
-      idx = *reinterpret_cast<const std::uint32_t*>(cb + 32 * (tid >> 2));
-    };
-    load(0);
+    // Every row's bytes are requested before the first is decoded: with
+    // eight tokens the products of a row outlast one row's load.
+    uint2 mv[kC12Rows];
+    std::uint32_t nv[kC12Rows];
+    std::uint32_t h[kC12Rows];
+    std::uint32_t idx[kC12Rows];
+#pragma unroll
+    for (unsigned r = 0; r < kC12Rows; ++r) {
+      if (r < rows) {
+        const std::uint8_t* cb = chunk(r, k0);
+        mv[r] = *reinterpret_cast<const uint2*>(cb + 8 * tid);
+        nv[r] =
+            *reinterpret_cast<const std::uint32_t*>(cb + kCoopChunkK + 4 * tid);
+        h[r] = cb[kCoopChunkK * 3 / 2 + (tid >> 2)];
+        // An escaped block's index, in its first four code bytes.
+        idx[r] = *reinterpret_cast<const std::uint32_t*>(cb + 32 * (tid >> 2));
+      }
+    }
 #pragma unroll
     for (unsigned r = 0; r < kC12Rows; ++r) {
       if (r < rows) {
         uint4 d;
-        if (h == 0) [[unlikely]] {
-          d = (row0 + r < m_a ? side_a : side_b)[idx * 4 + (tid & 3)];
+        if (h[r] == 0) [[unlikely]] {
+          d = (row0 + r < m_a ? side_a : side_b)[idx[r] * 4 + (tid & 3)];
         } else {
-          d = C12Decode8<kBf16>(mv.x, mv.y, nv, h);
-        }
-        if (r + 1 < rows) {
-          load(r + 1);
+          d = C12Decode8<kBf16>(mv[r].x, mv[r].y, nv[r], h[r]);
         }
         w_lds[r & 1][tid] = d;
         __syncthreads();

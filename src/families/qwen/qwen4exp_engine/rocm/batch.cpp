@@ -4,6 +4,7 @@
 #include <cstring>
 #include <gufo/ext/experimental/managed_alloc.hpp>
 #include <stdexcept>
+#include <utility>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
@@ -1543,8 +1544,13 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
         }
       }
       UseScratch(base);
-      if (!HcMixBatch(l.hc_attn, base.res, normed, base.mixed, base.inject,
-                      rows, error))
+      // The previous layer's MoE epilogue and combine may wait for this
+      // mixer's fused launch (see below).
+      if (pending_combine_.mixer == &l.hc_attn
+              ? !HcMix(l.hc_attn, base.res, true, base.mixed, base.inject, rows,
+                       error)
+              : !HcMixBatch(l.hc_attn, base.res, normed, base.mixed,
+                            base.inject, rows, error))
         return false;
       if (dflash2())
         CaptureDflash(il, base.res, base.mixed, rows, false, {});
@@ -1764,15 +1770,36 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                         error))
           return false;
       }
-      if (!MoeBatch(l, base.mixed, base.block_out, rows, error))
+      // As a single session's decode: the MoE epilogue and the combine run
+      // inside the next layer's fused attention mixer.
+      const DeviceMixer* next_attn =
+          il + 1 < c.num_layers && !c.IsPleLayer(il + 1)
+              ? &layers[il + 1].hc_attn
+              : nullptr;
+      const bool fuse_attn =
+          next_attn != nullptr && FusedMixer(*next_attn, rows);
+      moe_defer_ok_ = fuse_attn;
+      const bool moe_ok = MoeBatch(l, base.mixed, base.block_out, rows, error);
+      moe_defer_ok_ = false;
+      if (!moe_ok) {
+        moe_vec_pending_ = false;
         return false;
+      }
       const float* next_norm =
           il + 1 < c.num_layers
               ? (c.IsPleLayer(il + 1) ? nullptr
                                       : layers[il + 1].hc_attn.norm.f32())
               : model_->hc_head().norm.f32();
       UseScratch(base);
-      CombineBatch(base.res, next_norm, rows);
+      if (fuse_attn && pending_combine_.mixer == nullptr && !res_deferred_ &&
+          !defer_residual_ && !moe_pending_) {
+        DropReadyQ8();
+        Combine(base.res, next_norm, rows, nullptr, next_attn);
+      } else {
+        if (std::exchange(moe_vec_pending_, false))
+          PendingMoeEpilogue(rows);
+        CombineBatch(base.res, next_norm, rows);
+      }
       normed = next_norm != nullptr;
     }
     for (std::size_t i = 0; i < items.size(); ++i) {
