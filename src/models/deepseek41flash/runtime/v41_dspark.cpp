@@ -103,8 +103,8 @@ struct ds41_dspark_scratch {
   float* confidence = nullptr;
   int32_t* markov_i = nullptr;
   ds41_v41_proposal* proposals = nullptr;
-  float *main_raw = nullptr, *main_x = nullptr, *main_kv = nullptr,
-        *main_kvn = nullptr;
+  float *main_in = nullptr, *main_raw = nullptr, *main_x = nullptr,
+        *main_kv = nullptr, *main_kvn = nullptr;
   float* head_x =
       nullptr;  // the drafted rows' final norms, compacted for the target head
   unsigned char* markov_rerank_scratch = nullptr;
@@ -209,7 +209,8 @@ bool gemv_type(uint32_t type) {
 bool alloc_scratch(ds41_dspark_scratch& s) {
   const uint64_t r = kMaxRows;
   const uint64_t hd = (uint64_t)kHc * kDim;
-  const uint64_t f = DS41_DSPARK_FEATURE_ROWS;
+  const uint64_t f =
+      std::max<uint64_t>(DS41_DSPARK_FEATURE_ROWS, DS41_DECODER_MAX_JOINT);
   if (hipHostMalloc((void**)&s.staging, kStagingBytes) != hipSuccess) {
     s.staging = nullptr;
     return false;
@@ -246,7 +247,8 @@ bool alloc_scratch(ds41_dspark_scratch& s) {
          s.alloc(&s.su, r * DS41_N_FF_EXP) &&
          s.alloc(&s.sm, r * DS41_N_FF_EXP) && s.alloc(&s.sd, r * kDim) &&
          s.alloc(&s.logits, r * DS41_N_VOCAB) &&
-         s.alloc(&s.markov_x, DS41_DSPARK_MARKOV_RANK) &&
+         s.alloc(&s.markov_x,
+                 (uint64_t)DS41_DSPARK_MAX_BATCH * DS41_DSPARK_MARKOV_RANK) &&
          s.alloc(&s.bias, DS41_N_VOCAB) &&
          s.alloc(&s.tokens, (uint64_t)(kRows + 1) * DS41_DSPARK_MAX_BATCH) &&
          s.alloc(&s.candidate_ids, DS41_DSPARK_CANDIDATES) &&
@@ -255,11 +257,13 @@ bool alloc_scratch(ds41_dspark_scratch& s) {
          s.alloc(&s.markov_v, DS41_V41_MARKOV_CANDIDATES) &&
          s.alloc(&s.confidence, r) &&
          s.alloc(&s.markov_i, DS41_V41_MARKOV_CANDIDATES) &&
+         s.alloc(&s.main_in, f * kFeatureDim) &&
          s.alloc(&s.main_raw, f * kDim) && s.alloc(&s.main_x, f * kDim) &&
          s.alloc(&s.main_kv, f * kHeadDim) &&
          s.alloc(&s.main_kvn, f * kHeadDim) && s.alloc(&s.head_x, r * kDim) &&
          s.alloc(&s.markov_rerank_scratch,
-                 DS41_V41_MARKOV_RERANK_SCRATCH_BYTES);
+                 (uint64_t)DS41_DSPARK_MAX_BATCH *
+                     DS41_V41_MARKOV_RERANK_SCRATCH_BYTES);
 }
 
 /* Stores rows of positions pos0 .. pos0 + n - 1 into a ring, slot pos %
@@ -799,6 +803,81 @@ bool ds41_dspark_inject(ds41_dspark_state* s, uint32_t pos0, uint32_t rows) {
   return hipGetLastError() == hipSuccess;
 }
 
+bool ds41_dspark_inject_batch(const ds41_dspark_inject_item* items,
+                              uint32_t count) {
+  if (count == 0)
+    return true;
+  if (count == 1)
+    return ds41_dspark_inject(items[0].state, items[0].pos0, items[0].rows);
+  uint32_t total = 0;
+  for (uint32_t i = 0; i < count; i++)
+    total += items[i].rows;
+  if (total == 0)
+    return true;
+  const uint32_t cap =
+      std::max<uint32_t>(DS41_DSPARK_FEATURE_ROWS, DS41_DECODER_MAX_JOINT);
+  if (total > cap) {
+    for (uint32_t i = 0; i < count; i++)
+      if (!ds41_dspark_inject(items[i].state, items[i].pos0, items[i].rows))
+        return false;
+    return true;
+  }
+  const ds41_dspark_model* m = items[0].state->engine->dspark;
+  ds41_dspark_scratch& sc = *m->scratch;
+  const float eps = DS41_RMS_EPS;
+  uint32_t off = 0;
+  for (uint32_t i = 0; i < count; i++) {
+    const ds41_dspark_inject_item& it = items[i];
+    if (it.rows == 0)
+      continue;
+    uint32_t fpos0 = 0, frows = 0;
+    const float* features =
+        ds41_decoder_features(it.state->decoder, &fpos0, &frows);
+    if (!features || it.rows > DS41_DSPARK_FEATURE_ROWS || it.pos0 < fpos0 ||
+        it.pos0 + it.rows > fpos0 + frows)
+      return false;
+    if (hipMemcpyAsync(sc.main_in + (uint64_t)off * kFeatureDim,
+                       features + (uint64_t)(it.pos0 - fpos0) * kFeatureDim,
+                       (uint64_t)it.rows * kFeatureDim * sizeof(float),
+                       hipMemcpyDeviceToDevice, 0) != hipSuccess)
+      return false;
+    off += it.rows;
+  }
+  if (!lin_rows(m->fc, sc.main_in, sc.main_raw, total) ||
+      ds41_v41_rms_norm(sc.main_raw, f32(m->main_norm), sc.main_x, total, kDim,
+                        eps))
+    return false;
+  for (uint32_t st = 0; st < DS41_DSPARK_STAGES; st++) {
+    const ds41_dspark_stage& stage = m->stage[st];
+    if (!lin_rows(stage.kv, sc.main_x, sc.main_kv, total) ||
+        ds41_v41_rms_norm(sc.main_kv, f32(stage.kv_a_norm), sc.main_kvn, total,
+                          kHeadDim, eps))
+      return false;
+    uint32_t r0 = 0;
+    for (uint32_t i = 0; i < count; i++) {
+      const ds41_dspark_inject_item& it = items[i];
+      if (it.rows == 0)
+        continue;
+      const float* freq = ds41_decoder_freq_plain(it.state->decoder);
+      float* kvn = sc.main_kvn + (uint64_t)r0 * kHeadDim;
+      if (ds41_v41_rope_fp8(kvn, it.rows, kHeadDim, kRot, freq, it.pos0, 1, 1,
+                            0) ||
+          !store_ring(it.state->ring + st * kRingFloats, kvn, it.pos0, it.rows))
+        return false;
+      r0 += it.rows;
+    }
+  }
+  for (uint32_t i = 0; i < count; i++) {
+    const ds41_dspark_inject_item& it = items[i];
+    if (it.rows == 0)
+      continue;
+    if (it.pos0 != it.state->ring_end)
+      it.state->ring_start = it.pos0;
+    it.state->ring_end = it.pos0 + it.rows;
+  }
+  return hipGetLastError() == hipSuccess;
+}
+
 bool ds41_dspark_draft(ds41_dspark_state* s, int anchor, int32_t* drafts,
                        uint32_t count, const ds41_dspark_sampler* sampler,
                        float* top, float* confidence) {
@@ -968,56 +1047,111 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests,
                      m->markov_w2.rows == DS41_N_VOCAB &&
                      (uintptr_t)m->markov_w2.p % 16 == 0;
   const auto* w2 = static_cast<const uint16_t*>(m->markov_w2.p);
-  for (uint32_t ji = 0; ji < jobs.size() && ok; ji++) {
-    const Job& j = jobs[ji];
-    const ds41_dspark_draft_request& r = *j.req;
-    const bool learned = r.confidence && has_confidence;
-    int32_t* job_tokens = sc.tokens + (uint64_t)(j.row0 / kRows) * kTokenStride;
-    for (uint32_t i = 0; i < r.count && ok; i++) {
-      const uint32_t logit_idx = logits_row0[ji] + i;
-      const float* row = sc.logits + (uint64_t)logit_idx * DS41_N_VOCAB;
-      const uint32_t at = j.row0 + i;
-      ok =
-          ds41_v41_gather_row(m->markov_w1.p, format, job_tokens, i,
-                              sc.markov_x, DS41_DSPARK_MARKOV_RANK) == 0 &&
-          (!learned ||
-           ds41_v41_dspark_confidence(
-               sc.h + (uint64_t)j.row0 * hd, sc.pre[0] + (uint64_t)j.row0 * kHc,
-               sc.markov_x, f32(m->confidence),
-               m->confidence_bias.p ? f32(m->confidence_bias) : nullptr, kDim,
-               DS41_DSPARK_MARKOV_RANK, i, sc.confidence + j.row0) == 0);
-      if (!ok)
+  if (q4_markov && jobs.size() > 1) {
+    uint32_t max_count = 0;
+    for (const Job& j : jobs)
+      max_count = std::max(max_count, j.req->count);
+    for (uint32_t i = 0; i < max_count && ok; i++) {
+      uint32_t active[DS41_DSPARK_MAX_BATCH];
+      ds41_v41_markov_screen_batch desc{};
+      for (uint32_t ji = 0; ji < jobs.size() && ok; ji++) {
+        const Job& j = jobs[ji];
+        const ds41_dspark_draft_request& r = *j.req;
+        if (i >= r.count)
+          continue;
+        const uint32_t b = desc.count;
+        active[b] = ji;
+        desc.logit_row[b] = logits_row0[ji] + i;
+        desc.count = b + 1;
+        float* mx = sc.markov_x + (uint64_t)b * DS41_DSPARK_MARKOV_RANK;
+        int32_t* job_tokens =
+            sc.tokens + (uint64_t)(j.row0 / kRows) * kTokenStride;
+        const bool learned = r.confidence && has_confidence;
+        ok =
+            ds41_v41_gather_row(m->markov_w1.p, format, job_tokens, i, mx,
+                                DS41_DSPARK_MARKOV_RANK) == 0 &&
+            (!learned ||
+             ds41_v41_dspark_confidence(
+                 sc.h + (uint64_t)j.row0 * hd,
+                 sc.pre[0] + (uint64_t)j.row0 * kHc, mx, f32(m->confidence),
+                 m->confidence_bias.p ? f32(m->confidence_bias) : nullptr, kDim,
+                 DS41_DSPARK_MARKOV_RANK, i, sc.confidence + j.row0) == 0);
+      }
+      if (!ok || desc.count == 0)
         break;
-      if (q4_markov)
-        ok = ds41_v41_markov_q4_rerank(
-                 m->markov_w2_qs, m->markov_w2_scales, sc.markov_x, row,
+      ok = ds41_v41_markov_q4_screen_batch(m->markov_w2_qs, m->markov_w2_scales,
+                                           sc.markov_x, sc.logits, DS41_N_VOCAB,
+                                           desc, sc.markov_rerank_scratch) == 0;
+      for (uint32_t b = 0; b < desc.count && ok; b++) {
+        const uint32_t ji = active[b];
+        const Job& j = jobs[ji];
+        const uint32_t logit_idx = desc.logit_row[b];
+        const uint32_t at = j.row0 + i;
+        int32_t* job_tokens =
+            sc.tokens + (uint64_t)(j.row0 / kRows) * kTokenStride;
+        void* bscratch = sc.markov_rerank_scratch +
+                         (uint64_t)b * DS41_V41_MARKOV_RERANK_SCRATCH_BYTES;
+        ok = ds41_v41_markov_q4_finish(
                  (int)m->draft_head_exact_type,
                  fast_head ? m->draft_head_exact_p : nullptr,
-                 head_x + (uint64_t)logit_idx * kDim, DS41_N_VOCAB, kDim,
-                 j.stochastic ? 1 : 0, sc.draws + at, j.temperature,
-                 sc.markov_rerank_scratch, sc.proposals + at, job_tokens,
-                 i + 1) == 0;
-      else if (fused)
-        ok = (j.stochastic
-                  ? ds41_v41_markov_propose(
-                        w2, sc.markov_x, row, DS41_N_VOCAB, sc.markov_v,
-                        sc.markov_i, sc.candidate_ids, sc.candidate_logits,
-                        sc.draws + at, j.temperature, sc.proposals + at,
-                        job_tokens + i + 1)
-                  : ds41_v41_markov_argmax(w2, sc.markov_x, row, DS41_N_VOCAB,
-                                           sc.markov_v, sc.markov_i, job_tokens,
-                                           i + 1)) == 0;
-      else
-        ok = lin(m->markov_w2, sc.markov_x, sc.bias, 1) &&
-             (j.stochastic
-                  ? ds41_v41_propose_top8(row, sc.bias, DS41_N_VOCAB,
-                                          sc.candidate_ids, sc.candidate_logits,
-                                          sc.draws + at, j.temperature,
-                                          sc.proposals + at, job_tokens + i + 1)
-                  : ds41_v41_argmax_bias(row, sc.bias, DS41_N_VOCAB, job_tokens,
-                                         i + 1)) == 0;
+                 head_x + (uint64_t)logit_idx * kDim, kDim,
+                 j.stochastic ? 1 : 0, sc.draws + at, j.temperature, bscratch,
+                 sc.proposals + at, job_tokens, i + 1) == 0;
+      }
     }
-  }
+  } else
+    for (uint32_t ji = 0; ji < jobs.size() && ok; ji++) {
+      const Job& j = jobs[ji];
+      const ds41_dspark_draft_request& r = *j.req;
+      const bool learned = r.confidence && has_confidence;
+      int32_t* job_tokens =
+          sc.tokens + (uint64_t)(j.row0 / kRows) * kTokenStride;
+      for (uint32_t i = 0; i < r.count && ok; i++) {
+        const uint32_t logit_idx = logits_row0[ji] + i;
+        const float* row = sc.logits + (uint64_t)logit_idx * DS41_N_VOCAB;
+        const uint32_t at = j.row0 + i;
+        ok =
+            ds41_v41_gather_row(m->markov_w1.p, format, job_tokens, i,
+                                sc.markov_x, DS41_DSPARK_MARKOV_RANK) == 0 &&
+            (!learned ||
+             ds41_v41_dspark_confidence(
+                 sc.h + (uint64_t)j.row0 * hd,
+                 sc.pre[0] + (uint64_t)j.row0 * kHc, sc.markov_x,
+                 f32(m->confidence),
+                 m->confidence_bias.p ? f32(m->confidence_bias) : nullptr, kDim,
+                 DS41_DSPARK_MARKOV_RANK, i, sc.confidence + j.row0) == 0);
+        if (!ok)
+          break;
+        if (q4_markov)
+          ok = ds41_v41_markov_q4_rerank(
+                   m->markov_w2_qs, m->markov_w2_scales, sc.markov_x, row,
+                   (int)m->draft_head_exact_type,
+                   fast_head ? m->draft_head_exact_p : nullptr,
+                   head_x + (uint64_t)logit_idx * kDim, DS41_N_VOCAB, kDim,
+                   j.stochastic ? 1 : 0, sc.draws + at, j.temperature,
+                   sc.markov_rerank_scratch, sc.proposals + at, job_tokens,
+                   i + 1) == 0;
+        else if (fused)
+          ok = (j.stochastic
+                    ? ds41_v41_markov_propose(
+                          w2, sc.markov_x, row, DS41_N_VOCAB, sc.markov_v,
+                          sc.markov_i, sc.candidate_ids, sc.candidate_logits,
+                          sc.draws + at, j.temperature, sc.proposals + at,
+                          job_tokens + i + 1)
+                    : ds41_v41_markov_argmax(w2, sc.markov_x, row, DS41_N_VOCAB,
+                                             sc.markov_v, sc.markov_i,
+                                             job_tokens, i + 1)) == 0;
+        else
+          ok = lin(m->markov_w2, sc.markov_x, sc.bias, 1) &&
+               (j.stochastic
+                    ? ds41_v41_propose_top8(
+                          row, sc.bias, DS41_N_VOCAB, sc.candidate_ids,
+                          sc.candidate_logits, sc.draws + at, j.temperature,
+                          sc.proposals + at, job_tokens + i + 1)
+                    : ds41_v41_argmax_bias(row, sc.bias, DS41_N_VOCAB,
+                                           job_tokens, i + 1)) == 0;
+      }
+    }
   /* Asynchronous pinned downloads followed by one stream sync. */
   auto* out_tokens = reinterpret_cast<int32_t*>(sc.staging + kStageOutTokens);
   auto* out_q =

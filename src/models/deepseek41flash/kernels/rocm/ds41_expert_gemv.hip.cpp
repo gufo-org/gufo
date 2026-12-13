@@ -906,7 +906,8 @@ __device__ __forceinline__ void StageIq2(uint32_t* words, uint8_t* signs) {
 /* Row sums of one expert matrix; with kSwiGLU, a wave takes the same rows
  * of the gate (w) and up (w_up) matrices and stores
  * route_w[slot] * silu(min(gate, limit)) * clamp(up, +-limit). */
-template<int kType, int U, bool kSwiGLU, bool kTable, bool kPair = false>
+template<int kType, int U, bool kSwiGLU, bool kTable, bool kPair = false,
+         int kTiles = 1>
 __global__ void __launch_bounds__(kWave* kWaves)
     expert_gemv_kernel(const uint8_t* __restrict__ w,
                        const uint8_t* __restrict__ w_up,
@@ -929,9 +930,12 @@ __global__ void __launch_bounds__(kWave* kWaves)
   y += (uint64_t)blockIdx.y * m;
   if (id < 0) {  // dropped slot, or one a grouped launch computes
     if (zero_dropped && id != kSkipSlot) {
-      for (uint32_t r = threadIdx.x; r < kRows; r += blockDim.x)
-        if (blockIdx.x * kRows + r < m)
-          y[blockIdx.x * kRows + r] = 0.0f;
+      for (int tile = 0; tile < kTiles; ++tile) {
+        const uint32_t base_row = (blockIdx.x * kTiles + tile) * kRows;
+        for (uint32_t r = threadIdx.x; r < kRows; r += blockDim.x)
+          if (base_row + r < m)
+            y[base_row + r] = 0.0f;
+      }
     }
     return;
   }
@@ -950,38 +954,69 @@ __global__ void __launch_bounds__(kWave* kWaves)
   const int lane = threadIdx.x % kWave;
   const int wave = threadIdx.x / kWave;
   const int t = lane % 8;
-  const uint32_t row = blockIdx.x * kRows + wave * (kPair ? 8 : 4) + lane / 8;
-  if (row >= m)
-    return;
   const float* xt = x + (uint64_t)(blockIdx.y / slots_per_x) * x_slot + 32 * t;
   const uint32_t blocks_per_row = k / 256;
-  /* The resident layout keeps its original address arithmetic; a runtime
-   * choice here rescheduled the IQ2 loops with dependency delays. */
-  const uint64_t row_bytes = (uint64_t)row * blocks_per_row * F::kBlockBytes;
-  const uint64_t offset = (uint64_t)id * expert_bytes + row_bytes;
-  const uint8_t* base =
-      kTable ? table_row(w_table, id) + row_bytes : w + offset;
-  const uint8_t* base_up =
-      kSwiGLU ? (kTable ? table_row(w_up_table, id) + row_bytes : w_up + offset)
-      : kPair ? base + (uint64_t)4 * blocks_per_row * F::kBlockBytes
-              : nullptr;
-  float acc = 0.0f;
-  float acc_up = 0.0f;
-  uint32_t blk = 0;
-  for (; blk + U <= blocks_per_row; blk += U) {
-    typename F::Raw raw[U];
-    typename F::Raw raw_up[kTwo ? U : 1];
+  const uint64_t row_stride = (uint64_t)blocks_per_row * F::kBlockBytes;
+  for (int tile = 0; tile < kTiles; ++tile) {
+    const uint32_t row = (blockIdx.x * kTiles + tile) * kRows +
+                         wave * (kPair ? 8 : 4) + lane / 8;
+    if (row >= m)
+      return;
+    /* The resident layout keeps its original address arithmetic; a runtime
+     * choice here rescheduled the IQ2 loops with dependency delays. */
+    const uint64_t row_bytes = (uint64_t)row * row_stride;
+    const uint64_t offset = (uint64_t)id * expert_bytes + row_bytes;
+    const uint8_t* base =
+        kTable ? table_row(w_table, id) + row_bytes : w + offset;
+    const uint8_t* base_up =
+        kSwiGLU
+            ? (kTable ? table_row(w_up_table, id) + row_bytes : w_up + offset)
+        : kPair ? base + 4 * row_stride
+                : nullptr;
+    float acc = 0.0f;
+    float acc_up = 0.0f;
+    uint32_t blk = 0;
+    for (; blk + U <= blocks_per_row; blk += U) {
+      typename F::Raw raw[U];
+      typename F::Raw raw_up[kTwo ? U : 1];
 #pragma unroll
-    for (int u = 0; u < U; ++u) {
-      raw[u] = F::Load(base + (uint64_t)(blk + u) * F::kBlockBytes, t);
-      if constexpr (kTwo)
-        raw_up[u] = F::Load(base_up + (uint64_t)(blk + u) * F::kBlockBytes, t);
+      for (int u = 0; u < U; ++u) {
+        raw[u] = F::Load(base + (uint64_t)(blk + u) * F::kBlockBytes, t);
+        if constexpr (kTwo)
+          raw_up[u] =
+              F::Load(base_up + (uint64_t)(blk + u) * F::kBlockBytes, t);
+      }
+#pragma unroll
+      for (int u = 0; u < U; ++u) {
+        const float* xb = xt + (blk + u) * 256;
+        if constexpr (kTwo && F::kXReg) {
+          /* x loads once per block, feeding the gate and up accumulations. */
+          float xr[32];
+#pragma unroll
+          for (int i = 0; i < 32; i += 4) {
+            const float4 f = *reinterpret_cast<const float4*>(xb + i);
+            xr[i] = f.x;
+            xr[i + 1] = f.y;
+            xr[i + 2] = f.z;
+            xr[i + 3] = f.w;
+          }
+          acc = F::AccR(acc, raw[u], t, xr, grid, tab);
+          acc_up = F::AccR(acc_up, raw_up[u], t, xr, grid, tab);
+        } else {
+          acc = F::Acc(acc, raw[u], t, xb, grid, tab);
+          if constexpr (kTwo)
+            acc_up = F::Acc(acc_up, raw_up[u], t, xb, grid, tab);
+        }
+      }
     }
-#pragma unroll
-    for (int u = 0; u < U; ++u) {
-      const float* xb = xt + (blk + u) * 256;
+    for (; blk < blocks_per_row; ++blk) {
+      const typename F::Raw raw =
+          F::Load(base + (uint64_t)blk * F::kBlockBytes, t);
+      typename F::Raw raw_up{};
+      if constexpr (kTwo)
+        raw_up = F::Load(base_up + (uint64_t)blk * F::kBlockBytes, t);
+      const float* xb = xt + blk * 256;
       if constexpr (kTwo && F::kXReg) {
-        /* x loads once per block, feeding the gate and up accumulations. */
         float xr[32];
 #pragma unroll
         for (int i = 0; i < 32; i += 4) {
@@ -991,62 +1026,37 @@ __global__ void __launch_bounds__(kWave* kWaves)
           xr[i + 2] = f.z;
           xr[i + 3] = f.w;
         }
-        acc = F::AccR(acc, raw[u], t, xr, grid, tab);
-        acc_up = F::AccR(acc_up, raw_up[u], t, xr, grid, tab);
+        acc = F::AccR(acc, raw, t, xr, grid, tab);
+        acc_up = F::AccR(acc_up, raw_up, t, xr, grid, tab);
       } else {
-        acc = F::Acc(acc, raw[u], t, xb, grid, tab);
+        acc = F::Acc(acc, raw, t, xb, grid, tab);
         if constexpr (kTwo)
-          acc_up = F::Acc(acc_up, raw_up[u], t, xb, grid, tab);
+          acc_up = F::Acc(acc_up, raw_up, t, xb, grid, tab);
       }
     }
-  }
-  for (; blk < blocks_per_row; ++blk) {
-    const typename F::Raw raw =
-        F::Load(base + (uint64_t)blk * F::kBlockBytes, t);
-    typename F::Raw raw_up{};
-    if constexpr (kTwo)
-      raw_up = F::Load(base_up + (uint64_t)blk * F::kBlockBytes, t);
-    const float* xb = xt + blk * 256;
-    if constexpr (kTwo && F::kXReg) {
-      float xr[32];
 #pragma unroll
-      for (int i = 0; i < 32; i += 4) {
-        const float4 f = *reinterpret_cast<const float4*>(xb + i);
-        xr[i] = f.x;
-        xr[i + 1] = f.y;
-        xr[i + 2] = f.z;
-        xr[i + 3] = f.w;
-      }
-      acc = F::AccR(acc, raw, t, xr, grid, tab);
-      acc_up = F::AccR(acc_up, raw_up, t, xr, grid, tab);
-    } else {
-      acc = F::Acc(acc, raw, t, xb, grid, tab);
+    for (int offset = 4; offset > 0; offset >>= 1) {
+      acc += __shfl_xor(acc, offset, kWave);
       if constexpr (kTwo)
-        acc_up = F::Acc(acc_up, raw_up, t, xb, grid, tab);
+        acc_up += __shfl_xor(acc_up, offset, kWave);
     }
-  }
-#pragma unroll
-  for (int offset = 4; offset > 0; offset >>= 1) {
-    acc += __shfl_xor(acc, offset, kWave);
-    if constexpr (kTwo)
-      acc_up += __shfl_xor(acc_up, offset, kWave);
-  }
-  if (t != 0)
-    return;
-  if constexpr (kPair) {
-    y[row] = acc;
-    y[row + 4] = acc_up;
-  } else if constexpr (kSwiGLU) {
-    float g = acc;
-    float u = acc_up;
-    if (limit > 0.0f) {
-      u = fminf(fmaxf(u, -limit), limit);
-      g = fminf(g, limit);
+    if (t == 0) {
+      if constexpr (kPair) {
+        y[row] = acc;
+        y[row + 4] = acc_up;
+      } else if constexpr (kSwiGLU) {
+        float g = acc;
+        float u = acc_up;
+        if (limit > 0.0f) {
+          u = fminf(fmaxf(u, -limit), limit);
+          g = fminf(g, limit);
+        }
+        const float h = g / (1.0f + expf(-g)) * u;
+        y[row] = route_w ? route_w[blockIdx.y] * h : h;
+      } else {
+        y[row] = acc;
+      }
     }
-    const float h = g / (1.0f + expf(-g)) * u;
-    y[row] = route_w ? route_w[blockIdx.y] * h : h;
-  } else {
-    y[row] = acc;
   }
 }
 
@@ -1174,17 +1184,22 @@ __global__ void __launch_bounds__(kWave* kWaves) expert_group_lane_kernel(
     }
     return;
   }
+  __shared__ uint32_t x_off[kCols];
+  if (threadIdx.x < (uint32_t)kCols)
+    x_off[threadIdx.x] =
+        (uint32_t)(((int)threadIdx.x < cols ? g[2 + threadIdx.x] : 0) /
+                   slots_per_x) *
+        x_slot;
   if constexpr (F::kIq1Grid) {
     const auto* src = reinterpret_cast<const uint4*>(iq1s_grid_gpu);
     auto* dst = reinterpret_cast<uint4*>(grid);
     for (uint32_t i = threadIdx.x; i < NGRID_IQ1S / 4; i += blockDim.x)
       dst[i] = src[i];
-    __syncthreads();
   }
   if constexpr (F::kIq2Words) {
     StageIq2<kType>(iq2_words, iq2_signs);
-    __syncthreads();
   }
+  __syncthreads();
   const Iq2Tab tab{iq2_words, iq2_signs};
   const int lane = threadIdx.x % kWave;
   const int wave = threadIdx.x / kWave;
@@ -1192,10 +1207,6 @@ __global__ void __launch_bounds__(kWave* kWaves) expert_group_lane_kernel(
   const uint32_t row = blockIdx.x * kRows + wave * 4 + lane / 8;
   if (row >= m)
     return;
-  uint32_t x_off[kCols];
-#pragma unroll
-  for (int c = 0; c < kCols; ++c)
-    x_off[c] = (uint32_t)((c < cols ? g[2 + c] : 0) / slots_per_x) * x_slot;
   const float* x_lane = x + 32 * t;
   const uint32_t blocks_per_row = k / 256;
   const uint64_t row_bytes = (uint64_t)row * blocks_per_row * F::kBlockBytes;
@@ -1342,26 +1353,27 @@ __global__ void __launch_bounds__(kWave* kWaves) expert_group_task_kernel(
     }
     return;
   }
+  __shared__ uint32_t x_off[kCols];
+  if (threadIdx.x < (uint32_t)kCols)
+    x_off[threadIdx.x] =
+        (uint32_t)(((int)threadIdx.x < cols ? g[2 + threadIdx.x] : 0) /
+                   slots_per_x) *
+        x_slot;
   if constexpr (F::kIq1Grid) {
     const auto* src = reinterpret_cast<const uint4*>(iq1s_grid_gpu);
     auto* dst = reinterpret_cast<uint4*>(smem.tab.grid);
     for (uint32_t i = threadIdx.x; i < NGRID_IQ1S / 4; i += blockDim.x)
       dst[i] = src[i];
-    __syncthreads();
   }
   if constexpr (F::kIq2Words) {
     StageIq2<kType>(smem.tab.iq2_words, smem.tab.iq2_signs);
-    __syncthreads();
   }
+  __syncthreads();
   const Iq2Tab tab{smem.tab.iq2_words, smem.tab.iq2_signs};
   const int lane = threadIdx.x % kWave;
   const int t = __builtin_amdgcn_readfirstlane(threadIdx.x / kWave);
   const uint32_t row0 = blockIdx.x * kRows;
   const uint32_t row = min(row0 + lane, m - 1);
-  uint32_t x_off[kCols];
-#pragma unroll
-  for (int c = 0; c < kCols; ++c)
-    x_off[c] = (uint32_t)((c < cols ? g[2 + c] : 0) / slots_per_x) * x_slot;
   const float* x_task = x + 32 * t;
   const uint32_t blocks_per_row = k / 256;
   const uint64_t row_bytes = (uint64_t)row * blocks_per_row * F::kBlockBytes;
@@ -1603,7 +1615,7 @@ int dispatch_group(const void* w, const void* w_up, const void* const* w_table,
     return dispatch_group_widths<kType, U, true, UTask>(
         w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
         groups, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
-  return dispatch_group_widths<kType, UDown, false, UDown>(
+  return dispatch_group_widths<kType, UDown, false, UTask>(
       w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan, groups,
       cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
 }
@@ -1617,20 +1629,25 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
   if (kPair && (w_up || m % (8 * kWaves) != 0))
     return 1;
   constexpr uint32_t kRows = (kPair ? 8 : 4) * kWaves;
-  const dim3 blocks((m + kRows - 1) / kRows, slots);
   const auto* table = reinterpret_cast<const uint8_t* const*>(w_table);
   const auto* table_up = reinterpret_cast<const uint8_t* const*>(w_up_table);
-  if (w_up)
-    expert_gemv_kernel<kType, U, true, kTable><<<blocks, kWave * kWaves>>>(
-        static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
-        table, table_up, route_w, limit, x, y, m, k, ids, expert_bytes, x_slot,
-        slots_per_x, zero_dropped);
-  else
-    expert_gemv_kernel<kType, U, false, kTable, kPair>
+  if (w_up) {
+    constexpr int kTiles = (kType == 19 || kType == 16) ? 2 : 1;
+    const dim3 blocks((m + kRows * kTiles - 1) / (kRows * kTiles), slots);
+    expert_gemv_kernel<kType, U, true, kTable, false, kTiles>
+        <<<blocks, kWave * kWaves>>>(
+            static_cast<const uint8_t*>(w), static_cast<const uint8_t*>(w_up),
+            table, table_up, route_w, limit, x, y, m, k, ids, expert_bytes,
+            x_slot, slots_per_x, zero_dropped);
+  } else {
+    constexpr int kTiles = kPair ? 2 : 1;
+    const dim3 blocks((m + kRows * kTiles - 1) / (kRows * kTiles), slots);
+    expert_gemv_kernel<kType, U, false, kTable, kPair, kTiles>
         <<<blocks, kWave * kWaves>>>(static_cast<const uint8_t*>(w), nullptr,
                                      table, table_up, nullptr, 0.0f, x, y, m, k,
                                      ids, expert_bytes, x_slot, slots_per_x,
                                      zero_dropped);
+  }
   const hipError_t err = hipGetLastError();
   if (err == hipSuccess)
     return 0;

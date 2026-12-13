@@ -103,6 +103,13 @@ bool ds41_dspark_state_set_range(ds41_dspark_state* s, uint32_t start,
 /* Appends the main KV rows of the decoder's captured features of positions
  * [pos0, pos0 + rows); rows that do not continue the ring restart it. */
 bool ds41_dspark_inject(ds41_dspark_state* s, uint32_t pos0, uint32_t rows);
+struct ds41_dspark_inject_item {
+  ds41_dspark_state* state = nullptr;
+  uint32_t pos0 = 0;
+  uint32_t rows = 0;
+};
+bool ds41_dspark_inject_batch(const ds41_dspark_inject_item* items,
+                              uint32_t count);
 /* Draft count tokens (1..DS41_DSPARK_BLOCK) after `anchor`, the token at
  * position ds41_dspark_state_end. Writes exactly count IDs. An optional
  * sampler proposes from post-Markov candidates (writing q's top probability

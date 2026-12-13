@@ -941,7 +941,8 @@ int evaluate_joint(Cycle* const* cycles, uint32_t count, char* error,
   return rc;
 }
 
-int finish(Cycle& c, char* error, size_t capacity) {
+int finish(Cycle& c, char* error, size_t capacity,
+           ds41_dspark_inject_item* defer_inject = nullptr) {
   const ds41_session_dspark_batch_item& item = *c.item;
   ds41_session* s = item.session;
   const ds41_dspark_sampler* sampler = item.sampler;
@@ -1025,10 +1026,14 @@ int finish(Cycle& c, char* error, size_t capacity) {
     } else {
       track_dirty_logits(s, accepted - 1);
     }
-    if (s->dspark && !ds41_dspark_inject(s->dspark, c.first, accepted)) {
-      set_error(error, capacity, "DSpark feature injection failed");
-      s->valid = false;
-      return 1;
+    if (s->dspark) {
+      if (defer_inject) {
+        *defer_inject = {s->dspark, c.first, accepted};
+      } else if (!ds41_dspark_inject(s->dspark, c.first, accepted)) {
+        set_error(error, capacity, "DSpark feature injection failed");
+        s->valid = false;
+        return 1;
+      }
     }
   }
   /* The token after a fully accepted block (or a plain step): the last row. */
@@ -1192,11 +1197,22 @@ int ds41_sessions_dspark_step_batch(const ds41_session_dspark_batch_item* items,
       return false;
     }
     if (rc == 0) {
-      for (uint32_t i = 0; i < grouped; i++)
-        if (finish(*group[i], error, capacity) != 0) {
+      ds41_dspark_inject_item injects[DS41_DECODER_MAX_JOINT];
+      uint32_t n_inject = 0;
+      for (uint32_t i = 0; i < grouped; i++) {
+        ds41_dspark_inject_item item{};
+        if (finish(*group[i], error, capacity, &item) != 0) {
           grouped = rows = 0;
           return false;
         }
+        if (item.state && item.rows > 0)
+          injects[n_inject++] = item;
+      }
+      if (n_inject > 0 && !ds41_dspark_inject_batch(injects, n_inject)) {
+        set_error(error, capacity, "DSpark batched feature injection failed");
+        grouped = rows = 0;
+        return false;
+      }
     } else {
       for (uint32_t i = 0; i < grouped; i++)
         if (evaluate(*group[i], error, capacity) != 0 ||
