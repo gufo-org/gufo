@@ -293,6 +293,13 @@ struct ExecutorTestAccess {
       throw std::runtime_error("failed pass left capture or side work pending");
   }
   static bool HasPendingPle(const Executor& exec) { return exec.ple_pending_; }
+  /// Without default stages a decode batch takes per-session attention.
+  static bool SetDefaultStages(const Executor& exec, bool on) {
+    return std::exchange(const_cast<Executor&>(exec).default_stages_, on);
+  }
+  static std::uint64_t AttentionBatches(const Executor& exec) {
+    return exec.attention_batches_;
+  }
   static void PoisonShared(const Executor& exec, std::uint32_t rows) {
     if (hipMemsetAsync(exec.s_.shexp_out, 0xff,
                        std::size_t{rows} * exec.config().hidden_size * 4,
@@ -673,6 +680,92 @@ int WideChecks(const Executor& exec) {
         failures += !same_rows + !same_state;
       }
     }
+  }
+  return failures == 0 ? 0 : 1;
+}
+
+/// A decode batch whose sessions are all past the sparse budget runs their
+/// attention in one launch per kernel. Every session's logits, and the state
+/// later passes read (K/V, indexer ring and pooled blocks), must equal the
+/// per-session launches.
+int BatchAttentionChecks(const Executor& exec) {
+  using Access = rocm::ExecutorTestAccess;
+  const auto vocab = exec.config().vocab_size;
+  std::string error;
+  struct Case {
+    std::vector<std::uint32_t> prompts;
+    std::vector<std::vector<std::uint32_t>> passes;  // rows per session
+  };
+  // Three sessions of 12 rows (the wide shared projections), two of 16, two
+  // of 3 rows, then single rows across pooled blocks; one session short of
+  // the budget sends the batch to the per-session route.
+  const std::vector<Case> cases{
+      {{2041, 2044, 2047}, {{8, 6, 2}, {1, 3, 8}, {1, 1, 1}, {4, 4, 4}}},
+      {{2045, 2046}, {{8, 8}, {8, 8}, {2, 1}}},
+      {{300, 2047}, {{4, 4}, {1, 1}}},
+  };
+  const auto run = [&](const Case& test, bool batched) {
+    const bool restore = Access::SetDefaultStages(exec, batched);
+    std::vector<std::unique_ptr<Session>> sessions;
+    std::vector<float> logits(vocab);
+    for (const auto length : test.prompts) {
+      auto session = exec.CreateSession(
+          gufo::core::SessionMode::kAutoregressive, 2304, &error);
+      if (!session)
+        Throw("batch attention session", error);
+      std::vector<std::int32_t> prompt(length);
+      for (std::uint32_t t = 0; t < length; ++t)
+        prompt[t] =
+            static_cast<std::int32_t>((t * 2654435761U + length) % (vocab - 2));
+      if (!exec.Forward(*session, prompt, 1, logits.data(),
+                        Executor::ForwardMode::kPrefill, &error))
+        Throw("batch attention prefill", error);
+      sessions.push_back(std::move(session));
+    }
+    std::vector<float> out;
+    std::uint32_t step = 0;
+    for (const auto& pass : test.passes) {
+      std::vector<std::vector<std::int32_t>> tokens(pass.size());
+      std::vector<Executor::BatchItem> items;
+      std::uint32_t rows = 0;
+      for (std::size_t i = 0; i < pass.size(); ++i) {
+        for (std::uint32_t t = 0; t < pass[i]; ++t)
+          tokens[i].push_back(
+              static_cast<std::int32_t>((step++ * 40503U + 17U) % (vocab - 2)));
+        items.push_back({sessions[i].get(), tokens[i], false});
+        rows += pass[i];
+      }
+      if (!exec.ForwardBatch(items, &error))
+        Throw("batch attention pass", error);
+      // Logit rows download a session (at most eight rows) at a time.
+      std::vector<float> pass_logits(std::size_t{rows} * vocab);
+      for (std::uint32_t i = 0, offset = 0; i < pass.size(); ++i) {
+        if (!exec.SelectBatchLogits(
+                offset, pass[i],
+                pass_logits.data() + std::size_t{offset} * vocab, &error))
+          Throw("batch attention logits", error);
+        offset += pass[i];
+      }
+      out.insert(out.end(), pass_logits.begin(), pass_logits.end());
+    }
+    Access::SetDefaultStages(exec, restore);
+    return out;
+  };
+  int failures = 0;
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    const auto before = Access::AttentionBatches(exec);
+    const auto batched = run(cases[i], true);
+    const bool took = Access::AttentionBatches(exec) != before;
+    const auto reference = run(cases[i], false);
+    const bool same = batched.size() == reference.size() &&
+                      std::memcmp(batched.data(), reference.data(),
+                                  batched.size() * sizeof(float)) == 0;
+    // Only the case with a session short of the budget stays per session.
+    const bool route = took == (i + 1 != cases.size());
+    std::cout << "batched attention case " << i << ": logits "
+              << (same ? "exact" : "DIFFER") << ", route "
+              << (route ? "as expected" : "UNEXPECTED") << '\n';
+    failures += !same + !route;
   }
   return failures == 0 ? 0 : 1;
 }
@@ -1095,6 +1188,9 @@ int main(int argc, char** argv) {
     if (WideChecks(*exec) != 0)
       return 1;
     std::cout << "wide verification matches eight-row passes\n";
+    if (BatchAttentionChecks(*exec) != 0)
+      return 1;
+    std::cout << "batched attention matches per-session launches\n";
     return 0;
   } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';
