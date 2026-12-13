@@ -375,6 +375,230 @@ void CheckRouterFused(gufo::models::qwen4exp::rocm::WeightType type,
   (void)hipFree(d_w);
 }
 
+/// Host form of moe_route.hpp's gate/up grouping: every group as
+/// (anchor, expert, tokens, masks), multi- and single-token lists apart.
+using RouteGroup = std::vector<std::int32_t>;
+void HostSplit(const std::vector<std::int32_t>& ids, int tokens, int used,
+               std::vector<RouteGroup>* multi,
+               std::vector<RouteGroup>* single) {
+  for (int anchor = 0; anchor < tokens * used; ++anchor) {
+    const int expert = ids[anchor];
+    const int first = anchor / used;
+    if (expert < 0) {
+      multi->push_back({anchor, -2});
+      continue;
+    }
+    bool dup = false;
+    for (int j = 0; j < anchor % used; ++j)
+      dup |= ids[first * used + j] == expert;
+    if (dup)
+      continue;
+    int before = 0;
+    for (int t = 0; t < first; ++t) {
+      bool found = false;
+      for (int j = 0; j < used; ++j)
+        found |= ids[t * used + j] == expert;
+      before += found;
+    }
+    if (before % 8 != 0)
+      continue;
+    RouteGroup g{anchor, expert};
+    int count = 0;
+    std::vector<std::int32_t> tok(8, 0), mask(8, 0);
+    for (int t = first; t < tokens && count < 8; ++t) {
+      std::uint32_t m = 0;
+      for (int j = 0; j < used; ++j)
+        if (ids[t * used + j] == expert)
+          m |= 1U << j;
+      if (m) {
+        tok[count] = t;
+        mask[count++] = static_cast<std::int32_t>(m);
+      }
+    }
+    if (count == 1) {
+      single->push_back({anchor, expert, tok[0], mask[0]});
+      continue;
+    }
+    g.insert(g.end(), tok.begin(), tok.end());
+    g.insert(g.end(), mask.begin(), mask.end());
+    multi->push_back(g);
+  }
+}
+
+/// A 9-64-token batch's router in one launch (RouterBatchKernel) against
+/// SmallGemm and RouterTopK (every logit, id and weight byte), its gate/up
+/// groups against the host grouping and its down order and runs against the
+/// host ranks, three times on the same counters.
+template<typename Weight>
+void CheckRouterBatch(gufo::models::qwen4exp::rocm::WeightType type,
+                      std::uint32_t tokens) {
+  namespace q = gufo::models::qwen4exp::rocm;
+  constexpr std::uint32_t kRows = 513;
+  constexpr std::uint32_t kCols = 2560;
+  constexpr std::uint32_t kExperts = 512;
+  constexpr std::uint32_t kTop = 10;
+  std::uint32_t seed = 0x5EB47C00U + tokens;
+  const auto next = [&] {
+    seed ^= seed << 13;
+    seed ^= seed >> 17;
+    seed ^= seed << 5;
+    return static_cast<float>(static_cast<int>(seed & 0xFFFFU) - 32768) /
+           32768.0F;
+  };
+  std::vector<Weight> w(std::size_t{kRows} * kCols);
+  for (auto& value : w)
+    value = static_cast<Weight>(0.05F * next());
+  // Half the tokens repeat an earlier token's input, so experts are shared
+  // (multi-token groups, runs over one expert) as in a verify batch.
+  std::vector<float> x(std::size_t{tokens} * kCols);
+  for (std::uint32_t t = 0; t < tokens; ++t)
+    for (std::uint32_t i = 0; i < kCols; ++i)
+      x[std::size_t{t} * kCols + i] =
+          t >= 2 && t % 2 == 0
+              ? x[std::size_t{t / 3} * kCols + i] + 0.01F * next()
+              : 2.0F * next();
+  const std::uint32_t slots = tokens * kTop;
+  const std::size_t logit_bytes = std::size_t{tokens} * kRows * sizeof(float);
+  const std::size_t group_ints = 2 + 2 * std::size_t{slots} * 18;
+  const std::size_t order_ints = 3 * std::size_t{slots} + 1;
+  void* d_w = nullptr;
+  float* d_x = nullptr;
+  float* d_logits[2] = {};
+  float* d_weights[2] = {};
+  std::int32_t* d_ids[2] = {};
+  std::int32_t* d_groups = nullptr;
+  std::int32_t* d_order = nullptr;
+  void* state = nullptr;
+  CheckHip(hipMalloc(&d_w, w.size() * sizeof(Weight)), "router weights");
+  CheckHip(hipMalloc(&d_x, x.size() * sizeof(float)), "router input");
+  CheckHip(hipMalloc(&state, q::RouterBatchStateBytes()), "router state");
+  CheckHip(hipMemset(state, 0, q::RouterBatchStateBytes()), "router state");
+  CheckHip(hipMalloc(&d_groups, group_ints * 4), "groups");
+  CheckHip(hipMalloc(&d_order, order_ints * 4), "order");
+  for (int route = 0; route < 2; ++route) {
+    CheckHip(hipMalloc(&d_logits[route], logit_bytes), "router logits");
+    CheckHip(hipMalloc(&d_weights[route], slots * sizeof(float)),
+             "router weights");
+    CheckHip(hipMalloc(&d_ids[route], slots * sizeof(std::int32_t)),
+             "router ids");
+  }
+  CheckHip(hipMemcpy(d_w, w.data(), w.size() * sizeof(Weight),
+                     hipMemcpyHostToDevice),
+           "upload router weights");
+  CheckHip(
+      hipMemcpy(d_x, x.data(), x.size() * sizeof(float), hipMemcpyHostToDevice),
+      "upload router input");
+  q::SmallGemm(d_w, type, d_x, d_logits[0], tokens, kRows, kCols, nullptr);
+  q::RouterTopK(d_logits[0], kRows, d_ids[0], d_weights[0], tokens, kExperts,
+                kTop, nullptr);
+  CheckHip(hipDeviceSynchronize(), "separate router");
+  const auto download = [&](int route) {
+    std::vector<std::uint8_t> bytes(logit_bytes + std::size_t{slots} * 8);
+    CheckHip(hipMemcpy(bytes.data(), d_logits[route], logit_bytes,
+                       hipMemcpyDeviceToHost),
+             "download logits");
+    CheckHip(hipMemcpy(bytes.data() + logit_bytes, d_weights[route],
+                       std::size_t{slots} * 4, hipMemcpyDeviceToHost),
+             "download weights");
+    CheckHip(
+        hipMemcpy(bytes.data() + logit_bytes + std::size_t{slots} * 4,
+                  d_ids[route], std::size_t{slots} * 4, hipMemcpyDeviceToHost),
+        "download ids");
+    return bytes;
+  };
+  const auto reference = download(0);
+  std::vector<std::int32_t> ids(slots);
+  CheckHip(hipMemcpy(ids.data(), d_ids[0], slots * 4, hipMemcpyDeviceToHost),
+           "download reference ids");
+  std::vector<RouteGroup> want_multi, want_single;
+  HostSplit(ids, static_cast<int>(tokens), kTop, &want_multi, &want_single);
+  std::sort(want_multi.begin(), want_multi.end());
+  std::sort(want_single.begin(), want_single.end());
+  std::vector<std::int32_t> rank(slots);
+  std::iota(rank.begin(), rank.end(), 0);
+  std::stable_sort(rank.begin(), rank.end(),
+                   [&](int a, int b) { return ids[a] < ids[b]; });
+  std::vector<std::int32_t> want_order(order_ints, 0);
+  std::vector<std::int32_t> runs;
+  for (std::uint32_t r = 0; r < slots; ++r) {
+    want_order[r] = ids[rank[r]];
+    want_order[slots + r] = rank[r];
+  }
+  for (std::uint32_t r = 0; r < slots; ++r) {
+    std::uint32_t first = r;
+    while (first > 0 && want_order[first - 1] == want_order[r])
+      --first;
+    if ((r - first) % 8 != 0)
+      continue;
+    std::uint32_t length = 1;
+    while (length < 8 && r + length < slots &&
+           want_order[r + length] == want_order[r])
+      ++length;
+    runs.push_back(static_cast<std::int32_t>(r | (length << 16)));
+  }
+  want_order[2 * slots] = static_cast<std::int32_t>(runs.size());
+  std::copy(runs.begin(), runs.end(), want_order.begin() + 2 * slots + 1);
+  bool shared = false;
+  for (const auto& g : want_multi)
+    shared |= g.size() > 2;
+  if (!shared)
+    throw std::runtime_error("router batch test has no shared expert");
+  for (int replay = 0; replay < 3; ++replay) {
+    CheckHip(hipMemset(d_logits[1], 0xFF, logit_bytes), "clear logits");
+    CheckHip(hipMemset(d_ids[1], 0xFF, slots * 4), "clear ids");
+    CheckHip(hipMemset(d_groups, 0x7F, group_ints * 4), "clear groups");
+    CheckHip(hipMemset(d_order, 0x7F, order_ints * 4), "clear order");
+    if (!q::RouterBatch(d_w, type, d_x, d_logits[1], d_ids[1], d_weights[1],
+                        tokens, kRows, kCols, kExperts, kTop, state, d_groups,
+                        d_order, nullptr))
+      throw std::runtime_error("batched router declined a verify shape");
+    CheckHip(hipDeviceSynchronize(), "batched router");
+    const std::string at = " at " + std::to_string(tokens) + " rows";
+    if (download(1) != reference)
+      throw std::runtime_error("batched router differs" + at);
+    std::vector<std::int32_t> groups(group_ints), order(order_ints);
+    CheckHip(hipMemcpy(groups.data(), d_groups, group_ints * 4,
+                       hipMemcpyDeviceToHost),
+             "download groups");
+    CheckHip(hipMemcpy(order.data(), d_order, (2 * slots + 1 + runs.size()) * 4,
+                       hipMemcpyDeviceToHost),
+             "download order");
+    order.resize(2 * slots + 1 + runs.size());
+    want_order.resize(order.size());
+    if (order != want_order)
+      throw std::runtime_error("batched router down order differs" + at);
+    std::vector<RouteGroup> got_multi, got_single;
+    const std::int32_t* multi = groups.data() + 2;
+    const std::int32_t* single = multi + std::size_t{slots} * 18;
+    for (int i = 0; i < groups[0]; ++i) {
+      const std::int32_t* g = multi + std::size_t{i} * 18;
+      if (g[0] == -2)
+        got_multi.push_back({-2, g[1]});
+      else
+        got_multi.push_back(RouteGroup(g, g + 18));
+      std::swap(got_multi.back()[0], got_multi.back()[1]);
+    }
+    for (int i = 0; i < groups[1]; ++i) {
+      const std::int32_t* g = single + std::size_t{i} * 18;
+      got_single.push_back({g[1], g[0], g[2], g[10]});
+    }
+    std::sort(got_multi.begin(), got_multi.end());
+    std::sort(got_single.begin(), got_single.end());
+    if (got_multi != want_multi || got_single != want_single)
+      throw std::runtime_error("batched router expert groups differ" + at);
+  }
+  for (int route = 0; route < 2; ++route) {
+    (void)hipFree(d_logits[route]);
+    (void)hipFree(d_weights[route]);
+    (void)hipFree(d_ids[route]);
+  }
+  (void)hipFree(d_order);
+  (void)hipFree(d_groups);
+  (void)hipFree(state);
+  (void)hipFree(d_x);
+  (void)hipFree(d_w);
+}
+
 }  // namespace
 
 int main() {
@@ -385,6 +609,13 @@ int main() {
       CheckRouterFused<_Float16>(q::WeightType::kF16, tokens);
     }
     std::cout << "Fused router against separate launches: passed\n";
+    for (std::uint32_t tokens : {9U, 10U, 13U, 16U, 17U, 24U, 31U, 64U}) {
+      namespace q = gufo::models::qwen4exp::rocm;
+      CheckRouterBatch<float>(q::WeightType::kF32, tokens);
+      CheckRouterBatch<_Float16>(q::WeightType::kF16, tokens);
+    }
+    std::cout << "Batched router and its routings against separate launches: "
+                 "passed\n";
     for (int pattern : {0, 1, 2, 3}) {
       CheckRouter(1, 512, 10, pattern);
       CheckRouter(8, 512, 10, pattern);

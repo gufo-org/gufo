@@ -1,4 +1,4 @@
-Transcribe a recording with native HIP speech recognition.
+Transcribe a recording with native speech recognition.
 
 Usage: gufo transcribe [OPTIONS] [AUDIO] [OPTIONS] [AUDIO]...
 
@@ -19,7 +19,7 @@ Input:
       --live             Live transcription, for models that support it: feed the audio in 100 ms pieces and print text as it is decoded
 
 Generation:
-  -n, --max-tokens <N>  Maximum generated tokens per audio chunk (default: 256)
+  -n, --max-tokens <N>  Maximum generated tokens per audio chunk (default: the model's, 256 for Qwen3-ASR)
   -c, --context <N>     Prompt plus generation capacity (default: 1024)
 
 Benchmark:

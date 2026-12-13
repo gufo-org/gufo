@@ -1318,6 +1318,8 @@ int main() {
     CheckSmallProjection(q::WeightType::kF16, 7, 131);
     CheckDecodeGrouping(64, 2560);
     CheckDecodeGrouping(320, 10240);
+    // Qwen4-35B-A3B's HC down projection [256, 4 x 2048].
+    CheckDecodeGrouping(256, 8192);
     CheckDecodeGrouping(1024, 2560, 256);
     CheckDecodeGrouping(10240, 320, 256);
     CheckDecodeGrouping(2561, 2560, 64);

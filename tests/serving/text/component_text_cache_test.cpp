@@ -6347,6 +6347,9 @@ public:
     };
     // A backing that cannot grow: the refusal names it (#1898).
     resources->committed_backing_bytes = [] { return std::size_t{4096}; };
+    // Part of it given back to the host, below a capacity of 8192 bytes.
+    resources->surrendered_backing_bytes = [] { return std::size_t{1024}; };
+    resources->backing_capacity_bytes = [] { return std::size_t{8192}; };
     resources->backing_limit = [this]() -> const char* {
       return refuse_allocations ? "host_reserve" : nullptr;
     };
@@ -6468,6 +6471,8 @@ void RamRefusalNamesRamOrDiskStep() {
                      : " site=ram requested_bytes=" + std::to_string(bytes)) +
             " ledger_ram_bytes=") != std::string::npos);
     assert(refused[0].find(" backing_committed_bytes=4096 "
+                           "backing_surrendered_bytes=1024 "
+                           "backing_capacity_bytes=8192 "
                            "backing_limited=host_reserve") !=
            std::string::npos);
   }

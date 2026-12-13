@@ -104,8 +104,7 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
     if (warm)
       session.warmed_.insert(key);
   }
-  return !synchronize ||
-         Check(hipStreamSynchronize(stream_), "forward", error_msg);
+  return !synchronize || Drained("forward", error_msg);
 }
 
 bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
@@ -1048,9 +1047,12 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
         std::min(session.blocks_, end / c.compress_ratio), session.blocks_);
   }
   session.spec_tokens_ = 0;
+  float* staging = logits != nullptr ? StagingRow(logits, error_msg) : nullptr;
+  if (logits != nullptr && staging == nullptr)
+    return false;
   if (logits != nullptr &&
       !Check(hipMemcpyAsync(
-                 logits_host_,
+                 staging,
                  VerificationLogits() +
                      static_cast<std::size_t>(keep - 1) * c.vocab_size,
                  c.vocab_size * sizeof(float), hipMemcpyDeviceToHost, stream_),
@@ -1182,6 +1184,9 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
             ? 0
             : std::min(session.blocks_, session.position_ / c.compress_ratio);
   }
+  // A deferred frontier row is copied by FlushDeferredRows.
+  if (defer_rows_)
+    return true;
   if (!Check(hipStreamSynchronize(stream_), "rollback", error_msg)) {
     return false;
   }
@@ -1917,8 +1922,7 @@ bool Executor::ReadVerificationRows(std::uint32_t row, std::span<float> logits,
                               logits.size_bytes(), hipMemcpyDeviceToHost,
                               stream_),
                "constrained verification row download", error_msg) &&
-         Check(hipStreamSynchronize(stream_), "constrained verification",
-               error_msg);
+         Drained("constrained verification", error_msg);
 }
 
 bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
@@ -2006,8 +2010,7 @@ bool Executor::GreedyMtpPredictions(std::span<ArgmaxCandidate> predictions,
                      predictions.size_bytes(), hipMemcpyDeviceToHost, stream_),
       "greedy MTP predictions download", error_msg);
   // Drain even after a failed download before releasing the upload source.
-  const bool completed = Check(hipStreamSynchronize(stream_),
-                               "greedy MTP verification", error_msg);
+  const bool completed = Drained("greedy MTP verification", error_msg);
   return copied && completed;
 }
 
@@ -2146,8 +2149,7 @@ bool Executor::SampledMtpCandidates(
                      count * sizeof(sampling::LogitCandidate),
                      hipMemcpyDeviceToHost, stream_),
       "compact verification candidates", error_msg);
-  const bool completed =
-      Check(hipStreamSynchronize(stream_), "compact verification", error_msg);
+  const bool completed = Drained("compact verification", error_msg);
   if (!copied || !completed)
     return false;
   for (std::size_t row = 0; row < rows; ++row)
@@ -2368,6 +2370,10 @@ bool Executor::MtpBody(Session& session, std::uint32_t n, std::uint32_t pos,
     kv.data = static_cast<std::uint8_t*>(kv.data) +
               std::size_t{2} * heads.AttentionQDim() * layout.RowBytes();
     kv.rows = 2 * heads.AttentionKvDim();
+    // The 12.25-bit copy holds the packed rows from Q: the slice takes its
+    // F16 rows.
+    kv.c12 = nullptr;
+    kv.c12_side = nullptr;
     if (!DenseBatch(kv, s_.mixed, s_.qg, n, error_msg) ||
         !PrepareAttention(s_.qg, kv.rows, nullptr, l.attn_k_norm.f32(), nullptr,
                           nullptr, attn.k_cache, attn.v_cache, n, 0,

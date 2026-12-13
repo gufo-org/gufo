@@ -8,7 +8,8 @@
 // SSM projection with its convolution and the fused attention projection,
 // at Qwen4-35B-A3B's shapes; then the decode F16 GEMV against
 // FP64 and across batch widths, the shared-expert pair launch, and the F16
-// SwiGLU of the Q8_0 routed experts.
+// SwiGLU of the Q8_0 routed experts; then the 12.25-bit copies against the
+// F16 rows they encode: decode GEMVs and the prefill routes.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -21,6 +22,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
@@ -274,6 +276,262 @@ void SmallCase(std::uint32_t m, std::uint32_t k) {
     std::fprintf(stderr, "FAIL %s: relative error %g\n", what.c_str(), worst);
     ++failures;
   }
+}
+
+/// BF16 rows with ordinary exponent spans and, every `escape_every` blocks,
+/// a block spanning more than 16 exponents (an escaped C12 block). `ranged`
+/// scales row r by 2^(r % 46 - 24): block bases from below kC12MinBase
+/// (F16 subnormal scales) to past kC12MaxBase (F16 overflow).
+std::vector<std::uint16_t> Bf16Rows(std::size_t rows, std::size_t k,
+                                    std::uint32_t seed,
+                                    std::size_t escape_every,
+                                    bool ranged = false) {
+  std::mt19937 rng(seed);
+  std::normal_distribution<float> dist(0.0F, 0.02F);
+  std::vector<std::uint16_t> w(rows * k);
+  for (std::size_t i = 0; i < w.size(); ++i) {
+    float v = dist(rng);
+    if ((i / 32) % escape_every == 0 && i % 32 == 5)
+      v = 3.0e-9F;  // far below the block's largest magnitude
+    if (ranged)
+      v = std::ldexp(v, static_cast<int>((i / k) % 46) - 24);
+    w[i] = static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(v) >> 16);
+  }
+  return w;
+}
+
+/// The decode projections over 12.25-bit copies (SmallGemmC12, its pair and
+/// the shared expert's 512-wide down rows with SwiGLU in the load) against
+/// SmallGemm over the F16 rows HalfProjection uploads (or the BF16 rows
+/// themselves), byte for byte at every width, escaped blocks included.
+void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
+  const auto bf = Bf16Rows(m, k, 41U + m + k, 151, ranged);
+  std::vector<std::uint16_t> half(bf.size());
+  for (std::size_t i = 0; i < bf.size(); ++i) {
+    const auto h = static_cast<_Float16>(
+        std::bit_cast<float>(static_cast<std::uint32_t>(bf[i]) << 16));
+    half[i] = std::bit_cast<std::uint16_t>(h);
+  }
+  const std::vector<std::uint16_t>& values = bf16 ? bf : half;
+  std::vector<std::uint8_t> rows(std::size_t{m} * k / 32 * q::kC12BlockBytes);
+  std::vector<std::uint16_t> side;
+  const std::size_t blocks = std::size_t{m} * k / 32;
+  if (!q::EncodeC12(bf.data(), values.data(), m, k, rows.data(), &side,
+                    ranged ? blocks / 4 : blocks / 100 + 16))
+    throw std::runtime_error("EncodeC12 ran out of escape blocks");
+  if (side.empty())
+    throw std::runtime_error("C12 case has no escaped blocks");
+  Device dw(values.size() * 2);
+  dw.Upload(values);
+  Device dc(rows.size());
+  dc.Upload(rows);
+  Device ds(side.size() * 2);
+  ds.Upload(side);
+  const q::C12Weights c12{dc.get(), ds.get(), bf16};
+  const q::WeightType type = bf16 ? q::WeightType::kBF16 : q::WeightType::kF16;
+  std::mt19937 rng(43U + m);
+  std::uniform_real_distribution<float> dist(-1.5F, 1.5F);
+  std::vector<float> x(std::size_t{8} * k), up(std::size_t{8} * k);
+  for (float& v : x)
+    v = dist(rng);
+  for (float& v : up)
+    v = dist(rng);
+  Device dx(x.size() * sizeof(float));
+  dx.Upload(x);
+  Device dup(up.size() * sizeof(float));
+  dup.Upload(up);
+  const std::string what = std::string(bf16 ? "bf16" : "f16") +
+                           (ranged ? " ranged" : "") + " c12 " +
+                           std::to_string(m) + "x" + std::to_string(k);
+  for (std::uint32_t n = 1; n <= 8; ++n) {
+    Device ref(std::size_t{n} * m * sizeof(float));
+    Device got(std::size_t{n} * m * sizeof(float));
+    if (k == q::kC12NarrowK && !bf16) {
+      // SwiGLU in the load against Swiglu's stored rows.
+      Device gate(std::size_t{n} * k * sizeof(float));
+      CheckHip(hipMemcpy(gate.get(), dx.get(), gate.bytes(),
+                         hipMemcpyDeviceToDevice),
+               "copy gate");
+      if (!q::SmallGemmC12Swiglu(c12, dx.as<float>(), dup.as<float>(),
+                                 got.as<float>(), n, m, nullptr))
+        throw std::runtime_error("SmallGemmC12Swiglu rejected " + what);
+      q::Swiglu(gate.as<float>(), dup.as<float>(), std::size_t{n} * k, nullptr);
+      q::SmallGemm(dw.get(), type, gate.as<float>(), ref.as<float>(), n, m, k,
+                   nullptr);
+    } else {
+      if (!q::SmallGemmC12(c12, dx.as<float>(), got.as<float>(), n, m, k,
+                           nullptr))
+        throw std::runtime_error("SmallGemmC12 rejected " + what);
+      q::SmallGemm(dw.get(), type, dx.as<float>(), ref.as<float>(), n, m, k,
+                   nullptr);
+    }
+    CheckHip(hipDeviceSynchronize(), "c12 gemm");
+    if (got.Download() != ref.Download()) {
+      std::fprintf(stderr, "FAIL %s n=%u: C12 and SmallGemm differ\n",
+                   what.c_str(), n);
+      ++failures;
+    }
+  }
+  if (bf16 || k == q::kC12NarrowK)
+    return;
+  // The pair launch (gate and up rows of one width) against two launches.
+  Device pa(std::size_t{8} * m * sizeof(float));
+  Device pb(std::size_t{8} * m * sizeof(float));
+  Device sa(std::size_t{8} * m * sizeof(float));
+  for (std::uint32_t n = 1; n <= 8; ++n) {
+    if (!q::SmallGemmC12Pair(c12, c12, dx.as<float>(), pa.as<float>(),
+                             pb.as<float>(), n, m, m, k, nullptr))
+      throw std::runtime_error("SmallGemmC12Pair rejected " + what);
+    q::SmallGemm(dw.get(), type, dx.as<float>(), sa.as<float>(), n, m, k,
+                 nullptr);
+    CheckHip(hipDeviceSynchronize(), "c12 pair");
+    if (pa.Download() != sa.Download() || pb.Download() != sa.Download()) {
+      std::fprintf(stderr, "FAIL %s n=%u: C12 pair and SmallGemm differ\n",
+                   what.c_str(), n);
+      ++failures;
+    }
+  }
+}
+
+/// The F16 rows of BF16 weights (as HalfProjection uploads them) and their
+/// 12.25-bit copy with the escaped blocks' rows after it, as the dense routes
+/// read DenseWeights::kC12.
+struct C12Rows {
+  std::vector<std::uint16_t> f16;
+  std::vector<std::uint8_t> c12;
+};
+
+C12Rows MakeC12Rows(std::size_t m, std::size_t k, std::uint32_t seed,
+                    bool ranged = false) {
+  const auto bf = Bf16Rows(m, k, seed, 151, ranged);
+  std::vector<std::uint16_t> half(bf.size());
+  for (std::size_t i = 0; i < bf.size(); ++i)
+    half[i] = std::bit_cast<std::uint16_t>(static_cast<_Float16>(
+        std::bit_cast<float>(static_cast<std::uint32_t>(bf[i]) << 16)));
+  const std::size_t blocks = m * k / 32;
+  std::vector<std::uint8_t> rows(blocks * q::kC12BlockBytes);
+  std::vector<std::uint16_t> side;
+  if (!q::EncodeC12(bf.data(), half.data(), m, k, rows.data(), &side,
+                    ranged ? blocks / 4 : blocks / 100 + 16) ||
+      side.empty())
+    throw std::runtime_error("C12 rows without escaped blocks");
+  rows.resize(rows.size() + side.size() * 2);
+  std::memcpy(rows.data() + blocks * q::kC12BlockBytes, side.data(),
+              side.size() * 2);
+  return {std::move(half), std::move(rows)};
+}
+
+void SameRows(const Device& a, const Device& b, const std::string& what) {
+  if (a.Download() != b.Download()) {
+    std::fprintf(stderr, "FAIL %s: F16 and C12 rows differ\n", what.c_str());
+    ++failures;
+  }
+}
+
+/// DenseF16Gemm's tile plans over the 12.25-bit copy against the F16 rows.
+void C12DenseCase(std::size_t m, std::size_t k, std::uint32_t tokens,
+                  std::size_t stride, bool ranged = false) {
+  const C12Rows host =
+      MakeC12Rows(m, k, 51U + static_cast<std::uint32_t>(m + k), ranged);
+  Device f16(host.f16.size() * 2), c12(host.c12.size());
+  f16.Upload(host.f16);
+  c12.Upload(host.c12);
+  const std::size_t row = stride != 0 ? stride : k;
+  Device x(std::size_t{tokens} * row * sizeof(__half));
+  x.Upload(Activations(std::size_t{tokens} * row, 52U));
+  Device out_f16(std::size_t{tokens} * m * sizeof(float));
+  Device out_c12(std::size_t{tokens} * m * sizeof(float));
+  if (!q::DenseF16Gemm(q::DenseWeights::kF16, f16.get(), x.as<__half>(),
+                       out_f16.as<float>(), tokens, m, k, nullptr, stride) ||
+      !q::DenseF16Gemm(q::DenseWeights::kC12, c12.get(), x.as<__half>(),
+                       out_c12.as<float>(), tokens, m, k, nullptr, stride))
+    throw std::runtime_error("DenseF16Gemm rejected a C12 shape");
+  CheckHip(hipDeviceSynchronize(), "c12 dense");
+  SameRows(out_f16, out_c12,
+           "c12 dense " + std::to_string(m) + "x" + std::to_string(k) +
+               " tokens " + std::to_string(tokens) + " stride " +
+               std::to_string(stride) + (ranged ? " ranged" : ""));
+}
+
+/// The fused SSM projection (both launches) and the fused attention
+/// projection over the 12.25-bit copies.
+void C12FusedCase(std::uint32_t tokens) {
+  {
+    constexpr std::uint32_t m = 12288, k = 2048, channels = 8192;
+    const C12Rows host = MakeC12Rows(m, k, 61U);
+    Device f16(host.f16.size() * 2), c12(host.c12.size());
+    f16.Upload(host.f16);
+    c12.Upload(host.c12);
+    Device x(std::size_t{tokens} * k * sizeof(__half));
+    x.Upload(Activations(std::size_t{tokens} * k, 62U));
+    std::vector<float> taps(channels * 4);
+    std::uint32_t seed = 63U;
+    for (auto& v : taps)
+      v = static_cast<float>(Next(&seed) % 1000) / 2000.0F;
+    Device conv(taps.size() * sizeof(float));
+    conv.Upload(taps);
+    Device history(std::size_t{3} * channels * sizeof(float));
+    const std::size_t qkvz_bytes = std::size_t{tokens} * m * sizeof(float);
+    const std::size_t conv_bytes =
+        std::size_t{tokens} * channels * sizeof(float);
+    Device qkvz_f16(qkvz_bytes), qkvz_c12(qkvz_bytes);
+    Device conv_f16(conv_bytes), conv_c12(conv_bytes);
+    hipStream_t z_stream = nullptr;
+    hipEvent_t z_start = nullptr;
+    CheckHip(hipStreamCreate(&z_stream), "hipStreamCreate");
+    CheckHip(hipEventCreateWithFlags(&z_start, hipEventDisableTiming),
+             "hipEventCreate");
+    const bool ok =
+        q::DenseF16SsmGemm(q::DenseWeights::kF16, f16.get(), x.as<__half>(),
+                           conv.as<float>(), history.as<float>(),
+                           qkvz_f16.as<float>(), conv_f16.as<float>(), tokens,
+                           m, k, channels, 4, nullptr) &&
+        q::DenseF16SsmGemm(q::DenseWeights::kC12, c12.get(), x.as<__half>(),
+                           conv.as<float>(), history.as<float>(),
+                           qkvz_c12.as<float>(), conv_c12.as<float>(), tokens,
+                           m, k, channels, 4, nullptr, {}, z_stream, z_start);
+    CheckHip(hipDeviceSynchronize(), "c12 ssm");
+    (void)hipEventDestroy(z_start);
+    (void)hipStreamDestroy(z_stream);
+    if (!ok)
+      throw std::runtime_error("DenseF16SsmGemm rejected a C12 shape");
+    SameRows(qkvz_f16, qkvz_c12, "c12 ssm raw rows");
+    SameRows(conv_f16, conv_c12, "c12 ssm convolved rows");
+  }
+  constexpr std::uint32_t heads = 16;
+  constexpr std::uint32_t m = (2 * heads + 4) * 256;
+  constexpr std::uint32_t k = 2048;
+  const C12Rows host = MakeC12Rows(m, k, 71U);
+  Device f16(host.f16.size() * 2), c12(host.c12.size());
+  f16.Upload(host.f16);
+  c12.Upload(host.c12);
+  Device x(std::size_t{tokens} * k * sizeof(__half));
+  x.Upload(Activations(std::size_t{tokens} * k, 72U));
+  Device gamma(256 * sizeof(float));
+  gamma.Upload(std::vector<float>(256, 1.0F));
+  Device position(sizeof(std::uint32_t));
+  const std::size_t q_bytes = std::size_t{tokens} * heads * 256 * sizeof(float);
+  const std::size_t kv_bytes = std::size_t{tokens} * 2 * 256 * sizeof(__half);
+  Device query_f16(q_bytes), gate_f16(q_bytes), keys_f16(kv_bytes),
+      values_f16(kv_bytes);
+  Device query_c12(q_bytes), gate_c12(q_bytes), keys_c12(kv_bytes),
+      values_c12(kv_bytes);
+  if (!q::AttentionF16Gemm(
+          q::DenseWeights::kF16, f16.get(), x.as<__half>(), gamma.as<float>(),
+          gamma.as<float>(), query_f16.as<float>(), gate_f16.as<float>(),
+          keys_f16.as<__half>(), values_f16.as<__half>(), tokens,
+          position.as<std::uint32_t>(), 1.0e7F, 1.0e-6F, heads, k, nullptr) ||
+      !q::AttentionF16Gemm(
+          q::DenseWeights::kC12, c12.get(), x.as<__half>(), gamma.as<float>(),
+          gamma.as<float>(), query_c12.as<float>(), gate_c12.as<float>(),
+          keys_c12.as<__half>(), values_c12.as<__half>(), tokens,
+          position.as<std::uint32_t>(), 1.0e7F, 1.0e-6F, heads, k, nullptr))
+    throw std::runtime_error("AttentionF16Gemm rejected a C12 shape");
+  CheckHip(hipDeviceSynchronize(), "c12 attention");
+  SameRows(query_f16, query_c12, "c12 attention queries");
+  SameRows(gate_f16, gate_c12, "c12 attention gates");
+  SameRows(keys_f16, keys_c12, "c12 attention keys");
+  SameRows(values_f16, values_c12, "c12 attention values");
 }
 
 /// The shared-expert gate/up pair in one launch against its two SmallGemm
@@ -554,6 +812,48 @@ void SmallLegacyCrossCheck() {
 
 /// SwigluHalfInPlace: up = silu(gate) * up in F32, rounded once to F16,
 /// including an odd tail.
+/// NarrowActivationRows stores each row's halves bit for bit as
+/// NarrowActivations does, `stride` apart, and leaves the gaps alone. Values
+/// cover F16 overflow, subnormals, signed zeros and NaN; more than 65,535
+/// rows take several launches.
+void NarrowRowsCase(std::size_t rows, std::size_t cols, std::size_t stride) {
+  std::vector<float> x(rows * cols);
+  std::uint32_t seed = 81U;
+  const float edges[] = {65520.0F, -70000.0F, 1e-6F,         -3e-8F,
+                         0.0F,     -0.0F,     std::nanf(""), 0.33333334F};
+  for (std::size_t i = 0; i < x.size(); ++i)
+    x[i] = i % 97 < 8
+               ? edges[i % 97]
+               : std::ldexp(static_cast<float>(Next(&seed) % 20001) - 10000.0F,
+                            static_cast<int>(Next(&seed) % 40) - 34);
+  Device dx(x.size() * sizeof(float));
+  dx.Upload(x);
+  Device plain(x.size() * sizeof(__half));
+  Device padded(rows * stride * sizeof(__half));
+  CheckHip(hipMemset(padded.get(), 0xa5, padded.bytes()), "hipMemset");
+  q::NarrowActivations(dx.as<float>(), plain.get(), false, x.size(), nullptr);
+  q::NarrowActivationRows(dx.as<float>(), padded.as<__half>(), rows, cols,
+                          stride, nullptr);
+  CheckHip(hipDeviceSynchronize(), "narrow rows");
+  const auto a = plain.Download();
+  const auto b = padded.Download();
+  const std::size_t row_bytes = cols * sizeof(__half);
+  for (std::size_t r = 0; r < rows; ++r) {
+    const auto* got = b.data() + r * stride * sizeof(__half);
+    const bool gap_kept =
+        std::all_of(got + row_bytes, got + stride * sizeof(__half),
+                    [](std::uint8_t v) { return v == 0xa5; });
+    if (std::memcmp(got, a.data() + r * row_bytes, row_bytes) != 0 ||
+        !gap_kept) {
+      std::fprintf(stderr,
+                   "FAIL padded narrow rows %zu x %zu (stride %zu) row %zu\n",
+                   rows, cols, stride, r);
+      ++failures;
+      return;
+    }
+  }
+}
+
 void SwigluCase(std::size_t count) {
   const std::vector<__half> gate = Activations(count, 41U);
   std::vector<__half> up = Activations(count, 42U);
@@ -587,6 +887,7 @@ int main() try {
   // DenseF16Gemm's tile plans at Qwen4-35B-A3B's shapes.
   DenseCase(2048, 4096, 1024, 0);          // SSM output, all row tiles
   DenseCase(2048, 4096, 1024, 4096 + 32);  // strided SSM output
+  DenseCase(2560, 6144, 1024, 6144 + 32);  // strided Flash-Next output
   DenseCase(8192, 256, 1024, 0);           // short K (HC up shape)
   DenseCase(2048, 512, 1024, 0);           // shared-expert down
   DenseCase(512, 2048, 200, 0);            // narrow rows
@@ -609,6 +910,22 @@ int main() try {
   SmallEdgeCase();
   SmallLegacyCrossCheck();
   SwigluCase(512 * 2048 + 1);
+  NarrowRowsCase(1031, 4096, 4096 + 32);  // padded attention output rows
+  NarrowRowsCase(65535 + 3, 4, 12);       // two launches
+  C12Case(2048, 4096, false);             // SSM and attention output (2 chunks)
+  C12Case(512, 2048, false);         // shared-expert gate and up, pair launch
+  C12Case(2048, 512, false);         // shared-expert down, SwiGLU in the load
+  C12Case(1024, 2048, true);         // PLE value rows (BF16 products)
+  C12Case(2048, 4096, false, true);  // every block base, both edges
+  C12Case(1024, 2048, true, true);
+  // The prefill routes over the same copies.
+  C12DenseCase(2048, 4096, 1024, 4096 + 32);  // strided SSM output
+  C12DenseCase(2048, 4096, 500, 0);           // wide tile, 96-1023 tokens
+  C12DenseCase(2048, 4096, 64, 0);            // below the wide token tile
+  C12DenseCase(2048, 512, 1024, 0);           // shared-expert down (512 K)
+  C12DenseCase(512, 2048, 200, 0);            // narrow rows
+  C12DenseCase(2048, 4096, 500, 0, true);     // every block base
+  C12FusedCase(1024 + 64);
   if (failures != 0) {
     std::fprintf(stderr, "%d F16 projection route(s) differ\n", failures);
     return 1;

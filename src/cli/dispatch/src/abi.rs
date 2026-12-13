@@ -14,6 +14,7 @@ use crate::dispatch::{Host, Registry, dispatch};
 use crate::prompt::{GufoCliTextRequest, TextCommand};
 use crate::provider::Declared;
 use crate::serve::GufoCliServeRequest;
+use crate::values::{GufoCliUnsigned, unsigned};
 use crate::{bench, decide, prompt, serve, speak, transcribe, video};
 
 /// `GufoCliBytes`: a byte range borrowed for the call.
@@ -65,7 +66,7 @@ pub struct GufoCliTranscribeRequest {
     pub language: GufoCliBytes,
     pub prompt: GufoCliBytes,
     pub format: GufoCliBytes,
-    pub max_tokens: u64,
+    pub max_tokens: GufoCliUnsigned,
     pub context: u64,
     pub repeat: u64,
     pub warmup: u64,
@@ -486,7 +487,7 @@ impl Host for CheckedHost<'_> {
             language: GufoCliBytes::new(&request.language),
             prompt: GufoCliBytes::new(&request.prompt),
             format: GufoCliBytes::new(&request.format),
-            max_tokens: request.max_tokens,
+            max_tokens: unsigned(request.max_tokens),
             context: request.context,
             repeat: request.repeat,
             warmup: request.warmup,

@@ -100,6 +100,14 @@ set_tests_properties(qwen4exp.rdma_gid PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_rdma_gid_test)
 
+add_executable(qwen4exp_tp_exchange_protocol_test tp_exchange_protocol_test.cpp)
+target_include_directories(qwen4exp_tp_exchange_protocol_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_tp_exchange_protocol_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.tp_exchange_protocol COMMAND qwen4exp_tp_exchange_protocol_test)
+set_tests_properties(qwen4exp.tp_exchange_protocol PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_tp_exchange_protocol_test)
+
 # The F32 oracle alone, under each model's name (reference_probe).
 set_source_files_properties(reference_probe.cpp PROPERTIES COMPILE_OPTIONS "-O2")
 
@@ -223,6 +231,14 @@ set_tests_properties(qwen4exp.routed_wmma_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_routed_wmma_ops_test)
 
+add_executable(qwen4exp_routed_vec_ops_test routed_vec_ops_test.cpp)
+target_include_directories(qwen4exp_routed_vec_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_routed_vec_ops_test PRIVATE qwen4exp_test_hip)
+add_test(NAME qwen4exp.routed_vec_ops COMMAND qwen4exp_routed_vec_ops_test)
+set_tests_properties(qwen4exp.routed_vec_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
+add_dependencies(qwen4exp_tests qwen4exp_routed_vec_ops_test)
+
 add_executable(qwen4exp_select_ops_test select_ops_test.cpp)
 target_include_directories(qwen4exp_select_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_select_ops_test PRIVATE qwen4exp_test_hip)
@@ -287,6 +303,18 @@ target_link_libraries(qwen4exp_dflash2_gemv_bench PRIVATE qwen4exp_test_hip)
 add_executable(qwen4exp_hc_mix_bench EXCLUDE_FROM_ALL hc_mix_bench.cpp)
 target_link_libraries(qwen4exp_hc_mix_bench PRIVATE qwen4exp_test_hip)
 
+add_executable(qwen4exp_gdn_bench EXCLUDE_FROM_ALL gdn_bench.cpp)
+target_link_libraries(qwen4exp_gdn_bench PRIVATE qwen4exp_test_hip)
+
+# Two-rank TP=2 RDMA exchange bench (needs two hosts and an RDMA link). It
+# pairs over the authenticated TP=2 link, which is Linux only.
+if(NOT WIN32)
+  add_executable(qwen4exp_tp_exchange_bench EXCLUDE_FROM_ALL tp_exchange_bench.hip.cpp)
+  set_source_files_properties(tp_exchange_bench.hip.cpp PROPERTIES LANGUAGE HIP)
+  target_link_libraries(qwen4exp_tp_exchange_bench PRIVATE qwen4exp_test_hip
+    gufo_tp_control)
+endif()
+
 add_executable(qwen4exp_attn_bench EXCLUDE_FROM_ALL attn_bench.cpp)
 target_link_libraries(qwen4exp_attn_bench PRIVATE qwen4exp_test_hip)
 
@@ -308,6 +336,18 @@ if (TARGET gufo_qwen38_flash_next_hip)
     "QWEN4EXP_PROBE_MODEL_NS=gufo::models::qwen38_flash_next")
   target_link_libraries(qwen38_flash_next_gpu_probe PRIVATE
     gufo_qwen_qwen4exp_reference gufo_qwen38_flash_next_hip qwen4exp_test_hip)
+endif()
+
+# Two ranks of Flash-Next over RDMA against one host (tp_probe.cpp). It
+# pairs over the authenticated TP=2 link, which is Linux only.
+if (TARGET gufo_qwen38_flash_next_hip AND NOT WIN32)
+  add_executable(qwen38_flash_next_tp_probe EXCLUDE_FROM_ALL tp_probe.cpp)
+  target_compile_definitions(qwen38_flash_next_tp_probe PRIVATE
+    "QWEN4EXP_TEST_MODEL_OPS=\"src/models/qwen38_flash_next/kernels/rocm/model_ops.hpp\""
+    "QWEN4EXP_TEST_MODEL_TRAITS=\"src/models/qwen38_flash_next/traits.hpp\""
+    "QWEN4EXP_TEST_MODEL_NS=gufo::models::qwen38_flash_next")
+  target_link_libraries(qwen38_flash_next_tp_probe PRIVATE
+    gufo_qwen38_flash_next_hip qwen4exp_test_hip gufo_tp_control)
 endif()
 
 # CTest reads QWEN38_FLASH_NEXT_MODEL and QWEN38_FLASH_NEXT_MTP_MODEL.

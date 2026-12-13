@@ -1,5 +1,6 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
+#include "src/families/qwen/qwen4exp_mmq/moe_route.hpp"
 
 // qwen4exp kernels: expert routing and counts, the MoE epilogue, MTP hidden
 // rows and the sampling and draft-candidate kernels. They follow the layouts
@@ -796,6 +797,161 @@ bool RouterFused(const void* w, WeightType type, const float* x, float* logits,
       RouterFusedForType<WeightType::kF16>(w, x, logits, n_tokens, m, k, ids,
                                            weights, n_experts, top_k, state,
                                            stream, counts);
+      return true;
+    default:
+      return false;
+  }
+}
+
+namespace {
+
+/// Counters of RouterBatchKernel, zero between launches.
+struct RouterBatchState {
+  unsigned gemm;    ///< projection blocks finished
+  unsigned topk;    ///< selection blocks finished
+  unsigned exited;  ///< selection and routing blocks finished
+};
+
+constexpr std::uint32_t kRouterBatchSlots = 1024;
+
+/// A 9-64-token decode batch's router in one launch, phase after phase:
+/// SmallGemmKernel's whole-pass rows over `group`-token groups (each row the
+/// same as its own 1-8 row call), RouterTopKKernel's block per token, then
+/// the routed vector kernels' groupings from the ids: the gate/up expert
+/// groups (group_moe_batch_split, counters zeroed by the first projection
+/// block) and the down projection's slot order and runs
+/// (quantize_q8_1_by_expert's ranks, group_moe_down_runs). Later phases wait
+/// for earlier blocks, which the hardware dispatches first.
+template<WeightType type, unsigned group>
+__launch_bounds__(kThreads) __global__
+    void RouterBatchKernel(const void* w, const float* x, float* logits,
+                           std::uint32_t m, std::uint32_t k, std::int32_t* ids,
+                           float* weights, std::uint32_t n_experts,
+                           std::uint32_t top_k, std::uint32_t tokens,
+                           RouterBatchState* st, std::int32_t* groups,
+                           std::int32_t* order) {
+  __shared__ float probs[1024];
+  __shared__ float shared[32];
+  __shared__ std::uint32_t chosen[32];
+  __shared__ float chosen_p[32];
+  __shared__ std::int32_t lds[2 * kRouterBatchSlots];
+  __shared__ std::int32_t lds_ids[kRouterBatchSlots];
+  constexpr std::uint32_t kRows = kThreads / 32;
+  const std::uint32_t row_blocks = (m + kRows - 1) / kRows;
+  const std::uint32_t gemm_blocks = row_blocks * ((tokens + group - 1) / group);
+  const std::uint32_t slots = tokens * top_k;
+  const std::uint32_t split_blocks = (slots + kThreads - 1) / kThreads;
+  const std::uint32_t b = blockIdx.x;
+  if (b < gemm_blocks) {
+    const std::uint32_t row = (b % row_blocks) * kRows + threadIdx.x / warpSize;
+    const std::uint32_t first = b / row_blocks * group;
+    const std::uint32_t lane = threadIdx.x % warpSize;
+    if (row < m) {
+      if (first + group <= tokens) {
+        SmallGemmRow<type, group, true>(w, x + std::size_t{first} * k,
+                                        logits + std::size_t{first} * m, m, k,
+                                        row, lane);
+      } else {
+        for (std::uint32_t t = first; t < tokens; ++t)
+          SmallGemmRow<type, 1, true>(w, x + std::size_t{t} * k,
+                                      logits + std::size_t{t} * m, m, k, row,
+                                      lane);
+      }
+    }
+    if (b == 0 && threadIdx.x < 2)
+      groups[threadIdx.x] = 0;
+    FusedDone(&st->gemm);
+    return;
+  }
+  if (b < gemm_blocks + tokens) {
+    FusedWait(&st->gemm, gemm_blocks);
+    RouterTopKToken<512>(logits, m, ids, weights, n_experts, top_k,
+                         b - gemm_blocks, probs, shared, chosen, chosen_p);
+    FusedDone(&st->topk);
+  } else {
+    FusedWait(&st->topk, tokens);
+    // The groupings scan the ids many times over: from LDS.
+    for (std::uint32_t i = threadIdx.x; i < slots; i += kThreads)
+      lds_ids[i] = ids[i];
+    __syncthreads();
+    const std::uint32_t r = b - gemm_blocks - tokens;
+    if (r < split_blocks) {
+      const std::uint32_t anchor = r * kThreads + threadIdx.x;
+      if (anchor < slots)
+        moe_batch_split_anchor(lds_ids, groups, static_cast<int>(tokens),
+                               static_cast<int>(top_k),
+                               static_cast<int>(anchor));
+    } else {
+      moe_down_runs_block(lds_ids, order, order + slots, order + 2 * slots,
+                          static_cast<int>(slots), lds);
+    }
+  }
+  __syncthreads();
+  if (threadIdx.x == 0 &&
+      __hip_atomic_fetch_add(&st->exited, 1u, __ATOMIC_ACQ_REL,
+                             __HIP_MEMORY_SCOPE_AGENT) ==
+          tokens + split_blocks) {
+    FusedClear(&st->gemm);
+    FusedClear(&st->topk);
+    FusedClear(&st->exited);
+  }
+}
+
+template<WeightType type, unsigned group>
+void LaunchRouterBatch(const void* w, const float* x, float* logits,
+                       std::uint32_t tokens, std::uint32_t m, std::uint32_t k,
+                       std::int32_t* ids, float* weights,
+                       std::uint32_t n_experts, std::uint32_t top_k,
+                       void* state, std::int32_t* groups, std::int32_t* order,
+                       hipStream_t stream) {
+  constexpr std::uint32_t kRows = kThreads / 32;
+  const std::uint32_t gemm_blocks =
+      (m + kRows - 1) / kRows * ((tokens + group - 1) / group);
+  const std::uint32_t split_blocks = (tokens * top_k + kThreads - 1) / kThreads;
+  hipLaunchKernelGGL((RouterBatchKernel<type, group>),
+                     dim3(gemm_blocks + tokens + split_blocks + 1),
+                     dim3(kThreads), 0, stream, w, x, logits, m, k, ids,
+                     weights, n_experts, top_k, tokens,
+                     static_cast<RouterBatchState*>(state), groups, order);
+}
+
+}  // namespace
+
+std::size_t RouterBatchStateBytes() {
+  return sizeof(RouterBatchState);
+}
+
+bool RouterBatch(const void* w, WeightType type, const float* x, float* logits,
+                 std::int32_t* ids, float* weights, std::uint32_t n_tokens,
+                 std::uint32_t m, std::uint32_t k, std::uint32_t n_experts,
+                 std::uint32_t top_k, void* state, std::int32_t* groups,
+                 std::int32_t* order, hipStream_t stream) {
+  // SmallGemmWholeRows' shapes in two-row groups (kernels_small_gemm),
+  // RouterTopKKernel<512>'s widths, and the routings' slot limits.
+  const bool aligned = (reinterpret_cast<std::uintptr_t>(w) |
+                        reinterpret_cast<std::uintptr_t>(x)) %
+                           16 ==
+                       0;
+  if (state == nullptr || groups == nullptr || order == nullptr ||
+      n_tokens <= 8 || n_tokens > 64 || !aligned || k % (32 * 4 * 4) != 0 ||
+      n_experts > 512 || n_experts > m || top_k == 0 || top_k > 32 ||
+      n_tokens * top_k > kRouterBatchSlots)
+    return false;
+  switch (type) {
+    case WeightType::kF32:
+      LaunchRouterBatch<WeightType::kF32, 2>(w, x, logits, n_tokens, m, k, ids,
+                                             weights, n_experts, top_k, state,
+                                             groups, order, stream);
+      return true;
+    case WeightType::kBF16:
+      LaunchRouterBatch<WeightType::kBF16, 2>(w, x, logits, n_tokens, m, k, ids,
+                                              weights, n_experts, top_k, state,
+                                              groups, order, stream);
+      return true;
+    case WeightType::kF16:
+      LaunchRouterBatch<WeightType::kF16, 2>(w, x, logits, n_tokens, m, k, ids,
+                                             weights, n_experts, top_k, state,
+                                             groups, order, stream);
       return true;
     default:
       return false;

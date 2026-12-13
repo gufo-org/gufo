@@ -13,7 +13,8 @@ pub(crate) struct Request {
     pub language: Vec<u8>,
     pub prompt: Vec<u8>,
     pub format: Vec<u8>,
-    pub max_tokens: u64,
+    /// None takes the provider's DefaultNewTokens().
+    pub max_tokens: Option<u64>,
     pub context: u64,
     pub repeat: u64,
     pub warmup: u64,
@@ -31,7 +32,7 @@ struct Options {
 fn options(host: &impl Host, registry: &Registry) -> Options {
     let mut parser = Parser::new(
         b"gufo transcribe [OPTIONS] [AUDIO]",
-        b"Transcribe a recording with native HIP speech recognition.",
+        b"Transcribe a recording with native speech recognition.",
     );
     let indices = [
         parser.add(
@@ -71,7 +72,7 @@ fn options(host: &impl Host, registry: &Registry) -> Options {
             b"-n",
             b"--max-tokens",
             b"N",
-            b"Maximum generated tokens per audio chunk (default: 256)",
+            b"Maximum generated tokens per audio chunk (default: the model's, 256 for Qwen3-ASR)",
             b"Generation",
             Kind::Unsigned,
         ),
@@ -159,7 +160,7 @@ pub(crate) fn run(host: &impl Host, args: &[&[u8]]) -> i32 {
                 language: parsed.bytes(language).unwrap_or_default(),
                 prompt: parsed.bytes(prompt).unwrap_or_default(),
                 format: parsed.bytes(format).unwrap_or_else(|| b"text".to_vec()),
-                max_tokens: parsed.unsigned(max_tokens).unwrap_or(256),
+                max_tokens: parsed.unsigned(max_tokens),
                 context: parsed.unsigned(context).unwrap_or(1024),
                 repeat: parsed.unsigned(repeat).unwrap_or(1),
                 warmup: parsed.unsigned(warmup).unwrap_or(0),

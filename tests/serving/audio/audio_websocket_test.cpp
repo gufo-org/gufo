@@ -21,6 +21,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <numbers>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -34,6 +35,7 @@
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/audio/asr_service.hpp"
+#include "src/serving/audio/audio_buffer.hpp"
 #include "src/serving/audio/audio_stream.hpp"
 #include "src/serving/audio/realtime_audio.hpp"
 #include "src/serving/audio/tts_service.hpp"
@@ -805,6 +807,87 @@ constexpr std::string_view kReferenceWav =
 // protocols move to Rust. GUFO_AUDIO_WEBSOCKET_GOLDEN_WRITE=1 rewrites the
 // file; regenerate it only for an intended behavior change and list each
 // difference.
+// Committed realtime buffers reach a provider at its declared rate: 24 kHz
+// audio goes to a 24 kHz provider unchanged, with no 16 kHz step in between.
+std::vector<float> native_rate_expected;
+std::atomic<int> native_rate_calls{0};
+
+class NativeRateRunner final : public gufo::ext::AsrRunner {
+public:
+  std::uint32_t InputSampleRate() const override { return 24000; }
+  bool Transcribe(const gufo::ext::TranscriptionRequest& request,
+                  const gufo::ext::CancellationCheck&,
+                  gufo::ext::TranscriptionResult* result,
+                  std::string* error) override {
+    assert(request.pcm16k.empty());
+    AudioBuffer audio;
+    assert(DecodeWav(request.wav, &audio, error));
+    assert(audio.sample_rate == 24000 && audio.channels == 1);
+    assert(audio.samples == native_rate_expected);
+    ++native_rate_calls;
+    result->text = "heard";
+    return !request.on_text || request.on_text(result->text);
+  }
+  bool SupportsVoiceConversation() const override { return true; }
+  std::unique_ptr<VoiceConversation> CreateVoiceConversation(
+      std::uint32_t, std::string*) override {
+    return std::make_unique<FakeVoice>();
+  }
+};
+
+void RealtimeTurnsUseProviderRate() {
+  gufo::ext::RegisterAsrProvider(
+      {.id = "ws-native-rate",
+       .create = [](const std::string&, std::size_t,
+                    std::string*) -> std::unique_ptr<gufo::ext::AsrRunner> {
+         return std::make_unique<NativeRateRunner>();
+       }});
+  auto asr = std::make_shared<AsrService>(
+      AsrServiceOptions{.validate_model = false, .model_id = "ws-native-rate"});
+  assert(asr->ready() && asr->input_sample_rate() == 24000);
+  // A 10 kHz tone, which 16 kHz audio cannot carry.
+  std::vector<float> tone(4800);
+  for (std::size_t i = 0; i < tone.size(); ++i)
+    tone[i] =
+        0.5F * static_cast<float>(std::sin(2.0 * std::numbers::pi * 10000.0 *
+                                           static_cast<double>(i) / 24000.0));
+  const auto pcm = EncodePcm16(tone);
+  native_rate_expected = DecodePcm16(pcm);
+  const auto append = R"({"type":"input_audio_buffer.append","audio":")" +
+                      EncodeAudioBase64(pcm) + "\"}";
+  HttpServer server("127.0.0.1", 0, nullptr, nullptr, nullptr, asr, {});
+  std::string error;
+  assert(server.start(&error));
+  std::jthread worker([&] { server.run(); });
+  {
+    Client client(server.port(), "/v1/realtime?intent=transcription");
+    client.Event("session.created");
+    client.Text(append);
+    client.Text(R"({"type":"input_audio_buffer.commit"})");
+    client.Event("input_audio_buffer.committed");
+    client.Event("conversation.item.created");
+    client.Event("conversation.item.input_audio_transcription.delta");
+    assert(client.Event("conversation.item.input_audio_transcription.completed")
+               .member_str("transcript") == "heard");
+  }
+  {
+    Client client(server.port(), "/v1/realtime");
+    client.Event("session.created");
+    client.Text(
+        R"({"type":"session.update","session":{"type":"realtime","audio":{"input":{"transcription":{"model":"ws-native-rate"},"turn_detection":null}}}})");
+    client.Event("session.updated");
+    client.Text(append);
+    client.Text(R"({"type":"input_audio_buffer.commit"})");
+    client.Event("input_audio_buffer.committed");
+    client.Event("conversation.item.created");
+    client.Event("conversation.item.input_audio_transcription.delta");
+    assert(client.Event("conversation.item.input_audio_transcription.completed")
+               .member_str("transcript") == "heard");
+  }
+  assert(native_rate_calls == 2);
+  server.stop();
+}
+
 namespace golden {
 
 // What the scripted fakes do next ("ok" once a queue is empty) and what they
@@ -2165,4 +2248,5 @@ int main() {
   OpenWebUiVoiceCall();
   GoldenSequences();
   SegmenterMatchesFrozenCopy();
+  RealtimeTurnsUseProviderRate();
 }

@@ -392,6 +392,15 @@ public:
     /// Wide prefill passes keep the residual as BF16 between their combines
     /// (ModelTraits::bf16_prefill_residual).
     bool bf16_prefill_residual{false};
+    /// TP=2: exchanges `bytes` of this rank's partial sum at `data` with the
+    /// peer and adds the peer's partial in place, queued on `stream` without
+    /// waiting (see distributed::MakeTpAllReduce). Required, with
+    /// `reduce_status`, for a split model.
+    std::function<bool(float*, std::size_t, hipStream_t, std::string*)>
+        all_reduce;
+    /// After the stream has drained: false with the first failure of a
+    /// queued exchange.
+    std::function<bool(std::string*)> reduce_status;
   };
 
   /// Target feature rows of the last pass (DFlash2): F16 [rows][5 x hidden],
@@ -602,6 +611,19 @@ public:
   [[nodiscard]] bool SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
                                        float* logits,
                                        std::string* error_msg) const;
+  /// Greedy verification of a whole decode batch: the argmax of each of the
+  /// batch's first `rows` logit rows (the kernels and per-row arithmetic of
+  /// GreedyMtpPredictions without penalties), downloaded with one
+  /// synchronization.
+  [[nodiscard]] bool BatchGreedyPredictions(
+      std::span<ArgmaxCandidate> predictions, std::string* error_msg) const;
+  /// Between BeginDeferredRows and FlushDeferredRows, one-row downloads of
+  /// SelectBatchLogits and Rollback's frontier rows go to their own rows of
+  /// the pinned logits buffer, and their passes skip the closing
+  /// synchronization: FlushDeferredRows waits once and copies every row to
+  /// its destination. The stream order is unchanged.
+  void BeginDeferredRows() const;
+  [[nodiscard]] bool FlushDeferredRows(std::string* error_msg) const;
   /// Rows a single session may verify at once when every proposal after the
   /// anchor is copied from its history (ForwardWide), or 0 without MTP.
   static constexpr std::uint32_t kWideRows = 64;
@@ -609,6 +631,9 @@ public:
   /// included, stays below this row of the shared scratch; a layer hook
   /// parks these rows of the prefill pass it interrupts.
   static constexpr std::uint32_t kHookParkedRows = kWideRows;
+  /// Sessions and rows of a decode batch's attention tables.
+  static constexpr std::uint32_t kAttentionBatchSessions = 8;
+  static constexpr std::uint32_t kAttentionBatchRows = 64;
   [[nodiscard]] std::uint32_t max_copy_rows() const noexcept {
     return speculative()
                ? std::min({kWideRows, options_.max_batch, copy_rows_cap_})
@@ -824,6 +849,9 @@ public:
   [[nodiscard]] std::uint32_t max_speculative() const noexcept {
     return options_.max_speculative;
   }
+  [[nodiscard]] std::uint32_t max_logit_rows() const noexcept {
+    return options_.max_logit_rows;
+  }
   [[nodiscard]] std::uint32_t max_verify() const noexcept {
     return options_.max_verify;
   }
@@ -895,8 +923,9 @@ private:
              std::string* error_msg) const;
   bool Dense(const DeviceTensor& w, const float* x, float* out,
              std::uint32_t n_tokens, std::string* error_msg) const;
-  /// The output head over Q6_K rows (DeviceModel::output_q6k), eight rows
-  /// per launch: every head row takes this one route at any batch width.
+  /// The output head over Q6_K rows (DeviceModel::output_q6k) on int8
+  /// WMMA, 32 rows per weight pass: every head row takes this one route at
+  /// any batch width.
   bool HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
                std::string* error_msg) const;
   /// out = (up . x) * silu(gate . x); s_.shexp_gate is scratch.
@@ -904,12 +933,23 @@ private:
   /// leaves only that projection's staged input form (F16 rows in
   /// s_.x_half or the tiled Q8 layout in s_.x_q8t, registered in the input
   /// cache); `out` then holds the gate projection, not the result.
+  /// `defer_swiglu` (decode rows of F16 projections) leaves the gate
+  /// projection in `out` and the up projection in s_.shexp_gate for a down
+  /// projection that forms SwiGLU itself (SmallGemmC12Swiglu).
   bool GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
                   const float* x, float* out, std::uint32_t n_tokens,
-                  const DeviceTensor* down, std::string* error_msg) const;
+                  const DeviceTensor* down, std::string* error_msg,
+                  bool defer_swiglu = false) const;
   /// Reuse or populate the F16 activation staging buffer.
   void PrepareHalfInput(const float* x, std::uint32_t rows,
                         std::uint32_t cols) const;
+  /// Halves s_.x_half holds beyond max_half_cols per row (HalfRowsGemm).
+  static constexpr std::size_t kHalfRowPad = 32;
+  /// DenseF16Gemm of `rows` F32 rows of x through s_.x_half: padded rows
+  /// where the GEMM reads them faster (DenseF16PaddedStride) and the staging
+  /// buffer holds them, else PrepareHalfInput's rows.
+  bool HalfRowsGemm(const DeviceTensor& w, const float* x, float* out,
+                    std::uint32_t rows) const;
   /// Whether a wide dense Q8_0 projection takes the F16 WMMA GEMM.
   bool DenseF16Route(const DeviceTensor& w, std::uint32_t n_tokens) const;
   void RoutedHints(const DeviceTensor& w, std::uint32_t n_tokens) const;
@@ -966,7 +1006,8 @@ private:
   bool Ple(const DeviceLayer& l, Session& s, std::uint32_t n_tokens, float* res,
            bool speculative, std::string* error_msg,
            bool embeddings_ready = false,
-           std::span<PrefillCheckpoint* const> checkpoints = {}) const;
+           std::span<PrefillCheckpoint* const> checkpoints = {},
+           bool projected = false) const;
   /// The LinearAttention stage (stages_); DefaultLinearAttention is its
   /// GGUF default.
   bool LinearAttention(const DeviceLayer& l, Session::LinearState& s,
@@ -1023,6 +1064,11 @@ private:
                      const float* x, float* out, std::uint32_t n_tokens,
                      std::string* error_msg) const;
   /// The shared expert's rows into s_.shexp_out, on stream_.
+  /// Whether layer l's shared expert may run on the side stream beside the
+  /// routed experts at n_tokens rows: Q8_0 projections, or decode rows of
+  /// 12.25-bit copies (every launch then takes stream_).
+  [[nodiscard]] bool SharedExpertOverlaps(const DeviceLayer& l,
+                                          std::uint32_t n_tokens) const;
   bool SharedExpertRows(const DeviceLayer& l, const float* x,
                         std::uint32_t n_tokens, std::string* error_msg) const;
   /// The MoE epilogue into `out` (MoeExperts' tail): F16 down rows leave it
@@ -1116,6 +1162,17 @@ private:
   // Stages (stages.hpp). GGUF projections never reach them; tensors with a
   // format_state go through Linear / LinearGroup.
   ext::qwen::qwen4exp::Stages* stages_{nullptr};
+  /// Sums a split block's `rows` partial rows at `data` with the peer's;
+  /// nothing on one rank.
+  [[nodiscard]] bool AllReduce(float* data, std::uint32_t rows,
+                               std::string* error_msg) const;
+  /// hipStreamSynchronize, then the failure of any exchange it waited for.
+  [[nodiscard]] bool Drained(const char* what, std::string* error_msg) const;
+  /// Rank 0 alone adds a shared expert both ranks hold whole: the other
+  /// clears its output rows.
+  [[nodiscard]] bool ClearPeerSharedExpert(const DeviceLayer& l, float* out,
+                                           std::uint32_t rows,
+                                           std::string* error_msg) const;
   bool allow_decode_graphs_{true};
   bool allow_decode_overlap_{true};
   bool reduce_output_hook_{false};
@@ -1168,7 +1225,9 @@ private:
   /// Whether trunk outputs must be materialized in `out` before their
   /// combine: an output hook or a steering plan (no deferred epilogues).
   [[nodiscard]] bool KeepsOutputs() const noexcept {
-    return reduce_output_hook_ ||
+    // A split block's output is summed with the peer's before the next
+    // combine reads it, so it must be written out.
+    return reduce_output_hook_ || model_->tp_world_size() > 1 ||
            (pass_lora_ != nullptr && pass_lora_->Steering());
   }
   /// Applies the pass plan's steering to trunk layer `l`'s F32 write `out`
@@ -1278,6 +1337,7 @@ private:
     void* gdn_q8_1;  ///< by the GDN epilogue (ssm_out's input)
     void* ctx_q8_1;  ///< by the attention output gate (attn_out's input)
     void* x_q8t;     ///< tiled Q8 activations of a wide batch (W8A8 route)
+    void* head_q8;   ///< Q8_1 rows of one WMMA output-head launch (32)
     float* res;
     /// The residual as BF16 between a wide prefill pass's combines.
     std::uint16_t* res16;
@@ -1399,6 +1459,22 @@ private:
   bool QuantizeBatch(const float* x, std::uint32_t rows, std::uint32_t cols,
                      std::string* error) const;
   bool AllocateBatch(std::string* error_msg) const;
+  /// Every session's sparse attention of a decode batch in one launch per
+  /// kernel (AttentionBatchTable). BatchAttentionLayer: the layer's weights
+  /// and geometry take the batched launches; BatchAttention enqueues them
+  /// for layer `il` over the batch's rows of `base`.
+  bool AllocateBatchAttention(std::string* error_msg) const;
+  [[nodiscard]] bool BatchAttentionLayer(const DeviceLayer& l) const;
+  /// A decode batch's PLE projections, norms and gate over all `rows` at
+  /// once (Ple with `projected` then runs each session's convolution). Only
+  /// where each segment's Ple would take SmallGemm's whole-pass route, whose
+  /// per-row arithmetic is the same at any width; false launches nothing.
+  [[nodiscard]] bool PleProjectRows(const DeviceLayer& l, const Scratch& base,
+                                    std::uint32_t rows) const;
+  void BatchAttention(const DeviceLayer& l, std::uint32_t il,
+                      const Scratch& base, std::uint32_t rows,
+                      std::uint32_t sessions, std::uint32_t pool_grid,
+                      std::uint32_t max_context) const;
   /// Shared transient storage, grown only for penalty-aware verification.
   mutable sampling::TokenPenalty* verification_penalties_{nullptr};
   mutable std::size_t verification_penalty_capacity_{0};
@@ -1418,6 +1494,19 @@ private:
   // preparing the next layer. ForwardBatch drains before reusing this table.
   mutable GdnBatchItem* batch_gdn_host_{nullptr};
   mutable GdnBatchItem* batch_gdn_{nullptr};
+  // Batched attention tables: kBatchRows rows, then one kBatchSessions slice
+  // per layer. Staged in pinned memory and copied once per pass; ForwardBatch
+  // drains before restaging. Split partials and selection lists cover every
+  // row of a batch.
+  mutable void* attn_batch_host_{nullptr};
+  mutable void* attn_batch_table_{nullptr};
+  mutable float* attn_batch_partials_{nullptr};
+  mutable std::uint32_t* attn_batch_lists_{nullptr};
+  mutable std::uint32_t* attn_batch_counts_{nullptr};
+  /// The built-in stages run every layer (no extension overrides).
+  bool default_stages_{false};
+  /// Layers whose attention ran batched (BatchAttention), for tests.
+  mutable std::uint64_t attention_batches_{0};
   mutable std::uint32_t batch_rows_{0};
   /// Rollback rows of a wide verification's later segments. Only one wide
   /// pass is pending at a time (Forward/Rollback of the session decoding
@@ -1531,6 +1620,16 @@ private:
   mutable std::uint32_t routed_tile_rows_{48};  ///< token rows per tile
   mutable int routed_tile_cols_{0};
   float* logits_host_{nullptr};
+  /// Destinations of the rows staged since BeginDeferredRows, by row of
+  /// logits_host_ (empty when not deferring).
+  mutable std::vector<float*> deferred_rows_;
+  mutable bool defer_rows_{false};
+  /// The pinned row a one-row download uses: row 0, or the next free row
+  /// while deferring (flushing first when every row is taken).
+  [[nodiscard]] float* StagingRow(float* destination,
+                                  std::string* error_msg) const;
+  /// Waits for the stream and copies the staged rows out.
+  [[nodiscard]] bool WaitDeferredRows(std::string* error_msg) const;
   std::int32_t* mtp_token_host_{nullptr};
   MtpCandidateLogits* mtp_candidates_host_{nullptr};
   /// The model geometry allows the wide mixer route (see Combine).
@@ -1611,6 +1710,20 @@ private:
   void* hc_fused_state_{nullptr};      ///< HcMixQ8Fused's counters (zeroed)
   void* gdn_fused_state_{nullptr};     ///< GatedDeltaNet's fused-pass counters
   void* router_fused_state_{nullptr};  ///< RouterFused's counters
+  void* router_batch_state_{nullptr};  ///< RouterBatch's counters
+  /// RouterBatch's routings for MoeBatch: gate/up expert groups and the down
+  /// projection's slot order and runs (kRouteRows rows at most).
+  std::int32_t* route_groups_{nullptr};
+  std::int32_t* route_order_{nullptr};
+  static constexpr std::uint32_t kRouteRows = 64;  // MMVQ_MAX_ROUTED_BATCH
+  /// The shared expert's down projection input in MoeBatch while the routed
+  /// gate/up reads x's Q8_1 rows from the activation scratch.
+  void* moe_side_q8_{nullptr};
+  std::size_t moe_side_q8_bytes_{0};
+  /// A device copy of the batch's PLE n-gram embeddings (PleProjectRows):
+  /// the scratch rows are host-coherent memory, which the GPU caches not at
+  /// all, and every projection wave rereads them.
+  float* ple_emb_dev_{nullptr};
   /// The one-token gated expert launch's group counters (zeroed; see
   /// qwen4exp_mmq_moe_gated_down_vec), 32 slots of kMoeDownQ8Rows rows.
   void* moe_down_q8_state_{nullptr};

@@ -1,12 +1,13 @@
 # The shared qwen4exp engine. Built only when a model extension links it.
 
 # HIP-free parts: continuation layout and disk-cache identity, bench YaRN,
-# the TP=2 weight partition and RDMA GID selection.
+# the TP=2 weight partition, RDMA GID selection and exchange order.
 add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   bench_yarn.cpp
   continuation_identity.cpp
   continuation_layout.cpp
   distributed/rdma_gid.cpp
+  distributed/tp_exchange_protocol.cpp
   distributed/tp_partition.cpp
   weight_source.cpp)
 set_target_properties(gufo_qwen_qwen4exp_engine_host PROPERTIES
@@ -15,6 +16,7 @@ target_include_directories(gufo_qwen_qwen4exp_engine_host PUBLIC
   ${PROJECT_SOURCE_DIR})
 target_link_libraries(gufo_qwen_qwen4exp_engine_host PUBLIC
   gufo_core
+  gufo_platform
   gufo_qwen_qwen4exp_model
   gufo_qwen_text)
 
@@ -23,6 +25,7 @@ if (NOT ENGINE_ENABLE_HIP)
 endif()
 
 set(QWEN4EXP_ENGINE_HIP_SOURCES
+  distributed/tp_exchange_kernels.hip.cpp
   rocm/dflash2.hip
   rocm/draft_head.hip.cpp
   rocm/kernels.hip.cpp
@@ -35,9 +38,13 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
 add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   continuation_adapter.cpp
   dflash2.cpp
+  distributed/rdma_communicator.cpp
+  distributed/tp_all_reduce.cpp
   drivers.cpp
   engine.cpp
+  engine_batch.cpp
   engine_lora.cpp
+  engine_plan.cpp
   prefill_batch.cpp
   rocm/batch.cpp
   rocm/blaslt.cpp

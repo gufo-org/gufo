@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <limits>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <stdexcept>
@@ -50,11 +51,14 @@ void ReleasePages(CommittedPages pages, std::size_t bytes) {
   platform::ReleaseCommittedPages(pages.data, bytes);
 }
 }  // namespace
-struct BackingState {
+struct BackingState : std::enable_shared_from_this<BackingState> {
   cache::ResourceCharge metadata;
   // Fixed capacity; entries below `committed` are published and never move.
   std::unique_ptr<cache::ResourceCharge[]> blocks;
   std::unique_ptr<CommittedPages[]> segments;
+  std::mutex owner_mutex;
+  std::unique_ptr<std::weak_ptr<std::shared_ptr<BackingState>>[]>
+      segment_owners;
   std::size_t capacity{}, segment_blocks{}, block_bytes{};
   std::atomic<std::size_t> committed{}, next{};
   std::atomic<std::size_t> pinned_bytes{};
@@ -110,6 +114,29 @@ struct BackingState {
   std::size_t SegmentCount() const {
     const auto blocks = committed.load(std::memory_order_acquire);
     return (blocks + segment_blocks - 1) / segment_blocks;
+  }
+  // Identity of the underlying physical registration holding `index`.
+  // Separate hipHostRegister segments can land virtually adjacent (common with
+  // Windows VirtualAlloc) and must not coalesce across segment boundaries.
+  // State pages share one contiguous lendable mapping.
+  const void* SegmentIdentity(std::size_t index) const noexcept {
+    const auto segment = index / segment_blocks;
+    if (segments[segment].data)
+      return segments[segment].data;
+    return lendable ? static_cast<const void*>(lendable.get()) : nullptr;
+  }
+  std::shared_ptr<const void> SegmentOwner(std::size_t index, const void* ptr) {
+    const auto segment = index / segment_blocks;
+    if (!segments[segment].data)
+      return std::shared_ptr<const void>(shared_from_this(), ptr);
+    const std::lock_guard lock(owner_mutex);
+    auto handle = segment_owners[segment].lock();
+    if (!handle) {
+      handle =
+          std::make_shared<std::shared_ptr<BackingState>>(shared_from_this());
+      segment_owners[segment] = handle;
+    }
+    return std::shared_ptr<const void>(std::move(handle), ptr);
   }
   // Commits the next segment unless another thread already grew past `seen`.
   // True means the caller should search again.
@@ -308,6 +335,10 @@ struct BackingState {
         pinned_bytes.fetch_sub(bytes, std::memory_order_relaxed);
       ReleasePages(segments[i], bytes);
       segments[i] = {};
+      {
+        const std::lock_guard lock(owner_mutex);
+        segment_owners[i].reset();
+      }
       released += bytes;
       surrendered_bytes.fetch_add(bytes, std::memory_order_relaxed);
     }
@@ -435,6 +466,9 @@ std::span<std::byte> BackingBlock::Bytes() const {
     throw std::logic_error("empty backing block");
   return {state_->Address(index_), blocks_ * state_->block_bytes};
 }
+const void* BackingBlock::Allocation() const noexcept {
+  return state_ ? state_->SegmentIdentity(index_) : nullptr;
+}
 cache::ResourceAllocationInfo BackingBlock::Info() const {
   return reservation_ ? reservation_.Info() : charge_.Info();
 }
@@ -445,7 +479,8 @@ cache::Payload BackingBlock::TakePayload() && {
   if (!charge_ || reservation_)
     throw std::logic_error("backing capture has not completed");
   const auto bytes = Bytes();
-  auto owner = std::shared_ptr<const void>(std::move(state_), bytes.data());
+  auto owner = state_->SegmentOwner(index_, bytes.data());
+  state_.reset();
   return cache::Payload::Committed(std::move(charge_), std::move(owner));
 }
 std::shared_ptr<cache::BorrowedRows> BackingBlock::Borrow(
@@ -455,7 +490,8 @@ std::shared_ptr<cache::BorrowedRows> BackingBlock::Borrow(
   auto buffer = Bytes();
   if (!reservation_ || payload_bytes > buffer.size())
     throw std::invalid_argument("invalid borrowed backing block");
-  auto owner = std::shared_ptr<const void>(std::move(state_), buffer.data());
+  auto owner = state_->SegmentOwner(index_, buffer.data());
+  state_.reset();
   return lease.Borrow(component, first, end, std::move(reservation_),
                       std::move(owner), buffer.first(payload_bytes), source);
 }
@@ -494,6 +530,9 @@ CommittedBackingPool::CommittedBackingPool(cache::ResourceLedger& ledger,
   state->blocks = std::make_unique<cache::ResourceCharge[]>(count);
   state->segments = std::make_unique<detail::CommittedPages[]>(
       (count + state->segment_blocks - 1) / state->segment_blocks + 1);
+  state->segment_owners =
+      std::make_unique<std::weak_ptr<std::shared_ptr<detail::BackingState>>[]>(
+          (count + state->segment_blocks - 1) / state->segment_blocks + 1);
   state->ledger = &ledger;
   state->admit_segment = std::move(config.admit_segment);
   state->keep_segment = std::move(config.keep_segment);

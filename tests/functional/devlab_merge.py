@@ -23,15 +23,19 @@ def worst(values):
 
 
 def collect(plan, artifacts, results):
-    """Copy each shard's newest attempt from functional-report-<shard>-<attempt>/."""
+    """Copy each shard's newest attempt from functional-report-<shard>-<attempt>/.
+
+    download-artifact (v5 and later) unpacks a pattern that matches a single
+    artifact straight into its path, without the artifact's directory: that
+    artifact's shards/ then sits at the top of `artifacts`.
+    """
     for row in plan.get('shards', []):
         pattern = re.compile(re.escape('functional-report-' + row['id']) + r'-(\d+)')
         attempts = sorted((int(match[1]), path) for path in artifacts.glob('functional-report-*')
                           if (match := pattern.fullmatch(path.name)))
-        if attempts:
-            source = attempts[-1][1] / 'shards' / row['id']
-            if source.is_dir():
-                shutil.copytree(source, results / 'shards' / row['id'], dirs_exist_ok=True)
+        source = (attempts[-1][1] if attempts else artifacts) / 'shards' / row['id']
+        if source.is_dir():
+            shutil.copytree(source, results / 'shards' / row['id'], dirs_exist_ok=True)
 
 
 def merge(plan, results, output):

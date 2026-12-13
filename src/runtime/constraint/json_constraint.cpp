@@ -422,7 +422,7 @@ public:
                            std::string_view(" \t\f\v").find(name.back()) !=
                                std::string_view::npos))
         return {};
-      const std::string& close = tags.value_close;
+      const std::string close = tags.Close(name);
       // A typeless const/enum takes the types of its values, as in Visit.
       const auto* native = NativeSchema(original);
       const auto* schema = native ? &ValueTyped(*native) : nullptr;
@@ -544,7 +544,6 @@ public:
       const JsonConstraint::TaggedArguments& tags) {
     ignore_unknown_keys_ = true;
     const bool qwen = tags.raw_value_open == tags.typed_value_open;
-    const std::string& close = tags.value_close;
     const std::string key_end =
         tags.raw_value_open.substr(0, 1) + std::string("\r\n");
     // A root reference is followed as ToolParameters does; other roots that
@@ -589,6 +588,7 @@ public:
         required.erase(name);
         continue;
       }
+      const std::string close = tags.Close(name);
       auto types = ValueTypes(original);
       if (types.none())
         types.set();
@@ -801,15 +801,26 @@ private:
     }
     const auto name = Lexeme(JsonSchemaLexeme::RawString(
         name_schema, tags.raw_value_open.substr(0, 1)));
-    const std::string& close = tags.value_close;
+    // A per-key closer cannot be tied to a name the grammar does not know:
+    // raw text ends at its prefix and the closer admits any such name.
+    const bool keyed = !tags.value_close_prefix.empty();
+    const std::string& close =
+        keyed ? tags.value_close_prefix : tags.value_close;
     const auto raw = Optional(
         Lexeme(JsonSchemaLexeme::RawString(json::Value::object(), close)));
     const auto value = qwen ? Seq({Literal(tags.raw_value_open), raw})
                             : Alt({Seq({Literal(tags.raw_value_open), raw}),
                                    Seq({Literal(tags.typed_value_open),
                                         GenericValue(kMaxDepth)})});
-    return Seq({Literal(tags.parameter_open), name, value,
-                Literal(close + tags.parameter_separator)});
+    const auto& suffix = tags.value_close_suffix;
+    const auto parameter = Literal(tags.parameter_open);
+    const auto closer = keyed
+                            ? Seq({Literal(close),
+                                   Lexeme(JsonSchemaLexeme::RawString(
+                                       name_schema, suffix.substr(0, 1))),
+                                   Literal(suffix + tags.parameter_separator)})
+                            : Literal(close + tags.parameter_separator);
+    return Seq({parameter, name, value, closer});
   }
 
   // JSON value kinds a parameter admits, as llama.cpp common/json-schema.cpp
@@ -2451,12 +2462,16 @@ std::shared_ptr<const JsonConstraint> JsonConstraint::OpenToolParameters(
 namespace {
 
 void CheckTaggedArguments(const JsonConstraint::TaggedArguments& tags) {
+  // A closer is value_close or, instead, both per-key parts.
+  const bool keyed = !tags.value_close_prefix.empty();
   if (tags.parameter_open.empty() || tags.raw_value_open.empty() ||
-      tags.typed_value_open.empty() || tags.value_close.empty() ||
-      tags.raw_value_open.front() != tags.typed_value_open.front())
+      tags.typed_value_open.empty() ||
+      tags.raw_value_open.front() != tags.typed_value_open.front() ||
+      tags.value_close.empty() != keyed ||
+      keyed == tags.value_close_suffix.empty())
     Invalid(
         "tagged arguments need nonempty tags whose value openers share their "
-        "first byte");
+        "first byte, and value_close or value_close_prefix/_suffix");
 }
 
 }  // namespace

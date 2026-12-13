@@ -718,6 +718,61 @@ __device__ __forceinline__ void CodesToHalves(std::uint32_t codes,
   hi = __hfma2(__hadd2(__builtin_bit_cast(__half2, p1), magic), scale2, bias2);
 }
 
+// Compressed BF16 projections (DeviceTensor::c12; layout in kernels.hpp).
+/// Two weights of a group of eight (C12Decode8): code bytes p and p + 1 of
+/// `mword` (seven mantissa bits, then the sign) beside bytes p and p + 1 of
+/// `ebytes` (one exponent byte per weight), as (exponent << 8) | code in
+/// each half.
+__device__ __forceinline__ std::uint32_t C12Gather(std::uint32_t mword,
+                                                   std::uint32_t ebytes,
+                                                   unsigned p) {
+  return __builtin_amdgcn_perm(
+      ebytes, mword, ((5 + p) << 24) | ((p + 1) << 16) | ((4 + p) << 8) | p);
+}
+
+/// Eight decoded weights: code words m0 and m1 (weights 0-3 and 4-7) and
+/// their exponent nibbles `n` (byte i: weight i low, weight i + 4 high) of a
+/// block with base `h`. F16 (HalfProjection's rounding) unless kBf16.
+template<bool kBf16 = false>
+__device__ __forceinline__ uint4 C12Decode8(std::uint32_t m0, std::uint32_t m1,
+                                            std::uint32_t n, std::uint32_t h) {
+  if constexpr (!kBf16) {
+    // Each weight's sign and mantissa with exponent field code + 1 (always
+    // normal), times the block's scale 2^(h - 113): the product is the BF16
+    // value exactly, so the one F16 multiply rounds it as __float2half_rn
+    // does (exactly when normal, to nearest-even when subnormal, to
+    // infinity past the F16 range). Every kept base has that scale an F16
+    // (EncodeC12): normal from h = 99, subnormal below.
+    static_assert(kC12MinBase >= 89 && kC12MaxBase <= 128);
+    const std::uint32_t sc = h >= 99u ? (h - 98u) << 10 : 1u << (h - 89u);
+    const std::uint32_t sc2 = sc | (sc << 16);
+    const std::uint32_t e_lo = (n & 0x0f0f0f0fu) + 0x01010101u;
+    const std::uint32_t e_hi = ((n >> 4) & 0x0f0f0f0fu) + 0x01010101u;
+    const auto pair = [&](std::uint32_t mword, std::uint32_t e, unsigned p) {
+      // (exponent << 10) | (mantissa << 3) | (sign << 2) per half: neither
+      // half reaches its top bit. Adding 0x8000 - 4 per set sign bit moves
+      // it to bit 15 without a carry.
+      const std::uint32_t g = C12Gather(mword, e, p);
+      const std::uint32_t y = (g << 2) + ((g & 0x00010001u) * 0x7ffcu);
+      return __builtin_bit_cast(std::uint32_t,
+                                __hmul2(__builtin_bit_cast(__half2, y),
+                                        __builtin_bit_cast(__half2, sc2)));
+    };
+    return make_uint4(pair(m0, e_lo, 0), pair(m0, e_lo, 2), pair(m1, e_hi, 0),
+                      pair(m1, e_hi, 2));
+  }
+  // BF16 bits: sign, base + code, mantissa.
+  const std::uint32_t hh = (h << 7) | (h << 23);
+  const std::uint32_t c_lo = n & 0x0f0f0f0fu;
+  const std::uint32_t c_hi = (n >> 4) & 0x0f0f0f0fu;
+  const auto pair = [&](std::uint32_t mword, std::uint32_t c, unsigned p) {
+    const std::uint32_t g = C12Gather(mword, c, p);
+    return ((g >> 1) & 0x07ff07ffu) + hh + ((g & 0x00010001u) << 15);
+  };
+  return make_uint4(pair(m0, c_lo, 0), pair(m0, c_lo, 2), pair(m1, c_hi, 0),
+                    pair(m1, c_hi, 2));
+}
+
 }  // namespace
 }  // namespace gufo::models::qwen4exp::rocm
 

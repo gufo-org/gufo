@@ -564,7 +564,7 @@ struct Encoder::Impl {
     std::atomic<bool> stop{false};
     auto part = [&](std::size_t p) {
       try {
-        const gufo::npu::host::SharePool share(unsigned(p), unsigned(parts));
+        const gufo::npu::host::SharePool share{unsigned(p), unsigned(parts)};
         const auto tp = Clock::now();
         RunPart(wk, cuts[p], cuts[p + 1], int(p), coupled ? &sync : nullptr,
                 cancelled, stop);

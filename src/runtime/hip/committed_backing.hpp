@@ -66,6 +66,7 @@ public:
   BackingBlock(const BackingBlock&) = delete;
   BackingBlock& operator=(const BackingBlock&) = delete;
   [[nodiscard]] std::span<std::byte> Bytes() const;
+  [[nodiscard]] const void* Allocation() const noexcept;
   [[nodiscard]] cache::ResourceAllocationInfo Info() const;
   void Convert();
   [[nodiscard]] cache::Payload TakePayload() &&;

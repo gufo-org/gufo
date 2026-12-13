@@ -594,6 +594,10 @@ Executor::~Executor() {
     (void)ngram_->WaitRead();
   }
   (void)hipFree(batch_logits_);
+  (void)hipFree(attn_batch_table_);
+  (void)hipFree(attn_batch_partials_);
+  (void)hipFree(attn_batch_lists_);
+  (void)hipFree(attn_batch_counts_);
   (void)hipFree(hook_park_);
   (void)hipFree(wide_controls_);
   for (float* p : wide_allocations_)
@@ -633,6 +637,15 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                            std::string* error_msg) {
   if (options.ops == nullptr) {
     AssignError(error_msg, "executor needs an operator table");
+    return nullptr;
+  }
+  if (model.tp_world_size() > 1 &&
+      (!options.all_reduce || !options.reduce_status)) {
+    AssignError(error_msg, "a split model needs a TP all-reduce");
+    return nullptr;
+  }
+  if (model.tp_world_size() > 1 && options.dflash2_layers[0] != 0) {
+    AssignError(error_msg, "TP=2 runs without a DFlash2 drafter");
     return nullptr;
   }
   std::unique_ptr<Executor> e(new Executor());
@@ -770,6 +783,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                 static_cast<int>(model.max_q8_cols())),
         error_msg);
   }
+  s.head_q8 = Alloc<std::uint8_t>(
+      a,
+      qwen4exp_mmq_q8_1_bytes(qwen4exp_mmq_q6_K_head_rows(),
+                              static_cast<int>(model.max_q8_cols())),
+      error_msg);
   const auto q8_1 = [&](std::size_t k) {
     return Alloc<std::uint8_t>(
         a,
@@ -787,6 +805,22 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   e->gdn_fused_state_ = Alloc<std::uint8_t>(a, GdnFusedStateBytes(), error_msg);
   e->router_fused_state_ =
       Alloc<std::uint8_t>(a, RouterFusedStateBytes(), error_msg);
+  e->router_batch_state_ =
+      Alloc<std::uint8_t>(a, RouterBatchStateBytes(), error_msg);
+  {
+    // moe_route.hpp: two counters and two lists of MoeBatchGroup (18 ints)
+    // per slot; the order is sorted ids, slot of rank, and the runs.
+    const std::size_t slots = std::size_t{kRouteRows} * c.num_experts_used;
+    e->route_groups_ = Alloc<std::int32_t>(a, 2 + 2 * slots * 18, error_msg);
+    e->route_order_ = Alloc<std::int32_t>(a, 3 * slots + 1, error_msg);
+    e->moe_side_q8_bytes_ =
+        qwen4exp_mmq_q8_1_bytes(static_cast<int>(kRouteRows + kVecBatch),
+                                static_cast<int>(model.max_q8_cols()));
+    e->moe_side_q8_ = Alloc<std::uint8_t>(a, e->moe_side_q8_bytes_, error_msg);
+  }
+  if (c.ple_layer >= 0)
+    e->ple_emb_dev_ = Alloc<float>(
+        a, std::size_t{kRouteRows} * c.PleEmbeddingDim(), error_msg);
   e->moe_down_q8_state_ = Alloc<std::uint32_t>(
       a, std::size_t{32} * (kMoeDownQ8Rows / 32), error_msg);
   e->indexer_fused_state_ =
@@ -963,8 +997,9 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     static fn::Stages gguf_stages;
     e->stages_ = options.stages != nullptr ? options.stages : &gguf_stages;
     // An extension's stages may read the recurrent state themselves.
-    e->lazy_rollback_ = options.stages == nullptr ||
-                        typeid(*options.stages) == typeid(fn::Stages);
+    e->default_stages_ = options.stages == nullptr ||
+                         typeid(*options.stages) == typeid(fn::Stages);
+    e->lazy_rollback_ = e->default_stages_;
     e->stage_impl_.executor = e.get();
     const auto& layers = model.layers();
     e->stage_layers_.reserve(layers.size());
@@ -996,6 +1031,13 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     e->reduce_output_hook_ = (hooks & fn::kReduceOutputs) != 0;
     if (e->prompt_layer_hook_)
       e->prompt_layers_ = layers;
+  }
+  // A TP pass queues host work for every exchange (QueuePartial), which a
+  // replayed graph would skip, and the two ranks would time their own
+  // decode layouts; TP=2 keeps the serial, eager dispatch.
+  if (model.tp_world_size() > 1) {
+    e->allow_decode_graphs_ = false;
+    e->allow_decode_overlap_ = false;
   }
   if (!e->CalibrateDecodeOverlap(error_msg))
     return nullptr;
@@ -1105,7 +1147,9 @@ bool Executor::CarveRowScratch(
     return static_cast<std::int32_t*>(bytes(n * sizeof(std::int32_t)));
   };
   s.tokens = i32(T);
-  s.x_half = bytes(T * model.max_half_cols() * sizeof(std::uint16_t));
+  // Room for rows padded by kHalfRowPad (HalfRowsGemm).
+  s.x_half =
+      bytes(T * (model.max_half_cols() + kHalfRowPad) * sizeof(std::uint16_t));
   s.x_q8t = bytes(Q8TiledBytes(T, model.max_q8_cols()));
   s.res = f32(T * hc_dim);
   s.res16 = options_.bf16_prefill_residual
@@ -1264,11 +1308,9 @@ bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
       platform::ModuleLoaded("librocprofiler-sdk.so.1"))
     return true;
   const auto& layers = model_->layers();
-  // Only Q8_0 shared experts overlap (see Moe).
-  if (std::none_of(layers.begin(), layers.end(), [](const DeviceLayer& l) {
-        return l.shexp_gate.type == GgmlType::kQ8_0 &&
-               l.shexp_up.type == GgmlType::kQ8_0 &&
-               l.shexp_down.type == GgmlType::kQ8_0;
+  // Only some shared experts overlap (SharedExpertOverlaps).
+  if (std::none_of(layers.begin(), layers.end(), [this](const DeviceLayer& l) {
+        return SharedExpertOverlaps(l, 1);
       }))
     return true;
   // One decode row through every layer: the weights stream from memory as
@@ -1534,6 +1576,9 @@ DeviceTensor Executor::DraftTable(const Session& session) const noexcept {
   DeviceTensor table = model_->draft_source();
   table.data = session.mtp_.draft_rows;
   table.rows = model_->draft_table_rows();
+  // Other rows than the source's: never its 12.25-bit copy.
+  table.c12 = nullptr;
+  table.c12_side = nullptr;
   return table;
 }
 
@@ -1552,6 +1597,8 @@ bool Executor::DraftTableLogits(const Session& session, const float* x,
         rows.data = extension.rows + std::size_t{first} * extension.row_bytes;
         rows.type = extension.type;
         rows.rows = count;
+        rows.c12 = nullptr;
+        rows.c12_side = nullptr;
         if (!Dense(rows, x, out, 1, error_msg))
           return false;
         out += count;

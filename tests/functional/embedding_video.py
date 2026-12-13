@@ -179,12 +179,12 @@ def main():
             try:
                 client.putrequest('POST', endpoint.path.rstrip('/') + '/embeddings')
                 client.putheader('Content-Type', 'application/json')
-                client.putheader('Content-Length', str(30*1024*1024))
+                client.putheader('Content-Length', str(256*1024*1024))
                 client.endheaders()
                 response = client.getresponse()
                 rejected = response.read().decode()
                 assert response.status == 413, rejected
-                report['oversized_http'] = {'content_length': 30*1024*1024, 'status': response.status, 'response': rejected}
+                report['oversized_http'] = {'content_length': 256*1024*1024, 'status': response.status, 'response': rejected}
             finally:
                 client.close()
             for name in ('oversized', 'overduration', 'overframes'):

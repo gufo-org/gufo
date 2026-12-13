@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/families/qwen/qwen4exp_engine/distributed/tp_partition.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
@@ -80,6 +81,9 @@ struct Uploader {
   std::span<const core::GgufMappedRegion> shards{};
   /// Also encodes a BF16 token embedding as Q8_0 (Uploaded::q8_token_embd).
   bool q8_token_embd{false};
+  /// This rank's share of a TP split; null or one rank loads every weight.
+  const distributed::TpPartition* partition{nullptr};
+  const Config* config{nullptr};
 
   [[nodiscard]] bool Measuring() const noexcept { return weights == nullptr; }
 
@@ -231,7 +235,51 @@ struct Uploader {
     if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K) &&
         t.experts == 1)
       return CopyAsQ8_0(t);
-    return Copy(t);
+    DeviceTensor d = Copy(t);
+    // Wide BF16 projections (the PLE key and value rows) also keep a
+    // 12.25-bit copy for decode rows (SmallGemmC12, BF16 products).
+    if (t.type == core::GgmlType::kBF16 && t.experts == 1 &&
+        t.cols % kC12ChunkK == 0 && t.rows >= 1024)
+      AddBf16C12(t, d);
+    return d;
+  }
+
+  /// DeviceTensor::c12 of the BF16 tensor `t` (uploaded as `d`); without
+  /// it (more than 1% of escaped blocks) `d` keeps only its BF16 rows.
+  void AddBf16C12(const TensorRef& t, DeviceTensor& d) {
+    const std::size_t blocks = t.rows * t.cols / 32;
+    const std::size_t c12_bytes = blocks * kC12BlockBytes;
+    const std::size_t side_blocks = blocks / 100 + 16;
+    const std::size_t total = c12_bytes + side_blocks * 32 * 2;
+    void* ptr = nullptr;
+    if (!ok || Allocate(&ptr, total) != hipSuccess) {
+      FailAllocation(t.name, total);
+      return;
+    }
+    if (Measuring() || d.data == nullptr) {
+      return;
+    }
+    allocations.push_back(ptr);
+    bytes += total;
+    const auto* src = static_cast<const std::uint16_t*>(t.data);
+    std::vector<std::uint8_t> rows(c12_bytes);
+    std::vector<std::uint16_t> side;
+    const bool encoded =
+        EncodeC12(src, src, t.rows, t.cols, rows.data(), &side, side_blocks);
+    ReleaseTensorPages(t);
+    if (!encoded) {
+      return;
+    }
+    auto* side_ptr = static_cast<std::uint8_t*>(ptr) + c12_bytes;
+    if (hipMemcpy(ptr, rows.data(), c12_bytes, hipMemcpyHostToDevice) !=
+            hipSuccess ||
+        (!side.empty() && hipMemcpy(side_ptr, side.data(), side.size() * 2,
+                                    hipMemcpyHostToDevice) != hipSuccess)) {
+      Fail("upload failed for " + std::string(t.name));
+      return;
+    }
+    d.c12 = ptr;
+    d.c12_side = side_ptr;
   }
 
   DeviceTensor Copy(const TensorRef& t) {
@@ -478,12 +526,31 @@ struct Uploader {
       FailAllocation((*parts.begin())->name, size + kTailMargin);
       return d;
     }
+    // The 12.25-bit decode copy (DeviceTensor::c12): rows, then room for
+    // escaped blocks (0.2% of Qwen4's; past 1% the tensor goes without).
+    const bool c12 = cols % kC12ChunkK == 0 || cols == kC12NarrowK;
+    const std::size_t c12_bytes = rows * cols / 32 * kC12BlockBytes;
+    const std::size_t c12_side_blocks = rows * cols / 32 / 100 + 16;
+    const std::size_t c12_total =
+        c12_bytes + c12_side_blocks * 32 * sizeof(_Float16);
+    void* c12_ptr = nullptr;
+    if (c12 && Allocate(&c12_ptr, c12_total) != hipSuccess) {
+      FailAllocation((*parts.begin())->name, c12_total);
+      return d;
+    }
     if (Measuring()) {
       return d;
     }
     allocations.push_back(ptr);
     bytes += size + kTailMargin;
+    if (c12) {
+      allocations.push_back(c12_ptr);
+      bytes += c12_total;
+    }
     std::vector<_Float16> host(rows * cols);
+    std::vector<std::uint8_t> c12_host(c12 ? c12_bytes : 0);
+    std::vector<std::uint16_t> c12_side;
+    bool c12_ok = c12;
     std::size_t offset = 0;
     for (const TensorRef* t : parts) {
       const auto* src = static_cast<const std::uint16_t*>(t->data);
@@ -513,6 +580,12 @@ struct Uploader {
       for (auto& thread : threads) {
         thread.join();
       }
+      if (c12_ok && overflow == 0) {
+        c12_ok =
+            EncodeC12(src, reinterpret_cast<const std::uint16_t*>(dst), t->rows,
+                      cols, c12_host.data() + offset / 32 * kC12BlockBytes,
+                      &c12_side, c12_side_blocks);
+      }
       ReleaseTensorPages(*t);
       if (overflow != 0) {
         Fail(std::string(t->name) + ": " + std::to_string(overflow.load()) +
@@ -533,6 +606,20 @@ struct Uploader {
     d.cols = static_cast<std::uint32_t>(cols);
     d.rows = static_cast<std::uint32_t>(rows);
     d.f16_projection = true;
+    if (c12_ok) {
+      auto* side_ptr = static_cast<std::uint8_t*>(c12_ptr) + c12_bytes;
+      if (hipMemcpy(c12_ptr, c12_host.data(), c12_bytes,
+                    hipMemcpyHostToDevice) != hipSuccess ||
+          (!c12_side.empty() &&
+           hipMemcpy(side_ptr, c12_side.data(),
+                     c12_side.size() * sizeof(std::uint16_t),
+                     hipMemcpyHostToDevice) != hipSuccess)) {
+        Fail("upload failed for " + std::string((*parts.begin())->name));
+        return d;
+      }
+      d.c12 = c12_ptr;
+      d.c12_side = side_ptr;
+    }
     max_half_cols = std::max<std::size_t>(max_half_cols, d.cols);
     return d;
   }
@@ -716,7 +803,18 @@ struct Uploader {
         offset += t->SizeBytes();
       }
     }
-    if ((type == core::GgmlType::kQ8_0 && !expand_q8) || k_stack) {
+    return FinishStack(ptr, size, type,
+                       (type == core::GgmlType::kQ8_0 && !expand_q8) || k_stack,
+                       (*parts.begin())->cols, rows);
+  }
+
+  /// The tail of a stack whose `rows` rows of `cols` were copied to `ptr`
+  /// (`size` bytes of `type`): kept as Q8_0 when `keep_q8`, else narrowed to
+  /// F16 once the disk pipeline drains (Q8_0 rows expanded to F32 first).
+  DeviceTensor FinishStack(void* ptr, std::size_t size, core::GgmlType type,
+                           bool keep_q8, std::size_t cols, std::size_t rows) {
+    DeviceTensor d;
+    if (keep_q8) {
       if (Measuring()) {
         return d;
       }
@@ -724,7 +822,7 @@ struct Uploader {
                            kTailMargin, nullptr);
       d.data = ptr;
       d.type = core::GgmlType::kQ8_0;
-      d.cols = static_cast<std::uint32_t>((*parts.begin())->cols);
+      d.cols = static_cast<std::uint32_t>(cols);
       d.rows = static_cast<std::uint32_t>(rows);
       max_q8_cols = std::max<std::size_t>(max_q8_cols, d.cols);
       return d;
@@ -732,7 +830,7 @@ struct Uploader {
     void* f32 = ptr;
     std::size_t f32_bytes = size;
     if (type == core::GgmlType::kQ8_0) {
-      const std::size_t elements = rows * (*parts.begin())->cols;
+      const std::size_t elements = rows * cols;
       f32_bytes = elements * sizeof(float);
       if (Allocate(&f32, f32_bytes + kTailMargin) != hipSuccess) {
         Fail("stacked tensor allocation failed");
@@ -763,10 +861,391 @@ struct Uploader {
                          kTailMargin, nullptr);
     d.data = half;
     d.type = core::GgmlType::kF16;
-    d.cols = static_cast<std::uint32_t>((*parts.begin())->cols);
+    d.cols = static_cast<std::uint32_t>(cols);
     d.rows = static_cast<std::uint32_t>(rows);
     max_half_cols = std::max<std::size_t>(max_half_cols, d.cols);
     return d;
+  }
+
+  // --- TP split: this rank's share of the split weights ----------------
+
+  /// `count` consecutive rows of `t` from row `begin`, or elements of a
+  /// single-row tensor.
+  struct RowSpan {
+    const TensorRef* t;
+    std::uint64_t begin;
+    std::uint64_t count;
+  };
+  /// `count` columns from column `begin` of every row.
+  struct ColumnSpan {
+    std::uint64_t begin;
+    std::uint64_t count;
+  };
+
+  [[nodiscard]] bool Splitting() const noexcept {
+    return partition != nullptr && partition->distributed();
+  }
+
+  /// Bytes of `elements` consecutive values of one row, or zero when the
+  /// count is not a whole number of quantization blocks.
+  static std::size_t SpanBytes(core::GgmlType type, std::uint64_t elements) {
+    switch (type) {
+      case core::GgmlType::kF32:
+        return elements * 4;
+      case core::GgmlType::kF16:
+      case core::GgmlType::kBF16:
+        return elements * 2;
+      default:
+        return core::QuantizedRowBytes(type, elements);
+    }
+  }
+
+  /// A tensor a split reads as raw bytes: from the GGUF, not a weight source.
+  bool SplitReadable(const TensorRef& t) {
+    if (t.empty() || t.format_state != nullptr || t.shard == kHostShard) {
+      Fail("TP split needs " + std::string(t.name) + " as a plain GGUF tensor");
+      return false;
+    }
+    return true;
+  }
+
+  /// Queues `size` bytes at `offset` into `t`'s payload for `device`.
+  bool SourceRange(const TensorRef& t, std::uint64_t offset, std::size_t size,
+                   void* device) {
+    return stager.Copy(shard_base + t.shard, t.file_offset + offset, size,
+                       device, error);
+  }
+
+  /// Allocates `size` bytes plus the tail margin for `name`; null when
+  /// measuring or on failure.
+  void* AllocateSplit(std::string_view name, std::size_t size) {
+    void* ptr = nullptr;
+    if (Allocate(&ptr, size + kTailMargin) != hipSuccess) {
+      FailAllocation(name, size + kTailMargin);
+      return nullptr;
+    }
+    if (Measuring()) {
+      return nullptr;
+    }
+    allocations.push_back(ptr);
+    bytes += size + kTailMargin;
+    (void)hipMemsetAsync(static_cast<std::uint8_t*>(ptr) + size, 0, kTailMargin,
+                         nullptr);
+    return ptr;
+  }
+
+  /// The listed row runs stacked in order, as Stack stacks whole tensors:
+  /// F32 or Q8_0 rows of one width.
+  DeviceTensor GatherRows(const std::vector<RowSpan>& spans, bool expand_q8) {
+    if (!ok || spans.empty()) {
+      return {};
+    }
+    const TensorRef& first = *spans.front().t;
+    const core::GgmlType type = first.type;
+    std::size_t rows = 0;
+    std::size_t size = 0;
+    for (const RowSpan& span : spans) {
+      if (!SplitReadable(*span.t)) {
+        return {};
+      }
+      if (span.t->type != type || span.t->cols != first.cols ||
+          span.t->experts != 1 ||
+          (type != core::GgmlType::kF32 && type != core::GgmlType::kQ8_0) ||
+          span.begin + span.count > span.t->rows) {
+        Fail("TP split rows need F32 or Q8_0 tensors of one width: " +
+             std::string(span.t->name));
+        return {};
+      }
+      rows += span.count;
+      size += span.count * span.t->RowBytes();
+    }
+    void* ptr = nullptr;
+    if (Allocate(&ptr, size + kTailMargin) != hipSuccess) {
+      FailAllocation(first.name, size + kTailMargin);
+      return {};
+    }
+    if (!Measuring()) {
+      allocations.push_back(ptr);
+      bytes += size + kTailMargin;
+      std::size_t offset = 0;
+      for (const RowSpan& span : spans) {
+        const std::size_t row_bytes = span.t->RowBytes();
+        if (!SourceRange(*span.t, span.begin * row_bytes,
+                         span.count * row_bytes,
+                         static_cast<std::uint8_t*>(ptr) + offset)) {
+          Fail("upload failed for " + std::string(span.t->name));
+          return {};
+        }
+        offset += span.count * row_bytes;
+      }
+    }
+    return FinishStack(ptr, size, type,
+                       type == core::GgmlType::kQ8_0 && !expand_q8, first.cols,
+                       rows);
+  }
+
+  /// Row runs of an F32 tensor kept in F32, as Copy uploads it (the
+  /// DeltaNet convolution taps), unlike GatherRows' projection layout.
+  DeviceTensor GatherF32Rows(const std::vector<RowSpan>& spans) {
+    if (!ok || spans.empty()) {
+      return {};
+    }
+    const TensorRef& first = *spans.front().t;
+    std::size_t rows = 0;
+    for (const RowSpan& span : spans) {
+      if (!SplitReadable(*span.t)) {
+        return {};
+      }
+      if (span.t->type != core::GgmlType::kF32 || span.t->experts != 1 ||
+          span.t->cols != first.cols ||
+          span.begin + span.count > span.t->rows) {
+        Fail("TP split rows need an F32 tensor: " + std::string(span.t->name));
+        return {};
+      }
+      rows += span.count;
+    }
+    const std::size_t row_bytes = first.cols * sizeof(float);
+    void* ptr = AllocateSplit(first.name, rows * row_bytes);
+    if (ptr == nullptr) {
+      return {};
+    }
+    std::size_t offset = 0;
+    for (const RowSpan& span : spans) {
+      if (!SourceRange(*span.t, span.begin * row_bytes, span.count * row_bytes,
+                       static_cast<std::uint8_t*>(ptr) + offset)) {
+        Fail("upload failed for " + std::string(span.t->name));
+        return {};
+      }
+      offset += span.count * row_bytes;
+    }
+    DeviceTensor d;
+    d.data = ptr;
+    d.type = core::GgmlType::kF32;
+    d.cols = static_cast<std::uint32_t>(first.cols);
+    d.rows = static_cast<std::uint32_t>(rows);
+    return d;
+  }
+
+  /// Element runs of single-row F32 tensors, side by side in one row.
+  DeviceTensor GatherElements(const std::vector<RowSpan>& spans) {
+    if (!ok || spans.empty()) {
+      return {};
+    }
+    std::size_t count = 0;
+    for (const RowSpan& span : spans) {
+      if (!SplitReadable(*span.t)) {
+        return {};
+      }
+      if (span.t->type != core::GgmlType::kF32 || span.t->rows != 1 ||
+          span.t->experts != 1 || span.begin + span.count > span.t->cols) {
+        Fail("TP split elements need a single F32 row: " +
+             std::string(span.t->name));
+        return {};
+      }
+      count += span.count;
+    }
+    void* ptr = AllocateSplit(spans.front().t->name, count * sizeof(float));
+    if (ptr == nullptr) {
+      return {};
+    }
+    std::size_t offset = 0;
+    for (const RowSpan& span : spans) {
+      if (!SourceRange(*span.t, span.begin * sizeof(float),
+                       span.count * sizeof(float),
+                       static_cast<std::uint8_t*>(ptr) + offset)) {
+        Fail("upload failed for " + std::string(span.t->name));
+        return {};
+      }
+      offset += span.count * sizeof(float);
+    }
+    DeviceTensor d;
+    d.data = ptr;
+    d.type = core::GgmlType::kF32;
+    d.cols = static_cast<std::uint32_t>(count);
+    d.rows = 1;
+    return d;
+  }
+
+  /// The listed column runs of every row (of every stacked expert), side by
+  /// side in order, each on a quantization-block boundary, so no weight is
+  /// re-encoded. Streams the tensor once from disk.
+  DeviceTensor GatherColumns(const TensorRef& t,
+                             const std::vector<ColumnSpan>& spans) {
+    if (!ok || !SplitReadable(t)) {
+      return {};
+    }
+    std::vector<hip::WeightUpload::ColumnRange> ranges;
+    std::uint64_t cols = 0;
+    std::size_t row_bytes = 0;
+    for (const ColumnSpan& span : spans) {
+      const std::size_t offset = SpanBytes(t.type, span.begin);
+      const std::size_t bytes_of_span = SpanBytes(t.type, span.count);
+      if (bytes_of_span == 0 || (span.begin != 0 && offset == 0) ||
+          span.begin + span.count > t.cols) {
+        Fail("TP split of " + std::string(t.name) +
+             " does not fall on quantization blocks");
+        return {};
+      }
+      ranges.push_back({offset, bytes_of_span});
+      cols += span.count;
+      row_bytes += bytes_of_span;
+    }
+    const std::size_t rows = t.rows * t.experts;
+    void* ptr = AllocateSplit(t.name, rows * row_bytes);
+    if (ptr == nullptr) {
+      return {};
+    }
+    if (!stager.CopyColumns(shard_base + t.shard, t.file_offset, rows,
+                            t.RowBytes(), ranges, ptr, error)) {
+      Fail("upload failed for " + std::string(t.name));
+      return {};
+    }
+    DeviceTensor d;
+    d.data = ptr;
+    d.type = t.type;
+    d.cols = static_cast<std::uint32_t>(cols);
+    d.rows = static_cast<std::uint32_t>(t.rows);
+    d.experts = static_cast<std::uint32_t>(t.experts);
+    if (t.type == core::GgmlType::kQ8_0 && t.experts == 1) {
+      max_q8_cols = std::max<std::size_t>(max_q8_cols, d.cols);
+    }
+    return d;
+  }
+
+  /// A routed gate or up projection: this rank's rows of every expert.
+  DeviceTensor ExpertRows(const TensorRef& t) {
+    if (!ok || !SplitReadable(t)) {
+      return {};
+    }
+    if (t.rows != partition->expert_ff || t.type == core::GgmlType::kBF16) {
+      Fail("routed tensor does not match the TP split: " + std::string(t.name));
+      return {};
+    }
+    const std::size_t row_bytes = t.RowBytes();
+    const std::size_t share = std::size_t{partition->ff_count} * row_bytes;
+    void* ptr = AllocateSplit(t.name, share * t.experts);
+    if (ptr == nullptr) {
+      return {};
+    }
+    // Each expert's share is one contiguous run of its rows.
+    const hip::WeightUpload::ColumnRange range{
+        std::size_t{partition->ff_begin} * row_bytes, share};
+    if (!stager.CopyColumns(shard_base + t.shard, t.file_offset, t.experts,
+                            t.rows * row_bytes, {&range, 1}, ptr, error)) {
+      Fail("upload failed for " + std::string(t.name));
+      return {};
+    }
+    DeviceTensor d;
+    d.data = ptr;
+    d.type = t.type;
+    d.cols = static_cast<std::uint32_t>(t.cols);
+    d.rows = partition->ff_count;
+    d.experts = static_cast<std::uint32_t>(t.experts);
+    return d;
+  }
+
+  /// A routed down projection: this rank's columns of every expert's rows.
+  DeviceTensor ExpertColumns(const TensorRef& t) {
+    if (!ok) {
+      return {};
+    }
+    if (t.cols != partition->expert_ff || t.type == core::GgmlType::kBF16) {
+      Fail("routed tensor does not match the TP split: " + std::string(t.name));
+      return {};
+    }
+    if (SpanBytes(t.type, partition->ff_count) == 0) {
+      Fail("routed tensor share is not whole quantization blocks: " +
+           std::string(t.name) + ": " + std::to_string(partition->ff_count) +
+           " columns must be a multiple of the type's block size (32 for "
+           "Q8_0 and Q5_1, 256 for Q4_K and Q5_K)");
+      return {};
+    }
+    return GatherColumns(t, {{partition->ff_begin, partition->ff_count}});
+  }
+
+  /// This rank's GDN heads: key head h and the value heads that read it
+  /// (value head v reads key head v % k), with their conv channels, gates,
+  /// decay and output columns.
+  void SplitLinear(const LayerWeights& l, DeviceLayer& d) {
+    const Config& c = *config;
+    const std::uint64_t k = c.ssm_num_k_heads;
+    const std::uint64_t dim = c.ssm_head_dim;
+    const std::uint64_t k_local = k / partition->world_size;
+    const std::uint64_t groups = c.ssm_num_v_heads / k;
+    const std::uint64_t first = k_local * partition->rank;
+    std::vector<RowSpan> qkv{{&l.ssm_qkv, first * dim, k_local * dim},
+                             {&l.ssm_qkv, (k + first) * dim, k_local * dim}};
+    std::vector<RowSpan> z, alpha, beta, dt, a;
+    std::vector<ColumnSpan> out;
+    for (std::uint64_t g = 0; g < groups; ++g) {
+      const std::uint64_t head = g * k + first;
+      qkv.push_back({&l.ssm_qkv, (2 * k + head) * dim, k_local * dim});
+      z.push_back({&l.ssm_gate, head * dim, k_local * dim});
+      alpha.push_back({&l.ssm_alpha, head, k_local});
+      beta.push_back({&l.ssm_beta, head, k_local});
+      dt.push_back({&l.ssm_dt, head, k_local});
+      a.push_back({&l.ssm_a, head, k_local});
+      out.push_back({head * dim, k_local * dim});
+    }
+    std::vector<RowSpan> conv;
+    for (const RowSpan& span : qkv) {
+      conv.push_back({&l.ssm_conv1d, span.begin, span.count});
+    }
+    std::vector<RowSpan> in = qkv;
+    in.insert(in.end(), z.begin(), z.end());
+    std::vector<RowSpan> alpha_beta = alpha;
+    alpha_beta.insert(alpha_beta.end(), beta.begin(), beta.end());
+    d.ssm_in = GatherRows(in, false);
+    // As Stack: Q8_0 gate rows are expanded before narrowing to F16.
+    d.ssm_alpha_beta = GatherRows(alpha_beta, true);
+    d.ssm_conv1d = GatherF32Rows(conv);
+    d.ssm_dt = GatherElements(dt);
+    d.ssm_a = GatherElements(a);
+    d.ssm_norm = Copy(l.ssm_norm);
+    d.ssm_out = GatherColumns(l.ssm_out, out);
+  }
+
+  /// This rank's attention heads: whole query groups with their KV head
+  /// (query head h reads KV head h / (heads / kv_heads)).
+  void SplitAttention(const LayerWeights& l, DeviceLayer& d) {
+    const Config& c = *config;
+    const std::uint64_t dim = c.head_dim;
+    const std::uint64_t kv_local = c.num_kv_heads / partition->world_size;
+    const std::uint64_t q_local = kv_local * (c.num_heads / c.num_kv_heads);
+    const std::uint64_t kv_first = kv_local * partition->rank;
+    const std::uint64_t q_first = q_local * partition->rank;
+    // Query rows interleave each head's query and output gate.
+    d.attn_qkv = GatherRows({{&l.attn_q, q_first * 2 * dim, q_local * 2 * dim},
+                             {&l.attn_k, kv_first * dim, kv_local * dim},
+                             {&l.attn_v, kv_first * dim, kv_local * dim}},
+                            false);
+    d.attn_out = GatherColumns(l.attn_out, {{q_first * dim, q_local * dim}});
+  }
+
+  /// Splits a Q8_0 shared expert's intermediate dimension across ranks;
+  /// false keeps it whole (then only rank 0 adds its output).
+  bool SplitSharedExpert(const LayerWeights& l, DeviceLayer& d) {
+    const auto q8 = [](const TensorRef& t) {
+      return !t.empty() && t.format_state == nullptr && t.shard != kHostShard &&
+             t.type == core::GgmlType::kQ8_0 && t.experts == 1;
+    };
+    if (!q8(l.shexp_gate) || !q8(l.shexp_up) || !q8(l.shexp_down)) {
+      return false;
+    }
+    const std::uint64_t ff = l.shexp_gate.rows;
+    const std::uint32_t world = partition->world_size;
+    if (ff == 0 || ff % world != 0 || l.shexp_up.rows != ff ||
+        l.shexp_down.cols != ff ||
+        SpanBytes(l.shexp_down.type, ff / world) == 0) {
+      return false;
+    }
+    const std::uint64_t share = ff / world;
+    const std::uint64_t begin = share * partition->rank;
+    d.shexp_gate = GatherRows({{&l.shexp_gate, begin, share}}, false);
+    d.shexp_up = GatherRows({{&l.shexp_up, begin, share}}, false);
+    d.shexp_down = GatherColumns(l.shexp_down, {{begin, share}});
+    d.shexp_split = true;
+    return true;
   }
 
   DeviceMixer Mixer(const HcMixer& m) {
@@ -805,10 +1284,14 @@ struct Uploader {
     return Halvable({&t}) ? HalfProjection({&t}) : Projection(t, hint);
   }
 
-  DeviceLayer Layer(const LayerWeights& l, const MixerHeads& heads) {
+  /// `split` loads this rank's heads of the GDN or attention block (`heads`
+  /// are then this rank's) and its share of the experts.
+  DeviceLayer Layer(const LayerWeights& l, const MixerHeads& heads,
+                    bool split = false) {
     DeviceLayer d;
     d.linear = l.linear;
     d.heads = heads;
+    d.mixer_split = split;
     d.hc_attn = Mixer(l.hc_attn);
     d.hc_ffn = Mixer(l.hc_ffn);
     // Projections of one input are stacked into one Q8_0 GEMV where the
@@ -829,7 +1312,11 @@ struct Uploader {
       }
       return true;
     };
-    if (l.linear && stackable({&l.ssm_qkv, &l.ssm_gate})) {
+    if (split && l.linear) {
+      SplitLinear(l, d);
+    } else if (split) {
+      SplitAttention(l, d);
+    } else if (l.linear && stackable({&l.ssm_qkv, &l.ssm_gate})) {
       d.ssm_in = Stack({&l.ssm_qkv, &l.ssm_gate});
     } else if (l.linear && Halvable({&l.ssm_qkv, &l.ssm_gate})) {
       d.ssm_in = HalfProjection({&l.ssm_qkv, &l.ssm_gate});
@@ -837,24 +1324,26 @@ struct Uploader {
       d.ssm_qkv = Projection(l.ssm_qkv);
       d.ssm_gate = Projection(l.ssm_gate);
     }
-    d.ssm_conv1d = Copy(l.ssm_conv1d);
-    if (l.linear) {
-      d.ssm_alpha_beta = Stack({&l.ssm_alpha, &l.ssm_beta}, true);
+    if (!split) {
+      d.ssm_conv1d = Copy(l.ssm_conv1d);
+      if (l.linear) {
+        d.ssm_alpha_beta = Stack({&l.ssm_alpha, &l.ssm_beta}, true);
+      }
+      d.ssm_dt = Copy(l.ssm_dt);
+      d.ssm_a = Copy(l.ssm_a);
+      d.ssm_norm = Copy(l.ssm_norm);
+      d.ssm_out = DenseProjection(l.ssm_out);
+      if (!l.linear && stackable({&l.attn_q, &l.attn_k, &l.attn_v})) {
+        d.attn_qkv = Stack({&l.attn_q, &l.attn_k, &l.attn_v});
+      } else if (!l.linear && Halvable({&l.attn_q, &l.attn_k, &l.attn_v})) {
+        d.attn_qkv = HalfProjection({&l.attn_q, &l.attn_k, &l.attn_v});
+      } else {
+        d.attn_q = Projection(l.attn_q);
+        d.attn_k = Projection(l.attn_k);
+        d.attn_v = Projection(l.attn_v);
+      }
+      d.attn_out = DenseProjection(l.attn_out);
     }
-    d.ssm_dt = Copy(l.ssm_dt);
-    d.ssm_a = Copy(l.ssm_a);
-    d.ssm_norm = Copy(l.ssm_norm);
-    d.ssm_out = DenseProjection(l.ssm_out);
-    if (!l.linear && stackable({&l.attn_q, &l.attn_k, &l.attn_v})) {
-      d.attn_qkv = Stack({&l.attn_q, &l.attn_k, &l.attn_v});
-    } else if (!l.linear && Halvable({&l.attn_q, &l.attn_k, &l.attn_v})) {
-      d.attn_qkv = HalfProjection({&l.attn_q, &l.attn_k, &l.attn_v});
-    } else {
-      d.attn_q = Projection(l.attn_q);
-      d.attn_k = Projection(l.attn_k);
-      d.attn_v = Projection(l.attn_v);
-    }
-    d.attn_out = DenseProjection(l.attn_out);
     d.attn_q_norm = Copy(l.attn_q_norm);
     d.attn_k_norm = Copy(l.attn_k_norm);
     d.indexer_q = Projection(l.indexer_q);
@@ -868,13 +1357,21 @@ struct Uploader {
     d.ple_norm_conv = Copy(l.ple_norm_conv);
     d.ple_conv1d = Widened(l.ple_conv1d);
     d.router = Stack({&l.router, &l.shexp_gate_inp});
-    d.ffn_gate_exps = Projection(l.ffn_gate_exps);
-    d.ffn_up_exps = Projection(l.ffn_up_exps);
-    d.ffn_down_exps = Projection(l.ffn_down_exps);
     constexpr qx::UploadHint kShared{.beside_routed_experts = true};
-    d.shexp_gate = DenseProjection(l.shexp_gate, kShared);
-    d.shexp_up = DenseProjection(l.shexp_up, kShared);
-    d.shexp_down = DenseProjection(l.shexp_down, kShared);
+    if (split) {
+      d.ffn_gate_exps = ExpertRows(l.ffn_gate_exps);
+      d.ffn_up_exps = ExpertRows(l.ffn_up_exps);
+      d.ffn_down_exps = ExpertColumns(l.ffn_down_exps);
+    } else {
+      d.ffn_gate_exps = Projection(l.ffn_gate_exps);
+      d.ffn_up_exps = Projection(l.ffn_up_exps);
+      d.ffn_down_exps = Projection(l.ffn_down_exps);
+    }
+    if (!split || !SplitSharedExpert(l, d)) {
+      d.shexp_gate = DenseProjection(l.shexp_gate, kShared);
+      d.shexp_up = DenseProjection(l.shexp_up, kShared);
+      d.shexp_down = DenseProjection(l.shexp_down, kShared);
+    }
     d.nextn_enorm = Copy(l.nextn_enorm);
     d.nextn_hnorm = Copy(l.nextn_hnorm);
     SplitMtpProjection(l.nextn_eh_proj, d.nextn_fc_embedding,
@@ -907,7 +1404,7 @@ struct Uploader {
     u.hc_head = Mixer(w.hc_head);
     u.layers.reserve(w.layers.size());
     for (const auto& l : w.layers) {
-      u.layers.push_back(Layer(l, heads));
+      u.layers.push_back(Layer(l, heads, Splitting()));
       if (!ok) {
         return u;
       }
@@ -919,6 +1416,60 @@ struct Uploader {
     return u;
   }
 };
+
+/// Whether `w` can be split as `partition` asks: the Flash-Next geometry,
+/// head counts that divide evenly, and plain Q8_0 trunk projections whose
+/// heads are whole rows and whole 32-value blocks.
+bool SplitFits(const ModelWeights& w, const distributed::TpPartition& partition,
+               std::string* why) {
+  const Config& c = w.config;
+  const std::uint32_t world = partition.world_size;
+  if (c.MatchGeometry() != kFlashNextGeometry || world != 2) {
+    *why = "TP=2 supports the Qwen3.8-Flash-Next geometry only";
+    return false;
+  }
+  if (!partition.Valid() || partition.expert_ff != c.expert_ff) {
+    *why = "the expert partition does not match the model";
+    return false;
+  }
+  if (c.ssm_num_k_heads == 0 || c.ssm_num_k_heads % world != 0 ||
+      c.ssm_num_v_heads % c.ssm_num_k_heads != 0 || c.num_kv_heads == 0 ||
+      c.num_kv_heads % world != 0 || c.num_heads % c.num_kv_heads != 0 ||
+      c.ssm_head_dim % 32 != 0 || c.head_dim % 32 != 0) {
+    *why = "head counts";
+    return false;
+  }
+  const auto q8 = [](const TensorRef& t) {
+    return !t.empty() && t.format_state == nullptr && t.shard != kHostShard &&
+           t.type == core::GgmlType::kQ8_0;
+  };
+  const auto f32_or_q8 = [](const TensorRef& t) {
+    return t.format_state == nullptr && t.shard != kHostShard &&
+           (t.type == core::GgmlType::kF32 || t.type == core::GgmlType::kQ8_0);
+  };
+  const auto f32 = [](const TensorRef& t) {
+    return t.format_state == nullptr && t.shard != kHostShard &&
+           t.type == core::GgmlType::kF32;
+  };
+  for (const auto& l : w.layers) {
+    const bool fits =
+        l.linear
+            ? q8(l.ssm_qkv) && q8(l.ssm_gate) && q8(l.ssm_out) &&
+                  l.ssm_qkv.cols == l.ssm_gate.cols && f32_or_q8(l.ssm_alpha) &&
+                  l.ssm_beta.type == l.ssm_alpha.type &&
+                  f32_or_q8(l.ssm_beta) &&
+                  l.ssm_beta.cols == l.ssm_alpha.cols && f32(l.ssm_conv1d) &&
+                  f32(l.ssm_dt) && f32(l.ssm_a)
+            : q8(l.attn_q) && q8(l.attn_k) && q8(l.attn_v) && q8(l.attn_out) &&
+                  l.attn_q.cols == l.attn_k.cols &&
+                  l.attn_q.cols == l.attn_v.cols;
+    if (!fits) {
+      *why = "projection types of a trunk layer";
+      return false;
+    }
+  }
+  return true;
+}
 
 }  // namespace
 
@@ -1099,11 +1650,10 @@ void WidenBF16(const std::uint16_t* src, float* dst,
   }
 }
 
-std::unique_ptr<DeviceModel> DeviceModel::Upload(const ModelWeights& w,
-                                                 const MtpWeights* mtp,
-                                                 qx::WeightSource& source,
-                                                 std::string* error_msg,
-                                                 bool q8_token_embd) {
+std::unique_ptr<DeviceModel> DeviceModel::Upload(
+    const ModelWeights& w, const MtpWeights* mtp, qx::WeightSource& source,
+    std::string* error_msg, bool q8_token_embd,
+    const distributed::TpPartition* partition) {
   const auto trunk = source.Regions(false);
   std::vector<core::GgufMappedRegion> shards(trunk.begin(), trunk.end());
   const auto shard_count = static_cast<std::uint32_t>(shards.size());
@@ -1112,13 +1662,13 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(const ModelWeights& w,
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   return UploadShards(w, mtp, std::move(shards), shard_count, &source,
-                      error_msg, q8_token_embd);
+                      error_msg, q8_token_embd, partition);
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::Upload(
     const ModelWeights& w, const core::GgufReader& reader,
     const MtpWeights* mtp, const core::GgufReader* mtp_reader,
-    std::string* error_msg) {
+    std::string* error_msg, const distributed::TpPartition* partition) {
   const auto regions = reader.GetMappedRegions();
   std::vector<core::GgufMappedRegion> shards(regions.begin(), regions.end());
   const auto shard_count = static_cast<std::uint32_t>(shards.size());
@@ -1132,16 +1682,34 @@ std::unique_ptr<DeviceModel> DeviceModel::Upload(
     shards.insert(shards.end(), extra.begin(), extra.end());
   }
   return UploadShards(w, mtp, std::move(shards), shard_count, nullptr,
-                      error_msg, /*q8_token_embd=*/false);
+                      error_msg, /*q8_token_embd=*/false, partition);
 }
 
 std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
     const ModelWeights& w, const MtpWeights* mtp,
     std::vector<core::GgufMappedRegion> shards, std::uint32_t shard_count,
-    qx::WeightSource* source, std::string* error_msg, bool q8_token_embd) {
+    qx::WeightSource* source, std::string* error_msg, bool q8_token_embd,
+    const distributed::TpPartition* partition) {
   std::unique_ptr<DeviceModel> m(new DeviceModel());
   m->config_ = w.config;
   m->trunk_heads_ = MixerHeads::All(w.config);
+  const bool split = partition != nullptr && partition->distributed();
+  if (split) {
+    std::string why;
+    if (!SplitFits(w, *partition, &why)) {
+      if (error_msg != nullptr)
+        *error_msg = "TP split does not fit the model: " + why;
+      return nullptr;
+    }
+    m->tp_rank_ = partition->rank;
+    m->tp_world_size_ = partition->world_size;
+    // Each rank keeps its heads of every trunk GDN and attention layer; the
+    // draft block, which runs one short step at a time, stays whole.
+    m->trunk_heads_.ssm_k /= partition->world_size;
+    m->trunk_heads_.ssm_v /= partition->world_size;
+    m->trunk_heads_.attn /= partition->world_size;
+    m->trunk_heads_.attn_kv /= partition->world_size;
+  }
   auto stager = hip::WeightUpload::Create(shards, error_msg);
   if (!stager) {
     return nullptr;
@@ -1159,6 +1727,8 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
                      bytes,   max_half_cols, max_q8_cols, error_msg};
     measure.source = source;
     measure.q8_token_embd = q8_token_embd;
+    measure.partition = split ? partition : nullptr;
+    measure.config = &m->config_;
     (void)measure.Model(w, mtp, shard_count, m->trunk_heads_);
     if (source != nullptr)
       source->UploadDone(true);
@@ -1175,6 +1745,8 @@ std::unique_ptr<DeviceModel> DeviceModel::UploadShards(
   up.source = source;
   up.shards = shards;
   up.q8_token_embd = q8_token_embd;
+  up.partition = split ? partition : nullptr;
+  up.config = &m->config_;
   Uploaded uploaded = up.Model(w, mtp, shard_count, m->trunk_heads_);
   // The source hears of the walk's end only once its queued region reads
   // have landed, so it may free what they read into.

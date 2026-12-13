@@ -702,6 +702,50 @@ void NewClassWaitsForBackOff() {
   gufo::mem::InstallRemapBarrierDevice();
 }
 
+// Experts of several MiB fill chunks of many device pages: the seed, a
+// release that moves survivors and the regrowth after it read back every
+// expert's bytes, whatever handle sizes the heap grants a chunk.
+void LargeChunksReadBack(int32_t* routes) {
+  Model m(48, 2, {{1ull << 20, 2ull << 20}, {1ull << 20, 2ull << 20}});
+  Check(m.ok, "large chunk fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 80 * m.Slot(0);
+  policy.log_tag = "expert_stream_test";
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "large chunk create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const auto all = [&](const char* label) {
+    bool read = true;
+    for (uint32_t l = 0; l < 2; ++l)
+      for (int32_t e = 0; e < 48 && read; e += 8) {
+        std::vector<int32_t> ids;
+        for (int32_t i = e; i < e + 8; ++i)
+          ids.push_back(i);
+        read = run.Run(l, ids);
+      }
+    Check(read, label);
+  };
+  Check(store->Fit(kAmpleGrant) &&
+            store->GetStats().cache_bytes >= 60 * m.Slot(0),
+        "large chunk seed fills the cache");
+  std::fprintf(stderr, "large chunks: seeded %.1f MiB\n",
+               store->GetStats().cache_bytes / 1048576.0);
+  const uint64_t hits = store->GetStats().hits;
+  all("large chunk seed reads back");
+  Check(store->GetStats().hits > hits, "large chunk seed is resident");
+  Check(store->Release(1) > 0, "large chunk release frees a chunk");
+  all("large chunk survivors read back after release");
+  Check(store->Restore() > 0, "large chunk restore");
+  for (int pass = 0; pass < 3; ++pass)
+    all("large chunk regrowth reads back");
+  std::fprintf(stderr, "large chunks: regrown %.1f MiB\n",
+               store->GetStats().cache_bytes / 1048576.0);
+}
+
 int main() {
   int devices = 0;
   if (hipGetDeviceCount(&devices) != hipSuccess || devices == 0)
@@ -719,6 +763,7 @@ int main() {
   NewRangeSettlesFirst();
   FailedRegrowthBacksOff(routes);
   NewClassWaitsForBackOff();
+  LargeChunksReadBack(routes);
   InvalidLayouts();
   (void)hipFree(routes);
   return ok ? 0 : 1;

@@ -802,6 +802,36 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
                t.type, dw, x16, y16, M, N, K, groups,
                DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF) == 0 &&
            half_out();
+    /* QROPE heads: the first 448 rows of each 512 rounded as above, the
+     * rope rows the floats. */
+    if (same && groups == 1 && M % 512 == 0) {
+      const std::size_t heads = n_out / 512;
+      std::vector<uint8_t> want_mix(heads * DS41_V41_QROPE_HEAD_BYTES);
+      for (std::size_t head = 0; head < heads; ++head)
+        for (int d = 0; d < 512; ++d) {
+          uint8_t* dst = want_mix.data() + head * DS41_V41_QROPE_HEAD_BYTES;
+          if (d < 448)
+            std::memcpy(dst + d * 2, &ref16[head * 512 + d], 2);
+          else
+            std::memcpy(dst + 896 + (d - 448) * 4, &ref[head * 512 + d], 4);
+        }
+      uint8_t* mix = nullptr;
+      (void)Alloc(&mix, want_mix.size());
+      const auto mix_out = [&]() {
+        std::vector<uint8_t> got_mix(want_mix.size());
+        (void)hipMemcpy(got_mix.data(), mix, got_mix.size(),
+                        hipMemcpyDeviceToHost);
+        return got_mix == want_mix;
+      };
+      same = ds41_v41_dense_f16(t.type, dw, dx, mix, M, N, K, groups,
+                                DS41_V41_DENSE_OUT_QROPE) == 0 &&
+             mix_out() &&
+             ds41_v41_dense_f16(
+                 t.type, dw, x16, mix, M, N, K, groups,
+                 DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_QROPE) == 0 &&
+             mix_out();
+      (void)hipFree(mix);
+    }
     (void)hipFree(x16);
     (void)hipFree(y16);
     (void)hipFree(y);
@@ -1178,6 +1208,7 @@ int main(int argc, char** argv) {
     if (t.type == 8 || t.type == 13 || t.type == 14) {
       ok = DenseF16Case(t, 256, 37, 1280, 1, rng) && ok;
       ok = DenseF16Case(t, 512, 300, 2304, 1, rng) && ok;
+      ok = DenseF16Case(t, 1024, 37, 512, 1, rng) && ok;
       ok = DenseF16Case(t, 256, 130, 512, 4, rng) && ok;
     }
     if (t.type == 8 || t.type == 13 || t.type == 14) {
@@ -1220,6 +1251,9 @@ int main(int argc, char** argv) {
       }
     }
   }
+  ok = DenseF16Case(kQ4K, 256, 37, 1280, 1, rng) && ok;
+  ok = DenseF16Case(kQ4K, 512, 300, 2304, 1, rng) && ok;
+  ok = DenseF16Case(kQ4K, 256, 130, 512, 4, rng) && ok;
   for (const auto& t : kExpertOnlyTypes) {
     ok = MoeVecCase(t, 256, 1024, 1, 6, rng) && ok;
     ok = MoeVecCase(t, 128, 2304, 6, 1, rng) && ok;
@@ -1230,6 +1264,8 @@ int main(int argc, char** argv) {
       ok = ExpertTokensCase(t, 512, 2304, n, rng) && ok;
     for (const int n_experts : {16, 384})
       ok = RoutedF16Case(t, 512, 2304, 200, n_experts, 6, false, rng) && ok;
+    if (t.type == 10)
+      ok = RoutedF16Case(t, 256, 1024, 40, 64, 8, true, rng) && ok;
     ok = RoutedF16Case(t, 5120, 2304, 300, 384, 6, false, rng) && ok;
     ok = RoutedF16Case(t, 33, 256, 33, 16, 6, false, rng) && ok;
   }

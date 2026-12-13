@@ -838,8 +838,13 @@ bool grouped_vec_type(uint32_t type) {
  * Q8_0 q_b (k 1280) is faster with 4 at every verification width (1-16 rows:
  * 208-267 us against 215-275 us with 2); 8 wins one row but loses from 8. */
 int gemv_slices(uint32_t type, uint32_t rows, uint32_t k) {
-  if (type == DS41_TENSOR_Q8_0 && k <= 1280)
-    return 4;
+  if (type == DS41_TENSOR_Q8_0) {
+    if (k <= 2304)
+      return 4;
+    return 8;
+  }
+  if (type == DS41_TENSOR_Q6_K && k >= 5120)
+    return 8;
   if (k <= 2304)
     return 2;
   if (k <= 5120 && rows <= 4096)
@@ -1240,6 +1245,10 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
       !joint && n > d->decode_rows && dense_f16(wqb->type, qb_rows, qb_k, n)
           ? reinterpret_cast<uint16_t*>(d->o)
           : nullptr;
+  /* Its matrix-core attention then takes q in FP16 except the rope
+   * dimensions (the values it would round to): 44% fewer Q bytes. */
+  const bool q_rope = qr16 != nullptr && n >= DS41_V41_ATTN_SPLIT_TOKENS &&
+                      kHeadDim == 512 && kRot == 64 && DS41_N_HEAD % 32 == 0;
   if (!each([&](ds41_decoder* e, uint32_t m) {
         return ds41_v41_q_kv_norm(e->qa, f32(e, l->attn_q_a_norm), e->qr, qr16,
                                   DS41_N_LORA_Q, e->kv,
@@ -1249,7 +1258,9 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     return false;
   if (qr16 ? !dev(d, wqb) ||
                  ds41_v41_dense_f16((int)wqb->type, dev(d, wqb), qr16, d->q,
-                                    qb_rows, n, qb_k, 1, DS41_V41_DENSE_X_HALF)
+                                    qb_rows, n, qb_k, 1,
+                                    DS41_V41_DENSE_X_HALF |
+                                        (q_rope ? DS41_V41_DENSE_OUT_QROPE : 0))
            : !linear(d, wqb, d->qr, d->q, n))
     return false;
 
@@ -1323,6 +1334,15 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                   e->scores, e->score_stride, mask, e->mask_words,
                   e->block_select, DS41_CANDIDATE_TOPK_BLOCKS, p0, m, ratio))
             return false;
+        } else if (il > DS41_CANDIDATE_SOURCE_LAYER &&
+                   DS41_CANDIDATE_BLOCK_SIZE == 8) {
+          if (ds41_v41_indexer_score_masked(
+                  e->iq + (uint64_t)t0 * kIndexQDim,
+                  {source.index_k, source.index_scale},
+                  e->iw + (uint64_t)t0 * DS41_N_INDEXER_HEAD, w_scale,
+                  e->scores, e->score_stride, mask, e->mask_words, p0, m, ratio,
+                  DS41_N_INDEXER_HEAD, DS41_N_INDEXER_HEAD_DIM))
+            return false;
         } else {
           if (ds41_v41_indexer_score(e->iq + (uint64_t)t0 * kIndexQDim,
                                      {source.index_k, source.index_scale},
@@ -1379,12 +1399,22 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         float* partial = m < DS41_V41_ATTN_SPLIT_TOKENS || m <= e->decode_rows
                              ? e->attn_partial
                              : nullptr;
-        return ds41_v41_attention(
-                   e->q, s.window, e->kvn, DS41_N_SWA, floor, comp, e->topk,
-                   DS41_N_INDEXER_TOP_K, ratio, f32(e, l->attn_sinks), e->o,
-                   o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
-                   partial, e->pos, m, DS41_N_HEAD, kHeadDim,
-                   1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope) == 0 &&
+        /* q_rope holds a single batch: m is n, so partial is null. */
+        const int attn_rc =
+            q_rope
+                ? ds41_v41_attention_qrope(
+                      e->q, s.window, e->kvn, DS41_N_SWA, floor, comp, e->topk,
+                      DS41_N_INDEXER_TOP_K, ratio, f32(e, l->attn_sinks), e->o,
+                      o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
+                      e->pos, m, DS41_N_HEAD, kHeadDim,
+                      1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope)
+                : ds41_v41_attention(
+                      e->q, s.window, e->kvn, DS41_N_SWA, floor, comp, e->topk,
+                      DS41_N_INDEXER_TOP_K, ratio, f32(e, l->attn_sinks), e->o,
+                      o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
+                      partial, e->pos, m, DS41_N_HEAD, kHeadDim,
+                      1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope);
+        return attn_rc == 0 &&
                (e->spec_eval
                     ? (windows.add(spec_rows(e, e->spec_window, il, 0), e->kvn,
                                    (uint64_t)m * kHeadDim),
@@ -1790,7 +1820,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       int32_t* plan_rows = w.d->routed_plan;
       int32_t* plan_bounds = plan_rows + w.rows;
       int32_t* plan_tiles = plan_bounds + n_expert(w.d) + 1;
-      const uint32_t n_tiles = w.rows / 64 + n_expert(w.d);
+      const uint32_t n_tiles =
+          std::min<uint32_t>(w.rows, w.rows / 64 + n_expert(w.d));
       const uint64_t down_bytes = (uint64_t)DS41_N_FF_EXP * kDim / 256 *
                                   expert_block_bytes(w.down_type);
       const auto* down_table = static_cast<const void* const*>(info->table[2]);
@@ -1928,7 +1959,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     // cover only the rows the reads filled.
     if (!f16_gate || !f16_down)
       return false;
-    n_tiles = (uint32_t)rows / 64 + n_expert(d);
+    n_tiles =
+        std::min<uint32_t>((uint32_t)rows, (uint32_t)rows / 64 + n_expert(d));
     if (ds41_v41_routed_plan_device(
             work.gate_up_done ? work.info.miss_ids : d->route_ids,
             (uint32_t)rows, n_expert(d), d->routed_plan, plan_bounds,
@@ -2265,8 +2297,8 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
    * rest mapped only while a long prompt runs wide. Phase buffers share pages
    * in both pools, as they share the region. The batch's smaller buffers are
    * allocated wide; the score groups stay narrow. */
-  const bool wide = ok && engine->expert_store &&
-                    cap == engine->prefill_batch / 16 * 16 && cap < kMaxBatch;
+  const bool wide =
+      ok && cap == engine->prefill_batch / 16 * 16 && cap < kMaxBatch;
   const uint64_t wcap = wide ? kMaxBatch : cap;
   struct Plan {
     void** p;
@@ -2551,7 +2583,9 @@ uint64_t ds41_decoder_wide_bytes(const ds41_decoder* d) {
 uint32_t ds41_decoder_prefill_width(const ds41_decoder* d, uint64_t remaining) {
   if (!d)
     return 0;
-  return ds41_decoder_wide_bytes(d) && remaining >= kWidePrefillTokens
+  const uint64_t threshold =
+      d->engine && !d->engine->expert_store ? kMaxBatch : kWidePrefillTokens;
+  return ds41_decoder_wide_bytes(d) && remaining >= threshold
              ? d->shared->wide.capacity
              : ds41_decoder_batch_capacity(d);
 }

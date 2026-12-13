@@ -12,6 +12,14 @@ if(NOT DEFINED GUFO_SDK_BUILD_ID)
   message(FATAL_ERROR "configure the Gufo extension SDK with -C <sdk>/profile.cmake")
 endif()
 project(gufo_extension_module LANGUAGES C CXX)
+# Nix's compiler wrapper drops -march=native (any -m*=native) while this is set,
+# as in `nix develop`. A module builds for the machine that loads it: say so
+# here rather than in one compiler line among thousands (#1998).
+if("$ENV{NIX_ENFORCE_NO_NATIVE}" STREQUAL "1")
+  message(WARNING "NIX_ENFORCE_NO_NATIVE=1 is set: Nix's compiler wrapper drops "
+    "-march=native and other -m*=native flags from this extension's build. Unset "
+    "it before `gufo extension install` to build for this CPU.")
+endif()
 if(WIN32)
   add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN PSAPI_VERSION=2)
 endif()

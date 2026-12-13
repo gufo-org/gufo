@@ -906,7 +906,7 @@ static bool accelerator_cache_model_tensors(const ds41_model* m, const ds41_weig
   if (cached != 0) {
     const double t1 = ds41_now_seconds();
     gufo::server::Logger::LogFormatted(
-        gufo::server::LogLevel::kInfo, "ds4",
+        gufo::server::LogLevel::kInfo, "ds41",
         "ROCm startup model cache prepared %.2f GiB of tensor spans in "
         "%.3fs",
         (double)cached / 1073741824.0, t1 - t0);

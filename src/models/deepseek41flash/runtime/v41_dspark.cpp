@@ -91,6 +91,8 @@ struct ds41_dspark_scratch {
         *kvn = nullptr, *o = nullptr, *oa = nullptr;
   float *attn_out = nullptr, *router = nullptr, *route_w = nullptr;
   int32_t* route_ids = nullptr;
+  int32_t *route_rows = nullptr, *route_bounds = nullptr,
+          *route_tiles = nullptr;
   int32_t* expert_plan =
       nullptr;  // ds41_v41_expert_plan groups of a block's slots
   float *g = nullptr, *u = nullptr, *mid = nullptr, *down = nullptr,
@@ -103,8 +105,8 @@ struct ds41_dspark_scratch {
   float* confidence = nullptr;
   int32_t* markov_i = nullptr;
   ds41_v41_proposal* proposals = nullptr;
-  float *main_raw = nullptr, *main_x = nullptr, *main_kv = nullptr,
-        *main_kvn = nullptr;
+  float *main_in = nullptr, *main_raw = nullptr, *main_x = nullptr,
+        *main_kv = nullptr, *main_kvn = nullptr;
   float* head_x =
       nullptr;  // the drafted rows' final norms, compacted for the target head
   unsigned char* markov_rerank_scratch = nullptr;
@@ -165,14 +167,22 @@ bool lin(const ds41_dspark_tensor& t, const float* x, float* out, uint32_t n) {
   return ds41_v41_linear(t.type, t.p, (uint32_t)t.rows, t.k, x, out, n);
 }
 
+bool dense_f16_q4(const ds41_dspark_tensor& t, uint32_t n) {
+  return n > DS41_V41_GEMV_MAX_TOKENS && t.type == DS41_TENSOR_Q4_K &&
+         t.rows % 256 == 0 && t.k % 256 == 0;
+}
+
 /* lin over the blocks of a batch, every row as in its own block's launch:
  * the Q4_K GEMV keeps each token's arithmetic for up to
- * DS41_V41_GEMV_MAX_TOKENS tokens and the FP32 matmul for any count; other
- * types run block by block. */
+ * DS41_V41_GEMV_MAX_TOKENS tokens; larger Q4_K batches use the FP16 matrix-core
+ * kernel so weights are read once instead of per 16-token chunk. */
 bool lin_rows(const ds41_dspark_tensor& t, const float* x, float* out,
               uint32_t n) {
   if (n <= kRows)
     return lin(t, x, out, n);
+  if (dense_f16_q4(t, n))
+    return ds41_v41_dense_f16((int)t.type, t.p, x, out, (uint32_t)t.rows, n,
+                              t.k, 1, 0) == 0;
   const bool q4 = t.type == DS41_TENSOR_Q4_K && t.k % 256 == 0;
   if (t.type == DS41_TENSOR_F32)
     return lin(t, x, out, n);
@@ -201,7 +211,8 @@ bool gemv_type(uint32_t type) {
 bool alloc_scratch(ds41_dspark_scratch& s) {
   const uint64_t r = kMaxRows;
   const uint64_t hd = (uint64_t)kHc * kDim;
-  const uint64_t f = DS41_DSPARK_FEATURE_ROWS;
+  const uint64_t f =
+      std::max<uint64_t>(DS41_DSPARK_FEATURE_ROWS, DS41_DECODER_MAX_JOINT);
   if (hipHostMalloc((void**)&s.staging, kStagingBytes) != hipSuccess) {
     s.staging = nullptr;
     return false;
@@ -228,6 +239,10 @@ bool alloc_scratch(ds41_dspark_scratch& s) {
          s.alloc(&s.router, r * DS41_DSPARK_EXPERTS) &&
          s.alloc(&s.route_w, r * kRouted) &&
          s.alloc(&s.route_ids, r * kRouted) &&
+         s.alloc(&s.route_rows, r * kRouted) &&
+         s.alloc(&s.route_bounds, DS41_DSPARK_EXPERTS + 1) &&
+         s.alloc(&s.route_tiles,
+                 (r * kRouted / 64 + DS41_DSPARK_EXPERTS) * 2) &&
          s.alloc(&s.expert_plan, DS41_V41_EXPERT_PLAN_INTS(
                                      DS41_V41_EXPERT_PLAN_COLS * kRouted)) &&
          s.alloc(&s.g, r * kRouted * DS41_N_FF_EXP) &&
@@ -238,7 +253,8 @@ bool alloc_scratch(ds41_dspark_scratch& s) {
          s.alloc(&s.su, r * DS41_N_FF_EXP) &&
          s.alloc(&s.sm, r * DS41_N_FF_EXP) && s.alloc(&s.sd, r * kDim) &&
          s.alloc(&s.logits, r * DS41_N_VOCAB) &&
-         s.alloc(&s.markov_x, DS41_DSPARK_MARKOV_RANK) &&
+         s.alloc(&s.markov_x,
+                 (uint64_t)DS41_DSPARK_MAX_BATCH * DS41_DSPARK_MARKOV_RANK) &&
          s.alloc(&s.bias, DS41_N_VOCAB) &&
          s.alloc(&s.tokens, (uint64_t)(kRows + 1) * DS41_DSPARK_MAX_BATCH) &&
          s.alloc(&s.candidate_ids, DS41_DSPARK_CANDIDATES) &&
@@ -247,11 +263,13 @@ bool alloc_scratch(ds41_dspark_scratch& s) {
          s.alloc(&s.markov_v, DS41_V41_MARKOV_CANDIDATES) &&
          s.alloc(&s.confidence, r) &&
          s.alloc(&s.markov_i, DS41_V41_MARKOV_CANDIDATES) &&
+         s.alloc(&s.main_in, f * kFeatureDim) &&
          s.alloc(&s.main_raw, f * kDim) && s.alloc(&s.main_x, f * kDim) &&
          s.alloc(&s.main_kv, f * kHeadDim) &&
          s.alloc(&s.main_kvn, f * kHeadDim) && s.alloc(&s.head_x, r * kDim) &&
          s.alloc(&s.markov_rerank_scratch,
-                 DS41_V41_MARKOV_RERANK_SCRATCH_BYTES);
+                 (uint64_t)DS41_DSPARK_MAX_BATCH *
+                     DS41_V41_MARKOV_RERANK_SCRATCH_BYTES);
 }
 
 /* Stores rows of positions pos0 .. pos0 + n - 1 into a ring, slot pos %
@@ -287,9 +305,15 @@ bool attention(const ds41_dspark_stage& st, ds41_dspark_scratch& s,
                uint32_t stage, const std::vector<Job>& jobs) {
   const uint32_t n = (uint32_t)jobs.size() * kRows;
   const float eps = DS41_RMS_EPS;
-  if (st.q_a.type == DS41_TENSOR_Q4_K && st.kv.type == DS41_TENSOR_Q4_K &&
-      st.q_a.k == st.kv.k && st.q_a.k % 256 == 0 &&
-      slices(st.q_a) == slices(st.kv)) {
+  if (dense_f16_q4(st.q_a, n) && dense_f16_q4(st.kv, n) &&
+      st.q_a.k == st.kv.k) {
+    if (ds41_v41_dense_f16_pair((int)st.q_a.type, st.q_a.p, s.qa,
+                                (uint32_t)st.q_a.rows, st.kv.p, s.kv,
+                                (uint32_t)st.kv.rows, s.xn, n, st.q_a.k, 0))
+      return false;
+  } else if (st.q_a.type == DS41_TENSOR_Q4_K &&
+             st.kv.type == DS41_TENSOR_Q4_K && st.q_a.k == st.kv.k &&
+             st.q_a.k % 256 == 0 && slices(st.q_a) == slices(st.kv)) {
     const uint32_t chunk = DS41_V41_GEMV_MAX_TOKENS;
     const int sl = slices(st.q_a);
     for (uint32_t r = 0; r < n; r += chunk) {
@@ -305,44 +329,63 @@ bool attention(const ds41_dspark_stage& st, ds41_dspark_scratch& s,
              !lin_rows(st.kv, s.xn, s.kv, n)) {
     return false;
   }
-  for (const Job& j : jobs)
-    if (ds41_v41_q_kv_norm(
-            s.qa + (uint64_t)j.row0 * DS41_N_LORA_Q, f32(st.q_a_norm),
-            s.qr + (uint64_t)j.row0 * DS41_N_LORA_Q, nullptr, DS41_N_LORA_Q,
-            s.kv + (uint64_t)j.row0 * kHeadDim, f32(st.kv_a_norm),
-            s.kvn + (uint64_t)j.row0 * kHeadDim, kHeadDim, kRot, j.freq, j.pos,
-            kRows, eps))
+  {
+    std::vector<const float*> inv_freqs(jobs.size());
+    std::vector<uint32_t> pos0s(jobs.size());
+    for (size_t i = 0; i < jobs.size(); i++) {
+      inv_freqs[i] = jobs[i].freq;
+      pos0s[i] = jobs[i].pos;
+    }
+    if (ds41_v41_q_kv_norm_batch(s.qa, f32(st.q_a_norm), s.qr, nullptr,
+                                 DS41_N_LORA_Q, s.kv, f32(st.kv_a_norm), s.kvn,
+                                 kHeadDim, kRot, inv_freqs.data(), pos0s.data(),
+                                 (uint32_t)jobs.size(), kRows, eps))
       return false;
+  }
   if (!lin_rows(st.q_b, s.qr, s.q, n))
     return false;
-  for (const Job& j : jobs) {
-    float* q = s.q + (uint64_t)j.row0 * kQDim;
-    float* o = s.o + (uint64_t)j.row0 * kQDim;
-    if (ds41_v41_rope_tail(q, kRows * DS41_N_HEAD, kHeadDim, kRot, j.freq,
-                           j.pos, DS41_N_HEAD, 1, 0) ||
-        ds41_v41_dspark_attention(q, j.req->state->ring + stage * kRingFloats,
-                                  j.first, j.n_ring, DS41_N_SWA,
-                                  s.kvn + (uint64_t)j.row0 * kHeadDim, kRows,
-                                  f32(st.sinks), o, DS41_N_HEAD, kHeadDim,
-                                  1.0f / sqrtf((float)kHeadDim)) ||
-        ds41_v41_rope_fp8(o, kRows * DS41_N_HEAD, kHeadDim, kRot, j.freq, j.pos,
-                          DS41_N_HEAD, 1, 1))
+  {
+    std::vector<ds41_dspark_attn_job> attn_jobs(jobs.size());
+    for (size_t i = 0; i < jobs.size(); i++) {
+      const Job& j = jobs[i];
+      attn_jobs[i] = {
+          s.q + (uint64_t)j.row0 * kQDim,
+          j.req->state->ring + stage * kRingFloats,
+          s.kvn + (uint64_t)j.row0 * kHeadDim,
+          s.o + (uint64_t)j.row0 * kQDim,
+          j.freq,
+          j.first,
+          j.n_ring,
+          j.pos,
+      };
+    }
+    if (ds41_v41_dspark_attention_rope_batch(
+            attn_jobs.data(), (uint32_t)attn_jobs.size(), DS41_N_SWA, kRows,
+            f32(st.sinks), DS41_N_HEAD, kHeadDim, kRot,
+            1.0f / sqrtf((float)kHeadDim)))
       return false;
   }
   /* Grouped LoRA output: group g maps head slice g of every row. */
   const uint32_t o_rows = DS41_N_OUT_GROUP * DS41_N_LORA_O;
-  const bool gemv = gemv_type(st.o_a.type);
-  const uint32_t chunk = gemv ? DS41_V41_GEMV_MAX_TOKENS : kRows;
-  for (uint32_t r = 0; r < n; r += chunk) {
-    const uint32_t m = std::min(chunk, n - r);
-    const float* o = s.o + (uint64_t)r * kQDim;
-    float* oa = s.oa + (uint64_t)r * o_rows;
-    if (gemv ? ds41_v41_gemv((int)st.o_a.type, st.o_a.p, o, oa, o_rows,
-                             kGroupDim, DS41_N_LORA_O, 0, m, kQDim, o_rows)
-             : ds41_mmq_grouped_vec_typed((int)st.o_a.type, st.o_a.p, o, oa,
-                                          DS41_N_LORA_O, (int)m, kGroupDim,
-                                          DS41_N_OUT_GROUP, 0))
+  if (n > DS41_V41_GEMV_MAX_TOKENS && st.o_a.type == DS41_TENSOR_Q4_K &&
+      DS41_N_LORA_O % 256 == 0 && kGroupDim % 256 == 0) {
+    if (ds41_v41_dense_f16((int)st.o_a.type, st.o_a.p, s.o, s.oa, DS41_N_LORA_O,
+                           n, kGroupDim, DS41_N_OUT_GROUP, 0))
       return false;
+  } else {
+    const bool gemv = gemv_type(st.o_a.type);
+    const uint32_t chunk = gemv ? DS41_V41_GEMV_MAX_TOKENS : kRows;
+    for (uint32_t r = 0; r < n; r += chunk) {
+      const uint32_t m = std::min(chunk, n - r);
+      const float* o = s.o + (uint64_t)r * kQDim;
+      float* oa = s.oa + (uint64_t)r * o_rows;
+      if (gemv ? ds41_v41_gemv((int)st.o_a.type, st.o_a.p, o, oa, o_rows,
+                               kGroupDim, DS41_N_LORA_O, 0, m, kQDim, o_rows)
+               : ds41_mmq_grouped_vec_typed((int)st.o_a.type, st.o_a.p, o, oa,
+                                            DS41_N_LORA_O, (int)m, kGroupDim,
+                                            DS41_N_OUT_GROUP, 0))
+        return false;
+    }
   }
   return lin_rows(st.o_b, s.oa, s.attn_out, n);
 }
@@ -382,23 +425,76 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
   const bool gemv_experts = gu_type == (int)st.up_exps.type &&
                             gu_type == (int)st.down_exps.type &&
                             expert_block_bytes(gu_type) != 0;
+  const auto routed_f16_ok = [](int type) {
+    return type == 10 || type == 16 || type == 17 || type == 19 || type == 22 ||
+           type == 29;
+  };
+  const bool routed_f16_experts =
+      n > DS41_V41_EXPERT_PLAN_COLS && gu_type == (int)st.up_exps.type &&
+      routed_f16_ok(gu_type) && routed_f16_ok((int)st.down_exps.type) &&
+      expert_block_bytes(gu_type) != 0 &&
+      expert_block_bytes(st.down_exps.type) != 0;
   if (!lin_rows(st.gate_inp, s.xn, s.router, n) ||
       ds41_v41_route(s.router, f32(st.probs_b), s.route_ids, s.route_w,
                      DS41_DSPARK_EXPERTS, kRouted, DS41_EXPERT_WEIGHT_SCALE, n))
     return false;
-  /* Up to 16 rows read each routed expert once for all its slots. */
-  const uint32_t slots = n * kRouted;
-  if (gemv_experts && n > 1 && n <= DS41_V41_EXPERT_PLAN_COLS) {
-    if (ds41_v41_expert_plan(s.route_ids, slots, s.expert_plan) ||
-        ds41_v41_gemv_experts_grouped(
-            gu_type, st.gate_exps.p, st.up_exps.p, s.route_w, kSwigluLimit,
-            gu_bytes, s.expert_plan, slots, n, s.xn, kDim, kRouted, s.mid,
-            DS41_N_FF_EXP, kDim, nullptr, nullptr, 1) ||
-        ds41_v41_gemv_experts_grouped(
-            (int)st.down_exps.type, st.down_exps.p, nullptr, nullptr, 0.0f,
-            down_bytes, s.expert_plan, slots, n, s.mid, DS41_N_FF_EXP, 1,
-            s.down, kDim, DS41_N_FF_EXP, nullptr, nullptr, 1))
+  /* For concurrent DSpark batches wider than the 16-row GEMV plan (C4=20,
+   * C8=40), run the full routed MoE in one FP16 WMMA pass instead of 2-3
+   * chunked GEMV passes that re-read hot drafter experts. */
+  if (routed_f16_experts) {
+    const uint32_t slots = n * kRouted;
+    const uint32_t n_tiles = std::min(slots, slots / 64 + DS41_DSPARK_EXPERTS);
+    auto* xn_half = reinterpret_cast<uint16_t*>(s.u);
+    auto* mid_half = reinterpret_cast<uint16_t*>(s.g);
+    if (ds41_v41_to_half(s.xn, xn_half, (uint64_t)n * kDim) ||
+        ds41_v41_routed_plan_device(s.route_ids, slots, DS41_DSPARK_EXPERTS,
+                                    s.route_rows, s.route_bounds,
+                                    s.route_tiles) ||
+        ds41_v41_routed_f16(gu_type, st.gate_exps.p, st.up_exps.p, gu_bytes,
+                            xn_half, kRouted, s.route_rows, s.route_bounds,
+                            s.route_tiles, n_tiles, s.route_w, kSwigluLimit,
+                            mid_half, 1, DS41_N_FF_EXP, kDim) ||
+        ds41_v41_routed_f16((int)st.down_exps.type, st.down_exps.p, nullptr,
+                            down_bytes, mid_half, 1, s.route_rows,
+                            s.route_bounds, s.route_tiles, n_tiles, nullptr,
+                            0.0f, s.down, 0, kDim, DS41_N_FF_EXP))
       return false;
+  } else if (gemv_experts && n > 1) {
+    for (uint32_t r = 0; r < n; r += DS41_V41_EXPERT_PLAN_COLS) {
+      const uint32_t m = std::min<uint32_t>(DS41_V41_EXPERT_PLAN_COLS, n - r);
+      const uint32_t chunk_slots = m * kRouted;
+      const uint64_t slot0 = (uint64_t)r * kRouted;
+      if (m == 1) {
+        if (ds41_v41_gemv_experts_swiglu(
+                gu_type, st.gate_exps.p, st.up_exps.p, gu_bytes,
+                s.route_ids + slot0, chunk_slots, s.xn + (uint64_t)r * kDim,
+                kDim, kRouted, s.route_w + slot0, kSwigluLimit,
+                s.mid + slot0 * DS41_N_FF_EXP, DS41_N_FF_EXP, kDim, nullptr,
+                nullptr, 1) ||
+            ds41_v41_gemv_experts((int)st.down_exps.type, st.down_exps.p,
+                                  down_bytes, s.route_ids + slot0, chunk_slots,
+                                  s.mid + slot0 * DS41_N_FF_EXP, DS41_N_FF_EXP,
+                                  1, s.down + slot0 * kDim, kDim, DS41_N_FF_EXP,
+                                  nullptr, 1))
+          return false;
+      } else {
+        if (ds41_v41_expert_plan(s.route_ids + slot0, chunk_slots,
+                                 s.expert_plan) ||
+            ds41_v41_gemv_experts_grouped(
+                gu_type, st.gate_exps.p, st.up_exps.p, s.route_w + slot0,
+                kSwigluLimit, gu_bytes, s.expert_plan, chunk_slots, m,
+                s.xn + (uint64_t)r * kDim, kDim, kRouted,
+                s.mid + slot0 * DS41_N_FF_EXP, DS41_N_FF_EXP, kDim, nullptr,
+                nullptr, 1) ||
+            ds41_v41_gemv_experts_grouped(
+                (int)st.down_exps.type, st.down_exps.p, nullptr, nullptr, 0.0f,
+                down_bytes, s.expert_plan, chunk_slots, m,
+                s.mid + slot0 * DS41_N_FF_EXP, DS41_N_FF_EXP, 1,
+                s.down + slot0 * kDim, kDim, DS41_N_FF_EXP, nullptr, nullptr,
+                1))
+          return false;
+      }
+    }
   } else if (gemv_experts) {
     if (ds41_v41_gemv_experts_swiglu(
             gu_type, st.gate_exps.p, st.up_exps.p, gu_bytes, s.route_ids,
@@ -431,7 +527,16 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
         return false;
     }
   }
-  if (st.gate_shexp.type == st.up_shexp.type && gemv_type(st.gate_shexp.type)) {
+  if (dense_f16_q4(st.gate_shexp, n) && dense_f16_q4(st.up_shexp, n) &&
+      st.gate_shexp.k == st.up_shexp.k) {
+    if (ds41_v41_dense_f16_pair((int)st.gate_shexp.type, st.gate_shexp.p, s.sg,
+                                DS41_N_FF_EXP, st.up_shexp.p, s.su,
+                                DS41_N_FF_EXP, s.xn, n, kDim, 0) ||
+        ds41_v41_swiglu(s.sg, s.su, nullptr, s.sm, n, DS41_N_FF_EXP,
+                        kSwigluLimit))
+      return false;
+  } else if (st.gate_shexp.type == st.up_shexp.type &&
+             gemv_type(st.gate_shexp.type)) {
     for (uint32_t r = 0; r < n; r += DS41_V41_GEMV_MAX_TOKENS)
       if (ds41_v41_gemv_swiglu(
               (int)st.gate_shexp.type, st.gate_shexp.p, st.up_shexp.p,
@@ -455,7 +560,7 @@ constexpr uint32_t kMixRows = 16;
 bool hc_mix(const ds41_dspark_tensor& fn, const ds41_dspark_tensor& scale,
             const ds41_dspark_tensor& base, ds41_dspark_scratch& s,
             const float* h, float* pre, float* post, float* comb, uint32_t n) {
-  const bool side = s.mix_stream && n <= kMixRows;
+  const bool side = s.mix_stream != nullptr;
   hipStream_t stream = side ? s.mix_stream : nullptr;
   if (side && (hipEventRecord(s.mix_start, nullptr) != hipSuccess ||
                hipStreamWaitEvent(s.mix_stream, s.mix_start, 0) != hipSuccess))
@@ -471,8 +576,8 @@ bool hc_mix(const ds41_dspark_tensor& fn, const ds41_dspark_tensor& scale,
   return !side || hipEventRecord(s.mix_done, s.mix_stream) == hipSuccess;
 }
 
-bool wait_mix(ds41_dspark_scratch& s, uint32_t n) {
-  return !s.mix_stream || n > kMixRows ||
+bool wait_mix(ds41_dspark_scratch& s, uint32_t) {
+  return !s.mix_stream ||
          hipStreamWaitEvent(nullptr, s.mix_done, 0) == hipSuccess;
 }
 
@@ -743,6 +848,81 @@ bool ds41_dspark_inject(ds41_dspark_state* s, uint32_t pos0, uint32_t rows) {
   return hipGetLastError() == hipSuccess;
 }
 
+bool ds41_dspark_inject_batch(const ds41_dspark_inject_item* items,
+                              uint32_t count) {
+  if (count == 0)
+    return true;
+  if (count == 1)
+    return ds41_dspark_inject(items[0].state, items[0].pos0, items[0].rows);
+  uint32_t total = 0;
+  for (uint32_t i = 0; i < count; i++)
+    total += items[i].rows;
+  if (total == 0)
+    return true;
+  const uint32_t cap =
+      std::max<uint32_t>(DS41_DSPARK_FEATURE_ROWS, DS41_DECODER_MAX_JOINT);
+  if (total > cap) {
+    for (uint32_t i = 0; i < count; i++)
+      if (!ds41_dspark_inject(items[i].state, items[i].pos0, items[i].rows))
+        return false;
+    return true;
+  }
+  const ds41_dspark_model* m = items[0].state->engine->dspark;
+  ds41_dspark_scratch& sc = *m->scratch;
+  const float eps = DS41_RMS_EPS;
+  uint32_t off = 0;
+  for (uint32_t i = 0; i < count; i++) {
+    const ds41_dspark_inject_item& it = items[i];
+    if (it.rows == 0)
+      continue;
+    uint32_t fpos0 = 0, frows = 0;
+    const float* features =
+        ds41_decoder_features(it.state->decoder, &fpos0, &frows);
+    if (!features || it.rows > DS41_DSPARK_FEATURE_ROWS || it.pos0 < fpos0 ||
+        it.pos0 + it.rows > fpos0 + frows)
+      return false;
+    if (hipMemcpyAsync(sc.main_in + (uint64_t)off * kFeatureDim,
+                       features + (uint64_t)(it.pos0 - fpos0) * kFeatureDim,
+                       (uint64_t)it.rows * kFeatureDim * sizeof(float),
+                       hipMemcpyDeviceToDevice, 0) != hipSuccess)
+      return false;
+    off += it.rows;
+  }
+  if (!lin_rows(m->fc, sc.main_in, sc.main_raw, total) ||
+      ds41_v41_rms_norm(sc.main_raw, f32(m->main_norm), sc.main_x, total, kDim,
+                        eps))
+    return false;
+  for (uint32_t st = 0; st < DS41_DSPARK_STAGES; st++) {
+    const ds41_dspark_stage& stage = m->stage[st];
+    if (!lin_rows(stage.kv, sc.main_x, sc.main_kv, total) ||
+        ds41_v41_rms_norm(sc.main_kv, f32(stage.kv_a_norm), sc.main_kvn, total,
+                          kHeadDim, eps))
+      return false;
+    uint32_t r0 = 0;
+    for (uint32_t i = 0; i < count; i++) {
+      const ds41_dspark_inject_item& it = items[i];
+      if (it.rows == 0)
+        continue;
+      const float* freq = ds41_decoder_freq_plain(it.state->decoder);
+      float* kvn = sc.main_kvn + (uint64_t)r0 * kHeadDim;
+      if (ds41_v41_rope_fp8(kvn, it.rows, kHeadDim, kRot, freq, it.pos0, 1, 1,
+                            0) ||
+          !store_ring(it.state->ring + st * kRingFloats, kvn, it.pos0, it.rows))
+        return false;
+      r0 += it.rows;
+    }
+  }
+  for (uint32_t i = 0; i < count; i++) {
+    const ds41_dspark_inject_item& it = items[i];
+    if (it.rows == 0)
+      continue;
+    if (it.pos0 != it.state->ring_end)
+      it.state->ring_start = it.pos0;
+    it.state->ring_end = it.pos0 + it.rows;
+  }
+  return hipGetLastError() == hipSuccess;
+}
+
 bool ds41_dspark_draft(ds41_dspark_state* s, int anchor, int32_t* drafts,
                        uint32_t count, const ds41_dspark_sampler* sampler,
                        float* top, float* confidence) {
@@ -882,12 +1062,17 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests,
   const float* head_x = jobs.size() > 1 ? sc.head_x : sc.xn;
   const bool fast_head = m->draft_head != nullptr && m->markov_w2_qs != nullptr;
   if (fast_head) {
-    for (uint32_t r = 0; r < head_rows && ok; r += DS41_V41_Q2S64_MAX_TOKENS)
-      ok = ds41_v41_gemv_q2s64(
-               m->draft_head, head_x + (uint64_t)r * kDim,
-               sc.logits + (uint64_t)r * DS41_N_VOCAB, DS41_N_VOCAB, kDim,
-               std::min<uint32_t>(DS41_V41_Q2S64_MAX_TOKENS, head_rows - r)) ==
-           0;
+    if (head_rows >= 8 && DS41_N_VOCAB % 256 == 0) {
+      ok = ds41_v41_dense_f16_q2s64(m->draft_head, head_x, sc.logits,
+                                    DS41_N_VOCAB, head_rows, kDim) == 0;
+    } else {
+      for (uint32_t r = 0; r < head_rows && ok; r += DS41_V41_Q2S64_MAX_TOKENS)
+        ok = ds41_v41_gemv_q2s64(m->draft_head, head_x + (uint64_t)r * kDim,
+                                 sc.logits + (uint64_t)r * DS41_N_VOCAB,
+                                 DS41_N_VOCAB, kDim,
+                                 std::min<uint32_t>(DS41_V41_Q2S64_MAX_TOKENS,
+                                                    head_rows - r)) == 0;
+    }
   } else {
     constexpr uint32_t kHeadRows = 8;
     for (uint32_t r = 0; r < head_rows && ok; r += kHeadRows)
@@ -912,56 +1097,111 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests,
                      m->markov_w2.rows == DS41_N_VOCAB &&
                      (uintptr_t)m->markov_w2.p % 16 == 0;
   const auto* w2 = static_cast<const uint16_t*>(m->markov_w2.p);
-  for (uint32_t ji = 0; ji < jobs.size() && ok; ji++) {
-    const Job& j = jobs[ji];
-    const ds41_dspark_draft_request& r = *j.req;
-    const bool learned = r.confidence && has_confidence;
-    int32_t* job_tokens = sc.tokens + (uint64_t)(j.row0 / kRows) * kTokenStride;
-    for (uint32_t i = 0; i < r.count && ok; i++) {
-      const uint32_t logit_idx = logits_row0[ji] + i;
-      const float* row = sc.logits + (uint64_t)logit_idx * DS41_N_VOCAB;
-      const uint32_t at = j.row0 + i;
-      ok =
-          ds41_v41_gather_row(m->markov_w1.p, format, job_tokens, i,
-                              sc.markov_x, DS41_DSPARK_MARKOV_RANK) == 0 &&
-          (!learned ||
-           ds41_v41_dspark_confidence(
-               sc.h + (uint64_t)j.row0 * hd, sc.pre[0] + (uint64_t)j.row0 * kHc,
-               sc.markov_x, f32(m->confidence),
-               m->confidence_bias.p ? f32(m->confidence_bias) : nullptr, kDim,
-               DS41_DSPARK_MARKOV_RANK, i, sc.confidence + j.row0) == 0);
-      if (!ok)
+  if (q4_markov && jobs.size() > 1) {
+    uint32_t max_count = 0;
+    for (const Job& j : jobs)
+      max_count = std::max(max_count, j.req->count);
+    for (uint32_t i = 0; i < max_count && ok; i++) {
+      uint32_t active[DS41_DSPARK_MAX_BATCH];
+      ds41_v41_markov_screen_batch desc{};
+      for (uint32_t ji = 0; ji < jobs.size() && ok; ji++) {
+        const Job& j = jobs[ji];
+        const ds41_dspark_draft_request& r = *j.req;
+        if (i >= r.count)
+          continue;
+        const uint32_t b = desc.count;
+        active[b] = ji;
+        desc.logit_row[b] = logits_row0[ji] + i;
+        desc.count = b + 1;
+        float* mx = sc.markov_x + (uint64_t)b * DS41_DSPARK_MARKOV_RANK;
+        int32_t* job_tokens =
+            sc.tokens + (uint64_t)(j.row0 / kRows) * kTokenStride;
+        const bool learned = r.confidence && has_confidence;
+        ok =
+            ds41_v41_gather_row(m->markov_w1.p, format, job_tokens, i, mx,
+                                DS41_DSPARK_MARKOV_RANK) == 0 &&
+            (!learned ||
+             ds41_v41_dspark_confidence(
+                 sc.h + (uint64_t)j.row0 * hd,
+                 sc.pre[0] + (uint64_t)j.row0 * kHc, mx, f32(m->confidence),
+                 m->confidence_bias.p ? f32(m->confidence_bias) : nullptr, kDim,
+                 DS41_DSPARK_MARKOV_RANK, i, sc.confidence + j.row0) == 0);
+      }
+      if (!ok || desc.count == 0)
         break;
-      if (q4_markov)
-        ok = ds41_v41_markov_q4_rerank(
-                 m->markov_w2_qs, m->markov_w2_scales, sc.markov_x, row,
+      ok = ds41_v41_markov_q4_screen_batch(m->markov_w2_qs, m->markov_w2_scales,
+                                           sc.markov_x, sc.logits, DS41_N_VOCAB,
+                                           desc, sc.markov_rerank_scratch) == 0;
+      for (uint32_t b = 0; b < desc.count && ok; b++) {
+        const uint32_t ji = active[b];
+        const Job& j = jobs[ji];
+        const uint32_t logit_idx = desc.logit_row[b];
+        const uint32_t at = j.row0 + i;
+        int32_t* job_tokens =
+            sc.tokens + (uint64_t)(j.row0 / kRows) * kTokenStride;
+        void* bscratch = sc.markov_rerank_scratch +
+                         (uint64_t)b * DS41_V41_MARKOV_RERANK_SCRATCH_BYTES;
+        ok = ds41_v41_markov_q4_finish(
                  (int)m->draft_head_exact_type,
                  fast_head ? m->draft_head_exact_p : nullptr,
-                 head_x + (uint64_t)logit_idx * kDim, DS41_N_VOCAB, kDim,
-                 j.stochastic ? 1 : 0, sc.draws + at, j.temperature,
-                 sc.markov_rerank_scratch, sc.proposals + at, job_tokens,
-                 i + 1) == 0;
-      else if (fused)
-        ok = (j.stochastic
-                  ? ds41_v41_markov_propose(
-                        w2, sc.markov_x, row, DS41_N_VOCAB, sc.markov_v,
-                        sc.markov_i, sc.candidate_ids, sc.candidate_logits,
-                        sc.draws + at, j.temperature, sc.proposals + at,
-                        job_tokens + i + 1)
-                  : ds41_v41_markov_argmax(w2, sc.markov_x, row, DS41_N_VOCAB,
-                                           sc.markov_v, sc.markov_i, job_tokens,
-                                           i + 1)) == 0;
-      else
-        ok = lin(m->markov_w2, sc.markov_x, sc.bias, 1) &&
-             (j.stochastic
-                  ? ds41_v41_propose_top8(row, sc.bias, DS41_N_VOCAB,
-                                          sc.candidate_ids, sc.candidate_logits,
-                                          sc.draws + at, j.temperature,
-                                          sc.proposals + at, job_tokens + i + 1)
-                  : ds41_v41_argmax_bias(row, sc.bias, DS41_N_VOCAB, job_tokens,
-                                         i + 1)) == 0;
+                 head_x + (uint64_t)logit_idx * kDim, kDim,
+                 j.stochastic ? 1 : 0, sc.draws + at, j.temperature, bscratch,
+                 sc.proposals + at, job_tokens, i + 1) == 0;
+      }
     }
-  }
+  } else
+    for (uint32_t ji = 0; ji < jobs.size() && ok; ji++) {
+      const Job& j = jobs[ji];
+      const ds41_dspark_draft_request& r = *j.req;
+      const bool learned = r.confidence && has_confidence;
+      int32_t* job_tokens =
+          sc.tokens + (uint64_t)(j.row0 / kRows) * kTokenStride;
+      for (uint32_t i = 0; i < r.count && ok; i++) {
+        const uint32_t logit_idx = logits_row0[ji] + i;
+        const float* row = sc.logits + (uint64_t)logit_idx * DS41_N_VOCAB;
+        const uint32_t at = j.row0 + i;
+        ok =
+            ds41_v41_gather_row(m->markov_w1.p, format, job_tokens, i,
+                                sc.markov_x, DS41_DSPARK_MARKOV_RANK) == 0 &&
+            (!learned ||
+             ds41_v41_dspark_confidence(
+                 sc.h + (uint64_t)j.row0 * hd,
+                 sc.pre[0] + (uint64_t)j.row0 * kHc, sc.markov_x,
+                 f32(m->confidence),
+                 m->confidence_bias.p ? f32(m->confidence_bias) : nullptr, kDim,
+                 DS41_DSPARK_MARKOV_RANK, i, sc.confidence + j.row0) == 0);
+        if (!ok)
+          break;
+        if (q4_markov)
+          ok = ds41_v41_markov_q4_rerank(
+                   m->markov_w2_qs, m->markov_w2_scales, sc.markov_x, row,
+                   (int)m->draft_head_exact_type,
+                   fast_head ? m->draft_head_exact_p : nullptr,
+                   head_x + (uint64_t)logit_idx * kDim, DS41_N_VOCAB, kDim,
+                   j.stochastic ? 1 : 0, sc.draws + at, j.temperature,
+                   sc.markov_rerank_scratch, sc.proposals + at, job_tokens,
+                   i + 1) == 0;
+        else if (fused)
+          ok = (j.stochastic
+                    ? ds41_v41_markov_propose(
+                          w2, sc.markov_x, row, DS41_N_VOCAB, sc.markov_v,
+                          sc.markov_i, sc.candidate_ids, sc.candidate_logits,
+                          sc.draws + at, j.temperature, sc.proposals + at,
+                          job_tokens + i + 1)
+                    : ds41_v41_markov_argmax(w2, sc.markov_x, row, DS41_N_VOCAB,
+                                             sc.markov_v, sc.markov_i,
+                                             job_tokens, i + 1)) == 0;
+        else
+          ok = lin(m->markov_w2, sc.markov_x, sc.bias, 1) &&
+               (j.stochastic
+                    ? ds41_v41_propose_top8(
+                          row, sc.bias, DS41_N_VOCAB, sc.candidate_ids,
+                          sc.candidate_logits, sc.draws + at, j.temperature,
+                          sc.proposals + at, job_tokens + i + 1)
+                    : ds41_v41_argmax_bias(row, sc.bias, DS41_N_VOCAB,
+                                           job_tokens, i + 1)) == 0;
+      }
+    }
   /* Asynchronous pinned downloads followed by one stream sync. */
   auto* out_tokens = reinterpret_cast<int32_t*>(sc.staging + kStageOutTokens);
   auto* out_q =

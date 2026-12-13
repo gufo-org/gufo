@@ -14,8 +14,10 @@
 #include <limits>
 #include <new>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <thread>
+#include <tuple>
 #include <utility>
 
 #include "src/runtime/constraint/json_constraint_describe.hpp"
@@ -3151,6 +3153,97 @@ void TestProviderTaggedSyntax() {
            JsonConstraint::ToolParameters(schema, false, Syntax(format)));
 }
 
+// #1999: MiniMax-M3.1's tags, where each value's closer repeats its key and
+// every tag carries a namespace token.
+void TestProviderKeyedCloserSyntax() {
+  const std::string ns = "]<]minimax[>[";
+  const JsonConstraint::ToolSyntax minimax{
+      .open = ns + "<tool_call>",
+      .name_prefix = "\n" + ns + "<invoke name=\"",
+      .name_suffix = "\">",
+      .close = ns + "</invoke>",
+      .block_close = "\n" + ns + "</tool_call>",
+      .tagged =
+          JsonConstraint::TaggedArguments{
+              .parameter_open = ns + "<",
+              .raw_value_open = ">",
+              .typed_value_open = ">",
+              .value_close_prefix = ns + "</",
+              .value_close_suffix = ">",
+          },
+  };
+  assert(minimax.tagged->Close("city") == ns + "</city>");
+  assert(Syntax(Dialect::kQwen).tagged->Close("city") == "\n</parameter>\n");
+  const auto weather = parse(R"({"type":"object","properties":{
+    "city":{"type":"string"},"unit":{"type":"string","enum":["c","f"]},
+    "days":{"type":"integer"}},
+    "required":["city","unit"],"additionalProperties":false})");
+  const auto grammar = JsonConstraint::WithTools(
+      nullptr,
+      {{"get_weather",
+        JsonConstraint::ToolParameters(weather, false, minimax)}},
+      true, false, minimax);
+  const auto call = [&](const std::string& arguments) {
+    return ns + "<tool_call>\n" + ns + "<invoke name=\"get_weather\">" +
+           arguments + ns + "</invoke>\n" + ns + "</tool_call>";
+  };
+  const auto tag = [&](const std::string& key, const std::string& value,
+                       const std::string& closer) {
+    return ns + "<" + key + ">" + value + ns + "</" + closer + ">";
+  };
+  assert(Accepts(*grammar, call(tag("city", "Recife", "city") +
+                                tag("unit", "c", "unit"))));
+  assert(Accepts(*grammar,
+                 call(tag("unit", "f", "unit") + tag("days", "3", "days") +
+                      tag("city", "São Paulo </b>", "city"))));
+  // A closer naming another key is refused.
+  assert(!Accepts(*grammar, call(tag("city", "Recife", "unit") +
+                                 tag("unit", "c", "unit"))));
+  assert(!Accepts(*grammar, call(tag("city", "Recife", "city") +
+                                 tag("unit", "c", "city"))));
+  assert(!Accepts(*grammar, call(tag("city", "Recife", "city") +
+                                 tag("unit", "x", "unit"))));
+  assert(!Accepts(
+      *grammar, call(tag("city", "Recife", "city") + tag("unit", "c", "unit") +
+                     tag("days", "x", "days"))));
+  assert(!Accepts(*grammar, call(tag("city", "Recife", "city"))));
+  // The loose route (a pattern it cannot enforce in raw text) and open
+  // parameters keep the keyed closers.
+  const auto patterned = parse(R"({"type":"object","properties":{
+    "v":{"type":"string","pattern":"^[0-9]{4}$"}},"required":["v"]})");
+  const auto loose = JsonConstraint::WithTools(
+      nullptr,
+      {{"get_weather",
+        JsonConstraint::ToolParameters(patterned, false, minimax)}},
+      true, false, minimax);
+  assert(Accepts(*loose, call(tag("v", "2026", "v"))));
+  assert(!Accepts(*loose, call(tag("v", "2026", "w"))));
+  const auto open = JsonConstraint::WithTools(
+      nullptr, {{"get_weather", JsonConstraint::OpenToolParameters(minimax)}},
+      true, false, minimax);
+  assert(Accepts(*open, call(tag("any", "text", "any") + tag("n", "1", "n"))));
+  assert(Accepts(*open, call("")));
+  assert(!Accepts(*open, call(tag("any", "text " + ns + "</x", "any"))));
+  // Either value_close or both keyed parts, never a mix.
+  for (const auto& [close, prefix, suffix] :
+       {std::tuple<std::string, std::string, std::string>{"</v>", ns, ">"},
+        {"", ns, ""},
+        {"", "", ">"},
+        {"", "", ""}}) {
+    auto invalid = minimax;
+    invalid.tagged->value_close = close;
+    invalid.tagged->value_close_prefix = prefix;
+    invalid.tagged->value_close_suffix = suffix;
+    bool rejected = false;
+    try {
+      (void)JsonConstraint::OpenToolParameters(invalid);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    assert(rejected);
+  }
+}
+
 // #1096: after a canonical header the frame newline does not also begin the
 // closer, as in llama.cpp's grammar. "<parameter=v>\n</parameter>\n" therefore
 // starts a value, and the single-call grammar ends at the value's real closer,
@@ -3965,6 +4058,7 @@ int main(int argc, char** argv) {
   TestProviderToolSyntax();
   TestProviderReasoningMarkup();
   TestProviderTaggedSyntax();
+  TestProviderKeyedCloserSyntax();
   TestProviderCallListAndKeywordSyntax();
   TestForcedPrefixAndTrieTokenization();
   std::cout << "JSON constraints: language, schema, Unicode and sampler checks "

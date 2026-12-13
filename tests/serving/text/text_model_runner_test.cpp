@@ -1531,7 +1531,7 @@ void TestProviderToolDialectSelection() {
            "a request without calls bans the dialect's call marker");
   }
   // ToolGrammarSyntax and ReasoningGrammarMarkers select the grammar's
-  // spelling; parsing stays canonical.
+  // spelling; parsing keeps the published dialect.
   {
     class RawRunner final : public FakeRunner {
     public:
@@ -1580,6 +1580,21 @@ void TestProviderToolDialectSelection() {
                 grammar,
                 R"(<tool_call>{"name":"record","arguments":{"text":"hi"}}</tool_call>)"),
         "the grammar is written in the model's own spelling");
+    // A Qwen spelling without framing newlines (MiMo's) makes every byte of
+    // a value data for the response parsers (#2020).
+    Expect(!gufo::server::QwenVerbatimValues(raw, request),
+           "a non-Qwen grammar spelling keeps Qwen framing");
+    raw.syntax_ = Constraint::Syntax(Constraint::ToolFormat::kQwen);
+    Expect(!gufo::server::QwenVerbatimValues(raw, request),
+           "Qwen's own spelling frames values with newlines");
+    raw.syntax_.name_prefix = "<function=";
+    raw.syntax_.name_suffix = ">";
+    raw.syntax_.close = "</function></tool_call>";
+    raw.syntax_.tagged->raw_value_open = ">";
+    raw.syntax_.tagged->typed_value_open = ">";
+    raw.syntax_.tagged->value_close = "</parameter>";
+    Expect(gufo::server::QwenVerbatimValues(raw, request),
+           "a compact Qwen spelling writes values verbatim");
   }
   // Under the ban, a grammar close that extends the parser's is strict, the
   // thought is required and the parser's close ends the answer: Inkling's

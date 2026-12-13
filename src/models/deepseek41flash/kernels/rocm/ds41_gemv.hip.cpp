@@ -23,6 +23,44 @@ using namespace ds41_gemv_tasks;
 constexpr int kWave = 32;
 constexpr int kWaves = 8;
 
+template<int N>
+__device__ __forceinline__ void Accumulate4(float* acc, const float* w,
+                                            const float* x0, const float* x1,
+                                            const float* x2, const float* x3) {
+  float a0 = acc[0], a1 = acc[1], a2 = acc[2], a3 = acc[3];
+#pragma unroll
+  for (int i = 0; i < N; i += 4) {
+    const float4 f0 = *reinterpret_cast<const float4*>(x0 + i);
+    const float4 f1 = *reinterpret_cast<const float4*>(x1 + i);
+    const float4 f2 = *reinterpret_cast<const float4*>(x2 + i);
+    const float4 f3 = *reinterpret_cast<const float4*>(x3 + i);
+    const float w0 = w[i];
+    const float w1 = w[i + 1];
+    const float w2 = w[i + 2];
+    const float w3 = w[i + 3];
+    a0 = __builtin_fmaf(w0, f0.x, a0);
+    a1 = __builtin_fmaf(w0, f1.x, a1);
+    a2 = __builtin_fmaf(w0, f2.x, a2);
+    a3 = __builtin_fmaf(w0, f3.x, a3);
+    a0 = __builtin_fmaf(w1, f0.y, a0);
+    a1 = __builtin_fmaf(w1, f1.y, a1);
+    a2 = __builtin_fmaf(w1, f2.y, a2);
+    a3 = __builtin_fmaf(w1, f3.y, a3);
+    a0 = __builtin_fmaf(w2, f0.z, a0);
+    a1 = __builtin_fmaf(w2, f1.z, a1);
+    a2 = __builtin_fmaf(w2, f2.z, a2);
+    a3 = __builtin_fmaf(w2, f3.z, a3);
+    a0 = __builtin_fmaf(w3, f0.w, a0);
+    a1 = __builtin_fmaf(w3, f1.w, a1);
+    a2 = __builtin_fmaf(w3, f2.w, a2);
+    a3 = __builtin_fmaf(w3, f3.w, a3);
+  }
+  acc[0] = a0;
+  acc[1] = a1;
+  acc[2] = a2;
+  acc[3] = a3;
+}
+
 template<int kType>
 struct Format;
 template<>
@@ -53,6 +91,17 @@ struct Format<13> {  // Q5_K
                                               int t, const float* x) {
     return DotQ45K(acc, w, t, x);
   }
+  static __device__ __forceinline__ void Dot4(float* acc, const float (&w)[32],
+                                              int t, const float* x0,
+                                              uint64_t x_stride) {
+    const int off = OffsetQ45K(t);
+    const float* p0 = x0 + off;
+    const float* p1 = p0 + x_stride;
+    const float* p2 = p1 + x_stride;
+    const float* p3 = p2 + x_stride;
+    Accumulate4<16>(acc, w, p0, p1, p2, p3);
+    Accumulate4<16>(acc, w + 16, p0 + 32, p1 + 32, p2 + 32, p3 + 32);
+  }
 };
 template<>
 struct Format<12> {  // Q4_K (DSpark drafter projections)
@@ -82,6 +131,17 @@ struct Format<12> {  // Q4_K (DSpark drafter projections)
                                               int t, const float* x) {
     return DotQ45K(acc, w, t, x);
   }
+  static __device__ __forceinline__ void Dot4(float* acc, const float (&w)[32],
+                                              int t, const float* x0,
+                                              uint64_t x_stride) {
+    const int off = OffsetQ45K(t);
+    const float* p0 = x0 + off;
+    const float* p1 = p0 + x_stride;
+    const float* p2 = p1 + x_stride;
+    const float* p3 = p2 + x_stride;
+    Accumulate4<16>(acc, w, p0, p1, p2, p3);
+    Accumulate4<16>(acc, w + 16, p0 + 32, p1 + 32, p2 + 32, p3 + 32);
+  }
 };
 template<>
 struct Format<14> {  // Q6_K (Unsloth's dense projections)
@@ -106,6 +166,17 @@ struct Format<14> {  // Q6_K (Unsloth's dense projections)
     acc = Accumulate<16>(acc, w, xv);
     return Accumulate<16>(acc, w + 16, xv + 32);
   }
+  static __device__ __forceinline__ void Dot4(float* acc, const float (&w)[32],
+                                              int t, const float* x0,
+                                              uint64_t x_stride) {
+    const int off = OffsetQ6K32(t);
+    const float* p0 = x0 + off;
+    const float* p1 = p0 + x_stride;
+    const float* p2 = p1 + x_stride;
+    const float* p3 = p2 + x_stride;
+    Accumulate4<16>(acc, w, p0, p1, p2, p3);
+    Accumulate4<16>(acc, w + 16, p0 + 32, p1 + 32, p2 + 32, p3 + 32);
+  }
 };
 struct RawQ8_0 {
   uint32_t r[9];
@@ -122,9 +193,17 @@ struct Format<8> {  // Q8_0, eight 34-byte blocks per 256 values
     const auto* words =
         reinterpret_cast<const uint32_t*>(b + 34 * t - (t & 1 ? 2 : 0));
     SplitRaw r;
-#pragma unroll
-    for (int i = 0; i < 9; ++i)
-      r.r[i] = words[i];
+    const uint4 v0 = *reinterpret_cast<const uint4*>(words);
+    const uint4 v1 = *reinterpret_cast<const uint4*>(words + 4);
+    r.r[0] = v0.x;
+    r.r[1] = v0.y;
+    r.r[2] = v0.z;
+    r.r[3] = v0.w;
+    r.r[4] = v1.x;
+    r.r[5] = v1.y;
+    r.r[6] = v1.z;
+    r.r[7] = v1.w;
+    r.r[8] = words[8];
     return r;
   }
   static __device__ __forceinline__ void DecodeSplit(const SplitRaw& raw, int t,
@@ -148,6 +227,15 @@ struct Format<8> {  // Q8_0, eight 34-byte blocks per 256 values
   static __device__ __forceinline__ float Dot(float acc, const float (&w)[32],
                                               int t, const float* x) {
     return Accumulate<32>(acc, w, x + 32 * t);
+  }
+  static __device__ __forceinline__ void Dot4(float* acc, const float (&w)[32],
+                                              int t, const float* x0,
+                                              uint64_t x_stride) {
+    const float* p0 = x0 + 32 * t;
+    const float* p1 = p0 + x_stride;
+    const float* p2 = p1 + x_stride;
+    const float* p3 = p2 + x_stride;
+    Accumulate4<32>(acc, w, p0, p1, p2, p3);
   }
 };
 
@@ -428,10 +516,26 @@ __global__ void __launch_bounds__(kWave* kWaves)
     for (int i = 0; i < kMats; ++i) {
       float wv[32];
       F::DecodeSplit(raw[i], t, wv);
+      const float* xb = xr + blk * 256;
+      int c = 0;
+      if constexpr (kCols >= 4) {
 #pragma unroll
-      for (int c = 0; c < kCols; ++c)
+        for (; c + 4 <= kCols; c += 4) {
+          if (c + 3 < (int)n) {
+            F::Dot4(acc[i] + c, wv, t, xb + c * x_stride, x_stride);
+          } else {
+#pragma unroll
+            for (int r = 0; r < 4; ++r)
+              if (c + r < (int)n)
+                acc[i][c + r] =
+                    F::Dot(acc[i][c + r], wv, t, xb + (c + r) * x_stride);
+          }
+        }
+      }
+#pragma unroll
+      for (; c < kCols; ++c)
         if (c < (int)n)
-          acc[i][c] = F::Dot(acc[i][c], wv, t, xr + c * x_stride + blk * 256);
+          acc[i][c] = F::Dot(acc[i][c], wv, t, xb + c * x_stride);
     }
   }
   /* Xor tree over the tasks: partner offset 4, then 2, then 1. */
@@ -473,7 +577,6 @@ __global__ void __launch_bounds__(kWave* kWaves)
     counter[tile] = 0;  // ready for the next launch
   if (!valid)
     return;
-#pragma unroll
   for (int c = 0; c < kCols; ++c) {
     if (c >= (int)n)
       break;
@@ -965,7 +1068,8 @@ __global__ void __launch_bounds__(kWave* kWaves)
     task_gemv_q2s64_kernel(const uint8_t* __restrict__ w,
                            const Fp16x2* __restrict__ xh, float* __restrict__ y,
                            uint32_t m, uint32_t k, uint32_t n) {
-  __shared__ float red[kWaves / 2][kCols][kWave];
+  constexpr int kRed = kCols < 16 ? kCols : 16;
+  __shared__ float red[kWaves / 2][kRed][kWave];
   const int lane = (int)(threadIdx.x % kWave);
   const int t = __builtin_amdgcn_readfirstlane((int)(threadIdx.x / kWave));
   const uint32_t row0 = blockIdx.x * kWave;
@@ -1003,22 +1107,27 @@ __global__ void __launch_bounds__(kWave* kWaves)
             __builtin_fmaf(s, DotQ2S64Half(wh, xb + (uint64_t)c * kh), acc[c]);
     }
   }
+  for (int c0 = 0; c0 < kCols; c0 += kRed) {
+    if (!kExact && c0 >= (int)n)
+      break;
 #pragma unroll
-  for (int off = kWaves / 2; off > 0; off >>= 1) {
-    if (t >= off && t < 2 * off)
+    for (int off = kWaves / 2; off > 0; off >>= 1) {
+      if (t >= off && t < 2 * off)
 #pragma unroll
-      for (int c = 0; c < kCols; ++c)
-        red[t - off][c][lane] = acc[c];
-    __syncthreads();
-    if (t < off)
+        for (int c = 0; c < kRed; ++c)
+          if (c0 + c < kCols)
+            red[t - off][c][lane] = acc[c0 + c];
+      __syncthreads();
+      if (t < off)
 #pragma unroll
-      for (int c = 0; c < kCols; ++c)
-        acc[c] += red[t][c][lane];
-    __syncthreads();
+        for (int c = 0; c < kRed; ++c)
+          if (c0 + c < kCols)
+            acc[c0 + c] += red[t][c][lane];
+      __syncthreads();
+    }
   }
   if (t != 0 || row0 + (uint32_t)lane >= m)
     return;
-#pragma unroll
   for (int c = 0; c < kCols; ++c) {
     if (c >= (int)n)
       break;
@@ -1230,6 +1339,158 @@ __global__ void __launch_bounds__(256)
       sc->block_id[dst] = si[win][head[win]];
       ++head[win];
     }
+  }
+}
+
+/* Batched single pass over all vocab rows for kBatch <= 8 independent Markov
+ * queries sharing the same Q4_M256 W2 table: reads w2_qs/w2_scales ONCE per
+ * vocab row across all active sessions, staging markov_x in 8 KiB LDS. */
+template<int kBatch>
+__global__ void __launch_bounds__(256)
+    markov_q4_screen_batch_kernel(const uint32_t* __restrict__ w2_qs,
+                                  const uint16_t* __restrict__ w2_scales,
+                                  const float* __restrict__ markov_x,
+                                  const float* __restrict__ approx_logits,
+                                  uint32_t vocab,
+                                  ds41_v41_markov_screen_batch desc,
+                                  unsigned char* __restrict__ scratch_array) {
+  const uint32_t lane = threadIdx.x & 31u;
+  const uint32_t wave = threadIdx.x >> 5;
+  const uint32_t b = blockIdx.x;
+  const uint32_t count = desc.count;
+  __shared__ float sx[kBatch][256];
+  __shared__ float sxsum[kBatch][32];
+  for (uint32_t q = 0; q < count; ++q)
+    sx[q][threadIdx.x] = markov_x[(uint64_t)q * 256 + threadIdx.x];
+  __syncthreads();
+  if (wave == 0) {
+    for (uint32_t q = 0; q < count; ++q) {
+      const float* xp = &sx[q][lane * 8];
+      sxsum[q][lane] = -8.0f * (((xp[0] + xp[1]) + (xp[2] + xp[3])) +
+                                ((xp[4] + xp[5]) + (xp[6] + xp[7])));
+    }
+  }
+  __syncthreads();
+  const uint32_t sub = lane >> 2;
+  float s0[kBatch], b0[kBatch], s1[kBatch], b1[kBatch];
+  int32_t i0[kBatch], i1[kBatch];
+#pragma unroll
+  for (int q = 0; q < kBatch; ++q) {
+    s0[q] = -INFINITY;
+    b0[q] = 0.0f;
+    i0[q] = -1;
+    s1[q] = -INFINITY;
+    b1[q] = 0.0f;
+    i1[q] = -1;
+  }
+  constexpr uint32_t kUnroll = 2;
+  constexpr uint32_t kChunkStride = kMarkovQ4Blocks * 8u;
+  const uint32_t r_start = b * 8u + wave;
+  for (uint32_t r0 = r_start; r0 < vocab; r0 += kChunkStride * kUnroll) {
+    uint32_t qs[kUnroll];
+    uint16_t scs[kUnroll];
+#pragma unroll
+    for (uint32_t u = 0; u < kUnroll; ++u) {
+      const uint32_t r = r0 + u * kChunkStride;
+      if (r < vocab) {
+        qs[u] = w2_qs[(uint64_t)r * 32 + lane];
+        scs[u] = w2_scales[(uint64_t)r * 8 + sub];
+      } else {
+        qs[u] = 0u;
+        scs[u] = 0u;
+      }
+    }
+#pragma unroll
+    for (uint32_t u = 0; u < kUnroll; ++u) {
+      const uint32_t r = r0 + u * kChunkStride;
+      if (r >= vocab)
+        continue;
+      const uint32_t qword = qs[u];
+      const float scale = HalfBits(scs[u]);
+      const uint32_t lo = qword & 0x0F0F0F0Fu;
+      const uint32_t hi = (qword >> 4) & 0x0F0F0F0Fu;
+      const float w0 = UByteD<0>(lo), w1 = UByteD<1>(lo), w2 = UByteD<2>(lo),
+                  w3 = UByteD<3>(lo);
+      const float w4 = UByteD<0>(hi), w5 = UByteD<1>(hi), w6 = UByteD<2>(hi),
+                  w7 = UByteD<3>(hi);
+      const int32_t id = (int32_t)r;
+#pragma unroll
+      for (int q = 0; q < kBatch; ++q) {
+        if ((uint32_t)q >= count)
+          break;
+        const float* xp = &sx[q][lane * 8];
+        float qdot = sxsum[q][lane];
+        qdot = __builtin_fmaf(w0, xp[0], qdot);
+        qdot = __builtin_fmaf(w1, xp[1], qdot);
+        qdot = __builtin_fmaf(w2, xp[2], qdot);
+        qdot = __builtin_fmaf(w3, xp[3], qdot);
+        qdot = __builtin_fmaf(w4, xp[4], qdot);
+        qdot = __builtin_fmaf(w5, xp[5], qdot);
+        qdot = __builtin_fmaf(w6, xp[6], qdot);
+        qdot = __builtin_fmaf(w7, xp[7], qdot);
+        float bias = scale * qdot;
+#pragma unroll
+        for (int off = 16; off > 0; off >>= 1)
+          bias += __shfl_xor(bias, off, kWave);
+        const float lg = approx_logits[(uint64_t)desc.logit_row[q] * vocab + r];
+        const float score = lg + bias;
+        if (score >= s1[q] && isfinite(score)) {
+          if (markov_better(score, id, s0[q], i0[q])) {
+            s1[q] = s0[q];
+            b1[q] = b0[q];
+            i1[q] = i0[q];
+            s0[q] = score;
+            b0[q] = bias;
+            i0[q] = id;
+          } else if (markov_better(score, id, s1[q], i1[q])) {
+            s1[q] = score;
+            b1[q] = bias;
+            i1[q] = id;
+          }
+        }
+      }
+    }
+  }
+  __shared__ float ss[8][2];
+  __shared__ float sb[8][2];
+  __shared__ int32_t si[8][2];
+  for (uint32_t q = 0; q < count; ++q) {
+    if (lane == 0) {
+      ss[wave][0] = s0[q];
+      sb[wave][0] = b0[q];
+      si[wave][0] = i0[q];
+      ss[wave][1] = s1[q];
+      sb[wave][1] = b1[q];
+      si[wave][1] = i1[q];
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+      auto* sc = reinterpret_cast<MarkovRerankScratch*>(
+          scratch_array + (uint64_t)q * DS41_V41_MARKOV_RERANK_SCRATCH_BYTES);
+      uint32_t head[8] = {};
+      for (uint32_t j = 0; j < kMarkovQ4PerBlock; ++j) {
+        int win = -1;
+        for (int w = 0; w < 8; ++w) {
+          if (head[w] >= 2 || si[w][head[w]] < 0)
+            continue;
+          if (win < 0 || markov_better(ss[w][head[w]], si[w][head[w]],
+                                       ss[win][head[win]], si[win][head[win]]))
+            win = w;
+        }
+        const uint32_t dst = b * kMarkovQ4PerBlock + j;
+        if (win < 0) {
+          sc->block_score[dst] = -INFINITY;
+          sc->block_bias[dst] = 0.0f;
+          sc->block_id[dst] = -1;
+        } else {
+          sc->block_score[dst] = ss[win][head[win]];
+          sc->block_bias[dst] = sb[win][head[win]];
+          sc->block_id[dst] = si[win][head[win]];
+          ++head[win];
+        }
+      }
+    }
+    __syncthreads();
   }
 }
 
@@ -1450,8 +1711,11 @@ extern "C" int ds41_v41_gemv_q2s64(const void* w, const float* x, float* y,
   else if (n == 10)
     task_gemv_q2s64_kernel<10, true>
         <<<blocks, kWave * kWaves>>>(wp, xh, y, m, k, n);
-  else
+  else if (n <= 16)
     task_gemv_q2s64_kernel<16, false>
+        <<<blocks, kWave * kWaves>>>(wp, xh, y, m, k, n);
+  else
+    task_gemv_q2s64_kernel<20, false>
         <<<blocks, kWave * kWaves>>>(wp, xh, y, m, k, n);
   const hipError_t err = hipGetLastError();
   if (err == hipSuccess)
@@ -1477,22 +1741,17 @@ extern "C" int ds41_v41_quantize_markov_q4(const uint16_t* w2_f16,
   return 1;
 }
 
-extern "C" int ds41_v41_markov_q4_rerank(
-    const uint32_t* w2_qs, const uint16_t* w2_scales, const float* markov_x,
-    const float* approx_logits, int exact_type, const void* exact_w,
-    const float* head_x, uint32_t vocab, uint32_t k, int stochastic,
-    const uint32_t* draw, float temperature, void* scratch,
+extern "C" int ds41_v41_markov_q4_finish(
+    int exact_type, const void* exact_w, const float* head_x, uint32_t k,
+    int stochastic, const uint32_t* draw, float temperature, void* scratch,
     ds41_v41_proposal* proposal, int32_t* tokens, uint32_t token_index) {
-  if (!w2_qs || !w2_scales || !markov_x || !approx_logits || !scratch ||
-      !tokens || vocab == 0)
+  if (!scratch || !tokens)
     return 1;
   if (exact_w && (!head_x || k == 0 || k % 256 != 0))
     return 1;
   if (stochastic && (!draw || !proposal || !(temperature > 0.0f)))
     return 1;
   auto* sc = static_cast<MarkovRerankScratch*>(scratch);
-  markov_q4_screen_kernel<<<kMarkovQ4Blocks, 256>>>(w2_qs, w2_scales, markov_x,
-                                                    approx_logits, vocab, sc);
   markov_q4_merge_kernel<<<1, 256>>>(sc);
   if (exact_w) {
     const auto* ew = static_cast<const uint8_t*>(exact_w);
@@ -1522,7 +1781,49 @@ extern "C" int ds41_v41_markov_q4_rerank(
   const hipError_t err = hipGetLastError();
   if (err == hipSuccess)
     return 0;
-  fprintf(stderr, "ds41: markov q4 rerank launch failed: %s\n",
+  fprintf(stderr, "ds41: markov q4 finish launch failed: %s\n",
           hipGetErrorString(err));
   return 1;
+}
+
+extern "C" int ds41_v41_markov_q4_screen_batch(
+    const uint32_t* w2_qs, const uint16_t* w2_scales, const float* markov_x,
+    const float* approx_logits, uint32_t vocab,
+    ds41_v41_markov_screen_batch desc, void* scratch_array) {
+  if (!w2_qs || !w2_scales || !markov_x || !approx_logits || !scratch_array ||
+      vocab == 0 || desc.count == 0 || desc.count > DS41_V41_MARKOV_MAX_BATCH)
+    return 1;
+  auto* sa = static_cast<unsigned char*>(scratch_array);
+  for (uint32_t q0 = 0; q0 < desc.count; q0 += 4) {
+    ds41_v41_markov_screen_batch sub{};
+    sub.count = desc.count - q0 < 4 ? desc.count - q0 : 4;
+    for (uint32_t j = 0; j < sub.count; ++j)
+      sub.logit_row[j] = desc.logit_row[q0 + j];
+    markov_q4_screen_batch_kernel<4><<<kMarkovQ4Blocks, 256>>>(
+        w2_qs, w2_scales, markov_x + (uint64_t)q0 * 256, approx_logits, vocab,
+        sub, sa + (uint64_t)q0 * DS41_V41_MARKOV_RERANK_SCRATCH_BYTES);
+  }
+  const hipError_t err = hipGetLastError();
+  if (err == hipSuccess)
+    return 0;
+  fprintf(stderr, "ds41: markov q4 screen batch launch failed: %s\n",
+          hipGetErrorString(err));
+  return 1;
+}
+
+extern "C" int ds41_v41_markov_q4_rerank(
+    const uint32_t* w2_qs, const uint16_t* w2_scales, const float* markov_x,
+    const float* approx_logits, int exact_type, const void* exact_w,
+    const float* head_x, uint32_t vocab, uint32_t k, int stochastic,
+    const uint32_t* draw, float temperature, void* scratch,
+    ds41_v41_proposal* proposal, int32_t* tokens, uint32_t token_index) {
+  if (!w2_qs || !w2_scales || !markov_x || !approx_logits || !scratch ||
+      !tokens || vocab == 0)
+    return 1;
+  auto* sc = static_cast<MarkovRerankScratch*>(scratch);
+  markov_q4_screen_kernel<<<kMarkovQ4Blocks, 256>>>(w2_qs, w2_scales, markov_x,
+                                                    approx_logits, vocab, sc);
+  return ds41_v41_markov_q4_finish(exact_type, exact_w, head_x, k, stochastic,
+                                   draw, temperature, scratch, proposal, tokens,
+                                   token_index);
 }

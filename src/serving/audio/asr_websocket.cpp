@@ -112,20 +112,21 @@ GufoRealtimeTranscriptionHost Callbacks(Host* host) {
              const GufoRealtimeRun* run) noexcept {
             return Run(
                 c, run, [&](Host& host, auto text, std::string* failure) {
-                  const auto pcm = ResampleMono16k(
+                  const auto input = ResampleForTranscription(
                       {.sample_rate = 24000,
                        .channels = 1,
-                       .samples = DecodePcm16(View(pcm16, len))});
-                  *samples = pcm.size();
+                       .samples = DecodePcm16(View(pcm16, len))},
+                      host.service.input_sample_rate());
+                  *samples = input.samples;
                   const std::string lang(View(language.data, language.len));
                   ext::TranscriptionResult result;
                   const bool ok = host.service.Transcribe(
-                      {.wav = {},
+                      {.wav = input.wav,
                        .context = std::string(View(prompt.data, prompt.len)),
                        .language =
                            lang.empty() ? std::nullopt : std::optional(lang),
-                       .max_new_tokens = 256,
-                       .pcm16k = pcm,
+                       .max_new_tokens = host.service.default_new_tokens(),
+                       .pcm16k = input.pcm16k,
                        .on_text = text},
                       [&host] { return host.socket.cancelled(); }, &result,
                       failure);

@@ -141,11 +141,11 @@ bool DevicePagesAvailable(int device) {
   return mem::HeapCoversHost(heap_total, host ? host->total_bytes : 0);
 }
 
-/* Unmaps and releases `count` pages mapped from `at`. */
-void UnmapPages(uint8_t* at, const hipMemGenericAllocationHandle_t* pages,
-                size_t count) {
-  if (count)
-    (void)hipMemUnmap(at, count * kPageBytes);
+/* Unmaps `mapped_bytes` from `at` and releases `count` page handles. */
+void UnmapPages(uint8_t* at, uint64_t mapped_bytes,
+                const hipMemGenericAllocationHandle_t* pages, size_t count) {
+  if (mapped_bytes)
+    (void)hipMemUnmap(at, mapped_bytes);
   for (size_t i = 0; i < count; ++i)
     (void)hipMemRelease(pages[i]);
   (void)hipGetLastError();
@@ -183,22 +183,34 @@ MapResult MapClassPages(int device, ClassRange& range, uint64_t bytes,
     return MapResult::kUnsettled;
   uint8_t* const at = range.base + range.mapped;
   std::vector<hipMemGenericAllocationHandle_t> pages;
-  for (uint64_t offset = 0; offset < bytes; offset += kPageBytes) {
+  uint64_t offset = 0;
+  uint64_t step = bytes;
+  while (offset < bytes) {
+    const uint64_t want = std::min(step, bytes - offset);
     hipMemGenericAllocationHandle_t page{};
-    if (hipMemCreate(&page, kPageBytes, &prop, 0) != hipSuccess)
-      break;
-    if (hipMemMap(at + offset, kPageBytes, 0, page, 0) != hipSuccess) {
+    if (hipMemCreate(&page, want, &prop, 0) != hipSuccess) {
+      (void)hipGetLastError();
+      if (want <= kPageBytes)
+        break;
+      step = std::max(kPageBytes, (want / 2) / kPageBytes * kPageBytes);
+      continue;
+    }
+    if (hipMemMap(at + offset, want, 0, page, 0) != hipSuccess) {
       (void)hipMemRelease(page);
-      break;
+      (void)hipGetLastError();
+      if (want <= kPageBytes)
+        break;
+      step = std::max(kPageBytes, (want / 2) / kPageBytes * kPageBytes);
+      continue;
     }
     pages.push_back(page);
+    offset += want;
   }
   hipMemAccessDesc access{};
   access.location = prop.location;
   access.flags = hipMemAccessFlagsProtReadWrite;
-  if (pages.size() * kPageBytes != bytes ||
-      hipMemSetAccess(at, bytes, &access, 1) != hipSuccess) {
-    UnmapPages(at, pages.data(), pages.size());
+  if (offset != bytes || hipMemSetAccess(at, bytes, &access, 1) != hipSuccess) {
+    UnmapPages(at, offset, pages.data(), pages.size());
     return MapResult::kRefused;
   }
   chunk.base = at;
@@ -886,7 +898,6 @@ struct Store::Impl {
    * cache outside a prepare. */
   std::FILE* trace = nullptr;
   bool trace_started = false;
-  bool seeding = false;  // seed prepares stay out of the trace
   Stats stats;
   Stats logged_stats;
 
@@ -969,7 +980,8 @@ struct Store::Impl {
       (void)hipGetLastError();
     } else {
       ClassRange& range = ranges[chunk.size_class];
-      UnmapPages(chunk.base, chunk.pages.data(), chunk.pages.size());
+      UnmapPages(chunk.base, chunk.bytes, chunk.pages.data(),
+                 chunk.pages.size());
       // After the unmap: a barrier that began before it may have flushed
       // before the page tables changed.
       range.released_at = mem::RemapBarrier::Stamp();
@@ -1174,15 +1186,24 @@ struct Store::Impl {
     }
   }
 
+  struct ShrinkTiming {
+    double sync_ms = 0;
+    double copy_ms = 0;
+    double unmap_ms = 0;
+    uint32_t moved = 0;
+    uint32_t chunks_dropped = 0;
+  };
+
   /* Frees the newest chunks until the cache fits `limit`, keeping the
    * highest keep values of each size class: survivors in the freed chunks
    * move into the kept slots of the lowest, which are evicted.
    * No prepare or prefetch may be running (Fit, or Release). A survivor
    * whose copy fails is evicted instead, so the cache stays consistent and
    * fits `limit` even then; false reports the failure. */
-  bool shrink_to(uint64_t limit) {
+  bool shrink_to(uint64_t limit, ShrinkTiming* timing = nullptr) {
     if (stats.cache_bytes <= limit || chunks.empty())
       return true;
+    const auto t0 = std::chrono::steady_clock::now();
     size_t drop = chunks.size();
     uint64_t freed = 0;
     while (drop > 0 && stats.cache_bytes - freed > limit) {
@@ -1197,6 +1218,17 @@ struct Store::Impl {
       (void)hipGetLastError();
       return false;
     }
+    const auto t1 = std::chrono::steady_clock::now();
+    struct PendingMove {
+      uint32_t to;
+      uint32_t layer;
+      uint32_t expert;
+    };
+    std::vector<PendingMove> pending;
+    /* The device is idle after the synchronize above: the moves queue on
+     * the legacy stream without waiting on each other, and one synchronize
+     * below completes them all. */
+    const hipStream_t copy_stream = nullptr;
     bool copied = true;
     for (uint32_t c = 0; c < class_bytes.size(); ++c) {
       // Occupied slots of this class, kept region and freed region.
@@ -1241,23 +1273,47 @@ struct Store::Impl {
         if (!keep[i] || next >= open.size()) {
           moved.slot = kNoSlot;
         } else if (Slot& to = slots[open[next]];
-                   hipMemcpy(to.data, from.data, class_bytes[c],
-                             hipMemcpyDeviceToDevice) != hipSuccess) {
+                   hipMemcpyAsync(to.data, from.data, class_bytes[c],
+                                  hipMemcpyDeviceToDevice,
+                                  copy_stream) != hipSuccess) {
           // `to` stays open and rejoins the free list below.
           (void)hipGetLastError();
           copied = false;
           moved.slot = kNoSlot;
         } else {
-          ++next;
+          const uint32_t to_idx = open[next++];
           to.layer = from.layer;
           to.expert = from.expert;
-          moved.slot = static_cast<uint32_t>(&to - slots.data());
+          moved.slot = to_idx;
+          pending.push_back({to_idx, to.layer, to.expert});
         }
         from.layer = from.expert = kNoSlot;
       }
     }
+    if (!pending.empty() && hipStreamSynchronize(copy_stream) != hipSuccess) {
+      (void)hipGetLastError();
+      copied = false;
+      for (const PendingMove& m : pending) {
+        entry(m.layer, m.expert).slot = kNoSlot;
+        slots[m.to].layer = slots[m.to].expert = kNoSlot;
+      }
+      pending.clear();
+    }
+    const auto t2 = std::chrono::steady_clock::now();
+    const uint32_t dropped = static_cast<uint32_t>(chunks.size() - drop);
     while (chunks.size() > drop)
       free_last_chunk();
+    const auto t3 = std::chrono::steady_clock::now();
+    if (timing != nullptr) {
+      timing->sync_ms =
+          std::chrono::duration<double, std::milli>(t1 - t0).count();
+      timing->copy_ms =
+          std::chrono::duration<double, std::milli>(t2 - t1).count();
+      timing->unmap_ms =
+          std::chrono::duration<double, std::milli>(t3 - t2).count();
+      timing->moved = static_cast<uint32_t>(pending.size());
+      timing->chunks_dropped = dropped;
+    }
     pages_refused = false;
     chunk_first.resize(drop);
     slots.resize(cut);
@@ -1632,16 +1688,21 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
              hipEvent_t routes_ready, hipStream_t stream);
 bool prefetch(Store::Impl* store, uint32_t layer, const int32_t* experts,
               uint32_t count, bool wide);
+std::array<uint32_t, kMaxPieces> piece_order(const Store::Impl* store,
+                                             uint32_t layer);
+void append_projection(const Store::Impl* store, uint32_t layer, uint32_t p,
+                       uint32_t e, uint8_t* dst, std::vector<ReadTask>& tasks);
 
 }  // namespace
 
 /* Fills the room the grant leaves with Policy::ranking first, then every
  * expert it leaves out, interleaved across layers, as far as the cache's
- * limit and free memory reach. Startup work: it does not count as inference
- * in the statistics. */
+ * limit and free memory reach. Allocates all target slots up front in ranking
+ * order and reads every layer in one RunPhase, so the readers stay busy
+ * across layers. Startup work: it does not count as inference in the
+ * statistics. */
 static bool seed_cache(Store::Impl* store) {
   const uint32_t n_layer = store->n_layer;
-  const uint32_t top_k = store->top_k;
   const char* source = store->policy.ranking_source.empty()
                            ? "no ranking"
                            : store->policy.ranking_source.c_str();
@@ -1668,74 +1729,93 @@ static bool seed_cache(Store::Impl* store) {
   }
   if (!target)
     return true;
-  int32_t* device_ids = nullptr;
-  const uint32_t seed_slots = (store->n_expert + top_k - 1) / top_k * top_k;
-  if (hipMalloc(&device_ids, seed_slots * sizeof(int32_t)) != hipSuccess)
-    return false;
   const auto begin = std::chrono::steady_clock::now();
-  const Stats previous = store->stats;
-  std::vector<uint8_t> selected(store->table_entries, 0);
-  std::vector<std::vector<Ranked>> by_layer(n_layer);
+  struct SeedSlot {
+    uint32_t layer;
+    uint32_t expert;
+    uint32_t slot;
+  };
+  std::vector<SeedSlot> allocated;
+  allocated.reserve(target);
+  std::vector<uint8_t> no_hits(store->n_expert, 0);
+  ++store->tick;
+  /* Layer by layer, each layer's experts in ranking order: the size classes
+   * grow in the same order as a layer-by-layer seed's reads would. */
+  std::vector<std::vector<uint32_t>> by_layer(n_layer);
   for (size_t i = 0; i < target; ++i)
-    by_layer[ranked[i].layer].push_back(ranked[i]);
-  bool ok = true;
-  store->seeding = true;
-  /* Seeded experts start with exactly the Policy::seed_uses value: the seed
-   * prepare's own uses and clock advance are undone after it. */
-  const auto seed = [&](uint32_t l) {
-    for (const Ranked& item : by_layer[l]) {
-      Entry& seeded = store->entry(l, item.expert);
+    by_layer[ranked[i].layer].push_back(ranked[i].expert);
+  for (uint32_t l = 0; l < n_layer; ++l)
+    for (uint32_t e : by_layer[l]) {
+      if (store->entry(l, e).slot != kNoSlot)
+        continue;
+      const uint32_t slot_id = store->acquire(l, false, no_hits);
+      if (slot_id != kNoSlot)
+        allocated.push_back({l, e, slot_id});
+    }
+  const auto t_map = std::chrono::steady_clock::now();
+
+  std::vector<std::vector<std::pair<uint32_t, uint32_t>>> by_layer_alloc(
+      n_layer);
+  for (const SeedSlot& a : allocated)
+    by_layer_alloc[a.layer].push_back({a.expert, a.slot});
+
+  std::vector<ReadTask> tasks;
+  uint64_t bytes = 0;
+  for (uint32_t l = 0; l < n_layer; ++l) {
+    auto& layer_list = by_layer_alloc[l];
+    if (layer_list.empty())
+      continue;
+    std::sort(layer_list.begin(), layer_list.end());
+    const auto& src = store->source[l];
+    const uint32_t n_pieces = store->n_pieces;
+    const std::array<uint32_t, kMaxPieces> order = piece_order(store, l);
+    std::array<uint64_t, kMaxPieces> within{};
+    for (uint32_t p = 1; p < n_pieces; ++p)
+      within[p] = within[p - 1] + src[p - 1].bytes;
+    for (uint32_t pi = 0; pi < n_pieces; ++pi) {
+      const uint32_t p = order[pi];
+      for (const auto& [e, slot_id] : layer_list) {
+        append_projection(store, l, p, e,
+                          store->slots[slot_id].data + within[p], tasks);
+        bytes += src[p].bytes;
+      }
+    }
+  }
+
+  const bool ok =
+      tasks.empty() || store->readers->RunPhase(0, tasks, nullptr, nullptr, {});
+  const auto t_read = std::chrono::steady_clock::now();
+
+  if (ok) {
+    for (const SeedSlot& a : allocated) {
+      Slot& s = store->slots[a.slot];
+      s.layer = a.layer;
+      s.expert = a.expert;
+      store->entry(a.layer, a.expert).slot = a.slot;
+    }
+    uint32_t resident = 0;
+    for (size_t i = 0; i < target; ++i) {
+      const Ranked& item = ranked[i];
+      Entry& seeded = store->entry(item.layer, item.expert);
       seeded.uses =
           store->policy.seed_uses * std::min(8.0, std::log2(1.0 + item.count));
       seeded.protect = protect_of(seeded.uses, store->policy.max_class);
-      seeded.used_at = store->clock[l];
+      seeded.used_at = store->clock[item.layer];
+      resident += seeded.slot != kNoSlot;
     }
-  };
-  for (uint32_t l = 0; l < n_layer && ok; ++l) {
-    std::vector<int32_t> routes;
-    for (const Ranked& item : by_layer[l]) {
-      routes.push_back(static_cast<int32_t>(item.expert));
-      selected[uint64_t{l} * store->n_expert + item.expert] = 1;
-    }
-    seed(l);
-    if (routes.empty())
-      continue;
-    if (store->available_memory() <= floor)
-      break;
-    // Whole tokens: dropped rows pad the last one and count no use.
-    while (routes.size() % top_k)
-      routes.push_back(-1);
-    const uint64_t clock = store->clock[l];
-    const void* tables[kMaxPieces] = {};
-    ok = hipMemcpy(device_ids, routes.data(), routes.size() * sizeof(int32_t),
-                   hipMemcpyHostToDevice) == hipSuccess &&
-         prepare(store, l, device_ids,
-                 static_cast<uint32_t>(routes.size() / top_k), tables, nullptr,
-                 nullptr, nullptr, nullptr);
-    store->clock[l] = clock;
-    seed(l);
-  }
-  store->seeding = false;
-  (void)hipFree(device_ids);
-  const uint64_t bytes = store->stats.bytes_read - previous.bytes_read;
-  const uint64_t allocated = store->stats.cache_bytes;
-  store->stats = previous;
-  store->stats.cache_bytes = allocated;
-  if (ok) {
-    uint32_t resident = 0;
-    for (uint32_t l = 0; l < n_layer; ++l)
-      for (uint32_t e = 0; e < store->n_expert; ++e)
-        resident += selected[uint64_t{l} * store->n_expert + e] &&
-                    store->entry(l, e).slot != kNoSlot;
     const double seconds =
-        std::chrono::duration<double>(std::chrono::steady_clock::now() - begin)
-            .count();
+        std::chrono::duration<double>(t_read - begin).count();
+    const double map_s = std::chrono::duration<double>(t_map - begin).count();
+    const double read_s = std::chrono::duration<double>(t_read - t_map).count();
     gufo::server::Logger::LogFormatted(
         gufo::server::LogLevel::kInfo, store->policy.log_tag.c_str(),
         "expert seed (%s): cached %u of %zu experts (%zu ranked) from %.2f GiB "
-        "in %.2f s",
+        "in %.2f s (map=%.2fs read=%.2fs)",
         source, resident, target, std::min(target, ranked_count),
-        static_cast<double>(bytes) / kGiB, seconds);
+        static_cast<double>(bytes) / kGiB, seconds, map_s, read_s);
+  } else {
+    for (const SeedSlot& a : allocated)
+      store->release(a.slot);
   }
   return ok;
 }
@@ -2042,7 +2122,7 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
   if (layer >= store->n_layer || !routes || !n_tokens || !tables)
     return false;
   const auto start = std::chrono::steady_clock::now();
-  std::FILE* const trace = store->seeding ? nullptr : store->trace;
+  std::FILE* const trace = store->trace;
   const uint64_t trace_start = trace ? trace_now() : 0;
   if (trace && !store->trace_started) {
     trace_snapshot(store);
@@ -2196,8 +2276,7 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
    * stage, all of them into its rows, in expert order. A batch with more
    * reads the experts it admits into their slots (no copy follows) and
    * gives the rows to the others; those past the rows fill free slots, as
-   * a scan does, or take a lent one. A seed prepare runs no kernels, so its
-   * misses past the rows that find no free slot are not read at all. */
+   * a scan does, or take a lent one. */
   const uint32_t stage_rows = std::min(n_expert, policy.demand_stage_rows);
   std::vector<uint32_t>& stage_row = store->stage_row;
   std::vector<uint8_t*>& direct = store->direct;
@@ -2254,8 +2333,6 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
     if (take(e, false))
       continue;
     placed[e] = true;
-    if (store->seeding)
-      continue;
     const uint32_t slot_id = store->take_spare_or_evict(layer, hits);
     if (slot_id != kNoSlot) {
       store->borrowed.push_back(slot_id);
@@ -2573,7 +2650,8 @@ uint64_t Store::Release(uint64_t bytes) {
   store->readers->Cancel();
   const uint64_t before = store->stats.cache_bytes;
   // Consistent even when a move failed: the cache then holds less.
-  (void)store->shrink_to(before > bytes ? before - bytes : 0);
+  Impl::ShrinkTiming timing{};
+  (void)store->shrink_to(before > bytes ? before - bytes : 0, &timing);
   const uint64_t freed =
       before - store->stats.cache_bytes + store->free_emergency_rows();
   const uint64_t limit = store->cache_limit;
@@ -2582,6 +2660,14 @@ uint64_t Store::Release(uint64_t bytes) {
   // The trace's replay restarts from the cache as Release left it.
   if (freed || store->cache_limit != limit)
     store->trace_started = false;
+  if (freed) {
+    gufo::server::Logger::LogFormatted(
+        gufo::server::LogLevel::kInfo, store->policy.log_tag.c_str(),
+        "expert cache release: freed %.2f GiB (%u chunks, %u moved) "
+        "sync=%.1fms copy=%.1fms unmap=%.1fms",
+        static_cast<double>(freed) / kGiB, timing.chunks_dropped, timing.moved,
+        timing.sync_ms, timing.copy_ms, timing.unmap_ms);
+  }
   return freed;
 }
 

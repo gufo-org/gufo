@@ -109,7 +109,7 @@ fn parser() -> (Parser, [usize; 11]) {
         add(
             b"--section",
             b"NAME",
-            b"Diagnostic section to run: all, inventory, platform, gpu, npu, extensions",
+            b"Diagnostic section to run: all, inventory, platform, gpu, npu, rdma, extensions",
             Kind::Bytes,
         ),
     ];

@@ -20,7 +20,7 @@ struct ServeServerConfig {
   std::size_t session_count = 1;
   std::size_t max_connections = 16;
   std::size_t max_request_body_bytes =
-      static_cast<std::size_t>(8) * 1024 * 1024;
+      static_cast<std::size_t>(128) * 1024 * 1024;
   /// `-v/--verbose`: shorthand for `--log-level=debug`.
   bool verbose = false;
   /// `--log-level`, when given. Together with `verbose` it is a conflict.

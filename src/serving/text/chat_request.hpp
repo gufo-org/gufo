@@ -24,6 +24,8 @@ struct ChatDecodeEnvironment {
   /// Chat: the name a request without "model" selects when one is optional.
   std::string model_id;
   bool accepts_images{false};
+  /// Encoded bytes all images of the request may read.
+  std::size_t image_budget_bytes{core::kMaxEncodedImageBytes};
   std::size_t lora_count{};
   /// Chat merges these after parsing; Responses and Messages start from them.
   ReasoningOptions reasoning_defaults;

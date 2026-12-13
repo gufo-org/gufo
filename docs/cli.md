@@ -54,7 +54,7 @@ These server options work with every modality:
 | `--host`, `-i` | `127.0.0.1` | Address to listen on. Use `0.0.0.0` inside a container, or `::` for IPv6 and IPv4. |
 | `--port`, `-p` | `8080` | Port to listen on. |
 | `--max-connections` | 16 | HTTP connections serving a request; more are refused. Idle kept-alive connections are closed to admit new ones. |
-| `--max-request-bytes` | 8 MiB | Largest request body. Raise it for audio and image uploads. |
+| `--max-request-bytes` | 128 MiB | Largest request body. The images of a chat request may read 3/4 of it, at least 20 MiB. |
 | `--log-level` | `info` | `error`, `warn`, `info` or `debug`; `-v` means `debug`. |
 | `--served-model-name` | per model | The model ID clients send. Repeat it to accept aliases. |
 

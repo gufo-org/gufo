@@ -100,12 +100,14 @@ public:
                       tool_format = {},
                   gufo::ext::ReasoningMarkup reasoning = {"<think>",
                                                           "</think>"},
-                  std::optional<std::string> tool_dialect = {})
+                  std::optional<std::string> tool_dialect = {},
+                  bool qwen_verbatim_values = false)
       : inner_(std::move(inner)),
         progress_(std::move(progress)),
         tool_format_(tool_format),
         reasoning_(std::move(reasoning)),
-        tool_dialect_(std::move(tool_dialect)) {}
+        tool_dialect_(std::move(tool_dialect)),
+        qwen_verbatim_values_(qwen_verbatim_values) {}
 
   Backend::Result Wait(const Backend::TokenCallback& on_token,
                        const Backend::ProgressCallback& on_progress,
@@ -129,6 +131,7 @@ public:
   std::optional<std::string> ToolDialectId() const override {
     return tool_dialect_ ? tool_dialect_ : GenerationRequest::ToolDialectId();
   }
+  bool QwenVerbatimValues() const override { return qwen_verbatim_values_; }
 
 private:
   std::shared_ptr<GenerationRequest> inner_;
@@ -136,6 +139,7 @@ private:
   const std::optional<gufo::sampling::JsonConstraint::ToolFormat> tool_format_;
   const gufo::ext::ReasoningMarkup reasoning_;
   const std::optional<std::string> tool_dialect_;
+  const bool qwen_verbatim_values_;
 };
 
 class FakeBackend final : public gufo::server::TextGenerationBackend {
@@ -252,7 +256,7 @@ public:
     return std::make_shared<ProgressRequest>(
         TextGenerationBackend::start_chat(request, max_tokens, sampling,
                                           is_cancelled, stream_output),
-        progress, tool_format, reasoning, tool_dialect);
+        progress, tool_format, reasoning, tool_dialect, qwen_verbatim_values);
   }
 
   [[nodiscard]] std::size_t count_tokens(std::string_view text) const override {
@@ -282,6 +286,7 @@ public:
   std::optional<gufo::sampling::JsonConstraint::ToolFormat> tool_format;
   // Selects the parsers by identity instead of tool_format.
   std::optional<std::string> tool_dialect;
+  bool qwen_verbatim_values{false};
   void Use(Dialect dialect) {
     using Format = gufo::sampling::JsonConstraint::ToolFormat;
     tool_format.reset();
@@ -1468,6 +1473,15 @@ void TestQwenToolBoundariesAndSchema() {
         Case{"<tool_call>\r\n<function=f>\r\n<parameter=text>\r\n\r\nx\r\n"
              "</parameter>\r\n</function>\r\n</tool_call>",
              1, R"({"text":"\r\nx"})"},
+        // A compact closer may end a value that begins with a framing
+        // newline, never a framed closer further on (#2020).
+        Case{"<tool_call><function=f><parameter=text>\nindented</parameter>"
+             "</function></tool_call>",
+             1, R"({"text":"indented"})"},
+        Case{"<tool_call><function=f><parameter=text>\nfirst</parameter>"
+             "</function></tool_call><tool_call><function=f><parameter=text>"
+             "\nsecond\n</parameter></function></tool_call>",
+             2, R"({"text":"second"})"},
         // Python literals where the schema wants JSON; a string keeps them.
         Case{"<tool_call><function=f><parameter=flag>\nTrue\n</parameter>"
              "<parameter=limit>None</parameter><parameter=tags>"
@@ -1592,6 +1606,110 @@ void TestQwenToolBoundariesAndSchema() {
                      item.argument,
                  "tool argument values and schema types preserved");
         }
+      }
+    }
+  }
+}
+
+// #2020: a runner whose grammar spells Qwen values without framing newlines
+// (MiMo's <parameter=k>VALUE</parameter>) keeps every byte of a value, as
+// llama.cpp, vLLM and SGLang read MiMo; Qwen's framing is stripped otherwise.
+void TestQwenVerbatimValues() {
+  using gufo::json::Value;
+  const auto schema = gufo::json::parse(R"({
+    "model":"test-model", "messages":[{"role":"user","content":"use f"}],
+    "tools":[{"type":"function","function":{"name":"f","parameters":{
+      "type":"object","properties":{"text":{"type":"string"},
+      "count":{"type":"integer"}}}}}]
+  })");
+  struct Case {
+    std::string text;
+    std::vector<std::string> verbatim;
+    std::vector<std::string> framed;
+  };
+  const std::vector<Case> cases{
+      {"<tool_call><function=f><parameter=text>plain</parameter></function>"
+       "</tool_call>",
+       {R"({"text":"plain"})"},
+       {R"({"text":"plain"})"}},
+      {"<tool_call><function=f><parameter=text>\nindented</parameter>"
+       "</function></tool_call>",
+       {R"({"text":"\nindented"})"},
+       {R"({"text":"indented"})"}},
+      {"<tool_call><function=f><parameter=text>\nboth\n</parameter>"
+       "</function></tool_call>",
+       {R"({"text":"\nboth\n"})"},
+       {R"({"text":"both"})"}},
+      {"<tool_call><function=f><parameter=text>\nfirst</parameter>"
+       "</function></tool_call><tool_call><function=f><parameter=text>"
+       "\nsecond\n</parameter></function></tool_call>",
+       {R"({"text":"\nfirst"})", R"({"text":"\nsecond\n"})"},
+       {R"({"text":"first"})", R"({"text":"second"})"}},
+      {"<tool_call><function=f><parameter=text>\n\n</parameter>"
+       "<parameter=count>\n7\n</parameter></function></tool_call>",
+       {R"({"text":"\n\n","count":7})"},
+       {R"({"text":"","count":7})"}},
+      // The canonical layout streams partial arguments.
+      {"<tool_call>\n<function=f>\n<parameter=text>\nx\n</parameter>\n"
+       "</function>\n</tool_call>",
+       {R"({"text":"\nx\n"})"},
+       {R"({"text":"x"})"}},
+  };
+  for (const auto& item : cases) {
+    for (bool verbatim : {false, true}) {
+      for (bool stream : {false, true}) {
+        auto body = schema;
+        body["stream"] = stream;
+        FakeBackend backend;
+        backend.tool_format = gufo::sampling::JsonConstraint::ToolFormat::kQwen;
+        backend.qwen_verbatim_values = verbatim;
+        for (char c : item.text)
+          backend.pieces.emplace_back(1, c);
+        const auto response =
+            gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+        Expect(response.status == 200, "verbatim value request succeeds");
+        std::vector<Value> calls;
+        if (!stream) {
+          const auto output = gufo::json::parse(response.body);
+          const auto& message =
+              *output.find("choices")->items()[0].find("message");
+          if (const auto* found = message.find("tool_calls"))
+            calls.assign(found->items().begin(), found->items().end());
+        } else {
+          std::string output;
+          response.streaming_body([&](std::string_view part) {
+            output += part;
+            return true;
+          });
+          std::size_t cursor = 0;
+          while ((cursor = output.find("data: ", cursor)) !=
+                 std::string::npos) {
+            const auto begin = cursor + 6;
+            cursor = output.find('\n', begin);
+            const auto payload = output.substr(begin, cursor - begin);
+            if (payload == "[DONE]")
+              break;
+            const auto event = gufo::json::parse(payload);
+            const auto* choices = event.find("choices");
+            if (!choices || choices->empty())
+              continue;
+            const auto* delta = choices->items()[0].find("delta");
+            if (const auto* found = delta ? delta->find("tool_calls") : nullptr)
+              AppendToolDeltas(calls, *found, stream);
+          }
+        }
+        const auto& want = verbatim ? item.verbatim : item.framed;
+        std::vector<std::string> got;
+        for (const auto& call : calls)
+          got.push_back(call.find("function")->member_str("arguments"));
+        if (got != want) {
+          std::cerr << "Verbatim input: " << item.text
+                    << "\nverbatim=" << verbatim << " stream=" << stream
+                    << " calls=" << got.size() << '\n';
+          for (const auto& arguments : got)
+            std::cerr << "  " << arguments << '\n';
+        }
+        Expect(got == want, "Qwen values keep exactly the model's data bytes");
       }
     }
   }
@@ -3238,6 +3356,29 @@ void TestImageCountAndByteBudget() {
                                                    budget, &error) &&
              error.find("byte") != std::string::npos,
          "aggregate byte protection still covers every message");
+}
+
+void TestRequestImageBudget() {
+  Expect(gufo::server::RequestImageBudgetBytes(std::size_t{8} << 20) ==
+                 gufo::core::kMaxEncodedImageBytes &&
+             gufo::server::RequestImageBudgetBytes(std::size_t{128} << 20) ==
+                 std::size_t{96} << 20,
+         "requests read 3/4 of the body limit as images, at least 20 MiB");
+  const std::string body =
+      R"({"model":"test-model","messages":[{"role":"user","content":[)"
+      R"({"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}},)"
+      R"({"type":"image_url","image_url":{"url":"data:image/png;base64,BAUG"}}]}]})";
+  for (const std::size_t budget : {5U, 6U}) {
+    FakeBackend backend;
+    auto request = Request(body);
+    request.image_budget_bytes = budget;
+    const auto response = gufo::server::HandleOpenAiChat(request, backend);
+    Expect(budget == 6 ? response.status == 200
+                       : response.status == 400 &&
+                             response.body.find("image byte budget") !=
+                                 std::string::npos,
+           "a request's images share its image byte budget");
+  }
 }
 
 void TestToolImagesRetainOrderAndIdentity() {
@@ -8112,6 +8253,7 @@ int main() {
   TestUnfinishedInlineReasoningFallback();
   TestProseAboutTheDialectIsNotACall();
   TestQwenToolBoundariesAndSchema();
+  TestQwenVerbatimValues();
   TestDeepSeekToolCallsAreStructured();
   TestDeepSeekRepeatedToolParameters();
   TestDeepSeekSchemaCheckedArguments();
@@ -8124,6 +8266,7 @@ int main() {
   TestImagePartsRetainOrderAndIdentity();
   TestTextOnlyBackendRefusesImagesBeforeReading();
   TestImageCountAndByteBudget();
+  TestRequestImageBudget();
   TestToolImagesRetainOrderAndIdentity();
   std::cout << "All OpenAI chat protocol tests passed\n";
   return 0;

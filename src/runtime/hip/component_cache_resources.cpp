@@ -427,6 +427,12 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
   result->committed_backing_bytes = [backing]() -> std::size_t {
     return backing->pool ? backing->pool->CommittedBytes() : 0;
   };
+  result->surrendered_backing_bytes = [backing]() -> std::size_t {
+    return backing->pool ? backing->pool->SurrenderedBytes() : 0;
+  };
+  result->backing_capacity_bytes = [backing]() -> std::size_t {
+    return backing->pool ? backing->payload_capacity : 0;
+  };
   result->backing_limit = [backing]() -> const char* {
     return backing->growth_limit ? backing->growth_limit() : nullptr;
   };
@@ -496,13 +502,14 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     // Do not start registration between a capture's allocations and copies.
     // Each prefill chunk prepares its own reserve before GPU work.
     auto owner = std::make_shared<hip::BackingBlock>(std::move(*block));
+    const auto* allocation = owner->Allocation();
     return cache::ComponentCaptureBuffer{
         owner->Bytes(),
         [owner] {
           owner->Convert();
           return std::move(*owner).TakePayload();
         },
-        backing->pool.get(),
+        allocation,
         [owner, request](cache::SlotLease& lease, auto source) {
           return cache::Payload::Borrowed(
               std::move(*owner).Borrow(lease, request.component, request.first,

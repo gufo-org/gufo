@@ -1,8 +1,11 @@
+#include <arpa/inet.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/eventfd.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <cstdlib>
@@ -10,232 +13,19 @@
 #include <exception>
 #include <mutex>
 #include <type_traits>
+#include <unordered_map>
+#include <unordered_set>
 
 #include "src/platform/os/library.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/rdma.hpp"
+#include "src/platform/os/rdma_abi.hpp"
 
 namespace gufo::platform::rdma {
+
+using namespace abi;  // NOLINT(google-build-using-namespace)
+
 namespace {
-
-// The libibverbs ABI this file uses, transcribed from rdma-core's
-// include/infiniband/verbs.h: Copyright (c) 2004, 2005 Topspin
-// Communications, (c) 2004, 2011-2012, 2020 Intel Corporation, (c) 2005-2007
-// Cisco Systems, (c) 2005 PathScale; OpenIB.org BSD license, see
-// licenses/rdma-core.txt. The library is loaded at run time, so the build
-// needs no rdma-core headers. These layouts are part of libibverbs' stable
-// ABI (IBVERBS_1.1); the data-path calls (poll, post, notify) are inline in
-// verbs.h and dispatch through the context's ops table, as here.
-
-struct ibv_device;
-struct ibv_pd;
-struct ibv_cq;
-struct ibv_qp;
-struct ibv_send_wr;
-struct ibv_recv_wr;
-struct ibv_wc;
-
-struct ibv_context_ops {
-  void* compat_before_poll[11];
-  int (*poll_cq)(ibv_cq* cq, int num_entries, ibv_wc* wc);
-  int (*req_notify_cq)(ibv_cq* cq, int solicited_only);
-  void* compat_before_post[12];
-  int (*post_send)(ibv_qp* qp, ibv_send_wr* wr, ibv_send_wr** bad_wr);
-  int (*post_recv)(ibv_qp* qp, ibv_recv_wr* wr, ibv_recv_wr** bad_wr);
-  void* compat_after_post[5];
-};
-
-struct ibv_context {
-  ibv_device* device;
-  ibv_context_ops ops;
-  // cmd_fd, async_fd, num_comp_vectors, mutex and abi_compat follow; this
-  // file only reads `ops`.
-};
-
-struct ibv_comp_channel {
-  ibv_context* context;
-  int fd;
-  int refcnt;
-};
-
-struct ibv_mr {
-  ibv_context* context;
-  ibv_pd* pd;
-  void* addr;
-  std::size_t length;
-  std::uint32_t handle;
-  std::uint32_t lkey;
-  std::uint32_t rkey;
-};
-
-struct ibv_qp {
-  ibv_context* context;
-  void* qp_context;
-  ibv_pd* pd;
-  ibv_cq* send_cq;
-  ibv_cq* recv_cq;
-  void* srq;
-  std::uint32_t handle;
-  std::uint32_t qp_num;
-};
-
-struct ibv_cq {
-  ibv_context* context;
-};
-
-struct ibv_qp_cap {
-  std::uint32_t max_send_wr;
-  std::uint32_t max_recv_wr;
-  std::uint32_t max_send_sge;
-  std::uint32_t max_recv_sge;
-  std::uint32_t max_inline_data;
-};
-
-struct ibv_qp_init_attr {
-  void* qp_context;
-  ibv_cq* send_cq;
-  ibv_cq* recv_cq;
-  void* srq;
-  ibv_qp_cap cap;
-  int qp_type;
-  int sq_sig_all;
-};
-
-struct ibv_global_route {
-  std::uint8_t dgid[16];
-  std::uint32_t flow_label;
-  std::uint8_t sgid_index;
-  std::uint8_t hop_limit;
-  std::uint8_t traffic_class;
-};
-
-struct ibv_ah_attr {
-  ibv_global_route grh;
-  std::uint16_t dlid;
-  std::uint8_t sl;
-  std::uint8_t src_path_bits;
-  std::uint8_t static_rate;
-  std::uint8_t is_global;
-  std::uint8_t port_num;
-};
-
-struct ibv_qp_attr {
-  int qp_state;
-  int cur_qp_state;
-  int path_mtu;
-  int path_mig_state;
-  std::uint32_t qkey;
-  std::uint32_t rq_psn;
-  std::uint32_t sq_psn;
-  std::uint32_t dest_qp_num;
-  unsigned int qp_access_flags;
-  ibv_qp_cap cap;
-  ibv_ah_attr ah_attr;
-  ibv_ah_attr alt_ah_attr;
-  std::uint16_t pkey_index;
-  std::uint16_t alt_pkey_index;
-  std::uint8_t en_sqd_async_notify;
-  std::uint8_t sq_draining;
-  std::uint8_t max_rd_atomic;
-  std::uint8_t max_dest_rd_atomic;
-  std::uint8_t min_rnr_timer;
-  std::uint8_t port_num;
-  std::uint8_t timeout;
-  std::uint8_t retry_cnt;
-  std::uint8_t rnr_retry;
-  std::uint8_t alt_port_num;
-  std::uint8_t alt_timeout;
-  std::uint32_t rate_limit;
-};
-
-struct ibv_sge {
-  std::uint64_t addr;
-  std::uint32_t length;
-  std::uint32_t lkey;
-};
-
-struct ibv_send_wr {
-  std::uint64_t wr_id;
-  ibv_send_wr* next;
-  ibv_sge* sg_list;
-  int num_sge;
-  int opcode;
-  unsigned int send_flags;
-  std::uint32_t imm_data;
-  struct {
-    std::uint64_t remote_addr;
-    std::uint32_t rkey;
-    std::uint8_t rest_of_union[20];
-  } wr;
-  std::uint32_t qp_type;
-  std::uint8_t trailing_union[48];
-};
-
-struct ibv_recv_wr {
-  std::uint64_t wr_id;
-  ibv_recv_wr* next;
-  ibv_sge* sg_list;
-  int num_sge;
-};
-
-struct ibv_wc {
-  std::uint64_t wr_id;
-  int status;
-  int opcode;
-  std::uint32_t vendor_err;
-  std::uint32_t byte_len;
-  std::uint32_t imm_data;
-  std::uint32_t qp_num;
-  std::uint32_t src_qp;
-  unsigned int wc_flags;
-  std::uint16_t pkey_index;
-  std::uint16_t slid;
-  std::uint8_t sl;
-  std::uint8_t dlid_path_bits;
-};
-
-struct ibv_port_attr {
-  int state;
-  int max_mtu;
-  int active_mtu;
-  int gid_tbl_len;
-  // The rest of the attributes; the exported ibv_query_port fills at most
-  // this many bytes.
-  std::uint8_t rest[64];
-};
-
-static_assert(sizeof(ibv_send_wr) == 128);
-static_assert(sizeof(ibv_wc) == 48);
-static_assert(offsetof(ibv_context_ops, poll_cq) == 11 * sizeof(void*));
-static_assert(offsetof(ibv_context_ops, post_send) == 25 * sizeof(void*));
-static_assert(offsetof(ibv_qp, qp_num) == 52);
-
-constexpr int kPortActive = 4;
-constexpr int kQpTypeRc = 2;
-constexpr int kStateInit = 1;
-constexpr int kStateReadyToReceive = 2;
-constexpr int kStateReadyToSend = 3;
-constexpr int kOpcodeWrite = 0;
-constexpr int kOpcodeSend = 2;
-constexpr unsigned kSendSignaled = 1U << 1;
-constexpr unsigned kAccessLocalWrite = 1;
-constexpr unsigned kAccessRemoteWrite = 1U << 1;
-constexpr int kReceiveOpcodeFlag = 1 << 7;
-constexpr int kAttrState = 1 << 0;
-constexpr int kAttrAccessFlags = 1 << 3;
-constexpr int kAttrPkeyIndex = 1 << 4;
-constexpr int kAttrPort = 1 << 5;
-constexpr int kAttrAddress = 1 << 7;
-constexpr int kAttrPathMtu = 1 << 8;
-constexpr int kAttrTimeout = 1 << 9;
-constexpr int kAttrRetryCount = 1 << 10;
-constexpr int kAttrRnrRetry = 1 << 11;
-constexpr int kAttrReceiveSequence = 1 << 12;
-constexpr int kAttrMaxReadAtomic = 1 << 13;
-constexpr int kAttrMinRnrTimer = 1 << 15;
-constexpr int kAttrSendSequence = 1 << 16;
-constexpr int kAttrMaxDestReadAtomic = 1 << 17;
-constexpr int kAttrDestination = 1 << 20;
 
 /// The libibverbs entry points, loaded once per process.
 struct Verbs {
@@ -249,8 +39,11 @@ struct Verbs {
   GUFO_VERB(get_device_name, const char*(ibv_device*));
   GUFO_VERB(open_device, ibv_context*(ibv_device*));
   GUFO_VERB(close_device, int(ibv_context*));
+  GUFO_VERB(query_device, int(ibv_context*, ibv_device_attr*));
   GUFO_VERB(query_port, int(ibv_context*, std::uint8_t, ibv_port_attr*));
   GUFO_VERB(query_gid, int(ibv_context*, std::uint8_t, int, void*));
+  GUFO_VERB(get_async_event, int(ibv_context*, ibv_async_event*));
+  GUFO_VERB(ack_async_event, void(ibv_async_event*));
   GUFO_VERB(alloc_pd, ibv_pd*(ibv_context*));
   GUFO_VERB(dealloc_pd, int(ibv_pd*));
   GUFO_VERB(reg_mr, ibv_mr*(ibv_pd*, void*, std::size_t, int));
@@ -266,6 +59,27 @@ struct Verbs {
   GUFO_VERB(destroy_qp, int(ibv_qp*));
   GUFO_VERB(modify_qp, int(ibv_qp*, ibv_qp_attr*, int));
 #undef GUFO_VERB
+  // Newer than the rest: absent before rdma-core 34 (IBVERBS_1.12) and 32
+  // (IBVERBS_1.11). Without them DMA-BUF registration fails and GID types
+  // read as InfiniBand.
+  std::add_pointer_t<ibv_mr*(ibv_pd*, std::uint64_t, std::size_t, std::uint64_t,
+                             int, int)>
+      reg_dmabuf_mr = Optional<decltype(reg_dmabuf_mr)>("ibv_reg_dmabuf_mr");
+  std::add_pointer_t<int(ibv_context*, std::uint32_t, std::uint32_t,
+                         ibv_gid_entry*, std::uint32_t, std::size_t)>
+      query_gid_ex = Optional<decltype(query_gid_ex)>("_ibv_query_gid_ex");
+  // Only names failed work requests in messages.
+  std::add_pointer_t<const char*(int)> wc_status_str =
+      Optional<decltype(wc_status_str)>("ibv_wc_status_str");
+
+  template<typename Pointer>
+  Pointer Optional(const char* name) const {
+    try {
+      return reinterpret_cast<Pointer>(library.Symbol(name));
+    } catch (const LibraryError&) {
+      return nullptr;
+    }
+  }
 };
 
 const Verbs* LoadVerbs(std::string* error) {
@@ -298,16 +112,174 @@ std::string Errno(const char* operation, int code) {
   return std::string(operation) + ": " + std::strerror(code);
 }
 
+/// A struct libibverbs fills, with room for fields a newer library adds.
+template<typename T>
+struct Filled {
+  T value{};
+  std::uint8_t headroom[256]{};
+};
+
+LinkLayer ToLinkLayer(std::uint8_t value) {
+  switch (value) {
+    case kLinkLayerInfiniBand:
+      return LinkLayer::kInfiniBand;
+    case kLinkLayerEthernet:
+      return LinkLayer::kEthernet;
+    default:
+      return LinkLayer::kUnspecified;
+  }
+}
+
+/// Reads `port` of an open device, with its set GID entries when `gids`.
+bool QueryPort(const Verbs& verbs, ibv_context* context, std::uint8_t port,
+               bool gids, PortInfo* info, std::string* error) {
+  Filled<ibv_port_attr> attributes;
+  if (const int result = verbs.query_port(context, port, &attributes.value);
+      result != 0) {
+    SetError(error, Errno("RDMA port query", result));
+    return false;
+  }
+  info->number = port;
+  info->active = attributes.value.state == kPortActive;
+  info->mtu = static_cast<std::uint32_t>(attributes.value.active_mtu);
+  info->link_layer = ToLinkLayer(attributes.value.link_layer);
+  info->gids.clear();
+  for (int index = 0; gids && index < attributes.value.gid_tbl_len; ++index) {
+    GidEntry entry;
+    entry.index = static_cast<std::uint32_t>(index);
+    if (verbs.query_gid_ex != nullptr) {
+      ibv_gid_entry found{};
+      // Unset entries fail with ENODATA.
+      if (verbs.query_gid_ex(context, port, entry.index, &found, 0,
+                             sizeof(found)) != 0) {
+        continue;
+      }
+      std::memcpy(entry.gid.data(), found.gid, entry.gid.size());
+      entry.type = found.gid_type == kGidTypeRoceV2   ? GidType::kRoceV2
+                   : found.gid_type == kGidTypeRoceV1 ? GidType::kRoceV1
+                                                      : GidType::kInfiniBand;
+    } else if (verbs.query_gid(context, port, index, entry.gid.data()) != 0) {
+      continue;
+    }
+    if (entry.gid != Gid{}) {
+      info->gids.push_back(entry);
+    }
+  }
+  return true;
+}
+
+bool SetNonBlocking(int fd) {
+  const int flags = ::fcntl(fd, F_GETFL);
+  return flags >= 0 && ::fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0;
+}
+
+const char* EventName(int type) {
+  switch (type) {
+    case kEventQpFatal:
+      return "fatal error";
+    case kEventQpRequestError:
+      return "invalid request";
+    case kEventQpAccessError:
+      return "access violation";
+    default:
+      return "error";
+  }
+}
+
 }  // namespace
+
+void CloseDmabuf(int fd) noexcept {
+  if (fd >= 0) {
+    (void)::close(fd);
+  }
+}
+
+std::optional<std::uint64_t> LockedMemoryLimit() noexcept {
+  rlimit limit{};
+  if (::getrlimit(RLIMIT_MEMLOCK, &limit) != 0 ||
+      limit.rlim_cur == RLIM_INFINITY) {
+    return std::nullopt;
+  }
+  return static_cast<std::uint64_t>(limit.rlim_cur);
+}
+
+bool Available(std::string* error) {
+  return LoadVerbs(error) != nullptr;
+}
+
+bool ListDevices(std::vector<DeviceInfo>* devices, std::string* error) {
+  devices->clear();
+  const Verbs* verbs = LoadVerbs(error);
+  if (verbs == nullptr) {
+    return false;
+  }
+  int count = 0;
+  errno = 0;
+  ibv_device** list = verbs->get_device_list(&count);
+  if (list == nullptr) {
+    // ENOSYS: the kernel has no verbs support, so the host has no devices.
+    if (errno == ENOSYS || errno == 0) {
+      return true;
+    }
+    SetError(error, Errno("RDMA device list", errno));
+    return false;
+  }
+  // A device that cannot be opened or queried keeps its reason and does not
+  // hide the others.
+  for (int at = 0; at < count; ++at) {
+    const char* name = verbs->get_device_name(list[at]);
+    DeviceInfo info;
+    info.name = name != nullptr ? name : "?";
+    ibv_context* context = verbs->open_device(list[at]);
+    if (context == nullptr) {
+      info.error = Errno(("RDMA device " + info.name).c_str(), errno);
+      devices->push_back(std::move(info));
+      continue;
+    }
+    Filled<ibv_device_attr> attributes;
+    if (const int result = verbs->query_device(context, &attributes.value);
+        result != 0) {
+      info.error =
+          Errno(("RDMA device " + info.name + " query").c_str(), result);
+    }
+    for (std::uint8_t port = 1;
+         info.error.empty() && port <= attributes.value.phys_port_cnt &&
+         port != 0;
+         ++port) {
+      PortInfo port_info;
+      if (QueryPort(*verbs, context, port, true, &port_info, &info.error)) {
+        info.ports.push_back(std::move(port_info));
+      }
+    }
+    verbs->close_device(context);
+    devices->push_back(std::move(info));
+  }
+  verbs->free_device_list(list);
+  return true;
+}
 
 struct Device::Impl {
   const Verbs* verbs{nullptr};
   ibv_context* context{nullptr};
   ibv_pd* pd{nullptr};
+  std::string name;
   std::uint8_t port{1};
   int gid_index{0};
   Gid gid{};
   std::uint32_t mtu{0};
+  LinkLayer link_layer{LinkLayer::kUnspecified};
+
+  // What the asynchronous events reported, under `events_mutex`.
+  std::mutex events_mutex;
+  bool port_down{false};
+  bool device_lost{false};
+  // Entries leave with their queue pair, whose number the device may reuse.
+  std::unordered_map<std::uint32_t, const char*> failed_queue_pairs;
+  // Completion queues that overran; they deliver nothing more.
+  std::unordered_set<const ibv_cq*> failed_cqs;
+  // Counts recorded failures, so a wait skips the lock and the event read
+  // while nothing failed since its last check.
+  std::atomic<std::uint64_t> failures{0};
 
   ~Impl() {
     if (pd != nullptr) {
@@ -317,10 +289,116 @@ struct Device::Impl {
       verbs->close_device(context);
     }
   }
+
+  [[nodiscard]] int event_fd() const noexcept { return context->async_fd; }
+
+  /// Reads and acknowledges every pending event, under `events_mutex`. Each
+  /// one is acknowledged at once: destroying a queue pair waits for its
+  /// events' acknowledgements.
+  void DrainLocked() {
+    for (;;) {
+      ibv_async_event event{};
+      if (verbs->get_async_event(context, &event) != 0) {
+        return;  // none pending: the descriptor is non-blocking
+      }
+      switch (event.event_type) {
+        case kEventPortError:
+          if (event.element.port_num == port) {
+            port_down = true;
+            failures.fetch_add(1, std::memory_order_release);
+          }
+          break;
+        case kEventPortActive:
+          port_down = port_down && event.element.port_num != port;
+          break;
+        case kEventDeviceFatal:
+          device_lost = true;
+          failures.fetch_add(1, std::memory_order_release);
+          break;
+        case kEventCqError:
+          failed_cqs.insert(event.element.cq);
+          failures.fetch_add(1, std::memory_order_release);
+          break;
+        case kEventQpFatal:
+        case kEventQpRequestError:
+        case kEventQpAccessError:
+          failed_queue_pairs.emplace(event.element.qp->qp_num,
+                                     EventName(event.event_type));
+          failures.fetch_add(1, std::memory_order_release);
+          break;
+        default:
+          break;
+      }
+      verbs->ack_async_event(&event);
+    }
+  }
+
+  /// The failure the events reported, under `events_mutex`: the device's,
+  /// or `queue_pair`'s when given.
+  bool HealthyLocked(std::optional<std::uint32_t> queue_pair,
+                     std::string* error) const {
+    if (device_lost) {
+      SetError(error, "RDMA device " + name + " reported a fatal error");
+      return false;
+    }
+    if (port_down) {
+      SetError(error, "RDMA device " + name + " port " + std::to_string(port) +
+                          " went down: the link is lost");
+      return false;
+    }
+    if (queue_pair.has_value()) {
+      if (const auto found = failed_queue_pairs.find(*queue_pair);
+          found != failed_queue_pairs.end()) {
+        SetError(error, "RDMA queue pair " + std::to_string(*queue_pair) +
+                            " on " + name + " reported " + found->second);
+        return false;
+      }
+    }
+    return true;
+  }
+
+  bool Check(std::optional<std::uint32_t> queue_pair, std::string* error) {
+    std::lock_guard lock(events_mutex);
+    DrainLocked();
+    return HealthyLocked(queue_pair, error);
+  }
+
+  /// Whether completion queue `cq` and every queue pair attached to it are
+  /// healthy, under `events_mutex`.
+  bool HealthyForLocked(const ibv_cq* cq,
+                        const std::vector<std::uint32_t>& queue_pairs,
+                        std::string* error) const {
+    if (!HealthyLocked(std::nullopt, error)) {
+      return false;
+    }
+    if (failed_cqs.contains(cq)) {
+      SetError(error, "RDMA completion queue on " + name +
+                          " overran: completions were lost");
+      return false;
+    }
+    for (const std::uint32_t queue_pair : queue_pairs) {
+      if (!HealthyLocked(queue_pair, error)) {
+        return false;
+      }
+    }
+    return true;
+  }
 };
 
 Device::Device(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Device::~Device() = default;
+
+const std::string& Device::name() const noexcept {
+  return impl_->name;
+}
+
+std::uint8_t Device::port() const noexcept {
+  return impl_->port;
+}
+
+int Device::gid_index() const noexcept {
+  return impl_->gid_index;
+}
 
 const Gid& Device::gid() const noexcept {
   return impl_->gid;
@@ -330,26 +408,43 @@ std::uint32_t Device::mtu() const noexcept {
   return impl_->mtu;
 }
 
+LinkLayer Device::link_layer() const noexcept {
+  return impl_->link_layer;
+}
+
+bool Device::CheckEvents(std::string* error) {
+  return impl_->Check(std::nullopt, error);
+}
+
 std::unique_ptr<Device> Device::Open(const std::string& name, std::uint8_t port,
                                      int gid_index, std::string* error) {
   const Verbs* verbs = LoadVerbs(error);
   if (verbs == nullptr) {
     return nullptr;
   }
+  if (gid_index < 0 || gid_index > 255) {
+    SetError(error, "RDMA GID index " + std::to_string(gid_index) +
+                        " is out of range (0-255)");
+    return nullptr;
+  }
   auto impl = std::make_unique<Impl>();
   impl->verbs = verbs;
+  impl->name = name;
   impl->port = port;
   impl->gid_index = gid_index;
   int count = 0;
+  errno = 0;
   ibv_device** devices = verbs->get_device_list(&count);
-  if (devices == nullptr) {
+  // ENOSYS: no kernel verbs support, so no device by any name.
+  if (devices == nullptr && errno != ENOSYS && errno != 0) {
     SetError(error, Errno("RDMA device list", errno));
     return nullptr;
   }
   std::string names;
   bool listed = false;
   int open_errno = 0;
-  for (int at = 0; at < count && impl->context == nullptr; ++at) {
+  for (int at = 0; devices != nullptr && at < count && impl->context == nullptr;
+       ++at) {
     const char* found = verbs->get_device_name(devices[at]);
     if (found != nullptr && name == found) {
       listed = true;
@@ -359,7 +454,9 @@ std::unique_ptr<Device> Device::Open(const std::string& name, std::uint8_t port,
     names += std::string(names.empty() ? "" : ", ") +
              (found != nullptr ? found : "?");
   }
-  verbs->free_device_list(devices);
+  if (devices != nullptr) {
+    verbs->free_device_list(devices);
+  }
   if (impl->context == nullptr) {
     SetError(error, !listed
                         ? "RDMA device " + name + " not found (have: " +
@@ -367,18 +464,17 @@ std::unique_ptr<Device> Device::Open(const std::string& name, std::uint8_t port,
                         : Errno(("RDMA device " + name).c_str(), open_errno));
     return nullptr;
   }
-  ibv_port_attr attributes{};
-  if (const int result = verbs->query_port(impl->context, port, &attributes);
-      result != 0) {
-    SetError(error, Errno("RDMA port query", result));
+  PortInfo info;
+  if (!QueryPort(*verbs, impl->context, port, false, &info, error)) {
     return nullptr;
   }
-  if (attributes.state != kPortActive) {
+  if (!info.active) {
     SetError(error, "RDMA device " + name + " port " + std::to_string(port) +
                         " is not active");
     return nullptr;
   }
-  impl->mtu = static_cast<std::uint32_t>(attributes.active_mtu);
+  impl->mtu = info.mtu;
+  impl->link_layer = info.link_layer;
   if (verbs->query_gid(impl->context, port, gid_index, impl->gid.data()) != 0) {
     SetError(error, "RDMA device " + name + " has no GID " +
                         std::to_string(gid_index));
@@ -389,6 +485,11 @@ std::unique_ptr<Device> Device::Open(const std::string& name, std::uint8_t port,
                         std::to_string(gid_index) + " is empty");
     return nullptr;
   }
+  // Events are read whenever the descriptor is readable, never blocking.
+  if (!SetNonBlocking(impl->event_fd())) {
+    SetError(error, Errno("RDMA event descriptor", errno));
+    return nullptr;
+  }
   impl->pd = verbs->alloc_pd(impl->context);
   if (impl->pd == nullptr) {
     SetError(error, Errno("RDMA protection domain", errno));
@@ -397,15 +498,27 @@ std::unique_ptr<Device> Device::Open(const std::string& name, std::uint8_t port,
   return std::unique_ptr<Device>(new Device(std::move(impl)));
 }
 
-Region::Region(std::byte* data, std::size_t bytes, void* registration)
-    : data_(data), bytes_(bytes), registration_(registration) {}
+namespace {
+
+int Access(bool remote_write) {
+  return static_cast<int>(kAccessLocalWrite |
+                          (remote_write ? kAccessRemoteWrite : 0U));
+}
+
+}  // namespace
+
+Region::Region(std::byte* data, std::size_t bytes, void* registration,
+               bool owned)
+    : data_(data), bytes_(bytes), registration_(registration), owned_(owned) {}
 
 Region::~Region() {
   const Verbs* verbs = LoadVerbs(nullptr);
   if (verbs != nullptr && registration_ != nullptr) {
     verbs->dereg_mr(static_cast<ibv_mr*>(registration_));
   }
-  std::free(data_);
+  if (owned_) {
+    std::free(data_);
+  }
 }
 
 std::uint32_t Region::local_key() const noexcept {
@@ -429,43 +542,111 @@ std::unique_ptr<Region> Region::Register(Device& device, std::size_t bytes,
   }
   std::memset(data, 0, rounded);
   const auto& impl = device.impl();
-  const int access = static_cast<int>(kAccessLocalWrite |
-                                      (remote_write ? kAccessRemoteWrite : 0U));
-  ibv_mr* registration = impl.verbs->reg_mr(impl.pd, data, rounded, access);
+  ibv_mr* registration =
+      impl.verbs->reg_mr(impl.pd, data, rounded, Access(remote_write));
   if (registration == nullptr) {
     SetError(error, Errno("RDMA memory registration", errno) +
                         " (check the locked-memory limit)");
     std::free(data);
     return nullptr;
   }
-  return std::unique_ptr<Region>(new Region(data, bytes, registration));
+  return std::unique_ptr<Region>(new Region(data, bytes, registration, true));
 }
 
-struct QueuePair::Impl {
+std::unique_ptr<Region> Region::RegisterHost(Device& device, void* data,
+                                             std::size_t bytes,
+                                             bool remote_write,
+                                             std::string* error) {
+  if (data == nullptr || bytes == 0) {
+    SetError(error, "RDMA host registration needs memory");
+    return nullptr;
+  }
+  const auto& impl = device.impl();
+  ibv_mr* registration =
+      impl.verbs->reg_mr(impl.pd, data, bytes, Access(remote_write));
+  if (registration == nullptr) {
+    SetError(error, Errno("RDMA memory registration", errno) +
+                        " (check the locked-memory limit)");
+    return nullptr;
+  }
+  return std::unique_ptr<Region>(
+      new Region(static_cast<std::byte*>(data), bytes, registration, false));
+}
+
+std::unique_ptr<Region> Region::RegisterDmabuf(
+    Device& device, int fd, std::uint64_t offset, std::size_t bytes,
+    std::uint64_t address, bool remote_write, std::string* error) {
+  const auto& impl = device.impl();
+  if (impl.verbs->reg_dmabuf_mr == nullptr) {
+    SetError(error,
+             "RDMA DMA-BUF registration needs libibverbs from rdma-core 34 "
+             "or newer");
+    return nullptr;
+  }
+  if (fd < 0 || bytes == 0) {
+    SetError(error, "RDMA DMA-BUF registration needs a descriptor and bytes");
+    return nullptr;
+  }
+  ibv_mr* registration = impl.verbs->reg_dmabuf_mr(
+      impl.pd, offset, bytes, address, fd, Access(remote_write));
+  if (registration == nullptr) {
+    SetError(error, Errno(("RDMA DMA-BUF registration on " + impl.name).c_str(),
+                          errno));
+    return nullptr;
+  }
+  return std::unique_ptr<Region>(new Region(
+      reinterpret_cast<std::byte*>(static_cast<std::uintptr_t>(address)), bytes,
+      registration, false));
+}
+
+struct CompletionQueue::Impl {
   const Verbs* verbs{nullptr};
   Device::Impl* device{nullptr};
   ibv_comp_channel* channel{nullptr};
-  ibv_cq* send_cq{nullptr};
-  ibv_cq* receive_cq{nullptr};
-  ibv_qp* qp{nullptr};
+  ibv_cq* cq{nullptr};
   int wake{-1};
-  std::uint32_t sequence{0};
   std::uint32_t unacknowledged_events{0};
   bool armed{false};
   std::atomic<bool> interrupted{false};
+  // The queue pairs posting to this queue, under the device's events_mutex.
+  std::vector<std::uint32_t> queue_pairs;
+  // A failed completion found behind good ones in one poll, reported by the
+  // next poll so the good ones are not lost.
+  std::optional<std::string> deferred_failure;
+
+  // The device's failure count when this queue was last found healthy.
+  std::uint64_t checked_failures{~std::uint64_t{0}};
+
+  /// Reads the device's pending events; false with `error` when the device,
+  /// this queue or one of its queue pairs failed.
+  bool Check(std::string* error) {
+    std::lock_guard lock(device->events_mutex);
+    device->DrainLocked();
+    const std::uint64_t seen = device->failures.load(std::memory_order_acquire);
+    if (!device->HealthyForLocked(cq, queue_pairs, error)) {
+      return false;
+    }
+    checked_failures = seen;
+    return true;
+  }
+
+  /// Check, skipped while no failure was recorded since the last one: a
+  /// pending event leaves the descriptor readable for the wait to see.
+  bool CheckIfFailed(std::string* error) {
+    return device->failures.load(std::memory_order_acquire) ==
+               checked_failures ||
+           Check(error);
+  }
 
   ~Impl() {
-    if (qp != nullptr) {
-      verbs->destroy_qp(qp);
-    }
-    if (receive_cq != nullptr) {
+    if (cq != nullptr) {
       if (unacknowledged_events != 0) {
-        verbs->ack_cq_events(receive_cq, unacknowledged_events);
+        verbs->ack_cq_events(cq, unacknowledged_events);
       }
-      verbs->destroy_cq(receive_cq);
-    }
-    if (send_cq != nullptr) {
-      verbs->destroy_cq(send_cq);
+      verbs->destroy_cq(cq);
+      // A later queue may reuse the address.
+      std::lock_guard lock(device->events_mutex);
+      device->failed_cqs.erase(cq);
     }
     if (channel != nullptr) {
       verbs->destroy_comp_channel(channel);
@@ -475,10 +656,15 @@ struct QueuePair::Impl {
     }
   }
 
-  int Poll(ibv_cq* cq, Completion* out, int max, std::string* error) {
+  int Poll(Completion* out, int max, std::string* error) {
+    if (deferred_failure.has_value()) {
+      SetError(error, *deferred_failure);
+      return -1;
+    }
     ibv_wc completions[16];
-    max = std::min(max, 16);
-    const int found = cq->context->ops.poll_cq(cq, max, completions);
+    max = std::clamp(max, 0, 16);
+    const int found =
+        max == 0 ? 0 : cq->context->ops.poll_cq(cq, max, completions);
     if (found < 0) {
       SetError(error, "RDMA completion queue poll failed");
       return -1;
@@ -486,29 +672,132 @@ struct QueuePair::Impl {
     for (int at = 0; at < found; ++at) {
       const auto& completion = completions[at];
       if (completion.status != 0) {
-        SetError(error, "RDMA work request failed with status " +
-                            std::to_string(completion.status) +
-                            " (vendor error " +
-                            std::to_string(completion.vendor_err) +
-                            "): the link or the peer is gone");
+        const char* status = verbs->wc_status_str != nullptr
+                                 ? verbs->wc_status_str(completion.status)
+                                 : nullptr;
+        std::string message =
+            "RDMA work request " + std::to_string(completion.wr_id) +
+            " on queue pair " + std::to_string(completion.qp_num) +
+            " failed: " + (status != nullptr ? status : "error") + " (status " +
+            std::to_string(completion.status) + ", vendor error " +
+            std::to_string(completion.vendor_err) + ")";
+        std::string reason;
+        if (!device->Check(completion.qp_num, &reason)) {
+          message += ": " + reason;
+        }
+        deferred_failure = std::move(message);
+        if (at != 0) {
+          return at;  // the failure follows on the next poll
+        }
+        SetError(error, *deferred_failure);
         return -1;
       }
-      out[at] =
-          Completion{.id = completion.wr_id,
-                     .bytes = completion.byte_len,
-                     .receive = (completion.opcode & kReceiveOpcodeFlag) != 0};
+      Completion& result = out[at];
+      result = Completion{};
+      result.id = completion.wr_id;
+      result.bytes = completion.byte_len;
+      result.receive = (completion.opcode & kCompletionReceive) != 0;
+      result.queue_pair = completion.qp_num;
+      switch (completion.opcode) {
+        case kCompletionSend:
+          result.kind = CompletionKind::kSend;
+          break;
+        case kCompletionWrite:
+          result.kind = CompletionKind::kWrite;
+          break;
+        case kCompletionReceive:
+          result.kind = CompletionKind::kReceive;
+          break;
+        case kCompletionReceiveWriteWithImmediate:
+          result.kind = CompletionKind::kReceiveWrite;
+          break;
+        default:
+          result.kind = CompletionKind::kOther;
+          break;
+      }
+      if ((completion.wc_flags & kCompletionWithImmediate) != 0) {
+        result.immediate = ntohl(completion.imm_data);
+      }
     }
     return found;
   }
+
+  Wait Await(int timeout_ms, net::Socket watch, std::string* error) {
+    if (interrupted.load(std::memory_order_acquire)) {
+      return Wait::kInterrupted;
+    }
+    // An event another waiter read before this wait leaves no readable
+    // descriptor behind, but counts a failure.
+    if (!CheckIfFailed(error)) {
+      return Wait::kError;
+    }
+    // Arm first, then the caller's next poll sees anything that completed
+    // before the notification was armed.
+    if (!armed) {
+      if (const int result = cq->context->ops.req_notify_cq(cq, 0);
+          result != 0) {
+        SetError(error, Errno("RDMA completion notification", result));
+        return Wait::kError;
+      }
+      armed = true;
+      return Wait::kCompletion;  // poll once more before sleeping
+    }
+    pollfd descriptors[4] = {
+        {.fd = channel->fd, .events = POLLIN, .revents = 0},
+        {.fd = wake, .events = POLLIN, .revents = 0},
+        {.fd = device->event_fd(), .events = POLLIN, .revents = 0},
+        {.fd = watch, .events = POLLRDHUP, .revents = 0},
+    };
+    const nfds_t count = watch == net::kInvalidSocket ? 3 : 4;
+    int ready = 0;
+    do {
+      ready = ::poll(descriptors, count, timeout_ms);
+    } while (ready < 0 && errno == EINTR);
+    if (ready < 0) {
+      SetError(error, Errno("RDMA wait", errno));
+      return Wait::kError;
+    }
+    if (interrupted.load(std::memory_order_acquire) ||
+        descriptors[1].revents != 0) {
+      return Wait::kInterrupted;
+    }
+    if (descriptors[2].revents != 0 && !Check(error)) {
+      return Wait::kError;
+    }
+    if (descriptors[0].revents != 0) {
+      ibv_cq* event_cq = nullptr;
+      void* context = nullptr;
+      if (verbs->get_cq_event(channel, &event_cq, &context) == 0) {
+        // Acknowledging takes a lock in libibverbs; batch it.
+        if (++unacknowledged_events >= 64) {
+          verbs->ack_cq_events(cq, unacknowledged_events);
+          unacknowledged_events = 0;
+        }
+        armed = false;
+      }
+      return Wait::kCompletion;
+    }
+    if (count == 4 && descriptors[3].revents != 0) {
+      return Wait::kPeerClosed;
+    }
+    // A harmless device event wakes the caller to poll once more.
+    return ready == 0 ? Wait::kTimeout : Wait::kCompletion;
+  }
+
+  void Interrupt() noexcept {
+    interrupted.store(true, std::memory_order_release);
+    const std::uint64_t one = 1;
+    (void)!::write(wake, &one, sizeof(one));
+  }
 };
 
-QueuePair::QueuePair(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
-QueuePair::~QueuePair() = default;
+CompletionQueue::CompletionQueue(std::unique_ptr<Impl> impl)
+    : impl_(std::move(impl)) {}
+CompletionQueue::~CompletionQueue() = default;
 
-std::unique_ptr<QueuePair> QueuePair::Create(Device& device,
-                                             std::uint32_t send_depth,
-                                             std::uint32_t receive_depth,
-                                             std::string* error) {
+std::unique_ptr<CompletionQueue> CompletionQueue::Create(Device& device,
+                                                         std::uint32_t depth,
+                                                         std::string* error) {
   auto impl = std::make_unique<Impl>();
   impl->device = &device.impl();
   impl->verbs = impl->device->verbs;
@@ -521,52 +810,159 @@ std::unique_ptr<QueuePair> QueuePair::Create(Device& device,
     return nullptr;
   }
   // get_cq_event must not block once poll said the channel is readable.
-  const int flags = ::fcntl(impl->channel->fd, F_GETFL);
-  if (flags < 0 ||
-      ::fcntl(impl->channel->fd, F_SETFL, flags | O_NONBLOCK) != 0) {
+  if (!SetNonBlocking(impl->channel->fd)) {
     SetError(error, Errno("RDMA completion channel", errno));
     return nullptr;
   }
-  impl->send_cq = verbs.create_cq(context, static_cast<int>(send_depth),
-                                  nullptr, nullptr, 0);
-  impl->receive_cq = verbs.create_cq(context, static_cast<int>(receive_depth),
-                                     nullptr, impl->channel, 0);
-  if (impl->send_cq == nullptr || impl->receive_cq == nullptr) {
+  impl->cq = verbs.create_cq(context, static_cast<int>(std::max(depth, 1U)),
+                             nullptr, impl->channel, 0);
+  if (impl->cq == nullptr) {
     SetError(error, Errno("RDMA completion queue", errno));
     return nullptr;
   }
+  return std::unique_ptr<CompletionQueue>(new CompletionQueue(std::move(impl)));
+}
+
+int CompletionQueue::Poll(Completion* out, int max, std::string* error) {
+  return impl_->Poll(out, max, error);
+}
+
+Wait CompletionQueue::Await(int timeout_ms, net::Socket watch,
+                            std::string* error) {
+  return impl_->Await(timeout_ms, watch, error);
+}
+
+void CompletionQueue::Interrupt() noexcept {
+  impl_->Interrupt();
+}
+
+struct QueuePair::Impl {
+  const Verbs* verbs{nullptr};
+  Device::Impl* device{nullptr};
+  // Completion queues of its own, when it has them; they outlive `qp`, which
+  // the destructor body destroys first.
+  std::unique_ptr<CompletionQueue> own_send;
+  std::unique_ptr<CompletionQueue> own_receive;
+  CompletionQueue::Impl* send{nullptr};
+  CompletionQueue::Impl* receive{nullptr};
+  ibv_qp* qp{nullptr};
+  std::uint32_t sequence{0};
+
+  ~Impl() {
+    if (qp == nullptr) {
+      return;
+    }
+    const std::uint32_t number = qp->qp_num;
+    verbs->destroy_qp(qp);
+    std::lock_guard lock(device->events_mutex);
+    device->failed_queue_pairs.erase(number);
+    // One entry each: a queue pair created meanwhile may reuse the number.
+    for (CompletionQueue::Impl* queue : {send, receive}) {
+      if (const auto found = std::ranges::find(queue->queue_pairs, number);
+          found != queue->queue_pairs.end()) {
+        queue->queue_pairs.erase(found);
+      }
+      if (send == receive) {
+        break;
+      }
+    }
+  }
+};
+
+QueuePair::QueuePair(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+QueuePair::~QueuePair() = default;
+
+namespace {
+
+/// Creates the queue pair of `impl` on its completion queues and moves it to
+/// init.
+bool CreateQueuePair(QueuePair::Impl& impl, std::uint32_t send_depth,
+                     std::uint32_t receive_depth, std::string* error) {
+  const Verbs& verbs = *impl.verbs;
   ibv_qp_init_attr attributes{};
-  attributes.send_cq = impl->send_cq;
-  attributes.recv_cq = impl->receive_cq;
+  attributes.send_cq = impl.send->cq;
+  attributes.recv_cq = impl.receive->cq;
   attributes.cap.max_send_wr = send_depth;
   attributes.cap.max_recv_wr = receive_depth;
   attributes.cap.max_send_sge = 1;
   attributes.cap.max_recv_sge = 1;
   attributes.qp_type = kQpTypeRc;
-  impl->qp = verbs.create_qp(impl->device->pd, &attributes);
-  if (impl->qp == nullptr) {
+  impl.qp = verbs.create_qp(impl.device->pd, &attributes);
+  if (impl.qp == nullptr) {
     SetError(error, Errno("RDMA queue pair", errno));
-    return nullptr;
+    return false;
+  }
+  {
+    std::lock_guard lock(impl.device->events_mutex);
+    // A new queue pair with a reused number starts healthy.
+    impl.device->failed_queue_pairs.erase(impl.qp->qp_num);
+    impl.send->queue_pairs.push_back(impl.qp->qp_num);
+    if (impl.receive != impl.send) {
+      impl.receive->queue_pairs.push_back(impl.qp->qp_num);
+    }
   }
   ibv_qp_attr init{};
   init.qp_state = kStateInit;
   init.pkey_index = 0;
-  init.port_num = impl->device->port;
+  init.port_num = impl.device->port;
   init.qp_access_flags = kAccessLocalWrite | kAccessRemoteWrite;
   if (const int result = verbs.modify_qp(
-          impl->qp, &init,
+          impl.qp, &init,
           kAttrState | kAttrPkeyIndex | kAttrPort | kAttrAccessFlags);
       result != 0) {
     SetError(error, Errno("RDMA queue pair init", result));
-    return nullptr;
+    return false;
   }
   std::array<std::uint8_t, 4> random{};
   if (!FillRandomBytes(random)) {
     SetError(error, "RDMA packet sequence: no random bytes");
+    return false;
+  }
+  std::memcpy(&impl.sequence, random.data(), sizeof(impl.sequence));
+  impl.sequence &= 0xffffffU;
+  return true;
+}
+
+}  // namespace
+
+std::unique_ptr<QueuePair> QueuePair::Create(Device& device,
+                                             std::uint32_t send_depth,
+                                             std::uint32_t receive_depth,
+                                             std::string* error) {
+  auto impl = std::make_unique<Impl>();
+  impl->device = &device.impl();
+  impl->verbs = impl->device->verbs;
+  impl->own_send = CompletionQueue::Create(device, send_depth, error);
+  impl->own_receive =
+      impl->own_send ? CompletionQueue::Create(device, receive_depth, error)
+                     : nullptr;
+  if (!impl->own_receive) {
     return nullptr;
   }
-  std::memcpy(&impl->sequence, random.data(), sizeof(impl->sequence));
-  impl->sequence &= 0xffffffU;
+  impl->send = &impl->own_send->impl();
+  impl->receive = &impl->own_receive->impl();
+  if (!CreateQueuePair(*impl, send_depth, receive_depth, error)) {
+    return nullptr;
+  }
+  return std::unique_ptr<QueuePair>(new QueuePair(std::move(impl)));
+}
+
+std::unique_ptr<QueuePair> QueuePair::Create(
+    Device& device, CompletionQueue& send, CompletionQueue& receive,
+    std::uint32_t send_depth, std::uint32_t receive_depth, std::string* error) {
+  if (send.impl().device != &device.impl() ||
+      receive.impl().device != &device.impl()) {
+    SetError(error, "RDMA queue pair needs completion queues of its device");
+    return nullptr;
+  }
+  auto impl = std::make_unique<Impl>();
+  impl->device = &device.impl();
+  impl->verbs = impl->device->verbs;
+  impl->send = &send.impl();
+  impl->receive = &receive.impl();
+  if (!CreateQueuePair(*impl, send_depth, receive_depth, error)) {
+    return nullptr;
+  }
   return std::unique_ptr<QueuePair>(new QueuePair(std::move(impl)));
 }
 
@@ -591,7 +987,9 @@ bool QueuePair::Connect(const Peer& peer, std::string* error) {
   std::memcpy(ready.ah_attr.grh.dgid, peer.gid.data(), peer.gid.size());
   ready.ah_attr.grh.sgid_index =
       static_cast<std::uint8_t>(impl_->device->gid_index);
-  ready.ah_attr.grh.hop_limit = 1;
+  // RoCE v2 is routed over UDP/IP; InfiniBand stays within the subnet.
+  ready.ah_attr.grh.hop_limit =
+      impl_->device->link_layer == LinkLayer::kEthernet ? 64 : 1;
   ready.ah_attr.port_num = impl_->device->port;
   if (const int result = verbs.modify_qp(
           impl_->qp, &ready,
@@ -637,21 +1035,37 @@ bool QueuePair::PostReceive(std::uint64_t id, const Region& region,
   return true;
 }
 
+bool QueuePair::PostReceive(std::uint64_t id, std::string* error) {
+  ibv_recv_wr request{
+      .wr_id = id, .next = nullptr, .sg_list = nullptr, .num_sge = 0};
+  ibv_recv_wr* bad = nullptr;
+  if (const int result =
+          impl_->qp->context->ops.post_recv(impl_->qp, &request, &bad);
+      result != 0) {
+    SetError(error, Errno("RDMA post receive", result));
+    return false;
+  }
+  return true;
+}
+
 namespace {
 
 bool PostSendRequest(ibv_qp* qp, int opcode, std::uint64_t id,
                      const Region& region, std::size_t offset,
                      std::uint32_t bytes, std::uint64_t remote_address,
-                     std::uint32_t remote_key, std::string* error) {
+                     std::uint32_t remote_key,
+                     std::optional<std::uint32_t> immediate,
+                     std::string* error) {
   ibv_sge piece{.addr = region.address() + offset,
                 .length = bytes,
                 .lkey = region.local_key()};
   ibv_send_wr request{};
   request.wr_id = id;
-  request.sg_list = &piece;
-  request.num_sge = 1;
+  request.sg_list = bytes != 0 ? &piece : nullptr;
+  request.num_sge = bytes != 0 ? 1 : 0;
   request.opcode = opcode;
   request.send_flags = kSendSignaled;
+  request.imm_data = immediate.has_value() ? htonl(*immediate) : 0;
   request.wr.remote_addr = remote_address;
   request.wr.rkey = remote_key;
   ibv_send_wr* bad = nullptr;
@@ -667,86 +1081,43 @@ bool PostSendRequest(ibv_qp* qp, int opcode, std::uint64_t id,
 
 bool QueuePair::PostSend(std::uint64_t id, const Region& region,
                          std::size_t offset, std::uint32_t bytes,
-                         std::string* error) {
-  return PostSendRequest(impl_->qp, kOpcodeSend, id, region, offset, bytes, 0,
-                         0, error);
+                         std::string* error,
+                         std::optional<std::uint32_t> immediate) {
+  return PostSendRequest(
+      impl_->qp, immediate.has_value() ? kOpcodeSendWithImmediate : kOpcodeSend,
+      id, region, offset, bytes, 0, 0, immediate, error);
 }
 
 bool QueuePair::PostWrite(std::uint64_t id, const Region& region,
                           std::size_t offset, std::uint32_t bytes,
                           std::uint64_t remote_address,
-                          std::uint32_t remote_key, std::string* error) {
-  return PostSendRequest(impl_->qp, kOpcodeWrite, id, region, offset, bytes,
-                         remote_address, remote_key, error);
+                          std::uint32_t remote_key, std::string* error,
+                          std::optional<std::uint32_t> immediate) {
+  return PostSendRequest(
+      impl_->qp,
+      immediate.has_value() ? kOpcodeWriteWithImmediate : kOpcodeWrite, id,
+      region, offset, bytes, remote_address, remote_key, immediate, error);
 }
 
 int QueuePair::PollSend(Completion* out, int max, std::string* error) {
-  return impl_->Poll(impl_->send_cq, out, max, error);
+  return impl_->send->Poll(out, max, error);
 }
 
 int QueuePair::PollReceive(Completion* out, int max, std::string* error) {
-  return impl_->Poll(impl_->receive_cq, out, max, error);
+  return impl_->receive->Poll(out, max, error);
 }
 
 Wait QueuePair::WaitReceive(int timeout_ms, net::Socket watch,
                             std::string* error) {
-  auto& impl = *impl_;
-  if (impl.interrupted.load(std::memory_order_acquire)) {
-    return Wait::kInterrupted;
-  }
-  // Arm first, then the caller's next poll sees anything that completed
-  // before the notification was armed.
-  if (!impl.armed) {
-    if (const int result =
-            impl.receive_cq->context->ops.req_notify_cq(impl.receive_cq, 0);
-        result != 0) {
-      SetError(error, Errno("RDMA completion notification", result));
-      return Wait::kError;
-    }
-    impl.armed = true;
-    return Wait::kCompletion;  // poll once more before sleeping
-  }
-  pollfd descriptors[3] = {
-      {.fd = impl.channel->fd, .events = POLLIN, .revents = 0},
-      {.fd = impl.wake, .events = POLLIN, .revents = 0},
-      {.fd = watch, .events = POLLRDHUP, .revents = 0},
-  };
-  const nfds_t count = watch == net::kInvalidSocket ? 2 : 3;
-  int ready = 0;
-  do {
-    ready = ::poll(descriptors, count, timeout_ms);
-  } while (ready < 0 && errno == EINTR);
-  if (ready < 0) {
-    SetError(error, Errno("RDMA wait", errno));
-    return Wait::kError;
-  }
-  if (impl.interrupted.load(std::memory_order_acquire) ||
-      descriptors[1].revents != 0) {
-    return Wait::kInterrupted;
-  }
-  if (descriptors[0].revents != 0) {
-    ibv_cq* cq = nullptr;
-    void* context = nullptr;
-    if (impl.verbs->get_cq_event(impl.channel, &cq, &context) == 0) {
-      // Acknowledging takes a lock in libibverbs; batch it.
-      if (++impl.unacknowledged_events >= 64) {
-        impl.verbs->ack_cq_events(impl.receive_cq, impl.unacknowledged_events);
-        impl.unacknowledged_events = 0;
-      }
-      impl.armed = false;
-    }
-    return Wait::kCompletion;
-  }
-  if (count == 3 && descriptors[2].revents != 0) {
-    return Wait::kPeerClosed;
-  }
-  return ready == 0 ? Wait::kTimeout : Wait::kCompletion;
+  return impl_->receive->Await(timeout_ms, watch, error);
 }
 
 void QueuePair::Interrupt() noexcept {
-  impl_->interrupted.store(true, std::memory_order_release);
-  const std::uint64_t one = 1;
-  (void)!::write(impl_->wake, &one, sizeof(one));
+  impl_->receive->Interrupt();
+}
+
+bool QueuePair::CheckEvents(std::string* error) {
+  return impl_->device->Check(impl_->qp->qp_num, error);
 }
 
 }  // namespace gufo::platform::rdma

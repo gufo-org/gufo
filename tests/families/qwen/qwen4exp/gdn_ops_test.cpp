@@ -1,3 +1,4 @@
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -414,6 +415,11 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
       HipBuffer<float> current_state(kStateCount), current_conv(kConvState);
       HipBuffer<float> current_out(kOut);
       HipBuffer<q::GdnBatchItem> batch_items(3);
+      // The batch epilogue's Q8_1 rows, one row of padding in front so the
+      // item's offset from the batch's first row is exercised.
+      const std::size_t q8_bytes = qwen4exp_mmq_q8_1_bytes(kTokens + 1, kZ);
+      const std::size_t q8_row = qwen4exp_mmq_q8_1_bytes(1, kZ);
+      HipBuffer<std::uint8_t> out_q8(q8_bytes), ref_q8(q8_bytes);
       auto forward = [&](std::uint32_t n, float* ss, float* cs,
                          bool batch = false) {
         q::RollbackRows states, convs;
@@ -445,10 +451,14 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
           CheckHip(hipMemcpy(batch_items.get(), items.data(),
                              batch_items.bytes(), hipMemcpyHostToDevice),
                    "batch descriptors");
+          CheckHip(hipMemset(out_q8.get(), 0x5A, q8_bytes), "clear Q8 rows");
+          // The batch's first row one row before the item's own: only the
+          // pointer difference reaches the kernel.
           if (!q::GatedDeltaNetBatch(batch_items.get(), items.size(), kTokens,
                                      2U, kChannels, kZ, d_conv_w.get(),
                                      d_a.get(), d_dt.get(), d_norm_w.get(),
-                                     kKHeads, kVHeads, kEps, nullptr))
+                                     kKHeads, kVHeads, kEps, nullptr,
+                                     current_out.get() - kZ, out_q8.get()))
             throw std::runtime_error("GDN batch launch failed");
           return;
         }
@@ -482,6 +492,25 @@ int RunCase(std::uint32_t kTokens, bool extreme_gates = false) {
           !exact(Download(&conv_snaps, saved * kConvState + kGuard),
                  saved_convs))
         throw std::runtime_error("GDN batch changed output or rollback state");
+      {
+        // The epilogue's Q8_1 rows (one row in) equal quantize_q8_1 of the
+        // F32 rows it wrote; the padding row in front stays untouched.
+        CheckHip(hipMemset(ref_q8.get(), 0x5A, q8_bytes), "clear reference");
+        if (qwen4exp_mmq_quantize_q8_1(current_out.get(), ref_q8.get() + q8_row,
+                                       static_cast<int>(kTokens),
+                                       static_cast<int>(kZ), nullptr) != 0)
+          throw std::runtime_error("reference quantization failed");
+        CheckHip(hipDeviceSynchronize(), "reference quantization");
+        std::vector<std::uint8_t> got(q8_bytes), want(q8_bytes);
+        CheckHip(hipMemcpy(got.data(), out_q8.get(), q8_bytes,
+                           hipMemcpyDeviceToHost),
+                 "download Q8 rows");
+        CheckHip(hipMemcpy(want.data(), ref_q8.get(), q8_bytes,
+                           hipMemcpyDeviceToHost),
+                 "download reference");
+        if (got != want)
+          throw std::runtime_error("GDN batch Q8_1 rows differ from quantize");
+      }
       for (std::size_t i = 0; i < kGuard; ++i) {
         if (saved_states[i] != kSentinel ||
             saved_convs[saved * kConvState + i] != kSentinel) {
