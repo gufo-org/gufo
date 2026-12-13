@@ -168,7 +168,9 @@ constexpr unsigned kC12Rows = 4;
 
 /// Two weights of a block: mantissa bytes p and p + 1 of `mword` (sign and
 /// seven mantissa bits each) and nibble byte q of `nword` (their exponent
-/// codes); `hh` holds the block's exponent base in both BF16 lanes.
+/// codes); `hh` holds the block's exponent base in both BF16 lanes. kBf16
+/// keeps the two BF16 values, else both are rounded to F16.
+template<bool kBf16>
 __device__ __forceinline__ std::uint32_t C12Pair(std::uint32_t mword,
                                                  std::uint32_t nword,
                                                  std::uint32_t hh, unsigned p,
@@ -182,6 +184,9 @@ __device__ __forceinline__ std::uint32_t C12Pair(std::uint32_t mword,
       0x00f0000fu;
   const std::uint32_t bf =
       sm + (((nb & 0xffffu) << 7) | ((nb >> 16) << 19)) + hh;
+  if constexpr (kBf16) {
+    return bf;
+  }
   const std::uint32_t lo = __builtin_bit_cast(
       std::uint16_t, __float2half_rn(__builtin_bit_cast(float, bf << 16)));
   const std::uint32_t hi = __builtin_bit_cast(
@@ -190,18 +195,31 @@ __device__ __forceinline__ std::uint32_t C12Pair(std::uint32_t mword,
   return lo | (hi << 16);
 }
 
+template<bool kBf16 = false>
 __device__ __forceinline__ uint4 C12Decode8(std::uint32_t m0, std::uint32_t m1,
                                             std::uint32_t n, std::uint32_t h) {
   const std::uint32_t hh = (h << 7) | (h << 23);
-  return make_uint4(C12Pair(m0, n, hh, 0, 0), C12Pair(m0, n, hh, 2, 1),
-                    C12Pair(m1, n, hh, 0, 2), C12Pair(m1, n, hh, 2, 3));
+  return make_uint4(
+      C12Pair<kBf16>(m0, n, hh, 0, 0), C12Pair<kBf16>(m0, n, hh, 2, 1),
+      C12Pair<kBf16>(m1, n, hh, 0, 2), C12Pair<kBf16>(m1, n, hh, 2, 3));
+}
+
+/// Two decoded weights (one word of C12Decode8) as floats, exactly.
+template<bool kBf16>
+__device__ __forceinline__ float2 C12Widen(std::uint32_t w) {
+  if constexpr (kBf16) {
+    return make_float2(__builtin_bit_cast(float, w << 16),
+                       __builtin_bit_cast(float, w & 0xffff0000u));
+  }
+  return __half22float2(__builtin_bit_cast(__half2, w));
 }
 
 /// Rows [0, m_a) of `a` then [0, m_b) of `b` (b may be empty), kC12Rows
 /// rows per 256-thread block. Wave t keeps token t's activation chunk in
 /// registers across the block's rows; all threads decode one row's chunk at a
-/// time (eight weights each), loading the next row's bytes meanwhile.
-template<unsigned tokens>
+/// time (eight weights each), loading the next row's bytes meanwhile. kBf16:
+/// BF16 copies, in SmallGemmRow<kWhole>'s BF16 products.
+template<unsigned tokens, bool kBf16>
 __launch_bounds__(kC12Threads) __global__
     void SmallGemmC12Kernel(const std::uint8_t* __restrict__ a,
                             const uint4* __restrict__ side_a,
@@ -269,7 +287,7 @@ __launch_bounds__(kC12Threads) __global__
         if (h == 0) [[unlikely]] {
           d = (row0 + r < m_a ? side_a : side_b)[idx * 4 + (tid & 3)];
         } else {
-          d = C12Decode8(mv.x, mv.y, nv, h);
+          d = C12Decode8<kBf16>(mv.x, mv.y, nv, h);
         }
         if (r + 1 < rows) {
           load(r + 1);
@@ -282,8 +300,8 @@ __launch_bounds__(kC12Threads) __global__
 #pragma unroll
           for (unsigned s = 0; s < kSteps; ++s) {
             const uint2 wr = my_w[s * 32 + lane];
-            const float2 lo = __half22float2(__builtin_bit_cast(__half2, wr.x));
-            const float2 hi = __half22float2(__builtin_bit_cast(__half2, wr.y));
+            const float2 lo = C12Widen<kBf16>(wr.x);
+            const float2 hi = C12Widen<kBf16>(wr.y);
             acc_r = __builtin_fmaf(lo.x, xr[s].x, acc_r);
             acc_r = __builtin_fmaf(lo.y, xr[s].y, acc_r);
             acc_r = __builtin_fmaf(hi.x, xr[s].z, acc_r);
@@ -319,12 +337,20 @@ void LaunchSmallGemmC12(const C12Weights& a, const C12Weights& b,
                         const float* x, float* out_a, float* out_b,
                         std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k,
                         hipStream_t stream) {
-  hipLaunchKernelGGL(
-      (SmallGemmC12Kernel<tokens>), dim3((m_a + m_b + kC12Rows - 1) / kC12Rows),
-      dim3(kC12Threads), 0, stream, static_cast<const std::uint8_t*>(a.rows),
-      static_cast<const uint4*>(a.side),
-      static_cast<const std::uint8_t*>(b.rows),
-      static_cast<const uint4*>(b.side), x, out_a, out_b, m_a, m_b, k);
+  const dim3 grid((m_a + m_b + kC12Rows - 1) / kC12Rows);
+  const auto* rows_a = static_cast<const std::uint8_t*>(a.rows);
+  const auto* rows_b = static_cast<const std::uint8_t*>(b.rows);
+  const auto* side_a = static_cast<const uint4*>(a.side);
+  const auto* side_b = static_cast<const uint4*>(b.side);
+  if (a.bf16) {
+    hipLaunchKernelGGL((SmallGemmC12Kernel<tokens, true>), grid,
+                       dim3(kC12Threads), 0, stream, rows_a, side_a, rows_b,
+                       side_b, x, out_a, out_b, m_a, m_b, k);
+  } else {
+    hipLaunchKernelGGL((SmallGemmC12Kernel<tokens, false>), grid,
+                       dim3(kC12Threads), 0, stream, rows_a, side_a, rows_b,
+                       side_b, x, out_a, out_b, m_a, m_b, k);
+  }
 }
 
 /// A 512-wide copy (kC12NarrowK): 64 threads decode each of a block's four
@@ -415,10 +441,11 @@ bool LaunchSmallGemmC12Narrow(const C12Weights& w, const float* x,
                               const float* up, float* out,
                               std::uint32_t n_tokens, std::uint32_t m,
                               hipStream_t stream) {
-  if (w.rows == nullptr || (reinterpret_cast<std::uintptr_t>(x) |
-                            reinterpret_cast<std::uintptr_t>(up)) %
-                                   16 !=
-                               0)
+  if (w.rows == nullptr || w.bf16 ||
+      (reinterpret_cast<std::uintptr_t>(x) |
+       reinterpret_cast<std::uintptr_t>(up)) %
+              16 !=
+          0)
     return false;
   const dim3 grid((m + 3) / 4);
   const auto* rows = static_cast<const std::uint8_t*>(w.rows);
@@ -449,7 +476,8 @@ bool SmallGemmC12Launch(const C12Weights& a, const C12Weights& b,
                         std::uint32_t n_tokens, std::uint32_t m_a,
                         std::uint32_t m_b, std::uint32_t k,
                         hipStream_t stream) {
-  if (a.rows == nullptr || (m_b != 0 && b.rows == nullptr) ||
+  if (a.rows == nullptr ||
+      (m_b != 0 && (b.rows == nullptr || b.bf16 != a.bf16)) ||
       k % kCoopChunkK != 0 || reinterpret_cast<std::uintptr_t>(x) % 16 != 0)
     return false;
   switch (n_tokens) {

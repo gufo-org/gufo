@@ -59,19 +59,19 @@ struct Uploaded {
 
 /// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks, or one 512-wide
 /// chunk) in C12Weights' layout at `out`. A block whose exponents span more
-/// than 16 values is kept as its F16 values (`half`, HalfProjection's
-/// narrowing) in `side`; returns false when more than `side_capacity` blocks
-/// need that.
-bool EncodeC12(const std::uint16_t* bf, const _Float16* half, std::size_t rows,
-               std::size_t cols, std::uint8_t* out, std::vector<_Float16>* side,
-               std::size_t side_capacity) {
+/// than 16 values is kept as its decoded values in `side`: `values`, the
+/// F16 narrowing of HalfProjection or the BF16 rows themselves. Returns false
+/// when more than `side_capacity` blocks need that.
+bool EncodeC12(const std::uint16_t* bf, const std::uint16_t* values,
+               std::size_t rows, std::size_t cols, std::uint8_t* out,
+               std::vector<std::uint16_t>* side, std::size_t side_capacity) {
   const std::size_t row_bytes = cols / 32 * kC12BlockBytes;
   const std::size_t chunk_k = std::min<std::size_t>(cols, kC12ChunkK);
   const std::size_t workers =
       std::clamp<std::size_t>(std::thread::hardware_concurrency(), 1, 32);
   const std::size_t chunk = (rows + workers - 1) / workers;
   struct Local {
-    std::vector<_Float16> side;
+    std::vector<std::uint16_t> side;
     std::vector<std::size_t> positions;  // escape index bytes in `out`
   };
   std::vector<Local> local((rows + chunk - 1) /
@@ -105,8 +105,8 @@ bool EncodeC12(const std::uint16_t* bf, const _Float16* half, std::size_t rows,
           c[chunk_k * 3 / 2 + in / 32] = static_cast<std::uint8_t>(h);
         } else {
           const auto index = static_cast<std::uint32_t>(l.side.size() / 32);
-          l.side.insert(l.side.end(), half + r * cols + b0,
-                        half + r * cols + b0 + 32);
+          l.side.insert(l.side.end(), values + r * cols + b0,
+                        values + r * cols + b0 + 32);
           std::memcpy(c + in, &index, sizeof(index));
           l.positions.push_back(static_cast<std::size_t>(c + in - out));
           c[chunk_k * 3 / 2 + in / 32] = 0;
@@ -314,7 +314,51 @@ struct Uploader {
     if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K) &&
         t.experts == 1)
       return CopyAsQ8_0(t);
-    return Copy(t);
+    DeviceTensor d = Copy(t);
+    // Wide BF16 projections (the PLE key and value rows) also keep a
+    // 12.25-bit copy for decode rows (SmallGemmC12, BF16 products).
+    if (t.type == core::GgmlType::kBF16 && t.experts == 1 &&
+        t.cols % kC12ChunkK == 0 && t.rows >= 1024)
+      AddBf16C12(t, d);
+    return d;
+  }
+
+  /// DeviceTensor::c12 of the BF16 tensor `t` (uploaded as `d`); without
+  /// it (more than 1% of escaped blocks) `d` keeps only its BF16 rows.
+  void AddBf16C12(const TensorRef& t, DeviceTensor& d) {
+    const std::size_t blocks = t.rows * t.cols / 32;
+    const std::size_t c12_bytes = blocks * kC12BlockBytes;
+    const std::size_t side_blocks = blocks / 100 + 16;
+    const std::size_t total = c12_bytes + side_blocks * 32 * 2;
+    void* ptr = nullptr;
+    if (!ok || Allocate(&ptr, total) != hipSuccess) {
+      FailAllocation(t.name, total);
+      return;
+    }
+    if (Measuring() || d.data == nullptr) {
+      return;
+    }
+    allocations.push_back(ptr);
+    bytes += total;
+    const auto* src = static_cast<const std::uint16_t*>(t.data);
+    std::vector<std::uint8_t> rows(c12_bytes);
+    std::vector<std::uint16_t> side;
+    const bool encoded =
+        EncodeC12(src, src, t.rows, t.cols, rows.data(), &side, side_blocks);
+    ReleaseTensorPages(t);
+    if (!encoded) {
+      return;
+    }
+    auto* side_ptr = static_cast<std::uint8_t*>(ptr) + c12_bytes;
+    if (hipMemcpy(ptr, rows.data(), c12_bytes, hipMemcpyHostToDevice) !=
+            hipSuccess ||
+        (!side.empty() && hipMemcpy(side_ptr, side.data(), side.size() * 2,
+                                    hipMemcpyHostToDevice) != hipSuccess)) {
+      Fail("upload failed for " + std::string(t.name));
+      return;
+    }
+    d.c12 = ptr;
+    d.c12_side = side_ptr;
   }
 
   DeviceTensor Copy(const TensorRef& t) {
@@ -584,7 +628,7 @@ struct Uploader {
     }
     std::vector<_Float16> host(rows * cols);
     std::vector<std::uint8_t> c12_host(c12 ? c12_bytes : 0);
-    std::vector<_Float16> c12_side;
+    std::vector<std::uint16_t> c12_side;
     bool c12_ok = c12;
     std::size_t offset = 0;
     for (const TensorRef* t : parts) {
@@ -616,9 +660,10 @@ struct Uploader {
         thread.join();
       }
       if (c12_ok && overflow == 0) {
-        c12_ok = EncodeC12(src, dst, t->rows, cols,
-                           c12_host.data() + offset / 32 * kC12BlockBytes,
-                           &c12_side, c12_side_blocks);
+        c12_ok =
+            EncodeC12(src, reinterpret_cast<const std::uint16_t*>(dst), t->rows,
+                      cols, c12_host.data() + offset / 32 * kC12BlockBytes,
+                      &c12_side, c12_side_blocks);
       }
       ReleaseTensorPages(*t);
       if (overflow != 0) {
@@ -646,7 +691,7 @@ struct Uploader {
                     hipMemcpyHostToDevice) != hipSuccess ||
           (!c12_side.empty() &&
            hipMemcpy(side_ptr, c12_side.data(),
-                     c12_side.size() * sizeof(_Float16),
+                     c12_side.size() * sizeof(std::uint16_t),
                      hipMemcpyHostToDevice) != hipSuccess)) {
         Fail("upload failed for " + std::string((*parts.begin())->name));
         return d;

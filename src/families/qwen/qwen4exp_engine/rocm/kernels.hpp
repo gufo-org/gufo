@@ -435,10 +435,13 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
 /// BF16 exponent h_b + code_j, with h_b the block byte. A block byte of 0
 /// marks a block stored as F16 at `side` (32 F16 per block) instead, its index
 /// in the block's first four sign/mantissa bytes. Decoding rounds each BF16
-/// value to F16 as HalfProjection does, so products match its F16 rows.
+/// value to F16 as HalfProjection does, so products match its F16 rows; a
+/// `bf16` copy (and its side blocks) keeps the BF16 values, matching
+/// SmallGemm's BF16 rows.
 struct C12Weights {
   const void* rows{nullptr};
   const void* side{nullptr};
+  bool bf16{false};
 };
 inline constexpr std::size_t kC12BlockBytes = 49;  // per 32 weights
 inline constexpr std::uint32_t kC12ChunkK = 2048;

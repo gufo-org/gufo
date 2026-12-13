@@ -247,8 +247,9 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
     return true;
   }
   if (!MatrixRows(n_tokens)) {
-    if (w.c12 != nullptr && SmallGemmC12({w.c12, w.c12_side}, x, out, n_tokens,
-                                         w.rows, w.cols, stream_))
+    if (w.c12 != nullptr &&
+        SmallGemmC12({w.c12, w.c12_side, w.type == GgmlType::kBF16}, x, out,
+                     n_tokens, w.rows, w.cols, stream_))
       return true;
     SmallGemm(w.data, SmallType(w.type), x, out, n_tokens, w.rows, w.cols,
               stream_);
@@ -1005,8 +1006,24 @@ bool Executor::Ple(const DeviceLayer& l, Session& session, std::uint32_t n,
     }
   }
   const std::uint32_t hc_dim = c.HcDim();
+  // s_.ple_emb is the coherent host buffer the n-gram reader fills. Decode
+  // rows of unquantized (BF16) key and value projections read every row once
+  // per block of weight rows, each read crossing to host memory (8 rows: 1.4
+  // of 1.5 ms); they read a device copy instead, in s_.ple_gated, which
+  // PleGate overwrites only after both projections.
+  const float* emb_rows = s_.ple_emb;
+  if (!MatrixRows(n) && (l.ple_key.type != GgmlType::kQ8_0 ||
+                         l.ple_value.type != GgmlType::kQ8_0)) {
+    if (!Check(
+            hipMemcpyAsync(s_.ple_gated, s_.ple_emb,
+                           std::size_t{n} * c.PleEmbeddingDim() * sizeof(float),
+                           hipMemcpyDeviceToDevice, stream_),
+            "n-gram rows copy", error_msg))
+      return false;
+    emb_rows = s_.ple_gated;
+  }
   Q8Input emb;
-  if (!Quantize(s_.ple_emb, n, c.PleEmbeddingDim(), &emb, error_msg) ||
+  if (!Quantize(emb_rows, n, c.PleEmbeddingDim(), &emb, error_msg) ||
       !Dense(l.ple_key, emb, s_.ple_key, error_msg) ||
       !Dense(l.ple_value, emb, s_.ple_value, error_msg)) {
     return false;
