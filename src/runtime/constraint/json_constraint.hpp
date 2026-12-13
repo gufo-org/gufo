@@ -64,12 +64,25 @@ public:
   // and string="false") raw and JSON values are both admitted where the
   // schema allows them. A key ends at the first byte of raw_value_open, which
   // typed_value_open must share.
+  //
+  // With value_close_prefix and value_close_suffix (both nonempty, and
+  // value_close empty), each value's closer repeats its key instead, as in
+  // MiniMax-M3.1's `<city>Recife</city>`:
+  //   value_close_prefix KEY value_close_suffix
+  // A declared key's raw TEXT ends at its own closer, and a closer naming
+  // another key is refused. An undeclared key (additional properties) cannot
+  // be matched: its raw TEXT ends at the first value_close_prefix, and its
+  // closer admits any key that ends at the first byte of value_close_suffix.
   struct TaggedArguments {
     std::string parameter_open;
     std::string raw_value_open;
     std::string typed_value_open;
     std::string value_close;
     std::string parameter_separator;
+    std::string value_close_prefix;
+    std::string value_close_suffix;
+    // The closer of `key`'s value: value_close, or the per-key closer.
+    [[nodiscard]] std::string Close(std::string_view key) const;
     auto operator<=>(const TaggedArguments&) const = default;
   };
   // A native call written as

@@ -1,8 +1,16 @@
 #include <stdexcept>
+#include <string>
+#include <string_view>
 
 #include "src/runtime/constraint/json_constraint.hpp"
 
 namespace gufo::sampling {
+
+std::string JsonConstraint::TaggedArguments::Close(std::string_view key) const {
+  return value_close_prefix.empty()
+             ? value_close
+             : value_close_prefix + std::string(key) + value_close_suffix;
+}
 
 const JsonConstraint::ToolSyntax& JsonConstraint::Syntax(ToolFormat format) {
   // Native envelope approach: llama.cpp common/parsers/qwen3-coder.cpp at
