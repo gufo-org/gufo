@@ -1786,6 +1786,8 @@ bool RoutedF16Gemm(const void* w, WeightType type, const __half* x,
   }
 }
 
+constexpr std::size_t kQ8PairRows = 128;
+
 bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
                         const __half* x, const std::int32_t* tiles,
                         std::uint32_t n_tiles, const std::int32_t* pad_bounds,
@@ -1799,11 +1801,12 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
   if (m == 0 || k == 0 || k % block != 0 || n_tiles == 0 || out == nullptr) {
     return false;
   }
-  const dim3 grid(static_cast<unsigned int>((m + 63) / 64), n_tiles);
+  const std::size_t rows = type == WeightType::kQ8_0 ? kQ8PairRows : 64;
+  const dim3 grid(static_cast<unsigned int>((m + rows - 1) / rows), n_tiles);
   const auto kernel =
       type == WeightType::kQ4_K   ? RoutedPairF16Kernel<WeightType::kQ4_K>
       : type == WeightType::kQ5_K ? RoutedPairF16Kernel<WeightType::kQ5_K>
-      : type == WeightType::kQ8_0 ? RoutedPairQ8F16Kernel
+      : type == WeightType::kQ8_0 ? RoutedPairQ8F16Kernel<kQ8PairRows / 64>
                                   : nullptr;
   if (kernel == nullptr)
     return false;
