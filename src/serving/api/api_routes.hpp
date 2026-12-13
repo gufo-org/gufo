@@ -106,6 +106,14 @@ struct HttpResponse {
 using Handler =
     std::function<HttpResponse(const HttpRequest&, TextGenerationBackend&)>;
 
+/// Encoded bytes all images of one request may read under a request body
+/// limit of `max_body_bytes`: what the body can carry as base64, and at least
+/// core::kMaxEncodedImageBytes, which also bounds each image.
+[[nodiscard]] constexpr std::size_t RequestImageBudgetBytes(
+    std::size_t max_body_bytes) noexcept {
+  return std::max(core::kMaxEncodedImageBytes, max_body_bytes / 4 * 3);
+}
+
 struct HttpServerOptions {
   std::size_t max_request_body_bytes{static_cast<std::size_t>(128) * 1024 *
                                      1024};

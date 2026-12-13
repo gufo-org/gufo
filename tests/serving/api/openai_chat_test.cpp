@@ -3241,9 +3241,9 @@ void TestImageCountAndByteBudget() {
 }
 
 void TestRequestImageBudget() {
-  Expect(gufo::core::RequestImageBudgetBytes(std::size_t{8} << 20) ==
+  Expect(gufo::server::RequestImageBudgetBytes(std::size_t{8} << 20) ==
                  gufo::core::kMaxEncodedImageBytes &&
-             gufo::core::RequestImageBudgetBytes(std::size_t{128} << 20) ==
+             gufo::server::RequestImageBudgetBytes(std::size_t{128} << 20) ==
                  std::size_t{96} << 20,
          "requests read 3/4 of the body limit as images, at least 20 MiB");
   const std::string body =

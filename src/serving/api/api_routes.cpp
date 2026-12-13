@@ -1927,7 +1927,7 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
   }
   req.request_id = "r" + std::to_string(next_request.fetch_add(1) + 1);
   req.image_budget_bytes =
-      core::RequestImageBudgetBytes(options_.max_request_body_bytes);
+      RequestImageBudgetBytes(options_.max_request_body_bytes);
   bool traced = false;
   std::string traced_stream;
   std::mutex traced_mutex;

@@ -1,7 +1,6 @@
 #ifndef GUFO_CORE_IMAGE_HPP_
 #define GUFO_CORE_IMAGE_HPP_
 
-#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -15,14 +14,6 @@ namespace gufo::core {
 
 inline constexpr std::size_t kMaxEncodedImageBytes = 20 * 1024 * 1024;
 inline constexpr std::size_t kMaxImagePixels = 32 * 1024 * 1024;
-
-/// Encoded bytes all images of one request may read under a request body
-/// limit of `max_body_bytes`: what the body can carry as base64, and at least
-/// kMaxEncodedImageBytes. Each image stays within kMaxEncodedImageBytes.
-[[nodiscard]] constexpr std::size_t RequestImageBudgetBytes(
-    std::size_t max_body_bytes) noexcept {
-  return std::max(kMaxEncodedImageBytes, max_body_bytes / 4 * 3);
-}
 
 struct Image {
   std::uint32_t width{0};
