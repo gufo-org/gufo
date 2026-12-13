@@ -774,6 +774,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                 static_cast<int>(model.max_q8_cols())),
         error_msg);
   }
+  s.head_q8 = Alloc<std::uint8_t>(
+      a,
+      qwen4exp_mmq_q8_1_bytes(qwen4exp_mmq_q6_K_head_rows(),
+                              static_cast<int>(model.max_q8_cols())),
+      error_msg);
   const auto q8_1 = [&](std::size_t k) {
     return Alloc<std::uint8_t>(
         a,

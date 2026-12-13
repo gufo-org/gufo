@@ -1,5 +1,15 @@
 # Qwen4 35B-A3B quality
 
+## Int8 WMMA output head, December 13, 2026
+
+On gfx1151 with UD-Q4_K_XL, the WMMA Q6_K head against the dp4a head on the same build (logit dumps of a
+1,532-token prompt: the last 64 prefill rows and 137 matched-token decode steps of one row): 21 % of the
+logit floats differ, by at most 8.6e-6 in prefill and 1.1e-5 in decode (largest logit 33.8). Against the
+llama.cpp base, KL and NLL do not move at five digits: 16K window mean KL 0.013753 and same top 95.32 % with
+either head, 2K windows 0.014387 and 96.12 %, NLL over 23,200 positions 0.994198 with either (paired KL
++0.00000 ± 0.00000, top-1 +0.00 pp). Every width gives an input its one-input logits bit for bit, so AR
+equals verification; greedy and seeded identity against the dp4a head is not expected.
+
 ## GGUF text LoRA, December 10, 2026
 
 On gfx1151 at upstream base `e771d31e`, which includes #1863 (`ab947200`), every prefill piece, however short, keeps the BF16 residual and, with Q8_0 experts, the paired expert route. The routed oracle's three-row prefill took the WMMA route on all 40 generated and all 26 SC117 routed layers of both files. On UD-Q8_K_XL that moved it from the tiled Q8_0 route (`AddIndexed`, F32 rows) to the paired Q8_0 route (`AddIndexedFp16`, F16 rows, one rounding per term); the worst F16 error over all routes was unchanged. Omitting the indexed update after the fused gate/up and down launch still failed layer 0 on both files.

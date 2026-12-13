@@ -10,7 +10,9 @@
 // over Q8_0 codes, F16 rows and their 12.25-bit copies (equal hashes for the
 // last two), and the BF16 PLE projections.
 //
-// dense_gemm_bench [tokens] [reps] [w8a8|dense|f16]
+// The `head` mode times the Q6_K output head, dp4a against WMMA.
+//
+// dense_gemm_bench [tokens] [reps] [w8a8|dense|f16|head]
 //
 // Each line prints the median launch time, TFLOPS and an FNV-1a hash of the
 // output, so launch-order changes can be checked for identical results.
@@ -32,6 +34,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 
 namespace {
 
@@ -393,11 +396,65 @@ void RunSmallSweep(int reps) {
 
 }  // namespace
 
+// The Q6_K output head (248320 x 2048, Qwen4-35B-A3B's vocabulary): the
+// dp4a head in its 8-input launches against the WMMA head (64 inputs per
+// weight pass), per batch width.
+void RunHeadSweep(int reps) {
+  constexpr std::size_t m = 248320, k = 2048, kMax = 32;
+  constexpr std::size_t kBlockBytes = 210;
+  std::uint32_t seed = 515U;
+  std::vector<std::uint8_t> w(m * (k / 256) * kBlockBytes);
+  for (std::size_t b = 0; b < m * (k / 256); ++b) {
+    auto* blk = w.data() + b * kBlockBytes;
+    for (int i = 0; i < 208; ++i)
+      blk[i] = static_cast<std::uint8_t>(Next(&seed));
+    const __half d = __float2half(0.001F);
+    std::memcpy(blk + 208, &d, 2);
+  }
+  auto* dw = Upload(w);
+  std::vector<float> x(kMax * k);
+  for (auto& v : x)
+    v = static_cast<float>(Next(&seed) % 2001) / 1000.0F - 1.0F;
+  auto* dx = Upload(x);
+  void* dq = Zeros(qwen4exp_mmq_q8_1_bytes(kMax, k));
+  if (qwen4exp_mmq_quantize_q8_1(dx, dq, kMax, k, nullptr))
+    throw std::runtime_error("quantize");
+  auto* out = static_cast<float*>(Zeros(kMax * m * sizeof(float)));
+  const auto* q8 = static_cast<const std::uint8_t*>(dq);
+  for (const int n : {1, 2, 3, 4, 8, 12, 16, 17, 20, 24, 32}) {
+    const double dp4a = MedianMs(
+        [&] {
+          for (int r0 = 0; r0 < n; r0 += 8)
+            if (qwen4exp_mmq_q6_K_dense_vec_preq(
+                    dw, q8 + qwen4exp_mmq_q8_1_bytes(r0, k),
+                    out + static_cast<std::size_t>(r0) * m, m,
+                    std::min(8, n - r0), k, nullptr))
+              throw std::runtime_error("dp4a head");
+        },
+        reps);
+    const double wmma = MedianMs(
+        [&] {
+          if (qwen4exp_mmq_q6_K_head_wmma_preq(dw, dq, out, m, n, k, nullptr))
+            throw std::runtime_error("wmma head");
+        },
+        reps);
+    std::printf("head  inputs %2d  dp4a %7.3f ms  wmma %7.3f ms  (%.0f GB/s)\n",
+                n, dp4a, wmma, static_cast<double>(w.size()) / wmma / 1e6);
+  }
+  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx), dq,
+                  static_cast<void*>(out)})
+    (void)hipFree(p);
+}
+
 int main(int argc, char** argv) try {
   const std::uint32_t tokens = argc > 1 ? std::atoi(argv[1]) : 4096;
   const int reps = argc > 2 ? std::atoi(argv[2]) : 10;
   if (argc > 3 && std::string(argv[3]) == "w8a8") {
     RunW8A8Sweep({512, 1024, 2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "head") {
+    RunHeadSweep(reps);
     return 0;
   }
   if (argc > 3 && std::string(argv[3]) == "small") {

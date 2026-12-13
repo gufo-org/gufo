@@ -1372,6 +1372,156 @@ void mul_mat_vec_q6k_dense_dispatch(const void* weights,
   }
 }
 
+// Q6_K output head on int8 WMMA for 1..64 caller-quantized rows, after
+// Loom's head_q6_k_wmma: one weight pass for a whole verification batch at
+// about the DRAM roof. A workgroup of two waves owns 32 head rows. Per half
+// super-block, each thread loads half a row's low bits (32 B) and the row's
+// high bits (32 B) with 8-byte loads, decodes 64 int8 weights into an LDS
+// tile and the row's eight sub-block scales d * sc into LDS; then each wave
+// runs one v_wmma_i32_16x16x16_iu8 per 16-value sub-block and 16-input
+// group (inputs as the M operand, its 16 head rows as the N operand). The
+// integer dot of a sub-block is exact and the float update per input and
+// head row is fixed, acc += float(dot) * (d8 * d * sc) in sub-block order,
+// so no logit depends on the other inputs of the launch: every batch width
+// gives an input its one-input logits bit for bit.
+constexpr int kHeadWmmaRows = 32;                 // head rows per workgroup
+constexpr int kHeadWmmaStride = 128 / 4 + 4;      // ints per LDS weight row
+
+__device__ __forceinline__ uint2 head_load8(const uint8_t* p) {
+  uint2 v;
+  __builtin_memcpy(&v, p, sizeof(v));  // 2-byte aligned: one 8-byte load
+  return v;
+}
+
+template<int groups>
+__launch_bounds__(64 * groups) static __global__
+    void mul_mat_q6k_head_wmma(const void* __restrict__ weights,
+                               const block_q8_1* __restrict__ input,
+                               float* __restrict__ output, const int k,
+                               const int rows, const int input_stride,
+                               const int tokens) {
+  using Int4 = __attribute__((ext_vector_type(4))) int;
+  using Int8 = __attribute__((ext_vector_type(8))) int;
+  __shared__ int lds_w[kHeadWmmaRows * kHeadWmmaStride];
+  __shared__ float lds_s[kHeadWmmaRows * 8];
+  const int t = threadIdx.x;
+  // Waves 2g and 2g + 1 take 16-input group g over the workgroup's two
+  // 16-row halves; threads 0..63 load and decode the shared weight tile.
+  const int wave = t / 32 % 2;
+  const int group = t / 64;
+  const bool loader = t < 64;
+  const int lane = t % 32;
+  const int sub = lane % 16;
+  const int half = lane / 16;
+  const int row_base = blockIdx.x * kHeadWmmaRows;
+  const int halves = 2 * (k / QK_K);
+  constexpr int kBlockBytes = 210;  // sizeof(block_q6_K)
+  // Loader role: half `part` of LDS row `lrow`.
+  const int lrow = t / 2;
+  const int part = t % 2;
+  const uint8_t* wrow =
+      static_cast<const uint8_t*>(weights) +
+      static_cast<std::size_t>(min(row_base + lrow, rows - 1)) *
+          (k / QK_K) * kBlockBytes;
+  // Compute role: the wave's 16 head rows as the N operand.
+  const int crow = wave * 16 + sub;
+  const block_q8_1* xrow =
+      input + min(group * 16 + sub, tokens - 1) * input_stride;
+  float acc[8] = {};
+  // Weight registers of one half super-block; the next half's loads are
+  // issued before the current half's WMMAs, so DRAM latency hides behind
+  // them.
+  uint2 ql[4], qh[4], sc8;
+  __half dh;
+  const auto load_half = [&](int step) {
+    const uint8_t* blk = wrow + (step / 2) * kBlockBytes;
+    const int h = step % 2;
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      ql[j] = head_load8(blk + h * 64 + part * 32 + 8 * j);
+      qh[j] = head_load8(blk + 128 + h * 32 + 8 * j);
+    }
+    sc8 = head_load8(blk + 192 + h * 8);
+    __builtin_memcpy(&dh, blk + 208, sizeof(dh));
+  };
+  if (loader)
+    load_half(0);
+  for (int step = 0; step < halves; ++step) {
+    // Quarter `part` takes the low nibbles, quarter part + 2 the high
+    // ones; values 128h + 32q + l, l = 0..31.
+    if (loader) {
+    int* dst = lds_w + lrow * kHeadWmmaStride;
+#pragma unroll
+    for (int j = 0; j < 8; ++j) {
+      const int lw = static_cast<int>(j % 2 ? ql[j / 2].y : ql[j / 2].x);
+      const int hw = static_cast<int>(j % 2 ? qh[j / 2].y : qh[j / 2].x);
+      const int lo = lw & 0x0F0F0F0F;
+      const int hi = (lw >> 4) & 0x0F0F0F0F;
+      const int hb_lo = ((hw >> (2 * part)) & 0x03030303) << 4;
+      const int hb_hi = ((hw >> (2 * part + 4)) & 0x03030303) << 4;
+      dst[part * 8 + j] = __vsubss4(lo | hb_lo, 0x20202020);
+      dst[(part + 2) * 8 + j] = __vsubss4(hi | hb_hi, 0x20202020);
+    }
+    {
+      const float d = __half2float(dh);
+      const int s4 = static_cast<int>(part ? sc8.y : sc8.x);
+#pragma unroll
+      for (int g = 0; g < 4; ++g)
+        lds_s[lrow * 8 + part * 4 + g] =
+            d * static_cast<float>(static_cast<int8_t>(s4 >> (8 * g)));
+    }
+    }
+    __syncthreads();
+    if (loader && step + 1 < halves)
+      load_half(step + 1);
+    const int kb0 = step * 4;  // Q8_1 blocks of 32 per half super-block
+#pragma unroll
+    for (int g = 0; g < 8; ++g) {
+      const int* wsrc = lds_w + crow * kHeadWmmaStride + 4 * g;
+      const Int4 w = {wsrc[0], wsrc[1], wsrc[2], wsrc[3]};
+      const float ds = lds_s[crow * 8 + g];
+      const int q0 = (g % 2) * 4;
+      const block_q8_1* x = xrow + kb0 + g / 2;
+      const Int4 a = {get_int_b4(x->qs, q0), get_int_b4(x->qs, q0 + 1),
+                      get_int_b4(x->qs, q0 + 2), get_int_b4(x->qs, q0 + 3)};
+      const float d8_own = __low2float(x->ds);
+      const Int8 dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
+          true, a, true, w, Int8{}, false);
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        const float d8 = __shfl(d8_own, 2 * i + half, 32);
+        acc[i] = __fmaf_rn(static_cast<float>(dots[i]), __fmul_rn(d8, ds),
+                           acc[i]);
+      }
+    }
+    __syncthreads();
+  }
+  const int row = row_base + crow;
+  if (row >= rows)
+    return;
+#pragma unroll
+  for (int i = 0; i < 8; ++i) {
+    const int token = group * 16 + 2 * i + half;
+    if (token < tokens)
+      output[static_cast<std::size_t>(token) * rows + row] = acc[i];
+  }
+}
+
+void mul_mat_q6k_head_wmma_dispatch(const void* weights,
+                                    const block_q8_1* input, float* output,
+                                    int k, int rows, int tokens,
+                                    int input_stride, hipStream_t stream) {
+  GGML_ASSERT(k % QK_K == 0 && rows > 0 && tokens >= 1 &&
+              tokens <= kQ6KHeadWmmaTokens);
+  const dim3 grid((rows + kHeadWmmaRows - 1) / kHeadWmmaRows);
+  if (tokens <= 16)
+    mul_mat_q6k_head_wmma<1><<<grid, 64, 0, stream>>>(
+        weights, input, output, k, rows, input_stride, tokens);
+  else
+    mul_mat_q6k_head_wmma<2><<<grid, 128, 0, stream>>>(
+        weights, input, output, k, rows, input_stride, tokens);
+}
+
 // The ordered unsigned image of a float: larger floats map to larger words,
 // and 0 lies below every finite value.
 static __device__ __forceinline__ uint32_t sketch_order(float v) {

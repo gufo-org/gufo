@@ -138,27 +138,28 @@ bool Executor::DenseF16Route(const DeviceTensor& w,
 bool Executor::HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
                        std::string* error_msg) const {
   const DeviceTensor& w = model_->output_q6k();
-  constexpr std::uint32_t kRows = 8;
+  const auto kRows = static_cast<std::uint32_t>(qwen4exp_mmq_q6_K_head_rows());
   for (std::uint32_t r0 = 0; r0 < n_tokens; r0 += kRows) {
     const std::uint32_t rows = std::min(kRows, n_tokens - r0);
     const float* src = x + static_cast<std::size_t>(r0) * w.cols;
-    Q8Input q;
-    if (!Quantize(src, rows, w.cols, &q, error_msg))
-      return false;
-    const void* input = q.data;
+    const void* input = nullptr;
+    if (rows <= kVecBatch) {
+      Q8Input q;
+      if (!Quantize(src, rows, w.cols, &q, error_msg))
+        return false;
+      input = q.data;
+    }
     if (input == nullptr) {
-      // A prefill pass defers quantization to its tiled kernels; these rows
-      // take the decode layout in one of the alternating slots.
-      void* slot = s_.x_q8[q8_slot_];
-      q8_slot_ ^= 1u;
-      if (qwen4exp_mmq_quantize_q8_1(src, slot, static_cast<int>(rows),
+      // Wide rows and prefill passes (which defer quantization to their
+      // tiled kernels) quantize into the head's own buffer.
+      if (qwen4exp_mmq_quantize_q8_1(src, s_.head_q8, static_cast<int>(rows),
                                      static_cast<int>(w.cols), stream_) != 0) {
         AssignError(error_msg, "activation quantization failed");
         return false;
       }
-      input = slot;
+      input = s_.head_q8;
     }
-    if (qwen4exp_mmq_q6_K_dense_vec_preq(
+    if (qwen4exp_mmq_q6_K_head_wmma_preq(
             w.data, input, out + static_cast<std::size_t>(r0) * w.rows,
             static_cast<int>(w.rows), static_cast<int>(rows),
             static_cast<int>(w.cols), stream_) != 0) {
