@@ -7,7 +7,8 @@
 // experts and FNV-1a hashes of both outputs, then the totals over all layers.
 //
 // routed_gemm_bench [reps] [tokens | counts-file] [gate type] [down type]
-//   gate type: q4_k (default) | q5_k; down type: q5_1 (default) | q8_0
+//                   [qwen4]
+//   gate type: q4_k (default) | q5_k | q8_0; down type: q5_1 (default) | q8_0
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -30,10 +31,12 @@ namespace {
 
 namespace q = gufo::models::qwen4exp::rocm;
 
-constexpr std::uint32_t kExperts = 512;
-constexpr std::uint32_t kUsed = 10;
-constexpr std::uint32_t kHidden = 2560;
-constexpr std::uint32_t kFf = 640;
+// Flash-Next's layer; `qwen4` as the fifth argument selects Qwen4-35B-A3B's
+// (256 experts, top-8, 2048 hidden, 512 wide).
+std::uint32_t kExperts = 512;
+std::uint32_t kUsed = 10;
+std::uint32_t kHidden = 2560;
+std::uint32_t kFf = 640;
 q::WeightType gate_type = q::WeightType::kQ4_K;
 q::WeightType down_type = q::WeightType::kQ5_1;
 
@@ -302,6 +305,12 @@ Result RunLayer(const std::vector<std::uint32_t>& counts, int reps,
 
 int main(int argc, char** argv) try {
   const int reps = argc > 1 ? std::atoi(argv[1]) : 10;
+  if (argc > 5 && std::string(argv[5]) == "qwen4") {
+    kExperts = 256;
+    kUsed = 8;
+    kHidden = 2048;
+    kFf = 512;
+  }
   std::vector<std::vector<std::uint32_t>> layers;
   const std::string source = argc > 2 ? argv[2] : "2048";
   if (!source.empty() && std::all_of(source.begin(), source.end(), [](char c) {
