@@ -59,6 +59,7 @@ fn component(item: &Value) -> Component {
         revision: text(item, "revision"),
         entry: text(item, "entry"),
         files: each(item, "files", file),
+        directory: String::new(),
     }
 }
 

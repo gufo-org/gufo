@@ -47,10 +47,22 @@ nix develop -c python3 tests/functional/model_services.py image \
   --lora clay=models/loras/Qwen-Image-2.1-Clay-Sculpture-Style-3000.safetensors \
   --lora-default clay:0.5 --output artifacts/model-services/image-1
 
+nix develop -c python3 tests/functional/model_services.py music \
+  --binary build/release/gufo --model models/YuE2-3B \
+  --output artifacts/model-services/music-1
+
 nix develop -c python3 tests/functional/model_services.py rerank \
   --binary build/release/gufo --model models/Qwen3-Reranker-0.6B \
   --output artifacts/model-services/rerank-1
 ```
+
+Music takes an installed `yue2-3b` directory (its decoder is in `vae/`), the
+YuE2-3B snapshot with `YuE2-Vae` beside it, or the decoder
+snapshot as `--vae-model DIR` (needed for Hugging Face cache snapshots), and
+keeps the server's jobs under the evidence directory. Songs ask for at most 8 seconds,
+so the suite takes about a minute. Devlab downloads the decoder as the entry's
+`vae_asset`, passes it as `--vae-model`, and starts the entry's `serve`
+subcommand (`audio-generation`) where it differs from the service name.
 
 Image takes the complete Qwen-Image-2.1 or Turbo snapshot. `--image-suite smoke`
 (Devlab's PR tier) stops after discovery, OpenAI/sdapi parity, seeded replay, one
@@ -83,6 +95,7 @@ VoiceDesign model (fixed English voice instructions). Neither requires a clone.
 | Embedding | The default three-request smoke check covers text, image, video, mixed video/audio/image input, malformed-video rejection and recovery. `--embedding-suite full` retains the text, image, audio and video HTTP suites: independent reference vectors, dimensions, normalization, encodings, batch ordering, concurrent requests, image/audio formats, multiple clips, audio/text/image interleaving, ignored unknown members, llama.cpp `content`/`embd_normalize`, invalid inputs, cancellation and recovery |
 | ASR | English transcript WER ≤ 0.15, exact greedy replay, JSON/text/verbose formats, complete SSE matching buffered output, concurrent speech/silence, ignored unknown fields, rejected options (including timestamps and logprobs), malformed WAV recovery, stream cancellation and subsequent valid inference |
 | Image | 512 × 512, 8 steps. `--image-suite smoke` keeps discovery, parity, replay, one reference edit, errors and recovery. OpenAI SDK generation equals sdapi `txt2img` pixel for pixel and replays; `cfg_scale` equals `guidance_scale`, and a negative prompt alone stays unguided on both APIs; `lora` defaults, `[]`, two adapters and repeated paths equal their OpenAI `loras`, with unknown and missing paths refused; `img2img` equals `image` + `strength`, including the 0.75 default strength and the init image's size; `batch_size` equals `n`; Open WebUI and SillyTavern request bodies; neither API reads the other's fields; sdapi `{"error"}` and OpenAI error shapes; discovery routes and recovery |
+| Music | `gufo serve audio-generation` with the model's routes, fields, options and limits in `/v1/models`; 400s for unsupported, unknown, missing and out-of-range fields, undeclared and invalid `gufo` options and a blank score, 404s for unknown models and jobs; a plan-only job whose content is its score; a song from that score as 48 kHz stereo PCM16 within `duration`, non-silent and unclipped, that echoes the score; exact same-seed replay; deleting a running job stops it in the server log; the next job completes |
 | Rerank | The five rerank routes return the same scores, with the relevant passage first; a document scores the same bits alone, reordered or beside others; `top_n` with `return_documents`; `instruction` changes the score; an image part is 400 `unsupported_input`; an over-length pair is 400 `context_length_exceeded` and scores with `truncate`; another model ID is 404 `model_not_found`; recovery after the errors. |
 | TTS | Voice discovery, valid non-silent mono PCM16 audio at the sample rate of the server's WAV responses, two fixed texts with ASR WER ≤ 0.25, exact same-seed warm replay, WAV/PCM/SSE equality, different concurrent texts/seeds, ignored unknown fields, rejected inputs, stream cancellation and subsequent valid inference |
 
@@ -113,7 +126,10 @@ runner, toolchain, weights, settings and request histories. `service_phases.py`
 uses server-emitted request timings and work counters: ASR `Server-Timing`
 phases, TTS synthesis time and codec/audio work, image prompt encoding, denoising
 and VAE decoding with the size and step count (a first image, which loads the
-weights, and a warm replay), and embedding request duration
+weights, and a warm replay), the music runner's job telemetry (a plan-only
+score of at most 300 ABC tokens, then an 8-second song from that score and its
+warm replay: semantic, acoustic and decoder time with the score and token
+counts as work), and embedding request duration
 and token/input counts. ASR and TTS arms also time milestones of one WebSocket
 session: the first transcript delta and the completion from the commit, and
 each sentence's first audio frame and the session's end from the `input.text`
@@ -365,6 +381,7 @@ Selections from separate paths are combined:
 | Private Qwen27, Flash-Next or DeepSeek implementation | That model |
 | Embedding, ASR or TTS code | Every model in the category, NPU variants included |
 | Image generation code | Qwen-Image-2.1-Turbo smoke; both image models in the full tier |
+| YuE2 or the shared media jobs and audio-generation capability | YuE2-3B music suite |
 | Shared infrastructure or unmapped paths | Every model above |
 | Documentation or H3-only paths | No GPU job in this workflow |
 

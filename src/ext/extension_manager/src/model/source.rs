@@ -166,6 +166,7 @@ pub fn resolve(host: &mut impl Host, reference: &[u8], store: &Path) -> Result<M
             revision: text(item, "revision"),
             entry: text(item, "entry"),
             files: Vec::new(),
+            directory: String::new(),
         };
         let entry = c.entry != "." && !safe_relative_path(c.entry.as_bytes());
         if !pattern::hex(c.revision.as_bytes(), 40) || !c.repo.contains('/') || entry {
