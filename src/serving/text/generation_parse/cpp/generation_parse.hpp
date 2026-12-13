@@ -30,6 +30,9 @@ struct GenerationMarkup {
   const ext::ToolDialect* dialect{nullptr};
   /// The host parses calls opened by the Qwen marker.
   bool qwen_calls{false};
+  /// The model writes Qwen values without framing newlines, so every byte of
+  /// a value is data (ScanQwenToolCall's `verbatim_values`).
+  bool qwen_verbatim_values{false};
   /// A native grammar frames arguments before a value completes, so partial
   /// calls stream.
   bool native{false};

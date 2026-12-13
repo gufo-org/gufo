@@ -113,11 +113,12 @@ struct InferenceBackend::Impl {
         TextGenerationScheduler::Request scheduled_request,
         InitialOutputState initial = InitialOutputState::kContent,
         std::optional<sampling::JsonConstraint::ToolFormat> tool_format = {},
-        std::string tool_dialect = {})
+        std::string tool_dialect = {}, bool qwen_verbatim_values = false)
         : state_(std::move(model_state)),
           request_(std::move(scheduled_request)),
           tool_format_(tool_format),
           tool_dialect_(std::move(tool_dialect)),
+          qwen_verbatim_values_(qwen_verbatim_values),
           initial_(initial),
           reasoning_(state_->scheduler->runner().ReasoningDelimiters()) {}
 
@@ -155,11 +156,14 @@ struct InferenceBackend::Impl {
       return tool_dialect_;
     }
 
+    bool QwenVerbatimValues() const override { return qwen_verbatim_values_; }
+
   private:
     std::shared_ptr<const State> state_;
     TextGenerationScheduler::Request request_;
     const std::optional<sampling::JsonConstraint::ToolFormat> tool_format_;
     const std::string tool_dialect_;
+    const bool qwen_verbatim_values_;
     const InitialOutputState initial_;
     const ext::ReasoningMarkup reasoning_;
   };
@@ -740,7 +744,8 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
       });
   return std::make_shared<Impl::ScheduledGenerationRequest>(
       state, std::move(scheduled_request), initial, tool_format,
-      std::move(tool_dialect));
+      std::move(tool_dialect),
+      QwenVerbatimValues(state->scheduler->runner(), effective_request));
 }
 
 InferenceBackend::Result InferenceBackend::chat(

@@ -313,6 +313,13 @@ private:
   std::unique_ptr<Impl> impl_;
 };
 
+/// Whether `runner`'s model writes Qwen tool values without framing newlines
+/// for `request`: its ToolGrammarSyntax spells them
+/// `<parameter=K>V</parameter>`, as MiMo's template does, rather than Qwen's
+/// `<parameter=K>\nV\n</parameter>`.
+[[nodiscard]] bool QwenVerbatimValues(const TextModelRunner& runner,
+                                      const ChatRequest& request);
+
 /// Build output constraints and attach server-authored instructions as framing,
 /// preserving client message content and the model's native prompt layout.
 /// `tool_format` receives the built-in format the request was constrained
