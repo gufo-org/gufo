@@ -440,6 +440,14 @@ void SmallGemm(const void* w, WeightType type, const float* x, float* out,
 bool SmallGemmWholeRows(const void* w, WeightType type, const float* x,
                         float* out, std::uint32_t n_tokens, std::uint32_t m,
                         std::uint32_t k, hipStream_t stream);
+/// SmallGemm (whole: SmallGemmWholeRows when it accepts the shape) with
+/// `group` token rows per column of the grouped launch over more than eight
+/// rows (1, 2, 4 or 8; 0 for the default). Diagnostic: every group width
+/// gives each row the same result.
+void SmallGemmGrouped(const void* w, WeightType type, const float* x,
+                      float* out, std::uint32_t n_tokens, std::uint32_t m,
+                      std::uint32_t k, unsigned group, bool whole,
+                      hipStream_t stream);
 /// SmallGemm of two projections of one input in one launch: a [m_a][k] to
 /// out_a and b [m_b][k] to out_b, each the same as its own SmallGemm. One
 /// F16 token row only; returns false (launching nothing) otherwise.
