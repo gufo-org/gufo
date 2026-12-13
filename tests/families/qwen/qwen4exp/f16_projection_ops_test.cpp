@@ -812,6 +812,48 @@ void SmallLegacyCrossCheck() {
 
 /// SwigluHalfInPlace: up = silu(gate) * up in F32, rounded once to F16,
 /// including an odd tail.
+/// NarrowActivationRows stores each row's halves bit for bit as
+/// NarrowActivations does, `stride` apart, and leaves the gaps alone. Values
+/// cover F16 overflow, subnormals, signed zeros and NaN; more than 65,535
+/// rows take several launches.
+void NarrowRowsCase(std::size_t rows, std::size_t cols, std::size_t stride) {
+  std::vector<float> x(rows * cols);
+  std::uint32_t seed = 81U;
+  const float edges[] = {65520.0F, -70000.0F, 1e-6F,         -3e-8F,
+                         0.0F,     -0.0F,     std::nanf(""), 0.33333334F};
+  for (std::size_t i = 0; i < x.size(); ++i)
+    x[i] = i % 97 < 8
+               ? edges[i % 97]
+               : std::ldexp(static_cast<float>(Next(&seed) % 20001) - 10000.0F,
+                            static_cast<int>(Next(&seed) % 40) - 34);
+  Device dx(x.size() * sizeof(float));
+  dx.Upload(x);
+  Device plain(x.size() * sizeof(__half));
+  Device padded(rows * stride * sizeof(__half));
+  CheckHip(hipMemset(padded.get(), 0xa5, padded.bytes()), "hipMemset");
+  q::NarrowActivations(dx.as<float>(), plain.get(), false, x.size(), nullptr);
+  q::NarrowActivationRows(dx.as<float>(), padded.as<__half>(), rows, cols,
+                          stride, nullptr);
+  CheckHip(hipDeviceSynchronize(), "narrow rows");
+  const auto a = plain.Download();
+  const auto b = padded.Download();
+  const std::size_t row_bytes = cols * sizeof(__half);
+  for (std::size_t r = 0; r < rows; ++r) {
+    const auto* got = b.data() + r * stride * sizeof(__half);
+    const bool gap_kept =
+        std::all_of(got + row_bytes, got + stride * sizeof(__half),
+                    [](std::uint8_t v) { return v == 0xa5; });
+    if (std::memcmp(got, a.data() + r * row_bytes, row_bytes) != 0 ||
+        !gap_kept) {
+      std::fprintf(stderr,
+                   "FAIL padded narrow rows %zu x %zu (stride %zu) row %zu\n",
+                   rows, cols, stride, r);
+      ++failures;
+      return;
+    }
+  }
+}
+
 void SwigluCase(std::size_t count) {
   const std::vector<__half> gate = Activations(count, 41U);
   std::vector<__half> up = Activations(count, 42U);
@@ -845,6 +887,7 @@ int main() try {
   // DenseF16Gemm's tile plans at Qwen4-35B-A3B's shapes.
   DenseCase(2048, 4096, 1024, 0);          // SSM output, all row tiles
   DenseCase(2048, 4096, 1024, 4096 + 32);  // strided SSM output
+  DenseCase(2560, 6144, 1024, 6144 + 32);  // strided Flash-Next output
   DenseCase(8192, 256, 1024, 0);           // short K (HC up shape)
   DenseCase(2048, 512, 1024, 0);           // shared-expert down
   DenseCase(512, 2048, 200, 0);            // narrow rows
@@ -867,7 +910,9 @@ int main() try {
   SmallEdgeCase();
   SmallLegacyCrossCheck();
   SwigluCase(512 * 2048 + 1);
-  C12Case(2048, 4096, false);        // SSM and attention output (2 chunks)
+  NarrowRowsCase(1031, 4096, 4096 + 32);  // padded attention output rows
+  NarrowRowsCase(65535 + 3, 4, 12);       // two launches
+  C12Case(2048, 4096, false);             // SSM and attention output (2 chunks)
   C12Case(512, 2048, false);         // shared-expert gate and up, pair launch
   C12Case(2048, 512, false);         // shared-expert down, SwiGLU in the load
   C12Case(1024, 2048, true);         // PLE value rows (BF16 products)
