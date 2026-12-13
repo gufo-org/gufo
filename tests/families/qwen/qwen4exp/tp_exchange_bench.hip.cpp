@@ -22,8 +22,9 @@
 // call fails with the peer's abort and prints the time from the Abort to its
 // failure. Both then exit 0.
 //
-// Record the USB4 link generation with
-// the results; a link trained at Gen2 runs at about half the Gen3 rate.
+// The bench prints each USB4 link's trained speed and lanes from sysfs next
+// to the transport; keep that line with the results, since a link trained at
+// Gen2 runs at about half the Gen3 rate.
 
 #include <hip/hip_runtime.h>
 
@@ -32,6 +33,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <limits>
@@ -242,6 +244,52 @@ Stats Summarize(std::vector<double> samples) {
           .p99_us = samples[samples.size() * 99 / 100]};
 }
 
+/// The first line of a sysfs attribute, or empty.
+std::string ReadAttribute(const std::filesystem::path& file) {
+  std::ifstream in(file);
+  std::string text;
+  std::getline(in, text);
+  while (!text.empty() && (text.back() == '\n' || text.back() == ' ')) {
+    text.pop_back();
+  }
+  return text;
+}
+
+/// The trained speed of every USB4/Thunderbolt link, from sysfs, so the
+/// numbers carry the link generation they ran at.
+std::string LinkSpeeds() {
+  namespace fs = std::filesystem;
+  std::vector<std::string> links;
+  std::error_code failed;
+  fs::directory_iterator entry("/sys/bus/thunderbolt/devices", failed);
+  for (; !failed && entry != fs::directory_iterator();
+       entry.increment(failed)) {
+    const fs::path& dir = entry->path();
+    const std::string rx_speed = ReadAttribute(dir / "rx_speed");
+    const std::string tx_speed = ReadAttribute(dir / "tx_speed");
+    if (rx_speed.empty() && tx_speed.empty()) {
+      continue;
+    }
+    std::string link = dir.filename().string();
+    const std::string generation = ReadAttribute(dir / "generation");
+    if (!generation.empty()) {
+      link += " gen " + generation;
+    }
+    link += " rx " + rx_speed + " x" + ReadAttribute(dir / "rx_lanes") +
+            " tx " + tx_speed + " x" + ReadAttribute(dir / "tx_lanes");
+    links.push_back(std::move(link));
+  }
+  if (links.empty()) {
+    return "link speed unknown";
+  }
+  std::sort(links.begin(), links.end());
+  std::string text = "usb4 links:";
+  for (std::size_t at = 0; at < links.size(); ++at) {
+    text += (at == 0 ? " " : "; ") + links[at];
+  }
+  return text;
+}
+
 std::int64_t NowNs() {
   return std::chrono::duration_cast<std::chrono::nanoseconds>(
              Clock::now().time_since_epoch())
@@ -348,7 +396,8 @@ int Run(const Options& options) {
   if (!communicator) {
     return Fail("communicator", error);
   }
-  std::printf("rank %u %s\n", options.rank, communicator->Describe().c_str());
+  std::printf("rank %u %s; %s\n", options.rank,
+              communicator->Describe().c_str(), LinkSpeeds().c_str());
   const std::uint32_t peer_rank = 1 - options.rank;
 
   // Decode rows (2,560 and 4,096 floats), MTP verify batches and prefill.
