@@ -3,8 +3,10 @@
 // per-slot kernel for every slot: Q5_K and Q6_K experts, ragged slot counts,
 // shared, disjoint and inactive routing, runs longer than one entry.
 //
-// routed_vec_ops_test --bench [reps]: times both routes over 256 experts in
-// four weight sets (beyond the MALL) for a sweep of distinct-expert counts.
+// routed_vec_ops_test --bench [reps [slots]]: times the routes over 256
+// experts in four weight sets (beyond the MALL) for a sweep of
+// distinct-expert counts.
+// --bench-gate [reps [tokens [distinct]]]: the routed gate/up the same way.
 #include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
@@ -46,8 +48,10 @@ float Uniform(std::uint32_t* state, float scale) {
          32768.0F;
 }
 
+constexpr int kQ4K = 12;
+
 std::size_t BlockBytes(int type) {
-  return type == kQ6K ? 210 : 176;
+  return type == kQ6K ? 210 : type == kQ5K ? 176 : 144;
 }
 
 /// Random K-quant blocks with finite scales (the field layout of ggml's
@@ -118,8 +122,14 @@ std::vector<float> Run(int type, const void* w, const std::vector<float>& x,
   return out;
 }
 
-const int kRoutes[] = {-1, (4 << 8) | (2 << 4), (4 << 8) | (8 << 4),
-                       (8 << 8) | (2 << 4), (4 << 8) | (2 << 4) | 2};
+const int kRoutes[] = {-1,
+                       (4 << 8) | (2 << 4),
+                       (4 << 8) | (8 << 4),
+                       (8 << 8) | (2 << 4),
+                       (4 << 8) | (2 << 4) | 2,
+                       (1 << 12) | (4 << 8) | (2 << 4),
+                       (1 << 12) | (4 << 8) | (8 << 4),
+                       (1 << 12) | (8 << 8) | (2 << 4)};
 
 int Test() {
   constexpr int kExperts = 24;
@@ -201,7 +211,99 @@ int Test() {
   return failures == 0 ? 0 : 1;
 }
 
-int Bench(int reps) {
+// Gate/up timing over 256 experts in four weight sets: `tokens` rows of
+// eight distinct experts each, `distinct` experts in all.
+int BenchGate(int reps, int only_tokens, int only_distinct) {
+  constexpr int kExperts = 256;
+  constexpr int kSets = 4;
+  constexpr int kHidden = 2048;
+  constexpr int kFf = 512;
+  for (const int type : {kQ4K, kQ5K}) {
+    std::vector<std::uint8_t*> gates;
+    std::vector<std::uint8_t*> ups;
+    for (int i = 0; i < kSets; ++i) {
+      gates.push_back(
+          Upload(MakeExperts(type, kExperts, 91U + i, kFf, kHidden)));
+      ups.push_back(
+          Upload(MakeExperts(type, kExperts, 191U + i, kFf, kHidden)));
+    }
+    for (const int tokens : {1, 2, 4, 8, 9, 16, 22, 32}) {
+      if (only_tokens > 0 && tokens != only_tokens)
+        continue;
+      std::uint32_t seed = 99U + tokens;
+      std::vector<float> x(static_cast<std::size_t>(tokens) * kHidden);
+      for (auto& v : x)
+        v = Uniform(&seed, 1.0F);
+      float* d_x = Upload(x);
+      float* d_out = Upload(
+          std::vector<float>(static_cast<std::size_t>(tokens) * 8 * kFf));
+      for (const int distinct : {tokens * 2, tokens * 4, tokens * 8}) {
+        if (distinct > kExperts || distinct < 8 ||
+            (only_distinct > 0 && distinct != only_distinct))
+          continue;
+        std::vector<std::int32_t*> routings;
+        for (int r = 0; r < reps; ++r) {
+          std::vector<std::int32_t> pool(kExperts);
+          std::iota(pool.begin(), pool.end(), 0);
+          for (int i = 0; i < distinct; ++i)
+            std::swap(pool[i], pool[i + NextRandom(&seed) % (kExperts - i)]);
+          std::vector<std::int32_t> ids(static_cast<std::size_t>(tokens) * 8);
+          int next = 0;
+          for (int t = 0; t < tokens; ++t) {
+            for (int j = 0; j < 8; ++j) {
+              int e = 0;
+              bool again = true;
+              while (again) {
+                e = next < distinct ? pool[next++]
+                                    : pool[NextRandom(&seed) % distinct];
+                again = false;
+                for (int i = 0; i < j; ++i)
+                  again |= ids[t * 8 + i] == e;
+              }
+              ids[t * 8 + j] = e;
+            }
+          }
+          routings.push_back(Upload(ids));
+        }
+        hipEvent_t start;
+        hipEvent_t stop;
+        CheckHip(hipEventCreate(&start), "event");
+        CheckHip(hipEventCreate(&stop), "event");
+        for (int r = 0; r < 4; ++r)
+          qwen4exp_mmq_moe_gated_vec(type, gates[r % kSets], ups[r % kSets],
+                                     d_x, routings[r], d_out, kFf, kHidden,
+                                     tokens, kExperts, 8, nullptr);
+        CheckHip(hipEventRecord(start, nullptr), "record");
+        for (int r = 0; r < reps; ++r)
+          qwen4exp_mmq_moe_gated_vec(type, gates[r % kSets], ups[r % kSets],
+                                     d_x, routings[r], d_out, kFf, kHidden,
+                                     tokens, kExperts, 8, nullptr);
+        CheckHip(hipEventRecord(stop, nullptr), "record");
+        CheckHip(hipEventSynchronize(stop), "sync");
+        float ms = 0.0F;
+        CheckHip(hipEventElapsedTime(&ms, start, stop), "elapsed");
+        const double us = ms * 1000.0 / reps;
+        std::printf("gate/up %s tokens %2d distinct %3d: %.1f us (%.0f GB/s)\n",
+                    type == kQ4K ? "Q4_K" : "Q5_K", tokens, distinct, us,
+                    2.0 * distinct * kFf * (kHidden / 256) * BlockBytes(type) /
+                        us / 1000.0);
+        CheckHip(hipEventDestroy(start), "event");
+        CheckHip(hipEventDestroy(stop), "event");
+        for (auto* p : routings)
+          CheckHip(hipFree(p), "hipFree");
+      }
+      CheckHip(hipFree(d_x), "hipFree");
+      CheckHip(hipFree(d_out), "hipFree");
+    }
+    for (auto* p : gates)
+      CheckHip(hipFree(p), "hipFree");
+    for (auto* p : ups)
+      CheckHip(hipFree(p), "hipFree");
+  }
+  return 0;
+}
+
+int Bench(int reps, int only_slots) {
   constexpr int kExperts = 256;
   constexpr int kSets = 4;
   for (const int type : {kQ6K, kQ5K}) {
@@ -209,6 +311,8 @@ int Bench(int reps) {
     for (int i = 0; i < kSets; ++i)
       sets.push_back(Upload(MakeExperts(type, kExperts, 77U + i)));
     for (const int slots : {16, 32, 64, 128, 176, 256}) {
+      if (only_slots > 0 && slots != only_slots)
+        continue;
       const auto x = Inputs(slots, 5U);
       float* d_x = Upload(x);
       float* d_out =
@@ -235,8 +339,10 @@ int Bench(int reps) {
         }
         std::printf("%s slots %3d distinct %3d:",
                     type == kQ6K ? "Q6_K" : "Q5_K", slots, distinct);
-        for (const int route : {0, (4 << 8) | (2 << 4), (4 << 8) | (8 << 4),
-                                (8 << 8) | (2 << 4)}) {
+        for (const int route :
+             {0, (4 << 8) | (2 << 4), (4 << 8) | (8 << 4), (8 << 8) | (2 << 4),
+              (1 << 12) | (4 << 8) | (2 << 4), (1 << 12) | (4 << 8) | (8 << 4),
+              (1 << 12) | (8 << 8) | (2 << 4)}) {
           hipEvent_t start;
           hipEvent_t stop;
           CheckHip(hipEventCreate(&start), "event");
@@ -279,8 +385,13 @@ int Bench(int reps) {
 
 int main(int argc, char** argv) {
   try {
+    if (argc > 1 && std::string(argv[1]) == "--bench-gate")
+      return BenchGate(argc > 2 ? std::atoi(argv[2]) : 200,
+                       argc > 3 ? std::atoi(argv[3]) : 0,
+                       argc > 4 ? std::atoi(argv[4]) : 0);
     if (argc > 1 && std::string(argv[1]) == "--bench")
-      return Bench(argc > 2 ? std::atoi(argv[2]) : 200);
+      return Bench(argc > 2 ? std::atoi(argv[2]) : 200,
+                   argc > 3 ? std::atoi(argv[3]) : 0);
     return Test();
   } catch (const std::exception& e) {
     std::cerr << "error: " << e.what() << "\n";

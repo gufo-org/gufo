@@ -632,7 +632,7 @@ template<> struct MoeDownFragment<GGML_TYPE_Q5_K> {
 // slot keeps mul_mat_vec_q_moe's arithmetic: the lane's vec_dot partials in
 // kbx order from zero, one 32-lane reduction, nonfinite sums stored as zero.
 // Inactive slots (negative expert ids, ranked first) are stored as zero.
-template<ggml_type type, int wave_rows, int iters>
+template<ggml_type type, int wave_rows, int iters, int stage = 0>
 __launch_bounds__(256) static __global__
     void mul_mat_vec_moe_down_runs(const void* __restrict__ weights,
                                    const block_q8_1* __restrict__ input,
@@ -648,7 +648,17 @@ __launch_bounds__(256) static __global__
   constexpr int blocks_per_iter = vdr * 32 / qi;
   const int lane = threadIdx.x;
   const int row0 = (blockIdx.x * blockDim.y + threadIdx.y) * wave_rows;
-  if (row0 >= rows)
+  // Staged: each wave copies its rows (contiguous in memory) into LDS with
+  // wide coalesced loads, then the fragments read from LDS. Only the load
+  // path changes; the arithmetic is the same.
+  using Block = std::conditional_t<type == GGML_TYPE_Q5_K, block_q5_K, block_q6_K>;
+  constexpr int kStageBlocks = iters * blocks_per_iter;
+  constexpr int kStageBytes = wave_rows * kStageBlocks * (int)sizeof(Block);
+  constexpr int kStageWords =
+      kStageBytes % 16 == 0 ? 16 : (kStageBytes % 8 == 0 ? 8 : 4);
+  // stage = waves per block when staged, 0 otherwise.
+  __shared__ __align__(16) char stage_buf[stage ? stage : 1][stage ? kStageBytes : 1];
+  if (!stage && row0 >= rows)
     return;
   const int blocks_per_row = k / qk;
   const int kqs = vdr * (lane % (qi / vdr));
@@ -666,15 +676,52 @@ __launch_bounds__(256) static __global__
       continue;
     }
     Fragment w[iters][wave_rows];
+    if constexpr (stage) {
+      const int valid = max(0, min(wave_rows, rows - row0));
+      char* buf = stage_buf[threadIdx.y];
+      if (valid > 0) {
+        const char* src = static_cast<const char*>(weights) +
+                          (size_t)(expert * rows + row0) * blocks_per_row *
+                              sizeof(Block);
+        const int bytes = valid * kStageBlocks * (int)sizeof(Block);
+        if constexpr (kStageWords == 16) {
+          for (int o = lane * 16; o < bytes; o += 32 * 16)
+            *reinterpret_cast<int4*>(buf + o) =
+                *reinterpret_cast<const int4*>(src + o);
+        } else if constexpr (kStageWords == 8) {
+          for (int o = lane * 8; o < bytes; o += 32 * 8)
+            *reinterpret_cast<int2*>(buf + o) =
+                *reinterpret_cast<const int2*>(src + o);
+        } else {
+          for (int o = lane * 4; o < bytes; o += 32 * 4)
+            *reinterpret_cast<int*>(buf + o) =
+                *reinterpret_cast<const int*>(src + o);
+        }
+      }
+      __syncthreads();
+      if (valid > 0) {
 #pragma unroll
-    for (int it = 0; it < iters; ++it) {
-      const int kbx = lane / (qi / vdr) + it * blocks_per_iter;
+        for (int it = 0; it < iters; ++it) {
+          const int kbx = lane / (qi / vdr) + it * blocks_per_iter;
 #pragma unroll
-      for (int r = 0; r < wave_rows; ++r) {
-        // A ragged tile reads the last valid row again for its unused lane.
-        const int row = min(row0 + r, rows - 1);
-        w[it][r].load(weights, (expert * rows + row) * blocks_per_row + kbx,
-                      kqs);
+          for (int r = 0; r < wave_rows; ++r)
+            w[it][r].load(buf, min(r, valid - 1) * kStageBlocks + kbx, kqs);
+        }
+      }
+      __syncthreads();
+      if (valid <= 0)
+        continue;
+    } else {
+#pragma unroll
+      for (int it = 0; it < iters; ++it) {
+        const int kbx = lane / (qi / vdr) + it * blocks_per_iter;
+#pragma unroll
+        for (int r = 0; r < wave_rows; ++r) {
+          // A ragged tile reads the last valid row again for its unused lane.
+          const int row = min(row0 + r, rows - 1);
+          w[it][r].load(weights, (expert * rows + row) * blocks_per_row + kbx,
+                        kqs);
+        }
       }
     }
     for (int s = 0; s < length; ++s) {
@@ -705,7 +752,7 @@ __launch_bounds__(256) static __global__
   }
 }
 
-template<ggml_type type, int wave_rows, int waves>
+template<ggml_type type, int wave_rows, int waves, bool stage = false>
 static void launch_moe_down_runs(const void* weights, const block_q8_1* input,
                                  const int32_t* sorted_ids,
                                  const int32_t* slot_of_rank,
@@ -726,12 +773,12 @@ static void launch_moe_down_runs(const void* weights, const block_q8_1* input,
   const dim3 block(32, waves);
   switch (iters) {
     case 1:
-      mul_mat_vec_moe_down_runs<type, wave_rows, 1><<<grid, block, 0, stream>>>(
+      mul_mat_vec_moe_down_runs<type, wave_rows, 1, stage ? waves : 0><<<grid, block, 0, stream>>>(
           weights, input, sorted_ids, slot_of_rank, runs, output, k, rows,
           input_stride);
       break;
     case 2:
-      mul_mat_vec_moe_down_runs<type, wave_rows, 2><<<grid, block, 0, stream>>>(
+      mul_mat_vec_moe_down_runs<type, wave_rows, 2, stage ? waves : 0><<<grid, block, 0, stream>>>(
           weights, input, sorted_ids, slot_of_rank, runs, output, k, rows,
           input_stride);
       break;
@@ -741,7 +788,8 @@ static void launch_moe_down_runs(const void* weights, const block_q8_1* input,
 }
 
 // Experiment knob (tests/benches): -1 picks the route, 0 forces the per-slot
-// kernel, otherwise (wave_rows << 8) | (waves << 4) | grid_y_shift.
+// kernel, otherwise (staged << 12) | (wave_rows << 8) | (waves << 4) |
+// grid_y_shift.
 int g_moe_down_route = -1;
 
 bool mul_mat_vec_moe_down_runs_dispatch(
@@ -758,21 +806,31 @@ bool mul_mat_vec_moe_down_runs_dispatch(
   if (route < 0) {
     // Below 16 slots the per-slot kernel is as fast. Measured on gfx1151
     // (routed_vec_ops_test --bench): Q6_K rows read fastest with eight
-    // waves of four rows; Q5_K needs two waves to stay level with the
-    // per-slot kernel when no expert is shared.
+    // waves of four rows; Q5_K reads fastest staged through LDS in two waves
+    // of four rows (176 slots / 88 experts: 339 -> 323 us), staging slows
+    // Q6_K.
     if (slots < 16)
       return false;
-    route = type == GGML_TYPE_Q6_K ? (4 << 8) | (8 << 4) : (4 << 8) | (2 << 4);
+    route = type == GGML_TYPE_Q6_K ? (4 << 8) | (8 << 4)
+                                   : (1 << 12) | (4 << 8) | (2 << 4);
   }
-  const int wave_rows = route >> 8;
+  const bool staged = (route >> 12) & 1;
+  const int wave_rows = (route >> 8) & 0xF;
   const int waves = (route >> 4) & 0xF;
   const int shift = route & 0xF;
   const int grid_y = std::max(1, std::min(slots, 64) >> shift);
 #define MOE_DOWN_RUNS(T, R, W)                                              \
   if (type == T && wave_rows == R && waves == W) {                          \
-    launch_moe_down_runs<T, R, W>(weights, input, sorted_ids, slot_of_rank, \
-                                  runs, output, k, rows, slots,             \
-                                  input_stride, grid_y, stream, runs_ready); \
+    if (staged)                                                             \
+      launch_moe_down_runs<T, R, W, true>(weights, input, sorted_ids,       \
+                                          slot_of_rank, runs, output, k,    \
+                                          rows, slots, input_stride,        \
+                                          grid_y, stream, runs_ready);      \
+    else                                                                    \
+      launch_moe_down_runs<T, R, W>(weights, input, sorted_ids,             \
+                                    slot_of_rank, runs, output, k, rows,    \
+                                    slots, input_stride, grid_y, stream,    \
+                                    runs_ready);                            \
     return true;                                                            \
   }
   MOE_DOWN_RUNS(GGML_TYPE_Q6_K, 4, 2)
