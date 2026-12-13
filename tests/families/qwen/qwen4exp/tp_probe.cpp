@@ -10,8 +10,13 @@
 // Each run prefills the prompt, records its logits, then decodes --tokens
 // greedy tokens one session at a time and as a batch of --batch sessions
 // sharing the draft count --batch-drafts. --compare prints the largest logit
-// difference, whether the next tokens agree, and the first decoded token that
-// differs from the reference. Both ranks of a TP=2 run must agree exactly.
+// difference, whether the next tokens agree, and each record's first decoded
+// token that differs from the reference; it fails when the next token
+// differs. With --exact it also fails on any decoded token or logit byte that
+// differs. Both ranks of a TP=2 run must agree exactly; compare their
+// records (--out) without a model:
+//
+//   probe --record rank1.bin --compare rank0.bin --exact
 // The bootstrap runs over the authenticated TP=2 link of the serving layer
 // (TCP, tagged frames, not encrypted); --token-file and, for rank 0, --bind
 // are required. T holds the pair's token, at least 32 random bytes, for
@@ -24,6 +29,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <fstream>
 #include <iterator>
 #include <memory>
@@ -65,6 +71,10 @@ struct Options {
   distributed::RdmaCommunicatorConfig config;
   std::string out;
   std::string compare;
+  /// Fails on any token or logit byte that differs from --compare.
+  bool exact{false};
+  /// A saved record to compare with --compare instead of running the model.
+  std::string record;
 };
 
 /// What one run records: the prompt's next-token logits, the tokens decoded
@@ -171,17 +181,33 @@ Record Load(const std::string& path) {
   return record;
 }
 
-/// The first index where `a` and `b` differ, or their common length.
-std::size_t FirstDifference(std::span<const std::int32_t> a,
-                            std::span<const std::int32_t> b) {
-  const auto [at, unused] = std::ranges::mismatch(a, b);
+/// Prints the first token of `run` that differs from `reference`, if any;
+/// false when they differ in any token or in length.
+bool CompareTokens(const char* name, std::span<const std::int32_t> run,
+                   std::span<const std::int32_t> reference) {
+  const auto [at, unused] = std::ranges::mismatch(run, reference);
   (void)unused;
-  return static_cast<std::size_t>(at - a.begin());
+  const auto index = static_cast<std::size_t>(at - run.begin());
+  std::printf("%s: %zu of %zu tokens agree before the first difference", name,
+              index, reference.size());
+  if (index < run.size() && index < reference.size())
+    std::printf(" (token %zu: %d, reference %d)", index, run[index],
+                reference[index]);
+  else if (run.size() != reference.size())
+    std::printf(" (%zu tokens, reference %zu)", run.size(), reference.size());
+  std::printf("\n");
+  return run.size() == reference.size() && index == run.size();
+}
+
+/// Whether two logit vectors are byte-identical.
+bool SameBytes(std::span<const float> a, std::span<const float> b) {
+  return a.size() == b.size() &&
+         (a.empty() || std::memcmp(a.data(), b.data(), a.size_bytes()) == 0);
 }
 
 /// Prints how `run` compares with `reference`; false when the prompt's next
-/// token differs.
-bool Compare(const Record& run, const Record& reference) {
+/// token differs, or with `exact` when any token or logit byte differs.
+bool Compare(const Record& run, const Record& reference, bool exact) {
   float max_diff = 0;
   if (run.prefill.size() != reference.prefill.size())
     Die("compare", "vocabulary sizes differ");
@@ -189,17 +215,28 @@ bool Compare(const Record& run, const Record& reference) {
     max_diff =
         std::max(max_diff, std::fabs(run.prefill[i] - reference.prefill[i]));
   const bool next = Argmax(run.prefill) == Argmax(reference.prefill);
-  std::printf("prefill: max |logit diff| %.4g, next token %s\n", max_diff,
-              next ? "agrees" : "DIFFERS");
-  const auto alone = FirstDifference(run.alone, reference.alone);
-  std::printf("alone: %zu of %zu tokens agree before the first difference\n",
-              alone, reference.alone.size());
+  const bool same_logits = SameBytes(run.prefill, reference.prefill) &&
+                           SameBytes(run.decoded, reference.decoded);
+  std::printf("prefill: max |logit diff| %.4g, next token %s; logits %s\n",
+              max_diff, next ? "agrees" : "DIFFERS",
+              same_logits ? "byte-identical" : "differ");
+  bool same_tokens = CompareTokens("alone", run.alone, reference.alone);
+  if (run.batch.size() != reference.batch.size()) {
+    std::printf("batch: %zu members, reference %zu\n", run.batch.size(),
+                reference.batch.size());
+    same_tokens = false;
+  }
   for (std::size_t s = 0; s < run.batch.size() && s < reference.batch.size();
-       ++s)
-    std::printf("batch member %zu: %zu of %zu tokens agree\n", s,
-                FirstDifference(run.batch[s], reference.batch[s]),
-                reference.batch[s].size());
-  return next;
+       ++s) {
+    const std::string name = "batch member " + std::to_string(s);
+    same_tokens =
+        CompareTokens(name.c_str(), run.batch[s], reference.batch[s]) &&
+        same_tokens;
+  }
+  if (exact)
+    std::printf("exact: %s\n",
+                next && same_logits && same_tokens ? "agrees" : "DIFFERS");
+  return next && (!exact || (same_logits && same_tokens));
 }
 
 std::vector<std::int32_t> DecodeAlone(
@@ -363,7 +400,8 @@ int Run(const Options& options) {
                 model->Decode(record.batch[s]).c_str());
   if (!options.out.empty())
     Save(options.out, record);
-  if (!options.compare.empty() && !Compare(record, Load(options.compare)))
+  if (!options.compare.empty() &&
+      !Compare(record, Load(options.compare), options.exact))
     return 3;
   return 0;
 }
@@ -413,6 +451,10 @@ int main(int argc, char** argv) {
       options.out = argv[++at];
     } else if (arg == "--compare" && has_value) {
       options.compare = argv[++at];
+    } else if (arg == "--record" && has_value) {
+      options.record = argv[++at];
+    } else if (arg == "--exact") {
+      options.exact = true;
     } else {
       std::fprintf(
           stderr,
@@ -421,10 +463,20 @@ int main(int argc, char** argv) {
           "[--world 1|2] [--rank R (--bind ADDR:PORT | --peer HOST:PORT) "
           "--token-file T] "
           "[--rdma DEVICE] [--rdma-port N] [--gid N] [--hip-device N] "
-          "[--out FILE] [--compare FILE]\n",
-          argv[0]);
+          "[--out FILE] [--compare FILE [--exact]]\n"
+          "       %s --record FILE --compare FILE [--exact]\n",
+          argv[0], argv[0]);
       return 2;
     }
+  }
+  if (!options.record.empty()) {
+    if (options.compare.empty()) {
+      std::fprintf(stderr, "%s: --record needs --compare\n", argv[0]);
+      return 2;
+    }
+    return Compare(Load(options.record), Load(options.compare), options.exact)
+               ? 0
+               : 3;
   }
   if (options.model.empty() || (options.world != 1 && options.world != 2) ||
       options.batch > 8 || options.rank > 1 ||
