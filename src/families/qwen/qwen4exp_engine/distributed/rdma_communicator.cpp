@@ -434,9 +434,13 @@ public:
     {
       std::unique_lock jobs(jobs_mutex_);
       arrived = finished_ready_.wait_for(
-          jobs, config_.exchange_timeout + kGpuWaitMargin,
-          [this] { return !finished_.empty(); });
-      if (arrived) {
+          jobs, config_.exchange_timeout + kGpuWaitMargin, [this] {
+            return !finished_.empty() ||
+                   worker_failed_.load(std::memory_order_acquire);
+          });
+      if (arrived && finished_.empty()) {
+        finished.error = "the TP exchange thread failed (out of memory)";
+      } else if (arrived) {
         finished = std::move(finished_.front());
         finished_.pop_front();
       }
@@ -1310,6 +1314,11 @@ private:
         } catch (...) {
           poisoned_.store(true, std::memory_order_release);
           PublishArrived(kArrivedFailed);
+          {
+            std::lock_guard jobs(jobs_mutex_);
+            worker_failed_.store(true, std::memory_order_release);
+          }
+          finished_ready_.notify_all();
         }
       });
     } catch (const std::system_error&) {
@@ -1427,8 +1436,17 @@ private:
     AwaitAbortSend();
     // Released waits let the caller's queued stages and adds run on; they
     // read the windows and flags freed below.
+    // The destroying thread may have another device current. This waits for
+    // every stream on the device, without a bound if the GPU is wedged.
     if (initialized_) {
-      (void)hipDeviceSynchronize();
+      int current = 0;
+      const bool restore = hipGetDevice(&current) == hipSuccess;
+      if (hipSetDevice(config_.hip_device) == hipSuccess) {
+        (void)hipDeviceSynchronize();
+      }
+      if (restore) {
+        (void)hipSetDevice(current);
+      }
     }
     qp_.reset();
     cq_.reset();
@@ -1513,6 +1531,8 @@ private:
   std::mutex jobs_mutex_;
   std::condition_variable jobs_ready_;
   std::condition_variable finished_ready_;
+  // The worker thread ended on an exception; waits for it fail at once.
+  std::atomic<bool> worker_failed_{false};
 };
 
 }  // namespace
