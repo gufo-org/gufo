@@ -1477,6 +1477,17 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       const auto& l = layers[il];
       if (c.IsPleLayer(il) && !WaitPle(error))
         return false;
+      // The projections, norms and gate are per row: one launch each over
+      // the whole batch where every segment would take the same per-row
+      // route alone; the convolution stays per session (its history).
+      const bool ple_rows =
+          c.IsPleLayer(il) &&
+          (wide || std::ranges::all_of(items,
+                                       [](const BatchItem& item) {
+                                         return item.tokens.size() <=
+                                                kDecodeRows;
+                                       })) &&
+          PleProjectRows(l, base, rows);
       for (std::size_t i = 0; i < items.size(); ++i) {
         const auto& item = items[i];
         if (item.session->Cancelled() || !c.IsPleLayer(il))
@@ -1488,7 +1499,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
           bool ok = true;
           if (s == 0) {
             ok = Ple(l, session, segs[s].count, s_.res, item.speculative, error,
-                     true);
+                     true, {}, ple_rows);
           } else {
             // The segment starts from the history the previous one left;
             // keep it for a rollback to this segment's first row.
@@ -1500,7 +1511,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                        error))
               return false;
             std::swap(session.ple_snapshots_, seg.ple);
-            ok = Ple(l, session, segs[s].count, s_.res, true, error, true);
+            ok = Ple(l, session, segs[s].count, s_.res, true, error, true, {},
+                     ple_rows);
             std::swap(session.ple_snapshots_, seg.ple);
           }
           if (!ok)
