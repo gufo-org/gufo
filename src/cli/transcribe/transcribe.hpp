@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -18,7 +19,8 @@ struct TranscribeRequest {
   std::string language;
   std::string context;
   std::string format = "text";
-  std::size_t maximum_tokens = 256;
+  /// Absent takes the provider's DefaultNewTokens().
+  std::optional<std::size_t> maximum_tokens;
   std::size_t capacity = 1024;
   std::size_t repeat = 1;
   std::size_t warmup = 0;

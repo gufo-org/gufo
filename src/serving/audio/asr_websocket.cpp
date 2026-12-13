@@ -124,7 +124,7 @@ GufoRealtimeTranscriptionHost Callbacks(Host* host) {
                        .context = std::string(View(prompt.data, prompt.len)),
                        .language =
                            lang.empty() ? std::nullopt : std::optional(lang),
-                       .max_new_tokens = 256,
+                       .max_new_tokens = host.service.default_new_tokens(),
                        .pcm16k = pcm,
                        .on_text = text},
                       [&host] { return host.socket.cancelled(); }, &result,

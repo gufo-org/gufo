@@ -17,6 +17,7 @@
 #include "gufo/ext/options.hpp"
 #include "gufo/ext/registry.hpp"
 #include "src/formats/json/cpp/json.hpp"
+#include "src/serving/api/audio_asr_result.hpp"
 #include "src/serving/audio/audio_buffer.hpp"
 
 namespace gufo::cli {
@@ -85,7 +86,8 @@ int RunLiveTranscription(ext::AsrRunner& runtime,
                          const std::string& format) {
   std::string error;
   server::AudioBuffer decoded;
-  if (!server::DecodeTranscriptionAudio(wav, {}, &decoded, &error)) {
+  if (!server::DecodeTranscriptionAudio(wav, {}, &decoded, &error,
+                                        runtime.MaximumAudioSeconds())) {
     std::cerr << "Error: " << error << '\n';
     return 1;
   }
@@ -174,9 +176,11 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
     std::cerr << "Error: supply exactly one audio path\n";
     return 2;
   }
-  if (audio.empty() || maximum_tokens == 0U || capacity < 32U ||
-      maximum_tokens >= capacity || repeat == 0U || repeat > 100U ||
-      warmup > 100U || (format != "text" && format != "json")) {
+  if (audio.empty() || capacity < 32U ||
+      (maximum_tokens &&
+       (*maximum_tokens == 0U || *maximum_tokens >= capacity)) ||
+      repeat == 0U || repeat > 100U || warmup > 100U ||
+      (format != "text" && format != "json")) {
     std::cerr << "Error: invalid audio, token capacity, or output format\n";
     return 2;
   }
@@ -214,6 +218,9 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
     std::cerr << "Error loading ASR model: " << error << '\n';
     return 1;
   }
+  // As over HTTP, the provider fits its own default to its capacity.
+  const std::size_t new_tokens =
+      maximum_tokens.value_or(runtime->DefaultNewTokens());
   if (live) {
     if (!runtime->SupportsLiveTranscription()) {
       std::cerr << "Error: --live is not supported by this model\n";
@@ -224,7 +231,7 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
         {.language = language.empty() ? std::nullopt
                                       : std::optional<std::string>(language),
          .context = context,
-         .max_new_tokens = maximum_tokens},
+         .max_new_tokens = new_tokens},
         wav, format);
   }
   const double load_ms =
@@ -237,7 +244,7 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
       .context = context,
       .language = language.empty() ? std::nullopt
                                    : std::optional<std::string>(language),
-      .max_new_tokens = maximum_tokens,
+      .max_new_tokens = new_tokens,
   };
   ext::TranscriptionResult result;
   bool transcribed = true;
@@ -258,7 +265,7 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
       expected_text = result.text;
     } else if (result.text != expected_text) {
       transcribed = false;
-      error = "repeated Qwen3-ASR transcription changed its transcript";
+      error = "repeated ASR transcription changed its transcript";
       break;
     }
     run_timings.push_back(result.timings);
@@ -274,8 +281,8 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
     return 0;
   }
   json::Value report = json::Value::object();
-  report["schema"] = "gufo.qwen3-asr.transcription.v1";
-  report["backend"] = "native-hip";
+  report["schema"] = "gufo.transcription.v1";
+  report["backend"] = runtime->BackendName();
   report["language"] = result.language;
   report["text"] = result.text;
   report["audio_samples"] = result.audio_samples;
@@ -283,7 +290,8 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
   report["mel_frames"] = result.mel_frames;
   report["audio_tokens"] = result.audio_tokens;
   report["prompt_tokens"] = result.prompt_tokens;
-  report["generated_tokens"] = result.generated_ids.size();
+  report["generated_tokens"] =
+      result.generated_token_count.value_or(result.generated_ids.size());
   report["chunks"] = result.chunks;
   report["timings"] = TimingsJson(result.timings, load_ms);
   json::Value runs = json::Value::array();
@@ -299,6 +307,10 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
   benchmark["mean_total_ms"] =
       total_ms / static_cast<double>(run_timings.size());
   report["benchmark"] = std::move(benchmark);
+  if (!server::AppendTranscriptionTimestamps(result, &report, &error)) {
+    std::cerr << "Error serializing transcription: " << error << '\n';
+    return 1;
+  }
   std::cout << report.dump() << '\n';
   return 0;
 }

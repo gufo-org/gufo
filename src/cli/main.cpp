@@ -189,7 +189,10 @@ std::int32_t Transcribe(GufoCliRegistry* registry,
        .language = Native(request->language),
        .context = Native(request->prompt),
        .format = Native(request->format),
-       .maximum_tokens = request->max_tokens,
+       .maximum_tokens =
+           request->max_tokens.set
+               ? std::optional<std::size_t>(request->max_tokens.value)
+               : std::nullopt,
        .capacity = request->context,
        .repeat = request->repeat,
        .warmup = request->warmup,
