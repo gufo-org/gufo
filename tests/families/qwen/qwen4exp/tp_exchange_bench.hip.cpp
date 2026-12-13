@@ -10,7 +10,12 @@
 // The bootstrap and the bench's barriers run over the authenticated TP=2
 // link of the serving layer (TCP, tagged frames, not encrypted); T holds the
 // pair's token, at least 32 random bytes, for example from
-// `head -c 32 /dev/urandom > T`. Record the USB4 link generation with
+// `head -c 32 /dev/urandom > T`.
+//
+// --window-mib sets each exchange window (default 48); sizes above the
+// window are skipped. Host windows are registered pinned memory, so on a
+// host whose RLIMIT_MEMLOCK is 8 MiB run --host-windows --window-mib 1.
+// Record the USB4 link generation with
 // the results; a link trained at Gen2 runs at about half the Gen3 rate.
 
 #include <hip/hip_runtime.h>
@@ -298,7 +303,11 @@ int Run(const Options& options) {
               "block p99", "overlap", "queued", "GB/s");
   for (const std::size_t bytes : sizes) {
     if (bytes > largest) {
-      break;
+      std::printf(
+          "%-10zu skipped: larger than the %zu-byte exchange window "
+          "(--window-mib)\n",
+          bytes, communicator->MaxPartialBytes());
+      continue;
     }
     const std::size_t count = bytes / sizeof(float);
     const int iterations =
@@ -460,6 +469,8 @@ int main(int argc, char** argv) {
       options.config.hip_device = std::stoi(argv[++at]);
     } else if (arg == "--host-windows") {
       options.config.device_windows = false;
+    } else if (arg == "--window-mib" && has_value) {
+      options.config.window_bytes = std::stoull(argv[++at]) << 20;
     } else if (arg == "--iterations" && has_value) {
       options.iterations = std::stoi(argv[++at]);
     } else if (arg == "--abort-at" && has_value) {
@@ -467,13 +478,14 @@ int main(int argc, char** argv) {
     } else if (arg == "--bulk-mib" && has_value) {
       options.bulk_bytes = std::stoull(argv[++at]) << 20;
     } else {
-      std::fprintf(stderr,
-                   "usage: %s --rank 0|1 (--bind ADDR:PORT | --peer HOST:PORT) "
-                   "--token-file PATH --rdma DEVICE [--rdma-port N] [--gid N] "
-                   "[--hip-device N] "
-                   "[--host-windows] [--iterations N] [--bulk-mib N] "
-                   "[--abort-at N]\n",
-                   argv[0]);
+      std::fprintf(
+          stderr,
+          "usage: %s --rank 0|1 (--bind ADDR:PORT | --peer HOST:PORT) "
+          "--token-file PATH --rdma DEVICE [--rdma-port N] [--gid N] "
+          "[--hip-device N] "
+          "[--host-windows] [--window-mib N] [--iterations N] [--bulk-mib N] "
+          "[--abort-at N]\n",
+          argv[0]);
       return 2;
     }
   }
