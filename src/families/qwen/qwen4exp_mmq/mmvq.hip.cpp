@@ -1428,52 +1428,51 @@ __launch_bounds__(64 * groups) static __global__
   const block_q8_1* xrow =
       input + min(group * 16 + sub, tokens - 1) * input_stride;
   float acc[8] = {};
-  // Weight registers of one half super-block; the next half's loads are
-  // issued before the current half's WMMAs, so DRAM latency hides behind
-  // them.
-  uint2 ql[4], qh[4], sc8;
-  __half dh;
-  const auto load_half = [&](int step) {
+  // Weight registers of two half super-blocks: each set is refilled two
+  // halves ahead, so two halves' DRAM latency hides behind the WMMAs.
+  struct HalfRegs {
+    uint2 ql[4], qh[4], sc8;
+    __half dh;
+  };
+  const auto load_half = [&](HalfRegs& r, int step) {
     const uint8_t* blk = wrow + (step / 2) * kBlockBytes;
     const int h = step % 2;
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
-      ql[j] = head_load8(blk + h * 64 + part * 32 + 8 * j);
-      qh[j] = head_load8(blk + 128 + h * 32 + 8 * j);
+      r.ql[j] = head_load8(blk + h * 64 + part * 32 + 8 * j);
+      r.qh[j] = head_load8(blk + 128 + h * 32 + 8 * j);
     }
-    sc8 = head_load8(blk + 192 + h * 8);
-    __builtin_memcpy(&dh, blk + 208, sizeof(dh));
+    r.sc8 = head_load8(blk + 192 + h * 8);
+    __builtin_memcpy(&r.dh, blk + 208, sizeof(r.dh));
   };
-  if (loader)
-    load_half(0);
-  for (int step = 0; step < halves; ++step) {
+  const auto run_half = [&](HalfRegs& r, int step) {
     // Quarter `part` takes the low nibbles, quarter part + 2 the high
     // ones; values 128h + 32q + l, l = 0..31.
     if (loader) {
-    int* dst = lds_w + lrow * kHeadWmmaStride;
+      int* dst = lds_w + lrow * kHeadWmmaStride;
 #pragma unroll
-    for (int j = 0; j < 8; ++j) {
-      const int lw = static_cast<int>(j % 2 ? ql[j / 2].y : ql[j / 2].x);
-      const int hw = static_cast<int>(j % 2 ? qh[j / 2].y : qh[j / 2].x);
-      const int lo = lw & 0x0F0F0F0F;
-      const int hi = (lw >> 4) & 0x0F0F0F0F;
-      const int hb_lo = ((hw >> (2 * part)) & 0x03030303) << 4;
-      const int hb_hi = ((hw >> (2 * part + 4)) & 0x03030303) << 4;
-      dst[part * 8 + j] = __vsubss4(lo | hb_lo, 0x20202020);
-      dst[(part + 2) * 8 + j] = __vsubss4(hi | hb_hi, 0x20202020);
-    }
-    {
-      const float d = __half2float(dh);
-      const int s4 = static_cast<int>(part ? sc8.y : sc8.x);
+      for (int j = 0; j < 8; ++j) {
+        const int lw =
+            static_cast<int>(j % 2 ? r.ql[j / 2].y : r.ql[j / 2].x);
+        const int hw =
+            static_cast<int>(j % 2 ? r.qh[j / 2].y : r.qh[j / 2].x);
+        const int lo = lw & 0x0F0F0F0F;
+        const int hi = (lw >> 4) & 0x0F0F0F0F;
+        const int hb_lo = ((hw >> (2 * part)) & 0x03030303) << 4;
+        const int hb_hi = ((hw >> (2 * part + 4)) & 0x03030303) << 4;
+        dst[part * 8 + j] = __vsubss4(lo | hb_lo, 0x20202020);
+        dst[(part + 2) * 8 + j] = __vsubss4(hi | hb_hi, 0x20202020);
+      }
+      const float d = __half2float(r.dh);
+      const int s4 = static_cast<int>(part ? r.sc8.y : r.sc8.x);
 #pragma unroll
       for (int g = 0; g < 4; ++g)
         lds_s[lrow * 8 + part * 4 + g] =
             d * static_cast<float>(static_cast<int8_t>(s4 >> (8 * g)));
     }
-    }
     __syncthreads();
-    if (loader && step + 1 < halves)
-      load_half(step + 1);
+    if (loader && step + 2 < halves)
+      load_half(r, step + 2);
     const int kb0 = step * 4;  // Q8_1 blocks of 32 per half super-block
 #pragma unroll
     for (int g = 0; g < 8; ++g) {
@@ -1487,14 +1486,28 @@ __launch_bounds__(64 * groups) static __global__
       const float d8_own = __low2float(x->ds);
       const Int8 dots = __builtin_amdgcn_wmma_i32_16x16x16_iu8_w32(
           true, a, true, w, Int8{}, false);
+      // Pairs of inputs past the launch's last skip their scale exchange
+      // and update (uniform: `tokens` is the launch's).
 #pragma unroll
       for (int i = 0; i < 8; ++i) {
+        if (group * 16 + 2 * i >= tokens)
+          break;
         const float d8 = __shfl(d8_own, 2 * i + half, 32);
         acc[i] = __fmaf_rn(static_cast<float>(dots[i]), __fmul_rn(d8, ds),
                            acc[i]);
       }
     }
     __syncthreads();
+  };
+  HalfRegs even, odd;
+  if (loader) {
+    load_half(even, 0);
+    load_half(odd, 1);
+  }
+  // halves = 2 * k / QK_K is even.
+  for (int step = 0; step < halves; step += 2) {
+    run_half(even, step);
+    run_half(odd, step + 1);
   }
   const int row = row_base + crow;
   if (row >= rows)
@@ -1507,6 +1520,106 @@ __launch_bounds__(64 * groups) static __global__
   }
 }
 
+// mul_mat_q6k_head_wmma for one input (AR decode) at the dp4a head's rate.
+// A workgroup of eight waves owns 32 head rows; each wave reads four whole
+// rows, one at a time, coalesced as the dp4a head reads them: lane l takes
+// values 64l..64l+63, the tiled kernel's sub-blocks g = 4 (l % 2) + s of
+// half super-block l / 2, and forms their exact integer dots and scale
+// products d8 * (d * sc) as it forms them. Lane r of wave 0 then updates row
+// r's accumulator over the row's 128 sub-blocks in that order (half
+// super-block, then g), so the logits equal the tiled kernel's bit for bit
+// and AR keeps the verification head's numbers.
+constexpr int kHeadChainRows = 32;
+constexpr int kHeadChainWaves = 8;
+constexpr int kHeadChainK = 2048;  // 32 lanes x 64 values
+
+__launch_bounds__(32 * kHeadChainWaves) static __global__
+    void mul_mat_q6k_head_chain(const void* __restrict__ weights,
+                                const block_q8_1* __restrict__ input,
+                                float* __restrict__ output, const int rows) {
+  constexpr int kSubs = kHeadChainK / 16;
+  __shared__ int lds_dot[kSubs][kHeadChainRows + 1];
+  __shared__ float lds_prod[kSubs][kHeadChainRows + 1];
+  const int lane = threadIdx.x % 32;
+  const int wave = threadIdx.x / 32;
+  const int row_base = blockIdx.x * kHeadChainRows;
+  constexpr int kBlockBytes = 210;  // sizeof(block_q6_K)
+  constexpr int kBlocks = kHeadChainK / QK_K;
+  const int step = lane / 2;  // half super-block
+  const int h = step % 2;
+  const int upper = lane % 2;
+  // The lane's input: four sub-blocks of 16 values, fixed for every row.
+  int xi[4][4];
+  float d8[4];
+#pragma unroll
+  for (int s = 0; s < 4; ++s) {
+    const int g = 4 * upper + s;
+    const block_q8_1* x = input + step * 4 + g / 2;
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+      xi[s][i] = get_int_b4(x->qs, (g % 2) * 4 + i);
+    d8[s] = __low2float(x->ds);
+  }
+  for (int rr = 0; rr < kHeadChainRows / kHeadChainWaves; ++rr) {
+    const int r = wave * (kHeadChainRows / kHeadChainWaves) + rr;
+    const uint8_t* blk =
+        static_cast<const uint8_t*>(weights) +
+        (static_cast<std::size_t>(min(row_base + r, rows - 1)) * kBlocks +
+         step / 2) *
+            kBlockBytes;
+    // Lanes 2j and 2j + 1 read the same half and take quarters 0-1 and 2-3.
+    uint2 ql[4], qh[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      ql[j] = head_load8(blk + h * 64 + 32 * (j / 2) + 8 * (j % 2) +
+                         16 * 0);
+      qh[j] = head_load8(blk + 128 + h * 32 + 8 * j);
+    }
+    uint2 ql_hi[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+      ql_hi[j] = head_load8(blk + h * 64 + 32 * (j / 2) + 16 + 8 * (j % 2));
+    const uint2 sc8 = head_load8(blk + 192 + h * 8);
+    __half dh;
+    __builtin_memcpy(&dh, blk + 208, sizeof(dh));
+    const float d = __half2float(dh);
+    const int s4 = static_cast<int>(upper ? sc8.y : sc8.x);
+#pragma unroll
+    for (int s = 0; s < 4; ++s) {
+      const int g = 4 * upper + s;
+      const int q = g / 2;   // quarter: 2 upper + s / 2
+      const int lh = g % 2;  // positions 16 lh.. of the quarter
+      int sum = 0;
+#pragma unroll
+      for (int i = 0; i < 4; ++i) {
+        // Low-bit bytes (q % 2) * 32 + 16 lh + 4i, high-bit bytes 16 lh + 4i.
+        const uint2 lv = lh ? ql_hi[(q % 2) * 2 + i / 2]
+                            : ql[(q % 2) * 2 + i / 2];
+        const int lw = static_cast<int>(i % 2 ? lv.y : lv.x);
+        const uint2 hv = qh[lh * 2 + i / 2];
+        const int hw = static_cast<int>(i % 2 ? hv.y : hv.x);
+        const int nib = q / 2 ? (lw >> 4) & 0x0F0F0F0F : lw & 0x0F0F0F0F;
+        const int hb = ((hw >> (2 * q)) & 0x03030303) << 4;
+        sum = ggml_hip_dp4a(__vsubss4(nib | hb, 0x20202020), xi[s][i], sum);
+      }
+      const float ds =
+          d * static_cast<float>(static_cast<int8_t>(s4 >> (8 * s)));
+      lds_dot[4 * lane + s][r] = sum;
+      lds_prod[4 * lane + s][r] = __fmul_rn(d8[s], ds);
+    }
+  }
+  __syncthreads();
+  if (wave != 0)
+    return;
+  float acc = 0.0f;
+#pragma unroll 16
+  for (int i = 0; i < kSubs; ++i)
+    acc = __fmaf_rn(static_cast<float>(lds_dot[i][lane]), lds_prod[i][lane],
+                    acc);
+  if (row_base + lane < rows)
+    output[row_base + lane] = acc;
+}
+
 void mul_mat_q6k_head_wmma_dispatch(const void* weights,
                                     const block_q8_1* input, float* output,
                                     int k, int rows, int tokens,
@@ -1514,7 +1627,11 @@ void mul_mat_q6k_head_wmma_dispatch(const void* weights,
   GGML_ASSERT(k % QK_K == 0 && rows > 0 && tokens >= 1 &&
               tokens <= kQ6KHeadWmmaTokens);
   const dim3 grid((rows + kHeadWmmaRows - 1) / kHeadWmmaRows);
-  if (tokens <= 16)
+  if (tokens == 1 && k == kHeadChainK)
+    mul_mat_q6k_head_chain<<<(rows + kHeadChainRows - 1) / kHeadChainRows,
+                             32 * kHeadChainWaves, 0, stream>>>(
+        weights, input, output, rows);
+  else if (tokens <= 16)
     mul_mat_q6k_head_wmma<1><<<grid, 64, 0, stream>>>(
         weights, input, output, k, rows, input_stride, tokens);
   else
