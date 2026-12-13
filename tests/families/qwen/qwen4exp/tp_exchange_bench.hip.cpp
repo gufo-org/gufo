@@ -15,6 +15,13 @@
 // --window-mib sets each exchange window (default 48); sizes above the
 // window are skipped. Host windows are registered pinned memory, so on a
 // host whose RLIMIT_MEMLOCK is 8 MiB run --host-windows --window-mib 1.
+// --abort-at N [--abort-form F] makes this rank abort at exchange N of form
+// F (blocking by default, overlapped with both exchanges in flight, or queued
+// with both ranks' GPU waits outstanding), counted from 0 across sizes. The
+// aborting rank checks that its own call fails; the peer checks that its
+// call fails with the peer's abort and prints the time from the Abort to its
+// failure. Both then exit 0.
+//
 // Record the USB4 link generation with
 // the results; a link trained at Gen2 runs at about half the Gen3 rate.
 
@@ -27,6 +34,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -46,6 +54,10 @@ namespace net = gufo::net;
 namespace server = gufo::server;
 using Clock = std::chrono::steady_clock;
 
+/// The three exchange forms, in the order each size runs them.
+enum class Form : std::uint8_t { kBlocking, kOverlapped, kQueued };
+constexpr const char* kFormNames[] = {"blocking", "overlapped", "queued"};
+
 struct Options {
   std::uint32_t rank{0};
   /// Rank 0's listening address; required, there is no every-interface
@@ -57,9 +69,11 @@ struct Options {
   std::string token_file;
   distributed::RdmaCommunicatorConfig config;
   int iterations{2000};
-  /// Abort instead of running blocking exchange N, to check that the peer
-  /// fails at once with the reason.
+  /// Abort at exchange N of `abort_form` (counted from 0 across sizes), to
+  /// check that this rank's own call fails and the peer's fails at once
+  /// with the abort.
   std::optional<std::uint64_t> abort_at;
+  Form abort_form{Form::kBlocking};
   std::size_t bulk_bytes{512U << 20};
 };
 
@@ -228,6 +242,80 @@ Stats Summarize(std::vector<double> samples) {
           .p99_us = samples[samples.size() * 99 / 100]};
 }
 
+std::int64_t NowNs() {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             Clock::now().time_since_epoch())
+      .count();
+}
+
+/// Estimates the peer's clock minus this rank's from the round trip with the
+/// least delay; `uncertainty_ns` is half that round trip. Rank 1 measures
+/// and tells rank 0.
+bool SyncClocks(LinkBootstrap& link, std::uint32_t rank,
+                std::int64_t* offset_ns, std::int64_t* uncertainty_ns,
+                std::string* error) {
+  constexpr int kRounds = 32;
+  std::int64_t best_round_trip = std::numeric_limits<std::int64_t>::max();
+  std::int64_t best_offset = 0;
+  std::vector<std::uint8_t> message;
+  for (int round = 0; round < kRounds; ++round) {
+    std::int64_t stamp = 0;
+    if (rank == 1) {
+      const std::uint8_t ping = 0;
+      const std::int64_t sent = NowNs();
+      if (!link.Send({&ping, 1}, error) || !link.Receive(&message, error)) {
+        return false;
+      }
+      const std::int64_t received = NowNs();
+      if (message.size() != sizeof(stamp)) {
+        *error = "bad clock reply";
+        return false;
+      }
+      std::memcpy(&stamp, message.data(), sizeof(stamp));
+      if (received - sent < best_round_trip) {
+        best_round_trip = received - sent;
+        best_offset = stamp - (sent + (received - sent) / 2);
+      }
+    } else {
+      if (!link.Receive(&message, error)) {
+        return false;
+      }
+      stamp = NowNs();
+      if (!link.Send(
+              {reinterpret_cast<const std::uint8_t*>(&stamp), sizeof(stamp)},
+              error)) {
+        return false;
+      }
+    }
+  }
+  std::int64_t result[2] = {0, 0};
+  if (rank == 1) {
+    *offset_ns = best_offset;
+    *uncertainty_ns = best_round_trip / 2;
+    result[0] = -best_offset;
+    result[1] = best_round_trip / 2;
+    return link.Send(
+        {reinterpret_cast<const std::uint8_t*>(result), sizeof(result)}, error);
+  }
+  if (!link.Receive(&message, error) || message.size() != sizeof(result)) {
+    *error = "bad clock result";
+    return false;
+  }
+  std::memcpy(result, message.data(), sizeof(result));
+  *offset_ns = result[0];
+  *uncertainty_ns = result[1];
+  return true;
+}
+
+/// Holds the stream for `ticks` of the device wall clock, so the queued
+/// exchange behind it still waits when the host aborts.
+__global__ void HoldKernel(std::uint64_t ticks) {
+  const std::uint64_t start = wall_clock64();
+  while (wall_clock64() - start < ticks) {
+    __builtin_amdgcn_s_sleep(64);
+  }
+}
+
 double Micros(Clock::duration elapsed) {
   return std::chrono::duration<double, std::micro>(elapsed).count();
 }
@@ -246,6 +334,15 @@ int Run(const Options& options) {
     return 1;
   }
   std::string error;
+  // For the abort check: the time from one rank's Abort to the other's
+  // failure spans both clocks. Both ranks sync, since only the aborting one
+  // is given --abort-at.
+  std::int64_t clock_offset_ns = 0;
+  std::int64_t clock_uncertainty_ns = 0;
+  if (!SyncClocks(*bootstrap, options.rank, &clock_offset_ns,
+                  &clock_uncertainty_ns, &error)) {
+    return Fail("clock sync", error);
+  }
   auto communicator =
       distributed::CreateRdmaCommunicator(options.config, *bootstrap, &error);
   if (!communicator) {
@@ -289,6 +386,86 @@ int Run(const Options& options) {
     }
     return true;
   };
+  // 100 ms of the device wall clock, which counts in kHz.
+  int wall_khz = 0;
+  if (hipDeviceGetAttribute(&wall_khz, hipDeviceAttributeWallClockRate,
+                            options.config.hip_device) != hipSuccess ||
+      wall_khz <= 0) {
+    return Fail("HIP", "no device wall clock rate");
+  }
+  const std::uint64_t hold_ticks = static_cast<std::uint64_t>(wall_khz) * 100;
+  // Exchanges run so far per form, for --abort-at.
+  std::uint64_t form_exchanges[3] = {0, 0, 0};
+  // True when this rank aborts at one of the next `count` exchanges of
+  // `form`.
+  const auto abort_due = [&](Form form, std::uint64_t count) {
+    const std::uint64_t at = form_exchanges[static_cast<int>(form)];
+    return options.abort_at && options.abort_form == form &&
+           *options.abort_at >= at && *options.abort_at < at + count;
+  };
+  // Aborts this rank, checks that its own pending call fails (`own_call`
+  // returns false with the error), and gives the peer the abort time once
+  // the peer has failed. Nothing goes on the link before that: it is the
+  // peer communicator's watch, and a frame arriving early would fail the
+  // peer as a lost peer instead of by the abort.
+  const auto abort_here = [&](Form form, auto&& own_call) {
+    const std::string reason = std::string("bench abort at ") +
+                               kFormNames[static_cast<int>(form)] +
+                               " exchange " + std::to_string(*options.abort_at);
+    const std::int64_t aborted_ns = NowNs();
+    communicator->Abort(reason);
+    std::string own_error;
+    if (own_call(&own_error)) {
+      return Fail("abort", std::string("this rank's ") +
+                               kFormNames[static_cast<int>(form)] +
+                               " exchange passed after Abort");
+    }
+    std::printf("rank %u: %s; this rank's call failed: %s\n", options.rank,
+                reason.c_str(), own_error.c_str());
+    std::vector<std::uint8_t> notice;
+    if (!bootstrap->Receive(&notice, &error)) {
+      return Fail("waiting for the peer's failure", error);
+    }
+    std::vector<std::uint8_t> record(sizeof(aborted_ns));
+    std::memcpy(record.data(), &aborted_ns, sizeof(aborted_ns));
+    record.insert(record.end(), reason.begin(), reason.end());
+    if (!bootstrap->Send(record, &error)) {
+      return Fail("abort record", error);
+    }
+    std::printf("rank %u: the peer failed: %s\n", options.rank,
+                std::string(notice.begin(), notice.end()).c_str());
+    return 0;
+  };
+  // A failed call of `what`: passes when the peer aborted, after telling the
+  // peer and printing how long after its Abort this rank failed.
+  const auto peer_failed = [&](const char* what) {
+    const std::int64_t failed_ns = NowNs();
+    if (error.find("aborted the TP exchanges") == std::string::npos) {
+      return Fail(what, error);
+    }
+    std::string link_error;
+    std::vector<std::uint8_t> record;
+    if (!bootstrap->Send(
+            {reinterpret_cast<const std::uint8_t*>(error.data()), error.size()},
+            &link_error) ||
+        !bootstrap->Receive(&record, &link_error) ||
+        record.size() < sizeof(std::int64_t)) {
+      return Fail("abort record", link_error);
+    }
+    std::int64_t aborted_ns = 0;
+    std::memcpy(&aborted_ns, record.data(), sizeof(aborted_ns));
+    const std::string reason(record.begin() + sizeof(aborted_ns), record.end());
+    // The peer's stamp on this rank's clock.
+    const std::int64_t aborted_here_ns = aborted_ns - clock_offset_ns;
+    std::printf(
+        "rank %u: %s failed %.3f ms (clocks within %.3f ms) after the peer's "
+        "Abort (%s): %s\n",
+        options.rank, what,
+        static_cast<double>(failed_ns - aborted_here_ns) / 1e6,
+        static_cast<double>(clock_uncertainty_ns) / 1e6, reason.c_str(),
+        error.c_str());
+    return 0;
+  };
   auto begin = [&]() { return communicator->BeginOperation(scope, &error); };
   auto end = [&]() { return communicator->EndOperation(scope++, &error); };
 
@@ -330,23 +507,21 @@ int Run(const Options& options) {
     for (int at = 0; at < iterations; ++at, ++exchange) {
       hipLaunchKernelGGL(FillKernel, dim3(Blocks(count)), dim3(256), 0, stream,
                          partial, count, options.rank, exchange);
-      if (options.abort_at == exchange) {
-        communicator->Abort("bench abort at exchange " +
-                            std::to_string(exchange));
-        std::printf("rank %u aborted\n", options.rank);
-        return 3;
-      }
       if (!drain()) {
         return Fail("HIP", error);
       }
+      if (abort_due(Form::kBlocking, 1)) {
+        return abort_here(Form::kBlocking, [&](std::string* own) {
+          return communicator->ExchangePartial(partial, bytes, stream, own) !=
+                 nullptr;
+        });
+      }
+      ++form_exchanges[static_cast<int>(Form::kBlocking)];
       const auto start = Clock::now();
       const float* peer =
           communicator->ExchangePartial(partial, bytes, stream, &error);
       if (peer == nullptr) {
-        std::printf("exchange %llu failed after %.1f ms\n",
-                    static_cast<unsigned long long>(exchange),
-                    Micros(Clock::now() - start) / 1e3);
-        return Fail("exchange", error);
+        return peer_failed("blocking exchange");
       }
       blocking.push_back(Micros(Clock::now() - start));
       hipLaunchKernelGGL(CheckKernel, dim3(Blocks(count)), dim3(256), 0, stream,
@@ -369,14 +544,21 @@ int Run(const Options& options) {
       for (std::uint64_t half = 0; half < 2; ++half) {
         if (!communicator->StartPartial(partials[half], bytes, stream,
                                         &error)) {
-          return Fail("start", error);
+          return peer_failed("overlapped start");
         }
       }
+      // Aborts with both exchanges in flight.
+      if (abort_due(Form::kOverlapped, 2)) {
+        return abort_here(Form::kOverlapped, [&](std::string* own) {
+          return communicator->FinishPartial(bytes, own) != nullptr;
+        });
+      }
+      form_exchanges[static_cast<int>(Form::kOverlapped)] += 2;
       const float* peers[2] = {nullptr, nullptr};
       for (std::uint64_t half = 0; half < 2; ++half) {
         peers[half] = communicator->FinishPartial(bytes, &error);
         if (peers[half] == nullptr) {
-          return Fail("finish", error);
+          return peer_failed("overlapped finish");
         }
       }
       overlapped.push_back(Micros(Clock::now() - start) / 2);
@@ -398,20 +580,36 @@ int Run(const Options& options) {
       if (!drain()) {
         return Fail("HIP", error);
       }
+      const bool aborting = abort_due(Form::kQueued, 1);
       const auto start = Clock::now();
       if (!communicator->QueuePartial(bytes, &job, &error)) {
-        return Fail("queue", error);
+        return peer_failed("queue");
+      }
+      if (aborting) {
+        // Holds the stage, so this rank's wait and the peer's are both
+        // outstanding when the host aborts.
+        hipLaunchKernelGGL(HoldKernel, dim3(1), dim3(1), 0, stream, hold_ticks);
       }
       distributed::StagePartial(partial, job.send, count, job.arrivals,
                                 job.ready, job.arrived, job.value, stream);
       distributed::WaitValue(job.arrived, job.value, job.wait_ticks,
                              job.timed_out, stream);
+      if (aborting) {
+        return abort_here(Form::kQueued, [&](std::string* own) {
+          if (!drain()) {
+            *own = error;
+            return false;
+          }
+          return communicator->CheckQueued(own);
+        });
+      }
+      ++form_exchanges[static_cast<int>(Form::kQueued)];
       if (!drain()) {
         return Fail("HIP", error);
       }
       queued.push_back(Micros(Clock::now() - start));
       if (!communicator->CheckQueued(&error)) {
-        return Fail("queued", error);
+        return peer_failed("queued exchange (CheckQueued)");
       }
       hipLaunchKernelGGL(CheckKernel, dim3(Blocks(count)), dim3(256), 0, stream,
                          job.peer, count, peer_rank, exchange, mismatches);
@@ -497,6 +695,16 @@ int main(int argc, char** argv) {
       options.iterations = std::stoi(argv[++at]);
     } else if (arg == "--abort-at" && has_value) {
       options.abort_at = std::stoull(argv[++at]);
+    } else if (arg == "--abort-form" && has_value) {
+      const std::string form = argv[++at];
+      const auto* found =
+          std::find(std::begin(kFormNames), std::end(kFormNames), form);
+      if (found == std::end(kFormNames)) {
+        std::fprintf(stderr,
+                     "--abort-form is blocking, overlapped or queued\n");
+        return 2;
+      }
+      options.abort_form = static_cast<Form>(found - std::begin(kFormNames));
     } else if (arg == "--bulk-mib" && has_value) {
       options.bulk_bytes = std::stoull(argv[++at]) << 20;
     } else {
@@ -506,7 +714,7 @@ int main(int argc, char** argv) {
           "--token-file PATH --rdma DEVICE [--rdma-port N] [--gid N] "
           "[--hip-device N] "
           "[--host-windows] [--window-mib N] [--iterations N] [--bulk-mib N] "
-          "[--abort-at N]\n",
+          "[--abort-at N [--abort-form blocking|overlapped|queued]]\n",
           argv[0]);
       return 2;
     }
