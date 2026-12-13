@@ -13,6 +13,7 @@
 #include <type_traits>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
+#include "src/families/qwen/qwen4exp_engine/i4r_stages.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/device_model.hpp"
@@ -166,10 +167,10 @@ std::shared_ptr<Model> Model::Load(
   m->options_ = options;
   m->builtin_traversal_ = !weights && !stages;
   m->source_ = weights ? std::move(weights)
-                       : ext::qwen::qwen4exp::CreateGgufWeightSource(
-                             std::string(options.traits->display_name()));
-  m->stages_ = stages ? std::move(stages)
-                      : std::make_unique<ext::qwen::qwen4exp::Stages>();
+                       : ext::qwen::qwen4exp::WithI4rExperts(
+                             ext::qwen::qwen4exp::CreateGgufWeightSource(
+                                 std::string(options.traits->display_name())));
+  m->stages_ = std::move(stages);
   m->prefill_chunk_ = m->source_->PreferredPrefillChunk();
   if (m->prefill_chunk_ == 0) {
     AssignError(error_msg, "weight source prefill chunk must be positive");
@@ -234,6 +235,17 @@ std::shared_ptr<Model> Model::Load(
                                         error_msg)) {
       return nullptr;
     }
+  }
+  // The default stages unless a layer (the MTP draft block too) has I4R128
+  // experts: the executor keeps its deferred rollback only for those.
+  if (!m->stages_) {
+    const auto& layers = m->weights_->layers;
+    const bool rotated =
+        std::any_of(layers.begin(), layers.end(),
+                    [](const auto& l) { return l.rotation.rotated; }) ||
+        (m->mtp_weights_ && m->mtp_weights_->block.rotation.rotated);
+    m->stages_ = rotated ? ext::qwen::qwen4exp::CreateI4rStages()
+                         : std::make_unique<ext::qwen::qwen4exp::Stages>();
   }
   const bool dflash = !options.dflash_model_path.empty();
   m->device_ = rocm::DeviceModel::Upload(*m->weights_, m->mtp_weights_.get(),
