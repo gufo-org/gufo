@@ -76,7 +76,8 @@ Claims Probe(std::uint32_t width, GgmlType type,
 
 int main() {
   try {
-    for (const auto type : {GgmlType::kQ5_K, GgmlType::kQ6_K}) {
+    for (const auto type :
+         {GgmlType::kQ5_K, GgmlType::kQ6_K, GgmlType::kI4R128}) {
       const auto qwen4 = Probe(2048, type);
       Require(qwen4.qwen4, "the 2048-wide geometry is claimed");
       Require(!Probe(2560, type).qwen4,

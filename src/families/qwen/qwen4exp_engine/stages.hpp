@@ -153,6 +153,9 @@ enum StageHook : std::uint32_t {
   /// Invoke ReduceOutput() after every trunk layer's mixer and MoE output
   /// (disables deferred MoE epilogues so `out` is always materialized first).
   kReduceOutputs = 1U << 3,
+  /// The recurrent state is left to the defaults (LinearAttention is not
+  /// overridden), so the executor may defer its rollback.
+  kDefaultRecurrentState = 1U << 4,
 };
 
 /// Which trunk sub-block produced the output buffer passed to ReduceOutput().
