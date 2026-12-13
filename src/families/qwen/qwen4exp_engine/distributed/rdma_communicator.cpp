@@ -282,6 +282,12 @@ public:
   [[nodiscard]] std::size_t MaxPartialBytes() const noexcept override {
     return config_.window_bytes - data_offset_;
   }
+  [[nodiscard]] Resident ResidentBytes() const noexcept override {
+    const std::size_t windows = 2 * kWindows * config_.window_bytes;
+    const bool device = placement_ == Placement::kWindowSend;
+    return {.device_bytes = (device ? windows : 0) + sizeof(std::uint32_t),
+            .pinned_host_bytes = (device ? 0 : windows) + kFlagBytes};
+  }
   [[nodiscard]] std::string Describe() const override {
     return "rdma_device=" + config_.rdma_device +
            " port=" + std::to_string(config_.rdma_port) + " link=" +

@@ -32,6 +32,14 @@ public:
   [[nodiscard]] virtual std::string Describe() const = 0;
   /// The largest partial one exchange carries.
   [[nodiscard]] virtual std::size_t MaxPartialBytes() const noexcept = 0;
+  /// Memory the communicator holds until it is destroyed, for the engine to
+  /// reserve: device memory, and pinned host memory (which the RDMA device
+  /// may also have registered).
+  struct Resident {
+    std::size_t device_bytes{0};
+    std::size_t pinned_host_bytes{0};
+  };
+  [[nodiscard]] virtual Resident ResidentBytes() const noexcept = 0;
 
   [[nodiscard]] virtual bool BeginOperation(std::uint64_t scope_id,
                                             std::string* error) = 0;
