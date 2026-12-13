@@ -161,6 +161,14 @@
       ],
       "role": "test"
     },
+    "deepseek41flash_weights_layout_test": {
+      "requires": [
+        "testing",
+        "hip",
+        "linux"
+      ],
+      "role": "test"
+    },
     "deepseek41flash_tokenizer_test": {
       "requires": [
         "testing",

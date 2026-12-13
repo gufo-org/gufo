@@ -156,7 +156,8 @@ function(_deepseek41flash_test name labels)
     return()
   endif()
   target_compile_definitions(${target} PRIVATE
-    GUFO_DS41_CHAT_GOLDENS="${GUFO_EXTENSION_BUILD_ROOT}/tests/fixtures/encoding-1017.json")
+    GUFO_DS41_CHAT_GOLDENS="${GUFO_EXTENSION_BUILD_ROOT}/tests/fixtures/encoding-1017.json"
+    GUFO_DS41_FIXTURES="${GUFO_EXTENSION_BUILD_ROOT}/tests/fixtures")
   add_test(NAME deepseek41flash.${name} COMMAND ${target})
   set_tests_properties(deepseek41flash.${name} PROPERTIES
     LABELS "deepseek41flash;${labels}" SKIP_RETURN_CODE 77)
@@ -174,6 +175,8 @@ _deepseek41flash_test(text_contract "cpu;tools"
 _deepseek41flash_test(vision_prompt "cpu;vision"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash)
 _deepseek41flash_test(gguf_loader "cpu;gguf"
+  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+_deepseek41flash_test(weights_layout "cpu;gguf"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 _deepseek41flash_test(tokenizer "cpu;tokenization"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
