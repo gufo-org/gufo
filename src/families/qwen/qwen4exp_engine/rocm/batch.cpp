@@ -867,7 +867,11 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
   };
   // The HC mixer down projection: the vector kernel takes it whole
   // (qwen4exp_mmq_q8_0_dense_vec_preq's [rank, 4 x hidden] routes).
+  // Up to 32 rows take one launch: every width gives each row the scalar
+  // projection's bytes (projection_ops_test, CheckDecodeGrouping).
   if (w.rows == config().hc_low_rank && w.cols == config().HcDim()) {
+    if (rows <= 32)
+      return project(0, rows);
     const auto full = rows / kDecodeRows * kDecodeRows;
     return project(0, full) && (full == rows || project(full, rows - full));
   }
@@ -974,6 +978,18 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                        l.shexp_gate.type == core::GgmlType::kQ8_0 &&
                        l.shexp_up.type == core::GgmlType::kQ8_0 &&
                        l.shexp_down.type == core::GgmlType::kQ8_0;
+  // x's Q8_1 rows, written on this stream before the fork (HcMixEpilogue),
+  // feed the shared expert beside the routed gate/up; the shared down
+  // projection then quantizes into its own buffer instead of over them.
+  const bool share_q8 =
+      overlap && vec_experts && moe_side_q8_ != nullptr && q8t_src_ == x &&
+      q8t_rows_ == rows && q8t_cols_ == c.hidden_size &&
+      l.shexp_up.cols == c.hidden_size && l.shexp_gate.cols == c.hidden_size &&
+      rows <= kRouteRows &&
+      qwen4exp_mmq_q8_1_bytes(static_cast<int>((rows + kDecodeRows - 1) /
+                                               kDecodeRows * kDecodeRows),
+                              static_cast<int>(l.shexp_down.cols)) <=
+          moe_side_q8_bytes_;
   if (overlap &&
       (!Check(hipEventRecord(side_start_, stream_), error) ||
        !Check(hipStreamWaitEvent(side_stream_, side_start_, 0), error)))
@@ -987,9 +1003,22 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     } restore{this, main};
     if (overlap)
       stream_ = side_stream_;
-    if (!GatedDenseBatch(l.shexp_up, l.shexp_gate, x, base.shexp_up, rows,
-                         error) ||
-        !DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error)) {
+    bool ok = GatedDenseBatch(l.shexp_up, l.shexp_gate, x, base.shexp_up, rows,
+                              error);
+    if (ok && share_q8) {
+      s_.x_q8t = moe_side_q8_;
+      q8t_src_ = nullptr;
+    }
+    ok = ok &&
+         DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error);
+    if (share_q8) {
+      // x's rows in the shared buffer are untouched.
+      s_.x_q8t = base.x_q8t;
+      q8t_src_ = x;
+      q8t_rows_ = rows;
+      q8t_cols_ = c.hidden_size;
+    }
+    if (!ok) {
       if (overlap)
         (void)hipStreamSynchronize(side_stream_);
       return false;
@@ -1012,8 +1041,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     ~JoinGuard() { (void)executor->JoinSide(nullptr); }
   } join_guard{this};
   if (vec_experts) {
-    const bool reuse_q8 = !overlap && q8t_src_ == x && q8t_rows_ == rows &&
-                          q8t_cols_ == c.hidden_size;
+    const bool reuse_q8 = (!overlap || share_q8) && q8t_src_ == x &&
+                          q8t_rows_ == rows && q8t_cols_ == c.hidden_size;
     // Share expert weights across request boundaries while retaining the
     // scalar Q8 activation quantization and dot-product reduction.
     const int gu_rc =
@@ -1631,6 +1660,20 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                        static_cast<std::uint32_t>(items.size()), attn_pool_grid,
                        attn_context);
       }
+      // Every request's epilogue also writes its rows' Q8_1 rows where the
+      // batched output projection quantizes them (QuantizeBatch's bytes).
+      const std::uint32_t value_dim = heads.SsmValueDim();
+      const bool gdn_q8 =
+          l.linear && batch_gdn && gdn_active == (1U << items.size()) - 1 &&
+          rows > kDecodeRows && l.ssm_out.type == core::GgmlType::kQ8_0 &&
+          l.ssm_out.format_state == nullptr && l.ssm_out.cols == value_dim &&
+          UnpaddedQ8(value_dim) &&
+          rows <=
+              Q8RowsThatFit(scratch_rows_, model_->max_q8_cols(), value_dim) &&
+          qwen4exp_mmq_q8_1_bytes(static_cast<int>((rows + kDecodeRows - 1) /
+                                                   kDecodeRows * kDecodeRows),
+                                  static_cast<int>(value_dim)) <=
+              Q8TiledBytes(scratch_rows_, model_->max_q8_cols());
       if (l.linear && batch_gdn && gdn_active != 0) {
         const auto offset = il * kBatchSessions;
         if (!GatedDeltaNetBatch(
@@ -1638,10 +1681,16 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                 l.ssm_in.empty() ? heads.SsmConvChannels() : l.ssm_in.rows,
                 l.ssm_in.empty() ? heads.SsmValueDim() : l.ssm_in.rows,
                 l.ssm_conv1d.f32(), l.ssm_a.f32(), l.ssm_dt.f32(),
-                l.ssm_norm.f32(), heads.ssm_k, heads.ssm_v, c.rms_eps, stream_))
+                l.ssm_norm.f32(), heads.ssm_k, heads.ssm_v, c.rms_eps, stream_,
+                gdn_q8 ? base.gdn_out : nullptr, gdn_q8 ? base.x_q8t : nullptr))
           return Fail(error, "batched GatedDeltaNet launch failed");
       }
       UseScratch(base);
+      if (gdn_q8) {
+        q8t_src_ = base.gdn_out;
+        q8t_rows_ = rows;
+        q8t_cols_ = value_dim;
+      }
       if (!DenseBatch(l.linear ? l.ssm_out : l.attn_out,
                       l.linear ? base.gdn_out : base.ctx, base.block_out, rows,
                       error)) {

@@ -1646,6 +1646,10 @@ private:
   std::int32_t* route_groups_{nullptr};
   std::int32_t* route_order_{nullptr};
   static constexpr std::uint32_t kRouteRows = 64;  // MMVQ_MAX_ROUTED_BATCH
+  /// The shared expert's down projection input in MoeBatch while the routed
+  /// gate/up reads x's Q8_1 rows from the activation scratch.
+  void* moe_side_q8_{nullptr};
+  std::size_t moe_side_q8_bytes_{0};
   /// The one-token gated expert launch's group counters (zeroed; see
   /// qwen4exp_mmq_moe_gated_down_vec), 32 slots of kMoeDownQ8Rows rows.
   void* moe_down_q8_state_{nullptr};
