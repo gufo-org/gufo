@@ -44,6 +44,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   "$<$<NOT:$<PLATFORM_ID:Windows>>:${CMAKE_CURRENT_SOURCE_DIR}/distributed/rdma_communicator.cpp>"
   "$<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_SOURCE_DIR}/distributed/rdma_communicator_windows.cpp>"
   distributed/tp_all_reduce.cpp
+  distributed/usb4_stream_communicator.cpp
   drivers.cpp
   engine.cpp
   engine_batch.cpp

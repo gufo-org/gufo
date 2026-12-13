@@ -325,6 +325,20 @@ target_link_libraries(qwen4exp_gdn_bench PRIVATE qwen4exp_test_hip)
 # Two-rank TP=2 RDMA exchange bench (needs two hosts and an RDMA link). It
 # pairs over the authenticated TP=2 link, which is Linux only.
 if(NOT WIN32)
+  add_executable(qwen4exp_usb4_stream_communicator_test
+    usb4_stream_communicator_test.hip.cpp)
+  set_source_files_properties(usb4_stream_communicator_test.hip.cpp
+    PROPERTIES LANGUAGE HIP)
+  target_include_directories(qwen4exp_usb4_stream_communicator_test PRIVATE
+    ${PROJECT_SOURCE_DIR})
+  target_link_libraries(qwen4exp_usb4_stream_communicator_test PRIVATE
+    qwen4exp_test_hip)
+  add_test(NAME qwen4exp.usb4_stream_communicator
+    COMMAND qwen4exp_usb4_stream_communicator_test)
+  set_tests_properties(qwen4exp.usb4_stream_communicator PROPERTIES
+    LABELS "qwen4exp;families;qwen;hip;gpu;rdna35" TIMEOUT 60)
+  add_dependencies(qwen4exp_tests qwen4exp_usb4_stream_communicator_test)
+
   add_executable(qwen4exp_tp_exchange_bench EXCLUDE_FROM_ALL tp_exchange_bench.hip.cpp)
   set_source_files_properties(tp_exchange_bench.hip.cpp PROPERTIES LANGUAGE HIP)
   target_link_libraries(qwen4exp_tp_exchange_bench PRIVATE qwen4exp_test_hip
