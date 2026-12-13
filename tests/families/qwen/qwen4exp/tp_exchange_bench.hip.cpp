@@ -536,7 +536,8 @@ int Run(const Options& options) {
     // The peer's stamp on this rank's clock.
     const std::int64_t aborted_here_ns = aborted_ns - clock_offset_ns;
     std::printf(
-        "rank %u: %s failed %.3f ms (clocks within %.3f ms) after the peer's "
+        "rank %u: %s failed %.3f ms (clock sync within %.3f ms, drift since "
+        "setup not counted) after the peer's "
         "Abort (%s): %s\n",
         options.rank, what,
         static_cast<double>(failed_ns - aborted_here_ns) / 1e6,
@@ -572,10 +573,10 @@ int Run(const Options& options) {
       continue;
     }
     const std::size_t count = bytes / sizeof(float);
-    const int iterations =
-        std::max(20, static_cast<int>(options.iterations * 10240 /
-                                      static_cast<std::int64_t>(bytes)) +
-                         1);
+    const int iterations = std::max(
+        20, static_cast<int>(static_cast<std::int64_t>(options.iterations) *
+                             10240 / static_cast<std::int64_t>(bytes)) +
+                1);
     std::vector<double> blocking;
     std::vector<double> overlapped;
     std::vector<double> queued;
@@ -780,6 +781,14 @@ int Run(const Options& options) {
                 static_cast<double>(bytes) / seconds / 1e9);
     return 0;
   };
+  // An abort that fired returned above.
+  if (options.abort_at) {
+    return Fail(
+        "abort",
+        "--abort-at is past the last " +
+            std::string(kFormNames[static_cast<int>(options.abort_form)]) +
+            " exchange");
+  }
   if (const int failed = bulk(false); failed != 0) {
     return failed;
   }
