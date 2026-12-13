@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <type_traits>
 
 #include "ds41_v41.h"
 
@@ -408,6 +409,9 @@ __device__ __forceinline__ float finite_or_zero(float v) {
   return __builtin_isfinite(v) ? v : 0.0f;
 }
 
+/* Output type tag of DS41_V41_DENSE_OUT_QROPE. */
+struct QRope {};
+
 /* out[t, z m + r] = sum_c W_z[r, c] x[t, z k + c] for group z = blockIdx.z;
  * x rows are groups * k values of X (float or _Float16), out rows groups * m
  * of Y (float, or _Float16 rounded from the float result). Row blocks past
@@ -580,9 +584,25 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
     if (!kFull && token >= n)
       continue;
 #pragma unroll
-    for (int e = 0; e < 8; ++e)
-      out[token * out_stride + (uint64_t)z * m + row0 + 2 * e + h] =
-          (Y)finite_or_zero(acc[t][e]);
+    for (int e = 0; e < 8; ++e) {
+      if constexpr (std::is_same_v<Y, QRope>) {
+        /* One group: a 16-row tile lies in one head's FP16 or rope part. */
+        constexpr uint32_t kHead = 512, kHalf = 448;
+        const uint32_t r = row0 + 2 * e + h, d = r % kHead;
+        auto* head = reinterpret_cast<uint8_t*>(out) +
+                     (token * (out_stride / kHead) + r / kHead) *
+                         (uint64_t)DS41_V41_QROPE_HEAD_BYTES;
+        if (d < kHalf)
+          reinterpret_cast<_Float16*>(head)[d] =
+              (_Float16)finite_or_zero(acc[t][e]);
+        else
+          reinterpret_cast<float*>(head + kHalf * 2)[d - kHalf] =
+              finite_or_zero(acc[t][e]);
+      } else {
+        out[token * out_stride + (uint64_t)z * m + row0 + 2 * e + h] =
+            (Y)finite_or_zero(acc[t][e]);
+      }
+    }
   }
 }
 
@@ -665,6 +685,10 @@ int dense_io(const DenseArgs& a, uint32_t io, const DenseChunks* order) {
       return dense_launch<F, _Float16, float>(a, order);
     case DS41_V41_DENSE_OUT_HALF:
       return dense_launch<F, float, _Float16>(a, order);
+    case DS41_V41_DENSE_OUT_QROPE:
+      return dense_launch<F, float, QRope>(a, order);
+    case DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_QROPE:
+      return dense_launch<F, _Float16, QRope>(a, order);
     default:
       return dense_launch<F, _Float16, _Float16>(a, order);
   }
@@ -676,7 +700,11 @@ int dense_run(int type, const DenseArgs& a, uint32_t io,
   if ((type != 8 && type != 12 && type != 13 && type != 14) ||
       a.m % kRows != 0 || a.m2 % kRows != 0 || a.k % 256 != 0 || a.n == 0 ||
       a.groups == 0 || (a.m2 && a.groups != 1) ||
-      (io & ~(DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF)))
+      (io & ~(DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF |
+              DS41_V41_DENSE_OUT_QROPE)) ||
+      ((io & DS41_V41_DENSE_OUT_QROPE) &&
+       ((io & DS41_V41_DENSE_OUT_HALF) || a.groups != 1 || a.m2 != 0 ||
+        a.m % 512 != 0)))
     return 1;
   return type == 8    ? dense_io<Q8>(a, io, order)
          : type == 12 ? dense_io<Q4K>(a, io, order)

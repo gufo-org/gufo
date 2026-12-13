@@ -228,6 +228,41 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
         rc = 1;
       }
   }
+  /* Q as DS41_V41_DENSE_OUT_QROPE heads (FP16 except the rope floats) gives
+   * the FP32 rows' output bit for bit. */
+  if (rc == 0 && matrix && kDim == 512 && kRope == 64) {
+    constexpr uint32_t kHalfDims = kDim - kRope;
+    std::vector<uint8_t> mixed((std::size_t)n * kHeads *
+                               DS41_V41_QROPE_HEAD_BYTES);
+    for (std::size_t head = 0; head < (std::size_t)n * kHeads; head++) {
+      uint8_t* dst = mixed.data() + head * DS41_V41_QROPE_HEAD_BYTES;
+      const float* src = q.data() + head * kDim;
+      for (uint32_t d = 0; d < kHalfDims; d++) {
+        const uint16_t bits =
+            std::bit_cast<uint16_t>(static_cast<_Float16>(src[d]));
+        std::memcpy(dst + d * 2, &bits, 2);
+      }
+      std::memcpy(dst + kHalfDims * 2, src + kHalfDims, kRope * sizeof(float));
+    }
+    auto* dmixed = Device(mixed);
+    float* dqr = nullptr;
+    (void)hipMalloc(&dqr, sizeof(float) * out.size());
+    rc = ds41_v41_attention_qrope(dmixed, dring, dchunk, kWindow, floor, dcomp,
+                                  didx, kTopK, ratio, dsinks, dqr, nullptr,
+                                  pos0, n, kHeads, kDim, scale,
+                                  rope ? dfreq : nullptr, kRope, dtable);
+    std::vector<float> got(out.size());
+    (void)hipDeviceSynchronize();
+    (void)hipMemcpy(got.data(), dqr, got.size() * sizeof(float),
+                    hipMemcpyDeviceToHost);
+    if (rc == 0 &&
+        std::memcmp(got.data(), out.data(), out.size() * sizeof(float)) != 0) {
+      std::printf("attention n=%u: QROPE input differs\n", n);
+      rc = 1;
+    }
+    (void)hipFree(dmixed);
+    (void)hipFree(dqr);
+  }
   for (void* p : {(void*)dq, (void*)dring, (void*)dchunk, (void*)dcodes,
                   (void*)dscales, (void*)dsinks, (void*)didx, (void*)dpartial,
                   (void*)dout, (void*)dfreq, (void*)dtable})
