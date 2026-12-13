@@ -1,5 +1,9 @@
 # Qwen3.8 Flash-Next experiments
 
+## Text LoRA up to rank 512 (December 12, 2026)
+
+**Retained.** Above rank 64 the F16 tile runs in passes of 64 ranks. On 2,048 rows of the mixer at rank 512 it took 2.88 ms against 27.63 ms for the original kernel with F16 input (hot `low_rank_bench`, gfx1151). A synthetic rank-512 adapter at all 96 sites added 15.5 to 16.1% to prefill; see the [server runs](BENCHMARKS.md#text-lora-above-rank-64-december-12-2026).
+
 ## Tiled text LoRA prefill (December 12, 2026)
 
 **Retained.** Above rank 4, a dense prefill update with F16-stored factors runs as one F16 WMMA launch per term, with one block per 16-row tile. With F16 input on 2,048 rows, the mixer at rank 64 fell from 2,009 to 420 µs and shared down from 1,270 to 96 µs (hot `low_rank_bench`, F16 factors, gfx1151). FP32 input wider than 2,048 keeps the original kernel below rank 16, where the tile measured slower (mixer at rank 8 in an earlier run that sent it through the tile: 619 against 465 µs). Ranks 1–4 keep the original kernel. See the [paired server runs](BENCHMARKS.md#tiled-text-lora-prefill-december-12-2026).
