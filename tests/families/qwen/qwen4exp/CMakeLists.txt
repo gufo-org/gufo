@@ -24,6 +24,14 @@ set_tests_properties(qwen4exp.weight_source PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_weight_source_test)
 
+add_executable(qwen4exp_mtp_format_reject_test mtp_format_reject_test.cpp)
+target_include_directories(qwen4exp_mtp_format_reject_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_mtp_format_reject_test PRIVATE gufo_qwen_qwen4exp_model)
+add_test(NAME qwen4exp.mtp_format_reject COMMAND qwen4exp_mtp_format_reject_test)
+set_tests_properties(qwen4exp.mtp_format_reject PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_mtp_format_reject_test)
+
 add_executable(qwen4exp_continuation_layout_test continuation_layout_test.cpp)
 target_include_directories(qwen4exp_continuation_layout_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_continuation_layout_test PRIVATE gufo_qwen_qwen4exp_engine_host)
