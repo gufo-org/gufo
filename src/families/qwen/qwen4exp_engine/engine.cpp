@@ -2681,15 +2681,25 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
           r.sampler->RestoreDrawState(draws[i]);
           session.lookup_.Restore(lookup_states[i]);
         }
-        try {
-          if constexpr (std::is_same_v<Request, DecodeRequest>)
-            outcome.completed =
-                session.DecodeStep(r.max_tokens, *r.sampler, r.result,
-                                   &outcome.error, r.stop_at_eos, 1, r.drafts);
-          else
-            outcome.completed = session.Evaluate(r.token, &outcome.error);
-        } catch (const std::exception& exception) {
-          outcome.error = exception.what();
+        // Under TP the peer rank ran this member in the batch: alone here,
+        // its exchanges would not match the peer's.
+        if (session.model_->TpCommunicator() != nullptr) {
+          outcome.error =
+              "batch execution failed; under tensor parallelism "
+              "an untouched member is not retried alone";
+          if (!shared_error.empty())
+            outcome.error += ": " + shared_error;
+        } else {
+          try {
+            if constexpr (std::is_same_v<Request, DecodeRequest>)
+              outcome.completed = session.DecodeStep(
+                  r.max_tokens, *r.sampler, r.result, &outcome.error,
+                  r.stop_at_eos, 1, r.drafts);
+            else
+              outcome.completed = session.Evaluate(r.token, &outcome.error);
+          } catch (const std::exception& exception) {
+            outcome.error = exception.what();
+          }
         }
       } else {
         outcome.error =
