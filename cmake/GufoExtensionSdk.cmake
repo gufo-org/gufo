@@ -217,7 +217,9 @@ function(gufo_extension_sdk target)
   endforeach()
   # The environment a toolchain wrapper reads (Nix's hipClang and cc-wrapper
   # take their ROCm and library paths from it). `gufo extension` exports each
-  # one that is unset when it runs the SDK.
+  # one that is unset when it runs the SDK. Not NIX_ENFORCE_NO_NATIVE: Nix sets
+  # it for reproducible package builds, but a module builds on the machine
+  # that loads it, so its -march=native must stay (#1998).
   string(JSON sdk_json SET "${sdk_json}" environment "{}")
   execute_process(COMMAND "${CMAKE_COMMAND}" -E environment
     OUTPUT_VARIABLE environment_text)
@@ -225,7 +227,7 @@ function(gufo_extension_sdk target)
   set(environment)
   foreach(name IN LISTS names)
     string(REGEX REPLACE "^\n?([^=]+)=$" "\\1" name "${name}")
-    if(name MATCHES "^(HIP_PATH|HSA_PATH|ROCM_PATH|HIP_PLATFORM|HIP_CLANG_PATH|HIP_DEVICE_LIB_PATH|PKG_CONFIG_PATH|NIXPKGS_CMAKE_PREFIX_PATH|NIX_CFLAGS_COMPILE|NIX_LDFLAGS|NIX_HARDENING_ENABLE|NIX_ENFORCE_NO_NATIVE|NIX_(CC|BINTOOLS|PKG_CONFIG)_WRAPPER_TARGET_HOST_.*)$")
+    if(name MATCHES "^(HIP_PATH|HSA_PATH|ROCM_PATH|HIP_PLATFORM|HIP_CLANG_PATH|HIP_DEVICE_LIB_PATH|PKG_CONFIG_PATH|NIXPKGS_CMAKE_PREFIX_PATH|NIX_CFLAGS_COMPILE|NIX_LDFLAGS|NIX_HARDENING_ENABLE|NIX_(CC|BINTOOLS|PKG_CONFIG)_WRAPPER_TARGET_HOST_.*)$")
       list(APPEND environment "${name}")
     endif()
   endforeach()

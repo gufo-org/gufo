@@ -10,7 +10,8 @@ include_guard(GLOBAL)
 #  - every library in that closure is a gufo_* or manifest target, kept whole
 #    here; any other non-imported static or object library fails configure,
 #    since its objects could be missing or unexported;
-#  - the code is in the gufo namespace, which the Linux dynamic list exports.
+#  - the code is in the gufo namespace, whose symbols in these archives the
+#    Linux dynamic list exports (GufoLinuxExports.cmake).
 #    Exported headers are the SURFACE closure, which the extension API check
 #    audits; extern "C" or global-namespace symbols there are not exported.
 function(_gufo_host_export_libraries out)
@@ -126,17 +127,72 @@ function(gufo_extension_host target)
   endif()
   # Export Gufo's own C++ symbols, with the typeinfo, vtables and guards that
   # keep classes and inline statics unified, but no vendored or third-party
-  # code. Mangled-name globs: quoted demangled patterns match only literally.
+  # code, and no code that only built-in extensions define: a module that
+  # replaces one must bind to its own copy, not to the executable's (#1997).
+  # The libraries are known once the whole project is configured.
   set(list "${CMAKE_CURRENT_BINARY_DIR}/${target}-exports.list")
-  set(patterns
-    _ZN4gufo* _ZNK4gufo* _ZNR4gufo* _ZNO4gufo* _ZNKR4gufo* _ZNKO4gufo*
-    _ZTIN4gufo* _ZTSN4gufo* _ZTVN4gufo* _ZTTN4gufo* _ZTCN4gufo*
-    _ZGVN4gufo* _ZGVZN4gufo* _ZGVZNK4gufo* _ZZN4gufo* _ZZNK4gufo*
-    _ZTh*N4gufo* _ZTv*N4gufo* _ZTHN4gufo* _ZTWN4gufo*)
-  list(JOIN patterns ";\n  " lines)
-  file(WRITE "${list}" "{\n  ${lines};\n};\n")
+  # A deferred call reads its variables when it runs: expand them now.
+  cmake_language(EVAL CODE "cmake_language(DEFER DIRECTORY [[${CMAKE_SOURCE_DIR}]]
+    CALL _gufo_extension_host_exports [[${target}]] [[${list}]] ${libraries})")
   target_link_options(${target} PRIVATE "LINKER:--dynamic-list=${list}")
   set_property(TARGET ${target} APPEND PROPERTY LINK_DEPENDS "${list}")
   target_link_options(${target} PRIVATE "LINKER:--whole-archive" ${archives}
     "LINKER:--no-whole-archive")
+endfunction()
+
+# Writes the dynamic list of `target` (GufoLinuxExports.cmake): the gufo::
+# symbols that the static libraries it links define, except built-in
+# extensions' own libraries. The `host` libraries are the exported surface,
+# whichever extension owns them. Inline code that an extension shares with
+# other libraries stays exported through them.
+function(_gufo_extension_host_exports target list)
+  set(host ${ARGN})
+  set(queue ${target})
+  set(visited)
+  set(kept)
+  while(queue)
+    list(POP_FRONT queue current)
+    if(NOT TARGET "${current}")
+      continue()
+    endif()
+    get_target_property(aliased "${current}" ALIASED_TARGET)
+    if(aliased)
+      set(current "${aliased}")
+    endif()
+    get_target_property(imported "${current}" IMPORTED)
+    if(imported OR current IN_LIST visited)
+      continue()
+    endif()
+    list(APPEND visited "${current}")
+    get_target_property(type "${current}" TYPE)
+    if(type STREQUAL STATIC_LIBRARY)
+      get_property(owned GLOBAL PROPERTY "GUFO_EXT_TARGET_${current}_OWNER" SET)
+      if(NOT owned OR current IN_LIST host)
+        list(APPEND kept "${current}")
+      endif()
+    endif()
+    set(items)
+    foreach(property LINK_LIBRARIES INTERFACE_LINK_LIBRARIES)
+      get_target_property(values "${current}" ${property})
+      if(values)
+        list(APPEND items ${values})
+      endif()
+    endforeach()
+    _gufo_link_names(items ${items})
+    list(APPEND queue ${items})
+  endwhile()
+  set(archives)
+  foreach(library IN LISTS kept)
+    list(APPEND archives "$<TARGET_FILE:${library}>")
+  endforeach()
+  string(JOIN "|" archive_list ${archives})
+  add_custom_command(OUTPUT "${list}"
+    COMMAND "${CMAKE_COMMAND}" "-DNM=${CMAKE_NM}" "-DOUTPUT=${list}"
+      "-DARCHIVES=${archive_list}"
+      -P "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/GufoLinuxExports.cmake"
+    DEPENDS ${kept} "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/GufoLinuxExports.cmake"
+    COMMENT "Exporting Gufo symbols for extension modules"
+    VERBATIM)
+  add_custom_target(${target}_exports DEPENDS "${list}")
+  add_dependencies(${target} ${target}_exports)
 endfunction()

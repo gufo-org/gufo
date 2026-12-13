@@ -1417,6 +1417,15 @@ endfunction()
 function(gufo_host_extension)
   cmake_parse_arguments(ARG "" "NAME;IDENTITY" "PLATFORMS;DEPENDS" ${ARGN})
   if(ARG_NAME IN_LIST GUFO_EXTENSION_MODULES)
+    # The executable exports this extension's gufo:: exports for dependent
+    # modules, so a replacement's own calls into that code would still bind
+    # to the built-in copy (#1997).
+    if(NOT "${ARG_IDENTITY}" STREQUAL "")
+      message(FATAL_ERROR "${ARG_NAME} cannot replace the built-in extension as a module: "
+        "gufo exports the built-in's code to the modules that depend on it, and the "
+        "replacement would run that code instead of its own. Build it into gufo with "
+        "GUFO_EXTENSION_DIRS instead")
+    endif()
     return()
   endif()
   set_property(GLOBAL APPEND PROPERTY GUFO_HOST_EXTENSIONS "${ARG_NAME}")
