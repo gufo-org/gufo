@@ -25,17 +25,15 @@ using Clock = std::chrono::steady_clock;
 
 constexpr std::uint32_t kMagic = 0x47555443U;  // "GUTC"
 constexpr std::uint32_t kVersion = 2;
-constexpr std::uint32_t kReady = 0x47555244U;        // "GURD"
-constexpr std::uint32_t kHeaderMagic = 0x47554348U;  // "GUCH"
+constexpr std::uint32_t kReady = 0x47555244U;  // "GURD"
 // Exchanges use the windows in turn. Three, because the add reading an
 // overlapped exchange's partial may still be queued when the exchange after
 // the next one lands (see TpCommunicator), and a queued exchange's partial is
 // staged while the previous one is in flight. A host window starts with the
-// writer's header and the partial follows at kDataOffset; a device window
+// writer's header and the partial follows at kHostDataOffset; a device window
 // holds only the partial, which the completion's length and immediate
 // describe.
 constexpr std::size_t kWindows = 3;
-constexpr std::size_t kDataOffset = 64;
 constexpr std::uint32_t kGenericReceives = 4;
 // Overlapped exchanges started and not yet finished, each with its own
 // readiness event; queued exchanges not yet complete (a forward queues one
@@ -97,15 +95,6 @@ struct ReadyMessage {
   std::uint32_t status{kSetupOk};
   std::uint32_t ready{kReady};
 };
-
-struct CollectiveHeader {
-  std::uint32_t magic{kHeaderMagic};
-  std::uint32_t version{kVersion};
-  std::uint64_t scope_id{0};
-  std::uint64_t operation_id{0};
-  std::uint64_t bytes{0};
-};
-static_assert(sizeof(CollectiveHeader) <= kDataOffset);
 
 void SetError(std::string* error, std::string message) {
   if (error != nullptr) {
@@ -556,7 +545,7 @@ public:
                 ? ReceiveDeviceWindow(operation)
                 : static_cast<const std::uint8_t*>(receive_host_) +
                       (operation % kWindows) * config_.window_bytes +
-                      kDataOffset;
+                      kHostDataOffset;
         const hipMemcpyKind kind =
             placement_ == Placement::kWindowSend
                 ? (recv_is_device ? hipMemcpyDeviceToDevice
@@ -1130,7 +1119,7 @@ private:
       return WaitForExchange(
           operation, WindowMessage(scope_id, operation, receive_bytes), error);
     }
-    const CollectiveHeader outgoing{
+    const HostHeader outgoing{
         .scope_id = scope_id,
         .operation_id = operation,
         .bytes = send_bytes,
@@ -1139,34 +1128,22 @@ private:
                 sizeof(outgoing));
     {
       std::lock_guard lock(send_mutex_);
-      if (!qp_->PostWrite(kSendTag | operation, *send_region_, window,
-                          static_cast<std::uint32_t>(kDataOffset + send_bytes),
-                          remote_address_ + window, remote_key_, error,
-                          HostImmediate(operation))) {
+      if (!qp_->PostWrite(
+              kSendTag | operation, *send_region_, window,
+              static_cast<std::uint32_t>(kHostDataOffset + send_bytes),
+              remote_address_ + window, remote_key_, error,
+              HostImmediate(operation))) {
         return false;
       }
     }
     if (!WaitForExchange(operation, {}, error)) {
       return false;
     }
-    CollectiveHeader incoming;
+    HostHeader incoming;
     std::memcpy(&incoming,
                 static_cast<const std::uint8_t*>(receive_host_) + window,
                 sizeof(incoming));
-    if (incoming.magic != kHeaderMagic || incoming.version != kVersion ||
-        incoming.scope_id != scope_id || incoming.operation_id != operation ||
-        incoming.bytes != receive_bytes) {
-      SetError(error, "TP exchange identity or size mismatch: outgoing=" +
-                          std::to_string(scope_id) + "/" +
-                          std::to_string(operation) + "/" +
-                          std::to_string(send_bytes) +
-                          " incoming=" + std::to_string(incoming.scope_id) +
-                          "/" + std::to_string(incoming.operation_id) + "/" +
-                          std::to_string(incoming.bytes) +
-                          " expected=" + std::to_string(receive_bytes));
-      return false;
-    }
-    return true;
+    return CheckHostHeader(incoming, scope_id, operation, receive_bytes, error);
   }
 
   /// Waits until the peer's message for `operation` has arrived and this
@@ -1432,7 +1409,7 @@ private:
   bool initialized_{false};
   Placement placement_{Placement::kHostWrite};
   std::string device_unavailable_;
-  std::size_t data_offset_{kDataOffset};
+  std::size_t data_offset_{kHostDataOffset};
   // Device windows, with device placement.
   DeviceWindows send_windows_{};
   DeviceWindows receive_windows_{};

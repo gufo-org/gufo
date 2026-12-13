@@ -38,6 +38,29 @@ std::uint32_t HostImmediate(std::uint64_t operation_id) noexcept {
   return static_cast<std::uint32_t>(operation_id) & 0x7FFF'FFFFU;
 }
 
+bool CheckHostHeader(const HostHeader& incoming, std::uint64_t scope_id,
+                     std::uint64_t operation_id, std::uint64_t bytes,
+                     std::string* error) {
+  if (incoming.magic != kHostHeaderMagic ||
+      incoming.version != kHostHeaderVersion) {
+    SetError(error, "TP exchange " + std::to_string(operation_id) +
+                        ": the peer's host window header is not valid");
+    return false;
+  }
+  if (incoming.scope_id != scope_id || incoming.operation_id != operation_id ||
+      incoming.bytes != bytes) {
+    SetError(error, "TP exchange identity or size mismatch: incoming=" +
+                        std::to_string(incoming.scope_id) + "/" +
+                        std::to_string(incoming.operation_id) + "/" +
+                        std::to_string(incoming.bytes) +
+                        " expected=" + std::to_string(scope_id) + "/" +
+                        std::to_string(operation_id) + "/" +
+                        std::to_string(bytes));
+    return false;
+  }
+  return true;
+}
+
 bool ExchangeSequence::Accept(std::uint32_t immediate, std::uint32_t length,
                               std::string* error) const {
   if (immediate != expected_.immediate || length != expected_.length) {

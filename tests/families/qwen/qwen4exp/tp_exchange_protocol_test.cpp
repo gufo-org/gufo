@@ -13,8 +13,10 @@
 
 namespace {
 
+using gufo::models::qwen4exp::distributed::CheckHostHeader;
 using gufo::models::qwen4exp::distributed::ExchangeSequence;
 using gufo::models::qwen4exp::distributed::ExpectedMessage;
+using gufo::models::qwen4exp::distributed::HostHeader;
 using gufo::models::qwen4exp::distributed::HostImmediate;
 using gufo::models::qwen4exp::distributed::kAbortImmediate;
 using gufo::models::qwen4exp::distributed::kGenericReceive;
@@ -204,6 +206,71 @@ void HostWritesRepostAndHoldEarly() {
           "a write two exchanges ahead was accepted");
 }
 
+void SendsDoNotRunAhead() {
+  for (const Placement placement :
+       {Placement::kWindowSend, Placement::kHostWrite}) {
+    const CompletionKind kind = placement == Placement::kWindowSend
+                                    ? CompletionKind::kSend
+                                    : CompletionKind::kWrite;
+    ExchangeSequence sequence(placement);
+    std::string error;
+    Require(sequence.Begin(0, Window(5, 0, 64), &error), error);
+    Require(Take(sequence, Sent(0, kind)), "send 0");
+    // In order, but for an exchange this rank has not started.
+    Require(!Take(sequence, Sent(1, kind), nullptr, &error),
+            "a send completed before its exchange began");
+  }
+}
+
+void HostRejectsDuplicateAndWrongKind() {
+  std::string error;
+  ExchangeSequence twice(Placement::kHostWrite);
+  Require(twice.Begin(0, {}, &error), error);
+  Require(Take(twice, HostWrite(0)), "write 0");
+  Require(!Take(twice, HostWrite(0), nullptr, &error),
+          "a second write of the current exchange was accepted");
+  ExchangeSequence wrong_kind(Placement::kHostWrite);
+  Require(wrong_kind.Begin(0, {}, &error), error);
+  Completion send = HostWrite(0);
+  send.kind = CompletionKind::kReceive;
+  Require(!Take(wrong_kind, send, nullptr, &error),
+          "a send was accepted as a host write");
+}
+
+void WindowRejectsWrongKind() {
+  ExchangeSequence sequence(Placement::kWindowSend);
+  std::string error;
+  Require(sequence.Begin(0, Window(5, 0, 64), &error), error);
+  Completion write = Message(5, 0, 64);
+  write.kind = CompletionKind::kReceiveWrite;
+  Require(!Take(sequence, write, nullptr, &error),
+          "a write was accepted into a device window");
+}
+
+void HostHeaderIsChecked() {
+  const HostHeader good{.scope_id = 9, .operation_id = 4, .bytes = 4096};
+  std::string error;
+  Require(CheckHostHeader(good, 9, 4, 4096, &error), error);
+  const auto rejected = [&](HostHeader header, const char* what) {
+    Require(!CheckHostHeader(header, 9, 4, 4096, &error), what);
+  };
+  HostHeader wrong = good;
+  wrong.magic ^= 1;
+  rejected(wrong, "a header without the magic was accepted");
+  wrong = good;
+  wrong.version += 1;
+  rejected(wrong, "a header of another version was accepted");
+  wrong = good;
+  wrong.scope_id = 8;
+  rejected(wrong, "another scope's header was accepted");
+  wrong = good;
+  wrong.operation_id = 5;
+  rejected(wrong, "another exchange's header was accepted");
+  wrong = good;
+  wrong.bytes = 4092;
+  rejected(wrong, "a header of another size was accepted");
+}
+
 void PeerAbortEndsTheWait() {
   for (const Placement placement :
        {Placement::kWindowSend, Placement::kHostWrite}) {
@@ -232,6 +299,10 @@ int main() {
     WindowEarlyMessageIsChecked();
     WindowRejectsWrongIdentitySizeAndOrder();
     HostWritesRepostAndHoldEarly();
+    SendsDoNotRunAhead();
+    HostRejectsDuplicateAndWrongKind();
+    WindowRejectsWrongKind();
+    HostHeaderIsChecked();
     PeerAbortEndsTheWait();
     return 0;
   } catch (const std::exception& error) {

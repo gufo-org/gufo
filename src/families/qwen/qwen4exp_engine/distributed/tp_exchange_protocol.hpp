@@ -71,6 +71,27 @@ inline constexpr std::size_t kWindowLengthAlign = 32;
                                             std::uint64_t operation_id,
                                             std::size_t bytes) noexcept;
 
+/// A host window starts with the writer's header of its exchange; the
+/// partial follows at kHostDataOffset.
+inline constexpr std::size_t kHostDataOffset = 64;
+inline constexpr std::uint32_t kHostHeaderMagic = 0x47554348U;  // "GUCH"
+inline constexpr std::uint32_t kHostHeaderVersion = 1;
+struct HostHeader {
+  std::uint32_t magic{kHostHeaderMagic};
+  std::uint32_t version{kHostHeaderVersion};
+  std::uint64_t scope_id{0};
+  std::uint64_t operation_id{0};
+  std::uint64_t bytes{0};
+};
+static_assert(sizeof(HostHeader) <= kHostDataOffset);
+
+/// Checks the peer's header in the host window of exchange `operation_id`
+/// of `bytes` in scope `scope_id`, once its write has arrived.
+[[nodiscard]] bool CheckHostHeader(const HostHeader& incoming,
+                                   std::uint64_t scope_id,
+                                   std::uint64_t operation_id,
+                                   std::uint64_t bytes, std::string* error);
+
 class ExchangeSequence {
 public:
   explicit ExchangeSequence(Placement placement) : placement_(placement) {}
