@@ -261,6 +261,9 @@ struct Device::Impl {
   std::unordered_map<std::uint32_t, const char*> failed_queue_pairs;
   // Completion queues that overran; they deliver nothing more.
   std::unordered_set<const ibv_cq*> failed_cqs;
+  // Counts recorded failures, so a wait skips the lock and the event read
+  // while nothing failed since its last check.
+  std::atomic<std::uint64_t> failures{0};
 
   ~Impl() {
     if (pd != nullptr) {
@@ -284,22 +287,28 @@ struct Device::Impl {
       }
       switch (event.event_type) {
         case kEventPortError:
-          port_down = port_down || event.element.port_num == port;
+          if (event.element.port_num == port) {
+            port_down = true;
+            failures.fetch_add(1, std::memory_order_release);
+          }
           break;
         case kEventPortActive:
           port_down = port_down && event.element.port_num != port;
           break;
         case kEventDeviceFatal:
           device_lost = true;
+          failures.fetch_add(1, std::memory_order_release);
           break;
         case kEventCqError:
           failed_cqs.insert(event.element.cq);
+          failures.fetch_add(1, std::memory_order_release);
           break;
         case kEventQpFatal:
         case kEventQpRequestError:
         case kEventQpAccessError:
           failed_queue_pairs.emplace(event.element.qp->qp_num,
                                      EventName(event.event_type));
+          failures.fetch_add(1, std::memory_order_release);
           break;
         default:
           break;
@@ -589,12 +598,28 @@ struct CompletionQueue::Impl {
   // next poll so the good ones are not lost.
   std::optional<std::string> deferred_failure;
 
+  // The device's failure count when this queue was last found healthy.
+  std::uint64_t checked_failures{~std::uint64_t{0}};
+
   /// Reads the device's pending events; false with `error` when the device,
   /// this queue or one of its queue pairs failed.
   bool Check(std::string* error) {
     std::lock_guard lock(device->events_mutex);
     device->DrainLocked();
-    return device->HealthyForLocked(cq, queue_pairs, error);
+    const std::uint64_t seen = device->failures.load(std::memory_order_acquire);
+    if (!device->HealthyForLocked(cq, queue_pairs, error)) {
+      return false;
+    }
+    checked_failures = seen;
+    return true;
+  }
+
+  /// Check, skipped while no failure was recorded since the last one: a
+  /// pending event leaves the descriptor readable for the wait to see.
+  bool CheckIfFailed(std::string* error) {
+    return device->failures.load(std::memory_order_acquire) ==
+               checked_failures ||
+           Check(error);
   }
 
   ~Impl() {
@@ -686,8 +711,8 @@ struct CompletionQueue::Impl {
       return Wait::kInterrupted;
     }
     // An event another waiter read before this wait leaves no readable
-    // descriptor behind.
-    if (!Check(error)) {
+    // descriptor behind, but counts a failure.
+    if (!CheckIfFailed(error)) {
       return Wait::kError;
     }
     // Arm first, then the caller's next poll sees anything that completed
@@ -815,8 +840,15 @@ struct QueuePair::Impl {
     verbs->destroy_qp(qp);
     std::lock_guard lock(device->events_mutex);
     device->failed_queue_pairs.erase(number);
+    // One entry each: a queue pair created meanwhile may reuse the number.
     for (CompletionQueue::Impl* queue : {send, receive}) {
-      std::erase(queue->queue_pairs, number);
+      if (const auto found = std::ranges::find(queue->queue_pairs, number);
+          found != queue->queue_pairs.end()) {
+        queue->queue_pairs.erase(found);
+      }
+      if (send == receive) {
+        break;
+      }
     }
   }
 };
