@@ -55,6 +55,7 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Split launches | Resident experts' gate+up and down during the read stall, bit-identical | E135 |
 | Sizing | The expert cache takes what the sessions and the prompt cache leave, above Gufo's host floor | E126, E128, E129 |
 | Second drive | Optional `.expert-tails` file splits each miss across two NVMe drives | One cold miss 1.32-1.47 → 0.87 ms (E61) |
+| Prefill | A streamed prompt needing more than one 2048-row pass runs 16,384-row wide passes (was 4,096 rows from 8,192 tokens), and the adapter reports costly pass splits so cache grid checkpoints stay on pass starts: every pass re-read the uncached experts its rows route to | Bit-identical 3K logits (one 3000-row pass against 2048 + 952). `UD-Q4_K_XL`, fresh server, real prompts: 4.5K system prompt 140 → 210 tok/s, 3.8K document 149 → 190, 7.4K code 172 → 302; expert reads 17-20 → 8-14 MiB/token |
 
 ## Rejected
 

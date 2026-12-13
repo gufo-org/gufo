@@ -114,6 +114,13 @@ public:
   // may insert exact required captures; optional captures can reuse this plan.
   [[nodiscard]] virtual std::vector<Rows> PlanPrefill(const Slot&, Rows first,
                                                       Rows end) const = 0;
+  // Optional pure host query: true when a planned pass costs about as much
+  // split as whole (a streamed pass reads every uncached weight its rows use,
+  // however few they are). Optional grid captures then stay on pass
+  // boundaries instead of splitting passes.
+  [[nodiscard]] virtual bool CostlyPassSplits(const Slot&) const {
+    return false;
+  }
   // Optional pure host prediction for a supported in-pass checkpoint. The
   // actual capture must expose these exact coherent component positions.
   [[nodiscard]] virtual std::vector<ComponentPosition>

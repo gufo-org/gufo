@@ -87,6 +87,21 @@ void Planning() {
   std::array<Rows, 1> retained{2048};
   plan = PlanCaptures(adapter, *slot, {4096, 0, 0, 0, true, false, retained});
   assert(plan.size() == 1 && plan[0].boundary == 4096);
+  // Wide passes alone still take grid points inside them.
+  adapter.SetPrefillPassRows(16384);
+  plan = PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}});
+  assert(plan.size() == 6 && plan[1].boundary == 2048 && plan[1].splits_pass);
+  // Costly splits keep the grid on pass starts.
+  adapter.SetCostlyPassSplits(true);
+  plan = PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}});
+  assert(plan.size() == 2 && plan[0].boundary == 1500 &&
+         plan[1].boundary == 10000);
+  plan = PlanCaptures(adapter, *slot, {40000, 0, 0, 0, true, false, {}});
+  assert(plan.size() == 3 && plan[0].boundary == 16384 &&
+         plan[0].purpose == CheckpointPurpose::kGrid && !plan[0].splits_pass &&
+         plan[1].boundary == 32768 && !plan[1].splits_pass &&
+         plan[2].boundary == 40000);
+  adapter.SetCostlyPassSplits(false);
   // A small budget keeps only the shallowest grid; a retained one still counts.
   adapter.SetPrefillPassRows(2048);
   plan = PlanCaptures(adapter, *slot,

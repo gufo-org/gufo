@@ -899,6 +899,9 @@ public:
       cache::Rows end) const override {
     return inner_->PlanPrefill(As(slot).inner(), first, end);
   }
+  [[nodiscard]] bool CostlyPassSplits(const cache::Slot& slot) const override {
+    return inner_->CostlyPassSplits(As(slot).inner());
+  }
   /// A prediction that sizes a capture; the pool asks for one at an aligned
   /// prefill boundary even without in-pass checkpoints.
   [[nodiscard]] std::vector<cache::ComponentPosition>

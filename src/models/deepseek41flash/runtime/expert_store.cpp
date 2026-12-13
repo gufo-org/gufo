@@ -141,7 +141,7 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
   layout.experts = owner->n_expert;
   layout.top_k = DS41_N_EXPERT_USED;
   layout.pieces = 3;
-  layout.max_batch_tokens = DS41_MAX_PREFILL_BATCH;
+  layout.max_batch_tokens = DS41_WIDE_PREFILL_BATCH;
   layout.table_experts = DS41_MAX_EXPERT;  // kernels index a fixed-width table
   layout.layers.resize(DS41_N_LAYER);
   for (uint32_t layer = 0; layer < DS41_N_LAYER; ++layer) {

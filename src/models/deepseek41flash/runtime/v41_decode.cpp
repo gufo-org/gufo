@@ -264,10 +264,6 @@ struct LayerState {
  * reported free memory runs about 1 GiB below MemAvailable, so this keeps
  * about 2 GiB of RAM for kernel scratch and the rest of the system. */
 constexpr uint32_t kMaxBatch = DS41_MAX_PREFILL_BATCH;
-/* A prompt with at least this many uncached tokens runs kMaxBatch-row passes
- * when its engine has wide rows (ds41_decoder_map_wide): two or more wide
- * passes, whose gain covers the expert-cache release and the map. */
-constexpr uint64_t kWidePrefillTokens = 8192;
 constexpr uint64_t kDeviceReserve = 1ull << 30;
 
 /* Indexer score rows (context + 1 floats per token) run in groups of up to
@@ -2290,17 +2286,20 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
                                      engine->prefill_batch / 16 * 16);
   a.score_rows = std::min(rows, a.capacity);
   const uint64_t cap = a.capacity;
-  /* A streamed engine at its full default batch can run a long prompt in
-   * kMaxBatch-row passes once the expert cache has made room
-   * (ds41_decoder_map_wide). A buffer whose kMaxBatch rows take at least a
-   * page more than its cap rows then lives in an address range sized for
-   * kMaxBatch rows: the pages of its first cap rows are held for good, the
-   * rest mapped only while a long prompt runs wide. Phase buffers share pages
-   * in both pools, as they share the region. The batch's smaller buffers are
-   * allocated wide; the score groups stay narrow. */
+  /* An engine at its full default batch can run a long prompt in wider
+   * passes (DS41_WIDE_PREFILL_BATCH rows when streamed, kMaxBatch otherwise)
+   * once the expert cache has made room (ds41_decoder_map_wide). A buffer
+   * whose wide rows take at least a page more than its cap rows then lives in
+   * an address range sized for the wide rows: the pages of its first cap rows
+   * are held for good, the rest mapped only while a long prompt runs wide.
+   * Phase buffers share pages in both pools, as they share the region. The
+   * batch's smaller buffers are allocated wide; the score groups stay narrow.
+   */
+  const uint64_t wide_cap =
+      engine->expert_store ? DS41_WIDE_PREFILL_BATCH : kMaxBatch;
   const bool wide =
-      ok && cap == engine->prefill_batch / 16 * 16 && cap < kMaxBatch;
-  const uint64_t wcap = wide ? kMaxBatch : cap;
+      ok && cap == engine->prefill_batch / 16 * 16 && cap < wide_cap;
+  const uint64_t wcap = wide ? wide_cap : cap;
   struct Plan {
     void** p;
     uint64_t narrow, wide;
@@ -2581,11 +2580,18 @@ uint64_t ds41_decoder_wide_bytes(const ds41_decoder* d) {
   return d && d->shared ? wide_extra_bytes(*d->shared) : 0;
 }
 
+bool ds41_decoder_streamed(const ds41_decoder* d) {
+  return d && d->engine && d->engine->expert_store;
+}
+
 uint32_t ds41_decoder_prefill_width(const ds41_decoder* d, uint64_t remaining) {
   if (!d)
     return 0;
-  const uint64_t threshold =
-      d->engine && !d->engine->expert_store ? kMaxBatch : kWidePrefillTokens;
+  /* A streamed prompt needing more than one default pass goes wide: each
+   * pass it saves skips a read of the uncached experts its rows route to. */
+  const uint64_t threshold = d->engine && !d->engine->expert_store
+                                 ? kMaxBatch
+                                 : (uint64_t)d->shared->narrow.capacity + 1;
   return ds41_decoder_wide_bytes(d) && remaining >= threshold
              ? d->shared->wide.capacity
              : ds41_decoder_batch_capacity(d);

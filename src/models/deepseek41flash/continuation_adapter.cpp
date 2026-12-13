@@ -367,17 +367,26 @@ std::vector<Rows> ContinuationAdapter::PlanPrefill(const cache::Slot& slot,
   const auto& state = As(slot);
   if (!state.IsValid() || first > end || end > context_)
     throw std::invalid_argument("invalid DeepSeek V4.1 prefill plan");
-  // Session::Sync evaluates in decoder batches from the frontier. A long
-  // prompt may run in wide ones, which the runner decides only when it runs;
-  // their ends are every second default boundary, so this plan holds both.
-  const Rows batch = std::max<Rows>(
-      ds41_decoder_batch_capacity(ds41_session_decoder(state.Native())), 1);
+  // Session::Sync evaluates in decoder batches from the frontier, or in wide
+  // ones for a long streamed prompt (WidePrefill); this plan assumes the
+  // runner maps them.
+  const Rows batch =
+      std::max<Rows>(ds41_decoder_prefill_width(
+                         ds41_session_decoder(state.Native()), end - first),
+                     1);
   std::vector<Rows> result;
   while (first < end) {
     first += std::min(end - first, batch);
     result.push_back(first);
   }
   return result;
+}
+bool ContinuationAdapter::CostlyPassSplits(const cache::Slot& slot) const {
+  // Each pass of a streamed engine reads every uncached expert its rows route
+  // to, so a split pass repeats that read.
+  const auto& state = As(slot);
+  return state.IsValid() &&
+         ds41_decoder_streamed(ds41_session_decoder(state.Native()));
 }
 void* ContinuationAdapter::RowData(State& state,
                                    const ContinuationComponent& c) const {

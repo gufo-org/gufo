@@ -66,6 +66,7 @@ public:
       cache::MutationGuard&) override;
   [[nodiscard]] std::vector<cache::ComponentPosition> Positions(
       const cache::Slot&) const override;
+  [[nodiscard]] bool CostlyPassSplits(const cache::Slot&) const override;
   [[nodiscard]] std::vector<cache::Rows> PlanPrefill(
       const cache::Slot&, cache::Rows first, cache::Rows end) const override;
   void BeginRestore(cache::Slot&,

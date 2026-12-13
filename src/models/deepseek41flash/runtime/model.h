@@ -54,6 +54,11 @@ struct ds41_engine_options {
 inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
 inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 2048;
 inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
+/* Rows of a streamed engine's wide prefill passes (ds41_decoder_map_wide).
+ * Every pass reads each uncached expert its rows route to, so fewer, wider
+ * passes read less; the rows borrow about 0.6 MiB each from the expert cache
+ * while a prompt runs. */
+inline constexpr uint32_t DS41_WIDE_PREFILL_BATCH = 16384;
 
 struct ds41_session_snapshot {
   uint8_t* ptr;
@@ -287,6 +292,8 @@ uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
  * tokens runs at once its rows are mapped. map returns 0 on success; release
  * waits for the device. */
 uint64_t ds41_decoder_wide_bytes(const ds41_decoder* decoder);
+/* Whether the decoder's engine streams its routed experts. */
+bool ds41_decoder_streamed(const ds41_decoder* decoder);
 uint32_t ds41_decoder_prefill_width(const ds41_decoder* decoder,
                                     uint64_t remaining);
 int ds41_decoder_map_wide(ds41_decoder* decoder);
