@@ -39,6 +39,16 @@ int qwen4exp_mmq_moe_vec(int weight_type, const void* W, const float* X_f32,
                     int n_experts, int n_expert_used, hipStream_t stream,
                     const void* W_b = nullptr, float* out_b = nullptr);
 
+// The routed down projection (one expert per slot row) through a fixed
+// route, for operator tests and benchmarks: -1 as qwen4exp_mmq_moe_vec
+// chooses, 0 the per-slot kernel, otherwise an expert-run configuration
+// (mul_mat_vec_moe_down_runs_dispatch).
+int qwen4exp_mmq_moe_down_vec_route(int weight_type, const void* W,
+                                    const float* X_f32, const int32_t* ids,
+                                    float* out, int M, int K, int n_tokens,
+                                    int n_experts, int route,
+                                    hipStream_t stream);
+
 // Q4_K dense projection (the MTP draft head) of 1-8 caller-quantized rows.
 int qwen4exp_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8, float* out,
                                 int M, int N, int K, hipStream_t stream);
@@ -46,6 +56,13 @@ int qwen4exp_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8, float* out
 // A Q6_K output head kept in its GGUF format, 1–8 caller-quantized rows.
 int qwen4exp_mmq_q6_K_dense_vec_preq(const void* W, const void* X_q8, float* out,
                                 int M, int N, int K, hipStream_t stream);
+
+// The Q6_K output head on int8 WMMA, 1–32 caller-quantized rows in one
+// weight pass; every row gets its one-row logits at any width.
+int qwen4exp_mmq_q6_K_head_wmma_preq(const void* W, const void* X_q8, float* out,
+                                     int M, int N, int K, hipStream_t stream);
+// Rows per qwen4exp_mmq_q6_K_head_wmma_preq launch (32).
+int qwen4exp_mmq_q6_K_head_rows(void);
 
 // One caller-quantized row of the Q4_K draft head through its two-bit
 // sketch (mul_mat_vec_q4k_sketch_dispatch): rows within `margin` of the
@@ -55,6 +72,25 @@ int qwen4exp_mmq_q4_K_sketch_vec_preq(const void* codes, const void* scales,
                                  const void* X_q8, float* out,
                                  uint32_t* counters, int M, int K, float margin,
                                  hipStream_t stream);
+
+// Gate/up of 9-64 tokens over expert groups the caller already wrote from
+// ids (RouterBatch; moe_route.hpp's layout, counters included). x_q8, when
+// set, is x quantized as quantize_row_q8_1 does it. Same results as
+// qwen4exp_mmq_moe_gated_vec.
+int qwen4exp_mmq_moe_gated_vec_routed(int weight_type, const void* gate,
+                                      const void* up, const float* x,
+                                      const void* x_q8, const int32_t* ids,
+                                      int32_t* groups, float* out, int m,
+                                      int k, int tokens, int experts,
+                                      int experts_used, hipStream_t stream);
+// The down projection of `slots` one-expert rows (qwen4exp_mmq_moe_vec with
+// one expert per row) with the slot order and runs the caller already wrote
+// from ids: order holds sorted_ids[slots], slot_of_rank[slots], runs.
+int qwen4exp_mmq_moe_down_vec_routed(int weight_type, const void* W,
+                                     const float* x, const int32_t* ids,
+                                     int32_t* order, float* out, int m, int k,
+                                     int slots, int experts,
+                                     hipStream_t stream);
 
 // Q4_K/Q5_K/Q8_0 gate/up for 1–8 tokens, with the SwiGLU result in out.
 // Q4_K also accepts up to 64 independent rows, grouped by expert.

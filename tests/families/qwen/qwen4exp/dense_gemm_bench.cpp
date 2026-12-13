@@ -10,7 +10,9 @@
 // over Q8_0 codes, F16 rows and their 12.25-bit copies (equal hashes for the
 // last two), and the BF16 PLE projections.
 //
-// dense_gemm_bench [tokens] [reps] [w8a8|dense|f16]
+// The `head` mode times the Q6_K output head, dp4a against WMMA.
+//
+// dense_gemm_bench [tokens] [reps] [w8a8|dense|f16|head]
 //
 // Each line prints the median launch time, TFLOPS and an FNV-1a hash of the
 // output, so launch-order changes can be checked for identical results.
@@ -32,6 +34,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/rocm/blaslt.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
+#include "src/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h"
 
 namespace {
 
@@ -291,13 +294,171 @@ void RunDenseSweep(const std::vector<std::uint32_t>& batches, int reps) {
   CheckHip(hipFree(evict_dst), "hipFree");
 }
 
+/// The `small` mode: SmallGemm's decode-batch projections (router and GDN
+/// alpha/beta in F16, PLE key/value and indexer in BF16) at C8 verify widths.
+/// For each group width (token rows per column of the grouped launch) it
+/// checks every row against the same row projected alone (one-row SmallGemm)
+/// and against eight per-session calls, then times the call cold.
+void RunSmallSweep(int reps) {
+  struct Shape {
+    const char* name;
+    q::WeightType type;
+    std::uint32_t m, k;
+  };
+  const Shape shapes[] = {{"router", q::WeightType::kF16, 257, 2048},
+                          {"alphabeta", q::WeightType::kF16, 64, 2048},
+                          {"plekey", q::WeightType::kBF16, 8192, 2048},
+                          {"plevalue", q::WeightType::kBF16, 2048, 2048},
+                          {"idxq", q::WeightType::kBF16, 512, 2048},
+                          {"idxk", q::WeightType::kBF16, 128, 2048}};
+  constexpr std::size_t kEvict = 256u << 20;
+  void* evict_src = Zeros(kEvict);
+  void* evict_dst = Zeros(kEvict);
+  const auto evict = [&] {
+    CheckHip(hipMemcpyAsync(evict_dst, evict_src, kEvict,
+                            hipMemcpyDeviceToDevice, nullptr),
+             "evict");
+  };
+  constexpr std::uint32_t kMaxRows = 32;
+  for (const auto& shape : shapes) {
+    const std::size_t elems = std::size_t{shape.m} * shape.k;
+    std::vector<std::uint16_t> host(elems);
+    std::uint32_t seed = 7U + shape.m;
+    for (auto& v : host) {
+      const float f =
+          static_cast<float>(static_cast<int>(Next(&seed) % 2001) - 1000) /
+          16000.0F;
+      if (shape.type == q::WeightType::kF16) {
+        const __half h = __float2half(f);
+        std::memcpy(&v, &h, 2);
+      } else {
+        std::uint32_t bits;
+        std::memcpy(&bits, &f, 4);
+        v = static_cast<std::uint16_t>(bits >> 16);
+      }
+    }
+    auto* w = Upload(host);
+    auto* x = Upload(FloatActivations(std::size_t{kMaxRows} * shape.k, 3U));
+    const std::size_t out_bytes = std::size_t{kMaxRows} * shape.m * 4;
+    auto* ref = static_cast<float*>(Zeros(out_bytes));
+    auto* sess = static_cast<float*>(Zeros(out_bytes));
+    auto* y = static_cast<float*>(Zeros(out_bytes));
+    for (std::uint32_t r = 0; r < kMaxRows; ++r)
+      q::SmallGemm(w, shape.type, x + std::size_t{r} * shape.k,
+                   ref + std::size_t{r} * shape.m, 1, shape.m, shape.k,
+                   nullptr);
+    CheckHip(hipDeviceSynchronize(), "ref");
+    for (const std::uint32_t rows : {9U, 12U, 16U, 20U, 24U, 32U}) {
+      const std::size_t bytes = std::size_t{rows} * shape.m * 4;
+      const auto expected = Hash(ref, bytes);
+      // Eight sessions of near-equal rows, each its own call (as Ple did).
+      const auto per_session = [&] {
+        for (std::uint32_t s = 0, first = 0; s < 8; ++s) {
+          const std::uint32_t n = rows / 8 + (s < rows % 8 ? 1 : 0);
+          if (n != 0)
+            q::SmallGemm(w, shape.type, x + std::size_t{first} * shape.k,
+                         sess + std::size_t{first} * shape.m, n, shape.m,
+                         shape.k, nullptr);
+          first += n;
+        }
+      };
+      per_session();
+      CheckHip(hipDeviceSynchronize(), "sessions");
+      const bool sess_ok = Hash(sess, bytes) == expected;
+      const double sess_ms = ColdMedianMs(per_session, evict, reps);
+      std::printf("%-9s rows %2u  sessions    %8.4f ms  %s\n", shape.name, rows,
+                  sess_ms, sess_ok ? "same" : "DIFFERS");
+      for (const bool whole : {false, true}) {
+        for (const unsigned group : {8U, 4U, 2U, 1U}) {
+          const auto launch = [&] {
+            q::SmallGemmGrouped(w, shape.type, x, y, rows, shape.m, shape.k,
+                                group, whole, nullptr);
+          };
+          CheckHip(hipMemset(y, 0, out_bytes), "clear");
+          launch();
+          CheckHip(hipDeviceSynchronize(), "grouped");
+          const bool ok = Hash(y, bytes) == expected;
+          const double ms = ColdMedianMs(launch, evict, reps);
+          std::printf("%-9s rows %2u  %s group %u  %8.4f ms  %s\n", shape.name,
+                      rows, whole ? "whole" : "plain", group, ms,
+                      ok ? "same" : "DIFFERS");
+        }
+      }
+    }
+    for (void* p :
+         {static_cast<void*>(w), static_cast<void*>(x), static_cast<void*>(ref),
+          static_cast<void*>(sess), static_cast<void*>(y)})
+      CheckHip(hipFree(p), "hipFree");
+  }
+  CheckHip(hipFree(evict_src), "hipFree");
+  CheckHip(hipFree(evict_dst), "hipFree");
+}
+
 }  // namespace
+
+// The Q6_K output head (248320 x 2048, Qwen4-35B-A3B's vocabulary): the
+// dp4a head in its 8-input launches against the WMMA head (64 inputs per
+// weight pass), per batch width.
+void RunHeadSweep(int reps) {
+  constexpr std::size_t m = 248320, k = 2048, kMax = 32;
+  constexpr std::size_t kBlockBytes = 210;
+  std::uint32_t seed = 515U;
+  std::vector<std::uint8_t> w(m * (k / 256) * kBlockBytes);
+  for (std::size_t b = 0; b < m * (k / 256); ++b) {
+    auto* blk = w.data() + b * kBlockBytes;
+    for (int i = 0; i < 208; ++i)
+      blk[i] = static_cast<std::uint8_t>(Next(&seed));
+    const __half d = __float2half(0.001F);
+    std::memcpy(blk + 208, &d, 2);
+  }
+  auto* dw = Upload(w);
+  std::vector<float> x(kMax * k);
+  for (auto& v : x)
+    v = static_cast<float>(Next(&seed) % 2001) / 1000.0F - 1.0F;
+  auto* dx = Upload(x);
+  void* dq = Zeros(qwen4exp_mmq_q8_1_bytes(kMax, k));
+  if (qwen4exp_mmq_quantize_q8_1(dx, dq, kMax, k, nullptr))
+    throw std::runtime_error("quantize");
+  auto* out = static_cast<float*>(Zeros(kMax * m * sizeof(float)));
+  const auto* q8 = static_cast<const std::uint8_t*>(dq);
+  for (const int n : {1, 2, 3, 4, 8, 12, 16, 17, 20, 24, 32}) {
+    const double dp4a = MedianMs(
+        [&] {
+          for (int r0 = 0; r0 < n; r0 += 8)
+            if (qwen4exp_mmq_q6_K_dense_vec_preq(
+                    dw, q8 + qwen4exp_mmq_q8_1_bytes(r0, k),
+                    out + static_cast<std::size_t>(r0) * m, m,
+                    std::min(8, n - r0), k, nullptr))
+              throw std::runtime_error("dp4a head");
+        },
+        reps);
+    const double wmma = MedianMs(
+        [&] {
+          if (qwen4exp_mmq_q6_K_head_wmma_preq(dw, dq, out, m, n, k, nullptr))
+            throw std::runtime_error("wmma head");
+        },
+        reps);
+    std::printf("head  inputs %2d  dp4a %7.3f ms  wmma %7.3f ms  (%.0f GB/s)\n",
+                n, dp4a, wmma, static_cast<double>(w.size()) / wmma / 1e6);
+  }
+  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx), dq,
+                  static_cast<void*>(out)})
+    (void)hipFree(p);
+}
 
 int main(int argc, char** argv) try {
   const std::uint32_t tokens = argc > 1 ? std::atoi(argv[1]) : 4096;
   const int reps = argc > 2 ? std::atoi(argv[2]) : 10;
   if (argc > 3 && std::string(argv[3]) == "w8a8") {
     RunW8A8Sweep({512, 1024, 2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "head") {
+    RunHeadSweep(reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "small") {
+    RunSmallSweep(reps);
     return 0;
   }
   if (argc > 3 && std::string(argv[3]) == "dense") {

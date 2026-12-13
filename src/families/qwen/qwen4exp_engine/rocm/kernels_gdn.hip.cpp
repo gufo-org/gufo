@@ -610,6 +610,10 @@ __global__ void GdnEpilogueKernel(const float* raw, const float* z,
     const auto& item = batch[blockIdx.z];
     raw = item.raw;
     z = item.z;
+    // `out` is the batch's first output row: the Q8_1 rows sit at the
+    // same element offsets.
+    if (out_q8_1 != nullptr)
+      out_q8_1 = static_cast<Q8_1Block*>(out_q8_1) + (item.out - out) / 32;
     out = item.out;
     n_rows = item.n_tokens * v_heads;
   }
@@ -1860,9 +1864,11 @@ bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         std::uint32_t qkv_stride, std::uint32_t z_stride,
                         const float* conv_w, const float* a, const float* dt,
                         const float* norm_w, std::uint32_t k_heads,
-                        std::uint32_t v_heads, float eps, hipStream_t stream) {
+                        std::uint32_t v_heads, float eps, hipStream_t stream,
+                        const float* out_base, void* out_q8_1) {
   if (items == nullptr || count == 0 || count > 8 || max_tokens == 0 ||
-      max_tokens > kSsmConvTokensPerThread)
+      max_tokens > kSsmConvTokensPerThread ||
+      (out_q8_1 != nullptr && out_base == nullptr))
     return false;
   const auto channels = (2 * k_heads + v_heads) * kGdnDim;
   constexpr auto waves = kThreads / 32;
@@ -1883,8 +1889,9 @@ bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
   hipLaunchKernelGGL(GdnEpilogueKernel<true>,
                      dim3((max_tokens * v_heads + waves - 1) / waves, 1, count),
                      dim3(kThreads), 0, stream, nullptr, nullptr, z_stride,
-                     norm_w, nullptr, nullptr, nullptr, max_tokens * v_heads,
-                     v_heads, eps, items, active, nullptr);
+                     norm_w, const_cast<float*>(out_base), nullptr, nullptr,
+                     max_tokens * v_heads, v_heads, eps, items, active,
+                     out_q8_1);
   return hipGetLastError() == hipSuccess;
 }
 

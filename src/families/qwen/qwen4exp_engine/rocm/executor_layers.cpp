@@ -1,3 +1,5 @@
+#include <cstdio>
+
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
 
@@ -136,27 +138,28 @@ bool Executor::DenseF16Route(const DeviceTensor& w,
 bool Executor::HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
                        std::string* error_msg) const {
   const DeviceTensor& w = model_->output_q6k();
-  constexpr std::uint32_t kRows = 8;
+  const auto kRows = static_cast<std::uint32_t>(qwen4exp_mmq_q6_K_head_rows());
   for (std::uint32_t r0 = 0; r0 < n_tokens; r0 += kRows) {
     const std::uint32_t rows = std::min(kRows, n_tokens - r0);
     const float* src = x + static_cast<std::size_t>(r0) * w.cols;
-    Q8Input q;
-    if (!Quantize(src, rows, w.cols, &q, error_msg))
-      return false;
-    const void* input = q.data;
+    const void* input = nullptr;
+    if (rows <= kVecBatch) {
+      Q8Input q;
+      if (!Quantize(src, rows, w.cols, &q, error_msg))
+        return false;
+      input = q.data;
+    }
     if (input == nullptr) {
-      // A prefill pass defers quantization to its tiled kernels; these rows
-      // take the decode layout in one of the alternating slots.
-      void* slot = s_.x_q8[q8_slot_];
-      q8_slot_ ^= 1u;
-      if (qwen4exp_mmq_quantize_q8_1(src, slot, static_cast<int>(rows),
+      // Wide rows and prefill passes (which defer quantization to their
+      // tiled kernels) quantize into the head's own buffer.
+      if (qwen4exp_mmq_quantize_q8_1(src, s_.head_q8, static_cast<int>(rows),
                                      static_cast<int>(w.cols), stream_) != 0) {
         AssignError(error_msg, "activation quantization failed");
         return false;
       }
-      input = slot;
+      input = s_.head_q8;
     }
-    if (qwen4exp_mmq_q6_K_dense_vec_preq(
+    if (qwen4exp_mmq_q6_K_head_wmma_preq(
             w.data, input, out + static_cast<std::size_t>(r0) * w.rows,
             static_cast<int>(w.rows), static_cast<int>(rows),
             static_cast<int>(w.cols), stream_) != 0) {
@@ -999,7 +1002,8 @@ void Executor::FinishPrefetch() const {
 bool Executor::Ple(const DeviceLayer& l, Session& session, std::uint32_t n,
                    float* res, bool speculative, std::string* error_msg,
                    bool embeddings_ready,
-                   std::span<PrefillCheckpoint* const> checkpoints) const {
+                   std::span<PrefillCheckpoint* const> checkpoints,
+                   bool projected) const {
   const Config& c = config();
   if (!embeddings_ready && !WaitPle(error_msg)) {
     return false;
@@ -1016,36 +1020,39 @@ bool Executor::Ple(const DeviceLayer& l, Session& session, std::uint32_t n,
     }
   }
   const std::uint32_t hc_dim = c.HcDim();
-  // s_.ple_emb is the coherent host buffer the n-gram reader fills. Decode
-  // rows of unquantized (BF16) key and value projections read every row once
-  // per block of weight rows, each read crossing to host memory (8 rows: 1.4
-  // of 1.5 ms); they read a device copy instead, in s_.ple_gated, which
-  // PleGate overwrites only after both projections.
-  const float* emb_rows = s_.ple_emb;
-  if (!MatrixRows(n) && (l.ple_key.type != GgmlType::kQ8_0 ||
-                         l.ple_value.type != GgmlType::kQ8_0)) {
-    if (!Check(
-            hipMemcpyAsync(s_.ple_gated, s_.ple_emb,
-                           std::size_t{n} * c.PleEmbeddingDim() * sizeof(float),
-                           hipMemcpyDeviceToDevice, stream_),
-            "n-gram rows copy", error_msg))
+  if (!projected) {
+    // s_.ple_emb is the coherent host buffer the n-gram reader fills. Decode
+    // rows of unquantized (BF16) key and value projections read every row
+    // once per block of weight rows, each read crossing to host memory (8
+    // rows: 1.4 of 1.5 ms); they read a device copy instead, in s_.ple_gated,
+    // which PleGate overwrites only after both projections. A decode batch
+    // projects every session's rows at once instead (PleProjectRows).
+    const float* emb_rows = s_.ple_emb;
+    if (!MatrixRows(n) && (l.ple_key.type != GgmlType::kQ8_0 ||
+                           l.ple_value.type != GgmlType::kQ8_0)) {
+      if (!Check(hipMemcpyAsync(
+                     s_.ple_gated, s_.ple_emb,
+                     std::size_t{n} * c.PleEmbeddingDim() * sizeof(float),
+                     hipMemcpyDeviceToDevice, stream_),
+                 "n-gram rows copy", error_msg))
+        return false;
+      emb_rows = s_.ple_gated;
+    }
+    Q8Input emb;
+    if (!Quantize(emb_rows, n, c.PleEmbeddingDim(), &emb, error_msg) ||
+        !Dense(l.ple_key, emb, s_.ple_key, error_msg) ||
+        !Dense(l.ple_value, emb, s_.ple_value, error_msg)) {
       return false;
-    emb_rows = s_.ple_gated;
+    }
+    RmsNormRows(s_.ple_key, l.ple_norm_key.f32(), s_.ple_key, n, hc_dim,
+                c.hc_count, c.rms_eps, stream_);
+    RmsNormRows(res, l.ple_norm_query.f32(), s_.ple_query, n, hc_dim,
+                c.hc_count, c.rms_eps, stream_);
+    PleGate(s_.ple_key, s_.ple_query, s_.ple_value, s_.ple_gated, n,
+            c.hidden_size, c.hc_count, stream_);
+    RmsNormRows(s_.ple_gated, l.ple_norm_conv.f32(), s_.ple_norm, n, hc_dim,
+                c.hc_count, c.rms_eps, stream_);
   }
-  Q8Input emb;
-  if (!Quantize(emb_rows, n, c.PleEmbeddingDim(), &emb, error_msg) ||
-      !Dense(l.ple_key, emb, s_.ple_key, error_msg) ||
-      !Dense(l.ple_value, emb, s_.ple_value, error_msg)) {
-    return false;
-  }
-  RmsNormRows(s_.ple_key, l.ple_norm_key.f32(), s_.ple_key, n, hc_dim,
-              c.hc_count, c.rms_eps, stream_);
-  RmsNormRows(res, l.ple_norm_query.f32(), s_.ple_query, n, hc_dim, c.hc_count,
-              c.rms_eps, stream_);
-  PleGate(s_.ple_key, s_.ple_query, s_.ple_value, s_.ple_gated, n,
-          c.hidden_size, c.hc_count, stream_);
-  RmsNormRows(s_.ple_gated, l.ple_norm_conv.f32(), s_.ple_norm, n, hc_dim,
-              c.hc_count, c.rms_eps, stream_);
   for (const auto* checkpoint : checkpoints)
     HistoryPrefix(s_.ple_norm, hc_dim, session.ple_history_,
                   checkpoint->state->ple_history_, checkpoint->tokens, hc_dim,
@@ -1056,6 +1063,53 @@ bool Executor::Ple(const DeviceLayer& l, Session& session, std::uint32_t n,
           c.ple_conv_kernel, c.ple_ngram_size, stream_);
   PleInject(res, s_.ple_gated, s_.ple_conv,
             static_cast<std::size_t>(n) * hc_dim, stream_);
+  return true;
+}
+
+bool Executor::PleProjectRows(const DeviceLayer& l, const Scratch& base,
+                              std::uint32_t rows) const {
+  const Config& c = config();
+  // Ple's Dense takes SmallGemm for these (at most kVecBatch rows per
+  // segment, outside prefill); a Q8_0 or F16-uploaded projection keeps the
+  // per-session route.
+  const auto small = [&](const DeviceTensor& w) {
+    return !w.empty() && w.format_state == nullptr && !w.f16_projection &&
+           (w.type == GgmlType::kF32 || w.type == GgmlType::kBF16 ||
+            w.type == GgmlType::kF16) &&
+           w.cols == c.PleEmbeddingDim();
+  };
+  if (prefill_phase || !small(l.ple_key) || !small(l.ple_value) ||
+      ple_emb_dev_ == nullptr || rows > kRouteRows)
+    return false;
+  const auto aligned = [](const void* p) {
+    return reinterpret_cast<std::uintptr_t>(p) % 16 == 0;
+  };
+  if (!aligned(l.ple_key.data) || !aligned(l.ple_value.data) ||
+      !aligned(ple_emb_dev_) || l.ple_key.cols % (32 * 4 * 4) != 0)
+    return false;
+  // The embeddings sit in host-coherent memory, uncached on the GPU, and
+  // every weight row's wave rereads all of them: project from a device copy
+  // (the same floats).
+  if (hipMemcpyAsync(ple_emb_dev_, base.ple_emb,
+                     std::size_t{rows} * c.PleEmbeddingDim() * sizeof(float),
+                     hipMemcpyDeviceToDevice, stream_) != hipSuccess)
+    return false;
+  const std::uint32_t hc_dim = c.HcDim();
+  if (!SmallGemmWholeRows(l.ple_key.data, SmallType(l.ple_key.type),
+                          ple_emb_dev_, base.ple_key, rows, l.ple_key.rows,
+                          l.ple_key.cols, stream_) ||
+      !SmallGemmWholeRows(l.ple_value.data, SmallType(l.ple_value.type),
+                          ple_emb_dev_, base.ple_value, rows, l.ple_value.rows,
+                          l.ple_value.cols, stream_))
+    return false;
+  RmsNormRows(base.ple_key, l.ple_norm_key.f32(), base.ple_key, rows, hc_dim,
+              c.hc_count, c.rms_eps, stream_);
+  RmsNormRows(base.res, l.ple_norm_query.f32(), base.ple_query, rows, hc_dim,
+              c.hc_count, c.rms_eps, stream_);
+  PleGate(base.ple_key, base.ple_query, base.ple_value, base.ple_gated, rows,
+          c.hidden_size, c.hc_count, stream_);
+  RmsNormRows(base.ple_gated, l.ple_norm_conv.f32(), base.ple_norm, rows,
+              hc_dim, c.hc_count, c.rms_eps, stream_);
   return true;
 }
 
@@ -1583,6 +1637,130 @@ bool Executor::DefaultAttention(
   }
   SigmoidMul(s_.ctx, s_.attn_gate, ctx_count, stream_);
   return !project_output || Dense(l.attn_out, s_.ctx, out, n_tokens, error_msg);
+}
+
+bool Executor::AllocateBatchAttention(std::string* error) const {
+  if (attn_batch_table_ != nullptr)
+    return true;
+  const Config& c = config();
+  const std::size_t table_bytes =
+      kAttentionBatchRows * sizeof(AttentionBatchRow) +
+      std::size_t{c.num_layers} * kAttentionBatchSessions *
+          sizeof(AttentionBatchSession);
+  const std::size_t partial_floats = std::size_t{kAttentionBatchRows} *
+                                     c.num_heads * kAttnSplits *
+                                     (c.head_dim + 2);
+  const std::size_t list_words =
+      std::size_t{kAttentionBatchRows} * (c.indexer_top_k / c.compress_ratio);
+  void* host = nullptr;
+  void* table = nullptr;
+  void* partials = nullptr;
+  void* lists = nullptr;
+  void* counts = nullptr;
+  if (!Check(host_allocations_.Allocate(&host, table_bytes),
+             "batched attention table staging", error) ||
+      !Check(hip::AllocateDevice(&table, table_bytes),
+             "batched attention table", error) ||
+      !Check(hip::AllocateDevice(&partials, partial_floats * sizeof(float)),
+             "batched attention partials", error) ||
+      !Check(hip::AllocateDevice(&lists, list_words * sizeof(std::uint32_t)),
+             "batched attention lists", error) ||
+      !Check(hip::AllocateDevice(&counts,
+                                 kAttentionBatchRows * sizeof(std::uint32_t)),
+             "batched attention counts", error)) {
+    (void)hipFree(table);
+    (void)hipFree(partials);
+    (void)hipFree(lists);
+    (void)hipFree(counts);
+    return false;
+  }
+  attn_batch_host_ = host;
+  attn_batch_partials_ = static_cast<float*>(partials);
+  attn_batch_lists_ = static_cast<std::uint32_t*>(lists);
+  attn_batch_counts_ = static_cast<std::uint32_t*>(counts);
+  attn_batch_table_ = table;
+  return true;
+}
+
+bool Executor::BatchAttentionLayer(const DeviceLayer& l) const {
+  const Config& c = config();
+  const MixerHeads& heads = l.heads;
+  // Unquantized indexer projections through SmallGemm's whole-pass route,
+  // as Dense takes them for a session's 1-8 rows.
+  const auto whole = [&](const DeviceTensor& w) {
+    return w.format_state == nullptr &&
+           (w.type == GgmlType::kF32 || w.type == GgmlType::kF16 ||
+            w.type == GgmlType::kBF16) &&
+           reinterpret_cast<std::uintptr_t>(w.data) % 16 == 0 &&
+           w.cols % (32 * 4 * 4) == 0 && w.cols == c.hidden_size;
+  };
+  // DefaultAttention's decode route for projected rows: PrepareAttention,
+  // the separate indexer launches, split attention over compacted lists.
+  return !l.linear && !l.attn_qkv.empty() && heads.attn_dim == 256 &&
+         c.rotary_dim != 0 && c.rotary_dim <= heads.attn_dim &&
+         c.rotary_dim % 2 == 0 && heads.attn_kv != 0 &&
+         heads.attn % heads.attn_kv == 0 &&
+         (heads.attn / heads.attn_kv) % 4 == 0 &&
+         l.attn_qkv.rows >= 2 * (heads.attn + heads.attn_kv) * heads.attn_dim &&
+         c.compress_ratio == 4 && c.indexer_heads == 4 &&
+         c.indexer_head_dim == 128 && whole(l.indexer_k) &&
+         whole(l.indexer_q) && l.indexer_k.rows == c.indexer_head_dim &&
+         l.indexer_q.rows == c.indexer_heads * c.indexer_head_dim;
+}
+
+void Executor::BatchAttention(const DeviceLayer& l, std::uint32_t il,
+                              const Scratch& base, std::uint32_t rows,
+                              std::uint32_t sessions, std::uint32_t pool_grid,
+                              std::uint32_t max_context) const {
+  const Config& c = config();
+  const MixerHeads& heads = l.heads;
+  // One line per process, so a server log shows that a decode batch's
+  // sparse attention runs batched (the per-session route is silent).
+  if (++attention_batches_ == 1)
+    std::fprintf(stderr,
+                 "qwen4exp: decode batch attention batched (%u sessions, %u "
+                 "rows)\n",
+                 sessions, rows);
+  const auto* rows_table =
+      static_cast<const AttentionBatchRow*>(attn_batch_table_);
+  const AttentionBatchTable table{
+      rows_table, reinterpret_cast<const AttentionBatchSession*>(
+                      rows_table + kAttentionBatchRows) +
+                      std::size_t{il} * kAttentionBatchSessions};
+  const std::uint32_t capacity =
+      IndexerCapacity(c, options_.max_batch, max_context);
+  (void)PrepareAttentionBatch(
+      base.qg, l.attn_qkv.rows, l.attn_q_norm.f32(), l.attn_k_norm.f32(),
+      base.q, base.attn_gate, rows, heads.attn, heads.attn_kv, heads.attn_dim,
+      c.rotary_dim, c.rope_theta, c.rms_eps, table, stream_);
+  (void)SmallGemmWholeRows(l.indexer_k.data, SmallType(l.indexer_k.type),
+                           base.mixed, base.ik, rows, l.indexer_k.rows,
+                           l.indexer_k.cols, stream_);
+  StoreRowsBatch(base.ik, rows, c.indexer_head_dim, capacity, table, stream_);
+  (void)SmallGemmWholeRows(l.indexer_q.data, SmallType(l.indexer_q.type),
+                           base.mixed, base.iq, rows, l.indexer_q.rows,
+                           l.indexer_q.cols, stream_);
+  RmsNormRows(base.iq, l.indexer_q_norm.f32(), base.iq, rows * c.indexer_heads,
+              c.indexer_head_dim, 1, c.rms_eps, stream_);
+  RopeBatch(base.iq, rows, c.indexer_heads, c.indexer_head_dim, c.rotary_dim,
+            c.rope_theta, table, stream_);
+  PoolIndexerBlocksBatch(l.indexer_k_norm.f32(), sessions, pool_grid,
+                         c.compress_ratio, c.indexer_head_dim, c.rotary_dim,
+                         c.rope_theta, c.rms_eps, capacity, table, stream_);
+  // DefaultAttention's score stride for a captured-width batch.
+  const std::uint32_t blocks =
+      (max_context + c.compress_ratio - 1) / c.compress_ratio;
+  const std::uint32_t max_blocks = (blocks + 31) / 32 * 32;
+  const std::uint32_t budget = c.indexer_top_k / c.compress_ratio;
+  SelectBlocksBatch(base.iq, base.mask, s_.scores, rows, c.indexer_heads,
+                    c.indexer_head_dim, c.compress_ratio, budget, mask_words_,
+                    max_blocks, table, stream_);
+  AttentionBatch(base.q, base.mask, mask_words_, base.ctx, attn_batch_partials_,
+                 kAttnSplits, rows, heads.attn, heads.attn_kv, heads.attn_dim,
+                 c.compress_ratio, attn_batch_lists_, attn_batch_counts_,
+                 budget, c.indexer_top_k, table, stream_);
+  SigmoidMul(base.ctx, base.attn_gate,
+             std::size_t{rows} * heads.AttentionQDim(), stream_);
 }
 
 bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,

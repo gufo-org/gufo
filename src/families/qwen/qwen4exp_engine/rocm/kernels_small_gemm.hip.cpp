@@ -524,16 +524,60 @@ void LaunchSmallGemm(const void* w, const float* x, float* out, std::uint32_t m,
                      dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
 }
 
+/// Token rows per column of a whole-pass launch over eight or more rows.
+/// Every group width gives each token the same products in the same order
+/// (SmallGemmRow); it only sets how many waves share a weight row's loads.
+/// Projections under 512 rows (router 257, GDN alpha/beta 64) fill too few
+/// blocks with eight-row groups: two-row groups ran them 6-30 % faster at
+/// 16-24 rows, cold; wide ones keep eight (PLE key 8192: 0.43 against 0.61 ms).
+unsigned SmallGemmGroupRows(std::uint32_t m) {
+  return m < 512 ? 2 : 8;
+}
+
+template<WeightType type, unsigned group, bool whole>
+void LaunchSmallGemmGroups(const void* w, const float* x, float* out,
+                           std::uint32_t m, std::uint32_t k,
+                           std::uint32_t groups, hipStream_t stream) {
+  hipLaunchKernelGGL((SmallGemmKernel<type, group, true, whole>),
+                     dim3((m + kSmallGemmRows - 1) / kSmallGemmRows, groups),
+                     dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
+}
+
+/// Launches whole groups of `group` token rows; returns the rows consumed.
+template<WeightType type, bool whole>
+std::uint32_t SmallGemmGroups(const void* w, const float* x, float* out,
+                              std::uint32_t tokens, std::uint32_t m,
+                              std::uint32_t k, unsigned group,
+                              hipStream_t stream) {
+  if (group != 1 && group != 2 && group != 4)
+    group = 8;
+  const auto groups = tokens / group;
+  if (groups == 0)
+    return 0;
+  switch (group) {
+    case 1:
+      LaunchSmallGemmGroups<type, 1, whole>(w, x, out, m, k, groups, stream);
+      break;
+    case 2:
+      LaunchSmallGemmGroups<type, 2, whole>(w, x, out, m, k, groups, stream);
+      break;
+    case 4:
+      LaunchSmallGemmGroups<type, 4, whole>(w, x, out, m, k, groups, stream);
+      break;
+    default:
+      LaunchSmallGemmGroups<type, 8, whole>(w, x, out, m, k, groups, stream);
+      break;
+  }
+  return groups * group;
+}
+
 template<WeightType type>
 void SmallGemmForType(const void* w, const float* x, float* out,
                       std::uint32_t tokens, std::uint32_t m, std::uint32_t k,
-                      hipStream_t stream) {
+                      hipStream_t stream, unsigned group = 0) {
   if (tokens > 8) {
-    const auto groups = tokens / 8;
-    hipLaunchKernelGGL((SmallGemmKernel<type, 8, true>),
-                       dim3((m + kSmallGemmRows - 1) / kSmallGemmRows, groups),
-                       dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
-    const auto consumed = groups * 8;
+    const auto consumed = SmallGemmGroups<type, false>(
+        w, x, out, tokens, m, k, group != 0 ? group : 8, stream);
     x += std::size_t{consumed} * k;
     out += std::size_t{consumed} * m;
     tokens -= consumed;
@@ -562,7 +606,79 @@ void SmallGemmForType(const void* w, const float* x, float* out,
   }
 }
 
+template<WeightType type>
+bool SmallGemmWholeRowsForType(const void* w, const float* x, float* out,
+                               std::uint32_t tokens, std::uint32_t m,
+                               std::uint32_t k, hipStream_t stream,
+                               unsigned group = 0) {
+  // LaunchSmallGemm's whole-pass route, which a decode row of 1-8 tokens
+  // takes alone: the same FMA chain per token at any group width.
+  const bool aligned = (reinterpret_cast<std::uintptr_t>(w) |
+                        reinterpret_cast<std::uintptr_t>(x)) %
+                           16 ==
+                       0;
+  if (!aligned || k % (32 * 4 * 4) != 0)
+    return false;
+  if (tokens >= 8) {
+    const auto consumed = SmallGemmGroups<type, true>(
+        w, x, out, tokens, m, k, group != 0 ? group : SmallGemmGroupRows(m),
+        stream);
+    x += std::size_t{consumed} * k;
+    out += std::size_t{consumed} * m;
+    tokens -= consumed;
+  }
+  if (tokens != 0)
+    SmallGemmForType<type>(w, x, out, tokens, m, k, stream);
+  return true;
+}
+
 }  // namespace
+
+void SmallGemmGrouped(const void* w, WeightType type, const float* x,
+                      float* out, std::uint32_t n_tokens, std::uint32_t m,
+                      std::uint32_t k, unsigned group, bool whole,
+                      hipStream_t stream) {
+  switch (type) {
+    case WeightType::kF32:
+      if (whole && SmallGemmWholeRowsForType<WeightType::kF32>(
+                       w, x, out, n_tokens, m, k, stream, group))
+        return;
+      return SmallGemmForType<WeightType::kF32>(w, x, out, n_tokens, m, k,
+                                                stream, group);
+    case WeightType::kBF16:
+      if (whole && SmallGemmWholeRowsForType<WeightType::kBF16>(
+                       w, x, out, n_tokens, m, k, stream, group))
+        return;
+      return SmallGemmForType<WeightType::kBF16>(w, x, out, n_tokens, m, k,
+                                                 stream, group);
+    case WeightType::kF16:
+      if (whole && SmallGemmWholeRowsForType<WeightType::kF16>(
+                       w, x, out, n_tokens, m, k, stream, group))
+        return;
+      return SmallGemmForType<WeightType::kF16>(w, x, out, n_tokens, m, k,
+                                                stream, group);
+    default:
+      throw std::logic_error("unsupported small projection format");
+  }
+}
+
+bool SmallGemmWholeRows(const void* w, WeightType type, const float* x,
+                        float* out, std::uint32_t n_tokens, std::uint32_t m,
+                        std::uint32_t k, hipStream_t stream) {
+  switch (type) {
+    case WeightType::kF32:
+      return SmallGemmWholeRowsForType<WeightType::kF32>(w, x, out, n_tokens, m,
+                                                         k, stream);
+    case WeightType::kBF16:
+      return SmallGemmWholeRowsForType<WeightType::kBF16>(w, x, out, n_tokens,
+                                                          m, k, stream);
+    case WeightType::kF16:
+      return SmallGemmWholeRowsForType<WeightType::kF16>(w, x, out, n_tokens, m,
+                                                         k, stream);
+    default:
+      return false;
+  }
+}
 
 bool SmallGemmPair(const void* a, const void* b, WeightType type,
                    const float* x, float* out_a, float* out_b,

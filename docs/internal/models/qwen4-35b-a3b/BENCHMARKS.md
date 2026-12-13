@@ -30,6 +30,26 @@ Q6_K experts change the text). Served greedy MTP over the 11 prompts of
 `docs/internal/models/qwen3.8-27b/artifacts/speculative-corpus.json`
 (256 tokens, one session): geometric mean 93.7 → 94.5 tok/s.
 
+## Batched decode series, December 13, 2026
+
+UD-Q4_K_XL with the built-in MTP head and the Q8_0 MTP file (`--sessions 8 --context 262144`), gfx1151 at
+the 120 W limit, main `3a21d3c3` against main with this series (the batched-decode PRs through the WMMA
+head). Greedy, 512 tokens per user over 3K-token prompts, legs main, series, series, main, main, series;
+aggregate decode tok/s, median and range of the legs that held at least 117 W (main's third leg drew
+116.5 W and 114.9 W on its rerun, so main has two):
+
+| Users | main | series | Change (median) | Change (range) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 136.6 (131.2–141.9) | 146.9 (145.7–148.5) | +7.6 % | +2.7 to +13.2 % |
+| 4 | 120.5 (120.4–120.7) | 129.9 (129.7–132.0) | +7.8 % | +7.5 to +9.6 % |
+| 8 | 137.8 (136.8–138.7) | 152.1 (152.0–153.4) | +10.4 % | +9.6 to +12.1 % |
+
+A 43K-token prompt prefills at 2,908 tok/s on main and 2,912 with the series. The series runs at a lower
+shader clock under the same power (2,339–2,362 against 2,445–2,467 MHz at 118 W). One-rep legs of a single
+PR move within about ±3 % of each other. Flash-Next UD-Q4_K_XL with the shared Q8_0 MTP head at 2 sessions
+× 40960, greedy, three legs each: one user 50.0 → 55.5 tok/s, two users 55.2 → 57.7 (+4.6 %); identical
+output.
+
 ## UD-Q8_K_XL
 
 As of December 6, 2026: `gufo bench -p 2048 -n 128 -d 0,8192,32768 -r 2`

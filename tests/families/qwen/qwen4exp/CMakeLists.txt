@@ -223,6 +223,14 @@ set_tests_properties(qwen4exp.routed_wmma_ops PROPERTIES
   LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
 add_dependencies(qwen4exp_tests qwen4exp_routed_wmma_ops_test)
 
+add_executable(qwen4exp_routed_vec_ops_test routed_vec_ops_test.cpp)
+target_include_directories(qwen4exp_routed_vec_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_routed_vec_ops_test PRIVATE qwen4exp_test_hip)
+add_test(NAME qwen4exp.routed_vec_ops COMMAND qwen4exp_routed_vec_ops_test)
+set_tests_properties(qwen4exp.routed_vec_ops PROPERTIES
+  LABELS "qwen4exp;families;qwen;hip;gpu;rdna35")
+add_dependencies(qwen4exp_tests qwen4exp_routed_vec_ops_test)
+
 add_executable(qwen4exp_select_ops_test select_ops_test.cpp)
 target_include_directories(qwen4exp_select_ops_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_select_ops_test PRIVATE qwen4exp_test_hip)

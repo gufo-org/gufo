@@ -594,6 +594,10 @@ Executor::~Executor() {
     (void)ngram_->WaitRead();
   }
   (void)hipFree(batch_logits_);
+  (void)hipFree(attn_batch_table_);
+  (void)hipFree(attn_batch_partials_);
+  (void)hipFree(attn_batch_lists_);
+  (void)hipFree(attn_batch_counts_);
   (void)hipFree(hook_park_);
   (void)hipFree(wide_controls_);
   for (float* p : wide_allocations_)
@@ -770,6 +774,11 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                 static_cast<int>(model.max_q8_cols())),
         error_msg);
   }
+  s.head_q8 = Alloc<std::uint8_t>(
+      a,
+      qwen4exp_mmq_q8_1_bytes(qwen4exp_mmq_q6_K_head_rows(),
+                              static_cast<int>(model.max_q8_cols())),
+      error_msg);
   const auto q8_1 = [&](std::size_t k) {
     return Alloc<std::uint8_t>(
         a,
@@ -787,6 +796,22 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   e->gdn_fused_state_ = Alloc<std::uint8_t>(a, GdnFusedStateBytes(), error_msg);
   e->router_fused_state_ =
       Alloc<std::uint8_t>(a, RouterFusedStateBytes(), error_msg);
+  e->router_batch_state_ =
+      Alloc<std::uint8_t>(a, RouterBatchStateBytes(), error_msg);
+  {
+    // moe_route.hpp: two counters and two lists of MoeBatchGroup (18 ints)
+    // per slot; the order is sorted ids, slot of rank, and the runs.
+    const std::size_t slots = std::size_t{kRouteRows} * c.num_experts_used;
+    e->route_groups_ = Alloc<std::int32_t>(a, 2 + 2 * slots * 18, error_msg);
+    e->route_order_ = Alloc<std::int32_t>(a, 3 * slots + 1, error_msg);
+    e->moe_side_q8_bytes_ =
+        qwen4exp_mmq_q8_1_bytes(static_cast<int>(kRouteRows + kVecBatch),
+                                static_cast<int>(model.max_q8_cols()));
+    e->moe_side_q8_ = Alloc<std::uint8_t>(a, e->moe_side_q8_bytes_, error_msg);
+  }
+  if (c.ple_layer >= 0)
+    e->ple_emb_dev_ = Alloc<float>(
+        a, std::size_t{kRouteRows} * c.PleEmbeddingDim(), error_msg);
   e->moe_down_q8_state_ = Alloc<std::uint32_t>(
       a, std::size_t{32} * (kMoeDownQ8Rows / 32), error_msg);
   e->indexer_fused_state_ =
@@ -963,8 +988,9 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     static fn::Stages gguf_stages;
     e->stages_ = options.stages != nullptr ? options.stages : &gguf_stages;
     // An extension's stages may read the recurrent state themselves.
-    e->lazy_rollback_ = options.stages == nullptr ||
-                        typeid(*options.stages) == typeid(fn::Stages);
+    e->default_stages_ = options.stages == nullptr ||
+                         typeid(*options.stages) == typeid(fn::Stages);
+    e->lazy_rollback_ = e->default_stages_;
     e->stage_impl_.executor = e.get();
     const auto& layers = model.layers();
     e->stage_layers_.reserve(layers.size());

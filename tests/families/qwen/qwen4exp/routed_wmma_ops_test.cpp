@@ -1146,6 +1146,85 @@ void CheckQ6KHeadWidths() {
     (void)hipFree(p);
 }
 
+/// The WMMA Q6_K output head over 1..32 caller-quantized inputs: every
+/// width gives each input its one-input logits bit for bit, and the logits
+/// stay within float rounding of the dp4a head.
+void CheckQ6KHeadWmma() {
+  constexpr int rows = 1027, cols = 2048, tokens = 32;
+  constexpr std::size_t kBlockBytes = 128 + 64 + 16 + 2;  // block_q6_K
+  const std::size_t blocks = std::size_t{rows} * (cols / 256);
+  std::vector<std::uint8_t> w(blocks * kBlockBytes);
+  std::uint32_t seed = 9191;
+  for (std::size_t b = 0; b < blocks; ++b) {
+    auto* blk = w.data() + b * kBlockBytes;
+    for (int i = 0; i < 128 + 64; ++i)
+      blk[i] = static_cast<std::uint8_t>(NextRandom(&seed));
+    for (int i = 0; i < 16; ++i)
+      blk[192 + i] = static_cast<std::uint8_t>(static_cast<std::int8_t>(
+          static_cast<int>(NextRandom(&seed) % 255) - 127));
+    const __half d = __float2half(0.0005F + 0.001F * (b % 7));
+    std::memcpy(blk + 208, &d, sizeof(d));
+  }
+  std::vector<float> x(std::size_t{tokens} * cols);
+  for (auto& v : x)
+    v = Uniform(&seed, 1.0F);
+  auto* dw = Upload(w);
+  auto* dx = Upload(x);
+  void* dq = nullptr;
+  CheckHip(hipMalloc(&dq, qwen4exp_mmq_q8_1_bytes(tokens, cols)), "hipMalloc");
+  if (qwen4exp_mmq_quantize_q8_1(dx, dq, tokens, cols, nullptr))
+    throw std::runtime_error("head input quantization failed");
+  const std::size_t count = std::size_t{tokens} * rows;
+  auto* single = Upload(std::vector<float>(count, 0.0F));
+  auto* batch = Upload(std::vector<float>(count, 0.0F));
+  auto* dp4a = Upload(std::vector<float>(count, 0.0F));
+  const auto* q8 = static_cast<const std::uint8_t*>(dq);
+  for (int t = 0; t < tokens; ++t) {
+    const void* xt = q8 + qwen4exp_mmq_q8_1_bytes(t, cols);
+    if (qwen4exp_mmq_q6_K_head_wmma_preq(
+            dw, xt, single + static_cast<std::size_t>(t) * rows, rows, 1, cols,
+            nullptr) ||
+        qwen4exp_mmq_q6_K_dense_vec_preq(
+            dw, xt, dp4a + static_cast<std::size_t>(t) * rows, rows, 1, cols,
+            nullptr))
+      throw std::runtime_error("one-input head launch failed");
+  }
+  const auto reference = Download(single, count);
+  const auto old = Download(dp4a, count);
+  double worst = 0.0;
+  for (std::size_t i = 0; i < count; ++i) {
+    const double diff = std::fabs(double{reference[i]} - double{old[i]});
+    const double bound = 2e-3 + 1e-5 * std::fabs(double{old[i]});
+    if (!(diff <= bound))
+      throw std::runtime_error("WMMA Q6_K head drifts from the dp4a head at " +
+                               std::to_string(i) + ": " +
+                               std::to_string(reference[i]) + " vs " +
+                               std::to_string(old[i]));
+    worst = std::max(worst, diff);
+  }
+  for (const int n : {2, 7, 8, 9, 15, 16, 17, 20, 24, 31, 32}) {
+    if (qwen4exp_mmq_q6_K_head_wmma_preq(dw, dq, batch, rows, n, cols, nullptr))
+      throw std::runtime_error("multi-input WMMA head launch failed");
+    const auto out = Download(batch, count);
+    if (std::memcmp(reference.data(), out.data(),
+                    static_cast<std::size_t>(n) * rows * sizeof(float)) != 0) {
+      std::size_t i = 0;
+      while (std::memcmp(&reference[i], &out[i], sizeof(float)) == 0)
+        ++i;
+      throw std::runtime_error(
+          "WMMA Q6_K head differs from one-input launches: n=" +
+          std::to_string(n) + " first index " + std::to_string(i));
+    }
+  }
+  std::cout << "WMMA Q6_K head 1027x2048: 2..32 inputs equal one-input "
+               "launches; largest difference from the dp4a head "
+            << worst << "\n";
+  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx), dq,
+                  static_cast<void*>(single), static_cast<void*>(batch),
+                  static_cast<void*>(dp4a)})
+    (void)hipFree(p);
+}
+
 /// Routing over `experts` with host-built tile maps for one token range.
 struct Routing {
   std::vector<std::int32_t> ids;
@@ -1729,6 +1808,7 @@ int main() {
   try {
     CheckGatedDecodeShape();
     CheckQ6KHeadWidths();
+    CheckQ6KHeadWmma();
     CheckGatedWideShape();
     bool routes = true;
     for (const auto gate : {q::WeightType::kQ4_K, q::WeightType::kQ5_K})
