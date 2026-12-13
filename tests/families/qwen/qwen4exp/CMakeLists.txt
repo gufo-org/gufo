@@ -298,10 +298,14 @@ target_link_libraries(qwen4exp_hc_mix_bench PRIVATE qwen4exp_test_hip)
 add_executable(qwen4exp_gdn_bench EXCLUDE_FROM_ALL gdn_bench.cpp)
 target_link_libraries(qwen4exp_gdn_bench PRIVATE qwen4exp_test_hip)
 
-# Two-rank TP=2 RDMA exchange bench (needs two hosts and an RDMA link).
-add_executable(qwen4exp_tp_exchange_bench EXCLUDE_FROM_ALL tp_exchange_bench.hip.cpp)
-set_source_files_properties(tp_exchange_bench.hip.cpp PROPERTIES LANGUAGE HIP)
-target_link_libraries(qwen4exp_tp_exchange_bench PRIVATE qwen4exp_test_hip)
+# Two-rank TP=2 RDMA exchange bench (needs two hosts and an RDMA link). It
+# pairs over the authenticated TP=2 link, which is Linux only.
+if(NOT WIN32)
+  add_executable(qwen4exp_tp_exchange_bench EXCLUDE_FROM_ALL tp_exchange_bench.hip.cpp)
+  set_source_files_properties(tp_exchange_bench.hip.cpp PROPERTIES LANGUAGE HIP)
+  target_link_libraries(qwen4exp_tp_exchange_bench PRIVATE qwen4exp_test_hip
+    gufo_tp_control)
+endif()
 
 add_executable(qwen4exp_attn_bench EXCLUDE_FROM_ALL attn_bench.cpp)
 target_link_libraries(qwen4exp_attn_bench PRIVATE qwen4exp_test_hip)

@@ -2,11 +2,15 @@
 // for blocking, overlapped and GPU-queued exchanges, and bulk bandwidth.
 // Every exchange's peer partial is checked. Start rank 0 first:
 //
-//   qwen4exp_tp_exchange_bench --rank 0 --bind 0.0.0.0:29620 --rdma DEV
-//   qwen4exp_tp_exchange_bench --rank 1 --peer RANK0:29620 --rdma DEV
+//   qwen4exp_tp_exchange_bench --rank 0 --bind ADDR:29620 --token-file T \
+//       --rdma DEV
+//   qwen4exp_tp_exchange_bench --rank 1 --peer ADDR:29620 --token-file T \
+//       --rdma DEV
 //
-// The bootstrap is a plain TCP connection without authentication: run it
-// only between hosts on a trusted link. Record the USB4 link generation with
+// The bootstrap and the bench's barriers run over the authenticated TP=2
+// link of the serving layer (TCP, tagged frames, not encrypted); T holds the
+// pair's token, at least 32 random bytes, for example from
+// `head -c 32 /dev/urandom > T`. Record the USB4 link generation with
 // the results; a link trained at Gen2 runs at about half the Gen3 rate.
 
 #include <hip/hip_runtime.h>
@@ -16,27 +20,36 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
-#include <thread>
+#include <utility>
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_kernels.hpp"
 #include "src/platform/os/net.hpp"
+#include "src/serving/text/tp_link.hpp"
 
 namespace {
 
 namespace distributed = gufo::models::qwen4exp::distributed;
 namespace net = gufo::net;
+namespace server = gufo::server;
 using Clock = std::chrono::steady_clock;
 
 struct Options {
   std::uint32_t rank{0};
-  std::string bind{"0.0.0.0:29620"};
+  /// Rank 0's listening address; required, there is no every-interface
+  /// default.
+  std::string bind;
   std::string peer;
+  /// The pair's shared secret, as tp_link_bench reads it: the whole file, at
+  /// least GUFO_TP_MIN_TOKEN_BYTES random bytes.
+  std::string token_file;
   distributed::RdmaCommunicatorConfig config;
   int iterations{2000};
   /// Abort instead of running blocking exchange N, to check that the peer
@@ -56,59 +69,63 @@ bool SplitHostPort(const std::string& text, std::string* host,
   return !host->empty() && *port != 0;
 }
 
-bool SendAll(net::Socket socket, const void* data, std::size_t bytes) {
-  const auto* at = static_cast<const std::uint8_t*>(data);
-  while (bytes != 0) {
-    const auto sent = net::SendNoSignal(socket, at, bytes);
-    if (sent <= 0) {
-      return false;
-    }
-    at += sent;
-    bytes -= static_cast<std::size_t>(sent);
-  }
-  return true;
-}
-
-bool ReceiveAll(net::Socket socket, void* data, std::size_t bytes) {
-  auto* at = static_cast<std::uint8_t*>(data);
-  while (bytes != 0) {
-    const auto received = net::Receive(socket, at, bytes);
-    if (received <= 0) {
-      return false;
-    }
-    at += received;
-    bytes -= static_cast<std::size_t>(received);
-  }
-  return true;
-}
-
-/// Length-prefixed messages over one TCP connection; the connection is also
-/// the communicator's watch.
-class TcpBootstrap final : public distributed::TpBootstrap {
+/// The bootstrap over the authenticated TP=2 link (#1841): each message is
+/// one tagged bulk frame, so the queue pair and memory key descriptions come
+/// only from the rank that proved the token. The link's TCP connection is
+/// also the communicator's watch.
+class LinkBootstrap final : public distributed::TpBootstrap {
 public:
-  explicit TcpBootstrap(net::Socket socket) : socket_(socket) {}
-  ~TcpBootstrap() override { net::CloseSocket(socket_); }
+  explicit LinkBootstrap(server::TpPairing pairing)
+      : pairing_(std::move(pairing)) {
+    // Bounds every receive, as the contract asks of Exchange.
+    pairing_.link->SetReceiveTimeout(std::chrono::minutes(2));
+  }
+  ~LinkBootstrap() override { pairing_.link->Shutdown(); }
 
   bool Exchange(std::span<const std::uint8_t> local,
                 std::vector<std::uint8_t>* remote,
                 std::string* error) override {
-    const auto length = static_cast<std::uint32_t>(local.size());
-    std::uint32_t peer_length = 0;
-    if (!SendAll(socket_, &length, sizeof(length)) ||
-        !SendAll(socket_, local.data(), local.size()) ||
-        !ReceiveAll(socket_, &peer_length, sizeof(peer_length)) ||
-        peer_length > 4096) {
-      *error = "bootstrap connection failed";
+    return Send(local, error) && Receive(remote, error);
+  }
+  net::Socket watch() const noexcept override {
+    return pairing_.link->watch_socket();
+  }
+
+  bool Send(std::span<const std::uint8_t> message, std::string* error) {
+    server::TpFramer framer(*pairing_.link, pairing_.session);
+    GufoTpBulkHeader header{};
+    header.kind = kMessageKind;
+    header.bytes = message.size();
+    return framer.Send(
+        [&](GufoTpSink frame, GufoTpSink sink) {
+          return gufo_tp_seal_bulk(pairing_.session.sealer(), &header,
+                                   message.data(), message.size(), frame, sink);
+        },
+        error);
+  }
+  bool Receive(std::vector<std::uint8_t>* message, std::string* error) {
+    server::TpFramer framer(*pairing_.link, pairing_.session);
+    std::uint64_t sequence = 0;
+    std::vector<std::uint8_t> body;
+    if (!framer.Receive(GUFO_TP_FRAME_BULK, &sequence, &body, error)) {
       return false;
     }
-    remote->resize(peer_length);
-    if (!ReceiveAll(socket_, remote->data(), peer_length)) {
-      *error = "bootstrap connection failed";
+    message->clear();
+    GufoTpBulkHeader header{};
+    std::string text;
+    const auto status = gufo_tp_open_bulk(
+        pairing_.session.opener(), body.data(), body.size(), &header,
+        GufoTpSink{message, &Append}, server::TpErrorSink(&text));
+    if (status != GUFO_TP_OK) {
+      *error = server::TpStatusText(status, text);
+      return false;
+    }
+    if (header.kind != kMessageKind) {
+      *error = "unexpected bootstrap frame";
       return false;
     }
     return true;
   }
-  net::Socket watch() const noexcept override { return socket_; }
 
   /// A barrier, so both ranks time the same window.
   bool Barrier() {
@@ -119,48 +136,51 @@ public:
   }
 
 private:
-  net::Socket socket_;
+  /// TpBulkKind::kHello: the bench's link carries nothing else.
+  static constexpr std::uint32_t kMessageKind = 1;
+
+  static int Append(void* context, const std::uint8_t* data,
+                    std::size_t bytes) {
+    auto* out = static_cast<std::vector<std::uint8_t>*>(context);
+    out->insert(out->end(), data, data + bytes);
+    return 0;
+  }
+
+  server::TpPairing pairing_;
 };
 
-std::unique_ptr<TcpBootstrap> Pair(const Options& options) {
-  std::string host;
-  std::uint16_t port = 0;
+std::unique_ptr<LinkBootstrap> Pair(const Options& options) {
+  std::ifstream token_file(options.token_file, std::ios::binary);
+  if (!token_file) {
+    std::fprintf(stderr, "cannot read --token-file %s\n",
+                 options.token_file.c_str());
+    return nullptr;
+  }
+  server::TpLinkOptions link;
+  link.token.assign(std::istreambuf_iterator<char>(token_file), {});
+  link.pair_timeout = std::chrono::minutes(2);
   std::string error;
-  net::Socket socket = net::kInvalidSocket;
+  server::TpPairing pairing;
+  bool paired = false;
   if (options.rank == 0) {
-    if (!SplitHostPort(options.bind, &host, &port)) {
+    if (!SplitHostPort(options.bind, &link.bind_address, &link.port)) {
       std::fprintf(stderr, "--bind needs address:port\n");
       return nullptr;
     }
-    const net::Socket listener = net::ListenTcp(host, port, 1, &error);
-    if (listener == net::kInvalidSocket) {
-      std::fprintf(stderr, "listen: %s\n", error.c_str());
-      return nullptr;
-    }
     std::fprintf(stderr, "rank 0 waiting on %s\n", options.bind.c_str());
-    if (net::WaitReadable(listener, 600'000) == net::WaitResult::kReady) {
-      socket = net::AcceptConnection(listener);
-    }
-    net::CloseSocket(listener);
+    paired = server::TpListen(GUFO_TP_CHANNEL_BULK, link, &pairing, &error);
   } else {
-    if (!SplitHostPort(options.peer, &host, &port)) {
+    if (!SplitHostPort(options.peer, &link.host, &link.port)) {
       std::fprintf(stderr, "--peer needs host:port\n");
       return nullptr;
     }
-    for (int attempt = 0; attempt < 120 && socket == net::kInvalidSocket;
-         ++attempt) {
-      socket = net::ConnectTcp(host, port, 1000, &error);
-      if (socket == net::kInvalidSocket) {
-        std::this_thread::sleep_for(std::chrono::milliseconds(500));
-      }
-    }
+    paired = server::TpConnect(GUFO_TP_CHANNEL_BULK, link, &pairing, &error);
   }
-  if (socket == net::kInvalidSocket) {
+  if (!paired) {
     std::fprintf(stderr, "pairing failed: %s\n", error.c_str());
     return nullptr;
   }
-  net::ConfigureStream(socket, 0, 10, 5, 3);
-  return std::make_unique<TcpBootstrap>(socket);
+  return std::make_unique<LinkBootstrap>(std::move(pairing));
 }
 
 // Partial element i of rank r in exchange k, exact in float.
@@ -424,6 +444,8 @@ int main(int argc, char** argv) {
       options.rank = static_cast<std::uint32_t>(std::stoul(argv[++at]));
     } else if (arg == "--bind" && has_value) {
       options.bind = argv[++at];
+    } else if (arg == "--token-file" && has_value) {
+      options.token_file = argv[++at];
     } else if (arg == "--peer" && has_value) {
       options.peer = argv[++at];
     } else if (arg == "--rdma" && has_value) {
@@ -446,8 +468,9 @@ int main(int argc, char** argv) {
       options.bulk_bytes = std::stoull(argv[++at]) << 20;
     } else {
       std::fprintf(stderr,
-                   "usage: %s --rank 0|1 [--bind addr:port | --peer host:port] "
-                   "--rdma DEVICE [--rdma-port N] [--gid N] [--hip-device N] "
+                   "usage: %s --rank 0|1 (--bind ADDR:PORT | --peer HOST:PORT) "
+                   "--token-file PATH --rdma DEVICE [--rdma-port N] [--gid N] "
+                   "[--hip-device N] "
                    "[--host-windows] [--iterations N] [--bulk-mib N] "
                    "[--abort-at N]\n",
                    argv[0]);
@@ -456,8 +479,12 @@ int main(int argc, char** argv) {
   }
   options.config.rank = options.rank;
   if (options.config.rdma_device.empty() || options.rank > 1 ||
+      options.token_file.empty() ||
+      (options.rank == 0 && options.bind.empty()) ||
       (options.rank == 1 && options.peer.empty())) {
-    std::fprintf(stderr, "--rdma is required, and --peer for rank 1\n");
+    std::fprintf(stderr,
+                 "--rdma and --token-file are required, with --bind for "
+                 "rank 0 and --peer for rank 1\n");
     return 2;
   }
   return Run(options);
