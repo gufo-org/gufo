@@ -392,8 +392,8 @@ public:
   /// The state of one arena the core allocates (mem::SessionState): the
   /// attention K/V, one region whose segments are FP16 planes
   /// [layer][position][width] or FP32 planes [layer][head][position][dim],
-  /// buffer 0. Recurrent state stays the arena's own: it swaps between two
-  /// buffers for replay (RecurrentStateBytes).
+  /// buffer 0. Buffer 1 is the slot's fixed LoRA scratch. Recurrent state
+  /// stays the arena's own: it swaps between two buffers for replay.
   [[nodiscard]] static gufo::mem::StateDeclaration DeclareState(
       const core::ModelConfig& config, std::uint32_t max_context,
       QwenExecutionPolicy policy);
@@ -435,6 +435,7 @@ private:
   [[nodiscard]] bool AllocateSsmReplayLog();
 
   core::ModelConfig config_;
+  static constexpr gufo::mem::StateBufferId kLoraScratch = 1;
   /// The declared state (DeclareState); account_ and kv_region_ are its.
   std::unique_ptr<gufo::mem::SessionState> state_;
   std::shared_ptr<gufo::mem::StateAccount> account_;
@@ -550,6 +551,8 @@ public:
   /// runs attention in eight-row segments, so each row has the arithmetic of
   /// consecutive ordinary verifications; the replay ring grows to hold it.
   static constexpr std::size_t kMaxWideVerificationRows = 64;
+  static_assert(kMaxWideVerificationRows <=
+                kLoraScratchFloats / kLowRankMaxRank);
 
   /// Verifies a chunk of speculative draft candidate tokens in a single
   /// parallel prefill forward pass on the GPU.
@@ -697,7 +700,6 @@ private:
                                                 tokenization::TokenId,
                                                 std::uint32_t, bool);
   decltype(&ForwardTokenImpl<false>) forward_token_ = &ForwardTokenImpl<false>;
-  std::unique_ptr<DeviceLoraPlan> lora_, retired_lora_;
   template<bool Adapted>
   tokenization::TokenId ForwardPromptChunkImpl(
       std::span<const tokenization::TokenId>, std::uint32_t, bool);
@@ -727,6 +729,7 @@ private:
   const tokenization::QwenTokenizer* tokenizer_;
   const QwenExecutionPolicy policy_;
   QwenGpuArena arena_;
+  std::unique_ptr<DeviceLoraPlan> lora_, retired_lora_;
   const detail::HipGraphCaptureKey graph_key_;
   detail::HipGraphDecodeExecutor graph_executor_;
   models::qwen::vision::DeviceInput vision_input_;

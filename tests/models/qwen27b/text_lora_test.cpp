@@ -104,10 +104,54 @@ void CheckRegistration(const Model& model, const std::filesystem::path& path,
   Require(models::qwen::FitVerifierRows(config, 3, ordinary) == 32 &&
               models::qwen::FitVerifierRows(config, 1, ordinary) == 64,
           "resident factors must narrow the three-session verifier");
+  // A slot can acquire a high-rank adapter after creation. Its fixed
+  // reservation must already fit, even with no adapter or only rank one.
+  const auto state = hip::QwenGpuArena::DeclareState(
+      config, 64, hip::QwenExecutionPolicy::Production());
+  const auto fixed = state.Bytes(mem::StateBytes::kSize) -
+                     state.ContextBytes(mem::StateBytes::kSize);
+  Require(fixed == 64 * hip::kLowRankMaxRank * sizeof(float),
+          "missing fixed rank vectors");
+  // 27B at 64 rows, excluding LoRA, executor sampling and verification.
+  constexpr std::size_t kArenaScratchBeforeLora = 213455104;
+  const auto arena = hip::QwenGpuArena::EstimateMemoryUsage(config, 64);
+  Require(arena.temporary_scratch_bytes == kArenaScratchBeforeLora + fixed,
+          "arena must charge split scratch exactly once");
+  const auto capacity = *ordinary.per_request_state_bytes +
+                        *ordinary.temporary_scratch_bytes - fixed;
+  const auto check_fit = [&] {
+    auto claim = runner->ResourceClaim();
+    claim.state_capacity_bytes = capacity;
+    auto omitted = claim;
+    *omitted.temporary_scratch_bytes -= fixed;
+    Require(models::qwen::FitVerifierRows(config, 1, omitted) ==
+                    hip::kSsmReplayCapacity &&
+                !models::qwen::FitVerifierRows(config, 1, claim),
+            "a slot must account for split scratch before admission");
+    *claim.state_capacity_bytes += fixed;
+    Require(models::qwen::FitVerifierRows(config, 1, claim) ==
+                hip::kSsmReplayCapacity,
+            "one slot with split scratch should fit exactly");
+  };
+  check_fit();
+  {
+    const auto low = path.parent_path() / "rank-one.gguf";
+    const auto sites = Sites(model);
+    WriteDenseFixture(
+        model->Reader().GetMetadataString("general.architecture").value(),
+        std::span(sites).first(1), low, 3);
+    const auto control = runner->TextLora()->Register(low.string());
+    Require(control.ranks.size() == 1 && control.ranks.front() == 1,
+            "expected rank-one control");
+    check_fit();
+  }
+  std::cout << "fixed LoRA scratch " << fixed
+            << " bytes required for stock and rank-one slots\n";
   auto baseline = resident();
   ext::TextLoraOptions options{{{path.string(), 1}}, true};
   {
     server::TextLoraRegistry registry(*runner, options);
+    check_fit();
     Require(!registry.Admit({})->terms && resident() == baseline + bytes,
             "zero defaults must retain exactly the widened factors");
   }
@@ -145,7 +189,7 @@ void CheckReloadIdentity(const std::filesystem::path& dir) {
       1, ext::TextLoraTerm{registration.handle, 1, {1}});
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   try {
-    (void)hip::DeviceLoraPlan::Install(plan, retired, *model, 1, selection);
+    (void)hip::DeviceLoraPlan::Install(plan, retired, *model, 1, selection, {});
     throw std::runtime_error(
         "reloaded model accepted its predecessor's factors");
   } catch (const std::invalid_argument&) {

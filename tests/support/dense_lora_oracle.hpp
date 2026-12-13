@@ -182,10 +182,12 @@ inline void CheckSites(const hip::DeviceLoraPlan& plan,
     for (auto& v : y)
       v = gen.Next();
     DeviceBuffer<float> input(x), output(y), single(y);
-    plan.Add(i, input.data(), output.data(), rows, nullptr);
+    plan.Add(i, input.data(), output.data(), rows,
+             hip::LowRankRegime::SmallRows, nullptr);
     for (unsigned row = 0; row < rows; ++row)
       plan.Add(i, input.data() + row * site.inputs,
-               single.data() + row * site.outputs, 1, nullptr);
+               single.data() + row * site.outputs, 1,
+               hip::LowRankRegime::SmallRows, nullptr);
     const auto result = output.CopyToHost();
     Require(BitEqual(result, single.CopyToHost()),
             site.name + " single and batched rows differ");
@@ -197,7 +199,8 @@ inline void CheckSites(const hip::DeviceLoraPlan& plan,
     }
     DeviceBuffer<__half> fp16(half);
     output.CopyFrom(y);
-    plan.AddFp16(i, fp16.data(), output.data(), rows, nullptr);
+    plan.AddFp16(i, fp16.data(), output.data(), rows,
+                 hip::LowRankRegime::SmallRows, nullptr);
     half_worst = std::max(
         half_worst, ErrorRatio(site, adapters, x, y, output.CopyToHost()));
   }
@@ -276,7 +279,8 @@ inline void CheckGdnUpdate(const hip::DeviceLoraPlan& plan, const Site& site,
                            const GdnOracleRow& row, const float* primal) {
   std::vector<float> zeros(site.outputs);
   DeviceBuffer<float> out(zeros);
-  plan.Add(2 * site.layer, primal, out.data(), 1, nullptr);
+  plan.Add(2 * site.layer, primal, out.data(), 1, hip::LowRankRegime::SmallRows,
+           nullptr);
   const auto result = out.CopyToHost();
   const auto correct = ErrorRatio(site, adapters, row.tiled, zeros, result);
   const auto control = ErrorRatio(site, adapters, row.grouped, zeros, result);
