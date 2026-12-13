@@ -596,19 +596,24 @@ void TestExpectContinue() {
 // (#1971): two 11 MiB images fit a 32 MiB body in every chat API.
 void TestImageBudgetFollowsBodyLimit() {
   RunningServer server({.max_request_body_bytes = std::size_t{32} << 20});
+  server.backend->image_support = true;
   const auto url = "data:image/png;base64," +
                    std::string((std::size_t{11} << 20) / 3 * 4, 'A');
   const auto chat_image =
       R"({"type":"image_url","image_url":{"url":")" + url + R"("}})";
-  response_body(server.Post("/v1/chat/completions",
-                            R"({"messages":[{"role":"user","content":[)" +
-                                chat_image + "," + chat_image + "]}]}"));
+  ExpectStatus(server.Post("/v1/chat/completions",
+                           R"({"model":"test","messages":[{"role":"user",)"
+                           R"("content":[)" +
+                               chat_image + "," + chat_image + "]}]}"),
+               200);
   assert(server.backend->LastCall().chat.messages.back().images.size() == 2);
   const auto input_image =
       R"({"type":"input_image","image_url":")" + url + R"("})";
-  response_body(server.Post(
-      "/v1/responses", R"({"input":[{"role":"user","content":[)" + input_image +
-                           "," + input_image + "]}]}"));
+  ExpectStatus(server.Post("/v1/responses",
+                           R"({"model":"test","input":[{"role":"user",)"
+                           R"("content":[)" +
+                               input_image + "," + input_image + "]}]}"),
+               200);
   assert(server.backend->LastCall().chat.messages.back().images.size() == 2);
 }
 
