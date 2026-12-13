@@ -1048,9 +1048,12 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
         std::min(session.blocks_, end / c.compress_ratio), session.blocks_);
   }
   session.spec_tokens_ = 0;
+  float* staging = logits != nullptr ? StagingRow(logits, error_msg) : nullptr;
+  if (logits != nullptr && staging == nullptr)
+    return false;
   if (logits != nullptr &&
       !Check(hipMemcpyAsync(
-                 logits_host_,
+                 staging,
                  VerificationLogits() +
                      static_cast<std::size_t>(keep - 1) * c.vocab_size,
                  c.vocab_size * sizeof(float), hipMemcpyDeviceToHost, stream_),
@@ -1182,6 +1185,9 @@ bool Executor::Rollback(Session& session, std::uint32_t keep,
             ? 0
             : std::min(session.blocks_, session.position_ / c.compress_ratio);
   }
+  // A deferred frontier row is copied by FlushDeferredRows.
+  if (defer_rows_)
+    return true;
   if (!Check(hipStreamSynchronize(stream_), "rollback", error_msg)) {
     return false;
   }

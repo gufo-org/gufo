@@ -573,6 +573,19 @@ public:
   [[nodiscard]] bool SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
                                        float* logits,
                                        std::string* error_msg) const;
+  /// Greedy verification of a whole decode batch: the argmax of each of the
+  /// batch's first `rows` logit rows (the kernels and per-row arithmetic of
+  /// GreedyMtpPredictions without penalties), downloaded with one
+  /// synchronization.
+  [[nodiscard]] bool BatchGreedyPredictions(
+      std::span<ArgmaxCandidate> predictions, std::string* error_msg) const;
+  /// Between BeginDeferredRows and FlushDeferredRows, one-row downloads of
+  /// SelectBatchLogits and Rollback's frontier rows go to their own rows of
+  /// the pinned logits buffer, and their passes skip the closing
+  /// synchronization: FlushDeferredRows waits once and copies every row to
+  /// its destination. The stream order is unchanged.
+  void BeginDeferredRows() const;
+  [[nodiscard]] bool FlushDeferredRows(std::string* error_msg) const;
   /// Rows a single session may verify at once when every proposal after the
   /// anchor is copied from its history (ForwardWide), or 0 without MTP.
   static constexpr std::uint32_t kWideRows = 64;
@@ -789,6 +802,9 @@ public:
   void ReleaseWidePasses() const;
   [[nodiscard]] std::uint32_t max_speculative() const noexcept {
     return options_.max_speculative;
+  }
+  [[nodiscard]] std::uint32_t max_logit_rows() const noexcept {
+    return options_.max_logit_rows;
   }
   [[nodiscard]] std::uint32_t max_verify() const noexcept {
     return options_.max_verify;
@@ -1492,6 +1508,16 @@ private:
   mutable std::uint32_t routed_tile_rows_{48};  ///< token rows per tile
   mutable int routed_tile_cols_{0};
   float* logits_host_{nullptr};
+  /// Destinations of the rows staged since BeginDeferredRows, by row of
+  /// logits_host_ (empty when not deferring).
+  mutable std::vector<float*> deferred_rows_;
+  mutable bool defer_rows_{false};
+  /// The pinned row a one-row download uses: row 0, or the next free row
+  /// while deferring (flushing first when every row is taken).
+  [[nodiscard]] float* StagingRow(float* destination,
+                                  std::string* error_msg) const;
+  /// Waits for the stream and copies the staged rows out.
+  [[nodiscard]] bool WaitDeferredRows(std::string* error_msg) const;
   std::int32_t* mtp_token_host_{nullptr};
   MtpCandidateLogits* mtp_candidates_host_{nullptr};
   /// The model geometry allows the wide mixer route (see Combine).
