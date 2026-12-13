@@ -57,6 +57,9 @@ constexpr std::size_t kFlagBytes = 4096;
 constexpr auto kSpinWindow = std::chrono::milliseconds(5);
 // A GPU wait gives up well after the exchange thread's own timeout.
 constexpr auto kGpuWaitMargin = std::chrono::minutes(1);
+// How long closing the communicator waits for its abort to leave: destroying
+// the queue pair flushes a send still queued.
+constexpr auto kAbortDrain = std::chrono::milliseconds(100);
 
 struct PlacementMessage {
   std::uint32_t magic{kMagic};
@@ -714,7 +717,40 @@ private:
       return;
     }
     std::lock_guard lock(send_mutex_);
-    (void)qp_->PostSend(kAbortSend, *region, 0, 0, nullptr, kAbortImmediate);
+    if (qp_->PostSend(kAbortSend, *region, 0, 0, nullptr, kAbortImmediate)) {
+      abort_posted_.store(true, std::memory_order_release);
+    }
+  }
+
+  /// Polls until the abort send completes, for at most kAbortDrain. Only
+  /// once nothing else polls the completion queue.
+  void AwaitAbortSend() noexcept {
+    if (!abort_posted_.load(std::memory_order_acquire) ||
+        abort_completed_.load(std::memory_order_relaxed)) {
+      return;
+    }
+    try {
+      const auto deadline = Clock::now() + kAbortDrain;
+      std::array<rdma::Completion, 16> completions{};
+      std::string error;
+      while (Clock::now() < deadline) {
+        const int found = cq_->Poll(
+            completions.data(), static_cast<int>(completions.size()), &error);
+        if (found < 0) {
+          return;
+        }
+        for (int at = 0; at < found; ++at) {
+          if (completions[at].id == kAbortSend) {
+            return;
+          }
+        }
+        if (found == 0) {
+          std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+      }
+    } catch (...) {
+      // Best effort: the queue pair goes regardless.
+    }
   }
 
   /// False with the first failure once the communicator is poisoned.
@@ -1029,6 +1065,7 @@ private:
       }
       for (int at = 0; at < found; ++at) {
         if (completions[at].id == kAbortSend) {
+          abort_completed_.store(true, std::memory_order_relaxed);
           continue;
         }
         bool repost = false;
@@ -1232,9 +1269,19 @@ private:
   }
 
   void Cleanup() noexcept {
+    // A living peer learns at once that this rank is gone, unless a failure
+    // already told it.
+    if (initialized_ && !poisoned_.load(std::memory_order_acquire)) {
+      try {
+        Poison(nullptr, "this rank closed its TP communicator");
+      } catch (...) {
+        poisoned_.store(true, std::memory_order_release);
+      }
+    }
     // The worker uses the queue pair and windows until it stops; the queue
     // pair goes before its completion queue and the memory it may touch.
     StopWorker();
+    AwaitAbortSend();
     qp_.reset();
     cq_.reset();
     send_region_.reset();
@@ -1300,6 +1347,9 @@ private:
   mutable std::mutex error_mutex_;
   std::string first_error_;
   std::atomic<bool> abort_sent_{false};
+  // The abort send was posted, and its completion seen.
+  std::atomic<bool> abort_posted_{false};
+  std::atomic<bool> abort_completed_{false};
   // Posting sends, which Abort does from any thread.
   std::mutex send_mutex_;
   // Overlapped and queued exchanges: the worker takes jobs in order and hands
