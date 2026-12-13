@@ -66,6 +66,25 @@ int qwen4exp_mmq_q4_K_sketch_vec_preq(const void* codes, const void* scales,
                                  uint32_t* counters, int M, int K, float margin,
                                  hipStream_t stream);
 
+// Gate/up of 9-64 tokens over expert groups the caller already wrote from
+// ids (RouterBatch; moe_route.hpp's layout, counters included). x_q8, when
+// set, is x quantized as quantize_row_q8_1 does it. Same results as
+// qwen4exp_mmq_moe_gated_vec.
+int qwen4exp_mmq_moe_gated_vec_routed(int weight_type, const void* gate,
+                                      const void* up, const float* x,
+                                      const void* x_q8, const int32_t* ids,
+                                      int32_t* groups, float* out, int m,
+                                      int k, int tokens, int experts,
+                                      int experts_used, hipStream_t stream);
+// The down projection of `slots` one-expert rows (qwen4exp_mmq_moe_vec with
+// one expert per row) with the slot order and runs the caller already wrote
+// from ids: order holds sorted_ids[slots], slot_of_rank[slots], runs.
+int qwen4exp_mmq_moe_down_vec_routed(int weight_type, const void* W,
+                                     const float* x, const int32_t* ids,
+                                     int32_t* order, float* out, int m, int k,
+                                     int slots, int experts,
+                                     hipStream_t stream);
+
 // Q4_K/Q5_K/Q8_0 gate/up for 1–8 tokens, with the SwiGLU result in out.
 // Q4_K also accepts up to 64 independent rows, grouped by expert.
 int qwen4exp_mmq_moe_gated_vec(int weight_type, const void* gate, const void* up,

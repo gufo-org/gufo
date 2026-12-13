@@ -924,10 +924,27 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     return Moe(l, x, out, rows, error);
   const auto& c = config();
   const Scratch base = s_;
-  if (!DenseBatch(l.router, x, base.router, rows, error))
-    return false;
-  RouterTopK(base.router, c.num_experts + 1, base.ids, base.weights, rows,
-             c.num_experts, c.num_experts_used, stream_);
+  // The router, its selection and the routed kernels' groupings in one
+  // launch (RouterBatch) when the experts take the vector route below.
+  const bool vec_experts = (l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
+                            l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
+                           l.ffn_up_exps.type == l.ffn_gate_exps.type;
+  const bool routed =
+      vec_experts && rows <= kRouteRows && l.router.format_state == nullptr &&
+      l.router.rows == c.num_experts + 1 &&
+      (l.router.type == core::GgmlType::kF32 ||
+       l.router.type == core::GgmlType::kF16 ||
+       l.router.type == core::GgmlType::kBF16) &&
+      RouterBatch(l.router.data, EmbeddingType(l.router.type), x, base.router,
+                  base.ids, base.weights, rows, l.router.rows, l.router.cols,
+                  c.num_experts, c.num_experts_used, router_batch_state_,
+                  route_groups_, route_order_, stream_);
+  if (!routed) {
+    if (!DenseBatch(l.router, x, base.router, rows, error))
+      return false;
+    RouterTopK(base.router, c.num_experts + 1, base.ids, base.weights, rows,
+               c.num_experts, c.num_experts_used, stream_);
+  }
   // The Q8_0 shared expert runs on side_stream_ beside the routed experts,
   // as in wide and prefill passes (DefaultMoeFfn); batched passes are never
   // captured; stages that forbid decode overlap keep it serial. It reads x
@@ -975,29 +992,41 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     const Executor* executor;
     ~JoinGuard() { (void)executor->JoinSide(nullptr); }
   } join_guard{this};
-  if ((l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
-       l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
-      l.ffn_up_exps.type == l.ffn_gate_exps.type) {
+  if (vec_experts) {
     const bool reuse_q8 = !overlap && q8t_src_ == x && q8t_rows_ == rows &&
                           q8t_cols_ == c.hidden_size;
     // Share expert weights across request boundaries while retaining the
     // scalar Q8 activation quantization and dot-product reduction.
     const int gu_rc =
-        reuse_q8 ? qwen4exp_mmq_moe_gated_vec_preq(
-                       static_cast<int>(l.ffn_gate_exps.type),
-                       l.ffn_gate_exps.data, l.ffn_up_exps.data, base.x_q8t,
-                       base.ids, base.gate_e, c.expert_ff, c.hidden_size, rows,
-                       c.num_experts, c.num_experts_used, stream_)
-                 : qwen4exp_mmq_moe_gated_vec(
-                       static_cast<int>(l.ffn_gate_exps.type),
-                       l.ffn_gate_exps.data, l.ffn_up_exps.data, x, base.ids,
-                       base.gate_e, c.expert_ff, c.hidden_size, rows,
-                       c.num_experts, c.num_experts_used, stream_);
-    if (gu_rc != 0 ||
-        qwen4exp_mmq_moe_vec(
-            static_cast<int>(l.ffn_down_exps.type), l.ffn_down_exps.data,
-            base.gate_e, base.ids, base.down_e, c.hidden_size, c.expert_ff,
-            rows * c.num_experts_used, c.num_experts, 1, stream_) != 0)
+        routed ? qwen4exp_mmq_moe_gated_vec_routed(
+                     static_cast<int>(l.ffn_gate_exps.type),
+                     l.ffn_gate_exps.data, l.ffn_up_exps.data, x,
+                     reuse_q8 ? base.x_q8t : nullptr, base.ids, route_groups_,
+                     base.gate_e, c.expert_ff, c.hidden_size, rows,
+                     c.num_experts, c.num_experts_used, stream_)
+        : reuse_q8 ? qwen4exp_mmq_moe_gated_vec_preq(
+                         static_cast<int>(l.ffn_gate_exps.type),
+                         l.ffn_gate_exps.data, l.ffn_up_exps.data, base.x_q8t,
+                         base.ids, base.gate_e, c.expert_ff, c.hidden_size,
+                         rows, c.num_experts, c.num_experts_used, stream_)
+                   : qwen4exp_mmq_moe_gated_vec(
+                         static_cast<int>(l.ffn_gate_exps.type),
+                         l.ffn_gate_exps.data, l.ffn_up_exps.data, x, base.ids,
+                         base.gate_e, c.expert_ff, c.hidden_size, rows,
+                         c.num_experts, c.num_experts_used, stream_);
+    const int down_rc =
+        gu_rc != 0 ? gu_rc
+        : routed   ? qwen4exp_mmq_moe_down_vec_routed(
+                       static_cast<int>(l.ffn_down_exps.type),
+                       l.ffn_down_exps.data, base.gate_e, base.ids,
+                       route_order_, base.down_e, c.hidden_size, c.expert_ff,
+                       rows * c.num_experts_used, c.num_experts, stream_)
+                 : qwen4exp_mmq_moe_vec(static_cast<int>(l.ffn_down_exps.type),
+                                        l.ffn_down_exps.data, base.gate_e,
+                                        base.ids, base.down_e, c.hidden_size,
+                                        c.expert_ff, rows * c.num_experts_used,
+                                        c.num_experts, 1, stream_);
+    if (down_rc != 0)
       return Fail(error, "batched routed vector projection failed");
     if (const auto site = LoraAt(l, kLoraRoutedDown))
       pass_lora_->AddIndexed(*site, base.gate_e, base.down_e,

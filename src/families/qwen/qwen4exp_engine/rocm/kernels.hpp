@@ -867,6 +867,19 @@ struct IndexerFusedArgs {
 /// without launching for a shape it does not cover.
 bool IndexerDecodeFused(const IndexerFusedArgs& args, hipStream_t stream);
 
+/// Bytes of the zeroed device state RouterBatch takes.
+std::size_t RouterBatchStateBytes();
+/// A 9-64-token decode batch's router in one launch: the logits [t][m] as
+/// SmallGemmWholeRows writes them, ids and weights as RouterTopK selects
+/// them, the gate/up expert groups of qwen4exp_mmq_moe_gated_vec_routed and
+/// the down projection's slot order and runs of
+/// qwen4exp_mmq_moe_down_vec_routed (3 * tokens * top_k + 1 ints). False,
+/// launching nothing, for other shapes.
+bool RouterBatch(const void* w, WeightType type, const float* x, float* logits,
+                 std::int32_t* ids, float* weights, std::uint32_t n_tokens,
+                 std::uint32_t m, std::uint32_t k, std::uint32_t n_experts,
+                 std::uint32_t top_k, void* state, std::int32_t* groups,
+                 std::int32_t* order, hipStream_t stream);
 /// Bytes of the zeroed device state RouterFused takes.
 std::size_t RouterFusedStateBytes();
 
