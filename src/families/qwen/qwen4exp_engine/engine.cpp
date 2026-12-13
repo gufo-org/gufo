@@ -2655,6 +2655,23 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
     active.push_back(copy);
   }
   std::string shared_error;
+  // Under TP the peer runs every member this rank was given: a member
+  // dropped here (a failed hook, cancellation, an invalid request) changes
+  // this rank's batch shape. Abort the pair so the peer fails at once
+  // instead of waiting out its exchange timeout, and run nothing.
+  const auto tp = requests.empty()
+                      ? nullptr
+                      : requests.front().session->model_->TpCommunicator();
+  if (tp != nullptr && active.size() != requests.size()) {
+    shared_error = "a batch member failed on this rank before the batch ran";
+    for (const auto& outcome : outcomes)
+      if (!outcome.error.empty()) {
+        shared_error += ": " + outcome.error;
+        break;
+      }
+    tp->Abort(shared_error);
+    active.clear();
+  }
   try {
     if (!active.empty()) {
       if constexpr (std::is_same_v<Request, DecodeRequest>)
@@ -2683,12 +2700,14 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
         }
         // Under TP the peer rank ran this member in the batch: alone here,
         // its exchanges would not match the peer's.
-        if (session.model_->TpCommunicator() != nullptr) {
+        if (const auto communicator = session.model_->TpCommunicator()) {
           outcome.error =
               "batch execution failed; under tensor parallelism "
               "an untouched member is not retried alone";
           if (!shared_error.empty())
             outcome.error += ": " + shared_error;
+          // The peer may still wait in an exchange this rank never started.
+          communicator->Abort(outcome.error);
         } else {
           try {
             if constexpr (std::is_same_v<Request, DecodeRequest>)
