@@ -47,10 +47,11 @@ gufo model verify deepseek41
 
 ### Engram tables
 
-The last shard (125.9 GiB) is an Engram table, an n-gram memory the model
-reads a few rows of for every token. Gufo reads those rows from the SSD, so the
-table takes no model memory. Unsloth's `engram/` folder also has the
-checkpoint's own `MXFP8` table (189 GiB); link it in place of the last shard:
+The one shard holding a single tensor (125.9 GiB in `UD-IQ2_XXS`) is an
+Engram table, an n-gram memory the model reads a few rows of for every token.
+Gufo reads those rows from the SSD, so the table takes no model memory.
+Unsloth's `engram/` folder also has the checkpoint's own `MXFP8` table
+(189 GiB); link it in place of that shard (the last in `UD-IQ2_XXS`):
 
 ```sh
 ln -sf ../engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file \

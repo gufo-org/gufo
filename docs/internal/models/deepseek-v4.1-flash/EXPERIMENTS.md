@@ -78,4 +78,7 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
   decode +28% on a 64 GiB cache, but prefill 35-47% slower after the first
   long prompt, as the classes never trade slots and route hits stay at 76%.
   128 candidates under the current rule: prefill 1-3% slower on a 32 GiB cache.
+- Next-layer prediction on every decode step for `UD-Q4_K_XL`, whose 277 GiB
+  of experts leave 60% cached: tg512 8.5 → 6.5 tok/s, as wrong predictions
+  raised reads from 42 to 64 MiB/token without raising route hits.
 - Direction and LoRA adapters (E97, E98) are not part of the core engine.

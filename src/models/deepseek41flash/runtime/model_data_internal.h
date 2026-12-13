@@ -192,7 +192,7 @@ struct ds41_weights {
   int64_t engram_multipliers[DS41_N_ENGRAM_LAYER * DS41_ENGRAM_MAX_NGRAM];
 };
 
-/* The Engram GGUF, the last shard of a build: one table of every Engram
+/* The Engram GGUF, one shard of a build: one table of every Engram
  * layer's rows, kept on disk and read row by row. */
 struct ds41_engram_tables {
   ds41_model file;
