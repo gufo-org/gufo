@@ -17,6 +17,10 @@
 // records (--out) without a model:
 //
 //   probe --record rank1.bin --compare rank0.bin --exact
+//
+// Prefills of 1,024 tokens or more take other kernel shapes than short ones;
+// qualify TP=2 with the default prompt and with --prompt-tokens 2048 (raise
+// --context above the prompt and the decoded tokens for longer ones).
 // The bootstrap runs over the authenticated TP=2 link of the serving layer
 // (TCP, tagged frames, not encrypted); --token-file and, for rank 0, --bind
 // are required. T holds the pair's token, at least 32 random bytes, for
@@ -59,6 +63,9 @@ struct Options {
       "of a rainbow."};
   std::uint32_t context{4096};
   std::uint32_t tokens{64};
+  /// When nonzero, the prompt is --prompt repeated and cut to this many
+  /// tokens: long prefills take other kernel shapes than short ones.
+  std::uint32_t prompt_tokens{0};
   std::uint32_t batch{2};
   std::uint32_t batch_drafts{2};
   std::uint32_t world{2};
@@ -360,7 +367,15 @@ int Run(const Options& options) {
   if (bootstrap && !bootstrap->Barrier())
     Die("barrier", "the peer closed the bootstrap connection");
   const auto loaded = std::chrono::steady_clock::now();
-  const auto prompt = model->Tokenize(options.prompt);
+  auto prompt = model->Tokenize(options.prompt);
+  if (options.prompt_tokens != 0) {
+    if (prompt.empty())
+      Die("prompt", "empty");
+    const auto unit = prompt;
+    while (prompt.size() < options.prompt_tokens)
+      prompt.insert(prompt.end(), unit.begin(), unit.end());
+    prompt.resize(options.prompt_tokens);
+  }
   if (prompt.size() < options.batch + 1)
     Die("prompt", "too short");
   auto session = model->CreateSession(
@@ -421,6 +436,9 @@ int main(int argc, char** argv) {
       options.prompt = argv[++at];
     } else if (arg == "--context" && has_value) {
       options.context = static_cast<std::uint32_t>(std::stoul(argv[++at]));
+    } else if (arg == "--prompt-tokens" && has_value) {
+      options.prompt_tokens =
+          static_cast<std::uint32_t>(std::stoul(argv[++at]));
     } else if (arg == "--tokens" && has_value) {
       options.tokens = static_cast<std::uint32_t>(std::stoul(argv[++at]));
     } else if (arg == "--batch" && has_value) {
@@ -459,7 +477,8 @@ int main(int argc, char** argv) {
       std::fprintf(
           stderr,
           "usage: %s --model M [--mtp-model P] [--prompt TEXT] "
-          "[--context N] [--tokens N] [--batch N] [--batch-drafts N] "
+          "[--context N] [--prompt-tokens N] [--tokens N] [--batch N] "
+          "[--batch-drafts N] "
           "[--world 1|2] [--rank R (--bind ADDR:PORT | --peer HOST:PORT) "
           "--token-file T] "
           "[--rdma DEVICE] [--rdma-port N] [--gid N] [--hip-device N] "

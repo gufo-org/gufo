@@ -116,8 +116,9 @@ if (ENGINE_ENABLE_HIP)
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 600)
-  # What TP=2 refuses (world size, DFlash2, LoRA, steering), with a stub
-  # communicator on one host. Needs the model variables; skipped without.
+  # What TP=2 refuses (world size, DFlash2, LoRA, steering), and that a long
+  # prefill reaches its first exchange, with a stub communicator on one
+  # host. Needs the model variables; skipped without.
   add_executable(qwen38_flash_next_tp_refusal_test EXCLUDE_FROM_ALL
     tp_refusal_test.cpp)
   target_link_libraries(qwen38_flash_next_tp_refusal_test PRIVATE

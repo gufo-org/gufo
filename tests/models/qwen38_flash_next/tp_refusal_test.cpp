@@ -1,7 +1,10 @@
 // What TP=2 refuses on Flash-Next, with a stub communicator that never
 // exchanges: a world other than two ranks and a DFlash2 drafter at load, and
 // LoRA and steering registration on a loaded rank. Loading rank 0 uploads
-// its half of the trunk and runs no collective. Reads
+// its half of the trunk and runs no collective. A 1,536-token prefill on
+// that rank must reach its first exchange (the first layer's DeltaNet output
+// projection runs at a rank's half width before it); the TP=2 probe's
+// --prompt-tokens covers the layers after it on two hosts. Reads
 // QWEN38_FLASH_NEXT_MODEL and QWEN38_FLASH_NEXT_MTP_MODEL; skips without
 // them (QWEN38_FLASH_NEXT_DFLASH_MODEL is not needed: the path is refused
 // before it is opened).
@@ -81,7 +84,7 @@ private:
 qfn::ModelOptions Options(const std::string& mtp,
                           std::shared_ptr<StubCommunicator> communicator) {
   auto options = qwen38_flash_next_test::FlashNext(
-      {.max_context = 1024, .mtp_model_path = mtp, .max_draft_tokens = 7});
+      {.max_context = 2048, .mtp_model_path = mtp, .max_draft_tokens = 7});
   options.tp_communicator = std::move(communicator);
   return options;
 }
@@ -142,6 +145,27 @@ int main() {
                 "not supported under TP=2"),
             "steering was not refused under TP=2");
     std::cout << "steering,PASS\n";
+
+    // A prefill of 1,024 tokens or more takes the wide kernel shapes, which
+    // must accept a rank's half-width projections: it reaches the first
+    // exchange, where the stub fails it, instead of failing in a kernel.
+    std::string text;
+    while (text.size() < 16384)
+      text +=
+          "The keeper of the lighthouse wrote down every ship, its flag, "
+          "its cargo and the weather on the evening it passed. ";
+    auto tokens = rank->Tokenize(text);
+    Require(tokens.size() >= 1536, "the long prompt is too short");
+    tokens.resize(1536);
+    auto session = rank->CreateSession(gufo::core::SessionMode::kSpeculative,
+                                       2048, &error);
+    Require(session != nullptr, "session: " + error);
+    error.clear();
+    Require(!session->Sync(tokens, &error), "the stub prefill succeeded");
+    Require(
+        communicator->exchanged,
+        "a 1,536-token TP prefill failed before its first exchange: " + error);
+    std::cout << "long_prefill_reaches_exchange,PASS\n";
   } catch (const std::exception& failure) {
     std::cerr << "tp_refusal_test: " << failure.what() << '\n';
     return 1;

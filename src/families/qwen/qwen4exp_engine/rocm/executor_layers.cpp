@@ -1256,8 +1256,12 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       half_output ? reinterpret_cast<__half*>(s_.gdn_out) : nullptr;
   // Shift successive rows off the 12 KiB pitch while retaining every half.
   // The existing F32 scratch has room for these slightly padded F16 rows.
-  const std::uint32_t half_stride =
-      half_output && !lora && n_tokens >= 1024 ? l.ssm_out.cols + 32 : 0;
+  // Only the shapes the padded GEMM takes (DenseF16PaddedStride): a TP=2
+  // rank's half-width projection keeps contiguous rows.
+  const auto half_stride =
+      half_output && !lora ? static_cast<std::uint32_t>(DenseF16PaddedStride(
+                                 n_tokens, l.ssm_out.rows, l.ssm_out.cols))
+                           : 0U;
   // A decode batch's output projection reads the epilogue's Q8_1 rows.
   const std::uint32_t value_dim = heads.SsmValueDim();
   const bool out_q8_1 = project_output && !tiled && !MatrixRows(n_tokens) &&
