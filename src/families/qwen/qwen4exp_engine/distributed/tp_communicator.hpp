@@ -21,7 +21,11 @@ namespace gufo::models::qwen4exp::distributed {
 /// request's or position's. Any failure poisons the communicator: every later
 /// call fails with the first error, and the peer is told to stop waiting.
 /// Poisoning is permanent; to recover, destroy the communicator on both ranks
-/// and bootstrap a new pair over the control channel.
+/// and bootstrap a new pair over the control channel. Destroy it only after
+/// every stream that queued its exchanges has drained: it frees the windows
+/// and flags those streams read and write. Destroying it tells a living
+/// peer, best effort: an abort the peer has no receive posted for yet is
+/// lost, and the peer then learns from its watch connection.
 class TpCommunicator {
 public:
   virtual ~TpCommunicator() = default;
@@ -62,7 +66,8 @@ public:
   /// rank's partial, complete once `stream` reaches this point, and returns
   /// at once. FinishPartial waits for the oldest started exchange, which must
   /// carry `bytes`, and returns the peer's partial. Both forms share one
-  /// sequence and the rule above; finish every started exchange before the
+  /// sequence and the rule above, so at most two started exchanges are
+  /// unfinished (a third fails); finish every started exchange before the
   /// next ExchangePartial or EndOperation.
   [[nodiscard]] virtual bool StartPartial(const float* data, std::size_t bytes,
                                           hipStream_t stream,

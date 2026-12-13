@@ -39,6 +39,12 @@ constexpr std::uint32_t kGenericReceives = 4;
 // readiness event; queued exchanges not yet complete (a forward queues one
 // per layer).
 constexpr std::size_t kStartedExchanges = 4;
+// A third exchange started before the first finished would post the receive
+// for the first one's window before its add could be queued (the add of
+// exchange k precedes exchange k+2), so the peer could overwrite it.
+constexpr std::size_t kUnfinishedExchanges = 2;
+static_assert(kUnfinishedExchanges < kWindows &&
+              kUnfinishedExchanges <= kStartedExchanges);
 constexpr std::size_t kQueuedExchanges = 4096;
 // The work request id of the abort send, outside every exchange's.
 constexpr std::uint64_t kAbortSend = kSendTag | (1ULL << 60);
@@ -382,7 +388,7 @@ public:
     if (!CheckExchange(data, bytes, error)) {
       return false;
     }
-    if (queued_ != 0 || started_ == kStartedExchanges) {
+    if (queued_ != 0 || started_ >= kUnfinishedExchanges) {
       Poison(error, "too many overlapped TP exchanges in flight");
       return false;
     }
@@ -593,6 +599,7 @@ public:
       Poison(nullptr, "TP rank aborted: " + reason);
     } catch (...) {
       poisoned_.store(true, std::memory_order_release);
+      PublishArrived(kArrivedFailed);
       try {
         (void)SendAbort(nullptr);
       } catch (...) {
@@ -1295,7 +1302,16 @@ private:
       }
     }
     try {
-      worker_ = std::thread([this] { Work(); });
+      worker_ = std::thread([this] {
+        // An exception would end the process; out of memory fails the
+        // communicator instead.
+        try {
+          Work();
+        } catch (...) {
+          poisoned_.store(true, std::memory_order_release);
+          PublishArrived(kArrivedFailed);
+        }
+      });
     } catch (const std::system_error&) {
       SetError(error, "overlapped TP exchange thread creation failed");
       return false;
@@ -1394,7 +1410,10 @@ private:
 
   void Cleanup() noexcept {
     // A living peer learns at once that this rank is gone, unless a failure
-    // already told it.
+    // already told it. Best effort: the abort is a send, which needs a
+    // receive the peer has posted; when this rank is an exchange ahead, it
+    // may be dropped with the queue pair, and the peer then learns through
+    // its watch connection (or its exchange timeout).
     if (initialized_ && !poisoned_.load(std::memory_order_acquire)) {
       try {
         Poison(nullptr, "this rank closed its TP communicator");
@@ -1406,6 +1425,11 @@ private:
     // pair goes before its completion queue and the memory it may touch.
     StopWorker();
     AwaitAbortSend();
+    // Released waits let the caller's queued stages and adds run on; they
+    // read the windows and flags freed below.
+    if (initialized_) {
+      (void)hipDeviceSynchronize();
+    }
     qp_.reset();
     cq_.reset();
     send_region_.reset();
