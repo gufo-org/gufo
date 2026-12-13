@@ -1264,11 +1264,9 @@ bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
       platform::ModuleLoaded("librocprofiler-sdk.so.1"))
     return true;
   const auto& layers = model_->layers();
-  // Only Q8_0 shared experts overlap (see Moe).
-  if (std::none_of(layers.begin(), layers.end(), [](const DeviceLayer& l) {
-        return l.shexp_gate.type == GgmlType::kQ8_0 &&
-               l.shexp_up.type == GgmlType::kQ8_0 &&
-               l.shexp_down.type == GgmlType::kQ8_0;
+  // Only some shared experts overlap (SharedExpertOverlaps).
+  if (std::none_of(layers.begin(), layers.end(), [this](const DeviceLayer& l) {
+        return SharedExpertOverlaps(l, 1);
       }))
     return true;
   // One decode row through every layer: the weights stream from memory as

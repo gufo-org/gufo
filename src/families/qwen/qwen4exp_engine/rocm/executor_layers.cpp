@@ -1602,12 +1602,11 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
       return false;
     }
   }
-  // Only the Q8_0 shared expert overlaps (see DefaultMoeFfn).
+  // Only shared experts whose launches all take stream_ overlap (see
+  // DefaultMoeFfn).
   const bool overlap = (ExpertMatrixRows(n_tokens) ||
                         (decode_overlap_ && n_tokens <= kVecBatch)) &&
-                       !last_only && l.shexp_gate.type == GgmlType::kQ8_0 &&
-                       l.shexp_up.type == GgmlType::kQ8_0 &&
-                       l.shexp_down.type == GgmlType::kQ8_0;
+                       !last_only && SharedExpertOverlaps(l, n_tokens);
   const ext::qwen::qwen4exp::MoeRouting routing{
       s_.ids,
       s_.weights,
@@ -1640,6 +1639,19 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
                                  ext::qwen::qwen4exp::StageOutputKind::kMoe);
   }
   return true;
+}
+
+bool Executor::SharedExpertOverlaps(const DeviceLayer& l,
+                                    std::uint32_t n_tokens) const {
+  if (l.shexp_gate.type == GgmlType::kQ8_0 &&
+      l.shexp_up.type == GgmlType::kQ8_0 &&
+      l.shexp_down.type == GgmlType::kQ8_0)
+    return true;
+  // Decode rows of 12.25-bit copies take SmallGemmC12 (or its SmallGemm
+  // fallback) on stream_, never a BLAS handle, and no adapter.
+  return !MatrixRows(n_tokens) && l.shexp_gate.c12 != nullptr &&
+         l.shexp_up.c12 != nullptr && l.shexp_down.c12 != nullptr &&
+         !LoraAt(l, kLoraSharedDown);
 }
 
 bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
@@ -1704,9 +1716,9 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
   // the workload: both paths read weights and can contend for DRAM. The shared
   // expert writes its own scratch and may quantize x into s_.x_q8t, so no
   // main-stream work may use s_.x_q8t before JoinSide.
-  // Only the Q8_0 shared expert overlaps: its kernels take stream_, while
-  // the BF16, F16 and F32 routes go through BLAS handles bound to the main
-  // stream.
+  // Only SharedExpertOverlaps experts overlap: their kernels take stream_,
+  // while the wide BF16, F16 and F32 routes go through BLAS handles bound to
+  // the main stream.
   // A decode pass replays from a captured graph, so the fork and join below
   // must stay inside the capture region: side_stream_ joins the capture
   // through side_start_, and the main stream joins back through side_done_.
