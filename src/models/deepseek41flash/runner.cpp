@@ -156,7 +156,7 @@ public:
   void Acquire(Session& session, std::size_t remaining) {
     const std::lock_guard lock(mutex_);
     auto* store = model_->ExpertStore();
-    const std::uint64_t bytes = session.WideScratchBytes();
+    const std::uint64_t bytes = session.WideScratchBytes(remaining);
     if (owner_ || refused_ == &session || !bytes)
       return;
     const auto start = std::chrono::steady_clock::now();
@@ -168,7 +168,7 @@ public:
     const bool held = store && available < need;
     const auto mapping = std::chrono::steady_clock::now();
     const std::uint64_t after = ext::HostAvailableBytes();
-    const bool mapped = after >= need && session.MapWideScratch();
+    const bool mapped = after >= need && session.MapWideScratch(remaining);
     const auto end = std::chrono::steady_clock::now();
     const auto ms = [](auto from, auto to) {
       return std::to_string(

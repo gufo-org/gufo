@@ -828,7 +828,9 @@ struct Store::Impl {
   std::array<const uint8_t**, kMaxPieces> table_host{};
   std::array<const uint8_t**, kMaxPieces> table{};
   uint64_t table_entries = 0;  // n_layer * n_expert
-  uint32_t table_stride = 0;   // Layout::table_experts, or n_expert
+  /* Each entry's position in Policy::ranking (unranked: past every ranked). */
+  std::vector<uint32_t> rank_of;
+  uint32_t table_stride = 0;  // Layout::table_experts, or n_expert
   /* The tables of the last Prepare, as Overlap::table and its result. */
   std::array<const void*, kMaxPieces> prepared{};
   int32_t* split = nullptr;
@@ -1251,8 +1253,14 @@ struct Store::Impl {
       const auto score = [&](uint32_t i) {
         return keep(slots[i].layer, slots[i].expert);
       };
+      const auto rank = [&](uint32_t i) {
+        return rank_of[uint64_t{slots[i].layer} * n_expert + slots[i].expert];
+      };
+      /* Equal scores (every seeded expert before its first use) keep the
+       * better ranked: slot order would drop the last seeded layers whole. */
       std::stable_sort(all.begin(), all.end(), [&](uint32_t a, uint32_t b) {
-        return score(a) > score(b);
+        const double sa = score(a), sb = score(b);
+        return sa != sb ? sa > sb : rank(a) < rank(b);
       });
       std::vector<bool> keep(slots.size(), false);
       for (size_t k = 0; k < all.size() && k < kept_slots; ++k)
@@ -1402,6 +1410,11 @@ std::unique_ptr<Store> Store::Create(const Layout& layout,
   store->entry_table =
       std::make_unique<Entry[]>(uint64_t{n_layer} * layout.experts);
   store->table_entries = uint64_t{n_layer} * layout.experts;
+  store->rank_of.assign(store->table_entries,
+                        static_cast<uint32_t>(policy.ranking.size()));
+  for (size_t i = 0; i < policy.ranking.size(); ++i)
+    store->rank_of[uint64_t{policy.ranking[i].layer} * layout.experts +
+                   policy.ranking[i].expert] = static_cast<uint32_t>(i);
   store->table_stride =
       layout.table_experts ? layout.table_experts : layout.experts;
   store->read_margin = layout.read_margin_bytes;

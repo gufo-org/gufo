@@ -541,13 +541,24 @@ public:
   void Add(char* va, uint64_t offset, uint64_t bytes) {
     ranges_.push_back({va, offset, bytes});
   }
-  uint64_t bytes() const {
-    uint64_t end = 0;
-    for (const Range& r : ranges_)
-      end = std::max(end, r.offset + r.bytes);
-    return end;
+  /* The bytes of each range Map(fraction) backs: its first `fraction` of
+   * whole pages, plus one, as rows round up into the pages past them. */
+  static uint64_t Prefix(uint64_t bytes, double fraction) {
+    if (fraction >= 1.0)
+      return bytes;
+    const uint64_t pages =
+        (uint64_t)std::ceil((double)bytes * fraction / (double)kAliasPage) + 1;
+    return std::min(bytes, pages * kAliasPage);
   }
-  bool Map() {
+  /* Pool bytes Map(fraction) backs. */
+  uint64_t bytes(double fraction = 1.0) const {
+    uint64_t total = 0;
+    for (const Segment& s : Segments(fraction))
+      total += s.end - s.begin;
+    return total;
+  }
+  /* Backs the first `fraction` of every range (Prefix). */
+  bool Map(double fraction = 1.0) {
     if (!handles_.empty())
       return true;
     int device = 0;
@@ -560,24 +571,25 @@ public:
     hipMemAccessDesc access = {};
     access.location = prop.location;
     access.flags = hipMemAccessFlagsProtReadWrite;
-    std::vector<uint64_t> cuts;
-    for (const Range& r : ranges_)
-      cuts.insert(cuts.end(), {r.offset, r.offset + r.bytes});
-    std::sort(cuts.begin(), cuts.end());
-    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+    const std::vector<Segment> segments = Segments(fraction);
     bool ok = true;
-    for (size_t i = 0; i + 1 < cuts.size() && ok; i++) {
+    for (size_t i = 0; i < segments.size() && ok; i++) {
       hipMemGenericAllocationHandle_t handle{};
-      ok = hipMemCreate(&handle, cuts[i + 1] - cuts[i], &prop, 0) == hipSuccess;
+      ok = hipMemCreate(&handle, segments[i].end - segments[i].begin, &prop,
+                        0) == hipSuccess;
       if (ok)
         handles_.push_back(handle);
     }
     for (const Range& r : ranges_) {
-      size_t i =
-          std::lower_bound(cuts.begin(), cuts.end(), r.offset) - cuts.begin();
-      for (; ok && cuts[i] < r.offset + r.bytes; i++) {
-        char* at = r.va + (cuts[i] - r.offset);
-        const uint64_t len = cuts[i + 1] - cuts[i];
+      const uint64_t end = r.offset + Prefix(r.bytes, fraction);
+      size_t i = std::lower_bound(segments.begin(), segments.end(), r.offset,
+                                  [](const Segment& s, uint64_t at) {
+                                    return s.begin < at;
+                                  }) -
+                 segments.begin();
+      for (; ok && i < segments.size() && segments[i].begin < end; i++) {
+        char* at = r.va + (segments[i].begin - r.offset);
+        const uint64_t len = segments[i].end - segments[i].begin;
         ok = hipMemMap(at, len, 0, handles_[i], 0) == hipSuccess;
         if (ok)
           maps_.emplace_back(at, len);
@@ -604,6 +616,27 @@ private:
     char* va;
     uint64_t offset, bytes;
   };
+  struct Segment {
+    uint64_t begin, end;
+  };
+  /* The pool pieces between the backed ranges' boundaries that some backed
+   * range covers, ascending. */
+  std::vector<Segment> Segments(double fraction) const {
+    std::vector<uint64_t> cuts;
+    for (const Range& r : ranges_)
+      cuts.insert(cuts.end(), {r.offset, r.offset + Prefix(r.bytes, fraction)});
+    std::sort(cuts.begin(), cuts.end());
+    cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+    std::vector<Segment> segments;
+    for (size_t i = 0; i + 1 < cuts.size(); i++)
+      for (const Range& r : ranges_)
+        if (r.offset <= cuts[i] &&
+            cuts[i + 1] <= r.offset + Prefix(r.bytes, fraction)) {
+          segments.push_back({cuts[i], cuts[i + 1]});
+          break;
+        }
+    return segments;
+  }
   std::vector<Range> ranges_;
   std::vector<hipMemGenericAllocationHandle_t> handles_;
   std::vector<std::pair<char*, uint64_t>> maps_;
@@ -670,15 +703,31 @@ void join_engram_ahead(SharedActivations& sh) {
   sh.ahead.owner = nullptr;
 }
 
-/* Bytes a wide pass maps beyond the narrow scratch: device rows and pinned
- * host rows. */
-uint64_t wide_extra_bytes(const SharedActivations& sh) {
+/* The rows a wide map backs for a prompt of `rows` tokens (0: all). */
+uint32_t wide_map_rows(const SharedActivations& sh, uint64_t rows) {
+  const uint64_t cap = sh.wide.capacity;
+  if (!rows || rows >= cap)
+    return (uint32_t)cap;
+  return (uint32_t)std::max<uint64_t>(sh.narrow.capacity + 16,
+                                      (rows + 15) / 16 * 16);
+}
+
+/* The share of each wide buffer's extra rows a map of `rows` backs. */
+double wide_fraction(const SharedActivations& sh, uint32_t rows) {
+  return (double)(rows - sh.narrow.capacity) /
+         (double)(sh.wide.capacity - sh.narrow.capacity);
+}
+
+/* Bytes a wide pass of `rows` (0: all) maps beyond the narrow scratch:
+ * device rows and pinned host rows. */
+uint64_t wide_extra_bytes(const SharedActivations& sh, uint64_t rows = 0) {
   if (!sh.wide_va)
     return 0;
-  const uint64_t extra = sh.wide.capacity - sh.narrow.capacity;
-  return sh.tail_pages.bytes() +
+  const uint32_t mapped = wide_map_rows(sh, rows);
+  const uint64_t extra = mapped - sh.narrow.capacity;
+  return sh.tail_pages.bytes(wide_fraction(sh, mapped)) +
          2 * DS41_N_ENGRAM_LAYER * extra * kEngramIn * sizeof(float) +
-         (uint64_t)sh.wide.capacity * (kDim + kHc) * sizeof(float);
+         (uint64_t)mapped * (kDim + kHc) * sizeof(float);
 }
 
 /* An Engram buffer set's host rows for slot (set 1 is the lookahead's). */
@@ -2576,8 +2625,8 @@ uint32_t ds41_decoder_batch_capacity(const ds41_decoder* d) {
   return d && d->shared ? d->shared->views.capacity : 0;
 }
 
-uint64_t ds41_decoder_wide_bytes(const ds41_decoder* d) {
-  return d && d->shared ? wide_extra_bytes(*d->shared) : 0;
+uint64_t ds41_decoder_wide_bytes(const ds41_decoder* d, uint64_t rows) {
+  return d && d->shared ? wide_extra_bytes(*d->shared, rows) : 0;
 }
 
 bool ds41_decoder_streamed(const ds41_decoder* d) {
@@ -2592,7 +2641,7 @@ uint32_t ds41_decoder_prefill_width(const ds41_decoder* d, uint64_t remaining) {
   const uint64_t threshold = d->engine && !d->engine->expert_store
                                  ? kMaxBatch
                                  : (uint64_t)d->shared->narrow.capacity + 1;
-  return ds41_decoder_wide_bytes(d) && remaining >= threshold
+  return ds41_decoder_wide_bytes(d, 0) && remaining >= threshold
              ? d->shared->wide.capacity
              : ds41_decoder_batch_capacity(d);
 }
@@ -2628,7 +2677,7 @@ void sync_views(ds41_decoder* d) {
 }
 }  // namespace
 
-int ds41_decoder_map_wide(ds41_decoder* d) {
+int ds41_decoder_map_wide(ds41_decoder* d, uint64_t rows) {
   if (!d || !d->shared || !d->shared->wide_va)
     return 1;
   SharedActivations& sh = *d->shared;
@@ -2637,17 +2686,19 @@ int ds41_decoder_map_wide(ds41_decoder* d) {
   /* A pending lookahead read writes the Engram host rows. */
   join_engram_ahead(sh);
   sh.wide_mapped = true;
-  const uint64_t extra = sh.wide.capacity - sh.narrow.capacity;
-  bool ok = sh.tail_pages.Map();
+  const uint32_t mapped = wide_map_rows(sh, rows);
+  const double fraction = wide_fraction(sh, mapped);
+  const uint64_t extra = mapped - sh.narrow.capacity;
+  bool ok = sh.tail_pages.Map(fraction);
   for (auto& set : sh.engram_wide)
     for (float*& p : set)
       ok = ok &&
            hipHostMalloc(&p, extra * kEngramIn * sizeof(float)) == hipSuccess;
   ok = ok && hipHostMalloc(&sh.wide.embd_pinned,
-                           sh.wide.capacity * (kDim + kHc) * sizeof(float)) ==
-                 hipSuccess;
+                           mapped * (kDim + kHc) * sizeof(float)) == hipSuccess;
   for (const auto& [p, bytes] : sh.wide_rows)
-    ok = ok && hipMemset(p, 0, bytes) == hipSuccess;
+    ok =
+        ok && hipMemset(p, 0, AliasPool::Prefix(bytes, fraction)) == hipSuccess;
   ok = hipDeviceSynchronize() == hipSuccess && ok;
   if (!ok) {
     (void)hipGetLastError();
@@ -2656,6 +2707,7 @@ int ds41_decoder_map_wide(ds41_decoder* d) {
     return 1;
   }
   sh.views = sh.wide;
+  sh.views.capacity = mapped;
   sh.gen++;
   sync_views(d);
   return 0;

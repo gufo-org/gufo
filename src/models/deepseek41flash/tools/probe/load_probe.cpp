@@ -989,9 +989,10 @@ int main(int argc, char** argv) {
       /* --wide: the streamed engine's wide rows, as a long served prompt. */
       if (wide) {
         if (auto* store = ds41_engine_expert_store(engine))
-          (void)store->Release(ds41_decoder_wide_bytes(decoder) + (2ull << 30));
+          (void)store->Release(ds41_decoder_wide_bytes(decoder, tokens.size()) +
+                               (2ull << 30));
       }
-      if (wide && ds41_decoder_map_wide(decoder) != 0) {
+      if (wide && ds41_decoder_map_wide(decoder, tokens.size()) != 0) {
         std::fprintf(stderr, "wide rows not mapped\n");
         return 1;
       }

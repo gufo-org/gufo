@@ -287,16 +287,18 @@ uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
  * default batch, and their pinned Engram and embedding rows, only between
  * ds41_decoder_map_wide and ds41_decoder_release_wide; meanwhile the batch
  * capacity is DS41_MAX_PREFILL_BATCH. The scratch is shared by every decoder
- * of the engine and context. wide_bytes is the memory a map takes (0: no
- * wide rows). prefill_width is the batch a prompt with `remaining` uncached
+ * of the engine and context. A map backs the rows a prompt of `rows`
+ * tokens needs (0: every wide row), and the batch capacity is then that
+ * many rows; wide_bytes is the memory such a map takes (0: no wide rows).
+ * prefill_width is the batch a prompt with `remaining` uncached
  * tokens runs at once its rows are mapped. map returns 0 on success; release
  * waits for the device. */
-uint64_t ds41_decoder_wide_bytes(const ds41_decoder* decoder);
+uint64_t ds41_decoder_wide_bytes(const ds41_decoder* decoder, uint64_t rows);
 /* Whether the decoder's engine streams its routed experts. */
 bool ds41_decoder_streamed(const ds41_decoder* decoder);
 uint32_t ds41_decoder_prefill_width(const ds41_decoder* decoder,
                                     uint64_t remaining);
-int ds41_decoder_map_wide(ds41_decoder* decoder);
+int ds41_decoder_map_wide(ds41_decoder* decoder, uint64_t rows);
 void ds41_decoder_release_wide(ds41_decoder* decoder);
 /* Releases the wide rows of every decoder of the engine. */
 void ds41_engine_release_wide(ds41_engine* engine);
