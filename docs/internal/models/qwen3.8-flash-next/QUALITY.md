@@ -1,5 +1,34 @@
 # Qwen3.8 Flash-Next quality
 
+## TP=2 across two hosts, December 2026
+
+With TP=2 each rank computes half of every split block. Its precision
+contract:
+
+- Both ranks run the weight and activation encodings of one host.
+- Each rank's partial of a split block is F32, and the exchange carries it as
+  F32.
+- TP changes the order of the sums over a split block's halves, and fixes
+  MTP copy verification at its narrowest width of 8 rows on both ranks. Each rank
+  adds its own partial and the peer's, so both ranks add identical operands
+  and are bit-identical. Compare the two ranks' records with
+  `qwen38_flash_next_tp_probe --record RANK1 --compare RANK0 --exact`.
+- Against one host, outputs may differ by that summation order. On the
+  19-token prompt of `qwen38_flash_next_tp_probe` (UD-Q4_K_XL, MTP Q8_0), the
+  largest prefill logit difference is 0.85, and greedy output changes
+  formatting at token 12 of the second batch member.
+
+Against the F32 reference (`qwen38_flash_next_reference_probe`, the same
+prompt's last position):
+
+| run | max abs logit error | RMS error | KL(reference, run) | top token |
+| --- | --- | --- | --- | --- |
+| one host | 0.890 | 0.141 | 7.5e-5 | same |
+| TP=2 | 0.392 | 0.070 | 3.8e-4 | same |
+
+TP=2 halves the logit error but raises the KL divergence. This is one
+position of one prompt, measured on December 13, 2026.
+
 ## GGUF text LoRA, December 5, 2026
 
 Build `qwen38_flash_next_text_lora_test` (with `qwen38_flash_next_model_tests`).
