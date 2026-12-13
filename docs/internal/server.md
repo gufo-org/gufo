@@ -655,7 +655,7 @@ and supports `json`, `text`, and `verbose_json`. `stream=true` with JSON emits
 OpenAI transcript delta/done events. Long uploads are split within model
 capacity; `max_tokens` applies per chunk. A request without `max_tokens`
 (OpenAI clients omit it) gets the provider's `DefaultNewTokens()`, 256 by
-default; `max_tokens` is bounded by the provider's `MaximumNewTokens()`, 512 by
+default, as do realtime transcription turns; `max_tokens` is bounded by the provider's `MaximumNewTokens()`, 512 by
 default. A provider whose default is zero or above its maximum fails to load.
 Timestamp
 (`timestamp_granularities[]`) and logprobs (`include[]`) requests are rejected;
@@ -711,11 +711,8 @@ speaker or a missing timestamp source keeps the transcript but drops every
 time: `segments` is empty, `words` is absent, `incomplete` is `true` and
 `timestamp_failure_reason` names the first rejected row. When streaming, an
 error event replaces `transcript.text.done` if the final text revises a
-streamed prefix. Deltas stay provisional until the done event, which also reports
-`streaming_capabilities.generated_text` (always `true`) and
-`streaming_capabilities.incremental_audio` (whether the provider accepts live
-audio). The `X-Gufo-ASR-Backend` header, buffered or streamed, and the CLI's
-`backend` come from the provider's `BackendName()`, `native-hip` by default.
+streamed prefix. Deltas stay provisional until the done event. The
+`X-Gufo-ASR-Backend` header, buffered or streamed, and the CLI's `backend` come from the provider's `BackendName()`, `native-hip` by default.
 
 `GET /v1/realtime?intent=transcription` upgrades to OpenAI's manual-commit
 transcription WebSocket interface. [ASR streaming examples](../models/qwen3-asr.md#streaming-a-file)

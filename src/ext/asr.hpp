@@ -246,12 +246,16 @@ public:
   /// Public model ID when the service names none; empty keeps the core
   /// default.
   [[nodiscard]] virtual std::string ModelId() const { return {}; }
-  /// Generation budget of a request that names none, such as an OpenAI
-  /// client that sends no `max_tokens`; positive and at most
-  /// MaximumNewTokens(). Existing providers keep the default of 256.
+  /// Generation budget, in TranscriptionRequest::max_new_tokens units, of a
+  /// request that names none: an OpenAI client that sends no `max_tokens`, a
+  /// realtime turn or `gufo transcribe` without `--max-tokens`. A provider
+  /// that splits audio into chunks (Qwen3-ASR) applies it to each chunk;
+  /// one that decodes the whole input at once applies it to the request.
+  /// Positive and at most MaximumNewTokens(). Existing providers keep 256.
   [[nodiscard]] virtual std::size_t DefaultNewTokens() const { return 256; }
-  /// Maximum accepted generation budget, at least DefaultNewTokens().
-  /// Existing providers retain the 512-token guard.
+  /// Largest `max_tokens` an HTTP request may ask for, in the same units;
+  /// at least DefaultNewTokens(). Existing providers retain the 512-token
+  /// guard. The CLI takes any `--max-tokens` that fits its `--context`.
   [[nodiscard]] virtual std::size_t MaximumNewTokens() const { return 512; }
   /// Maximum input duration in whole seconds; must be positive.
   /// Existing providers retain the 30-minute input guard.

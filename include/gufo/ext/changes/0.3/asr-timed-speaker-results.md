@@ -25,15 +25,16 @@ timed, speaker-attributed results and declare its own limits:
 `POST /v1/audio/transcriptions` takes the provider's `DefaultNewTokens()` when
 a request sends no `max_tokens`, bounds `max_tokens` and the decoded duration
 by the provider's limits and reports `BackendName()` in `X-Gufo-ASR-Backend`.
+Realtime transcription turns and `gufo transcribe` without `--max-tokens` also
+take `DefaultNewTokens()`.
 `verbose_json`, the streamed `transcript.text.done` event and
 `gufo transcribe --format json` carry the typed fields and the exact
 `generated_tokens` count; each segment row has an integer `id`, its position in
 `segments`. A non-empty `decoded` appears as `raw_model_text`
-only when the provider sets `report_raw_model_text`.
-`transcript.text.done` also reports `streaming_capabilities`. Gufo invents no
-times or speakers. It clamps a bound at most one second outside the audio; any
-other invalid bound, an empty speaker or a missing timestamp source drops every
-time but keeps the text, and sets `incomplete` and `timestamp_failure_reason`.
+only when the provider sets `report_raw_model_text`. Gufo invents no times or
+speakers. It clamps a bound at most one second outside the audio; any other
+invalid bound, an empty speaker or a missing timestamp source drops every time
+but keeps the text, and sets `incomplete` and `timestamp_failure_reason`.
 
 Additive: existing providers leave the new members empty and keep their limits,
 backend label and output after rebuilding. Binary compatibility is not promised.

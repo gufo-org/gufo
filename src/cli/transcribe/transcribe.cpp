@@ -176,9 +176,11 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
     std::cerr << "Error: supply exactly one audio path\n";
     return 2;
   }
-  if (audio.empty() || maximum_tokens == 0U || capacity < 32U ||
-      maximum_tokens >= capacity || repeat == 0U || repeat > 100U ||
-      warmup > 100U || (format != "text" && format != "json")) {
+  if (audio.empty() || capacity < 32U ||
+      (maximum_tokens &&
+       (*maximum_tokens == 0U || *maximum_tokens >= capacity)) ||
+      repeat == 0U || repeat > 100U || warmup > 100U ||
+      (format != "text" && format != "json")) {
     std::cerr << "Error: invalid audio, token capacity, or output format\n";
     return 2;
   }
@@ -216,6 +218,9 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
     std::cerr << "Error loading ASR model: " << error << '\n';
     return 1;
   }
+  // As over HTTP, the provider fits its own default to its capacity.
+  const std::size_t new_tokens =
+      maximum_tokens.value_or(runtime->DefaultNewTokens());
   if (live) {
     if (!runtime->SupportsLiveTranscription()) {
       std::cerr << "Error: --live is not supported by this model\n";
@@ -226,7 +231,7 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
         {.language = language.empty() ? std::nullopt
                                       : std::optional<std::string>(language),
          .context = context,
-         .max_new_tokens = maximum_tokens},
+         .max_new_tokens = new_tokens},
         wav, format);
   }
   const double load_ms =
@@ -239,7 +244,7 @@ int RunTranscribe(const ext::Registry& registry, TranscribeRequest arguments) {
       .context = context,
       .language = language.empty() ? std::nullopt
                                    : std::optional<std::string>(language),
-      .max_new_tokens = maximum_tokens,
+      .max_new_tokens = new_tokens,
   };
   ext::TranscriptionResult result;
   bool transcribed = true;

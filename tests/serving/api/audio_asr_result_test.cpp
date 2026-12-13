@@ -492,9 +492,7 @@ void TestSseResult(SseMode mode) {
   assert(point.member_double("start") == point.member_double("end"));
   assert(terminal.find("inference_provenance")->member_str("source") ==
          "mock-executed-ops");
-  const auto* streaming = terminal.find("streaming_capabilities");
-  assert(streaming->find("generated_text")->as_bool());
-  assert(!streaming->find("incremental_audio")->as_bool());
+  assert(terminal.find("streaming_capabilities") == nullptr);
   if (mode == SseMode::kPartial) {
     assert(terminal.find("incomplete")->as_bool());
     assert(terminal.member_size("unaligned_words") == 1);

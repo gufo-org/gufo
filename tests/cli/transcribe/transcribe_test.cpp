@@ -15,6 +15,7 @@ namespace {
 bool created = false;
 bool transcribed = false;
 bool live_opened = false;
+std::size_t requested_tokens = 0;
 enum class Mode { kLegacy, kTimed, kInvalidTime, kLiveOneSecond };
 Mode mode = Mode::kLegacy;
 const std::string raw_model_text =
@@ -27,6 +28,7 @@ public:
                   gufo::ext::TranscriptionResult* result,
                   std::string*) override {
     transcribed = !request.wav.empty();
+    requested_tokens = request.max_new_tokens;
     *result = {};
     result->text = "registered ASR transcript";
     result->generated_ids = {11, 12, 13};
@@ -65,6 +67,9 @@ public:
   }
   std::string BackendName() const override {
     return mode == Mode::kLegacy ? "native-hip" : "test-native";
+  }
+  std::size_t DefaultNewTokens() const override {
+    return mode == Mode::kLegacy ? 256 : 300;
   }
   std::uint64_t MaximumAudioSeconds() const override {
     return mode == Mode::kLiveOneSecond ? 1 : 1800;
@@ -126,7 +131,7 @@ int main(int argc, char** argv) {
     std::cout.rdbuf(saved);
     return code;
   };
-  if (json_run(Mode::kLegacy) != 0)
+  if (json_run(Mode::kLegacy) != 0 || requested_tokens != 256)
     return 1;
   const auto legacy = gufo::json::parse(output.str());
   if (legacy.member_str("schema") != "gufo.transcription.v1" ||
@@ -135,8 +140,10 @@ int main(int argc, char** argv) {
       !legacy.find("segments")->empty() || legacy.contains("words") ||
       legacy.contains("incomplete") || legacy.contains("raw_model_text"))
     return 1;
-  if (json_run(Mode::kTimed) != 0)
+  if (json_run(Mode::kTimed) != 0 || requested_tokens != 300) {
+    std::cerr << "FAIL: no --max-tokens must take the provider's default\n";
     return 1;
+  }
   const auto timed = gufo::json::parse(output.str());
   if (timed.member_str("schema") != "gufo.transcription.v1" ||
       timed.member_str("backend") != "test-native" ||
@@ -159,10 +166,13 @@ int main(int argc, char** argv) {
   output.clear();
   auto* saved = std::cout.rdbuf(output.rdbuf());
   const int text_status = gufo::cli::RunTranscribe(
-      registry, {.model = "test-model", .audio = argv[1]});
+      registry, {.model = "test-model", .audio = argv[1], .maximum_tokens = 7});
   std::cout.rdbuf(saved);
-  if (text_status != 0 || output.str() != "registered ASR transcript\n")
+  if (text_status != 0 || output.str() != "registered ASR transcript\n" ||
+      requested_tokens != 7) {
+    std::cerr << "FAIL: --max-tokens must override the provider's default\n";
     return 1;
+  }
   if (json_run(Mode::kInvalidTime) != 0) {
     std::cerr << "FAIL: an invalid time must not lose the transcript\n";
     return 1;

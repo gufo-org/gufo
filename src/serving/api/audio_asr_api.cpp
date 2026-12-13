@@ -291,10 +291,6 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
             log->error_event_sent = send(std::move(event));
             return;
           }
-          auto streaming = json::Value::object();
-          streaming["generated_text"] = true;
-          streaming["incremental_audio"] = service.supports_live();
-          done["streaming_capabilities"] = std::move(streaming);
           try {
             if (!progress(result.text))
               return;

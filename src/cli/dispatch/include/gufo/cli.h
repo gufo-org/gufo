@@ -120,7 +120,7 @@ typedef struct GufoCliTranscribeRequest {
   GufoCliBytes language;
   GufoCliBytes prompt;
   GufoCliBytes format;
-  uint64_t max_tokens;
+  GufoCliUnsigned max_tokens;
   uint64_t context;
   uint64_t repeat;
   uint64_t warmup;
