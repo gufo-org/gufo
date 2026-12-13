@@ -1798,11 +1798,19 @@ void CheckDflash2Batches(q::Model& m, const Selection& selection) {
     for (std::size_t lane = 0; lane < configs.size(); ++lane) {
       auto& config = configs[lane];
       config.temperature = sampled ? 0.7F : 0.F;
-      config.top_k = 16;
+      // The seeded second lane verifies on the host, downloading all its rows
+      // while the first lane's frontier row is still deferred.
+      config.top_k = sampled && lane == 1 ? 128 : 16;
       config.seed = lane == 0 ? 713 : 4099;
       if (!sampled)
         config.constraint = constraint;
     }
+    if (sampled)
+      Require(
+          Exec::CanCompactMtpVerification(sampling::SamplerState(configs[0])) &&
+              !Exec::CanCompactMtpVerification(
+                  sampling::SamplerState(configs[1])),
+          "seeded lanes do not split GPU and host verification");
     const auto reference = [&](q::Session& s, const auto& cfg) {
       sampling::SamplerState sampler(cfg);
       std::vector<std::int32_t> ids;
