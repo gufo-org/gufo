@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <gufo/ext/sampling.hpp>
+#include <vector>
 
 #include "src/families/qwen/hip_common/rope.hpp"
 #include "src/families/qwen/qwen4exp_kernels/hc_mix.hpp"
@@ -261,6 +262,12 @@ bool SigmoidMulQ8_1(float* x, const float* g, std::size_t count, void* x_q8,
 /// Converts `count` floats to BF16 (or F16) for a 16-bit hipBLAS GEMM.
 void NarrowActivations(const float* x, void* out, bool bf16, std::size_t count,
                        hipStream_t stream);
+/// NarrowActivations to F16 for `rows` rows of `cols` floats, storing row r
+/// at out + r * stride (stride >= cols, in halves; the gaps are not written).
+/// cols and stride are multiples of 4; x is 16-byte aligned.
+void NarrowActivationRows(const float* x, __half* out, std::size_t rows,
+                          std::size_t cols, std::size_t stride,
+                          hipStream_t stream);
 /// Expands `count` Q8_0 weights (whole 32-element blocks) to F32.
 void ExpandQ8_0(const void* q8, float* out, std::size_t count,
                 hipStream_t stream);
@@ -293,7 +300,10 @@ bool HcDownF16Gemm(const void* w, const void* x_tiled, __half* out,
 /// DenseF16SsmGemm): Q8_0 codes decoded to F16
 /// in LDS, or F16 rows staged as they are (a BF16 projection uploaded as
 /// F16). The overloads without it take Q8_0.
-enum class DenseWeights { kQ8_0, kF16 };
+/// kC12: the F16 rows' 12.25-bit copy (DeviceTensor::c12, rows of
+/// kC12BlockBytes per 32 weights with the escaped blocks' F16 rows after
+/// them), giving the same F16 values and results as kF16.
+enum class DenseWeights { kQ8_0, kF16, kC12 };
 
 /// Stacked Q8_0 QKV projection [(2 heads + 4) x 256, hidden], head
 /// normalization and RoPE: [13312,2560] Flash-Next, [9216,2048] Qwen4.
@@ -334,13 +344,21 @@ bool UnquantizedF16Gemm(const void* w, const __half* x, float* out,
                         std::size_t batch, std::size_t m, std::size_t k,
                         hipStream_t stream);
 /// input_stride is in half elements; zero means k. Padded rows are supported
-/// by the wide SSM output projection (batch >= 1024, m=2560, k=6144).
+/// by the wide output projections (DenseF16PaddedStride).
 bool DenseF16Gemm(const void* w, const __half* x, float* out, std::size_t batch,
                   std::size_t m, std::size_t k, hipStream_t stream,
                   std::size_t input_stride = 0);
 bool DenseF16Gemm(DenseWeights weights_format, const void* w, const __half* x,
                   float* out, std::size_t batch, std::size_t m, std::size_t k,
                   hipStream_t stream, std::size_t input_stride = 0);
+/// The input row stride DenseF16Gemm reads fastest for an m x k projection
+/// over `batch` rows when it accepts padded rows (the [hidden, 4,096] and
+/// [hidden, 6,144] output projections from 1,024 rows), else zero. Rows
+/// 32 halves apart leave the 8 and 12 KiB pitches whose token tiles contend
+/// for the same cache sets: the C12 [2048, 4096] GEMM takes 3.6 instead of
+/// 4.8 ms at 7,214 tokens. Only the input addresses change.
+std::size_t DenseF16PaddedStride(std::size_t batch, std::size_t m,
+                                 std::size_t k);
 /// BF16 weight rows [m][k] times BF16 activation rows [batch][k] with one
 /// F32 K16 chain per output, in K order for every token: a row's result does
 /// not depend on its position in the batch (BlasLt::Gemm). out is [batch][m].
@@ -427,6 +445,60 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
                         const std::int32_t* rows_in,
                         const std::int32_t* rows_out, __half* out,
                         std::size_t m, std::size_t k, hipStream_t stream);
+
+/// A BF16 projection whose K is whole 2048-wide chunks, in 12.25 bits per
+/// weight (DeviceTensor::c12): per row, per 2048-weight chunk, 2048 code
+/// bytes (seven mantissa bits above the sign bit), 1024 bytes of 4-bit
+/// exponent codes (byte 4g + i: element 8g + i in the low nibble, 8g + i + 4
+/// in the high) and 64 block bytes. Element j of 32-wide block b has
+/// BF16 exponent h_b + code_j, with h_b the block byte. A block byte of 0
+/// marks a block stored as F16 at `side` (32 F16 per block) instead, its index
+/// in the block's first four sign/mantissa bytes. Decoding rounds each BF16
+/// value to F16 as HalfProjection does, so products match its F16 rows; a
+/// `bf16` copy (and its side blocks) keeps the BF16 values, matching
+/// SmallGemm's BF16 rows. Every other block byte lies in [kC12MinBase,
+/// kC12MaxBase], where the F16 decode scales by 2^(h_b - 113), an F16.
+struct C12Weights {
+  const void* rows{nullptr};
+  const void* side{nullptr};
+  bool bf16{false};
+};
+inline constexpr std::size_t kC12BlockBytes = 49;  // per 32 weights
+/// Block exponent bases the encoder keeps (largest exponents 104-143: block
+/// maxima from 2^-23 to below 2^17); other blocks go to `side`.
+inline constexpr int kC12MinBase = 89;
+inline constexpr int kC12MaxBase = 128;
+inline constexpr std::uint32_t kC12ChunkK = 2048;
+/// A 512-wide projection (the shared expert's down rows) is one chunk of 512:
+/// 512 code bytes, 256 nibble bytes, 16 block bytes per row.
+inline constexpr std::uint32_t kC12NarrowK = 512;
+
+/// SmallGemm of an F16 projection's 12.25-bit copy, one to eight token rows:
+/// the same outputs at fewer bytes read. Returns false (launching nothing)
+/// for other widths and shapes.
+bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
+                  std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
+                  hipStream_t stream);
+/// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks, or one 512-wide
+/// chunk) in C12Weights' layout at `out`. A block whose exponents span more
+/// than 16 values, or whose base falls outside [kC12MinBase, kC12MaxBase],
+/// is kept as its decoded values in `side`: `values`, the
+/// F16 narrowing of HalfProjection or the BF16 rows themselves. Returns false
+/// when more than `side_capacity` blocks need that.
+bool EncodeC12(const std::uint16_t* bf, const std::uint16_t* values,
+               std::size_t rows, std::size_t cols, std::uint8_t* out,
+               std::vector<std::uint16_t>* side, std::size_t side_capacity);
+/// SmallGemmC12 of a 512-wide copy whose input is SwiGLU(gate, up) of
+/// [n_tokens][512] rows: SiluF(gate) * up, rounded as Swiglu stores it (the
+/// rows are not written).
+bool SmallGemmC12Swiglu(const C12Weights& w, const float* gate, const float* up,
+                        float* out, std::uint32_t n_tokens, std::uint32_t m,
+                        hipStream_t stream);
+/// SmallGemmPair of two such copies (any width SmallGemmC12 takes).
+bool SmallGemmC12Pair(const C12Weights& a, const C12Weights& b, const float* x,
+                      float* out_a, float* out_b, std::uint32_t n_tokens,
+                      std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k,
+                      hipStream_t stream);
 
 /// F32/BF16/F16 projection in groups of up to eight token rows. Each token
 /// keeps the same accumulation order at every batch width.

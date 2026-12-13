@@ -5,9 +5,12 @@
 // attention projection (13312 x 2560 with norms and RoPE), and the F16
 // router (513 x 2560) and recurrent gates (96 x 2560).
 // The `w8a8` mode instead sweeps the int8-activation route over Q8_0 weights
-// at the Qwen4-35B-A3B projection shapes, one batch width per line.
+// at the Qwen4-35B-A3B projection shapes, one batch width per line. The
+// `f16` mode times Qwen4-35B-A3B's fused SSM, plain and attention projections
+// over Q8_0 codes, F16 rows and their 12.25-bit copies (equal hashes for the
+// last two), and the BF16 PLE projections.
 //
-// dense_gemm_bench [tokens] [reps] [w8a8]
+// dense_gemm_bench [tokens] [reps] [w8a8|dense|f16]
 //
 // Each line prints the median launch time, TFLOPS and an FNV-1a hash of the
 // output, so launch-order changes can be checked for identical results.
@@ -16,6 +19,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -85,6 +89,39 @@ std::vector<__half> Activations(std::size_t count, std::uint32_t seed) {
         static_cast<float>(static_cast<int>(Next(&seed) % 2001) - 1000) /
         1000.0F);
   return x;
+}
+
+/// BF16-valued weights as the F16 rows HalfProjection uploads (`c12` false)
+/// or as their 12.25-bit copy with its escape rows after it.
+void* HalfOrC12Weights(std::size_t rows, std::size_t k, std::uint32_t seed,
+                       bool c12) {
+  std::vector<std::uint16_t> bf(rows * k);
+  std::vector<std::uint16_t> half(rows * k);
+  for (std::size_t i = 0; i < bf.size(); ++i) {
+    // Roughly normal magnitudes over ~12 binades, some exact zeros.
+    const std::uint32_t r = Next(&seed);
+    const float v =
+        (r % 65521 == 0)
+            ? 0.0F
+            : std::ldexp(1.0F + static_cast<float>(r & 0x7f) / 128.0F,
+                         -static_cast<int>((r >> 8) % 12) - 4) *
+                  ((r >> 20) & 1 ? -1.0F : 1.0F);
+    bf[i] = static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(v) >> 16);
+    half[i] = std::bit_cast<std::uint16_t>(static_cast<_Float16>(
+        std::bit_cast<float>(static_cast<std::uint32_t>(bf[i]) << 16)));
+  }
+  if (!c12)
+    return Upload(half);
+  const std::size_t blocks = rows * k / 32;
+  std::vector<std::uint8_t> out(blocks * q::kC12BlockBytes);
+  std::vector<std::uint16_t> side;
+  if (!q::EncodeC12(bf.data(), half.data(), rows, k, out.data(), &side,
+                    blocks / 100 + 16))
+    throw std::runtime_error("EncodeC12");
+  out.resize(out.size() + side.size() * 2);
+  std::memcpy(out.data() + blocks * q::kC12BlockBytes, side.data(),
+              side.size() * 2);
+  return Upload(out);
 }
 
 std::vector<float> FloatActivations(std::size_t count, std::uint32_t seed) {
@@ -267,6 +304,165 @@ int main(int argc, char** argv) try {
     RunDenseSweep({2048, 4096, 8192, 16384}, reps);
     return 0;
   }
+  if (argc > 3 && std::string(argv[3]) == "f16") {
+    // Qwen4-35B-A3B Q8_K_XL: BF16 projections uploaded as F16 rows.
+    const auto report = [&](const char* name, double ms, double flops,
+                            std::uint64_t hash) {
+      std::printf("%-6s tokens %u  %8.3f ms  %6.2f TFLOPS  hash %016llx\n",
+                  name, tokens, ms, flops / ms / 1e9,
+                  static_cast<unsigned long long>(hash));
+    };
+    const auto fmt_of = [](int f) {
+      return f == 0 ? q::DenseWeights::kQ8_0
+                    : (f == 1 ? q::DenseWeights::kF16 : q::DenseWeights::kC12);
+    };
+    for (int f16 = 0; f16 < 3; ++f16) {
+      const auto fmt = fmt_of(f16);
+      const std::uint32_t m = 12288, k = 2048, channels = 8192;
+      void* w = f16 ? HalfOrC12Weights(m, k, 21U, f16 == 2)
+                    : static_cast<void*>(Upload(Q8Weights(m, k, 21U)));
+      auto* x = Upload(Activations(std::size_t{tokens} * k, 22U));
+      std::vector<float> conv(channels * 4, 0.25F);
+      auto* conv_w = Upload(conv);
+      auto* history = static_cast<float*>(Zeros(std::size_t{3} * channels * 4));
+      auto* qkvz = static_cast<float*>(Zeros(std::size_t{tokens} * m * 4));
+      auto* convolved =
+          static_cast<float*>(Zeros(std::size_t{tokens} * channels * 4));
+      const double ms = MedianMs(
+          [&] {
+            if (!q::DenseF16SsmGemm(fmt, w, x, conv_w, history, qkvz, convolved,
+                                    tokens, m, k, channels, 4, nullptr))
+              throw std::runtime_error("DenseF16SsmGemm");
+          },
+          reps);
+      report(f16 == 2 ? "ssmC12"
+             : f16    ? "ssmF16"
+                      : "ssmQ8",
+             ms, 2.0 * tokens * m * k,
+             Hash(convolved, std::size_t{tokens} * channels * 4) ^
+                 Hash(qkvz, std::size_t{tokens} * m * 4));
+      // Plain GEMM over the same rows (no convolution).
+      const double ms2 = MedianMs(
+          [&] {
+            if (!q::DenseF16Gemm(fmt, w, x, qkvz, tokens, m, k, nullptr))
+              throw std::runtime_error("DenseF16Gemm");
+          },
+          reps);
+      report(f16 == 2 ? "plnC12"
+             : f16    ? "plnF16"
+                      : "plnQ8",
+             ms2, 2.0 * tokens * m * k,
+             Hash(qkvz, std::size_t{tokens} * m * 4));
+      // The SSM output projection [2048, 4096] and shared-expert down
+      // [2048, 512] over the same rows' storage.
+      for (const auto [om, ok] : {std::array<std::uint32_t, 2>{2048, 4096},
+                                  std::array<std::uint32_t, 2>{2048, 512}}) {
+        // A C12 copy is laid out for its own shape.
+        void* wo = f16 == 2 ? HalfOrC12Weights(om, ok, 22U, true) : w;
+        auto* xo = Upload(Activations(std::size_t{tokens} * ok, 24U));
+        const double ms3 = MedianMs(
+            [&] {
+              if (!q::DenseF16Gemm(fmt, wo, xo, qkvz, tokens, om, ok, nullptr))
+                throw std::runtime_error("DenseF16Gemm");
+            },
+            reps);
+        if (ok == 4096 && tokens >= 1024) {
+          // The same rows 32 halves apart, as the GDN output stores them.
+          const std::size_t stride = ok + 32;
+          auto* padded = static_cast<__half*>(
+              Zeros(std::size_t{tokens} * stride * sizeof(__half)));
+          CheckHip(hipMemcpy2D(padded, stride * sizeof(__half), xo,
+                               ok * sizeof(__half), ok * sizeof(__half), tokens,
+                               hipMemcpyDeviceToDevice),
+                   "padded activation");
+          const double msp = MedianMs(
+              [&] {
+                if (!q::DenseF16Gemm(fmt, wo, padded, qkvz, tokens, om, ok,
+                                     nullptr, stride))
+                  throw std::runtime_error("strided DenseF16Gemm");
+              },
+              reps);
+          report(f16 == 2 ? "outC12p"
+                 : f16    ? "outF16p"
+                          : "outQ8p",
+                 msp, 2.0 * tokens * om * ok,
+                 Hash(qkvz, std::size_t{tokens} * om * 4));
+          CheckHip(hipFree(padded), "hipFree");
+        }
+        if (wo != w)
+          CheckHip(hipFree(wo), "hipFree");
+        report(ok == 4096 ? (f16 == 2 ? "outC12"
+                             : f16    ? "outF16"
+                                      : "outQ8")
+               : f16 == 2 ? "dwnC12"
+               : f16      ? "dwnF16"
+                          : "dwnQ8",
+               ms3, 2.0 * tokens * om * ok,
+               Hash(qkvz, std::size_t{tokens} * om * 4));
+        CheckHip(hipFree(xo), "hipFree");
+      }
+      for (void* p : {w, static_cast<void*>(x), static_cast<void*>(conv_w),
+                      static_cast<void*>(history), static_cast<void*>(qkvz),
+                      static_cast<void*>(convolved)})
+        CheckHip(hipFree(p), "hipFree");
+    }
+    // BF16 PLE key [8192, 2048] and value [2048, 2048] rows.
+    for (const std::uint32_t m : {8192U, 2048U}) {
+      constexpr std::uint32_t k = 2048;
+      auto* w = Upload(Activations(std::size_t{m} * k, 41U));
+      auto* x = Upload(Activations(std::size_t{tokens} * k, 42U));
+      auto* y = static_cast<float*>(Zeros(std::size_t{tokens} * m * 4));
+      const double ms = MedianMs(
+          [&] {
+            if (!q::DenseBf16Gemm(w, x, y, tokens, m, k, nullptr))
+              throw std::runtime_error("DenseBf16Gemm");
+          },
+          reps);
+      report(m == 8192 ? "pleK" : "pleV", ms, 2.0 * tokens * m * k,
+             Hash(y, std::size_t{tokens} * m * 4));
+      for (void* p : {static_cast<void*>(w), static_cast<void*>(x),
+                      static_cast<void*>(y)})
+        CheckHip(hipFree(p), "hipFree");
+    }
+    for (int f16 = 0; f16 < 3; ++f16) {
+      const auto fmt = fmt_of(f16);
+      constexpr std::uint32_t heads = 16, kv_heads = 2;
+      constexpr std::uint32_t m = 2 * (heads + kv_heads) * 256, k = 2048;
+      void* w = f16 ? HalfOrC12Weights(m, k, 31U, f16 == 2)
+                    : static_cast<void*>(Upload(Q8Weights(m, k, 31U)));
+      auto* x = Upload(Activations(std::size_t{tokens} * k, 32U));
+      std::vector<float> gamma(256, 1.0F);
+      auto* q_gamma = Upload(gamma);
+      auto* k_gamma = Upload(gamma);
+      auto* position = Upload(std::vector<std::uint32_t>{0U});
+      const std::size_t q_bytes = std::size_t{tokens} * heads * 256 * 4;
+      const std::size_t kv_bytes = std::size_t{tokens} * kv_heads * 256 * 2;
+      auto* query = static_cast<float*>(Zeros(q_bytes));
+      auto* gate = static_cast<float*>(Zeros(q_bytes));
+      auto* keys = static_cast<__half*>(Zeros(kv_bytes));
+      auto* values = static_cast<__half*>(Zeros(kv_bytes));
+      const double ms = MedianMs(
+          [&] {
+            if (!q::AttentionF16Gemm(fmt, w, x, q_gamma, k_gamma, query, gate,
+                                     keys, values, tokens, position, 1.0e7F,
+                                     1.0e-6F, heads, k, nullptr))
+              throw std::runtime_error("AttentionF16Gemm");
+          },
+          reps);
+      report(f16 == 2 ? "attC12"
+             : f16    ? "attF16"
+                      : "attQ8",
+             ms, 2.0 * tokens * m * k,
+             Hash(query, q_bytes) ^ Hash(gate, q_bytes) ^ Hash(keys, kv_bytes) ^
+                 Hash(values, kv_bytes));
+      for (void* p : {w, static_cast<void*>(x), static_cast<void*>(q_gamma),
+                      static_cast<void*>(k_gamma), static_cast<void*>(position),
+                      static_cast<void*>(query), static_cast<void*>(gate),
+                      static_cast<void*>(keys), static_cast<void*>(values)})
+        CheckHip(hipFree(p), "hipFree");
+    }
+    return 0;
+  }
   const auto report = [&](const char* name, double ms, double flops,
                           std::uint64_t hash) {
     std::printf("%-5s tokens %u  %8.3f ms  %6.2f TFLOPS  hash %016llx\n", name,
@@ -336,8 +532,11 @@ int main(int argc, char** argv) try {
   }
 
   // F16 router and recurrent gates (unquantized weights).
-  for (const std::size_t m : {std::size_t{513}, std::size_t{96}}) {
-    constexpr std::size_t k = 2560;
+  // Flash-Next (k = 2560) and Qwen4-35B-A3B (k = 2048) shapes.
+  for (const auto [m, k] : {std::array<std::size_t, 2>{513, 2560},
+                            std::array<std::size_t, 2>{96, 2560},
+                            std::array<std::size_t, 2>{257, 2048},
+                            std::array<std::size_t, 2>{64, 2048}}) {
     auto* w = Upload(Activations(m * k, 51U));
     auto* x = Upload(Activations(tokens * k, 52U));
     auto* y = static_cast<float*>(Zeros(tokens * m * sizeof(float)));
@@ -347,8 +546,11 @@ int main(int argc, char** argv) try {
             throw std::runtime_error("UnquantizedF16Gemm");
         },
         reps);
-    report(m == 513 ? "route" : "gates", ms, 2.0 * tokens * m * k,
-           Hash(y, tokens * m * sizeof(float)));
+    report(m == 513   ? "route"
+           : m == 96  ? "gates"
+           : m == 257 ? "route4"
+                      : "gates4",
+           ms, 2.0 * tokens * m * k, Hash(y, tokens * m * sizeof(float)));
     CheckHip(hipFree(w), "hipFree");
     CheckHip(hipFree(x), "hipFree");
     CheckHip(hipFree(y), "hipFree");

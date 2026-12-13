@@ -1105,7 +1105,9 @@ bool Executor::CarveRowScratch(
     return static_cast<std::int32_t*>(bytes(n * sizeof(std::int32_t)));
   };
   s.tokens = i32(T);
-  s.x_half = bytes(T * model.max_half_cols() * sizeof(std::uint16_t));
+  // Room for rows padded by kHalfRowPad (HalfRowsGemm).
+  s.x_half =
+      bytes(T * (model.max_half_cols() + kHalfRowPad) * sizeof(std::uint16_t));
   s.x_q8t = bytes(Q8TiledBytes(T, model.max_q8_cols()));
   s.res = f32(T * hc_dim);
   s.res16 = options_.bf16_prefill_residual
@@ -1264,11 +1266,9 @@ bool Executor::CalibrateDecodeOverlap(std::string* error_msg) {
       platform::ModuleLoaded("librocprofiler-sdk.so.1"))
     return true;
   const auto& layers = model_->layers();
-  // Only Q8_0 shared experts overlap (see Moe).
-  if (std::none_of(layers.begin(), layers.end(), [](const DeviceLayer& l) {
-        return l.shexp_gate.type == GgmlType::kQ8_0 &&
-               l.shexp_up.type == GgmlType::kQ8_0 &&
-               l.shexp_down.type == GgmlType::kQ8_0;
+  // Only some shared experts overlap (SharedExpertOverlaps).
+  if (std::none_of(layers.begin(), layers.end(), [this](const DeviceLayer& l) {
+        return SharedExpertOverlaps(l, 1);
       }))
     return true;
   // One decode row through every layer: the weights stream from memory as
@@ -1534,6 +1534,9 @@ DeviceTensor Executor::DraftTable(const Session& session) const noexcept {
   DeviceTensor table = model_->draft_source();
   table.data = session.mtp_.draft_rows;
   table.rows = model_->draft_table_rows();
+  // Other rows than the source's: never its 12.25-bit copy.
+  table.c12 = nullptr;
+  table.c12_side = nullptr;
   return table;
 }
 
@@ -1552,6 +1555,8 @@ bool Executor::DraftTableLogits(const Session& session, const float* x,
         rows.data = extension.rows + std::size_t{first} * extension.row_bytes;
         rows.type = extension.type;
         rows.rows = count;
+        rows.c12 = nullptr;
+        rows.c12_side = nullptr;
         if (!Dense(rows, x, out, 1, error_msg))
           return false;
         out += count;

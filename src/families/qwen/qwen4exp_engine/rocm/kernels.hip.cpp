@@ -1060,6 +1060,23 @@ __global__ void NarrowKernel(const float* x, T* out, std::size_t count) {
   }
 }
 
+/// Four columns per thread, one row per grid row (cols and stride multiples
+/// of 4); each value rounds as NarrowKernel's does.
+__global__ void NarrowRowsKernel(const float* x, __half* out,
+                                 std::uint32_t cols, std::size_t stride,
+                                 std::uint32_t row0) {
+  const std::uint32_t c = 4 * (blockIdx.x * blockDim.x + threadIdx.x);
+  if (c >= cols) {
+    return;
+  }
+  const std::size_t row = row0 + blockIdx.y;
+  const float4 v = *reinterpret_cast<const float4*>(x + row * cols + c);
+  __half* dst = out + row * stride + c;
+  *reinterpret_cast<__half2*>(dst) = __halves2half2(__half(v.x), __half(v.y));
+  *reinterpret_cast<__half2*>(dst + 2) =
+      __halves2half2(__half(v.z), __half(v.w));
+}
+
 __global__ void ExpandQ8_0Kernel(const std::uint8_t* q8, float* out,
                                  std::size_t count) {
   const std::size_t i =
@@ -1789,6 +1806,20 @@ void NarrowActivations(const float* x, void* out, bool bf16, std::size_t count,
     hipLaunchKernelGGL(NarrowKernel<__half>, dim3(Blocks(count)),
                        dim3(kThreads), 0, stream, x, static_cast<__half*>(out),
                        count);
+  }
+}
+
+void NarrowActivationRows(const float* x, __half* out, std::size_t rows,
+                          std::size_t cols, std::size_t stride,
+                          hipStream_t stream) {
+  const unsigned blocks =
+      static_cast<unsigned>((cols / 4 + kThreads - 1) / kThreads);
+  constexpr std::size_t kMaxGridRows = 65535;
+  for (std::size_t r0 = 0; r0 < rows; r0 += kMaxGridRows) {
+    const auto n = static_cast<unsigned>(std::min(kMaxGridRows, rows - r0));
+    hipLaunchKernelGGL(NarrowRowsKernel, dim3(blocks, n), dim3(kThreads), 0,
+                       stream, x, out, static_cast<std::uint32_t>(cols), stride,
+                       static_cast<std::uint32_t>(r0));
   }
 }
 

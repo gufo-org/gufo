@@ -231,7 +231,51 @@ struct Uploader {
     if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K) &&
         t.experts == 1)
       return CopyAsQ8_0(t);
-    return Copy(t);
+    DeviceTensor d = Copy(t);
+    // Wide BF16 projections (the PLE key and value rows) also keep a
+    // 12.25-bit copy for decode rows (SmallGemmC12, BF16 products).
+    if (t.type == core::GgmlType::kBF16 && t.experts == 1 &&
+        t.cols % kC12ChunkK == 0 && t.rows >= 1024)
+      AddBf16C12(t, d);
+    return d;
+  }
+
+  /// DeviceTensor::c12 of the BF16 tensor `t` (uploaded as `d`); without
+  /// it (more than 1% of escaped blocks) `d` keeps only its BF16 rows.
+  void AddBf16C12(const TensorRef& t, DeviceTensor& d) {
+    const std::size_t blocks = t.rows * t.cols / 32;
+    const std::size_t c12_bytes = blocks * kC12BlockBytes;
+    const std::size_t side_blocks = blocks / 100 + 16;
+    const std::size_t total = c12_bytes + side_blocks * 32 * 2;
+    void* ptr = nullptr;
+    if (!ok || Allocate(&ptr, total) != hipSuccess) {
+      FailAllocation(t.name, total);
+      return;
+    }
+    if (Measuring() || d.data == nullptr) {
+      return;
+    }
+    allocations.push_back(ptr);
+    bytes += total;
+    const auto* src = static_cast<const std::uint16_t*>(t.data);
+    std::vector<std::uint8_t> rows(c12_bytes);
+    std::vector<std::uint16_t> side;
+    const bool encoded =
+        EncodeC12(src, src, t.rows, t.cols, rows.data(), &side, side_blocks);
+    ReleaseTensorPages(t);
+    if (!encoded) {
+      return;
+    }
+    auto* side_ptr = static_cast<std::uint8_t*>(ptr) + c12_bytes;
+    if (hipMemcpy(ptr, rows.data(), c12_bytes, hipMemcpyHostToDevice) !=
+            hipSuccess ||
+        (!side.empty() && hipMemcpy(side_ptr, side.data(), side.size() * 2,
+                                    hipMemcpyHostToDevice) != hipSuccess)) {
+      Fail("upload failed for " + std::string(t.name));
+      return;
+    }
+    d.c12 = ptr;
+    d.c12_side = side_ptr;
   }
 
   DeviceTensor Copy(const TensorRef& t) {
@@ -478,12 +522,31 @@ struct Uploader {
       FailAllocation((*parts.begin())->name, size + kTailMargin);
       return d;
     }
+    // The 12.25-bit decode copy (DeviceTensor::c12): rows, then room for
+    // escaped blocks (0.2% of Qwen4's; past 1% the tensor goes without).
+    const bool c12 = cols % kC12ChunkK == 0 || cols == kC12NarrowK;
+    const std::size_t c12_bytes = rows * cols / 32 * kC12BlockBytes;
+    const std::size_t c12_side_blocks = rows * cols / 32 / 100 + 16;
+    const std::size_t c12_total =
+        c12_bytes + c12_side_blocks * 32 * sizeof(_Float16);
+    void* c12_ptr = nullptr;
+    if (c12 && Allocate(&c12_ptr, c12_total) != hipSuccess) {
+      FailAllocation((*parts.begin())->name, c12_total);
+      return d;
+    }
     if (Measuring()) {
       return d;
     }
     allocations.push_back(ptr);
     bytes += size + kTailMargin;
+    if (c12) {
+      allocations.push_back(c12_ptr);
+      bytes += c12_total;
+    }
     std::vector<_Float16> host(rows * cols);
+    std::vector<std::uint8_t> c12_host(c12 ? c12_bytes : 0);
+    std::vector<std::uint16_t> c12_side;
+    bool c12_ok = c12;
     std::size_t offset = 0;
     for (const TensorRef* t : parts) {
       const auto* src = static_cast<const std::uint16_t*>(t->data);
@@ -513,6 +576,12 @@ struct Uploader {
       for (auto& thread : threads) {
         thread.join();
       }
+      if (c12_ok && overflow == 0) {
+        c12_ok =
+            EncodeC12(src, reinterpret_cast<const std::uint16_t*>(dst), t->rows,
+                      cols, c12_host.data() + offset / 32 * kC12BlockBytes,
+                      &c12_side, c12_side_blocks);
+      }
       ReleaseTensorPages(*t);
       if (overflow != 0) {
         Fail(std::string(t->name) + ": " + std::to_string(overflow.load()) +
@@ -533,6 +602,20 @@ struct Uploader {
     d.cols = static_cast<std::uint32_t>(cols);
     d.rows = static_cast<std::uint32_t>(rows);
     d.f16_projection = true;
+    if (c12_ok) {
+      auto* side_ptr = static_cast<std::uint8_t*>(c12_ptr) + c12_bytes;
+      if (hipMemcpy(c12_ptr, c12_host.data(), c12_bytes,
+                    hipMemcpyHostToDevice) != hipSuccess ||
+          (!c12_side.empty() &&
+           hipMemcpy(side_ptr, c12_side.data(),
+                     c12_side.size() * sizeof(std::uint16_t),
+                     hipMemcpyHostToDevice) != hipSuccess)) {
+        Fail("upload failed for " + std::string((*parts.begin())->name));
+        return d;
+      }
+      d.c12 = c12_ptr;
+      d.c12_side = side_ptr;
+    }
     max_half_cols = std::max<std::size_t>(max_half_cols, d.cols);
     return d;
   }

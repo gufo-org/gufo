@@ -26,8 +26,8 @@ bool Executor::Dense(const DeviceTensor& w, const Q8Input& q, float* out,
 
 bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
                           const float* x, float* out, std::uint32_t n_tokens,
-                          const DeviceTensor* down,
-                          std::string* error_msg) const {
+                          const DeviceTensor* down, std::string* error_msg,
+                          bool defer_swiglu) const {
   // Decode and verification use the same fused projections and activation.
   // A different SwiGLU rounding can change later activation quantization.
   if (!MatrixRows(n_tokens) && up.type == GgmlType::kQ8_0 &&
@@ -48,14 +48,23 @@ bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
   }
   // Swiglu is in place over its first operand. A decode row of F16
   // projections takes both in one launch.
+  const bool small_pair = !MatrixRows(n_tokens) && gate.f16_projection &&
+                          up.f16_projection && gate.cols == up.cols;
   const bool paired =
-      !MatrixRows(n_tokens) && gate.f16_projection && up.f16_projection &&
-      gate.cols == up.cols &&
-      SmallGemmPair(gate.data, up.data, WeightType::kF16, x, out, s_.shexp_gate,
-                    n_tokens, gate.rows, up.rows, gate.cols, stream_);
+      small_pair &&
+      ((gate.c12 != nullptr && up.c12 != nullptr &&
+        SmallGemmC12Pair({gate.c12, gate.c12_side}, {up.c12, up.c12_side}, x,
+                         out, s_.shexp_gate, n_tokens, gate.rows, up.rows,
+                         gate.cols, stream_)) ||
+       SmallGemmPair(gate.data, up.data, WeightType::kF16, x, out,
+                     s_.shexp_gate, n_tokens, gate.rows, up.rows, gate.cols,
+                     stream_));
   if (!paired && (!Dense(gate, x, out, n_tokens, error_msg) ||
                   !Dense(up, x, s_.shexp_gate, n_tokens, error_msg))) {
     return false;
+  }
+  if (defer_swiglu && small_pair) {
+    return true;
   }
   // A wide batch writes the down projection's staged input directly (the
   // F32 rows are read by nothing else): F16 rows for the F16 route, else
@@ -96,6 +105,22 @@ void Executor::PrepareHalfInput(const float* x, std::uint32_t rows,
   half_rows_ = rows;
   half_cols_ = cols;
   half_bf16_ = false;
+}
+
+bool Executor::HalfRowsGemm(const DeviceTensor& w, const float* x, float* out,
+                            std::uint32_t rows) const {
+  auto* half = static_cast<__half*>(s_.x_half);
+  const std::size_t stride = DenseF16PaddedStride(rows, w.rows, w.cols);
+  // s_.x_half holds scratch_rows_ x (max_half_cols + kHalfRowPad) halves.
+  if (stride != 0 && stride <= model_->max_half_cols() + kHalfRowPad) {
+    NarrowActivationRows(x, half, rows, w.cols, stride, stream_);
+    half_src_ = nullptr;  // not PrepareHalfInput's layout
+    return DenseF16Gemm(WeightsOf(w), DenseRowsOf(w), half, out, rows, w.rows,
+                        w.cols, stream_, stride);
+  }
+  PrepareHalfInput(x, rows, w.cols);
+  return DenseF16Gemm(WeightsOf(w), DenseRowsOf(w), half, out, rows, w.rows,
+                      w.cols, stream_);
 }
 
 bool Executor::DenseF16Route(const DeviceTensor& w,
@@ -182,11 +207,8 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
     for (std::uint32_t r0 = 0; r0 < n_tokens; r0 += piece) {
       const std::uint32_t rows = std::min(piece, n_tokens - r0);
       const float* src = x + static_cast<std::size_t>(r0) * w.cols;
-      PrepareHalfInput(src, rows, w.cols);
-      if (!DenseF16Gemm(DenseWeights::kF16, w.data,
-                        static_cast<const __half*>(s_.x_half),
-                        out + static_cast<std::size_t>(r0) * w.rows, rows,
-                        w.rows, w.cols, stream_)) {
+      if (!HalfRowsGemm(w, src, out + static_cast<std::size_t>(r0) * w.rows,
+                        rows)) {
         AssignError(error_msg, "dense F16 projection GEMM failed");
         return false;
       }
@@ -212,11 +234,8 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
       // it, or the previous projection read the same rows).
       const float* src = x + static_cast<std::size_t>(r0) * w.cols;
       if (f16) {
-        PrepareHalfInput(src, rows, w.cols);
-        if (!DenseF16Gemm(WeightsOf(w), w.data,
-                          static_cast<const __half*>(s_.x_half),
-                          out + static_cast<std::size_t>(r0) * w.rows, rows,
-                          w.rows, w.cols, stream_)) {
+        if (!HalfRowsGemm(w, src, out + static_cast<std::size_t>(r0) * w.rows,
+                          rows)) {
           AssignError(error_msg, "dense F16 GEMM failed");
           return false;
         }
@@ -238,6 +257,10 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
     return true;
   }
   if (!MatrixRows(n_tokens)) {
+    if (w.c12 != nullptr &&
+        SmallGemmC12({w.c12, w.c12_side, w.type == GgmlType::kBF16}, x, out,
+                     n_tokens, w.rows, w.cols, stream_))
+      return true;
     SmallGemm(w.data, SmallType(w.type), x, out, n_tokens, w.rows, w.cols,
               stream_);
     return true;
@@ -658,9 +681,15 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
           c.rms_eps,
           1.0F / static_cast<float>(c.hc_count)};
       if (mix_next_ != nullptr && !mix_next_->empty()) {
-        mix.next = mix_next_->data;
+        // The rows the next projection reads (its 12.25-bit copy).
+        const bool c12 = mix_next_->c12 != nullptr;
+        mix.next = c12 ? mix_next_->c12 : mix_next_->data;
         mix.next_bytes =
-            std::min(kMixNextBytes, WeightBytes(*mix_next_)) / 16 * 16;
+            std::min(kMixNextBytes, c12 ? std::size_t{mix_next_->rows} *
+                                              mix_next_->cols / 32 *
+                                              kC12BlockBytes
+                                        : WeightBytes(*mix_next_)) /
+            16 * 16;
       }
       if (p.moe) {
         mix.moe_out = s_.down_e;
@@ -987,8 +1016,24 @@ bool Executor::Ple(const DeviceLayer& l, Session& session, std::uint32_t n,
     }
   }
   const std::uint32_t hc_dim = c.HcDim();
+  // s_.ple_emb is the coherent host buffer the n-gram reader fills. Decode
+  // rows of unquantized (BF16) key and value projections read every row once
+  // per block of weight rows, each read crossing to host memory (8 rows: 1.4
+  // of 1.5 ms); they read a device copy instead, in s_.ple_gated, which
+  // PleGate overwrites only after both projections.
+  const float* emb_rows = s_.ple_emb;
+  if (!MatrixRows(n) && (l.ple_key.type != GgmlType::kQ8_0 ||
+                         l.ple_value.type != GgmlType::kQ8_0)) {
+    if (!Check(
+            hipMemcpyAsync(s_.ple_gated, s_.ple_emb,
+                           std::size_t{n} * c.PleEmbeddingDim() * sizeof(float),
+                           hipMemcpyDeviceToDevice, stream_),
+            "n-gram rows copy", error_msg))
+      return false;
+    emb_rows = s_.ple_gated;
+  }
   Q8Input emb;
-  if (!Quantize(s_.ple_emb, n, c.PleEmbeddingDim(), &emb, error_msg) ||
+  if (!Quantize(emb_rows, n, c.PleEmbeddingDim(), &emb, error_msg) ||
       !Dense(l.ple_key, emb, s_.ple_key, error_msg) ||
       !Dense(l.ple_value, emb, s_.ple_value, error_msg)) {
     return false;
@@ -1073,7 +1118,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       // shared-expert overlap on ROCm 10.1: pp512 1,287 -> 1,330 tok/s,
       // pp2048 and pp4096 within 1 %.
       convolved = DenseF16SsmGemm(
-          WeightsOf(l.ssm_in), l.ssm_in.data,
+          WeightsOf(l.ssm_in), DenseRowsOf(l.ssm_in),
           static_cast<const __half*>(s_.x_half), l.ssm_conv1d.f32(),
           s.conv_state, s_.qkvz, s_.conv_scratch, n_tokens, l.ssm_in.rows,
           l.ssm_in.cols, channels, c.ssm_conv_kernel, stream_,
@@ -1183,8 +1228,8 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
     return true;
   }
   if (half_output) {
-    if (!DenseF16Gemm(WeightsOf(l.ssm_out), l.ssm_out.data, out_half, out,
-                      n_tokens, l.ssm_out.rows, l.ssm_out.cols, stream_,
+    if (!DenseF16Gemm(WeightsOf(l.ssm_out), DenseRowsOf(l.ssm_out), out_half,
+                      out, n_tokens, l.ssm_out.rows, l.ssm_out.cols, stream_,
                       half_stride)) {
       AssignError(error_msg, "SSM output F16 GEMM failed");
       return false;
@@ -1274,7 +1319,7 @@ bool Executor::DefaultAttention(
     if (fused_projection) {
       PrepareHalfInput(x, n_tokens, l.attn_qkv.cols);
       prepared = AttentionF16Gemm(
-          WeightsOf(l.attn_qkv), l.attn_qkv.data,
+          WeightsOf(l.attn_qkv), DenseRowsOf(l.attn_qkv),
           static_cast<const __half*>(s_.x_half), l.attn_q_norm.f32(),
           l.attn_k_norm.f32(), s_.q, s_.attn_gate, s.k_cache, s.v_cache,
           n_tokens, pos, c.rope_theta, c.rms_eps, heads.attn, c.hidden_size,
@@ -1584,12 +1629,11 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
       return false;
     }
   }
-  // Only the Q8_0 shared expert overlaps (see DefaultMoeFfn).
+  // Only shared experts whose launches all take stream_ overlap (see
+  // DefaultMoeFfn).
   const bool overlap = (ExpertMatrixRows(n_tokens) ||
                         (decode_overlap_ && n_tokens <= kVecBatch)) &&
-                       !last_only && l.shexp_gate.type == GgmlType::kQ8_0 &&
-                       l.shexp_up.type == GgmlType::kQ8_0 &&
-                       l.shexp_down.type == GgmlType::kQ8_0;
+                       !last_only && SharedExpertOverlaps(l, n_tokens);
   const ext::qwen::qwen4exp::MoeRouting routing{
       s_.ids,
       s_.weights,
@@ -1624,23 +1668,59 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
   return true;
 }
 
+bool Executor::SharedExpertOverlaps(const DeviceLayer& l,
+                                    std::uint32_t n_tokens) const {
+  if (l.shexp_gate.type == GgmlType::kQ8_0 &&
+      l.shexp_up.type == GgmlType::kQ8_0 &&
+      l.shexp_down.type == GgmlType::kQ8_0)
+    return true;
+  // Decode rows of 12.25-bit copies take SmallGemmC12 (or its SmallGemm
+  // fallback) on stream_, never a BLAS handle, and no adapter.
+  if (l.shexp_gate.c12 == nullptr || l.shexp_up.c12 == nullptr ||
+      l.shexp_down.c12 == nullptr || LoraAt(l, kLoraSharedDown))
+    return false;
+  if (!MatrixRows(n_tokens))
+    return true;
+  // Wide rows take the F16 route (DenseF16Gemm, SwigluHalf) on stream_ in
+  // one piece, reading the F16 rows DefaultMoeFfn leaves in s_.x_half
+  // before the fork, so neither stream writes them while the other reads.
+  return n_tokens <= scratch_rows_ && n_tokens <= options_.max_batch &&
+         DenseF16Route(l.shexp_gate, n_tokens) &&
+         DenseF16Route(l.shexp_up, n_tokens) &&
+         DenseF16Route(l.shexp_down, n_tokens);
+}
+
 bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
                                 std::uint32_t n_tokens,
                                 std::string* error_msg) const {
   shexp_half_ready_ = false;
   // The tiled Q8 SwiGLU keeps no rows an adapted down projection can read.
   const auto lora = LoraAt(l, kLoraSharedDown);
+  // Decode rows of a 12.25-bit 512-wide down projection form SwiGLU as they
+  // read their input (an adapter reads the stored rows instead).
+  const bool fused_swiglu =
+      !lora && !MatrixRows(n_tokens) && l.shexp_down.c12 != nullptr &&
+      l.shexp_down.cols == kC12NarrowK && l.shexp_gate.f16_projection &&
+      l.shexp_up.f16_projection && l.shexp_up.rows == kC12NarrowK;
   if (!GatedDense(l.shexp_up, l.shexp_gate, x, s_.shexp_up, n_tokens,
                   lora && !DenseF16Route(l.shexp_down, n_tokens)
                       ? nullptr
                       : &l.shexp_down,
-                  error_msg)) {
+                  error_msg, fused_swiglu)) {
     return false;
+  }
+  if (fused_swiglu) {
+    if (SmallGemmC12Swiglu({l.shexp_down.c12, l.shexp_down.c12_side},
+                           s_.shexp_up, s_.shexp_gate, s_.shexp_out, n_tokens,
+                           l.shexp_down.rows, stream_))
+      return true;
+    Swiglu(s_.shexp_up, s_.shexp_gate,
+           static_cast<std::size_t>(n_tokens) * l.shexp_up.rows, stream_);
   }
   if (shexp_half_ready_) {
     shexp_half_ready_ = false;
-    if (!DenseF16Gemm(WeightsOf(l.shexp_down), l.shexp_down.data, s_.shexp_half,
-                      s_.shexp_out, n_tokens, l.shexp_down.rows,
+    if (!DenseF16Gemm(WeightsOf(l.shexp_down), DenseRowsOf(l.shexp_down),
+                      s_.shexp_half, s_.shexp_out, n_tokens, l.shexp_down.rows,
                       l.shexp_down.cols, stream_)) {
       AssignError(error_msg, "shared expert F16 GEMM failed");
       return false;
@@ -1672,9 +1752,9 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
   // the workload: both paths read weights and can contend for DRAM. The shared
   // expert writes its own scratch and may quantize x into s_.x_q8t, so no
   // main-stream work may use s_.x_q8t before JoinSide.
-  // Only the Q8_0 shared expert overlaps: its kernels take stream_, while
-  // the BF16, F16 and F32 routes go through BLAS handles bound to the main
-  // stream.
+  // Only SharedExpertOverlaps experts overlap: their kernels take stream_,
+  // while the wide BF16, F16 and F32 routes go through BLAS handles bound to
+  // the main stream.
   // A decode pass replays from a captured graph, so the fork and join below
   // must stay inside the capture region: side_stream_ joins the capture
   // through side_start_, and the main stream joins back through side_done_.
@@ -1684,6 +1764,11 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
   // is separately qualified. Rows are the total token rows, not sessions.
   const bool overlap = routing.overlap;
   const hipStream_t main = stream_;
+  if (overlap && MatrixRows(n_tokens)) {
+    // The F16 rows both streams read (see SharedExpertOverlaps), narrowed
+    // on the main stream unless the router left them in s_.x_half.
+    PrepareHalfInput(x, n_tokens, c.hidden_size);
+  }
   if (overlap) {
     if (!Check(hipEventRecord(side_start_, main), "side stream fork",
                error_msg) ||
@@ -1796,11 +1881,15 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   for (auto [w, bytes] : {std::pair{a, a_bytes}, std::pair{b, b_bytes}}) {
     if (w == nullptr || w->empty() || bytes == 0)
       continue;
-    const std::size_t total = WeightBytes(*w);
+    // Decode widths read a projection's 12.25-bit copy (SmallGemmC12).
+    const bool c12 = w->c12 != nullptr;
+    const std::size_t total =
+        c12 ? std::size_t{w->rows} * w->cols / 32 * kC12BlockBytes
+            : WeightBytes(*w);
     bytes = std::min(bytes, total) / 16 * 16;
     if (bytes == 0)
       continue;
-    ranges.data[ranges.count] = w->data;
+    ranges.data[ranges.count] = c12 ? w->c12 : w->data;
     ranges.bytes[ranges.count++] = bytes;
   }
   if (ranges.count == 0)

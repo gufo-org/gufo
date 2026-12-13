@@ -144,8 +144,16 @@ inline constexpr std::uint32_t kAttnSplits = 8;
 [[nodiscard]] inline bool DenseQ8OrHalf(const DeviceTensor& w) noexcept {
   return w.type == GgmlType::kQ8_0 || w.f16_projection;
 }
+/// A BF16 projection with a 12.25-bit copy (DeviceTensor::c12) is read from
+/// the copy: fewer bytes per tile, the same F16 values and results.
 [[nodiscard]] inline DenseWeights WeightsOf(const DeviceTensor& w) noexcept {
-  return w.f16_projection ? DenseWeights::kF16 : DenseWeights::kQ8_0;
+  if (!w.f16_projection)
+    return DenseWeights::kQ8_0;
+  return w.c12 != nullptr ? DenseWeights::kC12 : DenseWeights::kF16;
+}
+/// The weight rows WeightsOf(w) names.
+[[nodiscard]] inline const void* DenseRowsOf(const DeviceTensor& w) noexcept {
+  return WeightsOf(w) == DenseWeights::kC12 ? w.c12 : w.data;
 }
 
 /// Wide dense Q8_0 projections take the F16 WMMA GEMM (F16 activation
