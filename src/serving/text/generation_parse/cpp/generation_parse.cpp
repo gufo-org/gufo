@@ -112,6 +112,7 @@ struct Events {
 struct GenerationStream::Host {
   explicit Host(const GenerationSetup& setup)
       : dialect(setup.markup.dialect),
+        qwen_verbatim_values(setup.markup.qwen_verbatim_values),
         tools(setup.tools),
         reasoning(setup.reasoning),
         markers(List(setup.markup.markers)),
@@ -186,7 +187,8 @@ struct GenerationStream::Host {
     auto& host = *static_cast<Host*>(context);
     return host.failure.Guard(1, [&] {
       host.qwen = tokenization::ScanQwenToolCall(
-          {reinterpret_cast<const char*>(text), len});
+          {reinterpret_cast<const char*>(text), len},
+          host.qwen_verbatim_values);
       host.qwen_parameters.clear();
       *out = {};
       out->matched = host.qwen.matched;
@@ -312,6 +314,7 @@ struct GenerationStream::Host {
   }
 
   const ext::ToolDialect* dialect;
+  bool qwen_verbatim_values;
   std::span<const tokenization::ChatTool> tools;
   ext::ReasoningMarkup reasoning;
   std::vector<GufoGenerationBytes> markers;

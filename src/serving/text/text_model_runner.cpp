@@ -51,6 +51,18 @@ SelectedToolDialect SelectToolDialect(const std::string& id) {
 
 }  // namespace
 
+bool QwenVerbatimValues(const TextModelRunner& runner,
+                        const ChatRequest& request) {
+  const auto syntax = runner.ToolGrammarSyntax(request);
+  if (!syntax || !syntax->tagged)
+    return false;
+  const auto& tagged = *syntax->tagged;
+  return tagged.parameter_open ==
+             tokenization::QwenToolSyntax::kParameterOpen &&
+         tagged.value_close == tokenization::QwenToolSyntax::kParameterClose &&
+         !tagged.raw_value_open.ends_with('\n');
+}
+
 std::optional<ChatRequest> ConstrainChatRequest(
     const ChatRequest& request, const TextModelRunner& runner,
     sampling::SamplingConfig* sampling,

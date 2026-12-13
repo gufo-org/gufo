@@ -358,6 +358,14 @@ GenerationMarkup SelectGenerationMarkup(const std::optional<std::string>& id) {
 
 namespace {
 
+// The markup of the dialect `generation` was admitted with.
+GenerationMarkup RequestMarkup(
+    const TextGenerationBackend::GenerationRequest& generation) {
+  auto markup = SelectGenerationMarkup(generation.ToolDialectId());
+  markup.qwen_verbatim_values = generation.QwenVerbatimValues();
+  return markup;
+}
+
 // The request fields the generation parser reads.
 GenerationSetup ParseSetup(const ChatRequest& chat,
                            TextGenerationBackend::InitialOutputState initial,
@@ -509,8 +517,7 @@ HttpResponse NonStreamingResponse(
   const auto result = generation->Wait();
   const auto generated = ParseGeneratedText(
       ParseSetup(request.chat, initial_output_state,
-                 generation->ReasoningDelimiters(),
-                 SelectGenerationMarkup(generation->ToolDialectId())),
+                 generation->ReasoningDelimiters(), RequestMarkup(*generation)),
       result.text,
       result.finish_reason == TextGenerationBackend::FinishReason::kStop);
 
@@ -570,7 +577,7 @@ HttpResponse StreamingResponse(
   const std::string id = RandomId("chatcmpl-");
   const long long created = Now();
   const std::string model = request.model;
-  const auto markup = SelectGenerationMarkup(generation->ToolDialectId());
+  const auto markup = RequestMarkup(*generation);
   const auto reasoning = generation->ReasoningDelimiters();
   auto stream_log = std::make_shared<HttpResponse::StreamLog>();
   return {
@@ -854,7 +861,7 @@ HttpResponse CreateCompatibilityResponse(
       std::is_same_v<Output, ResponsesOutput> && sampling.logprobs.has_value();
   auto generation = backend.start_chat(chat, max_tokens, sampling,
                                        request.is_cancelled, stream || observe);
-  const auto markup = SelectGenerationMarkup(generation->ToolDialectId());
+  const auto markup = RequestMarkup(*generation);
   const auto reasoning = generation->ReasoningDelimiters();
   auto stream_log = std::make_shared<HttpResponse::StreamLog>();
   auto timing = std::make_shared<std::string>();
