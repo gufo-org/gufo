@@ -28,6 +28,8 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode | E142's read-ahead extended to multi-row `Q8_0` GEMV (DSpark verification, joint decode); DSpark drafter stages use E141's fused HC expand and collapse-norm | Bit-identical. Against the branch before them (two sessions, ABBA): code decode +1.9%, 26K-token decode +1.0%, chat flat. Against the extension (prefill, decode, repetition, 53-request agent replay): identical replies and replay draft counts, timings equal within noise; gain inconclusive |
 | Prefill | A batch served by the Engram read-ahead skips hashing its tokens; the read-ahead hashes from the history's last two entries instead of a copy of it, serves a batch shorter than it covered, and pool workers claim four rows at a time | Bit-identical; host-side only, no measurable change on 1.5K-26K prompts |
 | Prefill | Routed FP16 matrix-core products take their operands as words (inline `v_wmma_f32_16x16x16_f16`): through the builtin's `half16`, each fragment word was copied by a `v_bfi_b32` (256 per kernel body without real-true16) | Same outputs (every format's errors unchanged); 2048 tokens: IQ1_S 19.72 → 18.61 ms gate+up, IQ2_XXS 20.34 → 19.70, IQ2_S 21.73 → 21.19, downs 1-5% faster |
+| Prefill | `MXFP4` routed experts: FP16 high-byte decode, sub-block words picked by mask (a conditional pick spilled the shared sub-blocks to scratch) | 2048 tokens: gate+up 40.71 → 25.80 ms, down 19.75 → 12.69 ms; check errors unchanged |
+| Decode | `MXFP4` expert GEMV: single-token FMAs take FP16 weights (`v_fma_mix_f32`, three permutes per four codes instead of a byte conversion and three sign operations per weight); fused pairs and grouped decodes keep float weights, which measured faster there | Bit-identical to the float decode. 6 experts: up 177.3 → 176.0 us, down 168.4 → 166.1; grouped up n=2 712 → 704, n=16 5100 → 5076; pair unchanged (memory-bound at 212-239 GB/s of a measured 248) |
 | DSpark | Q2_S64 draft head: accumulator columns unrolled (a runtime column loop kept 20 accumulators in scratch) and columns past n repeat the last token instead of a per-column guard | Bit-identical at every width 2-20 (new test); 129280 x 5120: n=4 1.07 → 0.89 ms, n=8 1.45 → 1.16, n=16 2.12 → 1.65, n=20 4.22 → 1.87 |
 | Streaming | Expert reads are 1 MiB tasks cut at 4 KiB file offsets over 16 workers, not 32 MiB tasks over 8: a missed expert's piece was one worker's single-stream read (3 MB through dm-crypt: 4.2 ms whole, 2.0 ms as three parallel reads). Pinned bounce buffers 256 → 16 MiB | Same bytes (store tests pass). UD-IQ2_XXS, 32 GiB cache, two alternated pairs: tg128 7.40/7.29 → 8.71/8.78 tok/s, pp2048 225/226 → 233/242, host wait 97/99 → 82/81 ms per token; 96 GiB cache: seed read 33.5 → 28.0 s, tg256 16.71 → 17.44 |
 
@@ -66,6 +68,11 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
   5-6% slower, as the routed experts already saturate DRAM (E140).
 - A router-free sweep of the next layer's uncached experts: it read 3.6× the
   demand volume.
+- MXFP4 expert GEMV rows staged through LDS by 16-byte region copies: bit
+  exact, but 158/202 GB/s (up/down) against 223, as only two waves can keep
+  the lane order. The real kernel already beats a read-only replica of its
+  own access pattern (213/222); only whole-row regions read faster (236/241 of
+  a measured 248 ceiling).
 - Streamed-cache eviction that keeps a miss in its own size class (32 or 128
   candidates, with or without a larger-class fallback when none can go):
   decode +28% on a 64 GiB cache, but prefill 35-47% slower after the first

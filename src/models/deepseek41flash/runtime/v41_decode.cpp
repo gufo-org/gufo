@@ -1488,12 +1488,14 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
 bool routed_f16_type(int type) {
   return type == (int)DS41_TENSOR_IQ1_S || type == (int)DS41_TENSOR_IQ1_M ||
          type == (int)DS41_TENSOR_IQ2_XXS || type == (int)DS41_TENSOR_IQ2_XS ||
-         type == (int)DS41_TENSOR_IQ2_S || type == (int)DS41_TENSOR_IQ3_XXS;
+         type == (int)DS41_TENSOR_IQ2_S || type == (int)DS41_TENSOR_IQ3_XXS ||
+         type == (int)DS41_TENSOR_MXFP4;
 }
 
+/* Down projections also take IQ3_S and Q2_K (the Unsloth Dynamic builds). */
 bool routed_f16_down_type(int type) {
   return routed_f16_type(type) || type == (int)DS41_TENSOR_IQ3_S ||
-         type == (int)DS41_TENSOR_MXFP4 || type == (int)DS41_TENSOR_Q2_K;
+         type == (int)DS41_TENSOR_Q2_K;
 }
 
 /* Routed experts per layer of the loaded build. */
@@ -1744,7 +1746,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const int down_type = (int)l->ffn_down_exps->type;
   const int rows = (int)n * used;
   /* Small batches take gate, up and SwiGLU in one pass when gate and up share
-   * a type (the IQ2 types too: the pair runs as fast as two mmvq launches). */
+   * a type (the IQ2 types too: the pair runs as fast as two mmvq launches;
+   * MXFP4's is 5% slower, but the streamed store's read overlap needs it). */
   const bool fused_pair = gate_type == up_type && routed_f16_type(gate_type);
   const bool grouped =
       n > 1 && n <= d->decode_rows && expert_block_bytes(gate_type) &&

@@ -427,7 +427,7 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
                             expert_block_bytes(gu_type) != 0;
   const auto routed_f16_ok = [](int type) {
     return type == 10 || type == 16 || type == 17 || type == 19 || type == 22 ||
-           type == 29;
+           type == 29 || type == 39;
   };
   const bool routed_f16_experts =
       n > DS41_V41_EXPERT_PLAN_COLS && gu_type == (int)st.up_exps.type &&

@@ -853,82 +853,6 @@ struct Format<21> {
   }
 };
 
-/* MXFP4 (17 bytes per 32 values; eight of them make the 136-byte block of
- * 256 that every format here uses): an E8M0 exponent e and 16 bytes of E2M1
- * codes, the low nibbles the first 16 values and the high nibbles the last 16.
- * A code is a sign bit and an index into {0, 1, 2, 3, 4, 6, 8, 12}; the
- * weight is the code's value times 2^(e - 128). */
-template<>
-struct Format<39> {
-  static constexpr int kBlockBytes = 136;
-  static constexpr bool kIq1Grid = false;
-  static constexpr int kIq2Words = 0;
-  static constexpr bool kXReg = false;
-  struct Raw {
-    uint32_t e;
-    uint32_t qs[4];
-  };
-  static __device__ __forceinline__ Raw Load(const uint8_t* b, int t) {
-    Raw r{};
-    __builtin_memcpy(&r.e, b + 17 * t, 1);
-    __builtin_memcpy(r.qs, b + 17 * t + 1, 16);
-    return r;
-  }
-  struct Decoded {
-    float scale;
-    float w[32];
-  };
-  /* 2^(e - 128), as ggml's GGML_E8M0_TO_FP32_HALF forms it. */
-  static __device__ __forceinline__ float Scale(uint32_t e) {
-    return __uint_as_float(e < 2 ? 0x00200000u << e : (e - 1) << 23);
-  }
-  template<int kShift>
-  static __device__ __forceinline__ void Codes(uint32_t codes, float* w) {
-    const uint32_t c = codes >> kShift;
-    const uint32_t magnitude =
-        __builtin_amdgcn_perm(0x0C080604u, 0x03020100u, c & 0x07070707u);
-#pragma unroll
-    for (int i = 0; i < 4; ++i) {
-      const float v = static_cast<float>((magnitude >> (8 * i)) & 0xFFu);
-      w[i] = __uint_as_float(__float_as_uint(v) ^
-                             (((c >> (8 * i + 3)) & 1u) << 31));
-    }
-  }
-  static __device__ __forceinline__ Decoded Decode(const Raw& a, int,
-                                                   const uint32_t*,
-                                                   const Iq2Tab&) {
-    Decoded r;
-    r.scale = Scale(a.e);
-#pragma unroll
-    for (int j = 0; j < 4; ++j) {
-      Codes<0>(a.qs[j], r.w + 4 * j);
-      Codes<4>(a.qs[j], r.w + 16 + 4 * j);
-    }
-    return r;
-  }
-  static __device__ __forceinline__ float AccDecoded(float acc,
-                                                     const Decoded& r, int,
-                                                     const float* x) {
-#pragma clang fp reassociate(off)
-    float dot = 0.0f;
-#pragma unroll
-    for (int l = 0; l < 4; ++l)
-      dot = Accumulate8(dot, r.w + 8 * l, x + 8 * l);
-    return __builtin_fmaf(r.scale, dot, acc);
-  }
-  static __device__ __forceinline__ float Acc(float acc, const Raw& a, int t,
-                                              const float* x, const uint32_t* g,
-                                              const Iq2Tab& tab) {
-    return AccDecoded(acc, Decode(a, t, g, tab), t, x);
-  }
-  static __device__ __forceinline__ float AccR(float acc, const Raw& a, int t,
-                                               const float (&xr)[32],
-                                               const uint32_t* grid,
-                                               const Iq2Tab& tab) {
-    return Acc(acc, a, t, xr, grid, tab);
-  }
-};
-
 /* Q4_K (144 bytes, 16-byte aligned blocks): the dense GEMV's task split
  * (DecodeQ45K/DotQ45K), one header and one 16-byte payload load per task.
  * The task's 32 values live in two 16-value slices 32 apart, so the fused
@@ -1040,6 +964,175 @@ struct Format<10> {
                                                const uint32_t* grid,
                                                const Iq2Tab& tab) {
     return Acc(acc, a, t, xr, grid, tab);
+  }
+};
+
+/* Eight MXFP4 values from two qs words, the low (kHigh false) or high
+ * nibbles of their eight bytes, as signed doubled E2M1 magnitudes
+ * {0, 1, 2, 3, 4, 6, 8, 12}. Each is an FP16 value with a zero low byte:
+ * one byte permute looks up four high bytes, the code's top bit becomes
+ * their sign, and two more permutes spread them into FP16 pairs. The
+ * conversion to float is exact; a single-token FMA takes the FP16 operand
+ * directly (v_fma_mix_f32), so a weight costs about 1.3 decode
+ * instructions instead of a byte conversion and three for its sign. */
+template<bool kHigh>
+__device__ __forceinline__ void Mxfp4Group(uint32_t w0, uint32_t w1,
+                                           float* out) {
+#pragma unroll
+  for (int h = 0; h < 2; ++h) {
+    const uint32_t word = h ? w1 : w0;
+    const uint32_t codes = kHigh ? word >> 4 : word;
+    const uint32_t signs = kHigh ? word : word << 4;
+    /* v_perm_b32 selects bytes 0-3 of the second operand and 4-7 of the
+     * first: the FP16 high bytes of 0, 1, 2, 3 and 4, 6, 8, 12. */
+    const uint32_t high =
+        __builtin_amdgcn_perm(0x4A484644u, 0x42403C00u, codes & 0x07070707u) |
+        (signs & 0x80808080u);
+    const uint32_t p01 = __builtin_amdgcn_perm(high, 0u, 0x050C040Cu);
+    const uint32_t p23 = __builtin_amdgcn_perm(high, 0u, 0x070C060Cu);
+    float* o = out + 4 * h;
+    o[0] = static_cast<float>(
+        __builtin_bit_cast(_Float16, static_cast<uint16_t>(p01)));
+    o[1] = static_cast<float>(
+        __builtin_bit_cast(_Float16, static_cast<uint16_t>(p01 >> 16)));
+    o[2] = static_cast<float>(
+        __builtin_bit_cast(_Float16, static_cast<uint16_t>(p23)));
+    o[3] = static_cast<float>(
+        __builtin_bit_cast(_Float16, static_cast<uint16_t>(p23 >> 16)));
+  }
+}
+
+/* The same eight values as Mxfp4Group, for decodes that feed several tokens
+ * (Decode): float magnitudes from v_cvt_f32_ubyte and an xor for the sign.
+ * Grouped kernels keep the floats for every token's FMAs, where this form
+ * measured 1% faster at 16 tokens than converting FP16 values. */
+template<bool kHigh>
+__device__ __forceinline__ void Mxfp4GroupFloat(uint32_t w0, uint32_t w1,
+                                                float* out) {
+#pragma unroll
+  for (int h = 0; h < 2; ++h) {
+    const uint32_t word = h ? w1 : w0;
+    const uint32_t nib = (kHigh ? word >> 4 : word) & 0x0F0F0F0Fu;
+    /* The table bytes 0, 1, 2, 3 and 4, 6, 8, 12. */
+    const uint32_t mag =
+        __builtin_amdgcn_perm(0x0C080604u, 0x03020100u, nib & 0x07070707u);
+    const uint32_t sign = nib & 0x08080808u;
+    float* o = out + 4 * h;
+    o[0] = __uint_as_float(__float_as_uint(UByte<0>(mag)) ^
+                           ((sign << 28) & 0x80000000u));
+    o[1] = __uint_as_float(__float_as_uint(UByte<1>(mag)) ^
+                           ((sign << 20) & 0x80000000u));
+    o[2] = __uint_as_float(__float_as_uint(UByte<2>(mag)) ^
+                           ((sign << 12) & 0x80000000u));
+    o[3] = __uint_as_float(__float_as_uint(UByte<3>(mag)) ^
+                           ((sign << 4) & 0x80000000u));
+  }
+}
+
+/* MXFP4 (OCP microscaling, 17-byte blocks of 32 values: an E8M0 exponent
+ * and 16 qs bytes, value j in the low nibble of byte j and value j + 16 in
+ * its high nibble). Eight blocks form the kernels' 256-value block, 136
+ * bytes, and task t takes block t. A block starts at byte 17 t, so the task
+ * loads the five aligned words around it and shifts the 16 qs bytes out of
+ * them; rows and experts are 8-byte aligned (k / 32 * 17 bytes per row with
+ * k a multiple of 256). Weight = 2^(e - 128) * doubled E2M1 value: the
+ * scale is a power of two, applied once to the block's dot product. */
+template<>
+struct Format<39> {
+  static constexpr int kBlockBytes = 136;
+  static constexpr bool kIq1Grid = false;
+  static constexpr int kIq2Words = 0;
+  static constexpr bool kXReg = true;
+  struct Raw {
+    uint32_t e;
+    uint32_t q[4];
+  };
+  static __device__ __forceinline__ Raw Load(const uint8_t* b, int t) {
+    const int off = 17 * t;
+    const auto* a = static_cast<const uint32_t*>(
+        __builtin_assume_aligned(b + (off & ~3), 4));
+    uint32_t w[5];
+#pragma unroll
+    for (int i = 0; i < 5; ++i)
+      w[i] = a[i];
+    const uint32_t lead = static_cast<uint32_t>(off & 3);
+    Raw r;
+    r.e = (w[0] >> (8 * lead)) & 0xFFu;
+    /* qs starts lead + 1 bytes into w: a whole word when lead is 3. */
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+      r.q[i] = lead == 3 ? w[i + 1]
+                         : __builtin_amdgcn_alignbyte(w[i + 1], w[i], lead + 1);
+    return r;
+  }
+  /* 2^(e - 128), the E8M0 scale times the half of the doubled values. */
+  static __device__ __forceinline__ float Scale(uint32_t e) {
+    return __uint_as_float(e > 1 ? (e - 1) << 23 : 0x00200000u << e);
+  }
+  struct Decoded {
+    float scale;
+    float w[32];
+  };
+  static __device__ __forceinline__ Decoded Decode(const Raw& a, int,
+                                                   const uint32_t*,
+                                                   const Iq2Tab&) {
+    Decoded r;
+    r.scale = Scale(a.e);
+    Mxfp4GroupFloat<false>(a.q[0], a.q[1], r.w);
+    Mxfp4GroupFloat<false>(a.q[2], a.q[3], r.w + 8);
+    Mxfp4GroupFloat<true>(a.q[0], a.q[1], r.w + 16);
+    Mxfp4GroupFloat<true>(a.q[2], a.q[3], r.w + 24);
+    return r;
+  }
+  static __device__ __forceinline__ float AccDecoded(float acc,
+                                                     const Decoded& r, int,
+                                                     const float* x) {
+#pragma clang fp reassociate(off)
+    float dot = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l)
+      dot = Accumulate8(dot, r.w + 8 * l, x + 8 * l);
+    return __builtin_fmaf(r.scale, dot, acc);
+  }
+  template<bool kReg>
+  static __device__ __forceinline__ float AccT(float acc, const Raw& a,
+                                               const float* x,
+                                               const float (&xr)[32]) {
+#pragma clang fp reassociate(off)
+    float dot = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+      /* The fused pairs (kReg) hold two rows' weights: their FMAs take
+       * floats, which measured faster there than the FP16 operands. */
+      float w[8];
+      if constexpr (kReg) {
+        if (l < 2)
+          Mxfp4GroupFloat<false>(a.q[2 * l], a.q[2 * l + 1], w);
+        else
+          Mxfp4GroupFloat<true>(a.q[2 * (l - 2)], a.q[2 * (l - 2) + 1], w);
+      } else {
+        if (l < 2)
+          Mxfp4Group<false>(a.q[2 * l], a.q[2 * l + 1], w);
+        else
+          Mxfp4Group<true>(a.q[2 * (l - 2)], a.q[2 * (l - 2) + 1], w);
+      }
+      if constexpr (kReg)
+        dot = AccumulateR8(dot, w, xr, 8 * l);
+      else
+        dot = Accumulate8(dot, w, x + 8 * l);
+    }
+    return __builtin_fmaf(Scale(a.e), dot, acc);
+  }
+  static __device__ __forceinline__ float Acc(float acc, const Raw& a, int,
+                                              const float* x, const uint32_t*,
+                                              const Iq2Tab&) {
+    float xr[32] = {};
+    return AccT<false>(acc, a, x, xr);
+  }
+  static __device__ __forceinline__ float AccR(float acc, const Raw& a, int,
+                                               const float (&xr)[32],
+                                               const uint32_t*, const Iq2Tab&) {
+    return AccT<true>(acc, a, nullptr, xr);
   }
 };
 

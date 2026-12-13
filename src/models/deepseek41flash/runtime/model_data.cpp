@@ -1022,6 +1022,7 @@ static bool tensor_is_routed_gate_up_type(uint32_t type) {
     case DS41_TENSOR_IQ2_XS:
     case DS41_TENSOR_IQ2_S:
     case DS41_TENSOR_IQ3_XXS:
+    case DS41_TENSOR_MXFP4:
       return true;
     default:
       return false;
