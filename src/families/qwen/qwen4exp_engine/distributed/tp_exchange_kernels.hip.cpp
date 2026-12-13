@@ -16,7 +16,7 @@ __global__ void StagePartialKernel(const float* __restrict__ partial,
                                    std::uint32_t* arrivals,
                                    std::uint64_t* ready,
                                    const std::uint64_t* arrived,
-                                   std::uint64_t value) {
+                                   std::uint64_t value, bool vectorized) {
   __shared__ bool failed;
   if (threadIdx.x == 0) {
     failed = __hip_atomic_load(arrived, __ATOMIC_ACQUIRE,
@@ -29,7 +29,7 @@ __global__ void StagePartialKernel(const float* __restrict__ partial,
   const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
   const std::size_t first =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
-  const std::size_t vectors = count / 4;
+  const std::size_t vectors = vectorized ? count / 4 : 0;
   for (std::size_t i = first; i < vectors; i += stride) {
     reinterpret_cast<float4*>(send)[i] =
         reinterpret_cast<const float4*>(partial)[i];
@@ -70,12 +70,16 @@ void StagePartial(const float* partial, float* send, std::size_t count,
                   std::uint32_t* arrivals, std::uint64_t* ready,
                   const std::uint64_t* arrived, std::uint64_t value,
                   hipStream_t stream) {
-  const std::size_t threads = std::max<std::size_t>(1, count / 4);
+  const bool vectorized = ((reinterpret_cast<std::uintptr_t>(partial) |
+                            reinterpret_cast<std::uintptr_t>(send)) &
+                           15U) == 0;
+  const std::size_t threads =
+      std::max<std::size_t>(1, vectorized ? count / 4 : count);
   const auto blocks = static_cast<unsigned>(
       std::min<std::size_t>(1024, (threads + kThreads - 1) / kThreads));
   hipLaunchKernelGGL(StagePartialKernel, dim3(blocks), dim3(kThreads), 0,
                      stream, partial, send, count, arrivals, ready, arrived,
-                     value);
+                     value, vectorized);
 }
 
 void WaitValue(const std::uint64_t* flag, std::uint64_t value,

@@ -35,6 +35,10 @@ namespace gufo::models::qwen4exp::distributed {
 /// and will not finish the sequence. No exchange immediate has the top bit.
 inline constexpr std::uint32_t kAbortImmediate = 0xA807'0000U;
 
+/// The scope of TransferBulk's exchanges ("GUBULK"), which no operation may
+/// bind.
+inline constexpr std::uint64_t kBulkScope = 0x475542554C4BULL;
+
 /// Work request ids: this rank's sends and its posted receives.
 inline constexpr std::uint64_t kSendTag = 1ULL << 63;
 inline constexpr std::uint64_t kReceiveTag = 1ULL << 62;

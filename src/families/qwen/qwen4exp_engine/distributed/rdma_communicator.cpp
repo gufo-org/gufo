@@ -308,6 +308,11 @@ public:
     if (!Usable(error)) {
       return false;
     }
+    if (scope_id == kBulkScope) {
+      SetError(error, "TP operation scope " + std::to_string(scope_id) +
+                          " is reserved for bulk transfers");
+      return false;
+    }
     if (bound_scope_.has_value()) {
       Poison(error, "another TP operation scope is already bound");
       return false;
@@ -416,15 +421,30 @@ public:
         return nullptr;
       }
     }
+    // The worker bounds each exchange by exchange_timeout; the margin covers
+    // staging behind the caller's stream.
     Finished finished;
+    bool arrived = false;
     {
       std::unique_lock jobs(jobs_mutex_);
-      finished_ready_.wait(jobs, [this] { return !finished_.empty(); });
-      finished = std::move(finished_.front());
-      finished_.pop_front();
+      arrived = finished_ready_.wait_for(
+          jobs, config_.exchange_timeout + kGpuWaitMargin,
+          [this] { return !finished_.empty(); });
+      if (arrived) {
+        finished = std::move(finished_.front());
+        finished_.pop_front();
+      }
     }
     std::lock_guard lock(mutex_);
     --started_;
+    if (!arrived) {
+      Poison(error, "an overlapped TP exchange did not finish in time");
+      return nullptr;
+    }
+    // A failure elsewhere since the exchange finished fails it too.
+    if (finished.peer != nullptr && !Usable(error)) {
+      return nullptr;
+    }
     if (finished.peer != nullptr && finished.bytes != bytes) {
       finished.peer = nullptr;
       finished.error = "overlapped TP exchange size mismatch";
@@ -507,7 +527,6 @@ public:
       Poison(error, "TP bulk transfer buffer is invalid");
       return false;
     }
-    constexpr std::uint64_t kBulkScope = 0x475542554C4BULL;  // "GUBULK"
     constexpr std::size_t kBulkChunkBytes = 32ULL << 20;
     const std::size_t chunk_cap =
         std::min(kBulkChunkBytes, (config_.window_bytes - data_offset_) &

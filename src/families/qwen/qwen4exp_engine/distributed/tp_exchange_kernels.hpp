@@ -15,6 +15,8 @@ inline constexpr std::uint64_t kArrivedFailed = ~0ULL;
 /// Copies `count` floats of `partial` into the exchange's `send` window and
 /// then publishes `value` in `ready`: every block's copies reach the system
 /// scope first, so the host that reads `value` also sees the whole partial.
+/// `send` and `partial` are copied in 16-byte vectors when both are 16-byte
+/// aligned, else one float at a time.
 /// `arrivals` is a zeroed device counter that the kernel resets. Once
 /// `*arrived` holds kArrivedFailed it copies nothing and publishes nothing:
 /// after a failure the NIC may still read the send window, and the peer must

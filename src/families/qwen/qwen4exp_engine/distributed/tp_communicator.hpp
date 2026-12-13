@@ -41,6 +41,8 @@ public:
   };
   [[nodiscard]] virtual Resident ResidentBytes() const noexcept = 0;
 
+  /// Binds `scope_id`; fails, leaving the communicator usable, for an id the
+  /// transport reserves for its own exchanges (TransferBulk's).
   [[nodiscard]] virtual bool BeginOperation(std::uint64_t scope_id,
                                             std::string* error) = 0;
   [[nodiscard]] virtual bool EndOperation(std::uint64_t scope_id,
@@ -73,9 +75,11 @@ public:
   /// `ready`, visibly to the host, unless `arrived` holds kArrivedFailed
   /// (StagePartial, given `arrived`); hold the stream until `arrived` reaches
   /// `value` (WaitValue, giving up after `wait_ticks` of the device wall
-  /// clock and setting `timed_out`); then add `peer`. A failure stores
-  /// kArrivedFailed in `arrived`, which releases every wait and stops every
-  /// later stage. All pointers are device addresses.
+  /// clock and setting `timed_out`, which stays set and fails the next
+  /// CheckQueued for good); then add `peer`. A failure stores kArrivedFailed
+  /// in `arrived`, which releases every wait and stops every later stage.
+  /// All pointers are device addresses; `send` is 16-byte aligned, and a
+  /// 16-byte aligned partial stages fastest.
   struct QueuedPartial {
     float* send{nullptr};
     const float* peer{nullptr};
