@@ -583,6 +583,24 @@ extern "C" int qwen4exp_mmq_q6_K_dense_vec_preq(const void* W, const void* X_q8,
   return hipGetLastError() == hipSuccess ? 0 : -3;
 }
 
+extern "C" int qwen4exp_mmq_q6_K_head_rows(void) { return kQ6KHeadWmmaTokens; }
+
+extern "C" int qwen4exp_mmq_q6_K_head_wmma_preq(const void* W, const void* X_q8,
+                                              float* out_f32, int M, int N,
+                                              int K, hipStream_t stream) {
+  if (!W || !X_q8 || !out_f32 || M <= 0 || N <= 0 ||
+      N > kQ6KHeadWmmaTokens || K <= 0 || K % QK_K != 0) {
+    fprintf(stderr,
+            "qwen4exp_mmq_q6_K_head_wmma_preq: bad arguments M=%d N=%d K=%d\n",
+            M, N, K);
+    return -1;
+  }
+  const int input_stride = GGML_PAD(K, MATRIX_ROW_PADDING) / QK8_1;
+  mul_mat_q6k_head_wmma_dispatch(W, static_cast<const block_q8_1*>(X_q8),
+                                 out_f32, K, M, N, input_stride, stream);
+  return hipGetLastError() == hipSuccess ? 0 : -3;
+}
+
 extern "C" int qwen4exp_mmq_q4_K_sketch_vec_preq(
     const void* codes, const void* scales, const float* row_scales,
     const void* W, const void* X_q8, float* out_f32, uint32_t* counters, int M,
