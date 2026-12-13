@@ -156,14 +156,18 @@ std::shared_ptr<Model> Model::Load(
     AssignError(error_msg, "draft token limit must be positive");
     return nullptr;
   }
-  if (options.tp_communicator != nullptr &&
-      (options.tp_communicator->world_size() != 2 ||
-       !options.dflash_model_path.empty() || stages != nullptr ||
-       weights != nullptr)) {
-    AssignError(error_msg,
-                "TP=2 runs two ranks with the built-in GGUF weights and "
-                "stages, without a DFlash2 drafter");
-    return nullptr;
+  if (options.tp_communicator != nullptr) {
+    const char* refusal = options.tp_communicator->world_size() != 2
+                              ? "TP runs exactly two ranks"
+                          : !options.dflash_model_path.empty()
+                              ? "TP=2 does not run a DFlash2 drafter"
+                          : stages != nullptr || weights != nullptr
+                              ? "TP=2 runs the built-in GGUF weights and stages"
+                              : nullptr;
+    if (refusal != nullptr) {
+      AssignError(error_msg, refusal);
+      return nullptr;
+    }
   }
   if (!options.mtp_model_path.empty() && !options.dflash_model_path.empty()) {
     AssignError(error_msg, "MTP and DFlash2 drafters are exclusive");

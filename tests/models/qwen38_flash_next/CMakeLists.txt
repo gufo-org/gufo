@@ -116,6 +116,19 @@ if (ENGINE_ENABLE_HIP)
     SKIP_RETURN_CODE 77
     RUN_SERIAL TRUE
     TIMEOUT 600)
+  # What TP=2 refuses (world size, DFlash2, LoRA, steering), with a stub
+  # communicator on one host. Needs the model variables; skipped without.
+  add_executable(qwen38_flash_next_tp_refusal_test EXCLUDE_FROM_ALL
+    tp_refusal_test.cpp)
+  target_link_libraries(qwen38_flash_next_tp_refusal_test PRIVATE
+    qwen38_flash_next_test_hip)
+  add_test(NAME qwen38_flash_next.tp_refusal
+    COMMAND qwen38_flash_next_tp_refusal_test)
+  set_tests_properties(qwen38_flash_next.tp_refusal PROPERTIES
+    LABELS "qwen38_flash_next;hip;gpu;rdna35;external-model"
+    SKIP_RETURN_CODE 77
+    RUN_SERIAL TRUE
+    TIMEOUT 600)
   add_executable(qwen38_flash_next_continuation_probe EXCLUDE_FROM_ALL
     continuation_probe.cpp)
   target_link_libraries(qwen38_flash_next_continuation_probe PRIVATE
@@ -126,6 +139,6 @@ if (ENGINE_ENABLE_HIP)
       qwen38_flash_next_continuation_adapter_test
       qwen38_flash_next_layered_prefill_test
       qwen38_flash_next_stage_seam_test
-      qwen38_flash_next_planned_decode_test)
+      qwen38_flash_next_planned_decode_test qwen38_flash_next_tp_refusal_test)
 
 endif()
