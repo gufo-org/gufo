@@ -1866,11 +1866,13 @@ __global__ __launch_bounds__(256) void indexer_score_small_kernel(
  * (ceil(len / kScoreWmmaRows), ceil(n / 16)). */
 constexpr uint32_t kScoreWmmaWaves = 16, kScoreWmmaRows = 16 * kScoreWmmaWaves,
                    kScoreWmmaTokens = 32;
+template<bool kMasked>
 __global__
 __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
     const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
-    float* score, uint64_t score_stride, uint32_t pos0, uint32_t n,
-    uint32_t ratio, uint32_t heads) {
+    float* score, uint64_t score_stride, const uint32_t* mask,
+    uint64_t mask_stride, uint32_t pos0, uint32_t n, uint32_t ratio,
+    uint32_t heads) {
   using v16h = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
   using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
   union Frag {
@@ -1888,6 +1890,34 @@ __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
   const uint32_t visible_max = comp_len(pos0 + last - 1, ratio);
   if (tile_c >= visible_max)
     return;
+
+  __shared__ uint32_t tok_mask[kScoreWmmaTokens];
+  __shared__ uint32_t any_mask_sh;
+  if constexpr (kMasked) {
+    if (warp == 0) {
+      const uint32_t t = tile_t + lane;
+      uint32_t m = t < n ? mask[(uint64_t)t * mask_stride + blockIdx.x] : 0u;
+      tok_mask[lane] = m;
+      for (int o = 16; o > 0; o >>= 1)
+        m |= __shfl_xor(m, o);
+      if (lane == 0)
+        any_mask_sh = m;
+    }
+    __syncthreads();
+    if (any_mask_sh == 0u) {
+      for (uint32_t r = warp; r < kScoreWmmaTokens; r += kScoreWmmaWaves) {
+        const uint32_t t = tile_t + r;
+        if (t >= n)
+          break;
+        const uint32_t visible = comp_len(pos0 + t, ratio);
+        for (uint32_t j = lane; j < kScoreWmmaRows && tile_c + j < visible;
+             j += 32)
+          score[(uint64_t)t * score_stride + tile_c + j] = -INFINITY;
+      }
+      return;
+    }
+  }
+  const uint32_t wave_mask = kMasked ? ((any_mask_sh >> (2 * warp)) & 3u) : 3u;
 
   __shared__ __align__(16) union {
     __half q_sh[2][kScoreWmmaTokens * Q_PITCH];
@@ -1908,10 +1938,7 @@ __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
   };
   const auto store_q_row = [&](uint32_t row_off, float4 v4, __half* dst) {
     __half* o = dst + row_off * Q_PITCH + q_dim;
-    o[0] = __float2half_rn(v4.x);
-    o[1] = __float2half_rn(v4.y);
-    o[2] = __float2half_rn(v4.z);
-    o[3] = __float2half_rn(v4.w);
+    *reinterpret_cast<uint2*>(o) = half4_bits(v4);
   };
   store_q_row(q_row, load_q_row(q_row, 0), sh.q_sh[0]);
   store_q_row(q_row + 16, load_q_row(q_row + 16, 0), sh.q_sh[0]);
@@ -1921,7 +1948,7 @@ __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
    * order. */
   const uint32_t swap = lane / 16;
   Frag a[STEPS];
-  {
+  if (wave_mask != 0u) {
     const uint32_t row = tile_c + warp * 16 + lane % 16;
 #pragma unroll
     for (uint32_t s = 0; s < STEPS; s++) {
@@ -1942,9 +1969,10 @@ __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
 
   /* Accumulator element e is compressed row 2 * e + lane / 16 of this wave's
    * 16 and token lane % 16 (gfx1151 wave32 layout). */
-  const uint32_t token0 = tile_t + lane % 16;
-  const uint32_t token1 = token0 + 16;
+  const uint32_t l16 = lane % 16;
   const uint32_t comp_base = tile_c + warp * 16 + lane / 16;
+  const uint32_t off0 = swap * 8;
+  const uint32_t off1 = (swap ^ 1u) * 8;
   float acc0[8] = {};
   float acc1[8] = {};
   for (uint32_t h = 0; h < heads; h++) {
@@ -1953,25 +1981,23 @@ __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
                                        : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
     const float4 next1 = h + 1 < heads ? load_q_row(q_row + 16, h + 1)
                                        : make_float4(0.0f, 0.0f, 0.0f, 0.0f);
-    const __half* qb0 = sh.q_sh[cur] + (lane % 16) * Q_PITCH;
-    const __half* qb1 = sh.q_sh[cur] + (16 + lane % 16) * Q_PITCH;
-    v8f c0 = {};
-    v8f c1 = {};
+    if (wave_mask != 0u) {
+      const __half* qb0 = sh.q_sh[cur] + l16 * Q_PITCH;
+      const __half* qb1 = sh.q_sh[cur] + (16 + l16) * Q_PITCH;
+      v8f c0 = {};
+      v8f c1 = {};
 #pragma unroll
-    for (uint32_t s = 0; s < STEPS; s++) {
-      Frag b0, b1;
-      const uint4 lo0 = *reinterpret_cast<const uint4*>(qb0 + s * 16);
-      const uint4 hi0 = *reinterpret_cast<const uint4*>(qb0 + s * 16 + 8);
-      b0.u[0] = swap ? hi0 : lo0;
-      b0.u[1] = swap ? lo0 : hi0;
-      c0 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[s].f, b0.f, c0);
-      const uint4 lo1 = *reinterpret_cast<const uint4*>(qb1 + s * 16);
-      const uint4 hi1 = *reinterpret_cast<const uint4*>(qb1 + s * 16 + 8);
-      b1.u[0] = swap ? hi1 : lo1;
-      b1.u[1] = swap ? lo1 : hi1;
-      c1 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[s].f, b1.f, c1);
-    }
-    {
+      for (uint32_t s = 0; s < STEPS; s++) {
+        Frag b0, b1;
+        b0.u[0] = *reinterpret_cast<const uint4*>(qb0 + s * 16 + off0);
+        b0.u[1] = *reinterpret_cast<const uint4*>(qb0 + s * 16 + off1);
+        c0 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[s].f, b0.f, c0);
+        b1.u[0] = *reinterpret_cast<const uint4*>(qb1 + s * 16 + off0);
+        b1.u[1] = *reinterpret_cast<const uint4*>(qb1 + s * 16 + off1);
+        c1 = __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a[s].f, b1.f, c1);
+      }
+      const uint32_t token0 = tile_t + l16;
+      const uint32_t token1 = token0 + 16;
       const float wh0 =
           (token0 < n) ? w[(uint64_t)token0 * heads + h] * w_scale : 0.0f;
       const float wh1 =
@@ -1996,16 +2022,20 @@ __launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
     const float* acc = tt == 0 ? acc0 : acc1;
 #pragma unroll
     for (uint32_t e = 0; e < 8; e++)
-      sh.out_sh[lane % 16][comp_base - tile_c + 2 * e] = acc[e];
+      sh.out_sh[l16][comp_base - tile_c + 2 * e] = acc[e];
     __syncthreads();
     for (uint32_t r = warp; r < 16; r += kScoreWmmaWaves) {
       const uint32_t t = tile_t + tt * 16 + r;
       if (t >= n)
         break;
       const uint32_t visible = comp_len(pos0 + t, ratio);
+      const uint32_t tm = kMasked ? tok_mask[tt * 16 + r] : 0xffffffffu;
       for (uint32_t j = lane; j < kScoreWmmaRows && tile_c + j < visible;
-           j += 32)
-        score[t * score_stride + tile_c + j] = sh.out_sh[r][j];
+           j += 32) {
+        const bool keep = !kMasked || ((tm >> (j / 8)) & 1u) != 0u;
+        score[(uint64_t)t * score_stride + tile_c + j] =
+            keep ? sh.out_sh[r][j] : -INFINITY;
+      }
     }
     if (tt == 0 && tile_t + 16 < n)
       __syncthreads();
@@ -2493,11 +2523,14 @@ __device__ __forceinline__ void lds_barrier() {
  * cover them. With `rope` (rope_table_kernel at pos0 for the batch), q's
  * tail kAttnRope dimensions are rotated as ds41_v41_rope_tail does, and the
  * output gets ds41_v41_rope_fp8's inverse rotation and FP8 rounding. With
- * out16 the output rows are stored as FP16 there instead of out. The
+ * out16 the output rows are stored as FP16 there instead of out. With kQRope
+ * q holds DS41_V41_DENSE_OUT_QROPE heads: the FP16 dimensions are the values
+ * the FP32 rows round to, and the rope dimensions the same floats. The
  * kernel's code is kept within the instruction cache (a rolled epilogue,
  * DPP reductions, table decoding); larger code ran several times slower. */
+template<bool kQRope>
 __global__ __launch_bounds__(256) void attention_f16_kernel(
-    const float* q, const float* ring, const float* chunk, uint32_t window,
+    const void* q, const float* ring, const float* chunk, uint32_t window,
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
     uint32_t ratio, const float* sinks, float* out, _Float16* out16,
     uint32_t pos0, uint32_t heads, float scale, const float2* rope) {
@@ -2547,8 +2580,10 @@ __global__ __launch_bounds__(256) void attention_f16_kernel(
   const uint32_t qk_heads = 16 * (wave % 2), qk_dim = 128 * (wave / 2);
   attn_half16 qf[8];
   {
-    const float* qrow =
-        q + ((uint64_t)token * heads + head0 + qk_heads + l16) * DIM;
+    const uint64_t q_head = (uint64_t)token * heads + head0 + qk_heads + l16;
+    const uint8_t* qmix =
+        static_cast<const uint8_t*>(q) + q_head * DS41_V41_QROPE_HEAD_BYTES;
+    const float* qrow = static_cast<const float*>(q) + q_head * DIM;
     float2 cs[8][8];  // rope dimensions only
     /* Only the last quarter holds rope dimensions. */
     const bool rotate = rope && qk_dim == DIM - 128;
@@ -2562,10 +2597,22 @@ __global__ __launch_bounds__(256) void attention_f16_kernel(
 #pragma unroll
     for (uint32_t i = 0; i < 8; i++) {
       const uint32_t d0 = qk_dim + 16 * i;
+      if constexpr (kQRope) {
+        if (d0 < TAIL) {
+          const auto* src =
+              reinterpret_cast<const uint4*>(qmix + (uint64_t)d0 * 2);
+          reinterpret_cast<uint4*>(&qf[i])[0] = src[0];
+          reinterpret_cast<uint4*>(&qf[i])[1] = src[1];
+          continue;
+        }
+      }
+      const float* src =
+          kQRope ? reinterpret_cast<const float*>(qmix + TAIL * 2) + (d0 - TAIL)
+                 : qrow + d0;
       float v[16];
 #pragma unroll
       for (uint32_t c = 0; c < 4; c++) {
-        const float4 f = reinterpret_cast<const float4*>(qrow + d0)[c];
+        const float4 f = reinterpret_cast<const float4*>(src)[c];
         v[4 * c] = f.x;
         v[4 * c + 1] = f.y;
         v[4 * c + 2] = f.z;
@@ -3677,7 +3724,7 @@ extern "C" int ds41_v41_matmul_bf16(const uint16_t* w, const float* x,
           <<<dim3(rows / (16 * kBf16NarrowWaves),
                   (n + kBf16NarrowTokens - 1) / kBf16NarrowTokens),
              32 * kBf16NarrowWaves>>>(w, x, out, rows, k, n);
-    else if (rows <= 512 && k % 64 == 0)
+    else if (rows <= 512 && n < 512 && k % 64 == 0)
       matmul_bf16_wmma_narrow_kernel<32, 4, 2>
           <<<dim3(rows / 64, (n + 31) / 32), 128>>>(w, x, out, rows, k, n);
     else if (rows % 128 == 0)
@@ -4013,18 +4060,42 @@ extern "C" int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys,
             q, keys, w, w_scale, score, score_stride, pos0, ratio, nullptr, 0);
     return launch_ok("indexer score");
   }
-  if (head_dim == 128) {
-    indexer_score_wmma_kernel<<<
-        dim3((len + kScoreWmmaRows - 1) / kScoreWmmaRows,
-             (n + kScoreWmmaTokens - 1) / kScoreWmmaTokens),
-        32 * kScoreWmmaWaves>>>(q, keys, w, w_scale, score, score_stride, pos0,
-                                n, ratio, heads);
+  if (head_dim == 128 && heads <= 32) {
+    indexer_score_wmma_kernel<false>
+        <<<dim3((len + kScoreWmmaRows - 1) / kScoreWmmaRows,
+                (n + kScoreWmmaTokens - 1) / kScoreWmmaTokens),
+           32 * kScoreWmmaWaves>>>(q, keys, w, w_scale, score, score_stride,
+                                   nullptr, 0, pos0, n, ratio, heads);
     return launch_ok("indexer score");
   }
   indexer_score_kernel<<<dim3(blocks_for(len), n), kThreads,
                          heads * head_dim * sizeof(float)>>>(
       q, keys, w, w_scale, score, score_stride, pos0, ratio, heads, head_dim);
   return launch_ok("indexer score");
+}
+
+extern "C" int ds41_v41_indexer_score_masked(
+    const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
+    float* score, uint64_t score_stride, const uint32_t* mask,
+    uint64_t mask_stride, uint32_t pos0, uint32_t n, uint32_t ratio,
+    uint32_t heads, uint32_t head_dim) {
+  if (heads > 64)
+    return 1;
+  const uint32_t len = max_comp_len(pos0, n, ratio);
+  if (len == 0)
+    return 0;
+  if (head_dim == 128 && heads <= 32 && n > kScoreSmallTokens) {
+    indexer_score_wmma_kernel<true>
+        <<<dim3((len + kScoreWmmaRows - 1) / kScoreWmmaRows,
+                (n + kScoreWmmaTokens - 1) / kScoreWmmaTokens),
+           32 * kScoreWmmaWaves>>>(q, keys, w, w_scale, score, score_stride,
+                                   mask, mask_stride, pos0, n, ratio, heads);
+    return launch_ok("indexer score masked");
+  }
+  return ds41_v41_indexer_score(q, keys, w, w_scale, score, score_stride, pos0,
+                                n, ratio, heads, head_dim) ||
+         ds41_v41_apply_mask(score, score_stride, mask, mask_stride, pos0, n,
+                             ratio, 8);
 }
 
 extern "C" int ds41_v41_indexer_score_candidates(
@@ -4123,7 +4194,7 @@ extern "C" int ds41_v41_attention(
       rope_table_kernel<<<blocks_for((uint64_t)n * rope_dim / 2), kThreads>>>(
           inv_freq, rope, rope_dim / 2, pos0, n);
     }
-    attention_f16_kernel<<<dim3(n, heads / 32), 256>>>(
+    attention_f16_kernel<false><<<dim3(n, heads / 32), 256>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out,
         reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope);
     return launch_ok("attention");
@@ -4166,6 +4237,30 @@ extern "C" int ds41_v41_attention(
   return inv_freq ? ds41_v41_rope_fp8(out, n * heads, head_dim, rope_dim,
                                       inv_freq, pos0, heads, 1, 1)
                   : 0;
+}
+
+extern "C" int ds41_v41_attention_qrope(
+    const void* q, const float* ring, const float* chunk, uint32_t window,
+    uint32_t floor, ds41_fp4_rows comp, const uint32_t* idx, uint32_t k,
+    uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
+    uint32_t pos0, uint32_t n, uint32_t heads, uint32_t head_dim, float scale,
+    const float* inv_freq, uint32_t rope_dim, float* rope_scratch) {
+  if (n < DS41_V41_ATTN_SPLIT_TOKENS || head_dim != 512 || heads % 32 != 0 ||
+      window > 256 || (window & (window - 1)) != 0 ||
+      (ratio != 0 && k > kAttnMaxTopk) || (inv_freq && rope_dim != kAttnRope))
+    return 1;
+  float2* rope = nullptr;
+  if (inv_freq) {
+    if (!rope_scratch)
+      return 1;
+    rope = reinterpret_cast<float2*>(rope_scratch);
+    rope_table_kernel<<<blocks_for((uint64_t)n * rope_dim / 2), kThreads>>>(
+        inv_freq, rope, rope_dim / 2, pos0, n);
+  }
+  attention_f16_kernel<true><<<dim3(n, heads / 32), 256>>>(
+      q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out,
+      reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope);
+  return launch_ok("attention qrope");
 }
 
 extern "C" int ds41_v41_route(const float* logits, const float* bias,
@@ -4366,6 +4461,169 @@ __global__ void __launch_bounds__(kCollapseThreads)
 }
 
 __device__ uint32_t g_router_done[DS41_V41_ROUTER_FUSED_MAX_TOKENS];
+
+/* Single-token BF16 router matvec + top-k route: 128 threads (4 waves/block)
+ * launches 96 blocks across all 40 CUs (instead of 32 blocks at 384 threads),
+ * with nontemporal weight loads; the last block runs exact top-k over all
+ * experts (4 experts/thread max for kRouteMaxExperts=512). */
+__global__ void __launch_bounds__(128)
+    router_bf16_route_single_kernel(const uint16_t* w, const float* x,
+                                    float* logits, const float* bias,
+                                    int32_t* ids, float* weights,
+                                    uint32_t n_experts, uint32_t dim,
+                                    uint32_t k, float route_scale) {
+  constexpr uint32_t kThreads = 128;
+  constexpr uint32_t kWaves = kThreads / 32;
+  constexpr uint32_t kPerT = (kRouteMaxExperts + kThreads - 1u) / kThreads;
+  const uint32_t wave = threadIdx.x / warpSize;
+  const uint32_t lane = threadIdx.x % warpSize;
+  const uint32_t row = blockIdx.x * kWaves + wave;
+  if (row < n_experts) {
+    typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
+    const u32x4* r = reinterpret_cast<const u32x4*>(w + (uint64_t)row * dim);
+    const float4* xt = reinterpret_cast<const float4*>(x);
+    float acc = 0.0f;
+#pragma unroll 4
+    for (uint32_t i = lane; i < dim / 8; i += warpSize) {
+      const u32x4 packed = __builtin_nontemporal_load(r + i);
+      const uint32_t words[4] = {packed[0], packed[1], packed[2], packed[3]};
+      float wv[8];
+#pragma unroll
+      for (uint32_t e = 0; e < 4; e++) {
+        wv[2 * e] = __uint_as_float(words[e] << 16);
+        wv[2 * e + 1] = __uint_as_float(words[e] & 0xffff0000u);
+      }
+      const float4 a = xt[2 * i], b = xt[2 * i + 1];
+      acc = bf16_dot8_fma(acc, wv, a, b);
+    }
+    for (int o = warpSize / 2; o > 0; o >>= 1)
+      acc += __shfl_xor(acc, o);
+    if (lane == 0)
+      logits[row] = acc;
+  }
+  __syncthreads();
+  __shared__ bool last;
+  if (threadIdx.x == 0) {
+    __threadfence();
+    last = atomicAdd(&g_router_done[0], 1u) == gridDim.x - 1u;
+  }
+  __syncthreads();
+  if (!last)
+    return;
+  __threadfence();
+  if (threadIdx.x == 0)
+    g_router_done[0] = 0u;
+
+  float score[kPerT], choice[kPerT];
+  uint32_t idx[kPerT];
+#pragma unroll
+  for (uint32_t j = 0; j < kPerT; j++) {
+    const uint32_t e = threadIdx.x + j * kThreads;
+    score[j] = 0.0f;
+    choice[j] = -INFINITY;
+    idx[j] = 0xffffffffu;
+    if (e < n_experts) {
+      const float lx = __hip_atomic_load(&logits[e], __ATOMIC_RELAXED,
+                                         __HIP_MEMORY_SCOPE_AGENT);
+      const float softplus = lx > 20.0f ? lx : log1pf(expf(lx));
+      score[j] = sqrtf(softplus);
+      choice[j] = score[j] + bias[e];
+      idx[j] = e;
+    }
+  }
+  __shared__ float cand_v[kWaves][kRouteMaxK];
+  __shared__ float cand_s[kWaves][kRouteMaxK];
+  __shared__ uint32_t cand_i[kWaves][kRouteMaxK];
+  for (uint32_t s = 0; s < k; s++) {
+    float v = -INFINITY, sc = 0.0f;
+    uint32_t at = 0xffffffffu;
+#pragma unroll
+    for (uint32_t j = 0; j < kPerT; j++)
+      if (route_better(choice[j], idx[j], v, at)) {
+        v = choice[j];
+        at = idx[j];
+        sc = score[j];
+      }
+    for (int o = warpSize / 2; o > 0; o >>= 1) {
+      const float ov = __shfl_xor(v, o);
+      const uint32_t oa = __shfl_xor(at, o);
+      const float os = __shfl_xor(sc, o);
+      if (route_better(ov, oa, v, at)) {
+        v = ov;
+        at = oa;
+        sc = os;
+      }
+    }
+    if (lane == 0) {
+      cand_v[wave][s] = v;
+      cand_i[wave][s] = at;
+      cand_s[wave][s] = sc;
+    }
+#pragma unroll
+    for (uint32_t j = 0; j < kPerT; j++)
+      if (idx[j] == at) {
+        choice[j] = -INFINITY;
+        idx[j] = 0xffffffffu;
+      }
+  }
+  __syncthreads();
+  if (wave != 0)
+    return;
+  constexpr uint32_t kPer = (kWaves * kRouteMaxK + 31u) / 32u;
+  const uint32_t n_cand = kWaves * k;
+  float cv[kPer], cs[kPer];
+  uint32_t ci[kPer];
+#pragma unroll
+  for (uint32_t j = 0; j < kPer; j++) {
+    const uint32_t q = lane + 32 * j;
+    cv[j] = -INFINITY;
+    ci[j] = 0xffffffffu;
+    cs[j] = 0.0f;
+    if (q < n_cand) {
+      cv[j] = cand_v[q / k][q % k];
+      ci[j] = cand_i[q / k][q % k];
+      cs[j] = cand_s[q / k][q % k];
+    }
+  }
+  float picked[kRouteMaxK];
+  for (uint32_t s = 0; s < k; s++) {
+    float v = -INFINITY, sc = 0.0f;
+    uint32_t at = 0xffffffffu;
+#pragma unroll
+    for (uint32_t j = 0; j < kPer; j++)
+      if (route_better(cv[j], ci[j], v, at)) {
+        v = cv[j];
+        at = ci[j];
+        sc = cs[j];
+      }
+    for (int o = warpSize / 2; o > 0; o >>= 1) {
+      const float ov = __shfl_xor(v, o);
+      const uint32_t oa = __shfl_xor(at, o);
+      const float os = __shfl_xor(sc, o);
+      if (route_better(ov, oa, v, at)) {
+        v = ov;
+        at = oa;
+        sc = os;
+      }
+    }
+#pragma unroll
+    for (uint32_t j = 0; j < kPer; j++)
+      if (ci[j] == at) {
+        cv[j] = -INFINITY;
+        ci[j] = 0xffffffffu;
+      }
+    picked[s] = sc;
+    if (lane == 0)
+      ids[s] = (int32_t)at;
+  }
+  if (lane == 0) {
+    float sum = 0.0f;
+    for (uint32_t s = 0; s < k; s++)
+      sum += picked[s];
+    for (uint32_t s = 0; s < k; s++)
+      weights[s] = picked[s] / (sum + 1.0e-20f) * route_scale;
+  }
+}
 
 /* Fused decode BF16 router matvec + top-k route: each wave reads one expert's
  * BF16 row once and computes up to kBatch tokens (preserving
@@ -4578,13 +4836,16 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
       n_experts > kRouteMaxExperts || k == 0 || k > kRouteMaxK ||
       (dim % 8) != 0)
     return 1;
+  if (n == 1) {
+    const uint32_t gx = (n_experts + 3u) / 4u;
+    router_bf16_route_single_kernel<<<gx, 128>>>(
+        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale);
+    return launch_ok("router bf16 route");
+  }
   const uint32_t threads = (n_experts + 31u) / 32u * 32u;
   const uint32_t waves = threads / 32u;
   const uint32_t gx = (n_experts + waves - 1u) / waves;
-  if (n == 1)
-    router_bf16_route_kernel<1><<<dim3(gx, 1), threads>>>(
-        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale, n);
-  else if (n <= 4)
+  if (n <= 4)
     router_bf16_route_kernel<4><<<dim3(gx, 1), threads>>>(
         w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale, n);
   else

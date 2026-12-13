@@ -206,30 +206,33 @@ struct Format<29> {
 
 /* IQ2_XXS (66 bytes): d, qs[32] as u16. Sub-block ib holds four codebook
  * bytes (group l's eight magnitudes) and a word of four 7-bit sign indices
- * plus a 4-bit scale: weight = d (1/2 + s) / 4 * +-magnitude. The LDS tables
- * hold each codebook entry as eight FP16 magnitudes and each sign index as
- * eight bytes (8 B, half the random-row LDS traffic of FP16 masks; one
- * v_perm per word places them on the sign bits). */
+ * plus a 4-bit scale: weight = d (1/2 + s) / 4 * +-magnitude. Every byte in
+ * iq2xxs/xs/s_grid is one of {0x08, 0x19, 0x2b} (exact FP16 {0x4800, 0x4e40,
+ * 0x5160}), so the LDS codebook stores compact 8-byte {0, 1, 2} indices
+ * (halving random LDS traffic and fitting 4 WGs/WGP on IQ2_S) and signs as
+ * eight 0x00/0x80 bytes. */
 template<>
 struct Format<16> {
   static constexpr int kBytes = 66, kWords = 17;
   static constexpr bool kAligned = false;
-  static constexpr bool kShareActivations = true;
+  static constexpr bool kShareActivations = false;
   struct Tables {
-    uint4 grid[256];
+    uint2 grid[256];
     uint2 signs[128];
   };
-  /* Codebook entries as eight FP16 magnitudes. */
-  static __device__ void fill_grid(uint4* grid, const uint64_t* src, int n,
+  /* Codebook entries as eight {0, 1, 2} magnitude-selector bytes. */
+  static __device__ void fill_grid(uint2* grid, const uint64_t* src, int n,
                                    int tid) {
     for (int i = tid; i < n; i += 256) {
       const uint64_t g = src[i];
-      uint32_t w[4];
+      uint32_t w[2] = {0, 0};
 #pragma unroll
-      for (int j = 0; j < 4; ++j)
-        w[j] = pack_half2(static_cast<float>((g >> (16 * j)) & 0xffu),
-                          static_cast<float>((g >> (16 * j + 8)) & 0xffu));
-      grid[i] = make_uint4(w[0], w[1], w[2], w[3]);
+      for (int j = 0; j < 8; ++j) {
+        const uint32_t b = static_cast<uint32_t>((g >> (8 * j)) & 0xffu);
+        const uint32_t idx = b == 0x08u ? 0u : (b == 0x19u ? 1u : 2u);
+        w[j / 4] |= idx << (8 * (j % 4));
+      }
+      grid[i] = make_uint2(w[0], w[1]);
     }
   }
   /* Sign indices as eight bytes, 0x80 for a negative weight. */
@@ -247,11 +250,32 @@ struct Format<16> {
     fill_grid(t.grid, iq2xxs_grid, 256, tid);
     fill_signs(t.signs, tid);
   }
-  /* Eight weights: the magnitudes with sign bytes 2 i and 2 i + 1 moved onto
-   * the sign bits of word i's halves, times the half2 scale. */
-  static __device__ __forceinline__ void apply(uint4 g, uint2 sg,
+  /* Eight weights: expand {0, 1, 2} selectors to exact FP16 {8, 25, 43}
+   * ({0x4800, 0x4e40, 0x5160}), XOR sign bytes onto the high bytes, and
+   * multiply by the half2 scale. */
+  static __device__ __forceinline__ void apply(uint2 g, uint2 sg,
                                                uint32_t scale_bits,
                                                uint32_t* out) {
+    constexpr uint32_t kHi = 0x00514e48u;
+    constexpr uint32_t kLo = 0x00604000u;
+    const uint32_t hi0 = __builtin_amdgcn_perm(0u, kHi, g.x) ^ sg.x;
+    const uint32_t hi1 = __builtin_amdgcn_perm(0u, kHi, g.y) ^ sg.y;
+    const uint32_t lo0 = __builtin_amdgcn_perm(0u, kLo, g.x);
+    const uint32_t lo1 = __builtin_amdgcn_perm(0u, kLo, g.y);
+    const half2_t scale = __builtin_bit_cast(half2_t, scale_bits);
+    const uint32_t gw[4] = {__builtin_amdgcn_perm(hi0, lo0, 0x05010400u),
+                            __builtin_amdgcn_perm(hi0, lo0, 0x07030602u),
+                            __builtin_amdgcn_perm(hi1, lo1, 0x05010400u),
+                            __builtin_amdgcn_perm(hi1, lo1, 0x07030602u)};
+#pragma unroll
+    for (int i = 0; i < 4; ++i)
+      out[i] = __builtin_bit_cast(uint32_t,
+                                  __builtin_bit_cast(half2_t, gw[i]) * scale);
+  }
+  /* Eight weights from pre-expanded FP16 magnitudes (used by IQ3_XXS). */
+  static __device__ __forceinline__ void apply_f16(uint4 g, uint2 sg,
+                                                   uint32_t scale_bits,
+                                                   uint32_t* out) {
     const half2_t scale = __builtin_bit_cast(half2_t, scale_bits);
     const uint32_t gw[4] = {
         g.x ^ __builtin_amdgcn_perm(sg.y, sg.x, 0x010c000cu),
@@ -278,7 +302,7 @@ struct Format<16> {
   static __device__ __forceinline__ void decode(const Sub& s, int l,
                                                 const Tables& t,
                                                 uint32_t* out) {
-    const uint4 g = t.grid[(s.idx >> (8 * l)) & 0xffu];
+    const uint2 g = t.grid[(s.idx >> (8 * l)) & 0xffu];
     apply(g, t.signs[(s.aux >> (7 * l)) & 127u], s.scale, out);
   }
 };
@@ -290,9 +314,9 @@ template<>
 struct Format<17> {
   static constexpr int kBytes = 74, kWords = 19;
   static constexpr bool kAligned = false;
-  static constexpr bool kShareActivations = true;
+  static constexpr bool kShareActivations = false;
   struct Tables {
-    uint4 grid[512];
+    uint2 grid[512];
     uint2 signs[128];
   };
   static __device__ void fill(Tables& t, int tid) {
@@ -315,7 +339,7 @@ struct Format<17> {
                                                 const Tables& t,
                                                 uint32_t* out) {
     const uint32_t q = (s.qs[l / 2] >> (16 * (l % 2))) & 0xffffu;
-    const uint4 g = t.grid[q & 511u];
+    const uint2 g = t.grid[q & 511u];
     Format<16>::apply(g, t.signs[q >> 9], s.scale[l / 2], out);
   }
 };
@@ -328,9 +352,9 @@ template<>
 struct Format<22> {
   static constexpr int kBytes = 82, kWords = 21;
   static constexpr bool kAligned = false;
-  static constexpr bool kShareActivations = true;
+  static constexpr bool kShareActivations = false;
   struct Tables {
-    uint4 grid[1024];
+    uint2 grid[1024];
     uint2 signs[256];
   };
   static __device__ void fill(Tables& t, int tid) {
@@ -406,8 +430,8 @@ struct Format<18> {
                                                 uint32_t* out) {
     const uint32_t q = s.q[l / 2] >> (16 * (l % 2));
     const uint2 g0 = t.grid[q & 0xffu], g1 = t.grid[(q >> 8) & 0xffu];
-    Format<16>::apply(make_uint4(g0.x, g0.y, g1.x, g1.y),
-                      t.signs[(s.aux >> (7 * l)) & 127u], s.scale, out);
+    Format<16>::apply_f16(make_uint4(g0.x, g0.y, g1.x, g1.y),
+                          t.signs[(s.aux >> (7 * l)) & 127u], s.scale, out);
   }
 };
 

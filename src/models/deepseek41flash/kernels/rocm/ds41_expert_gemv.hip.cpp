@@ -936,8 +936,10 @@ __global__ void __launch_bounds__(kWave* kWaves)
     return;
   }
   if constexpr (F::kIq1Grid) {
-    for (uint32_t i = threadIdx.x; i < NGRID_IQ1S; i += blockDim.x)
-      grid[i] = iq1s_grid_gpu[i];
+    const auto* src = reinterpret_cast<const uint4*>(iq1s_grid_gpu);
+    auto* dst = reinterpret_cast<uint4*>(grid);
+    for (uint32_t i = threadIdx.x; i < NGRID_IQ1S / 4; i += blockDim.x)
+      dst[i] = src[i];
     __syncthreads();
   }
   if constexpr (F::kIq2Words) {
@@ -1173,8 +1175,10 @@ __global__ void __launch_bounds__(kWave* kWaves) expert_group_lane_kernel(
     return;
   }
   if constexpr (F::kIq1Grid) {
-    for (uint32_t i = threadIdx.x; i < NGRID_IQ1S; i += blockDim.x)
-      grid[i] = iq1s_grid_gpu[i];
+    const auto* src = reinterpret_cast<const uint4*>(iq1s_grid_gpu);
+    auto* dst = reinterpret_cast<uint4*>(grid);
+    for (uint32_t i = threadIdx.x; i < NGRID_IQ1S / 4; i += blockDim.x)
+      dst[i] = src[i];
     __syncthreads();
   }
   if constexpr (F::kIq2Words) {
@@ -1339,8 +1343,10 @@ __global__ void __launch_bounds__(kWave* kWaves) expert_group_task_kernel(
     return;
   }
   if constexpr (F::kIq1Grid) {
-    for (uint32_t i = threadIdx.x; i < NGRID_IQ1S; i += blockDim.x)
-      smem.tab.grid[i] = iq1s_grid_gpu[i];
+    const auto* src = reinterpret_cast<const uint4*>(iq1s_grid_gpu);
+    auto* dst = reinterpret_cast<uint4*>(smem.tab.grid);
+    for (uint32_t i = threadIdx.x; i < NGRID_IQ1S / 4; i += blockDim.x)
+      dst[i] = src[i];
     __syncthreads();
   }
   if constexpr (F::kIq2Words) {
@@ -1403,7 +1409,7 @@ __global__ void __launch_bounds__(kWave* kWaves) expert_group_task_kernel(
   /* Done with the LDS codebook; reuse the shared buffer for xor-tree reduction
    * over the 8 task waves (partner offset 4, then 2, then 1). */
   __syncthreads();
-  for (int c0 = 0; c0 < kCols; c0 += kRedCols) {
+  for (int c0 = 0; c0 < cols; c0 += kRedCols) {
     constexpr int kChunk = kRedCols;
 #pragma unroll
     for (int offset = kWaves / 2; offset > 0; offset >>= 1) {
@@ -1761,10 +1767,10 @@ extern "C" int ds41_v41_gemv_experts_grouped(
   if (!plan || slots == 0 || slots > DS41_V41_EXPERT_PLAN_SLOTS || cols == 0 ||
       cols > kPlanCols || slots_per_x == 0 || m == 0 || k % 256 != 0)
     return 1;
-  /* Wide (> 8 rows) fused gate+up runs task-major; peel single-slot experts
-   * onto the coalesced ungrouped kernel so only count >= 2 groups run
-   * task-major. Narrower widths (<= 8 rows) stay in a single launch. */
-  const bool peel_single = w_up != nullptr && cols > 8;
+  /* Wide (> 8 rows) runs peel single-slot experts onto the coalesced ungrouped
+   * kernel so only count >= 2 groups run grouped. Narrower widths (<= 8 rows)
+   * stay in a single launch. */
+  const bool peel_single = cols > 8;
   if (peel_single) {
     if (dispatch(type, w, w_up, w_table, w_up_table, route_w, limit,
                  expert_bytes, plan + 1 + slots * kPlanGroup, slots, x, x_slot,

@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <type_traits>
 
 #include "ds41_v41.h"
 
@@ -168,8 +169,10 @@ __device__ __forceinline__ void q4_decode8(const Q4Lane& q, int j, int part,
 struct Q4K {
   static constexpr int kBlockBytes = 144;  // d, dmin, scales[12], qs[128]
   static constexpr bool kWide = false;
+  static constexpr bool kHalfBlock = false;
   using Lane = Q4Lane;
-  static __device__ __forceinline__ Lane load(const uint8_t* b, int h) {
+  static __device__ __forceinline__ Lane load(const uint8_t* b, int h,
+                                              int = 0) {
     return load_q4(b, h);
   }
   static __device__ __forceinline__ uint32_t affine(const Lane& q, int j) {
@@ -186,8 +189,10 @@ struct Q5K {
   static constexpr int kBlockBytes =
       176;  // d, dmin, scales[12], qh[32], qs[128]
   static constexpr bool kWide = false;
+  static constexpr bool kHalfBlock = false;
   using Lane = Q5Lane;
-  static __device__ __forceinline__ Lane load(const uint8_t* b, int h) {
+  static __device__ __forceinline__ Lane load(const uint8_t* b, int h,
+                                              int = 0) {
     return load_q5(b, h);
   }
   static __device__ __forceinline__ uint32_t affine(const Lane& q, int j) {
@@ -206,39 +211,40 @@ struct Q5K {
  * g < 2, high for g >= 2) and the qh bytes of half n (bits 2 g), with the
  * 16 signed scales and d. Blocks are 210 bytes, so these loads are only
  * 2-byte aligned. */
-struct Q6Lane {
-  uint2 ql[2][2][2];  // [n][g & 1][part]
-  uint2 qh[2][2];     // [n][part]
-  u32x4 sc;
+/* One 128-value half (n in {0, 1}) of a Q6_K block: keeps half-block double
+ * buffering at 30 VGPRs (vs 58 for full blocks) so Q6K fits below 192 VGPRs
+ * (2 WGs/CU = 8 waves/SIMD). */
+struct Q6Half {
+  uint2 ql[2][2];  // [g & 1][part]
+  uint2 qh[2];     // [part]
+  uint2 sc;
   uint32_t d;
 };
 
 struct Q6K {
   static constexpr int kBlockBytes = 210;  // ql[128], qh[64], scales[16], d
-  static constexpr bool kWide = true;
-  using Lane = Q6Lane;
-  static __device__ __forceinline__ Lane load(const uint8_t* b, int h) {
+  static constexpr bool kWide = false;
+  static constexpr bool kHalfBlock = true;
+  using Lane = Q6Half;
+  static __device__ __forceinline__ Lane load(const uint8_t* b, int h, int n) {
     Lane q;
 #pragma unroll
-    for (int n = 0; n < 2; ++n)
+    for (int part = 0; part < 2; ++part) {
 #pragma unroll
-      for (int part = 0; part < 2; ++part) {
-#pragma unroll
-        for (int a = 0; a < 2; ++a)
-          q.ql[n][a][part] = *reinterpret_cast<const uint2*>(
-              b + 64 * n + 32 * a + 16 * part + 8 * h);
-        q.qh[n][part] = *reinterpret_cast<const uint2*>(b + 128 + 32 * n +
+      for (int a = 0; a < 2; ++a)
+        q.ql[a][part] = *reinterpret_cast<const uint2*>(b + 64 * n + 32 * a +
                                                         16 * part + 8 * h);
-      }
-    q.sc = *reinterpret_cast<const u32x4*>(b + 192);
+      q.qh[part] =
+          *reinterpret_cast<const uint2*>(b + 128 + 32 * n + 16 * part + 8 * h);
+    }
+    q.sc = *reinterpret_cast<const uint2*>(b + 192 + 8 * n);
     q.d = *reinterpret_cast<const uint16_t*>(b + 208);
     return q;
   }
-  /* The scales of parts 0 and 1 of sub-block j (scales 8 n + 2 g and the
-   * next one) as a half2. */
-  static __device__ __forceinline__ uint32_t affine(const Lane& q, int j) {
-    const int i = 8 * (j >> 2) + 2 * (j & 3);
-    const uint32_t word = q.sc[i / 4] >> (8 * (i % 4));
+  /* The scales of parts 0 and 1 of sub-block g in {0..3} as a half2. */
+  static __device__ __forceinline__ uint32_t affine(const Lane& q, int g) {
+    const int i = 2 * g;
+    const uint32_t word = (i < 4 ? q.sc.x : q.sc.y) >> (8 * (i & 3));
     const float d = static_cast<float>(
         __builtin_bit_cast(_Float16, static_cast<uint16_t>(q.d)));
     return __builtin_bit_cast(
@@ -249,12 +255,11 @@ struct Q6K {
             static_cast<_Float16>(d * static_cast<float>(static_cast<int8_t>(
                                           (word >> 8) & 0xffu)))});
   }
-  static __device__ __forceinline__ void decode8(const Lane& q, int j, int part,
+  static __device__ __forceinline__ void decode8(const Lane& q, int g, int part,
                                                  uint32_t affine,
                                                  uint32_t* out) {
-    const int n = j >> 2, g = j & 3;
-    const uint2 low = q.ql[n][g & 1][part];
-    const uint2 high = q.qh[n][part];
+    const uint2 low = q.ql[g & 1][part];
+    const uint2 high = q.qh[part];
     const int shift = 4 * (g >> 1);
     const uint32_t b0 = ((low.x >> shift) & 0x0f0f0f0fu) |
                         (((high.x >> (2 * g)) & 0x03030303u) << 4);
@@ -289,8 +294,10 @@ struct Q8Lane {
 struct Q8 {
   static constexpr int kBlockBytes = 8 * 34;
   static constexpr bool kWide = true;
+  static constexpr bool kHalfBlock = false;
   using Lane = Q8Lane;
-  static __device__ __forceinline__ Lane load(const uint8_t* b, int h) {
+  static __device__ __forceinline__ Lane load(const uint8_t* b, int h,
+                                              int = 0) {
     Lane q;
 #pragma unroll
     for (int j = 0; j < 8; ++j)
@@ -351,6 +358,9 @@ __device__ __forceinline__ void lds_barrier() {
 __device__ __forceinline__ float finite_or_zero(float v) {
   return __builtin_isfinite(v) ? v : 0.0f;
 }
+
+/* Output type tag of DS41_V41_DENSE_OUT_QROPE. */
+struct QRope {};
 
 /* out[t, z m + r] = sum_c W_z[r, c] x[t, z k + c] for group z = blockIdx.z;
  * x rows are groups * k values of X (float or _Float16), out rows groups * m
@@ -447,17 +457,28 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
     acc[t] = float8{};
 
   const uint32_t blocks = k / 256;
-  typename F::Lane next = F::load(wr, h);
+  typename F::Lane next = F::load(wr, h, 0);
 #pragma unroll
   for (int a = 0; a < kAhead; ++a)
     if (a * kStageK < k)
       fetch(ring[a], a * kStageK);
   for (uint32_t sb = 0; sb < blocks; ++sb) {
-    const typename F::Lane q = next;
-    if (sb + 1 < blocks)
-      next = F::load(wr + (uint64_t)(sb + 1) * F::kBlockBytes, h);
+    typename F::Lane q = next;
+    if constexpr (!F::kHalfBlock) {
+      if (sb + 1 < blocks)
+        next = F::load(wr + (uint64_t)(sb + 1) * F::kBlockBytes, h, 0);
+    }
 #pragma unroll
     for (int stage = 0; stage < 4; ++stage) {
+      if constexpr (F::kHalfBlock) {
+        if (stage == 0) {
+          next = F::load(wr + (uint64_t)sb * F::kBlockBytes, h, 1);
+        } else if (stage == 2) {
+          q = next;
+          if (sb + 1 < blocks)
+            next = F::load(wr + (uint64_t)(sb + 1) * F::kBlockBytes, h, 0);
+        }
+      }
       const uint32_t k0 = sb * 256 + stage * kStageK;
       store(ring[stage % kAhead]);
       lds_barrier();
@@ -465,7 +486,7 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
         fetch(ring[stage % kAhead], k0 + kAhead * kStageK);
 #pragma unroll
       for (int jj = 0; jj < 2; ++jj) {
-        const int j = stage * 2 + jj;
+        const int j = (F::kHalfBlock ? (stage & 1) : stage) * 2 + jj;
         const uint32_t affine = F::affine(q, j);
 #pragma unroll
         for (int e = 0; e < 2; ++e) {
@@ -513,9 +534,25 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
     if (!kFull && token >= n)
       continue;
 #pragma unroll
-    for (int e = 0; e < 8; ++e)
-      out[token * out_stride + (uint64_t)z * m + row0 + 2 * e + h] =
-          (Y)finite_or_zero(acc[t][e]);
+    for (int e = 0; e < 8; ++e) {
+      if constexpr (std::is_same_v<Y, QRope>) {
+        /* One group: a 16-row tile lies in one head's FP16 or rope part. */
+        constexpr uint32_t kHead = 512, kHalf = 448;
+        const uint32_t r = row0 + 2 * e + h, d = r % kHead;
+        auto* head = reinterpret_cast<uint8_t*>(out) +
+                     (token * (out_stride / kHead) + r / kHead) *
+                         (uint64_t)DS41_V41_QROPE_HEAD_BYTES;
+        if (d < kHalf)
+          reinterpret_cast<_Float16*>(head)[d] =
+              (_Float16)finite_or_zero(acc[t][e]);
+        else
+          reinterpret_cast<float*>(head + kHalf * 2)[d - kHalf] =
+              finite_or_zero(acc[t][e]);
+      } else {
+        out[token * out_stride + (uint64_t)z * m + row0 + 2 * e + h] =
+            (Y)finite_or_zero(acc[t][e]);
+      }
+    }
   }
 }
 
@@ -598,6 +635,10 @@ int dense_io(const DenseArgs& a, uint32_t io, const DenseChunks* order) {
       return dense_launch<F, _Float16, float>(a, order);
     case DS41_V41_DENSE_OUT_HALF:
       return dense_launch<F, float, _Float16>(a, order);
+    case DS41_V41_DENSE_OUT_QROPE:
+      return dense_launch<F, float, QRope>(a, order);
+    case DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_QROPE:
+      return dense_launch<F, _Float16, QRope>(a, order);
     default:
       return dense_launch<F, _Float16, _Float16>(a, order);
   }
@@ -609,7 +650,11 @@ int dense_run(int type, const DenseArgs& a, uint32_t io,
   if ((type != 8 && type != 12 && type != 13 && type != 14) ||
       a.m % kRows != 0 || a.m2 % kRows != 0 || a.k % 256 != 0 || a.n == 0 ||
       a.groups == 0 || (a.m2 && a.groups != 1) ||
-      (io & ~(DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF)))
+      (io & ~(DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF |
+              DS41_V41_DENSE_OUT_QROPE)) ||
+      ((io & DS41_V41_DENSE_OUT_QROPE) &&
+       ((io & DS41_V41_DENSE_OUT_HALF) || a.groups != 1 || a.m2 != 0 ||
+        a.m % 512 != 0)))
     return 1;
   return type == 8    ? dense_io<Q8>(a, io, order)
          : type == 12 ? dense_io<Q4K>(a, io, order)

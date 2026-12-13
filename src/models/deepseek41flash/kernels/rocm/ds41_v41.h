@@ -123,10 +123,16 @@ int ds41_v41_gemv_experts_grouped(
  * k floats, rounded to FP16 as they are staged, and out rows groups * m floats;
  * non-finite outputs read as 0. With DS41_V41_DENSE_X_HALF in io the x rows are
  * already FP16 (the same results), with DS41_V41_DENSE_OUT_HALF out rows are
- * FP16 (rounded from the floats). Returns 1 for other types, m not a multiple
- * of 256 or k not a multiple of 256. */
+ * FP16 (rounded from the floats). With DS41_V41_DENSE_OUT_QROPE (one group,
+ * m a multiple of 512) each 512-row head of a token is stored in
+ * DS41_V41_QROPE_HEAD_BYTES: its first 448 rows as FP16 (rounded from the
+ * floats), then its 64 rope rows as the floats, for ds41_v41_attention_qrope.
+ * Returns 1 for other types, m not a multiple of 256 or k not a multiple of
+ * 256. */
 #define DS41_V41_DENSE_X_HALF 1u
 #define DS41_V41_DENSE_OUT_HALF 2u
+#define DS41_V41_DENSE_OUT_QROPE 4u
+#define DS41_V41_QROPE_HEAD_BYTES (448u * 2u + 64u * 4u)
 int ds41_v41_dense_f16(int type, const void* w, const void* x, void* out,
                        uint32_t m, uint32_t n, uint32_t k, uint32_t groups,
                        uint32_t io);
@@ -310,6 +316,14 @@ int ds41_v41_indexer_score(const float* q, ds41_fp4_rows keys, const float* w,
                            float w_scale, float* score, uint64_t score_stride,
                            uint32_t pos0, uint32_t n, uint32_t ratio,
                            uint32_t heads, uint32_t head_dim);
+/* Masked WMMA indexer scoring for candidate-filtered layers (block size 8):
+ * skips zero-mask tiles/waves and writes -inf for masked-out positions. */
+int ds41_v41_indexer_score_masked(const float* q, ds41_fp4_rows keys,
+                                  const float* w, float w_scale, float* score,
+                                  uint64_t score_stride, const uint32_t* mask,
+                                  uint64_t mask_stride, uint32_t pos0,
+                                  uint32_t n, uint32_t ratio, uint32_t heads,
+                                  uint32_t head_dim);
 /* Small-batch (1-4 rows), 32-head, D128 scores restricted to 8-row
  * candidate blocks. The mask must select min(candidate_stride, visible
  * blocks) blocks. Scratch holds n * candidate_stride uint32 block ids.
@@ -368,6 +382,15 @@ int ds41_v41_attention(float* q, const float* ring, const float* chunk,
                        uint32_t heads, uint32_t head_dim, float scale,
                        const float* inv_freq, uint32_t rope_dim,
                        float* rope_scratch);
+/* ds41_v41_attention's matrix-core form (n >= DS41_V41_ATTN_SPLIT_TOKENS,
+ * D512, 64 rope dimensions) taking q as DS41_V41_DENSE_OUT_QROPE heads: the
+ * same results as the FP32 rows, with 44% fewer Q bytes. */
+int ds41_v41_attention_qrope(
+    const void* q, const float* ring, const float* chunk, uint32_t window,
+    uint32_t floor, ds41_fp4_rows comp, const uint32_t* idx, uint32_t k,
+    uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
+    uint32_t pos0, uint32_t n, uint32_t heads, uint32_t head_dim, float scale,
+    const float* inv_freq, uint32_t rope_dim, float* rope_scratch);
 
 /* Routing per token: scores = sqrt(softplus(logits)); top-k of scores + bias;
  * weights normalized and multiplied by route_scale. ids/weights are [n, k]. */
