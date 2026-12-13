@@ -1,6 +1,7 @@
 #ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
 #define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -20,11 +21,13 @@ namespace gufo::models::qwen4exp::distributed {
 // lag an exchange behind; exchange k is done once the peer's message for k
 // has arrived and this rank's sends before k have completed.
 
-/// The immediate of an exchange in device windows: both ranks derive it from
-/// the bound scope and the exchange ordinal, so a message sent for another
-/// request or position fails the identity check. The top bit is clear.
-[[nodiscard]] std::uint32_t WindowImmediate(
-    std::uint64_t scope_id, std::uint64_t operation_id) noexcept;
+/// The immediate of an exchange of `bytes` in device windows: both ranks
+/// derive it from the bound scope, the exchange ordinal and the exact size,
+/// so a message sent for another request, position or size fails the
+/// identity check, even one its padded length hides. The top bit is clear.
+[[nodiscard]] std::uint32_t WindowImmediate(std::uint64_t scope_id,
+                                            std::uint64_t operation_id,
+                                            std::uint64_t bytes) noexcept;
 /// The immediate of an exchange written into host windows, whose header
 /// carries the full identity: the low bits of the ordinal, top bit clear.
 [[nodiscard]] std::uint32_t HostImmediate(std::uint64_t operation_id) noexcept;
@@ -54,6 +57,19 @@ struct ExpectedMessage {
   std::uint32_t immediate{0};
   std::uint32_t length{0};
 };
+
+/// Device windows place each message at the start of a window, on a page as
+/// direct placement requires; lengths are padded to this.
+inline constexpr std::size_t kWindowLengthAlign = 32;
+[[nodiscard]] constexpr std::size_t PaddedLength(std::size_t bytes) noexcept {
+  return (bytes + kWindowLengthAlign - 1) / kWindowLengthAlign *
+         kWindowLengthAlign;
+}
+/// The message of an exchange of `bytes` in device windows, which both the
+/// sender posts and the receiver expects. `bytes` must fit 32 bits.
+[[nodiscard]] ExpectedMessage WindowMessage(std::uint64_t scope_id,
+                                            std::uint64_t operation_id,
+                                            std::size_t bytes) noexcept;
 
 class ExchangeSequence {
 public:

@@ -74,18 +74,27 @@ bool Take(ExchangeSequence& sequence, const Completion& completion,
                        error);
 }
 
+// What exchange `operation` of `bytes` must carry.
 ExpectedMessage Window(std::uint64_t scope, std::uint64_t operation,
                        std::uint32_t bytes) {
-  return {.immediate = WindowImmediate(scope, operation), .length = bytes};
+  return gufo::models::qwen4exp::distributed::WindowMessage(scope, operation,
+                                                            bytes);
+}
+
+// The peer's message of that exchange.
+Completion Message(std::uint64_t scope, std::uint64_t operation,
+                   std::uint32_t bytes) {
+  const ExpectedMessage expected = Window(scope, operation, bytes);
+  return WindowMessage(operation, expected.immediate, expected.length);
 }
 
 void ImmediatesAreDistinctFromAbort() {
   std::set<std::uint32_t> seen;
   for (std::uint64_t scope = 0; scope < 64; ++scope) {
     for (std::uint64_t operation = 0; operation < 256; ++operation) {
-      const std::uint32_t immediate = WindowImmediate(scope, operation);
+      const std::uint32_t immediate = WindowImmediate(scope, operation, 64);
       Require((immediate & 0x8000'0000U) == 0, "window immediate top bit");
-      Require(immediate == WindowImmediate(scope, operation),
+      Require(immediate == WindowImmediate(scope, operation, 64),
               "window immediate is not deterministic");
       seen.insert(immediate);
     }
@@ -105,10 +114,8 @@ void WindowsInOrder() {
     Require(!sequence.done(), "an exchange finished before its message");
     Require(Take(sequence, Sent(operation, CompletionKind::kSend)),
             "own send rejected");
-    Require(
-        Take(sequence,
-             WindowMessage(operation, WindowImmediate(kScope, operation), 64)),
-        "peer message rejected");
+    Require(Take(sequence, Message(kScope, operation, 64)),
+            "peer message rejected");
     Require(sequence.done(), "an exchange did not finish");
   }
 }
@@ -120,10 +127,8 @@ void WindowSendLagsAndPeerRunsAhead() {
   Require(sequence.Begin(0, Window(kScope, 0, 32), &error), error);
   // The peer's message for 0 and 1 arrive before this rank's send of 0
   // completes; exchange 0 is done without it.
-  Require(Take(sequence, WindowMessage(0, WindowImmediate(kScope, 0), 32)),
-          "message 0");
-  Require(Take(sequence, WindowMessage(1, WindowImmediate(kScope, 1), 96)),
-          "early message 1");
+  Require(Take(sequence, Message(kScope, 0, 32)), "message 0");
+  Require(Take(sequence, Message(kScope, 1, 96)), "early message 1");
   Require(sequence.done(), "exchange 0 waits on its own send");
   Require(sequence.Begin(1, Window(kScope, 1, 96), &error), error);
   Require(!sequence.done(), "exchange 1 needs send 0");
@@ -136,7 +141,7 @@ void WindowEarlyMessageIsChecked() {
   ExchangeSequence sequence(Placement::kWindowSend);
   std::string error;
   Require(sequence.Begin(0, Window(1, 0, 32), &error), error);
-  Require(Take(sequence, WindowMessage(1, WindowImmediate(2, 1), 32)),
+  Require(Take(sequence, Message(2, 1, 32)),
           "an early message is held unchecked");
   Require(!sequence.Begin(1, Window(1, 1, 32), &error),
           "an early message of another scope was accepted");
@@ -147,24 +152,29 @@ void WindowRejectsWrongIdentitySizeAndOrder() {
   std::string error;
   ExchangeSequence wrong_scope(Placement::kWindowSend);
   Require(wrong_scope.Begin(0, Window(5, 0, 64), &error), error);
-  Require(!Take(wrong_scope, WindowMessage(0, WindowImmediate(6, 0), 64),
-                nullptr, &error),
+  Require(!Take(wrong_scope, Message(6, 0, 64), nullptr, &error),
           "another scope's message was accepted");
   ExchangeSequence wrong_size(Placement::kWindowSend);
   Require(wrong_size.Begin(0, Window(5, 0, 64), &error), error);
-  Require(!Take(wrong_size, WindowMessage(0, WindowImmediate(5, 0), 32),
+  Require(!Take(wrong_size, WindowMessage(0, Window(5, 0, 64).immediate, 32),
                 nullptr, &error),
           "a short message was accepted");
+  // 60 and 64 bytes pad to the same length: only the immediate tells them
+  // apart.
+  Require(gufo::models::qwen4exp::distributed::PaddedLength(60) == 64,
+          "padding changed");
+  ExchangeSequence exact_size(Placement::kWindowSend);
+  Require(exact_size.Begin(0, Window(5, 0, 64), &error), error);
+  Require(!Take(exact_size, Message(5, 0, 60), nullptr, &error),
+          "a message of another exact size was accepted");
   ExchangeSequence too_early(Placement::kWindowSend);
   Require(too_early.Begin(0, Window(5, 0, 64), &error), error);
-  Require(!Take(too_early, WindowMessage(2, WindowImmediate(5, 2), 64), nullptr,
-                &error),
+  Require(!Take(too_early, Message(5, 2, 64), nullptr, &error),
           "a message two exchanges ahead was accepted");
   ExchangeSequence twice(Placement::kWindowSend);
   Require(twice.Begin(0, Window(5, 0, 64), &error), error);
-  Require(Take(twice, WindowMessage(1, WindowImmediate(5, 1), 64)), "early");
-  Require(!Take(twice, WindowMessage(1, WindowImmediate(5, 1), 64), nullptr,
-                &error),
+  Require(Take(twice, Message(5, 1, 64)), "early");
+  Require(!Take(twice, Message(5, 1, 64), nullptr, &error),
           "a second early message was accepted");
   ExchangeSequence send_order(Placement::kWindowSend);
   Require(send_order.Begin(0, Window(5, 0, 64), &error), error);

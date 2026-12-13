@@ -17,12 +17,21 @@ void SetError(std::string* error, std::string message) {
 }  // namespace
 
 std::uint32_t WindowImmediate(std::uint64_t scope_id,
-                              std::uint64_t operation_id) noexcept {
+                              std::uint64_t operation_id,
+                              std::uint64_t bytes) noexcept {
   std::uint64_t x = scope_id * 0x9E3779B97F4A7C15ULL ^
-                    (operation_id + 1) * 0xC2B2AE3D27D4EB4FULL;
+                    (operation_id + 1) * 0xC2B2AE3D27D4EB4FULL ^
+                    (bytes + 1) * 0x165667B19E3779F9ULL;
   x ^= x >> 29;
   x *= 0xBF58476D1CE4E5B9ULL;
   return static_cast<std::uint32_t>(x ^ (x >> 32)) & 0x7FFF'FFFFU;
+}
+
+ExpectedMessage WindowMessage(std::uint64_t scope_id,
+                              std::uint64_t operation_id,
+                              std::size_t bytes) noexcept {
+  return {.immediate = WindowImmediate(scope_id, operation_id, bytes),
+          .length = static_cast<std::uint32_t>(PaddedLength(bytes))};
 }
 
 std::uint32_t HostImmediate(std::uint64_t operation_id) noexcept {

@@ -37,9 +37,6 @@ constexpr std::uint32_t kHeaderMagic = 0x47554348U;  // "GUCH"
 constexpr std::size_t kWindows = 3;
 constexpr std::size_t kDataOffset = 64;
 constexpr std::uint32_t kGenericReceives = 4;
-// Device windows place each message at the start of a window, on a page as
-// direct placement requires; lengths are padded to this.
-constexpr std::size_t kDeviceLengthAlign = 32;
 // Overlapped exchanges started and not yet finished, each with its own
 // readiness event; queued exchanges not yet complete (a forward queues one
 // per layer).
@@ -129,11 +126,6 @@ inline void SpinPause(std::uint32_t* spins) noexcept {
     __builtin_ia32_pause();
 #endif
   }
-}
-
-std::size_t PaddedLength(std::size_t bytes) {
-  return (bytes + kDeviceLengthAlign - 1) / kDeviceLengthAlign *
-         kDeviceLengthAlign;
 }
 
 template<typename Message>
@@ -524,7 +516,7 @@ public:
     constexpr std::size_t kBulkChunkBytes = 32ULL << 20;
     const std::size_t chunk_cap =
         std::min(kBulkChunkBytes, (config_.window_bytes - data_offset_) &
-                                      ~(kDeviceLengthAlign - 1));
+                                      ~(kWindowLengthAlign - 1));
     std::size_t sent = 0;
     std::size_t received = 0;
     while (sent < send_bytes || received < recv_bytes) {
@@ -1107,8 +1099,9 @@ private:
 
   /// Sends `send_bytes` staged for `operation` and waits for the peer's
   /// `receive_bytes`. With device windows, one send with immediate data into
-  /// the peer's posted window; its immediate names the scope and exchange and
-  /// its length the size, so the CPU never touches a window. With host
+  /// the peer's posted window; its immediate names the scope, exchange and
+  /// size and its length the padded size, so the CPU never touches a window.
+  /// With host
   /// windows, one write with immediate data of a header and the partial into
   /// the peer's window, then a check of the peer's header. The peer is done
   /// with that window: it sent its previous message only once its partial of
@@ -1124,21 +1117,18 @@ private:
       if (!PostWindowsThrough(operation, error)) {
         return false;
       }
-      const auto length = static_cast<std::uint32_t>(PaddedLength(send_bytes));
+      const ExpectedMessage outgoing =
+          WindowMessage(scope_id, operation, send_bytes);
       {
         std::lock_guard lock(send_mutex_);
         if (!qp_->PostSend(kSendTag | operation,
                            *send_windows_[operation % kWindows].region, 0,
-                           length, error,
-                           WindowImmediate(scope_id, operation))) {
+                           outgoing.length, error, outgoing.immediate)) {
           return false;
         }
       }
       return WaitForExchange(
-          operation,
-          {.immediate = WindowImmediate(scope_id, operation),
-           .length = static_cast<std::uint32_t>(PaddedLength(receive_bytes))},
-          error);
+          operation, WindowMessage(scope_id, operation, receive_bytes), error);
     }
     const CollectiveHeader outgoing{
         .scope_id = scope_id,
