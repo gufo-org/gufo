@@ -42,6 +42,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   distributed/tp_all_reduce.cpp
   drivers.cpp
   engine.cpp
+  engine_batch.cpp
   engine_lora.cpp
   engine_plan.cpp
   rocm/batch.cpp
