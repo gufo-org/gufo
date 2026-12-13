@@ -1640,6 +1640,12 @@ private:
   void* hc_fused_state_{nullptr};      ///< HcMixQ8Fused's counters (zeroed)
   void* gdn_fused_state_{nullptr};     ///< GatedDeltaNet's fused-pass counters
   void* router_fused_state_{nullptr};  ///< RouterFused's counters
+  void* router_batch_state_{nullptr};  ///< RouterBatch's counters
+  /// RouterBatch's routings for MoeBatch: gate/up expert groups and the down
+  /// projection's slot order and runs (kRouteRows rows at most).
+  std::int32_t* route_groups_{nullptr};
+  std::int32_t* route_order_{nullptr};
+  static constexpr std::uint32_t kRouteRows = 64;  // MMVQ_MAX_ROUTED_BATCH
   /// The one-token gated expert launch's group counters (zeroed; see
   /// qwen4exp_mmq_moe_gated_down_vec), 32 slots of kMoeDownQ8Rows rows.
   void* moe_down_q8_state_{nullptr};

@@ -471,8 +471,6 @@ __launch_bounds__(mmvq_moe_max_batch(type) * (gated ? 64 : 32),
 // by_expert route) as runs: one entry per run of at most kMoeDownRun ranks
 // that share an expert, `rank | (length << 16)`, after a count. One block
 // covers every rank; entries keep rank order.
-constexpr int kMoeDownRun = 8;
-constexpr int kMoeDownMaxSlots = 1024;
 
 static __global__ void group_moe_down_runs(const int32_t* __restrict__ sorted_ids,
                                            int32_t* __restrict__ runs,
@@ -483,19 +481,7 @@ static __global__ void group_moe_down_runs(const int32_t* __restrict__ sorted_id
   if (rank < slots)
     ids[rank] = sorted_ids[rank];
   __syncthreads();
-  int length = 0;
-  if (rank < slots) {
-    const int32_t expert = ids[rank];
-    int first = rank;
-    while (first > 0 && ids[first - 1] == expert)
-      --first;
-    if ((rank - first) % kMoeDownRun == 0) {
-      length = 1;
-      while (length < kMoeDownRun && rank + length < slots &&
-             ids[rank + length] == expert)
-        ++length;
-    }
-  }
+  const int length = rank < slots ? moe_down_run_length(ids, rank, slots) : 0;
   const int lane = rank % 32;
   const int wave = rank / 32;
   const uint32_t member = static_cast<uint32_t>(__ballot(length != 0));
@@ -725,9 +711,11 @@ static void launch_moe_down_runs(const void* weights, const block_q8_1* input,
                                  const int32_t* slot_of_rank,
                                  int32_t* runs, float* output, int k,
                                  int rows, int slots, int input_stride,
-                                 int grid_y, hipStream_t stream) {
-  group_moe_down_runs<<<1, (slots + 31) / 32 * 32, 0, stream>>>(sorted_ids,
-                                                               runs, slots);
+                                 int grid_y, hipStream_t stream,
+                                 bool runs_ready) {
+  if (!runs_ready)
+    group_moe_down_runs<<<1, (slots + 31) / 32 * 32, 0, stream>>>(
+        sorted_ids, runs, slots);
   constexpr int qi = MoeDownFragment<type>::qi;
   constexpr int vdr = MoeDownFragment<type>::vdr;
   constexpr int blocks_per_iter = vdr * 32 / qi;
@@ -760,7 +748,7 @@ bool mul_mat_vec_moe_down_runs_dispatch(
     const void* weights, ggml_type type, const block_q8_1* input,
     const int32_t* sorted_ids, const int32_t* slot_of_rank, int32_t* runs,
     float* output, int k, int rows, int slots, int input_stride,
-    hipStream_t stream) {
+    hipStream_t stream, bool runs_ready) {
   if ((type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K) || k != 512 ||
       slots > kMoeDownMaxSlots || slots >= (1 << 16))
     return false;
@@ -784,7 +772,7 @@ bool mul_mat_vec_moe_down_runs_dispatch(
   if (type == T && wave_rows == R && waves == W) {                          \
     launch_moe_down_runs<T, R, W>(weights, input, sorted_ids, slot_of_rank, \
                                   runs, output, k, rows, slots,             \
-                                  input_stride, grid_y, stream);            \
+                                  input_stride, grid_y, stream, runs_ready); \
     return true;                                                            \
   }
   MOE_DOWN_RUNS(GGML_TYPE_Q6_K, 4, 2)
@@ -1007,55 +995,7 @@ static __global__ void group_moe_batch_split(const int32_t* ids,
   const int anchor = blockIdx.x * blockDim.x + threadIdx.x;
   if (anchor >= tokens * experts_used)
     return;
-  const int expert = ids[anchor];
-  const int first = anchor / experts_used;
-  auto* multi_groups = reinterpret_cast<MoeBatchGroup*>(storage + 2);
-  auto* single_groups = multi_groups + tokens * experts_used;
-  if (expert < 0) {
-    auto& group = multi_groups[atomicAdd(storage, 1)];
-    group.expert = -2;
-    group.anchor = anchor;
-    return;
-  }
-  for (int j = 0; j < anchor % experts_used; ++j)
-    if (ids[first * experts_used + j] == expert)
-      return;
-  int before = 0;
-  for (int t = 0; t < first; ++t) {
-    bool found = false;
-    for (int j = 0; j < experts_used; ++j)
-      found |= ids[t * experts_used + j] == expert;
-    before += found;
-  }
-  if (before % MMVQ_MAX_BATCH_SIZE != 0)
-    return;
-  MoeBatchGroup g;
-  g.expert = expert;
-  g.anchor = anchor;
-  int count = 0;
-  for (int t = first; t < tokens && count < MMVQ_MAX_BATCH_SIZE; ++t) {
-    uint32_t mask = 0;
-    for (int j = 0; j < experts_used; ++j)
-      if (ids[t * experts_used + j] == expert)
-        mask |= uint32_t{1} << j;
-    if (mask) {
-      g.token[count] = t;
-      g.slots[count++] = mask;
-    }
-  }
-  if (count == 1) {
-    auto& group = single_groups[atomicAdd(storage + 1, 1)];
-    group.expert = expert;
-    group.anchor = anchor;
-    group.token[0] = g.token[0];
-    group.slots[0] = g.slots[0];
-    return;
-  }
-  for (int i = count; i < MMVQ_MAX_BATCH_SIZE; ++i) {
-    g.token[i] = 0;
-    g.slots[i] = 0;
-  }
-  multi_groups[atomicAdd(storage, 1)] = g;
+  moe_batch_split_anchor(ids, storage, tokens, experts_used, anchor);
 }
 
 
@@ -1706,7 +1646,8 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
                            const block_q8_1* input, const int32_t* ids,
                            int32_t* groups, float* output, int k, int rows,
                            int tokens, int experts_used, int input_stride,
-                           hipStream_t stream, MoeDownQ8 down_q8) {
+                           hipStream_t stream, MoeDownQ8 down_q8,
+                           bool groups_ready) {
   GGML_ASSERT(down_q8.y == nullptr ||
               (tokens == 1 && rows % QK8_1 == 0 && down_q8.counters &&
                down_q8.sorted_ids && down_q8.slot_of_rank &&
@@ -1715,8 +1656,9 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
   if (tokens > MMVQ_MAX_BATCH_SIZE) {
     GGML_ASSERT((type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) && groups &&
                 experts_used <= 32);
-    group_moe_batch_split<<<(tokens * experts_used + 127) / 128, 128, 0,
-                            stream>>>(ids, groups, tokens, experts_used);
+    if (!groups_ready)
+      group_moe_batch_split<<<(tokens * experts_used + 127) / 128, 128, 0,
+                              stream>>>(ids, groups, tokens, experts_used);
     mul_mat_vec_moe_batch_wave32_split(gate, up, input, groups, output, k, rows,
                                        tokens, experts_used, input_stride,
                                        stream, type == GGML_TYPE_Q5_K);
