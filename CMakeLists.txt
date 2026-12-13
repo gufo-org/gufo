@@ -2493,6 +2493,15 @@ endfunction()
     set_tests_properties(hipblas_gemm_null_operand_test PROPERTIES
       LABELS "hip;gpu;hipblas;route" TIMEOUT 120)
 
+    add_executable(hipblas_gemm_tuned_route_test
+      tests/runtime/hip/hipblas_gemm_tuned_route_test.cpp)
+    target_link_libraries(hipblas_gemm_tuned_route_test PRIVATE
+      gufo_core ${GUFO_QWEN_FAMILY_LIBRARIES} gufo_qwen_kernels hip::host)
+    add_test(NAME hipblas_gemm_tuned_route_test
+      COMMAND hipblas_gemm_tuned_route_test)
+    set_tests_properties(hipblas_gemm_tuned_route_test PROPERTIES
+      LABELS "hip;gpu;hipblas;route" TIMEOUT 120)
+
     add_executable(hipblaslt_plan_cache_concurrency_test
       tests/runtime/hip/hipblaslt_plan_cache_concurrency_test.cpp)
     target_link_libraries(hipblaslt_plan_cache_concurrency_test PRIVATE

@@ -243,6 +243,20 @@ struct QwenGemmResolution {
                                       : QwenGemmRoute::kHipBf16Baseline256};
 }
 
+/// True when a BF16 GEMM of this shape may be handed to hipBLASLt for a
+/// cached Tensile plan. The boundary is the prefill arena's own
+/// (src/models/qwen/hip/prefill_chunk.cpp): it consults its hipBLASLt
+/// instance only inside the packed-batch regime (`batch_size > 1`, line 173)
+/// at `m >= 1024 && k >= 1024` (line 176), because below that gate plan
+/// selection costs more than the tuned kernel saves and the hipBLAS default
+/// already wins. A caller opting into a tuned plan (LaunchHipblasGEMMBF16's
+/// prefer_tuned argument) is served under this same regime, so one shape has
+/// one library decision with one home.
+[[nodiscard]] constexpr bool ShouldUseHipblasLtBf16Gemm(
+    std::size_t m, std::size_t k, std::size_t batch_size) noexcept {
+  return batch_size > 1 && m >= 1024 && k >= 1024;
+}
+
 }  // namespace gufo::models::qwen
 
 #endif  // GUFO_MODELS_QWEN_GEMM_ROUTE_HPP_

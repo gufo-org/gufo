@@ -8,7 +8,8 @@
 //
 //  1. Route: a valid dispatch runs on hipBLAS alone (no hipBLASLt plan is
 //     resolved or read, so callers keep the output they had) and produces the
-//     correct product.
+//     correct product. The hipBLASLt route is opt-in and pinned separately,
+//     in hipblas_gemm_tuned_route_test.cpp.
 //  2. Loud refusal: a null pointer is terminal. It throws instead of returning
 //     with Y unwritten, so a caller can never read a stale buffer as a result.
 #include <hip/hip_runtime.h>

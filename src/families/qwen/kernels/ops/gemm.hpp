@@ -353,11 +353,17 @@ void LaunchHipblasGEMM(hipblasHandle_t handle, const void* A, bool is_bf16,
                        hipStream_t stream = nullptr);
 
 /// Direct BF16 GEMM without input conversion: Y[B, M] = X_bf16[B, K] *
-/// A_bf16[M, K]^T
+/// A_bf16[M, K]^T. `prefer_tuned` opts into hipBLASLt's cached Tensile plan,
+/// which beats the hipBLAS default by several times at projection shapes but
+/// changes the accumulation order; the route is additionally bounded by the
+/// arena's shape policy (models::qwen::ShouldUseHipblasLtBf16Gemm), and a
+/// shape it declines or hipBLASLt cannot serve runs on hipBLAS. Callers that
+/// leave the flag at its default keep the hipBLAS route and its numerics.
 void LaunchHipblasGEMMBF16(hipblasHandle_t handle, const void* A_bf16,
                            const void* d_x_bf16, float* Y,
                            std::size_t batch_size, std::size_t M, std::size_t K,
-                           hipStream_t stream = nullptr);
+                           hipStream_t stream = nullptr,
+                           bool prefer_tuned = false);
 
 }  // namespace gufo::hip
 
