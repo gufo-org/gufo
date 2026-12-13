@@ -49,15 +49,21 @@ struct PortInfo {
 struct DeviceInfo {
   std::string name;
   std::vector<PortInfo> ports;
+  /// Why the device could not be opened or queried (for example
+  /// /dev/infiniband permissions); empty when its ports are listed.
+  std::string error;
 };
 
 /// Every verbs device of the host with its ports. A host without RDMA
-/// hardware or kernel support has none; false with `error` only when
-/// libibverbs cannot load or a listed device cannot be queried.
+/// hardware or kernel support has none. A device that cannot be opened or
+/// queried is listed with its `error` and does not hide the others; false
+/// with `error` only when libibverbs cannot load or the device list cannot
+/// be read.
 [[nodiscard]] bool ListDevices(std::vector<DeviceInfo>* devices,
                                std::string* error);
 
-/// An open verbs device port and its protection domain.
+/// An open verbs device port and its protection domain. It must outlive its
+/// regions, completion queues and queue pairs.
 class Device {
 public:
   /// Opens `name` (for example usb4_rdma0) at `port`, using GID table entry
@@ -172,8 +178,10 @@ struct Completion {
 enum class Wait { kCompletion, kTimeout, kInterrupted, kPeerClosed, kError };
 
 /// A completion queue with its completion channel. Several queue pairs of
-/// one device may share it; each completion names its queue pair. Polling
-/// and waiting are for one thread at a time; Interrupt from any thread.
+/// one device may share it; each completion names its queue pair, and
+/// `depth` must cover the work requests of all of them (an overrun fails the
+/// queue). Polling and waiting are for one thread at a time; Interrupt from
+/// any thread.
 class CompletionQueue {
 public:
   [[nodiscard]] static std::unique_ptr<CompletionQueue> Create(
@@ -182,17 +190,22 @@ public:
   CompletionQueue(const CompletionQueue&) = delete;
   CompletionQueue& operator=(const CompletionQueue&) = delete;
 
-  /// Completed work requests, at most `max`; -1 with `error` when one failed
-  /// (its queue pair is then in error and the link is lost).
+  /// Completed work requests, at most `max` (and at most 16); -1 with
+  /// `error` when one failed (its queue pair is then in error and the link is
+  /// lost). Completions polled before a failed one are returned first; the
+  /// failure follows on the next call and on every later one, for every
+  /// queue pair on this queue, and completions polled after it are lost.
   [[nodiscard]] int Poll(Completion* out, int max, std::string* error);
   /// Waits up to `timeout_ms` (negative: no limit) for a completion, an
   /// Interrupt, the peer closing `watch` (unless kInvalidSocket), or a device
-  /// event; kError when the event reports the port down or the device lost.
+  /// event; kError when the events report the port down, the device lost,
+  /// this queue overrun or a queue pair posting to it failed.
   /// A completion may already be queued when it returns kCompletion; poll
   /// before waiting again.
   [[nodiscard]] Wait Await(int timeout_ms, net::Socket watch,
                            std::string* error);
-  /// Wakes Await, now and on every later call.
+  /// Wakes Await, now and on every later call, for every queue pair on this
+  /// queue.
   void Interrupt() noexcept;
 
   struct Impl;
@@ -204,8 +217,9 @@ private:
 };
 
 /// A reliable-connected queue pair. Posting and polling one direction is for
-/// one thread at a time; the two directions may run concurrently, and
-/// Interrupt from any thread.
+/// one thread at a time, and Interrupt from any thread. The two directions
+/// may run concurrently only on separate completion queues: polling and
+/// waiting follow the completion queue, so queue pairs sharing one take turns.
 class QueuePair {
 public:
   /// A queue pair with completion queues of its own: sends and writes
@@ -263,7 +277,7 @@ public:
   /// Await on the receive completion queue.
   [[nodiscard]] Wait WaitReceive(int timeout_ms, net::Socket watch,
                                  std::string* error);
-  /// Interrupts the receive completion queue.
+  /// Interrupts the receive completion queue, for every queue pair on it.
   void Interrupt() noexcept;
 
   /// Reads pending device events; false with `error` once the device

@@ -59,6 +59,12 @@ int main() {
         "opening an unknown device should say it was not found: " + open_error);
     for (const auto& device : devices) {
       Require(!device.name.empty(), "a listed device has no name");
+      if (!device.error.empty()) {
+        // One device the user may not open does not hide the others.
+        Require(device.ports.empty(), "a device that failed lists ports");
+        std::cout << device.name << ": " << device.error << '\n';
+        continue;
+      }
       for (const auto& port : device.ports) {
         Require(port.number != 0, "a listed port has number 0");
         for (const auto& gid : port.gids) {

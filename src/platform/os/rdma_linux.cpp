@@ -13,6 +13,7 @@
 #include <mutex>
 #include <type_traits>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "src/platform/os/library.hpp"
 #include "src/platform/os/os_info.hpp"
@@ -66,6 +67,9 @@ struct Verbs {
   std::add_pointer_t<int(ibv_context*, std::uint32_t, std::uint32_t,
                          ibv_gid_entry*, std::uint32_t, std::size_t)>
       query_gid_ex = Optional<decltype(query_gid_ex)>("_ibv_query_gid_ex");
+  // Only names failed work requests in messages.
+  std::add_pointer_t<const char*(int)> wc_status_str =
+      Optional<decltype(wc_status_str)>("ibv_wc_status_str");
 
   template<typename Pointer>
   Pointer Optional(const char* name) const {
@@ -204,29 +208,30 @@ bool ListDevices(std::vector<DeviceInfo>* devices, std::string* error) {
     SetError(error, Errno("RDMA device list", errno));
     return false;
   }
-  bool ok = true;
-  for (int at = 0; ok && at < count; ++at) {
+  // A device that cannot be opened or queried keeps its reason and does not
+  // hide the others.
+  for (int at = 0; at < count; ++at) {
     const char* name = verbs->get_device_name(list[at]);
     DeviceInfo info;
     info.name = name != nullptr ? name : "?";
     ibv_context* context = verbs->open_device(list[at]);
     if (context == nullptr) {
-      SetError(error, Errno(("RDMA device " + info.name).c_str(), errno));
-      ok = false;
-      break;
+      info.error = Errno(("RDMA device " + info.name).c_str(), errno);
+      devices->push_back(std::move(info));
+      continue;
     }
     Filled<ibv_device_attr> attributes;
     if (const int result = verbs->query_device(context, &attributes.value);
         result != 0) {
-      SetError(error,
-               Errno(("RDMA device " + info.name + " query").c_str(), result));
-      ok = false;
+      info.error =
+          Errno(("RDMA device " + info.name + " query").c_str(), result);
     }
     for (std::uint8_t port = 1;
-         ok && port <= attributes.value.phys_port_cnt && port != 0; ++port) {
+         info.error.empty() && port <= attributes.value.phys_port_cnt &&
+         port != 0;
+         ++port) {
       PortInfo port_info;
-      ok = QueryPort(*verbs, context, port, true, &port_info, error);
-      if (ok) {
+      if (QueryPort(*verbs, context, port, true, &port_info, &info.error)) {
         info.ports.push_back(std::move(port_info));
       }
     }
@@ -234,7 +239,7 @@ bool ListDevices(std::vector<DeviceInfo>* devices, std::string* error) {
     devices->push_back(std::move(info));
   }
   verbs->free_device_list(list);
-  return ok;
+  return true;
 }
 
 struct Device::Impl {
@@ -252,7 +257,10 @@ struct Device::Impl {
   std::mutex events_mutex;
   bool port_down{false};
   bool device_lost{false};
+  // Entries leave with their queue pair, whose number the device may reuse.
   std::unordered_map<std::uint32_t, const char*> failed_queue_pairs;
+  // Completion queues that overran; they deliver nothing more.
+  std::unordered_set<const ibv_cq*> failed_cqs;
 
   ~Impl() {
     if (pd != nullptr) {
@@ -283,6 +291,9 @@ struct Device::Impl {
           break;
         case kEventDeviceFatal:
           device_lost = true;
+          break;
+        case kEventCqError:
+          failed_cqs.insert(event.element.cq);
           break;
         case kEventQpFatal:
         case kEventQpRequestError:
@@ -327,9 +338,25 @@ struct Device::Impl {
     return HealthyLocked(queue_pair, error);
   }
 
-  bool Healthy(std::string* error) {
-    std::lock_guard lock(events_mutex);
-    return HealthyLocked(std::nullopt, error);
+  /// Whether completion queue `cq` and every queue pair attached to it are
+  /// healthy, under `events_mutex`.
+  bool HealthyForLocked(const ibv_cq* cq,
+                        const std::vector<std::uint32_t>& queue_pairs,
+                        std::string* error) const {
+    if (!HealthyLocked(std::nullopt, error)) {
+      return false;
+    }
+    if (failed_cqs.contains(cq)) {
+      SetError(error, "RDMA completion queue on " + name +
+                          " overran: completions were lost");
+      return false;
+    }
+    for (const std::uint32_t queue_pair : queue_pairs) {
+      if (!HealthyLocked(queue_pair, error)) {
+        return false;
+      }
+    }
+    return true;
   }
 };
 
@@ -368,6 +395,11 @@ std::unique_ptr<Device> Device::Open(const std::string& name, std::uint8_t port,
                                      int gid_index, std::string* error) {
   const Verbs* verbs = LoadVerbs(error);
   if (verbs == nullptr) {
+    return nullptr;
+  }
+  if (gid_index < 0 || gid_index > 255) {
+    SetError(error, "RDMA GID index " + std::to_string(gid_index) +
+                        " is out of range (0-255)");
     return nullptr;
   }
   auto impl = std::make_unique<Impl>();
@@ -551,6 +583,19 @@ struct CompletionQueue::Impl {
   std::uint32_t unacknowledged_events{0};
   bool armed{false};
   std::atomic<bool> interrupted{false};
+  // The queue pairs posting to this queue, under the device's events_mutex.
+  std::vector<std::uint32_t> queue_pairs;
+  // A failed completion found behind good ones in one poll, reported by the
+  // next poll so the good ones are not lost.
+  std::optional<std::string> deferred_failure;
+
+  /// Reads the device's pending events; false with `error` when the device,
+  /// this queue or one of its queue pairs failed.
+  bool Check(std::string* error) {
+    std::lock_guard lock(device->events_mutex);
+    device->DrainLocked();
+    return device->HealthyForLocked(cq, queue_pairs, error);
+  }
 
   ~Impl() {
     if (cq != nullptr) {
@@ -558,6 +603,9 @@ struct CompletionQueue::Impl {
         verbs->ack_cq_events(cq, unacknowledged_events);
       }
       verbs->destroy_cq(cq);
+      // A later queue may reuse the address.
+      std::lock_guard lock(device->events_mutex);
+      device->failed_cqs.erase(cq);
     }
     if (channel != nullptr) {
       verbs->destroy_comp_channel(channel);
@@ -568,9 +616,14 @@ struct CompletionQueue::Impl {
   }
 
   int Poll(Completion* out, int max, std::string* error) {
+    if (deferred_failure.has_value()) {
+      SetError(error, *deferred_failure);
+      return -1;
+    }
     ibv_wc completions[16];
-    max = std::min(max, 16);
-    const int found = cq->context->ops.poll_cq(cq, max, completions);
+    max = std::clamp(max, 0, 16);
+    const int found =
+        max == 0 ? 0 : cq->context->ops.poll_cq(cq, max, completions);
     if (found < 0) {
       SetError(error, "RDMA completion queue poll failed");
       return -1;
@@ -578,15 +631,24 @@ struct CompletionQueue::Impl {
     for (int at = 0; at < found; ++at) {
       const auto& completion = completions[at];
       if (completion.status != 0) {
-        std::string message = "RDMA work request failed with status " +
-                              std::to_string(completion.status) +
-                              " (vendor error " +
-                              std::to_string(completion.vendor_err) + ")";
+        const char* status = verbs->wc_status_str != nullptr
+                                 ? verbs->wc_status_str(completion.status)
+                                 : nullptr;
+        std::string message =
+            "RDMA work request " + std::to_string(completion.wr_id) +
+            " on queue pair " + std::to_string(completion.qp_num) +
+            " failed: " + (status != nullptr ? status : "error") + " (status " +
+            std::to_string(completion.status) + ", vendor error " +
+            std::to_string(completion.vendor_err) + ")";
         std::string reason;
-        message += device->Check(completion.qp_num, &reason)
-                       ? ": the link or the peer is gone"
-                       : ": " + reason;
-        SetError(error, std::move(message));
+        if (!device->Check(completion.qp_num, &reason)) {
+          message += ": " + reason;
+        }
+        deferred_failure = std::move(message);
+        if (at != 0) {
+          return at;  // the failure follows on the next poll
+        }
+        SetError(error, *deferred_failure);
         return -1;
       }
       Completion& result = out[at];
@@ -625,7 +687,7 @@ struct CompletionQueue::Impl {
     }
     // An event another waiter read before this wait leaves no readable
     // descriptor behind.
-    if (!device->Healthy(error)) {
+    if (!Check(error)) {
       return Wait::kError;
     }
     // Arm first, then the caller's next poll sees anything that completed
@@ -658,7 +720,7 @@ struct CompletionQueue::Impl {
         descriptors[1].revents != 0) {
       return Wait::kInterrupted;
     }
-    if (descriptors[2].revents != 0 && !device->Check(std::nullopt, error)) {
+    if (descriptors[2].revents != 0 && !Check(error)) {
       return Wait::kError;
     }
     if (descriptors[0].revents != 0) {
@@ -746,8 +808,15 @@ struct QueuePair::Impl {
   std::uint32_t sequence{0};
 
   ~Impl() {
-    if (qp != nullptr) {
-      verbs->destroy_qp(qp);
+    if (qp == nullptr) {
+      return;
+    }
+    const std::uint32_t number = qp->qp_num;
+    verbs->destroy_qp(qp);
+    std::lock_guard lock(device->events_mutex);
+    device->failed_queue_pairs.erase(number);
+    for (CompletionQueue::Impl* queue : {send, receive}) {
+      std::erase(queue->queue_pairs, number);
     }
   }
 };
@@ -774,6 +843,15 @@ bool CreateQueuePair(QueuePair::Impl& impl, std::uint32_t send_depth,
   if (impl.qp == nullptr) {
     SetError(error, Errno("RDMA queue pair", errno));
     return false;
+  }
+  {
+    std::lock_guard lock(impl.device->events_mutex);
+    // A new queue pair with a reused number starts healthy.
+    impl.device->failed_queue_pairs.erase(impl.qp->qp_num);
+    impl.send->queue_pairs.push_back(impl.qp->qp_num);
+    if (impl.receive != impl.send) {
+      impl.receive->queue_pairs.push_back(impl.qp->qp_num);
+    }
   }
   ibv_qp_attr init{};
   init.qp_state = kStateInit;
