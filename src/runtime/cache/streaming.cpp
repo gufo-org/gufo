@@ -1483,13 +1483,20 @@ bool PersistenceQueue::TrySubmit(PersistenceJob job) {
     }
     // Keep the first pending boundary until its write starts. A busy
     // writer may belong to another conversation; replacing this anchor
-    // would leave only a deep checkpoint after graceful shutdown.
-    return (impl_->active &&
-            Extends(other->manifest_, impl_->active->manifest_)) ||
+    // would leave only a deep checkpoint after graceful shutdown. A prompt
+    // checkpoint is the disk spacing prior: the checkpoints within one
+    // step above it were refused for it. Only an earlier prompt checkpoint
+    // anchors it; a learned, grid or generated one spaces nothing (#2015).
+    const auto anchors = [&](const PersistenceJob& earlier) {
+      return (other->manifest_.purpose != CheckpointPurpose::kPrompt ||
+              earlier.manifest_.purpose == CheckpointPurpose::kPrompt) &&
+             Extends(other->manifest_, earlier.manifest_);
+    };
+    return (impl_->active && anchors(*impl_->active)) ||
            std::any_of(impl_->pending.begin(), impl_->pending.end(),
                        [&](const auto& earlier) {
                          return present(earlier) && &earlier != &other &&
-                                Extends(other->manifest_, earlier->manifest_);
+                                anchors(*earlier);
                        });
   };
   // A released job's shared sources that a queued job, or this one, still
