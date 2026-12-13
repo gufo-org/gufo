@@ -7,6 +7,7 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -42,6 +43,17 @@ constexpr std::uint32_t kOutputPatch = 3 * 4 * 16 * 16;
 constexpr float kNormEpsilon = 1.0e-5F;
 constexpr rocblas_int kGfx1151RocblasF32CompactSolution = -386;
 constexpr rocblas_int kGfx1151RocblasF32WideSolution = -387;
+constexpr rocblas_int kGfx1151RocblasBf16Solution = -1162085109;
+
+std::uint16_t HostFloatToBf16(float value) noexcept {
+  std::uint32_t bits = 0;
+  std::memcpy(&bits, &value, sizeof(bits));
+  if ((bits & 0x7fffffffU) > 0x7f800000U) {
+    return 0x7fc0U;
+  }
+  const std::uint32_t rounded = bits + 0x7fffU + ((bits >> 16U) & 1U);
+  return static_cast<std::uint16_t>(rounded >> 16U);
+}
 
 void SetError(std::string* error, std::string message) {
   if (error != nullptr) {
@@ -260,6 +272,152 @@ bool LoadTensor(const ModelInventory& inventory,
   return success;
 }
 
+bool LoadTensorBf16(const ModelInventory& inventory,
+                    const TensorDescriptor& descriptor, int device,
+                    hipStream_t stream, void* staging,
+                    std::size_t staging_bytes,
+                    const CancellationToken* cancellation, DeviceBuffer* output,
+                    std::string* error) {
+  if (descriptor.payload_bytes % sizeof(float) != 0U) {
+    SetError(error, "MiniMax H3 VisualVAE tensor size is not F32-aligned: " +
+                        descriptor.name);
+    return false;
+  }
+  const std::size_t bf16_bytes = descriptor.payload_bytes / 2U;
+  if (!output->Allocate(bf16_bytes, error)) {
+    return false;
+  }
+  const std::filesystem::path path = inventory.model_root() / descriptor.shard;
+  std::string open_error;
+  const platform::PlatformFile file = platform::OpenReadFile(path, &open_error);
+  if (!platform::FileValid(file)) {
+    SetError(error, "cannot open MiniMax H3 VisualVAE shard " + path.string() +
+                        ": " + open_error);
+    output->Reset();
+    return false;
+  }
+  const std::size_t aligned_staging = staging_bytes & ~std::size_t{3};
+  std::size_t copied_f32 = 0;
+  bool success = true;
+  while (copied_f32 < descriptor.payload_bytes) {
+    if (IsCancelled(cancellation)) {
+      SetError(error, "MiniMax H3 VisualVAE weight load cancelled");
+      success = false;
+      break;
+    }
+    const std::size_t chunk =
+        std::min(aligned_staging, descriptor.payload_bytes - copied_f32);
+    std::size_t read_bytes = 0;
+    while (read_bytes < chunk) {
+      const std::size_t result = platform::ReadFileAt(
+          file, static_cast<std::byte*>(staging) + read_bytes,
+          chunk - read_bytes,
+          descriptor.file_offset + copied_f32 + read_bytes);
+      if (result == 0) {
+        SetError(error, "short read loading MiniMax H3 VisualVAE tensor " +
+                            descriptor.name);
+        success = false;
+        break;
+      }
+      read_bytes += static_cast<std::size_t>(result);
+    }
+    if (!success) {
+      break;
+    }
+    const std::size_t elements = chunk / sizeof(float);
+    const auto* src = static_cast<const float*>(staging);
+    auto* dst = static_cast<std::uint16_t*>(staging);
+    for (std::size_t i = 0; i < elements; ++i) {
+      dst[i] = HostFloatToBf16(src[i]);
+    }
+    const std::size_t bf16_chunk = elements * sizeof(std::uint16_t);
+    hipError_t status = hipSetDevice(device);
+    if (status == hipSuccess) {
+      status = hipMemcpyAsync(
+          static_cast<std::byte*>(output->data()) + (copied_f32 / 2U), staging,
+          bf16_chunk, hipMemcpyHostToDevice, stream);
+    }
+    if (status == hipSuccess) {
+      status = hipStreamSynchronize(stream);
+    }
+    if (status != hipSuccess) {
+      SetError(error, HipError("copy MiniMax H3 VisualVAE BF16 tensor", status));
+      success = false;
+      break;
+    }
+    copied_f32 += chunk;
+  }
+  platform::CloseFile(file);
+  if (!success) {
+    output->Reset();
+  }
+  return success;
+}
+
+class Bf16Gemm {
+public:
+  Bf16Gemm() {
+    if (rocblas_create_handle(&handle_) != rocblas_status_success) {
+      handle_ = nullptr;
+      return;
+    }
+    (void)rocblas_set_atomics_mode(handle_, rocblas_atomics_not_allowed);
+  }
+  ~Bf16Gemm() {
+    if (handle_ != nullptr) {
+      (void)rocblas_destroy_handle(handle_);
+    }
+  }
+  Bf16Gemm(const Bf16Gemm&) = delete;
+  Bf16Gemm& operator=(const Bf16Gemm&) = delete;
+
+  bool Run(const std::uint16_t* weight, const std::uint16_t* input,
+           std::uint16_t* output, std::size_t batch, std::size_t rows,
+           std::size_t columns, hipStream_t stream, std::string* error) {
+    if (handle_ == nullptr || batch == 0 || rows == 0 || columns == 0 ||
+        batch >
+            static_cast<std::size_t>(std::numeric_limits<rocblas_int>::max()) ||
+        rows >
+            static_cast<std::size_t>(std::numeric_limits<rocblas_int>::max()) ||
+        columns >
+            static_cast<std::size_t>(std::numeric_limits<rocblas_int>::max()) ||
+        rocblas_set_stream(handle_, stream) != rocblas_status_success) {
+      SetError(error, "invalid MiniMax H3 VisualVAE BF16 GEMM");
+      return false;
+    }
+    constexpr float alpha = 1.0F;
+    constexpr float beta = 0.0F;
+    const auto gemm = [&](rocblas_int solution) {
+      return rocblas_gemm_ex(
+          handle_, rocblas_operation_transpose, rocblas_operation_none,
+          static_cast<rocblas_int>(rows), static_cast<rocblas_int>(batch),
+          static_cast<rocblas_int>(columns), &alpha, weight,
+          rocblas_datatype_bf16_r, static_cast<rocblas_int>(columns), input,
+          rocblas_datatype_bf16_r, static_cast<rocblas_int>(columns), &beta,
+          output, rocblas_datatype_bf16_r, static_cast<rocblas_int>(rows),
+          output, rocblas_datatype_bf16_r, static_cast<rocblas_int>(rows),
+          rocblas_datatype_f32_r, rocblas_gemm_algo_solution_index, solution,
+          0);
+    };
+    rocblas_status status =
+        gemm(pinned_unavailable_ ? 0 : kGfx1151RocblasBf16Solution);
+    if (status != rocblas_status_success && !pinned_unavailable_) {
+      pinned_unavailable_ = true;
+      status = gemm(0);
+    }
+    if (status != rocblas_status_success) {
+      SetError(error, "MiniMax H3 VisualVAE BF16 GEMM failed: " +
+                          std::to_string(static_cast<int>(status)));
+      return false;
+    }
+    return true;
+  }
+
+private:
+  rocblas_handle handle_{nullptr};
+  bool pinned_unavailable_{false};
+};
+
 class F32Gemm {
 public:
   F32Gemm() {
@@ -394,6 +552,55 @@ public:
         "value", error);
   }
 
+  bool ScoresBf16(const std::uint16_t* query, const std::uint16_t* key,
+                  std::uint16_t* scores, std::size_t sequence, float scale,
+                  hipStream_t stream, std::string* error) {
+    if (!SetStream(sequence, stream, error)) {
+      return false;
+    }
+    constexpr float beta = 0.0F;
+    const auto rows = static_cast<rocblas_int>(sequence);
+    const auto token_stride = static_cast<rocblas_int>(kHeads * kHeadDimension);
+    const auto head_stride = static_cast<rocblas_stride>(kHeadDimension);
+    const auto score_stride = static_cast<rocblas_stride>(sequence * sequence);
+    return Check(
+        rocblas_gemm_strided_batched_ex(
+            handle_, rocblas_operation_transpose, rocblas_operation_none, rows,
+            rows, kHeadDimension, &scale, key, rocblas_datatype_bf16_r,
+            token_stride, head_stride, query, rocblas_datatype_bf16_r,
+            token_stride, head_stride, &beta, scores, rocblas_datatype_bf16_r,
+            rows, score_stride, scores, rocblas_datatype_bf16_r, rows,
+            score_stride, kHeads, rocblas_datatype_f32_r,
+            rocblas_gemm_algo_standard, 0, 0),
+        "score_bf16", error);
+  }
+
+  bool ValuesBf16(const std::uint16_t* value,
+                  const std::uint16_t* probabilities, std::uint16_t* output,
+                  std::size_t sequence, hipStream_t stream,
+                  std::string* error) {
+    if (!SetStream(sequence, stream, error)) {
+      return false;
+    }
+    constexpr float alpha = 1.0F;
+    constexpr float beta = 0.0F;
+    const auto rows = static_cast<rocblas_int>(sequence);
+    const auto token_stride = static_cast<rocblas_int>(kHeads * kHeadDimension);
+    const auto head_stride = static_cast<rocblas_stride>(kHeadDimension);
+    const auto probability_stride =
+        static_cast<rocblas_stride>(sequence * sequence);
+    return Check(
+        rocblas_gemm_strided_batched_ex(
+            handle_, rocblas_operation_none, rocblas_operation_none,
+            kHeadDimension, rows, rows, &alpha, value, rocblas_datatype_bf16_r,
+            token_stride, head_stride, probabilities, rocblas_datatype_bf16_r,
+            rows, probability_stride, &beta, output, rocblas_datatype_bf16_r,
+            token_stride, head_stride, output, rocblas_datatype_bf16_r,
+            token_stride, head_stride, kHeads, rocblas_datatype_f32_r,
+            rocblas_gemm_algo_standard, 0, 0),
+        "value_bf16", error);
+  }
+
 private:
   bool SetStream(std::size_t sequence, hipStream_t stream, std::string* error) {
     if (handle_ == nullptr || sequence == 0 ||
@@ -497,11 +704,14 @@ struct VideoVaeDecoder::Impl {
   std::uint32_t tile_latent_width{0};
   std::uint32_t patches{0};
   std::uint32_t sequence{0};
+  std::uint32_t padded_sequence{0};
+  bool use_bf16{true};
 
   int device{0};
   hipStream_t stream{nullptr};
   void* staging{nullptr};
   F32Gemm gemm;
+  Bf16Gemm bf16_gemm;
   AttentionGemm attention_gemm;
 
   DeviceBuffer latent_mean;
@@ -537,6 +747,13 @@ struct VideoVaeDecoder::Impl {
   DeviceBuffer projected;
   DeviceBuffer local_frames_device;
   DeviceBuffer tile_rgb;
+  DeviceBuffer bf16_in;
+  DeviceBuffer bf16_out;
+  DeviceBuffer bf16_query;
+  DeviceBuffer bf16_key;
+  DeviceBuffer bf16_value;
+  DeviceBuffer bf16_attention_scores;
+  DeviceBuffer bf16_attention_heads;
 
   std::vector<float> tile_rgb_host;
   VideoVaeTelemetry base_telemetry;
@@ -583,6 +800,28 @@ struct VideoVaeDecoder::Impl {
            Load(*descriptor, output, cancellation, error);
   }
 
+  bool LoadBlockLinear(std::string_view name,
+                       std::initializer_list<std::uint64_t> shape,
+                       DeviceBuffer* output,
+                       const CancellationToken* cancellation,
+                       std::string* error) {
+    if (!use_bf16) {
+      return LoadNamed(name, shape, output, cancellation, error);
+    }
+    const TensorDescriptor* descriptor =
+        RequireTensor(*inventory, name, shape, error);
+    if (descriptor == nullptr) {
+      return false;
+    }
+    if (!LoadTensorBf16(*inventory, *descriptor, device, stream, staging,
+                        kWeightStagingBytes, cancellation, output, error)) {
+      return false;
+    }
+    base_telemetry.weight_bytes += output->bytes();
+    base_telemetry.cumulative_allocation_bytes += output->bytes();
+    return true;
+  }
+
   bool LoadWeights(const CancellationToken* cancellation, std::string* error) {
     const auto begin = Clock::now();
     if (!LoadNamed(
@@ -611,25 +850,26 @@ struct VideoVaeDecoder::Impl {
       BlockWeights& weight = blocks[block];
       if (!LoadNamed(prefix + "norm1.weight", {kHidden}, &weight.norm1,
                      cancellation, error) ||
-          !LoadNamed(prefix + "attn.to_qkv.weight",
-                     {kAttentionWidth * 3U, kHidden}, &weight.qkv_weight,
-                     cancellation, error) ||
+          !LoadBlockLinear(prefix + "attn.to_qkv.weight",
+                           {kAttentionWidth * 3U, kHidden}, &weight.qkv_weight,
+                           cancellation, error) ||
           !LoadNamed(prefix + "attn.to_qkv.bias", {kAttentionWidth * 3U},
                      &weight.qkv_bias, cancellation, error) ||
-          !LoadNamed(prefix + "attn.to_out.weight", {kHidden, kAttentionWidth},
-                     &weight.output_weight, cancellation, error) ||
+          !LoadBlockLinear(prefix + "attn.to_out.weight",
+                           {kHidden, kAttentionWidth}, &weight.output_weight,
+                           cancellation, error) ||
           !LoadNamed(prefix + "attn.to_out.bias", {kHidden},
                      &weight.output_bias, cancellation, error) ||
           !LoadNamed(prefix + "scale1", {kHidden}, &weight.scale1, cancellation,
                      error) ||
           !LoadNamed(prefix + "norm2.weight", {kHidden}, &weight.norm2,
                      cancellation, error) ||
-          !LoadNamed(prefix + "ff.w1.weight", {kFeedForward * 2U, kHidden},
-                     &weight.fc1_weight, cancellation, error) ||
+          !LoadBlockLinear(prefix + "ff.w1.weight", {kFeedForward * 2U, kHidden},
+                           &weight.fc1_weight, cancellation, error) ||
           !LoadNamed(prefix + "ff.w1.bias", {kFeedForward * 2U},
                      &weight.fc1_bias, cancellation, error) ||
-          !LoadNamed(prefix + "ff.w2.weight", {kHidden, kFeedForward},
-                     &weight.fc2_weight, cancellation, error) ||
+          !LoadBlockLinear(prefix + "ff.w2.weight", {kHidden, kFeedForward},
+                           &weight.fc2_weight, cancellation, error) ||
           !LoadNamed(prefix + "ff.w2.bias", {kHidden}, &weight.fc2_bias,
                      cancellation, error) ||
           !LoadNamed(prefix + "scale2", {kHidden}, &weight.scale2, cancellation,
@@ -682,9 +922,11 @@ struct VideoVaeDecoder::Impl {
         !key.Allocate(query.bytes(), error) ||
         !value.Allocate(query.bytes(), error) ||
         !attention_scores.Allocate(
-            f32(static_cast<std::size_t>(kHeads) * sequence * sequence),
+            use_bf16 ? 0U
+                     : f32(static_cast<std::size_t>(kHeads) * sequence *
+                           sequence),
             error) ||
-        !attention_heads.Allocate(query.bytes(), error) ||
+        !attention_heads.Allocate(use_bf16 ? 0U : query.bytes(), error) ||
         !branch.Allocate(hidden.bytes(), error) ||
         !fc1.Allocate(
             f32(static_cast<std::size_t>(sequence) * kFeedForward * 2U),
@@ -709,6 +951,38 @@ struct VideoVaeDecoder::Impl {
                    hipMemcpyHostToDevice, "copy H3 VisualVAE latent deviation",
                    error)) {
       return false;
+    }
+    if (use_bf16) {
+      const auto bf16 = [](std::size_t elements) {
+        return elements * sizeof(std::uint16_t);
+      };
+      if (!bf16_in.Allocate(
+              bf16(static_cast<std::size_t>(padded_sequence) * kFeedForward),
+              error) ||
+          !bf16_out.Allocate(
+              bf16(static_cast<std::size_t>(padded_sequence) * kFeedForward *
+                   2U),
+              error) ||
+          !bf16_query.Allocate(
+              bf16(static_cast<std::size_t>(sequence) * kAttentionWidth),
+              error) ||
+          !bf16_key.Allocate(bf16_query.bytes(), error) ||
+          !bf16_value.Allocate(bf16_query.bytes(), error) ||
+          !bf16_attention_scores.Allocate(
+              bf16(static_cast<std::size_t>(kHeads) * sequence * sequence),
+              error) ||
+          !bf16_attention_heads.Allocate(
+              bf16(static_cast<std::size_t>(padded_sequence) * kAttentionWidth),
+              error)) {
+        return false;
+      }
+      const hipError_t zero_status = hipMemsetAsync(
+          bf16_attention_heads.data(), 0, bf16_attention_heads.bytes(), stream);
+      if (zero_status != hipSuccess) {
+        SetError(error,
+                 HipError("zero H3 VisualVAE BF16 attention heads", zero_status));
+        return false;
+      }
     }
     video_vae_ops::LaunchRope(rope_cos.As<float>(), rope_sin.As<float>(),
                               patches, sequence, kH3VideoVaeChunkLatents,
@@ -748,7 +1022,11 @@ struct VideoVaeDecoder::Impl {
     for (const DeviceBuffer* buffer : runtime) {
       runtime_bytes += buffer->bytes();
     }
-    runtime_bytes += local_frames_device.bytes() + tile_rgb.bytes();
+    runtime_bytes += local_frames_device.bytes() + tile_rgb.bytes() +
+                     bf16_in.bytes() + bf16_out.bytes() + bf16_query.bytes() +
+                     bf16_key.bytes() + bf16_value.bytes() +
+                     bf16_attention_scores.bytes() +
+                     bf16_attention_heads.bytes();
     base_telemetry.persistent_bytes = base_telemetry.weight_bytes +
                                       latent_mean.bytes() + latent_std.bytes() +
                                       normalized_latent.bytes();
@@ -782,6 +1060,30 @@ struct VideoVaeDecoder::Impl {
               std::size_t output_width, std::string* error) {
     return gemm.Run(weight.As<float>(), input.As<float>(), output->As<float>(),
                     rows, output_width, input_width, stream, error);
+  }
+
+  bool BlockMatmul(const DeviceBuffer& input, const DeviceBuffer& weight,
+                   DeviceBuffer* output, std::size_t rows,
+                   std::size_t input_width, std::size_t output_width,
+                   std::string* error) {
+    if (!use_bf16) {
+      return Matmul(input, weight, output, rows, input_width, output_width,
+                    error);
+    }
+    video_vae_ops::LaunchF32ToBf16Padded(
+        input.As<float>(), bf16_in.As<std::uint16_t>(),
+        static_cast<std::uint32_t>(rows), padded_sequence,
+        static_cast<std::uint32_t>(input_width), stream);
+    if (!CheckLaunch("H3 VisualVAE F32->BF16 input cast", error) ||
+        !bf16_gemm.Run(weight.As<std::uint16_t>(), bf16_in.As<std::uint16_t>(),
+                       bf16_out.As<std::uint16_t>(), padded_sequence,
+                       output_width, input_width, stream, error)) {
+      return false;
+    }
+    video_vae_ops::LaunchBf16ToF32(bf16_out.As<std::uint16_t>(),
+                                   output->As<float>(), rows * output_width,
+                                   stream);
+    return CheckLaunch("H3 VisualVAE BF16->F32 output cast", error);
   }
 
   bool RunTile(int chunk, int tile_y, int tile_x,
@@ -836,8 +1138,8 @@ struct VideoVaeDecoder::Impl {
       video_vae_ops::LaunchRmsNorm(hidden.As<float>(), weight.norm1.As<float>(),
                                    norm.As<float>(), sequence, kHidden,
                                    kNormEpsilon, stream);
-      if (!Matmul(norm, weight.qkv_weight, &qkv, sequence, kHidden,
-                  kAttentionWidth * 3U, error)) {
+      if (!BlockMatmul(norm, weight.qkv_weight, &qkv, sequence, kHidden,
+                       kAttentionWidth * 3U, error)) {
         return false;
       }
       video_vae_ops::LaunchVideoQkvRope(
@@ -845,21 +1147,64 @@ struct VideoVaeDecoder::Impl {
           rope_sin.As<float>(), query.As<float>(), key.As<float>(),
           value.As<float>(), sequence, kHeads, kHeadDimension, kRopeHalf,
           kNormEpsilon, stream);
-      if (!attention_gemm.Scores(
-              query.As<float>(), key.As<float>(), attention_scores.As<float>(),
-              sequence, 1.0F / std::sqrt(static_cast<float>(kHeadDimension)),
-              stream, error)) {
-        return false;
-      }
-      video_vae_ops::LaunchSoftmaxScoresInPlace(attention_scores.As<float>(),
-                                                sequence, kHeads, stream);
-      if (!CheckLaunch("H3 VisualVAE attention softmax", error) ||
-          !attention_gemm.Values(
-              value.As<float>(), attention_scores.As<float>(),
-              attention_heads.As<float>(), sequence, stream, error) ||
-          !Matmul(attention_heads, weight.output_weight, &branch, sequence,
-                  kAttentionWidth, kHidden, error)) {
-        return false;
+      if (use_bf16) {
+        video_vae_ops::LaunchF32ToBf16Padded(
+            query.As<float>(), bf16_query.As<std::uint16_t>(), sequence,
+            sequence, kAttentionWidth, stream);
+        video_vae_ops::LaunchF32ToBf16Padded(
+            key.As<float>(), bf16_key.As<std::uint16_t>(), sequence, sequence,
+            kAttentionWidth, stream);
+        video_vae_ops::LaunchF32ToBf16Padded(
+            value.As<float>(), bf16_value.As<std::uint16_t>(), sequence,
+            sequence, kAttentionWidth, stream);
+        if (!CheckLaunch("H3 VisualVAE QKV F32->BF16", error) ||
+            !attention_gemm.ScoresBf16(
+                bf16_query.As<std::uint16_t>(), bf16_key.As<std::uint16_t>(),
+                bf16_attention_scores.As<std::uint16_t>(), sequence,
+                1.0F / std::sqrt(static_cast<float>(kHeadDimension)), stream,
+                error)) {
+          return false;
+        }
+        video_vae_ops::LaunchSoftmaxScoresBf16InPlace(
+            bf16_attention_scores.As<std::uint16_t>(), sequence, kHeads,
+            stream);
+        if (!CheckLaunch("H3 VisualVAE BF16 attention softmax", error) ||
+            !attention_gemm.ValuesBf16(
+                bf16_value.As<std::uint16_t>(),
+                bf16_attention_scores.As<std::uint16_t>(),
+                bf16_attention_heads.As<std::uint16_t>(), sequence, stream,
+                error) ||
+            !bf16_gemm.Run(weight.output_weight.As<std::uint16_t>(),
+                           bf16_attention_heads.As<std::uint16_t>(),
+                           bf16_out.As<std::uint16_t>(), padded_sequence,
+                           kHidden, kAttentionWidth, stream, error)) {
+          return false;
+        }
+        video_vae_ops::LaunchBf16ToF32(bf16_out.As<std::uint16_t>(),
+                                       branch.As<float>(),
+                                       static_cast<std::size_t>(sequence) *
+                                           kHidden,
+                                       stream);
+        if (!CheckLaunch("H3 VisualVAE attn out BF16->F32", error)) {
+          return false;
+        }
+      } else {
+        if (!attention_gemm.Scores(
+                query.As<float>(), key.As<float>(), attention_scores.As<float>(),
+                sequence, 1.0F / std::sqrt(static_cast<float>(kHeadDimension)),
+                stream, error)) {
+          return false;
+        }
+        video_vae_ops::LaunchSoftmaxScoresInPlace(attention_scores.As<float>(),
+                                                  sequence, kHeads, stream);
+        if (!CheckLaunch("H3 VisualVAE attention softmax", error) ||
+            !attention_gemm.Values(
+                value.As<float>(), attention_scores.As<float>(),
+                attention_heads.As<float>(), sequence, stream, error) ||
+            !Matmul(attention_heads, weight.output_weight, &branch, sequence,
+                    kAttentionWidth, kHidden, error)) {
+          return false;
+        }
       }
       video_vae_ops::LaunchScaleAdd(hidden.As<float>(), branch.As<float>(),
                                     weight.output_bias.As<float>(),
@@ -869,16 +1214,16 @@ struct VideoVaeDecoder::Impl {
                                    norm.As<float>(), sequence, kHidden,
                                    kNormEpsilon, stream);
       if (!CheckLaunch("H3 VisualVAE attention residual/norm", error) ||
-          !Matmul(norm, weight.fc1_weight, &fc1, sequence, kHidden,
-                  kFeedForward * 2U, error)) {
+          !BlockMatmul(norm, weight.fc1_weight, &fc1, sequence, kHidden,
+                       kFeedForward * 2U, error)) {
         return false;
       }
       video_vae_ops::LaunchSwiGlu(fc1.As<float>(), weight.fc1_bias.As<float>(),
                                   activated.As<float>(), sequence, kFeedForward,
                                   stream);
       if (!CheckLaunch("H3 VisualVAE SwiGLU", error) ||
-          !Matmul(activated, weight.fc2_weight, &branch, sequence, kFeedForward,
-                  kHidden, error)) {
+          !BlockMatmul(activated, weight.fc2_weight, &branch, sequence,
+                       kFeedForward, kHidden, error)) {
         return false;
       }
       video_vae_ops::LaunchScaleAdd(
@@ -887,10 +1232,12 @@ struct VideoVaeDecoder::Impl {
       if (!CheckLaunch("H3 VisualVAE MLP residual", error)) {
         return false;
       }
-      status = hipStreamSynchronize(stream);
-      if (status != hipSuccess) {
-        SetError(error, HipError("synchronize H3 VisualVAE block", status));
-        return false;
+      if (!use_bf16 || ((block + 1U) % 12U == 0U)) {
+        status = hipStreamSynchronize(stream);
+        if (status != hipSuccess) {
+          SetError(error, HipError("synchronize H3 VisualVAE block", status));
+          return false;
+        }
       }
       base_telemetry.dispatches += 9;
     }
@@ -1015,6 +1362,9 @@ std::unique_ptr<VideoVaeDecoder> VideoVaeDecoder::Create(
   impl->tile_latent_width = plan->tile_latent_width;
   impl->patches = plan->patches;
   impl->sequence = plan->sequence;
+  impl->padded_sequence = ((plan->sequence + 15U) / 16U) * 16U;
+  const char* fp32_env = std::getenv("GUFO_H3_VAE_FP32");
+  impl->use_bf16 = (fp32_env == nullptr || std::string_view(fp32_env) != "1");
   if (!ValidateTarget(&impl->device, error)) {
     return nullptr;
   }
