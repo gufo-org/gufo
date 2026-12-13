@@ -2,7 +2,7 @@
 
 Covers every storage type in the ISTA GSQ-RCO and Unsloth Dynamic builds and the
 Engram table: F32, F16, BF16, Q8_0, Q5_K and Q6_K come from ``tools/gufo/gguf.py``;
-this module adds IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, Q2_K and IQ4_NL, MXFP4
+this module adds IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, Q2_K and IQ4_NL, MXFP4
 for the DSpark drafter's experts and MXFP8 for unsloth's Engram tables. Codebooks are format constants, read
 from the vendored ggml header so the oracle and the kernels agree on the format
 while sharing no decode code.
@@ -61,9 +61,9 @@ def _byte_grid(name: str) -> np.ndarray:
 
 
 @lru_cache(None)
-def _iq3xxs_grid() -> np.ndarray:
-    """256 x 4 magnitudes, one per byte of the u32 entry."""
-    packed = _table("iq3xxs_grid").astype(np.uint32)
+def _u32_grid(name: str) -> np.ndarray:
+    """Entries x 4 magnitudes, one per byte of the u32 entry."""
+    packed = _table(name).astype(np.uint32)
     return ((packed[:, None] >> (8 * np.arange(4, dtype=np.uint32))) & 0xFF).astype(np.float32)
 
 
@@ -165,9 +165,29 @@ def dequant_iq3_xxs(data: np.ndarray) -> np.ndarray:
     aux = np.ascontiguousarray(b[:, 66:98]).view("<u4").reshape(-1, 8).astype(np.int64)
     scale = d[:, None] * (0.5 + (aux >> 28)) * 0.5
     sign_index = (aux[:, :, None] >> (7 * np.arange(4))) & 127
-    grid = _iq3xxs_grid()[index].reshape(-1, 8, 4, 8)
+    grid = _u32_grid("iq3xxs_grid")[index].reshape(-1, 8, 4, 8)
     values = grid * _sign_table()[sign_index]
     return (values * scale[:, :, None, None]).reshape(-1).astype(np.float32)
+
+
+def dequant_iq3_s(data: np.ndarray) -> np.ndarray:
+    """d, 64 codebook bytes (eight per 32-value sub-block), eight qh bytes (one per sub-block),
+    32 sign bytes (four per sub-block, one bit per value) and four bytes of 4-bit scales
+    (sub-block ib takes nibble ib % 2 of byte ib / 2): d (1 + 2 s). Group l takes entries 2 l and
+    2 l + 1 of its sub-block, with bits 2 l and 2 l + 1 of the sub-block's qh byte as bit 8 of
+    their index."""
+    b = _blocks(data, 110)
+    d = _f16(b[:, 0:2]).astype(np.float64)
+    low = b[:, 2:66].reshape(-1, 8, 4, 2).astype(np.int64)
+    qh = b[:, 66:74].astype(np.int64)
+    signs = b[:, 74:106].reshape(-1, 8, 4).astype(np.int64)
+    packed = b[:, 106:110].astype(np.int64)
+    nibble = np.stack([packed & 15, packed >> 4], -1).reshape(-1, 8)
+    high = (qh[:, :, None, None] >> (2 * np.arange(4)[:, None] + np.arange(2)[None, :])) & 1
+    grid = _u32_grid("iq3s_grid")[low | high << 8].reshape(-1, 8, 4, 8)
+    bits = (signs[..., None] >> np.arange(8)) & 1
+    scale = d[:, None] * (1 + 2 * nibble)
+    return (grid * (1.0 - 2.0 * bits) * scale[:, :, None, None]).reshape(-1).astype(np.float32)
 
 
 def dequant_q2_k(data: np.ndarray) -> np.ndarray:
@@ -337,7 +357,7 @@ def torch_dequant_iq3_xxs(b):
     aux = _t_u32(b[:, 66:98].reshape(-1, 8, 4)).reshape(-1, 8)
     scale = d[:, None] * (0.5 + (aux >> 28).double()) * 0.5
     sign_index = (aux[:, :, None] >> (7 * torch.arange(4, device=b.device))) & 127
-    grid = _t(_iq3xxs_grid(), b.device)[index].reshape(-1, 8, 4, 8)
+    grid = _t(_u32_grid("iq3xxs_grid"), b.device)[index].reshape(-1, 8, 4, 8)
     values = grid * _t(_sign_table(), b.device)[sign_index]
     return (values.double() * scale[:, :, None, None]).reshape(-1).float()
 
@@ -362,7 +382,7 @@ TORCH_DEQUANT = {19: torch_dequant_iq1_s, 29: torch_dequant_iq1_m, 16: torch_deq
 
 DEQUANT = dict(BASE_DEQUANT)
 DEQUANT.update({19: dequant_iq1_s, 29: dequant_iq1_m, 16: dequant_iq2_xxs, 17: dequant_iq2_xs,
-                22: dequant_iq2_s, 18: dequant_iq3_xxs, 10: dequant_q2_k, 20: dequant_iq4_nl,
+                22: dequant_iq2_s, 18: dequant_iq3_xxs, 21: dequant_iq3_s, 10: dequant_q2_k, 20: dequant_iq4_nl,
                 39: dequant_mxfp4, 43: dequant_mxfp8})
 
 
