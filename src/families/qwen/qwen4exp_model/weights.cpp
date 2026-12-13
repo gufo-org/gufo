@@ -47,6 +47,9 @@ struct Binder {
   const core::GgufReader& reader;
   std::string* error;
   bool ok{true};
+  /// True while binding an MTP draft block, so a rejected tensor format can
+  /// point at the --mtp-model sidecar fix instead of dead-ending.
+  bool mtp_block{false};
 
   void Fail(const std::string& message) {
     if (ok && error != nullptr) {
@@ -85,8 +88,15 @@ struct Binder {
     }
     const Format format = FormatOf(info->type);
     if (!type_ok || format.block == 0 || cols % format.block != 0) {
-      Fail("tensor " + name + " has unsupported format " +
-           std::string(core::ToString(info->type)));
+      std::string message = "tensor " + name + " has unsupported format " +
+                            std::string(core::ToString(info->type));
+      if (mtp_block) {
+        message +=
+            " for the MTP draft block: gufo cannot run MTP drafts in "
+            "this quantization. Pass --mtp-model with the model's "
+            "Q8_0 MTP sidecar.";
+      }
+      Fail(message);
       return t;
     }
     t.data = info->data;
@@ -359,6 +369,7 @@ std::optional<MtpWeights> MtpWeights::Bind(const core::GgufReader& reader,
     return std::nullopt;
   }
   Binder b{reader, error_msg};
+  b.mtp_block = true;
   if (!config->MtpMatches(trunk)) {
     b.Fail(
         "MTP sidecar architecture or inference constants differ from the "

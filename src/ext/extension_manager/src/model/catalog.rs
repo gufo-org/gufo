@@ -29,7 +29,21 @@ pub struct Component {
     pub repo: String,
     pub revision: String,
     pub entry: String,
+    /// Paths are relative to the model directory. A catalog component that
+    /// installs into its own subdirectory also records that directory here,
+    /// so a download can strip it to reach the repository path.
     pub files: Vec<File>,
+    pub directory: String,
+}
+
+impl Component {
+    /// `file`'s path in the component's repository.
+    pub fn repository_path<'a>(&self, file: &'a File) -> &'a str {
+        match self.directory.is_empty() {
+            true => &file.path,
+            false => file.path.get(self.directory.len() + 1..).unwrap_or(&file.path),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -208,6 +222,14 @@ fn component(declared: &Value, lock: Option<&Value>) -> Result<Component> {
         component.entry = component.files[0].path.clone();
     } else if entry != "." && !component.files.iter().any(|f| &f.path == entry) {
         return Err(fail(&format!("entry {entry} is not one of its files")));
+    } else if entry == "." && component.option != "--model" {
+        // A whole repository beside the model's own goes into a directory
+        // named by its role, so files such as config.json don't collide.
+        for file in &mut component.files {
+            file.path = format!("{role}/{}", file.path);
+        }
+        component.entry = role.clone();
+        component.directory = role.clone();
     }
     component.role = role;
     Ok(component)

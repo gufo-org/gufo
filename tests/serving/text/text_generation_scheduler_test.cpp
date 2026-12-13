@@ -1,6 +1,7 @@
 #include "src/serving/text/text_generation_scheduler.hpp"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -33,10 +34,13 @@
 
 #include "src/cli/runner_cli.hpp"
 #include "src/formats/json/cpp/json.hpp"
+#include "src/platform/crypto/sha256.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
+#include "src/runtime/lora/lora_leases.hpp"
+#include "src/runtime/lora/text_adapter.hpp"
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
@@ -962,6 +966,16 @@ public:
     explicit Handle(int d) : delta(d) {}
   };
   gufo::ext::TextLoraRegistration Register(const std::string& path) override {
+    // "max" and "over": one pair at the largest rank and one above it.
+    if (path == "max" || path == "over")
+      return {std::make_shared<Handle>(0),
+              std::string(64, 'c'),
+              path,
+              {},
+              0,
+              {gufo::lora::kTextLoraMaxRank + (path == "over" ? 1U : 0U)},
+              gufo::ext::TextAdapterKind::kLora,
+              {}};
     if (path != "a" && path != "b")
       throw std::invalid_argument("unrecognized fake adapter");
     return {std::make_shared<Handle>(path == "a" ? 10 : 20),
@@ -2948,6 +2962,30 @@ void TestSteeringSharesLoraSelection() {
          "a steering term carries its scale and no multipliers");
   Expect(steered->identity != adapted->identity,
          "steering and LoRA selections own distinct cache identities");
+  const auto check = [](const server::LoraSnapshot& selection,
+                        std::string_view cache, std::string_view snapshot) {
+    crypto::Sha256Hasher hash;
+    hash.Update(
+        {reinterpret_cast<const std::uint8_t*>(cache.data()), cache.size()});
+    hash.Update(std::array<std::uint8_t, 8>{});
+    hash.Update(selection->identity);
+    const server::RequestLora request(selection, nullptr);
+    Expect(std::ranges::equal(request.Selection(), hash.Finish()) &&
+               hip::PlanTags(*selection->terms).snapshot == snapshot,
+           "only selections with pairs use the factor numerics");
+    return request.Selection();
+  };
+  check(steered, "gufo-text-lora-fp32-v1", "");
+  constexpr auto cache = "gufo-text-lora-f16-v1";
+  constexpr auto snapshot = "gufo-device-lora-f16-v1";
+  check(adapted, cache, snapshot);
+  const auto mixed = [&](float pair_scale, float steer_scale) {
+    const ext::TextLoraScale scales[] = {{0, pair_scale}, {1, steer_scale}};
+    return check(registry.Admit(scales), cache, snapshot);
+  };
+  const auto both = mixed(1, 1);
+  Expect(both != mixed(0.5F, 1) && both != mixed(1, 0.5F),
+         "the mixed cache identity tracks both coefficients");
   const ext::TextLoraScale off{1, 0};
   Expect(!registry.Admit(std::span(&off, 1))->terms,
          "a zero steering scale selects stock");
@@ -3020,6 +3058,22 @@ void TestDeferredChatKeepsItsSelection() {
     Expect(generation->Wait().tokens == std::vector<tokenization::TokenId>{120},
            "a deferred chat keeps the selection admitted at its start");
   }
+}
+
+// The registry accepts the largest rank the device kernels take and refuses
+// one above it.
+void TestLoraRankBound() {
+  auto runner =
+      std::make_shared<AdapterRunner>(std::make_shared<FakeControl>());
+  gufo::server::TextLoraRegistry registry(*runner, {{{"max", 1}}, false});
+  bool refused = false;
+  try {
+    gufo::server::TextLoraRegistry over(*runner, {{{"over", 1}}, false});
+  } catch (const std::invalid_argument& e) {
+    refused =
+        std::string_view(e.what()) == "over: invalid text LoRA registration";
+  }
+  Expect(refused, "a registration above the largest rank was accepted");
 }
 
 void TestStockSchedulerWithIdleRegistration() {
@@ -6398,6 +6452,7 @@ int main() {
   TestSteeringSharesLoraSelection();
   TestRequestWithoutSnapshotClearsSelection();
   TestDeferredChatKeepsItsSelection();
+  TestLoraRankBound();
   TestStockSchedulerWithIdleRegistration();
   TestSharedPrefixWaitKeepsSelectionsApart();
   TestIncompatibleFormationDoesNotDelayDecoder();

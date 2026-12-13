@@ -12,6 +12,9 @@ namespace gufo::lora {
 
 enum class TextLayout { Dense, ExpertStack, Embedding };
 
+// Largest rank a pair may have; the device kernels accept the same.
+inline constexpr std::uint32_t kTextLoraMaxRank = 512;
+
 // Names match the GGUF exactly. Aliases for the same logical operation share
 // its site ID. Embeddings use vocabulary size as the input dimension.
 struct TextSite {
