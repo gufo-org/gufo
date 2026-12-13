@@ -57,6 +57,7 @@ As of December 9, 2026.
 | PLE key/value projected once per batch instead of per session (SmallGemm grouped path, also with whole-step loads) | Rejected: C8 DFlash2 244 -> 239 tok/s |
 | Chunked WY Gated DeltaNet prefill (32-token chunks, F16 WMMA for K S, Q S and the state update, F32 triangular solves) | Rejected: pp8192 3710 -> 3228; outputs off by 2% of RMS (sequential 1e-5) |
 | Greedy verification of a decode batch in one launch and one download (`BatchGreedyPredictions`), frontier and one-row logits synced once per batch (`BeginDeferredRows`), December 13 | **Retained** (exact): one synchronization per batch instead of one per session; end to end within the run spread on its own (one-rep ladder on main `3a21d3c3`, about ±3 %); identity against main 81/81, seeded alone = C8 16/16 (Qwen4 and Flash-Next) |
+| Q8_0 shared expert on the side stream beside the routed experts in 9–64-row decode batches (as wide and prefill passes do), request LoRA shared-down term on the same stream, December 13 | **Retained** (exact): end to end within the run spread on its own (one-rep ladder on main `3a21d3c3`, about ±3 %); identity against main 81/81, seeded alone = C8 16/16 (Qwen4 and Flash-Next); `qwen4_35b_a3b.text_lora` passes |
 
 UD-Q8_K_XL, December 5, 2026 (pp at 2,048 tokens unless noted, tg128 AR;
 intermediate runs on `main` `1f7792ba`, before the rebase that BENCHMARKS.md
