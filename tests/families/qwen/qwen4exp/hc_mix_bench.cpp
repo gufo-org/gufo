@@ -4,7 +4,10 @@
 // runs them. Each graph holds `mixers` consecutive mixers whose weights
 // rotate through `copies` sets (~7 MB each), well past the 32 MiB MALL.
 //
-// hc_mix_bench [mixers] [copies] [replays] [hidden]
+// hc_mix_bench [mixers] [copies] [replays] [hidden] [moe] [next_bytes]
+//
+// A nonzero `moe` runs the fused MoE epilogue first and `next_bytes` loads
+// that much of another weight copy into the cache, as decode steps do.
 //
 // `hidden` picks the geometry: 2560 (Flash-Next, rank 320, the default) or
 // 2048 (Qwen4-35B-A3B, rank 256).
@@ -131,6 +134,12 @@ int main(int argc, char** argv) {
     const int replays = argc > 3 ? std::atoi(argv[3]) : 21;
     const std::uint32_t kHidden = argc > 4 ? std::atoi(argv[4]) : 2560;
     const std::uint32_t kRank = kHidden == 2048 ? 256 : 320;
+    // As a decode step launches it: the MoE epilogue first, and the head of
+    // the next projection's weights loaded by the idle blocks.
+    const bool moe = argc > 5 && std::atoi(argv[5]) != 0;
+    const std::size_t next_bytes =
+        argc > 6 ? std::size_t(std::atoll(argv[6])) / 16 * 16 : 0;
+    constexpr std::uint32_t kSlots = 8;
     const std::uint32_t kDim = kHidden * kStreams;
     hipStream_t stream = nullptr;
     CheckHip(hipStreamCreateWithFlags(&stream, hipStreamNonBlocking), "stream");
@@ -155,6 +164,14 @@ int main(int argc, char** argv) {
     auto* mixed =
         static_cast<float*>(Device(sizeof(float) * kMaxTokens * kHidden));
     void* mixed_q8 = Device(qwen4exp_mmq_q8_1_bytes(kMaxTokens, kHidden));
+    float* moe_out =
+        Values(std::size_t{kMaxTokens} * kSlots * kHidden, 6, 0.01F);
+    float* moe_weights = Values(std::size_t{kMaxTokens} * kSlots, 7, 0.1F);
+    float* moe_shared = Values(std::size_t{kMaxTokens} * kHidden, 8, 0.01F);
+    float* moe_gate = Values(std::size_t{kMaxTokens} * 257, 9, 1.0F);
+    std::vector<void*> next(copies);
+    for (int i = 0; i < copies; ++i)
+      next[i] = next_bytes != 0 ? Device(next_bytes) : nullptr;
     // The mixers chain through one inject buffer, as a decode step does;
     // block_out stays tiny so the residual stays bounded across replays.
     void* state =
@@ -179,12 +196,23 @@ int main(int argc, char** argv) {
       const auto fused_exec = Capture(stream, [&] {
         for (int m = 0; m < mixers; ++m) {
           const int c = m % copies;
-          const q::HcFusedMix mix{down[c],        up[c],    res,      block_out,
-                                  inject,         parts,    gamma,    xn,
-                                  xn_q8,          lo,       lo_q8,    lo_cols,
-                                  inject_w,       mixed,    mixed_q8, inject,
-                                  kHidden,        kStreams, kRank,    1e-6F,
-                                  1.0F / kStreams};
+          q::HcFusedMix mix{down[c],        up[c],    res,      block_out,
+                            inject,         parts,    gamma,    xn,
+                            xn_q8,          lo,       lo_q8,    lo_cols,
+                            inject_w,       mixed,    mixed_q8, inject,
+                            kHidden,        kStreams, kRank,    1e-6F,
+                            1.0F / kStreams};
+          mix.next = next[(c + 1) % copies];
+          mix.next_bytes = next_bytes;
+          if (moe) {
+            mix.moe_out = moe_out;
+            mix.moe_block_out = block_out;
+            mix.moe_weights = moe_weights;
+            mix.moe_shared = moe_shared;
+            mix.moe_gate = moe_gate;
+            mix.moe_gate_stride = 257;
+            mix.moe_k = kSlots;
+          }
           if (!q::testing::OpsForHidden(kHidden).hc_mix_q8_fused(state, mix, n,
                                                                  stream))
             throw std::runtime_error("fused mixer rejected");
