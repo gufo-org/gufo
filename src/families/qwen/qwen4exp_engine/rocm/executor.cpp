@@ -594,6 +594,10 @@ Executor::~Executor() {
     (void)ngram_->WaitRead();
   }
   (void)hipFree(batch_logits_);
+  (void)hipFree(attn_batch_table_);
+  (void)hipFree(attn_batch_partials_);
+  (void)hipFree(attn_batch_lists_);
+  (void)hipFree(attn_batch_counts_);
   (void)hipFree(hook_park_);
   (void)hipFree(wide_controls_);
   for (float* p : wide_allocations_)
@@ -963,8 +967,9 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     static fn::Stages gguf_stages;
     e->stages_ = options.stages != nullptr ? options.stages : &gguf_stages;
     // An extension's stages may read the recurrent state themselves.
-    e->lazy_rollback_ = options.stages == nullptr ||
-                        typeid(*options.stages) == typeid(fn::Stages);
+    e->default_stages_ = options.stages == nullptr ||
+                         typeid(*options.stages) == typeid(fn::Stages);
+    e->lazy_rollback_ = e->default_stages_;
     e->stage_impl_.executor = e.get();
     const auto& layers = model.layers();
     e->stage_layers_.reserve(layers.size());

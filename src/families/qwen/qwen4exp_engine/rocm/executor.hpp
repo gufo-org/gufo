@@ -593,6 +593,9 @@ public:
   /// included, stays below this row of the shared scratch; a layer hook
   /// parks these rows of the prefill pass it interrupts.
   static constexpr std::uint32_t kHookParkedRows = kWideRows;
+  /// Sessions and rows of a decode batch's attention tables.
+  static constexpr std::uint32_t kAttentionBatchSessions = 8;
+  static constexpr std::uint32_t kAttentionBatchRows = 64;
   [[nodiscard]] std::uint32_t max_copy_rows() const noexcept {
     return speculative()
                ? std::min({kWideRows, options_.max_batch, copy_rows_cap_})
@@ -1392,6 +1395,16 @@ private:
   bool QuantizeBatch(const float* x, std::uint32_t rows, std::uint32_t cols,
                      std::string* error) const;
   bool AllocateBatch(std::string* error_msg) const;
+  /// Every session's sparse attention of a decode batch in one launch per
+  /// kernel (AttentionBatchTable). BatchAttentionLayer: the layer's weights
+  /// and geometry take the batched launches; BatchAttention enqueues them
+  /// for layer `il` over the batch's rows of `base`.
+  bool AllocateBatchAttention(std::string* error_msg) const;
+  [[nodiscard]] bool BatchAttentionLayer(const DeviceLayer& l) const;
+  void BatchAttention(const DeviceLayer& l, std::uint32_t il,
+                      const Scratch& base, std::uint32_t rows,
+                      std::uint32_t sessions, std::uint32_t pool_grid,
+                      std::uint32_t max_context) const;
   /// Shared transient storage, grown only for penalty-aware verification.
   mutable sampling::TokenPenalty* verification_penalties_{nullptr};
   mutable std::size_t verification_penalty_capacity_{0};
@@ -1411,6 +1424,19 @@ private:
   // preparing the next layer. ForwardBatch drains before reusing this table.
   mutable GdnBatchItem* batch_gdn_host_{nullptr};
   mutable GdnBatchItem* batch_gdn_{nullptr};
+  // Batched attention tables: kBatchRows rows, then one kBatchSessions slice
+  // per layer. Staged in pinned memory and copied once per pass; ForwardBatch
+  // drains before restaging. Split partials and selection lists cover every
+  // row of a batch.
+  mutable void* attn_batch_host_{nullptr};
+  mutable void* attn_batch_table_{nullptr};
+  mutable float* attn_batch_partials_{nullptr};
+  mutable std::uint32_t* attn_batch_lists_{nullptr};
+  mutable std::uint32_t* attn_batch_counts_{nullptr};
+  /// The built-in stages run every layer (no extension overrides).
+  bool default_stages_{false};
+  /// Layers whose attention ran batched (BatchAttention), for tests.
+  mutable std::uint64_t attention_batches_{0};
   mutable std::uint32_t batch_rows_{0};
   /// Rollback rows of a wide verification's later segments. Only one wide
   /// pass is pending at a time (Forward/Rollback of the session decoding

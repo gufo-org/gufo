@@ -562,7 +562,52 @@ void SmallGemmForType(const void* w, const float* x, float* out,
   }
 }
 
+template<WeightType type>
+bool SmallGemmWholeRowsForType(const void* w, const float* x, float* out,
+                               std::uint32_t tokens, std::uint32_t m,
+                               std::uint32_t k, hipStream_t stream) {
+  // LaunchSmallGemm's whole-pass route, which a decode row of 1-8 tokens
+  // takes alone: the same FMA chain per token at any group width.
+  const bool aligned = (reinterpret_cast<std::uintptr_t>(w) |
+                        reinterpret_cast<std::uintptr_t>(x)) %
+                           16 ==
+                       0;
+  if (!aligned || k % (32 * 4 * 4) != 0)
+    return false;
+  if (tokens >= 8) {
+    const auto groups = tokens / 8;
+    hipLaunchKernelGGL((SmallGemmKernel<type, 8, true, true>),
+                       dim3((m + kSmallGemmRows - 1) / kSmallGemmRows, groups),
+                       dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
+    const auto consumed = groups * 8;
+    x += std::size_t{consumed} * k;
+    out += std::size_t{consumed} * m;
+    tokens -= consumed;
+  }
+  if (tokens != 0)
+    SmallGemmForType<type>(w, x, out, tokens, m, k, stream);
+  return true;
+}
+
 }  // namespace
+
+bool SmallGemmWholeRows(const void* w, WeightType type, const float* x,
+                        float* out, std::uint32_t n_tokens, std::uint32_t m,
+                        std::uint32_t k, hipStream_t stream) {
+  switch (type) {
+    case WeightType::kF32:
+      return SmallGemmWholeRowsForType<WeightType::kF32>(w, x, out, n_tokens, m,
+                                                         k, stream);
+    case WeightType::kBF16:
+      return SmallGemmWholeRowsForType<WeightType::kBF16>(w, x, out, n_tokens,
+                                                          m, k, stream);
+    case WeightType::kF16:
+      return SmallGemmWholeRowsForType<WeightType::kF16>(w, x, out, n_tokens, m,
+                                                         k, stream);
+    default:
+      return false;
+  }
+}
 
 bool SmallGemmPair(const void* a, const void* b, WeightType type,
                    const float* x, float* out_a, float* out_b,

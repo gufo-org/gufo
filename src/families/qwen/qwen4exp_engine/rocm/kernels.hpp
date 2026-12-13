@@ -505,6 +505,13 @@ bool SmallGemmC12Pair(const C12Weights& a, const C12Weights& b, const float* x,
 void SmallGemm(const void* w, WeightType type, const float* x, float* out,
                std::uint32_t n_tokens, std::uint32_t m, std::uint32_t k,
                hipStream_t stream);
+/// SmallGemm over any number of token rows through the whole-pass route a
+/// row of a 1-8 row call takes when w and x are 16-byte aligned and k is a
+/// multiple of 512, so each row is the same as in its own call. Returns
+/// false (launching nothing) for other shapes.
+bool SmallGemmWholeRows(const void* w, WeightType type, const float* x,
+                        float* out, std::uint32_t n_tokens, std::uint32_t m,
+                        std::uint32_t k, hipStream_t stream);
 /// SmallGemm of two projections of one input in one launch: a [m_a][k] to
 /// out_a and b [m_b][k] to out_b, each the same as its own SmallGemm. One
 /// F16 token row only; returns false (launching nothing) otherwise.
@@ -774,6 +781,81 @@ void Attention(const float* q, const __half* k_cache, const __half* v_cache,
                hipStream_t stream, std::uint32_t* lists = nullptr,
                std::uint32_t* counts = nullptr, std::uint32_t list_capacity = 0,
                std::uint32_t dense_extent = 0);
+
+/// One row of a decode batch's sparse attention: the session it belongs to
+/// and its index among that session's rows, so row `local` of the session is
+/// at position *start_pos + local.
+struct AttentionBatchRow {
+  const std::uint32_t* start_pos;
+  std::uint32_t local;
+  std::uint32_t session;
+};
+/// A session's caches for one attention layer and the indexer blocks its
+/// rows complete (PoolIndexerBlocks' first_block, n_tokens and grid bound).
+struct AttentionBatchSession {
+  __half* k_cache;
+  __half* v_cache;
+  float* ring;
+  __half* blocks;
+  const std::uint32_t* start_pos;
+  const std::uint32_t* first_block;
+  std::uint32_t n_tokens;
+  std::uint32_t pool_blocks;
+};
+/// Device tables of a batch: rows[n_rows] and the layer's sessions.
+struct AttentionBatchTable {
+  const AttentionBatchRow* rows;
+  const AttentionBatchSession* sessions;
+};
+
+/// The single-session decode launches above for every session of a decode
+/// batch at once: activations are the batch's consecutive rows and each row
+/// takes its session's caches and position from `table`. Each kernel runs
+/// the same arithmetic per row as the single-session launch, so a session's
+/// results do not depend on the rest of the batch. Unscaled rotary without
+/// vision positions only. PrepareAttentionBatch returns false (nothing
+/// launched) for geometries PrepareAttention would refuse.
+bool PrepareAttentionBatch(const float* packed, std::uint32_t stride,
+                           const float* q_gamma, const float* k_gamma, float* q,
+                           float* gate, std::uint32_t n_rows,
+                           std::uint32_t heads, std::uint32_t kv_heads,
+                           std::uint32_t d, std::uint32_t rotary_dim,
+                           float theta, float eps, AttentionBatchTable table,
+                           hipStream_t stream);
+/// StoreRows of each row into its session's indexer ring.
+void StoreRowsBatch(const float* src, std::uint32_t n_rows,
+                    std::uint32_t row_dim, std::uint32_t capacity,
+                    AttentionBatchTable table, hipStream_t stream);
+/// Rope of each row at its session's position.
+void RopeBatch(float* x, std::uint32_t n_rows, std::uint32_t heads,
+               std::uint32_t d, std::uint32_t rotary_dim, float theta,
+               AttentionBatchTable table, hipStream_t stream);
+/// PoolIndexerBlocks of `n_sessions` sessions; `grid_blocks` bounds every
+/// session's pool_blocks.
+void PoolIndexerBlocksBatch(const float* gamma, std::uint32_t n_sessions,
+                            std::uint32_t grid_blocks, std::uint32_t ratio,
+                            std::uint32_t dim, std::uint32_t rotary_dim,
+                            float theta, float eps, std::uint32_t capacity,
+                            AttentionBatchTable table, hipStream_t stream);
+/// SelectBlocks of each row (first_token 0, no live bound) against its
+/// session's pooled blocks. `max_blocks` is the score row stride: at least
+/// every session's own max_blocks, which no row's complete blocks exceed.
+void SelectBlocksBatch(const float* q, std::uint32_t* mask, float* scores,
+                       std::uint32_t n_rows, std::uint32_t heads,
+                       std::uint32_t dim, std::uint32_t ratio,
+                       std::uint32_t budget, std::uint32_t mask_words,
+                       std::uint32_t max_blocks, AttentionBatchTable table,
+                       hipStream_t stream);
+/// Attention with split partials and compacted lists for each row against
+/// its session's caches (the decode route of Attention).
+void AttentionBatch(const float* q, const std::uint32_t* mask,
+                    std::uint32_t mask_words, float* out, float* partials,
+                    std::uint32_t splits, std::uint32_t n_rows,
+                    std::uint32_t heads, std::uint32_t kv_heads,
+                    std::uint32_t d, std::uint32_t ratio, std::uint32_t* lists,
+                    std::uint32_t* counts, std::uint32_t list_capacity,
+                    std::uint32_t dense_extent, AttentionBatchTable table,
+                    hipStream_t stream);
 
 /// Maximum visible sparse context for this WMMA geometry, or zero when the
 /// geometry is unsupported. Checkpoint planning uses the same dispatch limit.
