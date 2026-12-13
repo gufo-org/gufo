@@ -810,6 +810,21 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
       (&w == &model_->output() && !model_->output_q6k().empty()))
     return Dense(w, x, out, rows, error);
   if (w.type != core::GgmlType::kQ8_0) {
+    // A BF16 projection's 12.25-bit copy in groups of decode rows: the
+    // decode GEMV's bytes and order for every row, a quarter fewer bytes
+    // than the F16 rows.
+    if (w.c12 != nullptr) {
+      const C12Weights c12{w.c12, w.c12_side, w.type == core::GgmlType::kBF16};
+      bool done = true;
+      for (std::uint32_t r0 = 0; r0 < rows && done; r0 += kDecodeRows) {
+        const std::uint32_t n = std::min(kDecodeRows, rows - r0);
+        done = SmallGemmC12(c12, x + static_cast<std::size_t>(r0) * w.cols,
+                            out + static_cast<std::size_t>(r0) * w.rows, n,
+                            w.rows, w.cols, stream_);
+      }
+      if (done)
+        return true;
+    }
     SmallGemm(w.data, EmbeddingType(w.type), x, out, rows, w.rows, w.cols,
               stream_);
     return true;
