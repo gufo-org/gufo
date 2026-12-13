@@ -1344,6 +1344,9 @@ bool Session::Evaluate(std::int32_t token, std::string* error_msg) {
 
 struct Session::PendingDecode {
   std::vector<std::int32_t> chain;
+  /// This chain's rows of a batch's greedy predictions
+  /// (Executor::BatchGreedyPredictions), or null.
+  const rocm::ArgmaxCandidate* batch_predictions{nullptr};
   std::vector<MtpProposal> proposals;
   std::uint32_t base{0};
   bool speculative{false};
@@ -2240,9 +2243,11 @@ bool Session::FinishDecode(const DecodeRequest& request,
   }
   sampler.Accept(static_cast<sampling::TokenId>(anchor));
   std::array<rocm::ArgmaxCandidate, rocm::Executor::kWideRows - 1> greedy{};
-  if (gpu_greedy &&
-      !exec.GreedyMtpPredictions(std::span(greedy).first(k - 1), sampler,
-                                 std::span(chain).subspan(1), error_msg)) {
+  if (gpu_greedy && pending.batch_predictions != nullptr) {
+    std::copy_n(pending.batch_predictions, k - 1, greedy.begin());
+  } else if (gpu_greedy && !exec.GreedyMtpPredictions(
+                               std::span(greedy).first(k - 1), sampler,
+                               std::span(chain).subspan(1), error_msg)) {
     return false;
   }
   std::uint32_t keep = 1;
@@ -2851,6 +2856,42 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     exec.ClearDflashFeatures(false);
   if (!items.empty() && !exec.ForwardBatch(items, error_msg))
     return false;
+  // Greedy verification of every chain in one launch and one download, in
+  // place of one GreedyMtpPredictions call (and synchronization) per
+  // session. Only chains on its unpenalized route of at most seven rows
+  // take it.
+  const auto batch_greedy = [&](const PendingDecode& p,
+                                const DecodeRequest& r) {
+    return p.speculative && p.gpu_greedy && p.chain.size() >= 2 &&
+           p.chain.size() - 1 <=
+               std::min<std::size_t>(7, exec.max_logit_rows()) &&
+           !r.sampler->config().penalties_enabled();
+  };
+  std::vector<rocm::ArgmaxCandidate> predictions;
+  {
+    std::size_t rows = 0;
+    for (const auto& item : items)
+      rows += item.tokens.size();
+    bool any = false;
+    for (std::size_t i = 0; i < requests.size(); ++i)
+      any |= batch_greedy(pending[i], requests[i]);
+    if (any && rows <= rocm::kArgmaxParts) {
+      predictions.resize(rows);
+      if (!exec.BatchGreedyPredictions(predictions, error_msg))
+        return false;
+    }
+  }
+  // Frontier and one-row logits come down with one synchronization after
+  // the loop (Executor::BeginDeferredRows); FinishDecode does not read them.
+  exec.BeginDeferredRows();
+  struct DeferredRows {
+    const rocm::Executor& exec;
+    bool flushed{false};
+    ~DeferredRows() {
+      if (!flushed)
+        (void)exec.FlushDeferredRows(nullptr);
+    }
+  } deferred{exec};
   std::uint32_t offset = 0;
   for (std::size_t i = 0; i < requests.size(); ++i) {
     auto& p = pending[i];
@@ -2877,6 +2918,8 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
     float* logits = !p.speculative       ? session.logits_.data()
                     : p.gpu_verification ? nullptr
                                          : session.verify_logits_.data();
+    if (!predictions.empty() && batch_greedy(p, r))
+      p.batch_predictions = predictions.data() + row_offset;
     try {
       r.outcome->completed =
           exec.SelectBatchLogits(row_offset, p.chain.size(), logits,
@@ -2884,6 +2927,15 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
           session.FinishDecode(r, p, &r.outcome->error);
     } catch (const std::exception& exception) {
       r.outcome->error = exception.what();
+    }
+  }
+  deferred.flushed = true;
+  if (std::string flush_error; !exec.FlushDeferredRows(&flush_error)) {
+    for (const auto& r : requests) {
+      if (r.outcome->completed) {
+        r.outcome->completed = false;
+        r.outcome->error = flush_error;
+      }
     }
   }
   const bool used_lookup =

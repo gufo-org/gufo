@@ -1602,6 +1602,14 @@ bool Executor::SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
     return Fail(error, "adapted target produced nonfinite logits");
   const std::size_t vocab = config().vocab_size;
   selected_logits_ = batch_logits_ + static_cast<std::size_t>(offset) * vocab;
+  if (defer_rows_ && rows == 1 && logits != nullptr) {
+    float* staging = StagingRow(logits, error);
+    return staging != nullptr &&
+           Check(
+               hipMemcpyAsync(staging, selected_logits_, vocab * sizeof(float),
+                              hipMemcpyDeviceToHost, stream_),
+               error);
+  }
   // The pinned staging buffer holds max_logit_rows rows; a wide
   // verification's rows download through it in pieces.
   for (std::uint32_t first = 0; logits != nullptr && first < rows;
@@ -1618,6 +1626,63 @@ bool Executor::SelectBatchLogits(std::uint32_t offset, std::uint32_t rows,
     std::copy_n(logits_host_, count, logits + first * vocab);
   }
   return true;
+}
+
+float* Executor::StagingRow(float* destination, std::string* error) const {
+  if (!defer_rows_)
+    return logits_host_;
+  if (deferred_rows_.size() == options_.max_logit_rows &&
+      !WaitDeferredRows(error))
+    return nullptr;
+  deferred_rows_.push_back(destination);
+  return logits_host_ +
+         (deferred_rows_.size() - 1) * std::size_t{config().vocab_size};
+}
+
+void Executor::BeginDeferredRows() const {
+  deferred_rows_.clear();
+  deferred_rows_.reserve(options_.max_logit_rows);
+  defer_rows_ = true;
+}
+
+bool Executor::FlushDeferredRows(std::string* error) const {
+  defer_rows_ = false;
+  return WaitDeferredRows(error);
+}
+
+bool Executor::WaitDeferredRows(std::string* error) const {
+  const bool ok = Check(hipStreamSynchronize(stream_), error);
+  const std::size_t vocab = config().vocab_size;
+  for (std::size_t i = 0; ok && i < deferred_rows_.size(); ++i)
+    std::copy_n(logits_host_ + i * vocab, vocab, deferred_rows_[i]);
+  deferred_rows_.clear();
+  return ok;
+}
+
+bool Executor::BatchGreedyPredictions(std::span<ArgmaxCandidate> predictions,
+                                      std::string* error) const {
+  const auto rows = static_cast<std::uint32_t>(predictions.size());
+  if (rows == 0 || rows > batch_rows_ || rows > kArgmaxParts ||
+      s_.mtp_ids == nullptr)
+    return Fail(error, "invalid batched greedy verification request");
+  const auto vocab = config().vocab_size;
+  // GreedyMtpPredictions' unpenalized route over every row at once. Each
+  // row's argmax (lowest index among equal finite maxima) and its gathered
+  // logit do not depend on the other rows; the proposal buffers are free
+  // until the next draft head.
+  gufo::hip::LaunchBatchedGPUArgmax(
+      batch_logits_, s_.mtp_ids, rows, vocab,
+      {reinterpret_cast<float*>(s_.mtp_scratch_ids),
+       MtpCandidateWorkspaceSize(vocab)},
+      stream_);
+  GatherArgmaxCandidates(batch_logits_, s_.mtp_ids, s_.mtp_argmax, rows, vocab,
+                         stream_);
+  const bool copied = Check(
+      hipMemcpyAsync(predictions.data(), s_.mtp_argmax,
+                     predictions.size_bytes(), hipMemcpyDeviceToHost, stream_),
+      error);
+  const bool completed = Check(hipStreamSynchronize(stream_), error);
+  return copied && completed;
 }
 
 }  // namespace gufo::models::qwen4exp::rocm
