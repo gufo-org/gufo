@@ -97,6 +97,8 @@ request does.
 orthogonalizes a model's write projections against a control-vector file:
 `B = v`, `A = -v^T W` per layer, site and expert (with Inkling's NVFP4 expert
 stacks and their per-expert scales). Served with `--lora`, it is the merged
-abliterated checkpoint in the adapter's F32 arithmetic. Compare it with
+abliterated checkpoint in the adapter's F32 arithmetic, except that factors
+that fit F16 are stored rounded to F16, so the reference carries that storage
+rounding. Compare it with
 `--steering-ablation` of the same file in one server, with both entries in
 every selection (one at scale 1e-6), so both requests take identical routes.
