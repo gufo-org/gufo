@@ -718,6 +718,45 @@ __device__ __forceinline__ void CodesToHalves(std::uint32_t codes,
   hi = __hfma2(__hadd2(__builtin_bit_cast(__half2, p1), magic), scale2, bias2);
 }
 
+// Compressed BF16 projections (DeviceTensor::c12; layout in kernels.hpp).
+/// Two weights of a block: mantissa bytes p and p + 1 of `mword` (sign and
+/// seven mantissa bits each) and nibble byte q of `nword` (their exponent
+/// codes); `hh` holds the block's exponent base in both BF16 lanes. kBf16
+/// keeps the two BF16 values, else both are rounded to F16.
+template<bool kBf16>
+__device__ __forceinline__ std::uint32_t C12Pair(std::uint32_t mword,
+                                                 std::uint32_t nword,
+                                                 std::uint32_t hh, unsigned p,
+                                                 unsigned q) {
+  const std::uint32_t sm =
+      __builtin_amdgcn_perm(0u, mword,
+                            ((p + 1) << 24) | ((p + 1) << 16) | (p << 8) | p) &
+      0x807f807fu;
+  const std::uint32_t nb =
+      __builtin_amdgcn_perm(0u, nword, 0x0c000c00u | (q << 16) | q) &
+      0x00f0000fu;
+  const std::uint32_t bf =
+      sm + (((nb & 0xffffu) << 7) | ((nb >> 16) << 19)) + hh;
+  if constexpr (kBf16) {
+    return bf;
+  }
+  const std::uint32_t lo = __builtin_bit_cast(
+      std::uint16_t, __float2half_rn(__builtin_bit_cast(float, bf << 16)));
+  const std::uint32_t hi = __builtin_bit_cast(
+      std::uint16_t,
+      __float2half_rn(__builtin_bit_cast(float, bf & 0xffff0000u)));
+  return lo | (hi << 16);
+}
+
+template<bool kBf16 = false>
+__device__ __forceinline__ uint4 C12Decode8(std::uint32_t m0, std::uint32_t m1,
+                                            std::uint32_t n, std::uint32_t h) {
+  const std::uint32_t hh = (h << 7) | (h << 23);
+  return make_uint4(
+      C12Pair<kBf16>(m0, n, hh, 0, 0), C12Pair<kBf16>(m0, n, hh, 2, 1),
+      C12Pair<kBf16>(m1, n, hh, 0, 2), C12Pair<kBf16>(m1, n, hh, 2, 3));
+}
+
 }  // namespace
 }  // namespace gufo::models::qwen4exp::rocm
 

@@ -8,8 +8,8 @@
 // SSM projection with its convolution and the fused attention projection,
 // at Qwen4-35B-A3B's shapes; then the decode F16 GEMV against
 // FP64 and across batch widths, the shared-expert pair launch, and the F16
-// SwiGLU of the Q8_0 routed experts; then the 12.25-bit decode copies
-// against SmallGemm over the rows they encode.
+// SwiGLU of the Q8_0 routed experts; then the 12.25-bit copies against the
+// F16 rows they encode: decode GEMVs and the prefill routes.
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -22,6 +22,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
@@ -386,6 +387,146 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16) {
   }
 }
 
+/// The F16 rows of BF16 weights (as HalfProjection uploads them) and their
+/// 12.25-bit copy with the escaped blocks' rows after it, as the dense routes
+/// read DenseWeights::kC12.
+struct C12Rows {
+  std::vector<std::uint16_t> f16;
+  std::vector<std::uint8_t> c12;
+};
+
+C12Rows MakeC12Rows(std::size_t m, std::size_t k, std::uint32_t seed) {
+  const auto bf = Bf16Rows(m, k, seed, 151);
+  std::vector<std::uint16_t> half(bf.size());
+  for (std::size_t i = 0; i < bf.size(); ++i)
+    half[i] = std::bit_cast<std::uint16_t>(static_cast<_Float16>(
+        std::bit_cast<float>(static_cast<std::uint32_t>(bf[i]) << 16)));
+  const std::size_t blocks = m * k / 32;
+  std::vector<std::uint8_t> rows(blocks * q::kC12BlockBytes);
+  std::vector<std::uint16_t> side;
+  if (!q::EncodeC12(bf.data(), half.data(), m, k, rows.data(), &side,
+                    blocks / 100 + 16) ||
+      side.empty())
+    throw std::runtime_error("C12 rows without escaped blocks");
+  rows.resize(rows.size() + side.size() * 2);
+  std::memcpy(rows.data() + blocks * q::kC12BlockBytes, side.data(),
+              side.size() * 2);
+  return {std::move(half), std::move(rows)};
+}
+
+void SameRows(const Device& a, const Device& b, const std::string& what) {
+  if (a.Download() != b.Download()) {
+    std::fprintf(stderr, "FAIL %s: F16 and C12 rows differ\n", what.c_str());
+    ++failures;
+  }
+}
+
+/// DenseF16Gemm's tile plans over the 12.25-bit copy against the F16 rows.
+void C12DenseCase(std::size_t m, std::size_t k, std::uint32_t tokens,
+                  std::size_t stride) {
+  const C12Rows host =
+      MakeC12Rows(m, k, 51U + static_cast<std::uint32_t>(m + k));
+  Device f16(host.f16.size() * 2), c12(host.c12.size());
+  f16.Upload(host.f16);
+  c12.Upload(host.c12);
+  const std::size_t row = stride != 0 ? stride : k;
+  Device x(std::size_t{tokens} * row * sizeof(__half));
+  x.Upload(Activations(std::size_t{tokens} * row, 52U));
+  Device out_f16(std::size_t{tokens} * m * sizeof(float));
+  Device out_c12(std::size_t{tokens} * m * sizeof(float));
+  if (!q::DenseF16Gemm(q::DenseWeights::kF16, f16.get(), x.as<__half>(),
+                       out_f16.as<float>(), tokens, m, k, nullptr, stride) ||
+      !q::DenseF16Gemm(q::DenseWeights::kC12, c12.get(), x.as<__half>(),
+                       out_c12.as<float>(), tokens, m, k, nullptr, stride))
+    throw std::runtime_error("DenseF16Gemm rejected a C12 shape");
+  CheckHip(hipDeviceSynchronize(), "c12 dense");
+  SameRows(out_f16, out_c12,
+           "c12 dense " + std::to_string(m) + "x" + std::to_string(k) +
+               " tokens " + std::to_string(tokens) + " stride " +
+               std::to_string(stride));
+}
+
+/// The fused SSM projection (both launches) and the fused attention
+/// projection over the 12.25-bit copies.
+void C12FusedCase(std::uint32_t tokens) {
+  {
+    constexpr std::uint32_t m = 12288, k = 2048, channels = 8192;
+    const C12Rows host = MakeC12Rows(m, k, 61U);
+    Device f16(host.f16.size() * 2), c12(host.c12.size());
+    f16.Upload(host.f16);
+    c12.Upload(host.c12);
+    Device x(std::size_t{tokens} * k * sizeof(__half));
+    x.Upload(Activations(std::size_t{tokens} * k, 62U));
+    std::vector<float> taps(channels * 4);
+    std::uint32_t seed = 63U;
+    for (auto& v : taps)
+      v = static_cast<float>(Next(&seed) % 1000) / 2000.0F;
+    Device conv(taps.size() * sizeof(float));
+    conv.Upload(taps);
+    Device history(std::size_t{3} * channels * sizeof(float));
+    const std::size_t qkvz_bytes = std::size_t{tokens} * m * sizeof(float);
+    const std::size_t conv_bytes =
+        std::size_t{tokens} * channels * sizeof(float);
+    Device qkvz_f16(qkvz_bytes), qkvz_c12(qkvz_bytes);
+    Device conv_f16(conv_bytes), conv_c12(conv_bytes);
+    hipStream_t z_stream = nullptr;
+    hipEvent_t z_start = nullptr;
+    CheckHip(hipStreamCreate(&z_stream), "hipStreamCreate");
+    CheckHip(hipEventCreateWithFlags(&z_start, hipEventDisableTiming),
+             "hipEventCreate");
+    const bool ok =
+        q::DenseF16SsmGemm(q::DenseWeights::kF16, f16.get(), x.as<__half>(),
+                           conv.as<float>(), history.as<float>(),
+                           qkvz_f16.as<float>(), conv_f16.as<float>(), tokens,
+                           m, k, channels, 4, nullptr) &&
+        q::DenseF16SsmGemm(q::DenseWeights::kC12, c12.get(), x.as<__half>(),
+                           conv.as<float>(), history.as<float>(),
+                           qkvz_c12.as<float>(), conv_c12.as<float>(), tokens,
+                           m, k, channels, 4, nullptr, {}, z_stream, z_start);
+    CheckHip(hipDeviceSynchronize(), "c12 ssm");
+    (void)hipEventDestroy(z_start);
+    (void)hipStreamDestroy(z_stream);
+    if (!ok)
+      throw std::runtime_error("DenseF16SsmGemm rejected a C12 shape");
+    SameRows(qkvz_f16, qkvz_c12, "c12 ssm raw rows");
+    SameRows(conv_f16, conv_c12, "c12 ssm convolved rows");
+  }
+  constexpr std::uint32_t heads = 16;
+  constexpr std::uint32_t m = (2 * heads + 4) * 256;
+  constexpr std::uint32_t k = 2048;
+  const C12Rows host = MakeC12Rows(m, k, 71U);
+  Device f16(host.f16.size() * 2), c12(host.c12.size());
+  f16.Upload(host.f16);
+  c12.Upload(host.c12);
+  Device x(std::size_t{tokens} * k * sizeof(__half));
+  x.Upload(Activations(std::size_t{tokens} * k, 72U));
+  Device gamma(256 * sizeof(float));
+  gamma.Upload(std::vector<float>(256, 1.0F));
+  Device position(sizeof(std::uint32_t));
+  const std::size_t q_bytes = std::size_t{tokens} * heads * 256 * sizeof(float);
+  const std::size_t kv_bytes = std::size_t{tokens} * 2 * 256 * sizeof(__half);
+  Device query_f16(q_bytes), gate_f16(q_bytes), keys_f16(kv_bytes),
+      values_f16(kv_bytes);
+  Device query_c12(q_bytes), gate_c12(q_bytes), keys_c12(kv_bytes),
+      values_c12(kv_bytes);
+  if (!q::AttentionF16Gemm(
+          q::DenseWeights::kF16, f16.get(), x.as<__half>(), gamma.as<float>(),
+          gamma.as<float>(), query_f16.as<float>(), gate_f16.as<float>(),
+          keys_f16.as<__half>(), values_f16.as<__half>(), tokens,
+          position.as<std::uint32_t>(), 1.0e7F, 1.0e-6F, heads, k, nullptr) ||
+      !q::AttentionF16Gemm(
+          q::DenseWeights::kC12, c12.get(), x.as<__half>(), gamma.as<float>(),
+          gamma.as<float>(), query_c12.as<float>(), gate_c12.as<float>(),
+          keys_c12.as<__half>(), values_c12.as<__half>(), tokens,
+          position.as<std::uint32_t>(), 1.0e7F, 1.0e-6F, heads, k, nullptr))
+    throw std::runtime_error("AttentionF16Gemm rejected a C12 shape");
+  CheckHip(hipDeviceSynchronize(), "c12 attention");
+  SameRows(query_f16, query_c12, "c12 attention queries");
+  SameRows(gate_f16, gate_c12, "c12 attention gates");
+  SameRows(keys_f16, keys_c12, "c12 attention keys");
+  SameRows(values_f16, values_c12, "c12 attention values");
+}
+
 /// The shared-expert gate/up pair in one launch against its two SmallGemm
 /// launches, bit for bit (one F16 token row, supporting equal or unequal rows).
 void PairCase(std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k) {
@@ -723,6 +864,13 @@ int main() try {
   C12Case(512, 2048, false);   // shared-expert gate and up, pair launch
   C12Case(2048, 512, false);   // shared-expert down, SwiGLU in the load
   C12Case(1024, 2048, true);   // PLE value rows (BF16 products)
+  // The prefill routes over the same copies.
+  C12DenseCase(2048, 4096, 1024, 4096 + 32);  // strided SSM output
+  C12DenseCase(2048, 4096, 500, 0);           // wide tile, 96-1023 tokens
+  C12DenseCase(2048, 4096, 64, 0);            // below the wide token tile
+  C12DenseCase(2048, 512, 1024, 0);           // shared-expert down (512 K)
+  C12DenseCase(512, 2048, 200, 0);            // narrow rows
+  C12FusedCase(1024 + 64);
   if (failures != 0) {
     std::fprintf(stderr, "%d F16 projection route(s) differ\n", failures);
     return 1;

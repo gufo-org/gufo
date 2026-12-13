@@ -192,7 +192,7 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
       const std::uint32_t rows = std::min(piece, n_tokens - r0);
       const float* src = x + static_cast<std::size_t>(r0) * w.cols;
       PrepareHalfInput(src, rows, w.cols);
-      if (!DenseF16Gemm(DenseWeights::kF16, w.data,
+      if (!DenseF16Gemm(WeightsOf(w), DenseRowsOf(w),
                         static_cast<const __half*>(s_.x_half),
                         out + static_cast<std::size_t>(r0) * w.rows, rows,
                         w.rows, w.cols, stream_)) {
@@ -222,7 +222,7 @@ bool Executor::Dense(const DeviceTensor& w, const float* x, float* out,
       const float* src = x + static_cast<std::size_t>(r0) * w.cols;
       if (f16) {
         PrepareHalfInput(src, rows, w.cols);
-        if (!DenseF16Gemm(WeightsOf(w), w.data,
+        if (!DenseF16Gemm(WeightsOf(w), DenseRowsOf(w),
                           static_cast<const __half*>(s_.x_half),
                           out + static_cast<std::size_t>(r0) * w.rows, rows,
                           w.rows, w.cols, stream_)) {
@@ -1108,7 +1108,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       // shared-expert overlap on ROCm 10.1: pp512 1,287 -> 1,330 tok/s,
       // pp2048 and pp4096 within 1 %.
       convolved = DenseF16SsmGemm(
-          WeightsOf(l.ssm_in), l.ssm_in.data,
+          WeightsOf(l.ssm_in), DenseRowsOf(l.ssm_in),
           static_cast<const __half*>(s_.x_half), l.ssm_conv1d.f32(),
           s.conv_state, s_.qkvz, s_.conv_scratch, n_tokens, l.ssm_in.rows,
           l.ssm_in.cols, channels, c.ssm_conv_kernel, stream_,
@@ -1218,8 +1218,8 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
     return true;
   }
   if (half_output) {
-    if (!DenseF16Gemm(WeightsOf(l.ssm_out), l.ssm_out.data, out_half, out,
-                      n_tokens, l.ssm_out.rows, l.ssm_out.cols, stream_,
+    if (!DenseF16Gemm(WeightsOf(l.ssm_out), DenseRowsOf(l.ssm_out), out_half,
+                      out, n_tokens, l.ssm_out.rows, l.ssm_out.cols, stream_,
                       half_stride)) {
       AssignError(error_msg, "SSM output F16 GEMM failed");
       return false;
@@ -1309,7 +1309,7 @@ bool Executor::DefaultAttention(
     if (fused_projection) {
       PrepareHalfInput(x, n_tokens, l.attn_qkv.cols);
       prepared = AttentionF16Gemm(
-          WeightsOf(l.attn_qkv), l.attn_qkv.data,
+          WeightsOf(l.attn_qkv), DenseRowsOf(l.attn_qkv),
           static_cast<const __half*>(s_.x_half), l.attn_q_norm.f32(),
           l.attn_k_norm.f32(), s_.q, s_.attn_gate, s.k_cache, s.v_cache,
           n_tokens, pos, c.rope_theta, c.rms_eps, heads.attn, c.hidden_size,
@@ -1700,8 +1700,8 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
   }
   if (shexp_half_ready_) {
     shexp_half_ready_ = false;
-    if (!DenseF16Gemm(WeightsOf(l.shexp_down), l.shexp_down.data, s_.shexp_half,
-                      s_.shexp_out, n_tokens, l.shexp_down.rows,
+    if (!DenseF16Gemm(WeightsOf(l.shexp_down), DenseRowsOf(l.shexp_down),
+                      s_.shexp_half, s_.shexp_out, n_tokens, l.shexp_down.rows,
                       l.shexp_down.cols, stream_)) {
       AssignError(error_msg, "shared expert F16 GEMM failed");
       return false;

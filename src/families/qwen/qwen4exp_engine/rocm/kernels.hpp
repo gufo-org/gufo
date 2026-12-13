@@ -294,7 +294,10 @@ bool HcDownF16Gemm(const void* w, const void* x_tiled, __half* out,
 /// DenseF16SsmGemm): Q8_0 codes decoded to F16
 /// in LDS, or F16 rows staged as they are (a BF16 projection uploaded as
 /// F16). The overloads without it take Q8_0.
-enum class DenseWeights { kQ8_0, kF16 };
+/// kC12: the F16 rows' 12.25-bit copy (DeviceTensor::c12, rows of
+/// kC12BlockBytes per 32 weights with the escaped blocks' F16 rows after
+/// them), giving the same F16 values and results as kF16.
+enum class DenseWeights { kQ8_0, kF16, kC12 };
 
 /// Stacked Q8_0 QKV projection [(2 heads + 4) x 256, hidden], head
 /// normalization and RoPE: [13312,2560] Flash-Next, [9216,2048] Qwen4.
