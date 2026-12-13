@@ -2523,19 +2523,19 @@ __device__ __forceinline__ void lds_barrier() {
  * cover them. With `rope` (rope_table_kernel at pos0 for the batch), q's
  * tail kAttnRope dimensions are rotated as ds41_v41_rope_tail does, and the
  * output gets ds41_v41_rope_fp8's inverse rotation and FP8 rounding. With
- * out16 the output rows are stored as FP16 there instead of out. The
+ * out16 the output rows are stored as FP16 there instead of out. With kQRope
+ * q holds DS41_V41_DENSE_OUT_QROPE heads: the FP16 dimensions are the values
+ * the FP32 rows round to, and the rope dimensions the same floats. The
  * kernel's code is kept within the instruction cache (a rolled epilogue,
  * DPP reductions, table decoding); larger code ran several times slower. */
-template<bool kQHalf>
+template<bool kQRope>
 __global__ __launch_bounds__(256) void attention_f16_kernel(
-    const void* q_ptr, const float* ring, const float* chunk, uint32_t window,
+    const void* q, const float* ring, const float* chunk, uint32_t window,
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
     uint32_t ratio, const float* sinks, float* out, _Float16* out16,
     uint32_t pos0, uint32_t heads, float scale, const float2* rope) {
   constexpr uint32_t DIM = 512, HEADS = 32, ROWS = kAttnRows, ROPE = kAttnRope,
                      TAIL = DIM - ROPE;
-  constexpr float kLog2E = 1.4426950408889634f;
-  const float scale_l2 = scale * kLog2E;
   const uint32_t token = blockIdx.x;
   const uint32_t head0 = blockIdx.y * HEADS;
   const uint32_t tid = threadIdx.x, wave = tid / 32, lane = tid % 32,
@@ -2580,71 +2580,65 @@ __global__ __launch_bounds__(256) void attention_f16_kernel(
   const uint32_t qk_heads = 16 * (wave % 2), qk_dim = 128 * (wave / 2);
   attn_half16 qf[8];
   {
-    const uint64_t q_off =
-        ((uint64_t)token * heads + head0 + qk_heads + l16) * DIM;
+    const uint64_t q_head = (uint64_t)token * heads + head0 + qk_heads + l16;
+    const uint8_t* qmix =
+        static_cast<const uint8_t*>(q) + q_head * DS41_V41_QROPE_HEAD_BYTES;
+    const float* qrow = static_cast<const float*>(q) + q_head * DIM;
+    float2 cs[8][8];  // rope dimensions only
     /* Only the last quarter holds rope dimensions. */
     const bool rotate = rope && qk_dim == DIM - 128;
+    if (rotate) {
+#pragma unroll
+      for (uint32_t i = 8 - ROPE / 16; i < 8; i++)
+#pragma unroll
+        for (uint32_t j = 0; j < 8; j++)
+          cs[i][j] = rope[token * (ROPE / 2) + (16 * i - (128 - ROPE)) / 2 + j];
+    }
 #pragma unroll
     for (uint32_t i = 0; i < 8; i++) {
       const uint32_t d0 = qk_dim + 16 * i;
-      if constexpr (kQHalf) {
-        const _Float16* qrow = static_cast<const _Float16*>(q_ptr) + q_off + d0;
-        if (i >= 8 - ROPE / 16 && rotate) {
-          attn_half16 qrot;
-          reinterpret_cast<uint4*>(&qrot)[0] =
-              reinterpret_cast<const uint4*>(qrow)[0];
-          reinterpret_cast<uint4*>(&qrot)[1] =
-              reinterpret_cast<const uint4*>(qrow)[1];
-#pragma unroll
-          for (uint32_t j = 0; j < 8; j++) {
-            const float2 cs =
-                rope[token * (ROPE / 2) + (16 * i - (128 - ROPE)) / 2 + j];
-            const float re = static_cast<float>(qrot[2 * j]);
-            const float im = static_cast<float>(qrot[2 * j + 1]);
-            qrot[2 * j] = (_Float16)(re * cs.x - im * cs.y);
-            qrot[2 * j + 1] = (_Float16)(re * cs.y + im * cs.x);
-          }
-          qf[i] = qrot;
-        } else {
-          reinterpret_cast<uint4*>(&qf[i])[0] =
-              reinterpret_cast<const uint4*>(qrow)[0];
-          reinterpret_cast<uint4*>(&qf[i])[1] =
-              reinterpret_cast<const uint4*>(qrow)[1];
+      if constexpr (kQRope) {
+        if (d0 < TAIL) {
+          const auto* src =
+              reinterpret_cast<const uint4*>(qmix + (uint64_t)d0 * 2);
+          reinterpret_cast<uint4*>(&qf[i])[0] = src[0];
+          reinterpret_cast<uint4*>(&qf[i])[1] = src[1];
+          continue;
         }
-      } else {
-        const float* qrow = static_cast<const float*>(q_ptr) + q_off + d0;
-        float v[16];
-#pragma unroll
-        for (uint32_t c = 0; c < 4; c++) {
-          const float4 f = reinterpret_cast<const float4*>(qrow)[c];
-          v[4 * c] = f.x;
-          v[4 * c + 1] = f.y;
-          v[4 * c + 2] = f.z;
-          v[4 * c + 3] = f.w;
-        }
-        if (i >= 8 - ROPE / 16 && rotate) {
-#pragma unroll
-          for (uint32_t j = 0; j < 8; j++) {
-            const float2 cs =
-                rope[token * (ROPE / 2) + (16 * i - (128 - ROPE)) / 2 + j];
-            const float re = v[2 * j];
-            const float im = v[2 * j + 1];
-            v[2 * j] = re * cs.x - im * cs.y;
-            v[2 * j + 1] = re * cs.y + im * cs.x;
-          }
-        }
-#pragma unroll
-        for (uint32_t j = 0; j < 16; j++)
-          qf[i][j] = (_Float16)v[j];
       }
+      const float* src =
+          kQRope ? reinterpret_cast<const float*>(qmix + TAIL * 2) + (d0 - TAIL)
+                 : qrow + d0;
+      float v[16];
+#pragma unroll
+      for (uint32_t c = 0; c < 4; c++) {
+        const float4 f = reinterpret_cast<const float4*>(src)[c];
+        v[4 * c] = f.x;
+        v[4 * c + 1] = f.y;
+        v[4 * c + 2] = f.z;
+        v[4 * c + 3] = f.w;
+      }
+      if (i >= 8 - ROPE / 16 && rotate) {
+#pragma unroll
+        for (uint32_t j = 0; j < 8; j++) {
+          const float c = cs[i][j].x;
+          const float s = cs[i][j].y;
+          const float re = v[2 * j];
+          const float im = v[2 * j + 1];
+          v[2 * j] = re * c - im * s;
+          v[2 * j + 1] = re * s + im * c;
+        }
+      }
+#pragma unroll
+      for (uint32_t j = 0; j < 16; j++)
+        qf[i][j] = (_Float16)v[j];
     }
   }
-  /* Softmax state of the heads this half-wave owns (4 wave + 2 jj + h),
-   * tracked in log2 domain so exp2f compiles to a single v_exp_f32. */
+  /* Softmax state of the heads this half-wave owns (4 wave + 2 jj + h). */
   float soft_max[2], soft_den[2];
 #pragma unroll
   for (uint32_t jj = 0; jj < 2; jj++) {
-    soft_max[jj] = sinks[head0 + 4 * wave + 2 * jj + h] * kLog2E;
+    soft_max[jj] = sinks[head0 + 4 * wave + 2 * jj + h];
     soft_den[jj] = 1.0f;
   }
   /* acc[4 hb + s]: heads 16 hb .. + 15 by the lanes' own even (s 0) and odd
@@ -2746,12 +2740,12 @@ __global__ __launch_bounds__(256) void attention_f16_kernel(
       const uint32_t head = 4 * wave + 2 * jj + h;
       const float s = l16 < nr ? (part[0][l16][head] + part[1][l16][head] +
                                   part[2][l16][head] + part[3][l16][head]) *
-                                     scale_l2
+                                     scale
                                : -INFINITY;
       const float m_new = fmaxf(soft_max[jj], max16(s));
-      const float e = l16 < nr ? exp2f(s - m_new) : 0.0f;
+      const float e = l16 < nr ? expf(s - m_new) : 0.0f;
       const float sum = sum16(e);
-      const float factor = exp2f(soft_max[jj] - m_new);
+      const float factor = expf(soft_max[jj] - m_new);
       soft_den[jj] = soft_den[jj] * factor + sum;
       soft_max[jj] = m_new;
       if (l16 == 0)
@@ -4245,8 +4239,8 @@ extern "C" int ds41_v41_attention(
                   : 0;
 }
 
-extern "C" int ds41_v41_attention_q16(
-    const uint16_t* q16, const float* ring, const float* chunk, uint32_t window,
+extern "C" int ds41_v41_attention_qrope(
+    const void* q, const float* ring, const float* chunk, uint32_t window,
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* idx, uint32_t k,
     uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
     uint32_t pos0, uint32_t n, uint32_t heads, uint32_t head_dim, float scale,
@@ -4264,9 +4258,9 @@ extern "C" int ds41_v41_attention_q16(
         inv_freq, rope, rope_dim / 2, pos0, n);
   }
   attention_f16_kernel<true><<<dim3(n, heads / 32), 256>>>(
-      q16, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out,
+      q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out,
       reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope);
-  return launch_ok("attention q16");
+  return launch_ok("attention qrope");
 }
 
 extern "C" int ds41_v41_route(const float* logits, const float* bias,
