@@ -22,6 +22,9 @@
   rustPlatform,
   rocmPackages,
   libuuid,
+  # libibverbs, which TP=2 over RDMA loads at run time; tests check the leaf's
+  # transcribed verbs ABI against its headers.
+  rdma-core,
   python3,
   # XRT with the amdxdna plugin (.devops/nix/xrt): the NPU runtime. Null
   # only for revisions that predate it (the CI timing baseline).
@@ -201,6 +204,8 @@ stdenv.mkDerivation ({
   ]
   # Only tests link OpenSSL: they diff Gufo's hashes against it.
   ++ lib.optional checked openssl
+  # Headers only: platform_rdma_abi_test. Nothing links libibverbs.
+  ++ lib.optional checked rdma-core
   ++ lib.optional ((checked && hasJpegReference) || !hasRustJpeg) libjpeg
   ++ lib.optional (!hasRustPng) libpng
   ++ lib.optional (!hasRustHttp) curl
@@ -274,9 +279,13 @@ stdenv.mkDerivation ({
     # without rebuilding the unchanged HIP/BLAS compiler and kernel libraries.
     # XRT locates its amdxdna plugin beside libxrt_coreutil, which the NPU
     # module's (lib/gufo/libgufo_npu_xrt.so) RUNPATH finds in the merged XRT
-    # package.
+    # package. A TP=2 link over RDMA loads libibverbs by soname: rdma-core
+    # comes last, so a host rdma-core the user puts on LD_LIBRARY_PATH (for
+    # example one with an out-of-tree provider) wins; RDMAV_DRIVERS adds a
+    # provider to this one.
     wrapProgram "$out/bin/gufo" \
-      --prefix LD_LIBRARY_PATH : "${rocmRuntime}/lib"
+      --prefix LD_LIBRARY_PATH : "${rocmRuntime}/lib" \
+      --suffix LD_LIBRARY_PATH : "${lib.getLib rdma-core}/lib"
   '';
   installCheckPhase = ''
     runHook preInstallCheck

@@ -13,5 +13,5 @@ Options:
       --duration-ms <MS>          Minimum duration per bandwidth path in ms (default: 2000)
       --working-set-mib <CSV>     Allocation diagnostic sizes in MiB (default: 64)
       --output <PATH>             Write command output to specified file
-      --section <NAME>            Diagnostic section to run: all, inventory, platform, gpu, npu, extensions
+      --section <NAME>            Diagnostic section to run: all, inventory, platform, gpu, npu, rdma, extensions
   -h, --help                      Print help

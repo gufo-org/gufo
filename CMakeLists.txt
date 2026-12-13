@@ -1105,6 +1105,11 @@ endfunction()
   add_test(NAME strix_diagnose_json COMMAND gufo diagnose --json --section platform)
   set_tests_properties(strix_diagnose_json PROPERTIES LABELS "cpu")
 
+  # Passes with or without libibverbs: a missing library is a warning.
+  add_test(NAME strix_diagnose_rdma COMMAND gufo diagnose --json --section rdma)
+  set_tests_properties(strix_diagnose_rdma PROPERTIES LABELS "cpu"
+    PASS_REGULAR_EXPRESSION "\"name\": \"rdma\"")
+
   add_test(NAME strix_prompt_help COMMAND gufo prompt --help)
   set_tests_properties(strix_prompt_help PROPERTIES LABELS "cpu;server;cli")
 
@@ -2189,6 +2194,60 @@ endfunction()
     set_tests_properties(platform_library_relocated_test PROPERTIES
       LABELS "cpu;platform"
       ENVIRONMENT "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_library_fixture>")
+  endif()
+  add_executable(platform_rdma_test tests/platform/os/platform_rdma_test.cpp)
+  target_link_libraries(platform_rdma_test PRIVATE gufo_platform)
+  add_test(NAME platform_rdma_test COMMAND platform_rdma_test)
+  set_tests_properties(platform_rdma_test PROPERTIES LABELS "cpu;platform")
+  if(NOT WIN32)
+    # The leaf transcribes the libibverbs ABI; this compares it with
+    # rdma-core's header wherever the compiler finds one (the Nix test build
+    # and dev shell have it) and skips elsewhere. Found at every configure and
+    # passed as a definition, so a compiler cache keys on it: the header comes
+    # from the environment, which the cache does not see.
+    include(CheckIncludeFileCXX)
+    unset(GUFO_RDMA_VERBS_HEADER CACHE)
+    check_include_file_cxx(infiniband/verbs.h GUFO_RDMA_VERBS_HEADER)
+    add_executable(platform_rdma_abi_test
+      tests/platform/os/platform_rdma_abi_test.cpp)
+    target_compile_definitions(platform_rdma_abi_test PRIVATE
+      GUFO_RDMA_VERBS_HEADER=$<BOOL:${GUFO_RDMA_VERBS_HEADER}>)
+    add_test(NAME platform_rdma_abi_test COMMAND platform_rdma_abi_test)
+    set_tests_properties(platform_rdma_abi_test PROPERTIES
+      LABELS "cpu;platform" SKIP_RETURN_CODE 77)
+    # The leaf's event and completion bookkeeping against a fake
+    # libibverbs.so.1, current and pre-rdma-core-32, each in a directory only
+    # its test puts on LD_LIBRARY_PATH.
+    add_executable(platform_rdma_events_test
+      tests/platform/os/platform_rdma_events_test.cpp)
+    target_link_libraries(platform_rdma_events_test PRIVATE gufo_platform
+      ${CMAKE_DL_LIBS})
+    add_library(platform_rdma_fake_verbs_current SHARED
+      tests/platform/os/platform_rdma_fake_verbs.cpp)
+    add_library(platform_rdma_fake_verbs_old SHARED
+      tests/platform/os/platform_rdma_fake_verbs.cpp)
+    target_compile_definitions(platform_rdma_fake_verbs_old PRIVATE
+      GUFO_FAKE_VERBS_OLD)
+    foreach(variant current old)
+      target_include_directories(platform_rdma_fake_verbs_${variant}
+        PRIVATE ${PROJECT_SOURCE_DIR})
+      set_target_properties(platform_rdma_fake_verbs_${variant} PROPERTIES
+        OUTPUT_NAME ibverbs PREFIX lib SUFFIX .so.1
+        LIBRARY_OUTPUT_DIRECTORY
+          "${CMAKE_CURRENT_BINARY_DIR}/tests/platform/os/fake-verbs-${variant}")
+      add_dependencies(platform_rdma_events_test
+        platform_rdma_fake_verbs_${variant})
+    endforeach()
+    add_test(NAME platform_rdma_events_test
+      COMMAND platform_rdma_events_test current)
+    set_tests_properties(platform_rdma_events_test PROPERTIES
+      LABELS "cpu;platform" TIMEOUT 30 ENVIRONMENT
+      "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>")
+    add_test(NAME platform_rdma_events_old_test
+      COMMAND platform_rdma_events_test old)
+    set_tests_properties(platform_rdma_events_old_test PROPERTIES
+      LABELS "cpu;platform" TIMEOUT 30 ENVIRONMENT
+      "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_old>")
   endif()
 
   add_library(npu_dispatch_fixture SHARED tests/platform/npu/npu_dispatch_fixture.cpp)
