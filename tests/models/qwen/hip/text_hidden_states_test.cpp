@@ -3,8 +3,10 @@
 //
 // GUFO_QWEN_HIDDEN_MODEL names a qwen35 GGUF (MOSS-Image uses its Qwen3.5-9B
 // text encoder); without it the test skips with 77. It checks shape, repeated
-// positive/empty-prompt isolation, cancellation, invalid input and that a
-// concurrent session on the same weights is unaffected.
+// positive/empty-prompt isolation, cancellation, invalid input, that a
+// concurrent session on the same weights is unaffected, and layer selection:
+// the last layer alone and the last block of a multi-layer request equal the
+// default bit for bit, including across several prefill chunks.
 //
 // GUFO_QWEN_HIDDEN_REFERENCE optionally names a file written by
 // tools/qwen27b/hidden_state_reference.py from the same checkpoint's
@@ -18,6 +20,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -113,24 +116,81 @@ Reference LoadReference(const char* path) {
 }
 
 TextHiddenStates Encode(const gufo::ext::TextModelRunner& runner,
-                        std::span<const TextRunnerToken> tokens) {
+                        std::span<const TextRunnerToken> tokens,
+                        std::span<const std::uint32_t> layers = {}) {
   TextHiddenStates states;
   std::string error;
   const auto status = runner.EncodeHiddenStates(
-      {.tokens = tokens, .is_cancelled = {}}, &states, &error);
+      {.tokens = tokens, .is_cancelled = {}, .layers = layers}, &states,
+      &error);
   Expect(status == TextHiddenStateStatus::kOk, "encoding failed: " + error);
+  const std::size_t blocks = std::max<std::size_t>(layers.size(), 1);
   Expect(states.rows == tokens.size() &&
-             states.values.size() == states.rows * states.width,
-         "encoded states are not rows x width");
+             std::ranges::equal(states.layers, layers) &&
+             states.values.size() == states.rows * blocks * states.width,
+         "encoded states are not rows x layers x width");
   Expect(std::ranges::all_of(states.values,
                              [](float v) { return std::isfinite(v); }),
          "encoded states must be finite");
   return states;
 }
 
+// Block `index` of every row of a layered result, in the single-layer layout.
+std::vector<float> Block(const TextHiddenStates& states, std::size_t index) {
+  const std::size_t blocks = states.layers.size();
+  std::vector<float> out;
+  out.reserve(states.rows * states.width);
+  for (std::size_t row = 0; row < states.rows; ++row) {
+    const auto first =
+        states.values.begin() +
+        static_cast<std::ptrdiff_t>(((row * blocks) + index) * states.width);
+    out.insert(out.end(), first,
+               first + static_cast<std::ptrdiff_t>(states.width));
+  }
+  return out;
+}
+
 bool SameBytes(std::span<const float> a, std::span<const float> b) {
   return a.size() == b.size() &&
          (a.empty() || std::memcmp(a.data(), b.data(), a.size_bytes()) == 0);
+}
+
+// `a` is the default encoding of `prompt`.
+void CheckLayerSelection(const gufo::ext::TextModelRunner& runner,
+                         std::span<const TextRunnerToken> prompt,
+                         const TextHiddenStates& a, std::size_t layer_count) {
+  Expect(layer_count >= 8, "layer selection checks need at least 8 layers");
+  const auto last = static_cast<std::uint32_t>(layer_count - 1);
+  const std::vector<std::uint32_t> only_last{last};
+  Expect(SameBytes(Encode(runner, prompt, only_last).values, a.values),
+         "selecting the last layer must equal the default bit for bit");
+
+  // More layers than one prompt pass taps, so the runner runs two passes.
+  const std::vector<std::uint32_t> spread{
+      0, 1, last / 4, last / 2, (3 * last) / 4, last - 1, last};
+  const auto many = Encode(runner, prompt, spread);
+  Expect(SameBytes(Block(many, spread.size() - 1), a.values),
+         "the last block of a multi-layer request must equal the default");
+  const std::vector<std::uint32_t> middle{spread[3]};
+  Expect(SameBytes(Block(many, 3), Encode(runner, prompt, middle).values),
+         "a layer's states must not depend on the other selected layers");
+  Expect(!SameBytes(Block(many, 0), Block(many, spread.size() - 1)),
+         "the first and last layers must differ");
+
+  const std::vector<std::vector<std::uint32_t>> invalid{
+      {last, 0}, {1, 1}, {static_cast<std::uint32_t>(layer_count)}};
+  for (const auto& layers : invalid) {
+    TextHiddenStates states;
+    std::string error;
+    Expect(runner.EncodeHiddenStates(
+               {.tokens = prompt, .is_cancelled = {}, .layers = layers},
+               &states, &error) == TextHiddenStateStatus::kInvalidInput &&
+               states.values.empty() && !error.empty(),
+           "an unordered, repeated or out-of-range selection is invalid "
+           "input");
+  }
+  std::cout << "layer selection: layers=" << layer_count
+            << " spread blocks=" << many.layers.size() << '\n';
 }
 
 std::vector<float> Logits(gufo::hip::QwenGpuExecutor& executor) {
@@ -244,9 +304,11 @@ void Run(const char* model_path) {
       gufo::speculative::DFlashDraftPolicy::kAdaptive, {}, {});
 
   const auto encoding = runner->HiddenStateEncoding();
+  const std::size_t layer_count = model->GetConfig().num_layers;
   Expect(encoding.has_value() && encoding->width == width &&
-             encoding->max_tokens == kContext,
-         "Qwen runner must report its hidden-state width and limit");
+             encoding->max_tokens == kContext &&
+             encoding->layer_count == layer_count,
+         "Qwen runner must report its hidden-state width, limit and layers");
 
   const auto positive = runner->Tokenize(
       Frame("A red fox reading a newspaper on a park bench, watercolor."));
@@ -274,8 +336,8 @@ void Run(const char* model_path) {
   Expect(SameBytes(Encode(*runner, positive).values, a.values),
          "session activity changed hidden-state encoding");
 
-  // Past the first 1,024-token step the private executor is rebuilt larger
-  // and the capture spans several prefill chunks; neither may change results.
+  // Past the first 1,024-token step the private executor is rebuilt larger;
+  // that may not change results. The prompt still fits one prefill pass.
   std::vector<TextRunnerToken> long_prompt;
   while (long_prompt.size() < 2500)
     long_prompt.insert(long_prompt.end(), positive.begin(), positive.end());
@@ -283,6 +345,25 @@ void Run(const char* model_path) {
   Expect(SameBytes(Encode(*runner, positive).values, a.values) &&
              SameBytes(Encode(*runner, long_prompt).values, long_states.values),
          "a larger private executor changed hidden-state encoding");
+
+  CheckLayerSelection(*runner, positive, a, layer_count);
+
+  // One prefill pass holds at most 4,096 rows, so a longer prompt on a runner
+  // with a longer context spans two chunks; a layered capture must keep its
+  // [token][layer][width] order across them.
+  const auto wide = gufo::models::qwen::CreateQwenTextRunner(
+      model, 2 * kContext, nullptr, gufo::speculative::SpeculativeOptions{},
+      gufo::speculative::DFlashDraftPolicy::kAdaptive, {}, {});
+  std::vector<TextRunnerToken> chunked;
+  while (chunked.size() <= gufo::hip::QwenGpuArena::kMaxPromptBatch)
+    chunked.insert(chunked.end(), positive.begin(), positive.end());
+  const std::vector<std::uint32_t> pair{
+      static_cast<std::uint32_t>(layer_count / 2),
+      static_cast<std::uint32_t>(layer_count - 1)};
+  const auto chunked_default = Encode(*wide, chunked);
+  const auto chunked_pair = Encode(*wide, chunked, pair);
+  Expect(SameBytes(Block(chunked_pair, 1), chunked_default.values),
+         "a layered capture over several prefill chunks must keep its order");
 
   TextHiddenStates states;
   Expect(runner->EncodeHiddenStates(
@@ -321,7 +402,8 @@ void Run(const char* model_path) {
     std::cout << "GUFO_QWEN_HIDDEN_REFERENCE unset: reference comparison "
                  "skipped\n";
   std::cout << "positive rows=" << a.rows << " empty rows=" << e.rows
-            << " width=" << width << '\n';
+            << " chunked rows=" << chunked_default.rows << " width=" << width
+            << '\n';
 }
 
 }  // namespace
