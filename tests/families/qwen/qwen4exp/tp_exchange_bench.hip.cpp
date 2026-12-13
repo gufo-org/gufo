@@ -1,6 +1,8 @@
 // Two-rank bench of the TP=2 RDMA communicator: exchange latency by size,
-// for blocking, overlapped and GPU-queued exchanges, and bulk bandwidth.
-// Every exchange's peer partial is checked. Start rank 0 first:
+// for blocking, overlapped and GPU-queued exchanges, and bulk bandwidth
+// (--bulk-mib each way, host to host and device to device). Every
+// exchange's peer partial and every bulk byte is checked. Start rank 0
+// first:
 //
 //   qwen4exp_tp_exchange_bench --rank 0 --bind ADDR:29620 --token-file T \
 //       --rdma DEV
@@ -223,6 +225,27 @@ __global__ void CheckKernel(const float* peer, std::size_t count,
     const float expected = static_cast<float>((peer_rank + 1) * 1000 +
                                               (exchange % 97) * 3 + (i % 251));
     if (peer[i] != expected) {
+      atomicAdd(mismatches, 1u);
+    }
+  }
+}
+
+// Bulk byte i of rank r.
+__global__ void FillBytesKernel(std::uint8_t* out, std::size_t count,
+                                std::uint32_t rank) {
+  for (std::size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count;
+       i += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+    out[i] = static_cast<std::uint8_t>(i * 7 + rank);
+  }
+}
+
+// Counts bytes of `peer` that differ from the peer rank's bulk bytes.
+__global__ void CheckBytesKernel(const std::uint8_t* peer, std::size_t count,
+                                 std::uint32_t peer_rank,
+                                 unsigned* mismatches) {
+  for (std::size_t i = blockIdx.x * blockDim.x + threadIdx.x; i < count;
+       i += static_cast<std::size_t>(gridDim.x) * blockDim.x) {
+    if (peer[i] != static_cast<std::uint8_t>(i * 7 + peer_rank)) {
       atomicAdd(mismatches, 1u);
     }
   }
@@ -678,31 +701,85 @@ int Run(const Options& options) {
                 static_cast<double>(bytes) / block.p50_us / 1e3);
   }
 
-  // Bulk: both directions at once, as weight distribution at load.
-  std::vector<std::uint8_t> send(options.bulk_bytes);
-  std::vector<std::uint8_t> receive(options.bulk_bytes);
-  for (std::size_t i = 0; i < send.size(); ++i) {
-    send[i] = static_cast<std::uint8_t>(i * 7 + options.rank);
-  }
-  if (!bootstrap->Barrier()) {
-    return Fail("barrier", "failed");
-  }
-  const auto bulk_start = Clock::now();
-  if (!communicator->TransferBulk(send.data(), send.size(), false,
-                                  receive.data(), receive.size(), false,
-                                  nullptr, &error)) {
-    return Fail("bulk", error);
-  }
-  const double bulk_s =
-      std::chrono::duration<double>(Clock::now() - bulk_start).count();
-  for (std::size_t i = 0; i < receive.size(); ++i) {
-    if (receive[i] != static_cast<std::uint8_t>(i * 7 + peer_rank)) {
-      return Fail("bulk", "wrong byte at " + std::to_string(i));
+  // Bulk: both directions at once, as weight distribution at load: from and
+  // to host memory, then device memory. Every received byte is checked.
+  const auto bulk = [&](bool device) {
+    const std::size_t bytes = options.bulk_bytes;
+    std::vector<std::uint8_t> host_send;
+    std::vector<std::uint8_t> host_receive;
+    std::uint8_t* send = nullptr;
+    std::uint8_t* receive = nullptr;
+    if (device) {
+      if (hipMalloc(&send, bytes) != hipSuccess ||
+          hipMalloc(&receive, bytes) != hipSuccess ||
+          hipMemset(mismatches, 0, sizeof(unsigned)) != hipSuccess) {
+        (void)hipFree(send);
+        return Fail("bulk", "device allocation failed");
+      }
+      hipLaunchKernelGGL(FillBytesKernel, dim3(Blocks(bytes)), dim3(256), 0,
+                         stream, send, bytes, options.rank);
+    } else {
+      host_send.resize(bytes);
+      host_receive.resize(bytes);
+      for (std::size_t i = 0; i < bytes; ++i) {
+        host_send[i] = static_cast<std::uint8_t>(i * 7 + options.rank);
+      }
+      send = host_send.data();
+      receive = host_receive.data();
     }
+    const auto release = [&]() {
+      if (device) {
+        (void)hipFree(send);
+        (void)hipFree(receive);
+      }
+    };
+    if (!drain() || !bootstrap->Barrier()) {
+      release();
+      return Fail("bulk barrier", "failed");
+    }
+    const auto start = Clock::now();
+    if (!communicator->TransferBulk(send, bytes, device, receive, bytes, device,
+                                    device ? stream : nullptr, &error) ||
+        !drain()) {
+      release();
+      return Fail("bulk", error);
+    }
+    const double seconds =
+        std::chrono::duration<double>(Clock::now() - start).count();
+    std::size_t wrong = 0;
+    if (device) {
+      unsigned counted = 0;
+      hipLaunchKernelGGL(CheckBytesKernel, dim3(Blocks(bytes)), dim3(256), 0,
+                         stream, receive, bytes, peer_rank, mismatches);
+      if (!drain() || hipMemcpy(&counted, mismatches, sizeof(counted),
+                                hipMemcpyDeviceToHost) != hipSuccess) {
+        release();
+        return Fail("bulk", "HIP check failed");
+      }
+      wrong = counted;
+    } else {
+      for (std::size_t i = 0; i < bytes; ++i) {
+        wrong += host_receive[i] != static_cast<std::uint8_t>(i * 7 + peer_rank)
+                     ? 1
+                     : 0;
+      }
+    }
+    release();
+    if (wrong != 0) {
+      return Fail("bulk", std::to_string(wrong) + " wrong bytes " +
+                              (device ? "device to device" : "host to host"));
+    }
+    std::printf("bulk %zu MiB each way, %s: %.2f GB/s per direction\n",
+                bytes >> 20, device ? "device to device" : "host to host",
+                static_cast<double>(bytes) / seconds / 1e9);
+    return 0;
+  };
+  if (const int failed = bulk(false); failed != 0) {
+    return failed;
   }
-  std::printf("bulk %zu MiB each way: %.2f GB/s per direction\n",
-              options.bulk_bytes >> 20,
-              static_cast<double>(options.bulk_bytes) / bulk_s / 1e9);
+  if (const int failed = bulk(true); failed != 0) {
+    return failed;
+  }
   communicator.reset();
   (void)hipFree(partials[0]);
   (void)hipFree(partials[1]);
