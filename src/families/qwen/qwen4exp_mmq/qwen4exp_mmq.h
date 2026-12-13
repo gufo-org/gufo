@@ -39,6 +39,16 @@ int qwen4exp_mmq_moe_vec(int weight_type, const void* W, const float* X_f32,
                     int n_experts, int n_expert_used, hipStream_t stream,
                     const void* W_b = nullptr, float* out_b = nullptr);
 
+// The routed down projection (one expert per slot row) through a fixed
+// route, for operator tests and benchmarks: -1 as qwen4exp_mmq_moe_vec
+// chooses, 0 the per-slot kernel, otherwise an expert-run configuration
+// (mul_mat_vec_moe_down_runs_dispatch).
+int qwen4exp_mmq_moe_down_vec_route(int weight_type, const void* W,
+                                    const float* X_f32, const int32_t* ids,
+                                    float* out, int M, int K, int n_tokens,
+                                    int n_experts, int route,
+                                    hipStream_t stream);
+
 // Q4_K dense projection (the MTP draft head) of 1-8 caller-quantized rows.
 int qwen4exp_mmq_q4_K_dense_vec_preq(const void* W, const void* X_q8, float* out,
                                 int M, int N, int K, hipStream_t stream);

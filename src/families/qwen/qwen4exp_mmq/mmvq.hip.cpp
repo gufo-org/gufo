@@ -467,6 +467,336 @@ __launch_bounds__(mmvq_moe_max_batch(type) * (gated ? 64 : 32),
     }
 }
 
+// The down projection's expert-ordered slot rows (moe_vector_projection's
+// by_expert route) as runs: one entry per run of at most kMoeDownRun ranks
+// that share an expert, `rank | (length << 16)`, after a count. One block
+// covers every rank; entries keep rank order.
+constexpr int kMoeDownRun = 8;
+constexpr int kMoeDownMaxSlots = 1024;
+
+static __global__ void group_moe_down_runs(const int32_t* __restrict__ sorted_ids,
+                                           int32_t* __restrict__ runs,
+                                           int slots) {
+  __shared__ int32_t ids[kMoeDownMaxSlots];
+  __shared__ int wave_counts[kMoeDownMaxSlots / 32];
+  const int rank = threadIdx.x;
+  if (rank < slots)
+    ids[rank] = sorted_ids[rank];
+  __syncthreads();
+  int length = 0;
+  if (rank < slots) {
+    const int32_t expert = ids[rank];
+    int first = rank;
+    while (first > 0 && ids[first - 1] == expert)
+      --first;
+    if ((rank - first) % kMoeDownRun == 0) {
+      length = 1;
+      while (length < kMoeDownRun && rank + length < slots &&
+             ids[rank + length] == expert)
+        ++length;
+    }
+  }
+  const int lane = rank % 32;
+  const int wave = rank / 32;
+  const uint32_t member = static_cast<uint32_t>(__ballot(length != 0));
+  if (lane == 0)
+    wave_counts[wave] = __popc(member);
+  __syncthreads();
+  if (rank == 0) {
+    int count = 0;
+    for (int w = 0; w < static_cast<int>(blockDim.x) / 32; ++w)
+      count += wave_counts[w];
+    runs[0] = count;
+  }
+  if (length == 0)
+    return;
+  int index = __popc(member & ((uint32_t{1} << lane) - 1));
+  for (int w = 0; w < wave; ++w)
+    index += wave_counts[w];
+  runs[1 + index] = rank | (length << 16);
+}
+
+// One Q5_K or Q6_K weight row's share of a lane in vec_dot_*_q8_1, decoded
+// once for every input of a run. accumulate() loads the input as
+// vec_dot_*_q8_1 does and spells out the rounding sequence that
+// mul_mat_vec_q_moe's `tmp += vec_dot_*_q8_1(...)` compiles to under
+// fast-math (left to the compiler, the unrolled run reassociates it).
+template<ggml_type type> struct MoeDownFragment;
+
+template<> struct MoeDownFragment<GGML_TYPE_Q6_K> {
+  static constexpr int qi = QI6_K;
+  static constexpr int vdr = VDR_Q6_K_Q8_1_MMVQ;
+  int vl;
+  int vh;
+  int8_t scales[4 * (QR6_K - 1) + 1];
+  float d;
+
+  __device__ __forceinline__ void load(const void* __restrict__ vbq, int kbx,
+                                       int iqs) {
+    const block_q6_K* bq6_K = static_cast<const block_q6_K*>(vbq) + kbx;
+    const int scale_offset =
+        (QI6_K / 4) * (iqs / (QI6_K / 2)) + (iqs % (QI6_K / 2)) / (QI6_K / 8);
+    const int vh_shift = 2 * ((iqs % (QI6_K / 2)) / (QI6_K / 4));
+    vl = get_int_b2(bq6_K->ql, iqs);
+    vh = get_int_b2(bq6_K->qh,
+                    (QI6_K / 4) * (iqs / (QI6_K / 2)) + iqs % (QI6_K / 4)) >>
+         vh_shift;
+#pragma unroll
+    for (int i = 0; i < QR6_K; ++i)
+      scales[4 * i] = bq6_K->scales[scale_offset + 4 * i];
+    d = bq6_K->d;
+  }
+
+  // tmp + d * (d8[0] * p0 + d8[1] * p1) as mul_mat_vec_q_moe<Q6_K>
+  // compiles it: d8[0] * p0 rounded, the second product fused, then the
+  // scale fused into the running sum.
+  __device__ __forceinline__ float accumulate(
+      float tmp, const block_q8_1* __restrict__ bq8_1, int iqs) const {
+    const int bq8_offset =
+        2 * QR6_K * (iqs / (QI6_K / 2)) + (iqs % (QI6_K / 2)) / (QI6_K / 4);
+    float p[QR6_K];
+    float d8[QR6_K];
+#pragma unroll
+    for (int i = 0; i < QR6_K; ++i) {
+      const int u = get_int_b4(bq8_1[bq8_offset + 2 * i].qs, iqs % QI8_1);
+      d8[i] = __low2float(bq8_1[bq8_offset + 2 * i].ds);
+      const int vil = (vl >> (4 * i)) & 0x0F0F0F0F;
+      const int vih = ((vh >> (4 * i)) << 4) & 0x30303030;
+      const int vi = __vsubss4((vil | vih), 0x20202020);
+      p[i] = static_cast<float>(ggml_hip_dp4a(vi, u, 0) * scales[4 * i]);
+    }
+    float sumf = __fmul_rn(d8[0], p[0]);
+    sumf = __builtin_fmaf(p[1], d8[1], sumf);
+    return __builtin_fmaf(sumf, d, tmp);
+  }
+};
+
+template<> struct MoeDownFragment<GGML_TYPE_Q5_K> {
+  static constexpr int qi = QI5_K;
+  static constexpr int vdr = VDR_Q5_K_Q8_1_MMVQ;
+  int vl[2];
+  int vh[2];
+  uint16_t aux[2];
+  half2 dm;
+
+  __device__ __forceinline__ void load(const void* __restrict__ vbq, int kbx,
+                                       int iqs) {
+    const block_q5_K* bq5_K = static_cast<const block_q5_K*>(vbq) + kbx;
+    const int bq8_offset = QR5_K * ((iqs / 2) / (QI8_1 / 2));
+    const int* ql =
+        (const int*)(bq5_K->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
+    const int* qh = (const int*)(bq5_K->qh + 4 * ((iqs / 2) % 4));
+    vl[0] = ql[0];
+    vl[1] = ql[4];
+    vh[0] = qh[0] >> bq8_offset;
+    vh[1] = qh[4] >> bq8_offset;
+    const uint16_t* scales = (const uint16_t*)bq5_K->scales;
+    const int j = bq8_offset / 2;
+    if (j < 2) {
+      aux[0] = scales[j + 0] & 0x3f3f;
+      aux[1] = scales[j + 2] & 0x3f3f;
+    } else {
+      aux[0] = ((scales[j + 2] >> 0) & 0x0f0f) | ((scales[j - 2] & 0xc0c0) >> 2);
+      aux[1] = ((scales[j + 2] >> 4) & 0x0f0f) | ((scales[j - 0] & 0xc0c0) >> 2);
+    }
+    dm = bq5_K->dm;
+  }
+
+  // tmp + (dm.x * sumf_d - dm.y * sumf_m) as mul_mat_vec_q_moe<Q5_K>
+  // compiles it: each sum's first product rounded and the second fused,
+  // then dm.x * sumf_d and -dm.y * sumf_m fused into the running sum in turn.
+  __device__ __forceinline__ float accumulate(
+      float tmp, const block_q8_1* __restrict__ bq8_1, int iqs) const {
+    const int bq8_offset = QR5_K * ((iqs / 2) / (QI8_1 / 2));
+    const uint8_t* sc = (const uint8_t*)aux;
+    const uint8_t* m = sc + 2;
+    float pd[QR5_K];
+    float pm[QR5_K];
+    float d8[QR5_K];
+#pragma unroll
+    for (int i = 0; i < QR5_K; ++i) {
+      const block_q8_1* bq8i = bq8_1 + bq8_offset + i;
+      d8[i] = __low2float(bq8i->ds);
+      const int* q8 = (const int*)bq8i->qs + ((iqs / 2) % 4);
+      const int u0 = q8[0];
+      const int u1 = q8[4];
+      const int vl0i = (vl[0] >> (4 * i)) & 0x0F0F0F0F;
+      const int vl1i = (vl[1] >> (4 * i)) & 0x0F0F0F0F;
+      const int vh0i = ((vh[0] >> i) << 4) & 0x10101010;
+      const int vh1i = ((vh[1] >> i) << 4) & 0x10101010;
+      const int dot1 = ggml_hip_dp4a(vl0i | vh0i, u0,
+                                     ggml_hip_dp4a(vl1i | vh1i, u1, 0));
+      const int dot2 = ggml_hip_dp4a(0x01010101, u0,
+                                     ggml_hip_dp4a(0x01010101, u1, 0));
+      pd[i] = static_cast<float>(dot1 * sc[i]);
+      pm[i] = static_cast<float>(dot2 * m[i]);
+    }
+    float sumf_d = __fmul_rn(d8[0], pd[0]);
+    sumf_d = __builtin_fmaf(d8[1], pd[1], sumf_d);
+    float sumf_m = __fmul_rn(d8[0], pm[0]);
+    sumf_m = __builtin_fmaf(d8[1], pm[1], sumf_m);
+    const float2 dmf = __half22float2(dm);
+    tmp = __builtin_fmaf(sumf_d, dmf.x, tmp);
+    return __builtin_fmaf(-sumf_m, dmf.y, tmp);
+  }
+};
+
+// The down projection over expert runs (group_moe_down_runs): a wave decodes
+// its `wave_rows` weight rows once per run and walks the run's slots. Each
+// slot keeps mul_mat_vec_q_moe's arithmetic: the lane's vec_dot partials in
+// kbx order from zero, one 32-lane reduction, nonfinite sums stored as zero.
+// Inactive slots (negative expert ids, ranked first) are stored as zero.
+template<ggml_type type, int wave_rows, int iters>
+__launch_bounds__(256) static __global__
+    void mul_mat_vec_moe_down_runs(const void* __restrict__ weights,
+                                   const block_q8_1* __restrict__ input,
+                                   const int32_t* __restrict__ sorted_ids,
+                                   const int32_t* __restrict__ slot_of_rank,
+                                   const int32_t* __restrict__ runs,
+                                   float* __restrict__ dst, int k, int rows,
+                                   int input_stride) {
+  using Fragment = MoeDownFragment<type>;
+  constexpr int qk = ggml_hip_type_traits<type>::qk;
+  constexpr int qi = Fragment::qi;
+  constexpr int vdr = Fragment::vdr;
+  constexpr int blocks_per_iter = vdr * 32 / qi;
+  const int lane = threadIdx.x;
+  const int row0 = (blockIdx.x * blockDim.y + threadIdx.y) * wave_rows;
+  if (row0 >= rows)
+    return;
+  const int blocks_per_row = k / qk;
+  const int kqs = vdr * (lane % (qi / vdr));
+  const int count = runs[0];
+  for (int entry = blockIdx.y; entry < count; entry += gridDim.y) {
+    const int packed = runs[1 + entry];
+    const int rank0 = packed & 0xFFFF;
+    const int length = packed >> 16;
+    const int32_t expert = sorted_ids[rank0];
+    if (expert < 0) {
+      for (int s = 0; s < length; ++s) {
+        if (lane < wave_rows && row0 + lane < rows)
+          dst[slot_of_rank[rank0 + s] * rows + row0 + lane] = 0.0f;
+      }
+      continue;
+    }
+    Fragment w[iters][wave_rows];
+#pragma unroll
+    for (int it = 0; it < iters; ++it) {
+      const int kbx = lane / (qi / vdr) + it * blocks_per_iter;
+#pragma unroll
+      for (int r = 0; r < wave_rows; ++r) {
+        // A ragged tile reads the last valid row again for its unused lane.
+        const int row = min(row0 + r, rows - 1);
+        w[it][r].load(weights, (expert * rows + row) * blocks_per_row + kbx,
+                      kqs);
+      }
+    }
+    for (int s = 0; s < length; ++s) {
+      const int rank = rank0 + s;
+      const block_q8_1* y = input + rank * input_stride;
+      // The per-slot kernel's first step fuses into a literal +0.0f.
+      float tmp[wave_rows];
+#pragma unroll
+      for (int r = 0; r < wave_rows; ++r)
+        tmp[r] = Q8Materialize(0.0f);
+#pragma unroll
+      for (int it = 0; it < iters; ++it) {
+        const int kbx = lane / (qi / vdr) + it * blocks_per_iter;
+        const int kby = kbx * (qk / QK8_1);
+#pragma unroll
+        for (int r = 0; r < wave_rows; ++r)
+          tmp[r] = w[it][r].accumulate(tmp[r], &y[kby], kqs);
+      }
+#pragma unroll
+      for (int r = 0; r < wave_rows; ++r)
+        tmp[r] = warp_reduce_sum<32>(tmp[r]);
+      if (lane < wave_rows && row0 + lane < rows) {
+        const float value = tmp[lane];
+        dst[slot_of_rank[rank] * rows + row0 + lane] =
+            isfinite(value) ? value : 0.0f;
+      }
+    }
+  }
+}
+
+template<ggml_type type, int wave_rows, int waves>
+static void launch_moe_down_runs(const void* weights, const block_q8_1* input,
+                                 const int32_t* sorted_ids,
+                                 const int32_t* slot_of_rank,
+                                 int32_t* runs, float* output, int k,
+                                 int rows, int slots, int input_stride,
+                                 int grid_y, hipStream_t stream) {
+  group_moe_down_runs<<<1, (slots + 31) / 32 * 32, 0, stream>>>(sorted_ids,
+                                                               runs, slots);
+  constexpr int qi = MoeDownFragment<type>::qi;
+  constexpr int vdr = MoeDownFragment<type>::vdr;
+  constexpr int blocks_per_iter = vdr * 32 / qi;
+  const int iters = k / ggml_blck_size(type) / blocks_per_iter;
+  GGML_ASSERT(iters * blocks_per_iter * ggml_blck_size(type) == k);
+  const dim3 grid((rows + wave_rows * waves - 1) / (wave_rows * waves),
+                  grid_y);
+  const dim3 block(32, waves);
+  switch (iters) {
+    case 1:
+      mul_mat_vec_moe_down_runs<type, wave_rows, 1><<<grid, block, 0, stream>>>(
+          weights, input, sorted_ids, slot_of_rank, runs, output, k, rows,
+          input_stride);
+      break;
+    case 2:
+      mul_mat_vec_moe_down_runs<type, wave_rows, 2><<<grid, block, 0, stream>>>(
+          weights, input, sorted_ids, slot_of_rank, runs, output, k, rows,
+          input_stride);
+      break;
+    default:
+      GGML_ABORT("unsupported down run width");
+  }
+}
+
+// Experiment knob (tests/benches): -1 picks the route, 0 forces the per-slot
+// kernel, otherwise (wave_rows << 8) | (waves << 4) | grid_y_shift.
+int g_moe_down_route = -1;
+
+bool mul_mat_vec_moe_down_runs_dispatch(
+    const void* weights, ggml_type type, const block_q8_1* input,
+    const int32_t* sorted_ids, const int32_t* slot_of_rank, int32_t* runs,
+    float* output, int k, int rows, int slots, int input_stride,
+    hipStream_t stream) {
+  if ((type != GGML_TYPE_Q5_K && type != GGML_TYPE_Q6_K) || k != 512 ||
+      slots > kMoeDownMaxSlots || slots >= (1 << 16))
+    return false;
+  int route = g_moe_down_route;
+  if (route == 0)
+    return false;
+  if (route < 0) {
+    // Below 16 slots the per-slot kernel is as fast. Measured on gfx1151
+    // (routed_vec_ops_test --bench): Q6_K rows read fastest with eight
+    // waves of four rows; Q5_K needs two waves to stay level with the
+    // per-slot kernel when no expert is shared.
+    if (slots < 16)
+      return false;
+    route = type == GGML_TYPE_Q6_K ? (4 << 8) | (8 << 4) : (4 << 8) | (2 << 4);
+  }
+  const int wave_rows = route >> 8;
+  const int waves = (route >> 4) & 0xF;
+  const int shift = route & 0xF;
+  const int grid_y = std::max(1, std::min(slots, 64) >> shift);
+#define MOE_DOWN_RUNS(T, R, W)                                              \
+  if (type == T && wave_rows == R && waves == W) {                          \
+    launch_moe_down_runs<T, R, W>(weights, input, sorted_ids, slot_of_rank, \
+                                  runs, output, k, rows, slots,             \
+                                  input_stride, grid_y, stream);            \
+    return true;                                                            \
+  }
+  MOE_DOWN_RUNS(GGML_TYPE_Q6_K, 4, 2)
+  MOE_DOWN_RUNS(GGML_TYPE_Q6_K, 4, 8)
+  MOE_DOWN_RUNS(GGML_TYPE_Q6_K, 8, 2)
+  MOE_DOWN_RUNS(GGML_TYPE_Q5_K, 4, 2)
+  MOE_DOWN_RUNS(GGML_TYPE_Q5_K, 4, 8)
+  MOE_DOWN_RUNS(GGML_TYPE_Q5_K, 8, 2)
+#undef MOE_DOWN_RUNS
+  GGML_ABORT("unsupported down run route");
+}
+
 // Keep one anchor per expert and a slot mask for each token. Duplicate
 // experts share their weights; inactive slots still get explicit zeroes.
 // Two anchor lists follow the groups, each a count and then its anchors in
