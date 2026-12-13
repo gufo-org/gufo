@@ -1532,6 +1532,9 @@ DeviceTensor Executor::DraftTable(const Session& session) const noexcept {
   DeviceTensor table = model_->draft_source();
   table.data = session.mtp_.draft_rows;
   table.rows = model_->draft_table_rows();
+  // Other rows than the source's: never its 12.25-bit copy.
+  table.c12 = nullptr;
+  table.c12_side = nullptr;
   return table;
 }
 
@@ -1550,6 +1553,8 @@ bool Executor::DraftTableLogits(const Session& session, const float* x,
         rows.data = extension.rows + std::size_t{first} * extension.row_bytes;
         rows.type = extension.type;
         rows.rows = count;
+        rows.c12 = nullptr;
+        rows.c12_side = nullptr;
         if (!Dense(rows, x, out, 1, error_msg))
           return false;
         out += count;
