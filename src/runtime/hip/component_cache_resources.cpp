@@ -502,13 +502,14 @@ CreateHipComponentCacheResources(std::unique_ptr<cache::Adapter> adapter,
     // Do not start registration between a capture's allocations and copies.
     // Each prefill chunk prepares its own reserve before GPU work.
     auto owner = std::make_shared<hip::BackingBlock>(std::move(*block));
+    const auto* allocation = owner->Allocation();
     return cache::ComponentCaptureBuffer{
         owner->Bytes(),
         [owner] {
           owner->Convert();
           return std::move(*owner).TakePayload();
         },
-        backing->pool.get(),
+        allocation,
         [owner, request](cache::SlotLease& lease, auto source) {
           return cache::Payload::Borrowed(
               std::move(*owner).Borrow(lease, request.component, request.first,
