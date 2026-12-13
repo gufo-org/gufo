@@ -973,8 +973,17 @@ public:
   /// Each eight rows of wide copy verification past the first reserve
   /// rollback rows beside the sessions (ResourceClaim). Narrows the width
   /// until `sessions` fit in the free device memory, rather than refusing a
-  /// session count the ordinary verifier width fits.
+  /// session count the ordinary verifier width fits. Under TP the width is
+  /// the narrowest one on both ranks, without a fit.
   void FitCopyRows(std::size_t sessions) {
+    // Under TP the width shapes each decode step's exchanges, which both
+    // ranks must run alike (text_tp.hpp), and each rank's free memory
+    // differs: use the narrowest width on both. A plan may carry the width
+    // later.
+    if (speculative_ && model_->TpCommunicator() != nullptr) {
+      model_->LimitCopyRows(8);
+      return;
+    }
     std::size_t free_bytes = 0, total_bytes = 0;
     if (!speculative_ ||
         mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess)
