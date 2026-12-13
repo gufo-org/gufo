@@ -624,11 +624,11 @@ bool EncodeC12(const std::uint16_t* bf, const std::uint16_t* values,
         const int h = emax - 15;
         if (h >= kC12MinBase && h <= kC12MaxBase && emin >= h) {
           for (int j = 0; j < 32; ++j) {
-            c[in + j] = static_cast<std::uint8_t>(((src[j] >> 8) & 0x80) |
-                                                  (src[j] & 0x7f));
+            c[in + j] = static_cast<std::uint8_t>(((src[j] & 0x7f) << 1) |
+                                                  (src[j] >> 15));
             const int code = ((src[j] >> 7) & 0xff) - h;
-            c[chunk_k + (in + j) / 2] |=
-                static_cast<std::uint8_t>(code << (4 * (j & 1)));
+            c[chunk_k + (in + j) / 8 * 4 + (j % 4)] |=
+                static_cast<std::uint8_t>(code << (4 * ((j % 8) / 4)));
           }
           c[chunk_k * 3 / 2 + in / 32] = static_cast<std::uint8_t>(h);
         } else {

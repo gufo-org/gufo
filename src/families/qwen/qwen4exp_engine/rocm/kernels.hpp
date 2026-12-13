@@ -433,9 +433,10 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
                         std::size_t m, std::size_t k, hipStream_t stream);
 
 /// A BF16 projection whose K is whole 2048-wide chunks, in 12.25 bits per
-/// weight (DeviceTensor::c12): per row, per 2048-weight chunk, 2048 bytes of
-/// sign and seven mantissa bits, 1024 bytes of 4-bit exponent codes (element
-/// 2i in the low nibble) and 64 block bytes. Element j of 32-wide block b has
+/// weight (DeviceTensor::c12): per row, per 2048-weight chunk, 2048 code
+/// bytes (seven mantissa bits above the sign bit), 1024 bytes of 4-bit
+/// exponent codes (byte 4g + i: element 8g + i in the low nibble, 8g + i + 4
+/// in the high) and 64 block bytes. Element j of 32-wide block b has
 /// BF16 exponent h_b + code_j, with h_b the block byte. A block byte of 0
 /// marks a block stored as F16 at `side` (32 F16 per block) instead, its index
 /// in the block's first four sign/mantissa bytes. Decoding rounds each BF16
