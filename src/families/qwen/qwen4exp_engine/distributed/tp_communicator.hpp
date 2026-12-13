@@ -62,10 +62,12 @@ public:
 
   /// The GPU's half of a queued exchange (QueuePartial). Queue on the stream,
   /// in this order: copy the partial to `send` and then publish `value` in
-  /// `ready`, visibly to the host (StagePartial); hold the stream until
-  /// `arrived` reaches `value` (WaitValue, giving up after `wait_ticks` of
-  /// the device wall clock and setting `timed_out`); then add `peer`. All
-  /// pointers are device addresses.
+  /// `ready`, visibly to the host, unless `arrived` holds kArrivedFailed
+  /// (StagePartial, given `arrived`); hold the stream until `arrived` reaches
+  /// `value` (WaitValue, giving up after `wait_ticks` of the device wall
+  /// clock and setting `timed_out`); then add `peer`. A failure stores
+  /// kArrivedFailed in `arrived`, which releases every wait and stops every
+  /// later stage. All pointers are device addresses.
   struct QueuedPartial {
     float* send{nullptr};
     const float* peer{nullptr};

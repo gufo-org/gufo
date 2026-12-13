@@ -351,7 +351,7 @@ int Run(const Options& options) {
         return Fail("queue", error);
       }
       distributed::StagePartial(partial, job.send, count, job.arrivals,
-                                job.ready, job.value, stream);
+                                job.ready, job.arrived, job.value, stream);
       distributed::WaitValue(job.arrived, job.value, job.wait_ticks,
                              job.timed_out, stream);
       hipLaunchKernelGGL(CheckKernel, dim3(Blocks(count)), dim3(256), 0, stream,

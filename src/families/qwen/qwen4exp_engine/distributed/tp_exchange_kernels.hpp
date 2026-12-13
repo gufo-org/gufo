@@ -8,13 +8,21 @@
 
 namespace gufo::models::qwen4exp::distributed {
 
+/// The arrived value of a failed communicator: it releases every wait, and
+/// StagePartial then leaves the send window alone.
+inline constexpr std::uint64_t kArrivedFailed = ~0ULL;
+
 /// Copies `count` floats of `partial` into the exchange's `send` window and
 /// then publishes `value` in `ready`: every block's copies reach the system
 /// scope first, so the host that reads `value` also sees the whole partial.
-/// `arrivals` is a zeroed device counter that the kernel resets.
+/// `arrivals` is a zeroed device counter that the kernel resets. Once
+/// `*arrived` holds kArrivedFailed it copies nothing and publishes nothing:
+/// after a failure the NIC may still read the send window, and the peer must
+/// not accept a partial torn by a later copy.
 void StagePartial(const float* partial, float* send, std::size_t count,
                   std::uint32_t* arrivals, std::uint64_t* ready,
-                  std::uint64_t value, hipStream_t stream);
+                  const std::uint64_t* arrived, std::uint64_t value,
+                  hipStream_t stream);
 
 /// Holds `stream` until `*flag` reaches `value`, or sets `*timed_out` after
 /// `ticks` of the device wall clock and lets it run on.

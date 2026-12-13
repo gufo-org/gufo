@@ -9,11 +9,23 @@ constexpr unsigned kThreads = 256;
 
 // Every thread's copies reach the system scope before its block is counted;
 // the last block to finish publishes `value`, so the host that reads it also
-// sees the whole partial.
+// sees the whole partial. A failed communicator's window is left alone, and
+// its block counter no longer matters.
 __global__ void StagePartialKernel(const float* __restrict__ partial,
                                    float* __restrict__ send, std::size_t count,
                                    std::uint32_t* arrivals,
-                                   std::uint64_t* ready, std::uint64_t value) {
+                                   std::uint64_t* ready,
+                                   const std::uint64_t* arrived,
+                                   std::uint64_t value) {
+  __shared__ bool failed;
+  if (threadIdx.x == 0) {
+    failed = __hip_atomic_load(arrived, __ATOMIC_ACQUIRE,
+                               __HIP_MEMORY_SCOPE_SYSTEM) == kArrivedFailed;
+  }
+  __syncthreads();
+  if (failed) {
+    return;
+  }
   const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
   const std::size_t first =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
@@ -56,12 +68,14 @@ __global__ void WaitValueKernel(const std::uint64_t* flag, std::uint64_t value,
 
 void StagePartial(const float* partial, float* send, std::size_t count,
                   std::uint32_t* arrivals, std::uint64_t* ready,
-                  std::uint64_t value, hipStream_t stream) {
+                  const std::uint64_t* arrived, std::uint64_t value,
+                  hipStream_t stream) {
   const std::size_t threads = std::max<std::size_t>(1, count / 4);
   const auto blocks = static_cast<unsigned>(
       std::min<std::size_t>(1024, (threads + kThreads - 1) / kThreads));
   hipLaunchKernelGGL(StagePartialKernel, dim3(blocks), dim3(kThreads), 0,
-                     stream, partial, send, count, arrivals, ready, value);
+                     stream, partial, send, count, arrivals, ready, arrived,
+                     value);
 }
 
 void WaitValue(const std::uint64_t* flag, std::uint64_t value,

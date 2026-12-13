@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "src/families/qwen/qwen4exp_engine/distributed/rdma_gid.hpp"
+#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_protocol.hpp"
 #include "src/platform/os/rdma.hpp"
 
@@ -707,6 +708,8 @@ private:
       }
     }
     poisoned_.store(true, std::memory_order_release);
+    // Releases the GPU's waits and stops its stages.
+    PublishArrived(kArrivedFailed);
     std::string abort_error;
     if (!SendAbort(&abort_error)) {
       abort_error = "the abort did not reach the TP peer (" + abort_error + ")";
@@ -715,6 +718,20 @@ private:
       message += "; " + abort_error;
     }
     SetError(error, std::move(message));
+  }
+
+  /// Stores `value` in the arrived flag, never replacing kArrivedFailed.
+  void PublishArrived(std::uint64_t value) noexcept {
+    if (flags_ == nullptr) {
+      return;
+    }
+    auto arrived = Flag<std::uint64_t>(kArrivedOffset);
+    std::uint64_t current = arrived.load(std::memory_order_relaxed);
+    while (current != kArrivedFailed &&
+           !arrived.compare_exchange_weak(current, value,
+                                          std::memory_order_release,
+                                          std::memory_order_relaxed)) {
+    }
   }
 
   /// A zero-length send with the abort immediate: the peer's current or next
@@ -1247,10 +1264,7 @@ private:
         }
         // A failure releases every wait: the stream runs to its end and the
         // caller learns of the failure from CheckQueued.
-        Flag<std::uint64_t>(kArrivedOffset)
-            .store(failed ? std::numeric_limits<std::uint64_t>::max()
-                          : job.operation_id + 1,
-                   std::memory_order_release);
+        PublishArrived(failed ? kArrivedFailed : job.operation_id + 1);
         continue;
       }
       {
@@ -1272,12 +1286,8 @@ private:
       cq_->Interrupt();
       worker_.join();
     }
-    if (flags_ != nullptr) {
-      // Nothing will answer a wait still queued on a stream.
-      Flag<std::uint64_t>(kArrivedOffset)
-          .store(std::numeric_limits<std::uint64_t>::max(),
-                 std::memory_order_release);
-    }
+    // Nothing will answer a wait still queued on a stream.
+    PublishArrived(kArrivedFailed);
     for (hipEvent_t& event : ready_events_) {
       if (event != nullptr) {
         (void)hipEventDestroy(event);
