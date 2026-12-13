@@ -1666,9 +1666,18 @@ bool Executor::SharedExpertOverlaps(const DeviceLayer& l,
     return true;
   // Decode rows of 12.25-bit copies take SmallGemmC12 (or its SmallGemm
   // fallback) on stream_, never a BLAS handle, and no adapter.
-  return !MatrixRows(n_tokens) && l.shexp_gate.c12 != nullptr &&
-         l.shexp_up.c12 != nullptr && l.shexp_down.c12 != nullptr &&
-         !LoraAt(l, kLoraSharedDown);
+  if (l.shexp_gate.c12 == nullptr || l.shexp_up.c12 == nullptr ||
+      l.shexp_down.c12 == nullptr || LoraAt(l, kLoraSharedDown))
+    return false;
+  if (!MatrixRows(n_tokens))
+    return true;
+  // Wide rows take the F16 route (DenseF16Gemm, SwigluHalf) on stream_ in
+  // one piece, reading the F16 rows DefaultMoeFfn leaves in s_.x_half
+  // before the fork, so neither stream writes them while the other reads.
+  return n_tokens <= scratch_rows_ && n_tokens <= options_.max_batch &&
+         DenseF16Route(l.shexp_gate, n_tokens) &&
+         DenseF16Route(l.shexp_up, n_tokens) &&
+         DenseF16Route(l.shexp_down, n_tokens);
 }
 
 bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
@@ -1745,6 +1754,11 @@ bool Executor::DefaultMoeFfn(const DeviceLayer& l,
   // is separately qualified. Rows are the total token rows, not sessions.
   const bool overlap = routing.overlap;
   const hipStream_t main = stream_;
+  if (overlap && MatrixRows(n_tokens)) {
+    // The F16 rows both streams read (see SharedExpertOverlaps), narrowed
+    // on the main stream unless the router left them in s_.x_half.
+    PrepareHalfInput(x, n_tokens, c.hidden_size);
+  }
   if (overlap) {
     if (!Check(hipEventRecord(side_start_, main), "side stream fork",
                error_msg) ||
