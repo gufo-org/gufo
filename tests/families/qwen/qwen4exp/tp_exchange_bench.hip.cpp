@@ -220,18 +220,12 @@ unsigned Blocks(std::size_t count) {
 struct Stats {
   double p50_us{0};
   double p99_us{0};
-  double mean_us{0};
 };
 
 Stats Summarize(std::vector<double> samples) {
   std::sort(samples.begin(), samples.end());
-  double sum = 0;
-  for (const double sample : samples) {
-    sum += sample;
-  }
   return {.p50_us = samples[samples.size() / 2],
-          .p99_us = samples[samples.size() * 99 / 100],
-          .mean_us = sum / static_cast<double>(samples.size())};
+          .p99_us = samples[samples.size() * 99 / 100]};
 }
 
 double Micros(Clock::duration elapsed) {
@@ -298,9 +292,22 @@ int Run(const Options& options) {
   auto begin = [&]() { return communicator->BeginOperation(scope, &error); };
   auto end = [&]() { return communicator->EndOperation(scope++, &error); };
 
+  // Each sample's clock starts once the stream has drained, so the fill and
+  // check kernels stay out of it: every column is communication only.
+  // Overlapped samples are a pair's time over two, per exchange; queued
+  // samples run until the stream's wait for the peer's partial is released.
+  const auto drain = [&]() {
+    if (hipStreamSynchronize(stream) != hipSuccess) {
+      error = "HIP stream synchronize failed";
+      return false;
+    }
+    return true;
+  };
   float* partial = partials[0];
-  std::printf("%-10s %10s %10s %10s %10s %10s\n", "bytes", "block p50",
-              "block p99", "overlap", "queued", "GB/s");
+  std::printf("latency per exchange in us; GB/s is bytes over blocking p50\n");
+  std::printf("%-10s %10s %10s %10s %10s %10s %10s %10s\n", "bytes",
+              "block p50", "block p99", "ovlp p50", "ovlp p99", "queue p50",
+              "queue p99", "block GB/s");
   for (const std::size_t bytes : sizes) {
     if (bytes > largest) {
       std::printf(
@@ -316,6 +323,7 @@ int Run(const Options& options) {
                          1);
     std::vector<double> blocking;
     std::vector<double> overlapped;
+    std::vector<double> queued;
     if (!bootstrap->Barrier() || !begin()) {
       return Fail("begin", error);
     }
@@ -327,6 +335,9 @@ int Run(const Options& options) {
                             std::to_string(exchange));
         std::printf("rank %u aborted\n", options.rank);
         return 3;
+      }
+      if (!drain()) {
+        return Fail("HIP", error);
       }
       const auto start = Clock::now();
       const float* peer =
@@ -346,36 +357,48 @@ int Run(const Options& options) {
     }
     // Overlapped: two in flight at a time, as a layer's two halves.
     for (int at = 0; at < iterations; at += 2, exchange += 2) {
-      const auto start = Clock::now();
       for (std::uint64_t half = 0; half < 2; ++half) {
         hipLaunchKernelGGL(FillKernel, dim3(Blocks(count)), dim3(256), 0,
                            stream, partials[half], count, options.rank,
                            exchange + half);
+      }
+      if (!drain()) {
+        return Fail("HIP", error);
+      }
+      const auto start = Clock::now();
+      for (std::uint64_t half = 0; half < 2; ++half) {
         if (!communicator->StartPartial(partials[half], bytes, stream,
                                         &error)) {
           return Fail("start", error);
         }
       }
+      const float* peers[2] = {nullptr, nullptr};
       for (std::uint64_t half = 0; half < 2; ++half) {
-        const float* peer = communicator->FinishPartial(bytes, &error);
-        if (peer == nullptr) {
+        peers[half] = communicator->FinishPartial(bytes, &error);
+        if (peers[half] == nullptr) {
           return Fail("finish", error);
         }
-        hipLaunchKernelGGL(CheckKernel, dim3(Blocks(count)), dim3(256), 0,
-                           stream, peer, count, peer_rank, exchange + half,
-                           mismatches);
       }
       overlapped.push_back(Micros(Clock::now() - start) / 2);
+      for (std::uint64_t half = 0; half < 2; ++half) {
+        hipLaunchKernelGGL(CheckKernel, dim3(Blocks(count)), dim3(256), 0,
+                           stream, peers[half], count, peer_rank,
+                           exchange + half, mismatches);
+      }
     }
     if (!check("overlapped", bytes)) {
       return Fail("check", error);
     }
-    // Queued: the GPU stages and waits; the host only queues.
-    const auto queued_start = Clock::now();
+    // Queued: the GPU stages and waits; the host only queues, and here
+    // drains the stream to time each exchange.
     for (int at = 0; at < iterations; ++at, ++exchange) {
       distributed::TpCommunicator::QueuedPartial job;
       hipLaunchKernelGGL(FillKernel, dim3(Blocks(count)), dim3(256), 0, stream,
                          partial, count, options.rank, exchange);
+      if (!drain()) {
+        return Fail("HIP", error);
+      }
+      const auto start = Clock::now();
       if (!communicator->QueuePartial(bytes, &job, &error)) {
         return Fail("queue", error);
       }
@@ -383,19 +406,16 @@ int Run(const Options& options) {
                                 job.ready, job.arrived, job.value, stream);
       distributed::WaitValue(job.arrived, job.value, job.wait_ticks,
                              job.timed_out, stream);
+      if (!drain()) {
+        return Fail("HIP", error);
+      }
+      queued.push_back(Micros(Clock::now() - start));
+      if (!communicator->CheckQueued(&error)) {
+        return Fail("queued", error);
+      }
       hipLaunchKernelGGL(CheckKernel, dim3(Blocks(count)), dim3(256), 0, stream,
                          job.peer, count, peer_rank, exchange, mismatches);
-      // Bounds the queue, as a forward's end does.
-      if (at % 64 == 63 && hipStreamSynchronize(stream) != hipSuccess) {
-        return Fail("HIP", "sync failed");
-      }
     }
-    if (hipStreamSynchronize(stream) != hipSuccess ||
-        !communicator->CheckQueued(&error)) {
-      return Fail("queued", error);
-    }
-    const double queued_us =
-        Micros(Clock::now() - queued_start) / static_cast<double>(iterations);
     if (!end()) {
       return Fail("end", error);
     }
@@ -404,8 +424,10 @@ int Run(const Options& options) {
     }
     const Stats block = Summarize(blocking);
     const Stats overlap = Summarize(overlapped);
-    std::printf("%-10zu %10.1f %10.1f %10.1f %10.1f %10.2f\n", bytes,
-                block.p50_us, block.p99_us, overlap.p50_us, queued_us,
+    const Stats queue = Summarize(queued);
+    std::printf("%-10zu %10.1f %10.1f %10.1f %10.1f %10.1f %10.1f %10.2f\n",
+                bytes, block.p50_us, block.p99_us, overlap.p50_us,
+                overlap.p99_us, queue.p50_us, queue.p99_us,
                 static_cast<double>(bytes) / block.p50_us / 1e3);
   }
 
