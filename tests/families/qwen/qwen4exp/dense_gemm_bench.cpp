@@ -509,8 +509,11 @@ int main(int argc, char** argv) try {
   }
 
   // F16 router and recurrent gates (unquantized weights).
-  for (const std::size_t m : {std::size_t{513}, std::size_t{96}}) {
-    constexpr std::size_t k = 2560;
+  // Flash-Next (k = 2560) and Qwen4-35B-A3B (k = 2048) shapes.
+  for (const auto [m, k] : {std::array<std::size_t, 2>{513, 2560},
+                            std::array<std::size_t, 2>{96, 2560},
+                            std::array<std::size_t, 2>{257, 2048},
+                            std::array<std::size_t, 2>{64, 2048}}) {
     auto* w = Upload(Activations(m * k, 51U));
     auto* x = Upload(Activations(tokens * k, 52U));
     auto* y = static_cast<float*>(Zeros(tokens * m * sizeof(float)));
@@ -520,8 +523,11 @@ int main(int argc, char** argv) try {
             throw std::runtime_error("UnquantizedF16Gemm");
         },
         reps);
-    report(m == 513 ? "route" : "gates", ms, 2.0 * tokens * m * k,
-           Hash(y, tokens * m * sizeof(float)));
+    report(m == 513   ? "route"
+           : m == 96  ? "gates"
+           : m == 257 ? "route4"
+                      : "gates4",
+           ms, 2.0 * tokens * m * k, Hash(y, tokens * m * sizeof(float)));
     CheckHip(hipFree(w), "hipFree");
     CheckHip(hipFree(x), "hipFree");
     CheckHip(hipFree(y), "hipFree");

@@ -10,12 +10,14 @@ namespace gufo::models::qwen4exp::rocm {
 namespace {
 
 // The paired gate/up projection for Q8_0 experts (the Q8_0 checkpoint and
-// llama.cpp's own Q8_0 conversion): the same 128-token tiles, eight gate rows
-// and their matching up rows per wave, the same two-K16-WMMA chain per K32
-// block from zero in K order, and the same SwiGLU rounding as the K-quant
-// pairs, so a row matches the separate gate and up projections.
+// llama.cpp's own Q8_0 conversion): the same 128-token tiles, kRowTiles
+// tiles of eight gate rows and their matching up rows per wave (sharing each
+// token tile's LDS fragments), the same two-K16-WMMA chain per K32 block from
+// zero in K order, and the same SwiGLU rounding as the K-quant pairs, so a
+// row matches the separate gate and up projections.
 //
-// grid (ceil(m / 64), tiles): `tiles[y]` is expert | (128-token tile << 16).
+// grid (ceil(m / (64 * kRowTiles)), tiles): `tiles[y]` is expert |
+// (128-token tile << 16).
 template<int kRowTiles>
 __launch_bounds__(256) __global__
     void RoutedPairQ8F16Kernel(const void* __restrict__ w_gate,
