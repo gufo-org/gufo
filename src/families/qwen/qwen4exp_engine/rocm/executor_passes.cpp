@@ -727,18 +727,27 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       defer_residual_ =
           stages_->MoeDefersEpilogue(StageCtx(&l, rows, error_msg));
       // The wide FFN reads the mix only through its F16 rows (router, routed
-      // experts) and tiled Q8 rows (shared expert). Shared gate and up
-      // updates read the F32 rows.
-      const bool no_f32 =
-          prefill_phase && defer_residual_ && rows <= options_.max_batch &&
-          l.router.type == GgmlType::kF16 &&
-          l.shexp_gate.type == GgmlType::kQ8_0 &&
-          l.shexp_up.type == GgmlType::kQ8_0 && !HasSharedInputLora(l);
+      // experts) and the shared expert's tiled Q8 rows, or its F16 rows
+      // too when its projections are BF16 ones uploaded as F16 (Q8_K_XL):
+      // then the mixer writes F16 rows alone. Shared gate and up updates
+      // read the F32 rows.
+      const bool shexp_half =
+          l.shexp_gate.f16_projection && l.shexp_up.f16_projection &&
+          l.shexp_down.f16_projection && DenseF16Route(l.shexp_gate, rows) &&
+          DenseF16Route(l.shexp_up, rows) && DenseF16Route(l.shexp_down, rows);
+      const bool no_f32 = prefill_phase && defer_residual_ &&
+                          rows <= options_.max_batch &&
+                          l.router.type == GgmlType::kF16 &&
+                          ((l.shexp_gate.type == GgmlType::kQ8_0 &&
+                            l.shexp_up.type == GgmlType::kQ8_0) ||
+                           shexp_half) &&
+                          !HasSharedInputLora(l);
       Combine(s_.res, l.hc_ffn.norm.f32(), rows, InjectWeights(l.hc_ffn),
               &l.hc_ffn);
       mix_next_ = &l.router;
-      const bool mixed_ok = HcMix(l.hc_ffn, s_.res, true, s_.mixed, s_.inject,
-                                  rows, error_msg, false, no_f32);
+      const bool mixed_ok =
+          HcMix(l.hc_ffn, s_.res, true, s_.mixed, s_.inject, rows, error_msg,
+                no_f32 && shexp_half, no_f32);
       mix_next_ = nullptr;
       // A decode pass's MoE epilogue runs in the next layer's fused mixer
       // when the combine below joins it.

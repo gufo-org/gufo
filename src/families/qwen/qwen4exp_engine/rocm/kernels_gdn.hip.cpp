@@ -710,10 +710,14 @@ constexpr int kGdnPrefillWaves = 8;
 /// Passes from this many tokens split the recurrence from its epilogue when
 /// the Z rows arrive on a side stream (GatedDeltaNet).
 constexpr std::uint32_t kGdnRawMinTokens = 2048;
+/// Blocks per head of the raw recurrence. Two (one state row per lane) ran
+/// 34% slower on gfx1151; the grid.y row base stays because it schedules
+/// every route's loop with more dual-issued FMAs (fused route 8% faster).
+constexpr int kGdnRawSplit = 1;
 
 enum class GdnOutput { kF32, kF32Q8_1, kHalf, kQ8, kRaw };
 
-template<GdnOutput kOutput>
+template<GdnOutput kOutput, int kSplit = 1>
 __launch_bounds__(kGdnPrefillWaves * 32) __global__
     void GdnPrefillKernel(const float* conv_out, const float* alpha_beta,
                           const float* a, const float* dt, const float* z,
@@ -723,7 +727,11 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
                           std::uint32_t out_half_stride, std::uint32_t n_tokens,
                           std::uint32_t k_heads, std::uint32_t v_heads,
                           float eps, GdnCheckpoint checkpoint) {
-  constexpr int kRows = kGdnRows;
+  // kSplit blocks share a head (grid.y), each owning d / kSplit of its
+  // independent state rows; a row's arithmetic is the same at any split.
+  static_assert(kSplit == 1 || kOutput == GdnOutput::kRaw,
+                "a fused epilogue normalizes whole heads");
+  constexpr int kRows = kGdnRows / kSplit;
   constexpr int kWaves = kGdnPrefillWaves;
   constexpr int d = kGdnDim;
   constexpr int kKeysPerLane = 32;
@@ -733,7 +741,8 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
   constexpr int kW = kGdnWindow;
   constexpr int kAhead = kGdnWindowsAhead;
   constexpr int kPerLane = d / 32;
-  static_assert(kRowsPerWave * kWaves == d, "one head per block");
+  static_assert(kRows >= 1 && kRowsPerWave * kWaves * kSplit == d,
+                "the blocks of a head cover its rows");
   static_assert(2 * kW == kWaves, "one load wave per token for q/k and v");
   static_assert(d == 32 * 4, "one float4 of q, k, v or z per lane and token");
   // kRaw runs beside the side stream's Z projection: raising the wave
@@ -754,7 +763,8 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
 
   // Row rr of this lane within the head.
   const auto row_local = [&](int rr) {
-    return wave * kRowsPerWave + rr * (32 / kLanesPerRow) + row_group;
+    return static_cast<int>(blockIdx.y) * (d / kSplit) + wave * kRowsPerWave +
+           rr * (32 / kLanesPerRow) + row_group;
   };
 
   // q and k rows, the head's v rows and the three scales and two gates per
@@ -864,8 +874,11 @@ __launch_bounds__(kGdnPrefillWaves * 32) __global__
     if constexpr (kOutput == GdnOutput::kRaw) {
       float* dst =
           out + ((static_cast<std::size_t>(t) * v_heads) + h) * d + lane;
+      // This block's rows: kPerLane / kSplit groups of 32.
+      constexpr int kOwn = kPerLane / kSplit;
+      const int r0 = static_cast<int>(blockIdx.y) * kOwn;
 #pragma unroll
-      for (int r = 0; r < kPerLane; ++r)
+      for (int r = r0; r < r0 + kOwn; ++r)
         dst[r * 32] = s_o[w & 1][load_token][r * 32 + lane];
       return;
     }
@@ -1748,7 +1761,8 @@ bool GatedDeltaNet(const float* qkv, std::uint32_t qkv_stride, const float* z,
       // and gate its raw rows once they arrive. Shorter passes keep the
       // fused kernel: there the separate epilogue costs more than the
       // overlap saves (1k-token prompts 0.8% slower on the server).
-      hipLaunchKernelGGL(GdnPrefillKernel<GdnOutput::kRaw>, dim3(v_heads),
+      hipLaunchKernelGGL((GdnPrefillKernel<GdnOutput::kRaw, kGdnRawSplit>),
+                         dim3(v_heads, kGdnRawSplit),
                          dim3(kGdnPrefillWaves * 32), 0, stream, conv_scratch,
                          alpha_beta, a, dt, z, z_stride, norm_w, state, raw,
                          nullptr, nullptr, nullptr, 0, n_tokens, k_heads,
