@@ -673,8 +673,7 @@ QwenToolCallScan ScanQwenToolCall(std::string_view text) {
       }
       const std::string spelled(body.substr(0, parameter_name_end));
       body.remove_prefix(parameter_name_end + 1);
-      const bool framed_value =
-          body.starts_with('\n') || body.starts_with("\r\n");
+      bool framed_value = body.starts_with('\n') || body.starts_with("\r\n");
       std::size_t close;
       canonical_parameters &= framed_value;
       if (framed_value) {
@@ -702,13 +701,34 @@ QwenToolCallScan ScanQwenToolCall(std::string_view text) {
           framed = body.find("\n</parameter>", framed + 1);
         }
         close = framed == std::string_view::npos ? framed : framed + 1;
+        // A compact header also admits a compact value that begins with a
+        // newline: "<parameter=k>\nVALUE</parameter></function>". As in the
+        // compact grammar, its first closer ends the value, before any later
+        // framed one, and both newlines are data (#2020).
+        if (!canonical_parameters) {
+          auto compact = body.find(QwenToolSyntax::kParameterClose);
+          while (compact < close) {
+            const auto tail = TrimAscii(
+                body.substr(compact + QwenToolSyntax::kParameterClose.size()));
+            if (tail.starts_with(QwenToolSyntax::kFunctionClose) ||
+                tail.starts_with(QwenToolSyntax::kParameterOpen))
+              break;
+            compact = body.find(QwenToolSyntax::kParameterClose, compact + 1);
+          }
+          if (compact < close) {
+            close = compact;
+            framed_value = false;
+          }
+        }
         // Never recover a nested example from inside an unfinished value.
-        result.progress =
-            close == std::string_view::npos
-                ? text.size()
-                : static_cast<std::size_t>(body.data() - text.data()) + close +
-                      QwenToolSyntax::kParameterClose.size();
-        result.end = result.progress;
+        if (framed_value) {
+          result.progress =
+              close == std::string_view::npos
+                  ? text.size()
+                  : static_cast<std::size_t>(body.data() - text.data()) +
+                        close + QwenToolSyntax::kParameterClose.size();
+          result.end = result.progress;
+        }
       } else {
         close = body.find(QwenToolSyntax::kParameterClose);
       }
@@ -743,7 +763,9 @@ QwenToolCallScan ScanQwenToolCall(std::string_view text) {
           break;
         }
       }
-      const auto value = StripFramingNewlines(body.substr(0, close));
+      const auto value = framed_value
+                             ? StripFramingNewlines(body.substr(0, close))
+                             : body.substr(0, close);
       call.parameters.push_back(
           QwenToolCallParameter{.name = spelled,
                                 .value = std::string(value),
