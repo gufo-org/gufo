@@ -726,8 +726,8 @@ void launch_routed(const uint8_t* w, const uint8_t* w_up,
                    const int32_t* bounds, const int32_t* tiles,
                    uint32_t n_tiles, const float* route_w, float limit, void* y,
                    int y_half, uint32_t m, uint32_t k) {
-  /* IQ3_XXS and Q2_K serve down projections only: no pair kernels. */
-  if constexpr (kType == 18 || kType == 10)
+  /* IQ3_XXS serves down projections only: no pair kernels. */
+  if constexpr (kType == 18)
     routed_f16_kernel<kType, false, false>
         <<<dim3((m + 255) / 256, n_tiles), 256>>>(
             w, nullptr, w_table, w_up_table, expert_bytes, x, x_div, rows,
@@ -794,8 +794,6 @@ extern "C" int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
                         tiles, n_tiles, route_w, limit, y, y_half, m, k);
       break;
     case 10:
-      if (b)
-        return 1;
       launch_routed<10>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
                         tiles, n_tiles, route_w, limit, y, y_half, m, k);
       break;

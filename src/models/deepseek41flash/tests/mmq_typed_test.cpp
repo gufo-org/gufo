@@ -1264,6 +1264,8 @@ int main(int argc, char** argv) {
       ok = ExpertTokensCase(t, 512, 2304, n, rng) && ok;
     for (const int n_experts : {16, 384})
       ok = RoutedF16Case(t, 512, 2304, 200, n_experts, 6, false, rng) && ok;
+    if (t.type == 10)
+      ok = RoutedF16Case(t, 256, 1024, 40, 64, 8, true, rng) && ok;
     ok = RoutedF16Case(t, 5120, 2304, 300, 384, 6, false, rng) && ok;
     ok = RoutedF16Case(t, 33, 256, 33, 16, 6, false, rng) && ok;
   }

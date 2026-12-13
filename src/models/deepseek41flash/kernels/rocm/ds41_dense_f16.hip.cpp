@@ -185,6 +185,56 @@ struct Q4K {
   }
 };
 
+struct Q2S64 {
+  static constexpr int kBlockBytes = DS41_V41_Q2S64_BLOCK_BYTES;
+  static constexpr bool kWide = false;
+  static constexpr bool kHalfBlock = false;
+  struct Lane {
+    uint2 scales;
+    uint32_t qs[16];
+  };
+  static __device__ __forceinline__ Lane load(const uint8_t* b, int h, int) {
+    Lane q;
+    q.scales = *reinterpret_cast<const uint2*>(b);
+    const int sh = 4 * h;
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const uint2 pair = *reinterpret_cast<const uint2*>(b + 8 + 8 * i);
+      q.qs[2 * i] = pair.x >> sh;
+      q.qs[2 * i + 1] = pair.y >> sh;
+    }
+    return q;
+  }
+  static __device__ __forceinline__ uint32_t affine(const Lane& q, int j) {
+    const uint32_t sw = j < 4 ? q.scales.x : q.scales.y;
+    const uint16_t hs =
+        static_cast<uint16_t>((sw >> (16 * ((j >> 1) & 1))) & 0xffffu);
+    const float d = static_cast<float>(__builtin_bit_cast(_Float16, hs));
+    return __builtin_bit_cast(uint32_t,
+                              half2_t{static_cast<_Float16>(2.0f * d),
+                                      static_cast<_Float16>(-3.0f * d)});
+  }
+  static __device__ __forceinline__ void decode8(const Lane& q, int j, int part,
+                                                 uint32_t aff, uint32_t* out) {
+    const uint32_t w = q.qs[2 * j + part];
+    const uint32_t b0 = w & 0x03030303u;
+    const uint32_t b1 = (w >> 2) & 0x03030303u;
+    const half2_t s = __builtin_bit_cast(half2_t, aff);
+    const half2_t scale = {s.x, s.x}, bias = {s.y, s.y};
+    const half2_t magic = {static_cast<_Float16>(-1024.0f),
+                           static_cast<_Float16>(-1024.0f)};
+    const uint32_t p[4] = {__builtin_amdgcn_perm(b0, kHalfMagic, 0x01050004u),
+                           __builtin_amdgcn_perm(b0, kHalfMagic, 0x03070206u),
+                           __builtin_amdgcn_perm(b1, kHalfMagic, 0x01050004u),
+                           __builtin_amdgcn_perm(b1, kHalfMagic, 0x03070206u)};
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const half2_t v = __builtin_bit_cast(half2_t, p[i]) + magic;
+      out[i] = __builtin_bit_cast(uint32_t, v* scale + bias);
+    }
+  }
+};
+
 struct Q5K {
   static constexpr int kBlockBytes =
       176;  // d, dmin, scales[12], qh[32], qs[128]
@@ -663,6 +713,16 @@ int dense_run(int type, const DenseArgs& a, uint32_t io,
 }
 
 }  // namespace
+
+extern "C" int ds41_v41_dense_f16_q2s64(const void* w, const float* x,
+                                        float* out, uint32_t m, uint32_t n,
+                                        uint32_t k) {
+  if (!w || !x || !out || m % kRows != 0 || k % 256 != 0 || n == 0)
+    return 1;
+  return dense_launch<Q2S64, float, float>(
+      {static_cast<const uint8_t*>(w), x, out, m, n, k, 1, nullptr, nullptr, 0},
+      nullptr);
+}
 
 extern "C" int ds41_v41_dense_f16(int type, const void* w, const void* x,
                                   void* out, uint32_t m, uint32_t n, uint32_t k,

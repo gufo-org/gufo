@@ -1820,7 +1820,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       int32_t* plan_rows = w.d->routed_plan;
       int32_t* plan_bounds = plan_rows + w.rows;
       int32_t* plan_tiles = plan_bounds + n_expert(w.d) + 1;
-      const uint32_t n_tiles = w.rows / 64 + n_expert(w.d);
+      const uint32_t n_tiles =
+          std::min<uint32_t>(w.rows, w.rows / 64 + n_expert(w.d));
       const uint64_t down_bytes = (uint64_t)DS41_N_FF_EXP * kDim / 256 *
                                   expert_block_bytes(w.down_type);
       const auto* down_table = static_cast<const void* const*>(info->table[2]);
@@ -1958,7 +1959,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     // cover only the rows the reads filled.
     if (!f16_gate || !f16_down)
       return false;
-    n_tiles = (uint32_t)rows / 64 + n_expert(d);
+    n_tiles =
+        std::min<uint32_t>((uint32_t)rows, (uint32_t)rows / 64 + n_expert(d));
     if (ds41_v41_routed_plan_device(
             work.gate_up_done ? work.info.miss_ids : d->route_ids,
             (uint32_t)rows, n_expert(d), d->routed_plan, plan_bounds,

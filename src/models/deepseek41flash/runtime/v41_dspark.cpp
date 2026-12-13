@@ -91,6 +91,8 @@ struct ds41_dspark_scratch {
         *kvn = nullptr, *o = nullptr, *oa = nullptr;
   float *attn_out = nullptr, *router = nullptr, *route_w = nullptr;
   int32_t* route_ids = nullptr;
+  int32_t *route_rows = nullptr, *route_bounds = nullptr,
+          *route_tiles = nullptr;
   int32_t* expert_plan =
       nullptr;  // ds41_v41_expert_plan groups of a block's slots
   float *g = nullptr, *u = nullptr, *mid = nullptr, *down = nullptr,
@@ -237,6 +239,10 @@ bool alloc_scratch(ds41_dspark_scratch& s) {
          s.alloc(&s.router, r * DS41_DSPARK_EXPERTS) &&
          s.alloc(&s.route_w, r * kRouted) &&
          s.alloc(&s.route_ids, r * kRouted) &&
+         s.alloc(&s.route_rows, r * kRouted) &&
+         s.alloc(&s.route_bounds, DS41_DSPARK_EXPERTS + 1) &&
+         s.alloc(&s.route_tiles,
+                 (r * kRouted / 64 + DS41_DSPARK_EXPERTS) * 2) &&
          s.alloc(&s.expert_plan, DS41_V41_EXPERT_PLAN_INTS(
                                      DS41_V41_EXPERT_PLAN_COLS * kRouted)) &&
          s.alloc(&s.g, r * kRouted * DS41_N_FF_EXP) &&
@@ -323,28 +329,40 @@ bool attention(const ds41_dspark_stage& st, ds41_dspark_scratch& s,
              !lin_rows(st.kv, s.xn, s.kv, n)) {
     return false;
   }
-  for (const Job& j : jobs)
-    if (ds41_v41_q_kv_norm(
-            s.qa + (uint64_t)j.row0 * DS41_N_LORA_Q, f32(st.q_a_norm),
-            s.qr + (uint64_t)j.row0 * DS41_N_LORA_Q, nullptr, DS41_N_LORA_Q,
-            s.kv + (uint64_t)j.row0 * kHeadDim, f32(st.kv_a_norm),
-            s.kvn + (uint64_t)j.row0 * kHeadDim, kHeadDim, kRot, j.freq, j.pos,
-            kRows, eps))
+  {
+    std::vector<const float*> inv_freqs(jobs.size());
+    std::vector<uint32_t> pos0s(jobs.size());
+    for (size_t i = 0; i < jobs.size(); i++) {
+      inv_freqs[i] = jobs[i].freq;
+      pos0s[i] = jobs[i].pos;
+    }
+    if (ds41_v41_q_kv_norm_batch(s.qa, f32(st.q_a_norm), s.qr, nullptr,
+                                 DS41_N_LORA_Q, s.kv, f32(st.kv_a_norm), s.kvn,
+                                 kHeadDim, kRot, inv_freqs.data(), pos0s.data(),
+                                 (uint32_t)jobs.size(), kRows, eps))
       return false;
+  }
   if (!lin_rows(st.q_b, s.qr, s.q, n))
     return false;
-  for (const Job& j : jobs) {
-    float* q = s.q + (uint64_t)j.row0 * kQDim;
-    float* o = s.o + (uint64_t)j.row0 * kQDim;
-    if (ds41_v41_rope_tail(q, kRows * DS41_N_HEAD, kHeadDim, kRot, j.freq,
-                           j.pos, DS41_N_HEAD, 1, 0) ||
-        ds41_v41_dspark_attention(q, j.req->state->ring + stage * kRingFloats,
-                                  j.first, j.n_ring, DS41_N_SWA,
-                                  s.kvn + (uint64_t)j.row0 * kHeadDim, kRows,
-                                  f32(st.sinks), o, DS41_N_HEAD, kHeadDim,
-                                  1.0f / sqrtf((float)kHeadDim)) ||
-        ds41_v41_rope_fp8(o, kRows * DS41_N_HEAD, kHeadDim, kRot, j.freq, j.pos,
-                          DS41_N_HEAD, 1, 1))
+  {
+    std::vector<ds41_dspark_attn_job> attn_jobs(jobs.size());
+    for (size_t i = 0; i < jobs.size(); i++) {
+      const Job& j = jobs[i];
+      attn_jobs[i] = {
+          s.q + (uint64_t)j.row0 * kQDim,
+          j.req->state->ring + stage * kRingFloats,
+          s.kvn + (uint64_t)j.row0 * kHeadDim,
+          s.o + (uint64_t)j.row0 * kQDim,
+          j.freq,
+          j.first,
+          j.n_ring,
+          j.pos,
+      };
+    }
+    if (ds41_v41_dspark_attention_rope_batch(
+            attn_jobs.data(), (uint32_t)attn_jobs.size(), DS41_N_SWA, kRows,
+            f32(st.sinks), DS41_N_HEAD, kHeadDim, kRot,
+            1.0f / sqrtf((float)kHeadDim)))
       return false;
   }
   /* Grouped LoRA output: group g maps head slice g of every row. */
@@ -407,14 +425,41 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
   const bool gemv_experts = gu_type == (int)st.up_exps.type &&
                             gu_type == (int)st.down_exps.type &&
                             expert_block_bytes(gu_type) != 0;
+  const auto routed_f16_ok = [](int type) {
+    return type == 10 || type == 16 || type == 17 || type == 19 || type == 22 ||
+           type == 29;
+  };
+  const bool routed_f16_experts =
+      n > DS41_V41_EXPERT_PLAN_COLS && gu_type == (int)st.up_exps.type &&
+      routed_f16_ok(gu_type) && routed_f16_ok((int)st.down_exps.type) &&
+      expert_block_bytes(gu_type) != 0 &&
+      expert_block_bytes(st.down_exps.type) != 0;
   if (!lin_rows(st.gate_inp, s.xn, s.router, n) ||
       ds41_v41_route(s.router, f32(st.probs_b), s.route_ids, s.route_w,
                      DS41_DSPARK_EXPERTS, kRouted, DS41_EXPERT_WEIGHT_SCALE, n))
     return false;
-  /* Group routed experts in chunks of up to DS41_V41_EXPERT_PLAN_COLS (16)
-   * rows so concurrent DSpark batches (e.g. C4=20, C8=40 rows) share each
-   * expert's weight reads instead of falling back to ungrouped GEMV. */
-  if (gemv_experts && n > 1) {
+  /* For concurrent DSpark batches wider than the 16-row GEMV plan (C4=20,
+   * C8=40), run the full routed MoE in one FP16 WMMA pass instead of 2-3
+   * chunked GEMV passes that re-read hot drafter experts. */
+  if (routed_f16_experts) {
+    const uint32_t slots = n * kRouted;
+    const uint32_t n_tiles = std::min(slots, slots / 64 + DS41_DSPARK_EXPERTS);
+    auto* xn_half = reinterpret_cast<uint16_t*>(s.u);
+    auto* mid_half = reinterpret_cast<uint16_t*>(s.g);
+    if (ds41_v41_to_half(s.xn, xn_half, (uint64_t)n * kDim) ||
+        ds41_v41_routed_plan_device(s.route_ids, slots, DS41_DSPARK_EXPERTS,
+                                    s.route_rows, s.route_bounds,
+                                    s.route_tiles) ||
+        ds41_v41_routed_f16(gu_type, st.gate_exps.p, st.up_exps.p, gu_bytes,
+                            xn_half, kRouted, s.route_rows, s.route_bounds,
+                            s.route_tiles, n_tiles, s.route_w, kSwigluLimit,
+                            mid_half, 1, DS41_N_FF_EXP, kDim) ||
+        ds41_v41_routed_f16((int)st.down_exps.type, st.down_exps.p, nullptr,
+                            down_bytes, mid_half, 1, s.route_rows,
+                            s.route_bounds, s.route_tiles, n_tiles, nullptr,
+                            0.0f, s.down, 0, kDim, DS41_N_FF_EXP))
+      return false;
+  } else if (gemv_experts && n > 1) {
     for (uint32_t r = 0; r < n; r += DS41_V41_EXPERT_PLAN_COLS) {
       const uint32_t m = std::min<uint32_t>(DS41_V41_EXPERT_PLAN_COLS, n - r);
       const uint32_t chunk_slots = m * kRouted;
@@ -1017,12 +1062,17 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests,
   const float* head_x = jobs.size() > 1 ? sc.head_x : sc.xn;
   const bool fast_head = m->draft_head != nullptr && m->markov_w2_qs != nullptr;
   if (fast_head) {
-    for (uint32_t r = 0; r < head_rows && ok; r += DS41_V41_Q2S64_MAX_TOKENS)
-      ok = ds41_v41_gemv_q2s64(
-               m->draft_head, head_x + (uint64_t)r * kDim,
-               sc.logits + (uint64_t)r * DS41_N_VOCAB, DS41_N_VOCAB, kDim,
-               std::min<uint32_t>(DS41_V41_Q2S64_MAX_TOKENS, head_rows - r)) ==
-           0;
+    if (head_rows >= 8 && DS41_N_VOCAB % 256 == 0) {
+      ok = ds41_v41_dense_f16_q2s64(m->draft_head, head_x, sc.logits,
+                                    DS41_N_VOCAB, head_rows, kDim) == 0;
+    } else {
+      for (uint32_t r = 0; r < head_rows && ok; r += DS41_V41_Q2S64_MAX_TOKENS)
+        ok = ds41_v41_gemv_q2s64(m->draft_head, head_x + (uint64_t)r * kDim,
+                                 sc.logits + (uint64_t)r * DS41_N_VOCAB,
+                                 DS41_N_VOCAB, kDim,
+                                 std::min<uint32_t>(DS41_V41_Q2S64_MAX_TOKENS,
+                                                    head_rows - r)) == 0;
+    }
   } else {
     constexpr uint32_t kHeadRows = 8;
     for (uint32_t r = 0; r < head_rows && ok; r += kHeadRows)
