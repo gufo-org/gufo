@@ -920,17 +920,58 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     return false;
   RouterTopK(base.router, c.num_experts + 1, base.ids, base.weights, rows,
              c.num_experts, c.num_experts_used, stream_);
-  if (!GatedDenseBatch(l.shexp_up, l.shexp_gate, x, base.shexp_up, rows,
-                       error) ||
-      !DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error))
+  // The Q8_0 shared expert runs on side_stream_ beside the routed experts,
+  // as in wide and prefill passes (DefaultMoeFfn); batched passes are never
+  // captured; stages that forbid decode overlap keep it serial. It reads x
+  // and writes only its own scratch and s_.x_q8t, which the routed vector
+  // kernels below do not read (q8t_src_ no longer names x once its down
+  // projection is queued). MoeEpilogue waits for it.
+  const bool overlap = !capturing_ && allow_decode_overlap_ &&
+                       l.shexp_gate.type == core::GgmlType::kQ8_0 &&
+                       l.shexp_up.type == core::GgmlType::kQ8_0 &&
+                       l.shexp_down.type == core::GgmlType::kQ8_0;
+  if (overlap &&
+      (!Check(hipEventRecord(side_start_, stream_), error) ||
+       !Check(hipStreamWaitEvent(side_stream_, side_start_, 0), error)))
     return false;
-  if (const auto site = LoraAt(l, kLoraSharedDown))
-    pass_lora_->Add(*site, base.shexp_up, base.shexp_out, rows, stream_);
+  {
+    const hipStream_t main = stream_;
+    struct Restore {
+      const Executor* executor;
+      hipStream_t main;
+      ~Restore() { executor->stream_ = main; }
+    } restore{this, main};
+    if (overlap)
+      stream_ = side_stream_;
+    if (!GatedDenseBatch(l.shexp_up, l.shexp_gate, x, base.shexp_up, rows,
+                         error) ||
+        !DenseBatch(l.shexp_down, base.shexp_up, base.shexp_out, rows, error)) {
+      if (overlap)
+        (void)hipStreamSynchronize(side_stream_);
+      return false;
+    }
+    // The request LoRA's shared-down term runs on the shared expert's stream:
+    // it reads and writes only the shared expert's rows.
+    if (const auto site = LoraAt(l, kLoraSharedDown))
+      pass_lora_->Add(*site, base.shexp_up, base.shexp_out, rows, stream_);
+  }
+  if (overlap) {
+    if (!Check(hipEventRecord(side_done_, side_stream_), error)) {
+      (void)hipStreamSynchronize(side_stream_);
+      return false;
+    }
+    side_pending_ = true;
+  }
+  // Every exit joins the side stream (a no-op after the explicit joins).
+  struct JoinGuard {
+    const Executor* executor;
+    ~JoinGuard() { (void)executor->JoinSide(nullptr); }
+  } join_guard{this};
   if ((l.ffn_gate_exps.type == core::GgmlType::kQ4_K ||
        l.ffn_gate_exps.type == core::GgmlType::kQ5_K) &&
       l.ffn_up_exps.type == l.ffn_gate_exps.type) {
-    const bool reuse_q8 =
-        q8t_src_ == x && q8t_rows_ == rows && q8t_cols_ == c.hidden_size;
+    const bool reuse_q8 = !overlap && q8t_src_ == x && q8t_rows_ == rows &&
+                          q8t_cols_ == c.hidden_size;
     // Share expert weights across request boundaries while retaining the
     // scalar Q8 activation quantization and dot-product reduction.
     const int gu_rc =
@@ -954,6 +995,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
       pass_lora_->AddIndexed(*site, base.gate_e, base.down_e,
                              rows * c.num_experts_used,
                              {base.ids, nullptr, nullptr}, stream_);
+    if (!JoinSide(error))
+      return false;
     MoeEpilogue(base.down_e, base.weights, base.shexp_out,
                 base.router + c.num_experts, c.num_experts + 1, out, rows,
                 c.num_experts_used, c.hidden_size, stream_);
@@ -965,6 +1008,8 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     }
     return true;
   }
+  if (!JoinSide(error))
+    return false;
   for (std::uint32_t r = 0; r < rows; r += kDecodeRows) {
     UseScratch(RowScratch(base, r));
     const bool ok = MoeExperts(l, x + std::size_t{r} * c.hidden_size,
