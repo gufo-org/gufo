@@ -421,6 +421,12 @@ int Run(const Options& options) {
   }
   std::printf("rank %u %s; %s\n", options.rank,
               communicator->Describe().c_str(), LinkSpeeds().c_str());
+  const distributed::TpCommunicator::Resident resident =
+      communicator->ResidentBytes();
+  std::printf("rank %u resident: device %.1f MiB, pinned host %.1f MiB\n",
+              options.rank,
+              static_cast<double>(resident.device_bytes) / (1U << 20),
+              static_cast<double>(resident.pinned_host_bytes) / (1U << 20));
   const std::uint32_t peer_rank = 1 - options.rank;
 
   // Decode rows (2,560 and 4,096 floats), MTP verify batches and prefill.
