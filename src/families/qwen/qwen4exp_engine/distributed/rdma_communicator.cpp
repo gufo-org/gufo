@@ -1013,7 +1013,25 @@ private:
                           ? rdma::Region::RegisterHost(*device_, receive_host_,
                                                        bytes, true, error)
                           : nullptr;
-    return receive_region_ != nullptr;
+    if (receive_region_ != nullptr) {
+      return true;
+    }
+    // Registering pins host memory against RLIMIT_MEMLOCK, which is often
+    // far below two sets of windows; say so, and why they are on the host.
+    // Checked only on failure: CAP_IPC_LOCK registers past the limit.
+    if (const auto limit = rdma::LockedMemoryLimit();
+        limit.has_value() && 2 * bytes > *limit) {
+      SetError(error,
+               "TP exchange host windows need " + std::to_string(2 * bytes) +
+                   " bytes of registered memory but RLIMIT_MEMLOCK is " +
+                   std::to_string(*limit) +
+                   " (raise it, for example with LimitMEMLOCK=infinity); "
+                   "device windows are not used because " +
+                   (device_unavailable_.empty() ? std::string("unknown")
+                                                : device_unavailable_) +
+                   (error != nullptr ? " (" + *error + ")" : std::string()));
+    }
+    return false;
   }
 
   template<typename T>

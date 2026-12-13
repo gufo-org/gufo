@@ -2,6 +2,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/eventfd.h>
+#include <sys/resource.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -191,6 +192,15 @@ void CloseDmabuf(int fd) noexcept {
   if (fd >= 0) {
     (void)::close(fd);
   }
+}
+
+std::optional<std::uint64_t> LockedMemoryLimit() noexcept {
+  rlimit limit{};
+  if (::getrlimit(RLIMIT_MEMLOCK, &limit) != 0 ||
+      limit.rlim_cur == RLIM_INFINITY) {
+    return std::nullopt;
+  }
+  return static_cast<std::uint64_t>(limit.rlim_cur);
 }
 
 bool Available(std::string* error) {

@@ -17,6 +17,10 @@ bool Unavailable(std::string* error) {
 
 void CloseDmabuf(int) noexcept {}
 
+std::optional<std::uint64_t> LockedMemoryLimit() noexcept {
+  return std::nullopt;
+}
+
 bool Available(std::string* error) {
   return Unavailable(error);
 }
