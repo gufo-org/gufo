@@ -127,6 +127,7 @@ server::VideoServeConfig VideoOf(const GufoCliServeVideo& options) {
   Set(options.ttl_seconds, &video.ttl_seconds);
   video.served_model_names =
       Strings(options.served_model_names, options.served_model_name_count);
+  video.loras = Strings(options.loras, options.lora_count);
   return video;
 }
 

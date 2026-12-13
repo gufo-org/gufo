@@ -24,6 +24,7 @@
 #include <gufo/ext/experimental/arch.hpp>
 #include <gufo/ext/experimental/rocblas_gemm.hpp>
 #include "src/models/minimax_h3/denoiser.hpp"
+#include "src/models/minimax_h3/lora_hip.hpp"
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
 
@@ -196,8 +197,9 @@ const TensorDescriptor* RequireTensor(
 }
 
 bool LoadTensor(const ModelInventory& inventory,
-                const TensorDescriptor& descriptor, int device,
-                hipStream_t stream, void* staging, std::size_t staging_bytes,
+                const TensorDescriptor& descriptor, const LoraSet* loras,
+                int device, hipStream_t stream, void* staging,
+                std::size_t staging_bytes,
                 const CancellationToken* cancellation, DeviceBuffer* output,
                 std::string* error) {
   if (descriptor.payload_bytes > std::numeric_limits<std::size_t>::max() ||
@@ -258,8 +260,19 @@ bool LoadTensor(const ModelInventory& inventory,
   platform::CloseFile(file);
   if (!success) {
     output->Reset();
+    return false;
   }
-  return success;
+  if (loras != nullptr && !loras->empty() &&
+      descriptor.dtype == DType::kBFloat16 && descriptor.shape.size() == 2) {
+    if (!ApplyLoraToBf16Weight(loras, descriptor.name, output->data(),
+                               static_cast<std::size_t>(descriptor.shape[0]),
+                               static_cast<std::size_t>(descriptor.shape[1]),
+                               device, stream, error)) {
+      output->Reset();
+      return false;
+    }
+  }
+  return true;
 }
 
 bool ReadTensorHost(const ModelInventory& inventory,
@@ -539,8 +552,8 @@ struct RefinerWeights {
 };
 
 bool LoadRefinerBlock(const ModelInventory& inventory, std::size_t block,
-                      int device, hipStream_t stream, void* staging,
-                      const CancellationToken* cancellation,
+                      const LoraSet* loras, int device, hipStream_t stream,
+                      void* staging, const CancellationToken* cancellation,
                       RefinerWeights* weights, std::uint64_t* loaded_bytes,
                       std::string* error) {
   const std::string prefix =
@@ -575,7 +588,7 @@ bool LoadRefinerBlock(const ModelInventory& inventory, std::size_t block,
       &weights->key_norm, &weights->output, &weights->fc1, &weights->fc2,
   };
   for (std::size_t index = 0; index < tensors.size(); ++index) {
-    if (!LoadTensor(inventory, *tensors[index], device, stream, staging,
+    if (!LoadTensor(inventory, *tensors[index], loras, device, stream, staging,
                     kWeightStagingBytes, cancellation, buffers[index], error)) {
       return false;
     }
@@ -599,6 +612,7 @@ bool IsFinite(std::span<const float> values, std::string_view name,
 
 struct DenoiserSession::Impl {
   const ModelInventory* inventory{nullptr};
+  const LoraSet* loras{nullptr};
   GenerationGeometry geometry;
   PackedLayout layout;
   SigmaSchedule schedule;
@@ -671,7 +685,7 @@ struct DenoiserSession::Impl {
 
   bool Load(const TensorDescriptor& descriptor, DeviceBuffer* output,
             const CancellationToken* cancellation, std::string* error) {
-    if (!LoadTensor(*inventory, descriptor, device, stream, staging,
+    if (!LoadTensor(*inventory, descriptor, loras, device, stream, staging,
                     kWeightStagingBytes, cancellation, output, error)) {
       return false;
     }
@@ -770,7 +784,7 @@ struct DenoiserSession::Impl {
       }
       RefinerWeights weights;
       std::uint64_t loaded_bytes = 0;
-      if (!LoadRefinerBlock(*inventory, block, device, stream, staging,
+      if (!LoadRefinerBlock(*inventory, block, loras, device, stream, staging,
                             cancellation, &weights, &loaded_bytes, error)) {
         return false;
       }
@@ -1218,7 +1232,8 @@ struct DenoiserSession::Impl {
                  .rows = rows,
                  .modulation_rows = modulation_rows,
                  .row_parallel_attention = row_parallel_attention,
-                 .validate_gemm_plans = block == 0},
+                 .validate_gemm_plans = block == 0,
+                 .loras = loras},
                 block_workspace, cancellation, &worker_result.error);
             if (session == nullptr) {
               break;
@@ -1346,7 +1361,8 @@ struct DenoiserSession::Impl {
            .modulation_rows =
                static_cast<std::size_t>(time_rows.time_rows) * kDitModalities,
            .row_parallel_attention = row_parallel_attention,
-           .validate_gemm_plans = blocks.empty()},
+           .validate_gemm_plans = blocks.empty(),
+           .loras = loras},
           block_workspace, cancellation, error);
       if (session == nullptr ||
           !session->PrepareConstants(modulation, rope_cos, rope_sin,
@@ -1787,6 +1803,7 @@ std::unique_ptr<DenoiserSession> DenoiserSession::Create(
   }
   auto impl = std::make_unique<Impl>();
   impl->inventory = &inventory;
+  impl->loras = options.loras;
   impl->geometry = options.geometry;
   impl->layout = std::move(*layout);
   impl->schedule = std::move(*schedule);

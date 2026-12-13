@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "src/models/minimax_h3/lora.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
 
 namespace gufo::minimax_h3 {
@@ -60,6 +61,7 @@ struct DitBlockOptions {
   std::size_t modulation_rows{0};
   bool row_parallel_attention{true};
   bool validate_gemm_plans{true};
+  const LoraSet* loras{nullptr};
 };
 
 struct DitBlockInput {

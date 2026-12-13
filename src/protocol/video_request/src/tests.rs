@@ -182,8 +182,20 @@ fn members_and_defaults() {
         "minimax-h3-dev p 512x512 1 dev ppm seed=0 d=22 f=Some(22) s=Some(3) None None"
     );
     assert_eq!(
-        json(r#"{"model":"minimax-h3-turbo","prompt":"p","seconds":"1"}"#),
+        json(r#"{"model":"minimax-h3-unknown","prompt":"p","seconds":"1"}"#),
         "400 invalid_model unsupported video model"
+    );
+    assert_eq!(
+        json(r#"{"model":"minimax-h3-turbo","prompt":"p","seconds":"1","gufo":{"steps":4}}"#),
+        "minimax-h3-turbo p 512x512 1 turbo-512 mp4 seed=42 d=22 f=None s=None None None"
+    );
+    assert_eq!(
+        json(r#"{"model":"minimax-h3-turbo-544","prompt":"p","seconds":"5","size":"960x544"}"#),
+        "minimax-h3-turbo-544 p 960x544 5 turbo-960x544 mp4 seed=42 d=121 f=None s=None None None"
+    );
+    assert_eq!(
+        json(r#"{"model":"minimax-h3-turbo-fullres","prompt":"p","seconds":"5","size":"1344x768"}"#),
+        "minimax-h3-turbo-fullres p 1344x768 5 turbo-1344x768 mp4 seed=42 d=121 f=None s=None None None"
     );
     let mismatch =
         r#"{"model":"minimax-h3-fast","prompt":"p","seconds":"1","gufo":{"preset":"exact"}}"#;
@@ -192,9 +204,10 @@ fn members_and_defaults() {
         "400 preset_model_mismatch model alias and 'gufo.preset' must select the same preset"
     );
     assert_eq!(
-        with(r#","gufo":{"steps":1}"#),
+        with(r#","gufo":{"unknown_opt":1}"#),
         "400 invalid_strix_options 'gufo' must contain only supported video options"
     );
+    assert_eq!(with(r#","gufo":{"steps":1}"#).split(' ').nth(1), Some("invalid_steps"));
     assert_eq!(with(r#","gufo":{"seed":1.5}"#).split(' ').nth(1), Some("invalid_seed"));
     assert_eq!(with(r#","gufo":{"frames":-1}"#).split(' ').nth(1), Some("invalid_frames"));
     assert_eq!(

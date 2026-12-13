@@ -16,6 +16,8 @@ pub struct GufoCliServeVideo {
     pub ttl_seconds: GufoCliUnsigned,
     pub served_model_names: *const GufoCliBytes,
     pub served_model_name_count: usize,
+    pub loras: *const GufoCliBytes,
+    pub lora_count: usize,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -25,17 +27,20 @@ pub(crate) struct Config {
     pub manifest: Option<Vec<u8>>,
     pub ttl_seconds: Option<u64>,
     pub served_model_names: Vec<Vec<u8>>,
+    pub loras: Vec<Vec<u8>>,
 }
 
 /// The arrays a `GufoCliServeVideo` points into.
 pub(crate) struct Ffi {
     _names: Vec<GufoCliBytes>,
+    _loras: Vec<GufoCliBytes>,
 }
 
 impl Config {
     /// The C mirror, valid while `self` and the returned `Ffi` live.
     pub(crate) fn ffi(&self) -> (GufoCliServeVideo, Ffi) {
         let names = texts(&self.served_model_names);
+        let loras = texts(&self.loras);
         let config = GufoCliServeVideo {
             model: GufoCliBytes::new(&self.model),
             root: string(&self.root),
@@ -43,8 +48,10 @@ impl Config {
             ttl_seconds: unsigned(self.ttl_seconds),
             served_model_names: names.as_ptr(),
             served_model_name_count: names.len(),
+            loras: loras.as_ptr(),
+            lora_count: loras.len(),
         };
-        (config, Ffi { _names: names })
+        (config, Ffi { _names: names, _loras: loras })
     }
 }
 
@@ -55,6 +62,7 @@ pub(crate) struct Options {
     manifest: usize,
     ttl: usize,
     names: usize,
+    lora: usize,
 }
 
 impl Command for Options {
@@ -96,7 +104,15 @@ impl Command for Options {
             Kind::Unsigned,
         );
         let names = add_served_model_names(&mut parser);
-        Self { parser, model, root, manifest, ttl, names }
+        let lora = parser.add(
+            b"",
+            b"--lora",
+            b"PATH[:SCALE]",
+            b"Fold a MiniMax H3 LoRA safetensors adapter into transformer weights (repeatable)",
+            b"Model",
+            Kind::Custom,
+        );
+        Self { parser, model, root, manifest, ttl, names, lora }
     }
     fn parser(&mut self) -> &mut Parser {
         &mut self.parser
@@ -110,10 +126,19 @@ pub(crate) fn parse(
 ) -> Result<Option<(Server, Config)>, Vec<u8>> {
     let mut options = Options::new(b"video");
     let mut names = ServedNames::default();
+    let mut loras: Vec<Vec<u8>> = Vec::new();
     let names_index = options.names;
+    let lora_index = options.lora;
     let parsed =
         parse_modality(&mut options.parser, true, &[], args, float, &mut |index, _, value| {
-            if index == names_index { names.add(value) } else { Ok(()) }
+            if index == names_index {
+                names.add(value)
+            } else if index == lora_index {
+                loras.push(value.to_vec());
+                Ok(())
+            } else {
+                Ok(())
+            }
         })?;
     Ok(parsed.map(|(server, _, parsed)| {
         let config = Config {
@@ -122,6 +147,7 @@ pub(crate) fn parse(
             manifest: parsed.bytes(options.manifest),
             ttl_seconds: parsed.unsigned(options.ttl),
             served_model_names: names.0,
+            loras,
         };
         (server, config)
     }))
