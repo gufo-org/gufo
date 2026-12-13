@@ -637,6 +637,7 @@ std::optional<HttpResponse> DecodeChatRequest(
     const ChatDecodeEnvironment& environment, DecodedChatRequest* output) {
   core::ImageReadBudget budget;
   budget.accepts_images = environment.accepts_images;
+  budget.remaining_bytes = environment.image_budget_bytes;
   Decoder decoder(environment, budget);
   const GufoChatDefaults defaults{
       .model_id = {Bytes(environment.model_id), environment.model_id.size()},

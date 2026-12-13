@@ -3240,6 +3240,29 @@ void TestImageCountAndByteBudget() {
          "aggregate byte protection still covers every message");
 }
 
+void TestRequestImageBudget() {
+  Expect(gufo::server::RequestImageBudgetBytes(std::size_t{8} << 20) ==
+                 gufo::core::kMaxEncodedImageBytes &&
+             gufo::server::RequestImageBudgetBytes(std::size_t{128} << 20) ==
+                 std::size_t{96} << 20,
+         "requests read 3/4 of the body limit as images, at least 20 MiB");
+  const std::string body =
+      R"({"model":"test-model","messages":[{"role":"user","content":[)"
+      R"({"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}},)"
+      R"({"type":"image_url","image_url":{"url":"data:image/png;base64,BAUG"}}]}]})";
+  for (const std::size_t budget : {5U, 6U}) {
+    FakeBackend backend;
+    auto request = Request(body);
+    request.image_budget_bytes = budget;
+    const auto response = gufo::server::HandleOpenAiChat(request, backend);
+    Expect(budget == 6 ? response.status == 200
+                       : response.status == 400 &&
+                             response.body.find("image byte budget") !=
+                                 std::string::npos,
+           "a request's images share its image byte budget");
+  }
+}
+
 void TestToolImagesRetainOrderAndIdentity() {
   using gufo::json::parse;
   using gufo::tokenization::ChatRole;
@@ -8124,6 +8147,7 @@ int main() {
   TestImagePartsRetainOrderAndIdentity();
   TestTextOnlyBackendRefusesImagesBeforeReading();
   TestImageCountAndByteBudget();
+  TestRequestImageBudget();
   TestToolImagesRetainOrderAndIdentity();
   std::cout << "All OpenAI chat protocol tests passed\n";
   return 0;

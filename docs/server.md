@@ -118,11 +118,11 @@ results. Send PNG, JPEG or WebP as a data URL or a public HTTPS URL; Gufo
 refuses private and loopback addresses. Arithmetic-coded and lossless JPEG
 files are rejected; see [image inputs](internal/server.md).
 
-All images in a request share 20 MiB of encoded data and 15 seconds of
-downloading, and each can have up to 32 megapixels. There's no fixed number of
-images, but their tokens must fit the context. `detail` (`low`, `high`,
-`original` or `auto`) trades detail for tokens where the model supports it; see
-the model's page.
+All images in a request share 3/4 of `--max-request-bytes` (96 MiB by default,
+at least 20 MiB) and 15 seconds of downloading; each can have up to 20 MiB and
+32 megapixels. There's no fixed number of images, but their tokens must fit the
+context. `detail` (`low`, `high`, `original` or `auto`) trades detail for tokens
+where the model supports it; see the model's page.
 
 ## Embeddings
 

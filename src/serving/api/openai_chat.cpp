@@ -325,8 +325,10 @@ std::optional<HttpResponse> ParseRequest(const HttpRequest& request,
                                          TextGenerationBackend& backend,
                                          ParsedChatRequest* output) {
   DecodedChatRequest decoded;
-  if (auto error = DecodeChatRequest(ChatApi::kChat, request.body,
-                                     ChatEnvironment(backend), &decoded))
+  auto environment = ChatEnvironment(backend);
+  environment.image_budget_bytes = request.image_budget_bytes;
+  if (auto error = DecodeChatRequest(ChatApi::kChat, request.body, environment,
+                                     &decoded))
     return error;
   output->chat = std::move(decoded.chat);
   output->chat.client_id = request.client_id;

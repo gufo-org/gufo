@@ -940,6 +940,7 @@ std::optional<HttpResponse> DecodeCompatibilityChat(
     ChatApi api, const HttpRequest& req, TextGenerationBackend& b,
     DecodedChatRequest* decoded) {
   auto environment = ChatEnvironment(b);
+  environment.image_budget_bytes = req.image_budget_bytes;
   environment.compatibility =
       [&b](ChatApi api, const json::Value& body, std::optional<bool> thinking,
            std::size_t* max_tokens, sampling::SamplingConfig* sampling) {
@@ -1925,6 +1926,8 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
     req.client_id = std::move(client);
   }
   req.request_id = "r" + std::to_string(next_request.fetch_add(1) + 1);
+  req.image_budget_bytes =
+      RequestImageBudgetBytes(options_.max_request_body_bytes);
   bool traced = false;
   std::string traced_stream;
   std::mutex traced_mutex;

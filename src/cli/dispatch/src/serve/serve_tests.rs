@@ -92,7 +92,7 @@ fn custom_options_report_their_errors() {
 fn modality_defaults_set_by_the_command_line() {
     let (server, _, config) =
         image::parse(&args(&["--lora-default=a:b:0.5"]), &[], &float, &float).unwrap().unwrap();
-    assert_eq!(server.max_request_bytes, Some(32 << 20));
+    assert_eq!(server.max_request_bytes, None);
     assert_eq!(config.lora_defaults, [(b"a:b".to_vec(), 0.5)]);
     assert_eq!(config.steps_default, None);
     for (value, steps) in [("2", 2), ("20", 20), ("100", 100)] {
