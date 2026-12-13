@@ -20,6 +20,8 @@ namespace gufo::models::qwen4exp::distributed {
 /// the communicator, so a collective cannot be matched with another
 /// request's or position's. Any failure poisons the communicator: every later
 /// call fails with the first error, and the peer is told to stop waiting.
+/// Poisoning is permanent; to recover, destroy the communicator on both ranks
+/// and bootstrap a new pair over the control channel.
 class TpCommunicator {
 public:
   virtual ~TpCommunicator() = default;
