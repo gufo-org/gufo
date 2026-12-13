@@ -225,9 +225,13 @@ MapResult MapClassPages(int device, ClassRange& range, uint64_t bytes,
  * format version; records follow. */
 constexpr char kTraceMagic[8] = {'G', 'U', 'F', 'O', 'X', 'T', 'R', 'C'};
 constexpr uint32_t kTraceVersion = 2;
-constexpr uint64_t kReadBytes = 32ull << 20;
+/* Read tasks are at most 1 MiB, cut at kDirectAlign file offsets: a missed
+ * expert's piece spreads over the workers instead of one worker's
+ * single-stream read (3 MB through dm-crypt: 4.2 ms as one read, 2.0 ms as
+ * three), and sixteen 1 MiB streams reach the drive's random-read rate. */
+constexpr uint64_t kReadBytes = 1ull << 20;
 constexpr uint64_t kDirectAlign = 4096;
-constexpr uint32_t kReadWorkers = 8;
+constexpr uint32_t kReadWorkers = 16;
 
 constexpr uint32_t kNoSlot = std::numeric_limits<uint32_t>::max();
 /* Eviction candidates kept per size class: the kVictims lowest keep values
@@ -1844,13 +1848,21 @@ std::array<uint32_t, kMaxPieces> piece_order(const Store::Impl* store,
   return order;
 }
 
-/* Reads of `bytes` from `offset` of a file into dst, each at most kReadBytes:
- * a worker reads a task whole into its pinned buffer of that size. */
+/* The bytes of the next task of a span at `offset` with `left` bytes to
+ * go: at most kReadBytes, ending on a kDirectAlign file offset unless it
+ * ends the span, so neighbouring direct reads share no block. */
+uint64_t task_bytes(uint64_t offset, uint64_t left) {
+  const uint64_t cut = (offset + kReadBytes) / kDirectAlign * kDirectAlign;
+  return std::min(left, cut - offset);
+}
+
+/* Reads of `bytes` from `offset` of a file into dst, split by task_bytes:
+ * a worker reads a task whole into its pinned buffer. */
 void append_reads(platform::PlatformFile file, platform::PlatformFile direct,
                   uint64_t offset, uint64_t bytes, uint8_t* dst,
                   std::vector<ReadTask>& tasks) {
   for (uint64_t done = 0; done < bytes;) {
-    const uint64_t n = std::min(bytes - done, kReadBytes);
+    const uint64_t n = task_bytes(offset + done, bytes - done);
     tasks.push_back({file, direct, offset + done, n, dst + done});
     done += n;
   }
@@ -1877,7 +1889,7 @@ void append_projection(const Store::Impl* store, uint32_t layer, uint32_t p,
 
 /* Demand read tasks. Experts with a stage row (`row_of`, assigned in
  * ascending expert order at the layer's own row size, so neighbours in the
- * file are neighbours in the stage) merge into chunks of at most kReadBytes
+ * file are neighbours in the stage) merge into runs, read in task_bytes tasks
  * per piece, ordered by file and offset for sequential access. An expert
  * with a base instead is read into it, its pieces one after another as in a
  * cache slot. */
@@ -1908,15 +1920,9 @@ std::vector<ReadTask> build_read_tasks(const Store::Impl* store, uint32_t layer,
       }
       while (e < n_expert && row_of[e] != kNoSlot)
         ++e;
-      uint64_t offset = src[p].offset + (uint64_t)first * src[p].bytes;
-      uint64_t left = (e - first) * src[p].bytes;
-      while (left) {
-        const uint64_t bytes = std::min(left, kReadBytes);
-        tasks.push_back({src[p].file, src[p].direct, offset, bytes, dst});
-        offset += bytes;
-        dst += bytes;
-        left -= bytes;
-      }
+      append_reads(src[p].file, src[p].direct,
+                   src[p].offset + (uint64_t)first * src[p].bytes,
+                   (e - first) * src[p].bytes, dst, tasks);
     }
     for (uint32_t e = 0; e < n_expert; ++e)
       if (base_of[e])

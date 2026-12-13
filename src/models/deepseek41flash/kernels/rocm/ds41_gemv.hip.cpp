@@ -1100,16 +1100,21 @@ __global__ void __launch_bounds__(kWave* kWaves)
     Fp16x2 wh[16];
     DecodeQ2S64Half(qw, wh);
     const Fp16x2* xb = xh + (uint64_t)blk * 128 + 16 * t;
+    /* Columns past n repeat the last token (in bounds; never stored): a
+     * per-column guard cost more than the unused products. */
 #pragma unroll
     for (int c = 0; c < kCols; ++c) {
-      if (kExact || c < (int)n)
-        acc[c] =
-            __builtin_fmaf(s, DotQ2S64Half(wh, xb + (uint64_t)c * kh), acc[c]);
+      const uint32_t col = kExact || c < (int)n ? (uint32_t)c : n - 1;
+      acc[c] =
+          __builtin_fmaf(s, DotQ2S64Half(wh, xb + (uint64_t)col * kh), acc[c]);
     }
   }
+  /* Unrolled with constant accumulator indices: a runtime column loop here
+   * kept acc[] in scratch memory. */
+#pragma unroll
   for (int c0 = 0; c0 < kCols; c0 += kRed) {
     if (!kExact && c0 >= (int)n)
-      break;
+      continue;
 #pragma unroll
     for (int off = kWaves / 2; off > 0; off >>= 1) {
       if (t >= off && t < 2 * off)
@@ -1128,11 +1133,10 @@ __global__ void __launch_bounds__(kWave* kWaves)
   }
   if (t != 0 || row0 + (uint32_t)lane >= m)
     return;
-  for (int c = 0; c < kCols; ++c) {
-    if (c >= (int)n)
-      break;
-    y[(uint64_t)c * m + row0 + (uint32_t)lane] = acc[c];
-  }
+#pragma unroll
+  for (int c = 0; c < kCols; ++c)
+    if (c < (int)n)
+      y[(uint64_t)c * m + row0 + (uint32_t)lane] = acc[c];
 }
 
 /* Quantizes rank-256 FP16 Markov W2 into symmetric 4-bit codes per 32 values:

@@ -1045,6 +1045,51 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
   return e < 2e-3 && e16 < 2e-3;
 }
 
+/* Every Q2_S64 token width against its single-token columns, bit for bit:
+ * each width's kernel (2, 4, 5, 8, 10, 16, 20 columns, partial or exact)
+ * keeps the n = 1 reduction order. */
+bool Q2S64TokensCase(const TypeCase& t, int M, int K, std::mt19937& rng) {
+  const auto w =
+      RandomBlocks(t, static_cast<std::size_t>(M) * K / t.block_values, rng);
+  constexpr int kMax = static_cast<int>(DS41_V41_Q2S64_MAX_TOKENS);
+  std::normal_distribution<float> normal;
+  std::vector<float> x(static_cast<std::size_t>(kMax) * K);
+  for (auto& v : x)
+    v = normal(rng);
+  auto* dw = Device(w);
+  auto* dx = Device(x);
+  uint8_t* dq2 = nullptr;
+  float *yn = nullptr, *y1 = nullptr;
+  bool ok = dw && dx &&
+            Alloc(&dq2, static_cast<std::size_t>(M) * (K / 256) *
+                            DS41_V41_Q2S64_BLOCK_BYTES) == hipSuccess &&
+            Alloc(&yn, static_cast<std::size_t>(M) * kMax * 4) == hipSuccess &&
+            Alloc(&y1, static_cast<std::size_t>(M) * kMax * 4) == hipSuccess &&
+            ds41_v41_quantize_q2s64(t.type, dw, dq2, M, K) == 0;
+  for (int c = 0; ok && c < kMax; ++c)
+    ok =
+        ds41_v41_gemv_q2s64(dq2, dx + static_cast<std::size_t>(c) * K,
+                            y1 + static_cast<std::size_t>(c) * M, M, K, 1) == 0;
+  const auto one =
+      ok ? Host(y1, static_cast<std::size_t>(M) * kMax) : std::vector<float>{};
+  for (const int n : {2, 3, 4, 5, 7, 8, 10, 13, 16, 17, 20}) {
+    bool same = ok && ds41_v41_gemv_q2s64(dq2, dx, yn, M, K, n) == 0;
+    if (same) {
+      const auto got = Host(yn, static_cast<std::size_t>(M) * n);
+      same = std::memcmp(got.data(), one.data(), got.size() * 4) == 0;
+    }
+    std::printf("q2s64 tokens %-6s M=%d K=%d n=%d %s\n", t.name, M, K, n,
+                same ? "exact" : "DIFF");
+    ok = same && ok;
+  }
+  for (void* p :
+       {static_cast<void*>(dw), static_cast<void*>(dx), static_cast<void*>(dq2),
+        static_cast<void*>(yn), static_cast<void*>(y1)})
+    if (p)
+      (void)hipFree(p);
+  return ok;
+}
+
 // Tests Q2_S64 head quantization, bit-invariance across n = 1..10, Q4_M256
 // Markov W2 quantization, and top-128 exact target-head reranking.
 bool Q2S64MarkovQ4Case(const TypeCase& t, int M, int K, std::mt19937& rng) {
@@ -1222,6 +1267,7 @@ int main(int argc, char** argv) {
       }
       ok = SwigluCase(t, 2304, 5120, rng) && ok;
       ok = Q2S64MarkovQ4Case(t, 1024, 5120, rng) && ok;
+      ok = Q2S64TokensCase(t, 300, 1280, rng) && ok;
     }
     if (t.type != 8 && t.type != 13 && t.type != 14) {
       ok = ExpertGemvCase(t, 2304, 5120, false, rng) && ok;
