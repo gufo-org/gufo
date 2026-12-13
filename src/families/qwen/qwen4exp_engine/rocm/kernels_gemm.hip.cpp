@@ -2385,16 +2385,13 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
     static_assert(4 * kPlane * sizeof(float) <= sizeof(s_lds));
     float* gates = reinterpret_cast<float*>(s_lds);
     const std::size_t hidden = m / 4;
-    // A half-wave writes all 64 hidden values of one token per step. Each
-    // step's four norm rows are loaded one step ahead, so their latency
-    // hides behind the previous step's gate transpose and stores.
+    // A half-wave writes one token per step; its xn rows load a step ahead.
     const unsigned token_in_tile = tid / (kHiddenTile / 4);
     const unsigned h_local = (tid % (kHiddenTile / 4)) * 4;
     const std::size_t h = r_block / 4 + h_local;
     const auto step_token = [&](int step) {
-      const int j = step / WN;
-      const int token_group = step % WN;
-      return t_block + (token_group * kWaveTokTiles + j) * 16 + token_in_tile;
+      return t_block + ((step % WN) * kWaveTokTiles + step / WN) * 16 +
+             token_in_tile;
     };
     const auto load_xn = [&](int step, uint2(&raw)[4]) {
       const std::size_t token = step_token(step);
@@ -2413,9 +2410,7 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
       for (int token_group = 0; token_group < WN; ++token_group) {
         const int step = j * WN + token_group;
         uint2 xn_raw[4];
-#pragma unroll
-        for (unsigned stream = 0; stream < 4; ++stream)
-          xn_raw[stream] = xn_next[stream];
+        __builtin_memcpy(xn_raw, xn_next, sizeof(xn_raw));
         if (step + 1 < kWaveTokTiles * WN)
           load_xn(step + 1, xn_next);
         if (wave_tok == token_group) {
@@ -2431,8 +2426,7 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
           }
         }
         __syncthreads();
-        // The stream planes are padded to avoid the gate transpose's LDS
-        // bank conflicts.
+        // Stream planes are padded against the transpose's bank conflicts.
         const std::size_t token = step_token(step);
         if (token < batch) {
           float4 value{0.0F, 0.0F, 0.0F, 0.0F};
@@ -2440,11 +2434,7 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
           for (unsigned stream = 0; stream < 4; ++stream) {
             const float* g = gates + stream * kPlane +
                              token_in_tile * kStreamStride + h_local;
-            const float2 lo =
-                __half22float2(__builtin_bit_cast(__half2, xn_raw[stream].x));
-            const float2 hi =
-                __half22float2(__builtin_bit_cast(__half2, xn_raw[stream].y));
-            const float4 v{lo.x, lo.y, hi.x, hi.y};
+            const float4 v = Unpack4(xn_raw[stream]);
             // Preserve the separate mixer's F32 FMA rounding.
             value.x = __fmaf_rn(v.x, SigmoidF(g[0]), value.x);
             value.y = __fmaf_rn(v.y, SigmoidF(g[1]), value.y);

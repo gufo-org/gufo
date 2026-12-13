@@ -684,10 +684,10 @@ int WideChecks(const Executor& exec) {
   return failures == 0 ? 0 : 1;
 }
 
-/// A decode batch whose sessions are all past the sparse budget runs their
-/// attention in one launch per kernel. Every session's logits, and the state
-/// later passes read (K/V, indexer ring and pooled blocks), must equal the
-/// per-session launches.
+/// A decode batch whose sessions are all past the sparse budget, or all
+/// before it, runs their attention in one launch per kernel. Every session's
+/// logits, and the state later passes read (K/V, indexer ring and pooled
+/// blocks), must equal the per-session launches.
 int BatchAttentionChecks(const Executor& exec) {
   using Access = rocm::ExecutorTestAccess;
   const auto vocab = exec.config().vocab_size;
@@ -697,11 +697,14 @@ int BatchAttentionChecks(const Executor& exec) {
     std::vector<std::vector<std::uint32_t>> passes;  // rows per session
   };
   // Three sessions of 12 rows (the wide shared projections), two of 16, two
-  // of 3 rows, then single rows across pooled blocks; one session short of
-  // the budget sends the batch to the per-session route.
+  // of 3 rows, then single rows across pooled blocks; four sessions before
+  // the budget (dense sweeps, the last pass reaching it exactly); one session
+  // short of the budget beside one past it sends the batch to the
+  // per-session route.
   const std::vector<Case> cases{
       {{2041, 2044, 2047}, {{8, 6, 2}, {1, 3, 8}, {1, 1, 1}, {4, 4, 4}}},
       {{2045, 2046}, {{8, 8}, {8, 8}, {2, 1}}},
+      {{37, 300, 1023, 2040}, {{1, 1, 1, 1}, {2, 3, 8, 1}, {1, 1, 1, 7}}},
       {{300, 2047}, {{4, 4}, {1, 1}}},
   };
   const auto run = [&](const Case& test, bool batched) {

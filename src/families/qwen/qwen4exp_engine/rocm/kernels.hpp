@@ -859,7 +859,8 @@ void SelectBlocksBatch(const float* q, std::uint32_t* mask, float* scores,
                        std::uint32_t max_blocks, AttentionBatchTable table,
                        hipStream_t stream);
 /// Attention with split partials and compacted lists for each row against
-/// its session's caches (the decode route of Attention).
+/// its session's caches (the decode route of Attention). A null `mask`
+/// sweeps every row densely, as Attention does before the token budget.
 void AttentionBatch(const float* q, const std::uint32_t* mask,
                     std::uint32_t mask_words, float* out, float* partials,
                     std::uint32_t splits, std::uint32_t n_rows,

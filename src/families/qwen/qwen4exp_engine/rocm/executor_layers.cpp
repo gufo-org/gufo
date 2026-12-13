@@ -1789,7 +1789,7 @@ bool Executor::BatchAttentionLayer(const DeviceLayer& l) const {
 void Executor::BatchAttention(const DeviceLayer& l, std::uint32_t il,
                               const Scratch& base, std::uint32_t rows,
                               std::uint32_t sessions, std::uint32_t pool_grid,
-                              std::uint32_t max_context) const {
+                              std::uint32_t max_context, bool sparse) const {
   const Config& c = config();
   const MixerHeads& heads = l.heads;
   // One line per process, so a server log shows that a decode batch's
@@ -1815,6 +1815,17 @@ void Executor::BatchAttention(const DeviceLayer& l, std::uint32_t il,
                            base.mixed, base.ik, rows, l.indexer_k.rows,
                            l.indexer_k.cols, stream_);
   StoreRowsBatch(base.ik, rows, c.indexer_head_dim, capacity, table, stream_);
+  // Before the token budget DefaultAttention keeps the raw keys only: no
+  // indexer query, pooling or selection, and a dense sweep.
+  if (!sparse) {
+    AttentionBatch(base.q, nullptr, mask_words_, base.ctx, attn_batch_partials_,
+                   kAttnSplits, rows, heads.attn, heads.attn_kv, heads.attn_dim,
+                   c.compress_ratio, nullptr, nullptr, 0, c.indexer_top_k,
+                   table, stream_);
+    SigmoidMul(base.ctx, base.attn_gate,
+               std::size_t{rows} * heads.AttentionQDim(), stream_);
+    return;
+  }
   (void)SmallGemmWholeRows(l.indexer_q.data, SmallType(l.indexer_q.type),
                            base.mixed, base.iq, rows, l.indexer_q.rows,
                            l.indexer_q.cols, stream_);

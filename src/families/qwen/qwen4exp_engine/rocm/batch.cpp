@@ -1374,10 +1374,11 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     ple_pending_ = true;
   }
 
-  // Every session's sparse attention in one launch per kernel when the
-  // sessions share DefaultAttention's decode route: past the token budget,
-  // unscaled rotary without vision positions, one context size (ring
-  // capacity and score stride) and default stages.
+  // Every session's attention in one launch per kernel when the sessions
+  // share DefaultAttention's decode route: all past the token budget or all
+  // before it (a dense sweep, no pooling), unscaled rotary without vision
+  // positions, one context size (ring capacity and score stride) and default
+  // stages.
   const std::uint32_t attn_context = items[0].session->max_context_;
   const std::uint32_t attn_max_blocks =
       c.compress_ratio == 0
@@ -1388,10 +1389,11 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       !wide && items.size() > 1 && default_stages_ && c.compress_ratio != 0 &&
       std::size_t{rows} * attn_max_blocks <= select_score_floats_;
   std::uint32_t attn_pool_grid = 0;
+  const bool attn_sparse = sparse[0];
   for (std::size_t i = 0; batch_attention && i < items.size(); ++i) {
     const auto& session = *items[i].session;
     batch_attention =
-        sparse[i] && session.max_context_ == attn_context &&
+        sparse[i] == attn_sparse && session.max_context_ == attn_context &&
         (dynamic_yarn_ ? session.yarn_rope_.enabled == 0 : yarn_.enabled == 0);
     for (std::uint32_t il = 0; batch_attention && il < c.num_layers; ++il) {
       if (model_->layers()[il].linear)
@@ -1420,8 +1422,9 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
     for (std::size_t i = 0; i < items.size(); ++i) {
       auto& session = *items[i].session;
       const auto n = static_cast<std::uint32_t>(items[i].tokens.size());
-      const auto pool =
-          complete[i] > session.blocks_ ? complete[i] - session.blocks_ : 0;
+      const auto pool = attn_sparse && complete[i] > session.blocks_
+                            ? complete[i] - session.blocks_
+                            : 0;
       attn_pool_grid = std::max(attn_pool_grid, pool);
       for (std::uint32_t t = 0; t < n; ++t)
         table_rows[offsets[i] + t] = {&session.control_->position, t,
@@ -1693,7 +1696,7 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
         UseYarn(*items.back().session);
         BatchAttention(l, il, base, rows,
                        static_cast<std::uint32_t>(items.size()), attn_pool_grid,
-                       attn_context);
+                       attn_context, attn_sparse);
       }
       // Every request's epilogue also writes its rows' Q8_1 rows where the
       // batched output projection quantizes them (QuantizeBatch's bytes).
