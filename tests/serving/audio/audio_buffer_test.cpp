@@ -1,8 +1,12 @@
 #include "src/serving/audio/audio_buffer.hpp"
 
+#include <bit>
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <span>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -39,9 +43,61 @@ std::vector<std::byte> Wav(std::uint32_t samples) {
   return bytes;
 }
 
+bool EncodeRejected(std::span<const float> samples, std::uint32_t rate) {
+  try {
+    (void)gufo::server::EncodeMonoFloatWav(samples, rate);
+  } catch (const std::invalid_argument&) {
+    return true;
+  }
+  return false;
+}
+
+// The float WAV handed to a provider at a rate other than 16 kHz stores every
+// sample bit for bit. The host's own decoders read it back unchanged, except
+// that they clamp floats to [-1, 1] as they do for every float WAV.
+void TestMonoFloatWav() {
+  const float tiny = std::numeric_limits<float>::denorm_min();
+  const std::vector<float> samples = {0.0F, -0.0F, 0.25F, -1.0F,
+                                      1.0F, 1.5F,  tiny,  -0.1234F};
+  for (const std::uint32_t rate : {8000U, 24000U, 192000U}) {
+    const auto wav = gufo::server::EncodeMonoFloatWav(samples, rate);
+    assert(wav.size() == 44 + 4 * samples.size());
+    for (std::size_t i = 0; i < samples.size(); ++i) {
+      std::uint32_t stored = 0;
+      for (std::size_t b = 0; b < 4; ++b)
+        stored |= std::to_integer<std::uint32_t>(wav[44 + 4 * i + b])
+                  << (8 * b);
+      assert(stored == std::bit_cast<std::uint32_t>(samples[i]));
+    }
+    for (const bool transcription : {false, true}) {
+      gufo::server::AudioBuffer decoded;
+      std::string error;
+      assert(transcription ? gufo::server::DecodeTranscriptionAudio(
+                                 wav, {}, &decoded, &error)
+                           : gufo::server::DecodeWav(wav, &decoded, &error));
+      assert(decoded.sample_rate == rate && decoded.channels == 1);
+      assert(decoded.samples.size() == samples.size());
+      for (std::size_t i = 0; i < samples.size(); ++i) {
+        const float read = samples[i] > 1.0F ? 1.0F : samples[i];
+        assert(std::bit_cast<std::uint32_t>(decoded.samples[i]) ==
+               std::bit_cast<std::uint32_t>(read));
+      }
+    }
+  }
+  const float one[] = {0.5F};
+  const float bad[] = {0.5F, std::numeric_limits<float>::quiet_NaN()};
+  const float infinite[] = {std::numeric_limits<float>::infinity()};
+  assert(EncodeRejected(one, 7999));
+  assert(EncodeRejected(one, 192001));
+  assert(EncodeRejected({}, 24000));
+  assert(EncodeRejected(bad, 24000));
+  assert(EncodeRejected(infinite, 24000));
+}
+
 }  // namespace
 
 int main() {
+  TestMonoFloatWav();
   using gufo::server::AudioBuffer;
   using gufo::server::DecodeTranscriptionAudio;
   AudioBuffer decoded;

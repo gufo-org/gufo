@@ -528,15 +528,16 @@ private:
       AudioBuffer audio{.sample_rate = kRate, .channels = 1, .samples = {}};
       audio.samples = DecodePcm16(self->committed_pcm_);
       self->committed_pcm_.clear();
-      const auto pcm = ResampleMono16k(audio);
+      const auto input =
+          ResampleForTranscription(audio, self->service_.input_sample_rate());
       const auto lang = View(language);
       const ext::TranscriptionRequest request{
-          .wav = {},
+          .wav = input.wav,
           .context = std::string(View(prompt)),
           .language =
               lang.empty() ? std::nullopt : std::optional<std::string>(lang),
           .max_new_tokens = kTranscriptTokens,
-          .pcm16k = pcm,
+          .pcm16k = input.pcm16k,
           .on_text = {}};
       ext::TranscriptionResult result;
       std::string failure;
@@ -548,7 +549,7 @@ private:
           &result, &failure);
       Logger::Info("asr", "request=" + self->id_ +
                               " event=turn_transcribed audio_samples=" +
-                              std::to_string(pcm.size()) +
+                              std::to_string(input.samples) +
                               " outcome=" + (ok ? "completed" : "failed"));
       if (!ok) {
         SetError(set_error, error_ctx,

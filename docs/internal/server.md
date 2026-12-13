@@ -663,7 +663,11 @@ unknown fields are ignored.
 Serve decodes the `file` (WAV, FLAC, MP3, Ogg Vorbis or Opus, WebM Vorbis or
 Opus, M4A/MP4 AAC, ALAC or Opus, raw AAC; up to 8 channels, 192 kHz and the
 provider's `MaximumAudioSeconds()`, 30 minutes by default) and passes every provider
-16 kHz mono PCM, so extensions take the same formats as Qwen3-ASR. A `file`
+mono audio at its `InputSampleRate()`, so extensions take the same formats as
+Qwen3-ASR. The upload is resampled once, straight from its own rate. At the
+default 16 kHz the provider gets `pcm16k`. At any other rate, from 8 to 192 kHz,
+it gets a mono float32 WAV in `wav`. A 48 kHz upload sent to a 24 kHz provider
+thus keeps its 8–12 kHz band, which a 16 kHz step would remove. A `file`
 that cannot be decoded returns 400 `invalid_audio_input` before the provider
 runs; a provider that rejects its audio does too (an `invalid_audio_input`
 error event when streaming). Other failures return 500 `transcription_failed`.
@@ -725,7 +729,9 @@ no per-server streaming flag or extra model is required.
 Models with live transcription stream text deltas while audio is still being
 appended, when the session has no prompt and no language or English; the
 stream receives that language (`LiveTranscriptionOptions`). Other sessions
-transcribe each buffer after its commit. Also, `turn_detection: {"type": "server_vad"}` lets the server find
+transcribe each buffer after its commit. Committed 24 kHz buffers, here and
+in a conversation's input transcription, reach the provider at its
+`InputSampleRate()` as uploads do; live streams get the 24 kHz audio. Also, `turn_detection: {"type": "server_vad"}` lets the server find
 turns (`input_audio_buffer.speech_started`/`speech_stopped`, then the
 commit). Without `intent`, models that hear and speak hold an OpenAI Realtime
 conversation on the same path: audio and text input, streamed text and 24 kHz

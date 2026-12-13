@@ -178,6 +178,12 @@ struct AsrService::Impl {
           std::to_string(native_runtime->MaximumNewTokens());
       return;
     }
+    if (native_runtime && (native_runtime->InputSampleRate() < 8000 ||
+                           native_runtime->InputSampleRate() > 192000)) {
+      initialization_error =
+          "ASR provider input sample rate must be between 8000 and 192000 Hz";
+      return;
+    }
     ready = true;
   }
 
@@ -236,6 +242,11 @@ std::size_t AsrService::maximum_new_tokens() const {
 std::uint64_t AsrService::maximum_audio_seconds() const {
   return impl_->native_runtime ? impl_->native_runtime->MaximumAudioSeconds()
                                : 1800;
+}
+
+std::uint32_t AsrService::input_sample_rate() const {
+  return impl_->native_runtime ? impl_->native_runtime->InputSampleRate()
+                               : 16000;
 }
 
 std::string AsrService::RenderMetrics() const {
