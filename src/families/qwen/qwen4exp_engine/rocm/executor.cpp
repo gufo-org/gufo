@@ -804,6 +804,9 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                 static_cast<int>(model.max_q8_cols()));
     e->moe_side_q8_ = Alloc<std::uint8_t>(a, e->moe_side_q8_bytes_, error_msg);
   }
+  if (c.ple_layer >= 0)
+    e->ple_emb_dev_ = Alloc<float>(
+        a, std::size_t{kRouteRows} * c.PleEmbeddingDim(), error_msg);
   e->moe_down_q8_state_ = Alloc<std::uint32_t>(
       a, std::size_t{32} * (kMoeDownQ8Rows / 32), error_msg);
   e->indexer_fused_state_ =

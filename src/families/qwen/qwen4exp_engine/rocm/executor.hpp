@@ -951,7 +951,8 @@ private:
   bool Ple(const DeviceLayer& l, Session& s, std::uint32_t n_tokens, float* res,
            bool speculative, std::string* error_msg,
            bool embeddings_ready = false,
-           std::span<PrefillCheckpoint* const> checkpoints = {}) const;
+           std::span<PrefillCheckpoint* const> checkpoints = {},
+           bool projected = false) const;
   /// The LinearAttention stage (stages_); DefaultLinearAttention is its
   /// GGUF default.
   bool LinearAttention(const DeviceLayer& l, Session::LinearState& s,
@@ -1385,6 +1386,12 @@ private:
   /// for layer `il` over the batch's rows of `base`.
   bool AllocateBatchAttention(std::string* error_msg) const;
   [[nodiscard]] bool BatchAttentionLayer(const DeviceLayer& l) const;
+  /// A decode batch's PLE projections, norms and gate over all `rows` at
+  /// once (Ple with `projected` then runs each session's convolution). Only
+  /// where each segment's Ple would take SmallGemm's whole-pass route, whose
+  /// per-row arithmetic is the same at any width; false launches nothing.
+  [[nodiscard]] bool PleProjectRows(const DeviceLayer& l, const Scratch& base,
+                                    std::uint32_t rows) const;
   void BatchAttention(const DeviceLayer& l, std::uint32_t il,
                       const Scratch& base, std::uint32_t rows,
                       std::uint32_t sessions, std::uint32_t pool_grid,
@@ -1634,6 +1641,10 @@ private:
   /// gate/up reads x's Q8_1 rows from the activation scratch.
   void* moe_side_q8_{nullptr};
   std::size_t moe_side_q8_bytes_{0};
+  /// A device copy of the batch's PLE n-gram embeddings (PleProjectRows):
+  /// the scratch rows are host-coherent memory, which the GPU caches not at
+  /// all, and every projection wave rereads them.
+  float* ple_emb_dev_{nullptr};
   /// The one-token gated expert launch's group counters (zeroed; see
   /// qwen4exp_mmq_moe_gated_down_vec), 32 slots of kMoeDownQ8Rows rows.
   void* moe_down_q8_state_{nullptr};
