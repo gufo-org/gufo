@@ -622,7 +622,7 @@ bool EncodeC12(const std::uint16_t* bf, const std::uint16_t* values,
           emin = std::min(emin, e);
         }
         const int h = emax - 15;
-        if (h >= 1 && emin >= h) {
+        if (h >= kC12MinBase && h <= kC12MaxBase && emin >= h) {
           for (int j = 0; j < 32; ++j) {
             c[in + j] = static_cast<std::uint8_t>(((src[j] >> 8) & 0x80) |
                                                   (src[j] & 0x7f));

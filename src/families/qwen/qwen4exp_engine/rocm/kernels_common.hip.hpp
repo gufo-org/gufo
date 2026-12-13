@@ -748,9 +748,50 @@ __device__ __forceinline__ std::uint32_t C12Pair(std::uint32_t mword,
   return lo | (hi << 16);
 }
 
+/// C12Pair's two F16 values built in F16 bits: each weight's sign and
+/// mantissa with exponent field code + 1 (always normal), times the block's
+/// scale 2^(h - 113) in `sc2`. The product is the BF16 value exactly, so the
+/// one F16 multiply rounds it as __float2half_rn does: exactly when normal,
+/// to nearest-even when subnormal, to infinity past the F16 range. `nl` and
+/// `nh` hold the low and high nibble codes plus one, one per byte.
+__device__ __forceinline__ std::uint32_t C12ScaledPair(std::uint32_t mword,
+                                                       std::uint32_t nl,
+                                                       std::uint32_t nh,
+                                                       std::uint32_t sc2,
+                                                       unsigned p, unsigned q) {
+  // Mantissa bytes p and p + 1 in the low byte of each half, then their sign
+  // bits at the top of each half.
+  const std::uint32_t u =
+      __builtin_amdgcn_perm(0u, mword, 0x0c000c00u | ((p + 1) << 16) | p);
+  const std::uint32_t s = __builtin_amdgcn_perm(
+      0u, mword, ((p + 1) << 24) | 0x000c0000u | (p << 8) | 0x0cu);
+  const std::uint32_t e =
+      __builtin_amdgcn_perm(nh, nl, 0x0c000c00u | ((4 + q) << 16) | q);
+  // Neither half's exponent and mantissa reach its top bit, so one 32-bit
+  // shift places both.
+  const std::uint32_t y =
+      (s & 0x80008000u) | (((e << 7) | (u & 0x007f007fu)) << 3);
+  return __builtin_bit_cast(std::uint32_t,
+                            __hmul2(__builtin_bit_cast(__half2, y),
+                                    __builtin_bit_cast(__half2, sc2)));
+}
+
 template<bool kBf16 = false>
 __device__ __forceinline__ uint4 C12Decode8(std::uint32_t m0, std::uint32_t m1,
                                             std::uint32_t n, std::uint32_t h) {
+  if constexpr (!kBf16) {
+    // Every kept base has 2^(h - 113) an F16 (EncodeC12): normal from
+    // h = 99, subnormal below.
+    static_assert(kC12MinBase >= 89 && kC12MaxBase <= 128);
+    const std::uint32_t sc = h >= 99u ? (h - 98u) << 10 : 1u << (h - 89u);
+    const std::uint32_t sc2 = sc | (sc << 16);
+    const std::uint32_t nl = (n & 0x0f0f0f0fu) + 0x01010101u;
+    const std::uint32_t nh = ((n >> 4) & 0x0f0f0f0fu) + 0x01010101u;
+    return make_uint4(C12ScaledPair(m0, nl, nh, sc2, 0, 0),
+                      C12ScaledPair(m0, nl, nh, sc2, 2, 1),
+                      C12ScaledPair(m1, nl, nh, sc2, 0, 2),
+                      C12ScaledPair(m1, nl, nh, sc2, 2, 3));
+  }
   const std::uint32_t hh = (h << 7) | (h << 23);
   return make_uint4(
       C12Pair<kBf16>(m0, n, hh, 0, 0), C12Pair<kBf16>(m0, n, hh, 2, 1),

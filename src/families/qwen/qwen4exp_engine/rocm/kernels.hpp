@@ -441,13 +441,18 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
 /// in the block's first four sign/mantissa bytes. Decoding rounds each BF16
 /// value to F16 as HalfProjection does, so products match its F16 rows; a
 /// `bf16` copy (and its side blocks) keeps the BF16 values, matching
-/// SmallGemm's BF16 rows.
+/// SmallGemm's BF16 rows. Every other block byte lies in [kC12MinBase,
+/// kC12MaxBase], where the F16 decode scales by 2^(h_b - 113), an F16.
 struct C12Weights {
   const void* rows{nullptr};
   const void* side{nullptr};
   bool bf16{false};
 };
 inline constexpr std::size_t kC12BlockBytes = 49;  // per 32 weights
+/// Block exponent bases the encoder keeps (largest exponents 104-143: block
+/// maxima from 2^-23 to below 2^17); other blocks go to `side`.
+inline constexpr int kC12MinBase = 89;
+inline constexpr int kC12MaxBase = 128;
 inline constexpr std::uint32_t kC12ChunkK = 2048;
 /// A 512-wide projection (the shared expert's down rows) is one chunk of 512:
 /// 512 code bytes, 256 nibble bytes, 16 block bytes per row.
@@ -461,7 +466,8 @@ bool SmallGemmC12(const C12Weights& w, const float* x, float* out,
                   hipStream_t stream);
 /// Encodes BF16 rows of `cols` (whole kC12ChunkK chunks, or one 512-wide
 /// chunk) in C12Weights' layout at `out`. A block whose exponents span more
-/// than 16 values is kept as its decoded values in `side`: `values`, the
+/// than 16 values, or whose base falls outside [kC12MinBase, kC12MaxBase],
+/// is kept as its decoded values in `side`: `values`, the
 /// F16 narrowing of HalfProjection or the BF16 rows themselves. Returns false
 /// when more than `side_capacity` blocks need that.
 bool EncodeC12(const std::uint16_t* bf, const std::uint16_t* values,

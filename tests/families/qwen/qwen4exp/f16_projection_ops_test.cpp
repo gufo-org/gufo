@@ -279,10 +279,13 @@ void SmallCase(std::uint32_t m, std::uint32_t k) {
 }
 
 /// BF16 rows with ordinary exponent spans and, every `escape_every` blocks,
-/// a block spanning more than 16 exponents (an escaped C12 block).
+/// a block spanning more than 16 exponents (an escaped C12 block). `ranged`
+/// scales row r by 2^(r % 46 - 24): block bases from below kC12MinBase
+/// (F16 subnormal scales) to past kC12MaxBase (F16 overflow).
 std::vector<std::uint16_t> Bf16Rows(std::size_t rows, std::size_t k,
                                     std::uint32_t seed,
-                                    std::size_t escape_every) {
+                                    std::size_t escape_every,
+                                    bool ranged = false) {
   std::mt19937 rng(seed);
   std::normal_distribution<float> dist(0.0F, 0.02F);
   std::vector<std::uint16_t> w(rows * k);
@@ -290,6 +293,8 @@ std::vector<std::uint16_t> Bf16Rows(std::size_t rows, std::size_t k,
     float v = dist(rng);
     if ((i / 32) % escape_every == 0 && i % 32 == 5)
       v = 3.0e-9F;  // far below the block's largest magnitude
+    if (ranged)
+      v = std::ldexp(v, static_cast<int>((i / k) % 46) - 24);
     w[i] = static_cast<std::uint16_t>(std::bit_cast<std::uint32_t>(v) >> 16);
   }
   return w;
@@ -299,8 +304,8 @@ std::vector<std::uint16_t> Bf16Rows(std::size_t rows, std::size_t k,
 /// the shared expert's 512-wide down rows with SwiGLU in the load) against
 /// SmallGemm over the F16 rows HalfProjection uploads (or the BF16 rows
 /// themselves), byte for byte at every width, escaped blocks included.
-void C12Case(std::uint32_t m, std::uint32_t k, bool bf16) {
-  const auto bf = Bf16Rows(m, k, 41U + m + k, 151);
+void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
+  const auto bf = Bf16Rows(m, k, 41U + m + k, 151, ranged);
   std::vector<std::uint16_t> half(bf.size());
   for (std::size_t i = 0; i < bf.size(); ++i) {
     const auto h = static_cast<_Float16>(
@@ -312,7 +317,7 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16) {
   std::vector<std::uint16_t> side;
   const std::size_t blocks = std::size_t{m} * k / 32;
   if (!q::EncodeC12(bf.data(), values.data(), m, k, rows.data(), &side,
-                    blocks / 100 + 16))
+                    ranged ? blocks / 4 : blocks / 100 + 16))
     throw std::runtime_error("EncodeC12 ran out of escape blocks");
   if (side.empty())
     throw std::runtime_error("C12 case has no escaped blocks");
@@ -335,7 +340,8 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16) {
   dx.Upload(x);
   Device dup(up.size() * sizeof(float));
   dup.Upload(up);
-  const std::string what = std::string(bf16 ? "bf16" : "f16") + " c12 " +
+  const std::string what = std::string(bf16 ? "bf16" : "f16") +
+                           (ranged ? " ranged" : "") + " c12 " +
                            std::to_string(m) + "x" + std::to_string(k);
   for (std::uint32_t n = 1; n <= 8; ++n) {
     Device ref(std::size_t{n} * m * sizeof(float));
@@ -395,8 +401,9 @@ struct C12Rows {
   std::vector<std::uint8_t> c12;
 };
 
-C12Rows MakeC12Rows(std::size_t m, std::size_t k, std::uint32_t seed) {
-  const auto bf = Bf16Rows(m, k, seed, 151);
+C12Rows MakeC12Rows(std::size_t m, std::size_t k, std::uint32_t seed,
+                    bool ranged = false) {
+  const auto bf = Bf16Rows(m, k, seed, 151, ranged);
   std::vector<std::uint16_t> half(bf.size());
   for (std::size_t i = 0; i < bf.size(); ++i)
     half[i] = std::bit_cast<std::uint16_t>(static_cast<_Float16>(
@@ -405,7 +412,7 @@ C12Rows MakeC12Rows(std::size_t m, std::size_t k, std::uint32_t seed) {
   std::vector<std::uint8_t> rows(blocks * q::kC12BlockBytes);
   std::vector<std::uint16_t> side;
   if (!q::EncodeC12(bf.data(), half.data(), m, k, rows.data(), &side,
-                    blocks / 100 + 16) ||
+                    ranged ? blocks / 4 : blocks / 100 + 16) ||
       side.empty())
     throw std::runtime_error("C12 rows without escaped blocks");
   rows.resize(rows.size() + side.size() * 2);
@@ -423,9 +430,9 @@ void SameRows(const Device& a, const Device& b, const std::string& what) {
 
 /// DenseF16Gemm's tile plans over the 12.25-bit copy against the F16 rows.
 void C12DenseCase(std::size_t m, std::size_t k, std::uint32_t tokens,
-                  std::size_t stride) {
+                  std::size_t stride, bool ranged = false) {
   const C12Rows host =
-      MakeC12Rows(m, k, 51U + static_cast<std::uint32_t>(m + k));
+      MakeC12Rows(m, k, 51U + static_cast<std::uint32_t>(m + k), ranged);
   Device f16(host.f16.size() * 2), c12(host.c12.size());
   f16.Upload(host.f16);
   c12.Upload(host.c12);
@@ -443,7 +450,7 @@ void C12DenseCase(std::size_t m, std::size_t k, std::uint32_t tokens,
   SameRows(out_f16, out_c12,
            "c12 dense " + std::to_string(m) + "x" + std::to_string(k) +
                " tokens " + std::to_string(tokens) + " stride " +
-               std::to_string(stride));
+               std::to_string(stride) + (ranged ? " ranged" : ""));
 }
 
 /// The fused SSM projection (both launches) and the fused attention
@@ -860,16 +867,19 @@ int main() try {
   SmallEdgeCase();
   SmallLegacyCrossCheck();
   SwigluCase(512 * 2048 + 1);
-  C12Case(2048, 4096, false);  // SSM and attention output (2 chunks)
-  C12Case(512, 2048, false);   // shared-expert gate and up, pair launch
-  C12Case(2048, 512, false);   // shared-expert down, SwiGLU in the load
-  C12Case(1024, 2048, true);   // PLE value rows (BF16 products)
+  C12Case(2048, 4096, false);        // SSM and attention output (2 chunks)
+  C12Case(512, 2048, false);         // shared-expert gate and up, pair launch
+  C12Case(2048, 512, false);         // shared-expert down, SwiGLU in the load
+  C12Case(1024, 2048, true);         // PLE value rows (BF16 products)
+  C12Case(2048, 4096, false, true);  // every block base, both edges
+  C12Case(1024, 2048, true, true);
   // The prefill routes over the same copies.
   C12DenseCase(2048, 4096, 1024, 4096 + 32);  // strided SSM output
   C12DenseCase(2048, 4096, 500, 0);           // wide tile, 96-1023 tokens
   C12DenseCase(2048, 4096, 64, 0);            // below the wide token tile
   C12DenseCase(2048, 512, 1024, 0);           // shared-expert down (512 K)
   C12DenseCase(512, 2048, 200, 0);            // narrow rows
+  C12DenseCase(2048, 4096, 500, 0, true);     // every block base
   C12FusedCase(1024 + 64);
   if (failures != 0) {
     std::fprintf(stderr, "%d F16 projection route(s) differ\n", failures);
