@@ -84,10 +84,12 @@ std::string DescribePort(const platform::rdma::PortInfo& port) {
   for (const auto& gid : port.gids) {
     roce_v2 += gid.type == platform::rdma::GidType::kRoceV2 ? 1 : 0;
   }
-  std::string text = std::string(port.active ? "active" : "down") + ", mtu " +
-                     std::to_string(128U << std::min(port.mtu, 5U)) + ", " +
-                     std::string(LinkLayerName(port.link_layer)) + ", " +
-                     std::to_string(port.gids.size()) + " GIDs";
+  std::string text =
+      std::string(port.active ? "active" : "down") + ", mtu " +
+      (port.mtu >= 1 && port.mtu <= 5 ? std::to_string(128U << port.mtu)
+                                      : std::string("unknown")) +
+      ", " + std::string(LinkLayerName(port.link_layer)) + ", " +
+      std::to_string(port.gids.size()) + " GIDs";
   if (roce_v2 != 0) {
     text += " (" + std::to_string(roce_v2) + " RoCE v2)";
   }
@@ -101,19 +103,22 @@ void AddRdmaCheck(diagnostics::DiagnosticReport& report) {
   std::vector<platform::rdma::DeviceInfo> devices;
   if (!platform::rdma::Available(&error)) {
     check.status = diagnostics::DiagnosticStatus::kWarn;
-    check.message = "TP=2 cannot use RDMA: " + error +
-                    " (install rdma-core, or run the Nix package, which "
-                    "carries it)";
+    // The leaf's reason names what is missing (rdma-core on Linux).
+    check.message = "TP=2 cannot use RDMA: " + error;
   } else if (!platform::rdma::ListDevices(&devices, &error)) {
     check.status = diagnostics::DiagnosticStatus::kWarn;
     check.message =
-        "libibverbs loads, but RDMA devices cannot be queried: " + error +
-        " (check /dev/infiniband permissions)";
+        "libibverbs loads, but the RDMA device list cannot be read: " + error;
   } else {
     check.status = diagnostics::DiagnosticStatus::kPass;
     check.details["devices"] = std::to_string(devices.size());
     std::size_t active = 0;
+    std::size_t failed = 0;
     for (const auto& device : devices) {
+      if (!device.error.empty()) {
+        ++failed;
+        check.details[device.name] = device.error;
+      }
       for (const auto& port : device.ports) {
         active += port.active ? 1 : 0;
         check.details[device.name + ":" + std::to_string(port.number)] =
@@ -126,6 +131,11 @@ void AddRdmaCheck(diagnostics::DiagnosticReport& report) {
             : "libibverbs loads; " + std::to_string(devices.size()) +
                   " RDMA device(s), " + std::to_string(active) +
                   " active port(s)";
+    if (failed != 0) {
+      check.status = diagnostics::DiagnosticStatus::kWarn;
+      check.message += "; " + std::to_string(failed) +
+                       " cannot be opened (check /dev/infiniband permissions)";
+    }
   }
   report.AddCheck(std::move(check));
 }
@@ -344,7 +354,8 @@ int RunDiagnose(const DiagnoseOptions& options) {
   const std::string& section = options.section;
 
   if (section != "all" && section != "inventory" && section != "platform" &&
-      section != "gpu" && section != "npu" && section != "extensions") {
+      section != "gpu" && section != "npu" && section != "rdma" &&
+      section != "extensions") {
     std::cerr << "Error: unknown diagnostic section '" << section << "'\n";
     return 2;
   }
