@@ -63,15 +63,31 @@ void LaunchLowRankAddFp16(const void* x, LowRankFactor a, LowRankFactor b,
                           std::span<float> scratch, hipStream_t stream,
                           std::uint32_t tile_threads = 0);
 
+/// Matrix work can reuse the router's device offsets (experts + 1 entries).
+/// Run e covers [offsets[e], offsets[e + 1]). For compact input these are
+/// consecutive rows of x. For pair-order input, slots maps the run to both
+/// x and y, with each run padded to 16 entries using -1. Each active pair
+/// must occur exactly once, in its own expert's run; `rows` is the unpadded
+/// slot count.
+struct LowRankRuns {
+  const int* offsets;
+  unsigned experts;
+  const int* slots;
+};
+
 /// Each row selects its own expert's factor stack; a negative expert ID
 /// (an inactive slot) leaves its row unchanged. Expert IDs, weights and
 /// outputs are in original token/slot order. compact_to_pair, when non-null,
-/// maps each FP16 input row to that order. A null weight leaves weighting to
-/// the caller's combine. Both maps contain one entry per input row.
+/// maps each compact input row to that order. A null weight leaves weighting
+/// to the caller's combine. Matrix work with runs takes the same tile, under
+/// the same conditions and domain contract, as LaunchLowRankAdd. Supply runs
+/// consistently across batch sizes, including short prefill tails.
 struct LowRankRoutes {
   const int* experts;
   const float* weights;
   const int* compact_to_pair;
+  LowRankRegime regime{LowRankRegime::SmallRows};
+  LowRankRuns runs{};
 };
 void LaunchIndexedLowRankAdd(const float* x, LowRankFactor a, LowRankFactor b,
                              float multiplier, float* y, std::uint32_t rows,

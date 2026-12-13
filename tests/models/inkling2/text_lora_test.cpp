@@ -59,8 +59,8 @@ void Write(const std::filesystem::path& path, bool mixed,
   for (unsigned s = embedding_only ? kEmbed : 0; s <= kEmbed; ++s) {
     if (experts_only && s % 2 == 0)
       continue;
-    // Rank 16 at blk.0.attn_output splits decode and tiles prefill.
-    const unsigned r = mixed ? 2 + s % 2 : (s == 0 ? 16 : 1);
+    // The first attention output and routed down projection tile at rank 16.
+    const unsigned r = mixed ? 2 + s % 2 : (s <= 1 ? 16 : 1);
     std::vector<std::uint64_t> a{Width(s), r}, b{r, kHidden};
     if (s == kEmbed)
       std::swap(a[0], a[1]);
@@ -355,8 +355,8 @@ void Sessions(Engine& engine, Selection active, const Adapter& embed,
   auto reference = engine.NewSession();
   engine.InstallLora(*reference, active);
   engine.Forward(*reference, prompt);
-  // Only blk.0.attn_output has rank above four. Its split decode must
-  // overwrite all 16 entries of the slot's rank vector.
+  // Only blk.0.attn_output splits decode. It must overwrite all 16 entries
+  // of the slot's rank vector.
   const auto scratch = LoraTestAccess::Scratch(*reference);
   std::array<float, 16> t;
   HIP_CHECK(hipMemset(scratch.data(), 0xff, sizeof(t)));
