@@ -1,6 +1,6 @@
 /* Single-token routed-expert projections for the V4.1 Flash IQ1_S, IQ1_M,
- * IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, Q2_K and Q4_K weights with FP32
- * activations. Each slot multiplies its own expert, ids[slot]; a wave
+ * IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, MXFP4, Q2_K and Q4_K weights with
+ * FP32 activations. Each slot multiplies its own expert, ids[slot]; a wave
  * covers 4 rows and a lane takes one 32-value sub-block (task t) of each
  * 256-value block, summed over the 8 tasks at the end.
  *
@@ -756,6 +756,179 @@ struct Format<18> {
   }
 };
 
+/* IQ3_S (110 bytes): d, qs[64], qh[8], signs[32], scales[4]. Task t takes
+ * qs[8 t ..], qh[t], signs[4 t ..] and the scale nibble t % 2 of scales[t / 2]
+ * (weight = d (1 + 2 s) * +-magnitude). Group l reads grid entries
+ * qs[2 l] | bit 2 l of qh and qs[2 l + 1] | bit 2 l + 1, four magnitudes each,
+ * with its own sign byte. */
+template<>
+struct Format<21> {
+  static constexpr int kBlockBytes = 110;
+  static constexpr bool kIq1Grid = false;
+  static constexpr int kIq2Words = 512;
+  static constexpr bool kXReg = true;
+  struct Raw {
+    uint32_t d, q0, q1, signs, qh, sc;
+  };
+  static __device__ __forceinline__ Raw Load(const uint8_t* b, int t) {
+    Raw r{};
+    __builtin_memcpy(&r.d, b, 2);
+    uint64_t v;
+    __builtin_memcpy(&v, b + 2 + 8 * t, 8);
+    r.q0 = static_cast<uint32_t>(v);
+    r.q1 = static_cast<uint32_t>(v >> 32);
+    __builtin_memcpy(&r.qh, b + 66 + t, 1);
+    __builtin_memcpy(&r.signs, b + 74 + 4 * t, 4);
+    __builtin_memcpy(&r.sc, b + 106 + (t >> 1), 1);
+    return r;
+  }
+  struct Decoded {
+    float scale;
+    float w[32];
+  };
+  static __device__ __forceinline__ float Scale(const Raw& a, int t) {
+    return HalfBits(a.d) *
+           static_cast<float>(1 + 2 * ((a.sc >> (4 * (t & 1))) & 0xFu));
+  }
+  static __device__ __forceinline__ void Group(const Raw& a, int l,
+                                               const Iq2Tab& tab, float* w) {
+    const uint32_t q = l < 2 ? a.q0 : a.q1;
+    const uint32_t lo = (q >> (16 * (l & 1))) & 0xFF,
+                   hi = (q >> (16 * (l & 1) + 8)) & 0xFF;
+    const uint32_t i0 = lo | ((a.qh << (8 - 2 * l)) & 0x100u),
+                   i1 = hi | ((a.qh << (7 - 2 * l)) & 0x100u);
+    Iq2Group(tab.words[i0], tab.words[i1], (a.signs >> (8 * l)) & 0xFFu, w);
+  }
+  static __device__ __forceinline__ Decoded Decode(const Raw& a, int t,
+                                                   const uint32_t*,
+                                                   const Iq2Tab& tab) {
+    Decoded r;
+    r.scale = Scale(a, t);
+#pragma unroll
+    for (int l = 0; l < 4; ++l)
+      Group(a, l, tab, r.w + 8 * l);
+    return r;
+  }
+  static __device__ __forceinline__ float AccDecoded(float acc,
+                                                     const Decoded& r, int,
+                                                     const float* x) {
+#pragma clang fp reassociate(off)
+    float dot = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l)
+      dot = Accumulate8(dot, r.w + 8 * l, x + 8 * l);
+    return __builtin_fmaf(r.scale, dot, acc);
+  }
+  template<bool kReg>
+  static __device__ __forceinline__ float AccT(float acc, const Raw& a, int t,
+                                               const float* x,
+                                               const float (&xr)[32],
+                                               const uint32_t*,
+                                               const Iq2Tab& tab) {
+#pragma clang fp reassociate(off)
+    const float scale = Scale(a, t);
+    float dot = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l) {
+      float w[8];
+      Group(a, l, tab, w);
+      if constexpr (kReg)
+        dot = AccumulateR8(dot, w, xr, 8 * l);
+      else
+        dot = Accumulate8(dot, w, x + 8 * l);
+    }
+    return __builtin_fmaf(scale, dot, acc);
+  }
+  static __device__ __forceinline__ float Acc(float acc, const Raw& a, int t,
+                                              const float* x, const uint32_t* g,
+                                              const Iq2Tab& tab) {
+    float xr[32] = {};
+    return AccT<false>(acc, a, t, x, xr, g, tab);
+  }
+  static __device__ __forceinline__ float AccR(float acc, const Raw& a, int t,
+                                               const float (&xr)[32],
+                                               const uint32_t* g,
+                                               const Iq2Tab& tab) {
+    return AccT<true>(acc, a, t, nullptr, xr, g, tab);
+  }
+};
+
+/* MXFP4 (17 bytes per 32 values; eight of them make the 136-byte block of
+ * 256 that every format here uses): an E8M0 exponent e and 16 bytes of E2M1
+ * codes, the low nibbles the first 16 values and the high nibbles the last 16.
+ * A code is a sign bit and an index into {0, 1, 2, 3, 4, 6, 8, 12}; the
+ * weight is the code's value times 2^(e - 128). */
+template<>
+struct Format<39> {
+  static constexpr int kBlockBytes = 136;
+  static constexpr bool kIq1Grid = false;
+  static constexpr int kIq2Words = 0;
+  static constexpr bool kXReg = false;
+  struct Raw {
+    uint32_t e;
+    uint32_t qs[4];
+  };
+  static __device__ __forceinline__ Raw Load(const uint8_t* b, int t) {
+    Raw r{};
+    __builtin_memcpy(&r.e, b + 17 * t, 1);
+    __builtin_memcpy(r.qs, b + 17 * t + 1, 16);
+    return r;
+  }
+  struct Decoded {
+    float scale;
+    float w[32];
+  };
+  /* 2^(e - 128), as ggml's GGML_E8M0_TO_FP32_HALF forms it. */
+  static __device__ __forceinline__ float Scale(uint32_t e) {
+    return __uint_as_float(e < 2 ? 0x00200000u << e : (e - 1) << 23);
+  }
+  template<int kShift>
+  static __device__ __forceinline__ void Codes(uint32_t codes, float* w) {
+    const uint32_t c = codes >> kShift;
+    const uint32_t magnitude =
+        __builtin_amdgcn_perm(0x0C080604u, 0x03020100u, c & 0x07070707u);
+#pragma unroll
+    for (int i = 0; i < 4; ++i) {
+      const float v = static_cast<float>((magnitude >> (8 * i)) & 0xFFu);
+      w[i] = __uint_as_float(__float_as_uint(v) ^
+                             (((c >> (8 * i + 3)) & 1u) << 31));
+    }
+  }
+  static __device__ __forceinline__ Decoded Decode(const Raw& a, int,
+                                                   const uint32_t*,
+                                                   const Iq2Tab&) {
+    Decoded r;
+    r.scale = Scale(a.e);
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      Codes<0>(a.qs[j], r.w + 4 * j);
+      Codes<4>(a.qs[j], r.w + 16 + 4 * j);
+    }
+    return r;
+  }
+  static __device__ __forceinline__ float AccDecoded(float acc,
+                                                     const Decoded& r, int,
+                                                     const float* x) {
+#pragma clang fp reassociate(off)
+    float dot = 0.0f;
+#pragma unroll
+    for (int l = 0; l < 4; ++l)
+      dot = Accumulate8(dot, r.w + 8 * l, x + 8 * l);
+    return __builtin_fmaf(r.scale, dot, acc);
+  }
+  static __device__ __forceinline__ float Acc(float acc, const Raw& a, int t,
+                                              const float* x, const uint32_t* g,
+                                              const Iq2Tab& tab) {
+    return AccDecoded(acc, Decode(a, t, g, tab), t, x);
+  }
+  static __device__ __forceinline__ float AccR(float acc, const Raw& a, int t,
+                                               const float (&xr)[32],
+                                               const uint32_t* grid,
+                                               const Iq2Tab& tab) {
+    return Acc(acc, a, t, xr, grid, tab);
+  }
+};
+
 /* Q4_K (144 bytes, 16-byte aligned blocks): the dense GEMV's task split
  * (DecodeQ45K/DotQ45K), one header and one 16-byte payload load per task.
  * The task's 32 values live in two 16-value slices 32 apart, so the fused
@@ -882,13 +1055,16 @@ __device__ __forceinline__ const uint64_t* Iq2GridTable() {
 }
 
 /* Stages one format's grid words and the sign table in LDS (the caller
- * synchronizes): the IQ2 u64 entries as lo/hi word pairs, the IQ3_XXS u32
- * entries as they are. */
+ * synchronizes): the IQ2 u64 entries as lo/hi word pairs, the IQ3 u32 entries
+ * as they are. */
 template<int kType>
 __device__ __forceinline__ void StageIq2(uint32_t* words, uint8_t* signs) {
   if constexpr (kType == 18) {
     for (uint32_t i = threadIdx.x; i < 256; i += blockDim.x)
       words[i] = iq3xxs_grid[i];
+  } else if constexpr (kType == 21) {
+    for (uint32_t i = threadIdx.x; i < 512; i += blockDim.x)
+      words[i] = iq3s_grid[i];
   } else {
     for (uint32_t i = threadIdx.x; i < Format<kType>::kIq2Words / 2;
          i += blockDim.x) {
@@ -1730,6 +1906,14 @@ int dispatch(int type, const void* w, const void* w_up,
       return launch<18, 2>(w, w_up, w_table, w_up_table, route_w, limit,
                            expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
                            m, k, zero_dropped);
+    case 21:
+      return launch<21, 2>(w, w_up, w_table, w_up_table, route_w, limit,
+                           expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
+                           m, k, zero_dropped);
+    case 39:
+      return launch<39, 2>(w, w_up, w_table, w_up_table, route_w, limit,
+                           expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
+                           m, k, zero_dropped);
     default:
       return 1;
   }
@@ -1828,6 +2012,14 @@ extern "C" int ds41_v41_gemv_experts_grouped(
           slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
     case 18:
       return dispatch_group<18, 2>(
+          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
+          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+    case 21:
+      return dispatch_group<21, 2>(
+          w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
+          slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
+    case 39:
+      return dispatch_group<39, 2>(
           w, w_up, w_table, w_up_table, route_w, limit, expert_bytes, plan,
           slots, cols, x, x_slot, slots_per_x, y, m, k, zero_dropped, min_cols);
     default:

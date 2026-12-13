@@ -32,9 +32,11 @@ constexpr TypeCase kTypes[] = {
 };
 // The DSpark drafter's dense projections: GEMV cases only.
 constexpr TypeCase kQ4K = {"Q4_K", 12, 144, 256};
-// Routed down projections of the Unsloth Dynamic builds: expert cases only.
+// Routed projections of the Unsloth Dynamic builds: expert cases only.
 constexpr TypeCase kExpertOnlyTypes[] = {
     {"IQ3_XXS", 18, 98, 256},
+    {"IQ3_S", 21, 110, 256},
+    {"MXFP4", 39, 17, 32},
     {"Q2_K", 10, 84, 256},
 };
 
@@ -70,6 +72,8 @@ std::vector<uint8_t> RandomBlocks(const TypeCase& t, std::size_t blocks,
     } else if (t.type == 10) {
       put(80, RandomHalf(rng));  // Q2_K keeps d and dmin after its codes
       put(82, RandomHalf(rng));
+    } else if (t.type == 39) {
+      block[0] = static_cast<uint8_t>(118 + rng() % 8);  // scale 2^-10 .. 2^-3
     } else {
       put(0, RandomHalf(rng));
       if (t.type == 13 || t.type == 12)
@@ -117,6 +121,10 @@ std::vector<float> Host(const float* device, std::size_t n) {
 
 double RelativeError(const std::vector<float>& got,
                      const std::vector<float>& want);
+
+// The doubled E2M1 values of an MXFP4 code: a sign bit and a magnitude index.
+constexpr int kMxfp4Values[16] = {0, 1,  2,  3,  4,  6,  8,  12,
+                                  0, -1, -2, -3, -4, -6, -8, -12};
 
 // IQ2_XS grid entry zero contains eight 8s; sign index zero is all
 // positive and sign index one negates positions 0 and 7. This checks the
@@ -181,6 +189,66 @@ bool Iq2XsKnownCase() {
   return error < 1e-5;
 }
 
+// MXFP4 blocks built from chosen codes and exponents, not the host helper,
+// check the GPU's nibble order, code table, and exponent scale against an
+// analytic dot product.
+bool Mxfp4KnownCase() {
+  constexpr int kExperts = 3, M = 33, K = 512, kSlots = 6;
+  constexpr std::size_t kExpertBytes = std::size_t{M} * (K / 32) * 17;
+  const auto code = [](int e, int r, int i) {
+    return (i * 5 + r + 3 * e) % 16;
+  };
+  const auto exponent = [](int e, int r, int block) {
+    return 121 + (e + r + block) % 7;
+  };
+  std::vector<uint8_t> w(kExperts * kExpertBytes);
+  for (int e = 0; e < kExperts; ++e) {
+    for (int r = 0; r < M; ++r) {
+      for (int block = 0; block < K / 32; ++block) {
+        uint8_t* b = w.data() + e * kExpertBytes + (r * (K / 32) + block) * 17;
+        b[0] = static_cast<uint8_t>(exponent(e, r, block));
+        for (int j = 0; j < 16; ++j)
+          b[1 + j] = static_cast<uint8_t>(code(e, r, 32 * block + j) |
+                                          code(e, r, 32 * block + 16 + j) << 4);
+      }
+    }
+  }
+  std::vector<float> x(kSlots * K);
+  for (std::size_t i = 0; i < x.size(); ++i)
+    x[i] = static_cast<float>(static_cast<int>(i % 23) - 11) / 13.0f;
+  const std::vector<int32_t> ids{2, 0, 1, 2, -1, 1};
+  std::vector<float> want(kSlots * M);
+  for (int s = 0; s < kSlots; ++s) {
+    if (ids[s] < 0)
+      continue;
+    for (int r = 0; r < M; ++r) {
+      double sum = 0;
+      for (int i = 0; i < K; ++i) {
+        const double value = kMxfp4Values[code(ids[s], r, i)] *
+                             std::ldexp(1.0, exponent(ids[s], r, i / 32) - 128);
+        sum += value * x[s * K + i];
+      }
+      want[s * M + r] = static_cast<float>(sum);
+    }
+  }
+  auto* dw = Device(w);
+  auto* dx = Device(x);
+  auto* dids = Device(ids);
+  float* dy = nullptr;
+  bool ok = dw && dx && dids &&
+            Alloc(&dy, want.size() * sizeof(float)) == hipSuccess &&
+            ds41_v41_gemv_experts(39, dw, kExpertBytes, dids, kSlots, dx, K, 1,
+                                  dy, M, K) == 0;
+  const double error =
+      ok ? RelativeError(Host(dy, want.size()), want) : INFINITY;
+  std::printf("MXFP4 analytic expert dot rel_err=%.2e\n", error);
+  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dx),
+                  static_cast<void*>(dids), static_cast<void*>(dy)})
+    if (p)
+      (void)hipFree(p);
+  return error < 1e-5;
+}
+
 /* Relative RMS error of `got` against `want`. */
 double RelativeError(const std::vector<float>& got,
                      const std::vector<float>& want) {
@@ -192,6 +260,17 @@ double RelativeError(const std::vector<float>& got,
     ref += want[i] * want[i];
   }
   return std::sqrt(err / std::max(ref, 1e-30));
+}
+
+void DequantizeMxfp4(const uint8_t* src, float* dst, int k) {
+  for (int b = 0; b < k / 32; ++b) {
+    const uint8_t* block = src + 17 * b;
+    const float scale = std::ldexp(1.0f, block[0] - 128);
+    for (int j = 0; j < 16; ++j) {
+      dst[32 * b + j] = kMxfp4Values[block[1 + j] & 15] * scale;
+      dst[32 * b + 16 + j] = kMxfp4Values[block[1 + j] >> 4] * scale;
+    }
+  }
 }
 
 // Host dequantization of one row of any type the vec kernels take.
@@ -227,6 +306,12 @@ bool DequantizeRow(int type, const uint8_t* src, float* dst, int k) {
       return true;
     case 22:
       q::DequantizeIQ2_S(src, dst, k);
+      return true;
+    case 21:
+      q::DequantizeIQ3_S(src, dst, k);
+      return true;
+    case 39:
+      DequantizeMxfp4(src, dst, k);
       return true;
     case 29:
       q::DequantizeIQ1_M(src, dst, k);
@@ -561,7 +646,8 @@ bool ExpertTokensCase(const TypeCase& t, int M, int K, int n,
                                single + (std::size_t)c * kSlots * M, M, K) == 0;
   const bool plain = ok && same();
   bool fused = true;
-  if (t.type == 19 || t.type == 29 || t.type == 16 || t.type == 22) {
+  if (t.type == 19 || t.type == 29 || t.type == 16 || t.type == 22 ||
+      t.type == 18) {
     ok = ds41_v41_gemv_experts_swiglu(t.type, dg, du, expert_bytes, dids,
                                       (uint32_t)ids.size(), dx, K, kSlots,
                                       droute, 10.0f, batched, M, K) == 0;
@@ -1225,6 +1311,7 @@ int main(int argc, char** argv) {
   std::mt19937 rng(41);
   bool ok = RoutedPlanCases(rng);
   ok = Iq2XsKnownCase() && ok;
+  ok = Mxfp4KnownCase() && ok;
   ok = SignHelpersCase() && ok;
   if (argc == 2 && std::strcmp(argv[1], "--routed-plan") == 0) {
     for (const auto& t : kTypes) {
@@ -1312,6 +1399,13 @@ int main(int argc, char** argv) {
       ok = RoutedF16Case(t, 512, 2304, 200, n_experts, 6, false, rng) && ok;
     if (t.type == 10)
       ok = RoutedF16Case(t, 256, 1024, 40, 64, 8, true, rng) && ok;
+    if (t.type == 18) {
+      // IQ3_XXS also serves gate and up.
+      ok = SwigluCase(t, 2304, 5120, rng) && ok;
+      for (const int n_experts : {16, 384})
+        ok = RoutedF16Case(t, 256, 1024, 200, n_experts, 6, true, rng) && ok;
+      ok = RoutedF16Case(t, 33, 256, 33, 16, 6, true, rng) && ok;
+    }
     ok = RoutedF16Case(t, 5120, 2304, 300, 384, 6, false, rng) && ok;
     ok = RoutedF16Case(t, 33, 256, 33, 16, 6, false, rng) && ok;
   }
