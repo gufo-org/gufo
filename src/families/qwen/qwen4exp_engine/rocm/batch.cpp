@@ -833,8 +833,12 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
       if (done)
         return true;
     }
-    SmallGemm(w.data, EmbeddingType(w.type), x, out, rows, w.rows, w.cols,
-              stream_);
+    // The whole-pass route where it takes the shape: each row as its own
+    // 1-8 row call computes it, and the small projections in fuller blocks.
+    if (!SmallGemmWholeRows(w.data, EmbeddingType(w.type), x, out, rows, w.rows,
+                            w.cols, stream_))
+      SmallGemm(w.data, EmbeddingType(w.type), x, out, rows, w.rows, w.cols,
+                stream_);
     return true;
   }
   // More rows than the scratch quantizes at once: project them in chunks

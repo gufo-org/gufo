@@ -291,6 +291,106 @@ void RunDenseSweep(const std::vector<std::uint32_t>& batches, int reps) {
   CheckHip(hipFree(evict_dst), "hipFree");
 }
 
+/// The `small` mode: SmallGemm's decode-batch projections (router and GDN
+/// alpha/beta in F16, PLE key/value and indexer in BF16) at C8 verify widths.
+/// For each group width (token rows per column of the grouped launch) it
+/// checks every row against the same row projected alone (one-row SmallGemm)
+/// and against eight per-session calls, then times the call cold.
+void RunSmallSweep(int reps) {
+  struct Shape {
+    const char* name;
+    q::WeightType type;
+    std::uint32_t m, k;
+  };
+  const Shape shapes[] = {{"router", q::WeightType::kF16, 257, 2048},
+                          {"alphabeta", q::WeightType::kF16, 64, 2048},
+                          {"plekey", q::WeightType::kBF16, 8192, 2048},
+                          {"plevalue", q::WeightType::kBF16, 2048, 2048},
+                          {"idxq", q::WeightType::kBF16, 512, 2048},
+                          {"idxk", q::WeightType::kBF16, 128, 2048}};
+  constexpr std::size_t kEvict = 256u << 20;
+  void* evict_src = Zeros(kEvict);
+  void* evict_dst = Zeros(kEvict);
+  const auto evict = [&] {
+    CheckHip(hipMemcpyAsync(evict_dst, evict_src, kEvict,
+                            hipMemcpyDeviceToDevice, nullptr),
+             "evict");
+  };
+  constexpr std::uint32_t kMaxRows = 32;
+  for (const auto& shape : shapes) {
+    const std::size_t elems = std::size_t{shape.m} * shape.k;
+    std::vector<std::uint16_t> host(elems);
+    std::uint32_t seed = 7U + shape.m;
+    for (auto& v : host) {
+      const float f =
+          static_cast<float>(static_cast<int>(Next(&seed) % 2001) - 1000) /
+          16000.0F;
+      if (shape.type == q::WeightType::kF16) {
+        const __half h = __float2half(f);
+        std::memcpy(&v, &h, 2);
+      } else {
+        std::uint32_t bits;
+        std::memcpy(&bits, &f, 4);
+        v = static_cast<std::uint16_t>(bits >> 16);
+      }
+    }
+    auto* w = Upload(host);
+    auto* x = Upload(FloatActivations(std::size_t{kMaxRows} * shape.k, 3U));
+    const std::size_t out_bytes = std::size_t{kMaxRows} * shape.m * 4;
+    auto* ref = static_cast<float*>(Zeros(out_bytes));
+    auto* sess = static_cast<float*>(Zeros(out_bytes));
+    auto* y = static_cast<float*>(Zeros(out_bytes));
+    for (std::uint32_t r = 0; r < kMaxRows; ++r)
+      q::SmallGemm(w, shape.type, x + std::size_t{r} * shape.k,
+                   ref + std::size_t{r} * shape.m, 1, shape.m, shape.k,
+                   nullptr);
+    CheckHip(hipDeviceSynchronize(), "ref");
+    for (const std::uint32_t rows : {9U, 12U, 16U, 20U, 24U, 32U}) {
+      const std::size_t bytes = std::size_t{rows} * shape.m * 4;
+      const auto expected = Hash(ref, bytes);
+      // Eight sessions of near-equal rows, each its own call (as Ple did).
+      const auto per_session = [&] {
+        for (std::uint32_t s = 0, first = 0; s < 8; ++s) {
+          const std::uint32_t n = rows / 8 + (s < rows % 8 ? 1 : 0);
+          if (n != 0)
+            q::SmallGemm(w, shape.type, x + std::size_t{first} * shape.k,
+                         sess + std::size_t{first} * shape.m, n, shape.m,
+                         shape.k, nullptr);
+          first += n;
+        }
+      };
+      per_session();
+      CheckHip(hipDeviceSynchronize(), "sessions");
+      const bool sess_ok = Hash(sess, bytes) == expected;
+      const double sess_ms = ColdMedianMs(per_session, evict, reps);
+      std::printf("%-9s rows %2u  sessions    %8.4f ms  %s\n", shape.name, rows,
+                  sess_ms, sess_ok ? "same" : "DIFFERS");
+      for (const bool whole : {false, true}) {
+        for (const unsigned group : {8U, 4U, 2U, 1U}) {
+          const auto launch = [&] {
+            q::SmallGemmGrouped(w, shape.type, x, y, rows, shape.m, shape.k,
+                                group, whole, nullptr);
+          };
+          CheckHip(hipMemset(y, 0, out_bytes), "clear");
+          launch();
+          CheckHip(hipDeviceSynchronize(), "grouped");
+          const bool ok = Hash(y, bytes) == expected;
+          const double ms = ColdMedianMs(launch, evict, reps);
+          std::printf("%-9s rows %2u  %s group %u  %8.4f ms  %s\n", shape.name,
+                      rows, whole ? "whole" : "plain", group, ms,
+                      ok ? "same" : "DIFFERS");
+        }
+      }
+    }
+    for (void* p :
+         {static_cast<void*>(w), static_cast<void*>(x), static_cast<void*>(ref),
+          static_cast<void*>(sess), static_cast<void*>(y)})
+      CheckHip(hipFree(p), "hipFree");
+  }
+  CheckHip(hipFree(evict_src), "hipFree");
+  CheckHip(hipFree(evict_dst), "hipFree");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -298,6 +398,10 @@ int main(int argc, char** argv) try {
   const int reps = argc > 2 ? std::atoi(argv[2]) : 10;
   if (argc > 3 && std::string(argv[3]) == "w8a8") {
     RunW8A8Sweep({512, 1024, 2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "small") {
+    RunSmallSweep(reps);
     return 0;
   }
   if (argc > 3 && std::string(argv[3]) == "dense") {
