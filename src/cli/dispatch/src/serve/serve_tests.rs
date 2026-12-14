@@ -83,10 +83,9 @@ fn text_tp_options_reach_the_config() {
         let (_, _, config) = text::parse(&args(&argv), &[], &float).unwrap().unwrap();
         assert!(config.tp_options_given, "{given:?}");
     }
-    let (_, _, world) =
-        text::parse(&args(&["-m", "a.gguf", "--tp-world-size", "1"]), &[], &float)
-            .unwrap()
-            .unwrap();
+    let (_, _, world) = text::parse(&args(&["-m", "a.gguf", "--tp-world-size", "1"]), &[], &float)
+        .unwrap()
+        .unwrap();
     assert!(!world.tp_options_given);
 }
 

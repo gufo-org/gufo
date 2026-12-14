@@ -2551,11 +2551,11 @@ int main(int argc, char** argv) {
     {
       Pair pair(options, options, 1, root, 1U << 22, true);
       // Rank 1's store holds as much RAM as rank 0's cache committed.
-      Require(pair.Rank0Backing() > 0 &&
-                  pair.Rank1Backing() == pair.Rank0Backing(),
-              what + ": rank 1 commits rank 0's " +
-                  std::to_string(pair.Rank0Backing()) + " bytes, not " +
-                  std::to_string(pair.Rank1Backing()));
+      Require(
+          pair.Rank0Backing() > 0 && pair.Rank1Backing() == pair.Rank0Backing(),
+          what + ": rank 1 commits rank 0's " +
+              std::to_string(pair.Rank0Backing()) + " bytes, not " +
+              std::to_string(pair.Rank1Backing()));
       const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
       Require(run.worker_error.empty(), what + ": " + run.worker_error);
       first = run.result.tokens;
@@ -2600,18 +2600,17 @@ int main(int argc, char** argv) {
     std::vector<std::byte> listing(17, std::byte{0});
     listing[0] = std::byte{7};
     const std::span<const std::byte> file(listing.data(), 16);
-    Require(bulk0->Send({.kind = TpBulkKind::kLive, .bytes = listing.size()},
-                        listing, &error) &&
-                bulk0->Send(
-                    {.kind = TpBulkKind::kRemoved, .bytes = file.size()},
-                    file, &error) &&
-                bulk0->Send({.kind = TpBulkKind::kBudget, .first = 1U << 20},
-                            {}, &error),
-            error);
+    Require(
+        bulk0->Send({.kind = TpBulkKind::kLive, .bytes = listing.size()},
+                    listing, &error) &&
+            bulk0->Send({.kind = TpBulkKind::kRemoved, .bytes = file.size()},
+                        file, &error) &&
+            bulk0->Send({.kind = TpBulkKind::kBudget, .first = 1U << 20}, {},
+                        &error),
+        error);
     load.join();
     Require(executor != nullptr && load_error.empty(),
-            "a removal before the budget is kept for the store: " +
-                load_error);
+            "a removal before the budget is kept for the store: " + load_error);
     Require(executor->PeerStoreStats().files == 0,
             "the store holds no file rank 0 removed");
     executor.reset();

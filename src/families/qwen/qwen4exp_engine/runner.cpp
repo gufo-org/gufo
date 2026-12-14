@@ -79,7 +79,6 @@ bool EndsTurn(const State& state, const Tokens& tokens, int token) {
       [](std::string_view message) { server::Logger::Info("cache", message); }};
 }
 
-
 tokenization::ChatTemplateOptions QwenChatOptions(
     const ChatRequest& request, std::uint32_t max_context,
     tokenization::QwenChatDialect dialect) {
@@ -173,7 +172,6 @@ std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
     throw std::invalid_argument("invalid Qwen prompt context");
   return image->prompt;
 }
-
 
 class Qwen4expTextRunnerState final : public TextRunnerState {
 public:

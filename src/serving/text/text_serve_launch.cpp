@@ -104,7 +104,6 @@ std::optional<ReasoningOptions> ResolveReasoningDefaults(
   return options;
 }
 
-
 #if defined(GUFO_HAS_TP2)
 /// Exits the process without teardown, which could wait on an exchange the
 /// peer never ends; a supervisor restarts both ranks.
@@ -147,12 +146,11 @@ std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
   // The token is the pair's only secret: like ssh with a private key,
   // refuse a file other users can read.
   std::error_code status_error;
-  const auto status = std::filesystem::status(config.tp_token_file,
-                                              status_error);
+  const auto status =
+      std::filesystem::status(config.tp_token_file, status_error);
   if (!status_error && std::filesystem::exists(status) &&
-      (status.permissions() &
-       (std::filesystem::perms::group_read |
-        std::filesystem::perms::others_read)) !=
+      (status.permissions() & (std::filesystem::perms::group_read |
+                               std::filesystem::perms::others_read)) !=
           std::filesystem::perms::none) {
     std::cerr << "Error: --tp-token-file '" << config.tp_token_file.string()
               << "' is readable by other users; make it private (chmod 600)\n";
@@ -207,9 +205,10 @@ void WatchTpPair(std::weak_ptr<InferenceBackend> watched) {
       const auto stopping = [&] {
         if (!ShutdownRequested())
           return false;
-        Logger::Info("tp", "event=tp_pair_lost action=none phase=shutdown "
-                           "reason=" +
-                               failure);
+        Logger::Info("tp",
+                     "event=tp_pair_lost action=none phase=shutdown "
+                     "reason=" +
+                         failure);
         return true;
       };
       if (stopping())
@@ -534,8 +533,8 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
     // 0's disk entries may refer to halves still being written; the writes
     // touch only local files, so they cannot hang on the peer.
     if (signal != 0)
-      Logger::Info("tp", "event=tp_worker_stopped signal=" +
-                             std::to_string(signal));
+      Logger::Info("tp",
+                   "event=tp_worker_stopped signal=" + std::to_string(signal));
     else
       Logger::Error("tp", "event=tp_worker_stopped reason=" + worker_error);
     if (!backend->flush_tp_store(std::chrono::seconds(5)))

@@ -83,21 +83,20 @@ int main() {
     const auto decoded = qfn::DecodeQwenImageContext(bytes, kMaxContext);
     const auto& sent = *context->prompt;
     const auto& got = PromptOf(*decoded);
-    Require(got.tokens == sent.tokens &&
-                got.stable_prefix_tokens == sent.stable_prefix_tokens &&
-                got.shared_prefix_tokens == sent.shared_prefix_tokens &&
-                got.rope == sent.rope &&
-                got.cache_identity == sent.cache_identity &&
-                got.encoder_identity == sent.encoder_identity &&
-                got.images.size() == 1 &&
-                got.images[0].grid == sent.images[0].grid &&
-                got.images[0].prefix_identity ==
-                    sent.images[0].prefix_identity &&
-                got.images[0].pixels->width == sent.images[0].pixels->width &&
-                got.images[0].pixels->height ==
-                    sent.images[0].pixels->height &&
-                got.images[0].pixels->pixels == sent.images[0].pixels->pixels,
-            "the context round-trips exactly");
+    Require(
+        got.tokens == sent.tokens &&
+            got.stable_prefix_tokens == sent.stable_prefix_tokens &&
+            got.shared_prefix_tokens == sent.shared_prefix_tokens &&
+            got.rope == sent.rope &&
+            got.cache_identity == sent.cache_identity &&
+            got.encoder_identity == sent.encoder_identity &&
+            got.images.size() == 1 &&
+            got.images[0].grid == sent.images[0].grid &&
+            got.images[0].prefix_identity == sent.images[0].prefix_identity &&
+            got.images[0].pixels->width == sent.images[0].pixels->width &&
+            got.images[0].pixels->height == sent.images[0].pixels->height &&
+            got.images[0].pixels->pixels == sent.images[0].pixels->pixels,
+        "the context round-trips exactly");
     Require(decoded->cache_identity == context->cache_identity &&
                 decoded->cache_prefixes.size() == 1 &&
                 context->cache_prefixes.size() == 1 &&
@@ -110,9 +109,9 @@ int main() {
             "re-encoding the rebuilt context gives the same bytes");
 
     for (std::size_t length = 0; length < bytes.size(); ++length)
-      RequireRefused(std::vector<std::uint8_t>(bytes.begin(),
-                                               bytes.begin() + length),
-                     "a context truncated to " + std::to_string(length));
+      RequireRefused(
+          std::vector<std::uint8_t>(bytes.begin(), bytes.begin() + length),
+          "a context truncated to " + std::to_string(length));
     auto trailing = bytes;
     trailing.push_back(0);
     RequireRefused(trailing, "trailing bytes");

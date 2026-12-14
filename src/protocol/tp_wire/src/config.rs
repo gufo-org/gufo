@@ -46,23 +46,28 @@ pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
             field()?,
         ])
     })();
-    let identity: Option<[u8; IDENTITY_BYTES]> = read.take(IDENTITY_BYTES).and_then(|bytes| bytes.try_into().ok());
+    let identity: Option<[u8; IDENTITY_BYTES]> =
+        read.take(IDENTITY_BYTES).and_then(|bytes| bytes.try_into().ok());
     let disk_cache_bytes = read.u64();
     let flag = |value: u32| u8::try_from(value).ok().filter(|&value| value <= 1);
     match (fields, identity, disk_cache_bytes) {
-        (Some(
-            [
-                rank,
-                world_size,
-                max_context,
-                prefill_chunk_tokens,
-                max_draft_tokens,
-                mtp,
-                sessions,
-                vision,
-                yarn,
-            ],
-        ), Some(model_identity), Some(disk_cache_bytes)) if payload.len() == BYTES => match (flag(mtp), flag(vision), flag(yarn)) {
+        (
+            Some(
+                [
+                    rank,
+                    world_size,
+                    max_context,
+                    prefill_chunk_tokens,
+                    max_draft_tokens,
+                    mtp,
+                    sessions,
+                    vision,
+                    yarn,
+                ],
+            ),
+            Some(model_identity),
+            Some(disk_cache_bytes),
+        ) if payload.len() == BYTES => match (flag(mtp), flag(vision), flag(yarn)) {
             (Some(use_mtp), Some(vision), Some(yarn)) => Ok(GufoTpConfig {
                 rank,
                 world_size,

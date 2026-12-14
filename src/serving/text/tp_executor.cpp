@@ -323,8 +323,8 @@ public:
     }
     std::string reason;
     try {
-      reason = "rank 0's call at instruction " + std::to_string(index_) +
-               " failed";
+      reason =
+          "rank 0's call at instruction " + std::to_string(index_) + " failed";
     } catch (...) {
     }
     owner_.scope_->Abort(std::move(reason));

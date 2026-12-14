@@ -20,13 +20,13 @@
 
 #include "gufo/ext/text.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
-#include "src/runtime/model/prompt_too_long.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/runtime/model/prompt_too_long.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #if defined(GUFO_HAS_TP2)
-#include "src/platform/crypto/sha256.hpp"
 #include "src/ext/text_tp.hpp"
+#include "src/platform/crypto/sha256.hpp"
 #include "src/serving/text/tp_executor.hpp"
 #include "src/serving/text/tp_serve.hpp"
 #endif
@@ -701,8 +701,8 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
       crypto::Sha256Hasher identity;
       for (const std::string_view part :
            {std::string_view(impl_->tp_provider_id), std::string_view(files)}) {
-        identity.Update({reinterpret_cast<const std::uint8_t*>(part.data()),
-                         part.size()});
+        identity.Update(
+            {reinterpret_cast<const std::uint8_t*>(part.data()), part.size()});
         identity.Update({reinterpret_cast<const std::uint8_t*>("\n"), 1});
       }
       TpControlConfig control_config{
