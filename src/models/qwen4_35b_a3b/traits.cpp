@@ -145,6 +145,7 @@ public:
   [[nodiscard]] qwen4exp::LoraSites TextLoraSites() const noexcept override {
     return {.mixer_in = true,
             .mixer_out = true,
+            .shared_gate_up = true,
             .shared_down = true,
             .routed_down = true};
   }
