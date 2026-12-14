@@ -615,8 +615,9 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
     {
       // A signal during the flush (a second one after a signal, or one
       // after the goodbye) means stop now: the halves not yet written miss
-      // after the restart.
-      const int seen = tp_worker_signal_count.load(std::memory_order_acquire);
+      // after the restart. Only the signal that stopped the worker, the
+      // first one counted, is not one: another that arrived since counts.
+      const int seen = signal != 0 ? 1 : 0;
       std::jthread abandon([seen](std::stop_token stop) {
         while (!stop.stop_requested()) {
           if (tp_worker_signal_count.load(std::memory_order_acquire) > seen) {
