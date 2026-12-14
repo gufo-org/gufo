@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -988,15 +989,33 @@ void InferenceBackend::end_tp_pair() noexcept {
     const std::weak_ptr<TextGenerationScheduler> scheduler = state->scheduler;
     // Rank 1's disk halves follow rank 0's disk entries: the cache goes
     // first, with the scheduler that owns it, which finishes its disk writes
-    // and posts their notices while the pair still serves cache calls.
-    state.reset();
-    const auto start = std::chrono::steady_clock::now();
-    while (!scheduler.expired()) {
-      if (std::chrono::steady_clock::now() - start >= kTpPeerStoreFlushBound) {
-        Logger::Warn("tp", "event=tp_goodbye_cache_still_held");
+    // and posts their notices while the pair still serves cache calls. The
+    // release runs on its own thread so that the bound covers it too: a
+    // scheduler or cache that is still closing then is left to the process
+    // exit.
+    const auto deadline =
+        std::chrono::steady_clock::now() + kTpPeerStoreFlushBound;
+    auto released = std::make_shared<std::promise<void>>();
+    auto finished = released->get_future();
+    std::thread release([state = std::move(state), released]() mutable {
+      state.reset();
+      released->set_value();
+    });
+    bool held = finished.wait_until(deadline) != std::future_status::ready;
+    if (held) {
+      release.detach();
+    } else {
+      release.join();
+    }
+    while (!held && !scheduler.expired()) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        held = true;
         break;
       }
       std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (held) {
+      Logger::Warn("tp", "event=tp_goodbye_cache_still_held");
     }
     // Then the notices still queued, before the goodbye.
     runner->EndBulk();
