@@ -59,8 +59,8 @@ __global__ void SmallGemmRowsKernel(const void* w, const float* x, float* out,
                      std::size_t{RowBytes(type, k)} * row0;
   const std::size_t row_bytes = RowBytes(type, k);
   float acc[kRowsPerWave][tokens] = {};
-  // Two steps' loads in flight; the steps still accumulate in order.
-  constexpr unsigned kSteps = 2;
+  // One step's loads at a time: eight rows already keep enough in flight.
+  constexpr unsigned kSteps = 1;
   constexpr std::uint32_t stride = 32 * 4;
   for (std::uint32_t i_base = lane * 4; i_base < k; i_base += stride * kSteps) {
     float wv[kSteps][kRowsPerWave][4];
