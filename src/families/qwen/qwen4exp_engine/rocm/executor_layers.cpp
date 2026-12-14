@@ -2228,6 +2228,34 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   prefetch_pending_ = true;
 }
 
+void Executor::PrefetchStep() const {
+  const auto& layers = model_->layers();
+  if (layers.empty())
+    return;
+  const DeviceLayer& l = layers.front();
+  PrefetchRanges ranges;
+  const auto add = [&](const DeviceTensor* w, std::size_t bytes) {
+    if (w == nullptr || w->empty() || ranges.count == PrefetchRanges::kMax)
+      return;
+    const bool c12 = w->c12 != nullptr;
+    const std::size_t total =
+        c12 ? std::size_t{w->rows} * w->cols / 32 * kC12BlockBytes
+            : WeightBytes(*w);
+    bytes = std::min(bytes, total) / 16 * 16;
+    if (bytes == 0)
+      return;
+    ranges.data[ranges.count] = c12 ? w->c12 : w->data;
+    ranges.bytes[ranges.count++] = bytes;
+  };
+  add(&l.hc_attn.down, kStepPrefetchMixerBytes);
+  add(&l.hc_attn.up, kStepPrefetchMixerBytes);
+  add(l.linear ? &l.ssm_in : &l.attn_qkv, kStepPrefetchInputBytes);
+  if (ranges.count == 0 || hipEventRecord(step_fork_, stream_) != hipSuccess ||
+      hipStreamWaitEvent(step_stream_, step_fork_, 0) != hipSuccess)
+    return;
+  PrefetchRangesKernelLaunch(ranges, kStepPrefetchBlocks, step_stream_);
+}
+
 void Executor::JoinPrefetch() const {
   if (!prefetch_pending_)
     return;

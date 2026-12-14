@@ -618,7 +618,7 @@ Executor::~Executor() {
     (void)hipEventDestroy(counts_ready_);
   }
   for (hipEvent_t event :
-       {side_start_, side_done_, prefetch_fork_, prefetch_done_}) {
+       {side_start_, side_done_, prefetch_fork_, prefetch_done_, step_fork_}) {
     if (event != nullptr)
       (void)hipEventDestroy(event);
   }
@@ -626,6 +626,8 @@ Executor::~Executor() {
     (void)hipStreamDestroy(side_stream_);
   if (prefetch_stream_ != nullptr)
     (void)hipStreamDestroy(prefetch_stream_);
+  if (step_stream_ != nullptr)
+    (void)hipStreamDestroy(step_stream_);
   if (beside_stream_ != nullptr)
     (void)hipStreamDestroy(beside_stream_);
   if (stream_ != nullptr) {
@@ -723,6 +725,10 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
              "prefetch fork event", error_msg) ||
       !Check(hipEventCreateWithFlags(&e->prefetch_done_, hipEventDisableTiming),
              "prefetch join event", error_msg) ||
+      !Check(hipStreamCreate(&e->step_stream_), "step prefetch stream",
+             error_msg) ||
+      !Check(hipEventCreateWithFlags(&e->step_fork_, hipEventDisableTiming),
+             "step prefetch event", error_msg) ||
       !Check(hipStreamCreateWithFlags(&e->beside_stream_, hipStreamNonBlocking),
              "parked session stream", error_msg)) {
     return nullptr;

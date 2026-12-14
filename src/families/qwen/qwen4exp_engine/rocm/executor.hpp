@@ -1026,6 +1026,9 @@ private:
                 std::size_t b_bytes = 0) const;
   /// Orders the main stream after the queued prefetches.
   void JoinPrefetch() const;
+  /// Reads the first layer's leading weights on step_stream_ after the
+  /// queued pass: the host samples and launches the next step meanwhile.
+  void PrefetchStep() const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
   void EnsureRes32(std::uint32_t rows) const;
   /// Orders the main stream after the work queued on side_stream_.
@@ -1278,6 +1281,10 @@ private:
   /// while short latency-bound kernels leave DRAM idle.
   hipStream_t prefetch_stream_{nullptr};
   hipEvent_t prefetch_fork_{nullptr};
+  /// The next decode step's first weights, read while the host samples.
+  hipStream_t step_stream_{nullptr};
+  hipEvent_t step_fork_{nullptr};
+  mutable bool step_prefetch_{false};
   hipEvent_t prefetch_done_{nullptr};
   mutable bool prefetch_pending_{false};
   /// MaterializeGdnBeside's stream: work for parked sessions from other

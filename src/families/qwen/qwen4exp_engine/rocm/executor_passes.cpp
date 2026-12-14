@@ -1,4 +1,5 @@
 #include <gufo/ext/experimental/hip_utils.hpp>
+#include <utility>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
@@ -104,6 +105,8 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
     if (warm)
       session.warmed_.insert(key);
   }
+  if (synchronize && std::exchange(step_prefetch_, false))
+    PrefetchStep();
   return !synchronize || Drained("forward", error_msg);
 }
 
@@ -349,6 +352,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     std::optional<hip::DeviceLoraPlan::Submission> submission;
     if (plan != nullptr)
       submission.emplace(*plan, stream_);
+    step_prefetch_ = graph && decode_prefetch_ && !speculative && n == 1;
     if (!Run(session, key, graph, body, error_msg, true, plan == nullptr)) {
       return false;
     }

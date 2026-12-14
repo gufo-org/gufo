@@ -204,6 +204,9 @@ inline constexpr std::uint32_t kWideSetStep = 1024;
 inline constexpr std::size_t kPrefetchOutputBytes = std::size_t{12} << 20;
 inline constexpr std::size_t kPrefetchMixerBytes = std::size_t{4} << 20;
 inline constexpr std::uint32_t kPrefetchBlocks = 16;
+inline constexpr std::size_t kStepPrefetchMixerBytes = std::size_t{8} << 20;
+inline constexpr std::size_t kStepPrefetchInputBytes = std::size_t{16} << 20;
+inline constexpr std::uint32_t kStepPrefetchBlocks = 80;
 /// Head of the next projection that a fused decode mixer's idle blocks load
 /// into the cache once its down tiles are done (HcFusedMix::next).
 /// 512 KiB and 2 MiB measured the same, 3 MiB slower.
