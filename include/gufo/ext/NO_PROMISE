@@ -25,6 +25,7 @@ include/gufo/ext/experimental/object_generation.hpp
 include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
+include/gufo/ext/experimental/storage_medium.hpp
 include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/text_tp.hpp
 include/gufo/ext/experimental/weight_upload.hpp
@@ -105,6 +106,7 @@ src/platform/npu/q8_gemm.hpp
 src/platform/os/cpu_topology.hpp
 src/platform/os/gpu_budget.hpp
 src/platform/os/rocblas_kernels.hpp
+src/platform/os/storage_medium.hpp
 src/runtime/hip/admission_memory.hpp
 src/runtime/hip/admission_query.hpp
 src/runtime/hip/arch.hpp

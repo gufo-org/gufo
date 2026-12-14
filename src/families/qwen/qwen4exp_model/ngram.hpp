@@ -8,11 +8,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/experimental/storage_medium.hpp>
 #include <gufo/ext/gguf_reader.hpp>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -91,9 +94,47 @@ using NgramRowReader =
     std::function<bool(platform::PlatformFile file, std::uint32_t row,
                        std::uint8_t* dst, std::size_t row_bytes)>;
 
+/// Median random-read latency at or above which a table's storage counts as
+/// slow. Spinning disks take 4-15 ms per random 4 KiB read; SATA SSDs about
+/// 0.1-0.3 ms and NVMe drives under 0.1 ms once awake, so a decode token's
+/// few row reads cost one device round trip on flash and a large share of
+/// the token on a disk.
+inline constexpr std::chrono::microseconds kSlowNgramStorageLatency{2000};
+/// Timed reads and time budget of the latency probe, run only when the OS
+/// cannot say what holds the table: under 10 ms on flash, at most about
+/// 250 ms on a disk.
+inline constexpr std::size_t kNgramProbeReads = 32;
+inline constexpr std::chrono::milliseconds kNgramProbeBudget{250};
+
+/// What holds an n-gram table's rows.
+struct NgramStorage {
+  platform::FileStorage storage;
+  /// The measured random-read latency; set only when the medium is unknown
+  /// and the rows could be read past the OS cache.
+  std::optional<platform::ReadLatency> probe;
+};
+
+/// Where a table's rows are served from, and why.
+struct NgramPlacement {
+  bool resident{false};
+  /// "solid_state", "unknown_storage", "probe_fast", "rotational",
+  /// "probe_slow", or "no_room" for slow storage the host cannot hold.
+  std::string_view reason;
+};
+
+/// Keeps the table resident when its storage is rotational or measured slow
+/// (median at or above `slow`) and `table_bytes` fit in `host_available`
+/// beyond `host_needed`, the memory the host keeps free plus what the
+/// server's sessions still claim. Anything else reads rows on demand, as on
+/// flash, where the page cache and the row cache serve repeated rows.
+[[nodiscard]] NgramPlacement ChooseNgramPlacement(
+    const NgramStorage& storage, std::uint64_t table_bytes,
+    std::uint64_t host_available, std::uint64_t host_needed,
+    std::chrono::microseconds slow = kSlowNgramStorageLatency) noexcept;
+
 /// Reads n-gram embedding rows from the model file through the OS cache, with
-/// a bounded cache of encoded rows; or, when opened resident, reads every row
-/// into memory once and keeps no file handle afterwards.
+/// a bounded cache of encoded rows; or, once resident, from a copy of every
+/// row in memory, keeping no file handle.
 /// Rows are dequantized to F32 and laid out [token][head][ple_head_dim].
 class NgramTable {
 public:
@@ -137,6 +178,18 @@ public:
                                std::span<const NgramGatherOwner> owners = {});
   [[nodiscard]] bool WaitRead();
 
+  /// The storage holding the rows; probes their read latency only when the
+  /// OS does not say. Call before serving: the probe reads the device.
+  [[nodiscard]] NgramStorage DescribeStorage() const;
+  /// Reads every row into memory, then serves gathers from it with no file
+  /// handle, row cache or device warm-up. Only valid before the first
+  /// gather. On failure (a read error, no memory) the table keeps reading on
+  /// demand and `error_msg` says why.
+  [[nodiscard]] bool LoadResident(std::string* error_msg);
+  [[nodiscard]] bool Resident() const noexcept { return resident_; }
+  /// Encoded bytes of the whole table: the memory LoadResident takes.
+  [[nodiscard]] std::uint64_t EncodedBytes() const noexcept;
+
   [[nodiscard]] std::uint32_t RowDim() const noexcept { return row_dim_; }
   [[nodiscard]] std::uint64_t Rows() const noexcept { return rows_; }
   [[nodiscard]] std::size_t RowBytes() const noexcept { return row_bytes_; }
@@ -162,8 +215,8 @@ private:
       std::uint64_t rows, std::uint32_t row_dim, std::size_t row_bytes,
       core::GgmlType type, NgramRowDecoder decode, NgramRowReader read_row,
       bool resident, std::string* error_msg);
-  /// Reads every encoded row into resident_rows_; only called during Open.
-  bool LoadResidentRows(std::string* error_msg);
+  /// Reads every encoded row into `rows`.
+  bool ReadAllRows(std::vector<std::uint8_t>& rows, std::string* error_msg);
   bool ReadCached(std::uint32_t row, float* dst);
   bool ReadOne(std::uint32_t row, float* dst, std::vector<std::uint8_t>& buf,
                NgramCounters* owner);
@@ -179,7 +232,8 @@ private:
   std::unique_ptr<CacheEntry[]> cache_entries_;
   std::vector<std::uint8_t> cache_rows_;
   std::size_t cache_count_{0};
-  /// Resident mode: every encoded row, indexed by row number.
+  /// Resident mode: every encoded row, indexed by row number. Set before the
+  /// first gather and never cleared.
   bool resident_{false};
   std::vector<std::uint8_t> resident_rows_;
 
@@ -213,6 +267,8 @@ private:
   std::condition_variable warm_;
   std::chrono::steady_clock::time_point warm_until_{};
   bool warm_armed_{false};
+  /// Set by LoadResident: the warmer exits and never rearms.
+  bool warm_stop_{false};
 };
 
 }  // namespace gufo::models::qwen4exp

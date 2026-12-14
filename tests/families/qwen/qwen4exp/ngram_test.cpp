@@ -10,8 +10,10 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <random>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -796,6 +798,166 @@ void TestResidentReaderRows() {
   }
 }
 
+// The placement rule: only slow storage goes resident, and only when the
+// table fits beyond what the host keeps free and the sessions claim.
+void TestPlacement() {
+  using gufo::platform::StorageMedium;
+  using std::chrono::microseconds;
+  const auto storage = [](StorageMedium medium,
+                          std::optional<microseconds> median = std::nullopt) {
+    q::NgramStorage s;
+    s.storage.medium = medium;
+    s.storage.device = "test";
+    if (median.has_value())
+      s.probe = gufo::platform::ReadLatency{.median = *median, .reads = 32};
+    return s;
+  };
+  constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
+  constexpr std::uint64_t table = 11 * kGiB;
+  constexpr std::uint64_t available = 64 * kGiB;
+  constexpr std::uint64_t needed = 20 * kGiB;
+  const auto is = [](const q::NgramPlacement& p, bool resident,
+                     std::string_view reason) {
+    return p.resident == resident && p.reason == reason;
+  };
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kSolidState), table,
+                                   available, needed),
+           false, "solid_state"),
+        "solid state reads on demand");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kRotational), table,
+                                   available, needed),
+           true, "rotational"),
+        "a spinning disk goes resident");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kUnknown), table,
+                                   available, needed),
+           false, "unknown_storage"),
+        "unknown storage without a probe reads on demand");
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, microseconds(120)), table,
+               available, needed),
+           false, "probe_fast"),
+        "a fast probe reads on demand");
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, q::kSlowNgramStorageLatency),
+               table, available, needed),
+           true, "probe_slow"),
+        "a probe at the threshold goes resident");
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, microseconds(9000)), table,
+               available, needed),
+           true, "probe_slow"),
+        "a disk-like probe goes resident");
+  // A forced threshold turns flash-speed reads into slow storage.
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, microseconds(80)), table,
+               available, needed, microseconds(50)),
+           true, "probe_slow"),
+        "a forced threshold selects residency");
+  // The memory guard.
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kRotational), table,
+                                   needed + table, needed),
+           true, "rotational"),
+        "an exact fit goes resident");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kRotational), table,
+                                   needed + table - 1, needed),
+           false, "no_room"),
+        "one byte short reads on demand");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kRotational), table,
+                                   needed / 2, needed),
+           false, "no_room"),
+        "a host already below its need reads on demand");
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, microseconds(9000)), table,
+               available, std::numeric_limits<std::uint64_t>::max()),
+           false, "no_room"),
+        "a saturated need reads on demand");
+}
+
+// A table opened on demand becomes resident after load, keeps its values,
+// and falls back to on-demand reads when the load fails.
+void TestPromoteAfterOpen() {
+  TemporaryDirectory temp("qwen-ngram-promote");
+  const auto path = temp.path() / "rows.bin";
+  constexpr std::uint32_t dim = 64;
+  constexpr std::uint64_t rows = 300;
+  constexpr std::uint64_t offset = 8192 + 6;
+  const auto value = [](std::uint64_t r, std::uint32_t i) {
+    const float v = static_cast<float>(r) * 2.0F + static_cast<float>(i);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, 4);
+    return static_cast<std::uint16_t>(bits >> 16);
+  };
+  const auto expected = [&](std::uint64_t r, std::uint32_t i) {
+    const std::uint32_t bits = std::uint32_t{value(r, i)} << 16;
+    float f = 0.0F;
+    std::memcpy(&f, &bits, 4);
+    return f;
+  };
+  const auto write = [&](std::uint64_t written_rows) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    const std::vector<char> pad(offset, 0);
+    out.write(pad.data(), static_cast<std::streamsize>(pad.size()));
+    for (std::uint64_t r = 0; r < written_rows; ++r)
+      for (std::uint32_t i = 0; i < dim; ++i) {
+        const auto bf = value(r, i);
+        out.write(reinterpret_cast<const char*>(&bf), 2);
+      }
+  };
+  write(rows);
+  std::string error;
+  auto table =
+      OpenTable(path, offset, rows, dim, gufo::core::GgmlType::kBF16, &error);
+  Check(table != nullptr, error.c_str());
+  if (!table)
+    return;
+  Check(!table->Resident(), "a table opens on demand");
+  Check(table->EncodedBytes() == rows * dim * 2, "encoded table bytes");
+  const auto storage = table->DescribeStorage();
+  std::printf(
+      "ngram test storage: %s on %s probe=%s\n",
+      std::string(gufo::platform::StorageMediumName(storage.storage.medium))
+          .c_str(),
+      storage.storage.device.c_str(),
+      storage.probe.has_value()
+          ? std::to_string(storage.probe->median.count()).c_str()
+          : "none");
+  Check(table->LoadResident(&error), error.c_str());
+  Check(table->Resident(), "the table is resident after the load");
+  std::filesystem::remove(path);
+  const std::vector<std::uint32_t> ids{0, 299, 150, 0};
+  std::vector<float> out(ids.size() * dim, -1.0F);
+  q::NgramCounters counters;
+  const std::array owner{q::NgramGatherOwner{ids.size(), &counters}};
+  Check(table->StartRead(ids, out, owner) && table->WaitRead(),
+        "promoted gather completes");
+  bool same = true;
+  for (std::size_t j = 0; j < ids.size(); ++j)
+    for (std::uint32_t i = 0; i < dim; ++i)
+      same = same && out[j * dim + i] == expected(ids[j], i);
+  Check(same, "promoted rows keep their values");
+  Check(counters.Load().disk_reads == 0, "promoted gathers read no disk");
+
+  // A short file fails the load; the table still serves the rows it has.
+  write(rows - 1);
+  table =
+      OpenTable(path, offset, rows, dim, gufo::core::GgmlType::kBF16, &error);
+  Check(table != nullptr, error.c_str());
+  if (!table)
+    return;
+  error.clear();
+  Check(!table->LoadResident(&error) && !error.empty(),
+        "a short table fails its resident load");
+  Check(!table->Resident(), "a failed load stays on demand");
+  const std::vector<std::uint32_t> some{3, 298};
+  std::vector<float> got(some.size() * dim, -1.0F);
+  Check(table->Read(some, got), "on-demand reads continue after a failed load");
+  Check(got[dim + 5] == expected(298, 5),
+        "on-demand value after a failed load");
+  const std::vector<std::uint32_t> missing{299};
+  Check(!table->Read(missing, std::span<float>(got).first(dim)),
+        "the missing row still fails");
+}
+
 // Split rows fetched by an OpenEncoded row reader must decode
 // identically across cold, duplicate, cached, and error-recovery gathers.
 void TestReaderRows() {
@@ -935,6 +1097,8 @@ int main() {
   TestCounters();
   TestResidentTable();
   TestResidentReaderRows();
+  TestPlacement();
+  TestPromoteAfterOpen();
   TestReaderRows();
   if (failures != 0) {
     std::fprintf(stderr, "%d failures\n", failures);

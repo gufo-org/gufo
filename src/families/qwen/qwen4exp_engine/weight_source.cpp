@@ -74,12 +74,12 @@ public:
     return tokenization::QwenTokenizer::CreateFromGguf(*reader_, error);
   }
 
-  std::unique_ptr<NgramTable> Ngram(const ModelWeights& weights, bool resident,
+  std::unique_ptr<NgramTable> Ngram(const ModelWeights& weights,
                                     std::string* error) override {
     const auto& t = weights.ple_table;
     return NgramTable::Open(
         reader_->GetMappedRegions()[t.shard].file_descriptor, t.file_offset,
-        t.rows, weights.config.ple_head_dim, t.type, error, resident);
+        t.rows, weights.config.ple_head_dim, t.type, error);
   }
 
   [[nodiscard]] std::span<const core::GgufMappedRegion> Regions(

@@ -7,6 +7,8 @@
 #include <cstring>
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/host.hpp>
+#include <gufo/ext/host_budget.hpp>
 #include <limits>
 #include <numeric>
 #include <optional>
@@ -236,8 +238,7 @@ std::shared_ptr<Model> Model::Load(
     m->think_end_token_ = *think_end;
   }
   if (c.ple_layer >= 0) {
-    m->ngram_ =
-        m->source_->Ngram(*m->weights_, options.ngram_resident, error_msg);
+    m->ngram_ = m->source_->Ngram(*m->weights_, error_msg);
     if (!m->ngram_) {
       return nullptr;
     }
@@ -566,6 +567,51 @@ std::string Model::DraftIdentity() const {
 
 const Config& Model::config() const noexcept {
   return weights_->config;
+}
+
+void Model::PlaceNgramTable(std::uint64_t host_needed) {
+  if (!ngram_ || ngram_->Resident())
+    return;
+  const auto storage = ngram_->DescribeStorage();
+  const auto table_bytes = ngram_->EncodedBytes();
+  const auto available = ext::HostAvailableBytes();
+  const auto placement =
+      ChooseNgramPlacement(storage, table_bytes, available, host_needed);
+  std::string line =
+      "event=ngram_table device=" + storage.storage.device + " medium=" +
+      std::string(platform::StorageMediumName(storage.storage.medium));
+  if (storage.probe.has_value()) {
+    line +=
+        " probe_median_us=" + std::to_string(storage.probe->median.count()) +
+        " probe_reads=" + std::to_string(storage.probe->reads);
+  }
+  line += " table_bytes=" + std::to_string(table_bytes) +
+          " host_available_bytes=" + std::to_string(available) +
+          " host_needed_bytes=" + std::to_string(host_needed) +
+          " reason=" + std::string(placement.reason);
+  if (!placement.resident) {
+    // On slow storage without room, say what keeps the table on disk.
+    const bool slow = placement.reason == "no_room";
+    line += " resident=false";
+    if (slow)
+      server::Logger::Warn("loader", line);
+    else
+      server::Logger::Info("loader", line);
+    return;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  std::string error;
+  const bool loaded = ngram_->LoadResident(&error);
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+  if (!loaded) {
+    server::Logger::Warn("loader",
+                         line + " resident=false error=\"" + error + "\"");
+    return;
+  }
+  server::Logger::Info("loader",
+                       line + " resident=true load_ms=" + std::to_string(ms));
 }
 
 std::size_t Model::ResidentBytes() const noexcept {

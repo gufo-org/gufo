@@ -78,9 +78,6 @@ struct ModelOptions {
   /// Maximum proposals per cycle; acceptance history selects the length.
   std::uint32_t max_draft_tokens = kMaxMtpDraftTokens;
   std::string vision_model_path;
-  /// Load the PLE n-gram table fully into host memory at load instead of
-  /// reading its rows from disk on demand.
-  bool ngram_resident = false;
   /// Fixed serving capacity used by the calibrated MTP cost model. Keeping
   /// it independent of scheduler timing preserves seeded request replay.
   std::uint32_t decode_concurrency = 1;
@@ -186,10 +183,14 @@ public:
   [[nodiscard]] std::uint32_t DecodeConcurrency() const noexcept {
     return options_.decode_concurrency;
   }
-  /// Whether the n-gram table was loaded fully into host memory at load.
+  /// Whether the n-gram table serves its rows from memory.
   [[nodiscard]] bool NgramResident() const noexcept {
-    return options_.ngram_resident;
+    return ngram_ && ngram_->Resident();
   }
+  /// Keeps the n-gram table resident when its storage is slow and the host
+  /// holds it with `host_needed` bytes to spare (ChooseNgramPlacement), and
+  /// logs the choice. Call once after load, before any session exists.
+  void PlaceNgramTable(std::uint64_t host_needed);
   [[nodiscard]] std::string ModelName() const;
   /// Cache identity the weight source reports; empty for GGUF artifacts,
   /// whose callers hash the reader.

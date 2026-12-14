@@ -23,7 +23,7 @@ set(gufo_pr_targets
   qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test qwen4exp_image_context_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test qwen4exp_script_extension_test
   qwen4exp_weight_source_test qwen4exp_mtp_format_reject_test qwen4exp_tp_partition_test qwen4exp_rdma_gid_test
-  qwen4exp_tp_exchange_protocol_test
+  qwen4exp_tp_exchange_protocol_test qwen4exp_ngram_test
   gguf_identity_test sha256_test
   png_test jpeg_decode_test wav_decode_test audio_decode_test base64_test websocket_frame_test
   http_request_test multipart_test chat_request_test embedding_request_test speech_request_test image_request_test
@@ -31,6 +31,7 @@ set(gufo_pr_targets
   admission_memory_test
   platform_publish_test platform_prefault_test platform_mapped_file_test
   platform_fs_test platform_cpu_topology_test platform_library_test
+  platform_storage_medium_test
   platform_rdma_test platform_rdma_abi_test platform_rdma_events_test npu_test npu_host_ops_test
   logit_sampler_test ggml_dequant_test
   generation_parse_test logprobs_test sampling_test sampling_parity_test image_api_test sdapi_test
@@ -75,14 +76,14 @@ list(REMOVE_ITEM gufo_pr_tests
   qwen4exp_script_extension_test qwen4exp_weight_source_test
   qwen4exp_mtp_format_reject_test
   qwen4exp_tp_partition_test qwen4exp_rdma_gid_test
-  qwen4exp_tp_exchange_protocol_test)
+  qwen4exp_tp_exchange_protocol_test qwen4exp_ngram_test)
 list(APPEND gufo_pr_tests
   "qwen4exp\.continuation_layout" "qwen4exp\.dflash2_policy"
   "qwen4exp\.image_context"
   "qwen4exp\.rope_scaling" "qwen4exp\.runner_options"
   "qwen4exp\.script_extension" "qwen4exp\.weight_source"
   "qwen4exp\.mtp_format_reject"
-  "qwen4exp\.tp_partition" "qwen4exp\.rdma_gid"
+  "qwen4exp\.tp_partition" "qwen4exp\.rdma_gid" "qwen4exp\.ngram"
   "qwen4exp\.tp_exchange_protocol")
 # BEGIN GENERATED MODEL CTEST OVERRIDES
 list(REMOVE_ITEM gufo_pr_tests

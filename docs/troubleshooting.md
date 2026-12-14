@@ -74,6 +74,14 @@ exit.
   runs:** the host has less than about 2 GiB of available memory. Gufo
   finishes running requests, then gives RAM-cache memory back (the log shows
   `event=host_pressure_release`); retry, or close the other program.
+- **The model file is on a hard disk:** models with an n-gram table, such as
+  Qwen4-35B-A3B, read table rows from the model file for every token. When
+  the file sits on a spinning disk, or on storage whose random reads take
+  2 ms or more (ZFS pools, network shares), Gufo copies the table into RAM at
+  load if it fits beside every session: 11 GiB for Qwen4-35B-A3B Q4, which
+  takes about 75 s from a disk. The log line `event=ngram_table` shows the
+  choice; `reason=no_room` means it did not fit. Moving the model to an SSD
+  avoids both the copy and the slow reads.
 - **Prefill seems stuck:** start the server with `--log-progress` to log each
   prefill chunk and every 50 decoded tokens, with speeds.
 

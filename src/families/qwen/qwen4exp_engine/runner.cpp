@@ -1161,7 +1161,6 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .dflash_model_path =
               use_dflash ? options.speculative.draft_model_path : std::string{},
           .vision_model_path = options.vision_model_path,
-          .ngram_resident = options.ngram_resident,
           .decode_concurrency =
               DecodeConcurrencyForSessions(options.session_count),
           .rope_scaling = rope_scaling,
@@ -1224,6 +1223,27 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     const auto* encoder = model->VisionEncoder().get();
     tp_identity = "model=" + ids.model + " draft=" + ids.draft +
                   " vision=" + (encoder != nullptr ? encoder->identity() : "");
+  }
+  {
+    // The n-gram table may take host memory only beyond the free floor and
+    // what every session claims at full context, so residency never costs a
+    // session or a request.
+    const auto mode = use_mtp || use_dflash
+                          ? gufo::core::SessionMode::kSpeculative
+                          : gufo::core::SessionMode::kAutoregressive;
+    const std::uint64_t sessions =
+        std::max<std::size_t>(1, options.session_count);
+    const std::uint64_t per_session = model->SessionBytes(mode, max_context);
+    const std::uint64_t claimed =
+        per_session > std::numeric_limits<std::uint64_t>::max() / sessions
+            ? std::numeric_limits<std::uint64_t>::max()
+            : per_session * sessions;
+    const std::uint64_t fixed =
+        gufo::mem::HostFreeFloorBytes() + model->DeferredScratchBytes();
+    model->PlaceNgramTable(claimed > std::numeric_limits<std::uint64_t>::max() -
+                                         fixed
+                               ? std::numeric_limits<std::uint64_t>::max()
+                               : claimed + fixed);
   }
   const auto& runner_ids = disk ? ids : given;
   auto runner = std::make_shared<Qwen4expTextRunner>(
