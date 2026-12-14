@@ -192,6 +192,8 @@ struct InferenceBackend::Impl {
     std::shared_ptr<TpExecutor> tp_executor;
     /// Rank 1: how long it finishes its store's writes when it stops.
     std::chrono::milliseconds tp_pair_timeout{0};
+    /// Rank 1: its model calls' collective scope, which a stop aborts.
+    std::shared_ptr<TpCallScope> tp_scope;
     /// TP2 requests between their command to rank 1 and its verdict, at most
     /// `tp_max_requests`, and the next request's sequence (zero means "no
     /// single request" to the instruction protocol).
@@ -751,6 +753,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
           store.lock_wait = pair->link.pair_timeout;
         }
         new_state->tp_pair_timeout = pair->link.pair_timeout;
+        new_state->tp_scope = scope;
         new_state->tp_executor = std::make_shared<TpExecutor>(
             std::move(runner), session_count, pair->bulk, std::move(scope),
             std::move(store), std::nullopt, /*peer_budget=*/true);
@@ -984,6 +987,11 @@ void InferenceBackend::stop_tp_worker() noexcept {
   const auto state = impl_->Snapshot();
   if (state != nullptr && state->control != nullptr) {
     state->control->Interrupt();
+  }
+  // A model call blocked in an exchange would otherwise wait out the
+  // exchange timeout before the worker sees the closed channel.
+  if (state != nullptr && state->tp_scope != nullptr) {
+    state->tp_scope->Abort("rank 1 is stopping");
   }
 #endif
 }

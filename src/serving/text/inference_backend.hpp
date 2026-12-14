@@ -120,7 +120,8 @@ public:
   /// 1, which then exits cleanly instead of as for a lost peer.
   void end_tp_pair() noexcept;
   /// Rank 1: makes `run_tp_worker` return, from any thread (not a signal
-  /// handler): it closes the control channel.
+  /// handler): it closes the control channel and aborts the collectives of a
+  /// model call that may be waiting in an exchange.
   void stop_tp_worker() noexcept;
   /// Rank 1, stopping: finishes its peer store's disk writes that rank 0's
   /// disk entries refer to, which a restart restores, within the pair's
