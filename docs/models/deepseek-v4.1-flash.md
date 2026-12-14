@@ -58,9 +58,9 @@ ln -sf ../engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file \
   UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf
 ```
 
-A table records its shard position. Linked into a build with a different
-shard count it still loads, with a warning;
-`tools/models/deepseek41flash/engram_split.py` rewrites the position to match.
+A table records its shard position, which must match the build's: Gufo
+refuses a split model whose shards disagree. Copy the table and run
+`tools/models/deepseek41flash/engram_split.py` to rewrite the position.
 
 ## Run
 
