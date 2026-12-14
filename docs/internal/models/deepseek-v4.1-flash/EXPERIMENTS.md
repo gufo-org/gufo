@@ -82,7 +82,10 @@ control (about 3.0 ms for the 4.5K-token prompt).
   and 19,028/16,509/16,791 → 19,939/21,671/16,424 and 20,179/17,083/17,255
   ms). The rows after the checkpoint leave the wide pass and miss the experts
   it loaded, and greedy text changes. `older_tool` edits would still need a
-  split pass; both need in-pass captures (PrefillThrough) first.
+  split pass; both need in-pass captures (PrefillThrough) first. The decoder
+  windows start at the replay start (`window_floor`), so a capture at B needs
+  its own replay segment from B-140 beside the prompt's from end-140, with
+  a window floor per segment; one batch can run both and share the reads.
 - Multi-token BF16 matmuls for verification: faster by 0.2-0.35 ms per cycle,
   but they change rounding (E66).
 - Every admitted miss read straight into its slot: replies took 1.2% longer
