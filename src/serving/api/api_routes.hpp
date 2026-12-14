@@ -139,6 +139,10 @@ struct HttpServerOptions {
 /// are not resolved; IPv6 link-local literals may carry a `%<interface>` scope.
 bool IsListenAddress(const std::string& host);
 
+/// True once SIGINT or SIGTERM asked a running `HttpServer` (with
+/// `handle_signals`) to stop: its graceful shutdown has started.
+[[nodiscard]] bool ShutdownRequested() noexcept;
+
 /// Minimal bounded HTTP/1.1 server for trusted-LAN model serving.
 class HttpServer {
 public:

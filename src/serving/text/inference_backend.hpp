@@ -116,6 +116,9 @@ public:
   /// Rank 1: executes rank 0's model calls until the control channel closes
   /// or fails; returns false with `error` set.
   [[nodiscard]] bool run_tp_worker(std::string* error);
+  /// Rank 1: makes `run_tp_worker` return, from any thread (not a signal
+  /// handler): it closes the control channel.
+  void stop_tp_worker() noexcept;
   /// Rank 1: waits up to `timeout` for its peer store's disk writes, which
   /// rank 0's disk entries may refer to after a restart. True if none are
   /// pending.

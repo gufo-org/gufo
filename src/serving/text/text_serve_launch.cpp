@@ -1,5 +1,6 @@
 #include "src/serving/text/text_serve_launch.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -138,6 +139,20 @@ std::string CheckTpOptions(const TextServeConfig& config) {
 #if defined(GUFO_HAS_TP2)
 /// Exits the process without teardown, which could wait on an exchange the
 /// peer never ends; a supervisor restarts both ranks.
+/// Rank 1's SIGINT or SIGTERM. Before its model loaded, it exits at once
+/// (as a container's PID 1 it would otherwise ignore them); afterwards it
+/// records the signal, and `run_tp_worker` stops and flushes its store.
+std::atomic<bool> tp_worker_serving{false};
+std::atomic<int> tp_worker_signal{0};
+static_assert(std::atomic<bool>::is_always_lock_free &&
+              std::atomic<int>::is_always_lock_free);
+
+void StopTpWorker(int signal) noexcept {
+  if (!tp_worker_serving.load(std::memory_order_acquire))
+    std::_Exit(0);
+  tp_worker_signal.store(signal, std::memory_order_release);
+}
+
 [[noreturn]] void ExitTpRank(int status) {
   std::cerr.flush();
   std::fflush(nullptr);
@@ -195,8 +210,22 @@ void WatchTpPair(std::weak_ptr<InferenceBackend> watched) {
       const auto failure = backend->tp_failure();
       if (failure.empty())
         continue;
+      // Rank 1 leaves when this rank stops: the server's graceful shutdown
+      // (draining its disk writes) finishes on its own.
+      const auto stopping = [&] {
+        if (!ShutdownRequested())
+          return false;
+        Logger::Info("tp", "event=tp_pair_lost action=none phase=shutdown "
+                           "reason=" +
+                               failure);
+        return true;
+      };
+      if (stopping())
+        return;
       Logger::Error("tp", "event=tp_pair_lost action=exit reason=" + failure);
       std::this_thread::sleep_for(std::chrono::seconds(1));
+      if (stopping())
+        return;
       ExitTpRank(1);
     }
   }).detach();
@@ -333,12 +362,11 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   const bool tp = config.tp_world_size == 2;
   const bool tp_worker = tp && config.tp_rank == 1;
 #if defined(GUFO_HAS_TP2)
-  // Rank 1 serves nothing and keeps nothing worth saving: it stops at once on
-  // SIGINT or SIGTERM, also while loading (as a container's PID 1 it would
-  // otherwise ignore them).
+  // Rank 1 serves nothing: SIGINT or SIGTERM stop it at once while it
+  // loads, and afterwards once it flushed its store (`StopTpWorker`).
   std::optional<platform::ShutdownSignalGuard> tp_worker_signals;
   if (tp_worker)
-    tp_worker_signals.emplace(+[](int) { std::_Exit(0); });
+    tp_worker_signals.emplace(&StopTpWorker);
   std::shared_ptr<TpServePair> tp_pair;
   if (tp) {
     tp_pair = PairTp(config);
@@ -444,15 +472,34 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
             std::to_string(context.server().session_count) +
             " context_tokens=" + std::to_string(backend->max_context()),
         provider_uses_hip);
+    // A signal from here on stops the worker loop (from this thread, not
+    // the handler) so the store below is flushed.
+    tp_worker_serving.store(true, std::memory_order_release);
+    std::jthread signal_watcher([&backend](std::stop_token stop) {
+      while (!stop.stop_requested()) {
+        if (tp_worker_signal.load(std::memory_order_acquire) != 0) {
+          backend->stop_tp_worker();
+          return;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+      }
+    });
     std::string worker_error;
     (void)backend->run_tp_worker(&worker_error);
-    // Rank 0 stopped, or the pair broke. Rank 0's disk entries may refer to
-    // halves still being written; the writes touch only local files, so
-    // they cannot hang on the peer.
-    Logger::Error("tp", "event=tp_worker_stopped reason=" + worker_error);
+    signal_watcher.request_stop();
+    signal_watcher.join();
+    const int signal = tp_worker_signal.load(std::memory_order_acquire);
+    // Rank 0 stopped, the pair broke, or a signal stopped this rank. Rank
+    // 0's disk entries may refer to halves still being written; the writes
+    // touch only local files, so they cannot hang on the peer.
+    if (signal != 0)
+      Logger::Info("tp", "event=tp_worker_stopped signal=" +
+                             std::to_string(signal));
+    else
+      Logger::Error("tp", "event=tp_worker_stopped reason=" + worker_error);
     if (!backend->flush_tp_store(std::chrono::seconds(5)))
       Logger::Warn("tp", "event=tp_peer_store_flush_incomplete");
-    ExitTpRank(1);
+    ExitTpRank(signal != 0 ? 0 : 1);
   }
   if (tp)
     WatchTpPair(backend);

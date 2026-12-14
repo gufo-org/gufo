@@ -946,6 +946,15 @@ bool InferenceBackend::run_tp_worker(std::string* error) {
 #endif
 }
 
+void InferenceBackend::stop_tp_worker() noexcept {
+#if defined(GUFO_HAS_TP2)
+  const auto state = impl_->Snapshot();
+  if (state != nullptr && state->control != nullptr) {
+    state->control->Interrupt();
+  }
+#endif
+}
+
 bool InferenceBackend::flush_tp_store(std::chrono::milliseconds timeout) {
 #if defined(GUFO_HAS_TP2)
   const auto state = impl_->Snapshot();
