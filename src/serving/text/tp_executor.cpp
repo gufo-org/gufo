@@ -1296,14 +1296,15 @@ bool TpMirroredRunner::EndRequest(std::uint64_t sequence, std::string* error) {
 }
 
 void TpMirroredRunner::CancelRequest(std::uint64_t sequence) noexcept {
-  try {
-    {
-      const std::lock_guard<std::mutex> lock(mutex_);
-      requests_.erase(sequence);
-    }
-    Settle(sequence, false);
-  } catch (...) {
+  // It made no model call, so no request reused anything of it: it leaves
+  // nothing to settle and is no rejected producer.
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    requests_.erase(sequence);
+    unsettled_.erase(sequence);
+    dependencies_.erase(sequence);
   }
+  settled_.notify_all();
 }
 
 void TpMirroredRunner::Settle(std::uint64_t sequence, bool agreed) {

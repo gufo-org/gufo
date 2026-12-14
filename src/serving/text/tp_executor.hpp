@@ -193,7 +193,8 @@ public:
   /// runtime failures end a call on both ranks instead of breaking the pair.
   void BeginRequest(std::uint64_t sequence, bool constraint_mirrored = false);
   /// Withdraws `sequence` after `BeginRequest` when rank 1 was never told
-  /// about it: no model call was made, and nothing is sent.
+  /// about it: no model call was made, nothing is sent, and nothing of it
+  /// is kept (it is no rejected producer).
   void CancelRequest(std::uint64_t sequence) noexcept;
   /// Sends `kEnd` with the request's instruction count and digest and
   /// releases its state. Returns false when the send failed.

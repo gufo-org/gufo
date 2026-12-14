@@ -1990,7 +1990,8 @@ int main(int argc, char** argv) {
   }
 
   // A request rank 1 was never told about is withdrawn on rank 0 alone: it
-  // sends nothing, and the sequence is not reused.
+  // sends nothing and leaves nothing behind, not even a rejection, so its
+  // name could open again.
   {
     auto toy = std::make_shared<ToyRunner>(ToyOptions{});
     auto sink = std::make_shared<CaptureSink>();
@@ -1998,16 +1999,17 @@ int main(int argc, char** argv) {
     direct.runner->BeginRequest(5);
     direct.runner->CancelRequest(5);
     std::string end_error;
+    Require(sink->sent.empty() && !direct.runner->EndRequest(5, &end_error) &&
+                direct.runner->AwaitDependencies(5),
+            "a withdrawn request sends nothing and is closed");
     bool reopened = true;
     try {
       direct.runner->BeginRequest(5);
     } catch (const std::logic_error&) {
       reopened = false;
     }
-    Require(sink->sent.empty() && !reopened &&
-                !direct.runner->EndRequest(5, &end_error) &&
-                direct.runner->AwaitDependencies(5),
-            "a withdrawn request sends nothing and stays closed");
+    Require(reopened, "a withdrawn request is neither unsettled nor rejected");
+    direct.runner->CancelRequest(5);
   }
 
   // A constraint's runtime failure inside a decode under a constraint rank 1
