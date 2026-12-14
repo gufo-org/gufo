@@ -105,25 +105,31 @@ std::optional<ReasoningOptions> ResolveReasoningDefaults(
 }
 
 #if defined(GUFO_HAS_TP2)
-/// Exits the process without teardown, which could wait on an exchange the
-/// peer never ends; a supervisor restarts both ranks.
 /// Rank 1's SIGINT or SIGTERM. Before its model loaded, it exits at once
 /// (as a container's PID 1 it would otherwise ignore them); afterwards it
-/// records the signal, and `run_tp_worker` stops and flushes its store.
+/// records the first signal, and `run_tp_worker` stops and flushes its
+/// store. Every signal is counted: one that arrives while the store flushes
+/// abandons the flush.
 std::atomic<bool> tp_worker_serving{false};
 std::atomic<int> tp_worker_signal{0};
+std::atomic<int> tp_worker_signal_count{0};
 static_assert(std::atomic<bool>::is_always_lock_free &&
               std::atomic<int>::is_always_lock_free);
 
 void StopTpWorker(int signal) noexcept {
   if (!tp_worker_serving.load(std::memory_order_acquire))
     std::_Exit(0);
-  tp_worker_signal.store(signal, std::memory_order_release);
+  int none = 0;
+  (void)tp_worker_signal.compare_exchange_strong(none, signal,
+                                                 std::memory_order_acq_rel);
+  tp_worker_signal_count.fetch_add(1, std::memory_order_acq_rel);
 }
 
 /// The handshake's longest token (MAX_TOKEN_BYTES in tp_wire) plus one.
 constexpr std::size_t kTpMaxTokenFileBytes = 4097;
 
+/// Exits the process without teardown, which could wait on an exchange the
+/// peer never ends; a supervisor restarts both ranks.
 [[noreturn]] void ExitTpRank(int status) {
   std::cerr.flush();
   std::fflush(nullptr);
@@ -558,8 +564,25 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                    "event=tp_worker_stopped signal=" + std::to_string(signal));
     else
       Logger::Error("tp", "event=tp_worker_stopped reason=" + worker_error);
-    if (!backend->finish_tp_store())
-      Logger::Warn("tp", "event=tp_peer_store_flush_incomplete");
+    {
+      // A signal during the flush (a second one after a signal, or one
+      // after the goodbye) means stop now: the halves not yet written miss
+      // after the restart.
+      const int seen = tp_worker_signal_count.load(std::memory_order_acquire);
+      std::jthread abandon([seen](std::stop_token stop) {
+        while (!stop.stop_requested()) {
+          if (tp_worker_signal_count.load(std::memory_order_acquire) > seen) {
+            Logger::Warn("tp",
+                         "event=tp_peer_store_flush_abandoned "
+                         "reason=signal");
+            ExitTpRank(1);
+          }
+          std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+      });
+      if (!backend->finish_tp_store())
+        Logger::Warn("tp", "event=tp_peer_store_flush_incomplete");
+    }
     ExitTpRank(clean ? 0 : 1);
   }
   if (tp)
