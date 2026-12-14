@@ -180,6 +180,22 @@ void TestRecurrentRollbackRows(bool large_state) {
       auto policy = gufo::hip::QwenExecutionPolicy::Production();
       policy.recurrent_state_storage = storage;
       gufo::hip::QwenGpuArena arena(config, 16, policy);
+      if (config.FullAttentionLayerCount() == 0) {
+        const auto state =
+            gufo::hip::QwenGpuArena::DeclareState(config, 16, policy);
+        if (state.has_context() || arena.d_attention_kv_f16 ||
+            arena.d_kv_cache ||
+            state.Bytes(gufo::mem::StateBytes::kSize) !=
+                gufo::hip::kLoraScratchBytes)
+          throw std::runtime_error(
+              "recurrent-only arena needs just fixed scratch");
+        const auto usage =
+            gufo::hip::QwenGpuArena::EstimateMemoryUsage(config, 16, policy);
+        if (usage.request_state_bytes !=
+            gufo::hip::QwenGpuArena::RecurrentStateBytes(config, policy))
+          throw std::runtime_error("recurrent-only arena was charged for K/V");
+        arena.EnsureKvRows(7);
+      }
       const std::size_t conv_row =
           config.SsmQkvSize() * config.ssm_conv_kernel * sizeof(float);
       const std::size_t delta_row =
@@ -588,6 +604,19 @@ void TestBf16RecurrentMemoryAndSnapshot() {
   constexpr std::uint32_t small_context = 32;
   gufo::hip::QwenGpuArena fp32_arena(small, small_context, fp32_policy);
   gufo::hip::QwenGpuArena bf16_arena(small, small_context, bf16_policy);
+  // The synthetic snapshot bypasses the prompt writer. Back and initialize
+  // the K/V pages before marking the first seven positions as valid.
+  for (auto* arena : {&fp32_arena, &bf16_arena}) {
+    arena->EnsureKvRows(small_context);
+    const auto elements = 2 * arena->GetAttentionKvPlaneElements();
+    if (arena->d_attention_kv_f16)
+      HIP_CHECK(hipMemsetAsync(arena->d_attention_kv_f16, 0,
+                               elements * sizeof(std::uint16_t),
+                               arena->stream));
+    else
+      HIP_CHECK(hipMemsetAsync(arena->d_kv_cache, 0, elements * sizeof(float),
+                               arena->stream));
+  }
   auto fp32_snapshot = fp32_arena.SaveSnapshot(7);
   auto bf16_snapshot = bf16_arena.SaveSnapshot(7);
   if (bf16_snapshot->RecurrentStateStorage() !=
