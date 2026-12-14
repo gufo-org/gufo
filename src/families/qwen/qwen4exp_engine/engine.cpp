@@ -2623,6 +2623,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
         pending[i] = {};
     } catch (const std::exception& exception) {
       r.outcome->error = exception.what();
+      r.outcome->exception = std::current_exception();
       pending[i] = {};
     }
   }
@@ -2821,6 +2822,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
           session.FinishDecode(r, p, &r.outcome->error);
     } catch (const std::exception& exception) {
       r.outcome->error = exception.what();
+      r.outcome->exception = std::current_exception();
     }
   }
   deferred.flushed = true;
@@ -2883,6 +2885,7 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
       outcome.completed = true;
     } catch (const std::exception& exception) {
       outcome.error = exception.what();
+      outcome.exception = std::current_exception();
     }
   }
   return true;

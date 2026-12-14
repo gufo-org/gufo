@@ -43,6 +43,7 @@ using tp_detail::OpName;
 using tp_detail::RebuildConstraint;
 using tp_detail::RunsForward;
 using tp_detail::SetError;
+using tp_detail::UnsharedMemberFailure;
 
 constexpr std::uint64_t kFnvPrime = 0x100000001b3ULL;
 /// Recorded in place of a result when a call throws.
@@ -2142,20 +2143,33 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
     }
   }
   // Every member's constraint is shared or absent (checked above).
+  std::vector<std::uint8_t> shared;
+  shared.reserve(decodes.size());
+  for (const auto& decode : decodes)
+    shared.push_back(
+        ConstraintShared(decode.state.get(), decode.sampler.get()) ? 1 : 0);
   const bool constraint_shared =
-      std::ranges::any_of(decodes, [this](const TextRunnerDecode& decode) {
-        return ConstraintShared(decode.state.get(), decode.sampler.get());
-      });
+      std::ranges::find(shared, std::uint8_t{1}) != shared.end();
   const auto sent = SendBatch(instruction);
   std::vector<TextDecodeStep> steps;
   try {
     CallScope scope(*this, sent.index, constraint_shared);
-    steps = scope.Run(
-        [&] { return tp_->DecodeBatchPlanned(inner, plan, member_plans); });
-    if (steps.size() != decodes.size()) {
-      throw std::runtime_error(
-          "text runner returned an invalid decode batch size");
-    }
+    steps = scope.Run([&] {
+      auto result = tp_->DecodeBatchPlanned(inner, plan, member_plans);
+      if (result.size() != decodes.size()) {
+        throw std::runtime_error(
+            "text runner returned an invalid decode batch size");
+      }
+      // A member's failure rank 1 may not share breaks the pair, as a
+      // failure of the whole batch does.
+      for (std::size_t index = 0; index < result.size(); ++index) {
+        const auto unshared = UnsharedMemberFailure(
+            index, result[index].failure, shared[index] != 0);
+        if (!unshared.empty())
+          throw std::runtime_error(unshared);
+      }
+      return result;
+    });
   } catch (...) {
     // The batch failed as a whole, including members it had decoded.
     const auto failure = std::current_exception();
@@ -2259,7 +2273,17 @@ void TpMirroredRunner::AdvanceBatch(
   const auto sent = SendBatch(instruction);
   try {
     CallScope scope(*this, sent.index);
-    scope.Run([&] { inner_->AdvanceBatch(inner); });
+    scope.Run([&] {
+      inner_->AdvanceBatch(inner);
+      // An advance samples nothing, so no member failure is shared: it
+      // breaks the pair, as a failure of the whole batch does.
+      for (std::size_t index = 0; index < failures.size(); ++index) {
+        const auto unshared =
+            UnsharedMemberFailure(index, failures[index], false);
+        if (!unshared.empty())
+          throw std::runtime_error(unshared);
+      }
+    });
   } catch (...) {
     // The batch failed as a whole, including members it had advanced.
     const auto failure = std::current_exception();

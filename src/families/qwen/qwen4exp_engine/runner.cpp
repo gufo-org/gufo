@@ -932,8 +932,13 @@ public:
     std::vector<TextDecodeStep> steps(count);
     for (std::size_t i = 0; i < count; ++i) {
       if (!outcomes[i].completed) {
-        steps[i].failure = std::make_exception_ptr(std::runtime_error(
-            Named(*model_, "MTP failed: ") + outcomes[i].error));
+        // What the member threw keeps its type: under TP=2 a constraint's
+        // runtime failure fails the member alone, any other the pair.
+        steps[i].failure =
+            outcomes[i].exception
+                ? outcomes[i].exception
+                : std::make_exception_ptr(std::runtime_error(
+                      Named(*model_, "MTP failed: ") + outcomes[i].error));
         continue;
       }
       auto& state = RequireQwen4expState(decodes[i].state.get());

@@ -118,8 +118,11 @@ struct ToyOptions {
   std::function<void()> capture_hook;
   /// Runs before every prefill chunk.
   std::function<void()> prefill_hook;
-  /// Runs before every multi-token cycle.
+  /// Runs before every multi-token cycle; a batch fails only the member
+  /// whose cycle threw.
   std::function<void()> decode_hook;
+  /// Runs before every advance.
+  std::function<void()> advance_hook;
   /// The widest prefill pass, like a width a runner derives from its free
   /// memory: the ranks may differ.
   std::size_t prefill_chunk{3};
@@ -482,6 +485,8 @@ public:
     return {.stop = false, .token = token, .piece = Piece(token)};
   }
   void Advance(TextRunnerState& state, TextRunnerToken token) const override {
+    if (options_.advance_hook)
+      options_.advance_hook();
     auto& toy = Toy(state);
     Append(toy, std::span(&token, 1));
     Record("advance s" + std::to_string(toy.id()) + " " +
@@ -548,9 +553,17 @@ public:
       const auto drafts = index < member_plans.size()
                               ? std::optional(member_plans[index])
                               : plan;
-      auto step =
-          Cycle(decode.state.get(), decode.max_tokens, decode.sampler.get(),
-                drafts.has_value() ? *drafts + 1 : 3);
+      TextDecodeStep step;
+      try {
+        step =
+            Cycle(decode.state.get(), decode.max_tokens, decode.sampler.get(),
+                  drafts.has_value() ? *drafts + 1 : 3);
+      } catch (...) {
+        step = TextDecodeStep{};
+        step.failure = std::current_exception();
+        steps.push_back(std::move(step));
+        continue;
+      }
       step.execution_plan = {.kind = TextExecutionPlanKind::kBatched,
                              .physical_width = decodes.size()};
       steps.push_back(std::move(step));
@@ -2162,6 +2175,162 @@ int main(int argc, char** argv) {
         !opened && scope1->aborted.size() == 1 &&
             error.find("could not rebuild") != std::string::npos,
         "rank 1 breaks the pair on a constraint it cannot rebuild: " + error);
+  }
+
+  // A batched decode member's constraint failure under a shared constraint
+  // fails that member alone on both ranks; the batch's other members and the
+  // pair go on.
+  {
+    const auto failing_once = [] {
+      return [failures = std::make_shared<int>(1)] {
+        if ((*failures)-- > 0)
+          throw gufo::sampling::ConstraintRuntimeError(
+              "JSON token mask work limit exceeded");
+      };
+    };
+    const gufo::server::TpConstraintSource source{
+        .response_format_json = R"({"type":"json_object"})"};
+    const ToyOptions options{.mtp = true,
+                             .decode_hook = failing_once(),
+                             .width = 2,
+                             .constraint = true};
+    auto toy = std::make_shared<ToyRunner>(options);
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto first = direct.NewState();
+    auto second = direct.NewState();
+    direct.runner->BeginRequest(1, true);
+    direct.runner->BeginRequest(2);
+    direct.runner->SetPromptContext(*first,
+                                    std::make_shared<TpRequestContext>(1));
+    direct.runner->SetPromptContext(*second,
+                                    std::make_shared<TpRequestContext>(2));
+    gufo::sampling::SamplingConfig constrained;
+    constrained.constraint =
+        gufo::server::tp_detail::RebuildConstraint(source, *toy);
+    std::array samplers{gufo::sampling::SamplerState{constrained},
+                        gufo::sampling::SamplerState{{}}};
+    const std::array decodes{
+        gufo::server::TextRunnerDecode{
+            .state = *first, .max_tokens = 4, .sampler = samplers[0]},
+        gufo::server::TextRunnerDecode{
+            .state = *second, .max_tokens = 4, .sampler = samplers[1]}};
+    const auto steps = direct.runner->DecodeBatch(decodes);
+    bool constraint_failed = false;
+    try {
+      if (steps[0].failure)
+        std::rethrow_exception(steps[0].failure);
+    } catch (const gufo::sampling::ConstraintRuntimeError&) {
+      constraint_failed = true;
+    } catch (...) {
+    }
+    Require(constraint_failed && !steps[1].failure && scope->ended == 1 &&
+                scope->aborted.empty() && direct.runner->Failure().empty() &&
+                std::ranges::any_of(sink->sent,
+                                    [](const auto& sent) {
+                                      return sent.instruction.op ==
+                                             TpInstructionOp::kDecodeBatch;
+                                    }),
+            "rank 0 fails only the batch member whose shared constraint "
+            "failed");
+
+    auto runner1 =
+        std::make_shared<ToyRunner>(ToyOptions{.mtp = true,
+                                               .decode_hook = failing_once(),
+                                               .width = 2,
+                                               .constraint = true});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 2, scope1);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    std::set<std::uint64_t> begun;
+    for (const auto& sent : sink->sent) {
+      if (sent.sequence != 0 && begun.insert(sent.sequence).second) {
+        TpControlCommand begin{
+            .sequence = sent.sequence, .max_tokens = 4, .prompt_tokens = {5}};
+        if (sent.sequence == 1) {
+          begin.constrained = true;
+          begin.constraint_source = source;
+        }
+        Require(executor.Execute(begin, respond, &error), error);
+      }
+      Require(
+          executor.Execute({.sequence = sent.sequence,
+                            .kind = TpControlCommandKind::kInstruction,
+                            .instruction = sent.instruction},
+                           respond, &error),
+          "rank 1 stays paired after a member's constraint failure: " + error);
+    }
+    Require(scope1->ended == 1 && scope1->aborted.empty(),
+            "rank 1 ends the batch's scope cleanly");
+  }
+
+  // Any other member failure may be one rank's alone: the batch fails as a
+  // whole and each rank aborts its scope.
+  {
+    const auto failing_once = [] {
+      return [failures = std::make_shared<int>(1)] {
+        if ((*failures)-- > 0)
+          throw std::runtime_error("injected advance failure");
+      };
+    };
+    auto toy =
+        std::make_shared<ToyRunner>(ToyOptions{.advance_hook = failing_once()});
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto first = direct.NewState();
+    auto second = direct.NewState();
+    direct.runner->BeginRequest(1);
+    direct.runner->BeginRequest(2);
+    direct.runner->SetPromptContext(*first,
+                                    std::make_shared<TpRequestContext>(1));
+    direct.runner->SetPromptContext(*second,
+                                    std::make_shared<TpRequestContext>(2));
+    std::array<std::exception_ptr, 2> failures;
+    const std::array advances{
+        gufo::server::TextRunnerAdvance{
+            .state = *first, .token = 7, .failure = &failures[0]},
+        gufo::server::TextRunnerAdvance{
+            .state = *second, .token = 7, .failure = &failures[1]}};
+    direct.runner->AdvanceBatch(advances);
+    Require(failures[0] && failures[1] && scope->ended == 0 &&
+                scope->aborted.size() == 1 && !direct.runner->Failure().empty(),
+            "rank 0 aborts after a batch member's own failure");
+
+    auto runner1 =
+        std::make_shared<ToyRunner>(ToyOptions{.advance_hook = failing_once()});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 2, scope1);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    std::set<std::uint64_t> begun;
+    bool served = true;
+    for (const auto& sent : sink->sent) {
+      if (sent.sequence != 0 && begun.insert(sent.sequence).second) {
+        Require(executor.Execute({.sequence = sent.sequence,
+                                  .max_tokens = 4,
+                                  .prompt_tokens = {5}},
+                                 respond, &error),
+                error);
+      }
+      served = executor.Execute({.sequence = sent.sequence,
+                                 .kind = TpControlCommandKind::kInstruction,
+                                 .instruction = sent.instruction},
+                                respond, &error);
+      if (!served)
+        break;
+    }
+    Require(!served && scope1->ended == 0 && scope1->aborted.size() == 1 &&
+                error.find("injected advance failure") != std::string::npos,
+            "rank 1 aborts after a batch member's own failure: " + error);
   }
 
   // The mirrored runner alone: every call belongs to the request its state is

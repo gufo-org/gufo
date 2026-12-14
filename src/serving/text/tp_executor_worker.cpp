@@ -35,6 +35,7 @@ using tp_detail::OpName;
 using tp_detail::RebuildConstraint;
 using tp_detail::RunsForward;
 using tp_detail::SetError;
+using tp_detail::UnsharedMemberFailure;
 
 /// One open request on rank 1: what it needs to execute rank 0's calls for it
 /// and to judge them.
@@ -1375,6 +1376,13 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
         member = failure;
       }
     }
+  }
+  // A member's failure rank 0 may not share breaks the pair too.
+  for (std::size_t index = 0; batch_error.empty() && index < members.size();
+       ++index) {
+    batch_error = UnsharedMemberFailure(
+        index, failures[index],
+        decode && members[index]->sampler.config().constraint != nullptr);
   }
   if (!batch_error.empty() && !mirrored_failure && scope_ != nullptr) {
     // As in ExecuteCall: rank 0 may wait in an exchange this rank never made.
