@@ -541,21 +541,26 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
       }
     });
     std::string worker_error;
-    (void)backend->run_tp_worker(&worker_error);
+    const bool goodbye = backend->run_tp_worker(&worker_error);
     signal_watcher.request_stop();
     signal_watcher.join();
     const int signal = tp_worker_signal.load(std::memory_order_acquire);
     // Rank 0 stopped, the pair broke, or a signal stopped this rank. Rank
     // 0's disk entries may refer to halves still being written; the writes
     // touch only local files, so they cannot hang on the peer.
-    if (signal != 0)
+    // A clean stop (rank 0's goodbye or a signal) exits 0, so a supervisor
+    // that restarts on failure does not; a lost peer exits 1.
+    const bool clean = goodbye || signal != 0;
+    if (goodbye)
+      Logger::Info("tp", "event=tp_worker_stopped reason=goodbye");
+    else if (signal != 0)
       Logger::Info("tp",
                    "event=tp_worker_stopped signal=" + std::to_string(signal));
     else
       Logger::Error("tp", "event=tp_worker_stopped reason=" + worker_error);
     if (!backend->finish_tp_store())
       Logger::Warn("tp", "event=tp_peer_store_flush_incomplete");
-    ExitTpRank(signal != 0 ? 0 : 1);
+    ExitTpRank(clean ? 0 : 1);
   }
   if (tp)
     WatchTpPair(backend);

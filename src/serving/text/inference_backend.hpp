@@ -113,9 +113,12 @@ public:
   /// (handshake, cache components and budget). Rank 0 serves; rank 1 runs
   /// `run_tp_worker` instead.
   void set_tp_pair(std::shared_ptr<TpServePair> pair);
-  /// Rank 1: executes rank 0's model calls until the control channel closes
-  /// or fails; returns false with `error` set.
+  /// Rank 1: executes rank 0's model calls until rank 0 says goodbye (true)
+  /// or the control channel closes or fails (false, with `error` set).
   [[nodiscard]] bool run_tp_worker(std::string* error);
+  /// Rank 0, stopping gracefully once it served its last request: tells rank
+  /// 1, which then exits cleanly instead of as for a lost peer.
+  void end_tp_pair() noexcept;
   /// Rank 1: makes `run_tp_worker` return, from any thread (not a signal
   /// handler): it closes the control channel.
   void stop_tp_worker() noexcept;

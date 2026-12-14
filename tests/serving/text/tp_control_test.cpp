@@ -649,6 +649,25 @@ int main() {
   Require(received.prompt_context.empty(),
           "a text-only request carries no prompt context");
 
+  // Rank 0's goodbye crosses as a command of its own, and one that names a
+  // request is refused before it is sent.
+  {
+    Require(server->SendCommand(
+                {.sequence = 0, .kind = TpControlCommandKind::kGoodbye},
+                &server_error),
+            server_error);
+    TpControlCommand got;
+    Require(client->ReceiveCommand(&got, &client_error), client_error);
+    Require(got.kind == TpControlCommandKind::kGoodbye && got.sequence == 0,
+            "TP goodbye round trip");
+    std::string goodbye_error;
+    Require(!server->SendCommand(
+                {.sequence = 5, .kind = TpControlCommandKind::kGoodbye},
+                &goodbye_error) &&
+                goodbye_error.find("goodbye") != std::string::npos,
+            "a goodbye naming a request is refused: " + goodbye_error);
+  }
+
   // A request with images carries its prompt context, byte for byte, and a
   // large one (pixels) crosses the channel in one frame.
   {

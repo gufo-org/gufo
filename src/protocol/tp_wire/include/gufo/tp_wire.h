@@ -159,7 +159,8 @@ typedef struct GufoTpInstruction {
   uint8_t op;
 } GufoTpInstruction;
 
-/* TpControlCommand: kind 1 a request, 2 an instruction. Flags are 0 or 1;
+/* TpControlCommand: kind 1 a request, 2 an instruction, 3 rank 0's goodbye
+   (sequence 0, nothing else). Flags are 0 or 1;
    constrained is implied by a constraint source. */
 typedef struct GufoTpCommand {
   uint64_t sequence;

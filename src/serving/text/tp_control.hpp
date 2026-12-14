@@ -56,6 +56,9 @@ enum class TpControlCommandKind : std::uint8_t {
   /// before running the same call itself, so both ranks make identical model
   /// calls in identical order. See `TpInstruction`.
   kInstruction = 2,
+  /// Rank 0 stops serving: rank 1 has run every earlier command, finishes
+  /// its store's writes and exits cleanly. Sequence 0, no other field.
+  kGoodbye = 3,
 };
 
 /// The model call an instruction asks rank 1 to make.

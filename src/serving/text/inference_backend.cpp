@@ -946,6 +946,10 @@ bool InferenceBackend::run_tp_worker(std::string* error) {
       SetError(error, "TP worker command receive failed: " + control_error);
       return false;
     }
+    if (command.kind == TpControlCommandKind::kGoodbye) {
+      Logger::Info("tp", "event=tp_peer_goodbye");
+      return true;
+    }
     if (!state->tp_executor->Execute(command, respond, &control_error)) {
       SetError(error, "TP worker: " + control_error);
       return false;
@@ -954,6 +958,24 @@ bool InferenceBackend::run_tp_worker(std::string* error) {
 #else
   SetError(error, "this build has no TP=2 support");
   return false;
+#endif
+}
+
+void InferenceBackend::end_tp_pair() noexcept {
+#if defined(GUFO_HAS_TP2)
+  const auto state = impl_->Snapshot();
+  if (state == nullptr || state->control == nullptr ||
+      state->tp_runner == nullptr) {
+    return;
+  }
+  try {
+    std::string error;
+    if (!state->control->SendCommand(
+            {.sequence = 0, .kind = TpControlCommandKind::kGoodbye}, &error)) {
+      Logger::Info("tp", "event=tp_goodbye_failed reason=" + error);
+    }
+  } catch (...) {
+  }
 #endif
 }
 

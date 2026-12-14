@@ -7,6 +7,9 @@ use std::borrow::Cow;
 
 pub const KIND_REQUEST: u8 = 1;
 pub const KIND_INSTRUCTION: u8 = 2;
+/// Rank 0 stops serving: rank 1 finishes its work and exits cleanly. It is
+/// the last command, outside any request, and carries nothing.
+pub const KIND_GOODBYE: u8 = 3;
 
 const MAX_PROMPT_TOKENS: usize = 1 << 20;
 const MAX_BATCH_MEMBERS: usize = 8;
@@ -333,6 +336,15 @@ pub fn validate(command: &Command) -> Result<()> {
             }
             validate_instruction(command.sequence, &command.instruction)
         }
+        KIND_GOODBYE => {
+            if command.sequence != 0
+                || has_request_fields(command)
+                || command.instruction != Instruction::default()
+            {
+                return Err(Error::invalid("TP goodbye carries a request or an instruction"));
+            }
+            Ok(())
+        }
         _ => Err(Error::invalid("TP control command kind is invalid")),
     }
 }
@@ -347,6 +359,9 @@ pub fn encode(command: &Command, out: &mut Writer) -> Result<()> {
     )?;
     out.u64(command.sequence);
     out.u32(u32::from(command.kind));
+    if command.kind == KIND_GOODBYE {
+        return Ok(());
+    }
     if command.kind == KIND_REQUEST {
         out.u32(command.max_tokens);
         out.u32(u32::from(command.cache_prompt));
@@ -624,6 +639,7 @@ pub fn decode(payload: &[u8], sequence: u64) -> Result<Command<'_>> {
             command.kind = KIND_INSTRUCTION;
             decode_instruction(&mut read, &mut command)?;
         }
+        3 => command.kind = KIND_GOODBYE,
         _ => return Err(Error::invalid("TP control command kind is invalid")),
     }
     if read.remaining() != 0 {

@@ -185,6 +185,9 @@ ServeResult ServeLaunchContext::Serve() {
     throw;
   }
   exit_if_device_lost();
+  // A TP rank 0 tells rank 1 it stopped, so rank 1 exits cleanly.
+  if (services_.backend != nullptr)
+    services_.backend->end_tp_pair();
   return ServeResult{.exit_code = 0};
 }
 

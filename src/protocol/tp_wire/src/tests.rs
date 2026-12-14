@@ -3,7 +3,8 @@
 
 use crate::abi::*;
 use crate::command::{
-    self, Command, ConstraintSource, Instruction, KIND_INSTRUCTION, KIND_REQUEST, Tool, op,
+    self, Command, ConstraintSource, Instruction, KIND_GOODBYE, KIND_INSTRUCTION, KIND_REQUEST,
+    Tool, op,
 };
 use crate::error::Error;
 use crate::frame::{HEADER_BYTES, Kind, Opener, Sealer};
@@ -389,6 +390,28 @@ fn commands_round_trip() {
 }
 
 #[test]
+fn a_goodbye_carries_nothing() {
+    let goodbye = Command { sequence: 0, kind: KIND_GOODBYE, ..Command::default() };
+    let payload = encoded(&goodbye);
+    assert_eq!(payload.len(), 12, "the sequence and the kind only");
+    assert_eq!(command::decode(&payload, 0).unwrap(), goodbye);
+    let mut trailing = payload.clone();
+    trailing.push(0);
+    invalid(command::decode(&trailing, 0), "trailing bytes");
+    for broken in [
+        Command { sequence: 4, ..goodbye.clone() },
+        Command { max_tokens: 1, ..goodbye.clone() },
+        Command { prompt_tokens: vec![1].into(), ..goodbye.clone() },
+        Command {
+            instruction: Instruction { op: op::INVALIDATE, ..Instruction::default() },
+            ..goodbye.clone()
+        },
+    ] {
+        invalid(command::validate(&broken), "TP goodbye carries");
+    }
+}
+
+#[test]
 fn a_constraint_source_implies_constrained_decoding() {
     let command = Command { constrained: false, ..request() };
     assert!(command::decode(&encoded(&command), 9).unwrap().constrained);
@@ -398,7 +421,7 @@ fn a_constraint_source_implies_constrained_decoding() {
 fn command_validation_refuses_each_broken_rule() {
     let r = request;
     let cases: Vec<(Command, &str)> = vec![
-        (Command { kind: 3, ..r() }, "kind is invalid"),
+        (Command { kind: 4, ..r() }, "kind is invalid"),
         (
             Command { instruction: Instruction { op: op::ADVANCE, ..Default::default() }, ..r() },
             "carries an instruction",
@@ -860,7 +883,7 @@ fn command_decoder_refuses_each_malformed_request() {
     }
     invalid(command::decode(&[payload.as_slice(), b"x"].concat(), 9), "trailing bytes");
     invalid(command::decode(&payload, 8), "header is invalid");
-    refused_u32(&payload, 9, 8, 3, "kind is invalid");
+    refused_u32(&payload, 9, 8, 4, "kind is invalid");
     // Request header: max_tokens 12, cache_prompt 16, prefix 20, prompt 24,
     // client 28, context 32.
     refused_u32(&payload, 9, 16, 2, "request is invalid");
