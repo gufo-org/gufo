@@ -989,6 +989,44 @@ __launch_bounds__(64) static __global__
         sum[t][0] += w0.Dot(x, kqs);
         sum[t][1] += w1.Dot(x, kqs);
       }
+    } else if constexpr (type == GGML_TYPE_Q8_0 && !single_request) {
+      // Each row's weights are loaded once for every token of the group
+      // (vec_dot_q8_0_q8_1's integer dot and scales per token).
+      int v[2][vdr];
+      float d0[2];
+#pragma unroll
+      for (int r = 0; r < 2; ++r) {
+        const block_q8_0* b = static_cast<const block_q8_0*>(weights) +
+                              (expert * rows + min(row0 + r, rows - 1)) *
+                                  blocks_per_row +
+                              kb;
+#pragma unroll
+        for (int i = 0; i < vdr; ++i)
+          v[r][i] = get_int_b2(b->qs, kqs + i);
+        d0[r] = b->d;
+      }
+#pragma unroll
+      for (int t = 0; t < columns; ++t) {
+        if (slots[t] == 0)
+          continue;
+        const block_q8_1* x = input + t * input_stride + kb * (qk / QK8_1);
+        int u[vdr];
+#pragma unroll
+        for (int i = 0; i < vdr; ++i)
+          u[i] = get_int_b4(x->qs, kqs + i);
+        const float d1 = __low2half(x->ds);
+#pragma unroll
+        for (int r = 0; r < 2; ++r) {
+          int sumi = 0;
+#pragma unroll
+          for (int i = 0; i < vdr; ++i)
+            sumi = ggml_hip_dp4a(v[r][i], u[i], sumi);
+          // The rounding the generic route compiles to: the row scale
+          // times the integer sum, then one FMA with the input scale.
+          sum[t][r] =
+              __builtin_fmaf(d0[r] * static_cast<float>(sumi), d1, sum[t][r]);
+        }
+      }
     } else {
 #pragma unroll
       for (int t = 0; t < columns; ++t) {
@@ -1070,11 +1108,14 @@ static void launch_moe_grouped(const void* gate, const void* up,
     // groups in turn (with two, ~20 each; 8-row verification gate/up 468 ->
     // 443 us). Two tokens keep one block row per slot.
     constexpr bool split = type == GGML_TYPE_Q4_K && tokens >= 3;
+    // Q8_0 block rows walk list 0 (the leaders and inactive slots) as well:
+    // most anchors of a wide batch repeat an expert and would only exit.
+    constexpr bool listed = split || (type == GGML_TYPE_Q8_0 && tokens >= 3);
     constexpr int kListRows = 40;
     const int anchors = tokens * experts_used;
-    const int32_t* lists = split ? groups + anchors * (tokens + 1) : nullptr;
+    const int32_t* lists = listed ? groups + anchors * (tokens + 1) : nullptr;
     const dim3 grid((rows + 1) / 2,
-                    split ? std::min(kListRows, anchors) : anchors);
+                    listed ? std::min(kListRows, anchors) : anchors);
     mul_mat_vec_moe_grouped<type, tokens><<<grid, 64, 0, stream>>>(
         gate, up, input, groups, lists, output, k, rows, experts_used,
         input_stride);
