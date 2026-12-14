@@ -60,7 +60,10 @@ constexpr uint32_t kDecodeRows = 8;  // see ds41_decoder::decode_rows
 constexpr uint32_t kPromptDecodeRows = 6;
 /* Batches of at least this many tokens send a wide (prompt-scale) prediction
  * of the next layer's routed experts, which the store's adoption gate
- * mirrors; smaller batches send ordinary ones (see predict_next_layer). */
+ * mirrors; other prompt batches send ordinary ones. Decode and verification
+ * batches (at most DS41_DECODER_MAX_JOINT rows) predict nothing: a prefetch
+ * of their next layer's predicted experts used 21% of its reads and delayed
+ * the demand reads behind it (DSpark 14.6 -> 18.0 tok/s without it). */
 constexpr uint32_t kPrefillPredictTokens = 1024;
 constexpr uint32_t kTraceK = 12;
 /* Trace mode records router predictions up to kTraceLeads layers ahead for
@@ -799,7 +802,6 @@ struct ds41_decoder : Activations {
       nullptr;  // pinned [DS41_N_LAYER][capacity][DS41_N_EXPERT_USED]
   hipEvent_t pred_events[DS41_N_LAYER] = {};
   bool pred_ok = true;
-  bool pass_missed = false;  // a layer of this eval waited on expert reads
   /* Layers this eval runs: a prompt batch whose rows all stop at the replay
    * boundary ends at the first decoder layer, and predicts nothing past it. */
   uint32_t pass_end = DS41_N_LAYER;
@@ -1692,18 +1694,10 @@ void predict_layer(ds41_decoder* d, uint32_t target, uint32_t n) {
   const uint32_t used = DS41_N_EXPERT_USED;
   const uint64_t rows = (uint64_t)d->capacity * DS41_N_EXPERT_USED;
   int32_t* ids = d->pred_pinned + (size_t)target * rows;
-  const bool routed =
-      w->router_bf16 && n <= d->decode_rows &&
-              n <= DS41_V41_ROUTER_FUSED_MAX_TOKENS
-          ? ds41_v41_router_bf16_route(
-                w->router_bf16 + (uint64_t)target * n_expert(d) * DS41_N_EMBD,
-                d->xn, d->router, f32(d, nl->ffn_exp_probs_b), d->pred_ids,
-                d->pred_w, n_expert(d), DS41_N_EMBD, used,
-                DS41_EXPERT_WEIGHT_SCALE, n) == 0
-          : (router_logits(d, target, n) &&
-             ds41_v41_route(d->router, f32(d, nl->ffn_exp_probs_b), d->pred_ids,
-                            d->pred_w, n_expert(d), used,
-                            DS41_EXPERT_WEIGHT_SCALE, n) == 0);
+  const bool routed = router_logits(d, target, n) &&
+                      ds41_v41_route(d->router, f32(d, nl->ffn_exp_probs_b),
+                                     d->pred_ids, d->pred_w, n_expert(d), used,
+                                     DS41_EXPERT_WEIGHT_SCALE, n) == 0;
   if (!routed ||
       hipMemcpyAsync(ids, d->pred_ids, (size_t)n * used * sizeof(int32_t),
                      hipMemcpyDeviceToHost, nullptr) != hipSuccess ||
@@ -1715,16 +1709,10 @@ void predict_layer(ds41_decoder* d, uint32_t target, uint32_t n) {
                                     n >= kPrefillPredictTokens);
 }
 
-void predict_next_layer(ds41_decoder* d, uint32_t il, uint32_t n,
-                        bool misses_now) {
-  if (d->tracing)
-    return;
-  if (!d->engine->expert_store || !d->pred_ok || il + 1 >= d->pass_end)
-    return;
-  d->pass_missed = d->pass_missed || misses_now;
-  if (n < kPrefillPredictTokens && !d->pass_missed)
-    return;
-  if (n <= DS41_DECODER_MAX_JOINT && !misses_now)
+/* A prompt batch's next layer, routed on this layer's FFN input. */
+void predict_next_layer(ds41_decoder* d, uint32_t il, uint32_t n) {
+  if (d->tracing || !d->engine->expert_store || !d->pred_ok ||
+      il + 1 >= d->pass_end || n <= DS41_DECODER_MAX_JOINT)
     return;
   predict_layer(d, il + 1, n);
 }
@@ -1851,7 +1839,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     StreamWork& w = *static_cast<StreamWork*>(context);
     if (!w.shared_done && !shared_moe(w.d, w.layer, w.n, w.x16))
       return false;
-    predict_next_layer(w.d, w.il, w.n, info && info->miss_rows > 0);
+    predict_next_layer(w.d, w.il, w.n);
     if (!info || !info->hit_ids || info->miss_rows == 0 ||
         info->miss_rows == info->rows || !w.fused || !(w.f16 || w.small))
       return true;
@@ -2978,7 +2966,6 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
     return 1;
   sync_views(d);
   d->resident_logits = 0;
-  d->pass_missed = false;
   const uint32_t pos0 = d->pos;
   const uint32_t skip = std::clamp(keep_from, pos0, pos0 + n) - pos0;
   const uint32_t kept = n - skip;

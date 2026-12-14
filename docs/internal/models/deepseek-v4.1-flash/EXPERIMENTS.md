@@ -51,13 +51,14 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Store | The expert cache, reads and prefetch moved into Gufo as its experimental expert store; the extension keeps the DeepSeek layout and policy | E124-E130 |
 | Eviction | Use counts decaying over 2,048 tokens, victim by age / 2^class | E105 |
 | Stages | 64-row demand stage, 96-row prefetch stage in alternating halves | E104, E119, E130 |
-| Prefetch | Next-layer prediction for prefill batches, and for decode and verification after a read stall | E31, E68 |
+| Prefetch | Next-layer prediction for prompt batches (decode and verification predicted after a read stall until it was removed, see Decode prefetch) | E31, E68 |
 | Split launches | Resident experts' gate+up and down during the read stall, bit-identical | E135 |
 | Sizing | The expert cache takes what the sessions and the prompt cache leave, above Gufo's host floor | E126, E128, E129 |
 | Second drive | Optional `.expert-tails` file splits each miss across two NVMe drives | One cold miss 1.32-1.47 → 0.87 ms (E61) |
 | Prefill | A streamed prompt needing more than one 2048-row pass runs 16,384-row wide passes (was 4,096 rows from 8,192 tokens), and the adapter reports costly pass splits so cache grid checkpoints stay on pass starts: every pass re-read the uncached experts its rows route to | Bit-identical 3K logits (one 3000-row pass against 2048 + 952). `UD-Q4_K_XL`, fresh server, real prompts: 4.5K system prompt 140 → 210 tok/s, 3.8K document 149 → 190, 7.4K code 172 → 302; expert reads 17-20 → 8-14 MiB/token |
 | Wide rows | A wide map backs only the rows the prompt needs, and a cache release keeps the better ranked of equally scored seeded experts (slot order dropped layers 38-39 whole) | Bit-identical 3K logits (one partially mapped 3000-row pass against 2048 + 952). `UD-Q4_K_XL` real prompts: 210 → 227, 190 → 204, 302 → 340 tok/s; release 9.1 → 1.9-3.2 GiB |
 | Readers | 32 expert read workers (was 16), as each waits on its upload | `UD-Q4_K_XL` real prompts 227 → 237, 204 → 212, 340 → 357 tok/s; tg512 8.41-8.51 → 8.48 (matched controls) |
+| Decode prefetch | Decode and verification batches (at most 16 rows) no longer prefetch the next layer's predicted experts after a miss; prompt batches still do | `UD-Q4_K_XL` real 4.6K-prompt code chat, identical text: DSpark 14.65 → 17.95 tok/s, plain decode 10.48 → 11.13; tg512 8.48 → 9.21. The prefetch used 21% of its reads and delayed demand reads; real prompts 228/208/353 → 229/203/352 tok/s |
 
 ## Rejected
 
