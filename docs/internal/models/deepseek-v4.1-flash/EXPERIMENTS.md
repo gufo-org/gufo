@@ -59,6 +59,7 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Wide rows | A wide map backs only the rows the prompt needs, and a cache release keeps the better ranked of equally scored seeded experts (slot order dropped layers 38-39 whole) | Bit-identical 3K logits (one partially mapped 3000-row pass against 2048 + 952). `UD-Q4_K_XL` real prompts: 210 → 227, 190 → 204, 302 → 340 tok/s; release 9.1 → 1.9-3.2 GiB |
 | Readers | 32 expert read workers (was 16), as each waits on its upload | `UD-Q4_K_XL` real prompts 227 → 237, 204 → 212, 340 → 357 tok/s; tg512 8.41-8.51 → 8.48 (matched controls) |
 | Decode prefetch | Decode and verification batches (at most 16 rows) no longer prefetch the next layer's predicted experts after a miss; prompt batches still do | `UD-Q4_K_XL` real 4.6K-prompt code chat, identical text: DSpark 14.65 → 17.95 tok/s, plain decode 10.48 → 11.13; tg512 8.48 → 9.21. The prefetch used 21% of its reads and delayed demand reads; real prompts 228/208/353 → 229/203/352 tok/s |
+| Burst reads | A demand read phase of at most 128 MiB (seven experts) is cut into 128 KiB tasks instead of 1 MiB: the last commands of a burst leave the drive's queue emptying, and with 1 MiB tasks that tail was a quarter of one expert's read. Larger phases, the seed and prefetch keep 1 MiB | `UD-Q4_K_XL`, routing trace of a 5.2K-prompt code chat, identical text: read stall for one missed expert 7.05 → 5.8 ms (median; the drive alone needs 5.0-5.3), two 12.3 → 11.2, three 17.7 → 16.6, four 22.8 → 22.0; decode reads 2.66 → 3.02 GiB/s. Two alternating fresh-server pairs, four requests each: read wait per decode row 35.9, 36.9 → 30.5, 32.2 ms; DSpark tok/s 12.87, 11.31 → 13.49, 13.62 (code), 14.16, 13.91 → 14.70, 15.54 (system), 12.49, 12.48 → 14.06, 12.87 (doc), 13.61, 13.21 → 13.94, 14.89 (follow-up); prompts unchanged (225/251/175 against 229/248/173 tok/s) |
 | Last-layer rows | A prompt evaluation drops the last layer's routes of the rows before its logit rows, which nothing reads after that layer | Identical 1500-token greedy reply; real prompts 229/203/352 → 237/206/361 tok/s |
 | Engram rows | A 256 MiB set-associative cache of raw Engram rows (about 1.45M Q5_K rows, some eight long prompts' distinct rows) in host memory, allocated at load before the expert cache sizes itself; each row otherwise costs a 4 KiB page read | Identical 1500-token greedy reply; decode 11.05 tok/s either way; drive reads for Engram rows 16%, 22% and 41% fewer on three consecutive real prompts (1 GiB); DSpark 17.42 tok/s at 256 MiB, 17.49 at 1 GiB, 17.44 without, identical text |
 
@@ -134,4 +135,20 @@ control (about 3.0 ms for the 4.5K-token prompt).
   message on UD-Q4_K_XL; a pass can only be captured in its last 12 rows.
 - Admitting the last 128 prompt rows' experts (instead of 16): identical
   decode hit rate and speed (11.08 against 11.05 tok/s).
+- 128 KiB read tasks for every phase: no faster than 1 MiB from sixteen
+  experts up (raw 32-thread direct reads of the same spans), for eight times
+  the uploads; kept for small phases only (Burst reads).
+- One wait per worker buffer for a small phase's uploads instead of one per
+  128 KiB task: one missed expert 5.89 against 5.83 ms; the uploads (0.09 ms
+  each, in parallel) are not what the stall waits for.
+- Reading a decode batch's admitted misses straight into their cache slots,
+  as large batches do, instead of the demand stage: one missed expert 5.64
+  and 5.81 ms against 5.83 and 5.77 in two alternating pairs.
+- Other eviction orders, replayed offline on a recorded routing trace of a
+  5.2K-prompt code chat (current rule 104 MiB read per decode row, Belady's
+  optimum 57): a TinyLFU admission filter, decayed LFU and hyperbolic
+  ordering all read as much or more.
+- Prefetching decode misses from the router alone: the next layer's
+  predicted top 6, one layer ahead, named 23% of the experts that then
+  missed, and 20% of what it named was needed.
 - Direction and LoRA adapters (E97, E98) are not part of the core engine.

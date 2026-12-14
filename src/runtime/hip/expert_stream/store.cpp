@@ -232,6 +232,15 @@ constexpr uint32_t kTraceVersion = 2;
  * drive's queue full: a 4.5K-token prefill ran 4% faster than with 16, 48
  * were slower, and 2 MiB tasks slowed decode's misses. */
 constexpr uint64_t kReadBytes = 1ull << 20;
+/* A demand phase of at most kBurstBytes (seven 18 MiB experts) reads in
+ * kBurstReadBytes tasks instead. As a burst's last commands finish the
+ * drive has less and less queued, and with 1 MiB tasks that tail was a
+ * quarter of one expert's read: 7.05 ms against 5.8 ms (the drive alone
+ * needs 5.0-5.3 ms for 18 MiB at 3.4 GiB/s). The gain fades with size
+ * (two experts 12.3 → 11.2 ms, four 22.8 → 22.0, sixteen none), so larger
+ * phases, the seed and prefetch keep 1 MiB and its fewer uploads. */
+constexpr uint64_t kBurstReadBytes = 128ull << 10;
+constexpr uint64_t kBurstBytes = 128ull << 20;
 constexpr uint64_t kDirectAlign = 4096;
 constexpr uint32_t kReadWorkers = 32;
 
@@ -1710,7 +1719,8 @@ bool prefetch(Store::Impl* store, uint32_t layer, const int32_t* experts,
 std::array<uint32_t, kMaxPieces> piece_order(const Store::Impl* store,
                                              uint32_t layer);
 void append_projection(const Store::Impl* store, uint32_t layer, uint32_t p,
-                       uint32_t e, uint8_t* dst, std::vector<ReadTask>& tasks);
+                       uint32_t e, uint8_t* dst, std::vector<ReadTask>& tasks,
+                       uint64_t unit);
 
 }  // namespace
 
@@ -1795,7 +1805,8 @@ static bool seed_cache(Store::Impl* store) {
       const uint32_t p = order[pi];
       for (const auto& [e, slot_id] : layer_list) {
         append_projection(store, l, p, e,
-                          store->slots[slot_id].data + within[p], tasks);
+                          store->slots[slot_id].data + within[p], tasks,
+                          kReadBytes);
         bytes += src[p].bytes;
       }
     }
@@ -1864,10 +1875,10 @@ std::array<uint32_t, kMaxPieces> piece_order(const Store::Impl* store,
 }
 
 /* The bytes of the next task of a span at `offset` with `left` bytes to
- * go: at most kReadBytes, ending on a kDirectAlign file offset unless it
+ * go: at most `unit`, ending on a kDirectAlign file offset unless it
  * ends the span, so neighbouring direct reads share no block. */
-uint64_t task_bytes(uint64_t offset, uint64_t left) {
-  const uint64_t cut = (offset + kReadBytes) / kDirectAlign * kDirectAlign;
+uint64_t task_bytes(uint64_t offset, uint64_t left, uint64_t unit) {
+  const uint64_t cut = (offset + unit) / kDirectAlign * kDirectAlign;
   return std::min(left, cut - offset);
 }
 
@@ -1875,9 +1886,9 @@ uint64_t task_bytes(uint64_t offset, uint64_t left) {
  * a worker reads a task whole into its pinned buffer. */
 void append_reads(platform::PlatformFile file, platform::PlatformFile direct,
                   uint64_t offset, uint64_t bytes, uint8_t* dst,
-                  std::vector<ReadTask>& tasks) {
+                  std::vector<ReadTask>& tasks, uint64_t unit) {
   for (uint64_t done = 0; done < bytes;) {
-    const uint64_t n = task_bytes(offset + done, bytes - done);
+    const uint64_t n = task_bytes(offset + done, bytes - done, unit);
     tasks.push_back({file, direct, offset + done, n, dst + done});
     done += n;
   }
@@ -1888,18 +1899,19 @@ void append_reads(platform::PlatformFile file, platform::PlatformFile direct,
  * tail from the tails file, queued next to each other so the two drives read
  * together. */
 void append_projection(const Store::Impl* store, uint32_t layer, uint32_t p,
-                       uint32_t e, uint8_t* dst, std::vector<ReadTask>& tasks) {
+                       uint32_t e, uint8_t* dst, std::vector<ReadTask>& tasks,
+                       uint64_t unit) {
   const Source& src = store->source[layer][p];
   const uint64_t offset = src.offset + (uint64_t)e * src.bytes;
   const TailSource& t = store->tail[layer][p];
   if (!platform::FileValid(store->tail_file) || !t.stride) {
-    append_reads(src.file, src.direct, offset, src.bytes, dst, tasks);
+    append_reads(src.file, src.direct, offset, src.bytes, dst, tasks, unit);
     return;
   }
-  append_reads(src.file, src.direct, offset, t.cut, dst, tasks);
+  append_reads(src.file, src.direct, offset, t.cut, dst, tasks, unit);
   append_reads(store->tail_file, store->tail_direct,
                t.first + (uint64_t)e * t.stride, src.bytes - t.cut, dst + t.cut,
-               tasks);
+               tasks, unit);
 }
 
 /* Demand read tasks. Experts with a stage row (`row_of`, assigned in
@@ -1914,6 +1926,14 @@ std::vector<ReadTask> build_read_tasks(const Store::Impl* store, uint32_t layer,
   const auto& src = store->source[layer];
   const uint32_t n_pieces = store->n_pieces;
   const uint32_t n_expert = store->n_expert;
+  // A phase of a few experts reads in small tasks (kBurstReadBytes).
+  uint64_t phase_bytes = 0;
+  for (uint32_t e = 0; e < n_expert; ++e)
+    if (row_of[e] != kNoSlot || base_of[e])
+      for (uint32_t p = 0; p < n_pieces; ++p)
+        phase_bytes += src[p].bytes;
+  const uint64_t unit =
+      phase_bytes <= kBurstBytes ? kBurstReadBytes : kReadBytes;
   const std::array<uint32_t, kMaxPieces> order = piece_order(store, layer);
   std::array<uint64_t, kMaxPieces> within{};  // piece offsets in a slot
   for (uint32_t p = 1; p < n_pieces; ++p)
@@ -1930,18 +1950,19 @@ std::vector<ReadTask> build_read_tasks(const Store::Impl* store, uint32_t layer,
       uint8_t* dst =
           store->stage[0][p] + (uint64_t)row_of[first] * src[p].bytes;
       if (platform::FileValid(store->tail_file)) {
-        append_projection(store, layer, p, first, dst, tasks);
+        append_projection(store, layer, p, first, dst, tasks, unit);
         continue;
       }
       while (e < n_expert && row_of[e] != kNoSlot)
         ++e;
       append_reads(src[p].file, src[p].direct,
                    src[p].offset + (uint64_t)first * src[p].bytes,
-                   (e - first) * src[p].bytes, dst, tasks);
+                   (e - first) * src[p].bytes, dst, tasks, unit);
     }
     for (uint32_t e = 0; e < n_expert; ++e)
       if (base_of[e])
-        append_projection(store, layer, p, e, base_of[e] + within[p], tasks);
+        append_projection(store, layer, p, e, base_of[e] + within[p], tasks,
+                          unit);
   }
   return tasks;
 }
@@ -1986,7 +2007,8 @@ void append_expert_tasks(const Store::Impl* store, uint32_t layer, uint32_t row,
     const uint32_t p = order[i];
     append_projection(
         store, layer, p, e,
-        store->stage[1][p] + (uint64_t)row * store->stage_stride[p], tasks);
+        store->stage[1][p] + (uint64_t)row * store->stage_stride[p], tasks,
+        kReadBytes);
   }
 }
 
