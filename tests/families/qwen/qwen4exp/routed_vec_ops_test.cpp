@@ -233,6 +233,8 @@ int TestQ8Gated() {
   };
   std::uint8_t* gate = Upload(make(0x51U));
   std::uint8_t* up = Upload(make(0x52U));
+  // Down rows: kHidden rows of kFf, the same block count.
+  std::uint8_t* down = Upload(make(0x53U));
   int failures = 0;
   for (int tokens = 9; tokens <= 16; ++tokens) {
     std::uint32_t seed = 4099U * tokens;
@@ -273,13 +275,44 @@ int TestQ8Gated() {
       std::cerr << "MISMATCH Q8_0 gated " << tokens << " rows\n";
       ++failures;
     }
+    // The down projection of every slot at once, against 8 rows' slots and
+    // the rest's.
+    const int slots = tokens * kUsed;
+    const std::size_t nd = static_cast<std::size_t>(slots) * kHidden;
+    float* dgot = Upload(std::vector<float>(nd, 1.0F));
+    float* dwant = Upload(std::vector<float>(nd, 2.0F));
+    if (qwen4exp_mmq_moe_vec(kQ80, down, got, d_ids, dgot, kHidden, kFf, slots,
+                             kExperts, 1, nullptr, nullptr, nullptr) != 0 ||
+        qwen4exp_mmq_moe_vec(kQ80, down, got, d_ids, dwant, kHidden, kFf,
+                             static_cast<int>(split), kExperts, 1, nullptr,
+                             nullptr, nullptr) != 0 ||
+        qwen4exp_mmq_moe_vec(kQ80, down, got + split * kFf, d_ids + split,
+                             dwant + split * kHidden, kHidden, kFf,
+                             slots - static_cast<int>(split), kExperts, 1,
+                             nullptr, nullptr, nullptr) != 0)
+      throw std::runtime_error("Q8_0 down launch failed");
+    std::vector<float> da(nd);
+    std::vector<float> db(nd);
+    CheckHip(
+        hipMemcpy(da.data(), dgot, nd * sizeof(float), hipMemcpyDeviceToHost),
+        "download");
+    CheckHip(
+        hipMemcpy(db.data(), dwant, nd * sizeof(float), hipMemcpyDeviceToHost),
+        "download");
+    if (std::memcmp(da.data(), db.data(), nd * sizeof(float)) != 0) {
+      std::cerr << "MISMATCH Q8_0 down " << tokens << " rows\n";
+      ++failures;
+    }
+    CheckHip(hipFree(dgot), "hipFree");
+    CheckHip(hipFree(dwant), "hipFree");
     for (void* p : {static_cast<void*>(d_x), static_cast<void*>(d_ids),
                     static_cast<void*>(got), static_cast<void*>(want)})
       CheckHip(hipFree(p), "hipFree");
   }
   CheckHip(hipFree(gate), "hipFree");
   CheckHip(hipFree(up), "hipFree");
-  std::cout << (failures == 0 ? "Q8_0 gated 9-16 rows match 8 + rest\n"
+  CheckHip(hipFree(down), "hipFree");
+  std::cout << (failures == 0 ? "Q8_0 gated and down 9-16 rows match 8 + rest\n"
                               : "FAILED: Q8_0 gated wide rows\n");
   return failures;
 }

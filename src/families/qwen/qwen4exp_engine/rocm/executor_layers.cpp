@@ -2442,8 +2442,8 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       return false;
     }
     // The down projection sees one (token, slot) row per expert id.
-    if (!Experts(l.ffn_down_exps, s_.gate_e, s_.ids, s_.down_e, slots, 1,
-                 n_tokens, error_msg)) {
+    if (!down_ready_ && !Experts(l.ffn_down_exps, s_.gate_e, s_.ids, s_.down_e,
+                                 slots, 1, n_tokens, error_msg)) {
       return false;
     }
     if (lora)

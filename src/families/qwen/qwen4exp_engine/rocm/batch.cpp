@@ -1125,6 +1125,11 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
                         gate.rows == c.expert_ff && up.rows == gate.rows &&
                         up.cols == gate.cols && up.experts == gate.experts &&
                         c.num_experts_used <= 32;
+  // Their down rows too (one run grouping over both chunks' slots), unless
+  // a request LoRA adapts them per chunk.
+  const auto& down = l.ffn_down_exps;
+  const bool q8_down = q8_pairs && down.format_state == nullptr &&
+                       down.cols == gate.rows && !LoraAt(l, kLoraRoutedDown);
   bool ready_next = false;
   for (std::uint32_t r = 0; r < rows; r += kDecodeRows) {
     UseScratch(RowScratch(base, r));
@@ -1141,13 +1146,24 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
         UseScratch(base);
         return Fail(error, "batched Q8_0 gated expert projection failed");
       }
+      if (q8_down && qwen4exp_mmq_moe_vec(
+                         static_cast<int>(down.type), down.data, s_.gate_e,
+                         s_.ids, s_.down_e, static_cast<int>(down.rows),
+                         static_cast<int>(down.cols),
+                         static_cast<int>(n * c.num_experts_used),
+                         static_cast<int>(down.experts), 1, stream_) != 0) {
+        UseScratch(base);
+        return Fail(error, "batched routed down projection failed");
+      }
       ready = ready_next = true;
     }
     gated_ready_ = ready;
+    down_ready_ = ready && q8_down;
     const bool ok = MoeExperts(l, x + std::size_t{r} * c.hidden_size,
                                out + std::size_t{r} * c.hidden_size,
                                std::min(kDecodeRows, rows - r), error);
     gated_ready_ = false;
+    down_ready_ = false;
     UseScratch(base);
     if (!ok)
       return false;
