@@ -165,6 +165,8 @@ pub struct GufoTpConfig {
     pub prefill_chunk_tokens: u32,
     pub max_draft_tokens: u32,
     pub sessions: u32,
+    /// A digest of the provider and the model files each rank loaded.
+    pub model_identity: [u8; 32],
     pub use_mtp: u8,
     pub vision: u8,
     pub yarn: u8,

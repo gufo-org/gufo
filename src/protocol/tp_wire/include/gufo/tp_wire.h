@@ -203,6 +203,8 @@ typedef struct GufoTpConfig {
   uint32_t prefill_chunk_tokens;
   uint32_t max_draft_tokens;
   uint32_t sessions;
+  /* A digest of the provider and the model files each rank loaded. */
+  uint8_t model_identity[32];
   uint8_t use_mtp;
   uint8_t vision;
   uint8_t yarn;

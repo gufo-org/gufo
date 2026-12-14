@@ -860,6 +860,13 @@ public:
     return communicator == nullptr || communicator->EndOperation(index, error);
   }
 
+  [[nodiscard]] std::string TpModelIdentity() const override {
+    return tp_model_identity_;
+  }
+  void SetTpModelIdentity(std::string identity) {
+    tp_model_identity_ = std::move(identity);
+  }
+
   void AbortTpOperation(std::string_view reason) const noexcept override {
     const auto& communicator = model_->TpCommunicator();
     if (communicator == nullptr)
@@ -1188,6 +1195,8 @@ private:
   bool speculative_;
   std::uint32_t max_draft_tokens_;
   cache::Identity component_identity_;
+  /// The model files of a TP2 rank, for the pair's handshake.
+  std::string tp_model_identity_;
 };
 
 }  // namespace
@@ -1299,13 +1308,16 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   }
   Fingerprints ids{options.disk_cache.model_artifact_fingerprint,
                    options.disk_cache.draft_model_artifact_fingerprint};
-  if (!options.disk_cache.directory.empty() &&
-      !fingerprints(*model, use_mtp, &ids, error))
+  const Fingerprints given = ids;
+  const bool disk = !options.disk_cache.directory.empty();
+  // A TP2 rank identifies its files for the pair's handshake, which refuses
+  // ranks that loaded different ones; one host computes nothing more.
+  const bool tp = model->TpCommunicator() != nullptr;
+  if ((disk || tp) && !fingerprints(*model, use_mtp, &ids, error))
     return nullptr;
   // Cached states hold the drafter's context window, which its weights
   // encode: a DFlash2 disk cache is keyed by the drafter artifact too.
-  if (!options.disk_cache.directory.empty() && use_dflash &&
-      ids.draft.empty()) {
+  if ((disk || tp) && use_dflash && ids.draft.empty()) {
     std::string open_error;
     const auto reader = core::GgufReader::OpenFile(
         options.speculative.draft_model_path, &open_error);
@@ -1325,11 +1337,19 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     }
     ids.draft_scheme = ext::kGgufIdentityScheme;
   }
+  std::string tp_identity;
+  if (tp) {
+    const auto* encoder = model->VisionEncoder().get();
+    tp_identity = "model=" + ids.model + " draft=" + ids.draft +
+                  " vision=" + (encoder != nullptr ? encoder->identity() : "");
+  }
+  const auto& runner_ids = disk ? ids : given;
   auto runner = std::make_shared<Qwen4expTextRunner>(
       std::move(model), max_context, use_mtp,
-      options.speculative.max_draft_tokens, ids.model, ids.draft,
-      ids.model_scheme, ids.draft_scheme);
+      options.speculative.max_draft_tokens, runner_ids.model, runner_ids.draft,
+      runner_ids.model_scheme, runner_ids.draft_scheme);
   runner->FitCopyRows(options.session_count);
+  runner->SetTpModelIdentity(std::move(tp_identity));
   return runner;
 }
 

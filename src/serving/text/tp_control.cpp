@@ -442,7 +442,7 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
     SetError(error, "TP control configuration is invalid");
     return false;
   }
-  const GufoTpConfig mine{
+  GufoTpConfig mine{
       .rank = config.rank,
       .world_size = config.world_size,
       .max_context = config.max_context,
@@ -453,6 +453,7 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
       .vision = static_cast<std::uint8_t>(config.vision),
       .yarn = static_cast<std::uint8_t>(config.yarn),
   };
+  std::ranges::copy(config.model_identity, mine.model_identity);
   GufoTpConfig peer{};
   {
     const std::lock_guard<std::mutex> send_lock(send_mutex_);
@@ -501,6 +502,11 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
   differs("sessions", mine.sessions, peer.sessions);
   differs("vision (--mmproj)", mine.vision, peer.vision);
   differs("YaRN (--enable-yarn)", mine.yarn, peer.yarn);
+  if (!std::ranges::equal(mine.model_identity, peer.model_identity)) {
+    mismatch += std::string(mismatch.empty() ? "" : ", ") +
+                "the ranks loaded different model files (weights, MTP or "
+                "draft model, or vision encoder --mmproj)";
+  }
   if (!mismatch.empty()) {
     SetError(error, "TP control configuration mismatch: " + mismatch);
     return false;

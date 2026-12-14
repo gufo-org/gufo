@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVER_TP_CONTROL_HPP_
 #define GUFO_SERVER_TP_CONTROL_HPP_
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -38,6 +39,10 @@ struct TpControlConfig {
   /// Both ranks apply static YaRN (`--enable-yarn`), or neither: a rank that
   /// rotates positions differently reads another model's attention.
   bool yarn{false};
+  /// A digest of the provider and the model files the rank loaded (weights,
+  /// MTP or draft model, vision encoder): ranks that loaded different files
+  /// would combine partials of different models.
+  std::array<std::uint8_t, 32> model_identity{};
 };
 
 enum class TpControlCommandKind : std::uint8_t {

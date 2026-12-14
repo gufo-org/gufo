@@ -1,11 +1,12 @@
 //! Each rank's configuration, exchanged once after the handshake so a pair
-//! started with different model options refuses to serve.
+//! started with different model options or model files refuses to serve.
 
 use crate::abi::GufoTpConfig;
 use crate::error::{Error, Result};
 use crate::wire::{Reader, Writer};
 
-const BYTES: usize = 36;
+const BYTES: usize = 36 + IDENTITY_BYTES;
+const IDENTITY_BYTES: usize = 32;
 
 pub fn encode(config: &GufoTpConfig, out: &mut Writer) -> Result<()> {
     if config.use_mtp > 1 || config.vision > 1 || config.yarn > 1 {
@@ -24,6 +25,7 @@ pub fn encode(config: &GufoTpConfig, out: &mut Writer) -> Result<()> {
     ] {
         out.u32(value);
     }
+    out.bytes(&config.model_identity);
     Ok(())
 }
 
@@ -43,9 +45,10 @@ pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
             field()?,
         ])
     })();
+    let identity: Option<[u8; IDENTITY_BYTES]> = read.take(IDENTITY_BYTES).and_then(|bytes| bytes.try_into().ok());
     let flag = |value: u32| u8::try_from(value).ok().filter(|&value| value <= 1);
-    match fields {
-        Some(
+    match (fields, identity) {
+        (Some(
             [
                 rank,
                 world_size,
@@ -57,7 +60,7 @@ pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
                 vision,
                 yarn,
             ],
-        ) if payload.len() == BYTES => match (flag(mtp), flag(vision), flag(yarn)) {
+        ), Some(model_identity)) if payload.len() == BYTES => match (flag(mtp), flag(vision), flag(yarn)) {
             (Some(use_mtp), Some(vision), Some(yarn)) => Ok(GufoTpConfig {
                 rank,
                 world_size,
@@ -68,6 +71,7 @@ pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
                 use_mtp,
                 vision,
                 yarn,
+                model_identity,
             }),
             _ => Err(Error::invalid("TP control hello payload is invalid")),
         },

@@ -24,6 +24,7 @@
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/text_model_runner.hpp"
 #if defined(GUFO_HAS_TP2)
+#include "src/platform/crypto/sha256.hpp"
 #include "src/ext/text_tp.hpp"
 #include "src/serving/text/tp_executor.hpp"
 #include "src/serving/text/tp_serve.hpp"
@@ -602,6 +603,7 @@ struct InferenceBackend::Impl {
   std::shared_ptr<TpServePair> tp_pair;
   std::uint32_t tp_max_draft_tokens{0};
   bool tp_yarn{false};
+  std::string tp_provider_id;
 #endif
 };
 
@@ -659,8 +661,22 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
         return false;
       }
       // Both ranks must run the same model the same way: the handshake
-      // compares what decides the shape of every call.
-      const TpControlConfig control_config{
+      // compares what decides the shape of every call, and the files the
+      // ranks loaded.
+      const auto* hooks = ext::experimental::TpHooks(*runner);
+      const auto files = hooks != nullptr ? hooks->TpModelIdentity() : "";
+      if (files.empty()) {
+        SetError(error, "the TP runner cannot identify its model files");
+        return false;
+      }
+      crypto::Sha256Hasher identity;
+      for (const std::string_view part :
+           {std::string_view(impl_->tp_provider_id), std::string_view(files)}) {
+        identity.Update({reinterpret_cast<const std::uint8_t*>(part.data()),
+                         part.size()});
+        identity.Update({reinterpret_cast<const std::uint8_t*>("\n"), 1});
+      }
+      TpControlConfig control_config{
           .rank = pair->rank,
           .world_size = 2,
           .max_context = desc.max_context,
@@ -671,6 +687,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
           .sessions = static_cast<std::uint32_t>(session_count),
           .vision = desc.capabilities.supports_vision,
           .yarn = impl_->tp_yarn,
+          .model_identity = identity.Finish(),
       };
       std::string control_error;
       if (!pair->control->Handshake(control_config, &control_error)) {
@@ -833,6 +850,7 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
             ? options.speculative.max_draft_tokens
             : 0;
     impl_->tp_yarn = enable_yarn;
+    impl_->tp_provider_id = provider->id;
     runner = factory(options, impl_->tp_pair->runner, error);
   } else {
     runner = provider->create(options, error);

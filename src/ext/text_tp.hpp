@@ -101,6 +101,12 @@ public:
     throw std::logic_error("runner has no decode batch plan");
   }
 
+  /// What identifies the model files this rank loaded (weights, MTP or draft
+  /// model, vision encoder), for a TP2 pair to refuse ranks that loaded
+  /// different ones. Empty when the runner cannot tell; such a runner cannot
+  /// join a pair.
+  [[nodiscard]] virtual std::string TpModelIdentity() const { return {}; }
+
   /// Bind and release the collective scope of one TP2 model call, named by
   /// its channel-wide instruction index, so its exchanges pair only with the
   /// same call on the peer. Runners without collectives need nothing.

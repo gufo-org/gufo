@@ -994,6 +994,7 @@ fn configurations_round_trip_and_refuse_malformed_payloads() {
         prefill_chunk_tokens: 512,
         max_draft_tokens: 7,
         sessions: 3,
+        model_identity: core::array::from_fn(|at| at as u8),
         use_mtp: 1,
         vision: 0,
         yarn: 1,
