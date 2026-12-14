@@ -670,13 +670,13 @@ struct ChatRequest {
   std::vector<std::string> stop_sequences;
   std::shared_ptr<const sampling::JsonConstraint> response_format;
   std::string response_format_description;
+  std::vector<TextLoraScale> lora{};
   /// The JSON text `response_format` was parsed from, when the host parsed
   /// it from a request: OpenAI's `response_format` object, or with
   /// `response_format_responses` the Responses API's `text.format` object.
   /// Empty for a `response_format` built otherwise.
   std::string response_format_json;
   bool response_format_responses{false};
-  std::vector<TextLoraScale> lora{};
 };
 
 class TextModelRunner {
