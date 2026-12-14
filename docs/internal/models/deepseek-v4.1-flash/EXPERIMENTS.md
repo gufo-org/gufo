@@ -61,6 +61,16 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode prefetch | Decode and verification batches (at most 16 rows) no longer prefetch the next layer's predicted experts after a miss; prompt batches still do | `UD-Q4_K_XL` real 4.6K-prompt code chat, identical text: DSpark 14.65 → 17.95 tok/s, plain decode 10.48 → 11.13; tg512 8.48 → 9.21. The prefetch used 21% of its reads and delayed demand reads; real prompts 228/208/353 → 229/203/352 tok/s |
 | Last-layer rows | A prompt evaluation drops the last layer's routes of the rows before its logit rows, which nothing reads after that layer | Identical 1500-token greedy reply; real prompts 229/203/352 → 237/206/361 tok/s |
 
+On the `UD-Q4_K_XL` host (one DRAM-less AirDisk 2TB, 40 MiB host memory
+buffer, PCIe 4.0 x4, dm-crypt), random 1 MiB reads run at 3.7-3.9 GB/s until
+about 0.4-0.7M small random reads arrive within roughly a minute, from any
+file; the drive then serves about 1.2 GB/s, with 60 commands queued and the
+CPU idle, until about a minute passes without them. Paced or sorted 4 KiB
+reads trigger it too. A 4.5K-token prompt issues about 180K Engram page reads,
+so back-to-back long prompts often run the second and third at 80-110 tok/s.
+Compare prompt runs only when the log's read wait per token matches the
+control (about 3.0 ms for the 4.5K-token prompt).
+
 ## Rejected
 
 - Multi-token BF16 matmuls for verification: faster by 0.2-0.35 ms per cycle,
@@ -97,8 +107,9 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 - 64 Engram read workers: prompts 228, 216, 354 tok/s against 32's 237,
   206, 361; no net gain.
 - One grid checkpoint per streamed prompt (the deepest 2048 multiple), so an
-  edit of the last message reuses most of it: the extra pass split slowed
-  real prompts to 154, 48 and 124 tok/s (from 237, 206, 361). Streamed
+  edit of the last message reuses most of it: the extra pass split read
+  36-52% more bytes per token and slowed real prompts to 184, 145 and 267
+  tok/s (from 231, 204, 353). Streamed
   prompts keep whole passes, so `cache-edits` re-prefills an edited last
   message on UD-Q4_K_XL; a pass can only be captured in its last 12 rows.
 - Admitting the last 128 prompt rows' experts (instead of 16): identical
