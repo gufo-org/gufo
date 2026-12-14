@@ -250,8 +250,9 @@ void CheckEmbedding(bool half_factors) {
 
 // The dense site widths (in, out) the supported text models declare.
 constexpr std::pair<std::uint32_t, std::uint32_t> kSiteWidths[] = {
-    {6144, 2560}, {640, 2560},  {6144, 5120}, {17408, 5120},
-    {3072, 2304}, {1152, 2304}, {4096, 2048}, {512, 2048}};
+    {6144, 2560}, {640, 2560},   {6144, 5120}, {17408, 5120}, {3072, 2304},
+    {1152, 2304}, {4096, 2048},  {512, 2048},  {5120, 48},    {5120, 1024},
+    {5120, 6144}, {5120, 10240}, {5120, 12288}};
 // Around the kernel's 4-wide rank chunk and the tile's 64-rank pass, and the
 // largest rank.
 constexpr std::uint32_t kSweepRanks[] = {1,  3,  4,   5,   8,  16,

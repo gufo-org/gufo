@@ -4,16 +4,41 @@
 
 #include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/low_rank.hpp>
+#include <initializer_list>
+#include <utility>
 
 namespace gufo::hip {
 class QwenGpuModel;
 
-// Each layer has one mixer (attention or recurrence) followed by FFN down.
-constexpr std::uint32_t MixerSite(std::uint32_t layer) {
-  return 2 * layer;
+// Adapter sites of one layer. Attention layers declare the attention input
+// slots, recurrent layers the recurrent ones; both declare the mixer output
+// (attention or recurrent) and FFN down.
+enum LoraSlot : std::uint32_t {
+  kLoraMixerOut,
+  kLoraFfnDown,
+  kLoraAttnQ,
+  kLoraAttnK,
+  kLoraAttnV,
+  kLoraSsmQkv,
+  kLoraSsmGate,
+  kLoraSsmAlpha,
+  kLoraSsmBeta,
+  kLoraSlots
+};
+constexpr std::uint32_t LoraSite(std::uint32_t layer, LoraSlot slot) {
+  return layer * kLoraSlots + slot;
 }
-constexpr std::uint32_t DownSite(std::uint32_t layer) {
-  return 2 * layer + 1;
+
+// Decode and verification updates of `layer`'s input projections, each read
+// from the normed rows and added onto its projection's output.
+inline void AddInputs(
+    const DeviceLoraPlan& lora, std::uint32_t layer, const float* normed,
+    std::size_t rows,
+    std::initializer_list<std::pair<LoraSlot, float*>> projections,
+    hipStream_t stream) {
+  for (const auto& [slot, projection] : projections)
+    lora.Add(LoraSite(layer, slot), normed, projection, rows,
+             LowRankRegime::SmallRows, stream);
 }
 
 ext::TextLoraRegistration RegisterQwenLora(const QwenGpuModel& model,

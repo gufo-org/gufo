@@ -379,3 +379,27 @@ On gfx1151 in the balanced power profile, a UD-Q4_K_XL release build with the 51
 | NVIDIA SoloSpec (PEFT F32, rank 512) at 16 attention output and 48 recurrent output sites | 3290.5 (+9.9%) | 3746.4 (+9.8%) | +5.83 / +5.90 |
 
 Both are shape tests. Clef is probably an embedding fine-tune, so a scratch copy kept only the sites Gufo accepts. SoloSpec is a drafter adapter. Its PEFT factors were written to GGUF unchanged, except that the `lora_a` columns of `ssm_out` were permuted from grouped to tiled value-head order (16 key heads, head size 128) to match the base weight. In SoloSpec, 734 values in 127 tensors round to zero within the [storage cutoff](../../../cli.md#text-models). All 128 tensors are stored as F16 and all 64 pairs take the tile. Resident factors take 441,030,656 bytes for Clef and 738,197,504 for SoloSpec.
+
+## Text LoRA at the mixer inputs (December 12, 2026)
+
+Same setup as above with a UD-Q4_K_XL release build that also accepts `attn_q`, `attn_k`, `attn_v`, `attn_qkv`, `attn_gate`, `ssm_alpha` and `ssm_beta`. Each server registered four adapters: a file with input sites and its output-only counterpart, twice. Two legs, the second in reverse order. The table gives the mean of the two legs and the mean paired change against stock. Desktop GPU time stayed at 0 ms on every request.
+
+| Adapter | Pairs | Resident bytes | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode change, ms/token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock | | | 3016.5 | 3445.6 | (83.77 / 85.06) |
+| Clef without FFN gate and up (F16, ranks 21–320) | 138 | 788,074,112 | 3235.2 (+7.3%) | 3693.4 (+7.2%) | +5.24 / +5.11 |
+| Clef output sites only | 48 | 441,030,656 | 3162.3 (+4.8%) | 3566.1 (+3.5%) | +3.73 / +2.57 |
+| harness-hub super-adapter without FFN gate and up (rank 96) | 128 | 402,653,184 | 3151.9 (+4.5%) | 3584.3 (+4.0%) | +3.14 / +2.91 |
+| super-adapter output sites only | 80 | 311,427,072 | 3135.9 (+4.0%) | 3552.9 (+3.1%) | +1.94 / +1.94 |
+
+| Synthetic adapter (F16, every site of the kind) | Pairs | Prefill, 1,917 tokens | Prefill, 2,120 tokens | Decode change, ms/token |
+| --- | ---: | ---: | ---: | ---: |
+| Stock | | 3028.1 | 3428.9 | (83.86 / 85.49) |
+| Mixer inputs, rank 3 | 240 | 3121.1 (+3.1%) | 3545.4 (+3.4%) | +2.63 / +1.48 |
+| Output sites, rank 3 | 128 | 3189.9 (+5.4%) | 3575.8 (+4.3%) | +2.56 / +1.01 |
+| Mixer inputs, rank 64 | 240 | 3123.1 (+3.2%) | 3559.1 (+3.8%) | +3.90 / +2.54 |
+| Output sites, rank 64 | 128 | 3165.0 (+4.5%) | 3589.1 (+4.7%) | +1.95 / +1.74 |
+
+An input site adds its update to the projection buffer and keeps the projection's fused kernel, so its prefill cost is mostly the update itself. Below the FP16 route, an adapted layer's attention norm writes FP32 rows and quantizes them in a second launch. An output site splits its GEMM from the residual add, which is why the rank-3 output file costs more prefill than the rank-3 input file. On the 1,917-token prompt the two legs of some rows differ by up to 5.4 points (super-adapter input file: +7.2% and +1.8%). The 2,120-token prompt agrees within 0.4 points. All adapters kept the stock greedy text, and both legs returned identical choices, logprobs included. These are shape tests: Clef is probably an embedding fine-tune.
+
+Heretic (output sites only, rank 3) returned byte-identical choices, including top-5 logprobs, from the release builds before and after this change, as did stock. Full logits were not compared. Each of two legs per build registered Heretic alone and sent the same requests in a fixed order. A rerun of the four legs above on a release build with the FP32 norm fix returned byte-identical replies.

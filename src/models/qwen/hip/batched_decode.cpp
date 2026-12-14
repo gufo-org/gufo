@@ -104,14 +104,18 @@ struct SsmControls {
   std::size_t row_stride;
 };
 
-SsmControls LaunchSsmControls(const models::QwenLayerWeights& layer,
-                              const QwenGpuScratchView& scratch,
-                              std::size_t batch_size,
-                              std::size_t time_step_rank,
-                              std::size_t hidden_size, hipStream_t stream) {
+// `lora` is the adapted plan, if any. An alpha or beta update keeps both
+// controls in their own contiguous rows.
+SsmControls LaunchSsmControls(
+    const models::QwenLayerWeights& layer, const QwenGpuScratchView& scratch,
+    std::size_t batch_size, std::size_t time_step_rank, std::size_t hidden_size,
+    const DeviceLoraPlan* lora, std::uint32_t layer_index, hipStream_t stream) {
   const auto& alpha = layer.ssm_alpha;
   const auto& beta = layer.ssm_beta;
-  if (time_step_rank == 48 && hidden_size == 5120 &&
+  const bool packable =
+      !lora || (lora->sites[LoraSite(layer_index, kLoraSsmAlpha)].empty() &&
+                lora->sites[LoraSite(layer_index, kLoraSsmBeta)].empty());
+  if (packable && time_step_rank == 48 && hidden_size == 5120 &&
       alpha.type == core::GgmlType::kQ8_0 && beta.type == alpha.type &&
       alpha.num_elements == time_step_rank * hidden_size &&
       beta.num_elements == alpha.num_elements) {
@@ -293,6 +297,13 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
       LaunchProjection(layer.attn_v, scratch.decode.normed.data(),
                        scratch.attention.v.data(), batch_size, kv_size,
                        hidden_size, arena.stream);
+      if constexpr (Adapted)
+        AddInputs(*coordinator->lora_, layer_index,
+                  scratch.decode.normed.data(), batch_size,
+                  {{kLoraAttnQ, scratch.ssm.qkv.data()},
+                   {kLoraAttnK, scratch.attention.k.data()},
+                   {kLoraAttnV, scratch.attention.v.data()}},
+                  arena.stream);
       LaunchBatchedUnpackQG(scratch.ssm.qkv.data(), scratch.attention.q.data(),
                             scratch.ssm.gate.data(), batch_size,
                             config.num_attention_heads, config.head_dim,
@@ -354,9 +365,18 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
       LaunchProjection(layer.attn_gate, scratch.decode.normed.data(),
                        scratch.ssm.gate.data(), batch_size, ssm_inner_size,
                        hidden_size, arena.stream);
-      const auto controls =
-          LaunchSsmControls(layer, scratch, batch_size, time_step_rank,
-                            hidden_size, arena.stream);
+      const auto controls = LaunchSsmControls(
+          layer, scratch, batch_size, time_step_rank, hidden_size,
+          Adapted ? coordinator->lora_.get() : nullptr, layer_index,
+          arena.stream);
+      if constexpr (Adapted)
+        AddInputs(*coordinator->lora_, layer_index,
+                  scratch.decode.normed.data(), batch_size,
+                  {{kLoraSsmQkv, scratch.ssm.qkv.data()},
+                   {kLoraSsmGate, scratch.ssm.gate.data()},
+                   {kLoraSsmAlpha, scratch.ssm.alpha.data()},
+                   {kLoraSsmBeta, scratch.ssm.beta.data()}},
+                  arena.stream);
 
       LaunchSSMConvRecurrenceBatch(
           scratch.ssm.qkv.data(),
@@ -377,10 +397,11 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
                        ssm_inner_size, arena.stream);
     }
     if constexpr (Adapted) {
-      coordinator->lora_->Add(MixerSite(layer_index), scratch.ssm.out.data(),
+      coordinator->lora_->Add(LoraSite(layer_index, kLoraMixerOut),
+                              scratch.ssm.out.data(),
                               scratch.attention.output.data(), batch_size,
                               LowRankRegime::SmallRows, arena.stream);
-      SteerRows(*coordinator->lora_, MixerSite(layer_index),
+      SteerRows(*coordinator->lora_, LoraSite(layer_index, kLoraMixerOut),
                 scratch.attention.output.data(), batch_size, hidden_size,
                 arena.stream);
     }
@@ -399,11 +420,11 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
                      scratch.ffn.out.data(), batch_size, hidden_size,
                      intermediate_size, arena.stream);
     if constexpr (Adapted) {
-      coordinator->lora_->Add(DownSite(layer_index),
+      coordinator->lora_->Add(LoraSite(layer_index, kLoraFfnDown),
                               scratch.ffn.activation.data(),
                               scratch.ffn.out.data(), batch_size,
                               LowRankRegime::SmallRows, arena.stream);
-      SteerRows(*coordinator->lora_, DownSite(layer_index),
+      SteerRows(*coordinator->lora_, LoraSite(layer_index, kLoraFfnDown),
                 scratch.ffn.out.data(), batch_size, hidden_size, arena.stream);
     }
     LaunchBatchedResidualAdd(
@@ -684,6 +705,13 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
       LaunchProjection(layer.attn_v, scratch.decode.normed.data(),
                        scratch.attention.v.data(), batch_size, kv_size,
                        hidden_size, arena_.stream);
+      if constexpr (Adapted)
+        AddInputs(*coordinator.lora_, layer_index, scratch.decode.normed.data(),
+                  batch_size,
+                  {{kLoraAttnQ, scratch.ssm.qkv.data()},
+                   {kLoraAttnK, scratch.attention.k.data()},
+                   {kLoraAttnV, scratch.attention.v.data()}},
+                  arena_.stream);
       LaunchBatchedUnpackQG(scratch.ssm.qkv.data(), scratch.attention.q.data(),
                             scratch.ssm.gate.data(), batch_size,
                             config.num_attention_heads, config.head_dim,
@@ -816,9 +844,18 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
       LaunchProjection(layer.attn_gate, scratch.decode.normed.data(),
                        scratch.ssm.gate.data(), batch_size, ssm_inner_size,
                        hidden_size, arena_.stream);
-      const auto controls =
-          LaunchSsmControls(layer, scratch, batch_size, time_step_rank,
-                            hidden_size, arena_.stream);
+      const auto controls = LaunchSsmControls(
+          layer, scratch, batch_size, time_step_rank, hidden_size,
+          Adapted ? coordinator.lora_.get() : nullptr, layer_index,
+          arena_.stream);
+      if constexpr (Adapted)
+        AddInputs(*coordinator.lora_, layer_index, scratch.decode.normed.data(),
+                  batch_size,
+                  {{kLoraSsmQkv, scratch.ssm.qkv.data()},
+                   {kLoraSsmGate, scratch.ssm.gate.data()},
+                   {kLoraSsmAlpha, scratch.ssm.alpha.data()},
+                   {kLoraSsmBeta, scratch.ssm.beta.data()}},
+                  arena_.stream);
       LaunchSSMConvRecurrenceBatch(
           scratch.ssm.qkv.data(),
           static_cast<const float*>(layer.ssm_conv1d.data),
@@ -838,10 +875,11 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
                        ssm_inner_size, arena_.stream);
     }
     if constexpr (Adapted) {
-      coordinator.lora_->Add(MixerSite(layer_index), scratch.ssm.out.data(),
+      coordinator.lora_->Add(LoraSite(layer_index, kLoraMixerOut),
+                             scratch.ssm.out.data(),
                              scratch.attention.output.data(), batch_size,
                              LowRankRegime::SmallRows, arena_.stream);
-      SteerRows(*coordinator.lora_, MixerSite(layer_index),
+      SteerRows(*coordinator.lora_, LoraSite(layer_index, kLoraMixerOut),
                 scratch.attention.output.data(), batch_size, hidden_size,
                 arena_.stream);
     }
@@ -860,11 +898,11 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
                      scratch.ffn.out.data(), batch_size, hidden_size,
                      intermediate_size, arena_.stream);
     if constexpr (Adapted) {
-      coordinator.lora_->Add(DownSite(layer_index),
+      coordinator.lora_->Add(LoraSite(layer_index, kLoraFfnDown),
                              scratch.ffn.activation.data(),
                              scratch.ffn.out.data(), batch_size,
                              LowRankRegime::SmallRows, arena_.stream);
-      SteerRows(*coordinator.lora_, DownSite(layer_index),
+      SteerRows(*coordinator.lora_, LoraSite(layer_index, kLoraFfnDown),
                 scratch.ffn.out.data(), batch_size, hidden_size, arena_.stream);
     }
     LaunchBatchedResidualAdd(
