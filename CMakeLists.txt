@@ -2047,6 +2047,14 @@ endfunction()
     LABELS "cpu;models;qwen3-tts;npu"
     SKIP_RETURN_CODE 77)
 
+  add_executable(qwen3_tts_prefix_cache_test
+    tests/models/qwen3_tts/prefix_cache_test.cpp)
+  target_include_directories(qwen3_tts_prefix_cache_test PRIVATE
+    ${PROJECT_SOURCE_DIR})
+  add_test(NAME qwen3_tts_prefix_cache_test COMMAND qwen3_tts_prefix_cache_test)
+  set_tests_properties(qwen3_tts_prefix_cache_test PROPERTIES
+    LABELS "cpu;models;qwen3-tts")
+
   add_executable(qwen3_tts_audio_test
     tests/models/qwen3_tts/audio_test.cpp)
   target_link_libraries(qwen3_tts_audio_test PRIVATE gufo_qwen3_tts)
