@@ -235,11 +235,16 @@ constexpr uint64_t kReadBytes = 1ull << 20;
 /* A demand phase of at most kBurstBytes (seven 18 MiB experts) reads in
  * kBurstReadBytes tasks instead. As a burst's last commands finish the
  * drive has less and less queued, and with 1 MiB tasks that tail was a
- * quarter of one expert's read: 7.05 ms against 5.8 ms (the drive alone
- * needs 5.0-5.3 ms for 18 MiB at 3.4 GiB/s). The gain fades with size
- * (two experts 12.3 → 11.2 ms, four 22.8 → 22.0, sixteen none), so larger
- * phases, the seed and prefetch keep 1 MiB and its fewer uploads. */
-constexpr uint64_t kBurstReadBytes = 128ull << 10;
+ * quarter of one expert's read: 7.05 ms against 6.55 ms (the drive alone
+ * needs 5.0-5.3 ms for 18 MiB at 3.4 GiB/s). 512 KiB is what one drive
+ * command carries here, so a phase issues no more commands than with 1 MiB
+ * tasks, which the kernel splits in two. Smaller tasks are faster still
+ * (128 KiB: 5.8 ms) but multiply the commands, and the drive throttles
+ * sooner the more commands it serves: 128 KiB tasks throttled a second
+ * consecutive run's replies to a third of their read speed. The gain fades
+ * with size (two experts 12.3 -> 11.7 ms, four none), so larger phases, the
+ * seed and prefetch keep 1 MiB and its fewer uploads. */
+constexpr uint64_t kBurstReadBytes = 512ull << 10;
 constexpr uint64_t kBurstBytes = 128ull << 20;
 constexpr uint64_t kDirectAlign = 4096;
 constexpr uint32_t kReadWorkers = 32;

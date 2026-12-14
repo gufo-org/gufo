@@ -28,12 +28,9 @@ weights resident and reads routed experts from the SSD into a cache that fills
 the free memory. Put the files on a fast NVMe drive. `--expert-cache-bytes N`
 caps the cache to leave memory for other work.
 
-Downloads write each file over several connections at once, which can leave
-it scattered on the drive. Rewriting each file once with a sequential copy
-makes expert reads faster: as of December 2026, 1 MiB random reads of a
-downloaded shard went from 3.40 to 3.67 GiB/s on Strix Halo. Do it while
-nothing else writes to the drive. Copy each file, then move the copy over the
-original:
+Downloads can leave a file scattered on the drive. Rewriting each file once
+with a sequential copy makes expert reads faster (as of December 2026, 3.40 to
+3.67 GiB/s on Strix Halo). Do it while nothing else writes to the drive:
 
 ```sh
 DIR=~/.local/share/gufo/models/deepseek41
@@ -67,18 +64,27 @@ refuses a split model whose shards disagree. Copy the table and run
 ## Run
 
 Pass the model ID, or the path of the first shard; Gufo finds the others.
+Strix Halo (128 GiB) streams `UD-IQ2_XXS`:
 
 ```sh
 DIR=~/.local/share/gufo/models/deepseek41
-gufo serve llm --model deepseek41 --context 32768 --sessions 1 \
-  --speculative dspark \
-  --dspark-model "$DIR/DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf" \
-  --mmproj "$DIR/mmproj-BF16.gguf" --cache-disk ./cache
+DSPARK="$DIR/DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+gufo serve llm --model deepseek41 --stream-experts --sessions 1 \
+  --expert-cache-bytes 98784247808 --speculative dspark --dspark-model "$DSPARK"
 ```
 
-`--cache-disk` keeps prompt-cache checkpoints across restarts.
-`gufo chat --model deepseek41` takes the same `--speculative`, `--dspark-model`
-and `--mmproj` options.
+Gorgon Halo (192 GiB) holds `UD-IQ2_XXS` in memory, and streams `UD-Q4_K_XL`:
+
+```sh
+gufo serve llm --model deepseek41 --sessions 1 \
+  --speculative dspark --dspark-model "$DSPARK"
+gufo serve llm --stream-experts --sessions 1 \
+  --model "$DIR/UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00001-of-00009.gguf" \
+  --speculative dspark --dspark-model "$DSPARK"
+```
+
+Add `--mmproj "$DIR/mmproj-BF16.gguf"` for images and `--cache-disk ./cache` to
+keep prompt-cache checkpoints across restarts. `gufo chat` takes the model options.
 
 ## Decoding modes
 
@@ -86,9 +92,6 @@ and `--mmproj` options.
 | --- | --- | --- |
 | AR | none | The model produces one token per step. |
 | DSpark | `--speculative dspark --dspark-model PATH` | The drafter proposes tokens; the target checks them and keeps only the ones it agrees with. |
-
-How much DSpark helps depends on how many proposals the target accepts, which
-varies with the text.
 
 ## Thinking
 

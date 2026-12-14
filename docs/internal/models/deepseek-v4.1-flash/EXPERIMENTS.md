@@ -59,19 +59,37 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Wide rows | A wide map backs only the rows the prompt needs, and a cache release keeps the better ranked of equally scored seeded experts (slot order dropped layers 38-39 whole) | Bit-identical 3K logits (one partially mapped 3000-row pass against 2048 + 952). `UD-Q4_K_XL` real prompts: 210 → 227, 190 → 204, 302 → 340 tok/s; release 9.1 → 1.9-3.2 GiB |
 | Readers | 32 expert read workers (was 16), as each waits on its upload | `UD-Q4_K_XL` real prompts 227 → 237, 204 → 212, 340 → 357 tok/s; tg512 8.41-8.51 → 8.48 (matched controls) |
 | Decode prefetch | Decode and verification batches (at most 16 rows) no longer prefetch the next layer's predicted experts after a miss; prompt batches still do | `UD-Q4_K_XL` real 4.6K-prompt code chat, identical text: DSpark 14.65 → 17.95 tok/s, plain decode 10.48 → 11.13; tg512 8.48 → 9.21. The prefetch used 21% of its reads and delayed demand reads; real prompts 228/208/353 → 229/203/352 tok/s |
-| Burst reads | A demand read phase of at most 128 MiB (seven experts) is cut into 128 KiB tasks instead of 1 MiB: the last commands of a burst leave the drive's queue emptying, and with 1 MiB tasks that tail was a quarter of one expert's read. Larger phases, the seed and prefetch keep 1 MiB | `UD-Q4_K_XL`, routing trace of a 5.2K-prompt code chat, identical text: read stall for one missed expert 7.05 → 5.8 ms (median; the drive alone needs 5.0-5.3), two 12.3 → 11.2, three 17.7 → 16.6, four 22.8 → 22.0; decode reads 2.66 → 3.02 GiB/s. Two alternating fresh-server pairs, four requests each: read wait per decode row 35.9, 36.9 → 30.5, 32.2 ms; DSpark tok/s 12.87, 11.31 → 13.49, 13.62 (code), 14.16, 13.91 → 14.70, 15.54 (system), 12.49, 12.48 → 14.06, 12.87 (doc), 13.61, 13.21 → 13.94, 14.89 (follow-up); prompts unchanged (225/251/175 against 229/248/173 tok/s). The eightfold read count does not bring on the drive's slow mode (below): 0.93M such reads in 75 s at decode's pattern left 1 MiB reads at 3.34 GiB/s, as 0.11M 1 MiB reads did (3.28) |
+| Burst reads | A demand read phase of at most 128 MiB (seven experts) is cut into 512 KiB tasks instead of 1 MiB: the last commands of a burst leave the drive's queue emptying, and with 1 MiB tasks that tail was a quarter of one expert's read. 512 KiB is one drive command here (the kernel splits a 1 MiB read in two), so the drive sees as many commands as before. Larger phases, the seed and prefetch keep 1 MiB | `UD-Q4_K_XL`, routing trace of a 5.2K-prompt code chat, identical text: read stall for one missed expert 7.05 → 6.55 ms (median; the drive alone needs 5.0-5.3), two 12.3 → 11.7, three 17.7 → 17.0, four 22.8 → 22.3; decode reads 2.66 → 2.81 GiB/s. Fresh servers, four requests each: read wait per decode row 35.9, 36.9 → 34.1, 34.5 ms; prompts unchanged (225/251/175 against 229/251/173 tok/s) |
 | Last-layer rows | A prompt evaluation drops the last layer's routes of the rows before its logit rows, which nothing reads after that layer | Identical 1500-token greedy reply; real prompts 229/203/352 → 237/206/361 tok/s |
 | Engram rows | A 256 MiB set-associative cache of raw Engram rows (about 1.45M Q5_K rows, some eight long prompts' distinct rows) in host memory, allocated at load before the expert cache sizes itself; each row otherwise costs a 4 KiB page read | Identical 1500-token greedy reply; decode 11.05 tok/s either way; drive reads for Engram rows 16%, 22% and 41% fewer on three consecutive real prompts (1 GiB); DSpark 17.42 tok/s at 256 MiB, 17.49 at 1 GiB, 17.44 without, identical text |
 
-On the `UD-Q4_K_XL` host (one DRAM-less AirDisk 2TB, 40 MiB host memory
-buffer, PCIe 4.0 x4, dm-crypt), random 1 MiB reads run at 3.7-3.9 GB/s until
-about 0.4-0.7M small random reads arrive within roughly a minute, from any
-file; the drive then serves about 1.2 GB/s, with 60 commands queued and the
-CPU idle, until about a minute passes without them. Paced or sorted 4 KiB
-reads trigger it too. A 4.5K-token prompt issues about 180K Engram page reads,
-so back-to-back long prompts often run the second and third at 80-110 tok/s.
-Compare prompt runs only when the log's read wait per token matches the
-control (about 3.0 ms for the 4.5K-token prompt).
+The `UD-Q4_K_XL` host's drive (one DRAM-less AirDisk 2TB, 40 MiB host memory
+buffer, PCIe 4.0 x4, dm-crypt) throttles itself. Random direct reads run at
+3.3-3.5 GiB/s, then drop to about 1.2 GiB/s for 65-75 s (and to about
+0.7 GiB/s when pushed on), whatever the command size: 512 KiB commands then
+take 20-27 ms instead of 5-6, with the queue full and the CPU idle. It is the
+drive, not Gufo or the file system: plain 32-thread `pread` loops reproduce it
+with no server running. What brings it on is the number of commands served
+and how warm the machine is, not the bytes:
+
+- 128 KiB reads at 24K commands/s: after 1.2M commands (50 s) just after a
+  server run, after about 1.7M (70 s) from a rested drive; fast again for only
+  about 20 s between episodes.
+- 4 KiB reads at 63K commands/s: after 0.64M commands (16 s, 2.4 GiB read).
+- 1 MiB reads (7K commands/s of 512 KiB at 3.5 GiB/s): none in 100 s, and no
+  seed of 162 GiB slowed on a rested drive.
+- A rested drive took 0.6M 4 KiB reads in 5 s or in 60 s, and 0.93M 128 KiB
+  reads in 75 s, without slowing.
+
+The drive reports 53-59 °C throughout, fast or slow, against a 90 °C limit; a
+byte-rate cap in two steps that lasts about a minute and comes sooner on a
+busy machine reads like the controller's thermal throttling, which needs root
+(`nvme smart-log`, thermal management counts) to confirm. A long prompt is
+about 125K expert commands and 180K Engram page reads in 20 s. Three
+five-request runs on fresh servers back to back went two clean and the third
+through one episode (a 5.2K-token prompt at 116 instead of 229 tok/s, and the
+reply after it). Compare prompt runs only when the log's read wait per token
+matches the control (about 3.0 ms for the 4.5K-token prompt).
 
 ## Rejected
 
@@ -135,9 +153,13 @@ control (about 3.0 ms for the 4.5K-token prompt).
   message on UD-Q4_K_XL; a pass can only be captured in its last 12 rows.
 - Admitting the last 128 prompt rows' experts (instead of 16): identical
   decode hit rate and speed (11.08 against 11.05 tok/s).
-- 128 KiB read tasks for every phase: no faster than 1 MiB from sixteen
-  experts up (raw 32-thread direct reads of the same spans), for eight times
-  the uploads; kept for small phases only (Burst reads).
+- 128 KiB read tasks for small phases (eight times the commands): one missed
+  expert 5.8 ms against 512 KiB's 6.55 and decode reads 3.02 against
+  2.81 GiB/s, but decode then issues 10-19K commands/s instead of 3-4K and
+  the drive throttled (see Streaming) late in the second of two consecutive
+  runs, serving replies' reads at 0.7 GiB/s. 256 KiB (5.7 ms raw, against
+  6.2 and 5.15 for 512 and 128 KiB) doubles the commands. For phases of
+  sixteen experts up, no task size beat 1 MiB.
 - One wait per worker buffer for a small phase's uploads instead of one per
   128 KiB task: one missed expert 5.89 against 5.83 ms; the uploads (0.09 ms
   each, in parallel) are not what the stall waits for.
