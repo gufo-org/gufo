@@ -350,23 +350,25 @@ __launch_bounds__(kC12Threads) __global__ void SmallGemmC12Kernel(
         }
         w_lds[r & 1][tid] = d;
         __syncthreads();
+        if (active_h[0]) {
+          // The row's widened weights serve both of the wave's tokens.
+          const auto* my_w = reinterpret_cast<const uint2*>(w_lds[r & 1]);
 #pragma unroll
-        for (unsigned h = 0; h < kPerWave; ++h) {
-          if (active_h[h]) {
-            const auto* my_w = reinterpret_cast<const uint2*>(w_lds[r & 1]);
-            float acc_r = acc[h][r];
+          for (unsigned s = 0; s < kSteps; ++s) {
+            const uint2 wr = my_w[s * 32 + lane];
+            const float2 lo = C12Widen<kBf16>(wr.x);
+            const float2 hi = C12Widen<kBf16>(wr.y);
 #pragma unroll
-            for (unsigned s = 0; s < kSteps; ++s) {
-              const uint2 wr = my_w[s * 32 + lane];
-              const float2 lo = C12Widen<kBf16>(wr.x);
-              const float2 hi = C12Widen<kBf16>(wr.y);
-              acc_r = __builtin_fmaf(lo.x, xr[h][s].x, acc_r);
-              acc_r = __builtin_fmaf(lo.y, xr[h][s].y, acc_r);
-              acc_r = __builtin_fmaf(hi.x, xr[h][s].z, acc_r);
-              acc_r = __builtin_fmaf(hi.y, xr[h][s].w, acc_r);
-              acc_r = Materialize(acc_r);
+            for (unsigned h = 0; h < kPerWave; ++h) {
+              if (h == 0 || active_h[h]) {
+                float acc_r = acc[h][r];
+                acc_r = __builtin_fmaf(lo.x, xr[h][s].x, acc_r);
+                acc_r = __builtin_fmaf(lo.y, xr[h][s].y, acc_r);
+                acc_r = __builtin_fmaf(hi.x, xr[h][s].z, acc_r);
+                acc_r = __builtin_fmaf(hi.y, xr[h][s].w, acc_r);
+                acc[h][r] = Materialize(acc_r);
+              }
             }
-            acc[h][r] = acc_r;
           }
         }
       }
