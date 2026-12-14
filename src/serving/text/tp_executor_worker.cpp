@@ -20,6 +20,7 @@
 
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/tp_executor.hpp"
 #include "src/serving/text/tp_executor_detail.hpp"
@@ -1054,8 +1055,15 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
     return false;
   }
   std::string call_error;
+  // A constraint's runtime failure, which rank 0 meets at the same point:
+  // the scope ends cleanly and the request alone fails.
+  bool mirrored_failure = false;
   // The call left logits rank 0 selects from next: choose after the scope.
   bool choose = false;
+  // The sampler follows the call's tokens after the scope: a constraint that
+  // refuses one fails the request, as on rank 0, not the pair.
+  std::optional<TextRunnerToken> accept_token;
+  std::optional<TextDecodeStep> decoded;
   try {
     auto& state = StateFor(instruction.state);
     // Multi-token cycles stop at EOS unless the request ignores it, on both
@@ -1119,9 +1127,7 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
                       " at instruction " + std::to_string(instruction.index));
         }
         runner_->Advance(state, token);
-        request.sampler.Accept(token);
-        DigestTpAdvance(request.digest, runner_->CheckpointPosition(state));
-        choose = request.greedy;
+        accept_token = token;
         break;
       }
       case TpInstructionOp::kDecode: {
@@ -1129,15 +1135,8 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
             DrawFromWire(instruction.rng, instruction.pending));
         // Rank 0's draft count, which it chose from its own history
         // (ExecuteCommand refuses a decode without one).
-        const auto step = tp_->DecodeStepPlanned(
+        decoded = tp_->DecodeStepPlanned(
             state, instruction.count, request.sampler, instruction.drafts - 1);
-        for (const auto& selection : step.selections) {
-          request.sampler.Accept(selection.token);
-        }
-        // Rank 0 usually decodes again, so a choice here would be wasted;
-        // an advance that follows selects on the spot.
-        DigestTpDecode(request.digest, step,
-                       runner_->CheckpointPosition(state));
         break;
       }
       case TpInstructionOp::kAdvanceBatch:
@@ -1151,22 +1150,54 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
       case TpInstructionOp::kNone:
         throw std::logic_error("TP instruction has no model call");
     }
+  } catch (const sampling::ConstraintRuntimeError&) {
+    mirrored_failure = true;
+    call_error = "rank 1 " + std::string(OpName(instruction.op)) +
+                 " failed: " + Describe(std::current_exception());
+    DigestTpFailure(request.digest);
+    request.Note(call_error);
   } catch (...) {
     call_error = "rank 1 " + std::string(OpName(instruction.op)) +
                  " failed: " + Describe(std::current_exception());
     DigestTpFailure(request.digest);
     request.Note(call_error);
   }
-  if (forward && !call_error.empty() && scope_ != nullptr) {
+  if (forward && !call_error.empty() && !mirrored_failure &&
+      scope_ != nullptr) {
     // Rank 0 may wait in an exchange this rank never made: fail it now
-    // instead of at its exchange timeout. The pair's next call then breaks
-    // it.
+    // instead of at its exchange timeout, and stop serving the pair.
     scope_->Abort(call_error);
-  } else if (forward && !EndScope(instruction.index, error)) {
+    SetError(error, call_error);
+    return false;
+  }
+  if (forward && !EndScope(instruction.index, error)) {
     if (!call_error.empty() && error != nullptr) {
       *error = call_error + "; " + *error;
     }
     return false;
+  }
+  if (call_error.empty() && (accept_token || decoded)) {
+    try {
+      auto& state = StateFor(instruction.state);
+      if (accept_token) {
+        request.sampler.Accept(*accept_token);
+        DigestTpAdvance(request.digest, runner_->CheckpointPosition(state));
+        choose = request.greedy;
+      } else {
+        for (const auto& selection : decoded->selections) {
+          request.sampler.Accept(selection.token);
+        }
+        // Rank 0 usually decodes again, so a choice here would be wasted;
+        // an advance that follows selects on the spot.
+        DigestTpDecode(request.digest, *decoded,
+                       runner_->CheckpointPosition(state));
+      }
+    } catch (...) {
+      call_error = "rank 1 " + std::string(OpName(instruction.op)) +
+                   " failed: " + Describe(std::current_exception());
+      DigestTpFailure(request.digest);
+      request.Note(call_error);
+    }
   }
   if (!call_error.empty() && !runner_->DeviceUsable()) {
     // A lost device fails every later call too: break the pair now.
@@ -1253,6 +1284,7 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
   }
   std::vector<TextDecodeStep> steps;
   std::string batch_error;
+  bool mirrored_failure = false;
   try {
     if (decode) {
       // Rank 0's draft count, which it chose from its own timings.
@@ -1274,6 +1306,12 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
   } catch (...) {
     // The batch failed as a whole, including members it had run.
     const auto failure = std::current_exception();
+    try {
+      std::rethrow_exception(failure);
+    } catch (const sampling::ConstraintRuntimeError&) {
+      mirrored_failure = true;
+    } catch (...) {
+    }
     batch_error = "rank 1 " + std::string(OpName(instruction.op)) +
                   " failed: " + Describe(failure);
     for (auto& member : failures) {
@@ -1282,10 +1320,13 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
       }
     }
   }
-  if (!batch_error.empty() && scope_ != nullptr) {
+  if (!batch_error.empty() && !mirrored_failure && scope_ != nullptr) {
     // As in ExecuteCall: rank 0 may wait in an exchange this rank never made.
     scope_->Abort(batch_error);
-  } else if (!EndScope(instruction.index, error)) {
+    SetError(error, batch_error);
+    return false;
+  }
+  if (!EndScope(instruction.index, error)) {
     return false;
   }
   if (std::ranges::any_of(failures,

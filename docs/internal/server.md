@@ -1624,8 +1624,11 @@ neither.
 
 Either rank exits with status 1 when the pair breaks: a peer that exits or
 loses the link fails rank 0's open requests, and rank 0 then exits. A model
-call that fails on one rank breaks the pair too, since the other rank's half
-can no longer match it. Run both under a supervisor that restarts them; a
+call that fails for another reason than the request's own constraint (a
+device or memory error, a lost exchange) breaks the pair at once too, since
+the other rank's half can no longer match it. A constraint that cannot go on
+(a structured-output grammar limit, no valid token, a refused token) fails
+only its request on both ranks. Run both under a supervisor that restarts them; a
 restarted rank pairs again.
 
 On SIGINT or SIGTERM rank 0 shuts down as a single host does; rank 1 losing

@@ -19,6 +19,7 @@
 #include <functional>
 #include <future>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +32,7 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 #include "src/serving/text/response_format.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/tp_bulk.hpp"
@@ -1931,8 +1933,13 @@ int main(int argc, char** argv) {
       threw = true;
     }
     Require(threw && scope->began.size() == 1 && scope->ended == 0 &&
-                scope->aborted.size() == 1,
+                scope->aborted.size() == 1 &&
+                scope->aborted.front().find("injected forward failure") !=
+                    std::string::npos,
             "rank 0's failed forward aborts its scope instead of ending it");
+    Require(direct.runner->Failure().find("injected forward failure") !=
+                std::string::npos,
+            "an abort fails the pair at once, not at the next call");
 
     auto runner1 =
         std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
@@ -1951,16 +1958,99 @@ int main(int argc, char** argv) {
     prefill.index = 0;
     Require(prefill.op == TpInstructionOp::kPrefill,
             "rank 0 sent the failed prefill");
-    Require(executor.Execute({.sequence = 1,
-                              .kind = TpControlCommandKind::kInstruction,
-                              .instruction = prefill},
-                             respond, &error),
-            error);
+    Require(!executor.Execute({.sequence = 1,
+                               .kind = TpControlCommandKind::kInstruction,
+                               .instruction = prefill},
+                              respond, &error) &&
+                error.find("injected forward failure") != std::string::npos,
+            "rank 1 stops serving the pair after an abort: " + error);
     Require(scope1->began.size() == 1 && scope1->ended == 0 &&
                 scope1->aborted.size() == 1 &&
                 scope1->aborted.front().find("injected forward failure") !=
                     std::string::npos,
             "rank 1's failed forward aborts its scope instead of ending it");
+  }
+
+  // A constraint's runtime failure inside a forward (a grammar work limit,
+  // no valid token) follows from the request alone, so both ranks meet it at
+  // the same point: each ends its scope cleanly, only that request fails,
+  // and the pair serves the next one.
+  {
+    auto failures = std::make_shared<int>(1);
+    const auto failing = [failures] {
+      if ((*failures)-- > 0)
+        throw gufo::sampling::ConstraintRuntimeError(
+            "JSON token mask work limit exceeded");
+    };
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto state = direct.NewState();
+    direct.runner->BeginRequest(3);
+    direct.runner->SetPromptContext(*state,
+                                    std::make_shared<TpRequestContext>(3));
+    const std::vector<TextRunnerToken> prompt{4, 5, 6};
+    bool threw = false;
+    try {
+      (void)direct.runner->Prefill(*state, prompt, 0, 3);
+    } catch (const gufo::sampling::ConstraintRuntimeError&) {
+      threw = true;
+    }
+    Require(threw && scope->ended == 1 && scope->aborted.empty() &&
+                direct.runner->Failure().empty(),
+            "rank 0 ends its scope after a constraint failure and stays "
+            "paired");
+    std::string end_error;
+    (void)direct.runner->EndRequest(3, &end_error);
+    direct.runner->BeginRequest(4);
+    direct.runner->SetPromptContext(*state,
+                                    std::make_shared<TpRequestContext>(4));
+    (void)direct.runner->Prefill(*state, prompt, 0, 3);
+    Require(direct.runner->EndRequest(4, &end_error) && scope->ended == 2 &&
+                scope->aborted.empty() && direct.runner->Failure().empty(),
+            "rank 0 serves the next request: " + end_error);
+
+    // Rank 1 executes what rank 0 sent, in order.
+    auto rank1_failures = std::make_shared<int>(1);
+    auto runner1 = std::make_shared<ToyRunner>(
+        ToyOptions{.prefill_hook = [rank1_failures] {
+          if ((*rank1_failures)-- > 0)
+            throw gufo::sampling::ConstraintRuntimeError(
+                "JSON token mask work limit exceeded");
+        }});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 1, scope1);
+    auto& executor = *executor_owner;
+    std::map<std::uint64_t, std::string> verdicts;
+    const auto respond = [&](const TpControlResponse& response, std::string*) {
+      if (response.kind == gufo::server::TpControlResponseKind::kSingle)
+        verdicts[response.sequence] = response.error;
+      return true;
+    };
+    std::string error;
+    std::set<std::uint64_t> begun;
+    for (const auto& sent : sink->sent) {
+      if (sent.sequence != 0 && begun.insert(sent.sequence).second) {
+        TpControlCommand begin{.sequence = sent.sequence, .max_tokens = 1};
+        for (const auto token : prompt)
+          begin.prompt_tokens.push_back(static_cast<std::int32_t>(token));
+        Require(executor.Execute(begin, respond, &error), error);
+      }
+      Require(executor.Execute({.sequence = sent.sequence,
+                                .kind = TpControlCommandKind::kInstruction,
+                                .instruction = sent.instruction},
+                               respond, &error),
+              "rank 1 stays paired after a constraint failure: " + error);
+    }
+    Require(scope1->ended == 2 && scope1->aborted.empty(),
+            "rank 1 ends both scopes cleanly");
+    Require(verdicts.size() == 2 &&
+                verdicts[3].find("JSON token mask work limit") !=
+                    std::string::npos &&
+                verdicts[4].empty(),
+            "only the request whose constraint failed fails on rank 1: " +
+                verdicts[3] + " / " + verdicts[4]);
   }
 
   // The mirrored runner alone: every call belongs to the request its state is

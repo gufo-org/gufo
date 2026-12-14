@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
@@ -25,6 +26,7 @@
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/cache/disk_observers.hpp"
 #include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/response_format.hpp"
 #include "src/serving/text/tp_executor_detail.hpp"
@@ -314,26 +316,74 @@ public:
     }
   }
 
-  /// Still bound: the forward threw. The peer may wait in an exchange this
-  /// rank never makes, so abort the pair's collectives instead of ending the
-  /// scope cleanly.
-  ~CallScope() {
-    if (!bound_) {
-      return;
-    }
-    std::string reason;
+  /// Runs the forward and releases the scope once it returned. A forward
+  /// that throws a constraint's runtime failure, which rank 1 meets at the
+  /// same point, ends the scope cleanly and fails the request only; any
+  /// other failure may be this rank's alone (the peer may wait in an
+  /// exchange this rank never makes), so it aborts the pair's collectives
+  /// and breaks the pair at once.
+  template<typename Forward>
+  decltype(auto) Run(Forward&& forward) {
     try {
-      reason =
-          "rank 0's call at instruction " + std::to_string(index_) + " failed";
+      if constexpr (std::is_void_v<std::invoke_result_t<Forward&>>) {
+        forward();
+        End();
+      } else {
+        auto result = forward();
+        End();
+        return result;
+      }
     } catch (...) {
+      Settle(std::current_exception());
+      throw;
     }
-    owner_.scope_->Abort(std::move(reason));
+  }
+
+  /// Still bound: a forward threw outside `Run`. Abort, as `Run` does.
+  ~CallScope() {
+    if (bound_) {
+      Settle(nullptr);
+    }
   }
 
 private:
   [[noreturn]] void Fail(const std::string& message) const {
     owner_.Fail(message);
     throw std::runtime_error(message);
+  }
+
+  void Settle(const std::exception_ptr& failure) noexcept {
+    if (!bound_) {
+      return;  // End itself failed and already failed the pair
+    }
+    bound_ = false;
+    std::string reason;
+    bool mirrored = false;
+    try {
+      reason =
+          "rank 0's call at instruction " + std::to_string(index_) + " failed";
+      if (failure) {
+        try {
+          std::rethrow_exception(failure);
+        } catch (const sampling::ConstraintRuntimeError& error) {
+          mirrored = true;
+          reason += ": " + std::string(error.what());
+        } catch (const std::exception& error) {
+          reason += ": " + std::string(error.what());
+        } catch (...) {
+        }
+      }
+    } catch (...) {
+    }
+    if (mirrored) {
+      std::string error;
+      if (owner_.scope_->End(index_, &error)) {
+        return;
+      }
+      reason += "; TP collective scope release failed: " + error;
+    }
+    owner_.scope_->Abort(reason);
+    owner_.Fail(reason);
   }
 
   const TpMirroredRunner& owner_;
@@ -1920,11 +1970,12 @@ TextPrefillStep TpMirroredRunner::Prefill(
   TextPrefillStep step;
   try {
     CallScope scope(*this, sent.index);
-    step = plan.has_value()
-               ? tp_->PrefillPlanned(mirrored.inner(), prompt, offset, count,
-                                     *plan)
-               : inner_->Prefill(mirrored.inner(), prompt, offset, count);
-    scope.End();
+    step = scope.Run([&] {
+      return plan.has_value()
+                 ? tp_->PrefillPlanned(mirrored.inner(), prompt, offset, count,
+                                       *plan)
+                 : inner_->Prefill(mirrored.inner(), prompt, offset, count);
+    });
   } catch (...) {
     Record(sent.sequence, DigestTpFailure);
     throw;
@@ -1949,8 +2000,7 @@ void TpMirroredRunner::Advance(TextRunnerState& state,
                                          .token = TokenToWire(token)});
   try {
     CallScope scope(*this, sent.index);
-    inner_->Advance(mirrored.inner(), token);
-    scope.End();
+    scope.Run([&] { inner_->Advance(mirrored.inner(), token); });
   } catch (...) {
     Record(sent.sequence, DigestTpFailure);
     throw;
@@ -2001,8 +2051,9 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
   TextDecodeStep step;
   try {
     CallScope scope(*this, sent.index);
-    step = tp_->DecodeStepPlanned(mirrored.inner(), count, sampler, *plan);
-    scope.End();
+    step = scope.Run([&] {
+      return tp_->DecodeStepPlanned(mirrored.inner(), count, sampler, *plan);
+    });
   } catch (...) {
     Record(sent.sequence, DigestTpFailure);
     throw;
@@ -2072,8 +2123,8 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
   std::vector<TextDecodeStep> steps;
   try {
     CallScope scope(*this, sent.index);
-    steps = tp_->DecodeBatchPlanned(inner, plan, member_plans);
-    scope.End();
+    steps = scope.Run(
+        [&] { return tp_->DecodeBatchPlanned(inner, plan, member_plans); });
     if (steps.size() != decodes.size()) {
       throw std::runtime_error(
           "text runner returned an invalid decode batch size");
@@ -2181,8 +2232,7 @@ void TpMirroredRunner::AdvanceBatch(
   const auto sent = SendBatch(instruction);
   try {
     CallScope scope(*this, sent.index);
-    inner_->AdvanceBatch(inner);
-    scope.End();
+    scope.Run([&] { inner_->AdvanceBatch(inner); });
   } catch (...) {
     // The batch failed as a whole, including members it had advanced.
     const auto failure = std::current_exception();
