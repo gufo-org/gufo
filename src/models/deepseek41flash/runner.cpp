@@ -555,7 +555,37 @@ public:
     if (tokens.empty()) {
       return std::nullopt;
     }
-    return TextPreparedPrompt{DeepSeekRunnerTokens(tokens), nullptr, stable};
+    TextPreparedPrompt prepared{DeepSeekRunnerTokens(tokens), nullptr, stable};
+    prepared.shared_prefix_tokens = EditStart(request, tokens);
+    return prepared;
+  }
+
+  // The earliest user turn within kEditTurn tokens of the prompt's end, or
+  // 0: a client that edits that message, or branches from it, resumes there.
+  // A streamed prompt runs in whole passes, so without this checkpoint such
+  // an edit prefills the whole prompt again; the step it adds and the longer
+  // decoder replay it takes stay small while the tail is short.
+  static constexpr std::size_t kEditTurn = 64;
+  [[nodiscard]] std::size_t EditStart(const ChatRequest& request,
+                                      const std::vector<int>& tokens) const {
+    std::size_t found = 0;
+    for (std::size_t i = request.messages.size(); i-- > 1;) {
+      if (request.messages[i].role != ChatRole::kUser ||
+          request.messages[i - 1].role == ChatRole::kUser)
+        continue;
+      ChatRequest history = request;
+      history.messages.erase(history.messages.begin() + (std::ptrdiff_t)i,
+                             history.messages.end());
+      std::size_t start = 0;
+      const auto earlier = EncodeWithStablePrefix(history, &start);
+      if (start == 0 || start >= tokens.size() ||
+          tokens.size() - start > kEditTurn || earlier.size() < start ||
+          !std::equal(earlier.begin(), earlier.begin() + (std::ptrdiff_t)start,
+                      tokens.begin()))
+        break;
+      found = start;
+    }
+    return found;
   }
 
   [[nodiscard]] std::optional<std::size_t> CountPromptTokens(
@@ -692,7 +722,12 @@ public:
     // The decoder layers run over the whole prompt's last tokens only, also
     // when this step ends at a cache boundary: a capture there continues only
     // prompts whose replay starts within the rows it holds (CanContinue).
-    if (!deepseek.session().Sync(prefix, &error, whole_end, spans, after)) {
+    // A capture at most kEditTurn tokens before the end (a user turn's start,
+    // EditStart) also takes the rows a replay from it reads, so it continues
+    // every prompt that edits that turn.
+    const std::size_t replay_end =
+        whole_end - prompt.size() <= kEditTurn ? prompt.size() : whole_end;
+    if (!deepseek.session().Sync(prefix, &error, replay_end, spans, after)) {
       deepseek.set_position(0);
       throw std::runtime_error("DeepSeek prefill failed: " + error);
     }
