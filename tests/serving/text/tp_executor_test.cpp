@@ -770,11 +770,27 @@ public:
     broker_->FailAll("test finished");
     server_.reset();
     client_->Interrupt();
-    worker_.join();
+    if (worker_.joinable())
+      worker_.join();
     // As in serving, rank 0 goes first, so rank 1 applies its releases.
     sink_.reset();
     mirrored_.reset();
     executor_.reset();
+  }
+
+  /// Stops as serving does after rank 0's goodbye: rank 0's cache goes
+  /// first, posting its last notices, then rank 0 closes its bulk connection
+  /// and the worker loop ends; rank 1 then finishes its store within `bound`
+  /// (FinishPeerStore's result).
+  bool StopGracefully(std::chrono::milliseconds bound) {
+    scheduler_.reset();
+    pool_.reset();
+    mirrored_->EndBulk();
+    broker_->FailAll("test finished");
+    server_.reset();
+    client_->Interrupt();
+    worker_.join();
+    return executor_->FinishPeerStore(bound, /*peer_ended=*/true);
   }
 
   struct Outcome {
@@ -3097,6 +3113,62 @@ int main(int argc, char** argv) {
   }
   std::filesystem::remove_all(std::filesystem::temp_directory_path() /
                               ("tp2-disk-evict-" + std::to_string(::getpid())));
+
+  // A graceful stop: rank 0's cache goes first and evicts the first entry
+  // from its disk tier as it writes the second, and that removal notice,
+  // still queued then, reaches rank 1 before its store is finished, since
+  // rank 1 reads the bulk connection to its end.
+  {
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("tp2-disk-stop-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    const auto halves = [&] {
+      std::set<std::string> names;
+      std::error_code error;
+      for (const auto& entry : std::filesystem::recursive_directory_iterator(
+               root / "rank1", error)) {
+        if (entry.is_regular_file(error) &&
+            entry.path().extension() == ".tps") {
+          names.insert(entry.path().filename().string());
+        }
+      }
+      return names;
+    };
+    {
+      Pair pair({.cache = true}, {.cache = true}, 1, root, 3000);
+      const auto first = pair.Run(prompt, 6, {}, {}, {}, true);
+      Require(first.worker_error.empty(), "stop: " + first.worker_error);
+      pair.WaitForPeerStore(
+          [](const auto& stats) {
+            return stats.files > 0 && stats.disk_entries > 0;
+          },
+          "stop first");
+      const auto evicted = halves();
+      Require(!evicted.empty(), "rank 1 wrote its half of the first entry");
+      auto other_prompt = prompt;
+      other_prompt[0] += 1;
+      const auto second = pair.Run(other_prompt, 6, {}, {}, {}, true);
+      Require(second.worker_error.empty(), "stop: " + second.worker_error);
+      Require(pair.StopGracefully(std::chrono::seconds(20)),
+              "rank 1 finishes its store after a graceful stop");
+      const auto left = halves();
+      Require(std::ranges::none_of(
+                  evicted,
+                  [&](const std::string& name) { return left.contains(name); }),
+              "rank 1 applied rank 0's last removal before it finished");
+    }
+    // No time to flush: the store reports it and stays open.
+    {
+      std::filesystem::remove_all(root);
+      Pair pair({.cache = true}, {.cache = true}, 1, root, 3000);
+      const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
+      Require(run.worker_error.empty(), "stop: " + run.worker_error);
+      Require(!pair.StopGracefully(std::chrono::milliseconds(0)),
+              "a flush with no time left is incomplete");
+      (void)pair.PeerStore();
+    }
+    std::filesystem::remove_all(root);
+  }
 
   std::puts(
       "PASS: TP2 executor mirrors greedy, sampled, stopped, cancelled, "
