@@ -27,6 +27,7 @@
 #include "src/models/qwen3_tts/npu/speech_decoder_npu.hpp"
 #include "src/models/qwen3_tts/npu/speech_encoder_npu.hpp"
 #include "src/models/qwen3_tts/npu/talker_npu.hpp"
+#include "src/models/qwen3_tts/prefix_cache.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 
@@ -449,28 +450,24 @@ private:
       SetError(error, "Qwen3-TTS Base encoders are not initialized");
       return nullptr;
     }
-    for (auto it = base_audio_cache_.begin(); it != base_audio_cache_.end();
-         ++it) {
-      if (SameAudio((*it)->audio, audio)) {
-        if (it != base_audio_cache_.begin()) {
-          std::rotate(base_audio_cache_.begin(), it, it + 1);
-        }
-        return base_audio_cache_.front().get();
-      }
+    if (auto* hit = MruFind(base_audio_cache_, [&](const auto& cached) {
+          return SameAudio(cached->audio, audio);
+        })) {
+      return hit->get();
     }
 
     SpeakerEncoderOutput speaker;
     if (!speaker_encoder_->Encode(audio, &speaker, error)) {
       return nullptr;
     }
-    base_audio_cache_.insert(
-        base_audio_cache_.begin(),
-        std::make_unique<BaseAudioFeatures>(
-            BaseAudioFeatures{audio, std::move(speaker), nullptr}));
-    if (base_audio_cache_.size() > kMaxCachedBaseVoices) {
-      base_audio_cache_.pop_back();
-    }
-    return base_audio_cache_.front().get();
+    return MruInsert(base_audio_cache_,
+                     std::make_unique<BaseAudioFeatures>(
+                         BaseAudioFeatures{audio, std::move(speaker), nullptr}),
+                     kMaxCachedBaseVoices, kMaxCachedBaseVoiceBytes,
+                     [](const std::unique_ptr<BaseAudioFeatures>& cached) {
+                       return cached->audio.samples.size() * sizeof(float);
+                     })
+        .get();
   }
 
   [[nodiscard]] bool PrepareBaseReference(
@@ -1157,6 +1154,9 @@ private:
   Tokenizer tokenizer_;
   SynthesisDevice device_{SynthesisDevice::kGpu};
   static constexpr std::size_t kMaxCachedBaseVoices = 8;
+  // Reference audio is bounded only by the request size; cap the sum so a
+  // few long clips cannot pin unbounded host memory. One clip always stays.
+  static constexpr std::size_t kMaxCachedBaseVoiceBytes = 64UL << 20U;
   std::unique_ptr<TalkerBackend> talker_;
   TalkerHipRuntime* talker_hip_{nullptr};
   std::unique_ptr<SpeechDecoderBackend> decoder_;

@@ -19,6 +19,7 @@
 #include <cstring>
 #include <gufo/ext/experimental/weight_upload.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -34,6 +35,7 @@
 #include "src/families/qwen/eager/eager_ops.hpp"
 #include "src/families/qwen/kernels/ops.hpp"
 #include "src/models/qwen3_tts/loader.hpp"
+#include "src/models/qwen3_tts/prefix_cache.hpp"
 
 namespace gufo::models::qwen3_tts::hip {
 namespace {
@@ -437,8 +439,10 @@ struct TalkerHipRuntime::Impl {
                "hipStreamCreateWithFlags");
     RequireHipblas(hipblasCreate(&blas), "hipblasCreate");
     RequireHipblas(hipblasSetStream(blas, stream), "hipblasSetStream");
-    // Prefill is the one projection that still runs through the batched GEMM,
-    // and its split-K reduction is only reproducible without atomics. Top-k
+    // Prefill projections run through the batch-invariant PrefillGemm; the
+    // batched GEMM remains its fallback (which stops prefix reuse) and the
+    // decode path's wider shapes, and its split-K reduction is only
+    // reproducible without atomics. Top-k
     // sampling sorts near-equal candidates, so a last-bit prefill difference
     // permutes the distribution and changes the drawn codec token.
     RequireHipblas(hipblasSetAtomicsMode(blas, HIPBLAS_ATOMICS_NOT_ALLOWED),
@@ -700,8 +704,8 @@ struct TalkerHipRuntime::Impl {
     // Decode drives one or two tokens at a time, where the batched GEMM pads
     // the few columns into a tile and reaches only a fraction of DRAM
     // bandwidth. The model-private GEMV streams each weight row instead.
-    // Prompt projections and prefills of more rows keep hipBLAS, whose
-    // reduction order the single-request output was recorded with.
+    // Prompt projections and prefills use PrefillGemm, whose reduction order
+    // does not depend on the row count; this path serves the rest.
     if (batch <= kGemmGemvMaxRows &&
         LaunchBfloat16Gemv(weights, inputs_bfloat16, output, batch, rows,
                            columns, stream)) {
@@ -722,7 +726,16 @@ struct TalkerHipRuntime::Impl {
                                   columns, stream)) {
       return;
     }
+    // The fallback's reduction order depends on the row count, so a reused
+    // prefix would no longer match a cold prefill: stop reusing prefixes.
+    prefill_gemm_declined = true;
     Gemm(weights, inputs_bfloat16, output, batch, rows, columns);
+  }
+
+  /// Prefix reuse is exact only while every prefill projection ran through
+  /// the batch-invariant kernel; alignment decides that once per runtime.
+  [[nodiscard]] bool PrefixReuseExact() const noexcept {
+    return !prefill_gemm_declined;
   }
 
   /// Runs projections that share one input. The grouped GEMV produces the same
@@ -1657,6 +1670,9 @@ struct TalkerHipRuntime::Impl {
   }
 
   static constexpr std::size_t kMaxCachedReferenceCodecs = 8;
+  // Embeddings take 8 KiB a reference frame on 1.7B; cap the sum so a few
+  // long references cannot pin unbounded host memory.
+  static constexpr std::size_t kMaxCachedReferenceCodecBytes = 64UL << 20U;
   static constexpr std::size_t kMaxKvSnapshots = 4;
   static constexpr std::size_t kMaxSnapshotTokens = 256;
   static constexpr std::size_t kSnapshotShareThreshold = 12;
@@ -1677,22 +1693,6 @@ struct TalkerHipRuntime::Impl {
     std::vector<float> exact_logits;
   };
 
-  static std::size_t CommonPrefixRows(std::span<const float> left,
-                                      std::size_t left_rows,
-                                      std::span<const float> right,
-                                      std::size_t right_rows,
-                                      std::size_t hidden_size) {
-    const std::size_t limit = std::min(left_rows, right_rows);
-    const std::size_t row_bytes = hidden_size * sizeof(float);
-    std::size_t matched = 0;
-    while (matched < limit &&
-           std::memcmp(left.data() + matched * hidden_size,
-                       right.data() + matched * hidden_size, row_bytes) == 0) {
-      ++matched;
-    }
-    return matched;
-  }
-
   void EnsureStaticPromptEmbeddings() {
     if (!special_embeddings_cache.empty()) {
       return;
@@ -1702,24 +1702,25 @@ struct TalkerHipRuntime::Impl {
     const std::array<std::uint32_t, 3> special_ids{config.tts_bos_token_id,
                                                    config.tts_eos_token_id,
                                                    config.tts_pad_token_id};
-    special_embeddings_cache = ProjectText(special_ids);
+    // Fill all three or none: the guard above tests only the first.
+    std::vector<float> special = ProjectText(special_ids);
     const std::array<std::uint32_t, 1> codec_pad{talker.codec_pad_id};
-    codec_pad_embedding_cache = LookupCodec(codec_pad);
+    std::vector<float> pad = LookupCodec(codec_pad);
     const std::array<std::uint32_t, 1> reference_bos{talker.codec_bos_id};
-    reference_bos_embedding_cache = LookupCodec(reference_bos);
+    std::vector<float> bos = LookupCodec(reference_bos);
+    codec_pad_embedding_cache = std::move(pad);
+    reference_bos_embedding_cache = std::move(bos);
+    special_embeddings_cache = std::move(special);
   }
 
   const std::vector<float>& GetOrBuildReferenceCodecEmbeddings(
       std::span<const std::uint32_t> codes, std::size_t frames) {
-    for (auto it = reference_codec_cache.begin();
-         it != reference_codec_cache.end(); ++it) {
-      if (it->frames == frames && it->codes.size() == codes.size() &&
-          std::equal(codes.begin(), codes.end(), it->codes.begin())) {
-        if (it != reference_codec_cache.begin()) {
-          std::rotate(reference_codec_cache.begin(), it, it + 1);
-        }
-        return reference_codec_cache.front().embeddings;
-      }
+    if (ReferenceCodecCacheEntry* hit =
+            MruFind(reference_codec_cache, [&](const auto& entry) {
+              return entry.frames == frames &&
+                     std::ranges::equal(entry.codes, codes);
+            })) {
+      return hit->embeddings;
     }
     const auto& config = model.config;
     const auto& talker = config.talker;
@@ -1739,12 +1740,13 @@ struct TalkerHipRuntime::Impl {
     entry.frames = frames;
     entry.codes.assign(codes.begin(), codes.end());
     entry.embeddings = BuildReferenceCodecEmbeddings(codes, frames);
-    reference_codec_cache.insert(reference_codec_cache.begin(),
-                                 std::move(entry));
-    if (reference_codec_cache.size() > kMaxCachedReferenceCodecs) {
-      reference_codec_cache.pop_back();
-    }
-    return reference_codec_cache.front().embeddings;
+    return MruInsert(reference_codec_cache, std::move(entry),
+                     kMaxCachedReferenceCodecs, kMaxCachedReferenceCodecBytes,
+                     [](const ReferenceCodecCacheEntry& cached) {
+                       return (cached.codes.size() * sizeof(std::uint32_t)) +
+                              (cached.embeddings.size() * sizeof(float));
+                     })
+        .embeddings;
   }
 
   struct PendingKvSnapshot {
@@ -1801,29 +1803,46 @@ struct TalkerHipRuntime::Impl {
       }
       return pending;
     }
-    if (slot != kv_snapshots.end()) {
-      pending.target = std::move(*slot);
-      kv_snapshots.erase(slot);
-    } else if (kv_snapshots.size() >= kMaxKvSnapshots) {
-      pending.target = std::move(kv_snapshots.back());
-      kv_snapshots.pop_back();
-    } else {
-      pending.target = std::make_unique<KvPrefixSnapshot>();
-    }
-    pending.target->prompt_embeddings.assign(
+    // Everything that can throw (host copy, device allocation) runs before the
+    // snapshot list changes, so a failed store leaves the cache as it was and
+    // the caller can drop the store without failing the request.
+    const auto victim = slot != kv_snapshots.end()
+                            ? slot
+                            : (kv_snapshots.size() >= kMaxKvSnapshots
+                                   ? std::prev(kv_snapshots.end())
+                                   : kv_snapshots.end());
+    std::vector<float> rows(
         prompt_embeddings.begin(),
         prompt_embeddings.begin() +
             static_cast<std::ptrdiff_t>(snap_tokens * config.hidden_size));
-    pending.target->tokens = snap_tokens;
     const std::size_t alloc_tokens =
         std::min(kMaxSnapshotTokens, ((snap_tokens + 63) / 64) * 64);
     const std::size_t alloc_elements =
         total_heads * alloc_tokens * config.head_dim;
-    if (pending.target->key_bf16.size() < kv_elements) {
+    DeviceBuffer<std::uint16_t> new_key;
+    DeviceBuffer<std::uint16_t> new_value;
+    const bool grow = victim == kv_snapshots.end() ||
+                      (*victim)->key_bf16.size() < kv_elements;
+    if (grow) {
+      new_key.Reset(alloc_elements);
+      new_value.Reset(alloc_elements);
+    }
+    auto target = victim != kv_snapshots.end()
+                      ? std::move(*victim)
+                      : std::make_unique<KvPrefixSnapshot>();
+    if (victim != kv_snapshots.end()) {
+      kv_snapshots.erase(victim);
+    }
+    pending.target = std::move(target);
+    pending.target->prompt_embeddings = std::move(rows);
+    pending.target->tokens = snap_tokens;
+    if (grow) {
+      // The old buffers may still be read by this prefill's restore; they are
+      // freed only after the stream synchronizes.
       pending.retired_key = std::move(pending.target->key_bf16);
       pending.retired_value = std::move(pending.target->value_bf16);
-      pending.target->key_bf16.Reset(alloc_elements);
-      pending.target->value_bf16.Reset(alloc_elements);
+      pending.target->key_bf16 = std::move(new_key);
+      pending.target->value_bf16 = std::move(new_value);
     }
     LaunchSaveKvPrefixBf16(
         key_cache.get(), value_cache.get(), pending.target->key_bf16.get(),
@@ -1866,6 +1885,7 @@ struct TalkerHipRuntime::Impl {
   LoadResult model;
   std::size_t maximum_tokens;
   std::size_t talker_cache_tokens{0};
+  bool prefill_gemm_declined{false};
   std::vector<float> cached_prompt_embeddings;
   std::size_t cached_kv_tokens{0};
   std::size_t cached_exact_tokens{0};
@@ -2000,8 +2020,9 @@ bool TalkerHipRuntime::PrefillInternal(std::span<const float> input_embeddings,
     const std::size_t total_heads =
         static_cast<std::size_t>(config.num_hidden_layers) *
         config.num_key_value_heads;
+    reuse_prefix = reuse_prefix && impl_->PrefixReuseExact();
     if (reuse_prefix && !capture_layer0) {
-      const std::size_t in_place = Impl::CommonPrefixRows(
+      const std::size_t in_place = CommonPrefixRows(
           input_embeddings, tokens, impl_->cached_prompt_embeddings,
           impl_->cached_kv_tokens, config.hidden_size);
       if (in_place == tokens && impl_->cached_exact_tokens == tokens) {
@@ -2015,9 +2036,9 @@ bool TalkerHipRuntime::PrefillInternal(std::span<const float> input_embeddings,
       auto best_snap = impl_->kv_snapshots.end();
       for (auto it = impl_->kv_snapshots.begin();
            it != impl_->kv_snapshots.end(); ++it) {
-        const std::size_t matched = Impl::CommonPrefixRows(
-            input_embeddings, tokens, (*it)->prompt_embeddings, (*it)->tokens,
-            config.hidden_size);
+        const std::size_t matched =
+            CommonPrefixRows(input_embeddings, tokens, (*it)->prompt_embeddings,
+                             (*it)->tokens, config.hidden_size);
         if (matched > best_snap_match) {
           best_snap_match = matched;
           best_snap = it;
@@ -2166,7 +2187,13 @@ bool TalkerHipRuntime::PrefillInternal(std::span<const float> input_embeddings,
                               hipMemcpyDeviceToHost, impl_->stream),
                "hipMemcpyAsync logits");
     if (reuse_prefix && !capture_layer0) {
-      pending_snapshot = impl_->QueueKvSnapshot(input_embeddings, tokens);
+      // The snapshot is an optimization: when it cannot be stored (for
+      // example the allocation fails), the request still succeeds uncached.
+      try {
+        pending_snapshot = impl_->QueueKvSnapshot(input_embeddings, tokens);
+      } catch (const std::exception&) {
+        pending_snapshot = {};
+      }
     }
     RequireHip(hipStreamSynchronize(impl_->stream), "hipStreamSynchronize");
     RequireHip(hipGetLastError(), "Qwen3-TTS HIP prefill");
@@ -2184,10 +2211,12 @@ bool TalkerHipRuntime::PrefillInternal(std::span<const float> input_embeddings,
     return true;
   } catch (const std::exception& exception) {
     (void)hipStreamSynchronize(impl_->stream);
+    (void)hipGetLastError();
     impl_->talker_cache_tokens = 0;
     impl_->cached_kv_tokens = 0;
     impl_->cached_exact_tokens = 0;
     SetError(error, exception.what());
+    *output = {};
     return false;
   }
 }
@@ -2839,11 +2868,12 @@ bool TalkerHipRuntime::PrefillSlot(std::size_t slot,
         config.num_key_value_heads;
     std::size_t best_snap_match = 0;
     auto best_snap = impl_->kv_snapshots.end();
-    for (auto it = impl_->kv_snapshots.begin(); it != impl_->kv_snapshots.end();
-         ++it) {
-      const std::size_t matched = Impl::CommonPrefixRows(
-          input_embeddings, tokens, (*it)->prompt_embeddings, (*it)->tokens,
-          config.hidden_size);
+    const bool reuse = impl_->PrefixReuseExact();
+    for (auto it = impl_->kv_snapshots.begin();
+         reuse && it != impl_->kv_snapshots.end(); ++it) {
+      const std::size_t matched =
+          CommonPrefixRows(input_embeddings, tokens, (*it)->prompt_embeddings,
+                           (*it)->tokens, config.hidden_size);
       if (matched > best_snap_match) {
         best_snap_match = matched;
         best_snap = it;

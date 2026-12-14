@@ -20,6 +20,7 @@
 #include "src/models/qwen3_tts/loader.hpp"
 #include "src/models/qwen3_tts/npu/npu_common.hpp"
 #include "src/models/qwen3_tts/npu/predictor_cpu.hpp"
+#include "src/models/qwen3_tts/prefix_cache.hpp"
 #include "src/models/qwen3_tts/prompt.hpp"
 #include "src/models/qwen3_tts/sampling.hpp"
 #include "src/models/qwen3_tts/tensor.hpp"
@@ -261,9 +262,13 @@ struct Stack {
 
 struct TalkerNpuRuntime::Impl {
   static constexpr std::size_t kMaxCachedReferenceCodecs = 8;
+  // Embeddings take 8 KiB a reference frame on 1.7B; cap the sum so a few
+  // long references cannot pin unbounded host memory.
+  static constexpr std::size_t kMaxCachedReferenceCodecBytes = 64UL << 20U;
   static constexpr std::size_t kMaxKvSnapshots = 4;
   static constexpr std::size_t kMaxSnapshotTokens = 256;
   static constexpr std::size_t kSnapshotShareThreshold = 12;
+  static constexpr std::size_t kMinSuffixRows = 4;
 
   struct ReferenceCodecCacheEntry {
     std::size_t frames{0};
@@ -722,22 +727,6 @@ struct TalkerNpuRuntime::Impl {
     return out;
   }
 
-  static std::size_t CommonPrefixRows(std::span<const float> left,
-                                      std::size_t left_rows,
-                                      std::span<const float> right,
-                                      std::size_t right_rows,
-                                      std::size_t hidden_size) {
-    const std::size_t limit = std::min(left_rows, right_rows);
-    const std::size_t row_bytes = hidden_size * sizeof(float);
-    std::size_t matched = 0;
-    while (matched < limit &&
-           std::memcmp(left.data() + matched * hidden_size,
-                       right.data() + matched * hidden_size, row_bytes) == 0) {
-      ++matched;
-    }
-    return matched;
-  }
-
   void EnsureStaticPromptEmbeddings() {
     if (!special_embeddings_cache.empty())
       return;
@@ -746,23 +735,25 @@ struct TalkerNpuRuntime::Impl {
     const std::array<std::uint32_t, 3> special_ids{config.tts_bos_token_id,
                                                    config.tts_eos_token_id,
                                                    config.tts_pad_token_id};
-    special_embeddings_cache = ProjectText(special_ids);
+    // Fill all three or none: the guard above tests only the first.
+    std::vector<float> special = ProjectText(special_ids);
     const std::array<std::uint32_t, 1> codec_pad{tc.codec_pad_id};
-    codec_pad_embedding_cache = LookupCodec(codec_pad);
+    std::vector<float> pad = LookupCodec(codec_pad);
     const std::array<std::uint32_t, 1> reference_bos{tc.codec_bos_id};
-    reference_bos_embedding_cache = LookupCodec(reference_bos);
+    std::vector<float> bos = LookupCodec(reference_bos);
+    codec_pad_embedding_cache = std::move(pad);
+    reference_bos_embedding_cache = std::move(bos);
+    special_embeddings_cache = std::move(special);
   }
 
   const std::vector<float>& GetOrBuildReferenceCodecEmbeddings(
       std::span<const std::uint32_t> codes, std::size_t frames) {
-    for (auto it = reference_codec_cache.begin();
-         it != reference_codec_cache.end(); ++it) {
-      if (it->frames == frames && it->codes.size() == codes.size() &&
-          std::equal(codes.begin(), codes.end(), it->codes.begin())) {
-        if (it != reference_codec_cache.begin())
-          std::rotate(reference_codec_cache.begin(), it, it + 1);
-        return reference_codec_cache.front().embeddings;
-      }
+    if (ReferenceCodecCacheEntry* hit =
+            MruFind(reference_codec_cache, [&](const auto& entry) {
+              return entry.frames == frames &&
+                     std::ranges::equal(entry.codes, codes);
+            })) {
+      return hit->embeddings;
     }
     const auto& config = model.config;
     const auto& tc = config.talker;
@@ -781,29 +772,24 @@ struct TalkerNpuRuntime::Impl {
     entry.frames = frames;
     entry.codes.assign(codes.begin(), codes.end());
     entry.embeddings = ReferenceCodecEmbeddings(codes, frames);
-    reference_codec_cache.insert(reference_codec_cache.begin(),
-                                 std::move(entry));
-    if (reference_codec_cache.size() > kMaxCachedReferenceCodecs)
-      reference_codec_cache.pop_back();
-    return reference_codec_cache.front().embeddings;
+    return MruInsert(reference_codec_cache, std::move(entry),
+                     kMaxCachedReferenceCodecs, kMaxCachedReferenceCodecBytes,
+                     [](const ReferenceCodecCacheEntry& cached) {
+                       return (cached.codes.size() * sizeof(std::uint32_t)) +
+                              (cached.embeddings.size() * sizeof(float));
+                     })
+        .embeddings;
   }
 
   void RestoreKvSnapshot(const KvPrefixSnapshot& snap,
                          std::size_t copy_tokens) {
-    const std::size_t layers = talker.layers.size(), kvh = talker.kv_heads,
-                      cap = talker.capacity, hd = talker.head_dim;
-    for (std::size_t l = 0; l < layers; ++l) {
-      for (std::size_t h = 0; h < kvh; ++h) {
-        const std::size_t lh = l * kvh + h;
-        const std::uint16_t* sk = snap.key_bf16.data() + lh * snap.tokens * hd;
-        const std::uint16_t* sv =
-            snap.value_bf16.data() + lh * snap.tokens * hd;
-        float* dk = talker.key_cache.data() + lh * cap * hd;
-        float* dv = talker.value_cache.data() + lh * cap * hd;
-        gufo::npu::host::Bf16ToFloat(sk, dk, copy_tokens * hd);
-        gufo::npu::host::Bf16ToFloat(sv, dv, copy_tokens * hd);
-      }
-    }
+    const std::size_t heads = talker.layers.size() * talker.kv_heads;
+    UnpackKvPrefixBf16(snap.key_bf16.data(), talker.key_cache.data(), heads,
+                       talker.capacity, snap.tokens, copy_tokens,
+                       talker.head_dim);
+    UnpackKvPrefixBf16(snap.value_bf16.data(), talker.value_cache.data(), heads,
+                       talker.capacity, snap.tokens, copy_tokens,
+                       talker.head_dim);
     if (fused)
       HandOff(0, copy_tokens);
   }
@@ -854,21 +840,10 @@ struct TalkerNpuRuntime::Impl {
     const std::size_t total_elems = layers * kvh * snap_tokens * hd;
     target->key_bf16.resize(total_elems);
     target->value_bf16.resize(total_elems);
-    for (std::size_t l = 0; l < layers; ++l) {
-      for (std::size_t h = 0; h < kvh; ++h) {
-        const std::size_t lh = l * kvh + h;
-        const float* sk = talker.key_cache.data() + lh * cap * hd;
-        const float* sv = talker.value_cache.data() + lh * cap * hd;
-        std::uint16_t* dk = target->key_bf16.data() + lh * snap_tokens * hd;
-        std::uint16_t* dv = target->value_bf16.data() + lh * snap_tokens * hd;
-        for (std::size_t i = 0; i < snap_tokens * hd; ++i) {
-          dk[i] = static_cast<std::uint16_t>(
-              std::bit_cast<std::uint32_t>(sk[i]) >> 16U);
-          dv[i] = static_cast<std::uint16_t>(
-              std::bit_cast<std::uint32_t>(sv[i]) >> 16U);
-        }
-      }
-    }
+    PackKvPrefixBf16(talker.key_cache.data(), target->key_bf16.data(),
+                     layers * kvh, cap, snap_tokens, hd);
+    PackKvPrefixBf16(talker.value_cache.data(), target->value_bf16.data(),
+                     layers * kvh, cap, snap_tokens, hd);
     kv_snapshots.insert(kv_snapshots.begin(), std::move(target));
   }
 
@@ -1328,9 +1303,9 @@ bool TalkerNpuRuntime::Generate(
     std::vector<float> logits, last_hidden, projected0;
     const std::size_t exact_match =
         m.cached_exact_tokens == prompt.tokens
-            ? Impl::CommonPrefixRows(prompt.embeddings, prompt.tokens,
-                                     m.cached_prompt_embeddings,
-                                     m.cached_exact_tokens, config.hidden_size)
+            ? CommonPrefixRows(prompt.embeddings, prompt.tokens,
+                               m.cached_prompt_embeddings,
+                               m.cached_exact_tokens, config.hidden_size)
             : 0;
     if (exact_match == prompt.tokens) {
       m.talker_tokens = prompt.tokens;
@@ -1338,13 +1313,13 @@ bool TalkerNpuRuntime::Generate(
       last_hidden = m.cached_exact_last_hidden;
       projected0 = m.cached_exact_projected0;
     } else {
-      const std::size_t in_place = Impl::CommonPrefixRows(
+      const std::size_t in_place = CommonPrefixRows(
           prompt.embeddings, prompt.tokens, m.cached_prompt_embeddings,
           m.cached_cpu_kv_tokens, config.hidden_size);
       std::size_t best_snap_match = 0;
       auto best_snap = m.kv_snapshots.end();
       for (auto it = m.kv_snapshots.begin(); it != m.kv_snapshots.end(); ++it) {
-        const std::size_t matched = Impl::CommonPrefixRows(
+        const std::size_t matched = CommonPrefixRows(
             prompt.embeddings, prompt.tokens, (*it)->prompt_embeddings,
             (*it)->tokens, config.hidden_size);
         if (matched > best_snap_match) {
@@ -1352,14 +1327,23 @@ bool TalkerNpuRuntime::Generate(
           best_snap = it;
         }
       }
+      // A cold prefill runs rows [0, n-1) through BfpGemm (or Q8 GEMV for
+      // two rows or fewer) and the last row on the fused program; with three
+      // rows or fewer left everything runs on the fused program. Leave at
+      // least kMinSuffixRows rows after the reused prefix so the suffix takes
+      // the same engines as the cold run and the result stays bit-identical.
+      const std::size_t reusable = prompt.tokens > Impl::kMinSuffixRows
+                                       ? prompt.tokens - Impl::kMinSuffixRows
+                                       : 0;
       const std::size_t prefix_tokens =
-          std::min(std::max(in_place, best_snap_match), prompt.tokens - 1);
+          std::min(std::max(in_place, best_snap_match), reusable);
+      // The restore overwrites the CPU KV the in-place state describes.
+      m.cached_cpu_kv_tokens = 0;
+      m.cached_exact_tokens = 0;
       if (best_snap != m.kv_snapshots.end() && best_snap_match > in_place &&
           prefix_tokens > 0) {
         m.RestoreKvSnapshot(**best_snap, prefix_tokens);
       }
-      m.cached_cpu_kv_tokens = 0;
-      m.cached_exact_tokens = 0;
       m.talker_tokens = prefix_tokens;
       std::vector<float> suffix(
           prompt.embeddings.begin() +
@@ -1374,7 +1358,12 @@ bool TalkerNpuRuntime::Generate(
       m.cached_exact_logits = logits;
       m.cached_exact_last_hidden = last_hidden;
       m.cached_exact_projected0 = projected0;
-      m.SaveKvSnapshot(prompt.embeddings, cpu_kv_end);
+      // The snapshot is an optimization: a failed store leaves the request
+      // uncached instead of failing it.
+      try {
+        m.SaveKvSnapshot(prompt.embeddings, cpu_kv_end);
+      } catch (const std::exception&) {
+      }
     }
     const double prefill_ms = m.talker_ms;
     output->code_groups = config.num_code_groups;
