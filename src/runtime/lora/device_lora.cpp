@@ -317,17 +317,19 @@ bool DeviceLoraPlan::Install(
 
 void DeviceLoraPlan::Add(std::size_t site, const float* x, float* y,
                          std::size_t rows, LowRankRegime regime,
-                         hipStream_t stream) const {
+                         hipStream_t stream, std::uint32_t y_pitch) const {
   for (const auto& [f, m] : sites[site])
     LaunchLowRankAdd(x, f.a, f.b, m, y, static_cast<std::uint32_t>(rows),
-                     f.inputs, f.outputs, f.rank, regime, scratch_, stream);
+                     f.inputs, f.outputs, f.rank, regime, scratch_, stream, 0,
+                     y_pitch);
 }
 void DeviceLoraPlan::AddFp16(std::size_t site, const void* x, float* y,
                              std::size_t rows, LowRankRegime regime,
-                             hipStream_t stream) const {
+                             hipStream_t stream, std::uint32_t y_pitch) const {
   for (const auto& [f, m] : sites[site])
     LaunchLowRankAddFp16(x, f.a, f.b, m, y, static_cast<std::uint32_t>(rows),
-                         f.inputs, f.outputs, f.rank, regime, scratch_, stream);
+                         f.inputs, f.outputs, f.rank, regime, scratch_, stream,
+                         0, y_pitch);
 }
 
 void DeviceLoraPlan::AddIndexed(std::size_t site, const float* x, float* y,
