@@ -439,6 +439,14 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   }
   const bool tp = config.tp_world_size == 2;
   const bool tp_worker = tp && config.tp_rank == 1;
+  // The disk snapshot tier is walked during load, which can take minutes,
+  // and a TP=2 rank 0 first waits for rank 1 to pair. Answer 503 `Loading
+  // model` on the port meanwhile, as llama-server does, so supervisors see a
+  // loading server rather than a refused connection. A TP=2 rank 1 never
+  // serves HTTP.
+  std::optional<LoadingResponder> loading;
+  if (!tp_worker)
+    loading.emplace(context.server().host, context.server().port);
 #if defined(GUFO_HAS_TP2)
   // Rank 1 serves nothing: SIGINT or SIGTERM stop it at once while it
   // loads, and afterwards once it flushed its store (`StopTpWorker`).
@@ -469,13 +477,6 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
 #if defined(GUFO_HAS_TP2)
   backend->set_tp_pair(tp_pair);
 #endif
-  // The disk snapshot tier is walked during load, which can take minutes.
-  // Answer 503 `Loading model` on the port meanwhile, as llama-server does,
-  // so supervisors see a loading server rather than a refused connection.
-  // A TP=2 rank 1 never serves HTTP.
-  std::optional<LoadingResponder> loading;
-  if (!tp_worker)
-    loading.emplace(context.server().host, context.server().port);
   const bool load_ok = backend->load(
       config.model, &err, config.max_context, context.server().session_count,
       TextSchedulerPolicy{
