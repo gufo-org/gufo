@@ -1612,18 +1612,27 @@ gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
 | `--tp-transport tcp\|rdma` | How the control and cache connections carry frames after pairing (default `tcp`). |
 | `--tp-rdma-device NAME`, `--tp-rdma-port N`, `--tp-gid-index N` | The RDMA device of the tensor exchanges (required), its port and GID; `gufo diagnose --section rdma` lists them. |
 
-The ranks pair before either loads, then compare context, sessions, draft
-length, vision, YaRN and the disk tier's capacity in a handshake after loading:
-give both the same options. Rank 0 waits up to 10 minutes for rank 1 to pair
+The ranks pair before either loads, then compare in a handshake after
+loading: context length, prefill chunk, MTP, draft length, sessions, vision,
+YaRN, the disk tier's capacity, and a digest of the model files each loaded
+(weights, MTP or draft model, and `--mmproj`). Give both the same options and
+files; a rank that differs refuses the pair. Rank 0 waits up to 10 minutes for rank 1 to pair
 and to finish its load. Rank 1 sizes its checkpoint store from the backing
 rank 0's cache committed, and its disk tier holds rank 1's half of what rank
 0's retains, so both need `--cache-disk` with the same `--cache-disk-bytes`, or
 neither.
 
 Either rank exits with status 1 when the pair breaks: a peer that exits or
-loses the link fails rank 0's open requests, and rank 0 then exits. Run both
-under a supervisor that restarts them; a restarted rank pairs again. Rank 1
-exits at once on SIGINT or SIGTERM. TP=2 does not serve LoRA adapters yet.
+loses the link fails rank 0's open requests, and rank 0 then exits. A model
+call that fails on one rank breaks the pair too, since the other rank's half
+can no longer match it. Run both under a supervisor that restarts them; a
+restarted rank pairs again.
+
+On SIGINT or SIGTERM rank 0 shuts down as a single host does; rank 1 losing
+the link during that shutdown does not change its exit status. Rank 1 exits at
+once while it loads; once serving, it stops, writes out its checkpoint store
+for up to 5 seconds and exits with status 0. TP=2 refuses LoRA adapters before
+the ranks pair.
 
 > **Warning:** the token authenticates the pair, but rank 0's bind address
 > receives model inputs in the clear. Bind it to a link the two hosts own.
