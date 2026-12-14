@@ -74,6 +74,10 @@ control (about 3.0 ms for the 4.5K-token prompt).
 
 ## Rejected
 
+- Expert cache use half-life 4,096 tokens or use cap 8 (instead of 2,048
+  and 4): three 512-token DSpark replies ran at 7.46/11.44/11.25 and
+  7.45/11.39/11.44 tok/s against 7.45/11.42/11.34, with identical text and
+  96.7-96.8% route hits either way.
 - A checkpoint at a user turn within 64 tokens of a streamed prompt's end,
   offered as a shared prefix, with that step's decoder replay starting 140
   rows before it: cache-edits `last_user` and `rewind` edits took 991 and
