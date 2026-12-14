@@ -731,7 +731,8 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
                                   : 0,
       };
       std::string control_error;
-      if (!pair->control->Handshake(control_config, &control_error)) {
+      if (!pair->control->Handshake(control_config, &control_error,
+                                    pair->link.load_timeout)) {
         SetError(error, "TP handshake failed: " + control_error);
         return false;
       }
@@ -761,7 +762,8 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
         new_state->tp_scope = scope;
         new_state->tp_executor = std::make_shared<TpExecutor>(
             std::move(runner), session_count, pair->bulk, std::move(scope),
-            std::move(store), std::nullopt, /*peer_budget=*/true);
+            std::move(store), std::nullopt, /*peer_budget=*/true,
+            pair->link.load_timeout);
         const std::lock_guard<std::mutex> lock(impl_->state_mutex);
         impl_->state = std::move(new_state);
         return true;

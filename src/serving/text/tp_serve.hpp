@@ -54,8 +54,8 @@ struct TpServePair {
   std::uint32_t world_size{2};
   std::uint32_t rank{0};
   /// The pair's link settings: `pair_timeout` bounds the pairing, and
-  /// `load_timeout` how long rank 0 waits for rank 1's cache components
-  /// after its load.
+  /// `load_timeout` how long either rank waits, after its own load, for the
+  /// other's (the handshake, rank 1's cache components, rank 0's budget).
   TpLinkOptions link;
   std::shared_ptr<TpControlChannel> control;
   std::shared_ptr<TpBulkSocket> bulk;

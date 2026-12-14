@@ -222,8 +222,28 @@ public:
   /// each then applies as it would have once the store existed, so a later
   /// listing reconciles against the files an earlier one left. Nothing else
   /// can come first: publications and releases need a request, and rank 0
-  /// serves none before it sent the budget.
-  std::size_t ReceiveBudget(std::vector<EarlyNotice>* early) {
+  /// serves none before it sent the budget. Rank 0 loads meanwhile: the
+  /// budget must arrive within `timeout`, or the connection is shut down.
+  std::size_t ReceiveBudget(std::vector<EarlyNotice>* early,
+                            std::chrono::milliseconds timeout) {
+    TpDeadline deadline(timeout, [this] { socket_->Shutdown(); });
+    try {
+      const auto budget = ReceiveBudgetFrames(early);
+      if (!deadline.Finish()) {
+        return budget;
+      }
+    } catch (...) {
+      if (!deadline.Finish()) {
+        throw;
+      }
+    }
+    throw std::runtime_error("rank 0's TP cache budget did not arrive within " +
+                             std::to_string(timeout.count()) +
+                             " ms (it may still be loading)");
+  }
+
+  /// ReceiveBudget without its bound.
+  std::size_t ReceiveBudgetFrames(std::vector<EarlyNotice>* early) {
     for (;;) {
       TpBulkHeader header;
       std::string error;
@@ -620,13 +640,11 @@ bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound,
   return true;
 }
 
-TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
-                       std::size_t state_count,
-                       std::shared_ptr<TpBulkSocket> bulk,
-                       std::shared_ptr<TpCallScope> scope,
-                       cache::TpPeerStoreOptions store,
-                       std::optional<std::size_t> load_read_ahead,
-                       bool peer_budget)
+TpExecutor::TpExecutor(
+    std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
+    std::shared_ptr<TpBulkSocket> bulk, std::shared_ptr<TpCallScope> scope,
+    cache::TpPeerStoreOptions store, std::optional<std::size_t> load_read_ahead,
+    bool peer_budget, std::chrono::milliseconds budget_timeout)
     : runner_(std::move(runner)), scope_(std::move(scope)) {
   if (runner_ == nullptr || state_count == 0 || bulk == nullptr) {
     throw std::invalid_argument(
@@ -664,7 +682,7 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
   // Rank 0 commits its cache's backing once its slots exist too.
   std::vector<EarlyNotice> early;
   if (peer_budget) {
-    store.ram_bytes = bulk_->ReceiveBudget(&early);
+    store.ram_bytes = bulk_->ReceiveBudget(&early, budget_timeout);
   }
   // As rank 0's cache does: backing is sized and committed once the slots
   // exist, from what the host still holds then.

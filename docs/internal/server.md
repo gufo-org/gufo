@@ -1612,18 +1612,19 @@ gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
 | `--tp-transport tcp\|rdma` | How the control and cache connections carry frames after pairing (default `tcp`). |
 | `--tp-rdma-device NAME`, `--tp-rdma-port N`, `--tp-gid-index N` | The RDMA device of the tensor exchanges (required), its port and GID; `gufo diagnose --section rdma` lists them. |
 
-The ranks pair before either loads, then compare in a handshake after
-loading: context length, prefill chunk, MTP, draft length, sessions, vision,
-YaRN, the disk tier's capacity, and a digest of the model files each loaded
-(weights, MTP or draft model, and `--mmproj`). Give both the same options and
-files; a rank that differs refuses the pair. The first TP start hashes the
-model and MTP files whole for that digest; later starts reuse it while the
-files keep their size and timestamps. Rank 0 waits up to 12 minutes for rank 1
-to pair and then up to 10 minutes for its load. Rank 1 sizes its checkpoint
-store from the backing rank 0's cache committed, and refuses to start when it
-cannot hold that much. Its disk tier holds rank 1's half of what rank 0's
-retains, so both need `--cache-disk` with the same `--cache-disk-bytes`, or
-neither.
+The ranks pair before either loads, then compare in a handshake after loading:
+context length, prefill chunk, MTP, draft length, sessions, vision, YaRN, the
+disk tier's capacity, and a digest of the model files each loaded (weights,
+MTP or draft model, and `--mmproj`). Give both the same options and files; a
+rank that differs refuses the pair. The first TP start hashes the model and
+MTP files whole for that digest; later starts reuse it while the files keep
+their size and timestamps. Rank 0 waits up to 12 minutes for rank 1 to pair;
+then each rank waits up to 10 minutes for the other's load, the hashing of a
+first start included, so a load over that, on slow storage say, fails the
+pair. Rank 1 sizes its checkpoint store from the backing rank 0's cache
+committed, and refuses to start when it cannot hold that much. Its disk tier
+holds rank 1's half of what rank 0's retains, so both need `--cache-disk` with
+the same `--cache-disk-bytes`, or neither.
 
 A peer that exits or loses the link fails rank 0's open requests, and rank 0
 then exits with status 1. A model call that fails for another reason than the

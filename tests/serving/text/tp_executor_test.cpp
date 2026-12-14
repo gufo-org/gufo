@@ -2989,6 +2989,27 @@ int main(int argc, char** argv) {
     bulk0->Shutdown();
   }
 
+  // Rank 0 loads before it sends its cache budget; one that never comes
+  // fails rank 1's load once the load bound passed.
+  {
+    std::shared_ptr<TpBulkSocket> bulk0, bulk1;
+    std::string error;
+    Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    std::string load_error;
+    try {
+      (void)std::make_unique<TpExecutor>(
+          std::make_shared<ToyRunner>(ToyOptions{}), 1, bulk1, nullptr,
+          gufo::cache::TpPeerStoreOptions{}, std::nullopt,
+          /*peer_budget=*/true, std::chrono::milliseconds(50));
+    } catch (const std::exception& exception) {
+      load_error = exception.what();
+    }
+    Require(
+        load_error.find("did not arrive within 50 ms") != std::string::npos,
+        "rank 1 waits for rank 0's cache budget only so long: " + load_error);
+    bulk0->Shutdown();
+  }
+
   // Rank 1 refuses a cache budget larger than it can hold, naming both,
   // instead of dropping halves rank 0 still holds once it is under load.
   {

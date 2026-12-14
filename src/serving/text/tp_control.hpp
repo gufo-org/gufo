@@ -322,8 +322,13 @@ public:
   /// from the handshake, after its whole load, while the restarted peer waits
   /// for a new pairing. Handshake and the destructor end the watch.
   void WatchPeerUntilHandshake(std::function<void(std::string)> on_lost);
-  [[nodiscard]] bool Handshake(const TpControlConfig& config,
-                               std::string* error);
+  /// Exchanges and compares both ranks' configurations once each loaded.
+  /// The peer may still load its model (and hash its files, on a first
+  /// start): its configuration must arrive within `timeout` (a pair's
+  /// `load_timeout`), or the channel is shut down and the handshake fails.
+  [[nodiscard]] bool Handshake(
+      const TpControlConfig& config, std::string* error,
+      std::chrono::milliseconds timeout = TpLinkOptions{}.load_timeout);
   [[nodiscard]] bool SendCommand(const TpControlCommand& command,
                                  std::string* error);
   [[nodiscard]] bool ReceiveCommand(TpControlCommand* command,

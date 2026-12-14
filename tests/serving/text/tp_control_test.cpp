@@ -629,6 +629,18 @@ int main() {
   Require(server_handshake, server_error);
   Require(client_handshake, client_error);
 
+  // A peer whose configuration never comes (it still loads, or hangs) fails
+  // the handshake once the load bound passed.
+  {
+    std::shared_ptr<TpControlChannel> waiting, silent;
+    MakePair(&waiting, &silent);
+    std::string error;
+    Require(!waiting->Handshake(rank0, &error, std::chrono::milliseconds(50)) &&
+                error.find("did not arrive within 50 ms") != std::string::npos,
+            "a TP handshake waits for the peer's configuration only so long: " +
+                error);
+  }
+
   TpControlCommand command{.sequence = 7,
                            .max_tokens = 4,
                            .cache_prompt = true,

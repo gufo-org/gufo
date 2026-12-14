@@ -445,13 +445,16 @@ public:
   /// `peer_budget`: ignore `store.ram_bytes` and wait for rank 0's committed
   /// backing instead, which `TpMirroredRunner::SendCacheBudget` sends once
   /// rank 0's cache exists (rank 0's own cache sizes alike). Throws when the
-  /// bulk connection closes first.
-  TpExecutor(std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
-             std::shared_ptr<TpBulkSocket> bulk,
-             std::shared_ptr<TpCallScope> scope = {},
-             cache::TpPeerStoreOptions store = {},
-             std::optional<std::size_t> load_read_ahead = std::nullopt,
-             bool peer_budget = false);
+  /// bulk connection closes first, or the budget is not there within
+  /// `budget_timeout` (the pair's `load_timeout`: rank 0 still loads).
+  TpExecutor(
+      std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
+      std::shared_ptr<TpBulkSocket> bulk,
+      std::shared_ptr<TpCallScope> scope = {},
+      cache::TpPeerStoreOptions store = {},
+      std::optional<std::size_t> load_read_ahead = std::nullopt,
+      bool peer_budget = false,
+      std::chrono::milliseconds budget_timeout = TpLinkOptions{}.load_timeout);
   ~TpExecutor();
 
   using Respond = std::function<bool(const TpControlResponse&, std::string*)>;

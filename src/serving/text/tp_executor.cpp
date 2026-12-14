@@ -498,26 +498,7 @@ public:
   /// shuts the connection down then.
   [[nodiscard]] std::vector<cache::ComponentDescriptor> ReceiveHello(
       std::chrono::milliseconds timeout) {
-    std::mutex mutex;
-    std::condition_variable done;
-    bool received = false;
-    bool expired = false;
-    std::thread watchdog([&] {
-      std::unique_lock<std::mutex> lock(mutex);
-      if (!done.wait_for(lock, timeout, [&] { return received; })) {
-        expired = true;
-        socket_->Shutdown();
-      }
-    });
-    const auto finish = [&] {
-      {
-        const std::lock_guard<std::mutex> lock(mutex);
-        received = true;
-      }
-      done.notify_all();
-      watchdog.join();
-      return expired;
-    };
+    TpDeadline deadline(timeout, [this] { socket_->Shutdown(); });
     TpBulkHeader header;
     std::string error;
     std::vector<std::byte> bytes;
@@ -530,10 +511,10 @@ public:
         ok = socket_->ReceivePayload(bytes, &error);
       }
     } catch (...) {
-      (void)finish();
+      (void)deadline.Finish();
       throw;
     }
-    if (finish()) {
+    if (deadline.Finish()) {
       throw std::runtime_error("TP bulk hello did not arrive within " +
                                std::to_string(timeout.count()) + " ms");
     }

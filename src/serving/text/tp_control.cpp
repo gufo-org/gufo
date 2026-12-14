@@ -435,7 +435,8 @@ void TpControlChannel::Interrupt() noexcept {
 }
 
 bool TpControlChannel::Handshake(const TpControlConfig& config,
-                                 std::string* error) {
+                                 std::string* error,
+                                 std::chrono::milliseconds timeout) {
   // The exchange reports a lost peer itself, with the reason.
   StopPeerWatch();
   if (config.world_size != 2 || config.rank != rank_ || config.rank > 1 ||
@@ -466,14 +467,22 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
     std::uint64_t sequence = 0;
     std::string message;
     // The peer is authenticated; it may still be loading its model, so this
-    // waits without a limit and keepalive reports a host that died.
-    if (!framer.Send(
+    // waits up to `timeout`, and keepalive reports a host that died sooner.
+    TpDeadline deadline(timeout, [this] { link_->Shutdown(); });
+    const bool exchanged =
+        framer.Send(
             [&](GufoTpSink frame, GufoTpSink sink) {
               return gufo_tp_seal_config(session_.sealer(), &mine, frame, sink);
             },
-            error) ||
-        !framer.Receive(GUFO_TP_FRAME_HELLO, &sequence, &receive_body_,
-                        error)) {
+            error) &&
+        framer.Receive(GUFO_TP_FRAME_HELLO, &sequence, &receive_body_, error);
+    if (deadline.Finish()) {
+      SetError(error, "the peer's TP configuration did not arrive within " +
+                          std::to_string(timeout.count()) +
+                          " ms (it may still be loading)");
+      return false;
+    }
+    if (!exchanged) {
       return false;
     }
     const auto status =
