@@ -91,17 +91,14 @@ void Planning() {
   adapter.SetPrefillPassRows(16384);
   plan = PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}});
   assert(plan.size() == 6 && plan[1].boundary == 2048 && plan[1].splits_pass);
-  // Costly splits keep the grid on pass starts.
-  adapter.SetCostlyPassSplits(true);
-  plan = PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}});
-  assert(plan.size() == 2 && plan[0].boundary == 1500 &&
-         plan[1].boundary == 10000);
-  plan = PlanCaptures(adapter, *slot, {40000, 0, 0, 0, true, false, {}});
-  assert(plan.size() == 3 && plan[0].boundary == 16384 &&
-         plan[0].purpose == CheckpointPurpose::kGrid && !plan[0].splits_pass &&
-         plan[1].boundary == 32768 && !plan[1].splits_pass &&
-         plan[2].boundary == 40000);
-  adapter.SetCostlyPassSplits(false);
+  // The adapter places optional captures inside a pass.
+  adapter.SetCaptureMargin(140);
+  plan = PlanCaptures(adapter, *slot, {8330, 0, 0, 0, true, false, {}});
+  assert(plan.size() == 5 && plan[0].boundary == 2048 &&
+         plan[2].boundary == 6144 && plan[3].boundary == 8190 &&
+         plan[3].purpose == CheckpointPurpose::kGrid && plan[3].splits_pass &&
+         plan[4].boundary == 8330);
+  adapter.SetCaptureMargin(0);
   // A small budget keeps only the shallowest grid; a retained one still counts.
   adapter.SetPrefillPassRows(2048);
   plan = PlanCaptures(adapter, *slot,

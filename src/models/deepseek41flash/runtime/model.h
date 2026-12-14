@@ -321,6 +321,26 @@ int ds41_decoder_eval(ds41_decoder* decoder, const int* tokens, uint32_t n,
 int ds41_decoder_eval_prompt(ds41_decoder* decoder, const int* tokens,
                              uint32_t n, uint32_t prompt_end, float* logits,
                              uint32_t logit_rows);
+/* In-pass captures. An evaluation that passes or ends at one of these
+ * ascending positions keeps the encoder layers' window rings aside as an
+ * evaluation ending there would leave them; they stay set, and held, until
+ * the next call (n = 0: none).
+ * Every other part of the state at such a position is a prefix of the
+ * state the evaluation leaves: the compressed rows and index keys are
+ * written once per position, and the decoder layers hold no rows of a
+ * position DS41_DECODER_REPLAY_ROWS or more before the prompt's end.
+ * capture_window returns the kept ring of an encoder layer
+ * ([DS41_N_SWA, head_dim], slot = position % DS41_N_SWA), or NULL when no
+ * evaluation has covered the capture. */
+#define DS41_DECODER_MAX_CAPTURES 8u
+/* Whether the decoder's prompts take them: its engine streams its routed
+ * experts, where a pass split at a capture reads its experts again, and
+ * replays the decoder layers over a prompt's last rows only. */
+bool ds41_decoder_in_pass_captures(const ds41_decoder* decoder);
+int ds41_decoder_set_captures(ds41_decoder* decoder, const uint32_t* positions,
+                              uint32_t n);
+void* ds41_decoder_capture_window(const ds41_decoder* decoder, uint32_t index,
+                                  uint32_t layer);
 /* Tokens of the prompt batch that follows the next evaluation (n = 0:
  * none). Once that evaluation's Engram rows are read, it reads theirs, and
  * the following evaluation uses them when it evaluates exactly these tokens

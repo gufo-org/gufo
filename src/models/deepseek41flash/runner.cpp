@@ -241,7 +241,7 @@ private:
 
 class DeepSeekTextRunnerState final : public TextRunnerState {
 public:
-  DeepSeekTextRunnerState(Session& session, cache::Adapter& adapter,
+  DeepSeekTextRunnerState(Session& session, ContinuationAdapter& adapter,
                           cache::Slot& slot, std::shared_ptr<WidePrefill> wide)
       : session_(&session),
         adapter_(&adapter),
@@ -277,6 +277,8 @@ public:
   }
 
   [[nodiscard]] Session& session() const { return *session_; }
+  [[nodiscard]] ContinuationAdapter& adapter() const { return *adapter_; }
+  [[nodiscard]] cache::Slot& slot() const { return *slot_; }
   [[nodiscard]] std::size_t position() const noexcept { return position_; }
   void set_position(std::size_t position) noexcept { position_ = position; }
 
@@ -299,7 +301,7 @@ public:
 
 private:
   Session* session_{};
-  cache::Adapter* adapter_{};
+  ContinuationAdapter* adapter_{};
   cache::Slot* slot_{};
   std::shared_ptr<WidePrefill> wide_;
   std::size_t position_{0};
@@ -412,7 +414,7 @@ public:
       cache::Adapter& adapter, cache::Slot& slot) const override {
     auto& deepseek = dynamic_cast<ContinuationAdapter&>(adapter);
     return std::make_unique<DeepSeekTextRunnerState>(deepseek.GetSession(slot),
-                                                     adapter, slot, wide_);
+                                                     deepseek, slot, wide_);
   }
   void ReconcileComponentState(TextRunnerState& state,
                                std::size_t position) const override {
@@ -444,6 +446,10 @@ public:
                 .batched_multi_token_decode = true,
                 .batched_multi_token_decode_max_width = 8u,
                 .prefix_reuse = true,
+                // A streamed pass split at a checkpoint reads its experts
+                // again; it keeps the checkpoints it covers instead.
+                .in_pass_checkpoint = model_->ExpertStore() != nullptr,
+                .max_in_pass_checkpoints = DS41_DECODER_MAX_CAPTURES,
             },
         .sampling_defaults = SamplingDefaults(),
         // Prompts beside decoders take one prefill batch per pass: larger
@@ -555,8 +561,17 @@ public:
     if (tokens.empty()) {
       return std::nullopt;
     }
-    return TextPreparedPrompt{DeepSeekRunnerTokens(tokens), nullptr, stable};
+    TextPreparedPrompt prepared{DeepSeekRunnerTokens(tokens), nullptr, stable};
+    // A streamed pass keeps a checkpoint it covers at no cost (in-pass
+    // checkpoints): offer one kEditTail tokens before the end, which a prompt
+    // with an edited last message continues. One nearer the end would hold
+    // decoder rows, or miss a prompt the edit made shorter.
+    if (model_->ExpertStore() != nullptr && tokens.size() > kEditTail)
+      prepared.shared_prefix_tokens = (tokens.size() - kEditTail) / 2 * 2;
+    return prepared;
   }
+
+  static constexpr std::size_t kEditTail = 256;
 
   [[nodiscard]] std::optional<std::size_t> CountPromptTokens(
       const ChatRequest& request) const override {
@@ -615,6 +630,47 @@ public:
   [[nodiscard]] TextPrefillStep Prefill(
       TextRunnerState& state, std::span<const TextRunnerToken> prompt,
       std::size_t offset, std::size_t max_input_tokens) const override {
+    return PrefillStep(state, prompt, offset, max_input_tokens, {}, {});
+  }
+
+  [[nodiscard]] std::optional<std::size_t> PrefillCheckpointBytes(
+      const TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::size_t boundary) const override {
+    const auto& deepseek = RequireDeepSeekState(state);
+    const std::size_t whole_end =
+        std::max(prompt.size(), state.prefill_prompt_end());
+    if (offset != deepseek.position() || boundary <= offset ||
+        boundary >= prompt.size() || boundary - offset >= max_input_tokens ||
+        !deepseek.adapter().CapturesInPass(deepseek.slot(), boundary,
+                                           whole_end))
+      return std::nullopt;
+    // The decoder keeps the window rows of a capture in rows of its own.
+    return 0;
+  }
+
+  [[nodiscard]] TextPrefillStep PrefillThrough(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const override {
+    if (!consume || boundaries.empty() ||
+        boundaries.size() > DS41_DECODER_MAX_CAPTURES ||
+        boundaries.front() <= offset ||
+        std::ranges::adjacent_find(boundaries, std::ranges::greater_equal{}) !=
+            boundaries.end())
+      throw std::logic_error("invalid DeepSeek in-pass checkpoint request");
+    return PrefillStep(state, prompt, offset, max_input_tokens, boundaries,
+                       consume);
+  }
+
+  // One prefill step; it keeps the `boundaries` it covers for `consume`
+  // (PrefillThrough).
+  [[nodiscard]] TextPrefillStep PrefillStep(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const {
     auto& deepseek = RequireDeepSeekState(state);
     if (offset != deepseek.position()) {
       throw std::logic_error(
@@ -689,6 +745,21 @@ public:
     }
     const auto after = DeepSeekEngineTokens(rest.first(after_size));
     std::string error;
+    // The boundaries this step passes, kept while it evaluates them.
+    std::vector<cache::Rows> kept;
+    for (const auto boundary : boundaries)
+      if (boundary <= next_position)
+        kept.push_back(boundary);
+    struct DropCaptures {
+      DeepSeekTextRunnerState& state;
+      bool set;
+      ~DropCaptures() {
+        if (set)
+          state.adapter().ConsumeInPassCaptures(state.slot(), {});
+      }
+    } drop{deepseek, !kept.empty()};
+    if (!kept.empty())
+      deepseek.adapter().SetInPassCaptures(deepseek.slot(), kept);
     // The decoder layers run over the whole prompt's last tokens only, also
     // when this step ends at a cache boundary: a capture there continues only
     // prompts whose replay starts within the rows it holds (CanContinue).
@@ -697,6 +768,10 @@ public:
       throw std::runtime_error("DeepSeek prefill failed: " + error);
     }
     deepseek.set_position(next_position);
+    if (!kept.empty()) {
+      drop.set = false;
+      deepseek.adapter().ConsumeInPassCaptures(deepseek.slot(), consume);
+    }
     if (next_position >= whole_end) {
       wide_->End(deepseek.session());
     }

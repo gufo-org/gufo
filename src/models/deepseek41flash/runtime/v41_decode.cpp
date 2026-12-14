@@ -767,6 +767,14 @@ struct ds41_decoder : Activations {
   float* freq_compress = nullptr;
 
   int comp_layer = -1;
+  /* Positions whose encoder window rings prompt evaluations keep aside
+   * (ds41_decoder_set_captures): capture_rings holds
+   * [capture][encoder layer][DS41_N_SWA, head_dim], and capture_held marks
+   * the ones an evaluation has covered since they were set. */
+  uint32_t capture_pos[DS41_DECODER_MAX_CAPTURES] = {};
+  bool capture_held[DS41_DECODER_MAX_CAPTURES] = {};
+  uint32_t capture_n = 0;
+  float* capture_rings = nullptr;
   /* During a bounded-replay prompt evaluation, the decoder layers' first
    * visible window position; 0 otherwise. */
   uint32_t window_floor = 0;
@@ -1255,6 +1263,53 @@ bool attention_oa_half(const ds41_decoder* d, const ds41_layer_weights* l,
                    (uint32_t)wo_b->dim[0], n);
 }
 
+/* The ring of encoder layer il at capture `index`. */
+float* capture_ring(const ds41_decoder* d, uint32_t index, uint32_t il) {
+  return d->capture_rings + ((uint64_t)index * DS41_FIRST_DECODER_LAYER + il) *
+                                DS41_N_SWA * kHeadDim;
+}
+
+/* Keeps aside encoder layer il's window ring as a batch ending at each
+ * capture position inside this one would leave it: the ring before this
+ * batch, then the batch's rows before the position (kvn holds its n rows
+ * from d->pos). Runs before the batch's rows enter the ring. */
+bool keep_captures(ds41_decoder* d, uint32_t il, uint32_t n) {
+  if (il >= DS41_FIRST_DECODER_LAYER || !d->capture_n)
+    return true;
+  const auto inside = [&](uint32_t at) {
+    return at > d->pos && at <= d->pos + n;
+  };
+  /* Rows the batch does not replace come from the ring; those copies end
+   * before the batch's rows overwrite part of them. */
+  CopyQueue rings;
+  bool old = false;
+  for (uint32_t i = 0; i < d->capture_n; i++)
+    if (inside(d->capture_pos[i]) && d->capture_pos[i] - d->pos < DS41_N_SWA) {
+      rings.add(capture_ring(d, i, il), d->layer[il].window,
+                (uint64_t)DS41_N_SWA * kHeadDim);
+      old = true;
+    }
+  if (old && !rings.flush())
+    return false;
+  for (uint32_t i = 0; i < d->capture_n; i++) {
+    const uint32_t at = d->capture_pos[i];
+    if (!inside(at))
+      continue;
+    const uint32_t end = at - d->pos;
+    float* ring = capture_ring(d, i, il);
+    for (uint32_t t = end - std::min(end, DS41_N_SWA); t < end;) {
+      const uint32_t slot = (d->pos + t) % DS41_N_SWA;
+      const uint32_t run = std::min(end - t, DS41_N_SWA - slot);
+      rings.add(ring + (uint64_t)slot * kHeadDim,
+                d->kvn + (uint64_t)t * kHeadDim, (uint64_t)run * kHeadDim);
+      t += run;
+    }
+    if (il + 1 == DS41_FIRST_DECODER_LAYER)
+      d->capture_held[i] = true;
+  }
+  return rings.flush();
+}
+
 bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   const ds41_layer_weights* l = &d->engine->weights->layer[il];
   const uint32_t ratio = ds41_layer_compress_ratio(il);
@@ -1444,6 +1499,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   /* Speculative window rows wait for the commit; the ring keeps the rows
    * that rejected positions would overwrite. */
   CopyQueue windows;
+  if (!joint && !d->spec_eval && !keep_captures(d, il, n))
+    return false;
   if (!each([&](ds41_decoder* e, uint32_t m) {
         LayerState& s = e->layer[il];
         ds41_fp4_rows comp{};
@@ -3262,6 +3319,37 @@ int ds41_decoder_eval_prompt(ds41_decoder* d, const int* tokens, uint32_t n,
       eval_rows(d, tokens, n, keep_from, logits, logit_rows, nullptr, nullptr);
   d->decode_rows = kDecodeRows;
   return rc;
+}
+
+bool ds41_decoder_in_pass_captures(const ds41_decoder* d) {
+  return ds41_decoder_streamed(d) && !d->engine->exact_prefill;
+}
+
+int ds41_decoder_set_captures(ds41_decoder* d, const uint32_t* positions,
+                              uint32_t n) {
+  if (!d || n > DS41_DECODER_MAX_CAPTURES || (n && !positions))
+    return 1;
+  d->capture_n = 0;
+  if (n && !d->capture_rings)
+    d->capture_rings = alloc<float>(
+        d->allocations, (uint64_t)DS41_DECODER_MAX_CAPTURES *
+                            DS41_FIRST_DECODER_LAYER * DS41_N_SWA * kHeadDim);
+  if (n && !d->capture_rings)
+    return 1;
+  for (uint32_t i = 0; i < n; i++) {
+    d->capture_pos[i] = positions[i];
+    d->capture_held[i] = false;
+  }
+  d->capture_n = n;
+  return 0;
+}
+
+void* ds41_decoder_capture_window(const ds41_decoder* d, uint32_t index,
+                                  uint32_t layer) {
+  return d && index < d->capture_n && d->capture_held[index] &&
+                 layer < DS41_FIRST_DECODER_LAYER
+             ? capture_ring(d, index, layer)
+             : nullptr;
 }
 
 /* The device rows for row_argmax, allocated on first use. */

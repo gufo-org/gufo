@@ -55,9 +55,10 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Split launches | Resident experts' gate+up and down during the read stall, bit-identical | E135 |
 | Sizing | The expert cache takes what the sessions and the prompt cache leave, above Gufo's host floor | E126, E128, E129 |
 | Second drive | Optional `.expert-tails` file splits each miss across two NVMe drives | One cold miss 1.32-1.47 → 0.87 ms (E61) |
-| Prefill | A streamed prompt needing more than one 2048-row pass runs 16,384-row wide passes (was 4,096 rows from 8,192 tokens), and the adapter reports costly pass splits so cache grid checkpoints stay on pass starts: every pass re-read the uncached experts its rows route to | Bit-identical 3K logits (one 3000-row pass against 2048 + 952). `UD-Q4_K_XL`, fresh server, real prompts: 4.5K system prompt 140 → 210 tok/s, 3.8K document 149 → 190, 7.4K code 172 → 302; expert reads 17-20 → 8-14 MiB/token |
+| Prefill | A streamed prompt needing more than one 2048-row pass runs 16,384-row wide passes (was 4,096 rows from 8,192 tokens): every pass re-read the uncached experts its rows route to. The pass keeps the cache checkpoints it covers (In-pass checkpoints) | Bit-identical 3K logits (one 3000-row pass against 2048 + 952). `UD-Q4_K_XL`, fresh server, real prompts: 4.5K system prompt 140 → 210 tok/s, 3.8K document 149 → 190, 7.4K code 172 → 302; expert reads 17-20 → 8-14 MiB/token |
 | Wide rows | A wide map backs only the rows the prompt needs, and a cache release keeps the better ranked of equally scored seeded experts (slot order dropped layers 38-39 whole) | Bit-identical 3K logits (one partially mapped 3000-row pass against 2048 + 952). `UD-Q4_K_XL` real prompts: 210 → 227, 190 → 204, 302 → 340 tok/s; release 9.1 → 1.9-3.2 GiB |
 | Readers | 32 expert read workers (was 16), as each waits on its upload | `UD-Q4_K_XL` real prompts 227 → 237, 204 → 212, 340 → 357 tok/s; tg512 8.41-8.51 → 8.48 (matched controls) |
+| In-pass checkpoints | A streamed pass keeps the cache checkpoints it covers without ending there (`PrefillThrough`): at an even position 140 or more rows before the prompt's end the state holds no decoder-layer rows and no open compressor group, so it is the encoder layers' window rings at that position, copied aside as the pass runs, and a prefix of the row arrays. The 2048 grid stays inside the pass, optional checkpoints nearer the end move back to such a position, and each prompt offers one 256 tokens before its end for an edited last message | Streamed `UD-IQ2_XXS`, 3.1K/7.5K/15.7K prompts, alternating pairs: cold 7.5/9.0/13.8 and 7.3/8.9/13.6 s → 7.3/8.8/13.6 and 7.3/8.8/13.6 s with the grid alone, 7.6/8.8/13.6 s with the end checkpoint; an edited last message 7.3-7.5/8.2/12.9 s (nothing reused) → 5.8/5.3/5.5 s from the grid → 4.3/3.0/3.7 s from the end checkpoint. `UD-Q4_K_XL` edits 15.2/17.4/23.0 → 8.7/6.5/7.4 s, cold 18.2/22.2 → 17.9/22.3 s. `cache-edits` passes on both streamed builds (it reused nothing before), as do `cache`, `cache-depth`, `long-context`, `system-injection`, `state-edges` and `conversation` |
 | Decode prefetch | Decode and verification batches (at most 16 rows) no longer prefetch the next layer's predicted experts after a miss; prompt batches still do | `UD-Q4_K_XL` real 4.6K-prompt code chat, identical text: DSpark 14.65 → 17.95 tok/s, plain decode 10.48 → 11.13; tg512 8.48 → 9.21. The prefetch used 21% of its reads and delayed demand reads; real prompts 228/208/353 → 229/203/352 tok/s |
 | Burst reads | A demand read phase of at most 128 MiB (seven experts) is cut into 512 KiB tasks instead of 1 MiB: the last commands of a burst leave the drive's queue emptying, and with 1 MiB tasks that tail was a quarter of one expert's read. 512 KiB is one drive command here (the kernel splits a 1 MiB read in two), so the drive sees as many commands as before. Larger phases, the seed and prefetch keep 1 MiB | `UD-Q4_K_XL`, routing trace of a 5.2K-prompt code chat, identical text: read stall for one missed expert 7.05 → 6.55 ms (median; the drive alone needs 5.0-5.3), two 12.3 → 11.7, three 17.7 → 17.0, four 22.8 → 22.3; decode reads 2.66 → 2.81 GiB/s. Fresh servers, four requests each: read wait per decode row 35.9, 36.9 → 34.1, 34.5 ms; prompts unchanged (225/251/175 against 229/251/173 tok/s) |
 | Last-layer rows | A prompt evaluation drops the last layer's routes of the rows before its logit rows, which nothing reads after that layer | Identical 1500-token greedy reply; real prompts 229/203/352 → 237/206/361 tok/s |
@@ -105,11 +106,12 @@ matches the control (about 3.0 ms for the 4.5K-token prompt).
   slower in all six alternating pairs (+0.1 to +4.3 s; 18,270/17,417/16,293
   and 19,028/16,509/16,791 → 19,939/21,671/16,424 and 20,179/17,083/17,255
   ms). The rows after the checkpoint leave the wide pass and miss the experts
-  it loaded, and greedy text changes. `older_tool` edits would still need a
-  split pass; both need in-pass captures (PrefillThrough) first. The decoder
-  windows start at the replay start (`window_floor`), so a capture at B needs
-  its own replay segment from B-140 beside the prompt's from end-140, with
-  a window floor per segment; one batch can run both and share the reads.
+  it loaded, and greedy text changes. In-pass checkpoints (above) hold no
+  decoder rows and cost a cold prompt nothing. One within 140 rows of the
+  end would hold them: the decoder windows start at the replay start
+  (`window_floor`), so a capture at B needs its own replay segment from
+  B-140 beside the prompt's from end-140, with a window floor per segment;
+  one batch can run both and share the reads.
   Batched evaluation already gives each decoder its own floor and window
   ring (`each` in `v41_decode.cpp`), so the segment can be a second decoder.
 - Multi-token BF16 matmuls for verification: faster by 0.2-0.35 ms per cycle,
@@ -148,9 +150,8 @@ matches the control (about 3.0 ms for the 4.5K-token prompt).
 - One grid checkpoint per streamed prompt (the deepest 2048 multiple), so an
   edit of the last message reuses most of it: the extra pass split read
   36-52% more bytes per token and slowed real prompts to 184, 145 and 267
-  tok/s (from 231, 204, 353). Streamed
-  prompts keep whole passes, so `cache-edits` re-prefills an edited last
-  message on UD-Q4_K_XL; a pass can only be captured in its last 12 rows.
+  tok/s (from 231, 204, 353). In-pass checkpoints keep that reuse without
+  the split.
 - Admitting the last 128 prompt rows' experts (instead of 16): identical
   decode hit rate and speed (11.08 against 11.05 tok/s).
 - 128 KiB read tasks for small phases (eight times the commands): one missed

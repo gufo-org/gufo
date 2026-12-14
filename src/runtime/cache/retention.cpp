@@ -76,17 +76,15 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
   if (r.grid && r.prompt) {
     const Rows grid = (r.prompt - 1) / 2048;
     const Rows count = std::min<Rows>(grid, 4);
-    const bool whole = adapter.CostlyPassSplits(slot);
     std::size_t planned = 0;
     for (Rows i = 1; i <= count && planned < r.grid_limit; ++i) {
       Rows position = (grid / count * i + grid % count * i / count) * 2048;
       auto pass = std::ranges::upper_bound(passes, position);
-      const Rows start = pass == passes.begin() ? r.reused : *std::prev(pass);
       if (pass != passes.begin() && position - *std::prev(pass) <= 128 &&
           *std::prev(pass) > r.reused && *std::prev(pass) - r.reused >= 2048)
         position = *std::prev(pass);
-      else if (whole)
-        position = start;
+      else if (!std::ranges::binary_search(passes, position))
+        position = adapter.OptionalCaptureBoundary(slot, position, r.prompt);
       if (position > r.reused && position - r.reused >= 2048 &&
           r.prompt - position > 128) {
         add(position, CheckpointPurpose::kGrid, false);
@@ -95,6 +93,8 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
     }
   }
   const auto learned = [&](Rows position) {
+    if (!std::ranges::binary_search(passes, position))
+      position = adapter.OptionalCaptureBoundary(slot, position, r.prompt);
     if (position < r.reused || position - r.reused < 512)
       return;
     Rows planned = 0;
