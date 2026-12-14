@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVER_TP_EXECUTOR_HPP_
 #define GUFO_SERVER_TP_EXECUTOR_HPP_
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -97,26 +98,30 @@ private:
 /// index of the call's instruction around it, so an exchange of one call can
 /// never pair with an exchange of another, whichever requests are open.
 /// Serving binds the communicator's operation scope; tests without one pass
-/// none. A call that ends after an incomplete exchange (it threw, or its peer
-/// left mid-exchange) must fail its peer's scope too, so neither rank waits
-/// for an exchange the other will never make.
-///
-/// Known gap: nothing bounds an exchange yet. When one rank's forward fails
-/// inside a collective (a device error between two all-reduces), it ends its
-/// scope, but the peer, already waiting in the next exchange, hangs until its
-/// process is stopped. A collective timeout and abort will fail the peer's
-/// scope instead.
+/// none. A call that fails on one rank (it threw) calls `Abort` instead of
+/// `End`: the peer may wait in an exchange this rank never makes, and the
+/// abort fails it at once rather than at the transport's exchange timeout.
+/// An abort leaves the pair unable to run collectives, so the next call's
+/// `Begin` fails and breaks the pair.
 class TpCallScope {
 public:
   virtual ~TpCallScope() = default;
   [[nodiscard]] virtual bool Begin(std::uint64_t index, std::string* error) = 0;
   [[nodiscard]] virtual bool End(std::uint64_t index, std::string* error) = 0;
+  virtual void Abort(std::string reason) noexcept = 0;
 };
 
 /// Names the TP2 request a scheduled request belongs to. Serving passes it as
 /// the request's prompt context, so `TpMirroredRunner::SetPromptContext`, which
 /// the pool calls when it leases a state to the request, binds the state's
 /// model calls to the request.
+///
+/// It keeps the defaults of `TokenizationIndependent` and `Realigned`, so the
+/// cache never rewrites a replayed answer to a live frontier's tokens (#1154)
+/// under TP: rank 1 prefills from the prompt tokens of the request's command,
+/// which rank 0 sends when it submits the request, before its scheduler
+/// aligns the prompt, and a rewrite would leave the ranks with different
+/// prompts. A TP pair therefore reuses less of such a replay than one host.
 struct TpRequestContext final : TextPromptContext {
   explicit TpRequestContext(
       std::uint64_t sequence,
@@ -164,8 +169,8 @@ class TpMirroredRunner final
 public:
   /// Reads rank 1's cache components from `bulk`, so rank 1's `TpExecutor`
   /// must be coming up meanwhile; it throws when they do not arrive within
-  /// the pair's `link.pair_timeout`, the bound rank 0 already gives rank 1 to
-  /// come up. Rank 1's halves of checkpoints stay in rank 1's store; `bulk`
+  /// the pair's `link.load_timeout`, the bound rank 0 gives rank 1 to load
+  /// its model. Rank 1's halves of checkpoints stay in rank 1's store; `bulk`
   /// carries their completions and releases.
   TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
                    std::shared_ptr<TpInstructionSink> sink,
@@ -174,12 +179,23 @@ public:
                    std::shared_ptr<TpCallScope> scope = {});
   ~TpMirroredRunner() override;
 
+  /// Rank 0, stopping after its cache is gone: sends the bulk notices still
+  /// queued and closes the bulk connection, so rank 1 knows it holds every
+  /// notice once it reads the connection's end. Later notices are dropped.
+  void EndBulk() noexcept;
+
   /// Opens `sequence`, the request rank 1 was just told about. Its model calls
   /// are those on the state the pool leases to it, which `SetPromptContext`
   /// binds to the request through its `TpRequestContext`.
-  /// `constraint_mirrored`: rank 1 rebuilt the request's constraint, so its
-  /// multi-token cycles can be mirrored like an unconstrained request's.
+  /// `constraint_mirrored`: the request's constraint source went to rank 1,
+  /// which rebuilds the constraint or breaks the pair. Its multi-token cycles
+  /// are then mirrored like an unconstrained request's, and the constraint's
+  /// runtime failures end a call on both ranks instead of breaking the pair.
   void BeginRequest(std::uint64_t sequence, bool constraint_mirrored = false);
+  /// Withdraws `sequence` after `BeginRequest` when rank 1 was never told
+  /// about it: no model call was made, nothing is sent, and nothing of it
+  /// is kept (it is no rejected producer).
+  void CancelRequest(std::uint64_t sequence) noexcept;
   /// Sends `kEnd` with the request's instruction count and digest and
   /// releases its state. Returns false when the send failed.
   [[nodiscard]] bool EndRequest(std::uint64_t sequence, std::string* error);
@@ -197,6 +213,10 @@ public:
   }
   /// Why the instruction channel failed, or empty while it works.
   [[nodiscard]] std::string Failure() const;
+  /// Tells rank 1 the backing this rank's cache committed, once the cache
+  /// exists, for a `TpExecutor` that sizes its store from it (`peer_budget`).
+  /// Zero when the cache committed none.
+  void SendCacheBudget() const;
 
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override;
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override;
@@ -323,8 +343,13 @@ private:
   };
 
   /// Whether rank 1 can mirror the multi-token cycles of the request `state`
-  /// is leased to: always without a constraint, else when rank 1 rebuilt it.
+  /// is leased to: always without a constraint, else when it is shared.
   [[nodiscard]] bool CyclesMirrored(
+      const TextRunnerState& state,
+      const sampling::SamplerState& sampler) const;
+  /// Whether `sampler` has a constraint rank 1 holds too: the request `state`
+  /// is leased to sent its constraint source.
+  [[nodiscard]] bool ConstraintShared(
       const TextRunnerState& state,
       const sampling::SamplerState& sampler) const;
   /// One token for each member: selected here, then advanced as one mirrored
@@ -397,6 +422,8 @@ private:
   std::vector<cache::ComponentDescriptor> peer_components_;
   /// Rank 0's bulk notices, shared with the payloads that release.
   std::shared_ptr<BulkSender> sender_;
+  /// What the cache committed as backing (`commit_backing`), for rank 1.
+  mutable std::atomic<std::size_t> committed_backing_{0};
   /// Last: its reader thread uses everything above.
   std::unique_ptr<Bulk> bulk_;
 };
@@ -415,11 +442,19 @@ public:
   /// disk tier does; the store refuses one without it. `load_read_ahead`
   /// bounds the disk loads read ahead of the channel (at most 32); none reads
   /// 8 ahead with a disk tier and loads each inline without one.
-  TpExecutor(std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
-             std::shared_ptr<TpBulkSocket> bulk,
-             std::shared_ptr<TpCallScope> scope = {},
-             cache::TpPeerStoreOptions store = {},
-             std::optional<std::size_t> load_read_ahead = std::nullopt);
+  /// `peer_budget`: ignore `store.ram_bytes` and wait for rank 0's committed
+  /// backing instead, which `TpMirroredRunner::SendCacheBudget` sends once
+  /// rank 0's cache exists (rank 0's own cache sizes alike). Throws when the
+  /// bulk connection closes first, or the budget is not there within
+  /// `budget_timeout` (the pair's `load_timeout`: rank 0 still loads).
+  TpExecutor(
+      std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
+      std::shared_ptr<TpBulkSocket> bulk,
+      std::shared_ptr<TpCallScope> scope = {},
+      cache::TpPeerStoreOptions store = {},
+      std::optional<std::size_t> load_read_ahead = std::nullopt,
+      bool peer_budget = false,
+      std::chrono::milliseconds budget_timeout = TpLinkOptions{}.load_timeout);
   ~TpExecutor();
 
   using Respond = std::function<bool(const TpControlResponse&, std::string*)>;
@@ -432,6 +467,15 @@ public:
   bool FlushPeerStore(std::chrono::milliseconds timeout) {
     return store_->Flush(timeout);
   }
+  /// For a rank about to exit, after its last command: stops the bulk
+  /// connection, drops queued spill writes, waits up to `bound` for the rest,
+  /// logging what is pending as it goes, and then closes the store. True if
+  /// every write finished and the store closed. The executor serves nothing
+  /// afterwards. `peer_ended`: rank 0 said goodbye, so the bulk connection
+  /// is first read to its end (rank 0's last notices), within `bound` too;
+  /// true then also needs every notice applied.
+  bool FinishPeerStore(std::chrono::milliseconds bound,
+                       bool peer_ended = false);
 
   /// Executes one command from rank 0: `kSingle` opens a request, and an
   /// instruction makes a model call for the request it names, for the members

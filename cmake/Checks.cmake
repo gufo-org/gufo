@@ -16,11 +16,11 @@ set(gufo_pr_targets
   cache_streaming_test
   cache_tiered_test
   cache_retention_test
-  tp_peer_store_test tp_control_test tp_executor_test
+  tp_peer_store_test tp_control_test tp_executor_test tp_serve_options_test
   sched_policy_test
   extension_runtime_test extension_role_test
   transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test text_lora_test steering_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
-  qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test
+  qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test qwen4exp_image_context_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test qwen4exp_script_extension_test
   qwen4exp_weight_source_test qwen4exp_mtp_format_reject_test qwen4exp_tp_partition_test qwen4exp_rdma_gid_test
   qwen4exp_tp_exchange_protocol_test
@@ -70,6 +70,7 @@ endif()
 # The qwen4exp family tests are named qwen4exp.<name> in CTest.
 list(REMOVE_ITEM gufo_pr_tests
   qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test
+  qwen4exp_image_context_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test
   qwen4exp_script_extension_test qwen4exp_weight_source_test
   qwen4exp_mtp_format_reject_test
@@ -77,6 +78,7 @@ list(REMOVE_ITEM gufo_pr_tests
   qwen4exp_tp_exchange_protocol_test)
 list(APPEND gufo_pr_tests
   "qwen4exp\.continuation_layout" "qwen4exp\.dflash2_policy"
+  "qwen4exp\.image_context"
   "qwen4exp\.rope_scaling" "qwen4exp\.runner_options"
   "qwen4exp\.script_extension" "qwen4exp\.weight_source"
   "qwen4exp\.mtp_format_reject"
@@ -126,7 +128,7 @@ if (WIN32)
     cache_streaming_test cache_tiered_test cache_tiered_oracle_test
     cache_disk_publication_test cli_parity_test
     video_jobs_reference_test
-    tp_peer_store_test tp_control_test tp_executor_test
+    tp_peer_store_test tp_control_test tp_executor_test tp_serve_options_test
     platform_rdma_abi_test platform_rdma_events_test
     platform_rdma_events_old_test)
   list(REMOVE_ITEM gufo_pr_targets ${gufo_pr_linux_only})

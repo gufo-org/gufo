@@ -107,6 +107,7 @@ void Describe(const TpControlCommand& from, CommandView* view) {
   if (from.reasoning_budget) {
     out.has_reasoning_budget = 1;
     out.reasoning_budget = *from.reasoning_budget;
+    out.reasoning_initial = static_cast<std::uint8_t>(from.reasoning_initial);
   }
   const auto& instruction = from.instruction;
   view->positions.clear();
@@ -203,6 +204,8 @@ TpControlCommand Command(const GufoTpCommand& from) {
   }
   if (from.has_reasoning_budget != 0) {
     out.reasoning_budget = from.reasoning_budget;
+    out.reasoning_initial =
+        static_cast<ext::InitialOutputState>(from.reasoning_initial);
   }
   const auto& instruction = from.instruction;
   auto& to = out.instruction;
@@ -432,7 +435,8 @@ void TpControlChannel::Interrupt() noexcept {
 }
 
 bool TpControlChannel::Handshake(const TpControlConfig& config,
-                                 std::string* error) {
+                                 std::string* error,
+                                 std::chrono::milliseconds timeout) {
   // The exchange reports a lost peer itself, with the reason.
   StopPeerWatch();
   if (config.world_size != 2 || config.rank != rank_ || config.rank > 1 ||
@@ -442,7 +446,8 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
     SetError(error, "TP control configuration is invalid");
     return false;
   }
-  const GufoTpConfig mine{
+  GufoTpConfig mine{
+      .disk_cache_bytes = config.disk_cache_bytes,
       .rank = config.rank,
       .world_size = config.world_size,
       .max_context = config.max_context,
@@ -453,6 +458,7 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
       .vision = static_cast<std::uint8_t>(config.vision),
       .yarn = static_cast<std::uint8_t>(config.yarn),
   };
+  std::ranges::copy(config.model_identity, mine.model_identity);
   GufoTpConfig peer{};
   {
     const std::lock_guard<std::mutex> send_lock(send_mutex_);
@@ -461,14 +467,22 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
     std::uint64_t sequence = 0;
     std::string message;
     // The peer is authenticated; it may still be loading its model, so this
-    // waits without a limit and keepalive reports a host that died.
-    if (!framer.Send(
+    // waits up to `timeout`, and keepalive reports a host that died sooner.
+    TpDeadline deadline(timeout, [this] { link_->Shutdown(); });
+    const bool exchanged =
+        framer.Send(
             [&](GufoTpSink frame, GufoTpSink sink) {
               return gufo_tp_seal_config(session_.sealer(), &mine, frame, sink);
             },
-            error) ||
-        !framer.Receive(GUFO_TP_FRAME_HELLO, &sequence, &receive_body_,
-                        error)) {
+            error) &&
+        framer.Receive(GUFO_TP_FRAME_HELLO, &sequence, &receive_body_, error);
+    if (deadline.Finish()) {
+      SetError(error, "the peer's TP configuration did not arrive within " +
+                          std::to_string(timeout.count()) +
+                          " ms (it may still be loading)");
+      return false;
+    }
+    if (!exchanged) {
       return false;
     }
     const auto status =
@@ -501,6 +515,13 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
   differs("sessions", mine.sessions, peer.sessions);
   differs("vision (--mmproj)", mine.vision, peer.vision);
   differs("YaRN (--enable-yarn)", mine.yarn, peer.yarn);
+  differs("disk cache bytes (--cache-disk-*)", mine.disk_cache_bytes,
+          peer.disk_cache_bytes);
+  if (!std::ranges::equal(mine.model_identity, peer.model_identity)) {
+    mismatch += std::string(mismatch.empty() ? "" : ", ") +
+                "the ranks loaded different model files (weights, MTP or "
+                "draft model, or vision encoder --mmproj)";
+  }
   if (!mismatch.empty()) {
     SetError(error, "TP control configuration mismatch: " + mismatch);
     return false;

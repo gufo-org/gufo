@@ -58,6 +58,20 @@ pub struct GufoCliServeLlm {
     pub cache_disk_staging_bytes: GufoCliUnsigned,
     pub log_progress: bool,
     pub trace_path: GufoCliBytes,
+    /// `--tp-*`: one rank of a TP=2 pair.
+    pub tp_world_size: GufoCliUnsigned,
+    pub tp_rank: GufoCliUnsigned,
+    pub tp_bind: GufoCliBytes,
+    pub tp_peer: GufoCliBytes,
+    pub tp_token_file: GufoCliBytes,
+    /// Empty when not given.
+    pub tp_transport: GufoCliBytes,
+    pub tp_rdma_device: GufoCliBytes,
+    pub tp_rdma_port: GufoCliUnsigned,
+    pub tp_gid_index: GufoCliUnsigned,
+    /// Any `--tp-*` option other than `--tp-world-size` was given, even with
+    /// its default value.
+    pub tp_options_given: bool,
 }
 
 /// The parsed options; `None` keeps the default.
@@ -97,6 +111,16 @@ pub(crate) struct Config {
     pub cache_disk_staging_bytes: Option<u64>,
     pub log_progress: bool,
     pub trace_path: Vec<u8>,
+    pub tp_world_size: Option<u64>,
+    pub tp_rank: Option<u64>,
+    pub tp_bind: Vec<u8>,
+    pub tp_peer: Vec<u8>,
+    pub tp_token_file: Vec<u8>,
+    pub tp_transport: Vec<u8>,
+    pub tp_rdma_device: Vec<u8>,
+    pub tp_rdma_port: Option<u64>,
+    pub tp_gid_index: Option<u64>,
+    pub tp_options_given: bool,
 }
 
 /// The arrays a `GufoCliServeLlm` points into.
@@ -147,6 +171,16 @@ impl Config {
             cache_disk_staging_bytes: unsigned(self.cache_disk_staging_bytes),
             log_progress: self.log_progress,
             trace_path: bytes(&self.trace_path),
+            tp_world_size: unsigned(self.tp_world_size),
+            tp_rank: unsigned(self.tp_rank),
+            tp_bind: bytes(&self.tp_bind),
+            tp_peer: bytes(&self.tp_peer),
+            tp_token_file: bytes(&self.tp_token_file),
+            tp_transport: bytes(&self.tp_transport),
+            tp_rdma_device: bytes(&self.tp_rdma_device),
+            tp_rdma_port: unsigned(self.tp_rdma_port),
+            tp_gid_index: unsigned(self.tp_gid_index),
+            tp_options_given: self.tp_options_given,
         };
         (config, Ffi { _names: names, _files: files })
     }
@@ -193,6 +227,20 @@ pub(crate) struct Options {
     cache_disk_staging_bytes: usize,
     log_progress: usize,
     trace: usize,
+    tp: TpOptions,
+}
+
+/// The `--tp-*` option indices.
+struct TpOptions {
+    world_size: usize,
+    rank: usize,
+    bind: usize,
+    peer: usize,
+    token_file: usize,
+    transport: usize,
+    rdma_device: usize,
+    rdma_port: usize,
+    gid_index: usize,
 }
 
 impl Command for Options {
@@ -444,6 +492,86 @@ snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8
             Kind::Flag,
         );
         let trace = add(b"", b"--trace", b"PATH", TRACE_HELP, b"Logging", Kind::Bytes);
+        const TP: &[u8] = b"Tensor Parallel (TP=2)";
+        let tp = TpOptions {
+            world_size: add(
+                b"",
+                b"--tp-world-size",
+                b"N",
+                b"Hosts that split the model's weights: 1, or 2 for a TP=2 pair (Flash-Next; \
+default: 1)",
+                TP,
+                Kind::Unsigned32,
+            ),
+            rank: add(
+                b"",
+                b"--tp-rank",
+                b"N",
+                b"This host's rank: 0 serves HTTP, 1 runs rank 0's model calls and serves \
+nothing (default: 0)",
+                TP,
+                Kind::Unsigned32,
+            ),
+            bind: add(
+                b"",
+                b"--tp-bind",
+                b"ADDR:PORT",
+                b"Rank 0: address to accept rank 1 on, using PORT to PORT+2",
+                TP,
+                Kind::Bytes,
+            ),
+            peer: add(
+                b"",
+                b"--tp-peer",
+                b"HOST:PORT",
+                b"Rank 1: rank 0's --tp-bind",
+                TP,
+                Kind::Bytes,
+            ),
+            token_file: add(
+                b"",
+                b"--tp-token-file",
+                b"PATH",
+                b"File holding the pair's shared secret, 32 to 4096 random bytes; both ranks \
+read the same contents. It must belong to the serving user and be private to it (mode 0600 \
+or 0400)",
+                TP,
+                Kind::Bytes,
+            ),
+            transport: add(
+                b"",
+                b"--tp-transport",
+                b"MODE",
+                b"How the pair's control and cache connections carry frames: tcp or rdma \
+(default: tcp)",
+                TP,
+                Kind::Bytes,
+            ),
+            rdma_device: add(
+                b"",
+                b"--tp-rdma-device",
+                b"NAME",
+                b"RDMA device of the tensor exchanges (required with --tp-world-size 2)",
+                TP,
+                Kind::Bytes,
+            ),
+            rdma_port: add(
+                b"",
+                b"--tp-rdma-port",
+                b"N",
+                b"RDMA device port (default: 1)",
+                TP,
+                Kind::Unsigned32,
+            ),
+            gid_index: add(
+                b"",
+                b"--tp-gid-index",
+                b"N",
+                b"RDMA GID index (default: 0 on InfiniBand, the port's RoCE v2 GID on RoCE)",
+                TP,
+                Kind::Unsigned32,
+            ),
+        };
         let lora = LoraOptions::register(&mut add);
         Self {
             parser,
@@ -481,6 +609,7 @@ snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8
             cache_disk_staging_bytes,
             log_progress,
             trace,
+            tp,
         }
     }
     fn parser(&mut self) -> &mut Parser {
@@ -535,6 +664,27 @@ impl Options {
             cache_disk_staging_bytes: parsed.unsigned(self.cache_disk_staging_bytes),
             log_progress: parsed.flag(self.log_progress),
             trace_path: bytes(self.trace),
+            tp_world_size: parsed.unsigned(self.tp.world_size),
+            tp_rank: parsed.unsigned(self.tp.rank),
+            tp_bind: bytes(self.tp.bind),
+            tp_peer: bytes(self.tp.peer),
+            tp_token_file: bytes(self.tp.token_file),
+            tp_transport: bytes(self.tp.transport),
+            tp_rdma_device: bytes(self.tp.rdma_device),
+            tp_rdma_port: parsed.unsigned(self.tp.rdma_port),
+            tp_gid_index: parsed.unsigned(self.tp.gid_index),
+            tp_options_given: [
+                self.tp.rank,
+                self.tp.bind,
+                self.tp.peer,
+                self.tp.token_file,
+                self.tp.transport,
+                self.tp.rdma_device,
+                self.tp.rdma_port,
+                self.tp.gid_index,
+            ]
+            .into_iter()
+            .any(|index| parsed.last(index).is_some()),
         }
     }
 }

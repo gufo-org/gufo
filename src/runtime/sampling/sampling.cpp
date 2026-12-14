@@ -13,6 +13,7 @@
 #include <utility>
 
 #include "src/platform/ffi/cpp/rust_callback.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 
 // The numeric work runs in the Rust crate in logit_sampler/ (see
 // include/gufo/logit_sampler.h); this file keeps the request state: history,
@@ -985,7 +986,7 @@ TokenId SamplerState::Sample(std::span<const float> logits) {
     const auto token = *pending_sample_;
     if (config_.constraint &&
         !config_.constraint->Allowed(constraint_state_)->at(token))
-      throw std::runtime_error("pending sample violates JSON constraint");
+      throw ConstraintRuntimeError("pending sample violates JSON constraint");
     pending_sample_.reset();
     return token;
   }

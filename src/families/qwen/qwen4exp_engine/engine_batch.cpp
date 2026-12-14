@@ -81,6 +81,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
         r.session->continuation_hooks_->BeforeExecution();
     } catch (const std::exception& exception) {
       outcome.error = exception.what();
+      outcome.exception = std::current_exception();
       continue;
     }
     if (!r.session->session_->CheckCancellation(&outcome.error))
@@ -95,6 +96,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
     active.push_back(copy);
   }
   std::string shared_error;
+  std::exception_ptr shared_exception;
   // Under TP the peer runs every member this rank was given: a member
   // dropped here (a failed hook, cancellation, an invalid request) changes
   // this rank's batch shape. Abort the pair so the peer fails at once
@@ -121,6 +123,7 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
     }
   } catch (const std::exception& exception) {
     shared_error = exception.what();
+    shared_exception = std::current_exception();
   }
   bool success = true;
   for (std::size_t i = 0; i < requests.size(); ++i) {
@@ -158,11 +161,13 @@ bool Session::RunIsolatedBatch(std::span<const Request> requests,
               outcome.completed = session.Evaluate(r.token, &outcome.error);
           } catch (const std::exception& exception) {
             outcome.error = exception.what();
+            outcome.exception = std::current_exception();
           }
         }
       } else {
         outcome.error =
             shared_error.empty() ? "batch execution failed" : shared_error;
+        outcome.exception = shared_exception;
       }
     }
     if (!outcome.completed) {

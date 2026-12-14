@@ -1,3 +1,4 @@
+#include <gufo/ext/experimental/text_tp.hpp>
 #include <gufo/ext/generated/qwen38_flash_next_constants.hpp>
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/text.hpp>
@@ -37,16 +38,24 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   return CreateQwenFlashNextTextRunner(options, error);
 }
 
+std::shared_ptr<ext::TextModelRunner> CreateTpRunner(
+    const ext::TextRunnerOptions& options,
+    const ext::experimental::TpPair& pair, std::string* error) {
+  return qwen4exp::CreateQwen4expTpTextRunner(Traits(), rocm::Ops(), options,
+                                              pair, error);
+}
+
 }  // namespace
 }  // namespace gufo::models::qwen38_flash_next
 #endif
 
 void qwen38_flash_next_provider_register(gufo::ext::Registry& registry) {
-  registry.AddProvider(gufo::ext::generated::extension_qwen38_flash_next::
-                           kProvider_flash_next_q4);
+  const auto& provider = gufo::ext::generated::extension_qwen38_flash_next::
+      kProvider_flash_next_q4;
+  registry.AddProvider(provider);
 #if defined(ENGINE_ENABLE_HIP)
   registry.AddTextProvider({
-      .id = "flash-next-q4",
+      .id = provider.id,
       .probe = &gufo::models::qwen38_flash_next::ProbeFlashNext,
       .probe_gguf = &gufo::models::qwen38_flash_next::ProbeFlashNextGguf,
       .create = &gufo::models::qwen38_flash_next::CreateRunner,
@@ -59,5 +68,8 @@ void qwen38_flash_next_provider_register(gufo::ext::Registry& registry) {
                                 .max_draft_tokens = 7,
                                 .min_draft_tokens = 1}},
   });
+  // The text provider's id: `--tp-world-size 2` finds the factory by it.
+  gufo::ext::experimental::RegisterTpTextRunnerFactory(
+      provider.id, &gufo::models::qwen38_flash_next::CreateTpRunner);
 #endif
 }

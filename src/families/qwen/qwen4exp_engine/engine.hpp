@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <gufo/ext/prompt_lookup.hpp>
 #include <gufo/ext/sampling.hpp>
@@ -367,6 +368,9 @@ public:
   struct BatchOutcome {
     bool completed{false};
     std::string error{};
+    /// What the failure threw, when it threw: its type tells a constraint's
+    /// runtime failure, which a TP=2 peer meets too, from this rank's own.
+    std::exception_ptr exception{};
   };
   struct DecodeRequest {
     Session* session;

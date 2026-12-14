@@ -4,11 +4,15 @@
 #include <gufo/tp_wire.h>
 
 #include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "src/platform/os/net.hpp"
@@ -42,6 +46,10 @@ struct TpLinkOptions {
   /// Rank 0 waits this long for rank 1 to pair; rank 1 retries connecting
   /// this long.
   std::chrono::milliseconds pair_timeout{std::chrono::seconds(60)};
+  /// After its own load, a rank waits this long for its peer's: the
+  /// handshake (`TpControlChannel::Handshake`), rank 1's cache components
+  /// (`TpMirroredRunner`) and rank 0's cache budget (`TpExecutor`).
+  std::chrono::milliseconds load_timeout{std::chrono::seconds(60)};
   /// Each connection must finish its proof within this, however it spaces
   /// its bytes, so a stranger that connects first holds the listener only
   /// this long; rank 1 waits up to three times this per attempt and then
@@ -159,6 +167,45 @@ private:
 
   TpLink& link_;
   TpSession& session_;
+};
+
+/// Bounds a blocking wait on a connection: unless `Finish` comes first,
+/// `expire` runs once `timeout` passed (it shuts the connection down, which
+/// ends the wait).
+class TpDeadline {
+public:
+  TpDeadline(std::chrono::milliseconds timeout, std::function<void()> expire)
+      : thread_([this, timeout, expire = std::move(expire)] {
+          std::unique_lock<std::mutex> lock(mutex_);
+          if (!done_.wait_for(lock, timeout, [&] { return finished_; })) {
+            expired_ = true;
+            lock.unlock();
+            expire();
+          }
+        }) {}
+  ~TpDeadline() { (void)Finish(); }
+  TpDeadline(const TpDeadline&) = delete;
+  TpDeadline& operator=(const TpDeadline&) = delete;
+
+  /// Ends the bound; true if it had expired.
+  bool Finish() noexcept {
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      finished_ = true;
+    }
+    done_.notify_all();
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    return expired_;
+  }
+
+private:
+  std::mutex mutex_;
+  std::condition_variable done_;
+  bool finished_{false};
+  bool expired_{false};
+  std::thread thread_;
 };
 
 /// The error sink for a gufo_tp_* call outside TpFramer::Send.

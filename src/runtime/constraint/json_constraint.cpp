@@ -16,6 +16,7 @@
 #include <tuple>
 
 #include "src/formats/json/cpp/json_number_limits.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 #include "src/runtime/constraint/json_constraint_describe.hpp"
 #include "src/runtime/constraint/json_schema_grammar_cache.hpp"
 #include "src/runtime/constraint/json_schema_regex_cache.hpp"
@@ -3012,7 +3013,7 @@ JsonConstraint::State JsonConstraint::Expand(State pending) const {
   std::size_t work = 0;
   while (!pending.empty()) {
     if (++work > kMaxWork || pending.size() + output.size() > kMaxStates)
-      throw std::runtime_error("JSON grammar state limit exceeded");
+      throw ConstraintRuntimeError("JSON grammar state limit exceeded");
     auto stack = std::move(pending.back());
     pending.pop_back();
     if (stack.symbols.empty() || (stack.symbols.back() & kLeaf)) {
@@ -3026,7 +3027,7 @@ JsonConstraint::State JsonConstraint::Expand(State pending) const {
       if (stack.used_parameters.empty())
         stack.used_parameters.resize(arguments.required.size());
       if (stack.symbols.size() + 2 > kMaxStack)
-        throw std::runtime_error("JSON grammar stack limit exceeded");
+        throw ConstraintRuntimeError("JSON grammar stack limit exceeded");
       bool complete = true;
       for (std::size_t word = 0; word < arguments.required.size(); ++word)
         complete &= (stack.used_parameters[word] & arguments.required[word]) ==
@@ -3036,7 +3037,7 @@ JsonConstraint::State JsonConstraint::Expand(State pending) const {
         if (stack.used_parameters[i / 64] & bit)
           continue;
         if (pending.size() + output.size() >= kMaxStates)
-          throw std::runtime_error("JSON grammar state limit exceeded");
+          throw ConstraintRuntimeError("JSON grammar state limit exceeded");
         auto next = stack;
         next.used_parameters[i / 64] |= bit;
         next.symbols.push_back(rule);
@@ -3052,7 +3053,7 @@ JsonConstraint::State JsonConstraint::Expand(State pending) const {
     const auto& choices = rules_.at(rule);
     for (const auto& sequence : choices) {
       if (stack.symbols.size() + sequence.size() > kMaxStack)
-        throw std::runtime_error("JSON grammar stack limit exceeded");
+        throw ConstraintRuntimeError("JSON grammar stack limit exceeded");
       // The final alternative owns the popped stack and its buffers.
       auto next = &sequence == &choices.back() ? std::move(stack) : stack;
       next.symbols.insert(next.symbols.end(), sequence.rbegin(),
@@ -3256,7 +3257,7 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
   auto direct = [&](auto&& self, std::uint32_t node,
                     const JsonConstraint::State& current) -> void {
     if (++work > kMaxWork)
-      throw std::runtime_error("JSON token mask work limit exceeded");
+      throw ConstraintRuntimeError("JSON token mask work limit exceeded");
     for (auto token = trie_[node].token; token != UINT32_MAX;
          token = next_token_[token])
       mask[token] = 1;
@@ -3274,7 +3275,7 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
       return;
     }
     if (++work > kMaxWork)
-      throw std::runtime_error("JSON token mask work limit exceeded");
+      throw ConstraintRuntimeError("JSON token mask work limit exceeded");
     for (auto token = trie_[node].token; token != UINT32_MAX;
          token = next_token_[token])
       mask[token] = 1;
@@ -3306,7 +3307,7 @@ std::vector<std::uint8_t> ConstraintVocabulary::Allowed(
   };
   walk(walk, 0, 0);
   if (std::ranges::none_of(mask, [](auto value) { return value != 0; }))
-    throw std::runtime_error("JSON constraint has no valid token");
+    throw ConstraintRuntimeError("JSON constraint has no valid token");
   return mask;
 }
 
@@ -3318,12 +3319,12 @@ JsonConstraint::State ConstraintVocabulary::Accept(
       grammar.Complete(state))
     return state;
   if (piece.stop || piece.text.empty())
-    throw std::runtime_error("invalid token accepted by JSON constraint");
+    throw ConstraintRuntimeError("invalid token accepted by JSON constraint");
   auto next = state;
   for (unsigned char byte : piece.text)
     next = grammar.Advance(next, byte);
   if (next.empty())
-    throw std::runtime_error("invalid token accepted by JSON constraint");
+    throw ConstraintRuntimeError("invalid token accepted by JSON constraint");
   return next;
 }
 

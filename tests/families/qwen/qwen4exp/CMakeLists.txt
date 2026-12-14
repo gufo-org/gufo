@@ -40,6 +40,14 @@ set_tests_properties(qwen4exp.continuation_layout PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_continuation_layout_test)
 
+add_executable(qwen4exp_image_context_test image_context_test.cpp)
+target_include_directories(qwen4exp_image_context_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_image_context_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.image_context COMMAND qwen4exp_image_context_test)
+set_tests_properties(qwen4exp.image_context PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_image_context_test)
+
 add_executable(qwen4exp_ngram_test ngram_test.cpp)
 target_include_directories(qwen4exp_ngram_test PRIVATE ${PROJECT_SOURCE_DIR})
 target_link_libraries(qwen4exp_ngram_test PRIVATE gufo_qwen_qwen4exp_model)

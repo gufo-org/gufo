@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVER_INFERENCE_BACKEND_HPP_
 #define GUFO_SERVER_INFERENCE_BACKEND_HPP_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -16,6 +17,8 @@
 #include "src/serving/text/text_generation_scheduler.hpp"
 
 namespace gufo::server {
+
+struct TpServePair;
 
 using TextSpeculativeBackend = ext::TextSpeculativeBackend;
 using TextDFlashDraftPolicy = ext::TextDFlashDraftPolicy;
@@ -103,6 +106,34 @@ public:
             const TextDiskCacheConfig& disk_cache_config = {},
             TextRunnerRamCacheOptions ram_cache_config = {},
             const ext::TextLoraOptions& lora = {});
+
+  /// Makes this backend a rank of a paired TP=2 pair (`PairTpRanks`). Call
+  /// before `load`: the model loads its share of the weights through the
+  /// provider's TP runner factory, and `load` then finishes the pairing
+  /// (handshake, cache components and budget). Rank 0 serves; rank 1 runs
+  /// `run_tp_worker` instead.
+  void set_tp_pair(std::shared_ptr<TpServePair> pair);
+  /// Rank 1: executes rank 0's model calls until rank 0 says goodbye (true)
+  /// or the control channel closes or fails (false, with `error` set).
+  [[nodiscard]] bool run_tp_worker(std::string* error);
+  /// Rank 0, stopping gracefully once it served its last request: releases
+  /// the model and its cache (which finishes the cache's disk writes), sends
+  /// rank 1 the bulk notices still queued and closes that connection, then
+  /// tells rank 1, which exits cleanly instead of as for a lost peer. The
+  /// backend serves nothing afterwards.
+  void end_tp_pair() noexcept;
+  /// Rank 1: makes `run_tp_worker` return, from any thread (not a signal
+  /// handler): it closes the control channel and aborts the collectives of a
+  /// model call that may be waiting in an exchange.
+  void stop_tp_worker() noexcept;
+  /// Rank 1, stopping: finishes its peer store's disk writes that rank 0's
+  /// disk entries refer to, which a restart restores, within the pair's
+  /// timeout. True if none are pending. `peer_ended`: rank 0 said goodbye,
+  /// so its last bulk notices are read first.
+  bool finish_tp_store(bool peer_ended = false);
+  /// Rank 0: why the pair broke (rank 1 or the link was lost), or empty. Once
+  /// it did, every later request fails and the server is not ready.
+  [[nodiscard]] std::string tp_failure() const;
 
   std::vector<LoraListing> lora_adapters() const override;
   void replace_lora(std::span<const ext::TextLoraScale>) override;

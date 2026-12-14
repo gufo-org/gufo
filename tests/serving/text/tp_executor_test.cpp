@@ -19,6 +19,7 @@
 #include <functional>
 #include <future>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -31,6 +32,7 @@
 #include <vector>
 
 #include "src/formats/json/cpp/json.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 #include "src/serving/text/response_format.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/tp_bulk.hpp"
@@ -88,6 +90,7 @@ gufo::server::TpLinkOptions LinkOptions() {
   options.host = "127.0.0.1";
   options.token.assign(32, 'e');
   options.pair_timeout = std::chrono::seconds(5);
+  options.load_timeout = std::chrono::seconds(5);
   options.proof_timeout = std::chrono::seconds(2);
   return options;
 }
@@ -115,6 +118,11 @@ struct ToyOptions {
   std::function<void()> capture_hook;
   /// Runs before every prefill chunk.
   std::function<void()> prefill_hook;
+  /// Runs before every multi-token cycle; a batch fails only the member
+  /// whose cycle threw.
+  std::function<void()> decode_hook;
+  /// Runs before every advance.
+  std::function<void()> advance_hook;
   /// The widest prefill pass, like a width a runner derives from its free
   /// memory: the ranks may differ.
   std::size_t prefill_chunk{3};
@@ -150,6 +158,9 @@ struct ToyOptions {
   bool select_needs_logits{false};
   /// Reported instead of the capabilities the options above imply.
   std::optional<TextRunnerCapabilities> capabilities;
+  /// Commit cache backing as a production runner does, recording the size:
+  /// rank 0's cache then sizes its backing, and rank 1 its store from it.
+  bool commit_backing{false};
 };
 
 /// A toy "image": it shifts every logit of the sequence that sees it, and its
@@ -339,12 +350,22 @@ public:
   [[nodiscard]] std::unique_ptr<gufo::server::ComponentCacheResources>
   CreateComponentCacheResources(gufo::cache::ResourceLedger& ledger,
                                 std::size_t) const override {
-    return gufo::server::testing::MakeFakeCacheResources(
+    auto resources = gufo::server::testing::MakeFakeCacheResources(
         ledger,
         std::make_unique<ToyAdapter>(options_, [this] { Record("reset"); }),
         {.private_blocks = 512,
          .row_backing_bytes = 1024,
          .total_row_bytes = options_.cache_row_bytes});
+    if (options_.commit_backing) {
+      resources->commit_backing = [this](std::size_t bytes) {
+        committed_backing_.store(bytes);
+      };
+    }
+    return resources;
+  }
+  /// What the cache committed as backing (`commit_backing`), or zero.
+  [[nodiscard]] std::size_t CommittedBacking() const {
+    return committed_backing_.load();
   }
   [[nodiscard]] std::unique_ptr<TextRunnerState> BindComponentState(
       gufo::cache::Adapter& adapter, gufo::cache::Slot& slot) const override {
@@ -464,6 +485,8 @@ public:
     return {.stop = false, .token = token, .piece = Piece(token)};
   }
   void Advance(TextRunnerState& state, TextRunnerToken token) const override {
+    if (options_.advance_hook)
+      options_.advance_hook();
     auto& toy = Toy(state);
     Append(toy, std::span(&token, 1));
     Record("advance s" + std::to_string(toy.id()) + " " +
@@ -530,9 +553,17 @@ public:
       const auto drafts = index < member_plans.size()
                               ? std::optional(member_plans[index])
                               : plan;
-      auto step =
-          Cycle(decode.state.get(), decode.max_tokens, decode.sampler.get(),
-                drafts.has_value() ? *drafts + 1 : 3);
+      TextDecodeStep step;
+      try {
+        step =
+            Cycle(decode.state.get(), decode.max_tokens, decode.sampler.get(),
+                  drafts.has_value() ? *drafts + 1 : 3);
+      } catch (...) {
+        step = TextDecodeStep{};
+        step.failure = std::current_exception();
+        steps.push_back(std::move(step));
+        continue;
+      }
       step.execution_plan = {.kind = TextExecutionPlanKind::kBatched,
                              .physical_width = decodes.size()};
       steps.push_back(std::move(step));
@@ -549,6 +580,8 @@ private:
   TextDecodeStep Cycle(TextRunnerState& state, std::size_t max_tokens,
                        gufo::sampling::SamplerState& sampler,
                        std::size_t limit) const {
+    if (options_.decode_hook)
+      options_.decode_hook();
     auto& toy = Toy(state);
     TextDecodeStep step;
     std::string produced;
@@ -637,6 +670,7 @@ private:
   mutable CallLog log_;
   mutable std::unordered_map<const gufo::cache::Slot*, std::size_t> slot_ids_;
   mutable std::atomic<std::size_t> prefill_calls_{0};
+  mutable std::atomic<std::size_t> committed_backing_{0};
   mutable std::atomic<std::size_t> select_calls_{0};
   mutable std::atomic<std::size_t> cancellation_checks_{0};
 };
@@ -656,10 +690,11 @@ void ToyState::SetCancellationCheck(const CancellationCheck&) {
 class Pair {
 public:
   /// With `disk`, rank 0's cache persists there, and rank 1's store keeps its
-  /// halves under `disk`/rank1.
+  /// halves under `disk`/rank1. With `peer_budget`, rank 1 sizes its store
+  /// from rank 0's committed backing, as serving does.
   Pair(ToyOptions rank0_options, ToyOptions rank1_options,
        std::size_t sessions = 1, std::filesystem::path disk = {},
-       std::uint64_t disk_bytes = 1U << 22)
+       std::uint64_t disk_bytes = 1U << 22, bool peer_budget = false)
       : inner0_(std::make_shared<ToyRunner>(rank0_options)),
         runner1_(std::make_shared<ToyRunner>(rank1_options)) {
     auto options = LinkOptions();
@@ -703,9 +738,15 @@ public:
       store.disk_directory = disk / "rank1";
       store.disk_bytes = disk_bytes;
     }
-    executor_ =
-        std::make_unique<TpExecutor>(runner1_, sessions, bulk1, nullptr,
-                                     std::move(store), g_load_read_ahead);
+    // With a peer budget, rank 1 waits for rank 0's cache, as on two hosts.
+    std::thread executor_load([&] {
+      executor_ = std::make_unique<TpExecutor>(runner1_, sessions, bulk1,
+                                               nullptr, std::move(store),
+                                               g_load_read_ahead, peer_budget);
+    });
+    if (!peer_budget) {
+      executor_load.join();
+    }
     mirrored_ =
         std::make_shared<TpMirroredRunner>(inner0_, sink_, bulk0, options);
     std::optional<gufo::server::TextRunnerDiskCacheOptions> disk_options;
@@ -715,6 +756,10 @@ public:
     }
     pool_ = std::make_shared<TextRunnerPool>(mirrored_, sessions,
                                              std::move(disk_options));
+    if (peer_budget) {
+      mirrored_->SendCacheBudget();
+      executor_load.join();
+    }
     scheduler_ = std::make_shared<TextGenerationScheduler>(pool_);
     worker_ = std::thread([this] { Work(); });
   }
@@ -725,11 +770,27 @@ public:
     broker_->FailAll("test finished");
     server_.reset();
     client_->Interrupt();
-    worker_.join();
+    if (worker_.joinable())
+      worker_.join();
     // As in serving, rank 0 goes first, so rank 1 applies its releases.
     sink_.reset();
     mirrored_.reset();
     executor_.reset();
+  }
+
+  /// Stops as serving does after rank 0's goodbye: rank 0's cache goes
+  /// first, posting its last notices, then rank 0 closes its bulk connection
+  /// and the worker loop ends; rank 1 then finishes its store within `bound`
+  /// (FinishPeerStore's result).
+  bool StopGracefully(std::chrono::milliseconds bound) {
+    scheduler_.reset();
+    pool_.reset();
+    mirrored_->EndBulk();
+    broker_->FailAll("test finished");
+    server_.reset();
+    client_->Interrupt();
+    worker_.join();
+    return executor_->FinishPeerStore(bound, /*peer_ended=*/true);
   }
 
   struct Outcome {
@@ -738,6 +799,14 @@ public:
   };
   [[nodiscard]] gufo::cache::TpPeerStore::Stats PeerStore() const {
     return executor_->PeerStoreStats();
+  }
+  /// The backing each rank's cache committed: rank 0's cache, and rank 1's
+  /// store.
+  [[nodiscard]] std::size_t Rank0Backing() const {
+    return inner0_->CommittedBacking();
+  }
+  [[nodiscard]] std::size_t Rank1Backing() const {
+    return runner1_->CommittedBacking();
   }
   /// Waits until rank 1's store, with every write and unlink done, is as
   /// `done` asks: rank 0's notices arrive asynchronously.
@@ -1004,9 +1073,16 @@ public:
   bool End(std::uint64_t index, std::string*) override {
     Require(bound_ == index, "a scope ends as it began");
     bound_.reset();
+    ++ended;
     return true;
   }
+  void Abort(std::string reason) noexcept override {
+    bound_.reset();
+    aborted.push_back(std::move(reason));
+  }
   std::vector<std::uint64_t> began;
+  std::size_t ended{0};
+  std::vector<std::string> aborted;
 
 private:
   std::optional<std::uint64_t> bound_;
@@ -1134,13 +1210,14 @@ private:
 /// An executor driven by hand. Rank 0's end of its bulk connection reads
 /// nothing and closes once rank 1 said hello, as when rank 0 goes away, so the
 /// executor does not wait for rank 0's last releases when it ends.
-std::unique_ptr<TpExecutor> HandExecutor(std::shared_ptr<ToyRunner> runner,
-                                         std::size_t states) {
+std::unique_ptr<TpExecutor> HandExecutor(
+    std::shared_ptr<ToyRunner> runner, std::size_t states,
+    std::shared_ptr<TpCallScope> scope = {}) {
   std::shared_ptr<TpBulkSocket> bulk0, bulk1;
   std::string error;
   Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
-  auto executor =
-      std::make_unique<TpExecutor>(std::move(runner), states, std::move(bulk1));
+  auto executor = std::make_unique<TpExecutor>(
+      std::move(runner), states, std::move(bulk1), std::move(scope));
   bulk0->Shutdown();
   return executor;
 }
@@ -1587,9 +1664,9 @@ int main(int argc, char** argv) {
     std::shared_ptr<TpBulkSocket> bulk0, bulk1;
     std::string error;
     Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
-    // The pair's own pairing bound.
+    // The pair's bound on rank 1's load.
     auto link = LinkOptions();
-    link.pair_timeout = std::chrono::milliseconds(50);
+    link.load_timeout = std::chrono::milliseconds(50);
     const auto started = std::chrono::steady_clock::now();
     bool refused = false;
     try {
@@ -1865,6 +1942,413 @@ int main(int argc, char** argv) {
             "rank 1 prefills with rank 0's prompt end, not its lookahead");
     std::string end_error;
     Require(direct.runner->EndRequest(3, &end_error), end_error);
+  }
+
+  // A forward that throws on one rank aborts the pair's collectives instead
+  // of ending its scope cleanly: the peer may wait in an exchange this rank
+  // never makes, and would otherwise wait until its exchange timeout.
+  {
+    const auto failing = [] {
+      throw std::runtime_error("injected forward failure");
+    };
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto state = direct.NewState();
+    direct.runner->BeginRequest(3);
+    direct.runner->SetPromptContext(*state,
+                                    std::make_shared<TpRequestContext>(3));
+    const std::vector<TextRunnerToken> prompt{4, 5, 6};
+    bool threw = false;
+    try {
+      (void)direct.runner->Prefill(*state, prompt, 0, 3);
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    Require(threw && scope->began.size() == 1 && scope->ended == 0 &&
+                scope->aborted.size() == 1 &&
+                scope->aborted.front().find("injected forward failure") !=
+                    std::string::npos,
+            "rank 0's failed forward aborts its scope instead of ending it");
+    Require(direct.runner->Failure().find("injected forward failure") !=
+                std::string::npos,
+            "an abort fails the pair at once, not at the next call");
+
+    auto runner1 =
+        std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 1, scope1);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    TpControlCommand begin{.sequence = 1, .max_tokens = 1};
+    for (const auto token : prompt)
+      begin.prompt_tokens.push_back(static_cast<std::int32_t>(token));
+    Require(executor.Execute(begin, respond, &error), error);
+    auto prefill = sink->sent.back().instruction;
+    prefill.index = 0;
+    Require(prefill.op == TpInstructionOp::kPrefill,
+            "rank 0 sent the failed prefill");
+    Require(!executor.Execute({.sequence = 1,
+                               .kind = TpControlCommandKind::kInstruction,
+                               .instruction = prefill},
+                              respond, &error) &&
+                error.find("injected forward failure") != std::string::npos,
+            "rank 1 stops serving the pair after an abort: " + error);
+    Require(scope1->began.size() == 1 && scope1->ended == 0 &&
+                scope1->aborted.size() == 1 &&
+                scope1->aborted.front().find("injected forward failure") !=
+                    std::string::npos,
+            "rank 1's failed forward aborts its scope instead of ending it");
+  }
+
+  // A request rank 1 was never told about is withdrawn on rank 0 alone: it
+  // sends nothing and leaves nothing behind, not even a rejection, so its
+  // name could open again.
+  {
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{});
+    auto sink = std::make_shared<CaptureSink>();
+    Direct direct(toy, sink, nullptr);
+    direct.runner->BeginRequest(5);
+    direct.runner->CancelRequest(5);
+    std::string end_error;
+    Require(sink->sent.empty() && !direct.runner->EndRequest(5, &end_error) &&
+                direct.runner->AwaitDependencies(5),
+            "a withdrawn request sends nothing and is closed");
+    bool reopened = true;
+    try {
+      direct.runner->BeginRequest(5);
+    } catch (const std::logic_error&) {
+      reopened = false;
+    }
+    Require(reopened, "a withdrawn request is neither unsettled nor rejected");
+    direct.runner->CancelRequest(5);
+  }
+
+  // A constraint's runtime failure inside a decode under a constraint rank 1
+  // holds too (a grammar work limit, no valid token) follows from the request
+  // alone, so both ranks meet it at the same point: each ends its scope
+  // cleanly, only that request fails, and the pair serves the next one.
+  {
+    const auto failing_once = [] {
+      return [failures = std::make_shared<int>(1)] {
+        if ((*failures)-- > 0)
+          throw gufo::sampling::ConstraintRuntimeError(
+              "JSON token mask work limit exceeded");
+      };
+    };
+    const gufo::server::TpConstraintSource source{
+        .response_format_json = R"({"type":"json_object"})"};
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{
+        .mtp = true, .decode_hook = failing_once(), .constraint = true});
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto state = direct.NewState();
+    direct.runner->BeginRequest(3, true);
+    direct.runner->SetPromptContext(*state,
+                                    std::make_shared<TpRequestContext>(3));
+    gufo::sampling::SamplingConfig constrained;
+    constrained.constraint =
+        gufo::server::tp_detail::RebuildConstraint(source, *toy);
+    gufo::sampling::SamplerState sampler(constrained);
+    bool threw = false;
+    try {
+      (void)direct.runner->DecodeStep(*state, 4, sampler);
+    } catch (const gufo::sampling::ConstraintRuntimeError&) {
+      threw = true;
+    }
+    Require(threw && scope->ended == 1 && scope->aborted.empty() &&
+                direct.runner->Failure().empty(),
+            "rank 0 ends its scope after a shared constraint's failure and "
+            "stays paired");
+    std::string end_error;
+    (void)direct.runner->EndRequest(3, &end_error);
+    direct.runner->BeginRequest(4);
+    direct.runner->SetPromptContext(*state,
+                                    std::make_shared<TpRequestContext>(4));
+    const std::vector<TextRunnerToken> prompt{4, 5, 6};
+    (void)direct.runner->Prefill(*state, prompt, 0, 3);
+    Require(direct.runner->EndRequest(4, &end_error) && scope->ended == 2 &&
+                scope->aborted.empty() && direct.runner->Failure().empty(),
+            "rank 0 serves the next request: " + end_error);
+
+    // Rank 1 executes what rank 0 sent, in order.
+    auto runner1 = std::make_shared<ToyRunner>(ToyOptions{
+        .mtp = true, .decode_hook = failing_once(), .constraint = true});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 1, scope1);
+    auto& executor = *executor_owner;
+    std::map<std::uint64_t, std::string> verdicts;
+    const auto respond = [&](const TpControlResponse& response, std::string*) {
+      if (response.kind == gufo::server::TpControlResponseKind::kSingle)
+        verdicts[response.sequence] = response.error;
+      return true;
+    };
+    std::string error;
+    std::set<std::uint64_t> begun;
+    for (const auto& sent : sink->sent) {
+      if (sent.sequence != 0 && begun.insert(sent.sequence).second) {
+        TpControlCommand begin{.sequence = sent.sequence, .max_tokens = 4};
+        for (const auto token : prompt)
+          begin.prompt_tokens.push_back(static_cast<std::int32_t>(token));
+        if (sent.sequence == 3) {
+          begin.constrained = true;
+          begin.constraint_source = source;
+        }
+        Require(executor.Execute(begin, respond, &error), error);
+      }
+      Require(executor.Execute({.sequence = sent.sequence,
+                                .kind = TpControlCommandKind::kInstruction,
+                                .instruction = sent.instruction},
+                               respond, &error),
+              "rank 1 stays paired after a constraint failure: " + error);
+    }
+    Require(scope1->ended == 2 && scope1->aborted.empty(),
+            "rank 1 ends both scopes cleanly");
+    Require(verdicts.size() == 2 &&
+                verdicts[3].find("JSON token mask work limit") !=
+                    std::string::npos &&
+                verdicts[4].empty(),
+            "only the request whose constraint failed fails on rank 1: " +
+                verdicts[3] + " / " + verdicts[4]);
+  }
+
+  // A constraint's runtime failure where no constraint is shared (here a
+  // prefill, which samples nothing) may be one rank's alone: each rank aborts
+  // its scope and breaks the pair.
+  {
+    const auto failing = [] {
+      throw gufo::sampling::ConstraintRuntimeError(
+          "JSON token mask work limit exceeded");
+    };
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto state = direct.NewState();
+    direct.runner->BeginRequest(3);
+    direct.runner->SetPromptContext(*state,
+                                    std::make_shared<TpRequestContext>(3));
+    const std::vector<TextRunnerToken> prompt{4, 5, 6};
+    bool threw = false;
+    try {
+      (void)direct.runner->Prefill(*state, prompt, 0, 3);
+    } catch (const gufo::sampling::ConstraintRuntimeError&) {
+      threw = true;
+    }
+    Require(threw && scope->ended == 0 && scope->aborted.size() == 1 &&
+                !direct.runner->Failure().empty(),
+            "rank 0 aborts after an unshared constraint failure");
+
+    auto runner1 =
+        std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 1, scope1);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    TpControlCommand begin{.sequence = 3, .max_tokens = 1};
+    for (const auto token : prompt)
+      begin.prompt_tokens.push_back(static_cast<std::int32_t>(token));
+    Require(executor.Execute(begin, respond, &error), error);
+    bool served = true;
+    for (const auto& sent : sink->sent) {
+      served = executor.Execute({.sequence = sent.sequence,
+                                 .kind = TpControlCommandKind::kInstruction,
+                                 .instruction = sent.instruction},
+                                respond, &error);
+      if (!served)
+        break;
+    }
+    Require(!served && scope1->ended == 0 && scope1->aborted.size() == 1,
+            "rank 1 aborts after an unshared constraint failure: " + error);
+  }
+
+  // A constraint source rank 1 cannot rebuild breaks the pair before the
+  // request's first call: rank 0 would treat its failures as shared.
+  {
+    auto runner1 = std::make_shared<ToyRunner>(ToyOptions{});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 1, scope1);
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    const bool opened = executor_owner->Execute(
+        {.sequence = 3,
+         .max_tokens = 4,
+         .prompt_tokens = {5},
+         .constrained = true,
+         .constraint_source =
+             gufo::server::TpConstraintSource{.response_format_json =
+                                                  R"({"type":"json_object"})"}},
+        respond, &error);
+    Require(
+        !opened && scope1->aborted.size() == 1 &&
+            error.find("could not rebuild") != std::string::npos,
+        "rank 1 breaks the pair on a constraint it cannot rebuild: " + error);
+  }
+
+  // A batched decode member's constraint failure under a shared constraint
+  // fails that member alone on both ranks; the batch's other members and the
+  // pair go on.
+  {
+    const auto failing_once = [] {
+      return [failures = std::make_shared<int>(1)] {
+        if ((*failures)-- > 0)
+          throw gufo::sampling::ConstraintRuntimeError(
+              "JSON token mask work limit exceeded");
+      };
+    };
+    const gufo::server::TpConstraintSource source{
+        .response_format_json = R"({"type":"json_object"})"};
+    const ToyOptions options{.mtp = true,
+                             .decode_hook = failing_once(),
+                             .width = 2,
+                             .constraint = true};
+    auto toy = std::make_shared<ToyRunner>(options);
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto first = direct.NewState();
+    auto second = direct.NewState();
+    direct.runner->BeginRequest(1, true);
+    direct.runner->BeginRequest(2);
+    direct.runner->SetPromptContext(*first,
+                                    std::make_shared<TpRequestContext>(1));
+    direct.runner->SetPromptContext(*second,
+                                    std::make_shared<TpRequestContext>(2));
+    gufo::sampling::SamplingConfig constrained;
+    constrained.constraint =
+        gufo::server::tp_detail::RebuildConstraint(source, *toy);
+    std::array samplers{gufo::sampling::SamplerState{constrained},
+                        gufo::sampling::SamplerState{{}}};
+    const std::array decodes{
+        gufo::server::TextRunnerDecode{
+            .state = *first, .max_tokens = 4, .sampler = samplers[0]},
+        gufo::server::TextRunnerDecode{
+            .state = *second, .max_tokens = 4, .sampler = samplers[1]}};
+    const auto steps = direct.runner->DecodeBatch(decodes);
+    bool constraint_failed = false;
+    try {
+      if (steps[0].failure)
+        std::rethrow_exception(steps[0].failure);
+    } catch (const gufo::sampling::ConstraintRuntimeError&) {
+      constraint_failed = true;
+    } catch (...) {
+    }
+    Require(constraint_failed && !steps[1].failure && scope->ended == 1 &&
+                scope->aborted.empty() && direct.runner->Failure().empty() &&
+                std::ranges::any_of(sink->sent,
+                                    [](const auto& sent) {
+                                      return sent.instruction.op ==
+                                             TpInstructionOp::kDecodeBatch;
+                                    }),
+            "rank 0 fails only the batch member whose shared constraint "
+            "failed");
+
+    auto runner1 =
+        std::make_shared<ToyRunner>(ToyOptions{.mtp = true,
+                                               .decode_hook = failing_once(),
+                                               .width = 2,
+                                               .constraint = true});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 2, scope1);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    std::set<std::uint64_t> begun;
+    for (const auto& sent : sink->sent) {
+      if (sent.sequence != 0 && begun.insert(sent.sequence).second) {
+        TpControlCommand begin{
+            .sequence = sent.sequence, .max_tokens = 4, .prompt_tokens = {5}};
+        if (sent.sequence == 1) {
+          begin.constrained = true;
+          begin.constraint_source = source;
+        }
+        Require(executor.Execute(begin, respond, &error), error);
+      }
+      Require(
+          executor.Execute({.sequence = sent.sequence,
+                            .kind = TpControlCommandKind::kInstruction,
+                            .instruction = sent.instruction},
+                           respond, &error),
+          "rank 1 stays paired after a member's constraint failure: " + error);
+    }
+    Require(scope1->ended == 1 && scope1->aborted.empty(),
+            "rank 1 ends the batch's scope cleanly");
+  }
+
+  // Any other member failure may be one rank's alone: the batch fails as a
+  // whole and each rank aborts its scope.
+  {
+    const auto failing_once = [] {
+      return [failures = std::make_shared<int>(1)] {
+        if ((*failures)-- > 0)
+          throw std::runtime_error("injected advance failure");
+      };
+    };
+    auto toy =
+        std::make_shared<ToyRunner>(ToyOptions{.advance_hook = failing_once()});
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto first = direct.NewState();
+    auto second = direct.NewState();
+    direct.runner->BeginRequest(1);
+    direct.runner->BeginRequest(2);
+    direct.runner->SetPromptContext(*first,
+                                    std::make_shared<TpRequestContext>(1));
+    direct.runner->SetPromptContext(*second,
+                                    std::make_shared<TpRequestContext>(2));
+    std::array<std::exception_ptr, 2> failures;
+    const std::array advances{
+        gufo::server::TextRunnerAdvance{
+            .state = *first, .token = 7, .failure = &failures[0]},
+        gufo::server::TextRunnerAdvance{
+            .state = *second, .token = 7, .failure = &failures[1]}};
+    direct.runner->AdvanceBatch(advances);
+    Require(failures[0] && failures[1] && scope->ended == 0 &&
+                scope->aborted.size() == 1 && !direct.runner->Failure().empty(),
+            "rank 0 aborts after a batch member's own failure");
+
+    auto runner1 =
+        std::make_shared<ToyRunner>(ToyOptions{.advance_hook = failing_once()});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 2, scope1);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    std::set<std::uint64_t> begun;
+    bool served = true;
+    for (const auto& sent : sink->sent) {
+      if (sent.sequence != 0 && begun.insert(sent.sequence).second) {
+        Require(executor.Execute({.sequence = sent.sequence,
+                                  .max_tokens = 4,
+                                  .prompt_tokens = {5}},
+                                 respond, &error),
+                error);
+      }
+      served = executor.Execute({.sequence = sent.sequence,
+                                 .kind = TpControlCommandKind::kInstruction,
+                                 .instruction = sent.instruction},
+                                respond, &error);
+      if (!served)
+        break;
+    }
+    Require(!served && scope1->ended == 0 && scope1->aborted.size() == 1 &&
+                error.find("injected advance failure") != std::string::npos,
+            "rank 1 aborts after a batch member's own failure: " + error);
   }
 
   // The mirrored runner alone: every call belongs to the request its state is
@@ -2442,6 +2926,134 @@ int main(int argc, char** argv) {
     std::filesystem::remove_all(root);
   }
 
+  // Serving's order: rank 1 waits for rank 0's cache budget after its hello,
+  // and keeps the disk listing rank 0's restarted cache sends before it, so a
+  // restart still restores both ranks.
+  {
+    const std::string what = "peer budget";
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("tp2-disk-budget-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    const ToyOptions options{.cache = true, .commit_backing = true};
+    std::vector<TextRunnerToken> first;
+    {
+      Pair pair(options, options, 1, root, 1U << 22, true);
+      // Rank 1's store holds as much RAM as rank 0's cache committed.
+      Require(
+          pair.Rank0Backing() > 0 && pair.Rank1Backing() == pair.Rank0Backing(),
+          what + ": rank 1 commits rank 0's " +
+              std::to_string(pair.Rank0Backing()) + " bytes, not " +
+              std::to_string(pair.Rank1Backing()));
+      const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
+      Require(run.worker_error.empty(), what + ": " + run.worker_error);
+      first = run.result.tokens;
+      pair.WaitForPeerStore(
+          [](const auto& stats) {
+            return stats.files > 0 && stats.disk_entries > 0;
+          },
+          what + " save");
+    }
+    {
+      Pair pair(options, options, 1, root, 1U << 22, true);
+      const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
+      Require(run.worker_error.empty(), what + ": " + run.worker_error);
+      Require(run.result.tokens == first && run.result.cache_disk_hit &&
+                  run.result.cached_prompt_tokens > 0,
+              what + ": a restart restores both ranks from disk");
+      pair.RequireSameCalls(what + " restore");
+    }
+    std::filesystem::remove_all(root);
+  }
+
+  // Rank 0's disk tier may drop a file it already announced while it opens,
+  // before it sends its cache budget: rank 1 keeps the removal, in order
+  // behind the listing, for its store instead of failing its load.
+  {
+    std::shared_ptr<TpBulkSocket> bulk0, bulk1;
+    std::string error;
+    Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    std::unique_ptr<TpExecutor> executor;
+    std::string load_error;
+    std::thread load([&] {
+      try {
+        executor = std::make_unique<TpExecutor>(
+            std::make_shared<ToyRunner>(ToyOptions{}), 1, bulk1, nullptr,
+            gufo::cache::TpPeerStoreOptions{}, std::nullopt,
+            /*peer_budget=*/true);
+      } catch (const std::exception& exception) {
+        load_error = exception.what();
+      }
+    });
+    // One public file, then its removal.
+    std::vector<std::byte> listing(17, std::byte{0});
+    listing[0] = std::byte{7};
+    const std::span<const std::byte> file(listing.data(), 16);
+    Require(
+        bulk0->Send({.kind = TpBulkKind::kLive, .bytes = listing.size()},
+                    listing, &error) &&
+            bulk0->Send({.kind = TpBulkKind::kRemoved, .bytes = file.size()},
+                        file, &error) &&
+            bulk0->Send({.kind = TpBulkKind::kBudget, .first = 1U << 20}, {},
+                        &error),
+        error);
+    load.join();
+    Require(executor != nullptr && load_error.empty(),
+            "a removal before the budget is kept for the store: " + load_error);
+    Require(executor->PeerStoreStats().files == 0,
+            "the store holds no file rank 0 removed");
+    executor.reset();
+    bulk0->Shutdown();
+  }
+
+  // Rank 0 loads before it sends its cache budget; one that never comes
+  // fails rank 1's load once the load bound passed.
+  {
+    std::shared_ptr<TpBulkSocket> bulk0, bulk1;
+    std::string error;
+    Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    std::string load_error;
+    try {
+      (void)std::make_unique<TpExecutor>(
+          std::make_shared<ToyRunner>(ToyOptions{}), 1, bulk1, nullptr,
+          gufo::cache::TpPeerStoreOptions{}, std::nullopt,
+          /*peer_budget=*/true, std::chrono::milliseconds(50));
+    } catch (const std::exception& exception) {
+      load_error = exception.what();
+    }
+    Require(
+        load_error.find("did not arrive within 50 ms") != std::string::npos,
+        "rank 1 waits for rank 0's cache budget only so long: " + load_error);
+    bulk0->Shutdown();
+  }
+
+  // Rank 1 refuses a cache budget larger than it can hold, naming both,
+  // instead of dropping halves rank 0 still holds once it is under load.
+  {
+    std::shared_ptr<TpBulkSocket> bulk0, bulk1;
+    std::string error;
+    Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    std::string load_error;
+    std::thread load([&] {
+      try {
+        (void)std::make_unique<TpExecutor>(
+            std::make_shared<ToyRunner>(ToyOptions{}), 1, bulk1, nullptr,
+            gufo::cache::TpPeerStoreOptions{}, std::nullopt,
+            /*peer_budget=*/true);
+      } catch (const std::exception& exception) {
+        load_error = exception.what();
+      }
+    });
+    // Twice the toy's 32 MiB ceiling.
+    Require(bulk0->Send({.kind = TpBulkKind::kBudget, .first = 1U << 26}, {},
+                        &error),
+            error);
+    load.join();
+    Require(load_error.find("33554432") != std::string::npos &&
+                load_error.find("67108864") != std::string::npos,
+            "rank 1 refuses a budget above its ceiling: " + load_error);
+    bulk0->Shutdown();
+  }
+
   // A prompt context rank 1 cannot rebuild fails that request only.
   {
     Pair pair({}, {.fail_context_decode = true});
@@ -2466,8 +3078,9 @@ int main(int argc, char** argv) {
       std::error_code error;
       for (const auto& entry : std::filesystem::recursive_directory_iterator(
                root / "rank1", error)) {
+        // Halves only: not the file index or the store's lock.
         if (entry.is_regular_file(error) &&
-            entry.path().filename().string().rfind("files", 0) != 0) {
+            entry.path().extension() == ".tps") {
           names.insert(entry.path().filename().string());
         }
       }
@@ -2500,6 +3113,62 @@ int main(int argc, char** argv) {
   }
   std::filesystem::remove_all(std::filesystem::temp_directory_path() /
                               ("tp2-disk-evict-" + std::to_string(::getpid())));
+
+  // A graceful stop: rank 0's cache goes first and evicts the first entry
+  // from its disk tier as it writes the second, and that removal notice,
+  // still queued then, reaches rank 1 before its store is finished, since
+  // rank 1 reads the bulk connection to its end.
+  {
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("tp2-disk-stop-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    const auto halves = [&] {
+      std::set<std::string> names;
+      std::error_code error;
+      for (const auto& entry : std::filesystem::recursive_directory_iterator(
+               root / "rank1", error)) {
+        if (entry.is_regular_file(error) &&
+            entry.path().extension() == ".tps") {
+          names.insert(entry.path().filename().string());
+        }
+      }
+      return names;
+    };
+    {
+      Pair pair({.cache = true}, {.cache = true}, 1, root, 3000);
+      const auto first = pair.Run(prompt, 6, {}, {}, {}, true);
+      Require(first.worker_error.empty(), "stop: " + first.worker_error);
+      pair.WaitForPeerStore(
+          [](const auto& stats) {
+            return stats.files > 0 && stats.disk_entries > 0;
+          },
+          "stop first");
+      const auto evicted = halves();
+      Require(!evicted.empty(), "rank 1 wrote its half of the first entry");
+      auto other_prompt = prompt;
+      other_prompt[0] += 1;
+      const auto second = pair.Run(other_prompt, 6, {}, {}, {}, true);
+      Require(second.worker_error.empty(), "stop: " + second.worker_error);
+      Require(pair.StopGracefully(std::chrono::seconds(20)),
+              "rank 1 finishes its store after a graceful stop");
+      const auto left = halves();
+      Require(std::ranges::none_of(
+                  evicted,
+                  [&](const std::string& name) { return left.contains(name); }),
+              "rank 1 applied rank 0's last removal before it finished");
+    }
+    // No time to flush: the store reports it and stays open.
+    {
+      std::filesystem::remove_all(root);
+      Pair pair({.cache = true}, {.cache = true}, 1, root, 3000);
+      const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
+      Require(run.worker_error.empty(), "stop: " + run.worker_error);
+      Require(!pair.StopGracefully(std::chrono::milliseconds(0)),
+              "a flush with no time left is incomplete");
+      (void)pair.PeerStore();
+    }
+    std::filesystem::remove_all(root);
+  }
 
   std::puts(
       "PASS: TP2 executor mirrors greedy, sampled, stopped, cancelled, "

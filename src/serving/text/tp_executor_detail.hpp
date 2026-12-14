@@ -2,6 +2,7 @@
 #define GUFO_SERVING_TEXT_TP_EXECUTOR_DETAIL_HPP_
 
 #include <cstdio>
+#include <exception>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -15,6 +16,7 @@
 
 #include "src/formats/json/cpp/json.hpp"
 #include "src/runtime/cache/disk.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 #include "src/serving/text/response_format.hpp"
 #include "src/serving/text/tp_executor.hpp"
 
@@ -141,8 +143,34 @@ inline void DigestTpContext(
          op == TpInstructionOp::kDecodeBatch;
 }
 
+/// Why a batch member's failure breaks the pair, or empty when it does not:
+/// only a constraint's runtime failure under a constraint both ranks hold is
+/// met at the same point on both. Any other may be this rank's alone, and the
+/// peer may wait in an exchange this rank never makes.
+[[nodiscard]] inline std::string UnsharedMemberFailure(
+    std::size_t member, const std::exception_ptr& failure,
+    bool constraint_shared) {
+  if (!failure)
+    return {};
+  std::string what = "unknown error";
+  try {
+    std::rethrow_exception(failure);
+  } catch (const sampling::ConstraintRuntimeError& error) {
+    if (constraint_shared)
+      return {};
+    what = error.what();
+  } catch (const std::exception& error) {
+    what = error.what();
+  } catch (...) {
+  }
+  return "batch member " + std::to_string(member) + " failed: " + what;
+}
+
 /// The constraint rank 0 bound for a request, built again from its source by
-/// the same code (ConstrainChatRequest) on this rank's runner.
+/// the same code (ConstrainChatRequest) on this rank's runner. The request
+/// it rebuilds holds only the source's fields, a stand-in call for a history
+/// with tool calls, and no reasoning options: the runner's grammar hooks must
+/// read nothing else (see `TpTextRunnerFactory`).
 inline std::shared_ptr<const sampling::TokenConstraint> RebuildConstraint(
     const TpConstraintSource& source, const TextModelRunner& runner) {
   if (source.tool_choice >

@@ -9,6 +9,7 @@
 #include <string_view>
 
 #include "gufo/ext/continuation.hpp"
+#include "gufo/ext/experimental/text_tp.hpp"
 #include "gufo/ext/gguf_reader.hpp"
 #include "gufo/ext/text.hpp"
 
@@ -36,6 +37,14 @@ inline constexpr std::uint32_t DecodeConcurrencyForSessions(
 std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
     const ModelTraits& traits, const rocm::Qwen4expOps& ops,
     const ext::TextRunnerOptions& options, std::string* error);
+
+/// The serving runner of one TP=2 rank over a GGUF artifact: connects an RDMA
+/// communicator over `pair`'s bootstrap (serving pairs it), then loads this
+/// rank's share of the split weights on the current HIP device.
+std::shared_ptr<ext::TextModelRunner> CreateQwen4expTpTextRunner(
+    const ModelTraits& traits, const rocm::Qwen4expOps& ops,
+    const ext::TextRunnerOptions& options,
+    const ext::experimental::TpPair& pair, std::string* error);
 
 /// The serving runner over a non-GGUF artifact: `weights` (required) reads
 /// `options.model_path` and `stages` (null: GGUF defaults) runs its tensors.

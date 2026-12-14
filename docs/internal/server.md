@@ -1581,6 +1581,95 @@ inference and metrics.
 `gufo eval` sends `OPENAI_API_KEY` as a bearer credential to remote
 endpoints that require one; the Gufo server itself ignores credentials.
 
+## TP=2 across two hosts
+
+`gufo serve llm` can split Qwen3.8-Flash-Next across two hosts: each host
+holds half of every split weight block, and the two ranks sum their partial
+results over an RDMA link after each mixer and MoE block. **Rank 0** serves
+HTTP and runs the scheduler and the cache; **rank 1** serves nothing, runs
+each model call rank 0 makes on its own half, and keeps its half of rank 0's
+checkpoints. Other models refuse `--tp-world-size 2` at load.
+
+```sh
+(umask 077; head -c 32 /dev/urandom > tp.token)
+# Copy the same file to the other host, private there too:
+#   install -m 600 tp.token /etc/gufo/tp.token
+# Host 1 (rank 0):
+gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
+  --tp-world-size 2 --tp-rank 0 --tp-bind 192.0.2.1:29600 \
+  --tp-token-file tp.token --tp-rdma-device rdma0
+# Host 2 (rank 1), with the same model, context, sessions and cache options:
+gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
+  --tp-world-size 2 --tp-rank 1 --tp-peer 192.0.2.1:29600 \
+  --tp-token-file tp.token --tp-rdma-device rdma0
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--tp-world-size 2`, `--tp-rank 0\|1` | This host's place in the pair. |
+| `--tp-bind ADDR:PORT` (rank 0), `--tp-peer HOST:PORT` (rank 1) | Rank 0 accepts rank 1 on PORT (control), PORT+1 (cache notices) and PORT+2 (the RDMA communicator's setup); its `--port` may be none of these on the same address. |
+| `--tp-token-file PATH` | The pair's shared secret, 32 to 4096 random bytes, in a file the serving user owns with mode 0600 or 0400 (a rank refuses another user's file or one with any group or other bit, so a mounted secret needs that owner and mode). Every connection proves it and tags its frames with keys derived from it; frames are not encrypted. |
+| `--tp-transport tcp\|rdma` | How the control and cache connections carry frames after pairing (default `tcp`). |
+| `--tp-rdma-device NAME`, `--tp-rdma-port N`, `--tp-gid-index N` | The RDMA device of the tensor exchanges (required), its port and GID; `gufo diagnose --section rdma` lists them. |
+
+The ranks pair before either loads, then compare in a handshake after loading:
+context length, prefill chunk, MTP, draft length, sessions, vision, YaRN, the
+disk tier's capacity, and a digest of the model files each loaded (weights,
+MTP or draft model, and `--mmproj`). Give both the same options and files; a
+rank that differs refuses the pair. The first TP start hashes the model and
+MTP files whole for that digest; later starts reuse it while the files keep
+their size and timestamps. Rank 0 waits up to 12 minutes for rank 1 to pair;
+then each rank waits up to 10 minutes for the other's load, the hashing of a
+first start included, so a load over that, on slow storage say, fails the
+pair. Rank 1 sizes its checkpoint store from the backing rank 0's cache
+committed, and refuses to start when it cannot hold that much. Its disk tier
+holds rank 1's half of what rank 0's retains, so both need `--cache-disk` with
+the same `--cache-disk-bytes`, or neither.
+
+A peer that exits or loses the link fails rank 0's open requests, and rank 0
+then exits with status 1. A model call that fails for another reason than the
+request's own constraint (a device or memory error, a lost exchange) breaks
+the pair at once too, since the other rank's half can no longer match it; so
+does such a failure of one member of a batched call. A constraint that cannot
+go on (a structured-output grammar limit, no valid token, a refused token)
+fails only its request on both ranks, when rank 1 holds the same constraint:
+rank 0 sends its source, and a source rank 1 cannot rebuild breaks the pair. A
+constraint without a source (one an extension built) runs one token at a time
+and is applied on rank 0 alone. Run both under a supervisor that restarts
+them; a restarted rank pairs again.
+
+Either rank exits at once on SIGINT or SIGTERM while it pairs or loads. Rank 0
+sends no goodbye when its HTTP server fails to start or throws, or a signal
+arrives between its load and serving, so rank 1 then exits with status 1. Once
+serving, on SIGINT or SIGTERM rank 0 shuts down as a single host does,
+releases its model and cache (which finishes the cache's disk writes), sends
+rank 1 its last cache notices and then tells rank 1 it stopped; rank 1 losing
+the link during that shutdown does not change rank 0's exit status. Rank 1
+exits with status 0 after rank 0's goodbye or its own SIGINT or SIGTERM, and
+with status 1 when the pair breaks. When it stops once serving, it drops its
+queued spill writes (copies already on disk stay) and, for up to 10 minutes,
+reads rank 0's last cache notices after a goodbye and finishes the disk writes
+rank 0's disk entries need, logging `tp_peer_store_flushing` progress, and
+closes its store. A graceful stop can thus take up to 10 minutes on rank 0
+(its cache's disk writes) and then up to 10 more on rank 1: give both
+supervisors stop timeouts that long (systemd `TimeoutStopSec`, `docker stop
+-t`), or a restart restores less; another signal during the flush abandons it
+at once, and rank 1 then exits with status 1 even after a goodbye. Since rank
+1 exits with status 0 after a graceful rank 0 stop, supervise the ranks
+together: restart rank 1 whenever rank 0 restarts, or run it with
+`Restart=always`. A restarted rank 1 with a disk tier waits up to 11 minutes
+for the previous one to release the store's directory before it pairs and
+loads its model.
+
+TP=2 refuses LoRA adapters before the ranks pair. The cache does not rewrite a
+replayed answer to the tokens a live frontier sampled for the same text, since
+rank 1 already has the request's prompt as rank 0 submitted it: a client that
+replays answers with a different tokenization reuses less of them than on one
+host.
+
+> **Warning:** the token authenticates the pair, but rank 0's bind address
+> receives model inputs in the clear. Bind it to a link the two hosts own.
+
 ## Lifecycle and limits
 
 Qwen image inputs have no fixed image-count cap. Their expanded tokens must fit

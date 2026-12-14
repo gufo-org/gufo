@@ -159,7 +159,8 @@ typedef struct GufoTpInstruction {
   uint8_t op;
 } GufoTpInstruction;
 
-/* TpControlCommand: kind 1 a request, 2 an instruction. Flags are 0 or 1;
+/* TpControlCommand: kind 1 a request, 2 an instruction, 3 rank 0's goodbye
+   (sequence 0, nothing else). Flags are 0 or 1;
    constrained is implied by a constraint source. */
 typedef struct GufoTpCommand {
   uint64_t sequence;
@@ -179,6 +180,9 @@ typedef struct GufoTpCommand {
   uint8_t stop_at_eos;
   uint8_t has_constraint_source;
   uint8_t has_reasoning_budget;
+  /* The reasoning budget's initial output state (ext::InitialOutputState, 0
+     to 3); zero without a budget. */
+  uint8_t reasoning_initial;
 } GufoTpCommand;
 
 /* TpControlResponse: kind 1 a result, 2 an acknowledgement. */
@@ -197,12 +201,16 @@ typedef struct GufoTpResponse {
 
 /* The settings both ranks must share. Flags are 0 or 1. */
 typedef struct GufoTpConfig {
+  /* The disk tier's capacity, 0 without one. */
+  uint64_t disk_cache_bytes;
   uint32_t rank;
   uint32_t world_size;
   uint32_t max_context;
   uint32_t prefill_chunk_tokens;
   uint32_t max_draft_tokens;
   uint32_t sessions;
+  /* A digest of the provider and the model files each rank loaded. */
+  uint8_t model_identity[32];
   uint8_t use_mtp;
   uint8_t vision;
   uint8_t yarn;

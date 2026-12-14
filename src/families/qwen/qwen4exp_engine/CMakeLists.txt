@@ -1,7 +1,8 @@
 # The shared qwen4exp engine. Built only when a model extension links it.
 
 # HIP-free parts: continuation layout and disk-cache identity, bench YaRN,
-# the TP=2 weight partition, RDMA GID selection and exchange order.
+# the TP=2 weight partition, RDMA GID selection and exchange order, and the
+# image prompt context a TP=2 peer receives.
 add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   bench_yarn.cpp
   continuation_identity.cpp
@@ -9,6 +10,7 @@ add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   distributed/rdma_gid.cpp
   distributed/tp_exchange_protocol.cpp
   distributed/tp_partition.cpp
+  image_context.cpp
   weight_source.cpp)
 set_target_properties(gufo_qwen_qwen4exp_engine_host PROPERTIES
   POSITION_INDEPENDENT_CODE ON)
@@ -18,7 +20,8 @@ target_link_libraries(gufo_qwen_qwen4exp_engine_host PUBLIC
   gufo_core
   gufo_platform
   gufo_qwen_qwen4exp_model
-  gufo_qwen_text)
+  gufo_qwen_text
+  gufo_qwen_vision)
 
 if (NOT ENGINE_ENABLE_HIP)
   return()
@@ -38,7 +41,8 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
 add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   continuation_adapter.cpp
   dflash2.cpp
-  distributed/rdma_communicator.cpp
+  "$<$<NOT:$<PLATFORM_ID:Windows>>:${CMAKE_CURRENT_SOURCE_DIR}/distributed/rdma_communicator.cpp>"
+  "$<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_SOURCE_DIR}/distributed/rdma_communicator_windows.cpp>"
   distributed/tp_all_reduce.cpp
   drivers.cpp
   engine.cpp

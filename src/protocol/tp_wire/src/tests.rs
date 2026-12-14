@@ -3,7 +3,8 @@
 
 use crate::abi::*;
 use crate::command::{
-    self, Command, ConstraintSource, Instruction, KIND_INSTRUCTION, KIND_REQUEST, Tool, op,
+    self, Command, ConstraintSource, Instruction, KIND_GOODBYE, KIND_INSTRUCTION, KIND_REQUEST,
+    Tool, op,
 };
 use crate::error::Error;
 use crate::frame::{HEADER_BYTES, Kind, Opener, Sealer};
@@ -247,6 +248,7 @@ fn request<'a>() -> Command<'a> {
             }],
         }),
         reasoning_budget: Some(512),
+        reasoning_initial: 1,
         instruction: Instruction::default(),
     }
 }
@@ -377,12 +379,35 @@ fn commands_round_trip() {
     all.push(Command {
         constraint_source: None,
         reasoning_budget: None,
+        reasoning_initial: 0,
         constrained: false,
         ..request()
     });
     for command in all {
         let payload = encoded(&command);
         assert_eq!(command::decode(&payload, command.sequence).unwrap(), command);
+    }
+}
+
+#[test]
+fn a_goodbye_carries_nothing() {
+    let goodbye = Command { sequence: 0, kind: KIND_GOODBYE, ..Command::default() };
+    let payload = encoded(&goodbye);
+    assert_eq!(payload.len(), 12, "the sequence and the kind only");
+    assert_eq!(command::decode(&payload, 0).unwrap(), goodbye);
+    let mut trailing = payload.clone();
+    trailing.push(0);
+    invalid(command::decode(&trailing, 0), "trailing bytes");
+    for broken in [
+        Command { sequence: 4, ..goodbye.clone() },
+        Command { max_tokens: 1, ..goodbye.clone() },
+        Command { prompt_tokens: vec![1].into(), ..goodbye.clone() },
+        Command {
+            instruction: Instruction { op: op::INVALIDATE, ..Instruction::default() },
+            ..goodbye.clone()
+        },
+    ] {
+        invalid(command::validate(&broken), "TP goodbye carries");
     }
 }
 
@@ -396,7 +421,7 @@ fn a_constraint_source_implies_constrained_decoding() {
 fn command_validation_refuses_each_broken_rule() {
     let r = request;
     let cases: Vec<(Command, &str)> = vec![
-        (Command { kind: 3, ..r() }, "kind is invalid"),
+        (Command { kind: 4, ..r() }, "kind is invalid"),
         (
             Command { instruction: Instruction { op: op::ADVANCE, ..Default::default() }, ..r() },
             "carries an instruction",
@@ -408,6 +433,8 @@ fn command_validation_refuses_each_broken_rule() {
             "request is invalid",
         ),
         (Command { cache_prefix_tokens: 4, ..r() }, "request is invalid"),
+        (Command { reasoning_initial: 4, ..r() }, "request is invalid"),
+        (Command { reasoning_budget: None, ..r() }, "request is invalid"),
         (Command { client_id: &[b'c'; 4097], ..r() }, "request is invalid"),
         (
             Command { prompt_tokens: Cow::Owned(vec![1, -1]), cache_prefix_tokens: 0, ..r() },
@@ -435,6 +462,11 @@ fn command_validation_refuses_each_broken_rule() {
         (
             instruction(1, Instruction { op: op::ADVANCE, ..Default::default() })
                 .with(|c| c.reasoning_budget = Some(1)),
+            "request fields",
+        ),
+        (
+            instruction(1, Instruction { op: op::ADVANCE, ..Default::default() })
+                .with(|c| c.reasoning_initial = 2),
             "request fields",
         ),
     ];
@@ -851,7 +883,7 @@ fn command_decoder_refuses_each_malformed_request() {
     }
     invalid(command::decode(&[payload.as_slice(), b"x"].concat(), 9), "trailing bytes");
     invalid(command::decode(&payload, 8), "header is invalid");
-    refused_u32(&payload, 9, 8, 3, "kind is invalid");
+    refused_u32(&payload, 9, 8, 4, "kind is invalid");
     // Request header: max_tokens 12, cache_prompt 16, prefix 20, prompt 24,
     // client 28, context 32.
     refused_u32(&payload, 9, 16, 2, "request is invalid");
@@ -874,6 +906,8 @@ fn command_decoder_refuses_each_malformed_request() {
     refused_u32(&payload, 9, source_flags, 64, "constraint is invalid");
     refused_u32(&payload, 9, source_flags + 4, 256, "constraint is invalid");
     refused_u32(&payload, 9, source_flags + 8, 1 << 20, "constraint is invalid");
+    // The reasoning budget's initial output state ends the request.
+    refused_u32(&payload, 9, payload.len() - 4, 4, "reasoning budget is invalid");
 }
 
 #[test]
@@ -988,12 +1022,14 @@ fn responses_round_trip_and_refuse_malformed_payloads() {
 #[test]
 fn configurations_round_trip_and_refuse_malformed_payloads() {
     let value = GufoTpConfig {
+        disk_cache_bytes: 0x0102_0304_0506_0708,
         rank: 1,
         world_size: 2,
         max_context: 4096,
         prefill_chunk_tokens: 512,
         max_draft_tokens: 7,
         sessions: 3,
+        model_identity: core::array::from_fn(|at| at as u8),
         use_mtp: 1,
         vision: 0,
         yarn: 1,
@@ -1027,7 +1063,7 @@ fn bulk_frames_round_trip_and_refuse_malformed_payloads() {
         invalid(bulk::decode(&out.0[..len]), "truncated");
     }
     invalid(bulk::decode(&out.0[..out.0.len() - 1]), "invalid");
-    for (at, value) in [(0usize, 2u32), (0, 8), (12, 2)] {
+    for (at, value) in [(0usize, 2u32), (0, 9), (12, 2)] {
         let mut bytes = out.0.clone();
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         invalid(bulk::decode(&bytes), "invalid");
@@ -1035,6 +1071,11 @@ fn bulk_frames_round_trip_and_refuse_malformed_payloads() {
     let mut more = Writer(Vec::new());
     invalid(bulk::encode(&header, b"key", &mut more), "invalid");
     invalid(bulk::encode(&GufoTpBulkHeader { kind: 2, ..header }, b"keys", &mut more), "invalid");
+    // Rank 0's cache budget: a header without a payload.
+    let budget = GufoTpBulkHeader { kind: 8, first: 1 << 30, ..Default::default() };
+    let mut sealed = Writer(Vec::new());
+    bulk::encode(&budget, b"", &mut sealed).unwrap();
+    assert_eq!(bulk::decode(&sealed.0).unwrap(), (budget, &b""[..]));
 }
 
 #[test]

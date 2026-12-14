@@ -18,6 +18,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
@@ -25,6 +26,7 @@
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/cache/disk_observers.hpp"
 #include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/response_format.hpp"
 #include "src/serving/text/tp_executor_detail.hpp"
@@ -41,6 +43,7 @@ using tp_detail::OpName;
 using tp_detail::RebuildConstraint;
 using tp_detail::RunsForward;
 using tp_detail::SetError;
+using tp_detail::UnsharedMemberFailure;
 
 constexpr std::uint64_t kFnvPrime = 0x100000001b3ULL;
 /// Recorded in place of a result when a call throws.
@@ -288,8 +291,12 @@ private:
 /// it fails the channel as well as the call.
 class TpMirroredRunner::CallScope {
 public:
-  CallScope(const TpMirroredRunner& owner, std::uint64_t index)
-      : owner_(owner), index_(index) {
+  /// `constraint_shared`: the call samples under a constraint rank 1 holds
+  /// too, so the constraint's runtime failure is met at the same point on
+  /// both ranks.
+  CallScope(const TpMirroredRunner& owner, std::uint64_t index,
+            bool constraint_shared = false)
+      : owner_(owner), index_(index), constraint_shared_(constraint_shared) {
     if (owner_.scope_ == nullptr) {
       return;
     }
@@ -314,16 +321,33 @@ public:
     }
   }
 
-  ~CallScope() {
-    if (!bound_) {
-      return;
-    }
+  /// Runs the forward and releases the scope once it returned. A forward
+  /// that throws a constraint's runtime failure, when rank 1 holds the
+  /// constraint and so meets it at the same point, ends the scope cleanly and
+  /// fails the request only; any other failure may be this rank's alone (the
+  /// peer may wait in an exchange this rank never makes), so it aborts the
+  /// pair's collectives and breaks the pair at once.
+  template<typename Forward>
+  decltype(auto) Run(Forward&& forward) {
     try {
-      std::string error;
-      if (!owner_.scope_->End(index_, &error)) {
-        owner_.Fail("TP collective scope release failed: " + error);
+      if constexpr (std::is_void_v<std::invoke_result_t<Forward&>>) {
+        forward();
+        End();
+      } else {
+        auto result = forward();
+        End();
+        return result;
       }
     } catch (...) {
+      Settle(std::current_exception());
+      throw;
+    }
+  }
+
+  /// Still bound: a forward threw outside `Run`. Abort, as `Run` does.
+  ~CallScope() {
+    if (bound_) {
+      Settle(nullptr);
     }
   }
 
@@ -333,8 +357,43 @@ private:
     throw std::runtime_error(message);
   }
 
+  void Settle(const std::exception_ptr& failure) noexcept {
+    if (!bound_) {
+      return;  // End itself failed and already failed the pair
+    }
+    bound_ = false;
+    std::string reason;
+    bool mirrored = false;
+    try {
+      reason =
+          "rank 0's call at instruction " + std::to_string(index_) + " failed";
+      if (failure) {
+        try {
+          std::rethrow_exception(failure);
+        } catch (const sampling::ConstraintRuntimeError& error) {
+          mirrored = constraint_shared_;
+          reason += ": " + std::string(error.what());
+        } catch (const std::exception& error) {
+          reason += ": " + std::string(error.what());
+        } catch (...) {
+        }
+      }
+    } catch (...) {
+    }
+    if (mirrored) {
+      std::string error;
+      if (owner_.scope_->End(index_, &error)) {
+        return;
+      }
+      reason += "; TP collective scope release failed: " + error;
+    }
+    owner_.scope_->Abort(reason);
+    owner_.Fail(reason);
+  }
+
   const TpMirroredRunner& owner_;
   std::uint64_t index_;
+  bool constraint_shared_;
   bool bound_{false};
 };
 
@@ -422,9 +481,13 @@ public:
       throw std::invalid_argument("TP mirrored runner needs a bulk connection");
     }
   }
-  ~Bulk() {
-    // An orderly end: the reader's wake-up is no lost peer.
-    stopping_ = true;
+  ~Bulk() { Close(); }
+
+  /// An orderly end: the reader's wake-up is no lost peer.
+  void Close() noexcept {
+    if (stopping_.exchange(true)) {
+      return;
+    }
     socket_->Shutdown();
     if (reader_.joinable()) {
       reader_.join();
@@ -435,26 +498,7 @@ public:
   /// shuts the connection down then.
   [[nodiscard]] std::vector<cache::ComponentDescriptor> ReceiveHello(
       std::chrono::milliseconds timeout) {
-    std::mutex mutex;
-    std::condition_variable done;
-    bool received = false;
-    bool expired = false;
-    std::thread watchdog([&] {
-      std::unique_lock<std::mutex> lock(mutex);
-      if (!done.wait_for(lock, timeout, [&] { return received; })) {
-        expired = true;
-        socket_->Shutdown();
-      }
-    });
-    const auto finish = [&] {
-      {
-        const std::lock_guard<std::mutex> lock(mutex);
-        received = true;
-      }
-      done.notify_all();
-      watchdog.join();
-      return expired;
-    };
+    TpDeadline deadline(timeout, [this] { socket_->Shutdown(); });
     TpBulkHeader header;
     std::string error;
     std::vector<std::byte> bytes;
@@ -467,10 +511,10 @@ public:
         ok = socket_->ReceivePayload(bytes, &error);
       }
     } catch (...) {
-      (void)finish();
+      (void)deadline.Finish();
       throw;
     }
-    if (finish()) {
+    if (deadline.Finish()) {
       throw std::runtime_error("TP bulk hello did not arrive within " +
                                std::to_string(timeout.count()) + " ms");
     }
@@ -1149,10 +1193,17 @@ TpMirroredRunner::TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
   const auto capabilities = inner_->Descriptor().capabilities;
   multi_token_decode_ = capabilities.multi_token_decode;
   nonce_ = RandomNonzero();
-  peer_components_ = bulk_->ReceiveHello(link.pair_timeout);
+  peer_components_ = bulk_->ReceiveHello(link.load_timeout);
   sender_ = std::make_shared<BulkSender>(
       bulk_->Socket(), [this](const std::string& reason) { Fail(reason); });
   bulk_->Start();
+}
+
+void TpMirroredRunner::EndBulk() noexcept {
+  if (sender_ != nullptr) {
+    sender_->Stop();
+  }
+  bulk_->Close();
 }
 
 TpMirroredRunner::~TpMirroredRunner() {
@@ -1177,8 +1228,14 @@ void TpMirroredRunner::BeginRequest(std::uint64_t sequence,
 
 bool TpMirroredRunner::CyclesMirrored(
     const TextRunnerState& state, const sampling::SamplerState& sampler) const {
+  return sampler.config().constraint == nullptr ||
+         ConstraintShared(state, sampler);
+}
+
+bool TpMirroredRunner::ConstraintShared(
+    const TextRunnerState& state, const sampling::SamplerState& sampler) const {
   if (sampler.config().constraint == nullptr)
-    return true;
+    return false;
   const std::lock_guard<std::mutex> lock(mutex_);
   const auto lease = leases_.find(Mirrored(state).id());
   if (lease == leases_.end())
@@ -1217,6 +1274,18 @@ bool TpMirroredRunner::EndRequest(std::uint64_t sequence, std::string* error) {
     return false;
   }
   return true;
+}
+
+void TpMirroredRunner::CancelRequest(std::uint64_t sequence) noexcept {
+  // It made no model call, so no request reused anything of it: it leaves
+  // nothing to settle and is no rejected producer.
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    requests_.erase(sequence);
+    unsettled_.erase(sequence);
+    dependencies_.erase(sequence);
+  }
+  settled_.notify_all();
 }
 
 void TpMirroredRunner::Settle(std::uint64_t sequence, bool agreed) {
@@ -1277,6 +1346,14 @@ bool TpMirroredRunner::AwaitDependencies(std::uint64_t sequence) const {
 std::string TpMirroredRunner::Failure() const {
   const std::lock_guard<std::mutex> lock(mutex_);
   return failure_;
+}
+
+void TpMirroredRunner::SendCacheBudget() const {
+  // Queued behind any disk listing the cache already sent; rank 1 keeps those
+  // until its store exists.
+  sender_->Post({.kind = TpBulkKind::kBudget,
+                 .first = committed_backing_.load(std::memory_order_acquire)},
+                {});
 }
 
 bool TpMirroredRunner::HasDecodeFrontier(const TextRunnerState& state) const {
@@ -1783,6 +1860,14 @@ TpMirroredRunner::WrapComponentCacheResources(
     buffer.borrow = {};
     return buffer;
   };
+  // Rank 1 sizes its store as this cache sizes its backing.
+  if (resources->commit_backing) {
+    resources->commit_backing = [commit = std::move(resources->commit_backing),
+                                 this](std::size_t bytes) {
+      committed_backing_.store(bytes, std::memory_order_release);
+      commit(bytes);
+    };
+  }
   // Rank 1's disk tier mirrors this one (`TpPeerStore`).
   auto mirror = std::make_shared<DiskMirror>(sender_);
   pair->SetDiskObservers({
@@ -1901,11 +1986,12 @@ TextPrefillStep TpMirroredRunner::Prefill(
   TextPrefillStep step;
   try {
     CallScope scope(*this, sent.index);
-    step = plan.has_value()
-               ? tp_->PrefillPlanned(mirrored.inner(), prompt, offset, count,
-                                     *plan)
-               : inner_->Prefill(mirrored.inner(), prompt, offset, count);
-    scope.End();
+    step = scope.Run([&] {
+      return plan.has_value()
+                 ? tp_->PrefillPlanned(mirrored.inner(), prompt, offset, count,
+                                       *plan)
+                 : inner_->Prefill(mirrored.inner(), prompt, offset, count);
+    });
   } catch (...) {
     Record(sent.sequence, DigestTpFailure);
     throw;
@@ -1930,8 +2016,7 @@ void TpMirroredRunner::Advance(TextRunnerState& state,
                                          .token = TokenToWire(token)});
   try {
     CallScope scope(*this, sent.index);
-    inner_->Advance(mirrored.inner(), token);
-    scope.End();
+    scope.Run([&] { inner_->Advance(mirrored.inner(), token); });
   } catch (...) {
     Record(sent.sequence, DigestTpFailure);
     throw;
@@ -1981,9 +2066,10 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
                       .drafts = ToWire(std::size_t{*plan} + 1, "draft count")});
   TextDecodeStep step;
   try {
-    CallScope scope(*this, sent.index);
-    step = tp_->DecodeStepPlanned(mirrored.inner(), count, sampler, *plan);
-    scope.End();
+    CallScope scope(*this, sent.index, ConstraintShared(state, sampler));
+    step = scope.Run([&] {
+      return tp_->DecodeStepPlanned(mirrored.inner(), count, sampler, *plan);
+    });
   } catch (...) {
     Record(sent.sequence, DigestTpFailure);
     throw;
@@ -2049,16 +2135,34 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
       member_plans.push_back(*member_plan);
     }
   }
+  // Every member's constraint is shared or absent (checked above).
+  std::vector<std::uint8_t> shared;
+  shared.reserve(decodes.size());
+  for (const auto& decode : decodes)
+    shared.push_back(
+        ConstraintShared(decode.state.get(), decode.sampler.get()) ? 1 : 0);
+  const bool constraint_shared =
+      std::ranges::find(shared, std::uint8_t{1}) != shared.end();
   const auto sent = SendBatch(instruction);
   std::vector<TextDecodeStep> steps;
   try {
-    CallScope scope(*this, sent.index);
-    steps = tp_->DecodeBatchPlanned(inner, plan, member_plans);
-    scope.End();
-    if (steps.size() != decodes.size()) {
-      throw std::runtime_error(
-          "text runner returned an invalid decode batch size");
-    }
+    CallScope scope(*this, sent.index, constraint_shared);
+    steps = scope.Run([&] {
+      auto result = tp_->DecodeBatchPlanned(inner, plan, member_plans);
+      if (result.size() != decodes.size()) {
+        throw std::runtime_error(
+            "text runner returned an invalid decode batch size");
+      }
+      // A member's failure rank 1 may not share breaks the pair, as a
+      // failure of the whole batch does.
+      for (std::size_t index = 0; index < result.size(); ++index) {
+        const auto unshared = UnsharedMemberFailure(
+            index, result[index].failure, shared[index] != 0);
+        if (!unshared.empty())
+          throw std::runtime_error(unshared);
+      }
+      return result;
+    });
   } catch (...) {
     // The batch failed as a whole, including members it had decoded.
     const auto failure = std::current_exception();
@@ -2162,8 +2266,17 @@ void TpMirroredRunner::AdvanceBatch(
   const auto sent = SendBatch(instruction);
   try {
     CallScope scope(*this, sent.index);
-    inner_->AdvanceBatch(inner);
-    scope.End();
+    scope.Run([&] {
+      inner_->AdvanceBatch(inner);
+      // An advance samples nothing, so no member failure is shared: it
+      // breaks the pair, as a failure of the whole batch does.
+      for (std::size_t index = 0; index < failures.size(); ++index) {
+        const auto unshared =
+            UnsharedMemberFailure(index, failures[index], false);
+        if (!unshared.empty())
+          throw std::runtime_error(unshared);
+      }
+    });
   } catch (...) {
     // The batch failed as a whole, including members it had advanced.
     const auto failure = std::current_exception();
