@@ -556,12 +556,16 @@ bool Executor::FusedMixer(const DeviceMixer& m, std::uint32_t n_tokens) const {
   // Model geometry and Q8_0 projections only: a mixer in another format
   // keeps the separate kernels.
   const Config& c = config();
-  return hc_fused_state_ != nullptr && !MatrixRows(n_tokens) &&
-         n_tokens <= kVecBatch && c.hc_count == 4 &&
-         c.MatchGeometry().has_value() && m.down.type == GgmlType::kQ8_0 &&
-         m.down.rows == c.hc_low_rank && m.down.cols == c.HcDim() &&
-         m.up.type == GgmlType::kQ8_0 && m.up.rows == c.HcDim() &&
-         m.up.cols == c.hc_low_rank;
+  // A multi-session batch keeps every row's decode arithmetic up to
+  // kFusedMixerRows (its batched projections match the scalar rows). At rank
+  // 320 (a second Q8 block per lane) the wider launches measured slower.
+  const std::uint32_t limit =
+      batch_mixer_rows_ && c.hc_low_rank <= 256 ? kFusedMixerRows : kVecBatch;
+  return hc_fused_state_ != nullptr && !prefill_phase && n_tokens <= limit &&
+         c.hc_count == 4 && c.MatchGeometry().has_value() &&
+         m.down.type == GgmlType::kQ8_0 && m.down.rows == c.hc_low_rank &&
+         m.down.cols == c.HcDim() && m.up.type == GgmlType::kQ8_0 &&
+         m.up.rows == c.HcDim() && m.up.cols == c.hc_low_rank;
 }
 
 void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
@@ -569,15 +573,16 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
   const Config& c = config();
   inject_fused_ = nullptr;
   const bool moe_vec = std::exchange(moe_vec_pending_, false);
-  const bool fuse_next = next != nullptr && gamma != nullptr &&
-                         !MatrixRows(n_tokens) && FusedMixer(*next, n_tokens);
+  const bool fuse_next =
+      next != nullptr && gamma != nullptr && FusedMixer(*next, n_tokens);
   if (moe_vec && !fuse_next)
     PendingMoeEpilogue(n_tokens);
   // Wide batches hand the next mixer an F16 norm for its epilogue and the
   // same norm quantized into the tiled Q8 layout for its W8A8 down
   // projection: half the bytes for the combine and the epilogue, and no
   // separate activation pass for the projection.
-  xn_half_ = wide_mixer_ && MatrixRows(n_tokens) && gamma != nullptr;
+  xn_half_ =
+      !fuse_next && wide_mixer_ && MatrixRows(n_tokens) && gamma != nullptr;
   xn_q8_ready_ = {};  // s_.xn is rewritten (or left stale) below
   // The next mixer's inject pass reads only the F16 norm written here.
   const float* fused_inject = xn_half_ && n_tokens >= 96 ? inject_w : nullptr;
@@ -722,6 +727,11 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
         mix.moe_k = c.num_experts_used;
         mix.moe_block_out = s_.block_out;
       }
+      // Past a vector batch the projections that follow quantize their own
+      // input.
+      const bool vec_rows = n_tokens <= kVecBatch;
+      if (!vec_rows)
+        mix.mixed_q8 = nullptr;
       if (!options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens,
                                          stream_)) {
         AssignError(error_msg, "fused HC mixer failed");
@@ -730,7 +740,8 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
       inject_fused_ = nullptr;
       q8t_src_ = nullptr;
       half_src_ = nullptr;
-      mixed_q8_ready_ = {mixed, s_.mixed_q8_1, n_tokens, c.hidden_size};
+      if (vec_rows)
+        mixed_q8_ready_ = {mixed, s_.mixed_q8_1, n_tokens, c.hidden_size};
       inject_parts_ = fused_inject ? HcInjectParts(c.hidden_size) : 1;
       return inject == nullptr || m.inject.empty() || fused_inject ||
              Dense(m.inject, s_.xn, inject, n_tokens, error_msg);
@@ -1114,12 +1125,27 @@ bool Executor::PleProjectRows(const DeviceLayer& l, const Scratch& base,
                      hipMemcpyDeviceToDevice, stream_) != hipSuccess)
     return false;
   const std::uint32_t hc_dim = c.HcDim();
-  if (!SmallGemmWholeRows(l.ple_key.data, SmallType(l.ple_key.type),
-                          ple_emb_dev_, base.ple_key, rows, l.ple_key.rows,
-                          l.ple_key.cols, stream_) ||
-      !SmallGemmWholeRows(l.ple_value.data, SmallType(l.ple_value.type),
-                          ple_emb_dev_, base.ple_value, rows, l.ple_value.rows,
-                          l.ple_value.cols, stream_))
+  // A BF16 projection's 12.25-bit copy in groups of decode rows, as a
+  // session's own decode projects them (DenseBatch): the same products and
+  // order for every row, a quarter fewer bytes.
+  const auto project = [&](const DeviceTensor& w, float* out) {
+    if (w.c12 != nullptr) {
+      const C12Weights c12{w.c12, w.c12_side, w.type == GgmlType::kBF16};
+      bool done = true;
+      for (std::uint32_t r0 = 0; r0 < rows && done; r0 += kVecBatch) {
+        const std::uint32_t n = std::min(kVecBatch, rows - r0);
+        done = SmallGemmC12(c12, ple_emb_dev_ + std::size_t{r0} * w.cols,
+                            out + std::size_t{r0} * w.rows, n, w.rows, w.cols,
+                            stream_);
+      }
+      if (done)
+        return true;
+    }
+    return SmallGemmWholeRows(w.data, SmallType(w.type), ple_emb_dev_, out,
+                              rows, w.rows, w.cols, stream_);
+  };
+  if (!project(l.ple_key, base.ple_key) ||
+      !project(l.ple_value, base.ple_value))
     return false;
   RmsNormRows(base.ple_key, l.ple_norm_key.f32(), base.ple_key, rows, hc_dim,
               c.hc_count, c.rms_eps, stream_);
@@ -1789,7 +1815,7 @@ bool Executor::BatchAttentionLayer(const DeviceLayer& l) const {
 void Executor::BatchAttention(const DeviceLayer& l, std::uint32_t il,
                               const Scratch& base, std::uint32_t rows,
                               std::uint32_t sessions, std::uint32_t pool_grid,
-                              std::uint32_t max_context) const {
+                              std::uint32_t max_context, bool sparse) const {
   const Config& c = config();
   const MixerHeads& heads = l.heads;
   // One line per process, so a server log shows that a decode batch's
@@ -1815,6 +1841,17 @@ void Executor::BatchAttention(const DeviceLayer& l, std::uint32_t il,
                            base.mixed, base.ik, rows, l.indexer_k.rows,
                            l.indexer_k.cols, stream_);
   StoreRowsBatch(base.ik, rows, c.indexer_head_dim, capacity, table, stream_);
+  // Before the token budget DefaultAttention keeps the raw keys only: no
+  // indexer query, pooling or selection, and a dense sweep.
+  if (!sparse) {
+    AttentionBatch(base.q, nullptr, mask_words_, base.ctx, attn_batch_partials_,
+                   kAttnSplits, rows, heads.attn, heads.attn_kv, heads.attn_dim,
+                   c.compress_ratio, nullptr, nullptr, 0, c.indexer_top_k,
+                   table, stream_);
+    SigmoidMul(base.ctx, base.attn_gate,
+               std::size_t{rows} * heads.AttentionQDim(), stream_);
+    return;
+  }
   (void)SmallGemmWholeRows(l.indexer_q.data, SmallType(l.indexer_q.type),
                            base.mixed, base.iq, rows, l.indexer_q.rows,
                            l.indexer_q.cols, stream_);
@@ -2202,6 +2239,34 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
   prefetch_pending_ = true;
 }
 
+void Executor::PrefetchStep() const {
+  const auto& layers = model_->layers();
+  if (!decode_prefetch_ || layers.empty())
+    return;
+  const DeviceLayer& l = layers.front();
+  PrefetchRanges ranges;
+  const auto add = [&](const DeviceTensor* w, std::size_t bytes) {
+    if (w == nullptr || w->empty() || ranges.count == PrefetchRanges::kMax)
+      return;
+    const bool c12 = w->c12 != nullptr;
+    const std::size_t total =
+        c12 ? std::size_t{w->rows} * w->cols / 32 * kC12BlockBytes
+            : WeightBytes(*w);
+    bytes = std::min(bytes, total) / 16 * 16;
+    if (bytes == 0)
+      return;
+    ranges.data[ranges.count] = c12 ? w->c12 : w->data;
+    ranges.bytes[ranges.count++] = bytes;
+  };
+  add(&l.hc_attn.down, kStepPrefetchMixerBytes);
+  add(&l.hc_attn.up, kStepPrefetchMixerBytes);
+  add(l.linear ? &l.ssm_in : &l.attn_qkv, kStepPrefetchInputBytes);
+  if (ranges.count == 0 || hipEventRecord(step_fork_, stream_) != hipSuccess ||
+      hipStreamWaitEvent(step_stream_, step_fork_, 0) != hipSuccess)
+    return;
+  PrefetchRangesKernelLaunch(ranges, kStepPrefetchBlocks, step_stream_);
+}
+
 void Executor::JoinPrefetch() const {
   if (!prefetch_pending_)
     return;
@@ -2353,7 +2418,8 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
            {s_.routed_bounds, c.num_experts, s_.rows_slot}},
           stream_);
   } else if (const void* ready = ReadyQ8(x, n_tokens, c.hidden_size);
-             n_tokens == 1 && ready != nullptr && FusedDownInput(l)) {
+             n_tokens == 1 && !gated_ready_ && ready != nullptr &&
+             FusedDownInput(l)) {
     // One token: the gated launch also quantizes the down input.
     const auto& g = l.ffn_gate_exps;
     const auto& d = l.ffn_down_exps;
@@ -2370,13 +2436,14 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
                              {s_.ids, nullptr, nullptr}, stream_);
   } else {
-    if (!GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
+    if (!gated_ready_ &&
+        !GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
                       n_tokens, used, error_msg)) {
       return false;
     }
     // The down projection sees one (token, slot) row per expert id.
-    if (!Experts(l.ffn_down_exps, s_.gate_e, s_.ids, s_.down_e, slots, 1,
-                 n_tokens, error_msg)) {
+    if (!down_ready_ && !Experts(l.ffn_down_exps, s_.gate_e, s_.ids, s_.down_e,
+                                 slots, 1, n_tokens, error_msg)) {
       return false;
     }
     if (lora)

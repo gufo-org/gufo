@@ -236,6 +236,13 @@ __device__ __forceinline__ float4 Load4(const float* p) {
   return *reinterpret_cast<const float4*>(p);
 }
 
+/// Four halves already loaded as one 8-byte word.
+__device__ __forceinline__ float4 Unpack4(uint2 raw) {
+  const float2 lo = __half22float2(__builtin_bit_cast(__half2, raw.x));
+  const float2 hi = __half22float2(__builtin_bit_cast(__half2, raw.y));
+  return float4{lo.x, lo.y, hi.x, hi.y};
+}
+
 __device__ __forceinline__ float4 Load4(const __half* p) {
   const auto packed = *reinterpret_cast<const __half2*>(p);
   const auto packed_hi = *reinterpret_cast<const __half2*>(p + 2);

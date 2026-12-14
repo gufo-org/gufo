@@ -394,6 +394,38 @@ void RunSmallSweep(int reps) {
   CheckHip(hipFree(evict_dst), "hipFree");
 }
 
+/// SmallGemmC12 at decode widths for Q8_K_XL projection shapes (12.25-bit
+/// copies of BF16 rows): median time, bandwidth and an output hash. No
+/// eviction copy: the 12288-row copy (38 MB) already exceeds the last-level
+/// cache, and the copy's write-back would be timed with the launch.
+void RunC12Sweep(int reps) {
+  for (const std::uint32_t m : {12288U, 9216U, 2048U}) {
+    constexpr std::uint32_t k = 2048;
+    void* w = HalfOrC12Weights(m, k, 11U + m, true);
+    const q::C12Weights a{w,
+                          static_cast<std::uint8_t*>(w) +
+                              std::size_t{m} * k / 32 * q::kC12BlockBytes,
+                          false};
+    auto* x = Upload(FloatActivations(std::size_t{8} * k, 5U));
+    auto* y = static_cast<float*>(Zeros(std::size_t{8} * m * 4));
+    for (const std::uint32_t rows : {1U, 2U, 4U, 8U}) {
+      const auto launch = [&] {
+        if (!q::SmallGemmC12(a, x, y, rows, m, k, nullptr))
+          throw std::runtime_error("SmallGemmC12");
+      };
+      launch();
+      CheckHip(hipDeviceSynchronize(), "c12");
+      const double ms = ColdMedianMs(launch, [] {}, reps);
+      std::printf(
+          "c12 m %5u rows %u  %8.2f us  %6.1f GB/s  hash %016llx\n", m, rows,
+          ms * 1000.0, double(m) * k / 32 * q::kC12BlockBytes / (ms * 1e6),
+          static_cast<unsigned long long>(Hash(y, std::size_t{rows} * m * 4)));
+    }
+    for (void* p : {w, static_cast<void*>(x), static_cast<void*>(y)})
+      CheckHip(hipFree(p), "hipFree");
+  }
+}
+
 }  // namespace
 
 // The Q6_K output head (248320 x 2048, Qwen4-35B-A3B's vocabulary): the
@@ -455,6 +487,10 @@ int main(int argc, char** argv) try {
   }
   if (argc > 3 && std::string(argv[3]) == "head") {
     RunHeadSweep(reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "c12") {
+    RunC12Sweep(reps);
     return 0;
   }
   if (argc > 3 && std::string(argv[3]) == "small") {

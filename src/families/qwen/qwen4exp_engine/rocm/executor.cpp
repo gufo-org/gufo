@@ -618,7 +618,7 @@ Executor::~Executor() {
     (void)hipEventDestroy(counts_ready_);
   }
   for (hipEvent_t event :
-       {side_start_, side_done_, prefetch_fork_, prefetch_done_}) {
+       {side_start_, side_done_, prefetch_fork_, prefetch_done_, step_fork_}) {
     if (event != nullptr)
       (void)hipEventDestroy(event);
   }
@@ -626,6 +626,8 @@ Executor::~Executor() {
     (void)hipStreamDestroy(side_stream_);
   if (prefetch_stream_ != nullptr)
     (void)hipStreamDestroy(prefetch_stream_);
+  if (step_stream_ != nullptr)
+    (void)hipStreamDestroy(step_stream_);
   if (beside_stream_ != nullptr)
     (void)hipStreamDestroy(beside_stream_);
   if (stream_ != nullptr) {
@@ -723,6 +725,10 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
              "prefetch fork event", error_msg) ||
       !Check(hipEventCreateWithFlags(&e->prefetch_done_, hipEventDisableTiming),
              "prefetch join event", error_msg) ||
+      !Check(hipStreamCreate(&e->step_stream_), "step prefetch stream",
+             error_msg) ||
+      !Check(hipEventCreateWithFlags(&e->step_fork_, hipEventDisableTiming),
+             "step prefetch event", error_msg) ||
       !Check(hipStreamCreateWithFlags(&e->beside_stream_, hipStreamNonBlocking),
              "parked session stream", error_msg)) {
     return nullptr;
@@ -797,14 +803,25 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                 static_cast<int>(k)),
         error_msg);
   };
-  s.xn_q8_1 = q8_1(hc_dim);
-  s.lo_q8_1 = q8_1(c.hc_low_rank);
+  // The fused mixer's rows (kFusedMixerRows).
+  const auto mixer_q8_1 = [&](std::size_t k) {
+    return Alloc<std::uint8_t>(
+        a,
+        qwen4exp_mmq_q8_1_bytes(static_cast<int>(kFusedMixerRows),
+                                static_cast<int>(k)),
+        error_msg);
+  };
+  s.xn_q8_1 = mixer_q8_1(hc_dim);
+  s.lo_q8_1 = mixer_q8_1(c.hc_low_rank);
   s.mixed_q8_1 = q8_1(hidden);
   s.gdn_q8_1 = q8_1(c.SsmValueDim());
   s.ctx_q8_1 = q8_1(c.AttentionQDim());
   e->hc_fused_state_ = Alloc<std::uint8_t>(
       a, e->options_.ops->hc_mix_q8_fused_state_bytes(), error_msg);
   e->gdn_fused_state_ = Alloc<std::uint8_t>(a, GdnFusedStateBytes(), error_msg);
+  // One per request of a decode batch (GatedDeltaNetBatch, up to eight).
+  e->gdn_batch_fused_state_ =
+      Alloc<std::uint8_t>(a, 8 * GdnFusedStateBytes(), error_msg);
   e->router_fused_state_ =
       Alloc<std::uint8_t>(a, RouterFusedStateBytes(), error_msg);
   e->router_batch_state_ =

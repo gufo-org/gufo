@@ -619,7 +619,8 @@ void Dflash2::Rebuild(hipStream_t s, State& st) {
   st.valid = st.pending_end;
 }
 
-void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
+void Dflash2::Propose(hipStream_t s, std::span<Request> req,
+                      const std::function<void()>& queued) {
   Impl& D = *impl_;
   const d2::Shape& sh = D.sh;
   const int E = sh.embd;
@@ -867,6 +868,8 @@ void Dflash2::Propose(hipStream_t s, std::span<Request> req) {
                          hipMemcpyDeviceToHost, s),
           "masses");
   }
+  if (queued)
+    queued();
   Check(hipStreamSynchronize(s), "propose sync");
   for (int g = 0; g < ns; ++g) {
     Request& rq = req[g];
