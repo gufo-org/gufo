@@ -1970,9 +1970,16 @@ void mul_mat_vec_moe_dispatch(const void* weights, ggml_type type,
                                           experts_used, input_stride, stream);
             break;
         case GGML_TYPE_Q8_0:
-          // Down projection slots have independent inputs. Four rows reuse
+          // Down projection slots have independent inputs. Four rows (eight
+          // past 64 slots: paired multi-session chunks, DFlash2 blocks) reuse
           // each short input across more weights without changing its sum.
           if (down_view) {
+            if (tokens > 64) {
+              launch_moe<GGML_TYPE_Q8_0, 8>(weights, input, ids, output, k,
+                                            rows, tokens, experts_used,
+                                            input_stride, stream, dst_slots);
+              break;
+            }
             launch_moe<GGML_TYPE_Q8_0, 4>(weights, input, ids, output, k, rows,
                                           tokens, experts_used, input_stride,
                                           stream, dst_slots);
