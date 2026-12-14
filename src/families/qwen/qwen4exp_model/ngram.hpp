@@ -179,7 +179,9 @@ public:
   [[nodiscard]] bool WaitRead();
 
   /// The storage holding the rows; probes their read latency only when the
-  /// OS does not say. Call before serving: the probe reads the device.
+  /// OS does not say and the rows are contiguous (split rows have no single
+  /// range to sample, so they stay unknown). Call before serving: the probe
+  /// reads the device.
   [[nodiscard]] NgramStorage DescribeStorage() const;
   /// Reads every row into memory, then serves gathers from it with no file
   /// handle, row cache or device warm-up. Only valid before the first

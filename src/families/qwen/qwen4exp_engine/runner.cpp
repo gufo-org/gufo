@@ -1227,7 +1227,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
   {
     // The n-gram table may take host memory only beyond the free floor and
     // what every session claims at full context, so residency never costs a
-    // session or a request.
+    // session or a request. Text adapters registered later are not counted:
+    // their factors may narrow wide copy verification (FitCopyRows).
     const auto mode = use_mtp || use_dflash
                           ? gufo::core::SessionMode::kSpeculative
                           : gufo::core::SessionMode::kAutoregressive;

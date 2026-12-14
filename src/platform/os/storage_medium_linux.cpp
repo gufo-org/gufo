@@ -66,7 +66,8 @@ FileStorage DescribeFileStorage(PlatformFile file) noexcept {
     std::ifstream in("/proc/self/mountinfo");
     const std::string mountinfo((std::istreambuf_iterator<char>(in)),
                                 std::istreambuf_iterator<char>());
-    const auto mount = ec ? std::nullopt : FindMount(mountinfo, path.string());
+    const auto mount =
+        FindMount(mountinfo, ec ? std::string{} : path.string(), anonymous);
     if (!mount.has_value())
       return {StorageMedium::kUnknown, FileSystemName(file, anonymous)};
     struct stat source{};

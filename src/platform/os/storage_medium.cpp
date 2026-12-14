@@ -159,7 +159,8 @@ FileStorage DescribeFileSystemDevices(const std::filesystem::path& sys_root,
 }
 
 std::optional<MountEntry> FindMount(std::string_view mountinfo,
-                                    std::string_view path) {
+                                    std::string_view path,
+                                    std::string_view device) {
   const auto unescape = [](std::string_view field) {
     std::string out;
     for (std::size_t i = 0; i < field.size(); ++i) {
@@ -184,6 +185,7 @@ std::optional<MountEntry> FindMount(std::string_view mountinfo,
            (path.size() == mount.size() || path[mount.size()] == '/');
   };
   std::optional<MountEntry> best;
+  std::optional<MountEntry> exact;
   while (!mountinfo.empty()) {
     const auto eol = mountinfo.find('\n');
     std::string_view line = mountinfo.substr(0, eol);
@@ -205,12 +207,16 @@ std::optional<MountEntry> FindMount(std::string_view mountinfo,
       continue;
     MountEntry entry{unescape(fields[4]), unescape(*(dash + 1)),
                      unescape(*(dash + 2))};
+    if (!device.empty() && fields[2] == device) {
+      exact = entry;
+      continue;
+    }
     if (!holds(entry.mount_point))
       continue;
     if (!best || entry.mount_point.size() >= best->mount_point.size())
       best = std::move(entry);
   }
-  return best;
+  return exact ? exact : best;
 }
 
 std::optional<ReadLatency> ProbeRandomReadLatency(

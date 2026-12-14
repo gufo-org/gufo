@@ -193,6 +193,22 @@ void TestMounts() {
   m = FindMount(mountinfo, "/run/stacked/a");
   CHECK(m && m->source == "second");
   CHECK(!FindMount(mountinfo, "relative/path").has_value());
+  // The file's device names its mount exactly, even when the path would
+  // pick another one (a bind mount) or no path is known.
+  m = FindMount(mountinfo, "/tank/models/q4/model.gguf", "0:52");
+  CHECK(m && m->fs_type == "ext4" && m->source == "/dev/sdb1");
+  m = FindMount(mountinfo, "", "0:38");
+  CHECK(m && m->source == "/dev/mapper/cryptroot");
+  // An unlisted device (a btrfs subvolume without its own mount) falls back
+  // to the path.
+  m = FindMount(mountinfo, "/tank/models/a", "0:99");
+  CHECK(m && m->source == "tank/models");
+  // The longest mount point wins over a shorter one listed after it.
+  m = FindMount(
+      "70 1 0:60 / /data/deep rw - ext4 /dev/sdc1 rw\n"
+      "71 1 0:61 / /data rw - ext4 /dev/sdd1 rw\n",
+      "/data/deep/x");
+  CHECK(m && m->source == "/dev/sdc1");
   CHECK(!FindMount("", "/a").has_value());
 }
 
@@ -223,8 +239,8 @@ void TestProbe() {
   CHECK(!gufo::platform::ProbeRandomReadLatency(file, 0, 1 << 20, 0,
                                                 std::chrono::milliseconds(50))
              .has_value());
-  // tmpfs and Windows refuse direct I/O: then there is no figure. Elsewhere
-  // the probe stays within its read count.
+  // tmpfs refuses direct I/O: then there is no figure. Elsewhere the probe
+  // stays within its read count.
   const auto probe = gufo::platform::ProbeRandomReadLatency(
       file, 100, (1 << 20) - 100, 8, std::chrono::milliseconds(200));
   if (probe.has_value()) {

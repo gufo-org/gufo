@@ -68,11 +68,15 @@ struct MountEntry {
   std::string source;
 };
 
-/// The mount of `mountinfo` (/proc/self/mountinfo text) whose mount point is
-/// the longest prefix of absolute `path`; the last such line wins, as the
-/// kernel stacks later mounts on top. Octal escapes (\040) are decoded.
+/// The mount of `mountinfo` (/proc/self/mountinfo text) holding a file:
+/// the last line whose device field equals `device` ("0:38", the file's
+/// st_dev), which is exact for bind mounts and overmounts; failing that (a
+/// btrfs subvolume reached without its own mount has its own st_dev), the
+/// mount whose mount point is the longest prefix of absolute `path`, the
+/// last such line on a tie. Octal escapes (\040) are decoded.
 [[nodiscard]] std::optional<MountEntry> FindMount(std::string_view mountinfo,
-                                                  std::string_view path);
+                                                  std::string_view path,
+                                                  std::string_view device = {});
 
 /// Measured random-read latency of a file range.
 struct ReadLatency {
@@ -83,10 +87,12 @@ struct ReadLatency {
 };
 
 /// Times up to `reads` page-sized direct reads at pseudo-random pages of
-/// [offset, offset + length), bypassing the OS cache, and stops early once
-/// `budget` has passed with at least one timed read. Nullopt when the OS
-/// cannot bypass its cache for `file` (Windows, file systems refusing direct
-/// I/O) or a read fails: an uncached figure would be meaningless.
+/// [offset, offset + length), bypassing the OS cache (O_DIRECT on Linux,
+/// FILE_FLAG_NO_BUFFERING on Windows), and stops early once `budget` has
+/// passed with at least one timed read. Nullopt when the file system refuses
+/// unbuffered reads (tmpfs) or a read fails: a cached figure would be
+/// meaningless. ZFS before 2.3 accepts O_DIRECT but may still serve from its
+/// ARC, so a warm pool can read fast.
 [[nodiscard]] std::optional<ReadLatency> ProbeRandomReadLatency(
     PlatformFile file, std::uint64_t offset, std::uint64_t length,
     std::size_t reads, std::chrono::milliseconds budget) noexcept;

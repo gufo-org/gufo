@@ -18,6 +18,7 @@
 #include <new>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -287,7 +288,8 @@ bool NgramTable::ReadAllRows(std::vector<std::uint8_t>& rows,
     return false;
   };
   const std::uint64_t bytes = EncodedBytes();
-  if (bytes > std::numeric_limits<std::size_t>::max()) {
+  if (bytes > std::numeric_limits<std::size_t>::max() ||
+      rows_ > std::numeric_limits<std::uint32_t>::max()) {
     return fail("the n-gram table exceeds the address space");
   }
   const auto total = static_cast<std::size_t>(bytes);
@@ -339,6 +341,8 @@ bool NgramTable::LoadResident(std::string* error_msg) {
   if (!ReadAllRows(rows, error_msg)) {
     return false;
   }
+  platform::PlatformFile file = platform::kInvalidFile;
+  platform::PlatformFile warm_file = platform::kInvalidFile;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (active_) {
@@ -351,20 +355,23 @@ bool NgramTable::LoadResident(std::string* error_msg) {
     resident_ = true;
     warm_stop_ = true;
     warm_armed_ = false;
+    // StartRead reads the handles and the row cache under the lock; a
+    // resident table never touches them again.
+    file = std::exchange(file_, platform::kInvalidFile);
+    warm_file = std::exchange(warm_file_, platform::kInvalidFile);
+    cache_count_ = 0;
+    cache_entries_.reset();
+    cache_rows_ = {};
   }
   warm_.notify_all();
+  // The warmer reads its handle outside the lock: close it once it exits.
   if (warmer_.joinable()) {
     warmer_.join();
   }
-  if (platform::FileValid(warm_file_)) {
-    platform::CloseFile(warm_file_);
-    warm_file_ = platform::kInvalidFile;
+  if (platform::FileValid(warm_file)) {
+    platform::CloseFile(warm_file);
   }
-  platform::CloseFile(file_);
-  file_ = platform::kInvalidFile;
-  cache_entries_.reset();
-  cache_rows_ = {};
-  cache_count_ = 0;
+  platform::CloseFile(file);
   return true;
 }
 
