@@ -20,6 +20,7 @@
 
 #include "gufo/ext/text.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
+#include "src/runtime/model/prompt_too_long.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/text_model_runner.hpp"
@@ -282,16 +283,19 @@ struct InferenceBackend::Impl {
         TextGenerationScheduler::Request scheduled_request,
         InitialOutputState initial = InitialOutputState::kContent,
         std::optional<sampling::JsonConstraint::ToolFormat> tool_format = {},
-        std::string tool_dialect = {}, bool qwen_verbatim_values = false,
-        std::unique_ptr<TpRequest> tp = {})
+        std::string tool_dialect = {}, bool qwen_verbatim_values = false)
         : state_(std::move(model_state)),
           request_(std::move(scheduled_request)),
           tool_format_(tool_format),
           tool_dialect_(std::move(tool_dialect)),
           qwen_verbatim_values_(qwen_verbatim_values),
           initial_(initial),
-          reasoning_(state_->scheduler->runner().ReasoningDelimiters()),
-          tp_(std::move(tp)) {}
+          reasoning_(state_->scheduler->runner().ReasoningDelimiters()) {}
+
+    /// Hands the request its TP2 half, which it then ends.
+    void AttachTp(std::unique_ptr<TpRequest> tp) noexcept {
+      tp_ = std::move(tp);
+    }
 
     ~ScheduledGenerationRequest() override {
       // A TP2 request whose result was never collected must still end on
@@ -412,10 +416,13 @@ struct InferenceBackend::Impl {
     // about the request, and a refused command is a failed request rather
     // than a client error.
     if (prompt.size() >= state->max_context) {
-      throw std::length_error(
+      // As the scheduler reports it, so the API names the sizes alike.
+      throw core::PromptTooLong(
+          prompt.size(), state->max_context == 0 ? 0 : state->max_context - 1,
           "prompt has " + std::to_string(prompt.size()) +
-          " tokens but the context is " + std::to_string(state->max_context) +
-          "; increase --context or shorten the conversation");
+              " tokens but the context is " +
+              std::to_string(state->max_context) +
+              "; increase --context or shorten the conversation");
     }
     // Resolve the budget as the scheduler does, so rank 1 is told the one
     // rank 0 uses: zero, a request without `max_tokens`, means "until the
@@ -469,35 +476,53 @@ struct InferenceBackend::Impl {
                                 "text generation pending queue is full");
     }
     begin.sequence = requests.next.fetch_add(1);
-    std::string error;
-    if (!state->response_broker->RegisterPendingResponse(begin.sequence,
-                                                         &error)) {
-      requests.open.fetch_sub(1);
-      throw std::runtime_error("TP response registration failed: " + error);
-    }
-    // Rank 1 must know the request before its first model call, and rank 0's
-    // runner before the scheduler can lease it a state. The channel keeps
-    // order, so the command reaches rank 1 before any call for the request.
-    if (!state->control->SendCommand(begin, &error)) {
-      std::string cancel_error;
-      (void)state->response_broker->CancelUnsentResponse(begin.sequence,
-                                                         &cancel_error);
-      requests.open.fetch_sub(1);
-      throw std::runtime_error("TP worker command failed: " + error);
-    }
-    state->tp_runner->BeginRequest(begin.sequence,
-                                   begin.constraint_source.has_value());
-    auto tp = std::make_unique<TpRequest>(state, begin.sequence);
+    // Until the command reached rank 1, a failure releases the open count
+    // and the broker's registration here; afterwards `tp` owns both and its
+    // `Finish` ends the request on rank 1.
+    std::unique_ptr<TpRequest> tp;
+    bool registered = false;
     try {
+      tp = std::make_unique<TpRequest>(state, begin.sequence);
+      std::string error;
+      if (!state->response_broker->RegisterPendingResponse(begin.sequence,
+                                                           &error)) {
+        throw std::runtime_error("TP response registration failed: " + error);
+      }
+      registered = true;
+      // Rank 1 must know the request before its first model call, and rank
+      // 0's runner before the scheduler can lease it a state. The channel
+      // keeps order, so the command reaches rank 1 before any call for the
+      // request.
+      if (!state->control->SendCommand(begin, &error)) {
+        throw std::runtime_error("TP worker command failed: " + error);
+      }
+    } catch (...) {
+      if (registered) {
+        std::string cancel_error;
+        (void)state->response_broker->CancelUnsentResponse(begin.sequence,
+                                                           &cancel_error);
+      }
+      requests.open.fetch_sub(1);
+      throw;
+    }
+    try {
+      // A request rank 0's runner cannot open fails in `Finish`, which then
+      // fails the broker's pending responses: rank 1 holds a request rank 0
+      // cannot end.
+      state->tp_runner->BeginRequest(begin.sequence,
+                                     begin.constraint_source.has_value());
       metadata.prompt_context = std::make_shared<TpRequestContext>(
           begin.sequence, std::move(metadata.prompt_context));
       auto scheduled = state->scheduler->Submit(
           std::move(prompt), max_tokens, sampling, is_cancelled, stream_output,
           std::move(metadata));
-      return std::make_shared<ScheduledGenerationRequest>(
+      auto request = std::make_shared<ScheduledGenerationRequest>(
           state, std::move(scheduled), submission.initial,
           submission.tool_format, std::move(submission.tool_dialect),
-          submission.qwen_verbatim_values, std::move(tp));
+          submission.qwen_verbatim_values);
+      // Only once nothing else can throw, so the catch below still owns it.
+      request->AttachTp(std::move(tp));
+      return request;
     } catch (...) {
       // Rank 0 made no model call for the request, so it ends on rank 1 with
       // none either.
