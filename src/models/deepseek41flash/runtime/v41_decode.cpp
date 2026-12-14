@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "ds41_v41.h"
+#include "engram_row_cache.h"
 #include "expert_store.h"
 #include "mmq/ds41_mmq.h"
 #include "model.h"
@@ -467,6 +468,7 @@ private:
       const uint64_t base = table->abs_offset - e->file.shard_offset[0];
       const gufo::platform::PlatformFile fd = e->file.shard_fd[0];
       const uint64_t row_bytes = e->row_bytes;
+      EngramRowCache* const cache = e->rows;
       const uint32_t type = table->type;
       const int64_t* rows = job->rows;
       const HostRows out = job->out;
@@ -491,9 +493,14 @@ private:
             continue;
           }
           const uint64_t at = base + (uint64_t)rows[i] * row_bytes;
-          if (gufo::platform::ReadFileAt(fd, raw.data(), row_bytes, at) !=
-                  row_bytes ||
-              !dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM))
+          bool ok = cache && cache->Get(rows[i], raw.data());
+          if (!ok) {
+            ok = gufo::platform::ReadFileAt(fd, raw.data(), row_bytes, at) ==
+                 row_bytes;
+            if (ok && cache)
+              cache->Put(rows[i], raw.data());
+          }
+          if (!ok || !dequant_row(type, raw.data(), dst, DS41_ENGRAM_HEAD_DIM))
             job->ok.store(false, std::memory_order_relaxed);
         }
       }

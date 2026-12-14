@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "../kernels/rocm/resident_api.h"
+#include "engram_row_cache.h"
 #include "expert_store.h"
 #include "model.h"
 #include "model_data_internal.h"
@@ -1741,6 +1742,9 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
     tensor_reject(t, "has an unsupported Engram row type");
   e->table = t;
   e->row_bytes = t->bytes / (uint64_t)rows;
+  /* 1 GiB holds about 5.8M Q5_K rows: the distinct rows of some 30 long
+   * prompts. Allocated at load, so the expert cache sizes around it. */
+  e->rows = new EngramRowCache(1ull << 30, e->row_bytes);
 #if defined(__linux__)
   /* Rows are read with positioned reads; without the hint each read would
    * pull in read-ahead the next row does not use. */
@@ -1792,6 +1796,7 @@ static void require_current_layout(const ds41_model* m, const char* path) {
 static void engram_close(ds41_engram_tables* e) {
   if (!e)
     return;
+  delete e->rows;
   model_close(&e->file);
   free(e);
 }

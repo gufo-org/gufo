@@ -194,10 +194,12 @@ struct ds41_weights {
 
 /* The Engram GGUF, one shard of a build: one table of every Engram
  * layer's rows, kept on disk and read row by row. */
+class EngramRowCache;
 struct ds41_engram_tables {
   ds41_model file;
   const ds41_tensor* table;
   uint64_t row_bytes;
+  EngramRowCache* rows;  // rows read before (engram_row_cache.h)
 };
 
 using token_vec = ds41_tokens;

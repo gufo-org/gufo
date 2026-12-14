@@ -60,6 +60,7 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Readers | 32 expert read workers (was 16), as each waits on its upload | `UD-Q4_K_XL` real prompts 227 → 237, 204 → 212, 340 → 357 tok/s; tg512 8.41-8.51 → 8.48 (matched controls) |
 | Decode prefetch | Decode and verification batches (at most 16 rows) no longer prefetch the next layer's predicted experts after a miss; prompt batches still do | `UD-Q4_K_XL` real 4.6K-prompt code chat, identical text: DSpark 14.65 → 17.95 tok/s, plain decode 10.48 → 11.13; tg512 8.48 → 9.21. The prefetch used 21% of its reads and delayed demand reads; real prompts 228/208/353 → 229/203/352 tok/s |
 | Last-layer rows | A prompt evaluation drops the last layer's routes of the rows before its logit rows, which nothing reads after that layer | Identical 1500-token greedy reply; real prompts 229/203/352 → 237/206/361 tok/s |
+| Engram rows | A 1 GiB set-associative cache of raw Engram rows (about 5.8M Q5_K rows) in host memory, allocated at load before the expert cache sizes itself; each row otherwise costs a 4 KiB page read | Identical 1500-token greedy reply; decode 11.05 tok/s either way; drive reads for Engram rows 16%, 22% and 41% fewer on three consecutive real prompts; expert cache 165.2 → 164.5 GiB |
 
 On the `UD-Q4_K_XL` host (one DRAM-less AirDisk 2TB, 40 MiB host memory
 buffer, PCIe 4.0 x4, dm-crypt), random 1 MiB reads run at 3.7-3.9 GB/s until
