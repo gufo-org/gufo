@@ -831,7 +831,7 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
       bool done = true;
       // Up to sixteen rows share one read of the copy (two tokens per wave).
       for (std::uint32_t r0 = 0, n = 0; r0 < rows && done; r0 += n) {
-        n = rows - r0 <= 2 * kDecodeRows ? rows - r0 : kDecodeRows;
+        n = std::min(2 * kDecodeRows, rows - r0);
         done = SmallGemmC12(c12, x + static_cast<std::size_t>(r0) * w.cols,
                             out + static_cast<std::size_t>(r0) * w.rows, n,
                             w.rows, w.cols, stream_);
