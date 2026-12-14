@@ -25,6 +25,33 @@
 
 namespace gufo::cache {
 
+/// Exclusive ownership of a peer store's disk directory, held while it lives.
+/// Rank 1 takes it before it loads its model, so a restarted rank 1 waits for
+/// a previous one still finishing its writes instead of loading beside it.
+class TpPeerStoreLock final {
+public:
+  /// Locks the store directory under `disk_directory` (the disk cache root),
+  /// waiting up to `wait` while another process holds it; zero tries once.
+  /// Throws std::runtime_error when it cannot.
+  [[nodiscard]] static std::shared_ptr<const TpPeerStoreLock> Acquire(
+      const std::filesystem::path& disk_directory,
+      std::chrono::milliseconds wait);
+  ~TpPeerStoreLock();
+  TpPeerStoreLock(const TpPeerStoreLock&) = delete;
+  TpPeerStoreLock& operator=(const TpPeerStoreLock&) = delete;
+  /// The store directory it locks.
+  [[nodiscard]] const std::filesystem::path& directory() const noexcept {
+    return directory_;
+  }
+
+private:
+  TpPeerStoreLock(std::filesystem::path directory,
+                  platform::PlatformFile file) noexcept
+      : directory_(std::move(directory)), file_(file) {}
+  std::filesystem::path directory_;
+  platform::PlatformFile file_;
+};
+
 struct TpPeerStoreOptions {
   /// Rank 1's pinned backing for checkpoint halves rank 0's cache still holds.
   /// The store keeps its RAM copies within this many bytes; zero leaves the
@@ -40,9 +67,10 @@ struct TpPeerStoreOptions {
   /// writer compacts it to its live records once it passes twice their size
   /// (and 64 KiB), a few bytes per key against the half each key names.
   std::uint64_t disk_bytes{0};
-  /// How long the store waits for its disk directory while another store
-  /// holds it, as a previous rank 1 still finishing its writes does; zero
-  /// tries once. The store holds the directory for its lifetime.
+  /// The disk directory's lock, already held (TpPeerStoreLock::Acquire on
+  /// `disk_directory`). Without one the store takes it, waiting up to
+  /// `lock_wait`; zero tries once. The store holds it for its lifetime.
+  std::shared_ptr<const TpPeerStoreLock> lock;
   std::chrono::milliseconds lock_wait{0};
 };
 
@@ -231,8 +259,6 @@ private:
   [[nodiscard]] bool RewriteIndex(std::span<const std::byte> records,
                                   std::string* error);
   [[nodiscard]] Early& EarlyLocked(std::uint64_t key);
-  /// Takes the disk directory's lock, waiting up to `lock_wait`.
-  void LockDirectory();
   void Recover();
   void Writer();
 
@@ -290,8 +316,8 @@ private:
   std::chrono::steady_clock::time_point spill_backoff_until_{};
   /// DropSpillWrites ran: no spill writes are queued again.
   bool spills_stopped_{false};
-  /// The disk directory's lock, held while the store lives.
-  platform::PlatformFile lock_{platform::kInvalidFile};
+  /// The disk directory's lock (`options_.lock`), held while the store lives.
+  std::shared_ptr<const TpPeerStoreLock> lock_;
   bool stopping_{false};
   std::thread writer_;
 };

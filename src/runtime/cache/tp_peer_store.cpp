@@ -105,8 +105,15 @@ TpPeerStore::TpPeerStore(Allocate allocate, TpPeerStoreOptions options)
     if (options_.disk_bytes == 0) {
       throw std::invalid_argument("TP peer store disk tier needs a size");
     }
+    lock_ = options_.lock != nullptr
+                ? std::move(options_.lock)
+                : TpPeerStoreLock::Acquire(options_.disk_directory,
+                                           options_.lock_wait);
     options_.disk_directory /= "tp2-peer";
-    LockDirectory();
+    if (lock_->directory() != options_.disk_directory) {
+      throw std::invalid_argument(
+          "TP peer store lock is for another directory");
+    }
     try {
       Recover();
       writer_ = std::thread([this] { Writer(); });
@@ -114,36 +121,35 @@ TpPeerStore::TpPeerStore(Allocate allocate, TpPeerStoreOptions options)
       if (index_ != platform::kInvalidFile) {
         platform::CloseFile(index_);
       }
-      platform::CloseFile(lock_);
       throw;
     }
   }
 }
 
-void TpPeerStore::LockDirectory() {
+std::shared_ptr<const TpPeerStoreLock> TpPeerStoreLock::Acquire(
+    const std::filesystem::path& disk_directory,
+    std::chrono::milliseconds wait) {
+  const auto path = disk_directory / "tp2-peer";
   std::error_code error;
-  std::filesystem::create_directories(options_.disk_directory, error);
+  std::filesystem::create_directories(path, error);
   platform::Directory directory;
-  if (error || !directory.Open(options_.disk_directory, error)) {
+  if (error || !directory.Open(path, error)) {
     throw std::runtime_error("cannot open TP peer store directory " +
-                             options_.disk_directory.string() + ": " +
-                             error.message());
+                             path.string() + ": " + error.message());
   }
-  lock_ = platform::OpenAt(directory, kLockName,
-                           platform::FileMode::kOpenOrCreate, error);
-  if (lock_ == platform::kInvalidFile) {
+  auto file = platform::OpenAt(directory, kLockName,
+                               platform::FileMode::kOpenOrCreate, error);
+  if (file == platform::kInvalidFile) {
     throw std::runtime_error("cannot open TP peer store lock in " +
-                             options_.disk_directory.string() + ": " +
-                             error.message());
+                             path.string() + ": " + error.message());
   }
-  const auto deadline = std::chrono::steady_clock::now() + options_.lock_wait;
+  const auto deadline = std::chrono::steady_clock::now() + wait;
   bool logged = false;
-  while (!platform::TryLockExclusive(lock_, error)) {
+  while (!platform::TryLockExclusive(file, error)) {
     if (std::chrono::steady_clock::now() >= deadline) {
-      platform::CloseFile(lock_);
-      lock_ = platform::kInvalidFile;
+      platform::CloseFile(file);
       throw std::runtime_error(
-          "TP peer store directory " + options_.disk_directory.string() +
+          "TP peer store directory " + path.string() +
           " is in use by another process (a previous rank 1 still writing?)");
     }
     if (!logged) {
@@ -151,7 +157,7 @@ void TpPeerStore::LockDirectory() {
       server::Logger::Info("tp",
                            "event=tp_peer_store_waiting reason=locked "
                            "directory=\"" +
-                               options_.disk_directory.string() + "\"");
+                               path.string() + "\"");
       logged = true;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -159,6 +165,12 @@ void TpPeerStore::LockDirectory() {
   if (logged) {
     server::Logger::Info("tp", "event=tp_peer_store_locked");
   }
+  return std::shared_ptr<const TpPeerStoreLock>(
+      new TpPeerStoreLock(path, file));
+}
+
+TpPeerStoreLock::~TpPeerStoreLock() {
+  platform::CloseFile(file_);
 }
 
 TpPeerStore::~TpPeerStore() {
@@ -174,10 +186,9 @@ TpPeerStore::~TpPeerStore() {
   if (index_ != platform::kInvalidFile) {
     platform::CloseFile(index_);
   }
-  // Last: a store waiting for the directory finds every write done.
-  if (lock_ != platform::kInvalidFile) {
-    platform::CloseFile(lock_);
-  }
+  // Last: a store waiting for the directory finds every write done. A lock
+  // its caller holds too stays held.
+  lock_.reset();
 }
 
 std::filesystem::path TpPeerStore::PathOf(std::uint64_t key) const {

@@ -901,6 +901,45 @@ void TestDirectoryLock() {
   std::filesystem::remove_all(root);
 }
 
+void TestHeldLock() {
+  // Rank 1 locks the directory before it loads and hands the lock to its
+  // store: no other store opens the directory meanwhile or while it lives.
+  const auto root = TemporaryRoot("held-lock");
+  Pool pool(8, 256);
+  const auto opens = [&] {
+    try {
+      TpPeerStore other(pool.Allocator(),
+                        {.disk_directory = root, .disk_bytes = kDisk});
+    } catch (const std::runtime_error&) {
+      return false;
+    }
+    return true;
+  };
+  auto held = gufo::cache::TpPeerStoreLock::Acquire(root, {});
+  Require(!opens(),
+          "a held lock keeps other stores out before the store opens");
+  bool refused = false;
+  try {
+    TpPeerStore elsewhere(
+        pool.Allocator(),
+        {.disk_directory = root / "other", .disk_bytes = kDisk, .lock = held});
+  } catch (const std::invalid_argument&) {
+    refused = true;
+  }
+  Require(refused, "a store refuses a lock for another directory");
+  {
+    TpPeerStore store(
+        pool.Allocator(),
+        {.disk_directory = root, .disk_bytes = kDisk, .lock = std::move(held)});
+    Stash(store, 401, 4);
+    Publish(store, 40, {401});
+    Settle(store);
+    Require(!opens(), "the store keeps the lock it was given");
+  }
+  Require(opens(), "the lock goes with the store");
+  std::filesystem::remove_all(root);
+}
+
 int main() {
   TestRamOnly();
   TestDuplicateKey();
@@ -921,6 +960,7 @@ int main() {
   TestConcurrent();
   TestDropSpillWrites();
   TestDirectoryLock();
+  TestHeldLock();
   std::cout << "PASS: TP peer store keeps rank 1's checkpoint halves\n";
   return 0;
 }

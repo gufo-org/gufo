@@ -4,17 +4,24 @@
 // `gufo serve llm --tp-world-size 2`: pairs the two ranks of a TP=2 pair
 // before either loads its model (Linux only, like the TP=2 link).
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
 
 #include "src/ext/text_tp.hpp"
+#include "src/runtime/cache/tp_peer_store.hpp"
 #include "src/serving/text/tp_bulk.hpp"
 #include "src/serving/text/tp_control.hpp"
 #include "src/serving/text/tp_link.hpp"
 
 namespace gufo::server {
+
+/// How long the ranks wait to pair, rank 0 for rank 1's load, and rank 1 for
+/// its store's directory and its writes when it stops: long enough for the
+/// slower host to load the model.
+inline constexpr std::chrono::minutes kTpPairTimeout{10};
 
 /// The `--tp-*` options of `gufo serve llm`.
 struct TpServeOptions {
@@ -46,6 +53,9 @@ struct TpServePair {
   std::shared_ptr<TpBulkSocket> bulk;
   /// What the runner factory gets: its rank, transport and bootstrap.
   ext::experimental::TpPair runner;
+  /// Rank 1 with a disk tier: its peer store directory, locked before the
+  /// pairing so it never loads beside a previous rank 1 still writing there.
+  std::shared_ptr<const cache::TpPeerStoreLock> peer_store_lock;
 };
 
 /// Splits `HOST:PORT` (`[V6]:PORT` too); false when either part is missing.

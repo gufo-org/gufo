@@ -168,8 +168,24 @@ std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
   token.read(options.token.data(),
              static_cast<std::streamsize>(options.token.size()));
   options.token.resize(static_cast<std::size_t>(token.gcount()));
+  // Rank 1's disk tier: a previous rank 1 may still be finishing its writes
+  // there. Wait for it before pairing, so this one never loads its model
+  // beside one still holding the same host's memory.
+  std::shared_ptr<const cache::TpPeerStoreLock> peer_store_lock;
+  if (config.tp_rank == 1 && !config.cache_disk_directory.empty() &&
+      config.cache_disk_bytes > 0) {
+    try {
+      peer_store_lock = cache::TpPeerStoreLock::Acquire(
+          config.cache_disk_directory, kTpPairTimeout);
+    } catch (const std::exception& exception) {
+      std::cerr << "Error: " << exception.what() << "\n";
+      return nullptr;
+    }
+  }
   std::string error;
   auto pair = PairTpRanks(options, &error);
+  if (pair != nullptr)
+    pair->peer_store_lock = std::move(peer_store_lock);
   if (pair == nullptr) {
     std::cerr << "Error pairing TP rank " << config.tp_rank << ": " << error
               << "\n";

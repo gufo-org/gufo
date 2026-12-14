@@ -745,7 +745,9 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
         if (DiskCacheEnabled(disk_cache_config)) {
           store.disk_directory = disk_cache_config.directory;
           store.disk_bytes = disk_cache_config.capacity_bytes;
-          // A previous rank 1 may still be finishing its writes there.
+          // Taken before the pairing; a pair made without one (tests) waits
+          // here for a previous rank 1 still finishing its writes.
+          store.lock = pair->peer_store_lock;
           store.lock_wait = pair->link.pair_timeout;
         }
         new_state->tp_pair_timeout = pair->link.pair_timeout;

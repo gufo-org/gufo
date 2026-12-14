@@ -1634,8 +1634,8 @@ once while it loads. Once serving, it stops, drops the copies it wrote ahead
 of RAM pressure, finishes the disk writes rank 0's disk entries need (for up
 to 10 minutes, logging `tp_peer_store_flushing` progress) and exits with
 status 0; give its supervisor a stop timeout that long, or a restart restores
-less. A restarted rank 1 waits for the previous one to finish with the store's
-directory before it opens it. TP=2 refuses LoRA adapters before
+less. A restarted rank 1 with a disk tier waits for the previous one to finish
+with the store's directory before it pairs and loads its model. TP=2 refuses LoRA adapters before
 the ranks pair.
 
 > **Warning:** the token authenticates the pair, but rank 0's bind address

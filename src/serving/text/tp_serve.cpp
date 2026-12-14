@@ -142,10 +142,7 @@ std::unique_ptr<TpServePair> PairTpRanks(const TpServeOptions& options,
   if (options.gid_index.has_value()) {
     link.rdma_gid_index = static_cast<int>(*options.gid_index);
   }
-  // The ranks pair before each loads its model, and rank 0 later waits this
-  // long for rank 1's cache components: long enough for the slower host to
-  // finish loading the same model.
-  link.pair_timeout = std::chrono::minutes(10);
+  link.pair_timeout = kTpPairTimeout;
   std::uint16_t port = 0;
   const auto& address = options.rank == 0 ? options.bind : options.peer;
   if (!SplitTpAddress(address,
