@@ -33,15 +33,22 @@ bool Executor::Dense(const DeviceTensor& w, const Q8Input& q, float* out,
   return Dense(w, q.x, out, q.n, error_msg);
 }
 
-bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
-                          const float* x, float* out, std::uint32_t n_tokens,
-                          const DeviceTensor* down, std::string* error_msg,
-                          bool defer_swiglu) const {
+bool Executor::HasSharedInputLora(const DeviceLayer& l) const noexcept {
+  return LoraAt(l, kLoraSharedGate) || LoraAt(l, kLoraSharedUp);
+}
+
+bool Executor::GatedDense(const DeviceLayer& l, const float* x, float* out,
+                          std::uint32_t n_tokens, const DeviceTensor* down,
+                          std::string* error_msg, bool defer_swiglu) const {
+  const DeviceTensor& up = l.shexp_up;
+  const DeviceTensor& gate = l.shexp_gate;
   // Decode and verification use the same fused projections and activation.
   // A different SwiGLU rounding can change later activation quantization.
-  if (!MatrixRows(n_tokens) && up.type == GgmlType::kQ8_0 &&
-      gate.type == GgmlType::kQ8_0 && up.rows == gate.rows &&
-      up.cols == gate.cols) {
+  // A gate or up update must land before the activation, so such a layer
+  // takes the separate projections in both (GatedDenseBatch).
+  if (!MatrixRows(n_tokens) && !HasSharedInputLora(l) &&
+      up.type == GgmlType::kQ8_0 && gate.type == GgmlType::kQ8_0 &&
+      up.rows == gate.rows && up.cols == gate.cols) {
     Q8Input xq;
     if (!Quantize(x, n_tokens, up.cols, &xq, error_msg)) {
       return false;
@@ -72,6 +79,11 @@ bool Executor::GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
                   !Dense(up, x, s_.shexp_gate, n_tokens, error_msg))) {
     return false;
   }
+  if (const auto site = LoraAt(l, kLoraSharedGate))
+    pass_lora_->Add(*site, x, out, n_tokens, LoraRegime(n_tokens), stream_);
+  if (const auto site = LoraAt(l, kLoraSharedUp))
+    pass_lora_->Add(*site, x, s_.shexp_gate, n_tokens, LoraRegime(n_tokens),
+                    stream_);
   if (defer_swiglu && small_pair) {
     return true;
   }
@@ -1147,6 +1159,47 @@ bool Executor::LinearAttention(const DeviceLayer& l, Session::LinearState& s,
   return true;
 }
 
+bool Executor::HasMixerInputLora(const DeviceLayer& l) const noexcept {
+  if (!pass_lora_)
+    return false;
+  return l.linear ? LoraAt(l, kLoraSsmQkv) || LoraAt(l, kLoraSsmGate)
+                  : LoraAt(l, kLoraAttnQ) || LoraAt(l, kLoraAttnK) ||
+                        LoraAt(l, kLoraAttnV);
+}
+
+// Each pair writes its own GGUF columns. A stacked matrix projection
+// leaves its input in x_half; packed verification always reads F32 rows.
+void Executor::AddMixerInputs(const DeviceLayer& l, const float* x,
+                              std::uint32_t rows,
+                              hip::LowRankRegime regime) const {
+  if (!pass_lora_)
+    return;
+  const auto& stack = l.linear ? l.ssm_in : l.attn_qkv;
+  const auto pitch = stack.empty() ? 0U : stack.rows;
+  const bool half = pitch && regime == hip::LowRankRegime::Matrix &&
+                    rows <= scratch_rows_ && DenseF16Route(stack, rows);
+  const auto add = [&](LoraSlot slot, float* out) {
+    if (const auto site = LoraAt(l, slot)) {
+      if (half) {
+        pass_lora_->AddFp16(*site, s_.x_half, out, rows, regime, stream_,
+                            pitch);
+        ++lora_half_adds_;
+      } else {
+        pass_lora_->Add(*site, x, out, rows, regime, stream_, pitch);
+      }
+    }
+  };
+  if (l.linear) {
+    add(kLoraSsmQkv, pitch ? s_.qkvz : s_.qkv);
+    add(kLoraSsmGate, pitch ? s_.qkvz + l.heads.SsmConvChannels() : s_.z);
+  } else {
+    const auto qg = 2 * l.heads.AttentionQDim();
+    add(kLoraAttnQ, s_.qg);
+    add(kLoraAttnK, pitch ? s_.qg + qg : s_.k);
+    add(kLoraAttnV, pitch ? s_.qg + qg + l.heads.AttentionKvDim() : s_.v);
+  }
+}
+
 bool Executor::DefaultLinearAttention(const DeviceLayer& l,
                                       Session::LinearState& s, const float* x,
                                       float* out, std::uint32_t n_tokens,
@@ -1177,7 +1230,8 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
     // Wide prefill convolves QKV in the projection's LDS tile. The raw
     // boundary rows remain available for the rolling history update.
     if (!projections_ready && !speculative && WideProjections(n_tokens) &&
-        n_tokens <= options_.max_batch && DenseF16Route(l.ssm_in, n_tokens)) {
+        n_tokens <= options_.max_batch && DenseF16Route(l.ssm_in, n_tokens) &&
+        !HasMixerInputLora(l)) {
       PrepareHalfInput(x, n_tokens, l.ssm_in.cols);
       // The Z rows feed only the output norm: the side stream computes them
       // beside the convolution boundary, the alpha/beta GEMM and the
@@ -1230,6 +1284,8 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       }
     }
   }
+  if (!projections_ready && !convolved)
+    AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
   if (project_output)
     Prefetch(n_tokens, &l.hc_ffn.down, kPrefetchMixerBytes, &l.ssm_out,
              kPrefetchOutputBytes);
@@ -1391,7 +1447,8 @@ bool Executor::DefaultAttention(
         n_tokens <= options_.max_batch && DenseF16Route(l.attn_qkv, n_tokens) &&
         l.attn_qkv.rows == (2 * heads.attn + 4) * 256 &&
         l.attn_qkv.cols == c.hidden_size && c.MatchGeometry().has_value() &&
-        heads.attn_kv == 2 && heads.attn_dim == 256 && c.rotary_dim == 64;
+        heads.attn_kv == 2 && heads.attn_dim == 256 && c.rotary_dim == 64 &&
+        !HasMixerInputLora(l);
     if (fused_projection) {
       PrepareHalfInput(x, n_tokens, l.attn_qkv.cols);
       prepared = AttentionF16Gemm(
@@ -1405,9 +1462,10 @@ bool Executor::DefaultAttention(
         return false;
       }
     } else {
-      if (!projections_ready &&
-          !Dense(l.attn_qkv, x, s_.qg, n_tokens, error_msg)) {
-        return false;
+      if (!projections_ready) {
+        if (!Dense(l.attn_qkv, x, s_.qg, n_tokens, error_msg))
+          return false;
+        AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
       }
       prepared = PrepareAttention(
           s_.qg, l.attn_qkv.rows, l.attn_q_norm.f32(), l.attn_k_norm.f32(),
@@ -1439,6 +1497,8 @@ bool Executor::DefaultAttention(
          !Dense(l.attn_v, xq, s_.v, error_msg))) {
       return false;
     }
+    if (!projections_ready)
+      AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
     UnpackQGate(s_.qg, 2 * heads.AttentionQDim(), s_.q, s_.attn_gate, nullptr,
                 nullptr, n_tokens, heads.attn, heads.attn_dim, 0, stream_);
   }
@@ -1883,7 +1943,8 @@ bool Executor::SharedExpertOverlaps(const DeviceLayer& l,
   // Decode rows of 12.25-bit copies take SmallGemmC12 (or its SmallGemm
   // fallback) on stream_, never a BLAS handle, and no adapter.
   if (l.shexp_gate.c12 == nullptr || l.shexp_up.c12 == nullptr ||
-      l.shexp_down.c12 == nullptr || LoraAt(l, kLoraSharedDown))
+      l.shexp_down.c12 == nullptr || LoraAt(l, kLoraSharedDown) ||
+      HasSharedInputLora(l))
     return false;
   if (!MatrixRows(n_tokens))
     return true;
@@ -1903,12 +1964,13 @@ bool Executor::SharedExpertRows(const DeviceLayer& l, const float* x,
   // The tiled Q8 SwiGLU keeps no rows an adapted down projection can read.
   const auto lora = LoraAt(l, kLoraSharedDown);
   // Decode rows of a 12.25-bit 512-wide down projection form SwiGLU as they
-  // read their input (an adapter reads the stored rows instead).
+  // read their input. Adapted shared experts materialize the activation.
   const bool fused_swiglu =
-      !lora && !MatrixRows(n_tokens) && l.shexp_down.c12 != nullptr &&
-      l.shexp_down.cols == kC12NarrowK && l.shexp_gate.f16_projection &&
-      l.shexp_up.f16_projection && l.shexp_up.rows == kC12NarrowK;
-  if (!GatedDense(l.shexp_up, l.shexp_gate, x, s_.shexp_up, n_tokens,
+      !lora && !HasSharedInputLora(l) && !MatrixRows(n_tokens) &&
+      l.shexp_down.c12 != nullptr && l.shexp_down.cols == kC12NarrowK &&
+      l.shexp_gate.f16_projection && l.shexp_up.f16_projection &&
+      l.shexp_up.rows == kC12NarrowK;
+  if (!GatedDense(l, x, s_.shexp_up, n_tokens,
                   lora && !DenseF16Route(l.shexp_down, n_tokens)
                       ? nullptr
                       : &l.shexp_down,

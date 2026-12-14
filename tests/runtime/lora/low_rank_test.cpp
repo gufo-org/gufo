@@ -250,8 +250,9 @@ void CheckEmbedding(bool half_factors) {
 
 // The dense site widths (in, out) the supported text models declare.
 constexpr std::pair<std::uint32_t, std::uint32_t> kSiteWidths[] = {
-    {6144, 2560}, {640, 2560},  {6144, 5120}, {17408, 5120},
-    {3072, 2304}, {1152, 2304}, {4096, 2048}, {512, 2048}};
+    {6144, 2560}, {640, 2560},   {6144, 5120}, {17408, 5120}, {3072, 2304},
+    {1152, 2304}, {4096, 2048},  {512, 2048},  {5120, 48},    {5120, 1024},
+    {5120, 6144}, {5120, 10240}, {5120, 12288}};
 // Around the kernel's 4-wide rank chunk and the tile's 64-rank pass, and the
 // largest rank.
 constexpr std::uint32_t kSweepRanks[] = {1,  3,  4,   5,   8,  16,
@@ -845,6 +846,105 @@ void CheckTileFallback() {
   }
 }
 
+// An update into a column slice of wider rows, starting at an unaligned
+// column, takes the bits of the same update into contiguous rows and keeps
+// every byte outside the slice. Rank 3 takes the original kernel in both
+// regimes; above rank 4 small rows take the split kernels and matrix work
+// the tile, with one-pass (5, 50, 64) and multi-pass (65, 130, 128) ranks at
+// each B load width. Each of 37 rows (two tiles and a tail) written alone
+// matches the batch.
+void CheckRowPitch() {
+  constexpr std::uint32_t in = 80, out = 67, rows = 37, first = 5,
+                          pitch = first + out + 9;
+  for (const std::uint32_t rank : {3U, 5U, 50U, 64U, 65U, 130U, 128U}) {
+    Generator gen(271 + rank);
+    std::vector<float> x(std::size_t{rows} * in),
+        wide(std::size_t{rows} * pitch), narrow(std::size_t{rows} * out);
+    std::vector<float> a_values(std::size_t{rank} * in),
+        b_values(std::size_t{out} * rank);
+    for (auto* values : {&x, &wide})
+      for (auto& v : *values)
+        v = gen.Next(1);
+    for (auto& v : a_values)
+      v = gen.Next(1 / std::sqrt(static_cast<float>(in)));
+    for (auto& v : b_values)
+      v = gen.Next(0.05F);
+    for (std::uint32_t r = 0; r < rows; ++r)
+      std::copy_n(wide.begin() + std::size_t{r} * pitch + first, out,
+                  narrow.begin() + std::size_t{r} * out);
+    std::vector<__half> x16(x.size());
+    for (std::size_t i = 0; i < x.size(); ++i)
+      x16[i] = __float2half(x[i]);
+    const auto a = Upload(a_values, true), b = Upload(b_values, true);
+    const DeviceBuffer<float> x32(x);
+    const DeviceBuffer<__half> x16_device(x16);
+    DeviceBuffer<float> tmp(std::size_t{rows} * rank), contiguous(narrow),
+        sliced(wide);
+    for (const bool half : {false, true})
+      for (const auto regime :
+           {LowRankRegime::SmallRows, LowRankRegime::Matrix}) {
+        const bool small = regime == LowRankRegime::SmallRows;
+        const std::string what = "rank " + std::to_string(rank) +
+                                 (half ? " F16" : " F32") + " input, " +
+                                 (small ? "small rows" : "matrix work");
+        const auto scratch = small ? std::span<float>(tmp.data(), tmp.size())
+                                   : std::span<float>{};
+        gufo::hip::DeviceLoraPlan plan(scratch);
+        plan.sites.resize(1);
+        plan.sites[0].push_back({{a.view, b.view, 0, in, out, rank}, 0.75F});
+        const auto launch = [&](std::uint32_t row, std::uint32_t count,
+                                float* y, std::uint32_t y_pitch) {
+          if (half)
+            plan.AddFp16(0, x16_device.data() + std::size_t{row} * in, y, count,
+                         regime, nullptr, y_pitch);
+          else
+            plan.Add(0, x32.data() + std::size_t{row} * in, y, count, regime,
+                     nullptr, y_pitch);
+        };
+        contiguous.CopyFrom(narrow);
+        launch(0, rows, contiguous.data(), 0);
+        const auto want = contiguous.CopyToHost();
+        sliced.CopyFrom(wide);
+        launch(0, rows, sliced.data() + first, pitch);
+        const auto batch = sliced.CopyToHost();
+        sliced.CopyFrom(wide);
+        for (std::uint32_t r = 0; r < rows; ++r)
+          launch(r, 1, sliced.data() + std::size_t{r} * pitch + first, pitch);
+        const auto alone = sliced.CopyToHost();
+        for (std::uint32_t r = 0; r < rows; ++r)
+          for (std::uint32_t c = 0; c < pitch; ++c) {
+            const std::size_t at = std::size_t{r} * pitch + c;
+            const bool inside = c >= first && c < first + out;
+            const float expected =
+                inside ? want[std::size_t{r} * out + c - first] : wide[at];
+            const std::string where =
+                " at row " + std::to_string(r) + " column " + std::to_string(c);
+            if (std::memcmp(&batch[at], &expected, sizeof(float)))
+              throw std::runtime_error(
+                  what +
+                  (inside ? ": a slice differs from contiguous rows"
+                          : ": a slice changed a column outside it") +
+                  where);
+            if (std::memcmp(&alone[at], &batch[at], sizeof(float)))
+              throw std::runtime_error(
+                  what + ": a sliced row alone differs in a batch" + where);
+          }
+      }
+  }
+  // A pitch below the output count would overlap rows.
+  const std::vector<float> zeros(16);
+  const DeviceBuffer<float> x(zeros);
+  DeviceBuffer<float> y(zeros);
+  const gufo::hip::LowRankFactor factor{nullptr, x.data()};
+  try {
+    gufo::hip::LaunchLowRankAdd(x.data(), factor, factor, 1, y.data(), 2, 4, 2,
+                                1, LowRankRegime::Matrix, {}, nullptr, 0, 1);
+  } catch (const std::invalid_argument&) {
+    return;
+  }
+  throw std::runtime_error("a low-rank pitch below the output count passed");
+}
+
 // Keep a nonblocking peer busy until the switch returns. Bound the wait so
 // a device-wide synchronization fails the test instead of hanging it.
 struct PendingPeer {
@@ -1250,6 +1350,7 @@ int main() {
   CheckTileExact();
   CheckTileCancellation();
   CheckTileFallback();
+  CheckRowPitch();
   TemporaryDirectory dir("gufo-low-rank-test");
   CheckSlotScratch(dir.path());
   CheckFactorPacking(dir.path());

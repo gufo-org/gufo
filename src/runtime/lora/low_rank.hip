@@ -82,7 +82,8 @@ __global__ __launch_bounds__(kThreads) void SplitShrink(
 template<typename FactorB>
 __global__ __launch_bounds__(kExpandThreads) void SplitExpand(
     const float* __restrict__ t, const FactorB* __restrict__ b,
-    float multiplier, float* __restrict__ y, unsigned out, unsigned rank) {
+    float multiplier, float* __restrict__ y, unsigned out, unsigned pitch,
+    unsigned rank) {
   __shared__ float tile[kLowRankMaxRank];
   const std::size_t row = blockIdx.y;
   for (unsigned k = threadIdx.x; k < rank; k += kExpandThreads)
@@ -108,7 +109,7 @@ __global__ __launch_bounds__(kExpandThreads) void SplitExpand(
     for (unsigned k = 0; k < rank; ++k)
       acc += Widen(bo[k]) * tile[k];
   }
-  y[row * out + o] += multiplier * acc;
+  y[row * pitch + o] += multiplier * acc;
 }
 
 // One block per row: t = A * x with a fixed shared-memory tree reduction,
@@ -118,7 +119,8 @@ template<bool Indexed, typename Input, typename FactorA, typename FactorB,
 __global__ __launch_bounds__(kThreads) void LowRankAddKernel(
     const Input* __restrict__ x, const FactorA* __restrict__ a,
     const FactorB* __restrict__ b, float multiplier, Output* __restrict__ y,
-    unsigned in, unsigned out, unsigned rank, LowRankRoutes routes) {
+    unsigned in, unsigned out, unsigned pitch, unsigned rank,
+    LowRankRoutes routes) {
   __shared__ float partial[kLowRankChunk][kThreads];
   __shared__ float t[kLowRankMaxRank];
   const unsigned tid = threadIdx.x;
@@ -170,7 +172,7 @@ __global__ __launch_bounds__(kThreads) void LowRankAddKernel(
     }
     __syncthreads();
   }
-  Output* yr = y + static_cast<std::size_t>(dest) * out;
+  Output* yr = y + static_cast<std::size_t>(dest) * pitch;
   for (std::size_t o = tid; o < out; o += kThreads) {
     const FactorB* bo = b + static_cast<std::size_t>(o) * rank;
     float acc = 0.0F;
@@ -324,7 +326,7 @@ template<bool Indexed, unsigned Chunk, unsigned Passes, typename Input,
 __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
     const Input* __restrict__ x, const __half* __restrict__ a,
     const __half* __restrict__ b, float multiplier, Output* __restrict__ y,
-    unsigned rows, unsigned in, unsigned out, unsigned rank,
+    unsigned rows, unsigned in, unsigned out, unsigned pitch, unsigned rank,
     LowRankRoutes routes) {
   __shared__ float part[kTileClasses][kTileRows][kTileRanks];
   __shared__ _Float16 th[Passes][kTileRows][kTileRanks];
@@ -505,7 +507,7 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
       for (unsigned q = 0; q < kQ; ++q)
         sum[l][q] = Indexed && dest[r] < 0
                         ? 0.0F
-                        : Widen(y[std::size_t{pair} * out +
+                        : Widen(y[std::size_t{pair} * pitch +
                                   min(o0 + 16 * q + sl, out - 1)]);
     }
     for (unsigned p = 0; p < passes; ++p) {
@@ -545,7 +547,7 @@ __global__ __launch_bounds__(kThreads) void TiledLowRankAdd(
       const unsigned r = 2 * l + hi;
       if (r < tile_rows && (!Indexed || dest[r] >= 0)) {
         const unsigned pair = Indexed ? dest[r] : row0 + r;
-        Output* yr = y + std::size_t{pair} * out + o0;
+        Output* yr = y + std::size_t{pair} * pitch + o0;
 #pragma unroll
         for (unsigned q = 0; q < kQ; ++q)
           if (b_valid[q])
@@ -615,8 +617,12 @@ void Launch(const Input* x, LowRankFactor a, LowRankFactor b, float multiplier,
             Output* y, std::uint32_t rows, std::uint32_t in, std::uint32_t out,
             std::uint32_t rank, LowRankRegime regime, std::span<float> scratch,
             hipStream_t stream, std::uint32_t tile_threads,
-            LowRankRoutes routes = {}) {
+            std::uint32_t y_pitch, LowRankRoutes routes = {}) {
   CheckShape(in, rank);
+  if (y_pitch != 0 && y_pitch < out)
+    throw std::invalid_argument(
+        "a low-rank output pitch must be 0 or at least the output count");
+  const unsigned pitch = y_pitch ? y_pitch : out;
   const unsigned threads = TileThreads(in, tile_threads);
   WithFactors(a, b, [&](const auto* fa, const auto* fb) {
     if (!rows || !out)
@@ -638,13 +644,13 @@ void Launch(const Input* x, LowRankFactor a, LowRankFactor b, float multiplier,
         const auto tile = [&]<unsigned Passes>() {
           if (rank % 8 == 0 && b_at % 16 == 0)
             TiledLowRankAdd<Indexed, 8, Passes><<<tiles, threads, 0, stream>>>(
-                x, fa, fb, multiplier, y, rows, in, out, rank, routes);
+                x, fa, fb, multiplier, y, rows, in, out, pitch, rank, routes);
           else if (rank % 2 == 0 && b_at % 4 == 0)
             TiledLowRankAdd<Indexed, 2, Passes><<<tiles, threads, 0, stream>>>(
-                x, fa, fb, multiplier, y, rows, in, out, rank, routes);
+                x, fa, fb, multiplier, y, rows, in, out, pitch, rank, routes);
           else
             TiledLowRankAdd<Indexed, 1, Passes><<<tiles, threads, 0, stream>>>(
-                x, fa, fb, multiplier, y, rows, in, out, rank, routes);
+                x, fa, fb, multiplier, y, rows, in, out, pitch, rank, routes);
         };
         if (rank <= kTileRanks)
           tile.template operator()<1>();
@@ -655,7 +661,7 @@ void Launch(const Input* x, LowRankFactor a, LowRankFactor b, float multiplier,
     }
     if constexpr (Indexed) {
       LowRankAddKernel<true><<<rows, kThreads, 0, stream>>>(
-          x, fa, fb, multiplier, y, in, out, rank, routes);
+          x, fa, fb, multiplier, y, in, out, pitch, rank, routes);
     } else if (regime == LowRankRegime::SmallRows && rank > kLowRankChunk) {
       if (scratch.size() < std::size_t{rows} * rank)
         throw std::invalid_argument("insufficient low-rank scratch");
@@ -664,10 +670,10 @@ void Launch(const Input* x, LowRankFactor a, LowRankFactor b, float multiplier,
       SplitShrink<<<shrink, kThreads, 0, stream>>>(x, fa, scratch.data(), in,
                                                    rank);
       SplitExpand<<<expand, kExpandThreads, 0, stream>>>(
-          scratch.data(), fb, multiplier, y, out, rank);
+          scratch.data(), fb, multiplier, y, out, pitch, rank);
     } else {
       LowRankAddKernel<false><<<rows, kThreads, 0, stream>>>(
-          x, fa, fb, multiplier, y, in, out, rank, LowRankRoutes{});
+          x, fa, fb, multiplier, y, in, out, pitch, rank, LowRankRoutes{});
     }
   });
 }
@@ -700,9 +706,10 @@ void LaunchLowRankAdd(const float* x, LowRankFactor a, LowRankFactor b,
                       float multiplier, float* y, std::uint32_t rows,
                       std::uint32_t in, std::uint32_t out, std::uint32_t rank,
                       LowRankRegime regime, std::span<float> scratch,
-                      hipStream_t stream, std::uint32_t tile_threads) {
+                      hipStream_t stream, std::uint32_t tile_threads,
+                      std::uint32_t y_pitch) {
   Launch(x, a, b, multiplier, y, rows, in, out, rank, regime, scratch, stream,
-         tile_threads);
+         tile_threads, y_pitch);
 }
 
 void LaunchLowRankAddFp16(const void* x, LowRankFactor a, LowRankFactor b,
@@ -710,9 +717,9 @@ void LaunchLowRankAddFp16(const void* x, LowRankFactor a, LowRankFactor b,
                           std::uint32_t in, std::uint32_t out,
                           std::uint32_t rank, LowRankRegime regime,
                           std::span<float> scratch, hipStream_t stream,
-                          std::uint32_t tile_threads) {
+                          std::uint32_t tile_threads, std::uint32_t y_pitch) {
   Launch(static_cast<const __half*>(x), a, b, multiplier, y, rows, in, out,
-         rank, regime, scratch, stream, tile_threads);
+         rank, regime, scratch, stream, tile_threads, y_pitch);
 }
 
 void LaunchIndexedLowRankAdd(const float* x, LowRankFactor a, LowRankFactor b,
@@ -721,7 +728,7 @@ void LaunchIndexedLowRankAdd(const float* x, LowRankFactor a, LowRankFactor b,
                              std::uint32_t rank, LowRankRoutes routes,
                              hipStream_t stream) {
   Launch<true>(x, a, b, multiplier, y, rows, in, out, rank, routes.regime, {},
-               stream, 0, routes);
+               stream, 0, 0, routes);
 }
 void LaunchIndexedLowRankAddFp16(const void* x, LowRankFactor a,
                                  LowRankFactor b, float multiplier, void* y,
@@ -730,7 +737,7 @@ void LaunchIndexedLowRankAddFp16(const void* x, LowRankFactor a,
                                  LowRankRoutes routes, hipStream_t stream) {
   Launch<true>(static_cast<const __half*>(x), a, b, multiplier,
                static_cast<__half*>(y), rows, in, out, rank, routes.regime, {},
-               stream, 0, routes);
+               stream, 0, 0, routes);
 }
 
 void CheckLoraLogits(const float* logits, std::uint32_t* tokens,

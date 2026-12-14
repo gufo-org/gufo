@@ -564,6 +564,13 @@ public:
     kLoraMixerOut,
     kLoraSharedDown,
     kLoraRoutedDown,
+    kLoraAttnQ,
+    kLoraAttnK,
+    kLoraAttnV,
+    kLoraSsmQkv,  ///< includes the gate on a fused GGUF
+    kLoraSsmGate,
+    kLoraSharedGate,
+    kLoraSharedUp,
     kLoraSlots
   };
   [[nodiscard]] static constexpr std::uint32_t LoraSite(
@@ -932,7 +939,8 @@ private:
   /// any batch width.
   bool HeadQ6K(const float* x, float* out, std::uint32_t n_tokens,
                std::string* error_msg) const;
-  /// out = (up . x) * silu(gate . x); s_.shexp_gate is scratch.
+  /// The shared expert's out = (up . x + du) * silu(gate . x + dg), with
+  /// the pass plan's updates; s_.shexp_gate is scratch (the updated up rows).
   /// With `down` (the projection that consumes the result), a wide batch
   /// leaves only that projection's staged input form (F16 rows in
   /// s_.x_half or the tiled Q8 layout in s_.x_q8t, registered in the input
@@ -940,10 +948,9 @@ private:
   /// `defer_swiglu` (decode rows of F16 projections) leaves the gate
   /// projection in `out` and the up projection in s_.shexp_gate for a down
   /// projection that forms SwiGLU itself (SmallGemmC12Swiglu).
-  bool GatedDense(const DeviceTensor& up, const DeviceTensor& gate,
-                  const float* x, float* out, std::uint32_t n_tokens,
-                  const DeviceTensor* down, std::string* error_msg,
-                  bool defer_swiglu = false) const;
+  bool GatedDense(const DeviceLayer& l, const float* x, float* out,
+                  std::uint32_t n_tokens, const DeviceTensor* down,
+                  std::string* error_msg, bool defer_swiglu = false) const;
   /// Reuse or populate the F16 activation staging buffer.
   void PrepareHalfInput(const float* x, std::uint32_t rows,
                         std::uint32_t cols) const;
@@ -1238,6 +1245,11 @@ private:
   /// ([rows][hidden]); a no-op for a stock pass and the draft block.
   void SteerOutput(const DeviceLayer& l, float* out, std::uint32_t rows,
                    bool moe) const;
+  bool HasMixerInputLora(const DeviceLayer& l) const noexcept;
+  /// Whether the pass plan updates the shared expert's gate or up.
+  bool HasSharedInputLora(const DeviceLayer& l) const noexcept;
+  void AddMixerInputs(const DeviceLayer& l, const float* x, std::uint32_t rows,
+                      hip::LowRankRegime regime) const;
   /// Queues the pass plan's nonfinite-row flags of `rows` logit rows into
   /// tokens_host_ (zero: finite), read once the pass synchronizes.
   bool ReadLoraStatus(const float* logits, std::uint32_t rows,
@@ -1457,9 +1469,8 @@ private:
   void UseScratch(const Scratch& scratch) const;
   bool DenseBatch(const DeviceTensor& w, const float* x, float* out,
                   std::uint32_t rows, std::string* error_msg) const;
-  bool GatedDenseBatch(const DeviceTensor& up, const DeviceTensor& gate,
-                       const float* x, float* out, std::uint32_t rows,
-                       std::string* error) const;
+  bool GatedDenseBatch(const DeviceLayer& l, const float* x, float* out,
+                       std::uint32_t rows, std::string* error) const;
   bool QuantizeBatch(const float* x, std::uint32_t rows, std::uint32_t cols,
                      std::string* error) const;
   bool AllocateBatch(std::string* error_msg) const;

@@ -379,3 +379,45 @@ On gfx1151 in the balanced power profile, a UD-Q4_K_XL release build with the 51
 | NVIDIA SoloSpec (PEFT F32, rank 512) at 16 attention output and 48 recurrent output sites | 3290.5 (+9.9%) | 3746.4 (+9.8%) | +5.83 / +5.90 |
 
 Both are shape tests. Clef is probably an embedding fine-tune, so a scratch copy kept only the sites Gufo accepts. SoloSpec is a drafter adapter. Its PEFT factors were written to GGUF unchanged, except that the `lora_a` columns of `ssm_out` were permuted from grouped to tiled value-head order (16 key heads, head size 128) to match the base weight. In SoloSpec, 734 values in 127 tensors round to zero within the [storage cutoff](../../../cli.md#text-models). All 128 tensors are stored as F16 and all 64 pairs take the tile. Resident factors take 441,030,656 bytes for Clef and 738,197,504 for SoloSpec.
+
+## Text LoRA at the mixer inputs (December 12, 2026)
+
+Same setup as above with a UD-Q4_K_XL release build that also accepts `attn_q`, `attn_k`, `attn_v`, `attn_qkv`, `attn_gate`, `ssm_alpha` and `ssm_beta`. Each server registered four adapters: a file with input sites and its output-only counterpart, twice. Two legs, the second in reverse order. The table gives the mean of the two legs and the mean paired change against stock. Desktop GPU time stayed at 0 ms on every request.
+
+| Adapter | Pairs | Resident bytes | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode change, ms/token |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Stock | | | 3016.5 | 3445.6 | (83.77 / 85.06) |
+| Clef without FFN gate and up (F16, ranks 21–320) | 138 | 788,074,112 | 3235.2 (+7.3%) | 3693.4 (+7.2%) | +5.24 / +5.11 |
+| Clef output sites only | 48 | 441,030,656 | 3162.3 (+4.8%) | 3566.1 (+3.5%) | +3.73 / +2.57 |
+| harness-hub super-adapter without FFN gate and up (rank 96) | 128 | 402,653,184 | 3151.9 (+4.5%) | 3584.3 (+4.0%) | +3.14 / +2.91 |
+| super-adapter output sites only | 80 | 311,427,072 | 3135.9 (+4.0%) | 3552.9 (+3.1%) | +1.94 / +1.94 |
+
+| Synthetic adapter (F16, every site of the kind) | Pairs | Prefill, 1,917 tokens | Prefill, 2,120 tokens | Decode change, ms/token |
+| --- | ---: | ---: | ---: | ---: |
+| Stock | | 3028.1 | 3428.9 | (83.86 / 85.49) |
+| Mixer inputs, rank 3 | 240 | 3121.1 (+3.1%) | 3545.4 (+3.4%) | +2.63 / +1.48 |
+| Output sites, rank 3 | 128 | 3189.9 (+5.4%) | 3575.8 (+4.3%) | +2.56 / +1.01 |
+| Mixer inputs, rank 64 | 240 | 3123.1 (+3.2%) | 3559.1 (+3.8%) | +3.90 / +2.54 |
+| Output sites, rank 64 | 128 | 3165.0 (+4.5%) | 3589.1 (+4.7%) | +1.95 / +1.74 |
+
+An input site adds its update to the projection buffer and keeps the projection's fused kernel, so its prefill cost is mostly the update itself. Below the FP16 route, an adapted layer's attention norm writes FP32 rows and quantizes them in a second launch. An output site splits its GEMM from the residual add, which is why the rank-3 output file costs more prefill than the rank-3 input file. On the 1,917-token prompt the two legs of some rows differ by up to 5.4 points (super-adapter input file: +7.2% and +1.8%). The 2,120-token prompt agrees within 0.4 points. All adapters kept the stock greedy text, and both legs returned identical choices, logprobs included. These are shape tests: Clef is probably an embedding fine-tune.
+
+Heretic (output sites only, rank 3) returned byte-identical choices, including top-5 logprobs, from the release builds before and after this change, as did stock. Full logits were not compared. Each of two legs per build registered Heretic alone and sent the same requests in a fixed order. A rerun of the four legs above on a release build with the FP32 norm fix returned byte-identical replies.
+
+## Text LoRA at FFN gate and up (December 12, 2026)
+
+UD-Q4_K_XL release build on gfx1151, ROCm 10.1, balanced power profile. Each leg started a fresh server with one adapter registered at zero default scale or with no adapter. After an eight-token stock warm-up, each prompt ran at scale zero and scale one, with file and request order reversed on the second leg. One session, 16,384 tokens of context, speculative decoding off, prompt lookup disabled with `cache_prompt: false`, capture enabled, 16 greedy tokens, EOS ignored and top-5 logprobs. Desktop GPU time stayed at 0 ms on all requests.
+
+The table gives two-leg means. The stock row uses a server without an adapter. Changes against stock use the paired scale-zero request in the same process. Decode numbers follow the two prompt lengths in order. Peak GTT is the absolute device counter sampled every 20 ms from launch through shutdown, including registration. The stripped files omit only FFN gate and up.
+
+| File | Pairs | Resident bytes | Peak GTT (MiB) | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode (ms/token) | Decode change from stock (ms/token) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 0 | 0 | 21,987.2 | 2,980.8 | 3,327.2 | 82.62 / 83.33 | — |
+| Clef stripped | 138 | 788,074,112 | 22,740.3 | 3,204.4 (+7.9%) | 3,671.1 (+7.1%) | 87.50 / 90.23 | +5.03 / +5.06 |
+| Clef whole | 186 | 1,335,910,016 | 23,264.3 | 3,481.9 (+17.1%) | 3,977.0 (+16.0%) | 92.52 / 94.42 | +9.69 / +9.43 |
+| Super-adapter stripped | 128 | 402,653,184 | 22,372.3 | 3,118.3 (+5.0%) | 3,567.9 (+4.2%) | 85.20 / 87.93 | +2.47 / +2.91 |
+| Super-adapter whole | 256 | 956,301,312 | 22,900.3 | 3,531.1 (+19.2%) | 3,999.0 (+16.8%) | 89.79 / 92.03 | +7.04 / +6.95 |
+
+Adding gate and up to Clef (F16, ranks 21–320, 24 layers with these updates) cost 277.5 / 306.0 ms of prefill (+8.7% / +8.3%), 5.02 / 4.19 ms per decode token and 524 MiB of peak GTT over the stripped file. For the harness-hub super-adapter (F16, rank 96, all 64 layers) the increases were 412.8 / 431.1 ms (+13.2% / +12.1%), 4.58 / 4.10 ms per token and 528 MiB. The two legs agreed within 0.5 percentage points on all four prefill changes. These differences include both the extra updates and the cost of splitting the projections from SwiGLU.
+
+All adapters kept the stock greedy text on these prompts. This measures file compatibility and cost. Heretic (rank 3, outputs only) and stock returned byte-identical choices including top-5 logprobs before and after the change, with two runs per build.

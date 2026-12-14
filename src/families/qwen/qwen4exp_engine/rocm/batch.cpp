@@ -909,11 +909,13 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
   return true;
 }
 
-bool Executor::GatedDenseBatch(const DeviceTensor& up, const DeviceTensor& gate,
-                               const float* x, float* out, std::uint32_t rows,
-                               std::string* error) const {
+bool Executor::GatedDenseBatch(const DeviceLayer& l, const float* x, float* out,
+                               std::uint32_t rows, std::string* error) const {
+  const DeviceTensor& up = l.shexp_up;
+  const DeviceTensor& gate = l.shexp_gate;
   const Scratch base = s_;
-  const bool q8 = up.type == core::GgmlType::kQ8_0 &&
+  // A gate or up update takes GatedDense's separate projections, as decode.
+  const bool q8 = !HasSharedInputLora(l) && up.type == core::GgmlType::kQ8_0 &&
                   gate.type == core::GgmlType::kQ8_0 && up.rows == gate.rows &&
                   up.cols == gate.cols;
   if (q8) {
@@ -921,7 +923,7 @@ bool Executor::GatedDenseBatch(const DeviceTensor& up, const DeviceTensor& gate,
             Q8RowsThatFit(scratch_rows_, model_->max_q8_cols(), up.cols);
         rows > fit) {
       for (std::uint32_t r = 0; r < rows; r += fit) {
-        if (!GatedDenseBatch(up, gate, x + std::size_t{r} * up.cols,
+        if (!GatedDenseBatch(l, x + std::size_t{r} * up.cols,
                              out + std::size_t{r} * up.rows,
                              std::min(fit, rows - r), error))
           return false;
@@ -943,7 +945,7 @@ bool Executor::GatedDenseBatch(const DeviceTensor& up, const DeviceTensor& gate,
     } else {
       UseScratch(RowScratch(base, r));
       const bool ok =
-          GatedDense(up, gate, x + std::size_t{r} * up.cols,
+          GatedDense(l, x + std::size_t{r} * up.cols,
                      out + std::size_t{r} * up.rows, n, nullptr, error);
       UseScratch(base);
       if (!ok)
@@ -1015,8 +1017,7 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
     } restore{this, main};
     if (overlap)
       stream_ = side_stream_;
-    bool ok = GatedDenseBatch(l.shexp_up, l.shexp_gate, x, base.shexp_up, rows,
-                              error);
+    bool ok = GatedDenseBatch(l, x, base.shexp_up, rows, error);
     if (ok && share_q8) {
       s_.x_q8t = moe_side_q8_;
       q8t_src_ = nullptr;
@@ -1575,6 +1576,9 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
           return false;
         }
       }
+      // Update the packed rows once, before either the batched recurrence
+      // or the per-session consumers see them.
+      AddMixerInputs(l, base.mixed, rows, hip::LowRankRegime::SmallRows);
       const MixerHeads& heads = l.heads;
       std::uint32_t gdn_active = 0;
       // A cancelled session leaves the batched launches to the per-session
