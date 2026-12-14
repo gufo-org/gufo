@@ -88,4 +88,8 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
   or 160-row prefetch): real prompts 210 → 192 and 203 tok/s.
 - 48 expert read workers (prompts 232, 206, 348 tok/s against 32's 237,
   212, 357) and 2 MiB read tasks (tg512 8.19-8.29 against 8.41-8.51).
+- 128 Engram read workers for wide prefill: layer 14's wait went from 0.8 s
+  to 0, but the extra small reads slowed expert reads (prompts 222, 214, 335
+  tok/s against 237, 212, 357). The pass reads 75-105K distinct 4 KiB pages
+  per Engram layer, so removing duplicate rows would not save drive time.
 - Direction and LoRA adapters (E97, E98) are not part of the core engine.
