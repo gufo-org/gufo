@@ -1639,7 +1639,10 @@ to 10 minutes, logging `tp_peer_store_flushing` progress) and exits with
 status 0; give its supervisor a stop timeout that long, or a restart restores
 less. A restarted rank 1 with a disk tier waits for the previous one to finish
 with the store's directory before it pairs and loads its model. TP=2 refuses LoRA adapters before
-the ranks pair.
+the ranks pair. Under TP=2 the cache does not rewrite a replayed answer to the
+tokens a live frontier sampled for the same text, since rank 1 already has the
+request's prompt as rank 0 submitted it: a client that replays answers with a
+different tokenization reuses less of them than on one host.
 
 > **Warning:** the token authenticates the pair, but rank 0's bind address
 > receives model inputs in the clear. Bind it to a link the two hosts own.

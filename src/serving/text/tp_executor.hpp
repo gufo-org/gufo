@@ -115,6 +115,13 @@ public:
 /// the request's prompt context, so `TpMirroredRunner::SetPromptContext`, which
 /// the pool calls when it leases a state to the request, binds the state's
 /// model calls to the request.
+///
+/// It keeps the defaults of `TokenizationIndependent` and `Realigned`, so the
+/// cache never rewrites a replayed answer to a live frontier's tokens (#1154)
+/// under TP: rank 1 prefills from the prompt tokens of the request's command,
+/// which rank 0 sends when it submits the request, before its scheduler
+/// aligns the prompt, and a rewrite would leave the ranks with different
+/// prompts. A TP pair therefore reuses less of such a replay than one host.
 struct TpRequestContext final : TextPromptContext {
   explicit TpRequestContext(
       std::uint64_t sequence,
