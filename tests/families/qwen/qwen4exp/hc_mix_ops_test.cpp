@@ -659,6 +659,13 @@ int main() {
                                        MixerReference::Scalar, true);
       CheckFusedDecodeMixer<2048, 256>(n, true, 0.0001F, MixerReference::Batch);
     }
+    // A multi-session batch's 9-12 rows (rank 256) against CombineBatch and
+    // HcMixBatch.
+    for (std::uint32_t n = 9; n <= 12; ++n)
+      for (bool with_inject : {false, true})
+        for (float scale : {0.0001F, 1.0F, 10000.0F})
+          CheckFusedDecodeMixer<2048, 256>(n, with_inject, scale,
+                                           MixerReference::Batch);
     CheckFusedProjection(96);
     CheckFusedProjection(2049);
     for (std::uint32_t n : {7U, 96U, 1619U})

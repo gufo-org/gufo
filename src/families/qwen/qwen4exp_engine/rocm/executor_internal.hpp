@@ -100,6 +100,8 @@ inline WeightType SmallType(GgmlType type) {
 // The tier's tiled kernels compute whole column tiles; below this width the
 // matrix-vector kernels read each weight once per row and win outright.
 inline constexpr std::uint32_t kVecBatch = 8;
+/// Rows of a decode batch's fused HC mixer (HcMixQ8Fused's widest launch).
+inline constexpr std::uint32_t kFusedMixerRows = 12;
 /// Rows of one draft head projection: a batch drafts at most eight sessions.
 inline constexpr std::uint32_t kDraftHeadRows = 8;
 // Keep prompt arithmetic independent of chunk width: every prefill pass, even

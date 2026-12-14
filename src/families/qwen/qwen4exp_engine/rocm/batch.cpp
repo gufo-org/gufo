@@ -1450,6 +1450,13 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
   const auto body = [&]() -> bool {
     if (!AnyActive(items))
       return true;
+    struct BatchMixerRows {
+      const Executor* executor;
+      explicit BatchMixerRows(const Executor* e) : executor(e) {
+        executor->batch_mixer_rows_ = true;
+      }
+      ~BatchMixerRows() { executor->batch_mixer_rows_ = false; }
+    } batch_mixer_rows{this};
     for (std::size_t i = 0; i < items.size(); ++i) {
       if (!Check(hipMemcpyAsync(items[i].session->control_, batch_controls_ + i,
                                 sizeof(Session::Control), hipMemcpyHostToDevice,

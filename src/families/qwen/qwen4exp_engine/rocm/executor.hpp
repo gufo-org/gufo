@@ -1629,6 +1629,9 @@ private:
   /// Set around a decode pass's Moe whose combine joins the next fused
   /// mixer (see ForwardBody): its F32 epilogue may then run in that launch.
   mutable bool moe_defer_ok_{false};
+  /// Set during a multi-session decode batch: its mixers of up to
+  /// kFusedMixerRows rows take the fused launch (FusedMixer).
+  mutable bool batch_mixer_rows_{false};
   /// Set by MoeEpilogueRows when it left the F32 epilogue to Combine.
   mutable bool moe_vec_pending_{false};
   /// Set before an attention-side combine whose FFN combine fuses the MoE

@@ -204,7 +204,7 @@ constexpr std::uint32_t kFusedWaves = kThreads / 32;
 constexpr std::uint32_t kFusedDownTiles = kFusedRank / kFusedWaves;
 constexpr std::uint32_t kFusedUnits = kFusedHidden / 32;
 constexpr std::uint32_t kFusedParts = kFusedHidden / kThreads;
-constexpr std::uint32_t kFusedMaxTokens = 8;
+constexpr std::uint32_t kFusedMaxTokens = 12;
 /// Most routed slots the fused MoE epilogue sums: 10 is the widest known
 /// geometry, so a 16-slot unroll would only cost registers.
 constexpr std::uint32_t kFusedMoeSlots = 10;
@@ -553,13 +553,21 @@ __launch_bounds__(kThreads) __global__
     // The epilogue's operands: wave t's norm and inject weights.
     const std::uint32_t hidden = a.hidden;
     const std::uint32_t i = unit * 32 + lane;
-    float v[kFusedStreams];
+    // Past eight tokens a wave takes tokens wave and wave + 8.
+    constexpr unsigned kPerWave = (kTokens + kFusedWaves - 1) / kFusedWaves;
+    float vt[kPerWave][kFusedStreams];
     float wv[kFusedStreams][kFusedStreams];
     if (wave < kTokens) {
-      const float* x = a.xn + static_cast<std::size_t>(wave) * kFusedDim;
 #pragma unroll
-      for (std::uint32_t q = 0; q < kFusedStreams; ++q) {
-        v[q] = x[static_cast<std::size_t>(q) * hidden + i];
+      for (unsigned h = 0; h < kPerWave; ++h) {
+        const unsigned tw = wave + h * kFusedWaves;
+        if (tw >= kTokens)
+          break;
+        const float* x = a.xn + static_cast<std::size_t>(tw) * kFusedDim;
+#pragma unroll
+        for (std::uint32_t q = 0; q < kFusedStreams; ++q) {
+          vt[h][q] = x[static_cast<std::size_t>(q) * hidden + i];
+        }
       }
 #pragma unroll
       for (std::uint32_t o = 0; o < kFusedStreams; ++o) {
@@ -636,19 +644,40 @@ __launch_bounds__(kThreads) __global__
           if (lane == 0) {
             gate_s[0][s][e0 + r0 + r] = value;
           }
-        } else {
+        } else if constexpr (kTokens <= 8) {
           constexpr int kShift = 5 - FusedScatterLevels(kTokens);
           const float value = FusedScatterSum(sum, lane);
           const int t = lane >> kShift;
           if ((lane & ((1 << kShift) - 1)) == 0 && t < kTokens) {
             gate_s[t][s][e0 + r0 + r] = value;
           }
+        } else {
+          // Two groups of eight tokens, each the eight-token reduction (a
+          // row's sum is the scalar projection's at any width).
+          float lo8[8], hi8[8];
+#pragma unroll
+          for (int t = 0; t < 8; ++t) {
+            lo8[t] = sum[t];
+            hi8[t] = t + 8 < kTokens ? sum[t + 8] : 0.0f;
+          }
+          const float v_lo = FusedScatterSum(lo8, lane);
+          const float v_hi = FusedScatterSum(hi8, lane);
+          const int t = lane >> 2;
+          if ((lane & 3) == 0) {
+            gate_s[t][s][e0 + r0 + r] = v_lo;
+            if (t + 8 < kTokens)
+              gate_s[t + 8][s][e0 + r0 + r] = v_hi;
+          }
         }
       }
     }
     __syncthreads();
-    if (wave < kTokens) {
-      const std::uint32_t t = wave;
+#pragma unroll
+    for (unsigned h = 0; h < kPerWave; ++h) {
+      const std::uint32_t t = wave + h * kFusedWaves;
+      if (t >= kTokens)
+        break;
+      const float (&v)[kFusedStreams] = vt[h];
       float gv[kFusedStreams];
 #pragma unroll
       for (std::uint32_t q = 0; q < kFusedStreams; ++q) {
