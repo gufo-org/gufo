@@ -197,6 +197,8 @@ typedef struct GufoTpResponse {
 
 /* The settings both ranks must share. Flags are 0 or 1. */
 typedef struct GufoTpConfig {
+  /* The disk tier's capacity, 0 without one. */
+  uint64_t disk_cache_bytes;
   uint32_t rank;
   uint32_t world_size;
   uint32_t max_context;

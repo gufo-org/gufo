@@ -443,6 +443,7 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
     return false;
   }
   GufoTpConfig mine{
+      .disk_cache_bytes = config.disk_cache_bytes,
       .rank = config.rank,
       .world_size = config.world_size,
       .max_context = config.max_context,
@@ -502,6 +503,8 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
   differs("sessions", mine.sessions, peer.sessions);
   differs("vision (--mmproj)", mine.vision, peer.vision);
   differs("YaRN (--enable-yarn)", mine.yarn, peer.yarn);
+  differs("disk cache bytes (--cache-disk-*)", mine.disk_cache_bytes,
+          peer.disk_cache_bytes);
   if (!std::ranges::equal(mine.model_identity, peer.model_identity)) {
     mismatch += std::string(mismatch.empty() ? "" : ", ") +
                 "the ranks loaded different model files (weights, MTP or "

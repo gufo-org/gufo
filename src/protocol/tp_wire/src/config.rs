@@ -5,7 +5,7 @@ use crate::abi::GufoTpConfig;
 use crate::error::{Error, Result};
 use crate::wire::{Reader, Writer};
 
-const BYTES: usize = 36 + IDENTITY_BYTES;
+const BYTES: usize = 36 + IDENTITY_BYTES + 8;
 const IDENTITY_BYTES: usize = 32;
 
 pub fn encode(config: &GufoTpConfig, out: &mut Writer) -> Result<()> {
@@ -26,6 +26,7 @@ pub fn encode(config: &GufoTpConfig, out: &mut Writer) -> Result<()> {
         out.u32(value);
     }
     out.bytes(&config.model_identity);
+    out.u64(config.disk_cache_bytes);
     Ok(())
 }
 
@@ -46,8 +47,9 @@ pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
         ])
     })();
     let identity: Option<[u8; IDENTITY_BYTES]> = read.take(IDENTITY_BYTES).and_then(|bytes| bytes.try_into().ok());
+    let disk_cache_bytes = read.u64();
     let flag = |value: u32| u8::try_from(value).ok().filter(|&value| value <= 1);
-    match (fields, identity) {
+    match (fields, identity, disk_cache_bytes) {
         (Some(
             [
                 rank,
@@ -60,7 +62,7 @@ pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
                 vision,
                 yarn,
             ],
-        ), Some(model_identity)) if payload.len() == BYTES => match (flag(mtp), flag(vision), flag(yarn)) {
+        ), Some(model_identity), Some(disk_cache_bytes)) if payload.len() == BYTES => match (flag(mtp), flag(vision), flag(yarn)) {
             (Some(use_mtp), Some(vision), Some(yarn)) => Ok(GufoTpConfig {
                 rank,
                 world_size,
@@ -72,6 +74,7 @@ pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
                 vision,
                 yarn,
                 model_identity,
+                disk_cache_bytes,
             }),
             _ => Err(Error::invalid("TP control hello payload is invalid")),
         },

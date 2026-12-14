@@ -43,6 +43,10 @@ struct TpControlConfig {
   /// MTP or draft model, vision encoder): ranks that loaded different files
   /// would combine partials of different models.
   std::array<std::uint8_t, 32> model_identity{};
+  /// The disk tier's capacity (`--cache-disk-*`), zero without one: rank 1
+  /// stores its half of what rank 0's disk tier retains, so both ranks give
+  /// it the same capacity.
+  std::uint64_t disk_cache_bytes{0};
 };
 
 enum class TpControlCommandKind : std::uint8_t {

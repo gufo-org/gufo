@@ -688,6 +688,9 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
           .vision = desc.capabilities.supports_vision,
           .yarn = impl_->tp_yarn,
           .model_identity = identity.Finish(),
+          .disk_cache_bytes = DiskCacheEnabled(disk_cache_config)
+                                  ? disk_cache_config.capacity_bytes
+                                  : 0,
       };
       std::string control_error;
       if (!pair->control->Handshake(control_config, &control_error)) {
@@ -703,7 +706,8 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
         // Rank 1 serves nothing itself: it executes rank 0's model calls on
         // as many states as rank 0's cache creates, and stores its half of
         // the checkpoints that cache retains, in RAM as large as rank 0's
-        // backing and on disk within rank 0's disk budget.
+        // backing and on a disk tier of the capacity rank 0's has (the
+        // handshake refused a pair whose capacities differ).
         Logger::Info("loader", "event=load_phase phase=sessions " +
                                    Logger::MemoryStatus());
         cache::TpPeerStoreOptions store;

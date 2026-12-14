@@ -159,6 +159,8 @@ pub struct GufoTpResponse {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GufoTpConfig {
+    /// The disk tier's capacity, 0 without one.
+    pub disk_cache_bytes: u64,
     pub rank: u32,
     pub world_size: u32,
     pub max_context: u32,

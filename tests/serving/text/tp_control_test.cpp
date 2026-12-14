@@ -569,9 +569,9 @@ void TamperedFrame(const TpControlConfig& rank0_config,
   options.port = gufo::net::LocalPort(listener);
   // Rank 0's hello and proof, its configuration frame (header, payload and
   // tag), then the command frame: flip a byte inside the command's payload.
-  // The configuration payload is nine u32 fields and the 32-byte model
-  // identity.
-  constexpr std::size_t kConfigPayload = 9 * 4 + 32;
+  // The configuration payload is nine u32 fields, the 32-byte model identity
+  // and the disk tier's capacity.
+  constexpr std::size_t kConfigPayload = 9 * 4 + 32 + 8;
   constexpr std::size_t kConfigFrame =
       GUFO_TP_HEADER_BYTES + kConfigPayload + 32;
   Tamperer tamperer(options.port, GUFO_TP_HELLO_BYTES + GUFO_TP_PROOF_BYTES +
@@ -1246,6 +1246,9 @@ int main() {
   refuses_mismatch("YaRN", [](TpControlConfig& config) { config.yarn = true; });
   refuses_mismatch("context",
                    [](TpControlConfig& config) { config.max_context = 8192; });
+  refuses_mismatch("disk cache bytes", [](TpControlConfig& config) {
+    config.disk_cache_bytes = std::uint64_t{1} << 30;
+  });
   refuses_mismatch("different model files", [](TpControlConfig& config) {
     config.model_identity[31] ^= 1;
   });

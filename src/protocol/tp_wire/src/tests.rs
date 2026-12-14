@@ -988,6 +988,7 @@ fn responses_round_trip_and_refuse_malformed_payloads() {
 #[test]
 fn configurations_round_trip_and_refuse_malformed_payloads() {
     let value = GufoTpConfig {
+        disk_cache_bytes: 0x0102_0304_0506_0708,
         rank: 1,
         world_size: 2,
         max_context: 4096,

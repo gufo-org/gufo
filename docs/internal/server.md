@@ -1611,10 +1611,12 @@ gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
 | `--tp-rdma-device NAME`, `--tp-rdma-port N`, `--tp-gid-index N` | The RDMA device of the tensor exchanges (required), its port and GID; `gufo diagnose --section rdma` lists them. |
 
 The ranks pair before either loads, then compare context, sessions, draft
-length, vision and YaRN in a handshake after loading: give both the same
-options. Rank 0 waits up to 10 minutes for rank 1 to pair and to finish its
-load. Rank 1 sizes its checkpoint store from the backing rank 0's cache
-committed, and its disk mirror within `--cache-disk-bytes`.
+length, vision, YaRN and the disk tier's capacity in a handshake after loading:
+give both the same options. Rank 0 waits up to 10 minutes for rank 1 to pair
+and to finish its load. Rank 1 sizes its checkpoint store from the backing
+rank 0's cache committed, and its disk tier holds rank 1's half of what rank
+0's retains, so both need `--cache-disk` with the same `--cache-disk-bytes`, or
+neither.
 
 Either rank exits with status 1 when the pair breaks: a peer that exits or
 loses the link fails rank 0's open requests, and rank 0 then exits. Run both
