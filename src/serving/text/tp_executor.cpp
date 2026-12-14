@@ -1202,7 +1202,7 @@ TpMirroredRunner::TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
   const auto capabilities = inner_->Descriptor().capabilities;
   multi_token_decode_ = capabilities.multi_token_decode;
   nonce_ = RandomNonzero();
-  peer_components_ = bulk_->ReceiveHello(link.pair_timeout);
+  peer_components_ = bulk_->ReceiveHello(link.load_timeout);
   sender_ = std::make_shared<BulkSender>(
       bulk_->Socket(), [this](const std::string& reason) { Fail(reason); });
   bulk_->Start();

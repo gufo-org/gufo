@@ -143,6 +143,7 @@ std::unique_ptr<TpServePair> PairTpRanks(const TpServeOptions& options,
     link.rdma_gid_index = static_cast<int>(*options.gid_index);
   }
   link.pair_timeout = kTpPairTimeout;
+  link.load_timeout = kTpLoadTimeout;
   std::uint16_t port = 0;
   const auto& address = options.rank == 0 ? options.bind : options.peer;
   if (!SplitTpAddress(address,

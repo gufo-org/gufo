@@ -18,10 +18,17 @@
 
 namespace gufo::server {
 
-/// How long the ranks wait to pair, rank 0 for rank 1's load, and rank 1 for
-/// its store's directory and its writes when it stops: long enough for the
-/// slower host to load the model.
-inline constexpr std::chrono::minutes kTpPairTimeout{10};
+/// The pair's bounds, nested so they never race when a supervisor restarts
+/// a rank: a stopping rank 1 finishes its store's writes within the flush
+/// bound; a restarted rank 1 waits longer than that for the store's
+/// directory before it pairs; rank 0 waits longer still for rank 1 to pair.
+/// Rank 0 then waits for rank 1's model load, which takes as long as its own.
+inline constexpr std::chrono::minutes kTpPeerStoreFlushBound{10};
+inline constexpr std::chrono::minutes kTpPeerStoreLockWait{11};
+inline constexpr std::chrono::minutes kTpPairTimeout{12};
+inline constexpr std::chrono::minutes kTpLoadTimeout{10};
+static_assert(kTpPeerStoreFlushBound < kTpPeerStoreLockWait &&
+              kTpPeerStoreLockWait < kTpPairTimeout);
 
 /// The `--tp-*` options of `gufo serve llm`.
 struct TpServeOptions {
@@ -46,8 +53,9 @@ struct TpServeOptions {
 struct TpServePair {
   std::uint32_t world_size{2};
   std::uint32_t rank{0};
-  /// The pair's link settings; `pair_timeout` also bounds how long rank 0
-  /// waits for rank 1's cache components after its load.
+  /// The pair's link settings: `pair_timeout` bounds the pairing, and
+  /// `load_timeout` how long rank 0 waits for rank 1's cache components
+  /// after its load.
   TpLinkOptions link;
   std::shared_ptr<TpControlChannel> control;
   std::shared_ptr<TpBulkSocket> bulk;

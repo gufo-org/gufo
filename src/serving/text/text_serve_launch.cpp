@@ -182,7 +182,7 @@ std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
       config.cache_disk_bytes > 0) {
     try {
       peer_store_lock = cache::TpPeerStoreLock::Acquire(
-          config.cache_disk_directory, kTpPairTimeout);
+          config.cache_disk_directory, kTpPeerStoreLockWait);
     } catch (const std::exception& exception) {
       std::cerr << "Error: " << exception.what() << "\n";
       return nullptr;

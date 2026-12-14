@@ -146,6 +146,16 @@ std::shared_ptr<const TpPeerStoreLock> TpPeerStoreLock::Acquire(
   const auto deadline = std::chrono::steady_clock::now() + wait;
   bool logged = false;
   while (!platform::TryLockExclusive(file, error)) {
+    if (error == std::errc::interrupted) {
+      continue;
+    }
+    // Only another holder is worth waiting for; ENOLCK and the like fail now.
+    if (error != std::errc::resource_unavailable_try_again &&
+        error != std::errc::operation_would_block) {
+      platform::CloseFile(file);
+      throw std::runtime_error("cannot lock TP peer store directory " +
+                               path.string() + ": " + error.message());
+    }
     if (std::chrono::steady_clock::now() >= deadline) {
       platform::CloseFile(file);
       throw std::runtime_error(

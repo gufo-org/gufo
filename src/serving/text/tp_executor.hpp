@@ -169,8 +169,8 @@ class TpMirroredRunner final
 public:
   /// Reads rank 1's cache components from `bulk`, so rank 1's `TpExecutor`
   /// must be coming up meanwhile; it throws when they do not arrive within
-  /// the pair's `link.pair_timeout`, the bound rank 0 already gives rank 1 to
-  /// come up. Rank 1's halves of checkpoints stay in rank 1's store; `bulk`
+  /// the pair's `link.load_timeout`, the bound rank 0 gives rank 1 to load
+  /// its model. Rank 1's halves of checkpoints stay in rank 1's store; `bulk`
   /// carries their completions and releases.
   TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
                    std::shared_ptr<TpInstructionSink> sink,

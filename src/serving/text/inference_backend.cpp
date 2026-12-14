@@ -191,7 +191,7 @@ struct InferenceBackend::Impl {
     /// own, so it has no scheduler.
     std::shared_ptr<TpExecutor> tp_executor;
     /// Rank 1: how long it finishes its store's writes when it stops.
-    std::chrono::milliseconds tp_pair_timeout{0};
+    std::chrono::milliseconds tp_flush_bound{0};
     /// Rank 1: its model calls' collective scope, which a stop aborts.
     std::shared_ptr<TpCallScope> tp_scope;
     /// TP2 requests between their command to rank 1 and its verdict, at most
@@ -750,9 +750,9 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
           // Taken before the pairing; a pair made without one (tests) waits
           // here for a previous rank 1 still finishing its writes.
           store.lock = pair->peer_store_lock;
-          store.lock_wait = pair->link.pair_timeout;
+          store.lock_wait = kTpPeerStoreLockWait;
         }
-        new_state->tp_pair_timeout = pair->link.pair_timeout;
+        new_state->tp_flush_bound = kTpPeerStoreFlushBound;
         new_state->tp_scope = scope;
         new_state->tp_executor = std::make_shared<TpExecutor>(
             std::move(runner), session_count, pair->bulk, std::move(scope),
@@ -1000,7 +1000,7 @@ bool InferenceBackend::finish_tp_store() {
 #if defined(GUFO_HAS_TP2)
   const auto state = impl_->Snapshot();
   return state == nullptr || state->tp_executor == nullptr ||
-         state->tp_executor->FinishPeerStore(state->tp_pair_timeout);
+         state->tp_executor->FinishPeerStore(state->tp_flush_bound);
 #else
   return true;
 #endif

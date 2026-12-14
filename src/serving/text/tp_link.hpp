@@ -42,6 +42,9 @@ struct TpLinkOptions {
   /// Rank 0 waits this long for rank 1 to pair; rank 1 retries connecting
   /// this long.
   std::chrono::milliseconds pair_timeout{std::chrono::seconds(60)};
+  /// After pairing, rank 0 waits this long for rank 1 to load its model
+  /// (`TpMirroredRunner` reading rank 1's cache components).
+  std::chrono::milliseconds load_timeout{std::chrono::seconds(60)};
   /// Each connection must finish its proof within this, however it spaces
   /// its bytes, so a stranger that connects first holds the listener only
   /// this long; rank 1 waits up to three times this per attempt and then

@@ -90,6 +90,7 @@ gufo::server::TpLinkOptions LinkOptions() {
   options.host = "127.0.0.1";
   options.token.assign(32, 'e');
   options.pair_timeout = std::chrono::seconds(5);
+  options.load_timeout = std::chrono::seconds(5);
   options.proof_timeout = std::chrono::seconds(2);
   return options;
 }
@@ -1630,9 +1631,9 @@ int main(int argc, char** argv) {
     std::shared_ptr<TpBulkSocket> bulk0, bulk1;
     std::string error;
     Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
-    // The pair's own pairing bound.
+    // The pair's bound on rank 1's load.
     auto link = LinkOptions();
-    link.pair_timeout = std::chrono::milliseconds(50);
+    link.load_timeout = std::chrono::milliseconds(50);
     const auto started = std::chrono::steady_clock::now();
     bool refused = false;
     try {
