@@ -472,7 +472,8 @@ public:
   /// logging what is pending as it goes, and then closes the store. True if
   /// every write finished and the store closed. The executor serves nothing
   /// afterwards. `peer_ended`: rank 0 said goodbye, so the bulk connection
-  /// is first read to its end (rank 0's last notices), within `bound` too.
+  /// is first read to its end (rank 0's last notices), within `bound` too;
+  /// true then also needs every notice applied.
   bool FinishPeerStore(std::chrono::milliseconds bound,
                        bool peer_ended = false);
 

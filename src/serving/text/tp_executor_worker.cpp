@@ -205,14 +205,16 @@ public:
   void Start() {
     in_ = std::thread([this] { ReceiveLoop(); });
   }
-  /// Waits until rank 0 closed its end, which it does after its last notice,
-  /// or `timeout` passed. True once every notice arrived.
+  /// Waits until the connection ended, as rank 0 ends it after its last
+  /// notice, or `timeout` passed. True when it ended with every notice
+  /// applied; false after the timeout or a notice that broke the protocol
+  /// (`Failure`), which also ends it.
   bool AwaitEnd(std::chrono::milliseconds timeout) {
     std::unique_lock<std::mutex> lock(mutex_);
-    if (!in_.joinable()) {
-      return received_all_;
-    }
-    return received_.wait_for(lock, timeout, [&] { return received_all_; });
+    const bool ended =
+        !in_.joinable() ||
+        received_.wait_for(lock, timeout, [&] { return received_all_; });
+    return ended && received_all_ && failure_.empty();
   }
   /// Before Start: waits for rank 0's committed backing (`kBudget`). Rank 0's
   /// disk tier may report before it: its startup listing (`kLive`, an empty
@@ -581,8 +583,10 @@ bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound,
   // touches the store. After its goodbye rank 0 closes the bulk connection
   // once its last notice is out, so this waits for that within `bound`;
   // otherwise rank 0 may still run, and the connection waits only a moment.
+  bool notices = true;
   if (peer_ended && bulk_ != nullptr && !bulk_->AwaitEnd(bound)) {
     Logger::Warn("tp", "event=tp_peer_notices_incomplete");
+    notices = false;
   }
   bulk_.reset();
   readers_.reset();
@@ -637,7 +641,7 @@ bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound,
     return false;
   }
   close.join();
-  return true;
+  return notices;
 }
 
 TpExecutor::TpExecutor(

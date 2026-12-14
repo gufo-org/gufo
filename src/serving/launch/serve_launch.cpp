@@ -178,9 +178,11 @@ ServeResult ServeLaunchContext::Serve() {
       ::_exit(kDeviceLostExitStatus);
     }
   };
-  // However serving ends (a device loss exits first), no pair watch
-  // outlives it or holds the backend as it goes, and a TP rank 0 tells rank
-  // 1 it stopped, so rank 1 exits cleanly.
+  // Once the server started, however serving ends (a device loss exits
+  // first), no pair watch outlives it or holds the backend as it goes, and a
+  // TP rank 0 tells rank 1 it stopped, so rank 1 exits cleanly. A server
+  // that failed to start, or a signal before it serves (the default action
+  // then), sends no goodbye: rank 1 exits as for a lost peer.
   struct EndTpPair {
     ServeServices& services;
     ~EndTpPair() {
