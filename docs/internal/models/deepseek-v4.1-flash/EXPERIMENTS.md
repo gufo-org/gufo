@@ -94,4 +94,13 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
   to 0, but the extra small reads slowed expert reads (prompts 222, 214, 335
   tok/s against 237, 212, 357). The pass reads 75-105K distinct 4 KiB pages
   per Engram layer, so removing duplicate rows would not save drive time.
+- 64 Engram read workers: prompts 228, 216, 354 tok/s against 32's 237,
+  206, 361; no net gain.
+- One grid checkpoint per streamed prompt (the deepest 2048 multiple), so an
+  edit of the last message reuses most of it: the extra pass split slowed
+  real prompts to 154, 48 and 124 tok/s (from 237, 206, 361). Streamed
+  prompts keep whole passes, so `cache-edits` re-prefills an edited last
+  message on UD-Q4_K_XL; a pass can only be captured in its last 12 rows.
+- Admitting the last 128 prompt rows' experts (instead of 16): identical
+  decode hit rate and speed (11.08 against 11.05 tok/s).
 - Direction and LoRA adapters (E97, E98) are not part of the core engine.
