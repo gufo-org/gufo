@@ -802,6 +802,9 @@ struct ds41_decoder : Activations {
       nullptr;  // pinned [DS41_N_LAYER][capacity][DS41_N_EXPERT_USED]
   hipEvent_t pred_events[DS41_N_LAYER] = {};
   bool pred_ok = true;
+  /* The last rows whose last-layer FFN this evaluation uses (its logit
+   * rows); the routes of the rows before them are dropped there. */
+  uint32_t last_ffn_rows = UINT32_MAX;
   /* Layers this eval runs: a prompt batch whose rows all stop at the replay
    * boundary ends at the first decoder layer, and predicts nothing past it. */
   uint32_t pass_end = DS41_N_LAYER;
@@ -1766,6 +1769,13 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                        n_expert(d), used, DS41_EXPERT_WEIGHT_SCALE, hi - lo))
       return false;
   }
+  /* Rows whose last-layer output nothing reads skip their routed experts:
+   * a dropped route reads and computes nothing. */
+  if (il + 1 == DS41_N_LAYER && d->last_ffn_rows < n &&
+      hipMemsetAsync(d->route_ids, 0xFF,
+                     (uint64_t)(n - d->last_ffn_rows) * used * sizeof(int32_t),
+                     nullptr) != hipSuccess)
+    return false;
   if (d->tracing && n <= kTraceRows && !trace_predict(d, il, n))
     return false;
   /* The replayed rows of a prompt's last batch are its last trace_tail rows. */
@@ -3134,6 +3144,8 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
   const uint32_t feature_rows = std::min(kept, DS41_DSPARK_FEATURE_ROWS);
   d->feature_rows = 0;
   d->window_floor = keep_from;
+  /* layer_fn reads the last row's routes. */
+  d->last_ffn_rows = layer_fn ? std::max(logit_rows, 1u) : logit_rows;
   uint32_t rows = n;   // rows of the current layer
   bool mixed = false;  // the previous block made this layer's attention mixes
   for (uint32_t il = 0; il < DS41_N_LAYER && ok; il++) {
@@ -3172,6 +3184,7 @@ int eval_rows(ds41_decoder* d, const int* tokens, uint32_t n,
   d->window_floor = 0;
   d->pass_end = DS41_N_LAYER;
   d->trace_tail = 0;
+  d->last_ffn_rows = UINT32_MAX;
 
   /* Final mix and norm for the requested rows, then the vocabulary projection
    * in passes. */
