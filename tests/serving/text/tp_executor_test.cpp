@@ -150,6 +150,9 @@ struct ToyOptions {
   bool select_needs_logits{false};
   /// Reported instead of the capabilities the options above imply.
   std::optional<TextRunnerCapabilities> capabilities;
+  /// Commit cache backing as a production runner does, recording the size:
+  /// rank 0's cache then sizes its backing, and rank 1 its store from it.
+  bool commit_backing{false};
 };
 
 /// A toy "image": it shifts every logit of the sequence that sees it, and its
@@ -339,12 +342,22 @@ public:
   [[nodiscard]] std::unique_ptr<gufo::server::ComponentCacheResources>
   CreateComponentCacheResources(gufo::cache::ResourceLedger& ledger,
                                 std::size_t) const override {
-    return gufo::server::testing::MakeFakeCacheResources(
+    auto resources = gufo::server::testing::MakeFakeCacheResources(
         ledger,
         std::make_unique<ToyAdapter>(options_, [this] { Record("reset"); }),
         {.private_blocks = 512,
          .row_backing_bytes = 1024,
          .total_row_bytes = options_.cache_row_bytes});
+    if (options_.commit_backing) {
+      resources->commit_backing = [this](std::size_t bytes) {
+        committed_backing_.store(bytes);
+      };
+    }
+    return resources;
+  }
+  /// What the cache committed as backing (`commit_backing`), or zero.
+  [[nodiscard]] std::size_t CommittedBacking() const {
+    return committed_backing_.load();
   }
   [[nodiscard]] std::unique_ptr<TextRunnerState> BindComponentState(
       gufo::cache::Adapter& adapter, gufo::cache::Slot& slot) const override {
@@ -637,6 +650,7 @@ private:
   mutable CallLog log_;
   mutable std::unordered_map<const gufo::cache::Slot*, std::size_t> slot_ids_;
   mutable std::atomic<std::size_t> prefill_calls_{0};
+  mutable std::atomic<std::size_t> committed_backing_{0};
   mutable std::atomic<std::size_t> select_calls_{0};
   mutable std::atomic<std::size_t> cancellation_checks_{0};
 };
@@ -749,6 +763,14 @@ public:
   };
   [[nodiscard]] gufo::cache::TpPeerStore::Stats PeerStore() const {
     return executor_->PeerStoreStats();
+  }
+  /// The backing each rank's cache committed: rank 0's cache, and rank 1's
+  /// store.
+  [[nodiscard]] std::size_t Rank0Backing() const {
+    return inner0_->CommittedBacking();
+  }
+  [[nodiscard]] std::size_t Rank1Backing() const {
+    return runner1_->CommittedBacking();
   }
   /// Waits until rank 1's store, with every write and unlink done, is as
   /// `done` asks: rank 0's notices arrive asynchronously.
@@ -2524,10 +2546,16 @@ int main(int argc, char** argv) {
     const auto root = std::filesystem::temp_directory_path() /
                       ("tp2-disk-budget-" + std::to_string(::getpid()));
     std::filesystem::remove_all(root);
-    const ToyOptions options{.cache = true};
+    const ToyOptions options{.cache = true, .commit_backing = true};
     std::vector<TextRunnerToken> first;
     {
       Pair pair(options, options, 1, root, 1U << 22, true);
+      // Rank 1's store holds as much RAM as rank 0's cache committed.
+      Require(pair.Rank0Backing() > 0 &&
+                  pair.Rank1Backing() == pair.Rank0Backing(),
+              what + ": rank 1 commits rank 0's " +
+                  std::to_string(pair.Rank0Backing()) + " bytes, not " +
+                  std::to_string(pair.Rank1Backing()));
       const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
       Require(run.worker_error.empty(), what + ": " + run.worker_error);
       first = run.result.tokens;
