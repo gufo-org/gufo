@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <limits>
 #include <memory>
@@ -45,6 +46,7 @@
 #include "src/families/qwen/vision/encoder.hpp"
 #include "src/families/qwen/vision/image_cache.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -53,6 +55,19 @@ using namespace gufo::ext;
 
 using Qwen4expModel = models::qwen4exp::Model;
 using Qwen4expSession = models::qwen4exp::Session;
+
+/// A constraint's runtime failure (`sampling::ConstraintRuntimeError`).
+bool IsConstraintFailure(const std::exception_ptr& failure) {
+  if (!failure)
+    return false;
+  try {
+    std::rethrow_exception(failure);
+  } catch (const sampling::ConstraintRuntimeError&) {
+    return true;
+  } catch (...) {
+  }
+  return false;
+}
 
 std::vector<std::int32_t> Qwen4expEngineTokens(
     std::span<const TextRunnerToken> tokens) {
@@ -932,10 +947,11 @@ public:
     std::vector<TextDecodeStep> steps(count);
     for (std::size_t i = 0; i < count; ++i) {
       if (!outcomes[i].completed) {
-        // What the member threw keeps its type: under TP=2 a constraint's
-        // runtime failure fails the member alone, any other the pair.
+        // A constraint's runtime failure keeps its type: under TP=2 it fails
+        // the member alone, where any other failure breaks the pair. Every
+        // other failure reads as before, on one host too.
         steps[i].failure =
-            outcomes[i].exception
+            IsConstraintFailure(outcomes[i].exception)
                 ? outcomes[i].exception
                 : std::make_exception_ptr(std::runtime_error(
                       Named(*model_, "MTP failed: ") + outcomes[i].error));
