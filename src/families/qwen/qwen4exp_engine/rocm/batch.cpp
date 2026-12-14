@@ -1114,11 +1114,40 @@ bool Executor::MoeBatch(const DeviceLayer& l, const float* x, float* out,
   }
   if (!JoinSide(error))
     return false;
+  // Q8_0 gate/up rows take one grouped launch for each two chunks: an
+  // expert several of the sixteen rows route to is read once, and each
+  // slot keeps its dot and reduction. Down and the epilogue stay per chunk.
+  const auto& gate = l.ffn_gate_exps;
+  const auto& up = l.ffn_up_exps;
+  const bool q8_pairs = gate.type == core::GgmlType::kQ8_0 &&
+                        up.type == gate.type && gate.format_state == nullptr &&
+                        up.format_state == nullptr &&
+                        gate.rows == c.expert_ff && up.rows == gate.rows &&
+                        up.cols == gate.cols && up.experts == gate.experts &&
+                        c.num_experts_used <= 32;
+  bool ready_next = false;
   for (std::uint32_t r = 0; r < rows; r += kDecodeRows) {
     UseScratch(RowScratch(base, r));
+    bool ready = ready_next;
+    ready_next = false;
+    if (q8_pairs && !ready && rows - r > kDecodeRows) {
+      const std::uint32_t n = std::min(2 * kDecodeRows, rows - r);
+      if (qwen4exp_mmq_moe_gated_vec(
+              static_cast<int>(gate.type), gate.data, up.data,
+              x + std::size_t{r} * c.hidden_size, s_.ids, s_.gate_e,
+              static_cast<int>(gate.rows), static_cast<int>(gate.cols),
+              static_cast<int>(n), static_cast<int>(gate.experts),
+              static_cast<int>(c.num_experts_used), stream_) != 0) {
+        UseScratch(base);
+        return Fail(error, "batched Q8_0 gated expert projection failed");
+      }
+      ready = ready_next = true;
+    }
+    gated_ready_ = ready;
     const bool ok = MoeExperts(l, x + std::size_t{r} * c.hidden_size,
                                out + std::size_t{r} * c.hidden_size,
                                std::min(kDecodeRows, rows - r), error);
+    gated_ready_ = false;
     UseScratch(base);
     if (!ok)
       return false;

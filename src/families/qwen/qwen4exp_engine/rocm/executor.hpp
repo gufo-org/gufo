@@ -1632,6 +1632,8 @@ private:
   /// Set during a multi-session decode batch: its mixers of up to
   /// kFusedMixerRows rows take the fused launch (FusedMixer).
   mutable bool batch_mixer_rows_{false};
+  // MoeBatch already wrote this chunk's gated expert rows (s_.gate_e).
+  mutable bool gated_ready_{false};
   /// Set by MoeEpilogueRows when it left the F32 epilogue to Combine.
   mutable bool moe_vec_pending_{false};
   /// Set before an attention-side combine whose FFN combine fuses the MoE

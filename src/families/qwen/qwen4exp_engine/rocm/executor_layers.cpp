@@ -2418,7 +2418,8 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
            {s_.routed_bounds, c.num_experts, s_.rows_slot}},
           stream_);
   } else if (const void* ready = ReadyQ8(x, n_tokens, c.hidden_size);
-             n_tokens == 1 && ready != nullptr && FusedDownInput(l)) {
+             n_tokens == 1 && !gated_ready_ && ready != nullptr &&
+             FusedDownInput(l)) {
     // One token: the gated launch also quantizes the down input.
     const auto& g = l.ffn_gate_exps;
     const auto& d = l.ffn_down_exps;
@@ -2435,7 +2436,8 @@ bool Executor::MoeExperts(const DeviceLayer& l, const float* x, float* out,
       pass_lora_->AddIndexed(*lora, s_.gate_e, s_.down_e, slots,
                              {s_.ids, nullptr, nullptr}, stream_);
   } else {
-    if (!GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
+    if (!gated_ready_ &&
+        !GatedExperts(l.ffn_gate_exps, l.ffn_up_exps, x, s_.ids, s_.gate_e,
                       n_tokens, used, error_msg)) {
       return false;
     }

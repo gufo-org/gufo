@@ -1083,7 +1083,9 @@ static void launch_moe_grouped(const void* gate, const void* up,
           gate, up, input, groups, lists + anchors + 1, output, k, rows,
           experts_used, input_stride);
     }
-  } else if constexpr (tokens < MMVQ_MAX_BATCH_SIZE) {
+  } else if constexpr (tokens < (type == GGML_TYPE_Q8_0
+                                     ? MMVQ_MAX_Q8_0_GATED_BATCH
+                                     : MMVQ_MAX_BATCH_SIZE)) {
     launch_moe_grouped<type, tokens + 1>(gate, up, input, groups, output, k,
                                          rows, n_tokens, experts_used,
                                          input_stride, stream);
@@ -1978,7 +1980,11 @@ void mul_mat_vec_moe_gated(const void* gate, const void* up, ggml_type type,
                down_q8.sorted_ids && down_q8.slot_of_rank &&
                experts_used <= 32));
   GGML_ASSERT(tokens > 0 && tokens <= MMVQ_MAX_ROUTED_BATCH);
-  if (tokens > MMVQ_MAX_BATCH_SIZE) {
+  // Q8_0 experts group up to MMVQ_MAX_Q8_0_GATED_BATCH rows in the grouped
+  // launch: a slot's dot and reduction do not depend on the batch width.
+  const bool q8_wide = type == GGML_TYPE_Q8_0 && tokens > MMVQ_MAX_BATCH_SIZE &&
+                       tokens <= MMVQ_MAX_Q8_0_GATED_BATCH;
+  if (tokens > MMVQ_MAX_BATCH_SIZE && !q8_wide) {
     GGML_ASSERT((type == GGML_TYPE_Q4_K || type == GGML_TYPE_Q5_K) && groups &&
                 experts_used <= 32);
     if (!groups_ready)
