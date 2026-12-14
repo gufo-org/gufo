@@ -1114,12 +1114,27 @@ bool Executor::PleProjectRows(const DeviceLayer& l, const Scratch& base,
                      hipMemcpyDeviceToDevice, stream_) != hipSuccess)
     return false;
   const std::uint32_t hc_dim = c.HcDim();
-  if (!SmallGemmWholeRows(l.ple_key.data, SmallType(l.ple_key.type),
-                          ple_emb_dev_, base.ple_key, rows, l.ple_key.rows,
-                          l.ple_key.cols, stream_) ||
-      !SmallGemmWholeRows(l.ple_value.data, SmallType(l.ple_value.type),
-                          ple_emb_dev_, base.ple_value, rows, l.ple_value.rows,
-                          l.ple_value.cols, stream_))
+  // A BF16 projection's 12.25-bit copy in groups of decode rows, as a
+  // session's own decode projects them (DenseBatch): the same products and
+  // order for every row, a quarter fewer bytes.
+  const auto project = [&](const DeviceTensor& w, float* out) {
+    if (w.c12 != nullptr) {
+      const C12Weights c12{w.c12, w.c12_side, w.type == GgmlType::kBF16};
+      bool done = true;
+      for (std::uint32_t r0 = 0; r0 < rows && done; r0 += kVecBatch) {
+        const std::uint32_t n = std::min(kVecBatch, rows - r0);
+        done = SmallGemmC12(c12, ple_emb_dev_ + std::size_t{r0} * w.cols,
+                            out + std::size_t{r0} * w.rows, n, w.rows, w.cols,
+                            stream_);
+      }
+      if (done)
+        return true;
+    }
+    return SmallGemmWholeRows(w.data, SmallType(w.type), ple_emb_dev_, out,
+                              rows, w.rows, w.cols, stream_);
+  };
+  if (!project(l.ple_key, base.ple_key) ||
+      !project(l.ple_value, base.ple_value))
     return false;
   RmsNormRows(base.ple_key, l.ple_norm_key.f32(), base.ple_key, rows, hc_dim,
               c.hc_count, c.rms_eps, stream_);

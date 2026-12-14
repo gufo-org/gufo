@@ -673,6 +673,8 @@ struct GdnBatchItem {
 /// inactive requests are untouched. The caller zeros their output rows.
 /// A non-null `out_q8_1` also receives every output row's unpadded Q8_1
 /// row (quantize_q8_1's bytes) at its element offset from `out_base`.
+/// With `fused_state` (`count` zeroed GdnFusedStateBytes() blocks), the
+/// requests run in one launch with the same bytes.
 bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         std::uint32_t max_tokens, std::uint32_t active,
                         std::uint32_t qkv_stride, std::uint32_t z_stride,
@@ -680,7 +682,7 @@ bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         const float* norm_w, std::uint32_t k_heads,
                         std::uint32_t v_heads, float eps, hipStream_t stream,
                         const float* out_base = nullptr,
-                        void* out_q8_1 = nullptr);
+                        void* out_q8_1 = nullptr, void* fused_state = nullptr);
 
 /// Splits the interleaved [q|gate] projection (rows `qg_stride` apart) into
 /// q [t][heads][d] and gate [t][heads*d]. With non-null `k`, the row

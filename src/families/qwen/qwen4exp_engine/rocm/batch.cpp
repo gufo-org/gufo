@@ -1545,12 +1545,17 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
       }
       UseScratch(base);
       // The previous layer's MoE epilogue and combine may wait for this
-      // mixer's fused launch (see below).
-      if (pending_combine_.mixer == &l.hc_attn
-              ? !HcMix(l.hc_attn, base.res, true, base.mixed, base.inject, rows,
-                       error)
-              : !HcMixBatch(l.hc_attn, base.res, normed, base.mixed,
-                            base.inject, rows, error))
+      // mixer's fused launch (see below), which warms the next projection's
+      // rows as a single session's does.
+      mix_next_ = l.linear ? &l.ssm_in : &l.attn_qkv;
+      const bool attn_mixed =
+          pending_combine_.mixer == &l.hc_attn
+              ? HcMix(l.hc_attn, base.res, true, base.mixed, base.inject, rows,
+                      error)
+              : HcMixBatch(l.hc_attn, base.res, normed, base.mixed, base.inject,
+                           rows, error);
+      mix_next_ = nullptr;
+      if (!attn_mixed)
         return false;
       if (dflash2())
         CaptureDflash(il, base.res, base.mixed, rows, false, {});
@@ -1726,7 +1731,8 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
                 l.ssm_in.empty() ? heads.SsmValueDim() : l.ssm_in.rows,
                 l.ssm_conv1d.f32(), l.ssm_a.f32(), l.ssm_dt.f32(),
                 l.ssm_norm.f32(), heads.ssm_k, heads.ssm_v, c.rms_eps, stream_,
-                gdn_q8 ? base.gdn_out : nullptr, gdn_q8 ? base.x_q8t : nullptr))
+                gdn_q8 ? base.gdn_out : nullptr, gdn_q8 ? base.x_q8t : nullptr,
+                gdn_batch_fused_state_))
           return Fail(error, "batched GatedDeltaNet launch failed");
       }
       UseScratch(base);
@@ -1761,8 +1767,11 @@ bool Executor::ForwardBatchImpl(std::span<const BatchItem> items, bool wide,
           !defer_residual_ && !moe_pending_) {
         DropReadyQ8();
         Combine(base.res, l.hc_ffn.norm.f32(), rows, nullptr, &l.hc_ffn);
-        if (!HcMix(l.hc_ffn, base.res, true, base.mixed, base.inject, rows,
-                   error))
+        mix_next_ = &l.router;
+        const bool ffn_mixed = HcMix(l.hc_ffn, base.res, true, base.mixed,
+                                     base.inject, rows, error);
+        mix_next_ = nullptr;
+        if (!ffn_mixed)
           return false;
       } else {
         CombineBatch(base.res, l.hc_ffn.norm.f32(), rows);

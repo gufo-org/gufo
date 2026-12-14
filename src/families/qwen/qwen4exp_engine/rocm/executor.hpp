@@ -1683,10 +1683,11 @@ private:
   /// The next chunk's n-gram prefetch waits for this pass's first yield.
   mutable bool prefetch_deferred_{false};
   bool RunLayerHook(Session& session, std::string* error_msg) const;
-  void* hc_fused_state_{nullptr};      ///< HcMixQ8Fused's counters (zeroed)
-  void* gdn_fused_state_{nullptr};     ///< GatedDeltaNet's fused-pass counters
-  void* router_fused_state_{nullptr};  ///< RouterFused's counters
-  void* router_batch_state_{nullptr};  ///< RouterBatch's counters
+  void* hc_fused_state_{nullptr};   ///< HcMixQ8Fused's counters (zeroed)
+  void* gdn_fused_state_{nullptr};  ///< GatedDeltaNet's fused-pass counters
+  void* gdn_batch_fused_state_{nullptr};  ///< the same, per batched request
+  void* router_fused_state_{nullptr};     ///< RouterFused's counters
+  void* router_batch_state_{nullptr};     ///< RouterBatch's counters
   /// RouterBatch's routings for MoeBatch: gate/up expert groups and the down
   /// projection's slot order and runs (kRouteRows rows at most).
   std::int32_t* route_groups_{nullptr};

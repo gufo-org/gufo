@@ -805,6 +805,9 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
   e->hc_fused_state_ = Alloc<std::uint8_t>(
       a, e->options_.ops->hc_mix_q8_fused_state_bytes(), error_msg);
   e->gdn_fused_state_ = Alloc<std::uint8_t>(a, GdnFusedStateBytes(), error_msg);
+  // One per request of a decode batch (GatedDeltaNetBatch, up to eight).
+  e->gdn_batch_fused_state_ =
+      Alloc<std::uint8_t>(a, 8 * GdnFusedStateBytes(), error_msg);
   e->router_fused_state_ =
       Alloc<std::uint8_t>(a, RouterFusedStateBytes(), error_msg);
   e->router_batch_state_ =
