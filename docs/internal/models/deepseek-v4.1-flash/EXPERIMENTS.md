@@ -86,6 +86,8 @@ control (about 3.0 ms for the 4.5K-token prompt).
   windows start at the replay start (`window_floor`), so a capture at B needs
   its own replay segment from B-140 beside the prompt's from end-140, with
   a window floor per segment; one batch can run both and share the reads.
+  Batched evaluation already gives each decoder its own floor and window
+  ring (`each` in `v41_decode.cpp`), so the segment can be a second decoder.
 - Multi-token BF16 matmuls for verification: faster by 0.2-0.35 ms per cycle,
   but they change rounding (E66).
 - Every admitted miss read straight into its slot: replies took 1.2% longer
