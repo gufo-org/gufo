@@ -6,7 +6,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -506,53 +508,86 @@ void CheckBfloat16Operators() {
 
   // Batch-invariant WMMA prefill GEMM: every shared token row must match
   // bit-for-bit across all tile dispatch regimes (M = 1..16, 17..48, 49..128,
-  // >128) and agree with an independent FP64 dot product.
+  // >128, more than one 256-row tile) and agree with an FP64 dot product.
+  // K = 6144 (the 1.7B down projection) gives 384 accumulation steps and,
+  // with 1536 rows, several feature groups including a partial last one.
+  // The values span many binades, so the FP32 sums depend on their order;
+  // the fixture check below proves that, so an order change would fail.
   {
-    constexpr std::size_t rows = 128, cols = 128, max_batch = 135;
+    constexpr std::size_t rows = 1536, cols = 6144, max_batch = 300;
     std::vector<std::uint16_t> w_bf16(rows * cols);
     std::vector<std::uint16_t> x_bf16(max_batch * cols);
-    for (std::size_t r = 0; r < rows; ++r) {
-      for (std::size_t c = 0; c < cols; ++c) {
-        w_bf16[r * cols + c] = Bf16Bits(
-            static_cast<float>(static_cast<int>((r * 7 + c * 3) % 19) - 9) /
-            16.0F);
+    std::uint64_t state = 0x9E3779B97F4A7C15ULL;
+    const auto next_value = [&state] {
+      state = (state * 6364136223846793005ULL) + 1442695040888963407ULL;
+      const auto bits = static_cast<std::uint32_t>(state >> 32U);
+      const float mantissa =
+          static_cast<float>(bits & 0xFFFFU) / 65536.0F + 0.5F;
+      const int exponent = static_cast<int>((bits >> 16U) % 24U) - 12;
+      const float sign = (bits & 0x80000000U) != 0 ? -1.0F : 1.0F;
+      return Bf16Bits(sign * std::ldexp(mantissa, exponent));
+    };
+    for (auto& value : w_bf16) {
+      value = next_value();
+    }
+    for (auto& value : x_bf16) {
+      value = next_value();
+    }
+    const auto as_float = [](std::uint16_t bits) {
+      return std::bit_cast<float>(static_cast<std::uint32_t>(bits) << 16U);
+    };
+    std::size_t order_sensitive = 0;
+    for (std::size_t b = 0; b < 8; ++b) {
+      for (std::size_t r = 0; r < 8; ++r) {
+        float forward = 0.0F;
+        float backward = 0.0F;
+        for (std::size_t c = 0; c < cols; ++c) {
+          forward +=
+              as_float(w_bf16[r * cols + c]) * as_float(x_bf16[b * cols + c]);
+          const std::size_t rc = cols - 1 - c;
+          backward +=
+              as_float(w_bf16[r * cols + rc]) * as_float(x_bf16[b * cols + rc]);
+        }
+        order_sensitive += std::bit_cast<std::uint32_t>(forward) !=
+                                   std::bit_cast<std::uint32_t>(backward)
+                               ? 1
+                               : 0;
       }
     }
-    for (std::size_t b = 0; b < max_batch; ++b) {
-      for (std::size_t c = 0; c < cols; ++c) {
-        x_bf16[b * cols + c] = Bf16Bits(
-            static_cast<float>(static_cast<int>((b * 5 + c * 11) % 17) - 8) /
-            16.0F);
-      }
-    }
+    Check(order_sensitive > 0,
+          "GEMM fixture must make FP32 sums depend on reduction order");
     DeviceArray<std::uint16_t> d_w(w_bf16), d_x(x_bf16);
     DeviceArray<float> d_full{std::vector<float>(max_batch * rows, 0.0F)};
     Check(eager_ops::LaunchBfloat16PrefillGemm(d_w.data, d_x.data, d_full.data,
                                                max_batch, rows, cols, nullptr),
           "launch full WMMA prefill GEMM");
     const auto full_out = d_full.Read();
-    for (std::size_t b = 0; b < 4; ++b) {
-      for (std::size_t r = 0; r < rows; ++r) {
+    for (std::size_t b = 0; b < max_batch;
+         b += (b < 8 || b + 8 > max_batch) ? 1 : 37) {
+      for (std::size_t r = 0; r < rows; r += 61) {
         double ref = 0.0;
+        double magnitude = 0.0;
         for (std::size_t c = 0; c < cols; ++c) {
-          const float wf = std::bit_cast<float>(
-              static_cast<std::uint32_t>(w_bf16[r * cols + c]) << 16U);
-          const float xf = std::bit_cast<float>(
-              static_cast<std::uint32_t>(x_bf16[b * cols + c]) << 16U);
-          ref += static_cast<double>(wf) * static_cast<double>(xf);
+          const double term =
+              static_cast<double>(as_float(w_bf16[r * cols + c])) *
+              static_cast<double>(as_float(x_bf16[b * cols + c]));
+          ref += term;
+          magnitude += std::abs(term);
         }
-        Check(
-            std::abs(static_cast<double>(full_out[b * rows + r]) - ref) < 1e-5,
-            "WMMA prefill GEMM FP64 reference agreement");
+        Check(std::abs(static_cast<double>(full_out[b * rows + r]) - ref) <=
+                  2e-4 * magnitude + 1e-30,
+              "WMMA prefill GEMM FP64 reference agreement");
       }
     }
-    for (const std::size_t sub : {1UL, 5UL, 16UL, 17UL, 48UL, 49UL, 128UL}) {
+    for (const std::size_t sub :
+         {1UL, 5UL, 16UL, 17UL, 48UL, 49UL, 128UL, 129UL, 256UL, 257UL}) {
       DeviceArray<float> d_sub{std::vector<float>(sub * rows, 0.0F)};
       Check(eager_ops::LaunchBfloat16PrefillGemm(d_w.data, d_x.data, d_sub.data,
                                                  sub, rows, cols, nullptr),
             "launch sub-batch WMMA prefill GEMM");
       const auto sub_out = d_sub.Read();
-      Check(std::equal(sub_out.begin(), sub_out.end(), full_out.begin()),
+      Check(std::memcmp(sub_out.data(), full_out.data(),
+                        sub_out.size() * sizeof(float)) == 0,
             "WMMA prefill GEMM must be bit-identical across batch sizes");
     }
   }
@@ -934,26 +969,41 @@ void CheckFastPredictorOracleAndPrefixCache(
             runtime->BuildCustomVoicePrompt(text_b, inst_b, "vivian", "english",
                                             &p_b, &error),
         "build prefix-cache test prompts: " + error);
-  const qwen3_tts::SamplingOptions sampled{
-      .sample = true, .seed = 42, .predictor_sample = true};
-  // Cold reference for p_a2 (preceded by unrelated p_b so prefix_tokens == 0).
-  qwen3_tts_hip::TalkerGenerationOutput unused, cold_a2, restored_a2;
-  Check(runtime->Generate(p_b, 8, sampled, &unused, &error), "warm p_b");
-  Check(runtime->Generate(p_a2, 24, sampled, &cold_a2, &error), "cold p_a2");
-  // Now prime p_a1 (same instruction prefix as p_a2), switch to p_b (evicts
-  // active in-place KV, forcing snapshot restore), then run p_a2.
-  auto runtime2 =
-      qwen3_tts_hip::TalkerHipRuntime::Create(model_root.string(), 512, &error);
-  Check(runtime2 != nullptr, "create second HIP runtime: " + error);
-  Check(runtime2->Generate(p_a1, 8, sampled, &unused, &error), "prime p_a1");
-  Check(runtime2->Generate(p_b, 8, sampled, &unused, &error), "switch to p_b");
-  Check(runtime2->Generate(p_a2, 24, sampled, &restored_a2, &error),
-        "snapshot-restored p_a2");
-  Check(cold_a2.frames == restored_a2.frames &&
-            cold_a2.codes == restored_a2.codes,
-        "KV prefix snapshot restore must match cold prefill bit-for-bit");
-  std::cout << "PASS prefix-cache snapshot bit-exact parity frames="
-            << restored_a2.frames << '\n';
+  // Prefix-cache exactness, greedy and sampled: the cold reference is a
+  // fresh runtime, so nothing is reused. The warm runtime primes p_a1 (same
+  // instruction prefix as p_a2), switches to p_b so p_a2 restores the shared
+  // prefix from a snapshot, then replays p_a2 exactly from the in-place KV.
+  runtime.reset();
+  for (const bool sample : {false, true}) {
+    const qwen3_tts::SamplingOptions sampling{
+        .sample = sample, .seed = 42, .predictor_sample = sample};
+    qwen3_tts_hip::TalkerGenerationOutput unused, cold_a2, restored_a2,
+        replayed_a2;
+    {
+      auto cold = qwen3_tts_hip::TalkerHipRuntime::Create(model_root.string(),
+                                                          512, &error);
+      Check(cold != nullptr, "create cold HIP runtime: " + error);
+      Check(cold->Generate(p_a2, 24, sampling, &cold_a2, &error),
+            "cold p_a2: " + error);
+    }
+    auto warm = qwen3_tts_hip::TalkerHipRuntime::Create(model_root.string(),
+                                                        512, &error);
+    Check(warm != nullptr, "create warm HIP runtime: " + error);
+    Check(warm->Generate(p_a1, 8, sampling, &unused, &error), "prime p_a1");
+    Check(warm->Generate(p_b, 8, sampling, &unused, &error), "switch to p_b");
+    Check(warm->Generate(p_a2, 24, sampling, &restored_a2, &error),
+          "snapshot-restored p_a2");
+    Check(warm->Generate(p_a2, 24, sampling, &replayed_a2, &error),
+          "replayed p_a2");
+    Check(cold_a2.frames != 0 && cold_a2.frames == restored_a2.frames &&
+              cold_a2.codes == restored_a2.codes,
+          "KV prefix snapshot restore must match cold prefill bit-for-bit");
+    Check(cold_a2.frames == replayed_a2.frames &&
+              cold_a2.codes == replayed_a2.codes,
+          "exact prompt replay must match cold prefill bit-for-bit");
+    std::cout << "PASS prefix-cache bit-exact parity sample=" << sample
+              << " frames=" << restored_a2.frames << '\n';
+  }
 }
 
 }  // namespace
