@@ -1639,8 +1639,8 @@ and is applied on rank 0 alone. Run both under a supervisor that restarts
 them; a restarted rank pairs again.
 
 Either rank exits at once on SIGINT or SIGTERM while it pairs or loads. Rank 0
-sends no goodbye when its HTTP server fails to start or a signal arrives
-between its load and serving, so rank 1 then exits with status 1. Once
+sends no goodbye when its HTTP server fails to start or throws, or a signal
+arrives between its load and serving, so rank 1 then exits with status 1. Once
 serving, on SIGINT or SIGTERM rank 0 shuts down as a single host does,
 releases its model and cache (which finishes the cache's disk writes), sends
 rank 1 its last cache notices and then tells rank 1 it stopped; rank 1 losing
@@ -1654,9 +1654,12 @@ closes its store. A graceful stop can thus take up to 10 minutes on rank 0
 (its cache's disk writes) and then up to 10 more on rank 1: give both
 supervisors stop timeouts that long (systemd `TimeoutStopSec`, `docker stop
 -t`), or a restart restores less; another signal during the flush abandons it
-at once, and rank 1 then exits with status 1 even after a goodbye. A restarted
-rank 1 with a disk tier waits up to 11 minutes for the previous one to release
-the store's directory before it pairs and loads its model.
+at once, and rank 1 then exits with status 1 even after a goodbye. Since rank
+1 exits with status 0 after a graceful rank 0 stop, supervise the ranks
+together: restart rank 1 whenever rank 0 restarts, or run it with
+`Restart=always`. A restarted rank 1 with a disk tier waits up to 11 minutes
+for the previous one to release the store's directory before it pairs and
+loads its model.
 
 TP=2 refuses LoRA adapters before the ranks pair. The cache does not rewrite a
 replayed answer to the tokens a live frontier sampled for the same text, since

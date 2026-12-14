@@ -179,15 +179,17 @@ ServeResult ServeLaunchContext::Serve() {
     }
   };
   // Once the server started, however serving ends (a device loss exits
-  // first), no pair watch outlives it or holds the backend as it goes, and a
-  // TP rank 0 tells rank 1 it stopped, so rank 1 exits cleanly. A server
-  // that failed to start, or a signal before it serves (the default action
-  // then), sends no goodbye: rank 1 exits as for a lost peer.
+  // first), no pair watch outlives it or holds the backend as it goes. Only
+  // a server that stopped normally makes a TP rank 0 tell rank 1 it stopped,
+  // so rank 1 exits cleanly; a server that failed to start or threw, or a
+  // signal before it serves (the default action then), sends no goodbye, and
+  // rank 1 exits as for a lost peer.
   struct EndTpPair {
     ServeServices& services;
+    bool stopped{false};
     ~EndTpPair() {
       services.tp_watch = {};
-      if (services.backend != nullptr)
+      if (stopped && services.backend != nullptr)
         services.backend->end_tp_pair();
     }
   } end_tp_pair{services_};
@@ -198,6 +200,7 @@ ServeResult ServeLaunchContext::Serve() {
     throw;
   }
   exit_if_device_lost();
+  end_tp_pair.stopped = true;
   return ServeResult{.exit_code = 0};
 }
 
