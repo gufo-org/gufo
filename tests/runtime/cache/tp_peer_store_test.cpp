@@ -825,6 +825,82 @@ void TestWarmDisk() {
 
 }  // namespace
 
+void TestDropSpillWrites() {
+  // A store about to stop drops its queued spill writes and queues no more,
+  // but still writes the halves rank 0's files refer to.
+  const auto root = TemporaryRoot("drop-spills");
+  Pool pool(16, 256);
+  {
+    // Past half of the RAM bound, stashes queue spill writes.
+    TpPeerStore store(
+        pool.Allocator(),
+        {.ram_bytes = 16 * 32, .disk_directory = root, .disk_bytes = kDisk});
+    for (std::uint64_t key = 201; key <= 212; ++key) {
+      Stash(store, key, 4);
+    }
+    const auto dropped = store.DropSpillWrites();
+    Require(store.Snapshot().queued_writes == 0, "no spill write stays queued");
+    Settle(store);
+    const auto spilled = Halves(root);
+    Require(spilled + dropped <= 4, "a dropped spill is not written");
+    for (std::uint64_t key = 213; key <= 215; ++key) {
+      Stash(store, key, 4);
+    }
+    Settle(store);
+    Require(Halves(root) == spilled, "no spill write is queued after the drop");
+    Publish(store, 20, {215});
+    Settle(store);
+    Require(Halves(root) == spilled + 1,
+            "a half a published file refers to is still written");
+    for (std::uint64_t key = 201; key <= 215; ++key) {
+      Require(Loads(store, key, 0, 4), "every half keeps its RAM copy");
+    }
+  }
+  {
+    TpPeerStore store(pool.Allocator(),
+                      {.disk_directory = root, .disk_bytes = kDisk});
+    store.Live(std::vector{File(20)});
+    Settle(store);
+    Require(Loads(store, 215, 0, 4) && Halves(root) == 1,
+            "the published half survives a restart, the spills do not");
+  }
+  std::filesystem::remove_all(root);
+}
+
+void TestDirectoryLock() {
+  // One store owns a disk directory: a second waits for it, up to its bound,
+  // as a restarted rank 1 waits for the previous one to finish writing.
+  const auto root = TemporaryRoot("lock");
+  Pool pool(8, 256);
+  auto first = std::make_unique<TpPeerStore>(
+      pool.Allocator(),
+      TpPeerStoreOptions{.disk_directory = root, .disk_bytes = kDisk});
+  Stash(*first, 301, 4);
+  Publish(*first, 30, {301});
+  bool refused = false;
+  try {
+    TpPeerStore second(pool.Allocator(),
+                       {.disk_directory = root,
+                        .disk_bytes = kDisk,
+                        .lock_wait = std::chrono::milliseconds(200)});
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  Require(refused, "a second store on a held directory gives up at its bound");
+  std::thread release([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    first.reset();
+  });
+  TpPeerStore second(pool.Allocator(), {.disk_directory = root,
+                                        .disk_bytes = kDisk,
+                                        .lock_wait = std::chrono::seconds(30)});
+  release.join();
+  second.Live(std::vector{File(30)});
+  Require(Loads(second, 301, 0, 4),
+          "the waiting store opens once the first finished its writes");
+  std::filesystem::remove_all(root);
+}
+
 int main() {
   TestRamOnly();
   TestDuplicateKey();
@@ -843,6 +919,8 @@ int main() {
   TestRecoverMany();
   TestWarmDisk();
   TestConcurrent();
+  TestDropSpillWrites();
+  TestDirectoryLock();
   std::cout << "PASS: TP peer store keeps rank 1's checkpoint halves\n";
   return 0;
 }

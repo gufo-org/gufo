@@ -543,6 +543,41 @@ const cache::ComponentDescriptor& TpExecutor::Descriptor(
   throw std::invalid_argument("TP transfer names no component");
 }
 
+bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound) {
+  const auto start = std::chrono::steady_clock::now();
+  const auto dropped = store_->DropSpillWrites();
+  const auto elapsed_ms = [&] {
+    return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - start)
+                              .count());
+  };
+  bool done = false;
+  for (;;) {
+    const auto stats = store_->Snapshot();
+    Logger::Info(
+        "tp", "event=tp_peer_store_flushing pending_writes=" +
+                  std::to_string(stats.queued_writes) +
+                  " pending_bytes=" + std::to_string(stats.queued_write_bytes) +
+                  " dropped_spills=" + std::to_string(dropped) +
+                  " elapsed_ms=" + elapsed_ms());
+    const auto left = bound - (std::chrono::steady_clock::now() - start);
+    if (left <= std::chrono::steady_clock::duration::zero()) {
+      break;
+    }
+    // Progress every 5 seconds while the writer works through the queue.
+    if (store_->Flush(std::min<std::chrono::milliseconds>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(left),
+            std::chrono::seconds(5)))) {
+      done = true;
+      break;
+    }
+  }
+  Logger::Info("tp", std::string("event=tp_peer_store_flushed complete=") +
+                         (done ? "true" : "false") +
+                         " elapsed_ms=" + elapsed_ms());
+  return done;
+}
+
 TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
                        std::size_t state_count,
                        std::shared_ptr<TpBulkSocket> bulk,

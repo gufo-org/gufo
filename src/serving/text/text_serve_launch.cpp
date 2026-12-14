@@ -537,7 +537,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                    "event=tp_worker_stopped signal=" + std::to_string(signal));
     else
       Logger::Error("tp", "event=tp_worker_stopped reason=" + worker_error);
-    if (!backend->flush_tp_store(std::chrono::seconds(5)))
+    if (!backend->finish_tp_store())
       Logger::Warn("tp", "event=tp_peer_store_flush_incomplete");
     ExitTpRank(signal != 0 ? 0 : 1);
   }

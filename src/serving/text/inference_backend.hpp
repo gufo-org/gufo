@@ -119,10 +119,10 @@ public:
   /// Rank 1: makes `run_tp_worker` return, from any thread (not a signal
   /// handler): it closes the control channel.
   void stop_tp_worker() noexcept;
-  /// Rank 1: waits up to `timeout` for its peer store's disk writes, which
-  /// rank 0's disk entries may refer to after a restart. True if none are
-  /// pending.
-  bool flush_tp_store(std::chrono::milliseconds timeout);
+  /// Rank 1, stopping: finishes its peer store's disk writes that rank 0's
+  /// disk entries refer to, which a restart restores, within the pair's
+  /// timeout. True if none are pending.
+  bool finish_tp_store();
   /// Rank 0: why the pair broke (rank 1 or the link was lost), or empty. Once
   /// it did, every later request fails and the server is not ready.
   [[nodiscard]] std::string tp_failure() const;

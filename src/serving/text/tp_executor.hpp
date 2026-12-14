@@ -441,6 +441,10 @@ public:
   bool FlushPeerStore(std::chrono::milliseconds timeout) {
     return store_->Flush(timeout);
   }
+  /// For a rank about to exit: drops queued spill writes, then waits up to
+  /// `bound` for the rest, logging what is pending as it goes. True if none
+  /// is.
+  bool FinishPeerStore(std::chrono::milliseconds bound);
 
   /// Executes one command from rank 0: `kSingle` opens a request, and an
   /// instruction makes a model call for the request it names, for the members

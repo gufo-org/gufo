@@ -33,6 +33,8 @@ constexpr std::string_view kFileSuffix = ".tps";
 constexpr std::size_t kRecoverThreads = 16;
 constexpr std::size_t kRecoverPerThread = 256;
 constexpr std::string_view kIndexName = "files.idx";
+/// Held by the store that owns the directory.
+constexpr std::string_view kLockName = "LOCK";
 /// Index records are op, private flag, file id, key count, keys, checksum.
 constexpr std::size_t kMaxIndexKeys = std::size_t{1} << 24;
 /// The index is rewritten from the live files once it passes twice their
@@ -104,8 +106,58 @@ TpPeerStore::TpPeerStore(Allocate allocate, TpPeerStoreOptions options)
       throw std::invalid_argument("TP peer store disk tier needs a size");
     }
     options_.disk_directory /= "tp2-peer";
-    Recover();
-    writer_ = std::thread([this] { Writer(); });
+    LockDirectory();
+    try {
+      Recover();
+      writer_ = std::thread([this] { Writer(); });
+    } catch (...) {
+      if (index_ != platform::kInvalidFile) {
+        platform::CloseFile(index_);
+      }
+      platform::CloseFile(lock_);
+      throw;
+    }
+  }
+}
+
+void TpPeerStore::LockDirectory() {
+  std::error_code error;
+  std::filesystem::create_directories(options_.disk_directory, error);
+  platform::Directory directory;
+  if (error || !directory.Open(options_.disk_directory, error)) {
+    throw std::runtime_error("cannot open TP peer store directory " +
+                             options_.disk_directory.string() + ": " +
+                             error.message());
+  }
+  lock_ = platform::OpenAt(directory, kLockName,
+                           platform::FileMode::kOpenOrCreate, error);
+  if (lock_ == platform::kInvalidFile) {
+    throw std::runtime_error("cannot open TP peer store lock in " +
+                             options_.disk_directory.string() + ": " +
+                             error.message());
+  }
+  const auto deadline = std::chrono::steady_clock::now() + options_.lock_wait;
+  bool logged = false;
+  while (!platform::TryLockExclusive(lock_, error)) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      platform::CloseFile(lock_);
+      lock_ = platform::kInvalidFile;
+      throw std::runtime_error(
+          "TP peer store directory " + options_.disk_directory.string() +
+          " is in use by another process (a previous rank 1 still writing?)");
+    }
+    if (!logged) {
+      // Once: the previous store's writes may take minutes.
+      server::Logger::Info("tp",
+                           "event=tp_peer_store_waiting reason=locked "
+                           "directory=\"" +
+                               options_.disk_directory.string() + "\"");
+      logged = true;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  }
+  if (logged) {
+    server::Logger::Info("tp", "event=tp_peer_store_locked");
   }
 }
 
@@ -121,6 +173,10 @@ TpPeerStore::~TpPeerStore() {
   }
   if (index_ != platform::kInvalidFile) {
     platform::CloseFile(index_);
+  }
+  // Last: a store waiting for the directory finds every write done.
+  if (lock_ != platform::kInvalidFile) {
+    platform::CloseFile(lock_);
   }
 }
 
@@ -280,7 +336,7 @@ bool TpPeerStore::DisplaceSpillsLocked(std::size_t bytes) {
 
 void TpPeerStore::QueueSpillsLocked() {
   if (options_.disk_directory.empty() || options_.ram_bytes == 0 ||
-      ram_bytes_ <= options_.ram_bytes / 2 ||
+      spills_stopped_ || ram_bytes_ <= options_.ram_bytes / 2 ||
       std::chrono::steady_clock::now() < spill_backoff_until_) {
     return;
   }
@@ -708,6 +764,32 @@ bool TpPeerStore::Flush(std::chrono::milliseconds timeout) {
   });
 }
 
+std::size_t TpPeerStore::DropSpillWrites() {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  spills_stopped_ = true;
+  std::size_t dropped = 0;
+  std::deque<std::pair<std::uint64_t, std::size_t>> kept;
+  for (const auto& [key, bytes] : writes_) {
+    const auto found = entries_.find(key);
+    if (found != entries_.end() && found->second.files != 0) {
+      kept.emplace_back(key, bytes);
+      continue;
+    }
+    // As the writer settles a queued write whose entry went or lost its RAM
+    // copy: the entry keeps its RAM copy while rank 0's RAM holds it.
+    pending_disk_bytes_ -= bytes;
+    ++dropped;
+    if (found != entries_.end()) {
+      found->second.writing = false;
+      found->second.spill = false;
+      SettleLocked(key);
+    }
+  }
+  writes_ = std::move(kept);
+  written_.notify_all();
+  return dropped;
+}
+
 void TpPeerStore::Writer() {
   // A failed index gets one more rewrite at the stop.
   bool stop_rewrite = false;
@@ -948,7 +1030,7 @@ void TpPeerStore::Recover() {
   for (const auto& item :
        std::filesystem::directory_iterator(options_.disk_directory, error)) {
     const auto& path = item.path();
-    if (path.filename() == kIndexName) {
+    if (path.filename() == kIndexName || path.filename() == kLockName) {
       continue;
     }
     paths.push_back(path);
@@ -1074,6 +1156,10 @@ TpPeerStore::Stats TpPeerStore::Snapshot() const {
   stats.ram_bytes = ram_bytes_;
   stats.disk_bytes = disk_bytes_;
   stats.files = files_.size();
+  stats.queued_writes = writes_.size();
+  for (const auto& [key, bytes] : writes_) {
+    stats.queued_write_bytes += bytes;
+  }
   return stats;
 }
 

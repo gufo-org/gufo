@@ -190,6 +190,8 @@ struct InferenceBackend::Impl {
     /// Rank 1: executes rank 0's model calls. It serves no requests of its
     /// own, so it has no scheduler.
     std::shared_ptr<TpExecutor> tp_executor;
+    /// Rank 1: how long it finishes its store's writes when it stops.
+    std::chrono::milliseconds tp_pair_timeout{0};
     /// TP2 requests between their command to rank 1 and its verdict, at most
     /// `tp_max_requests`, and the next request's sequence (zero means "no
     /// single request" to the instruction protocol).
@@ -743,7 +745,10 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
         if (DiskCacheEnabled(disk_cache_config)) {
           store.disk_directory = disk_cache_config.directory;
           store.disk_bytes = disk_cache_config.capacity_bytes;
+          // A previous rank 1 may still be finishing its writes there.
+          store.lock_wait = pair->link.pair_timeout;
         }
+        new_state->tp_pair_timeout = pair->link.pair_timeout;
         new_state->tp_executor = std::make_shared<TpExecutor>(
             std::move(runner), session_count, pair->bulk, std::move(scope),
             std::move(store), std::nullopt, /*peer_budget=*/true);
@@ -959,13 +964,12 @@ void InferenceBackend::stop_tp_worker() noexcept {
 #endif
 }
 
-bool InferenceBackend::flush_tp_store(std::chrono::milliseconds timeout) {
+bool InferenceBackend::finish_tp_store() {
 #if defined(GUFO_HAS_TP2)
   const auto state = impl_->Snapshot();
   return state == nullptr || state->tp_executor == nullptr ||
-         state->tp_executor->FlushPeerStore(timeout);
+         state->tp_executor->FinishPeerStore(state->tp_pair_timeout);
 #else
-  (void)timeout;
   return true;
 #endif
 }

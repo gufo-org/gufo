@@ -40,6 +40,10 @@ struct TpPeerStoreOptions {
   /// writer compacts it to its live records once it passes twice their size
   /// (and 64 KiB), a few bytes per key against the half each key names.
   std::uint64_t disk_bytes{0};
+  /// How long the store waits for its disk directory while another store
+  /// holds it, as a previous rank 1 still finishing its writes does; zero
+  /// tries once. The store holds the directory for its lifetime.
+  std::chrono::milliseconds lock_wait{0};
 };
 
 /// One of rank 0's disk-tier files: whether it is a private file, and its id.
@@ -131,6 +135,11 @@ public:
   /// index cut back after a failed append is rewritten whole at the next
   /// notice or when the store closes, not by Flush.
   [[nodiscard]] bool Flush(std::chrono::milliseconds timeout);
+  /// Drops the queued writes of copies no published file refers to, and
+  /// writes no more of them: for a store about to stop, whose next startup
+  /// (`Live`) would drop them anyway. Writes rank 0's files need, unlinks and
+  /// index records stay queued. Returns the writes dropped.
+  std::size_t DropSpillWrites();
 
   struct Stats {
     std::size_t ram_entries{0}, ram_bytes{0}, disk_entries{0}, disk_bytes{0};
@@ -140,6 +149,8 @@ public:
     /// Disk writes that failed. An entry whose write fails is not written
     /// again, and no copies are written ahead of RAM pressure for a while.
     std::size_t write_failed{0};
+    /// Disk writes queued and not yet taken by the writer, and their bytes.
+    std::size_t queued_writes{0}, queued_write_bytes{0};
   };
   [[nodiscard]] Stats Snapshot() const;
 
@@ -220,6 +231,8 @@ private:
   [[nodiscard]] bool RewriteIndex(std::span<const std::byte> records,
                                   std::string* error);
   [[nodiscard]] Early& EarlyLocked(std::uint64_t key);
+  /// Takes the disk directory's lock, waiting up to `lock_wait`.
+  void LockDirectory();
   void Recover();
   void Writer();
 
@@ -275,6 +288,10 @@ private:
   bool write_failing_{false};
   /// No spill writes are queued before this.
   std::chrono::steady_clock::time_point spill_backoff_until_{};
+  /// DropSpillWrites ran: no spill writes are queued again.
+  bool spills_stopped_{false};
+  /// The disk directory's lock, held while the store lives.
+  platform::PlatformFile lock_{platform::kInvalidFile};
   bool stopping_{false};
   std::thread writer_;
 };

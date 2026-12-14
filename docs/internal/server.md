@@ -1630,8 +1630,12 @@ restarted rank pairs again.
 
 On SIGINT or SIGTERM rank 0 shuts down as a single host does; rank 1 losing
 the link during that shutdown does not change its exit status. Rank 1 exits at
-once while it loads; once serving, it stops, writes out its checkpoint store
-for up to 5 seconds and exits with status 0. TP=2 refuses LoRA adapters before
+once while it loads. Once serving, it stops, drops the copies it wrote ahead
+of RAM pressure, finishes the disk writes rank 0's disk entries need (for up
+to 10 minutes, logging `tp_peer_store_flushing` progress) and exits with
+status 0; give its supervisor a stop timeout that long, or a restart restores
+less. A restarted rank 1 waits for the previous one to finish with the store's
+directory before it opens it. TP=2 refuses LoRA adapters before
 the ranks pair.
 
 > **Warning:** the token authenticates the pair, but rank 0's bind address

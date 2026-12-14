@@ -2641,8 +2641,9 @@ int main(int argc, char** argv) {
       std::error_code error;
       for (const auto& entry : std::filesystem::recursive_directory_iterator(
                root / "rank1", error)) {
+        // Halves only: not the file index or the store's lock.
         if (entry.is_regular_file(error) &&
-            entry.path().filename().string().rfind("files", 0) != 0) {
+            entry.path().extension() == ".tps") {
           names.insert(entry.path().filename().string());
         }
       }
