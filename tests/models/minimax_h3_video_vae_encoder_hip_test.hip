@@ -16,9 +16,9 @@
 
 #include "src/models/minimax_h3/json.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
-#include "src/models/minimax_h3/sha256.hpp"
 #include "src/models/minimax_h3/video_vae.hpp"
 #include "src/models/minimax_h3/video_vae_encoder.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 namespace {
 
@@ -122,7 +122,7 @@ std::vector<float> LoadStage(const std::filesystem::path& directory,
                              const h3::json::Value& files,
                              const std::string& name) {
   const h3::json::Value entry = ExpectedEntry(files, name);
-  const std::string digest = h3::Sha256File(directory / name);
+  const std::string digest = gufo::crypto::Sha256FileHex(directory / name);
   CHECK(digest == RequireField(entry, "sha256").AsString());
   return ReadF32(directory / name, ElementsOf(entry));
 }

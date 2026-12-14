@@ -14,14 +14,15 @@
 #include <string>
 #include <vector>
 
-#include "src/runtime/hip/arch.hpp"
 #include "src/models/minimax_h3/prompt_encoder.hpp"
 #include "src/models/minimax_h3/prompt_encoder_ops.hip.hpp"
-#include "src/models/minimax_h3/sha256.hpp"
 #include "src/models/minimax_h3/tokenizer.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/runtime/hip/arch.hpp"
 
 namespace {
 
+using gufo::crypto::Sha256FileHex;
 using gufo::minimax_h3::CancellationToken;
 using gufo::minimax_h3::EncodePromptLayer50;
 using gufo::minimax_h3::ModelInventory;
@@ -29,7 +30,6 @@ using gufo::minimax_h3::PromptEmbedding;
 using gufo::minimax_h3::PromptEncoderLiveRegisteredHostBytes;
 using gufo::minimax_h3::PromptEncoderOptions;
 using gufo::minimax_h3::PromptEncoderTelemetry;
-using gufo::minimax_h3::Sha256File;
 using gufo::minimax_h3::Tokenizer;
 namespace h3ops = gufo::minimax_h3::ops;
 
@@ -392,7 +392,7 @@ int CheckReal() {
     if (const char* expected_hash =
             std::getenv("GUFO_H3_PROMPT_GOLDEN_SHA256");
         expected_hash != nullptr && *expected_hash != '\0') {
-      CHECK(Sha256File(golden_path) == expected_hash);
+      CHECK(Sha256FileHex(golden_path) == expected_hash);
     }
     std::ifstream input(golden_path, std::ios::binary);
     std::vector<std::uint16_t> expected(output.values.size());

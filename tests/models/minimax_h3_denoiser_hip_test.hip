@@ -18,7 +18,7 @@
 #include "src/models/minimax_h3/denoiser.hpp"
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
-#include "src/models/minimax_h3/sha256.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 namespace {
 
@@ -259,7 +259,7 @@ int CheckOracle() {
        "b17813b33cd76383b4614f9e025b4ecdfdad7ba60a204508d1a3ded25ada9079"},
   };
   for (const auto& [path, hash] : hashes) {
-    CHECK(h3::Sha256File(golden / path) == hash);
+    CHECK(gufo::crypto::Sha256FileHex(golden / path) == hash);
   }
   constexpr std::size_t kTextRows = 6;
   constexpr std::size_t kVideoElements = 24 * 7 * 16 * 16;
@@ -365,7 +365,7 @@ int CheckProductionShapeOracle(bool row_parallel) {
        "895b1b8b839b37af06f8afea0577b882c8166038dccd649509a6b19febecb052"},
   };
   for (const auto& [path, hash] : hashes) {
-    CHECK(h3::Sha256File(golden / path) == hash);
+    CHECK(gufo::crypto::Sha256FileHex(golden / path) == hash);
   }
   constexpr std::size_t kTextRows = 6;
   constexpr std::size_t kVideoElements = 24 * 7 * 32 * 32;
@@ -612,8 +612,9 @@ int ProfileFullResolutionForward() {
   CHECK(telemetry.first_non_finite.empty());
   CHECK(telemetry.forward_ms.size() == 1);
   const auto hash = [](const std::vector<float>& values) {
-    return h3::Sha256({reinterpret_cast<const unsigned char*>(values.data()),
-                       values.size() * sizeof(float)});
+    return gufo::crypto::Sha256Hex(
+        {reinterpret_cast<const unsigned char*>(values.data()),
+         values.size() * sizeof(float)});
   };
   std::cout << "H3 full-resolution denoiser profile rows="
             << session->layout().rows() << " blocks=" << h3::kDitBlocks
