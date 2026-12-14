@@ -9,6 +9,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "gufo/ext/options.hpp"
@@ -38,6 +39,9 @@ struct ServeServices {
   std::shared_ptr<DecisionService> decisions;
   std::shared_ptr<RerankService> rerank;
   std::shared_ptr<MediaService> media;
+  /// TP=2 rank 0: the watch that exits once the pair broke. It holds the
+  /// backend only while it checks it; Serve stops and joins it first.
+  std::jthread tp_watch;
 };
 
 class ServeLaunchContext {

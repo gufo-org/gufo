@@ -185,6 +185,8 @@ ServeResult ServeLaunchContext::Serve() {
     throw;
   }
   exit_if_device_lost();
+  // No pair watch outlives serving, or holds the backend as it goes.
+  services_.tp_watch = {};
   // A TP rank 0 tells rank 1 it stopped, so rank 1 exits cleanly.
   if (services_.backend != nullptr)
     services_.backend->end_tp_pair();

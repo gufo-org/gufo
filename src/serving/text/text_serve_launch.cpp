@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -11,9 +12,11 @@
 #include <iterator>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <stop_token>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -190,15 +193,25 @@ std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
 
 /// Rank 0 of a pair whose peer or link is gone fails every request, so it
 /// exits for a supervisor to restart both ranks. Requests that already
-/// failed get a moment to deliver their errors.
-void WatchTpPair(std::weak_ptr<InferenceBackend> watched) {
-  std::thread([watched = std::move(watched)] {
-    for (;;) {
-      std::this_thread::sleep_for(std::chrono::milliseconds(200));
-      const auto backend = watched.lock();
-      if (backend == nullptr)
+/// failed get a moment to deliver their errors. The watch holds the backend
+/// only while it checks it; the server stops and joins it (the returned
+/// thread) before it releases the backend (`ServeServices::tp_watch`).
+[[nodiscard]] std::jthread WatchTpPair(
+    std::weak_ptr<InferenceBackend> watched) {
+  return std::jthread([watched = std::move(watched)](std::stop_token stop) {
+    std::mutex mutex;
+    std::condition_variable_any wake;
+    const auto wait = [&](std::chrono::milliseconds period) {
+      std::unique_lock<std::mutex> lock(mutex);
+      return !wake.wait_for(lock, stop, period, [] { return false; }) &&
+             !stop.stop_requested();
+    };
+    while (wait(std::chrono::milliseconds(200))) {
+      std::string failure;
+      if (const auto backend = watched.lock())
+        failure = backend->tp_failure();
+      else
         return;
-      const auto failure = backend->tp_failure();
       if (failure.empty())
         continue;
       // Rank 1 leaves when this rank stops: the server's graceful shutdown
@@ -215,12 +228,11 @@ void WatchTpPair(std::weak_ptr<InferenceBackend> watched) {
       if (stopping())
         return;
       Logger::Error("tp", "event=tp_pair_lost action=exit reason=" + failure);
-      std::this_thread::sleep_for(std::chrono::seconds(1));
-      if (stopping())
+      if (!wait(std::chrono::seconds(1)) || stopping())
         return;
       ExitTpRank(1);
     }
-  }).detach();
+  });
 }
 #endif
 
@@ -603,7 +615,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
     ExitTpRank(clean ? 0 : 1);
   }
   if (tp)
-    WatchTpPair(backend);
+    context.services().tp_watch = WatchTpPair(backend);
 #endif
   backend->set_model_ids(std::move(config.served_model_names));
   backend->set_served_artifact(config.model, config.served_version);
