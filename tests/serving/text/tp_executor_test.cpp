@@ -2707,6 +2707,34 @@ int main(int argc, char** argv) {
     bulk0->Shutdown();
   }
 
+  // Rank 1 refuses a cache budget larger than it can hold, naming both,
+  // instead of dropping halves rank 0 still holds once it is under load.
+  {
+    std::shared_ptr<TpBulkSocket> bulk0, bulk1;
+    std::string error;
+    Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    std::string load_error;
+    std::thread load([&] {
+      try {
+        (void)std::make_unique<TpExecutor>(
+            std::make_shared<ToyRunner>(ToyOptions{}), 1, bulk1, nullptr,
+            gufo::cache::TpPeerStoreOptions{}, std::nullopt,
+            /*peer_budget=*/true);
+      } catch (const std::exception& exception) {
+        load_error = exception.what();
+      }
+    });
+    // Twice the toy's 32 MiB ceiling.
+    Require(bulk0->Send({.kind = TpBulkKind::kBudget, .first = 1U << 26}, {},
+                        &error),
+            error);
+    load.join();
+    Require(load_error.find("33554432") != std::string::npos &&
+                load_error.find("67108864") != std::string::npos,
+            "rank 1 refuses a budget above its ceiling: " + load_error);
+    bulk0->Shutdown();
+  }
+
   // A prompt context rank 1 cannot rebuild fails that request only.
   {
     Pair pair({}, {.fail_context_decode = true});

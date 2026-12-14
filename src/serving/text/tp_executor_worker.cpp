@@ -634,8 +634,18 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
         claim.retained_snapshot_ceiling_bytes.value_or(measured);
     // Only the host's ceiling bounds it here: in automatic mode rank 0 uses
     // its measured size, so the caller passes rank 0's resolved RAM size, or
-    // rank 1 could commit up to the ceiling while rank 0 keeps less.
-    store.ram_bytes = std::min(store.ram_bytes, ceiling);
+    // rank 1 could commit up to the ceiling while rank 0 keeps less. A store
+    // smaller than rank 0's cache would drop halves rank 0 still holds, and
+    // refuse stashes while its copies are being written, which breaks the
+    // pair under load: refuse to start instead.
+    if (store.ram_bytes > ceiling) {
+      throw std::runtime_error(
+          "rank 1 can hold " + std::to_string(ceiling) +
+          " bytes of cache backing, less than the " +
+          std::to_string(store.ram_bytes) +
+          " bytes rank 0's cache committed: give rank 0 a smaller RAM cache "
+          "or rank 1 more free host memory");
+    }
   }
   if (resources_->commit_backing && store.ram_bytes != 0) {
     resources_->commit_backing(store.ram_bytes);
