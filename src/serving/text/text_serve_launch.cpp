@@ -108,11 +108,11 @@ std::optional<ReasoningOptions> ResolveReasoningDefaults(
 }
 
 #if defined(GUFO_HAS_TP2)
-/// Rank 1's SIGINT or SIGTERM. Before its model loaded, it exits at once
-/// (as a container's PID 1 it would otherwise ignore them); afterwards it
-/// records the first signal, and `run_tp_worker` stops and flushes its
-/// store. Every signal is counted: one that arrives while the store flushes
-/// abandons the flush.
+/// A TP rank's SIGINT or SIGTERM. Before its model loaded, either rank exits
+/// at once (as a container's PID 1 it would otherwise ignore them); rank 0's
+/// server then installs its own handler. Afterwards rank 1 records the first
+/// signal, and `run_tp_worker` stops and flushes its store. Every signal is
+/// counted: one that arrives while the store flushes abandons the flush.
 std::atomic<bool> tp_worker_serving{false};
 std::atomic<int> tp_worker_signal{0};
 std::atomic<int> tp_worker_signal_count{0};
@@ -460,10 +460,12 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   if (!tp_worker)
     loading.emplace(context.server().host, context.server().port);
 #if defined(GUFO_HAS_TP2)
-  // Rank 1 serves nothing: SIGINT or SIGTERM stop it at once while it
-  // loads, and afterwards once it flushed its store (`StopTpWorker`).
+  // SIGINT or SIGTERM stop either rank at once while it pairs and loads
+  // (`StopTpWorker`): rank 0 until the server installs its own handler as
+  // it starts serving, rank 1, which serves nothing, until it flushed its
+  // store.
   std::optional<platform::ShutdownSignalGuard> tp_worker_signals;
-  if (tp_worker)
+  if (tp)
     tp_worker_signals.emplace(&StopTpWorker);
   std::shared_ptr<TpServePair> tp_pair;
   if (tp) {
