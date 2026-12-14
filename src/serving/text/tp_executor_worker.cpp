@@ -826,8 +826,8 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
   std::string budget_error;
   if (begin.reasoning_budget) {
     try {
-      sampling.reasoning_budget =
-          runner_->BuildReasoningBudget(*begin.reasoning_budget, prompt);
+      sampling.reasoning_budget = runner_->BuildReasoningBudget(
+          *begin.reasoning_budget, prompt, begin.reasoning_initial);
     } catch (const std::exception& exception) {
       budget_error = exception.what();
     } catch (...) {

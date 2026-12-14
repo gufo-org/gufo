@@ -247,6 +247,7 @@ fn request<'a>() -> Command<'a> {
             }],
         }),
         reasoning_budget: Some(512),
+        reasoning_initial: 1,
         instruction: Instruction::default(),
     }
 }
@@ -377,6 +378,7 @@ fn commands_round_trip() {
     all.push(Command {
         constraint_source: None,
         reasoning_budget: None,
+        reasoning_initial: 0,
         constrained: false,
         ..request()
     });
@@ -408,6 +410,8 @@ fn command_validation_refuses_each_broken_rule() {
             "request is invalid",
         ),
         (Command { cache_prefix_tokens: 4, ..r() }, "request is invalid"),
+        (Command { reasoning_initial: 4, ..r() }, "request is invalid"),
+        (Command { reasoning_budget: None, ..r() }, "request is invalid"),
         (Command { client_id: &[b'c'; 4097], ..r() }, "request is invalid"),
         (
             Command { prompt_tokens: Cow::Owned(vec![1, -1]), cache_prefix_tokens: 0, ..r() },
@@ -435,6 +439,11 @@ fn command_validation_refuses_each_broken_rule() {
         (
             instruction(1, Instruction { op: op::ADVANCE, ..Default::default() })
                 .with(|c| c.reasoning_budget = Some(1)),
+            "request fields",
+        ),
+        (
+            instruction(1, Instruction { op: op::ADVANCE, ..Default::default() })
+                .with(|c| c.reasoning_initial = 2),
             "request fields",
         ),
     ];
@@ -874,6 +883,8 @@ fn command_decoder_refuses_each_malformed_request() {
     refused_u32(&payload, 9, source_flags, 64, "constraint is invalid");
     refused_u32(&payload, 9, source_flags + 4, 256, "constraint is invalid");
     refused_u32(&payload, 9, source_flags + 8, 1 << 20, "constraint is invalid");
+    // The reasoning budget's initial output state ends the request.
+    refused_u32(&payload, 9, payload.len() - 4, 4, "reasoning budget is invalid");
 }
 
 #[test]

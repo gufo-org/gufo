@@ -179,6 +179,9 @@ typedef struct GufoTpCommand {
   uint8_t stop_at_eos;
   uint8_t has_constraint_source;
   uint8_t has_reasoning_budget;
+  /* The reasoning budget's initial output state (ext::InitialOutputState, 0
+     to 3); zero without a budget. */
+  uint8_t reasoning_initial;
 } GufoTpCommand;
 
 /* TpControlResponse: kind 1 a result, 2 an acknowledgement. */

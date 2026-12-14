@@ -788,13 +788,19 @@ int main() {
       TpControlCommand budgeted = with_source ? sourced : command;
       budgeted.sequence = with_source ? 13 : 12;
       budgeted.reasoning_budget = with_source ? 0 : 4096;
+      budgeted.reasoning_initial = with_source
+                                       ? gufo::ext::InitialOutputState::kThought
+                                       : gufo::ext::InitialOutputState::kAuto;
       Require(server->SendCommand(budgeted, &server_error), server_error);
       TpControlCommand got_budgeted;
       Require(client->ReceiveCommand(&got_budgeted, &client_error),
               client_error);
       Require(got_budgeted.reasoning_budget == budgeted.reasoning_budget &&
+                  got_budgeted.reasoning_initial ==
+                      budgeted.reasoning_initial &&
                   got_budgeted.constraint_source == budgeted.constraint_source,
-              "TP C1 command carries the reasoning budget exactly");
+              "TP C1 command carries the reasoning budget and its initial "
+              "output state exactly");
     }
   }
 

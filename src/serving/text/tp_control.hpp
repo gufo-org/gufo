@@ -250,6 +250,9 @@ struct TpControlCommand {
   /// `sampling` has one. Rank 1 rebuilds the budget from it and the prompt as
   /// rank 0's runner built it, so both ranks force the same reasoning end.
   std::optional<std::uint64_t> reasoning_budget;
+  /// kSingle only, with `reasoning_budget`: the output state the request
+  /// starts in, which rank 0's budget was built from.
+  ext::InitialOutputState reasoning_initial{ext::InitialOutputState::kAuto};
   /// kSingle only: false when the request decodes past EOS (a raw completion
   /// with `ignore_eos`). Multi-token cycles stop at EOS on both ranks or on
   /// neither.

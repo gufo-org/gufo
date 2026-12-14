@@ -453,6 +453,7 @@ struct InferenceBackend::Impl {
     };
     if (sampling.reasoning_budget != nullptr) {
       begin.reasoning_budget = sampling.reasoning_budget->tokens;
+      begin.reasoning_initial = submission.initial;
     }
     if (metadata.prompt_context != nullptr) {
       begin.prompt_context =

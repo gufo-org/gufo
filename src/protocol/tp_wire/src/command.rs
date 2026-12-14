@@ -133,6 +133,9 @@ pub struct Command<'a> {
     pub stop_at_eos: bool,
     pub constraint_source: Option<ConstraintSource<'a>>,
     pub reasoning_budget: Option<u64>,
+    /// The output state the reasoning budget starts in
+    /// (`ext::InitialOutputState`, 0 to 3); zero without a budget.
+    pub reasoning_initial: u8,
     pub instruction: Instruction<'a>,
 }
 
@@ -152,6 +155,7 @@ impl Default for Command<'_> {
             stop_at_eos: true,
             constraint_source: None,
             reasoning_budget: None,
+            reasoning_initial: 0,
             instruction: Instruction::default(),
         }
     }
@@ -169,6 +173,7 @@ fn has_request_fields(command: &Command) -> bool {
         || !command.stop_at_eos
         || command.constraint_source.is_some()
         || command.reasoning_budget.is_some()
+        || command.reasoning_initial != 0
 }
 
 /// An instruction names one model call and its arguments; every argument the
@@ -306,6 +311,8 @@ pub fn validate(command: &Command) -> Result<()> {
                 || command.prompt_context.len() > MAX_PROMPT_CONTEXT_BYTES
                 || command.prompt_tokens.iter().any(|&token| token < 0)
                 || command.sampling.logprobs > MAX_LOGPROBS + 1
+                || command.reasoning_initial > 3
+                || (command.reasoning_budget.is_none() && command.reasoning_initial != 0)
                 || command.constraint_source.as_ref().is_some_and(|source| {
                     // Every string must fit its 32-bit length.
                     source.response_format_json.len() > u32::MAX as usize
@@ -396,6 +403,7 @@ pub fn encode(command: &Command, out: &mut Writer) -> Result<()> {
         }
         if let Some(budget) = command.reasoning_budget {
             out.u64(budget);
+            out.u32(u32::from(command.reasoning_initial));
         }
     } else {
         let i = &command.instruction;
@@ -531,6 +539,11 @@ fn decode_request<'a>(read: &mut Reader<'a>, command: &mut Command<'a>) -> Resul
     if flags & 8 != 0 {
         command.reasoning_budget =
             Some(read.u64().ok_or_else(|| truncated("request reasoning budget"))?);
+        let initial = read.u32().ok_or_else(|| truncated("request reasoning budget"))?;
+        if initial > 3 {
+            return Err(Error::invalid("TP control request reasoning budget is invalid"));
+        }
+        command.reasoning_initial = initial as u8;
     }
     Ok(())
 }

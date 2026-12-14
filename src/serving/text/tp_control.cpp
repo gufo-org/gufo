@@ -107,6 +107,7 @@ void Describe(const TpControlCommand& from, CommandView* view) {
   if (from.reasoning_budget) {
     out.has_reasoning_budget = 1;
     out.reasoning_budget = *from.reasoning_budget;
+    out.reasoning_initial = static_cast<std::uint8_t>(from.reasoning_initial);
   }
   const auto& instruction = from.instruction;
   view->positions.clear();
@@ -203,6 +204,8 @@ TpControlCommand Command(const GufoTpCommand& from) {
   }
   if (from.has_reasoning_budget != 0) {
     out.reasoning_budget = from.reasoning_budget;
+    out.reasoning_initial =
+        static_cast<ext::InitialOutputState>(from.reasoning_initial);
   }
   const auto& instruction = from.instruction;
   auto& to = out.instruction;

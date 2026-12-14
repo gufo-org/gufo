@@ -137,6 +137,9 @@ pub struct GufoTpCommand {
     pub stop_at_eos: u8,
     pub has_constraint_source: u8,
     pub has_reasoning_budget: u8,
+    /// The reasoning budget's initial output state
+    /// (`ext::InitialOutputState`, 0 to 3); zero without a budget.
+    pub reasoning_initial: u8,
 }
 
 /// `TpControlResponse`.
