@@ -125,9 +125,6 @@ void StopTpWorker(int signal) noexcept {
   tp_worker_signal_count.fetch_add(1, std::memory_order_acq_rel);
 }
 
-/// The handshake's longest token (MAX_TOKEN_BYTES in tp_wire) plus one.
-constexpr std::size_t kTpMaxTokenFileBytes = 4097;
-
 /// Exits the process without teardown, which could wait on an exchange the
 /// peer never ends; a supervisor restarts both ranks.
 [[noreturn]] void ExitTpRank(int status) {
@@ -149,31 +146,13 @@ std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
       .rdma_port = static_cast<std::uint8_t>(config.tp_rdma_port),
       .gid_index = config.tp_gid_index,
   };
-  // The token is the pair's only secret: like ssh with a private key,
-  // refuse a file other users can read.
-  std::error_code status_error;
-  const auto status =
-      std::filesystem::status(config.tp_token_file, status_error);
-  if (!status_error && std::filesystem::exists(status) &&
-      (status.permissions() & (std::filesystem::perms::group_read |
-                               std::filesystem::perms::others_read)) !=
-          std::filesystem::perms::none) {
-    std::cerr << "Error: --tp-token-file '" << config.tp_token_file.string()
-              << "' is readable by other users; make it private (chmod 600)\n";
-    return nullptr;
-  }
-  std::ifstream token(config.tp_token_file, std::ios::binary);
+  std::string token_error;
+  auto token = ReadTpTokenFile(config.tp_token_file, &token_error);
   if (!token) {
-    std::cerr << "Error: cannot read --tp-token-file '"
-              << config.tp_token_file.string() << "'\n";
+    std::cerr << "Error: " << token_error << "\n";
     return nullptr;
   }
-  // One byte past the longest token, so the pairing refuses a longer file
-  // without reading all of it.
-  options.token.resize(kTpMaxTokenFileBytes);
-  token.read(options.token.data(),
-             static_cast<std::streamsize>(options.token.size()));
-  options.token.resize(static_cast<std::size_t>(token.gcount()));
+  options.token = std::move(*token);
   // Rank 1's disk tier: a previous rank 1 may still be finishing its writes
   // there. Wait for it before pairing, so this one never loads its model
   // beside one still holding the same host's memory.
@@ -246,6 +225,43 @@ void WatchTpPair(std::weak_ptr<InferenceBackend> watched) {
 #endif
 
 }  // namespace
+
+std::optional<std::string> ReadTpTokenFile(const std::filesystem::path& path,
+                                           std::string* error) {
+  // The handshake's bounds (GUFO_TP_MIN/MAX_TOKEN_BYTES in tp_wire.h).
+  constexpr std::size_t kMinBytes = 32;
+  constexpr std::size_t kMaxBytes = 4096;
+  const auto name = "--tp-token-file '" + path.string() + "'";
+  std::error_code status_error;
+  const auto status = std::filesystem::status(path, status_error);
+  if (status_error || !std::filesystem::is_regular_file(status)) {
+    *error = "cannot read " + name;
+    return std::nullopt;
+  }
+  // The token is the pair's only secret.
+  if ((status.permissions() & (std::filesystem::perms::group_all |
+                               std::filesystem::perms::others_all)) !=
+      std::filesystem::perms::none) {
+    *error =
+        name + " is accessible by other users; make it private (chmod 600)";
+    return std::nullopt;
+  }
+  std::ifstream file(path, std::ios::binary);
+  if (!file) {
+    *error = "cannot read " + name;
+    return std::nullopt;
+  }
+  // One byte past the longest token, so a longer file is refused without
+  // reading all of it.
+  std::string token(kMaxBytes + 1, '\0');
+  file.read(token.data(), static_cast<std::streamsize>(token.size()));
+  token.resize(static_cast<std::size_t>(file.gcount()));
+  if (token.size() < kMinBytes || token.size() > kMaxBytes) {
+    *error = name + " must hold 32 to 4096 bytes";
+    return std::nullopt;
+  }
+  return token;
+}
 
 std::string CheckTpOptions(const TextServeConfig& config) {
   if (config.tp_world_size == 1) {

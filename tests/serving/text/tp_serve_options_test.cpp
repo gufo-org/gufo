@@ -1,8 +1,13 @@
 // `gufo serve llm --tp-*` usage checks: what CheckTpOptions refuses before
-// anything pairs or loads, and how SplitTpAddress reads an address.
+// anything pairs or loads, how SplitTpAddress reads an address, and which
+// token files ReadTpTokenFile accepts.
+
+#include <unistd.h>
 
 #include <cstdint>
 #include <cstdlib>
+#include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <string>
 #include <string_view>
@@ -13,6 +18,7 @@
 namespace {
 
 using gufo::server::CheckTpOptions;
+using gufo::server::ReadTpTokenFile;
 using gufo::server::SplitTpAddress;
 using gufo::server::TextServeConfig;
 
@@ -134,11 +140,53 @@ void ChecksOptions() {
   }
 }
 
+void ReadsTokenFiles() {
+  namespace fs = std::filesystem;
+  const auto root =
+      fs::temp_directory_path() / ("tp-token-" + std::to_string(::getpid()));
+  fs::remove_all(root);
+  fs::create_directories(root);
+  const auto write = [&](const std::string& name, std::size_t bytes,
+                         fs::perms perms) {
+    const auto path = root / name;
+    std::ofstream(path, std::ios::binary) << std::string(bytes, 'k');
+    fs::permissions(path, perms);
+    return path;
+  };
+  const auto owner = fs::perms::owner_read | fs::perms::owner_write;
+  std::string error;
+  const auto good = ReadTpTokenFile(write("good", 32, owner), &error);
+  Require(good && *good == std::string(32, 'k'), "a private token: " + error);
+  Require(ReadTpTokenFile(write("longest", 4096, fs::perms::owner_read), &error)
+              .has_value(),
+          "a 4096-byte token: " + error);
+  // Any group or other bit, not only read.
+  for (const auto bit : {fs::perms::group_read, fs::perms::group_write,
+                         fs::perms::group_exec, fs::perms::others_read,
+                         fs::perms::others_write, fs::perms::others_exec}) {
+    error.clear();
+    Require(!ReadTpTokenFile(write("shared", 32, owner | bit), &error) &&
+                error.find("chmod 600") != std::string::npos,
+            "a token file with a group or other bit is refused");
+  }
+  for (const std::size_t bytes : {0, 31, 4097, 10000}) {
+    error.clear();
+    Require(!ReadTpTokenFile(write("sized", bytes, owner), &error) &&
+                error.find("32 to 4096 bytes") != std::string::npos,
+            "a token of " + std::to_string(bytes) + " bytes is refused");
+  }
+  Require(!ReadTpTokenFile(root / "missing", &error) &&
+              error.find("cannot read") != std::string::npos,
+          "a missing token file is refused");
+  fs::remove_all(root);
+}
+
 }  // namespace
 
 int main() {
   SplitsAddresses();
   ChecksOptions();
+  ReadsTokenFiles();
   std::cout << "PASS: TP serve options are checked before pairing\n";
   return 0;
 }
