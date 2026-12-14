@@ -439,10 +439,9 @@ struct TalkerHipRuntime::Impl {
                "hipStreamCreateWithFlags");
     RequireHipblas(hipblasCreate(&blas), "hipblasCreate");
     RequireHipblas(hipblasSetStream(blas, stream), "hipblasSetStream");
-    // Prefill projections run through the batch-invariant PrefillGemm; the
-    // batched GEMM remains its fallback (which stops prefix reuse) and the
-    // decode path's wider shapes, and its split-K reduction is only
-    // reproducible without atomics. Top-k
+    // The batched GEMM's split-K reduction is only reproducible without
+    // atomics, which whole-prompt KV reuse relies on to match a cold
+    // prefill. Top-k
     // sampling sorts near-equal candidates, so a last-bit prefill difference
     // permutes the distribution and changes the drawn codec token.
     RequireHipblas(hipblasSetAtomicsMode(blas, HIPBLAS_ATOMICS_NOT_ALLOWED),
@@ -704,8 +703,9 @@ struct TalkerHipRuntime::Impl {
     // Decode drives one or two tokens at a time, where the batched GEMM pads
     // the few columns into a tile and reaches only a fraction of DRAM
     // bandwidth. The model-private GEMV streams each weight row instead.
-    // Prompt projections and prefills use PrefillGemm, whose reduction order
-    // does not depend on the row count; this path serves the rest.
+    // The reduction order depends on the row count, so a prefill reproduces
+    // a cold one only when it covers the same rows: KV state is reused only
+    // for a whole, identical prompt.
     if (batch <= kGemmGemvMaxRows &&
         LaunchBfloat16Gemv(weights, inputs_bfloat16, output, batch, rows,
                            columns, stream)) {
@@ -713,29 +713,6 @@ struct TalkerHipRuntime::Impl {
     }
     gufo::hip::LaunchHipblasGEMMBF16(blas, weights, inputs_bfloat16, output,
                                      batch, rows, columns, stream);
-  }
-
-  /// Batch-invariant prefill projection. Using one fixed K-reduction order
-  /// across every batch size ensures incremental prefix-cached prefills and
-  /// `ProjectText` calls produce bit-identical rows regardless of suffix
-  /// length.
-  void PrefillGemm(const void* weights, const void* inputs_bfloat16,
-                   float* output, std::size_t batch, std::size_t rows,
-                   std::size_t columns) {
-    if (LaunchBfloat16PrefillGemm(weights, inputs_bfloat16, output, batch, rows,
-                                  columns, stream)) {
-      return;
-    }
-    // The fallback's reduction order depends on the row count, so a reused
-    // prefix would no longer match a cold prefill: stop reusing prefixes.
-    prefill_gemm_declined = true;
-    Gemm(weights, inputs_bfloat16, output, batch, rows, columns);
-  }
-
-  /// Prefix reuse is exact only while every prefill projection ran through
-  /// the batch-invariant kernel; alignment decides that once per runtime.
-  [[nodiscard]] bool PrefixReuseExact() const noexcept {
-    return !prefill_gemm_declined;
   }
 
   /// Runs projections that share one input. The grouped GEMV produces the same
@@ -1080,14 +1057,13 @@ struct TalkerHipRuntime::Impl {
         token_ids.size(), config.text_hidden_size, stream);
     gufo::hip::LaunchFloatToBfloat16(hidden.get(), bfloat16_scratch.get(),
                                      elements, stream);
-    PrefillGemm(text_projection_fc1, bfloat16_scratch.get(), normalized.get(),
-                token_ids.size(), config.text_hidden_size,
-                config.text_hidden_size);
+    Gemm(text_projection_fc1, bfloat16_scratch.get(), normalized.get(),
+         token_ids.size(), config.text_hidden_size, config.text_hidden_size);
     LaunchBfloat16BiasSilu(normalized.get(), text_projection_fc1_bias,
                            hidden.get(), bfloat16_scratch.get(),
                            token_ids.size(), config.text_hidden_size, stream);
-    PrefillGemm(text_projection_fc2, bfloat16_scratch.get(), normalized.get(),
-                token_ids.size(), config.hidden_size, config.text_hidden_size);
+    Gemm(text_projection_fc2, bfloat16_scratch.get(), normalized.get(),
+         token_ids.size(), config.hidden_size, config.text_hidden_size);
     LaunchBfloat16Bias(normalized.get(), text_projection_fc2_bias, hidden.get(),
                        token_ids.size(), config.hidden_size, stream);
     std::vector<float> result(token_ids.size() * config.hidden_size);
@@ -1885,7 +1861,6 @@ struct TalkerHipRuntime::Impl {
   LoadResult model;
   std::size_t maximum_tokens;
   std::size_t talker_cache_tokens{0};
-  bool prefill_gemm_declined{false};
   std::vector<float> cached_prompt_embeddings;
   std::size_t cached_kv_tokens{0};
   std::size_t cached_exact_tokens{0};
@@ -2016,11 +1991,13 @@ bool TalkerHipRuntime::PrefillInternal(std::span<const float> input_embeddings,
 
   Impl::PendingKvSnapshot pending_snapshot;
   try {
-    std::size_t prefix_tokens = 0;
+    // Only a whole, identical prompt is served from cache; any other prompt
+    // runs a full prefill, because a suffix-only prefill would project fewer
+    // rows and round differently from a cold one.
+    constexpr std::size_t prefix_tokens = 0;
     const std::size_t total_heads =
         static_cast<std::size_t>(config.num_hidden_layers) *
         config.num_key_value_heads;
-    reuse_prefix = reuse_prefix && impl_->PrefixReuseExact();
     if (reuse_prefix && !capture_layer0) {
       const std::size_t in_place = CommonPrefixRows(
           input_embeddings, tokens, impl_->cached_prompt_embeddings,
@@ -2069,17 +2046,6 @@ bool TalkerHipRuntime::PrefillInternal(std::span<const float> input_embeddings,
         output->logits = snap.exact_logits;
         return true;
       }
-
-      const std::size_t best_match = std::max(in_place, best_snap_match);
-      prefix_tokens = std::min(best_match, tokens - 1);
-      if (best_snap != impl_->kv_snapshots.end() &&
-          best_snap_match > in_place && prefix_tokens > 0) {
-        LaunchRestoreKvPrefixBf16(
-            (*best_snap)->key_bf16.get(), (*best_snap)->value_bf16.get(),
-            impl_->key_cache.get(), impl_->value_cache.get(), total_heads,
-            impl_->maximum_tokens, (*best_snap)->tokens, prefix_tokens,
-            config.head_dim, impl_->stream);
-      }
     }
 
     impl_->talker_cache_tokens = 0;
@@ -2102,18 +2068,15 @@ bool TalkerHipRuntime::PrefillInternal(std::span<const float> input_embeddings,
         suffix_tokens, config.hidden_size, config.rms_norm_eps);
     for (std::size_t layer = 0; layer < impl_->layers.size(); ++layer) {
       const LayerWeights& weights = impl_->layers[layer];
-      impl_->PrefillGemm(weights.q, impl_->bfloat16_scratch.get(),
-                         impl_->q.get(), suffix_tokens,
-                         config.num_attention_heads * config.head_dim,
-                         config.hidden_size);
-      impl_->PrefillGemm(weights.k, impl_->bfloat16_scratch.get(),
-                         impl_->k.get(), suffix_tokens,
-                         config.num_key_value_heads * config.head_dim,
-                         config.hidden_size);
-      impl_->PrefillGemm(weights.v, impl_->bfloat16_scratch.get(),
-                         impl_->v.get(), suffix_tokens,
-                         config.num_key_value_heads * config.head_dim,
-                         config.hidden_size);
+      impl_->Gemm(weights.q, impl_->bfloat16_scratch.get(), impl_->q.get(),
+                  suffix_tokens, config.num_attention_heads * config.head_dim,
+                  config.hidden_size);
+      impl_->Gemm(weights.k, impl_->bfloat16_scratch.get(), impl_->k.get(),
+                  suffix_tokens, config.num_key_value_heads * config.head_dim,
+                  config.hidden_size);
+      impl_->Gemm(weights.v, impl_->bfloat16_scratch.get(), impl_->v.get(),
+                  suffix_tokens, config.num_key_value_heads * config.head_dim,
+                  config.hidden_size);
       const bool cached = impl_->NormalizeRotateQkv(
           impl_->q.get(), impl_->k.get(), impl_->v.get(),
           weights.q_norm.values.get(), weights.k_norm.values.get(),
@@ -2127,25 +2090,24 @@ bool TalkerHipRuntime::PrefillInternal(std::span<const float> input_embeddings,
           impl_->bfloat16_scratch.get(), layer, prefix_tokens, suffix_tokens,
           impl_->maximum_tokens, config.num_attention_heads,
           config.num_key_value_heads, config.head_dim, impl_->stream, cached);
-      impl_->PrefillGemm(weights.o, impl_->bfloat16_scratch.get(),
-                         impl_->attention_output.get(), suffix_tokens,
-                         config.hidden_size,
-                         config.num_attention_heads * config.head_dim);
+      impl_->Gemm(weights.o, impl_->bfloat16_scratch.get(),
+                  impl_->attention_output.get(), suffix_tokens,
+                  config.hidden_size,
+                  config.num_attention_heads * config.head_dim);
       impl_->ResidualAddNormToBfloat16(
           impl_->attention_output.get(), weights.post_norm.values.get(),
           suffix_tokens, config.hidden_size, config.rms_norm_eps);
-      impl_->PrefillGemm(weights.gate, impl_->bfloat16_scratch.get(),
-                         impl_->gate.get(), suffix_tokens,
-                         config.intermediate_size, config.hidden_size);
-      impl_->PrefillGemm(weights.up, impl_->bfloat16_scratch.get(),
-                         impl_->up.get(), suffix_tokens,
-                         config.intermediate_size, config.hidden_size);
+      impl_->Gemm(weights.gate, impl_->bfloat16_scratch.get(),
+                  impl_->gate.get(), suffix_tokens, config.intermediate_size,
+                  config.hidden_size);
+      impl_->Gemm(weights.up, impl_->bfloat16_scratch.get(), impl_->up.get(),
+                  suffix_tokens, config.intermediate_size, config.hidden_size);
       LaunchBfloat16SwiGlu(impl_->gate.get(), impl_->up.get(), nullptr,
                            impl_->bfloat16_scratch.get(), ffn_elements,
                            impl_->stream);
-      impl_->PrefillGemm(weights.down, impl_->bfloat16_scratch.get(),
-                         impl_->feed_forward_output.get(), suffix_tokens,
-                         config.hidden_size, config.intermediate_size);
+      impl_->Gemm(weights.down, impl_->bfloat16_scratch.get(),
+                  impl_->feed_forward_output.get(), suffix_tokens,
+                  config.hidden_size, config.intermediate_size);
       // The next layer opens with an RMSNorm, so the trailing residual folds
       // into it; the last layer folds into the talker's final norm.
       impl_->ResidualAddNormToBfloat16(
@@ -2868,9 +2830,8 @@ bool TalkerHipRuntime::PrefillSlot(std::size_t slot,
         config.num_key_value_heads;
     std::size_t best_snap_match = 0;
     auto best_snap = impl_->kv_snapshots.end();
-    const bool reuse = impl_->PrefixReuseExact();
-    for (auto it = impl_->kv_snapshots.begin();
-         reuse && it != impl_->kv_snapshots.end(); ++it) {
+    for (auto it = impl_->kv_snapshots.begin(); it != impl_->kv_snapshots.end();
+         ++it) {
       const std::size_t matched =
           CommonPrefixRows(input_embeddings, tokens, (*it)->prompt_embeddings,
                            (*it)->tokens, config.hidden_size);
@@ -2899,16 +2860,8 @@ bool TalkerHipRuntime::PrefillSlot(std::size_t slot,
       return true;
     }
 
-    const std::size_t prefix_tokens =
-        best_snap != impl_->kv_snapshots.end()
-            ? std::min(best_snap_match, tokens - 1)
-            : 0;
-    if (prefix_tokens > 0) {
-      LaunchRestoreKvPrefixBf16(
-          (*best_snap)->key_bf16.get(), (*best_snap)->value_bf16.get(),
-          sv.key_cache, sv.value_cache, total_heads, sv.capacity,
-          (*best_snap)->tokens, prefix_tokens, config.head_dim, impl_->stream);
-    }
+    // As in PrefillInternal, only a whole, identical prompt reuses KV state.
+    constexpr std::size_t prefix_tokens = 0;
 
     const std::size_t suffix_tokens = tokens - prefix_tokens;
     const std::size_t hidden_elements = suffix_tokens * config.hidden_size;
@@ -2924,18 +2877,15 @@ bool TalkerHipRuntime::PrefillSlot(std::size_t slot,
         suffix_tokens, config.hidden_size, config.rms_norm_eps);
     for (std::size_t layer = 0; layer < impl_->layers.size(); ++layer) {
       const LayerWeights& weights = impl_->layers[layer];
-      impl_->PrefillGemm(weights.q, impl_->bfloat16_scratch.get(),
-                         impl_->q.get(), suffix_tokens,
-                         config.num_attention_heads * config.head_dim,
-                         config.hidden_size);
-      impl_->PrefillGemm(weights.k, impl_->bfloat16_scratch.get(),
-                         impl_->k.get(), suffix_tokens,
-                         config.num_key_value_heads * config.head_dim,
-                         config.hidden_size);
-      impl_->PrefillGemm(weights.v, impl_->bfloat16_scratch.get(),
-                         impl_->v.get(), suffix_tokens,
-                         config.num_key_value_heads * config.head_dim,
-                         config.hidden_size);
+      impl_->Gemm(weights.q, impl_->bfloat16_scratch.get(), impl_->q.get(),
+                  suffix_tokens, config.num_attention_heads * config.head_dim,
+                  config.hidden_size);
+      impl_->Gemm(weights.k, impl_->bfloat16_scratch.get(), impl_->k.get(),
+                  suffix_tokens, config.num_key_value_heads * config.head_dim,
+                  config.hidden_size);
+      impl_->Gemm(weights.v, impl_->bfloat16_scratch.get(), impl_->v.get(),
+                  suffix_tokens, config.num_key_value_heads * config.head_dim,
+                  config.hidden_size);
       const bool cached = impl_->NormalizeRotateQkv(
           impl_->q.get(), impl_->k.get(), impl_->v.get(),
           weights.q_norm.values.get(), weights.k_norm.values.get(),
@@ -2948,25 +2898,24 @@ bool TalkerHipRuntime::PrefillSlot(std::size_t slot,
           sv.value_cache, impl_->bfloat16_scratch.get(), layer, prefix_tokens,
           suffix_tokens, sv.capacity, config.num_attention_heads,
           config.num_key_value_heads, config.head_dim, impl_->stream, cached);
-      impl_->PrefillGemm(weights.o, impl_->bfloat16_scratch.get(),
-                         impl_->attention_output.get(), suffix_tokens,
-                         config.hidden_size,
-                         config.num_attention_heads * config.head_dim);
+      impl_->Gemm(weights.o, impl_->bfloat16_scratch.get(),
+                  impl_->attention_output.get(), suffix_tokens,
+                  config.hidden_size,
+                  config.num_attention_heads * config.head_dim);
       impl_->ResidualAddNormToBfloat16(
           impl_->attention_output.get(), weights.post_norm.values.get(),
           suffix_tokens, config.hidden_size, config.rms_norm_eps);
-      impl_->PrefillGemm(weights.gate, impl_->bfloat16_scratch.get(),
-                         impl_->gate.get(), suffix_tokens,
-                         config.intermediate_size, config.hidden_size);
-      impl_->PrefillGemm(weights.up, impl_->bfloat16_scratch.get(),
-                         impl_->up.get(), suffix_tokens,
-                         config.intermediate_size, config.hidden_size);
+      impl_->Gemm(weights.gate, impl_->bfloat16_scratch.get(),
+                  impl_->gate.get(), suffix_tokens, config.intermediate_size,
+                  config.hidden_size);
+      impl_->Gemm(weights.up, impl_->bfloat16_scratch.get(), impl_->up.get(),
+                  suffix_tokens, config.intermediate_size, config.hidden_size);
       LaunchBfloat16SwiGlu(impl_->gate.get(), impl_->up.get(), nullptr,
                            impl_->bfloat16_scratch.get(), ffn_elements,
                            impl_->stream);
-      impl_->PrefillGemm(weights.down, impl_->bfloat16_scratch.get(),
-                         impl_->feed_forward_output.get(), suffix_tokens,
-                         config.hidden_size, config.intermediate_size);
+      impl_->Gemm(weights.down, impl_->bfloat16_scratch.get(),
+                  impl_->feed_forward_output.get(), suffix_tokens,
+                  config.hidden_size, config.intermediate_size);
       impl_->ResidualAddNormToBfloat16(
           impl_->feed_forward_output.get(),
           layer + 1 < impl_->layers.size()
