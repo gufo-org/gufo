@@ -161,6 +161,14 @@ public:
   void BeforeRelease(cache::ComponentId, cache::Rows,
                      cache::Rows) noexcept override {}
 };
+
+/// A disk notice rank 0 sent before its cache budget: a listing of the live
+/// files, or one removed file.
+struct EarlyNotice {
+  bool live{false};
+  std::vector<cache::TpDiskFile> files;
+};
+
 }  // namespace
 
 /// Rank 1's end of the bulk connection: its descriptors once, then rank 0's
@@ -196,10 +204,15 @@ public:
     in_ = std::thread([this] { ReceiveLoop(); });
   }
   /// Before Start: waits for rank 0's committed backing (`kBudget`). Rank 0's
-  /// startup disk listing may come first; it is kept in `live` for the store
-  /// that does not exist yet (an empty one too: it still drops every file).
-  std::size_t ReceiveBudget(
-      std::optional<std::vector<cache::TpDiskFile>>* live) {
+  /// disk tier may report before it: its startup listing (`kLive`, an empty
+  /// one too: it still drops every file) and files it removed while it
+  /// opened (`kRemoved`, an announced file its startup trim dropped). They
+  /// are kept in `early`, in order, for the store that does not exist yet;
+  /// each then applies as it would have once the store existed, so a later
+  /// listing reconciles against the files an earlier one left. Nothing else
+  /// can come first: publications and releases need a request, and rank 0
+  /// serves none before it sent the budget.
+  std::size_t ReceiveBudget(std::vector<EarlyNotice>* early) {
     for (;;) {
       TpBulkHeader header;
       std::string error;
@@ -209,8 +222,12 @@ public:
       if (header.kind == TpBulkKind::kBudget && header.bytes == 0) {
         return static_cast<std::size_t>(header.first);
       }
-      if (header.kind != TpBulkKind::kLive ||
-          header.bytes % (kFileBytes + 1) != 0 || header.bytes > kMaxPayload) {
+      const bool live = header.kind == TpBulkKind::kLive &&
+                        header.bytes % (kFileBytes + 1) == 0 &&
+                        header.bytes <= kMaxPayload;
+      const bool removed =
+          header.kind == TpBulkKind::kRemoved && header.bytes == kFileBytes;
+      if (!live && !removed) {
         throw std::runtime_error(
             "TP bulk frame of kind " +
             std::to_string(static_cast<unsigned>(header.kind)) +
@@ -220,11 +237,18 @@ public:
       if (!payload.empty() && !socket_->ReceivePayload(payload, &error)) {
         throw std::runtime_error("TP bulk frame payload failed: " + error);
       }
-      auto& files = live->emplace();
+      auto& notice = early->emplace_back();
+      notice.live = live;
+      if (removed) {
+        cache::TpDiskFile file{header.is_private != 0, {}};
+        std::memcpy(file.second.data(), payload.data(), kFileBytes);
+        notice.files.push_back(file);
+        continue;
+      }
       for (std::size_t at = 0; at < payload.size(); at += kFileBytes + 1) {
         cache::TpDiskFile file{payload[at + kFileBytes] != std::byte{0}, {}};
         std::memcpy(file.second.data(), payload.data() + at, kFileBytes);
-        files.push_back(file);
+        notice.files.push_back(file);
       }
     }
   }
@@ -561,9 +585,9 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
   }
   choices_.resize(states_.size());
   // Rank 0 commits its cache's backing once its slots exist too.
-  std::optional<std::vector<cache::TpDiskFile>> early_live;
+  std::vector<EarlyNotice> early;
   if (peer_budget) {
-    store.ram_bytes = bulk_->ReceiveBudget(&early_live);
+    store.ram_bytes = bulk_->ReceiveBudget(&early);
   }
   // As rank 0's cache does: backing is sized and committed once the slots
   // exist, from what the host still holds then.
@@ -586,8 +610,12 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
   const bool disk_tier = !store.disk_directory.empty();
   store_ = std::make_unique<cache::TpPeerStore>(resources_->allocate,
                                                 std::move(store));
-  if (early_live.has_value()) {
-    store_->Live(*early_live);
+  for (const auto& notice : early) {
+    if (notice.live) {
+      store_->Live(notice.files);
+    } else {
+      store_->Removed(notice.files.front());
+    }
   }
   // Disk loads are separate small reads; reading several ahead overlaps them
   // (zero loads each inline).

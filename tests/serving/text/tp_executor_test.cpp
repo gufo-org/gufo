@@ -2549,6 +2549,47 @@ int main(int argc, char** argv) {
     std::filesystem::remove_all(root);
   }
 
+  // Rank 0's disk tier may drop a file it already announced while it opens,
+  // before it sends its cache budget: rank 1 keeps the removal, in order
+  // behind the listing, for its store instead of failing its load.
+  {
+    std::shared_ptr<TpBulkSocket> bulk0, bulk1;
+    std::string error;
+    Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
+    std::unique_ptr<TpExecutor> executor;
+    std::string load_error;
+    std::thread load([&] {
+      try {
+        executor = std::make_unique<TpExecutor>(
+            std::make_shared<ToyRunner>(ToyOptions{}), 1, bulk1, nullptr,
+            gufo::cache::TpPeerStoreOptions{}, std::nullopt,
+            /*peer_budget=*/true);
+      } catch (const std::exception& exception) {
+        load_error = exception.what();
+      }
+    });
+    // One public file, then its removal.
+    std::vector<std::byte> listing(17, std::byte{0});
+    listing[0] = std::byte{7};
+    const std::span<const std::byte> file(listing.data(), 16);
+    Require(bulk0->Send({.kind = TpBulkKind::kLive, .bytes = listing.size()},
+                        listing, &error) &&
+                bulk0->Send(
+                    {.kind = TpBulkKind::kRemoved, .bytes = file.size()},
+                    file, &error) &&
+                bulk0->Send({.kind = TpBulkKind::kBudget, .first = 1U << 20},
+                            {}, &error),
+            error);
+    load.join();
+    Require(executor != nullptr && load_error.empty(),
+            "a removal before the budget is kept for the store: " +
+                load_error);
+    Require(executor->PeerStoreStats().files == 0,
+            "the store holds no file rank 0 removed");
+    executor.reset();
+    bulk0->Shutdown();
+  }
+
   // A prompt context rank 1 cannot rebuild fails that request only.
   {
     Pair pair({}, {.fail_context_decode = true});
