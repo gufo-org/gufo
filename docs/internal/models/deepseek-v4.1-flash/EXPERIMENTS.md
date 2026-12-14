@@ -57,6 +57,7 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Second drive | Optional `.expert-tails` file splits each miss across two NVMe drives | One cold miss 1.32-1.47 → 0.87 ms (E61) |
 | Prefill | A streamed prompt needing more than one 2048-row pass runs 16,384-row wide passes (was 4,096 rows from 8,192 tokens), and the adapter reports costly pass splits so cache grid checkpoints stay on pass starts: every pass re-read the uncached experts its rows route to | Bit-identical 3K logits (one 3000-row pass against 2048 + 952). `UD-Q4_K_XL`, fresh server, real prompts: 4.5K system prompt 140 → 210 tok/s, 3.8K document 149 → 190, 7.4K code 172 → 302; expert reads 17-20 → 8-14 MiB/token |
 | Wide rows | A wide map backs only the rows the prompt needs, and a cache release keeps the better ranked of equally scored seeded experts (slot order dropped layers 38-39 whole) | Bit-identical 3K logits (one partially mapped 3000-row pass against 2048 + 952). `UD-Q4_K_XL` real prompts: 210 → 227, 190 → 204, 302 → 340 tok/s; release 9.1 → 1.9-3.2 GiB |
+| Readers | 32 expert read workers (was 16), as each waits on its upload | `UD-Q4_K_XL` real prompts 227 → 237, 204 → 212, 340 → 357 tok/s; tg512 8.41-8.51 → 8.48 (matched controls) |
 
 ## Rejected
 
@@ -85,4 +86,6 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
   raised reads from 42 to 64 MiB/token without raising route hits.
 - Larger expert stages for wide prefill (256-row prefetch with 128-row demand,
   or 160-row prefetch): real prompts 210 → 192 and 203 tok/s.
+- 48 expert read workers (prompts 232, 206, 348 tok/s against 32's 237,
+  212, 357) and 2 MiB read tasks (tg512 8.19-8.29 against 8.41-8.51).
 - Direction and LoRA adapters (E97, E98) are not part of the core engine.

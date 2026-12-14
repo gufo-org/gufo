@@ -228,10 +228,12 @@ constexpr uint32_t kTraceVersion = 2;
 /* Read tasks are at most 1 MiB, cut at kDirectAlign file offsets: a missed
  * expert's piece spreads over the workers instead of one worker's
  * single-stream read (3 MB through dm-crypt: 4.2 ms as one read, 2.0 ms as
- * three), and sixteen 1 MiB streams reach the drive's random-read rate. */
+ * three). Each worker also waits on its upload, so 32 workers keep the
+ * drive's queue full: a 4.5K-token prefill ran 4% faster than with 16, 48
+ * were slower, and 2 MiB tasks slowed decode's misses. */
 constexpr uint64_t kReadBytes = 1ull << 20;
 constexpr uint64_t kDirectAlign = 4096;
-constexpr uint32_t kReadWorkers = 16;
+constexpr uint32_t kReadWorkers = 32;
 
 constexpr uint32_t kNoSlot = std::numeric_limits<uint32_t>::max();
 /* Eviction candidates kept per size class: the kVictims lowest keep values
