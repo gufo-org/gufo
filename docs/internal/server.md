@@ -1581,6 +1581,49 @@ inference and metrics.
 `gufo eval` sends `OPENAI_API_KEY` as a bearer credential to remote
 endpoints that require one; the Gufo server itself ignores credentials.
 
+## TP=2 across two hosts
+
+`gufo serve llm` can split Qwen3.8-Flash-Next across two hosts: each host
+holds half of every split weight block, and the two ranks sum their partial
+results over an RDMA link after each mixer and MoE block. **Rank 0** serves
+HTTP and runs the scheduler and the cache; **rank 1** serves nothing, runs
+each model call rank 0 makes on its own half, and keeps its half of rank 0's
+checkpoints. Other models refuse `--tp-world-size 2` at load.
+
+```sh
+head -c 32 /dev/urandom > tp.token   # copy the same file to both hosts
+# Host 1 (rank 0):
+gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
+  --tp-world-size 2 --tp-rank 0 --tp-bind 192.0.2.1:29600 \
+  --tp-token-file tp.token --tp-rdma-device rdma0
+# Host 2 (rank 1), with the same model, context, sessions and cache options:
+gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
+  --tp-world-size 2 --tp-rank 1 --tp-peer 192.0.2.1:29600 \
+  --tp-token-file tp.token --tp-rdma-device rdma0
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--tp-world-size 2`, `--tp-rank 0\|1` | This host's place in the pair. |
+| `--tp-bind ADDR:PORT` (rank 0), `--tp-peer HOST:PORT` (rank 1) | Rank 0 accepts rank 1 on PORT (control), PORT+1 (cache notices) and PORT+2 (the RDMA communicator's setup). |
+| `--tp-token-file PATH` | The pair's shared secret, at least 32 random bytes. Every connection proves it and tags its frames with keys derived from it; frames are not encrypted. |
+| `--tp-transport tcp\|rdma` | How the control and cache connections carry frames after pairing (default `tcp`). |
+| `--tp-rdma-device NAME`, `--tp-rdma-port N`, `--tp-gid-index N` | The RDMA device of the tensor exchanges (required), its port and GID; `gufo diagnose --section rdma` lists them. |
+
+The ranks pair before either loads, then compare context, sessions, draft
+length, vision and YaRN in a handshake after loading: give both the same
+options. Rank 0 waits up to 10 minutes for rank 1 to pair and to finish its
+load. Rank 1 sizes its checkpoint store from the backing rank 0's cache
+committed, and its disk mirror within `--cache-disk-bytes`.
+
+Either rank exits with status 1 when the pair breaks: a peer that exits or
+loses the link fails rank 0's open requests, and rank 0 then exits. Run both
+under a supervisor that restarts them; a restarted rank pairs again. Rank 1
+exits at once on SIGINT or SIGTERM. TP=2 does not serve LoRA adapters yet.
+
+> **Warning:** the token authenticates the pair, but rank 0's bind address
+> receives model inputs in the clear. Bind it to a link the two hosts own.
+
 ## Lifecycle and limits
 
 Qwen image inputs have no fixed image-count cap. Their expanded tokens must fit

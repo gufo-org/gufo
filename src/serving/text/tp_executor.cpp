@@ -1279,6 +1279,14 @@ std::string TpMirroredRunner::Failure() const {
   return failure_;
 }
 
+void TpMirroredRunner::SendCacheBudget() const {
+  // Queued behind any disk listing the cache already sent; rank 1 keeps those
+  // until its store exists.
+  sender_->Post({.kind = TpBulkKind::kBudget,
+                 .first = committed_backing_.load(std::memory_order_acquire)},
+                {});
+}
+
 bool TpMirroredRunner::HasDecodeFrontier(const TextRunnerState& state) const {
   return inner_->HasDecodeFrontier(Mirrored(state).inner());
 }
@@ -1783,6 +1791,14 @@ TpMirroredRunner::WrapComponentCacheResources(
     buffer.borrow = {};
     return buffer;
   };
+  // Rank 1 sizes its store as this cache sizes its backing.
+  if (resources->commit_backing) {
+    resources->commit_backing = [commit = std::move(resources->commit_backing),
+                                 this](std::size_t bytes) {
+      committed_backing_.store(bytes, std::memory_order_release);
+      commit(bytes);
+    };
+  }
   // Rank 1's disk tier mirrors this one (`TpPeerStore`).
   auto mirror = std::make_shared<DiskMirror>(sender_);
   pair->SetDiskObservers({

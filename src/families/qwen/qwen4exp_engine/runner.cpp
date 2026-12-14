@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <span>
@@ -27,6 +28,7 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
+#include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
@@ -193,6 +195,128 @@ std::shared_ptr<const models::qwen::vision::Prompt> QwenPrompt(
   if (!image)
     throw std::invalid_argument("invalid Qwen prompt context");
   return image->prompt;
+}
+
+// A Qwen image context for a TP2 peer: the prompt's tokens, RoPE layout,
+// resized pixels and cache identities, so the peer encodes the same images.
+constexpr std::uint32_t kQwenImageContextFormat = 1;
+
+std::vector<std::uint8_t> EncodeQwenImageContext(
+    const TextPromptContext& context) {
+  const auto* image = dynamic_cast<const QwenImageContext*>(&context);
+  if (image == nullptr || image->prompt == nullptr)
+    throw std::invalid_argument("invalid Qwen prompt context");
+  const auto& prompt = *image->prompt;
+  std::vector<std::uint8_t> out;
+  const auto u32 = [&](std::uint64_t value) {
+    if (value > std::numeric_limits<std::uint32_t>::max())
+      throw std::invalid_argument("Qwen prompt context is too large");
+    for (unsigned shift = 0; shift < 32; shift += 8)
+      out.push_back(static_cast<std::uint8_t>(value >> shift));
+  };
+  const auto bytes = [&](std::span<const std::uint8_t> value) {
+    u32(value.size());
+    out.insert(out.end(), value.begin(), value.end());
+  };
+  const auto grid = [&](const models::qwen::vision::ImageGrid& value) {
+    u32(value.offset);
+    u32(value.height);
+    u32(value.width);
+  };
+  u32(kQwenImageContextFormat);
+  bytes(prompt.cache_identity);
+  bytes({reinterpret_cast<const std::uint8_t*>(prompt.encoder_identity.data()),
+         prompt.encoder_identity.size()});
+  u32(prompt.stable_prefix_tokens);
+  u32(prompt.shared_prefix_tokens);
+  u32(prompt.tokens.size());
+  for (const auto token : prompt.tokens)
+    u32(token);
+  u32(prompt.rope.images.size());
+  for (const auto& value : prompt.rope.images)
+    grid(value);
+  u32(prompt.images.size());
+  for (const auto& value : prompt.images) {
+    if (value.pixels == nullptr)
+      throw std::invalid_argument("Qwen prompt context image has no pixels");
+    grid(value.grid);
+    out.insert(out.end(), value.prefix_identity.begin(),
+               value.prefix_identity.end());
+    u32(value.pixels->width);
+    u32(value.pixels->height);
+    bytes(value.pixels->pixels);
+  }
+  return out;
+}
+
+std::shared_ptr<const TextPromptContext> DecodeQwenImageContext(
+    std::span<const std::uint8_t> bytes, std::uint32_t max_context) {
+  std::size_t offset = 0;
+  const auto span = [&](std::size_t size) {
+    if (bytes.size() - offset < size)
+      throw std::invalid_argument("Qwen prompt context is truncated");
+    const auto result = bytes.subspan(offset, size);
+    offset += size;
+    return result;
+  };
+  const auto u32 = [&]() {
+    const auto raw = span(4);
+    std::uint32_t value = 0;
+    for (unsigned shift = 0, i = 0; shift < 32; shift += 8, ++i)
+      value |= std::uint32_t{raw[i]} << shift;
+    return value;
+  };
+  const auto grid = [&]() {
+    models::qwen::vision::ImageGrid value;
+    value.offset = u32();
+    value.height = u32();
+    value.width = u32();
+    return value;
+  };
+  if (u32() != kQwenImageContextFormat)
+    throw std::invalid_argument("Qwen prompt context format is unknown");
+  auto prompt = std::make_shared<models::qwen::vision::Prompt>();
+  const auto identity = span(u32());
+  prompt->cache_identity.assign(identity.begin(), identity.end());
+  const auto encoder = span(u32());
+  prompt->encoder_identity.assign(encoder.begin(), encoder.end());
+  prompt->stable_prefix_tokens = u32();
+  prompt->shared_prefix_tokens = u32();
+  const auto token_count = u32();
+  if (token_count == 0 || token_count > max_context ||
+      prompt->stable_prefix_tokens > token_count ||
+      prompt->shared_prefix_tokens > token_count)
+    throw std::invalid_argument("Qwen prompt context tokens are invalid");
+  prompt->tokens.resize(token_count);
+  for (auto& token : prompt->tokens)
+    token = u32();
+  const auto rope_count = u32();
+  if (rope_count > token_count)
+    throw std::invalid_argument("Qwen prompt context layout is invalid");
+  prompt->rope.images.resize(rope_count);
+  for (auto& value : prompt->rope.images)
+    value = grid();
+  prompt->rope.Validate(max_context);
+  const auto image_count = u32();
+  if (image_count == 0 || image_count > rope_count)
+    throw std::invalid_argument("Qwen prompt context images are invalid");
+  prompt->images.resize(image_count);
+  for (auto& value : prompt->images) {
+    value.grid = grid();
+    const auto prefix = span(value.prefix_identity.size());
+    std::copy(prefix.begin(), prefix.end(), value.prefix_identity.begin());
+    auto image = std::make_shared<core::Image>();
+    image->width = u32();
+    image->height = u32();
+    const auto pixels = span(u32());
+    if (std::uint64_t{image->width} * image->height * 3 != pixels.size())
+      throw std::invalid_argument("Qwen prompt context pixels are invalid");
+    image->pixels.assign(pixels.begin(), pixels.end());
+    value.pixels = std::move(image);
+  }
+  if (offset != bytes.size())
+    throw std::invalid_argument("Qwen prompt context has trailing bytes");
+  return std::make_shared<QwenImageContext>(std::move(prompt));
 }
 
 class Qwen4expTextRunnerState final : public TextRunnerState {
@@ -711,6 +835,18 @@ public:
     return SelectNext(state, sampler);
   }
 
+  [[nodiscard]] std::vector<std::uint8_t> EncodePromptContext(
+      const TextPromptContext& context) const override {
+    return EncodeQwenImageContext(context);
+  }
+
+  [[nodiscard]] std::shared_ptr<const TextPromptContext> DecodePromptContext(
+      std::span<const std::uint8_t> bytes) const override {
+    if (model_->VisionEncoder() == nullptr)
+      throw std::invalid_argument("image input requires --mmproj");
+    return DecodeQwenImageContext(bytes, max_context_);
+  }
+
   [[nodiscard]] bool BeginTpOperation(std::uint64_t index,
                                       std::string* error) const override {
     const auto& communicator = model_->TpCommunicator();
@@ -1072,7 +1208,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     std::unique_ptr<ext::qwen::qwen4exp::WeightSource> weights,
     const std::function<bool(const Model&, bool use_mtp, Fingerprints*,
                              std::string* error)>& fingerprints,
-    std::string* error) {
+    std::string* error,
+    std::shared_ptr<distributed::TpCommunicator> tp_communicator = nullptr) {
   const std::string name(traits.display_name());
   std::uint32_t max_context = options.max_context;
   if (max_context == 0) {
@@ -1125,6 +1262,7 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
           .rope_scaling = rope_scaling,
           .traits = &traits,
           .ops = &ops,
+          .tp_communicator = std::move(tp_communicator),
       },
       std::move(stages), std::move(weights), &load_error);
   if (!model) {
@@ -1185,9 +1323,14 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
 
 }  // namespace
 
-std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
+namespace {
+
+/// The GGUF runner, on one host or (`tp_communicator`) as a TP=2 rank.
+std::shared_ptr<ext::TextModelRunner> CreateGgufRunner(
     const ModelTraits& traits, const rocm::Qwen4expOps& ops,
-    const ext::TextRunnerOptions& options, std::string* error) {
+    const ext::TextRunnerOptions& options,
+    std::shared_ptr<distributed::TpCommunicator> tp_communicator,
+    std::string* error) {
   std::shared_ptr<const core::GgufReader> reader = options.reader;
   if (!reader) {
     std::string load_error;
@@ -1255,7 +1398,79 @@ std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
   return CreateRunner(
       traits, ops, options, qwen4exp_native_context,
       "GGUF has no valid native context length; specify --context",
-      gguf_mtp_path, nullptr, nullptr, gguf_fingerprints, error);
+      gguf_mtp_path, nullptr, nullptr, gguf_fingerprints, error,
+      std::move(tp_communicator));
+}
+
+/// The serving layer's bootstrap as the communicator's.
+class PairBootstrap final : public distributed::TpBootstrap {
+public:
+  explicit PairBootstrap(std::shared_ptr<ext::experimental::TpBootstrap> pair)
+      : pair_(std::move(pair)) {}
+  bool Exchange(std::span<const std::uint8_t> local,
+                std::vector<std::uint8_t>* remote,
+                std::string* error) override {
+    return pair_->Exchange(local, remote, error);
+  }
+  net::Socket watch() const noexcept override {
+    const auto handle = pair_->watch_handle();
+    return handle < 0 ? net::kInvalidSocket : static_cast<net::Socket>(handle);
+  }
+
+private:
+  std::shared_ptr<ext::experimental::TpBootstrap> pair_;
+};
+
+}  // namespace
+
+std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
+    const ModelTraits& traits, const rocm::Qwen4expOps& ops,
+    const ext::TextRunnerOptions& options, std::string* error) {
+  return CreateGgufRunner(traits, ops, options, nullptr, error);
+}
+
+std::shared_ptr<ext::TextModelRunner> CreateQwen4expTpTextRunner(
+    const ModelTraits& traits, const rocm::Qwen4expOps& ops,
+    const ext::TextRunnerOptions& options,
+    const ext::experimental::TpPair& pair, std::string* error) {
+  const auto fail = [&](std::string message) {
+    if (error)
+      *error = std::move(message);
+    return nullptr;
+  };
+  if (pair.world_size != 2 || pair.rank > 1 || pair.bootstrap == nullptr)
+    return fail(std::string(traits.display_name()) +
+                " runs TP with two ranks over an RDMA communicator");
+  if (pair.rdma_device.empty())
+    return fail("TP=2 requires --tp-rdma-device");
+  int device = 0;
+  if (hipGetDevice(&device) != hipSuccess)
+    return fail("TP=2: no current HIP device");
+  // The communicator watches the bootstrap's connection, which must outlive
+  // it: the pointer the model holds owns both, the communicator going first.
+  struct Transport {
+    std::shared_ptr<PairBootstrap> bootstrap;
+    std::shared_ptr<distributed::TpCommunicator> communicator;
+    ~Transport() { communicator.reset(); }
+  };
+  auto transport = std::make_shared<Transport>();
+  transport->bootstrap = std::make_shared<PairBootstrap>(pair.bootstrap);
+  std::string transport_error;
+  transport->communicator = distributed::CreateRdmaCommunicator(
+      {.rank = pair.rank,
+       .hip_device = device,
+       .rdma_device = pair.rdma_device,
+       .rdma_port = pair.rdma_port,
+       .gid_index = pair.gid_index},
+      *transport->bootstrap, &transport_error);
+  if (transport->communicator == nullptr)
+    return fail("TP=2 communicator: " + transport_error);
+  server::Logger::Info(
+      "tp", "event=tp_communicator rank=" + std::to_string(pair.rank) + " " +
+                transport->communicator->Describe());
+  std::shared_ptr<distributed::TpCommunicator> communicator(
+      transport, transport->communicator.get());
+  return CreateGgufRunner(traits, ops, options, std::move(communicator), error);
 }
 
 bool ResolveWeightSourceIdentities(const Model& model, bool use_mtp,

@@ -57,10 +57,13 @@ using ContinuationBackingClass = cache::BackingClass;
 class ContinuationLayout {
 public:
   /// `draft_window_bytes`: a DFlash2 session's cached drafter window
-  /// (Dflash2::WindowBytes()), zero for none.
+  /// (Dflash2::WindowBytes()), zero for none. `trunk_shards`: the ranks that
+  /// split every trunk GDN and attention block's heads (TP); each keeps and
+  /// caches its share, while the MTP block stays whole.
   ContinuationLayout(const Config&, bool mtp, std::uint32_t context,
                      std::uint32_t kept_rows,
-                     std::size_t draft_window_bytes = 0);
+                     std::size_t draft_window_bytes = 0,
+                     std::uint32_t trunk_shards = 1);
   [[nodiscard]] std::span<const ContinuationComponent> Components() const {
     return components_;
   }

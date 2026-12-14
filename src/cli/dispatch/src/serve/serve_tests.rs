@@ -37,6 +37,45 @@ fn text_options_keep_defaults_unless_given() {
     assert_eq!(config.max_pending_requests_per_client, None);
 }
 
+#[test]
+fn text_tp_options_reach_the_config() {
+    let (_, _, config) = text::parse(
+        &args(&[
+            "-m",
+            "a.gguf",
+            "--tp-world-size",
+            "2",
+            "--tp-rank",
+            "1",
+            "--tp-peer",
+            "10.0.0.1:29600",
+            "--tp-token-file",
+            "/run/tp.token",
+            "--tp-transport",
+            "rdma",
+            "--tp-rdma-device",
+            "rdma0",
+            "--tp-gid-index",
+            "3",
+        ]),
+        &[],
+        &float,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(config.tp_world_size, Some(2));
+    assert_eq!(config.tp_rank, Some(1));
+    assert_eq!(config.tp_peer, b"10.0.0.1:29600");
+    assert!(config.tp_bind.is_empty());
+    assert_eq!(config.tp_token_file, b"/run/tp.token");
+    assert_eq!(config.tp_transport, b"rdma");
+    assert_eq!(config.tp_rdma_device, b"rdma0");
+    assert_eq!(config.tp_rdma_port, None);
+    assert_eq!(config.tp_gid_index, Some(3));
+    let (_, _, plain) = text::parse(&args(&["-m", "a.gguf"]), &[], &float).unwrap().unwrap();
+    assert_eq!((plain.tp_world_size, plain.tp_rank), (None, None));
+}
+
 /// The first line of clap's message, after `error: `.
 fn error<T>(result: Result<T, Vec<u8>>) -> String {
     let text = String::from_utf8(result.err().unwrap()).unwrap();

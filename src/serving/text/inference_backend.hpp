@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVER_INFERENCE_BACKEND_HPP_
 #define GUFO_SERVER_INFERENCE_BACKEND_HPP_
 
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -16,6 +17,8 @@
 #include "src/serving/text/text_generation_scheduler.hpp"
 
 namespace gufo::server {
+
+struct TpServePair;
 
 using TextSpeculativeBackend = ext::TextSpeculativeBackend;
 using TextDFlashDraftPolicy = ext::TextDFlashDraftPolicy;
@@ -103,6 +106,23 @@ public:
             const TextDiskCacheConfig& disk_cache_config = {},
             TextRunnerRamCacheOptions ram_cache_config = {},
             const ext::TextLoraOptions& lora = {});
+
+  /// Makes this backend a rank of a paired TP=2 pair (`PairTpRanks`). Call
+  /// before `load`: the model loads its share of the weights through the
+  /// provider's TP runner factory, and `load` then finishes the pairing
+  /// (handshake, cache components and budget). Rank 0 serves; rank 1 runs
+  /// `run_tp_worker` instead.
+  void set_tp_pair(std::shared_ptr<TpServePair> pair);
+  /// Rank 1: executes rank 0's model calls until the control channel closes
+  /// or fails; returns false with `error` set.
+  [[nodiscard]] bool run_tp_worker(std::string* error);
+  /// Rank 1: waits up to `timeout` for its peer store's disk writes, which
+  /// rank 0's disk entries may refer to after a restart. True if none are
+  /// pending.
+  bool flush_tp_store(std::chrono::milliseconds timeout);
+  /// Rank 0: why the pair broke (rank 1 or the link was lost), or empty. Once
+  /// it did, every later request fails and the server is not ready.
+  [[nodiscard]] std::string tp_failure() const;
 
   std::vector<LoraListing> lora_adapters() const override;
   void replace_lora(std::span<const ext::TextLoraScale>) override;

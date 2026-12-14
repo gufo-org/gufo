@@ -197,6 +197,35 @@ int main() {
       CheckBacking(mtp, 133760, 1, 8ULL << 30, 8, 2 * 100000);
     }
     const auto c = ProductionGeometry();
+    // Under TP=2 each rank caches its half of every trunk GDN and attention
+    // block, as its device model keeps them; the MTP block stays whole.
+    {
+      const qfn::ContinuationLayout whole(c, true, 100000, 8);
+      const qfn::ContinuationLayout half(c, true, 100000, 8, 0, 2);
+      Require(half.Components().size() == whole.Components().size(),
+              "a TP rank caches the same components");
+      std::size_t halved = 0;
+      for (std::size_t i = 0; i < whole.Components().size(); ++i) {
+        const auto& a = whole.Components()[i];
+        const auto& b = half.Components()[i];
+        const bool split = a.part == qfn::ContinuationPart::kConvolution ||
+                           a.part == qfn::ContinuationPart::kRecurrent ||
+                           a.part == qfn::ContinuationPart::kKey ||
+                           a.part == qfn::ContinuationPart::kValue;
+        const auto divisor = split ? 2U : 1U;
+        Require(
+            b.part == a.part &&
+                b.descriptor.row_bytes * divisor == a.descriptor.row_bytes &&
+                b.descriptor.state_bytes * divisor == a.descriptor.state_bytes,
+            "a TP rank caches its share of the split trunk blocks only");
+        halved += split;
+      }
+      Require(halved == 2 * 36 + 2 * 12, "every trunk mixer block is halved");
+      Reject(
+          [&] { qfn::ContinuationLayout layout(c, false, 100000, 8, 0, 0); });
+      Reject(
+          [&] { qfn::ContinuationLayout layout(c, false, 100000, 8, 0, 3); });
+    }
     Reject([&] { qfn::ContinuationLayout layout(c, false, 0, 8); });
     Reject([&] { qfn::ContinuationLayout layout(c, true, 100000, 0); });
     auto bad = c;

@@ -2,7 +2,11 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -10,6 +14,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include "gufo/ext/registry.hpp"
@@ -23,6 +28,10 @@
 #include "src/serving/text/inference_backend.hpp"
 #include "src/serving/text/sampling_request.hpp"
 #include "src/serving/text/speculative_settings.hpp"
+#if defined(GUFO_HAS_TP2)
+#include "src/platform/os/shutdown_signal.hpp"
+#include "src/serving/text/tp_serve.hpp"
+#endif
 
 namespace gufo::server {
 namespace {
@@ -92,6 +101,107 @@ std::optional<ReasoningOptions> ResolveReasoningDefaults(
   }
   return options;
 }
+
+/// Checks the `--tp-*` options; an error message, or empty.
+std::string CheckTpOptions(const TextServeConfig& config) {
+  if (config.tp_world_size == 1) {
+    const bool given =
+        config.tp_rank != 0 || !config.tp_bind.empty() ||
+        !config.tp_peer.empty() || !config.tp_token_file.empty() ||
+        config.tp_transport != "tcp" || !config.tp_rdma_device.empty() ||
+        config.tp_rdma_port != 1 || config.tp_gid_index.has_value();
+    return given ? "--tp-* options need --tp-world-size 2" : "";
+  }
+  if (config.tp_world_size != 2)
+    return "--tp-world-size must be 1 or 2";
+  if (config.tp_rank > 1)
+    return "--tp-rank must be 0 or 1";
+  if (config.tp_rank == 0 &&
+      (config.tp_bind.empty() || !config.tp_peer.empty()))
+    return "TP rank 0 takes --tp-bind ADDR:PORT and no --tp-peer";
+  if (config.tp_rank == 1 &&
+      (config.tp_peer.empty() || !config.tp_bind.empty()))
+    return "TP rank 1 takes --tp-peer HOST:PORT and no --tp-bind";
+  if (config.tp_token_file.empty())
+    return "TP=2 requires --tp-token-file";
+  if (config.tp_transport != "tcp" && config.tp_transport != "rdma")
+    return "--tp-transport must be tcp or rdma";
+  if (config.tp_rdma_device.empty())
+    return "TP=2 requires --tp-rdma-device";
+  if (config.tp_rdma_port == 0 || config.tp_rdma_port > 255)
+    return "--tp-rdma-port must be between 1 and 255";
+  if (config.tp_gid_index.has_value() && *config.tp_gid_index > 255)
+    return "--tp-gid-index must be at most 255";
+  return {};
+}
+
+#if defined(GUFO_HAS_TP2)
+/// Exits the process without teardown, which could wait on an exchange the
+/// peer never ends; a supervisor restarts both ranks.
+[[noreturn]] void ExitTpRank(int status) {
+  std::cerr.flush();
+  std::fflush(nullptr);
+  std::_Exit(status);
+}
+
+/// Pairs this rank with its peer; null after reporting why.
+std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
+  TpServeOptions options{
+      .rank = config.tp_rank,
+      .bind = config.tp_bind,
+      .peer = config.tp_peer,
+      .transport = config.tp_transport == "rdma" ? TpTransport::kRdma
+                                                 : TpTransport::kTcp,
+      .rdma_device = config.tp_rdma_device,
+      .rdma_port = static_cast<std::uint8_t>(config.tp_rdma_port),
+      .gid_index = config.tp_gid_index,
+  };
+  std::ifstream token(config.tp_token_file, std::ios::binary);
+  if (!token) {
+    std::cerr << "Error: cannot read --tp-token-file '"
+              << config.tp_token_file.string() << "'\n";
+    return nullptr;
+  }
+  options.token.assign(std::istreambuf_iterator<char>(token), {});
+  std::string error;
+  auto pair = PairTpRanks(options, &error);
+  if (pair == nullptr) {
+    std::cerr << "Error pairing TP rank " << config.tp_rank << ": " << error
+              << "\n";
+    return nullptr;
+  }
+  // The ranks pair before each loads its model. A peer that exits during the
+  // load restarts into a new pairing this rank would join only after its own
+  // load failed at the handshake; exit now so the supervisor restarts this
+  // rank into the peer's next pairing.
+  pair->control->WatchPeerUntilHandshake([](const std::string& reason) {
+    Logger::Error("tp",
+                  "event=tp_peer_lost phase=load action=exit reason=" + reason);
+    ExitTpRank(1);
+  });
+  return pair;
+}
+
+/// Rank 0 of a pair whose peer or link is gone fails every request, so it
+/// exits for a supervisor to restart both ranks. Requests that already
+/// failed get a moment to deliver their errors.
+void WatchTpPair(std::weak_ptr<InferenceBackend> watched) {
+  std::thread([watched = std::move(watched)] {
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      const auto backend = watched.lock();
+      if (backend == nullptr)
+        return;
+      const auto failure = backend->tp_failure();
+      if (failure.empty())
+        continue;
+      Logger::Error("tp", "event=tp_pair_lost action=exit reason=" + failure);
+      std::this_thread::sleep_for(std::chrono::seconds(1));
+      ExitTpRank(1);
+    }
+  }).detach();
+}
+#endif
 
 }  // namespace
 
@@ -216,6 +326,31 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
     speculative_config.draft_model_path = DefaultMtpModelPathForFile(
         "mtp", config.model, speculative_config.draft_model_path);
   }
+  if (const auto tp_error = CheckTpOptions(config); !tp_error.empty()) {
+    std::cerr << "Error: " << tp_error << "\n";
+    return ServeResult{.exit_code = 2};
+  }
+  const bool tp = config.tp_world_size == 2;
+  const bool tp_worker = tp && config.tp_rank == 1;
+#if defined(GUFO_HAS_TP2)
+  // Rank 1 serves nothing and keeps nothing worth saving: it stops at once on
+  // SIGINT or SIGTERM, also while loading (as a container's PID 1 it would
+  // otherwise ignore them).
+  std::optional<platform::ShutdownSignalGuard> tp_worker_signals;
+  if (tp_worker)
+    tp_worker_signals.emplace(+[](int) { std::_Exit(0); });
+  std::shared_ptr<TpServePair> tp_pair;
+  if (tp) {
+    tp_pair = PairTp(config);
+    if (tp_pair == nullptr)
+      return ServeResult{.exit_code = 1};
+  }
+#else
+  if (tp) {
+    std::cerr << "Error: this build has no TP=2 support\n";
+    return ServeResult{.exit_code = 2};
+  }
+#endif
   std::string err;
   ModelLoadLog load_log("text", config.model);
   TextSpeculativeConfig loaded_speculative = speculative_config;
@@ -225,10 +360,16 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
   bool provider_uses_hip = true;
   auto& backend = context.services().backend;
   backend = std::make_shared<InferenceBackend>();
+#if defined(GUFO_HAS_TP2)
+  backend->set_tp_pair(tp_pair);
+#endif
   // The disk snapshot tier is walked during load, which can take minutes.
   // Answer 503 `Loading model` on the port meanwhile, as llama-server does,
   // so supervisors see a loading server rather than a refused connection.
-  LoadingResponder loading(context.server().host, context.server().port);
+  // A TP=2 rank 1 never serves HTTP.
+  std::optional<LoadingResponder> loading;
+  if (!tp_worker)
+    loading.emplace(context.server().host, context.server().port);
   const bool load_ok = backend->load(
       config.model, &err, config.max_context, context.server().session_count,
       TextSchedulerPolicy{
@@ -280,14 +421,42 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
         }
       },
       [&loading](double progress, std::string_view message) {
-        loading.SetProgress(progress, message);
+        if (loading)
+          loading->SetProgress(progress, message);
       });
-  loading.stop();
+  if (loading)
+    loading->stop();
   if (!load_ok) {
     std::cerr << "Error loading model '" << config.model << "': " << err
               << "\n";
+    // A failed load leaves the peer waiting in the pairing.
+    if (tp) {
+#if defined(GUFO_HAS_TP2)
+      ExitTpRank(1);
+#endif
+    }
     return ServeResult{.exit_code = 1};
   }
+#if defined(GUFO_HAS_TP2)
+  if (tp_worker) {
+    load_log.Complete(
+        "model=" + backend->model_id() + " tp_rank=1 sessions=" +
+            std::to_string(context.server().session_count) +
+            " context_tokens=" + std::to_string(backend->max_context()),
+        provider_uses_hip);
+    std::string worker_error;
+    (void)backend->run_tp_worker(&worker_error);
+    // Rank 0 stopped, or the pair broke. Rank 0's disk entries may refer to
+    // halves still being written; the writes touch only local files, so
+    // they cannot hang on the peer.
+    Logger::Error("tp", "event=tp_worker_stopped reason=" + worker_error);
+    if (!backend->flush_tp_store(std::chrono::seconds(5)))
+      Logger::Warn("tp", "event=tp_peer_store_flush_incomplete");
+    ExitTpRank(1);
+  }
+  if (tp)
+    WatchTpPair(backend);
+#endif
   backend->set_model_ids(std::move(config.served_model_names));
   backend->set_served_artifact(config.model, config.served_version);
   backend->set_sampling_defaults(

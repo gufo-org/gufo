@@ -195,6 +195,39 @@ public:
   void Start() {
     in_ = std::thread([this] { ReceiveLoop(); });
   }
+  /// Before Start: waits for rank 0's committed backing (`kBudget`). Rank 0's
+  /// startup disk listing may come first; it is kept in `live` for the store
+  /// that does not exist yet (an empty one too: it still drops every file).
+  std::size_t ReceiveBudget(
+      std::optional<std::vector<cache::TpDiskFile>>* live) {
+    for (;;) {
+      TpBulkHeader header;
+      std::string error;
+      if (!socket_->ReceiveHeader(&header, &error)) {
+        throw std::runtime_error("TP bulk budget failed: " + error);
+      }
+      if (header.kind == TpBulkKind::kBudget && header.bytes == 0) {
+        return static_cast<std::size_t>(header.first);
+      }
+      if (header.kind != TpBulkKind::kLive ||
+          header.bytes % (kFileBytes + 1) != 0 || header.bytes > kMaxPayload) {
+        throw std::runtime_error(
+            "TP bulk frame of kind " +
+            std::to_string(static_cast<unsigned>(header.kind)) +
+            " arrived before rank 0's cache budget");
+      }
+      std::vector<std::byte> payload(static_cast<std::size_t>(header.bytes));
+      if (!payload.empty() && !socket_->ReceivePayload(payload, &error)) {
+        throw std::runtime_error("TP bulk frame payload failed: " + error);
+      }
+      auto& files = live->emplace();
+      for (std::size_t at = 0; at < payload.size(); at += kFileBytes + 1) {
+        cache::TpDiskFile file{payload[at + kFileBytes] != std::byte{0}, {}};
+        std::memcpy(file.second.data(), payload.data() + at, kFileBytes);
+        files.push_back(file);
+      }
+    }
+  }
   /// Why the connection broke the protocol, or empty: rank 1's store no
   /// longer follows rank 0's cache then, so the pair must stop.
   [[nodiscard]] std::string Failure() const {
@@ -213,9 +246,10 @@ private:
     } catch (...) {
     }
   }
+  static constexpr std::size_t kFileBytes = 16;
+  static constexpr std::uint64_t kMaxPayload = std::uint64_t{1} << 28;
+
   void ReceiveLoop() noexcept {
-    constexpr std::size_t kFileBytes = 16;
-    constexpr std::uint64_t kMaxPayload = std::uint64_t{1} << 28;
     std::vector<std::byte> payload;
     for (;;) {
       TpBulkHeader header;
@@ -490,7 +524,8 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
                        std::shared_ptr<TpBulkSocket> bulk,
                        std::shared_ptr<TpCallScope> scope,
                        cache::TpPeerStoreOptions store,
-                       std::optional<std::size_t> load_read_ahead)
+                       std::optional<std::size_t> load_read_ahead,
+                       bool peer_budget)
     : runner_(std::move(runner)), scope_(std::move(scope)) {
   if (runner_ == nullptr || state_count == 0 || bulk == nullptr) {
     throw std::invalid_argument(
@@ -525,6 +560,11 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
     states_.push_back(std::move(state));
   }
   choices_.resize(states_.size());
+  // Rank 0 commits its cache's backing once its slots exist too.
+  std::optional<std::vector<cache::TpDiskFile>> early_live;
+  if (peer_budget) {
+    store.ram_bytes = bulk_->ReceiveBudget(&early_live);
+  }
   // As rank 0's cache does: backing is sized and committed once the slots
   // exist, from what the host still holds then.
   {
@@ -546,6 +586,9 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
   const bool disk_tier = !store.disk_directory.empty();
   store_ = std::make_unique<cache::TpPeerStore>(resources_->allocate,
                                                 std::move(store));
+  if (early_live.has_value()) {
+    store_->Live(*early_live);
+  }
   // Disk loads are separate small reads; reading several ahead overlaps them
   // (zero loads each inline).
   read_ahead_ =

@@ -656,10 +656,11 @@ void ToyState::SetCancellationCheck(const CancellationCheck&) {
 class Pair {
 public:
   /// With `disk`, rank 0's cache persists there, and rank 1's store keeps its
-  /// halves under `disk`/rank1.
+  /// halves under `disk`/rank1. With `peer_budget`, rank 1 sizes its store
+  /// from rank 0's committed backing, as serving does.
   Pair(ToyOptions rank0_options, ToyOptions rank1_options,
        std::size_t sessions = 1, std::filesystem::path disk = {},
-       std::uint64_t disk_bytes = 1U << 22)
+       std::uint64_t disk_bytes = 1U << 22, bool peer_budget = false)
       : inner0_(std::make_shared<ToyRunner>(rank0_options)),
         runner1_(std::make_shared<ToyRunner>(rank1_options)) {
     auto options = LinkOptions();
@@ -703,9 +704,15 @@ public:
       store.disk_directory = disk / "rank1";
       store.disk_bytes = disk_bytes;
     }
-    executor_ =
-        std::make_unique<TpExecutor>(runner1_, sessions, bulk1, nullptr,
-                                     std::move(store), g_load_read_ahead);
+    // With a peer budget, rank 1 waits for rank 0's cache, as on two hosts.
+    std::thread executor_load([&] {
+      executor_ = std::make_unique<TpExecutor>(runner1_, sessions, bulk1,
+                                               nullptr, std::move(store),
+                                               g_load_read_ahead, peer_budget);
+    });
+    if (!peer_budget) {
+      executor_load.join();
+    }
     mirrored_ =
         std::make_shared<TpMirroredRunner>(inner0_, sink_, bulk0, options);
     std::optional<gufo::server::TextRunnerDiskCacheOptions> disk_options;
@@ -715,6 +722,10 @@ public:
     }
     pool_ = std::make_shared<TextRunnerPool>(mirrored_, sessions,
                                              std::move(disk_options));
+    if (peer_budget) {
+      mirrored_->SendCacheBudget();
+      executor_load.join();
+    }
     scheduler_ = std::make_shared<TextGenerationScheduler>(pool_);
     worker_ = std::thread([this] { Work(); });
   }
@@ -2432,6 +2443,39 @@ int main(int argc, char** argv) {
     }
     {
       Pair pair(options, options, 1, root);
+      const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
+      Require(run.worker_error.empty(), what + ": " + run.worker_error);
+      Require(run.result.tokens == first && run.result.cache_disk_hit &&
+                  run.result.cached_prompt_tokens > 0,
+              what + ": a restart restores both ranks from disk");
+      pair.RequireSameCalls(what + " restore");
+    }
+    std::filesystem::remove_all(root);
+  }
+
+  // Serving's order: rank 1 waits for rank 0's cache budget after its hello,
+  // and keeps the disk listing rank 0's restarted cache sends before it, so a
+  // restart still restores both ranks.
+  {
+    const std::string what = "peer budget";
+    const auto root = std::filesystem::temp_directory_path() /
+                      ("tp2-disk-budget-" + std::to_string(::getpid()));
+    std::filesystem::remove_all(root);
+    const ToyOptions options{.cache = true};
+    std::vector<TextRunnerToken> first;
+    {
+      Pair pair(options, options, 1, root, 1U << 22, true);
+      const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
+      Require(run.worker_error.empty(), what + ": " + run.worker_error);
+      first = run.result.tokens;
+      pair.WaitForPeerStore(
+          [](const auto& stats) {
+            return stats.files > 0 && stats.disk_entries > 0;
+          },
+          what + " save");
+    }
+    {
+      Pair pair(options, options, 1, root, 1U << 22, true);
       const auto run = pair.Run(prompt, 6, {}, {}, {}, true);
       Require(run.worker_error.empty(), what + ": " + run.worker_error);
       Require(run.result.tokens == first && run.result.cache_disk_hit &&

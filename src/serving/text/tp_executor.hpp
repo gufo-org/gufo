@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVER_TP_EXECUTOR_HPP_
 #define GUFO_SERVER_TP_EXECUTOR_HPP_
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -197,6 +198,10 @@ public:
   }
   /// Why the instruction channel failed, or empty while it works.
   [[nodiscard]] std::string Failure() const;
+  /// Tells rank 1 the backing this rank's cache committed, once the cache
+  /// exists, for a `TpExecutor` that sizes its store from it (`peer_budget`).
+  /// Zero when the cache committed none.
+  void SendCacheBudget() const;
 
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override;
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override;
@@ -397,6 +402,8 @@ private:
   std::vector<cache::ComponentDescriptor> peer_components_;
   /// Rank 0's bulk notices, shared with the payloads that release.
   std::shared_ptr<BulkSender> sender_;
+  /// What the cache committed as backing (`commit_backing`), for rank 1.
+  mutable std::atomic<std::size_t> committed_backing_{0};
   /// Last: its reader thread uses everything above.
   std::unique_ptr<Bulk> bulk_;
 };
@@ -415,11 +422,16 @@ public:
   /// disk tier does; the store refuses one without it. `load_read_ahead`
   /// bounds the disk loads read ahead of the channel (at most 32); none reads
   /// 8 ahead with a disk tier and loads each inline without one.
+  /// `peer_budget`: ignore `store.ram_bytes` and wait for rank 0's committed
+  /// backing instead, which `TpMirroredRunner::SendCacheBudget` sends once
+  /// rank 0's cache exists (rank 0's own cache sizes alike). Throws when the
+  /// bulk connection closes first.
   TpExecutor(std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
              std::shared_ptr<TpBulkSocket> bulk,
              std::shared_ptr<TpCallScope> scope = {},
              cache::TpPeerStoreOptions store = {},
-             std::optional<std::size_t> load_read_ahead = std::nullopt);
+             std::optional<std::size_t> load_read_ahead = std::nullopt,
+             bool peer_budget = false);
   ~TpExecutor();
 
   using Respond = std::function<bool(const TpControlResponse&, std::string*)>;

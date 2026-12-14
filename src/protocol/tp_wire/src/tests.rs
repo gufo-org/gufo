@@ -1027,7 +1027,7 @@ fn bulk_frames_round_trip_and_refuse_malformed_payloads() {
         invalid(bulk::decode(&out.0[..len]), "truncated");
     }
     invalid(bulk::decode(&out.0[..out.0.len() - 1]), "invalid");
-    for (at, value) in [(0usize, 2u32), (0, 8), (12, 2)] {
+    for (at, value) in [(0usize, 2u32), (0, 9), (12, 2)] {
         let mut bytes = out.0.clone();
         bytes[at..at + 4].copy_from_slice(&value.to_le_bytes());
         invalid(bulk::decode(&bytes), "invalid");
@@ -1035,6 +1035,11 @@ fn bulk_frames_round_trip_and_refuse_malformed_payloads() {
     let mut more = Writer(Vec::new());
     invalid(bulk::encode(&header, b"key", &mut more), "invalid");
     invalid(bulk::encode(&GufoTpBulkHeader { kind: 2, ..header }, b"keys", &mut more), "invalid");
+    // Rank 0's cache budget: a header without a payload.
+    let budget = GufoTpBulkHeader { kind: 8, first: 1 << 30, ..Default::default() };
+    let mut sealed = Writer(Vec::new());
+    bulk::encode(&budget, b"", &mut sealed).unwrap();
+    assert_eq!(bulk::decode(&sealed.0).unwrap(), (budget, &b""[..]));
 }
 
 #[test]

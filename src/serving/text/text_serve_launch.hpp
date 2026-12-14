@@ -65,6 +65,21 @@ struct TextServeConfig {
   bool draft_policy_given = false;
   /// `--version` text the server reports for the loaded artifact.
   std::string served_version;
+  /// TP=2 (`--tp-*`): two hosts each hold half of the model's split weights.
+  /// Rank 0 serves HTTP; rank 1 runs rank 0's model calls and serves nothing.
+  std::uint32_t tp_world_size = 1;
+  std::uint32_t tp_rank = 0;
+  /// Rank 0: `ADDR:PORT` it listens on (PORT to PORT+2).
+  std::string tp_bind;
+  /// Rank 1: rank 0's `HOST:PORT`.
+  std::string tp_peer;
+  /// The pair's shared secret: the whole file, at least 32 random bytes.
+  std::filesystem::path tp_token_file;
+  /// How the control and bulk connections carry their frames: tcp or rdma.
+  std::string tp_transport = "tcp";
+  std::string tp_rdma_device;
+  std::uint32_t tp_rdma_port = 1;
+  std::optional<std::uint32_t> tp_gid_index;
 };
 
 class ServeLaunchContext;

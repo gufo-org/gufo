@@ -648,8 +648,12 @@ target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
 # and the executor that replays rank 0's model calls on rank 1's runner.
 if(NOT WIN32)
   target_sources(gufo_serving PRIVATE src/serving/text/tp_executor.cpp
-    src/serving/text/tp_executor_worker.cpp)
+    src/serving/text/tp_executor_worker.cpp
+    src/serving/text/tp_serve.cpp)
   target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store)
+  # `gufo serve llm --tp-world-size 2` (inference_backend.cpp,
+  # text_serve_launch.cpp).
+  target_compile_definitions(gufo_serving PUBLIC GUFO_HAS_TP2=1)
 endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
 # re-compiled these sources forced assertions on. One library can only pick

@@ -23,6 +23,11 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/text_generation_scheduler.hpp"
 #include "src/serving/text/text_model_runner.hpp"
+#if defined(GUFO_HAS_TP2)
+#include "src/ext/text_tp.hpp"
+#include "src/serving/text/tp_executor.hpp"
+#include "src/serving/text/tp_serve.hpp"
+#endif
 
 namespace gufo::server {
 
@@ -39,6 +44,64 @@ void SetError(std::string* error, std::string message) {
 bool DiskCacheEnabled(const TextDiskCacheConfig& config) {
   return !config.directory.empty() && config.capacity_bytes > 0;
 }
+
+#if defined(GUFO_HAS_TP2)
+/// Binds the runner's collective scope to the instruction index of the model
+/// call running on this rank, so a call's exchanges pair only with the same
+/// call's exchanges on the peer, whichever requests are open.
+class RunnerCallScope final : public TpCallScope {
+public:
+  explicit RunnerCallScope(std::shared_ptr<const ext::TextModelRunner> runner)
+      : runner_(std::move(runner)),
+        hooks_(ext::experimental::TpHooks(*runner_)) {}
+  [[nodiscard]] bool Begin(std::uint64_t index, std::string* error) override {
+    return hooks_ == nullptr || hooks_->BeginTpOperation(index, error);
+  }
+  [[nodiscard]] bool End(std::uint64_t index, std::string* error) override {
+    return hooks_ == nullptr || hooks_->EndTpOperation(index, error);
+  }
+
+private:
+  std::shared_ptr<const ext::TextModelRunner> runner_;
+  const ext::experimental::TpTextRunner* hooks_;
+};
+
+/// What rank 1 rebuilds a constrained chat's constraint from: none for a
+/// response format, which the request no longer carries as text; rank 0 then
+/// decodes the request one token at a time.
+std::optional<TpConstraintSource> ConstraintSourceOf(
+    const ChatRequest& request, const sampling::SamplingConfig& sampling,
+    ext::InitialOutputState initial) {
+  if (sampling.constraint == nullptr || request.response_format != nullptr) {
+    return std::nullopt;
+  }
+  TpConstraintSource source;
+  for (const auto& tool : request.tools) {
+    source.tools.push_back({.name = tool.name,
+                            .description = tool.description,
+                            .parameters_json = tool.parameters_json,
+                            .definition_json = tool.definition_json});
+  }
+  source.tool_choice = static_cast<std::uint8_t>(request.tool_choice);
+  source.parallel_tool_calls = request.parallel_tool_calls;
+  source.initial_output_state = initial;
+  source.history_tool_calls = std::ranges::any_of(
+      request.messages,
+      [](const auto& message) { return !message.tool_calls.empty(); });
+  return source;
+}
+#endif
+
+/// How a request reaches the scheduler, beside its prompt and sampling.
+struct TextSubmission {
+  ext::InitialOutputState initial{ext::InitialOutputState::kContent};
+  std::optional<sampling::JsonConstraint::ToolFormat> tool_format;
+  std::string tool_dialect;
+  bool qwen_verbatim_values{false};
+#if defined(GUFO_HAS_TP2)
+  std::optional<TpConstraintSource> constraint_source;
+#endif
+};
 
 }  // namespace
 
@@ -104,7 +167,107 @@ struct InferenceBackend::Impl {
     ReasoningOptions reasoning_defaults;
     std::string model_path;
     std::string build_info;
+#if defined(GUFO_HAS_TP2)
+    /// Rank 0 of a TP2 pair: the runner that sends rank 1 each model call,
+    /// the control channel and the broker of rank 1's responses.
+    std::shared_ptr<TpMirroredRunner> tp_runner;
+    std::shared_ptr<TpControlChannel> control;
+    std::shared_ptr<TpResponseBroker> response_broker;
+    /// Rank 1: executes rank 0's model calls. It serves no requests of its
+    /// own, so it has no scheduler.
+    std::shared_ptr<TpExecutor> tp_executor;
+    /// TP2 requests between their command to rank 1 and its verdict, at most
+    /// `tp_max_requests`, and the next request's sequence (zero means "no
+    /// single request" to the instruction protocol).
+    struct TpRequests {
+      std::atomic<std::size_t> open{0};
+      std::atomic<std::uint64_t> next{1};
+    };
+    std::shared_ptr<TpRequests> tp_requests;
+    std::size_t tp_max_requests{0};
+#endif
   };
+
+#if defined(GUFO_HAS_TP2)
+  /// One TP2 request on rank 0, from the command that opens it on rank 1 to
+  /// rank 1's verdict. Requests run concurrently: each model call names its
+  /// request, so rank 1 keeps every open request apart.
+  class TpRequest {
+  public:
+    TpRequest(std::shared_ptr<const State> state, std::uint64_t sequence)
+        : state_(std::move(state)), sequence_(sequence) {}
+    TpRequest(const TpRequest&) = delete;
+    TpRequest& operator=(const TpRequest&) = delete;
+
+    [[nodiscard]] bool finished() const noexcept { return finished_; }
+
+    /// Ends the request on rank 1 (`kEnd` with rank 0's instruction count and
+    /// digest) and collects rank 1's verdict, and the verdicts on any state
+    /// the request reused before they arrived. Call once rank 0 makes no
+    /// further model calls for the request. Returns the first problem, or an
+    /// empty string when both ranks agree.
+    [[nodiscard]] std::string Finish() noexcept {
+      if (finished_) {
+        return {};
+      }
+      finished_ = true;
+      std::string problem;
+      bool settled = false;
+      try {
+        const auto note = [&](std::string message) {
+          if (problem.empty()) {
+            problem = std::move(message);
+          }
+        };
+        std::string error;
+        if (!state_->tp_runner->EndRequest(sequence_, &error)) {
+          note(error);
+          state_->response_broker->FailAll("TP request end failed: " + error);
+        } else {
+          TpControlResponse response;
+          if (!state_->response_broker->WaitForResponse(sequence_, &response,
+                                                        &error)) {
+            note("TP worker response failed: " + error);
+          } else if (!response.error.empty()) {
+            note("TP worker failed: " + response.error);
+          }
+        }
+        if (!state_->tp_runner->AwaitDependencies(sequence_)) {
+          note("TP request reused a state rank 1 rejected");
+        }
+        // A request the ranks disagree about leaves a state that may differ
+        // between them; it is never reused, and the cache replaces it in
+        // time. Other requests keep theirs.
+        state_->tp_runner->Settle(sequence_, problem.empty());
+        settled = true;
+      } catch (...) {
+        if (problem.empty()) {
+          problem = "TP request end failed";
+        }
+      }
+      if (!settled) {
+        // Requests that reused this one's state wait for its verdict.
+        try {
+          state_->tp_runner->Settle(sequence_, false);
+        } catch (...) {
+        }
+      }
+      state_->tp_requests->open.fetch_sub(1);
+      return problem;
+    }
+
+  private:
+    std::shared_ptr<const State> state_;
+    std::uint64_t sequence_{0};
+    bool finished_{false};
+  };
+#else
+  class TpRequest {
+  public:
+    [[nodiscard]] bool finished() const noexcept { return true; }
+    [[nodiscard]] std::string Finish() noexcept { return {}; }
+  };
+#endif
 
   class ScheduledGenerationRequest final : public GenerationRequest {
   public:
@@ -113,19 +276,52 @@ struct InferenceBackend::Impl {
         TextGenerationScheduler::Request scheduled_request,
         InitialOutputState initial = InitialOutputState::kContent,
         std::optional<sampling::JsonConstraint::ToolFormat> tool_format = {},
-        std::string tool_dialect = {}, bool qwen_verbatim_values = false)
+        std::string tool_dialect = {}, bool qwen_verbatim_values = false,
+        std::unique_ptr<TpRequest> tp = {})
         : state_(std::move(model_state)),
           request_(std::move(scheduled_request)),
           tool_format_(tool_format),
           tool_dialect_(std::move(tool_dialect)),
           qwen_verbatim_values_(qwen_verbatim_values),
           initial_(initial),
-          reasoning_(state_->scheduler->runner().ReasoningDelimiters()) {}
+          reasoning_(state_->scheduler->runner().ReasoningDelimiters()),
+          tp_(std::move(tp)) {}
+
+    ~ScheduledGenerationRequest() override {
+      // A TP2 request whose result was never collected must still end on
+      // rank 1, which otherwise keeps it open, and settle the requests that
+      // reused its state.
+      if (tp_ != nullptr && !tp_->finished()) {
+        request_.Cancel();
+        try {
+          (void)request_.Wait({}, {}, {});
+        } catch (...) {
+        }
+        (void)tp_->Finish();
+      }
+    }
 
     Result Wait(const TokenCallback& on_token,
                 const ProgressCallback& on_progress,
                 const StartCallback& on_start) override {
-      auto result = request_.Wait(on_token, on_progress, on_start);
+      std::exception_ptr local_error;
+      Result result;
+      try {
+        result = request_.Wait(on_token, on_progress, on_start);
+      } catch (...) {
+        local_error = std::current_exception();
+      }
+      if (tp_ != nullptr) {
+        // Rank 0 makes no further model calls for the request once its own
+        // wait returns, so the request can end on rank 1 too.
+        const auto problem = tp_->Finish();
+        if (local_error == nullptr && !problem.empty()) {
+          throw std::runtime_error(problem);
+        }
+      }
+      if (local_error != nullptr) {
+        std::rethrow_exception(local_error);
+      }
       const auto& runner = state_->scheduler->runner();
       // A runner may publish markup its raw tokens never spell, so count in
       // the emitted text when the scheduler recorded it.
@@ -141,6 +337,8 @@ struct InferenceBackend::Impl {
       return result;
     }
 
+    /// Never blocks: it may run inside `Wait`'s token callback. The scheduler
+    /// stops the request between model calls, and `Wait` then ends it.
     void Cancel() noexcept override { request_.Cancel(); }
 
     ext::ReasoningMarkup ReasoningDelimiters() const override {
@@ -166,7 +364,142 @@ struct InferenceBackend::Impl {
     const bool qwen_verbatim_values_;
     const InitialOutputState initial_;
     const ext::ReasoningMarkup reasoning_;
+    std::unique_ptr<TpRequest> tp_;
   };
+
+  using Submission = TextSubmission;
+
+  /// Submits a request to the scheduler. On rank 0 of a TP2 pair it first
+  /// tells rank 1 about it: the mirrored runner sends rank 1 each model call
+  /// the scheduler then makes, and the scheduler decides everything else
+  /// (sampling, stop sequences, cancellation between model calls, streaming)
+  /// as on one host.
+  static std::shared_ptr<ScheduledGenerationRequest> Submit(
+      const std::shared_ptr<const State>& state,
+      std::vector<TextRunnerToken> prompt, std::size_t max_tokens,
+      const sampling::SamplingConfig& sampling,
+      const CancellationCheck& is_cancelled, bool stream_output,
+      TextRequestMetadata metadata, Submission submission) {
+#if defined(GUFO_HAS_TP2)
+    if (state->control != nullptr) {
+      return SubmitTp(state, std::move(prompt), max_tokens, sampling,
+                      is_cancelled, stream_output, std::move(metadata),
+                      std::move(submission));
+    }
+#endif
+    auto scheduled = state->scheduler->Submit(
+        std::move(prompt), max_tokens, sampling, is_cancelled, stream_output,
+        std::move(metadata));
+    return std::make_shared<ScheduledGenerationRequest>(
+        state, std::move(scheduled), submission.initial, submission.tool_format,
+        std::move(submission.tool_dialect), submission.qwen_verbatim_values);
+  }
+
+#if defined(GUFO_HAS_TP2)
+  static std::shared_ptr<ScheduledGenerationRequest> SubmitTp(
+      const std::shared_ptr<const State>& state,
+      std::vector<TextRunnerToken> prompt, std::size_t max_tokens,
+      const sampling::SamplingConfig& sampling,
+      const CancellationCheck& is_cancelled, bool stream_output,
+      TextRequestMetadata metadata, Submission submission) {
+    // The scheduler would refuse these too, but only after rank 1 was told
+    // about the request, and a refused command is a failed request rather
+    // than a client error.
+    if (prompt.size() >= state->max_context) {
+      throw std::length_error(
+          "prompt has " + std::to_string(prompt.size()) +
+          " tokens but the context is " + std::to_string(state->max_context) +
+          "; increase --context or shorten the conversation");
+    }
+    // Resolve the budget as the scheduler does, so rank 1 is told the one
+    // rank 0 uses: zero, a request without `max_tokens`, means "until the
+    // context is full".
+    const std::size_t available = state->max_context - prompt.size();
+    if (max_tokens == 0 || max_tokens > available) {
+      max_tokens = available;
+    }
+    if (max_tokens > std::numeric_limits<std::uint32_t>::max()) {
+      throw std::invalid_argument(
+          "TP2 token budget exceeds the protocol range");
+    }
+    if (metadata.cache_prefix_tokens > prompt.size()) {
+      throw std::invalid_argument("TP cache prefix exceeds request prompt");
+    }
+    metadata.cache_prompt =
+        metadata.cache_prompt &&
+        state->tp_runner->Descriptor().capabilities.prefix_reuse;
+    TpControlCommand begin{
+        .max_tokens = static_cast<std::uint32_t>(max_tokens),
+        .cache_prompt = metadata.cache_prompt,
+        .cache_prefix_tokens =
+            static_cast<std::uint32_t>(metadata.cache_prefix_tokens),
+        .client_id = metadata.client_id,
+        .sampling = sampling,
+        .constraint_source = std::move(submission.constraint_source),
+        .stop_at_eos = metadata.stop_at_eos,
+    };
+    if (sampling.reasoning_budget != nullptr) {
+      begin.reasoning_budget = sampling.reasoning_budget->tokens;
+    }
+    if (metadata.prompt_context != nullptr) {
+      begin.prompt_context =
+          state->tp_runner->EncodePromptContext(*metadata.prompt_context);
+    }
+    begin.prompt_tokens.reserve(prompt.size());
+    for (const auto token : prompt) {
+      if (token > static_cast<TextRunnerToken>(
+                      std::numeric_limits<std::int32_t>::max())) {
+        throw std::invalid_argument(
+            "TP2 prompt token exceeds the protocol range");
+      }
+      begin.prompt_tokens.push_back(static_cast<std::int32_t>(token));
+    }
+    // Bounded like the scheduler's queue plus its running requests, so the
+    // response broker always has room for the verdict.
+    auto& requests = *state->tp_requests;
+    if (requests.open.fetch_add(1) >= state->tp_max_requests) {
+      requests.open.fetch_sub(1);
+      throw TextGenerationError(TextGenerationErrorCode::kQueueFull,
+                                "text generation pending queue is full");
+    }
+    begin.sequence = requests.next.fetch_add(1);
+    std::string error;
+    if (!state->response_broker->RegisterPendingResponse(begin.sequence,
+                                                         &error)) {
+      requests.open.fetch_sub(1);
+      throw std::runtime_error("TP response registration failed: " + error);
+    }
+    // Rank 1 must know the request before its first model call, and rank 0's
+    // runner before the scheduler can lease it a state. The channel keeps
+    // order, so the command reaches rank 1 before any call for the request.
+    if (!state->control->SendCommand(begin, &error)) {
+      std::string cancel_error;
+      (void)state->response_broker->CancelUnsentResponse(begin.sequence,
+                                                         &cancel_error);
+      requests.open.fetch_sub(1);
+      throw std::runtime_error("TP worker command failed: " + error);
+    }
+    state->tp_runner->BeginRequest(begin.sequence,
+                                   begin.constraint_source.has_value());
+    auto tp = std::make_unique<TpRequest>(state, begin.sequence);
+    try {
+      metadata.prompt_context = std::make_shared<TpRequestContext>(
+          begin.sequence, std::move(metadata.prompt_context));
+      auto scheduled = state->scheduler->Submit(
+          std::move(prompt), max_tokens, sampling, is_cancelled, stream_output,
+          std::move(metadata));
+      return std::make_shared<ScheduledGenerationRequest>(
+          state, std::move(scheduled), submission.initial,
+          submission.tool_format, std::move(submission.tool_dialect),
+          submission.qwen_verbatim_values, std::move(tp));
+    } catch (...) {
+      // Rank 0 made no model call for the request, so it ends on rank 1 with
+      // none either.
+      (void)tp->Finish();
+      throw;
+    }
+  }
+#endif
 
   // Prepares and runs a chat when waited, with the selection admitted at
   // its start.
@@ -221,7 +554,7 @@ struct InferenceBackend::Impl {
       InitialOutputState initial = InitialOutputState::kContent,
       bool cache_persist = true, bool chat_template = false,
       bool cache_capture = true, LoraSnapshot lora = {},
-      std::size_t shared_prefix_tokens = 0) {
+      std::size_t shared_prefix_tokens = 0, Submission submission = {}) {
     Result result;
     result.prompt_tokens = prompt_tokens.size();
     result.client_id = client_id.empty() ? "anonymous" : client_id;
@@ -233,31 +566,38 @@ struct InferenceBackend::Impl {
       return result;
     }
 
-    auto request = current->scheduler->Submit(
-        std::move(prompt_tokens), max_tokens, sampling, is_cancelled,
-        static_cast<bool>(on_token),
-        TextRequestMetadata{
-            .client_id = std::move(client_id),
-            .deadline = std::nullopt,
-            .request_start = request_start,
-            .prompt_context = std::move(context),
-            .lora = std::move(lora),
-            .cache_prompt = cache_prompt,
-            .cache_persist = cache_persist,
-            .cache_capture = cache_capture,
-            .cache_prefix_tokens = cache_prefix_tokens,
-            .shared_prefix_tokens = shared_prefix_tokens,
-            .stop_sequences = stop_sequences,
-            .chat_template = chat_template,
-            .initial_output_state = {},
-        });
-    ScheduledGenerationRequest generation(std::move(current),
-                                          std::move(request), initial);
-    return generation.Wait(on_token, {}, {});
+    submission.initial = initial;
+    const auto generation =
+        Submit(current, std::move(prompt_tokens), max_tokens, sampling,
+               is_cancelled, static_cast<bool>(on_token),
+               TextRequestMetadata{
+                   .client_id = std::move(client_id),
+                   .deadline = std::nullopt,
+                   .request_start = request_start,
+                   .prompt_context = std::move(context),
+                   .lora = std::move(lora),
+                   .cache_prompt = cache_prompt,
+                   .cache_persist = cache_persist,
+                   .cache_capture = cache_capture,
+                   .cache_prefix_tokens = cache_prefix_tokens,
+                   .shared_prefix_tokens = shared_prefix_tokens,
+                   .stop_sequences = stop_sequences,
+                   .chat_template = chat_template,
+                   .initial_output_state = {},
+               },
+               std::move(submission));
+    return generation->Wait(on_token, {}, {});
   }
 
   mutable std::mutex state_mutex;
   std::shared_ptr<const State> state;
+#if defined(GUFO_HAS_TP2)
+  /// This rank's pair, from `set_tp_pair`, and the settings its handshake
+  /// compares that the runner does not report.
+  std::shared_ptr<TpServePair> tp_pair;
+  std::uint32_t tp_max_draft_tokens{0};
+  bool tp_yarn{false};
+#endif
 };
 
 InferenceBackend::InferenceBackend() : impl_(std::make_unique<Impl>()) {}
@@ -301,6 +641,72 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
     new_state->supports_images = desc.capabilities.supports_vision;
     new_state->model_id = desc.model_id;
     new_state->max_context = desc.max_context;
+#if defined(GUFO_HAS_TP2)
+    std::shared_ptr<TpMirroredRunner> tp_runner;
+    if (const auto pair = impl_->tp_pair) {
+      if (!lora.files.empty()) {
+        SetError(error, "TP=2 does not serve LoRA adapters yet");
+        return false;
+      }
+      if (desc.scheduling.pass_tokens >
+          std::numeric_limits<std::uint32_t>::max()) {
+        SetError(error, "the prefill pass exceeds the TP control range");
+        return false;
+      }
+      // Both ranks must run the same model the same way: the handshake
+      // compares what decides the shape of every call.
+      const TpControlConfig control_config{
+          .rank = pair->rank,
+          .world_size = 2,
+          .max_context = desc.max_context,
+          .max_draft_tokens = impl_->tp_max_draft_tokens,
+          .use_mtp = desc.capabilities.multi_token_decode,
+          .prefill_chunk_tokens =
+              static_cast<std::uint32_t>(desc.scheduling.pass_tokens),
+          .sessions = static_cast<std::uint32_t>(session_count),
+          .vision = desc.capabilities.supports_vision,
+          .yarn = impl_->tp_yarn,
+      };
+      std::string control_error;
+      if (!pair->control->Handshake(control_config, &control_error)) {
+        SetError(error, "TP handshake failed: " + control_error);
+        return false;
+      }
+      new_state->control = pair->control;
+      new_state->tp_requests = std::make_shared<Impl::State::TpRequests>();
+      new_state->tp_max_requests =
+          session_count + scheduler_policy.max_pending_requests;
+      auto scope = std::make_shared<RunnerCallScope>(runner);
+      if (pair->rank != 0) {
+        // Rank 1 serves nothing itself: it executes rank 0's model calls on
+        // as many states as rank 0's cache creates, and stores its half of
+        // the checkpoints that cache retains, in RAM as large as rank 0's
+        // backing and on disk within rank 0's disk budget.
+        Logger::Info("loader", "event=load_phase phase=sessions " +
+                                   Logger::MemoryStatus());
+        cache::TpPeerStoreOptions store;
+        if (DiskCacheEnabled(disk_cache_config)) {
+          store.disk_directory = disk_cache_config.directory;
+          store.disk_bytes = disk_cache_config.capacity_bytes;
+        }
+        new_state->tp_executor = std::make_shared<TpExecutor>(
+            std::move(runner), session_count, pair->bulk, std::move(scope),
+            std::move(store), std::nullopt, /*peer_budget=*/true);
+        const std::lock_guard<std::mutex> lock(impl_->state_mutex);
+        impl_->state = std::move(new_state);
+        return true;
+      }
+      new_state->response_broker = std::make_shared<TpResponseBroker>(
+          pair->control, new_state->tp_max_requests);
+      tp_runner = std::make_shared<TpMirroredRunner>(
+          std::move(runner),
+          std::make_shared<TpControlInstructionSink>(
+              pair->control, new_state->response_broker),
+          pair->bulk, pair->link, std::move(scope));
+      new_state->tp_runner = tp_runner;
+      runner = tp_runner;
+    }
+#endif
     std::optional<TextRunnerDiskCacheOptions> runner_disk_cache;
     if (DiskCacheEnabled(disk_cache_config)) {
       runner_disk_cache = TextRunnerDiskCacheOptions{
@@ -322,6 +728,13 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
         ram_cache_config);
     new_state->scheduler = std::make_shared<TextGenerationScheduler>(
         std::move(runner_pool), scheduler_policy);
+#if defined(GUFO_HAS_TP2)
+    // Rank 1 sizes its half of the checkpoints from what this cache
+    // committed; it waits for this before it serves.
+    if (tp_runner != nullptr) {
+      tp_runner->SendCacheBudget();
+    }
+#endif
     {
       const std::lock_guard<std::mutex> lock(impl_->state_mutex);
       impl_->state = std::move(new_state);
@@ -396,7 +809,32 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
     return false;
   }
   report(0.05, "Loading weights");
-  auto runner = provider->create(options, error);
+  std::shared_ptr<ext::TextModelRunner> runner;
+#if defined(GUFO_HAS_TP2)
+  if (impl_->tp_pair != nullptr) {
+    const auto factory =
+        ext::experimental::FindTpTextRunnerFactory(provider->id);
+    if (factory == nullptr) {
+      SetError(error, "provider " + provider->id +
+                          " cannot run with --tp-world-size 2");
+      return false;
+    }
+    if (!options.lora.files.empty()) {
+      SetError(error, "TP=2 does not serve LoRA adapters yet");
+      return false;
+    }
+    impl_->tp_max_draft_tokens =
+        options.speculative.backend == ext::TextSpeculativeBackend::kMtp
+            ? options.speculative.max_draft_tokens
+            : 0;
+    impl_->tp_yarn = enable_yarn;
+    runner = factory(options, impl_->tp_pair->runner, error);
+  } else {
+    runner = provider->create(options, error);
+  }
+#else
+  runner = provider->create(options, error);
+#endif
   if (runner == nullptr) {
     return false;
   }
@@ -416,6 +854,72 @@ bool InferenceBackend::load(const std::string&, std::string* error,
   return false;
 }
 #endif
+
+void InferenceBackend::set_tp_pair(std::shared_ptr<TpServePair> pair) {
+#if defined(GUFO_HAS_TP2)
+  impl_->tp_pair = std::move(pair);
+#else
+  (void)pair;
+#endif
+}
+
+bool InferenceBackend::run_tp_worker(std::string* error) {
+#if defined(GUFO_HAS_TP2)
+  const auto state = impl_->Snapshot();
+  if (state == nullptr || state->control == nullptr ||
+      state->tp_executor == nullptr) {
+    SetError(error, "the TP worker needs a loaded rank-1 model");
+    return false;
+  }
+  const auto respond = [control = state->control](
+                           const TpControlResponse& response,
+                           std::string* respond_error) {
+    return control->SendResponse(response, respond_error);
+  };
+  for (;;) {
+    TpControlCommand command;
+    std::string control_error;
+    if (!state->control->ReceiveCommand(&command, &control_error)) {
+      SetError(error, "TP worker command receive failed: " + control_error);
+      return false;
+    }
+    if (!state->tp_executor->Execute(command, respond, &control_error)) {
+      SetError(error, "TP worker: " + control_error);
+      return false;
+    }
+  }
+#else
+  SetError(error, "this build has no TP=2 support");
+  return false;
+#endif
+}
+
+bool InferenceBackend::flush_tp_store(std::chrono::milliseconds timeout) {
+#if defined(GUFO_HAS_TP2)
+  const auto state = impl_->Snapshot();
+  return state == nullptr || state->tp_executor == nullptr ||
+         state->tp_executor->FlushPeerStore(timeout);
+#else
+  (void)timeout;
+  return true;
+#endif
+}
+
+std::string InferenceBackend::tp_failure() const {
+#if defined(GUFO_HAS_TP2)
+  const auto state = impl_->Snapshot();
+  if (state == nullptr || state->tp_runner == nullptr) {
+    return {};
+  }
+  auto failure = state->tp_runner->Failure();
+  if (failure.empty() && state->response_broker != nullptr) {
+    failure = state->response_broker->Failure();
+  }
+  return failure;
+#else
+  return {};
+#endif
+}
 
 std::vector<LoraListing> InferenceBackend::lora_adapters() const {
   auto state = impl_->Snapshot();
@@ -446,12 +950,15 @@ std::vector<std::string> InferenceBackend::model_ids() const {
 }
 
 bool InferenceBackend::ready() const {
-  return impl_->Snapshot() != nullptr;
+  // A TP2 rank 0 whose pair broke fails every request.
+  return impl_->Snapshot() != nullptr && tp_failure().empty();
 }
 
 bool InferenceBackend::device_lost() const {
   const auto state = impl_->Snapshot();
-  return state != nullptr && state->scheduler->device_lost();
+  // A TP2 rank 1 runs no scheduler of its own.
+  return state != nullptr && state->scheduler != nullptr &&
+         state->scheduler->device_lost();
 }
 
 InferenceBackend::RequestCapabilities InferenceBackend::request_capabilities()
@@ -469,8 +976,9 @@ std::uint32_t InferenceBackend::max_context() const {
 std::vector<InferenceBackend::SessionState> InferenceBackend::session_states()
     const {
   const auto state = impl_->Snapshot();
-  return state != nullptr ? state->scheduler->SessionStates()
-                          : std::vector<SessionState>{};
+  return state != nullptr && state->scheduler != nullptr
+             ? state->scheduler->SessionStates()
+             : std::vector<SessionState>{};
 }
 
 std::optional<InferenceBackend::SharedState> InferenceBackend::shared_state()
@@ -631,13 +1139,18 @@ InferenceBackend::Result InferenceBackend::Impl::Chat(
     effective_sampling.reasoning_budget =
         state->scheduler->runner().BuildReasoningBudget(
             *request.reasoning.budget_tokens, prompt->tokens, initial);
+  Submission submission;
+#if defined(GUFO_HAS_TP2)
+  submission.constraint_source =
+      ConstraintSourceOf(effective_request, effective_sampling, initial);
+#endif
   return GenerateScheduled(
       state, std::move(prompt->tokens), request_start, max_tokens,
       effective_sampling, is_cancelled, on_token, request.client_id,
       std::move(prompt->context), request.cache_prompt,
       prompt->cache_prefix_tokens, request.stop_sequences, initial,
       request.cache_persist, true, request.cache_capture, std::move(selection),
-      prompt->shared_prefix_tokens);
+      prompt->shared_prefix_tokens, std::move(submission));
 }
 
 std::shared_ptr<InferenceBackend::GenerationRequest>
@@ -658,9 +1171,9 @@ InferenceBackend::start_complete(
   }
   auto selection = state->Admit(lora);
   auto prompt_tokens = state->scheduler->runner().Tokenize(prompt);
-  auto scheduled_request = state->scheduler->Submit(
-      std::move(prompt_tokens), max_tokens, sampling_config, is_cancelled,
-      stream_output,
+  return Impl::Submit(
+      state, std::move(prompt_tokens), max_tokens, sampling_config,
+      is_cancelled, stream_output,
       TextRequestMetadata{
           .client_id = client_id.empty() ? "anonymous" : std::string(client_id),
           .deadline = std::nullopt,
@@ -675,9 +1188,8 @@ InferenceBackend::start_complete(
           .stop_sequences = stop_sequences,
           .return_progress = return_progress,
           .initial_output_state = {},
-      });
-  return std::make_shared<Impl::ScheduledGenerationRequest>(
-      state, std::move(scheduled_request));
+      },
+      {});
 }
 
 std::shared_ptr<InferenceBackend::GenerationRequest>
@@ -723,29 +1235,36 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
             *request.reasoning.budget_tokens, prompt->tokens, initial);
   const std::string client_id =
       request.client_id.empty() ? "anonymous" : request.client_id;
-  auto scheduled_request = state->scheduler->Submit(
-      std::move(prompt->tokens), max_tokens, effective_sampling, is_cancelled,
-      stream_output,
-      TextRequestMetadata{
-          .client_id = client_id,
-          .deadline = std::nullopt,
-          .request_start = request_start,
-          .prompt_context = std::move(prompt->context),
-          .lora = std::move(selection),
-          .cache_prompt = request.cache_prompt,
-          .cache_persist = request.cache_persist,
-          .cache_capture = request.cache_capture,
-          .cache_prefix_tokens = prompt->cache_prefix_tokens,
-          .shared_prefix_tokens = prompt->shared_prefix_tokens,
-          .stop_sequences = request.stop_sequences,
-          .return_progress = request.return_progress,
-          .chat_template = true,
-          .initial_output_state = initial,
-      });
-  return std::make_shared<Impl::ScheduledGenerationRequest>(
-      state, std::move(scheduled_request), initial, tool_format,
-      std::move(tool_dialect),
-      QwenVerbatimValues(state->scheduler->runner(), effective_request));
+  Impl::Submission submission{
+      .initial = initial,
+      .tool_format = tool_format,
+      .tool_dialect = std::move(tool_dialect),
+      .qwen_verbatim_values =
+          QwenVerbatimValues(state->scheduler->runner(), effective_request),
+  };
+#if defined(GUFO_HAS_TP2)
+  submission.constraint_source =
+      ConstraintSourceOf(effective_request, effective_sampling, initial);
+#endif
+  return Impl::Submit(state, std::move(prompt->tokens), max_tokens,
+                      effective_sampling, is_cancelled, stream_output,
+                      TextRequestMetadata{
+                          .client_id = client_id,
+                          .deadline = std::nullopt,
+                          .request_start = request_start,
+                          .prompt_context = std::move(prompt->context),
+                          .lora = std::move(selection),
+                          .cache_prompt = request.cache_prompt,
+                          .cache_persist = request.cache_persist,
+                          .cache_capture = request.cache_capture,
+                          .cache_prefix_tokens = prompt->cache_prefix_tokens,
+                          .shared_prefix_tokens = prompt->shared_prefix_tokens,
+                          .stop_sequences = request.stop_sequences,
+                          .return_progress = request.return_progress,
+                          .chat_template = true,
+                          .initial_output_state = initial,
+                      },
+                      std::move(submission));
 }
 
 InferenceBackend::Result InferenceBackend::chat(

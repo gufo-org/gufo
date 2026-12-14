@@ -4,7 +4,8 @@
 // `TextModelRunner` so a TP2 pair (rank 0's calls replayed on a peer) runs
 // its calls with the same shapes on both ranks. Reach it through
 // `gufo/ext/experimental/text_tp.hpp`; it may change without an extension API
-// record until it is promoted.
+// record until it is promoted. It also holds what serving gives a runner that
+// joins a TP2 pair: its rank and the connection its transport pairs over.
 
 #include <cstdint>
 #include <memory>
@@ -12,6 +13,7 @@
 #include <span>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "src/ext/text.hpp"
@@ -120,5 +122,48 @@ public:
     const TextModelRunner& runner) {
   return dynamic_cast<const TpTextRunner*>(&runner);
 }
+
+/// The connection a TP2 runner sets up its tensor transport over: serving
+/// pairs it, authenticated by the pair's token, before the runner loads.
+class TpBootstrap {
+public:
+  virtual ~TpBootstrap() = default;
+  /// Sends `local` and returns the peer's message of the same round. Fails
+  /// within a bounded time when the peer sends nothing.
+  [[nodiscard]] virtual bool Exchange(std::span<const std::uint8_t> local,
+                                      std::vector<std::uint8_t>* remote,
+                                      std::string* error) = 0;
+  /// The native handle of a connection the peer holds open while it lives
+  /// (a file descriptor on Linux), or -1 for none. It stays open while the
+  /// bootstrap lives, so a runner keeps the bootstrap as long as its
+  /// transport.
+  [[nodiscard]] virtual std::intptr_t watch_handle() const noexcept = 0;
+};
+
+/// This rank of a TP2 pair, as serving gives it to the runner factory.
+struct TpPair {
+  std::uint32_t rank{0};
+  std::uint32_t world_size{2};
+  /// The transport's settings: `--tp-rdma-device`, `--tp-rdma-port` and
+  /// `--tp-gid-index` (unset: the transport's default GID).
+  std::string rdma_device;
+  std::uint8_t rdma_port{1};
+  std::optional<std::uint32_t> gid_index;
+  /// Never null.
+  std::shared_ptr<TpBootstrap> bootstrap;
+};
+
+/// Creates the runner of one TP2 rank: `TextProvider::create` with the
+/// pair's transport. The runner implements `TpTextRunner`.
+using TpTextRunnerFactory = std::shared_ptr<TextModelRunner> (*)(
+    const TextRunnerOptions& options, const TpPair& pair, std::string* error);
+
+/// Lets `gufo serve llm --tp-world-size 2` serve the provider `provider_id`.
+void RegisterTpTextRunnerFactory(std::string provider_id,
+                                 TpTextRunnerFactory factory);
+/// The factory registered for `provider_id`, or null: the provider cannot run
+/// as a TP2 rank.
+[[nodiscard]] TpTextRunnerFactory FindTpTextRunnerFactory(
+    std::string_view provider_id);
 
 }  // namespace gufo::ext::experimental

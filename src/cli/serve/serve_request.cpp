@@ -113,6 +113,17 @@ server::TextServeConfig TextOf(const GufoCliServeLlm& options) {
   Set(options.cache_disk_staging_bytes, &text.cache_disk_staging_bytes);
   text.log_progress = options.log_progress;
   text.trace_path = Native(options.trace_path);
+  Set(options.tp_world_size, &text.tp_world_size);
+  Set(options.tp_rank, &text.tp_rank);
+  text.tp_bind = Native(options.tp_bind);
+  text.tp_peer = Native(options.tp_peer);
+  text.tp_token_file = PathOf(options.tp_token_file);
+  if (options.tp_transport.len != 0)
+    text.tp_transport = Native(options.tp_transport);
+  text.tp_rdma_device = Native(options.tp_rdma_device);
+  Set(options.tp_rdma_port, &text.tp_rdma_port);
+  if (options.tp_gid_index.set)
+    text.tp_gid_index = static_cast<std::uint32_t>(options.tp_gid_index.value);
   // As `gufo --version` prints it; CMake defines both for this target.
   text.served_version = GUFO_RELEASE_VERSION " (" GUFO_REVISION ")";
   return text;

@@ -28,6 +28,9 @@ enum class TpBulkKind : std::uint32_t {
   kRemoved = 6,
   /// Rank 0's disk files at its startup, 17 bytes each: id, then 1 if private.
   kLive = 7,
+  /// Rank 0's committed cache backing in `first`, without a payload: rank 1
+  /// sizes its store's RAM from it (`TpMirroredRunner::SendCacheBudget`).
+  kBudget = 8,
 };
 
 struct TpBulkHeader {

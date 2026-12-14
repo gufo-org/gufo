@@ -1,0 +1,60 @@
+#ifndef GUFO_SERVER_TP_SERVE_HPP_
+#define GUFO_SERVER_TP_SERVE_HPP_
+
+// `gufo serve llm --tp-world-size 2`: pairs the two ranks of a TP=2 pair
+// before either loads its model (Linux only, like the TP=2 link).
+
+#include <cstdint>
+#include <memory>
+#include <optional>
+#include <string>
+
+#include "src/ext/text_tp.hpp"
+#include "src/serving/text/tp_bulk.hpp"
+#include "src/serving/text/tp_control.hpp"
+#include "src/serving/text/tp_link.hpp"
+
+namespace gufo::server {
+
+/// The `--tp-*` options of `gufo serve llm`.
+struct TpServeOptions {
+  std::uint32_t rank{0};
+  /// Rank 0: `ADDR:PORT` to listen on. Rank 0 also listens on PORT+1 and
+  /// PORT+2: the control channel, the bulk connection and the tensor
+  /// transport's bootstrap each have their own connection.
+  std::string bind;
+  /// Rank 1: rank 0's `HOST:PORT`.
+  std::string peer;
+  /// The pair's shared secret (`--tp-token-file`).
+  std::string token;
+  TpTransport transport{TpTransport::kTcp};
+  std::string rdma_device;
+  std::uint8_t rdma_port{1};
+  std::optional<std::uint32_t> gid_index;
+};
+
+/// A rank whose connections to its peer are paired.
+struct TpServePair {
+  std::uint32_t rank{0};
+  /// The pair's link settings; `pair_timeout` also bounds how long rank 0
+  /// waits for rank 1's cache components after its load.
+  TpLinkOptions link;
+  std::shared_ptr<TpControlChannel> control;
+  std::shared_ptr<TpBulkSocket> bulk;
+  /// What the runner factory gets: its rank, transport and bootstrap.
+  ext::experimental::TpPair runner;
+};
+
+/// Splits `HOST:PORT` (`[V6]:PORT` too); false when either part is missing.
+[[nodiscard]] bool SplitTpAddress(const std::string& text, std::string* host,
+                                  std::uint16_t* port);
+
+/// Pairs this rank's three connections with the peer: rank 0 listens and
+/// waits up to the link's pair timeout, rank 1 connects. Null with `*error`
+/// set on failure.
+[[nodiscard]] std::unique_ptr<TpServePair> PairTpRanks(
+    const TpServeOptions& options, std::string* error);
+
+}  // namespace gufo::server
+
+#endif  // GUFO_SERVER_TP_SERVE_HPP_
