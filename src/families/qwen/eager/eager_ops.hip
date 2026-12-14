@@ -1767,6 +1767,40 @@ dim3 Grid(std::size_t count) {
   return dim3(static_cast<unsigned int>((count + block_size - 1) / block_size));
 }
 
+__global__ void SaveKvPrefixBf16Kernel(
+    const float* __restrict__ key_cache, const float* __restrict__ value_cache,
+    std::uint16_t* __restrict__ snapshot_key,
+    std::uint16_t* __restrict__ snapshot_value, std::size_t capacity,
+    std::size_t tokens, std::size_t head_dim) {
+  const std::size_t pos = blockIdx.x;
+  const std::size_t lh = blockIdx.y;
+  const std::size_t src_base = (lh * capacity + pos) * head_dim;
+  const std::size_t dst_base = (lh * tokens + pos) * head_dim;
+  for (std::size_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
+    snapshot_key[dst_base + d] = static_cast<std::uint16_t>(
+        __float_as_uint(key_cache[src_base + d]) >> 16U);
+    snapshot_value[dst_base + d] = static_cast<std::uint16_t>(
+        __float_as_uint(value_cache[src_base + d]) >> 16U);
+  }
+}
+
+__global__ void RestoreKvPrefixBf16Kernel(
+    const std::uint16_t* __restrict__ snapshot_key,
+    const std::uint16_t* __restrict__ snapshot_value,
+    float* __restrict__ key_cache, float* __restrict__ value_cache,
+    std::size_t capacity, std::size_t snapshot_tokens, std::size_t head_dim) {
+  const std::size_t pos = blockIdx.x;
+  const std::size_t lh = blockIdx.y;
+  const std::size_t src_base = (lh * snapshot_tokens + pos) * head_dim;
+  const std::size_t dst_base = (lh * capacity + pos) * head_dim;
+  for (std::size_t d = threadIdx.x; d < head_dim; d += blockDim.x) {
+    key_cache[dst_base + d] = __uint_as_float(
+        static_cast<std::uint32_t>(snapshot_key[src_base + d]) << 16U);
+    value_cache[dst_base + d] = __uint_as_float(
+        static_cast<std::uint32_t>(snapshot_value[src_base + d]) << 16U);
+  }
+}
+
 }  // namespace
 
 void LaunchBfloat16Attention(const float* query, const float* key,
@@ -2629,6 +2663,42 @@ bool LaunchBfloat16GemvSwiGlu(const void* gate_weights_bfloat16,
     default:
       return false;
   }
+}
+
+void LaunchSaveKvPrefixBf16(const float* key_cache, const float* value_cache,
+                            std::uint16_t* snapshot_key,
+                            std::uint16_t* snapshot_value,
+                            std::size_t total_heads, std::size_t capacity,
+                            std::size_t tokens, std::size_t head_dim,
+                            hipStream_t stream) {
+  if (total_heads == 0 || tokens == 0 || head_dim == 0 || tokens > capacity) {
+    return;
+  }
+  const unsigned int threads = head_dim <= 128 ? 128U : 256U;
+  SaveKvPrefixBf16Kernel<<<dim3(static_cast<unsigned int>(tokens),
+                                static_cast<unsigned int>(total_heads)),
+                           threads, 0, stream>>>(key_cache, value_cache,
+                                                 snapshot_key, snapshot_value,
+                                                 capacity, tokens, head_dim);
+}
+
+void LaunchRestoreKvPrefixBf16(const std::uint16_t* snapshot_key,
+                               const std::uint16_t* snapshot_value,
+                               float* key_cache, float* value_cache,
+                               std::size_t total_heads, std::size_t capacity,
+                               std::size_t snapshot_tokens,
+                               std::size_t copy_tokens, std::size_t head_dim,
+                               hipStream_t stream) {
+  if (total_heads == 0 || copy_tokens == 0 || head_dim == 0 ||
+      copy_tokens > snapshot_tokens || copy_tokens > capacity) {
+    return;
+  }
+  const unsigned int threads = head_dim <= 128 ? 128U : 256U;
+  RestoreKvPrefixBf16Kernel<<<dim3(static_cast<unsigned int>(copy_tokens),
+                                   static_cast<unsigned int>(total_heads)),
+                              threads, 0, stream>>>(
+      snapshot_key, snapshot_value, key_cache, value_cache, capacity,
+      snapshot_tokens, head_dim);
 }
 
 }  // namespace gufo::qwen::eager
