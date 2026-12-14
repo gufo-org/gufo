@@ -20,7 +20,7 @@
 #include "src/models/minimax_h3/audio_vae_ops.hip.hpp"
 #include "src/models/minimax_h3/json.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
-#include "src/models/minimax_h3/sha256.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 #ifndef GUFO_H3_SOURCE_MANIFEST
 #define GUFO_H3_SOURCE_MANIFEST ""
@@ -32,12 +32,12 @@
 
 namespace {
 
+using gufo::crypto::Sha256FileHex;
 using gufo::minimax_h3::AudioVaeDecoder;
 using gufo::minimax_h3::AudioVaeTelemetry;
 using gufo::minimax_h3::AudioWaveform;
 using gufo::minimax_h3::CancellationToken;
 using gufo::minimax_h3::ModelInventory;
-using gufo::minimax_h3::Sha256File;
 namespace audio_ops = gufo::minimax_h3::audio_vae_ops;
 namespace json = gufo::minimax_h3::json;
 
@@ -440,7 +440,7 @@ int RealTest() {
         Required(entry, "bytes").AsUint64()) {
       Fail("AudioVAE oracle size differs for " + std::string(name));
     }
-    if (Sha256File(golden / name) != Required(entry, "sha256").AsString()) {
+    if (Sha256FileHex(golden / name) != Required(entry, "sha256").AsString()) {
       Fail("AudioVAE oracle hash differs for " + std::string(name));
     }
   }
