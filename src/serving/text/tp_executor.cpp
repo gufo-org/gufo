@@ -1272,6 +1272,17 @@ bool TpMirroredRunner::EndRequest(std::uint64_t sequence, std::string* error) {
   return true;
 }
 
+void TpMirroredRunner::CancelRequest(std::uint64_t sequence) noexcept {
+  try {
+    {
+      const std::lock_guard<std::mutex> lock(mutex_);
+      requests_.erase(sequence);
+    }
+    Settle(sequence, false);
+  } catch (...) {
+  }
+}
+
 void TpMirroredRunner::Settle(std::uint64_t sequence, bool agreed) {
   {
     const std::lock_guard<std::mutex> lock(mutex_);

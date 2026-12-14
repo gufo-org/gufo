@@ -185,6 +185,9 @@ public:
   /// `constraint_mirrored`: rank 1 rebuilt the request's constraint, so its
   /// multi-token cycles can be mirrored like an unconstrained request's.
   void BeginRequest(std::uint64_t sequence, bool constraint_mirrored = false);
+  /// Withdraws `sequence` after `BeginRequest` when rank 1 was never told
+  /// about it: no model call was made, and nothing is sent.
+  void CancelRequest(std::uint64_t sequence) noexcept;
   /// Sends `kEnd` with the request's instruction count and digest and
   /// releases its state. Returns false when the send failed.
   [[nodiscard]] bool EndRequest(std::uint64_t sequence, std::string* error);

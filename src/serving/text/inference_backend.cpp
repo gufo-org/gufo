@@ -488,13 +488,19 @@ struct InferenceBackend::Impl {
                                 "text generation pending queue is full");
     }
     begin.sequence = requests.next.fetch_add(1);
-    // Until the command reached rank 1, a failure releases the open count
-    // and the broker's registration here; afterwards `tp` owns both and its
-    // `Finish` ends the request on rank 1.
+    // Until the command reached rank 1, a failure releases the open count,
+    // rank 0's runner's request and the broker's registration here;
+    // afterwards `tp` owns them and its `Finish` ends the request on rank 1.
     std::unique_ptr<TpRequest> tp;
+    bool began = false;
     bool registered = false;
     try {
       tp = std::make_unique<TpRequest>(state, begin.sequence);
+      // Rank 0's runner first: a request it cannot open never reaches rank
+      // 1, which would otherwise hold a request rank 0 cannot end.
+      state->tp_runner->BeginRequest(begin.sequence,
+                                     begin.constraint_source.has_value());
+      began = true;
       std::string error;
       if (!state->response_broker->RegisterPendingResponse(begin.sequence,
                                                            &error)) {
@@ -514,15 +520,13 @@ struct InferenceBackend::Impl {
         (void)state->response_broker->CancelUnsentResponse(begin.sequence,
                                                            &cancel_error);
       }
+      if (began) {
+        state->tp_runner->CancelRequest(begin.sequence);
+      }
       requests.open.fetch_sub(1);
       throw;
     }
     try {
-      // A request rank 0's runner cannot open fails in `Finish`, which then
-      // fails the broker's pending responses: rank 1 holds a request rank 0
-      // cannot end.
-      state->tp_runner->BeginRequest(begin.sequence,
-                                     begin.constraint_source.has_value());
       metadata.prompt_context = std::make_shared<TpRequestContext>(
           begin.sequence, std::move(metadata.prompt_context));
       auto scheduled = state->scheduler->Submit(

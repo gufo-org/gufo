@@ -1972,6 +1972,27 @@ int main(int argc, char** argv) {
             "rank 1's failed forward aborts its scope instead of ending it");
   }
 
+  // A request rank 1 was never told about is withdrawn on rank 0 alone: it
+  // sends nothing, and the sequence is not reused.
+  {
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{});
+    auto sink = std::make_shared<CaptureSink>();
+    Direct direct(toy, sink, nullptr);
+    direct.runner->BeginRequest(5);
+    direct.runner->CancelRequest(5);
+    std::string end_error;
+    bool reopened = true;
+    try {
+      direct.runner->BeginRequest(5);
+    } catch (const std::logic_error&) {
+      reopened = false;
+    }
+    Require(sink->sent.empty() && !reopened &&
+                !direct.runner->EndRequest(5, &end_error) &&
+                direct.runner->AwaitDependencies(5),
+            "a withdrawn request sends nothing and stays closed");
+  }
+
   // A constraint's runtime failure inside a forward (a grammar work limit,
   // no valid token) follows from the request alone, so both ranks meet it at
   // the same point: each ends its scope cleanly, only that request fails,
