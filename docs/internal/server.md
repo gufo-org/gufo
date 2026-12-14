@@ -1648,9 +1648,10 @@ queued spill writes (copies already on disk stay) and, for up to 10 minutes,
 reads rank 0's last cache notices after a goodbye and finishes the disk writes
 rank 0's disk entries need, logging `tp_peer_store_flushing` progress, and
 closes its store. Give its supervisor a stop timeout that long, or a restart
-restores less; another signal during the flush abandons it at once. A
-restarted rank 1 with a disk tier waits up to 11 minutes for the previous one
-to release the store's directory before it pairs and loads its model.
+restores less; another signal during the flush abandons it at once, and rank 1
+then exits with status 1 even after a goodbye. A restarted rank 1 with a disk
+tier waits up to 11 minutes for the previous one to release the store's
+directory before it pairs and loads its model.
 
 TP=2 refuses LoRA adapters before the ranks pair. The cache does not rewrite a
 replayed answer to the tokens a live frontier sampled for the same text, since
