@@ -292,7 +292,8 @@ std::optional<std::string> ReadTpTokenFile(const std::filesystem::path& path,
   return token;
 }
 
-std::string CheckTpOptions(const TextServeConfig& config) {
+std::string CheckTpOptions(const TextServeConfig& config,
+                           std::string_view http_host, int http_port) {
   if (config.tp_world_size == 1) {
     // Any other `--tp-*` option, even one given with its default value, means
     // the operator meant a pair.
@@ -325,6 +326,16 @@ std::string CheckTpOptions(const TextServeConfig& config) {
     return config.tp_rank == 0
                ? "--tp-bind needs ADDR:PORT, with PORT from 1 to 65533"
                : "--tp-peer needs HOST:PORT, with PORT from 1 to 65533";
+  // A wildcard address shares its ports with every other address.
+  const auto wildcard = [](std::string_view address) {
+    return address.empty() || address == "0.0.0.0" || address == "::" ||
+           address == "*";
+  };
+  if (config.tp_rank == 0 && http_port >= port && http_port <= port + 2 &&
+      (http_host == host || wildcard(http_host) || wildcard(host)))
+    return "--port " + std::to_string(http_port) +
+           " is one of the pair's ports, " + std::to_string(port) + " to " +
+           std::to_string(port + 2) + " from --tp-bind";
 #endif
   if (config.tp_token_file.empty())
     return "TP=2 requires --tp-token-file";
@@ -462,7 +473,9 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
     speculative_config.draft_model_path = DefaultMtpModelPathForFile(
         "mtp", config.model, speculative_config.draft_model_path);
   }
-  if (const auto tp_error = CheckTpOptions(config); !tp_error.empty()) {
+  if (const auto tp_error =
+          CheckTpOptions(config, context.server().host, context.server().port);
+      !tp_error.empty()) {
     std::cerr << "Error: " << tp_error << "\n";
     return ServeResult{.exit_code = 2};
   }

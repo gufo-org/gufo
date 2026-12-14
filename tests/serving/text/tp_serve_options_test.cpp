@@ -91,6 +91,19 @@ void ChecksOptions() {
   }
   Require(CheckTpOptions(Pair(0)).empty() && CheckTpOptions(Pair(1)).empty(),
           "both ranks of a pair pass");
+  // Rank 0's HTTP port may not be one of the pair's three on its address.
+  for (const int port : {29600, 29601, 29602}) {
+    for (const std::string_view host : {"192.0.2.1", "0.0.0.0"}) {
+      Require(CheckTpOptions(Pair(0), host, port).find("pair's ports") !=
+                  std::string::npos,
+              "an HTTP port the pair uses is refused");
+    }
+  }
+  Require(CheckTpOptions(Pair(0), "192.0.2.1", 29603).empty() &&
+              CheckTpOptions(Pair(0), "192.0.2.1", 29599).empty() &&
+              CheckTpOptions(Pair(0), "127.0.0.1", 29600).empty() &&
+              CheckTpOptions(Pair(1), "192.0.2.1", 29600).empty(),
+          "an HTTP port beside the pair's, or on another address, passes");
   {
     auto config = Pair(0);
     config.tp_world_size = 3;
