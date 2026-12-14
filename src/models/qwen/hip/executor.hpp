@@ -392,8 +392,8 @@ public:
   /// The state of one arena the core allocates (mem::SessionState): the
   /// attention K/V, one region whose segments are FP16 planes
   /// [layer][position][width] or FP32 planes [layer][head][position][dim],
-  /// buffer 0. Buffer 1 is the slot's fixed LoRA scratch. Recurrent state
-  /// stays the arena's own: it swaps between two buffers for replay.
+  /// followed by the slot's fixed LoRA scratch. Recurrent-only stacks
+  /// omit the K/V region. The arena owns the recurrent replay buffers.
   [[nodiscard]] static gufo::mem::StateDeclaration DeclareState(
       const core::ModelConfig& config, std::uint32_t max_context,
       QwenExecutionPolicy policy);
@@ -435,7 +435,10 @@ private:
   [[nodiscard]] bool AllocateSsmReplayLog();
 
   core::ModelConfig config_;
-  static constexpr gufo::mem::StateBufferId kLoraScratch = 1;
+  static constexpr gufo::mem::StateBufferId LoraScratchId(
+      const core::ModelConfig& config) noexcept {
+    return config.FullAttentionLayerCount() == 0 ? 0 : 1;
+  }
   /// The declared state (DeclareState); account_ and kv_region_ are its.
   std::unique_ptr<gufo::mem::SessionState> state_;
   std::shared_ptr<gufo::mem::StateAccount> account_;
