@@ -546,6 +546,69 @@ std::vector<double> Fp64Attention(
   return out;
 }
 
+/// Qwen4's capped union (16 query heads, the sparse four-query path): the
+/// mask each row of the WMMA route effectively attends with. Per group of
+/// four rows from the first, the selected complete blocks below the earliest
+/// row's tail are ranked by how many rows chose them (four first), ties in
+/// block order, and only the first kUnionCap stay; a row keeps its own bits
+/// inside that set and every block from the group's tail on. A union wider
+/// than the compact list (kListCapacity entries, tail included) is not
+/// capped. Returns the capped masks and counts the groups that were cut.
+constexpr std::uint32_t kUnionCap = 640;
+constexpr std::uint32_t kListCapacity = 4 * 512 + 4;
+std::vector<std::uint32_t> CapUnion(const std::vector<std::uint32_t>& mask,
+                                    std::uint32_t mask_words,
+                                    std::uint32_t n_tokens,
+                                    std::uint32_t start_pos,
+                                    std::uint32_t* cut_groups) {
+  std::vector<std::uint32_t> out = mask;
+  *cut_groups = 0;
+  const auto bit = [&](std::uint32_t t, std::uint32_t b) {
+    return ((mask[static_cast<std::size_t>(t) * mask_words + b / 32] >>
+             (b % 32)) &
+            1U) != 0;
+  };
+  for (std::uint32_t first = 0; first < n_tokens; first += 4) {
+    const std::uint32_t rows = std::min(4U, n_tokens - first);
+    const std::uint32_t tail_block = (start_pos + first + 1) / kRatio;
+    const std::uint32_t max_visible =
+        std::min(start_pos + n_tokens, start_pos + first + 4);
+    const std::uint32_t n_blocks = (max_visible + kRatio - 1) / kRatio;
+    std::vector<std::uint32_t> tier(tail_block, 0);
+    std::uint32_t selected = n_blocks > tail_block ? n_blocks - tail_block : 0;
+    std::uint32_t capped = 0;
+    for (std::uint32_t b = 0; b < tail_block; ++b) {
+      for (std::uint32_t r = 0; r < rows; ++r)
+        tier[b] += bit(first + r, b) ? 1U : 0U;
+      if (tier[b] != 0) {
+        ++selected;
+        ++capped;
+      }
+    }
+    if (selected > kListCapacity || capped <= kUnionCap)
+      continue;
+    ++*cut_groups;
+    std::vector<bool> keep(tail_block, false);
+    std::uint32_t kept = 0;
+    for (std::uint32_t t = 4; t >= 1 && kept < kUnionCap; --t) {
+      for (std::uint32_t b = 0; b < tail_block && kept < kUnionCap; ++b) {
+        if (tier[b] == t) {
+          keep[b] = true;
+          ++kept;
+        }
+      }
+    }
+    for (std::uint32_t r = 0; r < rows; ++r) {
+      for (std::uint32_t b = 0; b < tail_block; ++b) {
+        if (!keep[b])
+          out[static_cast<std::size_t>(first + r) * mask_words + b / 32] &=
+              ~(1U << (b % 32));
+      }
+    }
+  }
+  return out;
+}
+
 /// Runs the per-token reference and the fused WMMA route over the same
 /// cache and reports the worst absolute error of the gated context.
 double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
@@ -597,11 +660,23 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
     }
   }
 
+  // The WMMA route reads the selections; with 16 heads it caps their
+  // four-query unions, so the references attend with the capped masks.
+  const std::vector<std::uint32_t> wmma_mask = mask;
+  std::uint32_t cut_groups = 0;
+  if (masked && kHeads == 16) {
+    mask = CapUnion(wmma_mask, mask_words, n_tokens, start_pos, &cut_groups);
+    std::cout << "  capped union: " << cut_groups << " of "
+              << (n_tokens + 3) / 4 << " groups cut\n";
+    if (bounded && start_pos >= 4 * kUnionCap && cut_groups == 0)
+      throw std::runtime_error("budgeted rows did not reach the union cap");
+  }
   HipBuffer<float> d_q(q_count);
   HipBuffer<float> d_gate(q_count);
   HipBuffer<__half> d_k(kv_count);
   HipBuffer<__half> d_v(kv_count);
   HipBuffer<std::uint32_t> d_mask(mask.size());
+  HipBuffer<std::uint32_t> d_wmma_mask(mask.size());
   HipBuffer<std::uint32_t> d_pos(1);
   HipBuffer<float> d_ref(q_count);
   HipBuffer<float> d_wmma(q_count);
@@ -610,8 +685,10 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
   Upload(&d_k, kh);
   Upload(&d_v, vh);
   Upload(&d_mask, mask);
+  Upload(&d_wmma_mask, wmma_mask);
   Upload(&d_pos, std::vector<std::uint32_t>{start_pos});
   const std::uint32_t* mask_ptr = masked ? d_mask.get() : nullptr;
+  const std::uint32_t* wmma_mask_ptr = masked ? d_wmma_mask.get() : nullptr;
 
   q::Attention(d_q.get(), d_k.get(), d_v.get(), mask_ptr, mask_words,
                d_ref.get(), nullptr, 1, n_tokens, d_pos.get(), kHeads, kKvHeads,
@@ -655,7 +732,7 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
     }
   }
   if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(),
-                              mask_ptr, mask_words, d_wmma.get(), n_tokens,
+                              wmma_mask_ptr, mask_words, d_wmma.get(), n_tokens,
                               start_pos, kHeads, kKvHeads, kDim, kRatio,
                               nullptr)) {
     throw std::runtime_error("WMMA attention rejected the model geometry");
@@ -665,7 +742,7 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
   const auto ref = Download(&d_ref, q_count);
   const auto out = Download(&d_wmma, q_count);
   if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(),
-                              mask_ptr, mask_words, d_wmma.get(), n_tokens,
+                              wmma_mask_ptr, mask_words, d_wmma.get(), n_tokens,
                               start_pos, kHeads, kKvHeads, kDim, kRatio,
                               nullptr)) {
     throw std::runtime_error("WMMA attention replay rejected the geometry");
@@ -678,13 +755,13 @@ double Compare(std::uint32_t n_tokens, std::uint32_t start_pos, bool masked,
     constexpr float poison = -12345.0F;
     Upload(&d_wmma, std::vector<float>(q_count, poison));
     if (!q::WmmaCausalAttention(d_q.get(), d_gate.get(), d_k.get(), d_v.get(),
-                                mask_ptr, mask_words, d_wmma.get(), n_tokens,
-                                start_pos, kHeads, kKvHeads, kDim, kRatio,
-                                nullptr, true)) {
+                                wmma_mask_ptr, mask_words, d_wmma.get(),
+                                n_tokens, start_pos, kHeads, kKvHeads, kDim,
+                                kRatio, nullptr, true)) {
       throw std::runtime_error("last-tile attention rejected the geometry");
     }
     const auto tail = Download(&d_wmma, q_count);
-    const std::uint32_t tile_rows = mask_ptr ? 4 : 16;
+    const std::uint32_t tile_rows = wmma_mask_ptr ? 4 : 16;
     const std::size_t begin =
         static_cast<std::size_t>((n_tokens - 1) / tile_rows * tile_rows) *
         kQWidth;

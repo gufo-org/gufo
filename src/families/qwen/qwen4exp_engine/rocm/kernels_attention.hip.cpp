@@ -1606,6 +1606,10 @@ constexpr std::uint32_t kWmmaPassWords = 256 * 8;
 
 constexpr std::uint32_t kWmmaMemberShift = 28;
 
+// Qwen4's sparse prefill attends at most this many selected blocks per
+// four-query group (the tail excluded).
+constexpr unsigned kWmmaUnionCap = 640;
+
 /// Two row layouts share the kernel. The dense window packs 16 queries x 2
 /// heads (a row block is 16 queries of one head, grid.y over head pairs).
 /// The sparse window packs four queries x twelve heads into three row
@@ -1613,6 +1617,12 @@ constexpr std::uint32_t kWmmaMemberShift = 28;
 /// tiles are gathered from the union of the block's query selections and
 /// four selections overlap far less than 32 (measured at 16k depth: 846
 /// versus 2,478 selected blocks against 512 per query).
+/// Qwen4-35B-A3B (16 query heads) caps that union at kWmmaUnionCap blocks
+/// (Loom's capped-union rule, approximate): blocks chosen by all four
+/// queries go first, then by three, two and one, each tier in block order;
+/// the always-visible tail stays, and every query still applies its own mask
+/// inside the capped union. The result depends on the four-query grouping.
+/// Flash-Next (24 heads) keeps the exact union.
 template<std::uint32_t kQueryRows, std::uint32_t kKeys, bool kPackHeads,
          std::uint32_t kQueryHeads>
 __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
@@ -1898,6 +1908,69 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
           load_pass(first);
           store_words();
         }
+      }
+    }
+    if constexpr (kPackHeads && kQueryHeads == 16) {
+      static_assert(kQueryRows == 4, "the union cap ranks four-query tiers");
+      __syncthreads();  // the list is complete
+      // Room for the capped selections plus the tail (at most two blocks).
+      __shared__ unsigned kept_list[kWmmaUnionCap + 8];
+      const unsigned per = (selected + 255) / 256;
+      const unsigned lo = min(selected, tid * per);
+      const unsigned hi = min(selected, lo + per);
+      // Tier of an entry: how many queries selected it, 5 for the tail.
+      const auto entry_tier = [&](unsigned e) -> unsigned {
+        if ((e & ((1u << kMemberShift) - 1u)) >= tail_block)
+          return 5;
+        return __popc(e >> kMemberShift);
+      };
+      unsigned c[6] = {};
+      if (compact) {
+        for (unsigned i = lo; i < hi; ++i)
+          ++c[entry_tier(union_words[i])];
+      }
+      // Tier counts fit 16 bits (at most kListCapacity entries).
+      unsigned p12 = 0, p34 = 0;
+      const unsigned t12 = scan_counts(c[1] | (c[2] << 16), &p12);
+      __syncthreads();
+      const unsigned t34 = scan_counts(c[3] | (c[4] << 16), &p34);
+      __syncthreads();
+      const unsigned total[5] = {0, t12 & 0xFFFFu, t12 >> 16, t34 & 0xFFFFu,
+                                 t34 >> 16};
+      const unsigned before[5] = {0, p12 & 0xFFFFu, p12 >> 16, p34 & 0xFFFFu,
+                                  p34 >> 16};
+      const unsigned sel = total[1] + total[2] + total[3] + total[4];
+      if (compact && sel > kWmmaUnionCap) {
+        // The cut tier and how many of its blocks still fit.
+        unsigned cut = 0, quota = 0, kept_above = 0;
+        for (unsigned t = 4; t >= 1; --t) {
+          if (kept_above + total[t] >= kWmmaUnionCap) {
+            cut = t;
+            quota = kWmmaUnionCap - kept_above;
+            break;
+          }
+          kept_above += total[t];
+        }
+        unsigned rank = before[cut];
+        unsigned keep_count = 0;
+        for (unsigned i = lo; i < hi; ++i) {
+          const unsigned t = entry_tier(union_words[i]);
+          keep_count += (t > cut || (t == cut && rank++ < quota)) ? 1u : 0u;
+        }
+        unsigned dst = 0;
+        const unsigned kept = scan_counts(keep_count, &dst);
+        rank = before[cut];
+        for (unsigned i = lo; i < hi; ++i) {
+          const unsigned e = union_words[i];
+          const unsigned t = entry_tier(e);
+          if (t > cut || (t == cut && rank++ < quota))
+            kept_list[dst++] = e;
+        }
+        __syncthreads();
+        for (unsigned i = tid; i < kept; i += 256)
+          union_words[i] = kept_list[i];
+        selected = kept;
+        __syncthreads();
       }
     }
     __syncthreads();
