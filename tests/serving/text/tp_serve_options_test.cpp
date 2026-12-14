@@ -175,6 +175,10 @@ void ReadsTokenFiles() {
                 error.find("32 to 4096 bytes") != std::string::npos,
             "a token of " + std::to_string(bytes) + " bytes is refused");
   }
+  // A secret mount links the name to the file; the file is what counts.
+  fs::create_symlink(root / "good", root / "linked");
+  Require(ReadTpTokenFile(root / "linked", &error).has_value(),
+          "a link to a private token: " + error);
   Require(!ReadTpTokenFile(root / "missing", &error) &&
               error.find("cannot read") != std::string::npos,
           "a missing token file is refused");

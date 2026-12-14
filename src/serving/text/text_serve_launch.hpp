@@ -98,9 +98,11 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
 [[nodiscard]] std::string CheckTpOptions(const TextServeConfig& config);
 
 /// Reads the pair's token from `path` (`--tp-token-file`). Like ssh with a
-/// private key, it refuses a file with any group or other permission bits,
-/// and a token outside the handshake's 32 to 4096 bytes, reading no more
-/// than one byte past that. Nullopt with `error` set when it refuses.
+/// private key, it refuses a file another user owns or with any group or
+/// other permission bits, checked on the file it opened (no owner check on
+/// Windows yet: `platform::OwnerOnly`), and a token outside the handshake's
+/// 32 to 4096 bytes, reading no more than one byte past that. Nullopt with
+/// `error` set when it refuses.
 [[nodiscard]] std::optional<std::string> ReadTpTokenFile(
     const std::filesystem::path& path, std::string* error);
 

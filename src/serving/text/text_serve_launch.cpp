@@ -7,7 +7,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <iterator>
 #include <limits>
@@ -23,6 +22,8 @@
 #include <utility>
 
 #include "gufo/ext/registry.hpp"
+#include "src/platform/os/fs.hpp"
+#include "src/platform/os/mapped_file.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -244,30 +245,46 @@ std::optional<std::string> ReadTpTokenFile(const std::filesystem::path& path,
   constexpr std::size_t kMinBytes = 32;
   constexpr std::size_t kMaxBytes = 4096;
   const auto name = "--tp-token-file '" + path.string() + "'";
+  // A FIFO would block the open below; the opened file is checked again.
   std::error_code status_error;
-  const auto status = std::filesystem::status(path, status_error);
-  if (status_error || !std::filesystem::is_regular_file(status)) {
+  if (!std::filesystem::is_regular_file(path, status_error)) {
     *error = "cannot read " + name;
     return std::nullopt;
   }
-  // The token is the pair's only secret.
-  if ((status.permissions() & (std::filesystem::perms::group_all |
-                               std::filesystem::perms::others_all)) !=
-      std::filesystem::perms::none) {
+  const auto file = platform::OpenReadFile(path);
+  if (!platform::FileValid(file)) {
+    *error = "cannot read " + name;
+    return std::nullopt;
+  }
+  struct Close {
+    platform::PlatformFile file;
+    ~Close() { platform::CloseFile(file); }
+  } close{file};
+  // The token is the pair's only secret: the file this rank opened must be
+  // its user's and carry no group or other permission bits.
+  platform::FileInfo info{};
+  std::error_code stat_error;
+  if (!platform::Stat(file, &info, stat_error) || !info.regular) {
+    *error = "cannot read " + name;
+    return std::nullopt;
+  }
+  if (!platform::OwnerOnly(info, 0077)) {
     *error =
-        name + " is accessible by other users; make it private (chmod 600)";
-    return std::nullopt;
-  }
-  std::ifstream file(path, std::ios::binary);
-  if (!file) {
-    *error = "cannot read " + name;
+        name + " must belong to this user and be private to it (chmod 600)";
     return std::nullopt;
   }
   // One byte past the longest token, so a longer file is refused without
   // reading all of it.
   std::string token(kMaxBytes + 1, '\0');
-  file.read(token.data(), static_cast<std::streamsize>(token.size()));
-  token.resize(static_cast<std::size_t>(file.gcount()));
+  std::size_t read = 0;
+  while (read < token.size()) {
+    const auto got = platform::ReadFileAt(file, token.data() + read,
+                                          token.size() - read, read);
+    if (got == 0)
+      break;
+    read += got;
+  }
+  token.resize(read);
   if (token.size() < kMinBytes || token.size() > kMaxBytes) {
     *error = name + " must hold 32 to 4096 bytes";
     return std::nullopt;

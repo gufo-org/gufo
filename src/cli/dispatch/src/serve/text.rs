@@ -532,8 +532,9 @@ nothing (default: 0)",
                 b"",
                 b"--tp-token-file",
                 b"PATH",
-                b"File holding the pair's shared secret, at least 32 random bytes; both ranks \
-read the same contents",
+                b"File holding the pair's shared secret, 32 to 4096 random bytes; both ranks \
+read the same contents. It must belong to the serving user and be private to it (mode 0600 \
+or 0400)",
                 TP,
                 Kind::Bytes,
             ),

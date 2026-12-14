@@ -1608,7 +1608,7 @@ gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
 | --- | --- |
 | `--tp-world-size 2`, `--tp-rank 0\|1` | This host's place in the pair. |
 | `--tp-bind ADDR:PORT` (rank 0), `--tp-peer HOST:PORT` (rank 1) | Rank 0 accepts rank 1 on PORT (control), PORT+1 (cache notices) and PORT+2 (the RDMA communicator's setup). |
-| `--tp-token-file PATH` | The pair's shared secret, 32 to 4096 random bytes, in a file only its owner can read (a rank refuses one readable by group or others). Every connection proves it and tags its frames with keys derived from it; frames are not encrypted. |
+| `--tp-token-file PATH` | The pair's shared secret, 32 to 4096 random bytes, in a file the serving user owns with mode 0600 or 0400 (a rank refuses another user's file or one with any group or other bit, so a mounted secret needs that owner and mode). Every connection proves it and tags its frames with keys derived from it; frames are not encrypted. |
 | `--tp-transport tcp\|rdma` | How the control and cache connections carry frames after pairing (default `tcp`). |
 | `--tp-rdma-device NAME`, `--tp-rdma-port N`, `--tp-gid-index N` | The RDMA device of the tensor exchanges (required), its port and GID; `gufo diagnose --section rdma` lists them. |
 
