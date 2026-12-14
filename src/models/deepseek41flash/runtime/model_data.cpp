@@ -1742,9 +1742,10 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
     tensor_reject(t, "has an unsupported Engram row type");
   e->table = t;
   e->row_bytes = t->bytes / (uint64_t)rows;
-  /* 1 GiB holds about 5.8M Q5_K rows: the distinct rows of some 30 long
-   * prompts. Allocated at load, so the expert cache sizes around it. */
-  e->rows = new EngramRowCache(1ull << 30, e->row_bytes);
+  /* 256 MiB holds about 1.45M Q5_K rows: the distinct rows of some eight
+   * long prompts, while costing the expert cache little. Allocated at load,
+   * so the expert cache sizes around it. */
+  e->rows = new EngramRowCache(256ull << 20, e->row_bytes);
 #if defined(__linux__)
   /* Rows are read with positioned reads; without the hint each read would
    * pull in read-ahead the next row does not use. */
