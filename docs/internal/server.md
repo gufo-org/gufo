@@ -1619,9 +1619,9 @@ MTP or draft model, and `--mmproj`). Give both the same options and files; a
 rank that differs refuses the pair. The first TP start hashes the model and
 MTP files whole for that digest; later starts reuse it while the files keep
 their size and timestamps. Rank 0 waits up to 12 minutes for rank 1 to pair;
-then each rank waits up to 10 minutes for the other's load, the hashing of a
-first start included, so a load over that, on slow storage say, fails the
-pair. Rank 1 sizes its checkpoint store from the backing rank 0's cache
+then each rank waits up to 60 minutes for the other's load, the hashing of a
+first start included, so a load over that fails the pair. A peer that dies
+while loading is reported within the link's keepalive. Rank 1 sizes its checkpoint store from the backing rank 0's cache
 committed, and refuses to start when it cannot hold that much. Its disk tier
 holds rank 1's half of what rank 0's retains, so both need `--cache-disk` with
 the same `--cache-disk-bytes`, or neither.

@@ -22,11 +22,13 @@ namespace gufo::server {
 /// a rank: a stopping rank 1 finishes its store's writes within the flush
 /// bound; a restarted rank 1 waits longer than that for the store's
 /// directory before it pairs; rank 0 waits longer still for rank 1 to pair.
-/// Rank 0 then waits for rank 1's model load, which takes as long as its own.
+/// Each rank then waits for the other's model load. The hosts' disks need not
+/// match: a cold Q8_0 load, hashing included, took 19 minutes on a slow one.
+/// Keepalive reports a peer that died sooner; this bounds one that hangs.
 inline constexpr std::chrono::minutes kTpPeerStoreFlushBound{10};
 inline constexpr std::chrono::minutes kTpPeerStoreLockWait{11};
 inline constexpr std::chrono::minutes kTpPairTimeout{12};
-inline constexpr std::chrono::minutes kTpLoadTimeout{10};
+inline constexpr std::chrono::minutes kTpLoadTimeout{60};
 static_assert(kTpPeerStoreFlushBound < kTpPeerStoreLockWait &&
               kTpPeerStoreLockWait < kTpPairTimeout);
 
