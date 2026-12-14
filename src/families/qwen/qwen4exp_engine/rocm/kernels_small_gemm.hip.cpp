@@ -39,6 +39,83 @@ __global__ void SmallGemmKernel(const void* w, const float* x, float* out,
   SmallGemmRow<type, tokens, kWhole, kWideSteps>(w, x, out, m, k, row, lane);
 }
 
+/// SmallGemmKernel<type, tokens, true, true> with kRowsPerWave weight rows per
+/// wave: each loaded input element feeds every row's product, and each
+/// output keeps SmallGemmRow<kWhole>'s FMA chain (lane * 4 + step * 128,
+/// element order) and wave sum. m is a multiple of kRowsPerWave.
+template<WeightType type, unsigned tokens, unsigned kRowsPerWave>
+__global__ void SmallGemmRowsKernel(const void* w, const float* x, float* out,
+                                    std::uint32_t m, std::uint32_t k) {
+  static_assert(type == WeightType::kF16 || type == WeightType::kBF16);
+  x += std::size_t{blockIdx.y} * tokens * k;
+  out += std::size_t{blockIdx.y} * tokens * m;
+  const std::uint32_t lane = threadIdx.x % warpSize;
+  const std::uint32_t row0 =
+      (blockIdx.x * (blockDim.x / warpSize) + threadIdx.x / warpSize) *
+      kRowsPerWave;
+  if (row0 >= m)
+    return;
+  const auto* wrow = static_cast<const std::uint8_t*>(w) +
+                     std::size_t{RowBytes(type, k)} * row0;
+  const std::size_t row_bytes = RowBytes(type, k);
+  float acc[kRowsPerWave][tokens] = {};
+  // Two steps' loads in flight; the steps still accumulate in order.
+  constexpr unsigned kSteps = 2;
+  constexpr std::uint32_t stride = 32 * 4;
+  for (std::uint32_t i_base = lane * 4; i_base < k; i_base += stride * kSteps) {
+    float wv[kSteps][kRowsPerWave][4];
+    float4 xv[kSteps][tokens];
+#pragma unroll
+    for (unsigned st = 0; st < kSteps; ++st) {
+      const std::uint32_t i0 = i_base + st * stride;
+#pragma unroll
+      for (unsigned r = 0; r < kRowsPerWave; ++r) {
+        const ushort4 h4 = reinterpret_cast<const ushort4*>(
+            static_cast<const void*>(wrow + r * row_bytes))[i0 / 4];
+        if constexpr (type == WeightType::kBF16) {
+          wv[st][r][0] = Bf16ToF32(h4.x);
+          wv[st][r][1] = Bf16ToF32(h4.y);
+          wv[st][r][2] = Bf16ToF32(h4.z);
+          wv[st][r][3] = Bf16ToF32(h4.w);
+        } else {
+          wv[st][r][0] = __half2float(__ushort_as_half(h4.x));
+          wv[st][r][1] = __half2float(__ushort_as_half(h4.y));
+          wv[st][r][2] = __half2float(__ushort_as_half(h4.z));
+          wv[st][r][3] = __half2float(__ushort_as_half(h4.w));
+        }
+      }
+#pragma unroll
+      for (unsigned j = 0; j < tokens; ++j)
+        xv[st][j] = reinterpret_cast<const float4*>(
+            x + static_cast<std::size_t>(j) * k)[i0 / 4];
+    }
+#pragma unroll
+    for (unsigned st = 0; st < kSteps; ++st) {
+#pragma unroll
+      for (unsigned j = 0; j < tokens; ++j) {
+        const float e[4] = {xv[st][j].x, xv[st][j].y, xv[st][j].z, xv[st][j].w};
+#pragma unroll
+        for (unsigned r = 0; r < kRowsPerWave; ++r) {
+          float a = acc[r][j];
+#pragma unroll
+          for (unsigned q = 0; q < 4; ++q)
+            a = __builtin_fmaf(wv[st][r][q], e[q], a);
+          acc[r][j] = Materialize(a);
+        }
+      }
+    }
+  }
+#pragma unroll
+  for (unsigned r = 0; r < kRowsPerWave; ++r) {
+#pragma unroll
+    for (unsigned j = 0; j < tokens; ++j) {
+      const float total = WaveSum(acc[r][j]);
+      if (lane == 0)
+        out[static_cast<std::size_t>(j) * m + row0 + r] = total;
+    }
+  }
+}
+
 /// Two projections of one input in one launch (the shared expert's gate and
 /// up rows): waves of the first m_a rows run SmallGemmKernel's row for `a`,
 /// the others for `b`, so each output is the same as its own launch.
@@ -621,6 +698,21 @@ bool SmallGemmWholeRowsForType(const void* w, const float* x, float* out,
                        0;
   if (!aligned || k % (32 * 4 * 4) != 0)
     return false;
+  // Many groups (a prompt's rows): four weight rows per wave share each
+  // input load; every output's arithmetic is the same.
+  if constexpr (type != WeightType::kF32) {
+    constexpr unsigned kRowsPerWave = 8;
+    if (tokens >= 64 && group == 0 &&
+        m % (kRowsPerWave * kSmallGemmRows) == 0) {
+      const std::uint32_t groups = tokens / 8;
+      hipLaunchKernelGGL((SmallGemmRowsKernel<type, 8, kRowsPerWave>),
+                         dim3(m / (kRowsPerWave * kSmallGemmRows), groups),
+                         dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
+      x += std::size_t{groups} * 8 * k;
+      out += std::size_t{groups} * 8 * m;
+      tokens -= groups * 8;
+    }
+  }
   if (tokens >= 8) {
     const auto consumed = SmallGemmGroups<type, true>(
         w, x, out, tokens, m, k, group != 0 ? group : SmallGemmGroupRows(m),
