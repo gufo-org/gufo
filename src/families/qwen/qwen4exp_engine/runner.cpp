@@ -947,14 +947,16 @@ public:
     std::vector<TextDecodeStep> steps(count);
     for (std::size_t i = 0; i < count; ++i) {
       if (!outcomes[i].completed) {
-        // A constraint's runtime failure keeps its type: under TP=2 it fails
-        // the member alone, where any other failure breaks the pair. Every
-        // other failure reads as before, on one host too.
+        // Every failure reads as before, on one host too; a constraint's
+        // runtime failure also keeps its type, since under TP=2 it fails the
+        // member alone, where any other failure breaks the pair.
+        auto message = Named(*model_, "MTP failed: ") + outcomes[i].error;
         steps[i].failure =
             IsConstraintFailure(outcomes[i].exception)
-                ? outcomes[i].exception
-                : std::make_exception_ptr(std::runtime_error(
-                      Named(*model_, "MTP failed: ") + outcomes[i].error));
+                ? std::make_exception_ptr(
+                      sampling::ConstraintRuntimeError(std::move(message)))
+                : std::make_exception_ptr(
+                      std::runtime_error(std::move(message)));
         continue;
       }
       auto& state = RequireQwen4expState(decodes[i].state.get());
