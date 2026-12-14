@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <stdexcept>
@@ -868,8 +869,9 @@ void TestDropSpillWrites() {
 }
 
 void TestDirectoryLock() {
-  // One store owns a disk directory: a second waits for it, up to its bound,
-  // as a restarted rank 1 waits for the previous one to finish writing.
+  // One store owns a disk directory: a second gives up at once without a
+  // wait, and one that waits gets it once the first goes, as a restarted
+  // rank 1 waits for the previous one to finish writing.
   const auto root = TemporaryRoot("lock");
   Pool pool(8, 256);
   auto first = std::make_unique<TpPeerStore>(
@@ -880,21 +882,23 @@ void TestDirectoryLock() {
   bool refused = false;
   try {
     TpPeerStore second(pool.Allocator(),
-                       {.disk_directory = root,
-                        .disk_bytes = kDisk,
-                        .lock_wait = std::chrono::milliseconds(200)});
+                       {.disk_directory = root, .disk_bytes = kDisk});
   } catch (const std::runtime_error&) {
     refused = true;
   }
-  Require(refused, "a second store on a held directory gives up at its bound");
-  std::thread release([&] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(300));
-    first.reset();
+  Require(refused, "a second store on a held directory gives up");
+  std::promise<void> waiting;
+  std::shared_ptr<const gufo::cache::TpPeerStoreLock> lock;
+  std::thread waiter([&] {
+    lock = gufo::cache::TpPeerStoreLock::Acquire(root, std::chrono::seconds(30),
+                                                 [&] { waiting.set_value(); });
   });
-  TpPeerStore second(pool.Allocator(), {.disk_directory = root,
-                                        .disk_bytes = kDisk,
-                                        .lock_wait = std::chrono::seconds(30)});
-  release.join();
+  waiting.get_future().get();
+  first.reset();
+  waiter.join();
+  TpPeerStore second(
+      pool.Allocator(),
+      {.disk_directory = root, .disk_bytes = kDisk, .lock = std::move(lock)});
   second.Live(std::vector{File(30)});
   Require(Loads(second, 301, 0, 4),
           "the waiting store opens once the first finished its writes");

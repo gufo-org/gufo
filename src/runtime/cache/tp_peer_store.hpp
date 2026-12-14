@@ -31,11 +31,14 @@ namespace gufo::cache {
 class TpPeerStoreLock final {
 public:
   /// Locks the store directory under `disk_directory` (the disk cache root),
-  /// waiting up to `wait` while another process holds it; zero tries once.
-  /// Throws std::runtime_error when it cannot.
+  /// waiting up to `wait` while another holder has it; zero tries once.
+  /// `on_wait`, if set, runs once when it starts waiting. Throws
+  /// std::runtime_error when it cannot: the wait ran out, or locking failed
+  /// for another reason than a holder.
   [[nodiscard]] static std::shared_ptr<const TpPeerStoreLock> Acquire(
       const std::filesystem::path& disk_directory,
-      std::chrono::milliseconds wait);
+      std::chrono::milliseconds wait,
+      const std::function<void()>& on_wait = {});
   ~TpPeerStoreLock();
   TpPeerStoreLock(const TpPeerStoreLock&) = delete;
   TpPeerStoreLock& operator=(const TpPeerStoreLock&) = delete;

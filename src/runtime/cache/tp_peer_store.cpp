@@ -127,8 +127,8 @@ TpPeerStore::TpPeerStore(Allocate allocate, TpPeerStoreOptions options)
 }
 
 std::shared_ptr<const TpPeerStoreLock> TpPeerStoreLock::Acquire(
-    const std::filesystem::path& disk_directory,
-    std::chrono::milliseconds wait) {
+    const std::filesystem::path& disk_directory, std::chrono::milliseconds wait,
+    const std::function<void()>& on_wait) {
   const auto path = disk_directory / "tp2-peer";
   std::error_code error;
   std::filesystem::create_directories(path, error);
@@ -169,6 +169,9 @@ std::shared_ptr<const TpPeerStoreLock> TpPeerStoreLock::Acquire(
                            "directory=\"" +
                                path.string() + "\"");
       logged = true;
+      if (on_wait) {
+        on_wait();
+      }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
