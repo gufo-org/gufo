@@ -183,6 +183,14 @@ public:
   [[nodiscard]] std::uint32_t DecodeConcurrency() const noexcept {
     return options_.decode_concurrency;
   }
+  /// Whether the n-gram table serves its rows from memory.
+  [[nodiscard]] bool NgramResident() const noexcept {
+    return ngram_ && ngram_->Resident();
+  }
+  /// Keeps the n-gram table resident when its storage is slow and the host
+  /// holds it with `host_needed` bytes to spare (ChooseNgramPlacement), and
+  /// logs the choice. Call once after load, before any session exists.
+  void PlaceNgramTable(std::uint64_t host_needed);
   [[nodiscard]] std::string ModelName() const;
   /// Cache identity the weight source reports; empty for GGUF artifacts,
   /// whose callers hash the reader.

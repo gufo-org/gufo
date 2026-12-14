@@ -10,8 +10,10 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
+#include <optional>
 #include <random>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <vector>
 
@@ -30,9 +32,11 @@ std::unique_ptr<q::NgramTable> OpenTable(const std::filesystem::path& path,
                                          std::uint64_t offset,
                                          std::uint64_t rows, std::uint32_t dim,
                                          gufo::core::GgmlType type,
-                                         std::string* error) {
+                                         std::string* error,
+                                         bool resident = false) {
   const auto file = gufo::platform::OpenReadFile(path);
-  auto table = q::NgramTable::Open(file, offset, rows, dim, type, error);
+  auto table =
+      q::NgramTable::Open(file, offset, rows, dim, type, error, resident);
   gufo::platform::CloseFile(file);
   return table;
 }
@@ -628,6 +632,332 @@ void TestCounters() {
   std::filesystem::remove(path);
 }
 
+// A resident table loads every row during Open and serves all later reads
+// from RAM: the backing file may vanish, and every gather is a memory hit.
+void TestResidentTable() {
+  const auto path =
+      std::filesystem::temp_directory_path() / "qwen4_ngram_resident.bin";
+  constexpr std::uint32_t dim = 160;
+  constexpr std::uint64_t rows = 512;
+  constexpr std::uint64_t offset = 4096 + 90;
+  {
+    std::ofstream out(path, std::ios::binary);
+    const std::vector<char> pad(offset, 0);
+    out.write(pad.data(), static_cast<std::streamsize>(pad.size()));
+    for (std::uint64_t r = 0; r < rows; ++r) {
+      for (std::uint32_t i = 0; i < dim; ++i) {
+        const float v = static_cast<float>(r) + static_cast<float>(i) / 1000.0F;
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &v, 4);
+        const std::uint16_t bf = static_cast<std::uint16_t>(bits >> 16);
+        out.write(reinterpret_cast<const char*>(&bf), 2);
+      }
+    }
+  }
+  std::string error;
+  auto table =
+      OpenTable(path, offset, rows, dim, gufo::core::GgmlType::kBF16, &error,
+                /*resident=*/true);
+  Check(table != nullptr, error.c_str());
+  if (table) {
+    // The table kept no handle: the file may go away entirely.
+    std::filesystem::remove(path);
+    const std::vector<std::uint32_t> ids{7, rows - 1, 7, 0, 256, rows - 1};
+    std::vector<float> out(ids.size() * dim + 8, -123.0F);
+    q::NgramCounters counters;
+    const std::array owner{q::NgramGatherOwner{ids.size(), &counters}};
+    Check(table->StartRead(ids, std::span<float>(out).first(ids.size() * dim),
+                           owner) &&
+              table->WaitRead(),
+          "resident gather completes");
+    for (std::size_t j = 0; j < ids.size(); ++j) {
+      for (std::uint32_t i = 0; i < dim; i += 37) {
+        const float v =
+            static_cast<float>(ids[j]) + static_cast<float>(i) / 1000.0F;
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &v, 4);
+        bits &= 0xFFFF0000U;
+        float expected = 0.0F;
+        std::memcpy(&expected, &bits, 4);
+        Check(out[j * dim + i] == expected, "resident row value");
+      }
+    }
+    Check(std::all_of(out.end() - 8, out.end(),
+                      [](float v) { return v == -123.0F; }),
+          "resident gather output guard");
+    const std::vector<std::uint32_t> bad{static_cast<std::uint32_t>(rows)};
+    Check(!table->Read(bad, std::span<float>(out).first(dim)),
+          "resident out-of-range row rejected");
+    const auto totals = counters.Load();
+    Check(totals.rows == ids.size() && totals.dedup_rows == 2 &&
+              totals.cache_hits == ids.size() - 2 && totals.disk_reads == 0,
+          "resident gathers count as memory hits");
+  }
+  // A resident open that cannot read every row fails instead of serving
+  // partial rows from disk.
+  {
+    std::ofstream out(path, std::ios::binary);
+    const std::vector<char> pad(offset + (rows - 1) * dim * 2 + 2, 0);
+    out.write(pad.data(), static_cast<std::streamsize>(pad.size()));
+  }
+  Check(OpenTable(path, offset, rows, dim, gufo::core::GgmlType::kBF16, &error,
+                  /*resident=*/true) == nullptr,
+        "resident open fails on a short file");
+  std::filesystem::remove(path);
+}
+
+// The reader path of a resident OpenEncoded table loads every split row
+// through the source's reader once, then serves gathers from memory.
+void TestResidentReaderRows() {
+  TemporaryDirectory temp("qwen-ngram-resident-reader");
+  const auto path = temp.path() / "split_rows.bin";
+  constexpr std::uint32_t dim = 32;
+  constexpr std::uint32_t rows = 64;
+  constexpr std::size_t row_bytes = sizeof(float) + dim;
+  constexpr std::uint64_t scale_off = 128;
+  constexpr std::uint64_t data_off = 4096;
+  {
+    std::ofstream file(path, std::ios::binary);
+    std::vector<char> pad(data_off + rows * dim, 0);
+    file.write(pad.data(), static_cast<std::streamsize>(pad.size()));
+    file.seekp(scale_off);
+    for (std::uint32_t r = 0; r < rows; ++r) {
+      const float sc = (r % 2 == 0) ? 0.5F : -1.25F;
+      file.write(reinterpret_cast<const char*>(&sc), sizeof(sc));
+    }
+    file.seekp(data_off);
+    for (std::uint32_t r = 0; r < rows; ++r) {
+      for (std::uint32_t c = 0; c < dim; ++c) {
+        const auto v = static_cast<std::uint8_t>((r * 5 + c * 3) % 256);
+        file.put(static_cast<char>(v));
+      }
+    }
+    Check(file.good(), "resident split fixture written");
+  }
+  const auto file = gufo::platform::OpenReadFile(path);
+  Check(gufo::platform::FileValid(file), "open resident split file");
+  if (!gufo::platform::FileValid(file))
+    return;
+  std::atomic<std::uint32_t> read_calls{0};
+  const auto read_exact = [](gufo::platform::PlatformFile f, std::uint64_t off,
+                             std::uint8_t* dst, std::size_t n) {
+    std::error_code ec;
+    std::size_t done = 0;
+    while (done < n) {
+      const std::size_t got =
+          gufo::platform::ReadAt(f, off + done, dst + done, n - done, ec);
+      if (got == 0 && ec == std::errc::interrupted)
+        continue;
+      if (got == 0)
+        return false;
+      done += got;
+    }
+    return true;
+  };
+  auto reader = [&](gufo::platform::PlatformFile f, std::uint32_t row,
+                    std::uint8_t* dst, std::size_t rb) -> bool {
+    read_calls.fetch_add(1, std::memory_order_relaxed);
+    if (rb < row_bytes)
+      return false;
+    return read_exact(f, scale_off + std::uint64_t{row} * sizeof(float), dst,
+                      sizeof(float)) &&
+           read_exact(f, data_off + std::uint64_t{row} * dim,
+                      dst + sizeof(float), dim);
+  };
+  auto decoder = [](const std::uint8_t* src, std::uint32_t, float* dst) {
+    float sc = 0.0F;
+    std::memcpy(&sc, src, sizeof(sc));
+    for (std::uint32_t c = 0; c < dim; ++c)
+      dst[c] = sc * static_cast<float>(
+                        static_cast<int>(src[sizeof(float) + c]) - 128);
+  };
+  std::string error;
+  auto table = q::NgramTable::OpenEncoded(file, scale_off, rows, dim, row_bytes,
+                                          decoder, &error, reader,
+                                          /*resident=*/true);
+  gufo::platform::CloseFile(file);
+  Check(table != nullptr, error.c_str());
+  if (table) {
+    Check(read_calls.load() == rows,
+          "resident open reads every split row once");
+    // The table kept no handle: the file may go away entirely.
+    std::filesystem::remove(path);
+    const std::array<std::uint32_t, 5> ids{0, 17, 63, 17, 5};
+    std::vector<float> out(ids.size() * dim, -77.0F);
+    Check(table->Read(ids, out), "resident reader gather completes");
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      const float sc = (ids[i] % 2 == 0) ? 0.5F : -1.25F;
+      for (std::uint32_t c = 0; c < dim; ++c) {
+        const float expected =
+            sc * static_cast<float>(
+                     static_cast<int>((ids[i] * 5 + c * 3) % 256) - 128);
+        Check(out[i * dim + c] == expected, "resident reader decoded value");
+      }
+    }
+    Check(read_calls.load() == rows, "resident gathers never re-read rows");
+  }
+}
+
+// The placement rule: only slow storage goes resident, and only when the
+// table fits beyond what the host keeps free and the sessions claim.
+void TestPlacement() {
+  using gufo::platform::StorageMedium;
+  using std::chrono::microseconds;
+  const auto storage = [](StorageMedium medium,
+                          std::optional<microseconds> median = std::nullopt) {
+    q::NgramStorage s;
+    s.storage.medium = medium;
+    s.storage.device = "test";
+    if (median.has_value())
+      s.probe = gufo::platform::ReadLatency{.median = *median, .reads = 32};
+    return s;
+  };
+  constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
+  constexpr std::uint64_t table = 11 * kGiB;
+  constexpr std::uint64_t available = 64 * kGiB;
+  constexpr std::uint64_t needed = 20 * kGiB;
+  const auto is = [](const q::NgramPlacement& p, bool resident,
+                     std::string_view reason) {
+    return p.resident == resident && p.reason == reason;
+  };
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kSolidState), table,
+                                   available, needed),
+           false, "solid_state"),
+        "solid state reads on demand");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kRotational), table,
+                                   available, needed),
+           true, "rotational"),
+        "a spinning disk goes resident");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kUnknown), table,
+                                   available, needed),
+           false, "unknown_storage"),
+        "unknown storage without a probe reads on demand");
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, microseconds(120)), table,
+               available, needed),
+           false, "probe_fast"),
+        "a fast probe reads on demand");
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, q::kSlowNgramStorageLatency),
+               table, available, needed),
+           true, "probe_slow"),
+        "a probe at the threshold goes resident");
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, microseconds(9000)), table,
+               available, needed),
+           true, "probe_slow"),
+        "a disk-like probe goes resident");
+  // A forced threshold turns flash-speed reads into slow storage.
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, microseconds(80)), table,
+               available, needed, microseconds(50)),
+           true, "probe_slow"),
+        "a forced threshold selects residency");
+  // The memory guard.
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kRotational), table,
+                                   needed + table, needed),
+           true, "rotational"),
+        "an exact fit goes resident");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kRotational), table,
+                                   needed + table - 1, needed),
+           false, "no_room"),
+        "one byte short reads on demand");
+  Check(is(q::ChooseNgramPlacement(storage(StorageMedium::kRotational), table,
+                                   needed / 2, needed),
+           false, "no_room"),
+        "a host already below its need reads on demand");
+  Check(is(q::ChooseNgramPlacement(
+               storage(StorageMedium::kUnknown, microseconds(9000)), table,
+               available, std::numeric_limits<std::uint64_t>::max()),
+           false, "no_room"),
+        "a saturated need reads on demand");
+}
+
+// A table opened on demand becomes resident after load, keeps its values,
+// and falls back to on-demand reads when the load fails.
+void TestPromoteAfterOpen() {
+  TemporaryDirectory temp("qwen-ngram-promote");
+  const auto path = temp.path() / "rows.bin";
+  constexpr std::uint32_t dim = 64;
+  constexpr std::uint64_t rows = 300;
+  constexpr std::uint64_t offset = 8192 + 6;
+  const auto value = [](std::uint64_t r, std::uint32_t i) {
+    const float v = static_cast<float>(r) * 2.0F + static_cast<float>(i);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &v, 4);
+    return static_cast<std::uint16_t>(bits >> 16);
+  };
+  const auto expected = [&](std::uint64_t r, std::uint32_t i) {
+    const std::uint32_t bits = std::uint32_t{value(r, i)} << 16;
+    float f = 0.0F;
+    std::memcpy(&f, &bits, 4);
+    return f;
+  };
+  const auto write = [&](std::uint64_t written_rows) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    const std::vector<char> pad(offset, 0);
+    out.write(pad.data(), static_cast<std::streamsize>(pad.size()));
+    for (std::uint64_t r = 0; r < written_rows; ++r)
+      for (std::uint32_t i = 0; i < dim; ++i) {
+        const auto bf = value(r, i);
+        out.write(reinterpret_cast<const char*>(&bf), 2);
+      }
+  };
+  write(rows);
+  std::string error;
+  auto table =
+      OpenTable(path, offset, rows, dim, gufo::core::GgmlType::kBF16, &error);
+  Check(table != nullptr, error.c_str());
+  if (!table)
+    return;
+  Check(!table->Resident(), "a table opens on demand");
+  Check(table->EncodedBytes() == rows * dim * 2, "encoded table bytes");
+  const auto storage = table->DescribeStorage();
+  std::printf(
+      "ngram test storage: %s on %s probe=%s\n",
+      std::string(gufo::platform::StorageMediumName(storage.storage.medium))
+          .c_str(),
+      storage.storage.device.c_str(),
+      storage.probe.has_value()
+          ? std::to_string(storage.probe->median.count()).c_str()
+          : "none");
+  Check(table->LoadResident(&error), error.c_str());
+  Check(table->Resident(), "the table is resident after the load");
+  std::filesystem::remove(path);
+  const std::vector<std::uint32_t> ids{0, 299, 150, 0};
+  std::vector<float> out(ids.size() * dim, -1.0F);
+  q::NgramCounters counters;
+  const std::array owner{q::NgramGatherOwner{ids.size(), &counters}};
+  Check(table->StartRead(ids, out, owner) && table->WaitRead(),
+        "promoted gather completes");
+  bool same = true;
+  for (std::size_t j = 0; j < ids.size(); ++j)
+    for (std::uint32_t i = 0; i < dim; ++i)
+      same = same && out[j * dim + i] == expected(ids[j], i);
+  Check(same, "promoted rows keep their values");
+  Check(counters.Load().disk_reads == 0, "promoted gathers read no disk");
+
+  // A short file fails the load; the table still serves the rows it has.
+  write(rows - 1);
+  table =
+      OpenTable(path, offset, rows, dim, gufo::core::GgmlType::kBF16, &error);
+  Check(table != nullptr, error.c_str());
+  if (!table)
+    return;
+  error.clear();
+  Check(!table->LoadResident(&error) && !error.empty(),
+        "a short table fails its resident load");
+  Check(!table->Resident(), "a failed load stays on demand");
+  const std::vector<std::uint32_t> some{3, 298};
+  std::vector<float> got(some.size() * dim, -1.0F);
+  Check(table->Read(some, got), "on-demand reads continue after a failed load");
+  Check(got[dim + 5] == expected(298, 5),
+        "on-demand value after a failed load");
+  const std::vector<std::uint32_t> missing{299};
+  Check(!table->Read(missing, std::span<float>(got).first(dim)),
+        "the missing row still fails");
+}
+
 // Split rows fetched by an OpenEncoded row reader must decode
 // identically across cold, duplicate, cached, and error-recovery gathers.
 void TestReaderRows() {
@@ -765,6 +1095,10 @@ int main() {
   TestQ8Rows();
   TestDistantRows();
   TestCounters();
+  TestResidentTable();
+  TestResidentReaderRows();
+  TestPlacement();
+  TestPromoteAfterOpen();
   TestReaderRows();
   if (failures != 0) {
     std::fprintf(stderr, "%d failures\n", failures);

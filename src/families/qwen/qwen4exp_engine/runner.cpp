@@ -997,6 +997,12 @@ public:
 
   [[nodiscard]] TextRunnerNgramRows NgramRows(
       const TextRunnerState& state) const override {
+    if (model_->NgramResident()) {
+      // A resident table serves every gather from memory, so the per-request
+      // accounting would only report memory hits; leave it out of the
+      // request metrics.
+      return {};
+    }
     const auto totals = RequireQwen4expState(state).session().NgramRowTotals();
     return {totals.rows, totals.dedup_rows, totals.cache_hits,
             totals.disk_reads};
@@ -1217,6 +1223,28 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     const auto* encoder = model->VisionEncoder().get();
     tp_identity = "model=" + ids.model + " draft=" + ids.draft +
                   " vision=" + (encoder != nullptr ? encoder->identity() : "");
+  }
+  {
+    // The n-gram table may take host memory only beyond the free floor and
+    // what every session claims at full context, so residency never costs a
+    // session or a request. Text adapters registered later are not counted:
+    // their factors may narrow wide copy verification (FitCopyRows).
+    const auto mode = use_mtp || use_dflash
+                          ? gufo::core::SessionMode::kSpeculative
+                          : gufo::core::SessionMode::kAutoregressive;
+    const std::uint64_t sessions =
+        std::max<std::size_t>(1, options.session_count);
+    const std::uint64_t per_session = model->SessionBytes(mode, max_context);
+    const std::uint64_t claimed =
+        per_session > std::numeric_limits<std::uint64_t>::max() / sessions
+            ? std::numeric_limits<std::uint64_t>::max()
+            : per_session * sessions;
+    const std::uint64_t fixed =
+        gufo::mem::HostFreeFloorBytes() + model->DeferredScratchBytes();
+    model->PlaceNgramTable(claimed > std::numeric_limits<std::uint64_t>::max() -
+                                         fixed
+                               ? std::numeric_limits<std::uint64_t>::max()
+                               : claimed + fixed);
   }
   const auto& runner_ids = disk ? ids : given;
   auto runner = std::make_shared<Qwen4expTextRunner>(

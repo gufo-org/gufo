@@ -19,6 +19,16 @@ add_executable(platform_cpu_topology_test
 add_test(NAME platform_cpu_topology_test COMMAND platform_cpu_topology_test)
 set_tests_properties(platform_cpu_topology_test PROPERTIES
   LABELS "cpu;platform" SKIP_RETURN_CODE 77)
+add_executable(platform_storage_medium_test
+  tests/platform/os/platform_storage_medium_test.cpp
+  src/platform/os/storage_medium.cpp src/platform/os/mapped_file.cpp
+  "$<$<NOT:$<PLATFORM_ID:Windows>>:src/platform/os/storage_medium_linux.cpp>"
+  "$<$<PLATFORM_ID:Windows>:src/platform/os/storage_medium_windows.cpp>"
+  "$<$<NOT:$<PLATFORM_ID:Windows>>:src/platform/os/fs_posix.cpp>"
+  "$<$<PLATFORM_ID:Windows>:src/platform/os/fs_windows.cpp>")
+add_test(NAME platform_storage_medium_test COMMAND platform_storage_medium_test)
+set_tests_properties(platform_storage_medium_test PROPERTIES
+  LABELS "cpu;platform")
 add_executable(platform_pages_test
   tests/platform/os/platform_pages_test.cpp
   "$<$<NOT:$<PLATFORM_ID:Windows>>:src/platform/os/pages_posix.cpp>"

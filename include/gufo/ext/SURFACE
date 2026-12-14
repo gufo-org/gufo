@@ -37,6 +37,7 @@ include/gufo/ext/experimental/object_generation.hpp
 include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
+include/gufo/ext/experimental/storage_medium.hpp
 include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/text_tp.hpp
 include/gufo/ext/experimental/weight_upload.hpp
@@ -186,6 +187,7 @@ src/platform/os/prefault.hpp
 src/platform/os/process.hpp
 src/platform/os/publish.hpp
 src/platform/os/rocblas_kernels.hpp
+src/platform/os/storage_medium.hpp
 src/runtime/cache/adapter.hpp
 src/runtime/cache/checkpoint.hpp
 src/runtime/cache/completion.hpp
