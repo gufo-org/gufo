@@ -597,7 +597,7 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
           std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
       });
-      if (!backend->finish_tp_store())
+      if (!backend->finish_tp_store(goodbye))
         Logger::Warn("tp", "event=tp_peer_store_flush_incomplete");
     }
     ExitTpRank(clean ? 0 : 1);

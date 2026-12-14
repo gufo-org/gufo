@@ -15,6 +15,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -970,14 +971,35 @@ bool InferenceBackend::run_tp_worker(std::string* error) {
 
 void InferenceBackend::end_tp_pair() noexcept {
 #if defined(GUFO_HAS_TP2)
-  const auto state = impl_->Snapshot();
-  if (state == nullptr || state->control == nullptr ||
-      state->tp_runner == nullptr) {
-    return;
-  }
   try {
+    std::shared_ptr<const Impl::State> state;
+    {
+      const std::lock_guard<std::mutex> lock(impl_->state_mutex);
+      if (impl_->state == nullptr || impl_->state->control == nullptr ||
+          impl_->state->tp_runner == nullptr) {
+        return;
+      }
+      state = std::move(impl_->state);
+    }
+    const auto control = state->control;
+    const auto runner = state->tp_runner;
+    const std::weak_ptr<TextGenerationScheduler> scheduler = state->scheduler;
+    // Rank 1's disk halves follow rank 0's disk entries: the cache goes
+    // first, with the scheduler that owns it, which finishes its disk writes
+    // and posts their notices while the pair still serves cache calls.
+    state.reset();
+    const auto start = std::chrono::steady_clock::now();
+    while (!scheduler.expired()) {
+      if (std::chrono::steady_clock::now() - start >= kTpPeerStoreFlushBound) {
+        Logger::Warn("tp", "event=tp_goodbye_cache_still_held");
+        break;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    // Then the notices still queued, before the goodbye.
+    runner->EndBulk();
     std::string error;
-    if (!state->control->SendCommand(
+    if (!control->SendCommand(
             {.sequence = 0, .kind = TpControlCommandKind::kGoodbye}, &error)) {
       Logger::Info("tp", "event=tp_goodbye_failed reason=" + error);
     }
@@ -1000,12 +1022,13 @@ void InferenceBackend::stop_tp_worker() noexcept {
 #endif
 }
 
-bool InferenceBackend::finish_tp_store() {
+bool InferenceBackend::finish_tp_store(bool peer_ended) {
 #if defined(GUFO_HAS_TP2)
   const auto state = impl_->Snapshot();
   return state == nullptr || state->tp_executor == nullptr ||
-         state->tp_executor->FinishPeerStore(state->tp_flush_bound);
+         state->tp_executor->FinishPeerStore(state->tp_flush_bound, peer_ended);
 #else
+  (void)peer_ended;
   return true;
 #endif
 }

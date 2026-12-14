@@ -205,6 +205,15 @@ public:
   void Start() {
     in_ = std::thread([this] { ReceiveLoop(); });
   }
+  /// Waits until rank 0 closed its end, which it does after its last notice,
+  /// or `timeout` passed. True once every notice arrived.
+  bool AwaitEnd(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (!in_.joinable()) {
+      return received_all_;
+    }
+    return received_.wait_for(lock, timeout, [&] { return received_all_; });
+  }
   /// Before Start: waits for rank 0's committed backing (`kBudget`). Rank 0's
   /// disk tier may report before it: its startup listing (`kLive`, an empty
   /// one too: it still drops every file) and files it removed while it
@@ -545,10 +554,16 @@ const cache::ComponentDescriptor& TpExecutor::Descriptor(
   throw std::invalid_argument("TP transfer names no component");
 }
 
-bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound) {
+bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound,
+                                 bool peer_ended) {
   const auto start = std::chrono::steady_clock::now();
-  // Rank 0's last notices first (the bulk connection waits a moment for
-  // them), then no thread but the store's writer touches the store.
+  // Rank 0's last notices first, then no thread but the store's writer
+  // touches the store. After its goodbye rank 0 closes the bulk connection
+  // once its last notice is out, so this waits for that within `bound`;
+  // otherwise rank 0 may still run, and the connection waits only a moment.
+  if (peer_ended && bulk_ != nullptr && !bulk_->AwaitEnd(bound)) {
+    Logger::Warn("tp", "event=tp_peer_notices_incomplete");
+  }
   bulk_.reset();
   readers_.reset();
   const auto dropped = store_->DropSpillWrites();

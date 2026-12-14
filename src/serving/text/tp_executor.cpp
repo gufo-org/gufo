@@ -481,9 +481,13 @@ public:
       throw std::invalid_argument("TP mirrored runner needs a bulk connection");
     }
   }
-  ~Bulk() {
-    // An orderly end: the reader's wake-up is no lost peer.
-    stopping_ = true;
+  ~Bulk() { Close(); }
+
+  /// An orderly end: the reader's wake-up is no lost peer.
+  void Close() noexcept {
+    if (stopping_.exchange(true)) {
+      return;
+    }
     socket_->Shutdown();
     if (reader_.joinable()) {
       reader_.join();
@@ -1212,6 +1216,13 @@ TpMirroredRunner::TpMirroredRunner(std::shared_ptr<TextModelRunner> inner,
   sender_ = std::make_shared<BulkSender>(
       bulk_->Socket(), [this](const std::string& reason) { Fail(reason); });
   bulk_->Start();
+}
+
+void TpMirroredRunner::EndBulk() noexcept {
+  if (sender_ != nullptr) {
+    sender_->Stop();
+  }
+  bulk_->Close();
 }
 
 TpMirroredRunner::~TpMirroredRunner() {

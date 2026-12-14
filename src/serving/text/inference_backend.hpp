@@ -116,8 +116,11 @@ public:
   /// Rank 1: executes rank 0's model calls until rank 0 says goodbye (true)
   /// or the control channel closes or fails (false, with `error` set).
   [[nodiscard]] bool run_tp_worker(std::string* error);
-  /// Rank 0, stopping gracefully once it served its last request: tells rank
-  /// 1, which then exits cleanly instead of as for a lost peer.
+  /// Rank 0, stopping gracefully once it served its last request: releases
+  /// the model and its cache (which finishes the cache's disk writes), sends
+  /// rank 1 the bulk notices still queued and closes that connection, then
+  /// tells rank 1, which exits cleanly instead of as for a lost peer. The
+  /// backend serves nothing afterwards.
   void end_tp_pair() noexcept;
   /// Rank 1: makes `run_tp_worker` return, from any thread (not a signal
   /// handler): it closes the control channel and aborts the collectives of a
@@ -125,8 +128,9 @@ public:
   void stop_tp_worker() noexcept;
   /// Rank 1, stopping: finishes its peer store's disk writes that rank 0's
   /// disk entries refer to, which a restart restores, within the pair's
-  /// timeout. True if none are pending.
-  bool finish_tp_store();
+  /// timeout. True if none are pending. `peer_ended`: rank 0 said goodbye,
+  /// so its last bulk notices are read first.
+  bool finish_tp_store(bool peer_ended = false);
   /// Rank 0: why the pair broke (rank 1 or the link was lost), or empty. Once
   /// it did, every later request fails and the server is not ready.
   [[nodiscard]] std::string tp_failure() const;

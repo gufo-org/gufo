@@ -179,6 +179,11 @@ public:
                    std::shared_ptr<TpCallScope> scope = {});
   ~TpMirroredRunner() override;
 
+  /// Rank 0, stopping after its cache is gone: sends the bulk notices still
+  /// queued and closes the bulk connection, so rank 1 knows it holds every
+  /// notice once it reads the connection's end. Later notices are dropped.
+  void EndBulk() noexcept;
+
   /// Opens `sequence`, the request rank 1 was just told about. Its model calls
   /// are those on the state the pool leases to it, which `SetPromptContext`
   /// binds to the request through its `TpRequestContext`.
@@ -462,8 +467,10 @@ public:
   /// connection, drops queued spill writes, waits up to `bound` for the rest,
   /// logging what is pending as it goes, and then closes the store. True if
   /// every write finished and the store closed. The executor serves nothing
-  /// afterwards.
-  bool FinishPeerStore(std::chrono::milliseconds bound);
+  /// afterwards. `peer_ended`: rank 0 said goodbye, so the bulk connection
+  /// is first read to its end (rank 0's last notices), within `bound` too.
+  bool FinishPeerStore(std::chrono::milliseconds bound,
+                       bool peer_ended = false);
 
   /// Executes one command from rank 0: `kSingle` opens a request, and an
   /// instruction makes a model call for the request it names, for the members
