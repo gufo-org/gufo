@@ -546,6 +546,10 @@ const cache::ComponentDescriptor& TpExecutor::Descriptor(
 
 bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound) {
   const auto start = std::chrono::steady_clock::now();
+  // Rank 0's last notices first (the bulk connection waits a moment for
+  // them), then no thread but the store's writer touches the store.
+  bulk_.reset();
+  readers_.reset();
   const auto dropped = store_->DropSpillWrites();
   const auto elapsed_ms = [&] {
     return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -576,7 +580,28 @@ bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound) {
   Logger::Info("tp", std::string("event=tp_peer_store_flushed complete=") +
                          (done ? "true" : "false") +
                          " elapsed_ms=" + elapsed_ms());
-  return done;
+  if (!done) {
+    return false;
+  }
+  // Closing the store rewrites an index cut back after a failed append. Its
+  // queues are empty, so this is quick; a closing store that still hangs is
+  // left to the process exit.
+  auto closed = std::make_shared<std::promise<void>>();
+  auto finished = closed->get_future();
+  std::thread close([store = std::move(store_), closed]() mutable {
+    store.reset();
+    closed->set_value();
+  });
+  const auto left =
+      std::max(bound - (std::chrono::steady_clock::now() - start),
+               std::chrono::steady_clock::duration(std::chrono::seconds(5)));
+  if (finished.wait_for(left) != std::future_status::ready) {
+    close.detach();
+    Logger::Warn("tp", "event=tp_peer_store_close_incomplete");
+    return false;
+  }
+  close.join();
+  return true;
 }
 
 TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,

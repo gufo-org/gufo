@@ -448,9 +448,11 @@ public:
   bool FlushPeerStore(std::chrono::milliseconds timeout) {
     return store_->Flush(timeout);
   }
-  /// For a rank about to exit: drops queued spill writes, then waits up to
-  /// `bound` for the rest, logging what is pending as it goes. True if none
-  /// is.
+  /// For a rank about to exit, after its last command: stops the bulk
+  /// connection, drops queued spill writes, waits up to `bound` for the rest,
+  /// logging what is pending as it goes, and then closes the store. True if
+  /// every write finished and the store closed. The executor serves nothing
+  /// afterwards.
   bool FinishPeerStore(std::chrono::milliseconds bound);
 
   /// Executes one command from rank 0: `kSingle` opens a request, and an
