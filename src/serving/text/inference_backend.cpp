@@ -73,16 +73,23 @@ private:
   const ext::experimental::TpTextRunner* hooks_;
 };
 
-/// What rank 1 rebuilds a constrained chat's constraint from: none for a
-/// response format, which the request no longer carries as text; rank 0 then
-/// decodes the request one token at a time.
+/// What rank 1 rebuilds a constrained chat's constraint from: its tools and
+/// the response format's JSON text. None for a response format without that
+/// text (one an extension built); rank 0 then decodes the request one token
+/// at a time.
 std::optional<TpConstraintSource> ConstraintSourceOf(
     const ChatRequest& request, const sampling::SamplingConfig& sampling,
     ext::InitialOutputState initial) {
-  if (sampling.constraint == nullptr || request.response_format != nullptr) {
+  if (sampling.constraint == nullptr ||
+      (request.response_format != nullptr &&
+       request.response_format_json.empty())) {
     return std::nullopt;
   }
   TpConstraintSource source;
+  if (request.response_format != nullptr) {
+    source.response_format_json = request.response_format_json;
+    source.response_format_responses = request.response_format_responses;
+  }
   for (const auto& tool : request.tools) {
     source.tools.push_back({.name = tool.name,
                             .description = tool.description,
@@ -1203,8 +1210,10 @@ InferenceBackend::Result InferenceBackend::Impl::Chat(
             *request.reasoning.budget_tokens, prompt->tokens, initial);
   Submission submission;
 #if defined(GUFO_HAS_TP2)
-  submission.constraint_source =
-      ConstraintSourceOf(effective_request, effective_sampling, initial);
+  if (state->control != nullptr) {
+    submission.constraint_source =
+        ConstraintSourceOf(effective_request, effective_sampling, initial);
+  }
 #endif
   return GenerateScheduled(
       state, std::move(prompt->tokens), request_start, max_tokens,
@@ -1305,8 +1314,10 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
           QwenVerbatimValues(state->scheduler->runner(), effective_request),
   };
 #if defined(GUFO_HAS_TP2)
-  submission.constraint_source =
-      ConstraintSourceOf(effective_request, effective_sampling, initial);
+  if (state->control != nullptr) {
+    submission.constraint_source =
+        ConstraintSourceOf(effective_request, effective_sampling, initial);
+  }
 #endif
   return Impl::Submit(state, std::move(prompt->tokens), max_tokens,
                       effective_sampling, is_cancelled, stream_output,

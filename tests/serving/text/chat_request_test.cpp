@@ -233,7 +233,10 @@ std::string Describe(const ChatRequest& chat) {
   for (const auto& stop : chat.stop_sequences)
     out << "  stop " << stop << '\n';
   if (chat.response_format != nullptr)
-    out << "  format " << chat.response_format_description << '\n';
+    out << "  format " << chat.response_format_description << '\n'
+        << "  format json"
+        << (chat.response_format_responses ? " responses " : " ")
+        << chat.response_format_json << '\n';
   return out.str();
 }
 
@@ -383,6 +386,8 @@ const std::vector<Case>& ChatCases() {
        "  stop a\n"
        "  stop b\n"
        "  format fd\n"
+       "  format json {\"type\":\"json_schema\",\"json_schema\":{\"name\":"
+       "\"n\",\"description\":\"fd\",\"schema\":{\"type\":\"object\"}}}\n"
        "  sampling logprobs=2 t=0.5 k=4 p=0.9 seed=3\n"
        "log: model:alias image:u1 image:u2 "
        "schema:{\"type\":\"object\",\"properties\":{\"a\":{\"type\":\"number\","
@@ -740,6 +745,8 @@ const std::vector<Case>& CompatibilityCases() {
        "  constrained\n"
        "  reasoning enabled=1 effort=3 preserve=- budget=-\n"
        "  format d\n"
+       "  format json responses {\"type\":\"json_schema\",\"name\":\"n\","
+       "\"description\":\"d\",\"schema\":{\"type\":\"object\"}}\n"
        "  sampling logprobs=3\n"
        "log: "
        "schema:{\"type\":\"object\",\"properties\":{},\"required\":[],"
