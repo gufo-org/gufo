@@ -100,11 +100,12 @@ struct ContinuationTags {
 
 /// The trunk projections request adapters may target, in every trunk layer.
 struct LoraSites {
+  bool mixer_in{false};     ///< attention Q/K/V or GDN QKV/gate
   bool mixer_out{false};    ///< attn_output.weight or ssm_out.weight
   bool shared_down{false};  ///< ffn_down_shexp.weight
   bool routed_down{false};  ///< ffn_down_exps.weight, every routed expert
   [[nodiscard]] bool Any() const noexcept {
-    return mixer_out || shared_down || routed_down;
+    return mixer_in || mixer_out || shared_down || routed_down;
   }
 };
 

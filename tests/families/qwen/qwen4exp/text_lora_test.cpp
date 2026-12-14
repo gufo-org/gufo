@@ -21,8 +21,8 @@
 // failed or cancelled lane leaves its neighbours' logits and drafter context
 // intact. A model without a DFlash2 drafter takes DFLASH2 as "-": the MTP pass
 // then checks the lanes with MTP drafts. ADAPTER adds its own FP64 site checks:
-// the dense one for an F32 file that covers every dense site, the routed one
-// for its expert stacks.
+// the dense one for an F32 file covering all dense or all dense output sites,
+// the routed one for its expert stacks.
 
 #include <algorithm>
 #include <array>
@@ -36,6 +36,7 @@
 #include <optional>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
 
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
@@ -157,6 +158,140 @@ struct ExecutorTestAccess {
   static void SetLogitCheck(Session& s, decltype(&hip::CheckLoraLogits) check) {
     s.lora_->check_logits = check;
   }
+  // Negate part of one head by selecting rows of W for A and -2 I for B.
+  // This preserves the RMS of Q/K, but a second add would not. Read Q after
+  // norm and RoPE, K/V from the cache and the query gate after unpacking.
+  // For GDN also check the output: a late add would pass a raw readback.
+  static void CheckMixerInputs(Executor& exec, const ModelWeights& weights) {
+    using test::DeviceBuffer;
+    using test::dense_lora::Require;
+    const auto& c = exec.config();
+    std::string error;
+    auto session =
+        exec.CreateSession(core::SessionMode::kAutoregressive, 2048, &error);
+    Require(session && exec.EnsureKv(*session, 1025, 0, &error), error);
+    constexpr unsigned rank = 64;
+    test::dense_lora::Generator gen(313);
+    std::vector<float> x(1025 * c.hidden_size);
+    for (auto& v : x)
+      v = gen.Next();
+    DeviceBuffer<float> input(x), scratch(rank);
+    DeviceBuffer<unsigned> pos(std::vector<unsigned>{0});
+    const auto probe = [&](unsigned il, Executor::LoraSlot slot,
+                           const TensorRef& w, unsigned first, const auto* read,
+                           unsigned stride, unsigned offset) {
+      const auto& layer = exec.model_->layers()[il];
+      const unsigned width = w.rows;
+      std::vector<float> a(rank * c.hidden_size), b(rank * width);
+      for (unsigned k = 0; k < rank; ++k) {
+        cpu::DequantizeRow(w, 0, first + k, a.data() + k * c.hidden_size);
+        b[(first + k) * rank + k] = -2;
+      }
+      DeviceBuffer<float> da(a), db(b);
+      hip::DeviceLoraPlan plan({scratch.data(), scratch.size()});
+      plan.sites.resize(c.num_layers * Executor::kLoraSlots);
+      const auto site = Executor::LoraSite(il, slot);
+      plan.sites[site].push_back({{{.single = da.data()},
+                                   {.single = db.data()},
+                                   site,
+                                   c.hidden_size,
+                                   width,
+                                   rank},
+                                  1});
+      for (const unsigned rows : {1U, 40U, 1025U}) {
+        const PrefillPhase phase(rows > 1);
+        DeviceBuffer<float> out(rows * c.hidden_size);
+        const auto run = [&](float scale) {
+          // A zero multiplier keeps the same projection route and exposes
+          // raw QKV even when stock would convolve it in the GEMM.
+          plan.sites[site].front().multiplier = scale;
+          const Executor::PassLora active(exec, &plan);
+          session->Reset();
+          exec.DropReadyQ8();
+          exec.half_src_ = nullptr;
+          exec.q8t_src_ = nullptr;
+          if (layer.linear)
+            Require(
+                exec.LinearAttention(layer, session->linear_[il], input.data(),
+                                     out.data(), rows, false, &error),
+                error);
+          else
+            Require(exec.Attention(layer, session->attention_[il], input.data(),
+                                   out.data(), rows, pos.data(), pos.data(), 0,
+                                   0, 2048, false, &error),
+                    error);
+          HIP_CHECK(hipStreamSynchronize(exec.stream()));
+          using T = std::remove_cvref_t<decltype(*read)>;
+          std::vector<T> host(rows * rank);
+          HIP_CHECK(hipMemcpy2D(host.data(), rank * sizeof(T), read + offset,
+                                stride * sizeof(T), rank * sizeof(T), rows,
+                                hipMemcpyDeviceToHost));
+          return std::vector<float>(host.begin(), host.end());
+        };
+        const auto stock = run(0);
+        const auto before = out.CopyToHost();
+        const auto half_before = LoraHalfAdds(exec);
+        const auto adapted = run(1);
+        const auto half_adds = LoraHalfAdds(exec) - half_before;
+        const auto after = out.CopyToHost();
+        double error_sq = 0, norm_sq = 0, change_sq = 0, base_sq = 0;
+        for (std::size_t i = 0; i < stock.size(); ++i) {
+          const double diff = stock[i] + adapted[i];
+          error_sq += diff * diff;
+          norm_sq += 4.0 * stock[i] * stock[i];
+        }
+        for (std::size_t i = 0; i < before.size(); ++i) {
+          const double diff = before[i] - after[i];
+          change_sq += diff * diff;
+          base_sq += double(before[i]) * before[i];
+        }
+        const double relative = std::sqrt(error_sq / norm_sq);
+        const double change = std::sqrt(change_sq / base_sq);
+        const auto label = std::string(w.name) + " column " +
+                           std::to_string(first) + " rows " +
+                           std::to_string(rows);
+        std::cout << "input hook " << label << " type "
+                  << static_cast<int>(w.type) << " relative error " << relative
+                  << " output change " << change << "\n";
+        Require(half_adds == (rows > 1 ? 1U : 0U),
+                label + " wrong mixer input precision");
+        Require(relative < 0.05, label + " projection mismatch");
+        if (layer.linear)
+          Require(change > 1e-3 && std::isfinite(change),
+                  label + " GDN missed update");
+      }
+    };
+    const auto il = c.full_attention_interval - 1;
+    const auto& attn = weights.layers[il];
+    const auto& cache = session->attention_[il];
+    // Negating both halves of each rotary pair commutes with RoPE.
+    probe(il, Executor::kLoraAttnQ, attn.attn_q, 0, exec.s_.q,
+          c.AttentionQDim(), 0);
+    probe(il, Executor::kLoraAttnQ, attn.attn_q, c.head_dim, exec.s_.attn_gate,
+          c.AttentionQDim(), 0);
+    probe(il, Executor::kLoraAttnK, attn.attn_k, c.head_dim, cache.k_cache,
+          c.AttentionKvDim(), c.head_dim);
+    probe(il, Executor::kLoraAttnV, attn.attn_v, c.head_dim, cache.v_cache,
+          c.AttentionKvDim(), c.head_dim);
+    const auto& gdn = weights.layers[0];
+    const unsigned channels = c.SsmConvChannels(),
+                   pitch = channels + c.SsmValueDim();
+    if (gdn.ssm_qkv.name == gdn.ssm_gate.name) {
+      auto fused = gdn.ssm_qkv;
+      fused.rows = pitch;
+      probe(0, Executor::kLoraSsmQkv, fused, channels - rank, exec.s_.qkvz,
+            pitch, channels - rank);
+      probe(0, Executor::kLoraSsmQkv, fused, pitch - rank, exec.s_.qkvz, pitch,
+            pitch - rank);
+    }
+    // Exercise separate pairs on both Q8_0 and BF16 stacks. These are
+    // direct device plans: a fused file still refuses separate names.
+    probe(0, Executor::kLoraSsmQkv, gdn.ssm_qkv, channels - rank, exec.s_.qkvz,
+          pitch, channels - rank);
+    probe(0, Executor::kLoraSsmGate, gdn.ssm_gate, c.SsmValueDim() - rank,
+          exec.s_.qkvz, pitch, pitch - rank);
+  }
+
   // One row through Moe with a unit update at the last layer's shared down
   // site: the epilogue's sigmoid gate scales the update with the primal.
   static void CheckSharedGate(Executor& exec) {
@@ -509,8 +644,8 @@ q::ModelOptions Options(std::string mtp, std::string dflash) {
   return options;
 }
 
-// Every trunk layer's mixer output and shared-expert down projection, in
-// site order. Names follow the GGUF convention, independently of the binder.
+// Dense sites in GGUF order within each projection, independently of the
+// binder.
 std::vector<Site> Sites(const q::Config& c) {
   std::vector<Site> sites;
   for (unsigned i = 0; i < c.num_layers; ++i) {
@@ -523,6 +658,27 @@ std::vector<Site> Sites(const q::Config& c) {
     sites.push_back({block + "ffn_down_shexp.weight", i, c.shared_expert_ff,
                      c.hidden_size, false, true,
                      Exec::LoraSite(i, Exec::kLoraSharedDown)});
+  }
+  // Keep the output sites first for the recurrent oracle and adapters
+  // covering just the original two dense sites per layer.
+  for (unsigned i = 0; i < c.num_layers; ++i) {
+    const auto input = [&](Exec::LoraSlot slot, const char* role,
+                           unsigned width) {
+      sites.push_back({"blk." + std::to_string(i) + "." + role + ".weight", i,
+                       c.hidden_size, width, false, false,
+                       Exec::LoraSite(i, slot)});
+    };
+    if (!c.IsLinearLayer(i)) {
+      input(Exec::kLoraAttnQ, "attn_q", 2 * c.AttentionQDim());
+      input(Exec::kLoraAttnK, "attn_k", c.AttentionKvDim());
+      input(Exec::kLoraAttnV, "attn_v", c.AttentionKvDim());
+    } else if (c.MatchGeometry() == q::kQwen4_35B_A3BGeometry) {
+      input(Exec::kLoraSsmQkv, "attn_qkv_gate",
+            c.SsmConvChannels() + c.SsmValueDim());
+    } else {
+      input(Exec::kLoraSsmQkv, "attn_qkv", c.SsmConvChannels());
+      input(Exec::kLoraSsmGate, "attn_gate", c.SsmValueDim());
+    }
   }
   return sites;
 }
@@ -551,8 +707,7 @@ void WriteFixture(const q::Config& c, std::span<const Site> sites,
   test_fixture::WriteTextLora(path, std::move(metadata), factors, seed);
 }
 
-// The dense sites' updates in Sites() order, two per layer, as the shared
-// oracle helpers index them.
+// The dense updates in Sites() order, as the shared oracle indexes them.
 std::unique_ptr<hip::DeviceLoraPlan> DensePlan(
     q::Model& model, std::span<const Site> sites,
     std::span<const Adapter> adapters, DeviceBuffer<float>& scratch) {
@@ -757,7 +912,8 @@ void CheckHookInputs(const std::string& path) {
   Require(bool(m), error);
   const auto& c = m->config();
   const auto& weights = q::LoraTestAccess::Weights(*m);
-  const auto& exec = q::LoraTestAccess::Executor(*m);
+  auto& exec = q::LoraTestAccess::Executor(*m);
+  q::rocm::ExecutorTestAccess::CheckMixerInputs(exec, weights);
   capture.hidden = c.hidden_size;
   struct Probe {
     std::uint32_t layer;
@@ -897,6 +1053,27 @@ std::vector<std::int32_t> Greedy(q::Session& session, std::size_t count,
   return result;
 }
 
+// Match the scalar lane at each speculative commit, including the logits
+// the next step sees after a rejected suffix.
+std::vector<std::int32_t> LockstepAr(q::Session& ar, q::Session& spec,
+                                     std::size_t count, std::string& error) {
+  sampling::SamplingConfig config;
+  config.temperature = 0;
+  sampling::SamplerState sampler(config);
+  std::vector<std::int32_t> ids;
+  while (ids.size() < count) {
+    q::Session::DecodeResult step;
+    Require(spec.DecodeStep(count - ids.size(), sampler, &step, &error, false),
+            error);
+    Require(!step.tokens.empty() &&
+                Greedy(ar, step.tokens.size(), error) == step.tokens &&
+                BitEqual(ar.Logits(), spec.Logits()),
+            "speculative frontier differs from AR");
+    ids.insert(ids.end(), step.tokens.begin(), step.tokens.end());
+  }
+  return ids;
+}
+
 // Greedy steps on both sessions in turn: each step must commit the same
 // tokens, draft and accept as many and leave byte-equal logits.
 void Lockstep(q::Session& a, q::Session& b, std::size_t count,
@@ -1014,8 +1191,7 @@ void CheckReplay(q::Model& m, const Selection& selected) {
   auto mtp = make(Mode::kSpeculative);
   mtp->InstallLora(selected);
   Require(mtp->Sync(prefix, &error), error);
-  Require(Greedy(*slot, 24, error) == Greedy(*mtp, 24, error),
-          "adapted AR and MTP tokens differ");
+  LockstepAr(*slot, *mtp, 24, error);
   Require(mtp->Statistics().drafted > 0, "MTP did not propose any tokens");
   {
     const auto sampled = [&](bool interleaved) {
@@ -1438,6 +1614,83 @@ void CheckMarkedAdapter(q::Model& m, std::span<const Site> sites,
   std::cout << "Hadamard-marked adapter refused\n";
 }
 
+void CheckInputSites(q::Model& m, std::span<const Site> inputs,
+                     const std::filesystem::path& dir) {
+  const auto& c = m.config();
+  const auto refused = dir / "fixture-unsupported.gguf";
+  const auto reject = [&](std::string role, unsigned width,
+                          bool experts = false) {
+    const auto name = "blk.0." + role + ".weight";
+    test_fixture::FactorFixture pair[] = {
+        {name + ".lora_a", {c.hidden_size, 1}}, {name + ".lora_b", {1, width}}};
+    if (experts)
+      for (auto& f : pair)
+        f.dims.push_back(c.num_experts);
+    test_fixture::WriteTextLora(
+        refused, test_fixture::TextLoraMetadata("qwen4exp"), pair);
+    try {
+      (void)m.RegisterLora(refused.string());
+    } catch (const std::invalid_argument& e) {
+      Require(std::string_view(e.what()).find(name + " has no declared site") !=
+                  std::string_view::npos,
+              e.what());
+      return;
+    }
+    throw std::runtime_error("registered " + name);
+  };
+  if (c.MatchGeometry() == q::kQwen4_35B_A3BGeometry) {
+    reject("attn_qkv", c.SsmConvChannels());
+    reject("attn_gate", c.SsmValueDim());
+  } else {
+    reject("attn_qkv_gate", c.SsmConvChannels() + c.SsmValueDim());
+  }
+  reject("ssm_alpha", c.ssm_num_v_heads);
+  reject("ssm_beta", c.ssm_num_v_heads);
+  reject("ssm_beta_alpha", 2 * c.ssm_num_v_heads);
+  for (const auto* role : {"ffn_gate_exps", "ffn_up_exps"})
+    reject(role, c.expert_ff, true);
+  for (const auto* role : {"ffn_gate_shexp", "ffn_up_shexp"})
+    reject(role, c.shared_expert_ff);
+  std::cout << "unsupported input names refused\n";
+
+  // Unit scale and zero B exercise the adapted routes without changing
+  // any projection. Compare every logit after prefill and one decode step.
+  const std::filesystem::path files[] = {dir / "fixture-zero.gguf"};
+  std::vector<test_fixture::FactorFixture> factors;
+  for (const auto& site : inputs) {
+    factors.push_back({site.name + ".lora_a", {site.inputs, 1}});
+    factors.push_back({site.name + ".lora_b",
+                       {1, site.outputs},
+                       core::GgmlType::kF32,
+                       {},
+                       {0}});
+  }
+  auto metadata = test_fixture::TextLoraMetadata("qwen4exp");
+  metadata.AddMetadataFloat32("adapter.lora.alpha", 1);
+  test_fixture::WriteTextLora(files[0], std::move(metadata), factors);
+  const float unit[] = {1};
+  const auto selected = Select(Register(m, files, unit));
+  std::string error;
+  std::vector<std::int32_t> prompt(1025);
+  for (unsigned i = 0; i < prompt.size(); ++i)
+    prompt[i] = 100 + (i * 13) % 512;
+  for (unsigned n : {40U, 1025U}) {
+    auto stock = m.CreateSession(Mode::kAutoregressive, 2048, &error);
+    auto zero = m.CreateSession(Mode::kAutoregressive, 2048, &error);
+    Require(stock && zero, error);
+    zero->InstallLora(selected);
+    for (auto* session : {stock.get(), zero.get()})
+      Require(session->Sync(std::span(prompt).first(n), &error), error);
+    Require(BitEqual(stock->Logits(), zero->Logits()),
+            "zero-B prefill changed logits");
+    Require(stock->Evaluate(42, &error) && zero->Evaluate(42, &error), error);
+    Require(BitEqual(stock->Logits(), zero->Logits()),
+            "zero-B decode changed logits");
+    std::cout << "zero B at " << inputs.size() << " sites: " << n
+              << " rows and decode exact\n";
+  }
+}
+
 // Prompt logits do not depend on where passes split, including the F16 GDN
 // row pitch from 1,024 rows, and an in-pass checkpoint matches a pass ending
 // at its boundary.
@@ -1478,8 +1731,12 @@ void CheckPrefillBoundaries(q::Model& m, const Selection& selected) {
           error);
   Require(BitEqual(restored->Logits(), adapted_1024),
           "adapted in-pass checkpoint differs from its own pass");
+  // The checkpoint saves logits separately. Consume its recurrent state too.
+  Require(restored->Sync(std::span(prompt).first(1025), &error), error);
+  Require(BitEqual(restored->Logits(), through->Logits()),
+          "adapted in-pass checkpoint continuation differs");
   std::cout << "prefill of 1023/1024/1025 rows split-invariant; checkpoint "
-               "exact\n";
+               "and continuation exact\n";
 }
 
 // The middle of three equally wide MTP lanes starts a third into the rows.
@@ -1898,22 +2155,22 @@ void CheckDflash2Batches(q::Model& m, const Selection& selection) {
 
 void CheckDflash2(q::Model& m, const Selection& selected) {
   std::string error;
-  const auto prefix = m.Tokenize("List the first five planets in order.");
-  const auto run = [&](Mode mode, const Selection& selection) {
-    auto session = m.CreateSession(mode, 2048, &error);
-    Require(bool(session), error);
-    session->InstallLora(selection);
-    Require(session->Sync(prefix, &error), error);
-    auto ids = Greedy(*session, 32, error);
-    return std::pair{ids, session->Statistics()};
+  // An open-ended continuation lets the adapter change the greedy path.
+  const auto prefix =
+      m.Tokenize("The city inside the hollow tree was famous for");
+  const auto run = [&](const Selection& selection) {
+    auto ar = m.CreateSession(Mode::kAutoregressive, 2048, &error);
+    auto spec = m.CreateSession(Mode::kSpeculative, 2048, &error);
+    Require(ar && spec, error);
+    for (auto* session : {ar.get(), spec.get()}) {
+      session->InstallLora(selection);
+      Require(session->Sync(prefix, &error), error);
+    }
+    auto ids = LockstepAr(*ar, *spec, 32, error);
+    return std::pair{ids, spec->Statistics()};
   };
-  const auto [stock_ar, stock_ar_stats] = run(Mode::kAutoregressive, nullptr);
-  const auto [stock_d2, stock_stats] = run(Mode::kSpeculative, nullptr);
-  const auto [adapted_ar, adapted_ar_stats] =
-      run(Mode::kAutoregressive, selected);
-  const auto [adapted_d2, adapted_stats] = run(Mode::kSpeculative, selected);
-  Require(stock_ar == stock_d2, "stock AR and DFlash2 tokens differ");
-  Require(adapted_ar == adapted_d2, "adapted AR and DFlash2 tokens differ");
+  const auto [stock_ar, stock_stats] = run(nullptr);
+  const auto [adapted_ar, adapted_stats] = run(selected);
   Require(adapted_ar != stock_ar, "adapter did not change greedy tokens");
   Require(adapted_stats.accepted > 0, "adapted DFlash2 accepted nothing");
   std::cout << "32 greedy tokens exact; DFlash2 accepted/drafted stock "
@@ -2085,6 +2342,8 @@ int main(int argc, char** argv) {
     {
       auto model = q::Model::Load(base, Options(argv[2], {}), &error);
       Require(bool(model), error);
+      const auto outputs = 2 * config->num_layers;
+      CheckInputSites(*model, std::span(sites).subspan(outputs), dir);
       auto adapters = Register(*model, files, scales);
       const bool routed =
           QWEN4EXP_TEST_MODEL_NS::Traits().TextLoraSites().routed_down;
@@ -2097,8 +2356,11 @@ int main(int argc, char** argv) {
         const std::filesystem::path real[] = {argv[5]};
         const float unit[] = {1.0F};
         const auto file = Register(*model, real, unit);
-        if (DenseOracleReads(*file[0].reference, sites))
-          CheckSiteOracle(*model, sites, file);
+        const auto covered = DenseOracleReads(*file[0].reference, sites)
+                                 ? std::span(sites)
+                                 : std::span(sites).first(outputs);
+        if (DenseOracleReads(*file[0].reference, covered))
+          CheckSiteOracle(*model, covered, file);
         if (routed && std::ranges::any_of(
                           file[0].reference->GetTensors(), [](const auto& t) {
                             return t.name.find(".ffn_down_exps.") !=

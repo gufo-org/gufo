@@ -559,6 +559,11 @@ public:
     kLoraMixerOut,
     kLoraSharedDown,
     kLoraRoutedDown,
+    kLoraAttnQ,
+    kLoraAttnK,
+    kLoraAttnV,
+    kLoraSsmQkv,  ///< includes the gate on a fused GGUF
+    kLoraSsmGate,
     kLoraSlots
   };
   [[nodiscard]] static constexpr std::uint32_t LoraSite(
@@ -1204,6 +1209,9 @@ private:
   /// ([rows][hidden]); a no-op for a stock pass and the draft block.
   void SteerOutput(const DeviceLayer& l, float* out, std::uint32_t rows,
                    bool moe) const;
+  bool HasMixerInputLora(const DeviceLayer& l) const noexcept;
+  void AddMixerInputs(const DeviceLayer& l, const float* x, std::uint32_t rows,
+                      hip::LowRankRegime regime) const;
   /// Queues the pass plan's nonfinite-row flags of `rows` logit rows into
   /// tokens_host_ (zero: finite), read once the pass synchronizes.
   bool ReadLoraStatus(const float* logits, std::uint32_t rows,
