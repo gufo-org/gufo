@@ -2230,7 +2230,7 @@ void Executor::Prefetch(std::uint32_t n_tokens, const DeviceTensor* a,
 
 void Executor::PrefetchStep() const {
   const auto& layers = model_->layers();
-  if (layers.empty())
+  if (!decode_prefetch_ || layers.empty())
     return;
   const DeviceLayer& l = layers.front();
   PrefetchRanges ranges;

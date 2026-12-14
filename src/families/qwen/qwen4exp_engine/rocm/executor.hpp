@@ -838,6 +838,11 @@ public:
     return model_->trunk_heads();
   }
 
+  /// Reads the first layer's leading weights on a stream of their own after
+  /// the queued work, while the host waits for it and launches the next
+  /// target pass. Nothing waits for these reads.
+  void PrefetchStep() const;
+
 private:
   friend struct ExecutorTestAccess;  // capture failure injection in GPU tests
   friend class ext::qwen::qwen4exp::DefaultStages;
@@ -1026,9 +1031,6 @@ private:
                 std::size_t b_bytes = 0) const;
   /// Orders the main stream after the queued prefetches.
   void JoinPrefetch() const;
-  /// Reads the first layer's leading weights on step_stream_ after the
-  /// queued pass: the host samples and launches the next step meanwhile.
-  void PrefetchStep() const;
   /// Expands a live BF16 residual (`rows` rows of s_) back to s_.res.
   void EnsureRes32(std::uint32_t rows) const;
   /// Orders the main stream after the work queued on side_stream_.
