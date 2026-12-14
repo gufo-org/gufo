@@ -182,8 +182,10 @@ public:
   /// Opens `sequence`, the request rank 1 was just told about. Its model calls
   /// are those on the state the pool leases to it, which `SetPromptContext`
   /// binds to the request through its `TpRequestContext`.
-  /// `constraint_mirrored`: rank 1 rebuilt the request's constraint, so its
-  /// multi-token cycles can be mirrored like an unconstrained request's.
+  /// `constraint_mirrored`: the request's constraint source went to rank 1,
+  /// which rebuilds the constraint or breaks the pair. Its multi-token cycles
+  /// are then mirrored like an unconstrained request's, and the constraint's
+  /// runtime failures end a call on both ranks instead of breaking the pair.
   void BeginRequest(std::uint64_t sequence, bool constraint_mirrored = false);
   /// Withdraws `sequence` after `BeginRequest` when rank 1 was never told
   /// about it: no model call was made, and nothing is sent.
@@ -335,8 +337,13 @@ private:
   };
 
   /// Whether rank 1 can mirror the multi-token cycles of the request `state`
-  /// is leased to: always without a constraint, else when rank 1 rebuilt it.
+  /// is leased to: always without a constraint, else when it is shared.
   [[nodiscard]] bool CyclesMirrored(
+      const TextRunnerState& state,
+      const sampling::SamplerState& sampler) const;
+  /// Whether `sampler` has a constraint rank 1 holds too: the request `state`
+  /// is leased to sent its constraint source.
+  [[nodiscard]] bool ConstraintShared(
       const TextRunnerState& state,
       const sampling::SamplerState& sampler) const;
   /// One token for each member: selected here, then advanced as one mirrored

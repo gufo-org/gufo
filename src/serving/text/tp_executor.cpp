@@ -290,8 +290,12 @@ private:
 /// it fails the channel as well as the call.
 class TpMirroredRunner::CallScope {
 public:
-  CallScope(const TpMirroredRunner& owner, std::uint64_t index)
-      : owner_(owner), index_(index) {
+  /// `constraint_shared`: the call samples under a constraint rank 1 holds
+  /// too, so the constraint's runtime failure is met at the same point on
+  /// both ranks.
+  CallScope(const TpMirroredRunner& owner, std::uint64_t index,
+            bool constraint_shared = false)
+      : owner_(owner), index_(index), constraint_shared_(constraint_shared) {
     if (owner_.scope_ == nullptr) {
       return;
     }
@@ -317,11 +321,11 @@ public:
   }
 
   /// Runs the forward and releases the scope once it returned. A forward
-  /// that throws a constraint's runtime failure, which rank 1 meets at the
-  /// same point, ends the scope cleanly and fails the request only; any
-  /// other failure may be this rank's alone (the peer may wait in an
-  /// exchange this rank never makes), so it aborts the pair's collectives
-  /// and breaks the pair at once.
+  /// that throws a constraint's runtime failure, when rank 1 holds the
+  /// constraint and so meets it at the same point, ends the scope cleanly and
+  /// fails the request only; any other failure may be this rank's alone (the
+  /// peer may wait in an exchange this rank never makes), so it aborts the
+  /// pair's collectives and breaks the pair at once.
   template<typename Forward>
   decltype(auto) Run(Forward&& forward) {
     try {
@@ -366,7 +370,7 @@ private:
         try {
           std::rethrow_exception(failure);
         } catch (const sampling::ConstraintRuntimeError& error) {
-          mirrored = true;
+          mirrored = constraint_shared_;
           reason += ": " + std::string(error.what());
         } catch (const std::exception& error) {
           reason += ": " + std::string(error.what());
@@ -388,6 +392,7 @@ private:
 
   const TpMirroredRunner& owner_;
   std::uint64_t index_;
+  bool constraint_shared_;
   bool bound_{false};
 };
 
@@ -1230,8 +1235,14 @@ void TpMirroredRunner::BeginRequest(std::uint64_t sequence,
 
 bool TpMirroredRunner::CyclesMirrored(
     const TextRunnerState& state, const sampling::SamplerState& sampler) const {
+  return sampler.config().constraint == nullptr ||
+         ConstraintShared(state, sampler);
+}
+
+bool TpMirroredRunner::ConstraintShared(
+    const TextRunnerState& state, const sampling::SamplerState& sampler) const {
   if (sampler.config().constraint == nullptr)
-    return true;
+    return false;
   const std::lock_guard<std::mutex> lock(mutex_);
   const auto lease = leases_.find(Mirrored(state).id());
   if (lease == leases_.end())
@@ -2061,7 +2072,7 @@ TextDecodeStep TpMirroredRunner::DecodeStep(
                       .drafts = ToWire(std::size_t{*plan} + 1, "draft count")});
   TextDecodeStep step;
   try {
-    CallScope scope(*this, sent.index);
+    CallScope scope(*this, sent.index, ConstraintShared(state, sampler));
     step = scope.Run([&] {
       return tp_->DecodeStepPlanned(mirrored.inner(), count, sampler, *plan);
     });
@@ -2130,10 +2141,15 @@ std::vector<TextDecodeStep> TpMirroredRunner::DecodeBatch(
       member_plans.push_back(*member_plan);
     }
   }
+  // Every member's constraint is shared or absent (checked above).
+  const bool constraint_shared =
+      std::ranges::any_of(decodes, [this](const TextRunnerDecode& decode) {
+        return ConstraintShared(decode.state.get(), decode.sampler.get());
+      });
   const auto sent = SendBatch(instruction);
   std::vector<TextDecodeStep> steps;
   try {
-    CallScope scope(*this, sent.index);
+    CallScope scope(*this, sent.index, constraint_shared);
     steps = scope.Run(
         [&] { return tp_->DecodeBatchPlanned(inner, plan, member_plans); });
     if (steps.size() != decodes.size()) {

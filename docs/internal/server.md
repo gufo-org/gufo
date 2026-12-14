@@ -1630,8 +1630,11 @@ then exits with status 1. A model call that fails for another reason than the
 request's own constraint (a device or memory error, a lost exchange) breaks
 the pair at once too, since the other rank's half can no longer match it. A
 constraint that cannot go on (a structured-output grammar limit, no valid
-token, a refused token) fails only its request on both ranks. Run both under a
-supervisor that restarts them; a restarted rank pairs again.
+token, a refused token) fails only its request on both ranks, when rank 1
+holds the same constraint: rank 0 sends its source, and a source rank 1 cannot
+rebuild breaks the pair. A constraint without a source (one an extension
+built) runs one token at a time and is applied on rank 0 alone. Run both under
+a supervisor that restarts them; a restarted rank pairs again.
 
 On SIGINT or SIGTERM rank 0 shuts down as a single host does and tells rank 1
 it stopped; rank 1 losing the link during that shutdown does not change rank

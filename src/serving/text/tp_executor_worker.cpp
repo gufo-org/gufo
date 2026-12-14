@@ -910,8 +910,11 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
     }
     prompt.push_back(static_cast<TextRunnerToken>(token));
   }
-  // A constraint or reasoning budget rank 1 cannot rebuild fails the request,
-  // not the pair.
+  // A reasoning budget rank 1 cannot rebuild fails the request, not the pair.
+  // A constraint it cannot rebuild breaks the pair: rank 0 builds it from the
+  // same source with the same code, so the ranks have diverged, and rank 0
+  // treats the constraint's runtime failures as shared on the promise that
+  // this rank holds it.
   auto sampling = begin.sampling;
   std::string constraint_error;
   if (begin.constraint_source) {
@@ -940,6 +943,22 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
   } catch (...) {
     sampler_error = Describe(std::current_exception());
   }
+  if (begin.constraint_source &&
+      (!constraint_error.empty() || request == nullptr)) {
+    const auto reason =
+        "TP request " + std::to_string(begin.sequence) +
+        (constraint_error.empty()
+             ? " has a constraint rank 1 could not build a sampler for: " +
+                   sampler_error
+             : " has a constraint rank 1 could not rebuild: " +
+                   constraint_error);
+    if (scope_ != nullptr) {
+      // Rank 0 may already wait in the request's first exchange.
+      scope_->Abort(reason);
+    }
+    SetError(error, reason);
+    return false;
+  }
   if (request == nullptr) {
     // Its calls still run, on the request's plain sampler, so the stream
     // stays in step; the request fails.
@@ -953,10 +972,6 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
   if (!budget_error.empty()) {
     request->Note("rank 1 could not rebuild the request's reasoning budget: " +
                   budget_error);
-  }
-  if (!constraint_error.empty()) {
-    request->Note("rank 1 could not rebuild the request's constraint: " +
-                  constraint_error);
   }
   if (begin.reasoning_budget && sampling.reasoning_budget == nullptr) {
     request->Note("rank 1 could not rebuild the request's reasoning budget");
@@ -1090,8 +1105,9 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
     return false;
   }
   std::string call_error;
-  // A constraint's runtime failure, which rank 0 meets at the same point:
-  // the scope ends cleanly and the request alone fails.
+  // A constraint's runtime failure in a decode under the request's
+  // constraint, which rank 0 meets at the same point: the scope ends cleanly
+  // and the request alone fails. Elsewhere it breaks the pair, as on rank 0.
   bool mirrored_failure = false;
   // The call left logits rank 0 selects from next: choose after the scope.
   bool choose = false;
@@ -1186,7 +1202,8 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
         throw std::logic_error("TP instruction has no model call");
     }
   } catch (const sampling::ConstraintRuntimeError&) {
-    mirrored_failure = true;
+    mirrored_failure = instruction.op == TpInstructionOp::kDecode &&
+                       request.sampler.config().constraint != nullptr;
     call_error = "rank 1 " + std::string(OpName(instruction.op)) +
                  " failed: " + Describe(std::current_exception());
     DigestTpFailure(request.digest);
@@ -1344,7 +1361,11 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
     try {
       std::rethrow_exception(failure);
     } catch (const sampling::ConstraintRuntimeError&) {
-      mirrored_failure = true;
+      // Shared only in a decode under a member's constraint, as on rank 0.
+      mirrored_failure =
+          decode && std::ranges::any_of(members, [](const Request* member) {
+            return member->sampler.config().constraint != nullptr;
+          });
     } catch (...) {
     }
     batch_error = "rank 1 " + std::string(OpName(instruction.op)) +

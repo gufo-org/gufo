@@ -118,6 +118,8 @@ struct ToyOptions {
   std::function<void()> capture_hook;
   /// Runs before every prefill chunk.
   std::function<void()> prefill_hook;
+  /// Runs before every multi-token cycle.
+  std::function<void()> decode_hook;
   /// The widest prefill pass, like a width a runner derives from its free
   /// memory: the ranks may differ.
   std::size_t prefill_chunk{3};
@@ -565,6 +567,8 @@ private:
   TextDecodeStep Cycle(TextRunnerState& state, std::size_t max_tokens,
                        gufo::sampling::SamplerState& sampler,
                        std::size_t limit) const {
+    if (options_.decode_hook)
+      options_.decode_hook();
     auto& toy = Toy(state);
     TextDecodeStep step;
     std::string produced;
@@ -1993,54 +1997,57 @@ int main(int argc, char** argv) {
             "a withdrawn request sends nothing and stays closed");
   }
 
-  // A constraint's runtime failure inside a forward (a grammar work limit,
-  // no valid token) follows from the request alone, so both ranks meet it at
-  // the same point: each ends its scope cleanly, only that request fails,
-  // and the pair serves the next one.
+  // A constraint's runtime failure inside a decode under a constraint rank 1
+  // holds too (a grammar work limit, no valid token) follows from the request
+  // alone, so both ranks meet it at the same point: each ends its scope
+  // cleanly, only that request fails, and the pair serves the next one.
   {
-    auto failures = std::make_shared<int>(1);
-    const auto failing = [failures] {
-      if ((*failures)-- > 0)
-        throw gufo::sampling::ConstraintRuntimeError(
-            "JSON token mask work limit exceeded");
+    const auto failing_once = [] {
+      return [failures = std::make_shared<int>(1)] {
+        if ((*failures)-- > 0)
+          throw gufo::sampling::ConstraintRuntimeError(
+              "JSON token mask work limit exceeded");
+      };
     };
-    auto toy = std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    const gufo::server::TpConstraintSource source{
+        .response_format_json = R"({"type":"json_object"})"};
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{
+        .mtp = true, .decode_hook = failing_once(), .constraint = true});
     auto sink = std::make_shared<CaptureSink>();
     auto scope = std::make_shared<RecordingScope>();
     Direct direct(toy, sink, scope);
     auto state = direct.NewState();
-    direct.runner->BeginRequest(3);
+    direct.runner->BeginRequest(3, true);
     direct.runner->SetPromptContext(*state,
                                     std::make_shared<TpRequestContext>(3));
-    const std::vector<TextRunnerToken> prompt{4, 5, 6};
+    gufo::sampling::SamplingConfig constrained;
+    constrained.constraint =
+        gufo::server::tp_detail::RebuildConstraint(source, *toy);
+    gufo::sampling::SamplerState sampler(constrained);
     bool threw = false;
     try {
-      (void)direct.runner->Prefill(*state, prompt, 0, 3);
+      (void)direct.runner->DecodeStep(*state, 4, sampler);
     } catch (const gufo::sampling::ConstraintRuntimeError&) {
       threw = true;
     }
     Require(threw && scope->ended == 1 && scope->aborted.empty() &&
                 direct.runner->Failure().empty(),
-            "rank 0 ends its scope after a constraint failure and stays "
-            "paired");
+            "rank 0 ends its scope after a shared constraint's failure and "
+            "stays paired");
     std::string end_error;
     (void)direct.runner->EndRequest(3, &end_error);
     direct.runner->BeginRequest(4);
     direct.runner->SetPromptContext(*state,
                                     std::make_shared<TpRequestContext>(4));
+    const std::vector<TextRunnerToken> prompt{4, 5, 6};
     (void)direct.runner->Prefill(*state, prompt, 0, 3);
     Require(direct.runner->EndRequest(4, &end_error) && scope->ended == 2 &&
                 scope->aborted.empty() && direct.runner->Failure().empty(),
             "rank 0 serves the next request: " + end_error);
 
     // Rank 1 executes what rank 0 sent, in order.
-    auto rank1_failures = std::make_shared<int>(1);
-    auto runner1 = std::make_shared<ToyRunner>(
-        ToyOptions{.prefill_hook = [rank1_failures] {
-          if ((*rank1_failures)-- > 0)
-            throw gufo::sampling::ConstraintRuntimeError(
-                "JSON token mask work limit exceeded");
-        }});
+    auto runner1 = std::make_shared<ToyRunner>(ToyOptions{
+        .mtp = true, .decode_hook = failing_once(), .constraint = true});
     auto scope1 = std::make_shared<RecordingScope>();
     const auto executor_owner = HandExecutor(runner1, 1, scope1);
     auto& executor = *executor_owner;
@@ -2054,9 +2061,13 @@ int main(int argc, char** argv) {
     std::set<std::uint64_t> begun;
     for (const auto& sent : sink->sent) {
       if (sent.sequence != 0 && begun.insert(sent.sequence).second) {
-        TpControlCommand begin{.sequence = sent.sequence, .max_tokens = 1};
+        TpControlCommand begin{.sequence = sent.sequence, .max_tokens = 4};
         for (const auto token : prompt)
           begin.prompt_tokens.push_back(static_cast<std::int32_t>(token));
+        if (sent.sequence == 3) {
+          begin.constrained = true;
+          begin.constraint_source = source;
+        }
         Require(executor.Execute(begin, respond, &error), error);
       }
       Require(executor.Execute({.sequence = sent.sequence,
@@ -2073,6 +2084,84 @@ int main(int argc, char** argv) {
                 verdicts[4].empty(),
             "only the request whose constraint failed fails on rank 1: " +
                 verdicts[3] + " / " + verdicts[4]);
+  }
+
+  // A constraint's runtime failure where no constraint is shared (here a
+  // prefill, which samples nothing) may be one rank's alone: each rank aborts
+  // its scope and breaks the pair.
+  {
+    const auto failing = [] {
+      throw gufo::sampling::ConstraintRuntimeError(
+          "JSON token mask work limit exceeded");
+    };
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto state = direct.NewState();
+    direct.runner->BeginRequest(3);
+    direct.runner->SetPromptContext(*state,
+                                    std::make_shared<TpRequestContext>(3));
+    const std::vector<TextRunnerToken> prompt{4, 5, 6};
+    bool threw = false;
+    try {
+      (void)direct.runner->Prefill(*state, prompt, 0, 3);
+    } catch (const gufo::sampling::ConstraintRuntimeError&) {
+      threw = true;
+    }
+    Require(threw && scope->ended == 0 && scope->aborted.size() == 1 &&
+                !direct.runner->Failure().empty(),
+            "rank 0 aborts after an unshared constraint failure");
+
+    auto runner1 =
+        std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 1, scope1);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    TpControlCommand begin{.sequence = 3, .max_tokens = 1};
+    for (const auto token : prompt)
+      begin.prompt_tokens.push_back(static_cast<std::int32_t>(token));
+    Require(executor.Execute(begin, respond, &error), error);
+    bool served = true;
+    for (const auto& sent : sink->sent) {
+      served = executor.Execute({.sequence = sent.sequence,
+                                 .kind = TpControlCommandKind::kInstruction,
+                                 .instruction = sent.instruction},
+                                respond, &error);
+      if (!served)
+        break;
+    }
+    Require(!served && scope1->ended == 0 && scope1->aborted.size() == 1,
+            "rank 1 aborts after an unshared constraint failure: " + error);
+  }
+
+  // A constraint source rank 1 cannot rebuild breaks the pair before the
+  // request's first call: rank 0 would treat its failures as shared.
+  {
+    auto runner1 = std::make_shared<ToyRunner>(ToyOptions{});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 1, scope1);
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    const bool opened = executor_owner->Execute(
+        {.sequence = 3,
+         .max_tokens = 4,
+         .prompt_tokens = {5},
+         .constrained = true,
+         .constraint_source =
+             gufo::server::TpConstraintSource{.response_format_json =
+                                                  R"({"type":"json_object"})"}},
+        respond, &error);
+    Require(
+        !opened && scope1->aborted.size() == 1 &&
+            error.find("could not rebuild") != std::string::npos,
+        "rank 1 breaks the pair on a constraint it cannot rebuild: " + error);
   }
 
   // The mirrored runner alone: every call belongs to the request its state is
