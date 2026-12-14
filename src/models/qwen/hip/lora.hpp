@@ -12,7 +12,7 @@ class QwenGpuModel;
 
 // Adapter sites of one layer. Attention layers declare the attention input
 // slots, recurrent layers the recurrent ones; both declare the mixer output
-// (attention or recurrent) and FFN down.
+// (attention or recurrent) and all three FFN projections.
 enum LoraSlot : std::uint32_t {
   kLoraMixerOut,
   kLoraFfnDown,
@@ -23,10 +23,17 @@ enum LoraSlot : std::uint32_t {
   kLoraSsmGate,
   kLoraSsmAlpha,
   kLoraSsmBeta,
+  kLoraFfnGate,
+  kLoraFfnUp,
   kLoraSlots
 };
 constexpr std::uint32_t LoraSite(std::uint32_t layer, LoraSlot slot) {
   return layer * kLoraSlots + slot;
+}
+
+inline bool HasFfnInputs(const DeviceLoraPlan& lora, std::uint32_t layer) {
+  return !lora.sites[LoraSite(layer, kLoraFfnGate)].empty() ||
+         !lora.sites[LoraSite(layer, kLoraFfnUp)].empty();
 }
 
 // Decode and verification updates of `layer`'s input projections, each read

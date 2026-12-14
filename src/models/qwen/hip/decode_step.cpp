@@ -247,12 +247,23 @@ void ExecuteDecodeStepImpl(QwenGpuArena& arena,
       }
     }
 
-    // Fused SwiGLU FFN
-    {
-      // Non-fused FFN, routed through the module. Same fused SwiGLU kernel +
-      // same down GEMV as the former inline calls; behavior identical. The
-      // module reads the arena device spans (x = d_normed, act_scratch =
-      // d_ffn_act, out = d_ffn_out) directly.
+    if (Adapted && HasFfnInputs(*lora, l)) {
+      const auto width = config.intermediate_size;
+      const auto* x = decode_scratch.normed.data();
+      auto* gate = ffn_scratch.gate.data();
+      auto* up = ffn_scratch.up.data();
+      LaunchGEMV(layer.ffn_gate.data, layer.ffn_gate.type, x, gate, width,
+                 hidden_size, arena.stream);
+      LaunchGEMV(layer.ffn_up.data, layer.ffn_up.type, x, up, width,
+                 hidden_size, arena.stream);
+      AddInputs(*lora, l, x, 1, {{kLoraFfnGate, gate}, {kLoraFfnUp, up}},
+                arena.stream);
+      LaunchBatchedSwiGLUActivation(gate, up, ffn_scratch.activation.data(),
+                                    nullptr, width, arena.stream);
+      LaunchGEMV(layer.ffn_down.data, layer.ffn_down.type,
+                 ffn_scratch.activation.data(), ffn_scratch.out.data(),
+                 hidden_size, width, arena.stream);
+    } else {
       const auto ffn_view = gufo::models::qwen::MakeFfnView(layer, config);
       gufo::models::qwen::FfnForward(
           module_ctx, ffn_view, decode_scratch.normed, ffn_scratch.activation,

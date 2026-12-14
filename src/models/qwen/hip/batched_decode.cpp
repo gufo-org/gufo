@@ -53,7 +53,9 @@ void LaunchProjection(const models::QwenTensorRef& weight, const float* input,
 void LaunchFfnActivation(const models::QwenLayerWeights& layer,
                          const QwenGpuScratchView& scratch,
                          std::size_t batch_size, std::size_t intermediate_size,
-                         std::size_t hidden_size, hipStream_t stream) {
+                         std::size_t hidden_size, const DeviceLoraPlan* lora,
+                         std::uint32_t layer_index, hipStream_t stream) {
+  const bool adapted = lora && HasFfnInputs(*lora, layer_index);
   const auto& gate = layer.ffn_gate;
   const auto& up = layer.ffn_up;
   const bool packed_format = gate.type == core::GgmlType::kQ4_K ||
@@ -61,8 +63,8 @@ void LaunchFfnActivation(const models::QwenLayerWeights& layer,
                              gate.type == core::GgmlType::kQ6_K ||
                              gate.type == core::GgmlType::kIQ4_XS ||
                              gate.type == core::GgmlType::kQ8_0;
-  if (batch_size >= 2 && intermediate_size == 17408 && hidden_size == 5120 &&
-      packed_format && gate.type == up.type &&
+  if (!adapted && batch_size >= 2 && intermediate_size == 17408 &&
+      hidden_size == 5120 && packed_format && gate.type == up.type &&
       gate.num_elements == intermediate_size * hidden_size &&
       up.num_elements == gate.num_elements) {
     const std::size_t matrix_bytes = gate.EncodedSizeBytes();
@@ -93,6 +95,11 @@ void LaunchFfnActivation(const models::QwenLayerWeights& layer,
                    batch_size, intermediate_size, hidden_size, stream);
   LaunchProjection(up, scratch.decode.normed.data(), scratch.ffn.up.data(),
                    batch_size, intermediate_size, hidden_size, stream);
+  if (adapted)
+    AddInputs(*lora, layer_index, scratch.decode.normed.data(), batch_size,
+              {{kLoraFfnGate, scratch.ffn.gate.data()},
+               {kLoraFfnUp, scratch.ffn.up.data()}},
+              stream);
   LaunchBatchedSwiGLUActivation(scratch.ffn.gate.data(), scratch.ffn.up.data(),
                                 scratch.ffn.activation.data(), nullptr,
                                 batch_size * intermediate_size, stream);
@@ -415,7 +422,9 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
                          hidden_size, 1e-6F, arena.stream);
 
     LaunchFfnActivation(layer, scratch, batch_size, intermediate_size,
-                        hidden_size, arena.stream);
+                        hidden_size,
+                        Adapted ? coordinator->lora_.get() : nullptr,
+                        layer_index, arena.stream);
     LaunchProjection(layer.ffn_down, scratch.ffn.activation.data(),
                      scratch.ffn.out.data(), batch_size, hidden_size,
                      intermediate_size, arena.stream);
@@ -893,7 +902,9 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
                          hidden_size, 1e-6F, arena_.stream);
 
     LaunchFfnActivation(layer, scratch, batch_size, intermediate_size,
-                        hidden_size, arena_.stream);
+                        hidden_size,
+                        Adapted ? coordinator.lora_.get() : nullptr,
+                        layer_index, arena_.stream);
     LaunchProjection(layer.ffn_down, scratch.ffn.activation.data(),
                      scratch.ffn.out.data(), batch_size, hidden_size,
                      intermediate_size, arena_.stream);

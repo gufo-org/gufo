@@ -64,6 +64,8 @@ std::vector<lora::TextSite> Sites(const QwenGpuModel& model,
       declare(kLoraSsmBeta, {"ssm_beta.weight"}, hidden, c.ssm_time_step_rank);
       declare(kLoraMixerOut, {"ssm_out.weight"}, c.ssm_inner_size, hidden);
     }
+    declare(kLoraFfnGate, {"ffn_gate.weight"}, hidden, c.intermediate_size);
+    declare(kLoraFfnUp, {"ffn_up.weight"}, hidden, c.intermediate_size);
     declare(kLoraFfnDown, {"ffn_down.weight"}, c.intermediate_size, hidden);
   }
   return sites;

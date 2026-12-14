@@ -272,14 +272,15 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
           });
     // An input update reads the normed rows the projection read, as FP32 or,
     // on the FP16 route, as halves.
-    const auto add_input = [&](LoraSlot slot, float* projection) {
+    const auto add_input = [&](LoraSlot slot, float* projection,
+                               std::size_t rows) {
       if (!Adapted)
         return;
       if (half_prefill)
         lora_->AddFp16(LoraSite(l, slot), arena_.d_scratch_bf16, projection,
-                       batch_size, LowRankRegime::Matrix, arena_.stream);
+                       rows, LowRankRegime::Matrix, arena_.stream);
       else
-        lora_->Add(LoraSite(l, slot), arena_.d_normed, projection, batch_size,
+        lora_->Add(LoraSite(l, slot), arena_.d_normed, projection, rows,
                    LowRankRegime::Matrix, arena_.stream);
     };
     // opt-c173-norm-quant: when every projection reading a norm is Q8_0 the
@@ -292,10 +293,6 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                 is_q8(layer.attn_v))
              : (is_q8(layer.attn_qkv) && is_q8(layer.attn_gate) &&
                 is_q8(layer.ssm_alpha) && is_q8(layer.ssm_beta)));
-    // Where these hold, the BF16 and FP32 buffers passed to gemm_weight below
-    // are stale: the route for a Q8_0 tensor always reads the quantized
-    // activation, and the flags are exactly the condition that every consumer
-    // is Q8_0, so no route can reach them.
     const bool ffn_feeds_q8_only =
         IsFusedRMSNormQuantizeQ8_1Supported(hidden_size) &&
         is_q8(layer.ffn_gate) && is_q8(layer.ffn_up);
@@ -346,9 +343,9 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                   arena_.d_k, kv_size, hidden_size, arena_.d_scratch_q8_act);
       gemm_weight(layer.attn_v, arena_.d_scratch_bf16, arena_.d_normed,
                   arena_.d_v, kv_size, hidden_size, arena_.d_scratch_q8_act);
-      add_input(kLoraAttnQ, arena_.d_ssm_qkv);
-      add_input(kLoraAttnK, arena_.d_k);
-      add_input(kLoraAttnV, arena_.d_v);
+      add_input(kLoraAttnQ, arena_.d_ssm_qkv, batch_size);
+      add_input(kLoraAttnK, arena_.d_k, batch_size);
+      add_input(kLoraAttnV, arena_.d_v, batch_size);
 
       LaunchBatchedUnpackQG(arena_.d_ssm_qkv, arena_.d_q, arena_.d_ssm_gate,
                             batch_size, config.num_attention_heads,
@@ -530,10 +527,10 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                   arena_.d_beta_buf, time_step_rank, hidden_size,
                   arena_.d_scratch_q8_act);
       // Before the replay capture, so a replayed state is the adapted one.
-      add_input(kLoraSsmQkv, arena_.d_ssm_qkv);
-      add_input(kLoraSsmGate, arena_.d_ssm_gate);
-      add_input(kLoraSsmAlpha, arena_.d_alpha_buf);
-      add_input(kLoraSsmBeta, arena_.d_beta_buf);
+      add_input(kLoraSsmQkv, arena_.d_ssm_qkv, batch_size);
+      add_input(kLoraSsmGate, arena_.d_ssm_gate, batch_size);
+      add_input(kLoraSsmAlpha, arena_.d_alpha_buf, batch_size);
+      add_input(kLoraSsmBeta, arena_.d_beta_buf, batch_size);
       if (arena_.IsSsmReplayCaptureActive()) {
         LaunchCaptureBatchedSsmReplay(
             arena_.d_ssm_qkv, arena_.d_alpha_buf, arena_.d_beta_buf,
@@ -619,12 +616,13 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
       }
     }
 
+    const bool adapted_ffn_inputs = Adapted && HasFfnInputs(*lora_, l);
     if (half_prefill) {
       LaunchBatchedRMSNormFp16(output_hidden, nullptr,
                                static_cast<const float*>(layer.ffn_norm.data),
                                nullptr, arena_.d_scratch_bf16, output_rows,
                                hidden_size, eps, arena_.stream);
-    } else if (ffn_feeds_q8_only) {
+    } else if (ffn_feeds_q8_only && !adapted_ffn_inputs) {
       // The post-attention residual add folds into the norm: one pass reads the
       // hidden state and the attention output, writes the updated hidden state
       // for the next residual link, and emits the Q8_1 activation.
@@ -637,11 +635,15 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                                arena_.d_hidden, batch_size, hidden_size,
                                arena_.stream);
 
-      // FFN RMSNorm (generates BF16 into d_scratch_bf16 directly)
-      LaunchBatchedRMSNorm(arena_.d_hidden,
-                           static_cast<const float*>(layer.ffn_norm.data),
-                           arena_.d_normed, arena_.d_scratch_bf16, batch_size,
-                           hidden_size, eps, arena_.stream);
+      LaunchBatchedRMSNorm(
+          arena_.d_hidden, static_cast<const float*>(layer.ffn_norm.data),
+          arena_.d_normed, ffn_feeds_q8_only ? nullptr : arena_.d_scratch_bf16,
+          batch_size, hidden_size, eps, arena_.stream);
+      // Match the fused norm's codes even when LoRA needs the FP32 rows.
+      if (ffn_feeds_q8_only)
+        LaunchQuantizeActivationQ8_1FromFp32(
+            arena_.d_normed, arena_.d_scratch_q8_act, batch_size, hidden_size,
+            arena_.stream);
     }
 
     // Which buffer holds the Q8_1 form of the SwiGLU output ffn_down consumes.
@@ -668,14 +670,23 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
       const bool ffn_down_side_path =
           Adapted && !lora_->sites[LoraSite(l, kLoraFfnDown)].empty();
       const bool fused_dual_swiglu =
-          !ffn_down_side_path && reads_q8_act(layer.ffn_gate) &&
-          reads_q8_act(layer.ffn_up) &&
+          !adapted_ffn_inputs && !ffn_down_side_path &&
+          reads_q8_act(layer.ffn_gate) && reads_q8_act(layer.ffn_up) &&
           layer.ffn_gate.type == layer.ffn_up.type &&
           reads_q8_act(layer.ffn_down) &&
           IsFusedSwiGluGemmEpilogueSupported(
               layer.ffn_gate.type, batch_size, intermediate_size,
               batch_size * intermediate_size * sizeof(float));
-      if (half_prefill) {
+      if (half_prefill && adapted_ffn_inputs) {
+        LaunchBatchedQuantGEMMFp16(layer.ffn_gate.type, layer.ffn_gate.data,
+                                   arena_.d_scratch_bf16, arena_.d_ffn_gate,
+                                   output_rows, intermediate_size, hidden_size,
+                                   arena_.stream);
+        LaunchBatchedQuantGEMMFp16(layer.ffn_up.type, layer.ffn_up.data,
+                                   arena_.d_scratch_bf16, arena_.d_ffn_up,
+                                   output_rows, intermediate_size, hidden_size,
+                                   arena_.stream);
+      } else if (half_prefill) {
         const bool paired = TryLaunchBatchedDualQuantGEMMSwiGLUFp16(
             layer.ffn_gate.type, layer.ffn_up.type, layer.ffn_gate.data,
             layer.ffn_up.data, arena_.d_scratch_bf16, arena_.d_ffn_up,
@@ -713,14 +724,26 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                     arena_.d_scratch_q8_act);
       }
 
+      if (adapted_ffn_inputs) {
+        add_input(kLoraFfnGate, arena_.d_ffn_gate, output_rows);
+        add_input(kLoraFfnUp, arena_.d_ffn_up, output_rows);
+      }
+
       // opt-c164-swiglu-quant: when ffn_down reads Q8_0 the only consumer of
       // the activation is the quantized buffer, so SwiGLU can write it
       // directly. That drops the FP32 activation and BF16 scratch round trips
       // (about 500 MB per layer at batch 2048) and one kernel launch. Other
       // ffn_down formats still need the FP32/BF16 forms, so they keep the
       // unfused chain.
-      if (half_prefill || fused_dual_swiglu) {
-        // The up projection's epilogue already wrote the quantized activation.
+      if (half_prefill && adapted_ffn_inputs) {
+        const auto count = output_rows * intermediate_size;
+        LaunchBatchedSwiGLUActivation(arena_.d_ffn_gate, arena_.d_ffn_up,
+                                      arena_.d_ffn_act, nullptr, count,
+                                      arena_.stream);
+        LaunchFloatToFp16(arena_.d_ffn_act, arena_.d_scratch_bf16, count,
+                          arena_.stream);
+      } else if (half_prefill || fused_dual_swiglu) {
+        // The up projection's epilogue already wrote the activation.
       } else if (reads_q8_act(layer.ffn_down)) {
         // The side path reads the FP32 activation the quantizer stores.
         if (ffn_down_side_path)
