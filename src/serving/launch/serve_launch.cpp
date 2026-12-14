@@ -178,6 +178,17 @@ ServeResult ServeLaunchContext::Serve() {
       ::_exit(kDeviceLostExitStatus);
     }
   };
+  // However serving ends (a device loss exits first), no pair watch
+  // outlives it or holds the backend as it goes, and a TP rank 0 tells rank
+  // 1 it stopped, so rank 1 exits cleanly.
+  struct EndTpPair {
+    ServeServices& services;
+    ~EndTpPair() {
+      services.tp_watch = {};
+      if (services.backend != nullptr)
+        services.backend->end_tp_pair();
+    }
+  } end_tp_pair{services_};
   try {
     server.run(/*handle_signals=*/true);
   } catch (...) {
@@ -185,11 +196,6 @@ ServeResult ServeLaunchContext::Serve() {
     throw;
   }
   exit_if_device_lost();
-  // No pair watch outlives serving, or holds the backend as it goes.
-  services_.tp_watch = {};
-  // A TP rank 0 tells rank 1 it stopped, so rank 1 exits cleanly.
-  if (services_.backend != nullptr)
-    services_.backend->end_tp_pair();
   return ServeResult{.exit_code = 0};
 }
 
