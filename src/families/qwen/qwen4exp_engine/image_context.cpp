@@ -26,6 +26,15 @@ std::vector<std::uint8_t> EncodeQwenImageContext(
     throw std::invalid_argument("invalid Qwen prompt context");
   const auto& prompt = *image->prompt;
   std::vector<std::uint8_t> out;
+  // The pixels dominate: one allocation instead of repeated growth.
+  std::size_t capacity =
+      64 + prompt.cache_identity.size() + prompt.encoder_identity.size() +
+      prompt.tokens.size() * 4 + prompt.rope.images.size() * 12;
+  for (const auto& value : prompt.images) {
+    capacity += 64 + value.prefix_identity.size() +
+                (value.pixels != nullptr ? value.pixels->pixels.size() : 0);
+  }
+  out.reserve(capacity);
   const auto u32 = [&](std::uint64_t value) {
     if (value > std::numeric_limits<std::uint32_t>::max())
       throw std::invalid_argument("Qwen prompt context is too large");

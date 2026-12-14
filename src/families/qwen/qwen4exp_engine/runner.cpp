@@ -1177,16 +1177,14 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
         options.speculative.draft_model_path, &open_error);
     if (!reader) {
       if (error)
-        *error =
-            name + " DFlash2 disk cache fingerprinting failed: " + open_error;
+        *error = name + " DFlash2 model identity failed: " + open_error;
       return nullptr;
     }
     try {
       ids.draft = core::GgufIdentityHex(*reader);
     } catch (const std::exception& e) {
       if (error)
-        *error =
-            name + " DFlash2 disk cache fingerprinting failed: " + e.what();
+        *error = name + " DFlash2 model identity failed: " + e.what();
       return nullptr;
     }
     ids.draft_scheme = ext::kGgufIdentityScheme;
@@ -1252,7 +1250,7 @@ std::shared_ptr<ext::TextModelRunner> CreateGgufRunner(
       } catch (const std::exception& e) {
         if (fingerprint_error)
           *fingerprint_error = std::string(traits.display_name()) +
-                               " disk cache fingerprinting failed: " + e.what();
+                               " model identity failed: " + e.what();
         return false;
       }
     }
@@ -1275,7 +1273,7 @@ std::shared_ptr<ext::TextModelRunner> CreateGgufRunner(
       } catch (const std::exception& e) {
         if (fingerprint_error)
           *fingerprint_error =
-              std::string("MTP disk cache fingerprinting failed: ") + e.what();
+              std::string("MTP model identity failed: ") + e.what();
         return false;
       }
     }
@@ -1391,8 +1389,7 @@ bool ResolveWeightSourceIdentities(const Model& model, bool use_mtp,
       try {
         ids->draft = core::GgufIdentityHex(*reader);
       } catch (const std::exception& e) {
-        return fail(std::string("MTP disk cache fingerprinting failed: ") +
-                    e.what());
+        return fail(std::string("MTP model identity failed: ") + e.what());
       }
       ids->draft_scheme = ext::kGgufIdentityScheme;
     }

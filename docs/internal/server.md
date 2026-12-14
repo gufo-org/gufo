@@ -1616,33 +1616,40 @@ The ranks pair before either loads, then compare in a handshake after
 loading: context length, prefill chunk, MTP, draft length, sessions, vision,
 YaRN, the disk tier's capacity, and a digest of the model files each loaded
 (weights, MTP or draft model, and `--mmproj`). Give both the same options and
-files; a rank that differs refuses the pair. Rank 0 waits up to 10 minutes for rank 1 to pair
-and to finish its load. Rank 1 sizes its checkpoint store from the backing
-rank 0's cache committed, and its disk tier holds rank 1's half of what rank
-0's retains, so both need `--cache-disk` with the same `--cache-disk-bytes`, or
+files; a rank that differs refuses the pair. The first TP start hashes the
+model and MTP files whole for that digest; later starts reuse it while the
+files keep their size and timestamps. Rank 0 waits up to 12 minutes for rank 1
+to pair and then up to 10 minutes for its load. Rank 1 sizes its checkpoint
+store from the backing rank 0's cache committed, and refuses to start when it
+cannot hold that much. Its disk tier holds rank 1's half of what rank 0's
+retains, so both need `--cache-disk` with the same `--cache-disk-bytes`, or
 neither.
 
-Either rank exits with status 1 when the pair breaks: a peer that exits or
-loses the link fails rank 0's open requests, and rank 0 then exits. A model
-call that fails for another reason than the request's own constraint (a
-device or memory error, a lost exchange) breaks the pair at once too, since
-the other rank's half can no longer match it. A constraint that cannot go on
-(a structured-output grammar limit, no valid token, a refused token) fails
-only its request on both ranks. Run both under a supervisor that restarts them; a
-restarted rank pairs again.
+A peer that exits or loses the link fails rank 0's open requests, and rank 0
+then exits with status 1. A model call that fails for another reason than the
+request's own constraint (a device or memory error, a lost exchange) breaks
+the pair at once too, since the other rank's half can no longer match it. A
+constraint that cannot go on (a structured-output grammar limit, no valid
+token, a refused token) fails only its request on both ranks. Run both under a
+supervisor that restarts them; a restarted rank pairs again.
 
-On SIGINT or SIGTERM rank 0 shuts down as a single host does; rank 1 losing
-the link during that shutdown does not change its exit status. Rank 1 exits at
-once while it loads. Once serving, it stops, drops the copies it wrote ahead
-of RAM pressure, finishes the disk writes rank 0's disk entries need (for up
-to 10 minutes, logging `tp_peer_store_flushing` progress) and exits with
-status 0; give its supervisor a stop timeout that long, or a restart restores
-less. A restarted rank 1 with a disk tier waits for the previous one to finish
-with the store's directory before it pairs and loads its model. TP=2 refuses LoRA adapters before
-the ranks pair. Under TP=2 the cache does not rewrite a replayed answer to the
-tokens a live frontier sampled for the same text, since rank 1 already has the
-request's prompt as rank 0 submitted it: a client that replays answers with a
-different tokenization reuses less of them than on one host.
+On SIGINT or SIGTERM rank 0 shuts down as a single host does and tells rank 1
+it stopped; rank 1 losing the link during that shutdown does not change rank
+0's exit status. Rank 1 exits with status 0 after rank 0's goodbye or its own
+SIGINT or SIGTERM, and with status 1 when the pair breaks. It exits at once on
+a signal while it loads. Once serving, it stops, drops its queued spill writes
+(copies already on disk stay), finishes the disk writes rank 0's disk entries
+need for up to 10 minutes, logging `tp_peer_store_flushing` progress, and
+closes its store. Give its supervisor a stop timeout that long, or a restart
+restores less; another signal during the flush abandons it at once. A
+restarted rank 1 with a disk tier waits up to 11 minutes for the previous one
+to release the store's directory before it pairs and loads its model.
+
+TP=2 refuses LoRA adapters before the ranks pair. The cache does not rewrite a
+replayed answer to the tokens a live frontier sampled for the same text, since
+rank 1 already has the request's prompt as rank 0 submitted it: a client that
+replays answers with a different tokenization reuses less of them than on one
+host.
 
 > **Warning:** the token authenticates the pair, but rank 0's bind address
 > receives model inputs in the clear. Bind it to a link the two hosts own.
