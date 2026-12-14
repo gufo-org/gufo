@@ -829,8 +829,9 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
     if (w.c12 != nullptr) {
       const C12Weights c12{w.c12, w.c12_side, w.type == core::GgmlType::kBF16};
       bool done = true;
-      for (std::uint32_t r0 = 0; r0 < rows && done; r0 += kDecodeRows) {
-        const std::uint32_t n = std::min(kDecodeRows, rows - r0);
+      // Up to sixteen rows share one read of the copy (two tokens per wave).
+      for (std::uint32_t r0 = 0, n = 0; r0 < rows && done; r0 += n) {
+        n = rows - r0 <= 2 * kDecodeRows ? rows - r0 : kDecodeRows;
         done = SmallGemmC12(c12, x + static_cast<std::size_t>(r0) * w.cols,
                             out + static_cast<std::size_t>(r0) * w.rows, n,
                             w.rows, w.cols, stream_);

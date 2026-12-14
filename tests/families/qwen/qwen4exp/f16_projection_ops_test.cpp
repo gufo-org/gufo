@@ -372,6 +372,34 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
       ++failures;
     }
   }
+  // Nine to sixteen rows in one launch (two tokens per wave) against the
+  // same rows in launches of eight and the rest.
+  if (k != q::kC12NarrowK) {
+    std::vector<float> wide_x(std::size_t{16} * k);
+    for (float& v : wide_x)
+      v = dist(rng);
+    Device dwx(wide_x.size() * sizeof(float));
+    dwx.Upload(wide_x);
+    for (std::uint32_t n = 9; n <= 16; ++n) {
+      Device got(std::size_t{n} * m * sizeof(float));
+      Device ref(std::size_t{n} * m * sizeof(float));
+      if (!q::SmallGemmC12(c12, dwx.as<float>(), got.as<float>(), n, m, k,
+                           nullptr) ||
+          !q::SmallGemmC12(c12, dwx.as<float>(), ref.as<float>(), 8, m, k,
+                           nullptr) ||
+          !q::SmallGemmC12(c12, dwx.as<float>() + std::size_t{8} * k,
+                           ref.as<float>() + std::size_t{8} * m, n - 8, m, k,
+                           nullptr))
+        throw std::runtime_error("SmallGemmC12 rejected wide " + what);
+      CheckHip(hipDeviceSynchronize(), "c12 wide");
+      if (got.Download() != ref.Download()) {
+        std::fprintf(stderr,
+                     "FAIL %s n=%u: C12 wide and split launches differ\n",
+                     what.c_str(), n);
+        ++failures;
+      }
+    }
+  }
   if (bf16 || k == q::kC12NarrowK)
     return;
   // The pair launch (gate and up rows of one width) against two launches.
