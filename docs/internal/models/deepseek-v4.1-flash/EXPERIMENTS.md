@@ -61,7 +61,6 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode prefetch | Decode and verification batches (at most 16 rows) no longer prefetch the next layer's predicted experts after a miss; prompt batches still do | `UD-Q4_K_XL` real 4.6K-prompt code chat, identical text: DSpark 14.65 → 17.95 tok/s, plain decode 10.48 → 11.13; tg512 8.48 → 9.21. The prefetch used 21% of its reads and delayed demand reads; real prompts 228/208/353 → 229/203/352 tok/s |
 | Last-layer rows | A prompt evaluation drops the last layer's routes of the rows before its logit rows, which nothing reads after that layer | Identical 1500-token greedy reply; real prompts 229/203/352 → 237/206/361 tok/s |
 | Engram rows | A 256 MiB set-associative cache of raw Engram rows (about 1.45M Q5_K rows, some eight long prompts' distinct rows) in host memory, allocated at load before the expert cache sizes itself; each row otherwise costs a 4 KiB page read | Identical 1500-token greedy reply; decode 11.05 tok/s either way; drive reads for Engram rows 16%, 22% and 41% fewer on three consecutive real prompts (1 GiB); DSpark 17.42 tok/s at 256 MiB, 17.49 at 1 GiB, 17.44 without, identical text |
-| Edit checkpoints | A user turn within 64 tokens of a streamed prompt's end is offered as a shared prefix, so the cache keeps a checkpoint there; that step's decoder replay starts 140 rows before it, so the checkpoint continues a prompt that edits or rewinds to that turn | cache-edits `last_user` and `rewind` edits 8,863 → 991 ms and 6,940 → 537 ms (9 tokens prefilled, not 2,976); cold 3.8K prompts 12,006/11,007 → 12,018/11,094 ms; greedy text changes, as the base's cached and cold replies already differ (pass splits and the replay start set the rounding); `older_tool` still re-prefills, since its 450-token tail needs a split pass (rejected below) |
 
 On the `UD-Q4_K_XL` host (one DRAM-less AirDisk 2TB, 40 MiB host memory
 buffer, PCIe 4.0 x4, dm-crypt), random 1 MiB reads run at 3.7-3.9 GB/s until
@@ -75,6 +74,15 @@ control (about 3.0 ms for the 4.5K-token prompt).
 
 ## Rejected
 
+- A checkpoint at a user turn within 64 tokens of a streamed prompt's end,
+  offered as a shared prefix, with that step's decoder replay starting 140
+  rows before it: cache-edits `last_user` and `rewind` edits took 991 and
+  537 ms instead of 8,863 and 6,940, but cold 3.6-3.8K-token prompts were
+  slower in all six alternating pairs (+0.1 to +4.3 s; 18,270/17,417/16,293
+  and 19,028/16,509/16,791 → 19,939/21,671/16,424 and 20,179/17,083/17,255
+  ms). The rows after the checkpoint leave the wide pass and miss the experts
+  it loaded, and greedy text changes. `older_tool` edits would still need a
+  split pass; both need in-pass captures (PrefillThrough) first.
 - Multi-token BF16 matmuls for verification: faster by 0.2-0.35 ms per cycle,
   but they change rounding (E66).
 - Every admitted miss read straight into its slot: replies took 1.2% longer
