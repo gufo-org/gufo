@@ -127,11 +127,12 @@ bool SplitTpAddress(const std::string& text, std::string* host,
 
 std::unique_ptr<TpServePair> PairTpRanks(const TpServeOptions& options,
                                          std::string* error) {
-  if (options.rank > 1) {
-    SetError(error, "--tp-rank must be 0 or 1");
+  if (options.rank >= options.world_size) {
+    SetError(error, "--tp-rank must be below --tp-world-size");
     return nullptr;
   }
   auto pair = std::make_unique<TpServePair>();
+  pair->world_size = options.world_size;
   pair->rank = options.rank;
   TpLinkOptions& link = pair->link;
   link.token = options.token;
@@ -216,7 +217,7 @@ std::unique_ptr<TpServePair> PairTpRanks(const TpServeOptions& options,
   }
   pair->runner = {
       .rank = options.rank,
-      .world_size = 2,
+      .world_size = options.world_size,
       .rdma_device = options.rdma_device,
       .rdma_port = options.rdma_port,
       .gid_index = options.gid_index,

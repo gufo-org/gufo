@@ -80,6 +80,9 @@ struct TextServeConfig {
   std::string tp_rdma_device;
   std::uint32_t tp_rdma_port = 1;
   std::optional<std::uint32_t> tp_gid_index;
+  /// Any `--tp-*` option other than `--tp-world-size` was given, even with
+  /// its default value: refused without `--tp-world-size 2`.
+  bool tp_options_given = false;
 };
 
 class ServeLaunchContext;
@@ -89,6 +92,10 @@ class ServeLaunchContext;
 /// result to return after the error was reported.
 std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                                             TextServeConfig& config);
+
+/// Checks `config`'s `--tp-*` options (and what TP=2 refuses beside them)
+/// before anything pairs or loads: a usage error message, or empty.
+[[nodiscard]] std::string CheckTpOptions(const TextServeConfig& config);
 
 }  // namespace gufo::server
 

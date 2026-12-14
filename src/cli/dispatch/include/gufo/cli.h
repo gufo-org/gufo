@@ -278,6 +278,9 @@ typedef struct GufoCliServeLlm {
   GufoCliBytes tp_rdma_device;
   GufoCliUnsigned tp_rdma_port;
   GufoCliUnsigned tp_gid_index;
+  /* Any --tp-* option other than --tp-world-size was given, even with its
+     default value. */
+  bool tp_options_given;
 } GufoCliServeLlm;
 
 /* `gufo serve video`; without `manifest`, the pinned source manifest. */

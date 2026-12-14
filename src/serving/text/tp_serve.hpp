@@ -18,6 +18,8 @@ namespace gufo::server {
 
 /// The `--tp-*` options of `gufo serve llm`.
 struct TpServeOptions {
+  /// `--tp-world-size`; `CheckTpOptions` allows only 2.
+  std::uint32_t world_size{2};
   std::uint32_t rank{0};
   /// Rank 0: `ADDR:PORT` to listen on. Rank 0 also listens on PORT+1 and
   /// PORT+2: the control channel, the bulk connection and the tensor
@@ -35,6 +37,7 @@ struct TpServeOptions {
 
 /// A rank whose connections to its peer are paired.
 struct TpServePair {
+  std::uint32_t world_size{2};
   std::uint32_t rank{0};
   /// The pair's link settings; `pair_timeout` also bounds how long rank 0
   /// waits for rank 1's cache components after its load.

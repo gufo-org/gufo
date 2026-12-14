@@ -72,8 +72,22 @@ fn text_tp_options_reach_the_config() {
     assert_eq!(config.tp_rdma_device, b"rdma0");
     assert_eq!(config.tp_rdma_port, None);
     assert_eq!(config.tp_gid_index, Some(3));
+    assert!(config.tp_options_given);
     let (_, _, plain) = text::parse(&args(&["-m", "a.gguf"]), &[], &float).unwrap().unwrap();
     assert_eq!((plain.tp_world_size, plain.tp_rank), (None, None));
+    assert!(!plain.tp_options_given);
+    // An option given with its default value is still given; the world size
+    // alone is not a TP option.
+    for given in [&["--tp-rank", "0"][..], &["--tp-transport", "tcp"], &["--tp-rdma-port", "1"]] {
+        let argv: Vec<&str> = ["-m", "a.gguf"].into_iter().chain(given.iter().copied()).collect();
+        let (_, _, config) = text::parse(&args(&argv), &[], &float).unwrap().unwrap();
+        assert!(config.tp_options_given, "{given:?}");
+    }
+    let (_, _, world) =
+        text::parse(&args(&["-m", "a.gguf", "--tp-world-size", "1"]), &[], &float)
+            .unwrap()
+            .unwrap();
+    assert!(!world.tp_options_given);
 }
 
 /// The first line of clap's message, after `error: `.

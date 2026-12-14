@@ -684,10 +684,6 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
 #if defined(GUFO_HAS_TP2)
     std::shared_ptr<TpMirroredRunner> tp_runner;
     if (const auto pair = impl_->tp_pair) {
-      if (!lora.files.empty()) {
-        SetError(error, "TP=2 does not serve LoRA adapters yet");
-        return false;
-      }
       if (desc.scheduling.pass_tokens >
           std::numeric_limits<std::uint32_t>::max()) {
         SetError(error, "the prefill pass exceeds the TP control range");
@@ -711,7 +707,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
       }
       TpControlConfig control_config{
           .rank = pair->rank,
-          .world_size = 2,
+          .world_size = pair->world_size,
           .max_context = desc.max_context,
           .max_draft_tokens = impl_->tp_max_draft_tokens,
           .use_mtp = desc.capabilities.multi_token_decode,

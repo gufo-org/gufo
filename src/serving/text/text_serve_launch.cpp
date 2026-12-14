@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
@@ -103,38 +104,6 @@ std::optional<ReasoningOptions> ResolveReasoningDefaults(
   return options;
 }
 
-/// Checks the `--tp-*` options; an error message, or empty.
-std::string CheckTpOptions(const TextServeConfig& config) {
-  if (config.tp_world_size == 1) {
-    const bool given =
-        config.tp_rank != 0 || !config.tp_bind.empty() ||
-        !config.tp_peer.empty() || !config.tp_token_file.empty() ||
-        config.tp_transport != "tcp" || !config.tp_rdma_device.empty() ||
-        config.tp_rdma_port != 1 || config.tp_gid_index.has_value();
-    return given ? "--tp-* options need --tp-world-size 2" : "";
-  }
-  if (config.tp_world_size != 2)
-    return "--tp-world-size must be 1 or 2";
-  if (config.tp_rank > 1)
-    return "--tp-rank must be 0 or 1";
-  if (config.tp_rank == 0 &&
-      (config.tp_bind.empty() || !config.tp_peer.empty()))
-    return "TP rank 0 takes --tp-bind ADDR:PORT and no --tp-peer";
-  if (config.tp_rank == 1 &&
-      (config.tp_peer.empty() || !config.tp_bind.empty()))
-    return "TP rank 1 takes --tp-peer HOST:PORT and no --tp-bind";
-  if (config.tp_token_file.empty())
-    return "TP=2 requires --tp-token-file";
-  if (config.tp_transport != "tcp" && config.tp_transport != "rdma")
-    return "--tp-transport must be tcp or rdma";
-  if (config.tp_rdma_device.empty())
-    return "TP=2 requires --tp-rdma-device";
-  if (config.tp_rdma_port == 0 || config.tp_rdma_port > 255)
-    return "--tp-rdma-port must be between 1 and 255";
-  if (config.tp_gid_index.has_value() && *config.tp_gid_index > 255)
-    return "--tp-gid-index must be at most 255";
-  return {};
-}
 
 #if defined(GUFO_HAS_TP2)
 /// Exits the process without teardown, which could wait on an exchange the
@@ -153,6 +122,9 @@ void StopTpWorker(int signal) noexcept {
   tp_worker_signal.store(signal, std::memory_order_release);
 }
 
+/// The handshake's longest token (MAX_TOKEN_BYTES in tp_wire) plus one.
+constexpr std::size_t kTpMaxTokenFileBytes = 4097;
+
 [[noreturn]] void ExitTpRank(int status) {
   std::cerr.flush();
   std::fflush(nullptr);
@@ -162,6 +134,7 @@ void StopTpWorker(int signal) noexcept {
 /// Pairs this rank with its peer; null after reporting why.
 std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
   TpServeOptions options{
+      .world_size = config.tp_world_size,
       .rank = config.tp_rank,
       .bind = config.tp_bind,
       .peer = config.tp_peer,
@@ -171,13 +144,32 @@ std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
       .rdma_port = static_cast<std::uint8_t>(config.tp_rdma_port),
       .gid_index = config.tp_gid_index,
   };
+  // The token is the pair's only secret: like ssh with a private key,
+  // refuse a file other users can read.
+  std::error_code status_error;
+  const auto status = std::filesystem::status(config.tp_token_file,
+                                              status_error);
+  if (!status_error && std::filesystem::exists(status) &&
+      (status.permissions() &
+       (std::filesystem::perms::group_read |
+        std::filesystem::perms::others_read)) !=
+          std::filesystem::perms::none) {
+    std::cerr << "Error: --tp-token-file '" << config.tp_token_file.string()
+              << "' is readable by other users; make it private (chmod 600)\n";
+    return nullptr;
+  }
   std::ifstream token(config.tp_token_file, std::ios::binary);
   if (!token) {
     std::cerr << "Error: cannot read --tp-token-file '"
               << config.tp_token_file.string() << "'\n";
     return nullptr;
   }
-  options.token.assign(std::istreambuf_iterator<char>(token), {});
+  // One byte past the longest token, so the pairing refuses a longer file
+  // without reading all of it.
+  options.token.resize(kTpMaxTokenFileBytes);
+  token.read(options.token.data(),
+             static_cast<std::streamsize>(options.token.size()));
+  options.token.resize(static_cast<std::size_t>(token.gcount()));
   std::string error;
   auto pair = PairTpRanks(options, &error);
   if (pair == nullptr) {
@@ -233,6 +225,55 @@ void WatchTpPair(std::weak_ptr<InferenceBackend> watched) {
 #endif
 
 }  // namespace
+
+std::string CheckTpOptions(const TextServeConfig& config) {
+  if (config.tp_world_size == 1) {
+    // Any other `--tp-*` option, even one given with its default value, means
+    // the operator meant a pair.
+    const bool given =
+        config.tp_options_given || config.tp_rank != 0 ||
+        !config.tp_bind.empty() || !config.tp_peer.empty() ||
+        !config.tp_token_file.empty() || config.tp_transport != "tcp" ||
+        !config.tp_rdma_device.empty() || config.tp_rdma_port != 1 ||
+        config.tp_gid_index.has_value();
+    return given ? "--tp-* options need --tp-world-size 2" : "";
+  }
+  // The one place that says which world sizes exist.
+  if (config.tp_world_size != 2)
+    return "--tp-world-size must be 1 or 2";
+  if (config.tp_rank >= config.tp_world_size)
+    return "--tp-rank must be 0 or 1";
+  if (config.tp_rank == 0 &&
+      (config.tp_bind.empty() || !config.tp_peer.empty()))
+    return "TP rank 0 takes --tp-bind ADDR:PORT and no --tp-peer";
+  if (config.tp_rank == 1 &&
+      (config.tp_peer.empty() || !config.tp_bind.empty()))
+    return "TP rank 1 takes --tp-peer HOST:PORT and no --tp-bind";
+#if defined(GUFO_HAS_TP2)
+  // Rank 0 also listens on PORT+1 and PORT+2.
+  std::string host;
+  std::uint16_t port = 0;
+  if (!SplitTpAddress(config.tp_rank == 0 ? config.tp_bind : config.tp_peer,
+                      &host, &port) ||
+      port > 65533)
+    return config.tp_rank == 0
+               ? "--tp-bind needs ADDR:PORT, with PORT from 1 to 65533"
+               : "--tp-peer needs HOST:PORT, with PORT from 1 to 65533";
+#endif
+  if (config.tp_token_file.empty())
+    return "TP=2 requires --tp-token-file";
+  if (config.tp_transport != "tcp" && config.tp_transport != "rdma")
+    return "--tp-transport must be tcp or rdma";
+  if (config.tp_rdma_device.empty())
+    return "TP=2 requires --tp-rdma-device";
+  if (config.tp_rdma_port == 0 || config.tp_rdma_port > 255)
+    return "--tp-rdma-port must be between 1 and 255";
+  if (config.tp_gid_index.has_value() && *config.tp_gid_index > 255)
+    return "--tp-gid-index must be at most 255";
+  if (config.lora.Requested() || config.lora.init_without_apply)
+    return "TP=2 does not serve LoRA adapters yet";
+  return {};
+}
 
 std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                                             TextServeConfig& config) {

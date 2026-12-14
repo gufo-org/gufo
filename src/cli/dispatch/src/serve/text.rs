@@ -69,6 +69,9 @@ pub struct GufoCliServeLlm {
     pub tp_rdma_device: GufoCliBytes,
     pub tp_rdma_port: GufoCliUnsigned,
     pub tp_gid_index: GufoCliUnsigned,
+    /// Any `--tp-*` option other than `--tp-world-size` was given, even with
+    /// its default value.
+    pub tp_options_given: bool,
 }
 
 /// The parsed options; `None` keeps the default.
@@ -117,6 +120,7 @@ pub(crate) struct Config {
     pub tp_rdma_device: Vec<u8>,
     pub tp_rdma_port: Option<u64>,
     pub tp_gid_index: Option<u64>,
+    pub tp_options_given: bool,
 }
 
 /// The arrays a `GufoCliServeLlm` points into.
@@ -176,6 +180,7 @@ impl Config {
             tp_rdma_device: bytes(&self.tp_rdma_device),
             tp_rdma_port: unsigned(self.tp_rdma_port),
             tp_gid_index: unsigned(self.tp_gid_index),
+            tp_options_given: self.tp_options_given,
         };
         (config, Ffi { _names: names, _files: files })
     }
@@ -667,6 +672,18 @@ impl Options {
             tp_rdma_device: bytes(self.tp.rdma_device),
             tp_rdma_port: parsed.unsigned(self.tp.rdma_port),
             tp_gid_index: parsed.unsigned(self.tp.gid_index),
+            tp_options_given: [
+                self.tp.rank,
+                self.tp.bind,
+                self.tp.peer,
+                self.tp.token_file,
+                self.tp.transport,
+                self.tp.rdma_device,
+                self.tp.rdma_port,
+                self.tp.gid_index,
+            ]
+            .into_iter()
+            .any(|index| parsed.last(index).is_some()),
         }
     }
 }

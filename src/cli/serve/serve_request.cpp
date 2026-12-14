@@ -124,6 +124,7 @@ server::TextServeConfig TextOf(const GufoCliServeLlm& options) {
   Set(options.tp_rdma_port, &text.tp_rdma_port);
   if (options.tp_gid_index.set)
     text.tp_gid_index = static_cast<std::uint32_t>(options.tp_gid_index.value);
+  text.tp_options_given = options.tp_options_given;
   // As `gufo --version` prints it; CMake defines both for this target.
   text.served_version = GUFO_RELEASE_VERSION " (" GUFO_REVISION ")";
   return text;

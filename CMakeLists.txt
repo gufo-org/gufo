@@ -1150,6 +1150,14 @@ endfunction()
   add_test(NAME tp_control_test COMMAND tp_control_test)
   set_tests_properties(tp_control_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 30)
 
+  # `gufo serve llm --tp-*` usage errors, before anything pairs.
+  add_executable(tp_serve_options_test
+    tests/serving/text/tp_serve_options_test.cpp)
+  target_link_libraries(tp_serve_options_test PRIVATE gufo_serve_launch)
+  add_test(NAME tp_serve_options_test COMMAND tp_serve_options_test)
+  set_tests_properties(tp_serve_options_test PROPERTIES
+    LABELS "cpu;tp2;cli" TIMEOUT 30)
+
   # Two hosts, so never run by CTest: pairing, control latency and bulk
   # throughput of a TP=2 pair over TCP or RDMA.
   if (GUFO_BUILD_TOOLS)
