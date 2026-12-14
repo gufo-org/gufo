@@ -167,7 +167,10 @@ inline void DigestTpContext(
 }
 
 /// The constraint rank 0 bound for a request, built again from its source by
-/// the same code (ConstrainChatRequest) on this rank's runner.
+/// the same code (ConstrainChatRequest) on this rank's runner. The request
+/// it rebuilds holds only the source's fields, a stand-in call for a history
+/// with tool calls, and no reasoning options: the runner's grammar hooks must
+/// read nothing else (see `TpTextRunnerFactory`).
 inline std::shared_ptr<const sampling::TokenConstraint> RebuildConstraint(
     const TpConstraintSource& source, const TextModelRunner& runner) {
   if (source.tool_choice >

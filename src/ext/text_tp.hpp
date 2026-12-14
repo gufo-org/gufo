@@ -165,6 +165,14 @@ struct TpPair {
 
 /// Creates the runner of one TP2 rank: `TextProvider::create` with the
 /// pair's transport. The runner implements `TpTextRunner`.
+///
+/// Rank 1 rebuilds a request's constraint from what rank 0 sends of it: the
+/// response format, tools, tool choice, parallel calls, the initial output
+/// state and whether the history holds tool calls; not the messages, the
+/// reasoning options or the template arguments. A TP runner's
+/// `ToolGrammarSyntax` and `ReasoningGrammarMarkers` must therefore depend
+/// on no other field of the request (the defaults depend on none), or the
+/// ranks' grammars, and so their tokens, would differ.
 using TpTextRunnerFactory = std::shared_ptr<TextModelRunner> (*)(
     const TextRunnerOptions& options, const TpPair& pair, std::string* error);
 
