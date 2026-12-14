@@ -60,6 +60,11 @@ public:
   [[nodiscard]] bool End(std::uint64_t index, std::string* error) override {
     return hooks_ == nullptr || hooks_->EndTpOperation(index, error);
   }
+  void Abort(std::string reason) noexcept override {
+    if (hooks_ != nullptr) {
+      hooks_->AbortTpOperation(reason);
+    }
+  }
 
 private:
   std::shared_ptr<const ext::TextModelRunner> runner_;

@@ -98,20 +98,17 @@ private:
 /// index of the call's instruction around it, so an exchange of one call can
 /// never pair with an exchange of another, whichever requests are open.
 /// Serving binds the communicator's operation scope; tests without one pass
-/// none. A call that ends after an incomplete exchange (it threw, or its peer
-/// left mid-exchange) must fail its peer's scope too, so neither rank waits
-/// for an exchange the other will never make.
-///
-/// Known gap: nothing bounds an exchange yet. When one rank's forward fails
-/// inside a collective (a device error between two all-reduces), it ends its
-/// scope, but the peer, already waiting in the next exchange, hangs until its
-/// process is stopped. A collective timeout and abort will fail the peer's
-/// scope instead.
+/// none. A call that fails on one rank (it threw) calls `Abort` instead of
+/// `End`: the peer may wait in an exchange this rank never makes, and the
+/// abort fails it at once rather than at the transport's exchange timeout.
+/// An abort leaves the pair unable to run collectives, so the next call's
+/// `Begin` fails and breaks the pair.
 class TpCallScope {
 public:
   virtual ~TpCallScope() = default;
   [[nodiscard]] virtual bool Begin(std::uint64_t index, std::string* error) = 0;
   [[nodiscard]] virtual bool End(std::uint64_t index, std::string* error) = 0;
+  virtual void Abort(std::string reason) noexcept = 0;
 };
 
 /// Names the TP2 request a scheduled request belongs to. Serving passes it as

@@ -314,17 +314,20 @@ public:
     }
   }
 
+  /// Still bound: the forward threw. The peer may wait in an exchange this
+  /// rank never makes, so abort the pair's collectives instead of ending the
+  /// scope cleanly.
   ~CallScope() {
     if (!bound_) {
       return;
     }
+    std::string reason;
     try {
-      std::string error;
-      if (!owner_.scope_->End(index_, &error)) {
-        owner_.Fail("TP collective scope release failed: " + error);
-      }
+      reason = "rank 0's call at instruction " + std::to_string(index_) +
+               " failed";
     } catch (...) {
     }
+    owner_.scope_->Abort(std::move(reason));
   }
 
 private:

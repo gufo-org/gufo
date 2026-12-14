@@ -860,6 +860,18 @@ public:
     return communicator == nullptr || communicator->EndOperation(index, error);
   }
 
+  void AbortTpOperation(std::string_view reason) const noexcept override {
+    const auto& communicator = model_->TpCommunicator();
+    if (communicator == nullptr)
+      return;
+    try {
+      communicator->Abort(std::string(reason));
+    } catch (...) {
+      // Out of memory for the reason: abort without one.
+      communicator->Abort({});
+    }
+  }
+
   [[nodiscard]] std::optional<std::uint32_t> PlanDecodeStep(
       TextRunnerState& state, std::size_t max_tokens,
       const sampling::SamplerState& sampler,

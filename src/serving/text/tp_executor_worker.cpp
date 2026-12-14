@@ -1094,7 +1094,12 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
     DigestTpFailure(request.digest);
     request.Note(call_error);
   }
-  if (forward && !EndScope(instruction.index, error)) {
+  if (forward && !call_error.empty() && scope_ != nullptr) {
+    // Rank 0 may wait in an exchange this rank never made: fail it now
+    // instead of at its exchange timeout. The pair's next call then breaks
+    // it.
+    scope_->Abort(call_error);
+  } else if (forward && !EndScope(instruction.index, error)) {
     if (!call_error.empty() && error != nullptr) {
       *error = call_error + "; " + *error;
     }
@@ -1184,6 +1189,7 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
     return false;
   }
   std::vector<TextDecodeStep> steps;
+  std::string batch_error;
   try {
     if (decode) {
       // Rank 0's draft count, which it chose from its own timings.
@@ -1205,13 +1211,18 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
   } catch (...) {
     // The batch failed as a whole, including members it had run.
     const auto failure = std::current_exception();
+    batch_error = "rank 1 " + std::string(OpName(instruction.op)) +
+                  " failed: " + Describe(failure);
     for (auto& member : failures) {
       if (!member) {
         member = failure;
       }
     }
   }
-  if (!EndScope(instruction.index, error)) {
+  if (!batch_error.empty() && scope_ != nullptr) {
+    // As in ExecuteCall: rank 0 may wait in an exchange this rank never made.
+    scope_->Abort(batch_error);
+  } else if (!EndScope(instruction.index, error)) {
     return false;
   }
   if (std::ranges::any_of(failures,

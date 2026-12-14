@@ -105,9 +105,9 @@ public:
   /// its channel-wide instruction index, so its exchanges pair only with the
   /// same call on the peer. Runners without collectives need nothing.
   ///
-  /// A forward that fails inside a collective on one rank leaves the peer
-  /// waiting in its next exchange: nothing aborts it yet (see TpCallScope),
-  /// so the peer hangs until its process is stopped.
+  /// A call that fails on one rank calls AbortTpOperation instead of
+  /// EndTpOperation, so the peer, which may wait in an exchange this rank
+  /// never makes, fails at once instead of at its exchange timeout.
   [[nodiscard]] virtual bool BeginTpOperation(std::uint64_t,
                                               std::string*) const {
     return true;
@@ -115,6 +115,10 @@ public:
   [[nodiscard]] virtual bool EndTpOperation(std::uint64_t, std::string*) const {
     return true;
   }
+  /// Fails this rank's collectives with `reason` and tells the peer, whose
+  /// current or next exchange then fails. The pair cannot run collectives
+  /// afterwards. Any thread may call it.
+  virtual void AbortTpOperation(std::string_view /*reason*/) const noexcept {}
 };
 
 /// `runner`'s TP2 hooks, or null when it has none.

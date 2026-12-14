@@ -1015,9 +1015,16 @@ public:
   bool End(std::uint64_t index, std::string*) override {
     Require(bound_ == index, "a scope ends as it began");
     bound_.reset();
+    ++ended;
     return true;
   }
+  void Abort(std::string reason) noexcept override {
+    bound_.reset();
+    aborted.push_back(std::move(reason));
+  }
   std::vector<std::uint64_t> began;
+  std::size_t ended{0};
+  std::vector<std::string> aborted;
 
 private:
   std::optional<std::uint64_t> bound_;
@@ -1145,13 +1152,14 @@ private:
 /// An executor driven by hand. Rank 0's end of its bulk connection reads
 /// nothing and closes once rank 1 said hello, as when rank 0 goes away, so the
 /// executor does not wait for rank 0's last releases when it ends.
-std::unique_ptr<TpExecutor> HandExecutor(std::shared_ptr<ToyRunner> runner,
-                                         std::size_t states) {
+std::unique_ptr<TpExecutor> HandExecutor(
+    std::shared_ptr<ToyRunner> runner, std::size_t states,
+    std::shared_ptr<TpCallScope> scope = {}) {
   std::shared_ptr<TpBulkSocket> bulk0, bulk1;
   std::string error;
   Require(TpBulkSocket::Pair(&bulk0, &bulk1, &error), error);
-  auto executor =
-      std::make_unique<TpExecutor>(std::move(runner), states, std::move(bulk1));
+  auto executor = std::make_unique<TpExecutor>(
+      std::move(runner), states, std::move(bulk1), std::move(scope));
   bulk0->Shutdown();
   return executor;
 }
@@ -1876,6 +1884,61 @@ int main(int argc, char** argv) {
             "rank 1 prefills with rank 0's prompt end, not its lookahead");
     std::string end_error;
     Require(direct.runner->EndRequest(3, &end_error), end_error);
+  }
+
+  // A forward that throws on one rank aborts the pair's collectives instead
+  // of ending its scope cleanly: the peer may wait in an exchange this rank
+  // never makes, and would otherwise wait until its exchange timeout.
+  {
+    const auto failing = [] {
+      throw std::runtime_error("injected forward failure");
+    };
+    auto toy = std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    auto sink = std::make_shared<CaptureSink>();
+    auto scope = std::make_shared<RecordingScope>();
+    Direct direct(toy, sink, scope);
+    auto state = direct.NewState();
+    direct.runner->BeginRequest(3);
+    direct.runner->SetPromptContext(*state,
+                                    std::make_shared<TpRequestContext>(3));
+    const std::vector<TextRunnerToken> prompt{4, 5, 6};
+    bool threw = false;
+    try {
+      (void)direct.runner->Prefill(*state, prompt, 0, 3);
+    } catch (const std::runtime_error&) {
+      threw = true;
+    }
+    Require(threw && scope->began.size() == 1 && scope->ended == 0 &&
+                scope->aborted.size() == 1,
+            "rank 0's failed forward aborts its scope instead of ending it");
+
+    auto runner1 =
+        std::make_shared<ToyRunner>(ToyOptions{.prefill_hook = failing});
+    auto scope1 = std::make_shared<RecordingScope>();
+    const auto executor_owner = HandExecutor(runner1, 1, scope1);
+    auto& executor = *executor_owner;
+    const auto respond = [](const TpControlResponse&, std::string*) {
+      return true;
+    };
+    std::string error;
+    TpControlCommand begin{.sequence = 1, .max_tokens = 1};
+    for (const auto token : prompt)
+      begin.prompt_tokens.push_back(static_cast<std::int32_t>(token));
+    Require(executor.Execute(begin, respond, &error), error);
+    auto prefill = sink->sent.back().instruction;
+    prefill.index = 0;
+    Require(prefill.op == TpInstructionOp::kPrefill,
+            "rank 0 sent the failed prefill");
+    Require(executor.Execute({.sequence = 1,
+                              .kind = TpControlCommandKind::kInstruction,
+                              .instruction = prefill},
+                             respond, &error),
+            error);
+    Require(scope1->began.size() == 1 && scope1->ended == 0 &&
+                scope1->aborted.size() == 1 &&
+                scope1->aborted.front().find("injected forward failure") !=
+                    std::string::npos,
+            "rank 1's failed forward aborts its scope instead of ending it");
   }
 
   // The mirrored runner alone: every call belongs to the request its state is
