@@ -2764,16 +2764,24 @@ void AttentionBatch(const float* q, const std::uint32_t* mask,
                     std::uint32_t* counts, std::uint32_t list_capacity,
                     std::uint32_t dense_extent, AttentionBatchTable table,
                     hipStream_t stream) {
-  // The decode route of Attention: lists at ratio 4, split partials.
-  if (d != 256 || ratio != 4 || mask == nullptr || lists == nullptr ||
-      counts == nullptr || list_capacity == 0 || partials == nullptr ||
-      (heads / kv_heads) % 4 != 0 || n_rows == 0) {
+  // The decode route of Attention: lists at ratio 4, split partials. Without
+  // a mask every row takes the dense sweep, which reads no list.
+  if (d != 256 || ratio != 4 ||
+      (mask != nullptr &&
+       (lists == nullptr || counts == nullptr || list_capacity == 0)) ||
+      partials == nullptr || (heads / kv_heads) % 4 != 0 || n_rows == 0) {
     return;
   }
   const std::uint32_t z = std::max(splits, 1U);
-  hipLaunchKernelGGL(CompactSelectionKernel<true>, dim3(n_rows), dim3(kThreads),
-                     0, stream, mask, mask_words, nullptr, ratio, lists, counts,
-                     list_capacity, table);
+  if (mask == nullptr) {
+    lists = nullptr;
+    counts = nullptr;
+    list_capacity = 0;
+  } else {
+    hipLaunchKernelGGL(CompactSelectionKernel<true>, dim3(n_rows),
+                       dim3(kThreads), 0, stream, mask, mask_words, nullptr,
+                       ratio, lists, counts, list_capacity, table);
+  }
   // Every head's arithmetic is the same in a block of two or four heads.
   hipLaunchKernelGGL((AttentionKernel<4, true>), dim3(heads / 4, n_rows, z),
                      dim3(kThreads), 0, stream, q, nullptr, nullptr, mask,

@@ -2156,7 +2156,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     if (defer_head)
       return true;
     Dflash2::Request rq = D2Request(*pending, sampler, anchor);
-    model_->dflash_->Propose(exec.stream(), std::span(&rq, 1));
+    // The verification that follows starts with the first layer.
+    model_->dflash_->Propose(exec.stream(), std::span(&rq, 1),
+                             [&exec] { exec.PrefetchStep(); });
     ConstrainDflash2Drafts(rq, sampler);
     const auto& cal = sampled ? d2_cal_sampled_ : D2Calibration();
     const auto& rate = sampled ? d2_rate_sampled_ : D2Rate();

@@ -872,6 +872,11 @@ public:
     return model_->trunk_heads();
   }
 
+  /// Reads the first layer's leading weights on a stream of their own after
+  /// the queued work, while the host waits for it and launches the next
+  /// target pass. Nothing waits for these reads.
+  void PrefetchStep() const;
+
 private:
   friend struct ExecutorTestAccess;  // capture failure injection in GPU tests
   friend class ext::qwen::qwen4exp::DefaultStages;
@@ -1312,6 +1317,10 @@ private:
   /// while short latency-bound kernels leave DRAM idle.
   hipStream_t prefetch_stream_{nullptr};
   hipEvent_t prefetch_fork_{nullptr};
+  /// The next decode step's first weights, read while the host samples.
+  hipStream_t step_stream_{nullptr};
+  hipEvent_t step_fork_{nullptr};
+  mutable bool step_prefetch_{false};
   hipEvent_t prefetch_done_{nullptr};
   mutable bool prefetch_pending_{false};
   /// MaterializeGdnBeside's stream: work for parked sessions from other
@@ -1489,7 +1498,7 @@ private:
   void BatchAttention(const DeviceLayer& l, std::uint32_t il,
                       const Scratch& base, std::uint32_t rows,
                       std::uint32_t sessions, std::uint32_t pool_grid,
-                      std::uint32_t max_context) const;
+                      std::uint32_t max_context, bool sparse) const;
   /// Shared transient storage, grown only for penalty-aware verification.
   mutable sampling::TokenPenalty* verification_penalties_{nullptr};
   mutable std::size_t verification_penalty_capacity_{0};
@@ -1659,6 +1668,13 @@ private:
   /// Set around a decode pass's Moe whose combine joins the next fused
   /// mixer (see ForwardBody): its F32 epilogue may then run in that launch.
   mutable bool moe_defer_ok_{false};
+  /// Set during a multi-session decode batch: its mixers of up to
+  /// kFusedMixerRows rows take the fused launch (FusedMixer).
+  mutable bool batch_mixer_rows_{false};
+  // MoeBatch already wrote this chunk's gated expert rows (s_.gate_e) and,
+  // with down_ready_, their down projections (s_.down_e).
+  mutable bool gated_ready_{false};
+  mutable bool down_ready_{false};
   /// Set by MoeEpilogueRows when it left the F32 epilogue to Combine.
   mutable bool moe_vec_pending_{false};
   /// Set before an attention-side combine whose FFN combine fuses the MoE
@@ -1722,10 +1738,11 @@ private:
   /// The next chunk's n-gram prefetch waits for this pass's first yield.
   mutable bool prefetch_deferred_{false};
   bool RunLayerHook(Session& session, std::string* error_msg) const;
-  void* hc_fused_state_{nullptr};      ///< HcMixQ8Fused's counters (zeroed)
-  void* gdn_fused_state_{nullptr};     ///< GatedDeltaNet's fused-pass counters
-  void* router_fused_state_{nullptr};  ///< RouterFused's counters
-  void* router_batch_state_{nullptr};  ///< RouterBatch's counters
+  void* hc_fused_state_{nullptr};   ///< HcMixQ8Fused's counters (zeroed)
+  void* gdn_fused_state_{nullptr};  ///< GatedDeltaNet's fused-pass counters
+  void* gdn_batch_fused_state_{nullptr};  ///< the same, per batched request
+  void* router_fused_state_{nullptr};     ///< RouterFused's counters
+  void* router_batch_state_{nullptr};     ///< RouterBatch's counters
   /// RouterBatch's routings for MoeBatch: gate/up expert groups and the down
   /// projection's slot order and runs (kRouteRows rows at most).
   std::int32_t* route_groups_{nullptr};
