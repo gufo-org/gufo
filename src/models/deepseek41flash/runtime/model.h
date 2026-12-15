@@ -3,7 +3,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+namespace gufo::distributed {
+class TpCommunicator;
+}
 
 namespace gufo::expert_stream {
 class Store;
@@ -49,6 +54,12 @@ struct ds41_engine_options {
   /* Streamed expert cache bytes; 0 sizes it from available memory. Nonzero
    * implies stream_experts. */
   uint64_t expert_cache_bytes;
+  /* Runs the engine as rank tp->rank() of a TP2 pair: it loads that rank's
+   * rows of the split weights (ds41_tp_split), streams its routed expert
+   * rows through the store, and every evaluation exchanges split outputs
+   * with the peer, which must run the same evaluations in the same order.
+   * Null runs the whole model on this GPU. */
+  std::shared_ptr<gufo::distributed::TpCommunicator> tp;
 };
 
 inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;

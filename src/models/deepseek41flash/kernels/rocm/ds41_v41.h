@@ -302,6 +302,15 @@ int ds41_v41_hc_state_pass(const float* y, const float* x, uint32_t rows,
                            float* h_out, const float* pre, const float* norm_w,
                            float* xn, const float* fn, float* mixes,
                            uint32_t hc, uint32_t dim, float eps, uint32_t n);
+/* ds41_v41_hc_state_pass's FFN close with y the sum of its routed rows
+ * already taken (ds41_v41_slot_sum; a TP2 rank's gathered sums): the kernel
+ * the routed-row form runs, so the state and mixes match it bit for bit. */
+int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
+                                  const float* comb, const float* h,
+                                  float* h_out, const float* pre,
+                                  const float* norm_w, float* xn,
+                                  const float* fn, float* mixes, uint32_t hc,
+                                  uint32_t dim, float eps, uint32_t n);
 /* out[t, b, i] = post[t, b] * y[t, i] + sum_a comb[t, a, b] * residual[t, a,
  * i]. */
 int ds41_v41_hc_expand(const float* y, const float* residual, const float* post,
@@ -313,6 +322,12 @@ int ds41_v41_hc_expand_sum(const float* x, const float* extra, uint32_t rows,
                            const float* residual, const float* post,
                            const float* comb, float* out, uint32_t hc,
                            uint32_t dim, uint32_t n);
+/* out[t, i] = extra[t, i] + sum_r x[t, r, i], summed in the order the hc
+ * expand kernels sum their y; extra may be NULL. A TP2 rank sums its columns
+ * of the routed and shared rows, and the hc kernels take the gathered y as
+ * their extra with no rows. */
+int ds41_v41_slot_sum(const float* x, const float* extra, uint32_t rows,
+                      float* out, uint32_t dim, uint32_t n);
 /* Fused decode hc_expand + hc_collapse_norm (hc == 4): writes expanded state
  * `out` and immediately collapses+RMSNorms it with `pre` and `norm_w` into
  * `xn`. */

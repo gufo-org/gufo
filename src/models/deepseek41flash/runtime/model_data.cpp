@@ -33,6 +33,7 @@
 #include "model.h"
 #include "model_data_internal.h"
 #include "native_internal.h"
+#include "tp.h"
 #include "v41_dspark.h"
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
@@ -841,12 +842,30 @@ static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
                                                  uint64_t* cached_out) {
   std::vector<accelerator_tensor_span> spans;
   spans.reserve(static_cast<size_t>(m->n_tensors));
+  uint64_t packed = 0;
   for (uint64_t i = 0; i < m->n_tensors; i++) {
     const ds41_tensor* t = &m->tensors[i];
     if (t->bytes == 0 || !tensor_device_resident(t, weights, streaming))
       continue;
     if (t->abs_offset > m->size || t->bytes > m->size - t->abs_offset) {
       return false;
+    }
+    /* A TP2 rank's rows of every expert lie a whole expert apart in the
+     * file: they upload packed, one expert after the next. */
+    if (ds41_tensor_is_slice(t) && t->ndim == 3) {
+      const uint64_t row_bytes = t->bytes / t->dim[2];
+      const uint64_t column = (uint64_t)t->first_row * (row_bytes / t->dim[1]);
+      char label[96];
+      snprintf(label, sizeof(label), "tensor-rows:%" PRIu64, i);
+      if (ds41_gpu_cache_model_rows(m, m->size, t->abs_offset - column, t->dim[2],
+                                    ds41_tensor_expert_stride(t), column, row_bytes,
+                                    label) == 0) {
+        fprintf(stderr, "ds41: accelerator failed to cache the rank rows of tensor %" PRIu64 "\n",
+                i);
+        return false;
+      }
+      packed += t->bytes;
+      continue;
     }
     spans.push_back(
         accelerator_tensor_span{t->abs_offset, t->abs_offset + t->bytes});
@@ -858,7 +877,7 @@ static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
             });
 
   const uint64_t max_span = accelerator_rocm_preload_span_bytes(m);
-  uint64_t cached = 0;
+  uint64_t cached = packed;
   uint64_t merged = 0;
   for (size_t i = 0; i < spans.size();) {
     uint64_t off = spans[i].off;
@@ -1070,6 +1089,24 @@ void ds41_tensor_take_rank_rows(ds41_tensor* t, uint32_t rank,
   t->dim[1] = taken;
   t->elements = t->elements / rows * taken;
   t->bytes = taken * row_bytes * experts;
+}
+
+/* Narrows every split weight (ds41_tp_split) to TP2 rank `rank`'s rows. */
+static void weights_take_rank(ds41_weights* w, uint32_t rank) {
+  using split = ds41_tp_split;
+  for (ds41_layer_weights& l : w->layer) {
+    ds41_tensor_take_rank_rows(l.attn_q_b, rank,
+                               (uint64_t)split::kHeads * DS41_N_HEAD_DIM);
+    ds41_tensor_take_rank_rows(l.attn_output_a, rank, split::kOutputARows);
+    ds41_tensor_take_rank_rows(l.attn_output_b, rank, split::kDimRows);
+    ds41_tensor_take_rank_rows(l.ffn_gate_exps, rank, split::kRoutedRows);
+    ds41_tensor_take_rank_rows(l.ffn_up_exps, rank, split::kRoutedRows);
+    ds41_tensor_take_rank_rows(l.ffn_down_exps, rank, split::kDimRows);
+    ds41_tensor_take_rank_rows(l.ffn_gate_shexp, rank, split::kSharedRows);
+    ds41_tensor_take_rank_rows(l.ffn_up_shexp, rank, split::kSharedRows);
+    ds41_tensor_take_rank_rows(l.ffn_down_shexp, rank, split::kDimRows);
+  }
+  ds41_tensor_take_rank_rows(w->output, rank, split::kVocabRows);
 }
 
 [[noreturn]] static void tensor_reject(const ds41_tensor* t, const char* what) {
@@ -1937,6 +1974,20 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     e->vocab = ds41_vocab_create(e->model);
     config_validate_model(e->model);
     weights_bind(e->weights, e->model);
+    if (opt->tp) {
+      if (opt->tp->world_size() != 2 || opt->tp->rank() > 1)
+        throw std::runtime_error("TP runs two ranks");
+      if (opt->dspark_model_path && opt->dspark_model_path[0])
+        throw std::runtime_error("TP=2 does not run the DSpark drafter yet");
+      e->tp = new ds41_tp();
+      e->tp->communicator = opt->tp;
+      e->tp->rank = opt->tp->rank();
+      weights_take_rank(e->weights, e->tp->rank);
+      gufo::server::Logger::LogFormatted(
+          gufo::server::LogLevel::kInfo, "ds41",
+          "event=tp_rank_weights rank=%u heads=%u..%u", e->tp->rank,
+          ds41_tp_head0(e->tp), ds41_tp_head0(e->tp) + ds41_tp_split::kHeads - 1);
+    }
     {
       e->engram = static_cast<ds41_engram_tables*>(
           ds41_xcalloc(1, sizeof(ds41_engram_tables)));
@@ -1971,7 +2022,15 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       return 1;
     }
 
-    /* Stream when asked to, or when the whole model does not fit. */
+    /* Stream when asked to, or when the whole model does not fit. A TP2
+     * rank keeps its rows of every expert resident. */
+    if (e->tp && (opt->stream_experts || opt->expert_cache_bytes != 0)) {
+      fprintf(stderr, "ds41: a TP2 rank keeps every expert resident: drop --stream-experts "
+                      "and --expert-cache-bytes\n");
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
+    }
     bool streaming = opt->stream_experts || opt->expert_cache_bytes != 0;
     if (!narrow_f32_routers(e->weights, e->model)) {
       fprintf(stderr, "ds41: failed to upload the BF16 routers\n");
@@ -1987,6 +2046,18 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     uint64_t resident =
         model_resident_bytes(e->model, e->weights, streaming) + router_bytes;
     const uint64_t needed = resident + dspark_resident_bytes(e->dspark) + (2ull << 30);
+    if (e->tp && available != 0 && needed > available) {
+      gufo::server::Logger::LogFormatted(
+          gufo::server::LogLevel::kError, "ds41",
+          "event=tp_rank_budget rank=%u resident_weights_bytes=%" PRIu64
+          " drafter_bytes=%" PRIu64 " session_reserve_bytes=%" PRIu64
+          " available_bytes=%" PRIu64 ": this rank's experts do not fit resident",
+          e->tp->rank, resident, dspark_resident_bytes(e->dspark), (uint64_t)(2ull << 30),
+          available);
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
+    }
     if (!streaming && available != 0 && needed > available) {
       gufo::server::Logger::LogFormatted(
           gufo::server::LogLevel::kInfo, "ds41",
@@ -2136,6 +2207,7 @@ void ds41_engine_close(ds41_engine* e) {
   ds41_expert_store_log(e->expert_store);
   ds41_expert_store_destroy(e->expert_store);
   weights_free(e->weights);
+  delete e->tp;
   if (e->dspark) {
     ds41_dspark_free(e->dspark);
     model_close(&e->dspark->file);

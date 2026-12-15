@@ -71,6 +71,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   engine_options.prefill_batch = options.prefill_batch;
   engine_options.stream_experts = options.stream_experts;
   engine_options.expert_cache_bytes = options.expert_cache_bytes;
+  engine_options.tp = options.tp;
   engine_options.dspark_model_path = options.dspark_model_path.empty()
                                          ? nullptr
                                          : options.dspark_model_path.c_str();

@@ -38,6 +38,7 @@ struct ds41_engine {
   uint32_t prefill_batch;  // most tokens per prefill batch
   bool exact_prefill;      // no decoder SWA bounded replay
   float* image_bias;       // device [layer][expert], or NULL without vision
+  struct ds41_tp* tp;      // this rank of a TP2 pair, or NULL
   /* Sessions whose latest frontier logits stay only on the device until read
    * or displaced by another session's evaluation. */
   ds41_session* dirty_logits[DS41_DECODER_MAX_JOINT];
