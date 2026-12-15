@@ -1128,6 +1128,25 @@ with tempfile.TemporaryDirectory() as directory:
                           "missing quality references fail explicitly")
                 else:
                     raise AssertionError("speculative runs require AR quality references")
+            control = Session(
+                config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
+                source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+                log_dir=Path(directory), document=document, todo_only=False, fresh=True,
+                modes=["ar"], artifact_target="gufo-onehost",
+            )
+            control.server = MagicMock(return_value=MagicMock())
+            with patch("gufo.model_bench.llm.run_corpus_benchmark") as bench, \
+                    patch("gufo.model_bench.llm.wait_process_exit"), \
+                    patch("gufo.model_bench.llm.save_artifact") as saved, \
+                    patch("sys.stdout", new=io.StringIO()):
+                bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
+                                                  "results": {"c1": {}}}
+                run_multi(control, table)
+            check(bench.call_count == len(table.workload_tables())
+                  and all(call.kwargs["mode"] == "ar" and call.kwargs["sessions"] == 1
+                          for call in control.server.call_args_list)
+                  and all(call.args[0].name.endswith("-gufo-onehost-ar.json") for call in saved.call_args_list),
+                  "--mode ar measures each workload's C1 AR control under the target")
             session.server.assert_not_called()
         with patch("gufo.model_bench.render.load_artifact", return_value=None) as load:
             rendered = render_table(config, table, None)
@@ -1389,6 +1408,9 @@ check(isinstance(pair_server, PairServer)
       and pair_server.command[-len(rank0):] == rank0 and pair_server.peer_command[-len(rank1):] == rank1
       and pair_server.command[:-len(rank0)] == pair_server.peer_command[:-len(rank1)],
       "both ranks run the same command with their rank's options")
+check(f"--port {pair_server.port} " in " ".join(pair_server.command) + " "
+      and pair_server.base_url.endswith(f":{pair_server.port}"),
+      "a pair is polled on the port its rank 0 serves")
 check(paired.artifact_target == "gufo-tp2" and paired.spec_value({"context": 1, "tp2_context": 2}, "context") == 2
       and paired.spec_value({"context": 1}, "context") == 1,
       "a pair stores its own artifacts and uses its own depths and context")

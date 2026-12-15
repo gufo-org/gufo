@@ -188,8 +188,10 @@ class Session:
         placeholder = Server([], readiness, log)
         if self.target == "gufo" and self.pair:
             command = self.gufo_command(table, mode=mode, context=context, sessions=sessions, port=placeholder.port)
-            return PairServer(command + self.pair.args(0), command + self.pair.args(1), self.pair.peer_host,
+            pair = PairServer(command + self.pair.args(0), command + self.pair.args(1), self.pair.peer_host,
                               readiness, log)
+            pair.port = placeholder.port  # the port the command names
+            return pair
         if self.target == "gufo":
             command = self.gufo_command(table, mode=mode, context=context, sessions=sessions, port=placeholder.port)
         else:
@@ -625,7 +627,13 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
         modes = [m for m in modes if m == "ar" or cfg.reference_speculative is not None]
     if session.modes:
         modes = [m for m in modes if m in session.modes]
-    for mode in modes:
+    runs = [(mode, keys) for mode in modes]
+    if (session.target == "gufo" and session.modes and "ar" in session.modes
+            and "ar" not in spec.get("modes", ["ar"])):
+        # The isolated C1 AR control a speculative-only table checks its
+        # completions against, for a new build or topology.
+        runs = [("ar", [1])]
+    for mode, keys in runs:
         # Reference AR keeps the unsuffixed name; its speculative run is suffixed like Gufo's.
         path = artifact_path(cfg, table, session.artifact_target,
                              None if (session.target != "gufo" and mode == "ar") else mode)
@@ -639,7 +647,8 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
             if missing:
                 raise RuntimeError(
                     f"{table.id}: missing isolated AR completion hashes for {', '.join(sorted(missing))}; "
-                    f"qualify C1 AR once and save its report to {ar_path}"
+                    f"qualify C1 AR once (run --table {table.base or table.id} --mode ar) "
+                    f"and save its report to {ar_path}"
                 )
         combined = None if session.fresh else load_artifact(path)
         for users in keys:
