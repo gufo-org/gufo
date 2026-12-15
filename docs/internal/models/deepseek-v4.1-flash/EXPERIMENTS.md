@@ -181,4 +181,13 @@ matches the control (about 3.0 ms for the 4.5K-token prompt).
 - Prefetching decode misses from the router alone: the next layer's
   predicted top 6, one layer ahead, named 23% of the experts that then
   missed, and 20% of what it named was needed.
+- Prompt batches under 1,024 rows predicting the next layer only after a
+  miss in the pass (as before decode prediction was removed), to recover
+  short cold prompts' prefill: streamed `UD-IQ2_XXS` 1214 on a 94 GiB cache,
+  12 short chat prompts after one another, prefill per prompt unchanged (for
+  example 1,348 and 1,758 ms against 1,331-1,333 and 1,757-1,758) and the
+  same 17.3 MiB read per token. Those prompts' prefill is 3-7% (40-90 ms)
+  slower than main because the cache holds less: decode no longer prefetches
+  (69 against 152 GiB prefetched over the run, 92.5% against 94.2% route
+  hits), while each of those requests decodes 1.2-2.7 s faster.
 - Direction and LoRA adapters (E97, E98) are not part of the core engine.
