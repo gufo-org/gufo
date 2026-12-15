@@ -1563,48 +1563,64 @@ __launch_bounds__(64 * groups) static __global__
   }
 }
 
-// mul_mat_q6k_head_wmma for one input (AR decode) at the dp4a head's rate.
-// A workgroup of eight waves owns 32 head rows; each wave reads four whole
-// rows, one at a time, coalesced as the dp4a head reads them: lane l takes
-// values 64l..64l+63, the tiled kernel's sub-blocks g = 4 (l % 2) + s of
-// half super-block l / 2, and forms their exact integer dots and scale
-// products d8 * (d * sc) as it forms them. Lane r of wave 0 then updates row
-// r's accumulator over the row's 128 sub-blocks in that order (half
+// mul_mat_q6k_head_wmma for one or two inputs (AR decode and the
+// narrowest verification) at the dp4a head's rate; wider launches keep the
+// tiled kernel, which the per-input registers here would outgrow. A workgroup of eight waves owns
+// 32 / inputs head rows; each wave reads its rows one at a time, coalesced
+// as the dp4a head reads them: lane l takes values 64l..64l+63, the tiled
+// kernel's sub-blocks g = 4 (l % 2) + s of half super-block l / 2, and forms
+// each input's exact integer dots and scale products d8 * (d * sc) as it
+// forms them. Lane p of wave 0 then updates the accumulator of input
+// p / rows, row p % rows over the row's 128 sub-blocks in that order (half
 // super-block, then g), so the logits equal the tiled kernel's bit for bit
-// and AR keeps the verification head's numbers.
-constexpr int kHeadChainRows = 32;
+// and every width keeps the verification head's numbers.
+constexpr int kHeadChainPairs = 32;  // (input, row) accumulators per group
 constexpr int kHeadChainWaves = 8;
 constexpr int kHeadChainK = 2048;  // 32 lanes x 64 values
 
+template<int inputs>
 __launch_bounds__(32 * kHeadChainWaves) static __global__
     void mul_mat_q6k_head_chain(const void* __restrict__ weights,
                                 const block_q8_1* __restrict__ input,
-                                float* __restrict__ output, const int rows) {
+                                float* __restrict__ output, const int rows,
+                                const int input_stride) {
+  constexpr int kRows = kHeadChainPairs / inputs;  // head rows per group
+  static_assert(kRows % kHeadChainWaves == 0 || kHeadChainWaves % kRows == 0);
   constexpr int kSubs = kHeadChainK / 16;
-  __shared__ int lds_dot[kSubs][kHeadChainRows + 1];
-  __shared__ float lds_prod[kSubs][kHeadChainRows + 1];
+  __shared__ int lds_dot[kSubs][kHeadChainPairs + 1];
+  __shared__ float lds_prod[kSubs][kHeadChainPairs + 1];
   const int lane = threadIdx.x % 32;
   const int wave = threadIdx.x / 32;
-  const int row_base = blockIdx.x * kHeadChainRows;
+  const int row_base = blockIdx.x * kRows;
   constexpr int kBlockBytes = 210;  // sizeof(block_q6_K)
   constexpr int kBlocks = kHeadChainK / QK_K;
   const int step = lane / 2;  // half super-block
   const int h = step % 2;
   const int upper = lane % 2;
-  // The lane's input: four sub-blocks of 16 values, fixed for every row.
-  int xi[4][4];
-  float d8[4];
+  // The lane's inputs: four sub-blocks of 16 values each, fixed for every
+  // row.
+  int xi[inputs][4][4];
+  float d8[inputs][4];
 #pragma unroll
-  for (int s = 0; s < 4; ++s) {
-    const int g = 4 * upper + s;
-    const block_q8_1* x = input + step * 4 + g / 2;
+  for (int t = 0; t < inputs; ++t) {
 #pragma unroll
-    for (int i = 0; i < 4; ++i)
-      xi[s][i] = get_int_b4(x->qs, (g % 2) * 4 + i);
-    d8[s] = __low2float(x->ds);
+    for (int s = 0; s < 4; ++s) {
+      const int g = 4 * upper + s;
+      const block_q8_1* x = input + t * input_stride + step * 4 + g / 2;
+#pragma unroll
+      for (int i = 0; i < 4; ++i)
+        xi[t][s][i] = get_int_b4(x->qs, (g % 2) * 4 + i);
+      d8[t][s] = __low2float(x->ds);
+    }
   }
-  for (int rr = 0; rr < kHeadChainRows / kHeadChainWaves; ++rr) {
-    const int r = wave * (kHeadChainRows / kHeadChainWaves) + rr;
+  // kRows >= kHeadChainWaves: each wave takes kRows / waves rows; fewer
+  // rows leave the later waves without one.
+  constexpr int kWaveRows =
+      kRows >= kHeadChainWaves ? kRows / kHeadChainWaves : 1;
+  for (int rr = 0; rr < kWaveRows; ++rr) {
+    const int r = wave * kWaveRows + rr;
+    if (r >= kRows)
+      break;
     const uint8_t* blk =
         static_cast<const uint8_t*>(weights) +
         (static_cast<std::size_t>(min(row_base + r, rows - 1)) * kBlocks +
@@ -1632,7 +1648,7 @@ __launch_bounds__(32 * kHeadChainWaves) static __global__
       const int g = 4 * upper + s;
       const int q = g / 2;   // quarter: 2 upper + s / 2
       const int lh = g % 2;  // positions 16 lh.. of the quarter
-      int sum = 0;
+      int w[4];
 #pragma unroll
       for (int i = 0; i < 4; ++i) {
         // Low-bit bytes (q % 2) * 32 + 16 lh + 4i, high-bit bytes 16 lh + 4i.
@@ -1643,12 +1659,19 @@ __launch_bounds__(32 * kHeadChainWaves) static __global__
         const int hw = static_cast<int>(i % 2 ? hv.y : hv.x);
         const int nib = q / 2 ? (lw >> 4) & 0x0F0F0F0F : lw & 0x0F0F0F0F;
         const int hb = ((hw >> (2 * q)) & 0x03030303) << 4;
-        sum = ggml_hip_dp4a(__vsubss4(nib | hb, 0x20202020), xi[s][i], sum);
+        w[i] = __vsubss4(nib | hb, 0x20202020);
       }
       const float ds =
           d * static_cast<float>(static_cast<int8_t>(s4 >> (8 * s)));
-      lds_dot[4 * lane + s][r] = sum;
-      lds_prod[4 * lane + s][r] = __fmul_rn(d8[s], ds);
+#pragma unroll
+      for (int t = 0; t < inputs; ++t) {
+        int sum = 0;
+#pragma unroll
+        for (int i = 0; i < 4; ++i)
+          sum = ggml_hip_dp4a(w[i], xi[t][s][i], sum);
+        lds_dot[4 * lane + s][t * kRows + r] = sum;
+        lds_prod[4 * lane + s][t * kRows + r] = __fmul_rn(d8[t][s], ds);
+      }
     }
   }
   __syncthreads();
@@ -1659,8 +1682,10 @@ __launch_bounds__(32 * kHeadChainWaves) static __global__
   for (int i = 0; i < kSubs; ++i)
     acc = __fmaf_rn(static_cast<float>(lds_dot[i][lane]), lds_prod[i][lane],
                     acc);
-  if (row_base + lane < rows)
-    output[row_base + lane] = acc;
+  const int t = lane / kRows;
+  const int row = row_base + lane % kRows;
+  if (row < rows)
+    output[static_cast<std::size_t>(t) * rows + row] = acc;
 }
 
 void mul_mat_q6k_head_wmma_dispatch(const void* weights,
@@ -1670,10 +1695,17 @@ void mul_mat_q6k_head_wmma_dispatch(const void* weights,
   GGML_ASSERT(k % QK_K == 0 && rows > 0 && tokens >= 1 &&
               tokens <= kQ6KHeadWmmaTokens);
   const dim3 grid((rows + kHeadWmmaRows - 1) / kHeadWmmaRows);
-  if (tokens == 1 && k == kHeadChainK)
-    mul_mat_q6k_head_chain<<<(rows + kHeadChainRows - 1) / kHeadChainRows,
-                             32 * kHeadChainWaves, 0, stream>>>(
-        weights, input, output, rows);
+  const auto chain = [&](auto inputs) {
+    constexpr int kInputs = decltype(inputs)::value;
+    constexpr int kRows = kHeadChainPairs / kInputs;
+    mul_mat_q6k_head_chain<kInputs>
+        <<<(rows + kRows - 1) / kRows, 32 * kHeadChainWaves, 0, stream>>>(
+            weights, input, output, rows, input_stride);
+  };
+  if (k == kHeadChainK && tokens == 1)
+    chain(std::integral_constant<int, 1>{});
+  else if (k == kHeadChainK && tokens == 2)
+    chain(std::integral_constant<int, 2>{});
   else if (tokens <= 16)
     mul_mat_q6k_head_wmma<1><<<grid, 64, 0, stream>>>(
         weights, input, output, k, rows, input_stride, tokens);
