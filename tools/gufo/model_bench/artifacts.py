@@ -28,9 +28,25 @@ def load_artifact(path: Path) -> dict[str, Any] | None:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+# Artifacts of a TP=2 pair, beside the one-host `gufo` ones.
+TP2_TARGET = "gufo-tp2"
+
+# Options whose values name a host's address or secret: never published.
+PRIVATE_OPTIONS = frozenset({"--tp-bind", "--tp-peer", "--tp-token-file"})
+
+
 def public_command(command: list[str]) -> list[str]:
-    """Server command with file paths reduced to their basenames."""
-    return [Path(part).name if "/" in part else part for part in command]
+    """Server command with file paths reduced to their basenames and private values hidden."""
+    public: list[str] = []
+    for index, part in enumerate(command):
+        option = part.split("=", 1)[0]
+        if index > 0 and command[index - 1] in PRIVATE_OPTIONS:
+            public.append("<private>")
+        elif option in PRIVATE_OPTIONS and option != part:
+            public.append(f"{option}=<private>")
+        else:
+            public.append(Path(part).name if "/" in part else part)
+    return public
 
 
 def new_artifact(

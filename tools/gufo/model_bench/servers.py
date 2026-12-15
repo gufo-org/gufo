@@ -5,6 +5,7 @@ from __future__ import annotations
 import ctypes
 import json
 import os
+import shlex
 import signal
 import socket
 import subprocess
@@ -177,6 +178,10 @@ class Server:
                     raise RuntimeError(
                         f"server exited with {self.process.returncode} before readiness; see {self.log_path}"
                     )
+                peer_exit = self._poll_failure()
+                if peer_exit is not None:
+                    self.failure_exit_code = peer_exit
+                    raise RuntimeError(f"rank 1 exited with {peer_exit} before readiness; see {self.log_path}")
                 try:
                     with urllib.request.urlopen(url, timeout=5) as response:
                         if response.status == 200:
@@ -193,6 +198,10 @@ class Server:
             # __enter__ raises.
             self.stop()
             raise
+
+    def _poll_failure(self) -> int | None:
+        """Exit code of a companion process that ended; none for one server."""
+        return None
 
     def stop(self) -> None:
         if self.process is None or self.process.poll() is not None:
@@ -223,6 +232,71 @@ class Server:
             # A benchmark validation error is not a server crash.
             self.failure_exit_code = self.process.poll()
         self.stop()
+
+
+class PairServer(Server):
+    """Rank 0 of a TP=2 pair here, rank 1 on `peer_host` over ssh.
+
+    Rank 1 runs `peer_command` with the same model paths on its host. Readiness
+    is rank 0's; either rank exiting first fails it. Stopping rank 0 stops the
+    pair: a gracefully stopping rank 0 tells rank 1, which then flushes its
+    cache store and exits by itself.
+    """
+
+    # Rank 1 may flush its peer store for up to 10 minutes after the goodbye.
+    PEER_STOP_TIMEOUT = 660.0
+
+    def __init__(self, command: list[str], peer_command: list[str], peer_host: str,
+                 readiness: str, log_path: Path, env: dict[str, str] | None = None):
+        super().__init__(command, readiness, log_path, env)
+        self.peer_command = peer_command
+        self.peer_host = peer_host
+        self.peer_log_path = log_path.with_name(f"{log_path.stem}-rank1{log_path.suffix}")
+        self.peer: subprocess.Popen[bytes] | None = None
+
+    def start(self, timeout: float = DEFAULT_READY_TIMEOUT) -> "PairServer":
+        self.peer_log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.peer_log_path.open("ab") as log:
+            self.peer = subprocess.Popen(self.peer_argv(), stdin=subprocess.DEVNULL, stdout=log,
+                                         stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            return super().start(timeout)
+        except BaseException:
+            self._stop_peer(graceful=False)
+            raise
+
+    def peer_argv(self) -> list[str]:
+        """Rank 1's launch here: its command over ssh."""
+        # -tt gives rank 1 a terminal, so losing the ssh session hangs it up.
+        return ["ssh", "-tt", "-o", "BatchMode=yes", self.peer_host, "exec " + shlex.join(self.peer_command)]
+
+    def _poll_failure(self) -> int | None:
+        if self.peer is not None and self.peer.poll() is not None:
+            return self.peer.returncode
+        return None
+
+    def _stop_peer(self, graceful: bool) -> None:
+        if self.peer is None or self.peer.poll() is not None:
+            return
+        if graceful:
+            try:
+                self.peer.wait(timeout=self.PEER_STOP_TIMEOUT)
+                return
+            except subprocess.TimeoutExpired:
+                pass
+        os.killpg(self.peer.pid, signal.SIGTERM)
+        try:
+            self.peer.wait(timeout=60)
+        except subprocess.TimeoutExpired:
+            os.killpg(self.peer.pid, signal.SIGKILL)
+            self.peer.wait()
+
+    def stop(self) -> None:
+        running = self.process is not None and self.process.poll() is None
+        super().stop()
+        # Only a rank 0 that stopped cleanly said goodbye; otherwise rank 1 is
+        # left waiting on a lost link, so stop it here.
+        self._stop_peer(graceful=running and self.process is not None and self.process.returncode == 0)
 
 
 def wait_process_exit(server: Server) -> None:
