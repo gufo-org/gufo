@@ -37,6 +37,8 @@ include/gufo/ext/experimental/object_generation.hpp
 include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
+include/gufo/ext/experimental/steering_device.hpp
+include/gufo/ext/experimental/steering_kernels.hpp
 include/gufo/ext/experimental/storage_medium.hpp
 include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/text_tp.hpp
@@ -231,6 +233,7 @@ src/runtime/lora/adapter.hpp
 src/runtime/lora/device_lora.hpp
 src/runtime/lora/lora_leases.hpp
 src/runtime/lora/low_rank.hpp
+src/runtime/lora/steering_device.hpp
 src/runtime/lora/steering_kernels.hpp
 src/runtime/lora/text_adapter.hpp
 src/runtime/mem/account.hpp

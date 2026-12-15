@@ -167,7 +167,7 @@ void HcCombine(float* res, const float* block_out, const float* inject,
                std::uint32_t inject_parts, const float* gamma, float* xn,
                std::uint32_t n_tokens, std::uint32_t hidden,
                std::uint32_t streams, float eps, hipStream_t stream,
-               bool decode = false);
+               bool decode = false, const hip::SteeringTerm& steer = {});
 /// The one-block-per-stream HcCombine that also writes xn's Q8_1 rows (as
 /// qwen4exp_mmq_quantize_q8_1 would) to `xn_q8` for a small-batch mixer down
 /// projection. False, with nothing launched, without `gamma` or unless
@@ -175,7 +175,8 @@ void HcCombine(float* res, const float* block_out, const float* inject,
 bool HcCombineQ8_1(float* res, const float* block_out, const float* inject,
                    std::uint32_t inject_parts, const float* gamma, float* xn,
                    void* xn_q8, std::uint32_t n_tokens, std::uint32_t hidden,
-                   std::uint32_t streams, float eps, hipStream_t stream);
+                   std::uint32_t streams, float eps, hipStream_t stream,
+                   const hip::SteeringTerm& steer = {});
 /// HcMixQ8Fused, the fused decode mixer (HcFusedMix), is a Qwen4expOps entry.
 /// HcCombine writing the normalized output as F16, the width the next
 /// mixer's projection and epilogue consume on the F16 mixer input route.
@@ -188,13 +189,19 @@ bool HcCombineQ8_1(float* res, const float* block_out, const float* inject,
 /// A deferring combine given `inject_w` also writes the next mixer's
 /// inject partials to `inject_out` (see HcCombineMoeF16). A non-null
 /// `res16` (with defer_w) reads the residual from its BF16 rows instead.
+///
+/// The combines above take an optional `steer`: the steering term of the
+/// block output's write, applied to the row as the combine reads it. A
+/// deferring HcCombineF16 also stores the steered row over block_out for
+/// the combine that settles the update.
 bool HcCombineF16(float* res, const float* block_out, const float* inject,
                   std::uint32_t inject_parts, const float* gamma, __half* xn,
                   void* xn_q8, std::uint32_t n_tokens, std::uint32_t hidden,
                   std::uint32_t streams, float eps, hipStream_t stream,
                   float* defer_w = nullptr, float* inject_out = nullptr,
                   const float* inject_w = nullptr,
-                  const std::uint16_t* res16 = nullptr);
+                  const std::uint16_t* res16 = nullptr,
+                  const hip::SteeringTerm& steer = {});
 /// res16 (BF16 bits of `count` residual values, count % 4 == 0) as F32.
 void ExpandRes16(const std::uint16_t* src, float* dst, std::size_t count,
                  hipStream_t stream);
@@ -224,7 +231,8 @@ bool HcCombineMoeF16(
     std::uint32_t hidden, std::uint32_t streams, float eps, hipStream_t stream,
     const float* prior_out = nullptr, const float* prior_w = nullptr,
     float* inject_out = nullptr, const float* inject_w = nullptr,
-    std::uint16_t* res16 = nullptr, bool res16_in = false);
+    std::uint16_t* res16 = nullptr, bool res16_in = false,
+    const hip::SteeringTerm& steer = {});
 
 /// x[i] = silu(x[i] * scale), in place over `count` floats.
 void SiluScale(float* x, float scale, std::size_t count, hipStream_t stream);

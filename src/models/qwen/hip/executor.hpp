@@ -735,6 +735,13 @@ private:
   std::unique_ptr<DeviceLoraPlan> lora_, retired_lora_;
   const detail::HipGraphCaptureKey graph_key_;
   detail::HipGraphDecodeExecutor graph_executor_;
+  // The decode step of a steering-only plan, keyed by the plan's steering
+  // identity, so toggling between stock and steered requests keeps both.
+  detail::HipGraphDecodeExecutor steered_graph_executor_;
+  void ResetGraphs() noexcept {
+    graph_executor_.Reset();
+    steered_graph_executor_.Reset();
+  }
   models::qwen::vision::DeviceInput vision_input_;
   std::vector<float> h_logits_;
   PromptHiddenBuffer h_prompt_hidden_;
