@@ -24,11 +24,22 @@ inline constexpr unsigned kSteerThreads = 256;
 __device__ inline float SteerTree(const SteeringTerm& term, float* partial,
                                   unsigned tx) {
   __syncthreads();
-  for (unsigned half = kSteerThreads / 2; half > 0; half /= 2) {
+  for (unsigned half = kSteerThreads / 2; half > 32; half /= 2) {
     if (tx < half)
       partial[tx] += partial[tx + half];
     __syncthreads();
   }
+  // The last six levels (32 to 1) run in the part's first wave, lane tx
+  // adding lane tx + half: the same additions without a barrier each.
+  static_assert(kSteerThreads % 32 == 0);
+  if (tx < 32) {
+    float sum = partial[tx] + partial[tx + 32];
+    for (unsigned half = 16; half > 0; half /= 2)
+      sum += __shfl_down(sum, half, 32);
+    if (tx == 0)
+      partial[0] = sum;
+  }
+  __syncthreads();
   const float scale = -term.coefficient * partial[0];
   __syncthreads();
   return scale;
@@ -66,9 +77,12 @@ __device__ inline float SteerElement(float y, float scale,
 /// Steers a row a kSteerThreads block holds in registers, element
 /// threadIdx.x + c * kSteerThreads in b[c] (lanes at or past `width` hold
 /// anything and are left alone), with SteerRowScale's order and `partial`.
+/// `v` holds the direction's elements at the same positions, loaded with the
+/// row (clamped like it) so the reduction does not wait for a second load.
 template<unsigned kHeld>
-__device__ inline void SteerHeldRow(float (&b)[kHeld], const SteeringTerm& term,
-                                    unsigned width, float* partial) {
+__device__ inline void SteerHeldRow(float (&b)[kHeld], const float (&v)[kHeld],
+                                    const SteeringTerm& term, unsigned width,
+                                    float* partial) {
   float scale = term.coefficient;
   if (term.ablate) {
     float sum = 0.0F;
@@ -76,7 +90,7 @@ __device__ inline void SteerHeldRow(float (&b)[kHeld], const SteeringTerm& term,
     for (unsigned c = 0; c < kHeld; ++c) {
       const unsigned i = threadIdx.x + c * kSteerThreads;
       if (i < width)
-        sum = fmaf(b[c], term.v[i], sum);
+        sum = fmaf(b[c], v[c], sum);
     }
     partial[threadIdx.x] = sum;
     scale = SteerTree(term, partial, threadIdx.x);
@@ -85,7 +99,7 @@ __device__ inline void SteerHeldRow(float (&b)[kHeld], const SteeringTerm& term,
   for (unsigned c = 0; c < kHeld; ++c) {
     const unsigned i = threadIdx.x + c * kSteerThreads;
     if (i < width)
-      b[c] = SteerElement(b[c], scale, term, i);
+      b[c] = fmaf(scale, v[c], b[c]);
   }
 }
 

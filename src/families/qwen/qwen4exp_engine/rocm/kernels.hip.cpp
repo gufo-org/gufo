@@ -352,6 +352,7 @@ __global__ void HcCombineKernel(float* res, const float* block_out,
     float r[kHeld];
     float b[kHeld];
     float gv[kHeld];
+    float sv[kSteer ? kHeld : 1];
 #pragma unroll
     for (std::uint32_t c = 0; c < kHeld; ++c) {
       const std::uint32_t i = threadIdx.x + c * blockDim.x;
@@ -359,9 +360,11 @@ __global__ void HcCombineKernel(float* res, const float* block_out,
       r[c] = dst[k];
       b[c] = src[k];
       gv[c] = gamma != nullptr ? g[k] : 0.0f;
+      if constexpr (kSteer)
+        sv[c] = steer.v[k];
     }
     if constexpr (kSteer)
-      hip::SteerHeldRow(b, steer, hidden, steer_partial);
+      hip::SteerHeldRow(b, sv, steer, hidden, steer_partial);
     const float w =
         2.0f * SigmoidF(inject_sum.Sum() / static_cast<float>(streams));
     float ss = 0.0f;

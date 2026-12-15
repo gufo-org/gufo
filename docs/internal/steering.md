@@ -106,7 +106,7 @@ and is captured as its own graph, keyed by the plan's `SteeringGraphIdentity`
 
 Every consumer that owns a row reduces the dot product itself in the
 standalone kernel's order (`SteerRowScale`: 256 strided partial sums and a
-fixed shared-memory tree), whatever its own layout, so on `qwen4exp` and
+fixed pairwise tree, its last levels in one wave), whatever its own layout, so on `qwen4exp` and
 Qwen3.8-27B a fused row has the bits of the eager pass. Inkling 2 has one
 order of its own for a decode row (`conv_resid_steer_scale` in
 `src/models/inkling2/hip/fast.hip`: 576 lanes of four channels, a wave

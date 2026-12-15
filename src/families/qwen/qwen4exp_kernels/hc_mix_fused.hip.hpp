@@ -402,6 +402,7 @@ __launch_bounds__(kThreads) __global__
     float r[kHeld];
     float b[kHeld];
     float gv[kHeld];
+    float sv[kSteer ? kHeld : 1];
 #pragma unroll
     for (std::uint32_t c = 0; c < kHeld; ++c) {
       const std::uint32_t i = threadIdx.x + c * blockDim.x;
@@ -409,10 +410,12 @@ __launch_bounds__(kThreads) __global__
       r[c] = dst[k];
       b[c] = src[k];
       gv[c] = g[k];
+      if constexpr (kSteer)
+        sv[c] = a.steer.v[k];
     }
     // Each stream's item reduces the same row in the same order.
     if constexpr (kSteer)
-      ::gufo::hip::SteerHeldRow(b, a.steer, hidden, steer_partial);
+      ::gufo::hip::SteerHeldRow(b, sv, a.steer, hidden, steer_partial);
     const float w =
         2.0f * SigmoidF(inject_sum.Sum() / static_cast<float>(streams));
     float ss = 0.0f;
