@@ -208,6 +208,7 @@ defaults are the values measured on DeepSeek V4.1 Flash.
 | `clock_rows` | 16 | Most tokens one `Prepare` advances its layer's clock by |
 | `seed_uses` | 0.5 | Starting uses of ranked experts, relative to their weight |
 | `recent_rows` | 16 | Rows whose experts a large batch admits once the cache is full |
+| `narrow_rows` | 2,048 | Rows of a default prompt pass: the admission threshold counts at most these, and such passes feed the narrow read-wait counters |
 | `sweep_tokens` | 1,024 | Smallest batch that adopts a prefill-scale prefetch |
 | `demand_stage_rows` | 64 | Experts the demand stage holds |
 | `prefetch_stage_rows` | 96 | Experts the prefetch stage holds, in two halves |

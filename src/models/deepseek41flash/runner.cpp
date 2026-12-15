@@ -151,8 +151,10 @@ public:
   explicit WidePrefill(std::shared_ptr<Model> model)
       : model_(std::move(model)) {}
 
-  // Makes room for the wide rows in the expert cache and maps them. Without
-  // room or a mapping the prompt keeps the default batch.
+  // Makes room for the wide rows in the expert cache and maps them when the
+  // reads they save outweigh what they cost (Worthwhile). Otherwise the
+  // prompt keeps the default batch; a prompt they do not pay for yet asks
+  // again at its next pass, with what that pass measured.
   void Acquire(Session& session, std::size_t remaining) {
     const std::lock_guard lock(mutex_);
     auto* store = model_->ExpertStore();
@@ -163,6 +165,9 @@ public:
     const std::uint64_t need =
         bytes + (store ? store->FloorBytes() : 0) + kWidePrefillMarginBytes;
     const std::uint64_t available = ext::HostAvailableBytes();
+    if (store && !Worthwhile(store->GetStats(), remaining, bytes,
+                             available < need ? need - available : 0))
+      return;
     const std::uint64_t released =
         store && available < need ? store->Release(need - available) : 0;
     const bool held = store && available < need;
@@ -170,6 +175,12 @@ public:
     const std::uint64_t after = ext::HostAvailableBytes();
     const bool mapped = after >= need && session.MapWideScratch(remaining);
     const auto end = std::chrono::steady_clock::now();
+    if (mapped) {
+      map_bytes_ += bytes;
+      map_ns_ += static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(end - mapping)
+              .count());
+    }
     const auto ms = [](auto from, auto to) {
       return std::to_string(
           std::chrono::duration<double, std::milli>(to - from).count());
@@ -208,6 +219,75 @@ public:
   }
 
 private:
+  // Whether wide passes for the `remaining` rows of a prompt save more than
+  // their `bytes` of rows cost, with `evicted` bytes of the expert cache given
+  // back for them. Wide passes save the reads a prompt's default passes
+  // repeat: the experts its rows route to that the cache does not hold. A
+  // cache that holds most of what prompts route (UD-IQ2_XXS on a 128 GiB
+  // Strix Halo: 2.0-2.6 MiB read per prompt row, 6.8 on the first, cold
+  // prompt) leaves too few to pay for the rows, which also take the pages the
+  // cache and the page cache would use; one that misses much more
+  // (UD-Q4_K_XL streamed on 192 GiB: 17-20 MiB per row) gains. Such a model
+  // still keeps default passes where the rows cost more than twice the read
+  // wait they could save: their mapping at what this host charged for new GPU
+  // pages (the wide rows' own maps, else the expert cache's), and the evicted
+  // experts mapped and read again as later misses need them. A 128 GiB Strix
+  // Halo serving from GTT makes GPU pages at 0.6-0.8 GB/s.
+  bool Worthwhile(const expert_stream::Stats& stats, std::uint64_t remaining,
+                  std::uint64_t bytes, std::uint64_t evicted) const {
+    // Below this the default passes have not measured enough to go by; the
+    // prompt's first pass adds its own rows.
+    constexpr std::uint64_t kMinMeasuredRows = 256;
+    constexpr std::uint64_t kMinReadBytesPerRow = std::uint64_t{12} << 20;
+    // The measured wait bounds the saving from above: it comes mostly from
+    // the first, cold passes, and a pass admits what it reuses, so later
+    // passes repeat fewer reads.
+    constexpr double kCostMargin = 2.0;
+    // A drive rate for evicted experts when the seed measured none.
+    constexpr double kDefaultReadBytesPerNs = 2.0;
+    const double rows = static_cast<double>(stats.narrow_tokens);
+    const double read_per_row =
+        rows ? static_cast<double>(stats.narrow_bytes_read) / rows : 0.0;
+    const std::uint64_t narrow =
+        std::max<std::uint64_t>(model_->PrefillBatch(), 1);
+    const double narrow_passes =
+        static_cast<double>((remaining + narrow - 1) / narrow);
+    const double wide_passes = static_cast<double>(
+        (remaining + DS41_WIDE_PREFILL_BATCH - 1) / DS41_WIDE_PREFILL_BATCH);
+    const double saved_ns =
+        rows ? static_cast<double>(stats.narrow_read_wait_ns) / rows *
+                   static_cast<double>(remaining) *
+                   (1.0 - wide_passes / narrow_passes)
+             : 0.0;
+    const double map_rate =
+        map_ns_ ? static_cast<double>(map_bytes_) / static_cast<double>(map_ns_)
+        : stats.map_ns ? static_cast<double>(stats.map_bytes) /
+                             static_cast<double>(stats.map_ns)
+                       : 0.0;
+    const double read_rate = stats.seed_read_ns
+                                 ? static_cast<double>(stats.seed_read_bytes) /
+                                       static_cast<double>(stats.seed_read_ns)
+                                 : kDefaultReadBytesPerNs;
+    const double cost_ns =
+        (map_rate > 0 ? static_cast<double>(bytes + evicted) / map_rate : 0.0) +
+        static_cast<double>(evicted) / read_rate;
+    const bool worth = stats.narrow_tokens >= kMinMeasuredRows &&
+                       read_per_row >= kMinReadBytesPerRow &&
+                       saved_ns > kCostMargin * cost_ns;
+    if (!worth)
+      server::Logger::Info(
+          "prefill",
+          "event=wide_prefill_skip remaining_tokens=" +
+              std::to_string(remaining) +
+              " measured_rows=" + std::to_string(stats.narrow_tokens) +
+              " read_mib_per_row=" + std::to_string(read_per_row / 1048576.0) +
+              " saved_ms=" + std::to_string(saved_ns / 1e6) +
+              " cost_ms=" + std::to_string(cost_ns / 1e6) +
+              " wide_bytes=" + std::to_string(bytes) +
+              " evicted_bytes=" + std::to_string(evicted));
+    return worth;
+  }
+
   // Unmaps the wide rows and lets the expert cache grow back.
   // Runs on request teardown, so it never throws.
   void ReleaseLocked() noexcept {
@@ -237,6 +317,9 @@ private:
   const Session* owner_{};
   const Session* refused_{};
   bool store_held_{false};
+  // The wide rows' maps so far: what this host charges for their pages.
+  std::uint64_t map_bytes_{};
+  std::uint64_t map_ns_{};
 };
 
 class DeepSeekTextRunnerState final : public TextRunnerState {

@@ -1127,6 +1127,14 @@ int finish(Cycle& c, char* error, size_t capacity,
           1.0f,
           p.verify_ms[w] *
               (1.0f + (w == c.tail ? kPolicyRate : kPolicyShift) * ratio));
+    /* Verifying the drafts evaluates more rows than a plain step, so it
+     * bounds one from above. A session that drafts takes no plain steps to
+     * correct a plain-step time measured on a colder cache, and the floor
+     * below holds every width above it: without this bound a stale plain
+     * step kept drafts that verified nothing looking profitable. */
+    const float measured = ms(c.t1, t2);
+    if (measured < p.verify_ms[0])
+      ema(p.verify_ms[0], measured);
     for (uint32_t w = 1; w <= DS41_DSPARK_BLOCK; w++)
       p.verify_ms[w] = std::max(p.verify_ms[w], p.verify_ms[w - 1] + 8.0f);
   }

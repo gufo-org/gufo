@@ -510,25 +510,32 @@ public:
   bool RunPhase(uint64_t next, const std::vector<ReadTask>& tasks,
                 bool (*overlap)(void*, const Overlap*), void* overlap_context,
                 const Overlap& info) {
+    /* A phase runs once per layer of every pass and decode step, so it wakes
+     * only as many workers as it has tasks: waking all 32 for a few reads
+     * queued them on the mutex ahead of the thread that launches the model's
+     * kernels, and cost a 400-row UD-IQ2_XXS prompt pass after a 12K-token
+     * prompt 5% against 16 workers (now level). It ends once its tasks
+     * finished and no prefetch task is in flight: a worker busy with one
+     * joins the phase when that task ends. */
     {
       std::lock_guard lock(mutex_);
       demand_ = &tasks;
       demand_next_ = 0;
-      parked_workers_ = 0;
+      demand_done_ = 0;
       phase_failed_.store(false);
       ++wake_;
-      start_.notify_all();
     }
+    for (size_t i = 0, n = std::min(tasks.size(), threads_.size()); i < n; ++i)
+      start_.notify_one();
     const bool overlap_ok = !overlap || overlap(overlap_context, &info);
     {
       const auto wait_start = std::chrono::steady_clock::now();
       std::unique_lock lock(mutex_);
-      done_.wait(lock, [this] { return parked_workers_ == threads_.size(); });
+      done_.wait(lock, [this] { return PhaseDone(); });
       last_wait_ns_ = std::chrono::duration_cast<std::chrono::nanoseconds>(
                           std::chrono::steady_clock::now() - wait_start)
                           .count();
       demand_ = nullptr;
-      parked_workers_ = 0;
       /* After the phase: a job submitted mid-phase runs next; otherwise the
        * parked next-window job resumes. Both target `next`; anything else
        * was overtaken by events and is not queued in the first place. */
@@ -546,8 +553,17 @@ public:
         ++wake_;
       }
     }
+    /* Also wakes the workers the phase left asleep, whose older wake count
+     * lets them join the resumed job: without them a cold 1500-token prompt
+     * prefetched less and ran 12% slower. */
     start_.notify_all();
     return overlap_ok && !phase_failed_.load();
+  }
+
+  /* Under mutex_ during a phase: its tasks finished, and no prefetch task
+   * runs. */
+  bool PhaseDone() const {
+    return demand_done_ == demand_->size() && pf_inflight_ == 0;
   }
 
   /* Time the last phase blocked on its reads after the overlapped work. */
@@ -704,13 +720,10 @@ private:
               task = &(*demand_)[demand_next_++];
               demand = true;
             } else {
-              /* Park once per phase: a worker that joined the phase from a
+              /* Leave the phase once: a worker that joined it from a
                * prefetch task still holds an older wake count and would
-               * otherwise wake for this phase again and park twice, which
-               * overshoots the count RunPhase waits for. */
+               * otherwise wake for this phase again. */
               seen = wake_;
-              if (++parked_workers_ == threads_.size())
-                done_.notify_one();
               break;
             }
           } else if (pf_run_ && !pf_stop_ && pf_next_ < pf_->tasks.size()) {
@@ -728,10 +741,15 @@ private:
           // phase, so their failure ends the evaluation like a demand read.
           if (!ok)
             phase_failed_.store(true);
+          ++demand_done_;
+          if (PhaseDone())
+            done_.notify_one();
         } else {
           --pf_inflight_;
           if (!ok && task->job_failed)
             task->job_failed->store(true);
+          if (demand_ && PhaseDone())
+            done_.notify_one();
           if (pf_stop_ && pf_inflight_ == 0)
             pf_idle_.notify_all();
         }
@@ -748,12 +766,12 @@ private:
   std::condition_variable start_, done_, pf_idle_;
   const std::vector<ReadTask>* demand_ = nullptr;
   size_t demand_next_ = 0;
+  size_t demand_done_ = 0;  // the phase's tasks finished
   std::atomic<bool> phase_failed_{false};
   std::shared_ptr<PrefetchJob> pf_, pending_, parked_;
   bool pf_run_ = false, pf_stop_ = false, resolving_ = false;
   size_t pf_next_ = 0;
   uint32_t pf_inflight_ = 0;
-  uint32_t parked_workers_ = 0;
   uint64_t last_wait_ns_ = 0;
   uint64_t wake_ = 0;
   bool stopping_ = false;
@@ -1070,7 +1088,15 @@ struct Store::Impl {
       if ((!range.base || NeedsSettle(range)) &&
           std::chrono::steady_clock::now() < settle_retry)
         return false;
+      const auto map_start = std::chrono::steady_clock::now();
       const MapResult mapped = MapClassPages(device, range, bytes, chunk);
+      if (mapped == MapResult::kMapped) {
+        stats.map_bytes += bytes;
+        stats.map_ns += static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(
+                std::chrono::steady_clock::now() - map_start)
+                .count());
+      }
       if (mapped == MapResult::kUnsettled) {
         // Not the heap: a later growth tries again, after a back-off.
         settle_backoff =
@@ -1842,6 +1868,8 @@ static bool seed_cache(Store::Impl* store) {
         std::chrono::duration<double>(t_read - begin).count();
     const double map_s = std::chrono::duration<double>(t_map - begin).count();
     const double read_s = std::chrono::duration<double>(t_read - t_map).count();
+    store->stats.seed_read_bytes += bytes;
+    store->stats.seed_read_ns += static_cast<uint64_t>(read_s * 1e9);
     gufo::server::Logger::LogFormatted(
         gufo::server::LogLevel::kInfo, store->policy.log_tag.c_str(),
         "expert seed (%s): cached %u of %zu experts (%zu ranked) from %.2f GiB "
@@ -2259,8 +2287,11 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
       ++recent[id];
   }
   ++store->tick;
-  if (layer == 0)
+  if (layer == 0) {
     store->stats.tokens += n_tokens;
+    if (n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows)
+      store->stats.narrow_tokens += n_tokens;
+  }
   const uint64_t now = store->clock[layer];
   std::vector<uint8_t>& missing = store->missing;
   std::vector<uint8_t>& admit = store->admit;
@@ -2284,8 +2315,9 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
     entry.last = store->tick;
     // A large prefill scans most experts. Admit its final rows and unusually
     // frequent experts, rather than displacing the decode working set.
-    admit[e] = n_tokens <= policy.recent_rows || recent[e] ||
-               counts[e] >= std::max(4u, n_tokens / 32);
+    admit[e] =
+        n_tokens <= policy.recent_rows || recent[e] ||
+        counts[e] >= std::max(4u, std::min(n_tokens, policy.narrow_rows) / 32);
   }
   /* Resolve the background job before planning the phase: the table and the
    * demand reads both need its compact row assignment. */
@@ -2500,6 +2532,12 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
       return abandon();
     }
     store->stats.read_wait_ns += store->readers->last_wait_ns();
+    const bool narrow =
+        n_tokens > policy.recent_rows && n_tokens <= policy.narrow_rows;
+    if (narrow) {
+      store->stats.narrow_read_wait_ns += store->readers->last_wait_ns();
+      store->stats.narrow_bytes_read += demand_bytes;
+    }
     store->stats.bytes_read += demand_bytes;
     trace_read_wait = store->readers->last_wait_ns();
     trace_demand = demand_bytes;
@@ -2508,6 +2546,8 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
       trace_adopted = bytes;
       store->stats.bytes_read += bytes;
       store->stats.prefetch_bytes += bytes;
+      if (narrow)
+        store->stats.narrow_bytes_read += bytes;
     }
   } else if (overlap && !overlap(overlap_context, &info)) {
     return abandon();
