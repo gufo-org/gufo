@@ -160,6 +160,7 @@ function(_deepseek41flash_test name labels)
     GUFO_DS41_CHAT_GOLDENS_1017="${fixtures}/encoding-1017.json"
     GUFO_DS41_CHAT_GOLDENS_1214="${fixtures}/encoding-1214.json"
     GUFO_DS41_CONTROL_IDS="${fixtures}/encoding-1017-control-ids.json"
+    GUFO_DS41_CONTROL_IDS_1214="${fixtures}/encoding-1214-control-ids.json"
     GUFO_DS41_GGUF_TEMPLATE_1017="${fixtures}/gguf-template-1017.jinja"
     GUFO_DS41_GGUF_TEMPLATE_1214="${fixtures}/gguf-template-1214.jinja"
     GUFO_DS41_FIXTURES="${fixtures}"

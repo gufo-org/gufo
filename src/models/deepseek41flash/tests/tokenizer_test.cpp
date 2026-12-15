@@ -85,6 +85,11 @@ constexpr std::pair<int, std::string_view> kOfficialControlTokens[] = {
     {128825, "｜DSML｜"},
     {129264, "<｜deepseek_image｜>"}};
 constexpr std::string_view kGrounding = "<｜ref｜>";
+constexpr std::pair<int, std::string_view> kGroundingMarkers[] = {
+    {129271, "<｜/polygon｜>"}, {129272, "<｜polygon｜>"},
+    {129273, "<｜/point｜>"},   {129274, "<｜point｜>"},
+    {129275, "<｜/box｜>"},     {129276, "<｜box｜>"},
+    {129277, "<｜/ref｜>"},     {129278, "<｜ref｜>"}};
 constexpr int kByteBase = 3;
 constexpr int kSystem = 128799;
 constexpr int kUser = 128803;
@@ -93,9 +98,9 @@ constexpr int kGroundingId = 129278;
 constexpr int kVocabSize = 129279;
 
 // A vocabulary with the 256 byte tokens (token `b` is byte `kByteBase + b`),
-// the control tokens and one grounding marker at their official ids, and no
+// the control tokens and the grounding markers at their official ids, and no
 // merges.
-std::vector<std::uint8_t> VocabGguf() {
+std::vector<std::uint8_t> VocabGguf(bool all_grounding_markers) {
   std::vector<std::string> tokens;
   for (int id = 0; id < kVocabSize; ++id)
     tokens.push_back("<unused_" + std::to_string(id) + ">");
@@ -104,6 +109,9 @@ std::vector<std::uint8_t> VocabGguf() {
   for (const auto& [id, spelling] : kOfficialControlTokens)
     tokens[id] = std::string(spelling);
   tokens[kGroundingId] = std::string(kGrounding);
+  if (all_grounding_markers)
+    for (const auto& [id, spelling] : kGroundingMarkers)
+      tokens[id] = std::string(spelling);
   std::vector<std::uint8_t> out;
   PutU32(out, 0x46554747);  // "GGUF"
   PutU32(out, 3);
@@ -128,21 +136,57 @@ std::vector<int> Bytes(std::string_view text) {
   return out;
 }
 
+std::vector<ds41_text_span> RequestSpans(const gufo::json::Value& golden,
+                                         std::size_t prompt_size) {
+  std::vector<ds41_text_span> request;
+  std::size_t at = 0;
+  for (const auto& span : golden.find("special_spans")->items()) {
+    const auto begin = span.items()[0].as_size();
+    const auto end = span.items()[1].as_size();
+    if (begin > at)
+      request.push_back({at, begin - at});
+    at = end;
+  }
+  if (prompt_size > at)
+    request.push_back({at, prompt_size - at});
+  return request;
+}
+
+struct TempVocab {
+  char path[sizeof "/tmp/ds41_tokenizer_XXXXXX"] = "/tmp/ds41_tokenizer_XXXXXX";
+  ds41_model model{};
+  ds41_vocab* vocab = nullptr;
+
+  bool Open(bool all_grounding_markers) {
+    const int fd = mkstemp(path);
+    const auto bytes = VocabGguf(all_grounding_markers);
+    if (fd < 0 || write(fd, bytes.data(), bytes.size()) !=
+                      static_cast<ssize_t>(bytes.size())) {
+      std::perror("ds41 tokenizer_test: temp file");
+      return false;
+    }
+    close(fd);
+    ds41_model_open(&model, path);
+    vocab = ds41_vocab_create(&model);
+    return true;
+  }
+
+  ~TempVocab() {
+    if (vocab != nullptr)
+      ds41_vocab_destroy(vocab);
+    ds41_model_close(&model);
+    unlink(path);
+  }
+};
+
 }  // namespace
 
 int main() {
-  char path[] = "/tmp/ds41_tokenizer_XXXXXX";
-  const int fd = mkstemp(path);
-  const auto bytes = VocabGguf();
-  if (fd < 0 || write(fd, bytes.data(), bytes.size()) !=
-                    static_cast<ssize_t>(bytes.size())) {
-    std::perror("ds41 tokenizer_test: temp file");
+  TempVocab text_vocab;
+  TempVocab full_vocab;
+  if (!text_vocab.Open(false) || !full_vocab.Open(true))
     return 1;
-  }
-  close(fd);
-  ds41_model model{};
-  ds41_model_open(&model, path);
-  ds41_vocab* vocab = ds41_vocab_create(&model);
+  ds41_vocab* vocab = text_vocab.vocab;
 
   const auto plain = [&](std::string_view text) {
     ds41_tokens tokens{};
@@ -154,12 +198,16 @@ int main() {
     ds41_vocab_tokenize_rendered_chat(vocab, text.data(), text.size(), &tokens);
     return Take(&tokens);
   };
-  const auto grounded = [&](std::string_view text,
-                            const ds41_text_span* literal, size_t n_literal) {
+  const auto grounded_in = [](ds41_vocab* in, std::string_view text,
+                              const ds41_text_span* literal, size_t n_literal) {
     ds41_tokens tokens{};
-    ds41_vocab_tokenize_rendered_chat(vocab, text.data(), text.size(), &tokens,
+    ds41_vocab_tokenize_rendered_chat(in, text.data(), text.size(), &tokens,
                                       literal, n_literal, true);
     return Take(&tokens);
+  };
+  const auto grounded = [&](std::string_view text,
+                            const ds41_text_span* literal, size_t n_literal) {
+    return grounded_in(vocab, text, literal, n_literal);
   };
 
   const auto rendered_with_literal = [&](std::string_view text,
@@ -212,12 +260,15 @@ int main() {
   Expect(grounded(polygon, nullptr, 0) == Bytes(polygon),
          "a grounding marker missing from the vocabulary stays text");
 
-  std::ifstream prompts(gufo::testing::SourcePath(GUFO_DS41_CHAT_GOLDENS_1017),
-                        std::ios::binary);
-  std::ifstream ids(gufo::testing::SourcePath(GUFO_DS41_CONTROL_IDS),
-                    std::ios::binary);
-  Expect(prompts && ids, "the fixtures open");
-  if (prompts && ids) {
+  const auto check_control_ids = [&](const char* prompt_path,
+                                     const char* id_path, const char* release,
+                                     std::size_t want_cases, auto&& tokenize) {
+    std::ifstream prompts(gufo::testing::SourcePath(prompt_path),
+                          std::ios::binary);
+    std::ifstream ids(gufo::testing::SourcePath(id_path), std::ios::binary);
+    Expect(prompts && ids, std::string(release) + ": the fixtures open");
+    if (!prompts || !ids)
+      return;
     const auto prompt_doc = gufo::json::parse(
         std::string{std::istreambuf_iterator<char>(prompts), {}});
     const auto id_doc =
@@ -227,9 +278,11 @@ int main() {
     };
     std::size_t cases = 0;
     for (const auto& golden : prompt_doc.find("cases")->items()) {
-      const std::string name = golden.member_str("name");
+      const std::string name =
+          std::string(release) + " " + golden.member_str("name");
       const std::string prompt = golden.member_str("expected");
-      const auto* official = id_doc.find("control_ids")->find(name);
+      const auto* official =
+          id_doc.find("control_ids")->find(golden.member_str("name"));
       if (official == nullptr) {
         Expect(false, name + ": has official control ids");
         continue;
@@ -238,18 +291,26 @@ int main() {
       for (const auto& id : official->items())
         want.push_back(static_cast<int>(id.as_size()));
       std::vector<int> got;
-      for (const int id : rendered(prompt))
+      for (const int id : tokenize(prompt, golden))
         if (is_control_id(id))
           got.push_back(id);
       Expect(got == want, name + ": control tokens match the official ids");
       ++cases;
     }
-    Expect(cases == 15, "every fixture case was compared");
-  }
+    Expect(cases == want_cases,
+           std::string(release) + ": every fixture case was compared");
+  };
+  check_control_ids(
+      GUFO_DS41_CHAT_GOLDENS_1017, GUFO_DS41_CONTROL_IDS, "1017", 15,
+      [&](const std::string& prompt, const auto&) { return rendered(prompt); });
+  check_control_ids(GUFO_DS41_CHAT_GOLDENS_1214, GUFO_DS41_CONTROL_IDS_1214,
+                    "1214", 23,
+                    [&](const std::string& prompt, const auto& golden) {
+                      const auto request = RequestSpans(golden, prompt.size());
+                      return grounded_in(full_vocab.vocab, prompt,
+                                         request.data(), request.size());
+                    });
 
-  ds41_vocab_destroy(vocab);
-  ds41_model_close(&model);
-  unlink(path);
   if (failures != 0)
     return 1;
   std::printf("tokenizer: ok\n");
