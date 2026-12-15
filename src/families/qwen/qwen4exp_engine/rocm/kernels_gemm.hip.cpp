@@ -2752,14 +2752,15 @@ bool UnquantizedF16Gemm(const void* w, const __half* x, float* out,
                         hipStream_t stream) {
   if (m == 0 || batch == 0 || k == 0 || k % 32 != 0)
     return false;
-  // Wide batches reuse each staged fragment across twice the rows and
-  // tokens (router 0.61 to 0.52 ms, GDN alpha/beta 0.14 to 0.09 ms at 4,096
-  // tokens). Every output keeps its two K16 chains in K order.
+  // Wide batches reuse each staged fragment across 128 rows and 64 tokens.
+  // With activations cold, as in prefill, the router takes 347 against 500
+  // us at 4,096 tokens (128 x 128 tiles); hot, the larger tile wins.
+  // Every output keeps its two K16 chains in K order.
   if (batch >= 1024) {
     hipLaunchKernelGGL(
-        (DenseF16GEMMKernel<128, 128, 2, 2, 4, 1, false, false, false, true>),
-        dim3((batch + 127) / 128, (m + 127) / 128), dim3(kThreads), 0, stream,
-        w, x, out, batch, m, k);
+        (DenseF16GEMMKernel<128, 64, 2, 2, 4, 1, false, false, false, true>),
+        dim3((batch + 63) / 64, (m + 127) / 128), dim3(kThreads), 0, stream, w,
+        x, out, batch, m, k);
     return true;
   }
   hipLaunchKernelGGL(
