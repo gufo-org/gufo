@@ -135,11 +135,13 @@ int CheckArtifactTemplates() {
         {{"general.architecture", "deepseek4"},
          {"tokenizer.chat_template", "{{ messages }}"}},
         false, false, TemplateRelease::k1017);
-  check("1017 template",
+  // Unsloth's 1017 template renders effort "medium" as 62, and raises for
+  // "minimal" and "xhigh", where the formatter writes 75, 50, and 75.
+  check("Unsloth 1017 template",
         {{"general.architecture", "deepseek41"},
          {"tokenizer.chat_template", ReadFile(GUFO_DS41_GGUF_TEMPLATE_1017)}},
-        true, false, TemplateRelease::k1017);
-  check("1214 template",
+        true, true, TemplateRelease::k1017);
+  check("Unsloth 1214 template",
         {{"general.architecture", "deepseek41"},
          {"tokenizer.chat_template", ReadFile(GUFO_DS41_GGUF_TEMPLATE_1214)}},
         true, false, TemplateRelease::k1214);
