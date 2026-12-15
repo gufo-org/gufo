@@ -786,6 +786,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
           .directory = disk_cache_config.directory,
           .capacity_bytes = disk_cache_config.capacity_bytes,
           .staging_capacity_bytes = disk_cache_config.staging_capacity_bytes,
+          .max_age = disk_cache_config.max_age,
       };
     }
     Logger::Info("loader",

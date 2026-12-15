@@ -640,6 +640,10 @@ std::string DiskFileName(DiskFileId id) {
 constexpr std::size_t kEntrySlotBytes =
     sizeof(DurableEntry) + sizeof(DiskManifest) + 64;
 struct DiskStore::Impl {
+  // A uses/ record: last use, admitted bytes, reuse flag and position, the
+  // wall-clock use time, then the checksum. Shorter records from earlier
+  // versions still read; they lack the later fields.
+  static constexpr std::size_t kUseRecordBytes = 48;
   ResourceLedger* ledger;
   ResourceCharge metadata, entry_capacity;
   platform::Directory root;
@@ -650,6 +654,9 @@ struct DiskStore::Impl {
   std::vector<DurableEntry> entries;
   std::uint64_t budget_bytes;
   DiskPublicationStats publication_stats;
+  // The uses/ record `name` of checkpoint `id`; zero when absent or invalid.
+  [[nodiscard]] DiskUseHistory ReadUseHistory(CheckpointId id,
+                                              const std::string& name) const;
   // Only a failed durability barrier can be retried by a streamed writer.
   // Startup and inconsistent claim counts still need explicit recovery.
   enum class Recovery { kNone, kExplicit, kBeforeStream };
@@ -2533,14 +2540,29 @@ DiskUseHistory DiskStore::UseHistory(CheckpointId id) const {
       [&](const auto& e) { return e.manifest_->checkpoint == id; });
   if (it == impl_->entries.end())
     return {};
+  const auto name = DiskFileName(it->file_);
+  auto history = impl_->ReadUseHistory(id, name);
+  if (!history.used_at_seconds) {
+    // Records written before the wall-clock field, or lost to a crash: the
+    // manifest was written once, at publication.
+    std::error_code ec;
+    platform::FileInfo manifest{};
+    if (platform::StatAt(impl_->manifests, name, false, &manifest, ec) &&
+        Regular(manifest))
+      history.used_at_seconds =
+          std::max<std::int64_t>(manifest.modified_ns / 1'000'000'000, 1);
+  }
+  return history;
+}
+DiskUseHistory DiskStore::Impl::ReadUseHistory(CheckpointId id,
+                                               const std::string& name) const {
   std::error_code ec;
-  const Fd file(platform::OpenAt(impl_->uses, DiskFileName(it->file_),
-                                 platform::FileMode::kRead, ec));
+  const Fd file(platform::OpenAt(uses, name, platform::FileMode::kRead, ec));
   platform::FileInfo info{};
-  std::array<std::uint8_t, 40> bytes{};
+  std::array<std::uint8_t, kUseRecordBytes> bytes{};
   if (!platform::FileValid(file.Get()) ||
       !platform::Stat(file.Get(), &info, ec) || !Regular(info) ||
-      (info.size != 16 && info.size != bytes.size()))
+      (info.size != 16 && info.size != 40 && info.size != bytes.size()))
     return {};
   std::size_t offset = 0;
   while (offset < info.size) {
@@ -2566,7 +2588,11 @@ DiskUseHistory DiskStore::UseHistory(CheckpointId id) const {
     return {word(0), 0, {}};
   if (word(16) > 1 || (word(16) && word(24) > word(8)))
     return {};
-  return {word(0), word(8), word(16) ? std::optional(word(24)) : std::nullopt};
+  const auto used_at = info.size == bytes.size() ? word(32) : 0;
+  if (used_at > static_cast<std::uint64_t>(INT64_MAX))
+    return {};
+  return {word(0), word(8), word(16) ? std::optional(word(24)) : std::nullopt,
+          static_cast<std::int64_t>(used_at)};
 }
 std::uint64_t DiskStore::LastUse(CheckpointId id) const {
   return UseHistory(id).last_used;
@@ -2615,19 +2641,23 @@ bool DiskStore::TryRecordUseAt(CheckpointId id, const DiskUseHistory& history,
     const auto after_removal = impl_->stats.managed_bytes -
                                std::min(impl_->stats.managed_bytes, released);
     if (after_removal > impl_->budget_bytes ||
-        impl_->budget_bytes - after_removal < 40)
+        impl_->budget_bytes - after_removal < Impl::kUseRecordBytes)
       return false;
   }
-  std::array<std::uint8_t, 40> bytes{};
-  const std::array<std::uint64_t, 4> words{
+  std::array<std::uint8_t, Impl::kUseRecordBytes> bytes{};
+  const std::array<std::uint64_t, 5> words{
       history.last_used, history.admitted_bytes,
-      history.reused_at.has_value() ? 1U : 0U, history.reused_at.value_or(0)};
+      history.reused_at.has_value() ? 1U : 0U, history.reused_at.value_or(0),
+      static_cast<std::uint64_t>(
+          std::max<std::int64_t>(history.used_at_seconds, 0))};
   for (std::size_t word = 0; word < words.size(); ++word)
     for (unsigned i = 0; i < 8; ++i)
       bytes[word * 8 + i] = words[word] >> (8 * i);
-  const auto checksum = DiskChecksum(std::span(bytes).first(32), id.value);
+  constexpr auto kPayload = Impl::kUseRecordBytes - 8;
+  const auto checksum =
+      DiskChecksum(std::span(bytes).first(kPayload), id.value);
   for (unsigned i = 0; i < 8; ++i)
-    bytes[32 + i] = checksum >> (8 * i);
+    bytes[kPayload + i] = checksum >> (8 * i);
   try {
     // Use history is advisory: unlinking an old record before replacement may
     // lose recency on a crash, but never changes restore eligibility.

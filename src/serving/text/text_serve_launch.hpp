@@ -3,6 +3,7 @@
 
 // `gufo serve` for the text modality: its configuration and launcher,
 // run by `RunServer` (src/serving/launch/serve_launch.hpp).
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
@@ -55,6 +56,8 @@ struct TextServeConfig {
   std::size_t cache_disk_bytes =
       TextRunnerDiskCacheOptions::kDefaultCapacityBytes;
   std::size_t cache_disk_staging_bytes = 0;
+  /// --cache-disk-max-age; zero keeps disk checkpoints until space is needed.
+  std::chrono::seconds cache_disk_max_age{0};
   bool log_progress = false;
   bool enable_yarn = false;
   std::string trace_path;

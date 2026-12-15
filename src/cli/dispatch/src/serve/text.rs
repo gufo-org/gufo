@@ -56,6 +56,8 @@ pub struct GufoCliServeLlm {
     pub cache_ram_reserve_bytes: GufoCliUnsigned,
     pub cache_disk_bytes: GufoCliUnsigned,
     pub cache_disk_staging_bytes: GufoCliUnsigned,
+    /// `--cache-disk-max-age`, already checked, in seconds.
+    pub cache_disk_max_age_seconds: GufoCliUnsigned,
     pub log_progress: bool,
     pub trace_path: GufoCliBytes,
     /// `--tp-*`: one rank of a TP=2 pair.
@@ -109,6 +111,7 @@ pub(crate) struct Config {
     pub cache_ram_reserve_bytes: Option<u64>,
     pub cache_disk_bytes: Option<u64>,
     pub cache_disk_staging_bytes: Option<u64>,
+    pub cache_disk_max_age_seconds: Option<u64>,
     pub log_progress: bool,
     pub trace_path: Vec<u8>,
     pub tp_world_size: Option<u64>,
@@ -169,6 +172,7 @@ impl Config {
             cache_ram_reserve_bytes: unsigned(self.cache_ram_reserve_bytes),
             cache_disk_bytes: unsigned(self.cache_disk_bytes),
             cache_disk_staging_bytes: unsigned(self.cache_disk_staging_bytes),
+            cache_disk_max_age_seconds: unsigned(self.cache_disk_max_age_seconds),
             log_progress: self.log_progress,
             trace_path: bytes(&self.trace_path),
             tp_world_size: unsigned(self.tp_world_size),
@@ -225,6 +229,7 @@ pub(crate) struct Options {
     cache_ram_reserve_bytes: usize,
     cache_disk_bytes: usize,
     cache_disk_staging_bytes: usize,
+    cache_disk_max_age: usize,
     log_progress: usize,
     trace: usize,
     tp: TpOptions,
@@ -483,6 +488,15 @@ snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8
             b"Cache",
             Kind::Unsigned,
         );
+        let cache_disk_max_age = add(
+            b"",
+            b"--cache-disk-max-age",
+            b"DURATION",
+            b"Retire a disk checkpoint not stored or restored for DURATION: a whole number \
+followed by s, m, h or d, such as 24h (default: no limit)",
+            b"Cache",
+            Kind::Custom,
+        );
         let log_progress = add(
             b"",
             b"--log-progress",
@@ -607,6 +621,7 @@ or 0400)",
             cache_disk,
             cache_disk_bytes,
             cache_disk_staging_bytes,
+            cache_disk_max_age,
             log_progress,
             trace,
             tp,
@@ -624,6 +639,38 @@ fn check_cache_ram(value: &[u8]) -> Result<(), Vec<u8>> {
     }
     Err([&b"--cache-ram-bytes must be off or a byte count (0 = auto), not '"[..], value, b"'"]
         .concat())
+}
+
+/// `--cache-disk-max-age`: a positive whole number of seconds, minutes, hours
+/// or days, in seconds.
+pub(crate) fn duration_seconds(value: &[u8]) -> Option<u64> {
+    let (&unit, digits) = value.split_last()?;
+    let scale = match unit {
+        b's' => 1,
+        b'm' => 60,
+        b'h' => 60 * 60,
+        b'd' => 24 * 60 * 60,
+        _ => return None,
+    };
+    if digits.is_empty() || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    let count: u64 = std::str::from_utf8(digits).ok()?.parse().ok()?;
+    // Seconds the C++ side holds in a signed 64-bit count.
+    count.checked_mul(scale).filter(|&seconds| seconds > 0 && seconds <= i64::MAX as u64)
+}
+
+fn check_cache_disk_max_age(value: &[u8]) -> Result<(), Vec<u8>> {
+    if duration_seconds(value).is_some() {
+        return Ok(());
+    }
+    Err([
+        &b"--cache-disk-max-age must be a positive whole number followed by s, m, h or d, \
+such as 24h, not '"[..],
+        value,
+        b"'",
+    ]
+    .concat())
 }
 
 impl Options {
@@ -662,6 +709,9 @@ impl Options {
             cache_ram_reserve_bytes: parsed.unsigned(self.cache_ram_reserve_bytes),
             cache_disk_bytes: parsed.unsigned(self.cache_disk_bytes),
             cache_disk_staging_bytes: parsed.unsigned(self.cache_disk_staging_bytes),
+            cache_disk_max_age_seconds: parsed
+                .bytes(self.cache_disk_max_age)
+                .and_then(|value| duration_seconds(&value)),
             log_progress: parsed.flag(self.log_progress),
             trace_path: bytes(self.trace),
             tp_world_size: parsed.unsigned(self.tp.world_size),
@@ -697,7 +747,8 @@ pub(crate) fn parse(
     let mut options = Options::new(b"llm");
     let mut lora = Lora::default();
     let mut names = ServedNames::default();
-    let (names_index, cache_ram_index) = (options.names, options.cache_ram);
+    let (names_index, cache_ram_index, max_age_index) =
+        (options.names, options.cache_ram, options.cache_disk_max_age);
     let parsed = parse_modality(
         &mut options.parser,
         true,
@@ -710,6 +761,8 @@ pub(crate) fn parse(
                 names.add(value)
             } else if index == cache_ram_index {
                 check_cache_ram(value)
+            } else if index == max_age_index {
+                check_cache_disk_max_age(value)
             } else {
                 Ok(())
             }

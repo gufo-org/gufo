@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <cassert>
+#include <chrono>
 #include <functional>
 #include <limits>
 #include <map>
@@ -272,6 +273,8 @@ struct DiskCatalog::Impl {
     // reused_at came from the restore this publication continued (LendReuse),
     // not from reading this checkpoint.
     bool lent{};
+    // Wall-clock seconds of the last store or restore, for RetireUnusedFor.
+    std::int64_t used_at{};
   };
   struct Bucket {
     // One charge for the bucket and its array: BucketBytes(capacity). It
@@ -301,6 +304,7 @@ struct DiskCatalog::Impl {
   std::map<std::uint64_t, Record> records;
   std::map<std::pair<std::uint64_t, std::uint64_t>, std::uint64_t> lru;
   std::uint64_t clock{}, admitted_bytes{}, turnover_bytes;
+  DiskWallClock wall_clock;
   // Records count their fixed terms; a bucket counts its charge,
   // BucketBytes(capacity), wherever AddDependency, RemoveDependency, Grow
   // and Shrink change it, and the tries count their own.
@@ -325,13 +329,14 @@ struct DiskCatalog::Impl {
   }
   Impl(ResourceLedger& resources, DiskStore& disk, PrefixIndex& prefixes,
        ResourceReservation reservation, std::uint64_t turnover,
-       std::size_t allowance)
+       std::size_t allowance, DiskWallClock wall)
       : ledger(&resources),
         store(&disk),
         index(&prefixes),
         metadata(reservation.Convert()),
         tries(resources),
         turnover_bytes(turnover),
+        wall_clock(std::move(wall)),
         metadata_allowance(allowance) {}
   ~Impl() {
     FlushUses();
@@ -359,8 +364,8 @@ struct DiskCatalog::Impl {
       if (!record.use_dirty)
         continue;
       try {
-        if (record.description->TryRecordUse(
-                DiskUseHistory{record.used, admitted_bytes, record.reused_at}))
+        if (record.description->TryRecordUse(DiskUseHistory{
+                record.used, admitted_bytes, record.reused_at, record.used_at}))
           record.use_dirty = false;
         else
           ++skipped;
@@ -371,6 +376,13 @@ struct DiskCatalog::Impl {
       }
     }
     return skipped;
+  }
+  std::int64_t Now() const {
+    const auto now =
+        wall_clock ? wall_clock() : std::chrono::system_clock::now();
+    return std::chrono::duration_cast<std::chrono::seconds>(
+               now.time_since_epoch())
+        .count();
   }
   std::uint64_t Tick() {
     if (clock == UINT64_MAX)
@@ -827,11 +839,11 @@ std::size_t DiskCatalogTokens::TokenBytes() const {
 DiskCatalog::DiskCatalog(ResourceLedger& ledger, DiskStore& store,
                          PrefixIndex& index, std::uint64_t turnover_bytes,
                          std::size_t metadata_allowance_bytes,
-                         DiskCatalogTokens* recovered)
+                         DiskCatalogTokens* recovered, DiskWallClock wall_clock)
     : impl_(std::make_unique<Impl>(
           ledger, store, index,
           ledger.Reserve(ResourceCategory::kMetadata, sizeof(Impl)),
-          turnover_bytes, metadata_allowance_bytes)) {
+          turnover_bytes, metadata_allowance_bytes, std::move(wall_clock))) {
   if (recovered && recovered->impl_) {
     impl_->tries = std::move(recovered->impl_->tries);
     impl_->pending = std::move(recovered->impl_->pending);
@@ -901,6 +913,11 @@ void DiskCatalog::Track(CheckpointId id, const DiskEvictionVisitor& retired) {
                   {}, std::move(description), used, history.reused_at, false})
           .first;
   record->second.published = used;
+  // A record without a readable stamp counts from now: never older than it
+  // can show.
+  record->second.used_at = impl_->loading && history.used_at_seconds
+                               ? history.used_at_seconds
+                               : impl_->Now();
   record->second.tokens = record->second.description->TokenCount();
   record->second.footprint =
       StoreBytes(record->second.description->Manifest()) + Impl::kRecordBytes;
@@ -981,6 +998,7 @@ void DiskCatalog::Touch(CheckpointId id) {
   auto node = impl_->lru.extract({it->second.used, id.value});
   node.key() = {used, id.value};
   it->second.used = used;
+  it->second.used_at = impl_->Now();
   it->second.reused_at = impl_->admitted_bytes;
   it->second.lent = false;
   impl_->lru.insert(std::move(node));
@@ -1036,6 +1054,46 @@ std::size_t DiskCatalog::ReclaimInvalid() {
     impl_->Erase(current);
   }
   return retired;
+}
+std::size_t DiskCatalog::RetireUnusedFor(std::chrono::seconds max_age,
+                                         const DiskEvictionVisitor& retired) {
+  const auto now = impl_->Now();
+  if (max_age.count() <= 0 || now < max_age.count())
+    return 0;
+  const auto cutoff = now - max_age.count();
+  // Quarantined records leave through ReclaimInvalid.
+  impl_->Reconcile();
+  std::size_t count{};
+  bool waited{};
+  for (auto it = impl_->records.begin(); it != impl_->records.end();) {
+    auto current = it++;
+    if (current->second.invalid || current->second.used_at >= cutoff)
+      continue;
+    auto description = current->second.description;
+    const auto id = description->Manifest().checkpoint;
+    auto result = impl_->store->TryRetire(id, description->Epoch());
+    if (result == DiskRetireResult::kBusy && !waited) {
+      waited = true;
+      try {
+        impl_->store->WaitForReclamation();
+      } catch (...) {
+      }
+      result = impl_->store->TryRetire(id, description->Epoch());
+    }
+    if (result == DiskRetireResult::kBusy)
+      break;
+    if (result == DiskRetireResult::kPinned)
+      continue;
+    const bool reused = current->second.reused_at.has_value();
+    impl_->index->RemoveDurable(*description);
+    impl_->Erase(current);
+    if (result == DiskRetireResult::kRetired) {
+      ++count;
+      if (retired)
+        retired({std::move(description), false, reused});
+    }
+  }
+  return count;
 }
 std::size_t DiskCatalog::FitMetadata(const DiskEvictionVisitor& retired) {
   std::size_t count{};

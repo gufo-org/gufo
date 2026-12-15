@@ -110,6 +110,10 @@ gufo serve llm --model "$MODEL" \
 - `--cache-disk-bytes` caps the directory, 8 GiB by default. Under pressure,
   superseded history leaves before conversation frontiers; access recency
   includes each checkpoint's descendants.
+- `--cache-disk-max-age` removes checkpoints that haven't been stored or
+  restored for that long, at startup and while the server is idle. It takes a
+  whole number followed by `s`, `m`, `h` or `d`, such as `24h`; by default
+  checkpoints stay until the space is needed. Checkpoints in RAM don't expire.
 - One server owns a directory; a second server pointed at it fails at startup.
   Give each server its own.
 - Finished requests retain their exact executed frontier when the budgets
