@@ -268,7 +268,7 @@ public:
     const int status = loom_text_embed_checkpoint_export(
         embed, checkpoint, loom.image.data(), size, &size, &info);
     loom_text_embed_checkpoint_release(embed, checkpoint);
-    model_->Run(status, "export checkpoint");
+    model_->Check(status, "export checkpoint");
     const ImageHeader header{.magic = kImageMagic,
                              .loom_position = info.position,
                              .position = loom.position,
@@ -456,9 +456,10 @@ public:
     std::lock_guard lock(model_->mutex());
     auto* embed = model_->embed();
     loom_text_embed_checkpoint_t* checkpoint = nullptr;
-    if (model_->Run(loom_text_embed_checkpoint_import(
-                        embed, &info, image.data(), image.size(), &checkpoint),
-                    "import checkpoint", 1) != 0)
+    if (model_->Check(
+            loom_text_embed_checkpoint_import(embed, &info, image.data(),
+                                              image.size(), &checkpoint),
+            "import checkpoint", 1) != 0)
       return false;
     int restored = 0;
     const int status =

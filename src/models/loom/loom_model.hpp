@@ -252,12 +252,18 @@ public:
     return status;
   }
 
-  // Check for calls that run the model's device work (rows, epochs,
-  // checkpoints). Loom refuses an invalid plan before it changes anything;
-  // any other failure ends the model, which keeps the failed work for its
-  // destruction (loom/serve/service/text/model.h), so every later call fails
-  // too. The model then reports itself lost (Failed), and Gufo stops serving
-  // it, as loom-serve retires a failed registration.
+  // Check for calls that run the text model's device work: row reservations
+  // and resets, epochs, logits, checkpoint pins and restores. Checkpoint
+  // images and image projection keep Check: they commit memory or run a
+  // separate component outside the model's epochs, so their failure does not
+  // show that the model failed. Loom refuses an invalid plan or a reservation
+  // with the codes Refused() lists; any other failure ends the model, which
+  // keeps the failed work for its destruction
+  // (loom/serve/service/text/model.h), so every later call fails too. The
+  // model then reports itself lost (Failed), and Gufo stops serving it, as
+  // loom-serve retires a failed registration. A failure reported with a
+  // refusal code (device memory exhausted during submitted work) still goes
+  // unnoticed: the embed library returns only the status text.
   int Run(int status, const char* what, int allowed = 0) const {
     if (status != 0 && status != allowed) {
       const std::string error = loom_text_embed_error(embed_);

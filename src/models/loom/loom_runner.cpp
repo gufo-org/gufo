@@ -761,8 +761,8 @@ public:
       // Image prompts run through the request's checked input, whose rows
       // at image positions are projected features.
       if (!loom.context->projected) {
-        model_->Run(loom_text_embed_request_project(loom.context->request),
-                    "project images");
+        model_->Check(loom_text_embed_request_project(loom.context->request),
+                      "project images");
         loom.context->projected = true;
       }
       if (loom.slot->deferred >= 0) {
