@@ -37,6 +37,96 @@
       "id": "deepseek41",
       "provider": "deepseek41",
       "license": "mit",
+      "description": "DeepSeek V4.1 Flash 1214, Unsloth UD-IQ2_XXS GGUF with its Q5_K Engram",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+            "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+          },
+          "include": [
+            "UD-IQ2_XXS/*"
+          ],
+          "entry": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf"
+        },
+        {
+          "role": "dspark",
+          "option": "--dspark-model",
+          "install": "default",
+          "source": {
+            "hf": "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF",
+            "revision": "8b218357ba980f6f20a235683ab4084b402a58a3"
+          },
+          "include": [
+            "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+            "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+          },
+          "include": [
+            "mmproj-BF16.gguf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deepseek41-q2",
+      "provider": "deepseek41",
+      "license": "mit",
+      "description": "DeepSeek V4.1 Flash 1214, Unsloth UD-Q2_K_XL GGUF with its Q5_K Engram",
+      "components": [
+        {
+          "role": "weights",
+          "option": "--model",
+          "install": "required",
+          "source": {
+            "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+            "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+          },
+          "include": [
+            "UD-Q2_K_XL/*"
+          ],
+          "entry": "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf"
+        },
+        {
+          "role": "dspark",
+          "option": "--dspark-model",
+          "install": "default",
+          "source": {
+            "hf": "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF",
+            "revision": "8b218357ba980f6f20a235683ab4084b402a58a3"
+          },
+          "include": [
+            "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+          ]
+        },
+        {
+          "role": "mmproj",
+          "option": "--mmproj",
+          "install": "default",
+          "source": {
+            "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+            "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+          },
+          "include": [
+            "mmproj-BF16.gguf"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "deepseek41-1017",
+      "provider": "deepseek41",
+      "license": "mit",
       "description": "DeepSeek V4.1 Flash 1017, Unsloth UD-IQ2_XXS GGUF with its Q5_K Engram",
       "components": [
         {
@@ -154,6 +244,14 @@
       "role": "test"
     },
     "deepseek41flash_gguf_loader_test": {
+      "requires": [
+        "testing",
+        "hip",
+        "linux"
+      ],
+      "role": "test"
+    },
+    "deepseek41flash_weights_layout_test": {
       "requires": [
         "testing",
         "hip",
@@ -284,7 +382,7 @@
   ],
   "docs": {
     "title": "DeepSeek V4.1 Flash",
-    "inputs": "Flash 1017 UD-IQ2_XXS GGUF, streamed experts; text and images",
+    "inputs": "Flash 1214 UD-IQ2_XXS or UD-Q2_K_XL GGUF, streamed experts; text and images",
     "guide": "docs/models/deepseek-v4.1-flash.md"
   },
   "tests": [

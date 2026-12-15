@@ -176,6 +176,7 @@ struct ds41_vocab {
     int think_end_id;
     int dsml_id;
     int image_id;
+    int grounding_id[8];
     str_i32_table token_to_id;
     str_i32_table merge_rank;
 };
@@ -556,6 +557,10 @@ static int vocab_lookup(const ds41_vocab *vocab, const char *text) {
     return token;
 }
 
+static const char *const kGroundingMarkers[8] = {
+    "<｜/polygon｜>", "<｜polygon｜>", "<｜/point｜>", "<｜point｜>",
+    "<｜/box｜>",     "<｜box｜>",     "<｜/ref｜>",   "<｜ref｜>"};
+
 /* Load token strings, special token ids, and merge ranks from GGUF metadata. */
 ds41_vocab *ds41_vocab_create(const ds41_model *model) {
     ds41_string_iterator tokens;
@@ -602,6 +607,13 @@ ds41_vocab *ds41_vocab_create(const ds41_model *model) {
     vocab->think_end_id = vocab_lookup(vocab, "</think>");
     vocab->dsml_id = vocab_lookup(vocab, "｜DSML｜");
     vocab->image_id = vocab_lookup(vocab, "<｜deepseek_image｜>");
+    for (size_t i = 0; i < 8; i++) {
+        int token = -1;
+        if (!table_get(&vocab->token_to_id, kGroundingMarkers[i],
+                       strlen(kGroundingMarkers[i]), &token))
+            token = -1;
+        vocab->grounding_id[i] = token;
+    }
     return owned.release();
 }
 
@@ -637,7 +649,8 @@ void ds41_tokenize_text(ds41_engine *engine,
 }
 
 static bool special_token_at(const ds41_vocab *vocab, const char *p,
-                             size_t avail, int *token, size_t *len) {
+                             size_t avail, bool grounding, int *token,
+                             size_t *len) {
     struct special {
         const char *text;
         int token;
@@ -661,6 +674,15 @@ static bool special_token_at(const ds41_vocab *vocab, const char *p,
             return true;
         }
     }
+    for (size_t i = 0; grounding && i < 8; i++) {
+        size_t n = strlen(kGroundingMarkers[i]);
+        if (vocab->grounding_id[i] >= 0 && n <= avail &&
+            !memcmp(p, kGroundingMarkers[i], n)) {
+            *token = vocab->grounding_id[i];
+            *len = n;
+            return true;
+        }
+    }
     return false;
 }
 
@@ -668,7 +690,7 @@ static void tokenize_rendered_chat_vocab(const ds41_vocab *vocab, const char *te
                                          size_t text_len,
                                          token_vec *out,
                                          const ds41_text_span *literal,
-                                         size_t n_literal) {
+                                         size_t n_literal, bool grounding) {
     if (!text) return;
 
     const char *span = text;
@@ -678,7 +700,8 @@ static void tokenize_rendered_chat_vocab(const ds41_vocab *vocab, const char *te
     while (p < end) {
         int token = -1;
         size_t len = 0;
-        if (special_token_at(vocab, p, (size_t)(end - p), &token, &len)) {
+        if (special_token_at(vocab, p, (size_t)(end - p), grounding, &token,
+                             &len)) {
             /* Request text spells control tokens as characters. */
             const size_t at = (size_t)(p - text);
             while (next < n_literal &&
@@ -704,8 +727,9 @@ void ds41_vocab_tokenize_rendered_chat(const ds41_vocab *vocab,
                                       size_t len,
                                       ds41_tokens *tokens,
                                       const ds41_text_span *literal,
-                                      size_t n_literal) {
-    tokenize_rendered_chat_vocab(vocab, text, len, tokens, literal, n_literal);
+                                      size_t n_literal, bool grounding) {
+    tokenize_rendered_chat_vocab(vocab, text, len, tokens, literal, n_literal,
+                                 grounding);
 }
 
 static uint32_t utf8_decode_one(const char *s, uint64_t len, uint64_t *pos) {
@@ -816,9 +840,9 @@ void ds41_tokenize_rendered_chat(ds41_engine *engine,
                                 size_t len,
                                 ds41_tokens *tokens,
                                 const ds41_text_span *literal,
-                                size_t n_literal) {
+                                size_t n_literal, bool grounding) {
     ds41_vocab_tokenize_rendered_chat(engine->vocab, text, len, tokens, literal,
-                                      n_literal);
+                                      n_literal, grounding);
 }
 
 char *ds41_token_text(ds41_engine *engine, int token, size_t *length) {

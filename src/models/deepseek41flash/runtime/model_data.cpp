@@ -1021,16 +1021,16 @@ static bool tensor_is_routed_gate_up_type(uint32_t type) {
     case DS41_TENSOR_IQ2_XXS:
     case DS41_TENSOR_IQ2_XS:
     case DS41_TENSOR_IQ2_S:
+    case DS41_TENSOR_IQ3_XXS:
       return true;
     default:
       return false;
   }
 }
 
-/* Down projections also take IQ3_XXS and Q2_K (the Unsloth Dynamic builds). */
 static bool tensor_is_routed_down_type(uint32_t type) {
-  return tensor_is_routed_gate_up_type(type) || type == DS41_TENSOR_IQ3_XXS ||
-         type == DS41_TENSOR_Q2_K;
+  return tensor_is_routed_gate_up_type(type) || type == DS41_TENSOR_IQ3_S ||
+         type == DS41_TENSOR_MXFP4 || type == DS41_TENSOR_Q2_K;
 }
 
 /* Weight types the dense projections may use; the graph dispatches on them. */
@@ -1119,7 +1119,7 @@ static void weights_validate_layout(const ds41_weights* w) {
 
   for (uint32_t il = 0; il < DS41_N_LAYER; il++) {
     const ds41_layer_weights* l = &w->layer[il];
-    const uint32_t ratio = ds41_layer_compress_ratio(il);
+    const uint32_t ratio = ds41_expected_layer_compress_ratio(il);
 
     tensor_expect(l->hc_attn_fn, DS41_TENSOR_F32, 2, hc_dim, hc_mix_dim);
     tensor_expect(l->hc_attn_scale, DS41_TENSOR_F32, 1, 3);
@@ -1468,9 +1468,10 @@ static void engram_constants_load(ds41_weights* w, const ds41_model* m) {
 }
 
 /* Bind tensor names once into the fixed V4.1 layer layout. */
-static void weights_bind(ds41_weights* w, const ds41_model* m) {
+void ds41_weights_bind_tensors(ds41_weights* w, const ds41_model* m,
+                               uint32_t n_expert) {
   memset(w, 0, sizeof(*w));
-  w->n_expert = required_u32(m, "deepseek41.expert_count");
+  w->n_expert = n_expert;
   w->token_embd = required_tensor(m, "token_embd.weight");
   w->output_norm = required_tensor(m, "output_norm.weight");
   w->output = required_tensor(m, "output.weight");
@@ -1526,6 +1527,10 @@ static void weights_bind(ds41_weights* w, const ds41_model* m) {
     l->ffn_down_shexp = required_tensorf(m, "blk.%u.ffn_down_shexp.weight", il);
   }
   weights_validate_layout(w);
+}
+
+static void weights_bind(ds41_weights* w, const ds41_model* m) {
+  ds41_weights_bind_tensors(w, m, required_u32(m, "deepseek41.expert_count"));
   engram_constants_load(w, m);
 }
 

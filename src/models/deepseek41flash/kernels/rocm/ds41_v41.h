@@ -89,14 +89,14 @@ int ds41_v41_markov_q4_finish(int exact_type, const void* exact_w,
                               const uint32_t* draw, float temperature,
                               void* scratch, struct ds41_v41_proposal* proposal,
                               int32_t* tokens, uint32_t token_index);
-/* Decode routed experts in IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS or IQ2_S with FP32
- * activations: y[s, 0:m] = W[ids[s]] x_s for s < slots, x_s = x + (s /
- * slots_per_x) * x_slot (x_slot 0 shares one input); expert e's blocks start
- * at w + e * expert_bytes, or at w_table[e] when w_table holds the expert's
- * base pointers (the streamed store's resident slots and stage rows), and a
- * negative id writes zeros unless zero_dropped is 0, which leaves y[s]
- * untouched for a later launch to fill. Every slot sees the same arithmetic.
- * Returns 1 for other types. */
+/* Decode routed experts in IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS,
+ * IQ3_S, MXFP4, Q2_K or Q4_K with FP32 activations: y[s, 0:m] = W[ids[s]] x_s
+ * for s < slots, x_s = x + (s / slots_per_x) * x_slot (x_slot 0 shares one
+ * input); expert e's blocks start at w + e * expert_bytes, or at w_table[e]
+ * when w_table holds the expert's base pointers (the streamed store's resident
+ * slots and stage rows), and a negative id writes zeros unless zero_dropped is
+ * 0, which leaves y[s] untouched for a later launch to fill. Every slot sees
+ * the same arithmetic. Returns 1 for other types. */
 int ds41_v41_gemv_experts(int type, const void* w, uint64_t expert_bytes,
                           const int32_t* ids, uint32_t slots, const float* x,
                           uint32_t x_slot, uint32_t slots_per_x, float* y,
@@ -160,14 +160,15 @@ int ds41_v41_dense_f16(int type, const void* w, const void* x, void* out,
 int ds41_v41_dense_f16_pair(int type, const void* w1, void* out1, uint32_t m1,
                             const void* w2, void* out2, uint32_t m2,
                             const void* x, uint32_t n, uint32_t k, uint32_t io);
-/* Batched routed experts (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S) on the FP16
- * matrix cores, with FP16 activations x. rows lists the slots grouped by
- * expert, expert e owning rows[bounds[e] .. bounds[e + 1]), and
- * tiles[0:n_tiles] names 64 of them each as expert | index << 16 (see
- * ds41_v41_routed_plan). A slot s reads x row s / x_div. With w_up, y[s, r] =
- * route_w[s] * silu(min(gate, limit)) * clamp(up, +-limit), FP16 if y_half,
- * else FP32; without it, y (FP32) [s, r] = (W x)[r]. Non-finite products read
- * as 0. Returns 1 for other types or k not a multiple of 256. */
+/* Batched routed experts (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS; down
+ * projections also IQ3_S, MXFP4 and Q2_K) on the FP16 matrix cores, with FP16
+ * activations x. rows lists the slots grouped by expert, expert e owning
+ * rows[bounds[e] .. bounds[e + 1]), and tiles[0:n_tiles] names 64 of them each
+ * as expert | index << 16 (see ds41_v41_routed_plan). A slot s reads x row s /
+ * x_div. With w_up, y[s, r] = route_w[s] * silu(min(gate, limit)) * clamp(up,
+ * +-limit), FP16 if y_half, else FP32; without it, y (FP32) [s, r] = (W x)[r].
+ * Non-finite products read as 0. Returns 1 for other types or k not a multiple
+ * of 256. */
 int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
                         uint64_t expert_bytes, const uint16_t* x,
                         uint32_t x_div, const int32_t* rows,

@@ -501,9 +501,9 @@ the server refuses to load with that reason and the remedies: fewer
 `--sessions`, a smaller `--context`, or `--cache-ram-bytes off`. `off` loads
 even when the host is already below its reserve before the sessions allocate.
 The refusal also logs `event=ram_cache_refused` with the host sample it
-judged: `host_available_bytes`, `cma_free_bytes`, `cgroup_available_bytes`
-(under a container limit), `outstanding_state_bytes`, `host_reserve_bytes`
-and `host_ceiling_bytes`.
+judged: `host_available_bytes`, `cma_free_bytes`, the cgroup and GTT figures
+under a container limit (see below), `outstanding_state_bytes`,
+`host_reserve_bytes`, each term and `host_ceiling_bytes`.
 When an explicit value is only partly available, the server loads with what
 the host allows and logs `event=ram_cache_trimmed` with the requested and the
 granted bytes; the same remedies restore the full budget.
@@ -532,6 +532,45 @@ a unified-memory APU, so HIP's free-memory estimate alone is not enough.
 For example, 44 GiB available at load gives a 22 GiB automatic RAM cache and
 allows an explicit limit of up to 40 GiB, even when HIP reports more free
 memory.
+Under a cgroup v2 memory limit, the ceiling budgets each kind of memory
+against what it is charged to, and is the smallest of three terms:
+
+| Term | Value | Applies |
+| --- | --- | --- |
+| `host_term_bytes` | MemAvailable less the larger of free CMA pages and the reserve, less outstanding state | Always, except when /proc/meminfo is the cgroup's own view (LXCFS is mounted over it and MemTotal equals a `memory.max` on the path), GTT is not charged to the cgroup and the GTT term counts the state |
+| `cgroup_term_bytes` | Room under the tightest `memory.max` (`memory.current` less reclaimable inactive file pages) less the reserve; less outstanding state too unless GTT is known not to be charged | Under a limit |
+| `gtt_term_bytes` | `mem_info_gtt_total` less `mem_info_gtt_used` (all processes), less the reserve, and less outstanding state unless VRAM is the larger pool (a carve-out holds the state) | Under a limit, when amdgpu reports GTT |
+
+Session state is GTT, unless a VRAM carve-out larger than GTT holds it. Kernels without memcg accounting for GPU memory do not
+charge it to the cgroup: on kernel 7.3.7 a 10 GiB `hipMalloc` succeeds under
+`memory.max` = 6 GiB with `memory.current` unchanged. Pinned host memory, where
+the RAM cache lives, is charged: Gufo pins anonymous pages, and
+`hipHostMalloc` memory is shared memory. Neither appears in the GTT figures.
+Gufo measures the charge instead of assuming it: the sample taken when a text
+model starts loading is the baseline, and once the process's own GTT
+(`drm-total-gtt` in its amdgpu fdinfo, each DRM client counted once) has grown
+by 2 GiB, GTT counts as charged if the cgroup's `memory.current` less
+anonymous and file pages grew by at least half as much. The answer is kept for
+the process (`gtt_charged=yes|no`, `unknown` until then). While it is unknown
+or yes, outstanding state comes off the cgroup room too. The GTT term also guards the other direction: a
+container whose limit exceeds what the host has left still sees the GTT that
+other processes hold.
+
+`event=ram_admission` itemizes the sample behind the runner's
+`host_ceiling_bytes`: `host_available_bytes`, `cma_free_bytes`, under a limit
+`cgroup_available_bytes`, `cgroup_limit_bytes`, `cgroup_charged_bytes`,
+`cgroup_reclaimable_bytes`, `meminfo_total_bytes`, `meminfo_cgroup_view`,
+`gtt_total_bytes`, `gtt_used_bytes`, `vram_total_bytes` and `gtt_charged`, then
+`outstanding_state_bytes`, `host_reserve_bytes` and every term that applies.
+The ceiling is the smallest term. When the runner's claim differs from the
+logged sample's ceiling, `sample_ceiling_bytes` gives the sample's own: a
+runner may clamp it further (Qwen 27B by HIP's free memory) or raise it
+(DeepSeek 4.1 takes the larger of the ceiling and the automatic budget), and
+another component may sample again between the claim and the log. In an LXC container,
+`host_available_bytes` is LXCFS's figure and can exceed
+`cgroup_available_bytes` by gigabytes: LXCFS counts the container's page cache
+as available, while the cgroup term counts only clean inactive file pages.
+
 Memory that another process claims after startup is not subtracted. When
 other GPU servers share the machine, such as an image or speech server, set an
 explicit `--cache-ram-bytes` that leaves room for their peak use; starting

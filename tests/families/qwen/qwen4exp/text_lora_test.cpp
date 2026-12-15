@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <new>
@@ -93,6 +94,9 @@ struct LoraTestAccess {
   }
   static auto& Executor(Model& model) { return *model.executor_; }
   static ModelWeights& Weights(Model& model) { return *model.weights_; }
+  static bool BaseMetadataUnreadable(const Model& model) {
+    return model.base_metadata_unreadable_;
+  }
   static const auto& Device(Model& model) { return *model.device_; }
   static double StockD2Rate(const Session& session) {
     return session.d2_rate_.rate();
@@ -2073,16 +2077,19 @@ Selection CheckZeroB(q::Model& m, std::span<const Site> inputs,
 // Give every Flash-Next adapter site format_state so even stock passes
 // take separate projections. Forward their GGUF payloads through Linear.
 class AdapterSource final : public fn::WeightSource {
+  std::string base_;
   std::unique_ptr<fn::WeightSource> source_ =
       fn::CreateGgufWeightSource("Flash-Next");
 
 public:
-  bool Probe(const std::string& path) const override {
-    return source_->Probe(path);
+  // Keep the real weights independent of the path the engine checks.
+  explicit AdapterSource(std::string base) : base_(std::move(base)) {}
+  bool Probe(const std::string&) const override {
+    return source_->Probe(base_);
   }
-  bool Open(const std::string& path, const std::string& mtp,
+  bool Open(const std::string&, const std::string& mtp,
             std::string* error) override {
-    return source_->Open(path, mtp, error);
+    return source_->Open(base_, mtp, error);
   }
   bool BindTrunk(q::ModelWeights* w, std::string* error) override {
     if (!source_->BindTrunk(w, error))
@@ -2120,6 +2127,7 @@ public:
     return source_->Regions(mtp);
   }
   std::string ModelName() const override { return source_->ModelName(); }
+  std::string VisionPath(const std::string&) const override { return base_; }
   fn::Tensor Upload(const q::TensorRef& t, const fn::UploadHint&,
                     fn::UploadContext& up) override {
     const auto size = t.SizeBytes();
@@ -2212,15 +2220,43 @@ public:
   }
 };
 
+void CheckCustomBaseMetadata(const std::string& base,
+                             const std::filesystem::path& dir) {
+  const auto load = [&](const std::filesystem::path& path,
+                        std::unique_ptr<fn::Stages> stages) {
+    std::string error;
+    auto m = q::Model::Load(path.string(), Options({}, {}), std::move(stages),
+                            std::make_unique<AdapterSource>(base), &error);
+    Require(bool(m), error);
+    return m;
+  };
+  const auto folded = dir / "folded.gguf";
+  test_fixture::GgufBuilder metadata;
+  metadata.AddMetadataUint32("prism.hadamard.version", 1);
+  test_fixture::WriteTextLora(folded, std::move(metadata), {});
+  CheckLoraRefusal(*load(folded, std::make_unique<OptedInStages>()),
+                   "Hadamard-folded");
+
+  const auto other = dir / "custom.bin";
+  Require(bool(std::ofstream(other) << "not GGUF"), "write custom base");
+  CheckLoraRefusal(*load(other, std::make_unique<OptedInStages>()),
+                   "cannot verify the base GGUF metadata");
+  auto m = load(other, nullptr);
+  Require(!q::LoraTestAccess::BaseMetadataUnreadable(*m),
+          "checked custom base metadata without text LoRA opt-in");
+  std::cout << "custom base metadata: folded, unreadable and opt-out checked\n";
+}
+
 void CheckOptedInStages(const std::string& base, const std::string& mtp,
                         std::span<const Site> sites,
                         const std::filesystem::path& dir,
                         const std::filesystem::path& all_sites) {
+  CheckCustomBaseMetadata(base, dir);
   std::string error;
   auto stages = std::make_unique<OptedInStages>();
   auto* fixture = stages.get();
   auto m = q::Model::Load(base, Options(mtp, {}), std::move(stages),
-                          std::make_unique<AdapterSource>(), &error);
+                          std::make_unique<AdapterSource>(base), &error);
   Require(m && m->SupportsTextLora(), "stage opt-in failed: " + error);
   Require(fixture->hook_reads == 1, "Hooks called again after Attach");
   // Tagged projections skip the upload's Q8 width accounting, so another
@@ -2301,10 +2337,8 @@ void CheckOptedInStages(const std::string& base, const std::string& mtp,
                 std::string_view::npos,
             e.what());
   }
-  q::LoraTestAccess::Weights(*m).hadamard_folded = true;
-  CheckLoraRefusal(*m, "Hadamard-folded");
   std::cout << "opted-in stages: isolated updates, invalid shared updates, "
-               "steering and folded base checked\n";
+               "steering checked\n";
 }
 
 // An ablation steering vector on every trunk layer, which steers the mixer
