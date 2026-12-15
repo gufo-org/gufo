@@ -478,11 +478,100 @@ void RunHeadSweep(int reps) {
     (void)hipFree(p);
 }
 
+// Qwen4-35B-A3B's routed gate/up of 2..8 decode rows (256 experts, top-8,
+// 2048 -> 512) per weight type; the bandwidth counts each distinct expert's
+// gate and up rows once. Token t keeps token 0's expert at a slot with
+// probability `share` percent, as verification rows of one request tend to.
+void RunMoeVecSweep(int reps, int share) {
+  constexpr int experts = 256, used = 8, rows = 512, k = 2048;
+  std::uint32_t seed = 77U;
+  for (const int type : {12, 13}) {
+    const std::size_t block = type == 12 ? 144 : 176;
+    const std::size_t bytes = std::size_t{experts} * rows * (k / 256) * block;
+    std::vector<std::uint8_t> w(bytes);
+    for (std::size_t i = 0; i < bytes; ++i)
+      w[i] = static_cast<std::uint8_t>(Next(&seed));
+    for (std::size_t b = 0; b < bytes / block; ++b) {
+      const __half d = __float2half(0.001F);
+      std::memcpy(w.data() + b * block, &d, 2);
+      std::memcpy(w.data() + b * block + 2, &d, 2);
+    }
+    auto* gate = Upload(w);
+    auto* up = Upload(w);
+    std::vector<float> x(8 * k);
+    for (auto& v : x)
+      v = static_cast<float>(Next(&seed) % 2001) / 1000.0F - 1.0F;
+    auto* dx = Upload(x);
+    void* dq = Zeros(qwen4exp_mmq_q8_1_bytes(8, k));
+    if (qwen4exp_mmq_quantize_q8_1(dx, dq, 8, k, nullptr))
+      throw std::runtime_error("quantize");
+    auto* out = static_cast<float*>(Zeros(8 * used * rows * sizeof(float)));
+    auto* ids = static_cast<std::int32_t*>(Zeros(8 * used * 4));
+    for (int n = 2; n <= 8; ++n) {
+      double total = 0, unique = 0;
+      constexpr int kTrials = 8;
+      for (int trial = 0; trial < kTrials; ++trial) {
+        std::vector<std::int32_t> h(n * used);
+        for (int t = 0; t < n; ++t)
+          for (int j = 0; j < used; ++j) {
+            std::int32_t e;
+            do {
+              e = t > 0 && static_cast<int>(Next(&seed) % 100) < share
+                      ? h[j]
+                      : static_cast<std::int32_t>(Next(&seed) % experts);
+            } while (std::find(h.begin() + t * used, h.begin() + t * used + j,
+                               e) != h.begin() + t * used + j);
+            h[t * used + j] = e;
+          }
+        std::vector<std::int32_t> sorted = h;
+        std::sort(sorted.begin(), sorted.end());
+        unique += static_cast<double>(
+            std::unique(sorted.begin(), sorted.end()) - sorted.begin());
+        CheckHip(hipMemcpy(ids, h.data(), h.size() * 4, hipMemcpyHostToDevice),
+                 "ids");
+        total += MedianMs(
+            [&] {
+              if (qwen4exp_mmq_moe_gated_vec_preq(type, gate, up, dq, ids, out,
+                                                  rows, k, n, experts, used,
+                                                  nullptr))
+                throw std::runtime_error("moe gated vec");
+            },
+            reps);
+      }
+      std::vector<float> host(std::size_t{8} * used * rows);
+      CheckHip(hipMemcpy(host.data(), out, host.size() * sizeof(float),
+                         hipMemcpyDeviceToHost),
+               "download");
+      std::uint64_t hash = 1469598103934665603ULL;
+      for (std::size_t i = 0; i < std::size_t{n} * used * rows; ++i) {
+        std::uint32_t b;
+        std::memcpy(&b, &host[i], 4);
+        hash = (hash ^ b) * 1099511628211ULL;
+      }
+      const double ms = total / kTrials, distinct = unique / kTrials;
+      const double moved = distinct * 2.0 * rows * (k / 256) * block;
+      std::printf(
+          "moe gated type %d rows %d  distinct %5.1f  %7.1f us  "
+          "(%.0f GB/s)  hash %016llx\n",
+          type, n, distinct, ms * 1e3, moved / ms / 1e6,
+          static_cast<unsigned long long>(hash));
+    }
+    for (void* p : {static_cast<void*>(gate), static_cast<void*>(up),
+                    static_cast<void*>(dx), dq, static_cast<void*>(out),
+                    static_cast<void*>(ids)})
+      (void)hipFree(p);
+  }
+}
+
 int main(int argc, char** argv) try {
   const std::uint32_t tokens = argc > 1 ? std::atoi(argv[1]) : 4096;
   const int reps = argc > 2 ? std::atoi(argv[2]) : 10;
   if (argc > 3 && std::string(argv[3]) == "w8a8") {
     RunW8A8Sweep({512, 1024, 2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "moevec") {
+    RunMoeVecSweep(reps, argc > 4 ? std::atoi(argv[4]) : 50);
     return 0;
   }
   if (argc > 3 && std::string(argv[3]) == "head") {
