@@ -140,12 +140,18 @@ unsigned Blocks(std::size_t count) {
 struct Stats {
   double p50_us{0};
   double p99_us{0};
+  double mean_us{0};
 };
 
 Stats Summarize(std::vector<double> samples) {
   std::sort(samples.begin(), samples.end());
+  double sum = 0;
+  for (const double sample : samples) {
+    sum += sample;
+  }
   return {.p50_us = samples[samples.size() / 2],
-          .p99_us = samples[samples.size() * 99 / 100]};
+          .p99_us = samples[samples.size() * 99 / 100],
+          .mean_us = sum / static_cast<double>(samples.size())};
 }
 
 /// The first line of a sysfs attribute, or empty.
@@ -457,7 +463,8 @@ int Run(const Options& options) {
               "block p99", "ovlp p50", "ovlp p99", "queue p50", "queue p99",
               "block GB/s");
   for (const double work_us : options.pipeline_work_us) {
-    std::printf(" %5.0fus p50 %5.0fus p99", work_us, work_us);
+    std::printf(" %5.0fus p50 %5.0fus p99 %4.0fus mean", work_us, work_us,
+                work_us);
   }
   std::printf("\n");
   std::printf(
@@ -667,7 +674,8 @@ int Run(const Options& options) {
                 overlap.p99_us, queue.p50_us, queue.p99_us,
                 static_cast<double>(bytes) / block.p50_us / 1e3);
     for (const Stats& pipe : pipelined) {
-      std::printf(" %10.1f %10.1f", pipe.p50_us, pipe.p99_us);
+      std::printf(" %10.1f %10.1f %10.1f", pipe.p50_us, pipe.p99_us,
+                  pipe.mean_us);
     }
     std::printf("\n");
   }
