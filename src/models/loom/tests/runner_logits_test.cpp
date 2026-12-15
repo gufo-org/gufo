@@ -1120,6 +1120,20 @@ void TestSharedPrefix() {
   plain.messages.emplace_back(ext::ChatRole::kUser, "Q7shared9 Hi");
   CHECK(f.runner->PreparePrompt(plain)->shared_prefix_tokens == 0,
         "no system turns and no tools: nothing shared");
+// The package's rendering as text, and the prompt's token count.
+void TestRenderAndCount() {
+  std::cerr << "render: the package's prompt as text, and its token count\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  Fixture f(false, 2);
+  const auto request = Fixture::DefaultRequest();
+  const auto prepared = f.runner->PreparePrompt(request);
+  CHECK(prepared.has_value());
+  const auto text = f.runner->RenderPrompt(request);
+  CHECK(text.has_value() && text->rfind("PROMPT:", 0) == 0,
+        "the chat program's rendering: " + text.value_or("(none)"));
+  CHECK(f.runner->CountPromptTokens(request) == prepared->tokens.size(),
+        "counted as prepared");
   fake::reset();
 }
 
@@ -1208,6 +1222,7 @@ int main() {
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
   TestSharedPrefix();
+  TestRenderAndCount();
   TestFailedModelIsLost();
   TestLogprobs();
   TestRepetitionPenalty();
