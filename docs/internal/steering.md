@@ -44,15 +44,16 @@ the engine is the LoRA path unchanged:
 
 ## Placement
 
-Each engine applies the plan's steering terms in place to the F32 (or FP16
-row) buffers that hold a layer's writes to the residual, right after any LoRA
-update of the same write and before the write joins the residual:
+Each engine applies the plan's steering terms to a layer's writes to the
+residual, right after any LoRA update of the same write and before the write
+joins the residual. The eager pass steers the F32 (or FP16 row) buffer in
+place; a fused pass (below) steers the write as its consumer reads it:
 
 | Engine | Ablated writes | Addition write |
 | --- | --- | --- |
 | `qwen4exp` (Flash-Next, Qwen4-35B-A3B) | `block_out` after the mixer and after the MoE epilogue, before the hyper-connection combine | MoE `block_out` |
 | Qwen3.8-27B | attention/GDN output projection and FFN down projection | FFN down projection |
-| Inkling 2 | attention output; expert pair rows (FP16 in the fast prefill route, weighted F32 partials in decode), the combined `moe` rows in the generic route | attention output |
+| Inkling 2 | attention output; expert pair rows (FP16 in the eager fast prefill route, their weighted F32 sum in the fused one, weighted F32 partials in decode), the combined `moe` rows in the generic route | attention output |
 
 Each projection runs on a write's raw output before anything else reads it:
 the shared-expert gate, the routing weights, the MoE and hyper-connection
@@ -86,19 +87,21 @@ The standalone kernel (`src/runtime/lora/steering.hip`) runs one 256-thread
 block per row with a fixed strided dot product and tree reduction, so a row's
 bits do not depend on the batch.
 
-A plan that only steers, with one term per site, is fused: the kernel that
-consumes each steered write applies the term as it reads the write, with the
-direction pointer and coefficient as kernel arguments
-(`hip::SteeringTerm`, device helpers in `src/runtime/lora/steering_device.hpp`).
-Each consumer has a steered template instantiation beside the stock one, so
-stock requests keep main's kernels, registers and captured graphs. The fused
-step keeps the stock route and is captured as its own graph, keyed by the
-plan's `SteeringGraphIdentity` (directions, widths, coefficients and modes):
+A plan that only steers is fused: the kernel that consumes each steered
+write applies the term as it reads the write, with the direction pointer and
+coefficient as kernel arguments (`hip::SteeringTerm`, device helpers in
+`src/runtime/lora/steering_device.hpp`). `qwen4exp` and Inkling 2 fuse only
+plans with one term per site; Qwen3.8-27B fuses a site's last term and applies
+the earlier ones standalone. Each consumer has a steered template
+instantiation beside the stock one, so stock requests keep main's kernels,
+registers and captured graphs. The fused decode step keeps the stock route
+and is captured as its own graph, keyed by the plan's `SteeringGraphIdentity`
+(directions, widths, coefficients and modes):
 
 | Engine | Fused consumers |
 | --- | --- |
 | `qwen4exp` | hyper-connection combine (all variants, including the fused HC mix and the deferred MoE epilogue); `KeepsOutputs` stays off |
-| Qwen3.8-27B | decode: residual add with the RMS norm that reads it; prefill: the FP16 projection route and FFN down residual adds |
+| Qwen3.8-27B | single-session decode (captured): residual add with the RMS norm that reads it; batched decode, verification and prefill (eager adapted pass): the residual adds, and the FP16 projection route in prefill. Prefill's other attention/GDN routes keep the standalone kernel |
 | Inkling 2 | decode `ConvResid`/mix; prefill post-convolution, conv state, `ConvAdd` and the MoE tail over expert pair rows |
 
 Every consumer that owns a row reduces the dot product itself in the
@@ -108,9 +111,9 @@ Qwen3.8-27B a fused row has the bits of the eager pass. Inkling 2 has one
 order of its own for a decode row (`conv_resid_steer_scale` in
 `src/models/inkling2/hip/fast.hip`: 576 lanes of four channels, a wave
 shuffle tree, the wave sums in order): the mix that absorbs a post-convolution
-reduces its row in place, and a standalone `ConvResid` or a verification
-step, whose rows read the steered inputs of the rows before them, takes the
-scales from a pre-pass in the same order. Inkling prefill splits rows over
+reduces its row in place, as a standalone decode `ConvResid` does with one
+block per row; a verification step, whose rows read the steered inputs of the
+rows before them, takes the scales from a pre-pass in the same order. Inkling prefill splits rows over
 blocks and takes per-token scales from `LaunchSteerRowScales` and
 `LaunchSteerPairScales`. Steered rows stay batch invariant.
 
