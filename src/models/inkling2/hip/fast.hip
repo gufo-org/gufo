@@ -1652,12 +1652,10 @@ __device__ __forceinline__ float conv_resid_steer_scale(const ConvResidArgs& a,
   return -a.steer_coefficient * total;
 }
 
-// kOwn (with kSteer): every row is steered by `own_scale` instead of the
-// pre-pass scales.
-template<bool kSteer = false, bool kOwn = false>
+// kSteer: row r's input is steered with the pre-pass scale steer_scale[r].
+template<bool kSteer = false>
 __device__ __forceinline__ void conv_resid_elem(const ConvResidArgs& a, int c,
-                                                int tok = 0,
-                                                float own_scale = 0.f) {
+                                                int tok = 0) {
   const size_t to = (size_t)tok * 2304;
   float* st = a.slot[tok * 48].conv + (size_t)a.conv_off * 3 + (size_t)c * 3;
   auto input = [&](int r) {
@@ -1679,7 +1677,7 @@ __device__ __forceinline__ void conv_resid_elem(const ConvResidArgs& a, int c,
       xc = a.x[(size_t)r * 2304 + c];
     }
     if constexpr (kSteer)
-      xc = fmaf(kOwn ? own_scale : a.steer_scale[r], a.steer_v[c], xc);
+      xc = fmaf(a.steer_scale[r], a.steer_v[c], xc);
     return xc;
   };
   const float xc = input(tok);
@@ -1727,6 +1725,12 @@ __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
   // lane t holds channels t + r * 576, the order of conv_resid_steer_scale.
   constexpr bool own = kSteer && kOwn;
   float sv[kSteer ? R : 1];
+  // The direction does not depend on the producers: its loads go first.
+  if constexpr (own) {
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+      sv[r] = a.steer_v[threadIdx.x + r * 576];
+  }
 #pragma unroll
   for (int r = 0; r < R; ++r) {
     const int c = threadIdx.x + r * 576;
@@ -1768,7 +1772,6 @@ __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
       } else {
         xc = a.x[(size_t)tok * 2304 + c];
       }
-      sv[r] = a.steer_v[c];
     } else {
       xc = input(tok);
     }
@@ -1791,7 +1794,8 @@ __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
     {
       float scale = a.steer_coefficient;
       if (a.steer_ablate) {
-        __shared__ float wave_sums[18];
+        // Read back as four float4 and a float2, summed in wave order.
+        __shared__ __align__(16) float wave_sums[20];
         float d = 0.f;
 #pragma unroll
         for (int r = 0; r < R; ++r)
@@ -1800,9 +1804,19 @@ __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
         if ((threadIdx.x & 31u) == 0)
           wave_sums[threadIdx.x / 32] = d;
         __syncthreads();
+        const float4* w4 = reinterpret_cast<const float4*>(wave_sums);
         float total = 0.f;
-        for (int w = 0; w < 18; ++w)
-          total += wave_sums[w];
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+          const float4 q = w4[w];
+          total += q.x;
+          total += q.y;
+          total += q.z;
+          total += q.w;
+        }
+        const float2 tail = reinterpret_cast<const float2*>(wave_sums)[8];
+        total += tail.x;
+        total += tail.y;
         scale = -a.steer_coefficient * total;
       }
 #pragma unroll
@@ -1832,15 +1846,17 @@ __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
     }
   }
 }
-template<bool kSteer = false, bool kOwn = false>
+template<bool kSteer = false>
 __global__ void __launch_bounds__(256) k_conv_resid(ConvResidArgs a) {
   const int c = blockIdx.x * 256 + threadIdx.x;
-  float own_scale = 0.f;
-  // Without pre-pass scales each block reduces its row's scale itself.
-  if constexpr (kOwn)
-    own_scale = conv_resid_steer_scale(a, blockIdx.z);
   if (c < 2304)
-    conv_resid_elem<kSteer, kOwn>(a, c, blockIdx.z, own_scale);
+    conv_resid_elem<kSteer>(a, c, blockIdx.z);
+}
+
+// A steered decode ConvResid without pre-pass scales (no `cap`): one block
+// per row, as the k_mix prologue, reducing the row's scale in the block.
+__global__ void __launch_bounds__(576) k_conv_resid_rows_steer(ConvResidArgs a) {
+  conv_resid_block<true, true>(a, blockIdx.x);
 }
 
 // The scales of a step's rows (conv_resid_steer_scale) for rows that read
@@ -1865,6 +1881,29 @@ __global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
   const int q = blockIdx.x, tok = blockIdx.y, wave = threadIdx.x / 32,
             lane = threadIdx.x % 32;
   const size_t toff = (size_t)tok * 2304;
+  // A steered prologue reduces its row before it writes it: the waves whose
+  // state the prologue leaves alone load it first, under that reduction.
+  float4 xpre[kSteer ? 18 : 1];
+  bool loaded = false;
+  if constexpr (kSteer) {
+    loaded = j.has_cr && wave < j.n && j.st[wave] != j.cr.cur &&
+             j.st[wave] != j.cr.blk;
+    if (loaded) {
+      const float4* xp = (const float4*)(j.st[wave] + toff);
+      const v4h* xh = j.sh[wave]
+                          ? (const v4h*)((const _Float16*)j.sh[wave] + toff)
+                          : nullptr;
+      if (xh) {
+#pragma unroll
+        for (int i = 0; i < 18; ++i)
+          xpre[i] = h4f(xh[lane + 32 * i]);
+      } else {
+#pragma unroll
+        for (int i = 0; i < 18; ++i)
+          xpre[i] = xp[lane + 32 * i];
+      }
+    }
+  }
   if (j.has_cr) {
     conv_resid_block<kSteer, kOwn>(j.cr, tok);
     __syncthreads();
@@ -1877,7 +1916,11 @@ __global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
     const float4* qp = (const float4*)qv;
     float ss = 0.f, d = 0.f;
     float4 xv[18];
-    if (xh) {
+    if (loaded) {
+#pragma unroll
+      for (int i = 0; i < 18; ++i)
+        xv[i] = xpre[i];
+    } else if (xh) {
 #pragma unroll
       for (int i = 0; i < 18; ++i)
         xv[i] = h4f(xh[lane + 32 * i]);
@@ -5932,9 +5975,12 @@ void TouchN(hipStream_t s, const TouchList& l, int blocks) {
 }
 
 void Mix(hipStream_t s, const MixJob& j, float eps) {
-  if (j.has_cr && j.cr.steer_v != nullptr && j.cr.steer_scale == nullptr)
+  if (j.has_cr && j.cr.steer_v != nullptr && j.cr.steer_scale == nullptr) {
+    if (j.cr.cap != nullptr)
+      throw std::invalid_argument(
+          "inkling2: a steered verification mix needs pre-pass scales");
     k_mix<true, true><<<dim3(j.nq, j.ntok), 576, 0, s>>>(j, eps);
-  else if (j.has_cr && j.cr.steer_v != nullptr)
+  } else if (j.has_cr && j.cr.steer_v != nullptr)
     k_mix<true><<<dim3(j.nq, j.ntok), 576, 0, s>>>(j, eps);
   else
     k_mix<<<dim3(j.nq, j.ntok), 576, 0, s>>>(j, eps);
@@ -6020,9 +6066,12 @@ void ConvResidSteerScales(hipStream_t s, const ConvResidArgs& a, int nb,
 }
 
 void ConvResid(hipStream_t s, const ConvResidArgs& a, int nb) {
-  if (a.steer_v != nullptr && a.steer_scale == nullptr)
-    k_conv_resid<true, true><<<dim3(9, 1, nb), 256, 0, s>>>(a);
-  else if (a.steer_v != nullptr)
+  if (a.steer_v != nullptr && a.steer_scale == nullptr) {
+    if (a.cap != nullptr)
+      throw std::invalid_argument(
+          "inkling2: a steered verification ConvResid needs pre-pass scales");
+    k_conv_resid_rows_steer<<<nb, 576, 0, s>>>(a);
+  } else if (a.steer_v != nullptr)
     k_conv_resid<true><<<dim3(9, 1, nb), 256, 0, s>>>(a);
   else
     k_conv_resid<<<dim3(9, 1, nb), 256, 0, s>>>(a);

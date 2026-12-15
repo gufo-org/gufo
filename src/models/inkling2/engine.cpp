@@ -368,7 +368,9 @@ struct Engine::Impl {
   // device argmax and GPU linear sampler workspaces
   float* d_amax_ws = nullptr;
   int* d_amax = nullptr;
-  int* h_amax = nullptr;    // pinned
+  int* h_amax = nullptr;  // pinned
+  // Per-row LoRA/steering logit status of a step (CheckAdaptedRows), pinned.
+  std::uint32_t* h_lora_status = nullptr;
   float* h_rows = nullptr;  // pinned [kMaxB][vocab]: a verification's logits
   float* d_ls_temp = nullptr;
   float* d_ls_minp = nullptr;
@@ -665,6 +667,8 @@ struct Engine::Impl {
         (void)hipEventDestroy(e);
     if (h_amax)
       (void)hipHostFree(h_amax);
+    if (h_lora_status)
+      (void)hipHostFree(h_lora_status);
     if (h_rows)
       (void)hipHostFree(h_rows);
     if (h_ls_temp)
@@ -900,6 +904,9 @@ struct Engine::Impl {
     d_amax_ws = NewBuf(B * 64 * 2);
     d_amax = NewInts(B);
     Check(hipHostMalloc(reinterpret_cast<void**>(&h_amax), B * sizeof(int)),
+          "pinned");
+    Check(hipHostMalloc(reinterpret_cast<void**>(&h_lora_status),
+                        B * sizeof(std::uint32_t)),
           "pinned");
     Check(hipHostMalloc(reinterpret_cast<void**>(&h_rows),
                         B * cfg->n_vocab_text * sizeof(float)),
@@ -1704,6 +1711,14 @@ struct Engine::Impl {
     });
     steer_graph_identity_ = plan->SteeringGraphIdentity();
   }
+  /// Adds the direction of the fused steering term at `site` (if any) to a
+  /// decode prefetch list.
+  void TouchSteer(fs::TouchList& tl, std::uint32_t site) const {
+    if (steer_ == nullptr)
+      return;
+    const auto term = steer_->SoleSteer(site);
+    tl.Add(term.v, term.v != nullptr ? kEmbd * sizeof(float) : 0);
+  }
   /// Per-row steering scales of the attention and the expert write ([2][B]).
   float* d_steer_scale = nullptr;
   /// Points `ca` at the fused steering of the write at `site`. The kernel
@@ -1734,15 +1749,8 @@ struct Engine::Impl {
   void FlushPending() {
     if (!pend.on)
       return;
-    // One block reduces the row's steering scale; ConvResid's blocks split
-    // the row.
-    if (pend.a.steer_v != nullptr && pend.a.steer_scale == nullptr &&
-        pend.a.steer_ablate) {
-      float* scales =
-          d_steer_scale + (pend.a.conv_off == kConvOffAttn ? 0 : kMaxB);
-      fs::ConvResidSteerScales(ds, pend.a, nb, scales);
-      pend.a.steer_scale = scales;
-    }
+    // A steered decode row without pre-pass scales takes one block per row,
+    // which reduces the row's scale itself (fs::ConvResid).
     fs::ConvResid(ds, pend.a, nb);
     pend.on = false;
   }
@@ -1976,6 +1984,10 @@ struct Engine::Impl {
       tl.Add(D(L.attn_output), L.attn_output.size_bytes);
       if (ctl_half)
         tl.Add(HW(L.ffn_gate_inp), L.ffn_gate_inp.size_bytes / 2);
+      // The steering direction of the attention write, which the next mix
+      // reads on the critical path.
+      if constexpr (!Adapted)
+        TouchSteer(tl, AttentionSite(ip));
       Prefetch(tl);
     }
     // C. conv + clip + KV write (in the attention launch for distinct
@@ -2122,6 +2134,9 @@ struct Engine::Impl {
       const LayerWeights& N = w->layers[d_visits[vi + 1].ip];
       fs::TouchList tl;
       tl.Add(D(N.attn_q), N.attn_q.size_bytes);
+      // This visit's expert write direction, read by the next visit's mix.
+      if constexpr (!Adapted)
+        TouchSteer(tl, ExpertSite(ip));
       if (ctl_half && d_visits[vi + 1].msg)
         for (int j = 0; j < 3; ++j) {
           const LoopController& c = N.loop[kStreamQ + j];
@@ -2530,7 +2545,7 @@ struct Engine::Impl {
             "slot table");
     const int key = ctx * 128 + n + (decode_prefetch ? (1 << 29) : 0) +
                     (steer != nullptr ? kSteerGraphBit : 0);
-    std::uint32_t status[kMaxB];
+    std::uint32_t* const status = h_lora_status;
     const bool checked = Adapted || steer != nullptr;
     if constexpr (Adapted) {
       auto* plan = sess[0]->lora_.get();
@@ -2682,7 +2697,7 @@ struct Engine::Impl {
                     (decode_prefetch ? (1 << 29) : 0) +
                     (steer != nullptr ? kSteerGraphBit : 0);
     const int fkey = -key;  // failed verification captures
-    std::uint32_t status[kMaxB];
+    std::uint32_t* const status = h_lora_status;
     const bool checked = Adapted || steer != nullptr;
     std::optional<::gufo::hip::DeviceLoraPlan::Submission> submission;
     if constexpr (Adapted) {

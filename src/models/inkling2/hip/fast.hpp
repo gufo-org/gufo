@@ -143,8 +143,9 @@ struct ConvResidArgs {
   // Steering of the write (a steered launch when non-null): row b's input
   // (after the nsum partials are added) becomes x + steer_scale[b] * steer_v,
   // the scales from ConvResidSteerScales over this step's rows.
-  // A null steer_scale (no `cap`) has each block reduce its own row's scale
-  // from steer_coefficient and steer_ablate instead, with no pre-pass.
+  // A null steer_scale (no `cap`) has the launch reduce each row's scale in
+  // one block per row from steer_coefficient and steer_ablate instead, with
+  // no pre-pass.
   const float* steer_v = nullptr;
   const float* steer_scale = nullptr;
   float steer_coefficient = 0.0f;
