@@ -6,7 +6,6 @@
 #include <cmath>
 #include <cstring>
 #include <gufo/ext/experimental/device_lora.hpp>
-#include <gufo/ext/gguf_reader.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/host_budget.hpp>
 #include <limits>
@@ -182,7 +181,8 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   m->options_ = options;
-  m->builtin_traversal_ = !weights && !stages;
+  const bool custom_weights = weights != nullptr;
+  m->builtin_traversal_ = !custom_weights && !stages;
   m->source_ = weights ? std::move(weights)
                        : ext::qwen::qwen4exp::CreateGgufWeightSource(
                              std::string(options.traits->display_name()));
@@ -200,6 +200,9 @@ std::shared_ptr<Model> Model::Load(
   if (!m->source_->BindTrunk(m->weights_.get(), error_msg)) {
     return nullptr;
   }
+  if (custom_weights)
+    m->weights_->hadamard_folded |=
+        HadamardFoldedOrUnreadable(model_path, m->base_metadata_unreadable_);
   if (!options.traits->AcceptsConfig(m->weights_->config, error_msg) ||
       !options.traits->AcceptsWeights(*m->weights_, nullptr, error_msg)) {
     return nullptr;
@@ -379,6 +382,10 @@ std::shared_ptr<Model> Model::Load(
   }
   exec.max_context = options.max_context;
   exec.stages = m->stages_.get();
+  exec.stage_hooks = exec.stages->Hooks();
+  m->text_lora_traversal_ =
+      m->builtin_traversal_ ||
+      (exec.stage_hooks & ext::qwen::qwen4exp::kTextAdapters);
   if (m->dflash_) {
     exec.dflash2_layers = m->dflash_->TargetLayers();
     exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;

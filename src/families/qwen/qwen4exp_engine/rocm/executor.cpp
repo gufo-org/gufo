@@ -1043,7 +1043,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     if (!e->stages_->Attach({e->stage_scratch_, bytes, e->stream_, limits},
                             error_msg))
       return nullptr;
-    const std::uint32_t hooks = e->stages_->Hooks();
+    const std::uint32_t hooks = options.stage_hooks;
     e->prompt_layer_hook_ = (hooks & fn::kPromptLayers) != 0;
     e->allow_decode_graphs_ = (hooks & fn::kNoDecodeGraphs) == 0;
     e->allow_decode_overlap_ = (hooks & fn::kNoDecodeOverlap) == 0;

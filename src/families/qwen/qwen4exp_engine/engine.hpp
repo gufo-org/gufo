@@ -202,9 +202,8 @@ public:
     return *tokenizer_;
   }
   [[nodiscard]] std::size_t ResidentBytes() const noexcept;
-  /// Whether request adapters can target this model: its traits name
-  /// adapter sites (ModelTraits::TextLoraSites) and it runs the built-in
-  /// GGUF weights and stages.
+  /// Whether text LoRA can target this model. Custom stages or weight
+  /// sources require stages that opt in through kTextAdapters.
   [[nodiscard]] bool SupportsTextLora() const noexcept;
   /// Uploads a GGUF adapter declaring only the supported trunk sites.
   /// Throws std::invalid_argument for an unsupported model or adapter.
@@ -299,6 +298,8 @@ private:
   [[nodiscard]] bool InDraftSubset(std::int32_t token) const;
   /// Loaded without custom stages or a custom weight source.
   bool builtin_traversal_{false};
+  bool text_lora_traversal_{false};
+  bool base_metadata_unreadable_{false};
   /// Request adapter state (the extension's device LoRA runtime), held by
   /// pointer so this header needs no HIP declarations.
   std::unique_ptr<hip::DeviceLoraModel> lora_model_;

@@ -11,8 +11,25 @@ namespace {
 
 using models::qwen4exp::rocm::DeviceLayer;
 using models::qwen4exp::rocm::DeviceTensor;
+using models::qwen4exp::rocm::Executor;
 using models::qwen4exp::rocm::FromTensor;
 using models::qwen4exp::rocm::ToTensor;
+
+// On an adapted pass, a text LoRA update covers all rows of the MoeFfn call
+// once: a delegated helper or AddAdapter may not claim a site twice or for a
+// shortened context. Callers record the sites only after they succeed.
+bool CanCoverLora(std::uint32_t covered, std::uint32_t call_rows,
+                  const StageContext& ctx, std::uint32_t sites,
+                  std::uint32_t rows) {
+  const char* error = nullptr;
+  if (rows != call_rows)
+    error = "text LoRA updates need all rows of the MoeFfn call";
+  else if (covered & sites)
+    error = "text LoRA update applied twice in one MoeFfn call";
+  if (error && ctx.error)
+    *ctx.error = error;
+  return error == nullptr;
+}
 
 template<typename L>
 auto& Field(L& l, TensorId id) noexcept {
@@ -127,8 +144,15 @@ bool DefaultStages::MoeDefersEpilogue(const StageContext& ctx) const {
 
 bool DefaultStages::MoeFfn(const StageContext& ctx, const MoeRouting& routing,
                            const float* x, float* out) const {
-  return impl_->executor->DefaultMoeFfn(LayerAccess::Device(ctx.layer), routing,
-                                        x, out, ctx.n_tokens, ctx.error);
+  const auto& e = *impl_->executor;
+  if (e.pass_lora_ && !CanCoverLora(e.moe_lora_mask_, e.moe_lora_rows_, ctx,
+                                    Executor::kMoeLoraMask, ctx.n_tokens))
+    return false;
+  if (!e.DefaultMoeFfn(LayerAccess::Device(ctx.layer), routing, x, out,
+                       ctx.n_tokens, ctx.error))
+    return false;
+  e.moe_lora_mask_ |= Executor::kMoeLoraMask;
+  return true;
 }
 
 bool DefaultStages::MtpHead(const StageContext& ctx,
@@ -143,8 +167,15 @@ bool DefaultStages::SharedExpert(const StageContext& ctx,
   (void)routing;
   const auto& e = *impl_->executor;
   const DeviceLayer& l = LayerAccess::Device(ctx.layer);
-  if (!side)
-    return e.SharedExpertRows(l, x, ctx.n_tokens, ctx.error);
+  if (e.pass_lora_ && !CanCoverLora(e.moe_lora_mask_, e.moe_lora_rows_, ctx,
+                                    Executor::kSharedLoraMask, ctx.n_tokens))
+    return false;
+  if (!side) {
+    if (!e.SharedExpertRows(l, x, ctx.n_tokens, ctx.error))
+      return false;
+    e.moe_lora_mask_ |= Executor::kSharedLoraMask;
+    return true;
+  }
   const hipStream_t main = e.stream_;
   if (hipEventRecord(e.side_start_, main) != hipSuccess ||
       hipStreamWaitEvent(e.side_stream_, e.side_start_, 0) != hipSuccess) {
@@ -192,6 +223,36 @@ bool DefaultStages::SharedExpert(const StageContext& ctx,
       *ctx.error = "side stream join failed";
     return false;
   }
+  e.moe_lora_mask_ |= Executor::kSharedLoraMask;
+  return true;
+}
+
+bool DefaultStages::AddAdapter(const StageContext& ctx, TensorId id,
+                               const float* x, float* out,
+                               std::uint32_t rows) const {
+  Executor::LoraSlot slot;
+  switch (id) {
+    case TensorId::kShexpGate:
+      slot = Executor::kLoraSharedGate;
+      break;
+    case TensorId::kShexpUp:
+      slot = Executor::kLoraSharedUp;
+      break;
+    case TensorId::kShexpDown:
+      slot = Executor::kLoraSharedDown;
+      break;
+    default:
+      if (ctx.error)
+        *ctx.error = "AddAdapter requires a shared-expert projection";
+      return false;
+  }
+  const auto& e = *impl_->executor;
+  if (!CanCoverLora(e.moe_lora_mask_, e.moe_lora_rows_, ctx, 1U << slot, rows))
+    return false;
+  if (const auto site = e.LoraAt(LayerAccess::Device(ctx.layer), slot))
+    e.pass_lora_->Add(*site, x, out, rows, Executor::LoraRegime(rows),
+                      e.stream_);
+  e.moe_lora_mask_ |= 1U << slot;
   return true;
 }
 
@@ -227,8 +288,16 @@ bool DefaultStages::RoutedExperts(const StageContext& ctx,
                                   const MoeRouting& routing, const float* x,
                                   float* out) const {
   (void)routing;
-  return impl_->executor->MoeExperts(LayerAccess::Device(ctx.layer), x, out,
-                                     ctx.n_tokens, ctx.error);
+  const auto& e = *impl_->executor;
+  constexpr std::uint32_t kRouted = 1U << Executor::kLoraRoutedDown;
+  if (e.pass_lora_ && !CanCoverLora(e.moe_lora_mask_, e.moe_lora_rows_, ctx,
+                                    kRouted, ctx.n_tokens))
+    return false;
+  if (!e.MoeExperts(LayerAccess::Device(ctx.layer), x, out, ctx.n_tokens,
+                    ctx.error))
+    return false;
+  e.moe_lora_mask_ |= kRouted;
+  return true;
 }
 
 void DefaultStages::MoeEpilogue(const StageContext& ctx,

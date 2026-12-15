@@ -18,13 +18,15 @@
 // after a selection change, prefill chunk invariance, the refusal of a
 // Hadamard-marked adapter and stock beside two adapters on one executor.
 // Capturing stages check projection inputs on 1, 40 and 1,025 rows, and the
-// shared expert's activation after gate and up updates on each route. The
-// DFlash2 pass checks adapted DFlash2 against AR, wide verification and that a
-// failed or cancelled lane leaves its neighbours' logits and drafter context
-// intact. A model without a DFlash2 drafter takes DFLASH2 as "-": the MTP pass
-// then checks the lanes with MTP drafts. ADAPTER adds its own FP64 site checks:
-// the dense one for an F32 file covering all dense or all dense output sites,
-// the routed one for its expert stacks.
+// shared expert's activation after gate and up updates on each route.
+// Flash-Next also runs every dense site through opted-in stages, checking
+// zero-B identity, isolated updates and a skipped shared-expert update.
+// The DFlash2 pass checks adapted DFlash2 against AR, wide verification and
+// that a failed or cancelled lane leaves its neighbours' logits and drafter
+// context intact. A model without a DFlash2 drafter takes DFLASH2 as "-": the
+// MTP pass then checks the lanes with MTP drafts. ADAPTER adds its own FP64
+// site checks: the dense one for an F32 file covering all dense or all dense
+// output sites, the routed one for its expert stacks.
 
 #include <algorithm>
 #include <array>
@@ -35,6 +37,7 @@
 #include <iostream>
 #include <memory>
 #include <new>
+#include <numeric>
 #include <optional>
 #include <string>
 #include <tuple>
@@ -51,6 +54,7 @@
 #include "src/families/qwen/qwen4exp_engine/weight_source.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
 #include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
+#include "src/families/qwen/text/tokenizer.hpp"
 #include "tests/support/dense_lora_oracle.hpp"
 #include "tests/support/lora_nonfinite.hpp"
 #include "tests/support/temporary_directory.hpp"
@@ -88,9 +92,8 @@ struct LoraTestAccess {
     return estimates;
   }
   static auto& Executor(Model& model) { return *model.executor_; }
-  static const ModelWeights& Weights(const Model& model) {
-    return *model.weights_;
-  }
+  static ModelWeights& Weights(Model& model) { return *model.weights_; }
+  static const auto& Device(Model& model) { return *model.device_; }
   static double StockD2Rate(const Session& session) {
     return session.d2_rate_.rate();
   }
@@ -151,6 +154,15 @@ struct ExecutorTestAccess {
   // A plan built in the test, outside registration (custom stages).
   static void SetPlan(Session& s, std::unique_ptr<hip::DeviceLoraPlan> plan) {
     s.lora_ = std::move(plan);
+  }
+  // Change only the measured decode step, keeping the stock prefix intact.
+  static void SetPlan(
+      Session& s, const Model& model,
+      const std::shared_ptr<const ext::TextLoraSelection>& selected) {
+    hip::DeviceLoraPlan::Install(
+        s.lora_, s.retired_lora_, model.LoraModel(),
+        model.config().num_layers * Executor::kLoraSlots, selected,
+        s.lora_scratch_);
   }
   // Adapted updates so far that read F16 projection rows.
   static std::uint32_t LoraHalfAdds(const Executor& exec) {
@@ -886,6 +898,7 @@ using namespace gufo;
 using namespace test::dense_lora;
 using test::DeviceBuffer;
 namespace q = models::qwen4exp;
+namespace fn = ext::qwen::qwen4exp;
 using Exec = q::rocm::Executor;
 using Selection = std::shared_ptr<const ext::TextLoraSelection>;
 using Mode = core::SessionMode;
@@ -1133,6 +1146,8 @@ public:
   bool MoeFfn(const ext::qwen::qwen4exp::StageContext& ctx,
               const ext::qwen::qwen4exp::MoeRouting& routing, const float* x,
               float* out) override {
+    if (!reduce && ctx.layer.index() == layer && ctx.n_tokens == 1025)
+      Copy(input, x, ctx.n_tokens, hidden);
     if (!ctx.defaults.MoeFfn(ctx, routing, x, out))
       return false;
     if (ctx.layer.index() == layer) {
@@ -1148,7 +1163,7 @@ public:
   };
   const bool reduce;
   std::uint32_t layer{0}, hidden{0}, ff{0};
-  Rows mixer, shared, up;
+  Rows mixer, shared, up, input;
 
 private:
   static void Copy(Rows& to, const float* from, std::uint32_t rows,
@@ -1162,6 +1177,18 @@ private:
   }
 };
 
+void CheckLoraRefusal(q::Model& model, std::string_view reason) {
+  Require(!model.SupportsTextLora(), "unexpected text LoRA capability");
+  try {
+    (void)model.RegisterLora("unused.gguf");
+  } catch (const std::invalid_argument& e) {
+    Require(std::string_view(e.what()).find(reason) != std::string_view::npos,
+            e.what());
+    return;
+  }
+  throw std::runtime_error("expected text LoRA refusal");
+}
+
 // Each hook reads the rows its projection read, on every route: a plan whose
 // factor rows are rows o' of the projection's own base weight W, written to
 // columns o, adds m * (W x)[o'] = m * stock[o'] there. The stock output is the
@@ -1173,8 +1200,8 @@ private:
 // has no stock rows to read on the fused decode route, so its reference is
 // the same plan at multiplier zero. Capturing the mixer output keeps the MoE
 // epilogue in place, so the shared up prompts run again on stages that let
-// it defer. There the fused prefill mixer of a 1,025-row pass can omit the
-// F32 FFN input rows, which a shared gate or up update keeps.
+// it defer. The wide mixer must write the same F32 FFN input for the
+// override with and without a shared up update.
 void CheckHookInputs(const std::string& path) {
   std::string error;
   std::shared_ptr<q::Model> m;
@@ -1190,6 +1217,8 @@ void CheckHookInputs(const std::string& path) {
     capture->ff = m->config().shared_expert_ff;
   };
   load(true);
+  CheckLoraRefusal(*m,
+                   "text LoRA requires the built-in GGUF weights and stages");
   const q::Config c = m->config();
   {
     const auto& weights = q::LoraTestAccess::Weights(*m);
@@ -1294,6 +1323,12 @@ void CheckHookInputs(const std::string& path) {
       const auto stock =
           run(rows, probe.slot,
               probe.slot == Exec::kLoraSharedUp ? plan(0) : nullptr);
+      if (!capture->reduce && rows == 1025) {
+        const auto materialized = capture->input.values;
+        run(rows, probe.slot, nullptr);
+        Require(BitEqual(materialized, capture->input.values),
+                "custom MoeFfn received stale F32 input");
+      }
       const auto half_adds = q::rocm::ExecutorTestAccess::LoraHalfAdds(exec);
       const auto adapted = run(rows, probe.slot, plan(kMultiplier));
       const bool half_route =
@@ -1442,6 +1477,9 @@ void CheckWide(q::Model& m, const Selection& selected,
   std::cout << "wide verification of " << chain.size() << " rows exact\n";
 }
 
+void CheckPacked(q::Model& m, const Selection& selected,
+                 std::span<const std::int32_t> rollback_prefix = {});
+
 void CheckReplay(q::Model& m, const Selection& selected) {
   std::string error;
   const auto make = [&](Mode mode) {
@@ -1588,7 +1626,12 @@ void CheckReplay(q::Model& m, const Selection& selected) {
             BitEqual(reference->Logits(), good.session->Logits()),
         "healthy lane continuation differs");
   }
+  CheckPacked(m, selected, prefix);
+}
 
+void CheckPacked(q::Model& m, const Selection& selected,
+                 std::span<const std::int32_t> rollback_prefix) {
+  std::string error;
   std::array<std::vector<std::int32_t>, 3> proposals{
       {{64, 78}, {925, 8154, 543, 11, 24, 156, 399}, {8270, 371, 911, 17}}};
   std::array<std::string_view, 3> prompts{"Red and blue",
@@ -1599,8 +1642,10 @@ void CheckReplay(q::Model& m, const Selection& selected) {
   std::vector<float> expected;
   for (std::size_t i = 0; i < proposals.size(); ++i) {
     auto prompt = m.Tokenize(prompts[i]);
-    auto ref = make(Mode::kAutoregressive);
-    auto& lane = lanes.emplace_back(make(Mode::kSpeculative));
+    auto ref = m.CreateSession(Mode::kAutoregressive, 2048, &error);
+    auto& lane =
+        lanes.emplace_back(m.CreateSession(Mode::kSpeculative, 2048, &error));
+    Require(ref && lane, error);
     ref->InstallLora(selected);
     lane->InstallLora(selected);
     Require(ref->Sync(prompt, &error) && lane->Sync(prompt, &error), error);
@@ -1624,13 +1669,18 @@ void CheckReplay(q::Model& m, const Selection& selected) {
   }
   Require(BitEqual(actual, expected),
           "packed verification logits differ from scalar lanes");
+  std::cout << "ragged verification 2+7+4 rows exact (" << actual.size()
+            << " logits)\n";
+  // Custom stages do not defer rollback.
+  if (rollback_prefix.empty())
+    return;
   // Leave the first lane with a real deferred rollback for both orderings.
   for (bool stock_first : {true, false}) {
     auto& first = *lanes.front();
     first.Reset();
     first.InstallLora(stock_first ? nullptr : selected);
     lanes.back()->InstallLora(stock_first ? selected : nullptr);
-    Require(first.Sync(prefix, &error), error);
+    Require(first.Sync(rollback_prefix, &error), error);
     auto& state = q::LoraTestAccess::State(first);
     Require(exec.Forward(state, proposals[0], 1, nullptr,
                          Exec::ForwardMode::kVerify, &error) &&
@@ -1643,8 +1693,6 @@ void CheckReplay(q::Model& m, const Selection& selected) {
                 pending == q::rocm::ExecutorTestAccess::PendingRollback(state),
             "heterogeneous batch consumed pending rollback");
   }
-  std::cout << "ragged verification 2+7+4 rows exact (" << actual.size()
-            << " logits)\n";
 }
 
 // Adapted decode keeps its tokens and logits with the shared expert on the
@@ -1944,9 +1992,7 @@ void CheckMarkedAdapter(q::Model& m, std::span<const Site> sites,
   std::cout << "Hadamard-marked adapter refused\n";
 }
 
-// Returns the zero-B selection over `inputs`.
-Selection CheckInputSites(q::Model& m, std::span<const Site> inputs,
-                          const std::filesystem::path& dir) {
+void CheckUnsupportedInputs(q::Model& m, const std::filesystem::path& dir) {
   const auto& c = m.config();
   const auto refused = dir / "fixture-unsupported.gguf";
   const auto reject = [&](std::string role, unsigned width,
@@ -1981,7 +2027,10 @@ Selection CheckInputSites(q::Model& m, std::span<const Site> inputs,
   for (const auto* role : {"ffn_gate_exps", "ffn_up_exps"})
     reject(role, c.expert_ff, true);
   std::cout << "unsupported input names refused\n";
+}
 
+Selection CheckZeroB(q::Model& m, std::span<const Site> inputs,
+                     const std::filesystem::path& dir) {
   // Unit scale and zero B exercise the adapted routes without changing
   // any projection. Compare every logit after prefill and one decode step.
   const std::filesystem::path files[] = {dir / "fixture-zero.gguf"};
@@ -2019,6 +2068,243 @@ Selection CheckInputSites(q::Model& m, std::span<const Site> inputs,
               << " rows and decode exact\n";
   }
   return selected;
+}
+
+// Give every Flash-Next adapter site format_state so even stock passes
+// take separate projections. Forward their GGUF payloads through Linear.
+class AdapterSource final : public fn::WeightSource {
+  std::unique_ptr<fn::WeightSource> source_ =
+      fn::CreateGgufWeightSource("Flash-Next");
+
+public:
+  bool Probe(const std::string& path) const override {
+    return source_->Probe(path);
+  }
+  bool Open(const std::string& path, const std::string& mtp,
+            std::string* error) override {
+    return source_->Open(path, mtp, error);
+  }
+  bool BindTrunk(q::ModelWeights* w, std::string* error) override {
+    if (!source_->BindTrunk(w, error))
+      return false;
+    for (auto& l : w->layers)
+      for (auto* t :
+           {&l.ssm_qkv, &l.ssm_gate, &l.ssm_out, &l.attn_q, &l.attn_k,
+            &l.attn_v, &l.attn_out, &l.shexp_gate, &l.shexp_up, &l.shexp_down})
+        if (!t->empty()) {
+          // Other types skip the upload's width accounting for the
+          // default projection's scratch, or its Q8_0 conversion.
+          if (t->type != core::GgmlType::kQ8_0) {
+            if (error)
+              *error = "adapter fixture forwards only Q8_0 projections, not " +
+                       std::string(t->name);
+            return false;
+          }
+          t->format_state = &t->type;
+        }
+    return true;
+  }
+  bool BindMtp(const q::Config& c, q::MtpWeights* mtp,
+               std::string* error) override {
+    return source_->BindMtp(c, mtp, error);
+  }
+  std::unique_ptr<tokenization::QwenTokenizer> Tokenizer(
+      const q::Config& c, std::string* error) override {
+    return source_->Tokenizer(c, error);
+  }
+  std::unique_ptr<q::NgramTable> Ngram(const q::ModelWeights& w,
+                                       std::string* error) override {
+    return source_->Ngram(w, error);
+  }
+  std::span<const core::GgufMappedRegion> Regions(bool mtp) const override {
+    return source_->Regions(mtp);
+  }
+  std::string ModelName() const override { return source_->ModelName(); }
+  fn::Tensor Upload(const q::TensorRef& t, const fn::UploadHint&,
+                    fn::UploadContext& up) override {
+    const auto size = t.SizeBytes();
+    constexpr std::size_t tail = 4096;
+    void* data = nullptr;
+    if (!up.Allocate(&data, size + tail) || up.Measuring())
+      return {};
+    if (!up.CopyFromRegion(t.shard, t.file_offset, size, data) ||
+        hipMemsetAsync(static_cast<std::uint8_t*>(data) + size, 0, tail,
+                       nullptr) != hipSuccess) {
+      up.Fail("adapter fixture upload failed");
+      return {};
+    }
+    return {data,
+            t.type,
+            static_cast<unsigned>(t.cols),
+            static_cast<unsigned>(t.rows),
+            1,
+            t.format_state};
+  }
+};
+
+class OptedInStages final : public fn::Stages {
+public:
+  enum class Fault { None, Omit, Zero, Partial, Shortened, Duplicate, Overlap };
+  Fault fault{Fault::None};
+  mutable unsigned hook_reads{0};
+  std::uint32_t Hooks() const override {
+    ++hook_reads;
+    return fn::kTextAdapters;
+  }
+  bool Attach(const fn::Attachment&, std::string*) override {
+    Require(hook_reads == 1, "Hooks must run before Attach");
+    return true;
+  }
+  bool Linear(const fn::StageContext& ctx, const fn::Tensor& w,
+              const fn::LinearInput& in, float* out) override {
+    Require(w.format_state() != nullptr, "expected a stage-run projection");
+    const auto type = *static_cast<const core::GgmlType*>(w.format_state());
+    const fn::Tensor gguf{w.data(), type, w.cols(), w.rows()};
+    // Keep decode arithmetic when a packed projection has more than eight rows.
+    const auto chunk = ctx.phase == fn::Phase::kDecode ? 8U : in.rows;
+    for (unsigned r = 0; r < in.rows; r += chunk)
+      if (!ctx.defaults.Linear(
+              ctx, gguf, {in.x + r * w.cols(), std::min(chunk, in.rows - r)},
+              out + r * w.rows()))
+        return false;
+    return true;
+  }
+  bool MoeFfn(const fn::StageContext& ctx, const fn::MoeRouting& routing,
+              const float* x, float* out) override {
+    using enum fn::TensorId;
+    if (ctx.layer.index() == fn::Layer::kMtp)
+      return ctx.defaults.MoeFfn(ctx, routing, x, out);
+    if (ctx.layer.index() == 1)
+      return ctx.defaults.SharedExpert(ctx, routing, x, false) &&
+             ctx.defaults.RoutedExperts(ctx, routing, x, out);
+    const auto& s = routing.scratch;
+    const auto n = ctx.n_tokens;
+    const auto project = [&](fn::TensorId id, const float* src, float* dst) {
+      if (!Linear(ctx, ctx.layer.tensor(id), {src, n}, dst))
+        return false;
+      if (fault == Fault::Omit)
+        return true;
+      if (fault == Fault::Shortened) {
+        fn::StageContext row = ctx;
+        row.n_tokens = 1;
+        return ctx.defaults.AddAdapter(row, id, src, dst, 1);
+      }
+      const auto rows = fault == Fault::Zero      ? 0U
+                        : fault == Fault::Partial ? n - 1
+                                                  : n;
+      return ctx.defaults.AddAdapter(ctx, id, src, dst, rows) &&
+             (fault != Fault::Duplicate ||
+              ctx.defaults.AddAdapter(ctx, id, src, dst, n));
+    };
+    if (!project(kShexpGate, x, s.shared_up))
+      return false;
+    // The delegate itself must refuse the gate site claimed above.
+    if (fault == Fault::Overlap)
+      return ctx.defaults.SharedExpert(ctx, routing, x, false) &&
+             ctx.defaults.RoutedExperts(ctx, routing, x, out);
+    if (!project(kShexpUp, x, s.shared_gate))
+      return false;
+    q::rocm::Swiglu(s.shared_up, s.shared_gate,
+                    std::size_t{n} * ctx.layer.tensor(kShexpUp).rows(),
+                    ctx.stream);
+    return project(kShexpDown, s.shared_up, s.shared_out) &&
+           ctx.defaults.RoutedExperts(ctx, routing, x, out);
+  }
+};
+
+void CheckOptedInStages(const std::string& base, const std::string& mtp,
+                        std::span<const Site> sites,
+                        const std::filesystem::path& dir,
+                        const std::filesystem::path& all_sites) {
+  std::string error;
+  auto stages = std::make_unique<OptedInStages>();
+  auto* fixture = stages.get();
+  auto m = q::Model::Load(base, Options(mtp, {}), std::move(stages),
+                          std::make_unique<AdapterSource>(), &error);
+  Require(m && m->SupportsTextLora(), "stage opt-in failed: " + error);
+  Require(fixture->hook_reads == 1, "Hooks called again after Attach");
+  // Tagged projections skip the upload's Q8 width accounting, so another
+  // tensor must already size the tiled Q8 scratch for the widest of them.
+  std::size_t widest = 0;
+  for (const auto& l : q::LoraTestAccess::Weights(*m).layers)
+    for (const auto* t :
+         {&l.ssm_qkv, &l.ssm_gate, &l.ssm_out, &l.attn_q, &l.attn_k, &l.attn_v,
+          &l.attn_out, &l.shexp_gate, &l.shexp_up, &l.shexp_down})
+      widest = std::max<std::size_t>(widest, t->cols);
+  Require(q::LoraTestAccess::Device(*m).max_q8_cols() >= widest,
+          "fixture Q8 scratch is narrower than a forwarded projection");
+  const auto zero = CheckZeroB(*m, sites, dir);
+
+  std::array<std::int32_t, 40> prompt;
+  std::iota(prompt.begin(), prompt.end(), 100);
+  auto stock = m->CreateSession(Mode::kAutoregressive, 2048, &error);
+  Require(stock && stock->Sync(prompt, &error), error);
+  const std::vector<float> prefill(stock->Logits().begin(),
+                                   stock->Logits().end());
+  Require(stock->Evaluate(42, &error), error);
+  for (const auto* role :
+       {"attn_q", "attn_k", "attn_v", "attn_qkv", "attn_gate", "attn_output",
+        "ssm_out", "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp"}) {
+    const auto suffix = "." + std::string(role) + ".weight";
+    std::vector<Site> subset;
+    for (const auto& site : sites)
+      if (site.name.ends_with(suffix))
+        subset.push_back(site);
+    Require(!subset.empty(), "missing stage fixture site");
+    const auto& name = subset.front().name;
+    const std::array files{dir / (name + ".gguf")};
+    WriteDenseFixture("qwen4exp", subset, files[0], 4101);
+    auto session = m->CreateSession(Mode::kAutoregressive, 2048, &error);
+    Require(bool(session), error);
+    const auto selected = Select(Register(*m, files, std::array{1.F}));
+    session->InstallLora(selected);
+    Require(session->Sync(prompt, &error), error);
+    Require(!BitEqual(prefill, session->Logits()),
+            name + " skipped at prefill");
+    session->InstallLora(nullptr);
+    Require(
+        session->Sync(prompt, &error) && BitEqual(prefill, session->Logits()),
+        name + " did not replay the stock prefix");
+    q::rocm::ExecutorTestAccess::SetPlan(q::LoraTestAccess::State(*session), *m,
+                                         selected);
+    Require(session->Evaluate(42, &error), error);
+    Require(!BitEqual(stock->Logits(), session->Logits()),
+            name + " skipped at decode");
+  }
+
+  stock.reset();
+  CheckPacked(*m, Select(Register(*m, std::array{all_sites}, std::array{1.F})));
+
+  using Fault = OptedInStages::Fault;
+  for (const auto& [fault, reason] :
+       {std::pair{Fault::Omit, "MoeFfn skipped text LoRA for ffn_gate_shexp"},
+        std::pair{Fault::Zero, "need all rows of the MoeFfn call"},
+        std::pair{Fault::Partial, "need all rows of the MoeFfn call"},
+        std::pair{Fault::Shortened, "need all rows of the MoeFfn call"},
+        std::pair{Fault::Duplicate, "applied twice in one MoeFfn call"},
+        std::pair{Fault::Overlap, "applied twice in one MoeFfn call"}}) {
+    fixture->fault = fault;
+    auto bad = m->CreateSession(Mode::kAutoregressive, 2048, &error);
+    Require(bool(bad), error);
+    bad->InstallLora(zero);
+    error.clear();
+    Require(!bad->Sync(prompt, &error), "accepted invalid shared update");
+    Require(error.find(reason) != std::string::npos, error);
+  }
+  fixture->fault = Fault::None;
+  try {
+    (void)m->RegisterSteering("unused.gguf",
+                              ext::TextAdapterKind::kSteeringAblation);
+    throw std::runtime_error("opted-in stages accepted steering");
+  } catch (const std::invalid_argument& e) {
+    Require(std::string_view(e.what()).find("steering requires the built-in") !=
+                std::string_view::npos,
+            e.what());
+  }
+  q::LoraTestAccess::Weights(*m).hadamard_folded = true;
+  CheckLoraRefusal(*m, "Hadamard-folded");
+  std::cout << "opted-in stages: isolated updates, invalid shared updates, "
+               "steering and folded base checked\n";
 }
 
 // An ablation steering vector on every trunk layer, which steers the mixer
@@ -2772,12 +3058,15 @@ int main(int argc, char** argv) {
       return 0;
     constexpr std::array scales{0.75F, -0.5F};
     CheckHookInputs(base);
+    if (config->MatchGeometry() == q::kFlashNextGeometry)
+      CheckOptedInStages(base, argv[2], sites, dir, files[0]);
     {
       auto model = q::Model::Load(base, Options(argv[2], {}), &error);
       Require(bool(model), error);
       const auto outputs = 2 * config->num_layers;
+      CheckUnsupportedInputs(*model, dir);
       const auto zero =
-          CheckInputSites(*model, std::span(sites).subspan(outputs), dir);
+          CheckZeroB(*model, std::span(sites).subspan(outputs), dir);
       auto adapters = Register(*model, files, scales);
       CheckSteeredInputs(*model, zero, sites, dir);
       const bool routed =

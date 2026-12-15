@@ -8,12 +8,10 @@ namespace gufo::models::qwen4exp::rocm {
 // Executor's per-layer operators: projections, expert routing, the
 // hyper-connection mixers, PLE, linear and full attention, and MoE.
 
-namespace {
-hip::LowRankRegime LoraRegime(std::uint32_t rows) {
+hip::LowRankRegime Executor::LoraRegime(std::uint32_t rows) {
   return MatrixRows(rows) ? hip::LowRankRegime::Matrix
                           : hip::LowRankRegime::SmallRows;
 }
-}  // namespace
 
 bool Executor::Dense(const DeviceTensor& w, const Q8Input& q, float* out,
                      std::string* error_msg) const {
@@ -1508,6 +1506,7 @@ bool Executor::DefaultAttention(
                                                    {ToTensor(l.attn_v), s_.v}};
     if (!StageGroup(jobs, {x, n_tokens, 1, nullptr}, n_tokens, error_msg))
       return false;
+    AddMixerInputs(l, x, n_tokens, LoraRegime(n_tokens));
     UnpackQGate(s_.qg, 2 * heads.AttentionQDim(), s_.q, s_.attn_gate, nullptr,
                 nullptr, n_tokens, heads.attn, heads.attn_dim, 0, stream_);
   } else {
@@ -1949,8 +1948,23 @@ bool Executor::Moe(const DeviceLayer& l, const float* x, float* out,
       const Executor* executor;
       ~JoinGuard() { (void)executor->JoinSide(nullptr); }
     } join_guard{this};
+    moe_lora_mask_ = 0;
+    moe_lora_rows_ = n_tokens;
     if (!stages_->MoeFfn(StageCtx(&l, n_tokens, error_msg), routing, x, out))
       return false;
+  }
+  if (pass_lora_ && moe_lora_mask_ != kMoeLoraMask) {
+    for (const auto& [slot, name] :
+         {std::pair{kLoraSharedGate, "ffn_gate_shexp"},
+          std::pair{kLoraSharedUp, "ffn_up_shexp"},
+          std::pair{kLoraSharedDown, "ffn_down_shexp"},
+          std::pair{kLoraRoutedDown, "ffn_down_exps"}}) {
+      if (!(moe_lora_mask_ & (1U << slot)) && LoraAt(l, slot)) {
+        AssignError(error_msg,
+                    std::string("MoeFfn skipped text LoRA for ") + name);
+        return false;
+      }
+    }
   }
   // Every trunk layer's experts are split; the draft block is whole.
   if (model_->tp_world_size() > 1 && &l != &model_->mtp() &&

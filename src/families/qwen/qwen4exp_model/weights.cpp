@@ -301,6 +301,19 @@ std::size_t TensorRef::RowBytes() const noexcept {
   return static_cast<std::size_t>(cols / f.block) * f.bytes;
 }
 
+bool HasHadamardMetadata(const core::GgufReader& reader) {
+  return std::ranges::any_of(qwen::kHadamardMetadataKeys, [&](auto key) {
+    return reader.FindMetadata(key) != nullptr;
+  });
+}
+
+bool HadamardFoldedOrUnreadable(const std::string& path, bool& unreadable) {
+  auto reader = core::GgufReader::OpenFile(path, nullptr,
+                                           {.allow_unsized_tensors = true});
+  unreadable = !reader;
+  return unreadable || HasHadamardMetadata(*reader);
+}
+
 std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
                                                std::string* error_msg) {
   auto config = Config::FromGguf(reader, true, error_msg);
@@ -310,9 +323,7 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
   Binder b{reader, error_msg};
   ModelWeights w;
   w.config = *config;
-  w.hadamard_folded = std::ranges::any_of(
-      qwen::kHadamardMetadataKeys,
-      [&](auto key) { return reader.FindMetadata(key) != nullptr; });
+  w.hadamard_folded = HasHadamardMetadata(reader);
   const Config& c = w.config;
   const auto dense = {GgmlType::kQ8_0, GgmlType::kQ6_K, GgmlType::kBF16,
                       GgmlType::kF16, GgmlType::kF32};
