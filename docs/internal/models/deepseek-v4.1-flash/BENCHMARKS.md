@@ -115,6 +115,19 @@ pair; the cause is not known. Raw results are in `artifacts/tp2/`: the pair's
 decode, DSpark, prefill and long-prompt runs, and one host's prefill, DSpark
 and the alternated `main` / branch runs ([exactness](QUALITY.md#tp2-exactness)).
 
+## Text LoRA overhead
+
+As of December 16, 2026, on Strix Halo: the 1214 `UD-IQ2_XXS`, streamed, one
+session, autoregressive and greedy, without the prompt cache. The adapter has
+rank 1 on all 122 accepted projections. Each value is the mean of four server
+runs' medians, in balanced order, after a warm-up request of each kind.
+
+| Workload | No adapter | Adapter at scale 1 | Change |
+| --- | --- | --- | --- |
+| Prefill of a long document | 1,095.3 tokens/s | 1,041.2 tokens/s | −4.9% |
+| Decode after it | 19.19 tokens/s | 18.84 tokens/s | −1.8% |
+| Decode after a short prompt | 19.77 tokens/s | 19.45 tokens/s | −1.6% |
+
 ## Loading time
 
 One session, context capacity 262,144, DSpark. Cold model files (page cache

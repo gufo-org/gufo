@@ -108,6 +108,14 @@ void LaunchIndexedLowRankAddFp16(const void* x, LowRankFactor a,
                                  std::uint32_t rows, std::uint32_t in,
                                  std::uint32_t out, std::uint32_t rank,
                                  LowRankRoutes routes, hipStream_t stream);
+/// `LaunchIndexedLowRankAdd` reading IEEE half inputs `x` beside float32
+/// output rows.
+void LaunchIndexedLowRankAddFp16Input(const void* x, LowRankFactor a,
+                                      LowRankFactor b, float multiplier,
+                                      float* y, std::uint32_t rows,
+                                      std::uint32_t in, std::uint32_t out,
+                                      std::uint32_t rank, LowRankRoutes routes,
+                                      hipStream_t stream);
 
 /// Adds B times the selected vocabulary row of A to each unnormalized
 /// embedding.

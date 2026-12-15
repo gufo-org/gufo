@@ -79,6 +79,7 @@ gufo serve llm --model deepseek41-q4 --stream-experts --sessions 1 \
 
 Add `--mmproj` with the installed `mmproj-BF16.gguf` for images, and
 `--cache-disk ./cache` to keep prompt-cache checkpoints across restarts.
+[`--lora`](../cli.md#text-models) loads GGUF adapters.
 
 ## Decoding modes
 

@@ -187,6 +187,10 @@ struct DeviceLoraPlan {
   void AddIndexedFp16(std::size_t site, const void* x, void* y,
                       std::uint32_t pairs, LowRankRoutes routes,
                       hipStream_t stream) const;
+  // Half inputs beside float32 output rows.
+  void AddIndexedFp16Input(std::size_t site, const void* x, float* y,
+                           std::uint32_t pairs, LowRankRoutes routes,
+                           hipStream_t stream) const;
 
   static bool Install(std::unique_ptr<DeviceLoraPlan>& current,
                       std::unique_ptr<DeviceLoraPlan>& retired,

@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <array>
 #include <cstdlib>
+#include <gufo/ext/experimental/device_lora.hpp>
+#include <gufo/ext/experimental/text_lora.hpp>
 #include <limits>
 #include <stdexcept>
 #include <utility>
 
 #include "runtime/model_data_internal.h"
+#include "runtime/native_internal.h"
 
 namespace gufo::models::deepseek_v41_flash {
 namespace {
@@ -32,7 +35,9 @@ std::vector<int> TakeTokens(ds41_tokens* tokens) {
 }  // namespace
 
 Model::Model(ds41_engine* engine, ModelOptions options)
-    : engine_(engine), options_(std::move(options)) {}
+    : engine_(engine),
+      options_(std::move(options)),
+      lora_model_(std::make_unique<hip::DeviceLoraModel>()) {}
 
 Model::~Model() {
   if (engine_ != nullptr) {
@@ -179,6 +184,7 @@ bool Model::DsparkStepBatch(std::span<const SessionDsparkBatchItem> items,
         .n_emitted = &produced[index],
         .sampler = item.sampler,
         .stop_at_eos = item.stop_at_eos,
+        .nonfinite = item.nonfinite,
     };
   }
 
@@ -334,6 +340,30 @@ bool Model::EnableImageRouting(std::string* error_msg) {
   return true;
 }
 
+ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
+  const ds41_weights& weights = *engine_->weights;
+  std::vector<lora::TextSite> sites;
+  for (std::uint32_t il = 0; il < DS41_N_LAYER; ++il) {
+    const ds41_layer_weights& layer = weights.layer[il];
+    const auto declare = [&](ds41_lora_site site, const ds41_tensor* w,
+                             std::uint64_t experts) {
+      if (w == nullptr)
+        return;
+      sites.push_back(
+          {std::string(w->name.ptr, w->name.len),
+           il * DS41_N_LORA_SITES + static_cast<std::uint32_t>(site),
+           experts > 1 ? lora::TextLayout::ExpertStack
+                       : lora::TextLayout::Dense,
+           w->dim[0], w->dim[1], experts});
+    };
+    declare(DS41_LORA_ATTN_OUTPUT_B, layer.attn_output_b, 1);
+    declare(DS41_LORA_FFN_DOWN_SHEXP, layer.ffn_down_shexp, 1);
+    declare(DS41_LORA_FFN_DOWN_EXPS, layer.ffn_down_exps, weights.n_expert);
+    declare(DS41_LORA_ENGRAM_KV, layer.engram_kv, 1);
+  }
+  return hip::RegisterDeviceLora(*lora_model_, path, "deepseek41", sites);
+}
+
 Session::Session(std::shared_ptr<Model> model, ds41_session* session)
     : model_(std::move(model)), session_(session) {}
 
@@ -390,6 +420,20 @@ bool Session::Sync(std::span<const int> prompt, std::string* error_msg,
 
 void Session::Invalidate() noexcept {
   ds41_session_invalidate(session_);
+}
+
+bool Session::InstallLora(
+    std::shared_ptr<const ext::TextLoraSelection> selection) {
+  return ds41_decoder_install_lora(ds41_session_decoder(session_),
+                                   *model_->lora_model_, std::move(selection));
+}
+
+bool Session::Adapted() const {
+  return ds41_decoder_lora(ds41_session_decoder(session_)) != nullptr;
+}
+
+bool Session::NonfiniteLogits() const {
+  return ds41_decoder_lora_nonfinite(ds41_session_decoder(session_));
 }
 
 int Session::SelectNext(float temperature, std::uint64_t* rng_state, int top_k,

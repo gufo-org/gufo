@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <gufo/ext/text.hpp>
 #include <memory>
 #include <vector>
 
@@ -13,6 +14,10 @@ class TpCommunicator;
 namespace gufo::expert_stream {
 class Store;
 }  // namespace gufo::expert_stream
+namespace gufo::hip {
+class DeviceLoraModel;
+struct DeviceLoraPlan;
+}  // namespace gufo::hip
 
 struct ds41_tokens {
   int* v;
@@ -158,6 +163,9 @@ struct ds41_session_dspark_batch_item {
   int* n_emitted;
   const ds41_dspark_sampler* sampler;
   bool stop_at_eos = false;
+  /* With it, an adapted target's nonfinite logits fail only this item: set
+   * to true, the session invalid and no token emitted. */
+  bool* nonfinite = nullptr;
 };
 
 /* The image placeholder token: every position of an image span holds it. */
@@ -386,7 +394,9 @@ int ds41_decoder_eval_speculative(ds41_decoder* decoder, const int* tokens,
  * for `count` distinct decoders of one engine and context, as one batch of
  * at most DS41_DECODER_MAX_JOINT rows: each decoder's logits and state are
  * those of its own evaluation. Returns 2, changing nothing, for batches it
- * does not take (image tokens, other activations, too many rows). */
+ * does not take (image tokens, other activations, different LoRA selections,
+ * too many rows), and 3 for nonfinite logits of an adapted target: the
+ * decoders keep their state, and their own evaluations tell which failed. */
 int ds41_decoder_eval_joint(ds41_decoder* const* decoders,
                             const int* const* tokens, const uint32_t* ns,
                             uint32_t count, float* const* logits,
@@ -394,6 +404,30 @@ int ds41_decoder_eval_joint(ds41_decoder* const* decoders,
 /* Keeps the first `keep` (1 to n) tokens of the pending speculative batch,
  * leaving the state of an evaluation of exactly those tokens. */
 int ds41_decoder_commit(ds41_decoder* decoder, uint32_t keep);
+
+/* Request LoRA. A layer's adapted projections; site = layer *
+ * DS41_N_LORA_SITES + one of these. The output-LoRA names elsewhere
+ * (DS41_N_LORA_Q, DS41_N_LORA_O) are the model's own factored projections. */
+enum ds41_lora_site {
+  DS41_LORA_ATTN_OUTPUT_B,
+  DS41_LORA_FFN_DOWN_SHEXP,
+  DS41_LORA_FFN_DOWN_EXPS,
+  DS41_LORA_ENGRAM_KV,
+  DS41_N_LORA_SITES,
+};
+/* Installs the selection's updates for the decoder's later evaluations (null:
+ * none) and returns whether it changed: the caller then resets the decoder.
+ * Throws, changing nothing, for a selection of another model. */
+bool ds41_decoder_install_lora(
+    ds41_decoder* decoder, const gufo::hip::DeviceLoraModel& model,
+    std::shared_ptr<const gufo::ext::TextLoraSelection> selection);
+/* The installed plan, or null. */
+gufo::hip::DeviceLoraPlan* ds41_decoder_lora(const ds41_decoder* decoder);
+/* Whether the last evaluation failed because the adapted target produced
+ * nonfinite logits. */
+bool ds41_decoder_lora_nonfinite(const ds41_decoder* decoder);
+/* Clears the nonfinite flag (on reset, invalidation or before an evaluation). */
+void ds41_decoder_clear_lora_nonfinite(ds41_decoder* decoder);
 /* ds41_decoder_eval of one token. */
 int ds41_decoder_step(ds41_decoder* decoder, int token, float* logits,
                       ds41_decoder_layer_fn layer_fn, void* ctx);

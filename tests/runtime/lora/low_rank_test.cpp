@@ -203,6 +203,13 @@ void CheckIndexed(bool half_factors) {
       kRank, {experts.data(), weights.data(), compact_to_pair.data()}, nullptr);
   Expect(y16.CopyToHost(), mapped, 2e-3, "F16");
 
+  // F16 input beside F32 output rows.
+  DeviceBuffer<float> y_mixed(initial);
+  gufo::hip::LaunchIndexedLowRankAddFp16Input(
+      x16.data(), a.view, b.view, kMultiplier, y_mixed.data(), kRows, kIn, kOut,
+      kRank, {experts.data(), weights.data(), compact_to_pair.data()}, nullptr);
+  Expect(y_mixed.CopyToHost(), mapped, 1e-5, "F16 input");
+
   // The indexed launchers enforce the same rank and width limits.
   for (const auto [in, rank] : {std::pair<std::uint32_t, std::uint32_t>{kIn, 0},
                                 {kIn, 513},
@@ -398,6 +405,19 @@ void CheckIndexedTile(bool half, std::uint32_t rank) {
   routes.runs = {bounds.data(), kExperts, padded.data()};
   if (!BitEqual(got, run(x, routes)))
     throw std::runtime_error("indexed row changed with run position");
+  if (half) {
+    // Float32 output rows hold the sums that half output rows round once.
+    DeviceBuffer<__half> dx(std::vector<__half>(x.begin(), x.end()));
+    DeviceBuffer<float> dy(initial);
+    gufo::hip::LaunchIndexedLowRankAddFp16Input(dx.data(), a.view, b.view,
+                                                kMultiplier, dy.data(), rows,
+                                                in, out, rank, routes, nullptr);
+    auto rounded = dy.CopyToHost();
+    for (auto& v : rounded)
+      v = __half2float(__float2half(v));
+    if (!BitEqual(got, rounded))
+      throw std::runtime_error("indexed output type changed the update");
+  }
 
   for (unsigned i = 0; i < rows; ++i) {
     const auto base = std::span(initial).subspan(i * out, out);

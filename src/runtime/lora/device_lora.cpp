@@ -346,6 +346,14 @@ void DeviceLoraPlan::AddIndexedFp16(std::size_t site, const void* x, void* y,
     LaunchIndexedLowRankAddFp16(x, f.a, f.b, m, y, pairs, f.inputs, f.outputs,
                                 f.rank, routes, stream);
 }
+void DeviceLoraPlan::AddIndexedFp16Input(std::size_t site, const void* x,
+                                         float* y, std::uint32_t pairs,
+                                         LowRankRoutes routes,
+                                         hipStream_t stream) const {
+  for (const auto& [f, m] : sites[site])
+    LaunchIndexedLowRankAddFp16Input(x, f.a, f.b, m, y, pairs, f.inputs,
+                                     f.outputs, f.rank, routes, stream);
+}
 void DeviceLoraPlan::Steer(std::size_t site, float* y, SteeringRows rows,
                            hipStream_t stream) const {
   if (!Steers(site))

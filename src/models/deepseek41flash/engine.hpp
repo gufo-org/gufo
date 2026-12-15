@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <functional>
 #include <gufo/ext/session_mode.hpp>
+#include <gufo/ext/text.hpp>
 #include <memory>
 #include <span>
 #include <string>
@@ -13,6 +14,10 @@
 
 #include "chat_template.hpp"
 #include "runtime/model.h"
+
+namespace gufo::hip {
+class DeviceLoraModel;
+}  // namespace gufo::hip
 
 namespace gufo::models::deepseek_v41_flash {
 
@@ -52,6 +57,9 @@ struct SessionDsparkBatchItem {
   const ds41_dspark_sampler* sampler = nullptr;
   /// Request generation leaves EOS unconsumed; fixed-length benchmarks do not.
   bool stop_at_eos = false;
+  /// With it, an adapted target's nonfinite logits fail only this item: set to
+  /// true, with nothing emitted and the session invalid.
+  bool* nonfinite = nullptr;
 };
 
 /// GPU operations, including session creation/destruction, share scratch
@@ -123,14 +131,20 @@ public:
   TpCommunicator() const noexcept {
     return options_.tp;
   }
+  /// Reads a GGUF LoRA for the attention output, shared and routed expert
+  /// down and Engram projections, and uploads its factors. Throws for a file
+  /// this model does not take.
+  [[nodiscard]] ext::TextLoraRegistration RegisterLora(const std::string& path);
 
 private:
   Model(ds41_engine* engine, ModelOptions options);
 
   ds41_engine* engine_ = nullptr;
   ModelOptions options_;
+  std::unique_ptr<hip::DeviceLoraModel> lora_model_;
 
   friend class Session;
+  friend struct LoraTestAccess;
 };
 
 class Session final {
@@ -211,6 +225,16 @@ public:
   void SetCancellationCheck(CancellationCheck is_cancelled);
   void Invalidate() noexcept;
 
+  /// Selects the target's LoRA updates (null: none); the drafter keeps its
+  /// weights. Returns whether the selection changed: the evaluated state then
+  /// belongs to the old one and must be reset.
+  [[nodiscard]] bool InstallLora(
+      std::shared_ptr<const ext::TextLoraSelection> selection);
+  [[nodiscard]] bool Adapted() const;
+  /// Whether the last evaluation failed on an adapted target's nonfinite
+  /// logits.
+  [[nodiscard]] bool NonfiniteLogits() const;
+
   [[nodiscard]] int Position() const;
   [[nodiscard]] int ContextSize() const;
   [[nodiscard]] std::uint32_t PrefillCapacity() const;
@@ -233,6 +257,7 @@ private:
 
   friend class Model;
   friend class ContinuationAdapter;
+  friend struct LoraTestAccess;
 };
 
 class SessionSnapshot final {

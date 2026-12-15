@@ -739,6 +739,15 @@ void LaunchIndexedLowRankAddFp16(const void* x, LowRankFactor a,
                static_cast<__half*>(y), rows, in, out, rank, routes.regime, {},
                stream, 0, 0, routes);
 }
+void LaunchIndexedLowRankAddFp16Input(const void* x, LowRankFactor a,
+                                      LowRankFactor b, float multiplier,
+                                      float* y, std::uint32_t rows,
+                                      std::uint32_t in, std::uint32_t out,
+                                      std::uint32_t rank, LowRankRoutes routes,
+                                      hipStream_t stream) {
+  Launch<true>(static_cast<const __half*>(x), a, b, multiplier, y, rows, in,
+               out, rank, routes.regime, {}, stream, 0, 0, routes);
+}
 
 void CheckLoraLogits(const float* logits, std::uint32_t* tokens,
                      std::size_t rows, std::size_t vocab, hipStream_t stream) {
