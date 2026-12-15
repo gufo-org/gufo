@@ -42,6 +42,7 @@ include/gufo/ext/experimental/steering_kernels.hpp
 include/gufo/ext/experimental/storage_medium.hpp
 include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/text_tp.hpp
+include/gufo/ext/experimental/tp_communicator.hpp
 include/gufo/ext/experimental/weight_upload.hpp
 include/gufo/ext/families/qwen/control_tokens/control_tokens.hpp
 include/gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp
@@ -204,6 +205,9 @@ src/runtime/cache/streaming.hpp
 src/runtime/cache/types.hpp
 src/runtime/constraint/json_constraint.hpp
 src/runtime/constraint/json_schema_lexeme.hpp
+src/runtime/distributed/pair_communicator.hpp
+src/runtime/distributed/tp_communicator.hpp
+src/runtime/distributed/tp_exchange_kernels.hpp
 src/runtime/hip/admission_memory.hpp
 src/runtime/hip/admission_query.hpp
 src/runtime/hip/arch.hpp

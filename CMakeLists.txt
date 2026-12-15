@@ -586,7 +586,8 @@ if (ENGINE_ENABLE_HIP)
     ${ROCPRIM_INCLUDE_DIR})
   # `hip_utils.hpp` in the public surface includes hipBLAS.
   target_link_libraries(gufo_ext_hip INTERFACE $<LINK_ONLY:gufo_hip_host>
-    $<LINK_ONLY:gufo_expert_stream_hip> hip::host roc::hipblas)
+    $<LINK_ONLY:gufo_expert_stream_hip> $<LINK_ONLY:gufo_distributed_hip>
+    hip::host roc::hipblas)
 else()
   target_link_libraries(gufo_ext_cache INTERFACE $<LINK_ONLY:gufo_cache>)
 endif()

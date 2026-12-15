@@ -45,7 +45,7 @@
 #include "src/families/qwen/vision/image_cache.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
 #include "src/runtime/constraint/constraint_error.hpp"
-#include "src/runtime/distributed/rdma_communicator.hpp"
+#include "src/runtime/distributed/pair_communicator.hpp"
 #include "src/runtime/distributed/tp_communicator.hpp"
 
 namespace gufo::models::qwen4exp {
@@ -1338,25 +1338,6 @@ std::shared_ptr<ext::TextModelRunner> CreateGgufRunner(
       std::move(tp_communicator));
 }
 
-/// The serving layer's bootstrap as the communicator's.
-class PairBootstrap final : public gufo::distributed::TpBootstrap {
-public:
-  explicit PairBootstrap(std::shared_ptr<ext::experimental::TpBootstrap> pair)
-      : pair_(std::move(pair)) {}
-  bool Exchange(std::span<const std::uint8_t> local,
-                std::vector<std::uint8_t>* remote,
-                std::string* error) override {
-    return pair_->Exchange(local, remote, error);
-  }
-  net::Socket watch() const noexcept override {
-    const auto handle = pair_->watch_handle();
-    return handle < 0 ? net::kInvalidSocket : static_cast<net::Socket>(handle);
-  }
-
-private:
-  std::shared_ptr<ext::experimental::TpBootstrap> pair_;
-};
-
 }  // namespace
 
 std::shared_ptr<ext::TextModelRunner> CreateQwen4expTextRunner(
@@ -1377,35 +1358,12 @@ std::shared_ptr<ext::TextModelRunner> CreateQwen4expTpTextRunner(
   if (pair.world_size != 2 || pair.rank > 1 || pair.bootstrap == nullptr)
     return fail(std::string(traits.display_name()) +
                 " runs TP with two ranks over an RDMA communicator");
-  if (pair.rdma_device.empty())
-    return fail("TP=2 requires --tp-rdma-device");
-  int device = 0;
-  if (hipGetDevice(&device) != hipSuccess)
-    return fail("TP=2: no current HIP device");
-  // The communicator watches the bootstrap's connection, which must outlive
-  // it: the pointer the model holds owns both, the communicator going first.
-  struct Transport {
-    std::shared_ptr<PairBootstrap> bootstrap;
-    std::shared_ptr<gufo::distributed::TpCommunicator> communicator;
-    ~Transport() { communicator.reset(); }
-  };
-  auto transport = std::make_shared<Transport>();
-  transport->bootstrap = std::make_shared<PairBootstrap>(pair.bootstrap);
-  std::string transport_error;
-  transport->communicator = gufo::distributed::CreateRdmaCommunicator(
-      {.rank = pair.rank,
-       .hip_device = device,
-       .rdma_device = pair.rdma_device,
-       .rdma_port = pair.rdma_port,
-       .gid_index = pair.gid_index},
-      *transport->bootstrap, &transport_error);
-  if (transport->communicator == nullptr)
-    return fail("TP=2 communicator: " + transport_error);
+  auto communicator = gufo::distributed::CreatePairCommunicator(pair, error);
+  if (communicator == nullptr)
+    return nullptr;
   server::Logger::Info(
       "tp", "event=tp_communicator rank=" + std::to_string(pair.rank) + " " +
-                transport->communicator->Describe());
-  std::shared_ptr<gufo::distributed::TpCommunicator> communicator(
-      transport, transport->communicator.get());
+                communicator->Describe());
   return CreateGgufRunner(traits, ops, options, std::move(communicator), error);
 }
 

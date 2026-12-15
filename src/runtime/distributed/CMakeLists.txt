@@ -19,6 +19,7 @@ endif()
 add_library(gufo_distributed_hip STATIC EXCLUDE_FROM_ALL
   "$<$<NOT:$<PLATFORM_ID:Windows>>:${CMAKE_CURRENT_SOURCE_DIR}/rdma_communicator.cpp>"
   "$<$<PLATFORM_ID:Windows>:${CMAKE_CURRENT_SOURCE_DIR}/rdma_communicator_windows.cpp>"
+  pair_communicator.cpp
   tp_all_reduce.cpp
   tp_exchange_kernels.hip.cpp)
 set_source_files_properties(tp_exchange_kernels.hip.cpp
