@@ -78,6 +78,19 @@ through the helpers:
   adds HIP sources with per-source flags.
 - `gufo_target_extensions(executable EXTENSIONS ...)` generates one
   registration source and the constants headers for an executable.
+- `gufo_extension_vendor(NAME ... SOURCE_DIR ...)` adds a third-party CMake
+  project the extension carries, such as ggml, `EXCLUDE_FROM_ALL`, and the
+  extension links its targets by their own names. CMake target names are
+  global, and extensions compiled into one gufo share one symbol namespace, so
+  a `NAME` exists once per configure: the first extension adds it, and later
+  ones with an **identical copy** link the same targets. Identical means the
+  same files (SHA-256 of each relative path and content), the same variables
+  set or changed by the extension.cmake before the call (relative to the
+  values its wrapper started with, recorded by `_gufo_extension_scope_begin`),
+  and the same calling-directory compile and link properties. A different copy
+  fails configure, naming the inputs that differ. The project's targets belong
+  to no extension: the link checks accept them from the extensions that vendor
+  them and reject them from any other.
 - `gufo_extension_export(TARGET ... NAME ...)` aliases a manifest target as
   `gufo::<NAME>`, where `NAME` is the extension name or starts with it and
   `_` (longest extension-name prefix wins). The caller is identified from the
