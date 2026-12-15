@@ -156,7 +156,7 @@ void CheckBuild(const std::string& file,
     Expect(!Bind(changed, scratch.get()).empty(), file + " refuses " + what);
   };
   refuses("an IQ3_S gate", "blk.7.ffn_gate_exps.weight", DS41_TENSOR_IQ3_S);
-  refuses("an MXFP4 up", "blk.7.ffn_up_exps.weight", DS41_TENSOR_MXFP4);
+  refuses("an IQ3_S up", "blk.7.ffn_up_exps.weight", DS41_TENSOR_IQ3_S);
   refuses("a Q2_K gate", "blk.7.ffn_gate_exps.weight", DS41_TENSOR_Q2_K);
   refuses("a Q4_K down", "blk.7.ffn_down_exps.weight", DS41_TENSOR_Q4_K);
   refuses(
@@ -219,6 +219,10 @@ int main() {
         {22, DS41_TENSOR_IQ2_S, DS41_TENSOR_IQ3_S},
         {25, DS41_TENSOR_IQ3_XXS, DS41_TENSOR_IQ3_S},
         {39, DS41_TENSOR_IQ3_XXS, DS41_TENSOR_IQ3_XXS}}},
+      {"ud-q4_k_xl.tensors",
+       {{0, DS41_TENSOR_MXFP4, DS41_TENSOR_MXFP4},
+        {20, DS41_TENSOR_MXFP4, DS41_TENSOR_MXFP4},
+        {39, DS41_TENSOR_MXFP4, DS41_TENSOR_MXFP4}}},
   };
   for (const auto& [fixture, ids] : InstalledBuilds()) {
     Expect(kBuilds.count(fixture) != 0,
