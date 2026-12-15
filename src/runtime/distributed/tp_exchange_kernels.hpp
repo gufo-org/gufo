@@ -37,6 +37,18 @@ void WaitValue(const std::uint64_t* flag, std::uint64_t value,
 void AddPeerPartial(const float* peer, float* data, std::size_t count,
                     hipStream_t stream);
 
+/// Joins the two ranks' column blocks of a row-major `rows` x
+/// (`cols0` + `cols1`) matrix of `element_bytes`-byte elements (2 or 4):
+/// row r of `out` is rank 0's `cols0` columns, then rank 1's `cols1`. `own`
+/// is this rank's block and `peer` the other rank's, each row-major and
+/// packed. For row-split TP the matrix is the full output each rank computes
+/// a block of; a copy, so both ranks hold the same bits. `out` must not
+/// overlap `own` or `peer`.
+void GatherColumns(const void* own, const void* peer, void* out,
+                   std::size_t rows, std::size_t cols0, std::size_t cols1,
+                   std::size_t element_bytes, std::uint32_t rank,
+                   hipStream_t stream);
+
 }  // namespace gufo::distributed
 
 #endif  // GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_KERNELS_HPP_
