@@ -7,7 +7,6 @@
 #include <thread>
 #include <utility>
 
-#include "src/ext/host_budget.hpp"
 #include "src/runtime/diagnostics/linux_sysfs.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/mem/ledger.hpp"
@@ -48,10 +47,6 @@ std::string GpuMemoryStatus() {
 ModelLoadLog::ModelLoadLog(std::string kind,
                            const std::filesystem::path& artifact)
     : kind_(std::move(kind)), start_(std::chrono::steady_clock::now()) {
-  // Under a cgroup limit, the first sample is the baseline from which the
-  // host budget tells whether this kernel charges GTT to the cgroup; take it
-  // before weights and session state allocate.
-  (void)ext::SampleHostMemory();
   Logger::Info("loader", "event=load_started kind=" + kind_ + " artifact=" +
                              artifact.string() + " " + Logger::MemoryStatus());
 }
