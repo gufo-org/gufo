@@ -350,9 +350,11 @@ public:
     int status = loom_text_embed_chat_prepare(model_->embed(), body.data(),
                                               body.size(), tokens.data(),
                                               tokens.size(), &count, &handle);
+    bool with_effort = true;
     if (status != 0 && request.reasoning.effort.has_value()) {
       // A package without this effort level: Gufo's other runners ignore
       // an effort they do not support, so render without it.
+      with_effort = false;
       body = ChatBody(model_->info().model_id, request, false);
       status = loom_text_embed_chat_prepare(model_->embed(), body.data(),
                                             body.size(), tokens.data(),
@@ -422,7 +424,7 @@ public:
       ext::ChatRequest next = request;
       next.messages.emplace_back(ext::ChatRole::kAssistant, "\x01");
       next.messages.emplace_back(ext::ChatRole::kUser, "\x01");
-      stable = CommonPrefix(next, tokens, count, lock);
+      stable = CommonPrefix(next, with_effort, tokens, count, lock);
       std::size_t leading = 0;
       while (leading < request.messages.size() &&
              (request.messages[leading].role == ext::ChatRole::kSystem ||
@@ -433,7 +435,7 @@ public:
         ext::ChatRequest head = request;
         head.messages.resize(leading);
         head.messages.emplace_back(ext::ChatRole::kUser, "\x01");
-        shared = CommonPrefix(head, tokens, count, lock);
+        shared = CommonPrefix(head, with_effort, tokens, count, lock);
       }
     }
     return ext::TextPreparedPrompt{
@@ -446,12 +448,15 @@ public:
   }
 
   // How many leading tokens of `tokens` (`count` of them) a render of
-  // `request` shares; zero when the package refuses it. Takes `lock` (the
-  // model mutex, released) for the render and keeps it.
+  // `request` shares; zero when the package refuses it. `with_effort` is
+  // whether the prompt rendered with the request's reasoning effort. Holds
+  // `lock` (the model mutex, released on entry) for the render only.
   [[nodiscard]] std::size_t CommonPrefix(
-      const ext::ChatRequest& request, const std::vector<std::int32_t>& tokens,
-      std::size_t count, std::unique_lock<std::recursive_mutex>& lock) const {
-    const std::string body = ChatBody(model_->info().model_id, request);
+      const ext::ChatRequest& request, bool with_effort,
+      const std::vector<std::int32_t>& tokens, std::size_t count,
+      std::unique_lock<std::recursive_mutex>& lock) const {
+    const std::string body =
+        ChatBody(model_->info().model_id, request, with_effort);
     std::vector<std::int32_t> other(model_->info().context_capacity);
     std::size_t other_count = 0;
     if (!lock.owns_lock())
