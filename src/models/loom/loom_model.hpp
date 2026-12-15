@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -251,6 +252,32 @@ public:
     return status;
   }
 
+  // Check for calls that run the text model's device work: row reservations
+  // and resets, epochs, logits, checkpoint pins and restores. Checkpoint
+  // images and image projection keep Check: they commit memory or run a
+  // separate component outside the model's epochs, so their failure does not
+  // show that the model failed. Loom refuses an invalid plan or a reservation
+  // with the codes Refused() lists; any other failure ends the model, which
+  // keeps the failed work for its destruction
+  // (loom/serve/service/text/model.h), so every later call fails too. The
+  // model then reports itself lost (Failed), and Gufo stops serving it, as
+  // loom-serve retires a failed registration. A failure reported with a
+  // refusal code (device memory exhausted during submitted work) still goes
+  // unnoticed: the embed library returns only the status text.
+  int Run(int status, const char* what, int allowed = 0) const {
+    if (status != 0 && status != allowed) {
+      const std::string error = loom_text_embed_error(embed_);
+      if (!Refused(error) && !failed_.exchange(true))
+        ext::Host{}.Log(ext::LogLevel::kError, "loom",
+                        std::string("the model failed (") + what + ": " +
+                            error + "); it cannot serve until Gufo restarts");
+      throw std::runtime_error(std::string("loom: ") + what + ": " + error);
+    }
+    return status;
+  }
+  // A Run call failed: the model can no longer serve.
+  [[nodiscard]] bool Failed() const { return failed_.load(); }
+
   // Checkpoint handles named by cache payloads.
   std::uint64_t Keep(loom_text_embed_checkpoint_t* checkpoint) {
     const auto id = next_checkpoint_++;
@@ -295,6 +322,18 @@ private:
   std::unordered_map<std::uint64_t, loom_text_embed_checkpoint_t*> checkpoints_;
   std::uint64_t next_checkpoint_{1};
   std::string fingerprint_;
+  mutable std::atomic<bool> failed_{false};
+
+  // Loom refused the call before submitting any work: the status codes of
+  // its plan and reservation checks. The model stays usable.
+  static bool Refused(std::string_view error) {
+    for (const std::string_view code :
+         {"INVALID_ARGUMENT", "OUT_OF_RANGE", "FAILED_PRECONDITION",
+          "RESOURCE_EXHAUSTED"})
+      if (error.find(code) != std::string_view::npos)
+        return true;
+    return false;
+  }
 
   // The "chat" object of the package's llm_config.json (the kit's input,
   // which model.json lists so loom-fetch delivers it).
@@ -395,6 +434,9 @@ public:
   // The request may call tools, and Gufo's parsers read this package's
   // native calls: they stream raw from their marker (LoomRunner::raw_calls_).
   bool stream_calls{false};
+  // The request asks for a constrained answer: a response format, or a
+  // required or named tool call.
+  bool shaped{false};
   [[nodiscard]] bool has_images() const { return !images.empty(); }
 };
 

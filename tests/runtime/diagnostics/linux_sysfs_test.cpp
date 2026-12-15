@@ -139,6 +139,42 @@ int main() {
            "the selected card carries the Strix Point GTT counters");
   }
 
+  // An LXC container (#2030): /proc/meminfo is LXCFS's view of the 92 GiB
+  // memory.max, the NUMA node file still counts the host's 188 GiB, and the
+  // limit sits on the container's cgroup above a service that says "max".
+  {
+    const auto lxc = root / "lxc";
+    constexpr std::uint64_t kGiB = 1ull << 30;
+    Write(lxc / "proc" / "meminfo",
+          "MemTotal:       96468992 kB\nMemFree:        90000000 kB\n"
+          "MemAvailable:   93032328 kB\n");
+    Write(lxc / "sys" / "devices" / "system" / "node" / "node0" / "meminfo",
+          "Node 0 MemTotal:       197132288 kB\n"
+          "Node 0 MemFree:         20000000 kB\n");
+    Write(lxc / "proc" / "self" / "cgroup", "0::/system.slice/gufo.service\n");
+    const auto cgroup = lxc / "sys" / "fs" / "cgroup";
+    Write(cgroup / "memory.max", std::to_string(92 * kGiB) + "\n");
+    Write(cgroup / "system.slice" / "gufo.service" / "memory.max", "max\n");
+    const gufo::diagnostics::LinuxSysfs container(lxc / "sys", lxc / "proc");
+    Expect(container.QueryNodeMemTotal() == 197132288ull * 1024,
+           "the node files report the host's memory");
+    Expect(container.QueryCgroupMemoryLimit() == 92 * kGiB,
+           "the limit of a limited ancestor is found");
+    const auto inventory = gufo::diagnostics::CollectSystemInventory(container);
+    Expect(inventory.memory.total_bytes == 197132288ull * 1024 &&
+               inventory.memory.cgroup_limit_bytes == 92 * kGiB,
+           "the inventory reports host memory and the limit separately");
+    Expect(inventory.ToHuman().find("Memory Limit        : 92 GiB (cgroup)") !=
+               std::string::npos,
+           "the human report names the limit");
+    Write(cgroup / "memory.max", "max\n");
+    Expect(!container.QueryCgroupMemoryLimit(),
+           "unlimited cgroups report no limit");
+    Expect(!gufo::diagnostics::LinuxSysfs(lxc / "none", lxc / "none")
+                .QueryNodeMemTotal(),
+           "without node files there is no node total");
+  }
+
   std::filesystem::remove_all(root);
   std::cout << "linux_sysfs_test: all checks passed\n";
   return 0;

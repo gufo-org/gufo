@@ -43,6 +43,8 @@ struct State {
   std::string reasoning_close{"</think>"};
   // The output reader withholds tool calls, as packages' readers do.
   bool withhold_calls{false};
+  // Nonempty: a decode epoch fails with this error, as Loom formats it.
+  std::string decode_error;
 };
 
 State& state();

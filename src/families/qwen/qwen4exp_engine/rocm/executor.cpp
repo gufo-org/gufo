@@ -1099,7 +1099,14 @@ void Executor::SteerOutput(const DeviceLayer& l, float* out, std::uint32_t rows,
   if (pass_lora_ == nullptr || !pass_lora_->Steering())
     return;
   const auto layer = LayerHandle(l).index();
-  if (layer == ext::qwen::qwen4exp::Layer::kMtp)
+  const bool draft = layer == ext::qwen::qwen4exp::Layer::kMtp;
+  if (fuse_steer_ && out == s_.block_out) {
+    // The combine that reads this write applies its term.
+    steer_ = draft ? hip::SteeringTerm{}
+                   : pass_lora_->SoleSteer(SteerSite(layer, moe));
+    return;
+  }
+  if (draft)
     return;
   pass_lora_->Steer(SteerSite(layer, moe), out, {rows, 0, config().hidden_size},
                     stream_);

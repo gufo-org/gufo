@@ -1,0 +1,2319 @@
+{
+  "schema": "gufo.ds41-chat-goldens.v1",
+  "source": "deepseek-ai/DeepSeek-V4.1-Flash-1214 encoding/encoding.py",
+  "encoding_sha256": "bd194ea0bb5f65f0ceb16d9c7264edcc78e7abfee39b3722d943813626c5487f",
+  "conventions": "deepseek-recipe: request tools in a leading system message; developer is system",
+  "cases": [
+    {
+      "name": "chat_single",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Hello!"
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜User｜>Hello!<｜Assistant｜></think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          41
+        ],
+        [
+          47,
+          64
+        ],
+        [
+          64,
+          72
+        ]
+      ]
+    },
+    {
+      "name": "thinking_default_effort",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "What is 2+2?"
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>What is 2+2?<｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          134,
+          146
+        ],
+        [
+          158,
+          175
+        ],
+        [
+          175,
+          182
+        ]
+      ]
+    },
+    {
+      "name": "thinking_low_system",
+      "thinking": true,
+      "effort": "low",
+      "messages": [
+        {
+          "role": "system",
+          "content": "You are terse."
+        },
+        {
+          "role": "user",
+          "content": "Explain RoPE."
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 50 (range 1-100, the higher the value, the more thorough the reasoning)\n\nYou are terse.<｜User｜>Explain RoPE.<｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          148,
+          160
+        ],
+        [
+          173,
+          190
+        ],
+        [
+          190,
+          197
+        ]
+      ]
+    },
+    {
+      "name": "thinking_max_history",
+      "thinking": true,
+      "effort": "max",
+      "messages": [
+        {
+          "role": "user",
+          "content": "Pick a number."
+        },
+        {
+          "role": "assistant",
+          "content": "7",
+          "reasoning_content": "Any number works."
+        },
+        {
+          "role": "user",
+          "content": "Double it."
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 100 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜>Pick a number.<｜Assistant｜></think>7<｜end▁of▁sentence｜><｜User｜>Double it.<｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          135,
+          147
+        ],
+        [
+          161,
+          178
+        ],
+        [
+          178,
+          186
+        ],
+        [
+          187,
+          214
+        ],
+        [
+          214,
+          226
+        ],
+        [
+          236,
+          253
+        ],
+        [
+          253,
+          260
+        ]
+      ]
+    },
+    {
+      "name": "chat_history_system",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Answer in French."
+        },
+        {
+          "role": "user",
+          "content": "Hi"
+        },
+        {
+          "role": "assistant",
+          "content": "Bonjour !"
+        },
+        {
+          "role": "user",
+          "content": "How are you?"
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Answer in French.<｜User｜>Hi<｜Assistant｜></think>Bonjour !<｜end▁of▁sentence｜><｜User｜>How are you?<｜Assistant｜></think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          60,
+          72
+        ],
+        [
+          74,
+          91
+        ],
+        [
+          91,
+          99
+        ],
+        [
+          108,
+          135
+        ],
+        [
+          135,
+          147
+        ],
+        [
+          159,
+          176
+        ],
+        [
+          176,
+          184
+        ]
+      ]
+    },
+    {
+      "name": "tools_thinking_parallel",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Use tools when helpful."
+        },
+        {
+          "role": "user",
+          "content": "Weather in Rome and news about it?"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Two independent calls.",
+          "tool_calls": [
+            {
+              "id": "call_a",
+              "name": "get_weather",
+              "arguments": [
+                {
+                  "name": "city",
+                  "is_string": true,
+                  "value": "Rome"
+                },
+                {
+                  "name": "days",
+                  "is_string": false,
+                  "value": "2"
+                }
+              ]
+            },
+            {
+              "id": "call_b",
+              "name": "search",
+              "arguments": [
+                {
+                  "name": "query",
+                  "is_string": true,
+                  "value": "Rome news"
+                },
+                {
+                  "name": "filters",
+                  "is_string": false,
+                  "value": "{\"lang\": \"it\", \"max\": 3}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Snippet: Colosseum restored.",
+          "tool_call_id": "call_b"
+        },
+        {
+          "role": "tool",
+          "content": "{\"temp\": 21}",
+          "tool_call_id": "call_a"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "definition_json": "{\"name\":\"get_weather\",\"description\":\"Current weather for a city.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"days\":{\"type\":\"integer\"}},\"required\":[\"city\"]}}"
+        },
+        {
+          "name": "search",
+          "definition_json": "{\"name\":\"search\",\"description\":\"Search the web — returns snippets.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"filters\":{\"type\":\"object\"}}},\"strict\":true}"
+        }
+      ],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nUse tools when helpful.\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"]}}\n{\"name\": \"search\", \"description\": \"Search the web — returns snippets.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\"}}}, \"strict\": true}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜>Weather in Rome and news about it?<｜Assistant｜><think>Two independent calls.</think>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"get_weather\">\n<｜DSML｜ parameter name=\"city\" string=\"true\">Rome</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"days\" string=\"false\">2</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"search\">\n<｜DSML｜ parameter name=\"query\" string=\"true\">Rome news</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"filters\" string=\"false\">{\"lang\": \"it\", \"max\": 3}</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result>{\"temp\": 21}</tool_result>\n\n<tool_result>Snippet: Colosseum restored.</tool_result><｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          275,
+          285
+        ],
+        [
+          322,
+          332
+        ],
+        [
+          341,
+          351
+        ],
+        [
+          379,
+          389
+        ],
+        [
+          461,
+          471
+        ],
+        [
+          489,
+          499
+        ],
+        [
+          509,
+          519
+        ],
+        [
+          553,
+          563
+        ],
+        [
+          574,
+          584
+        ],
+        [
+          819,
+          826
+        ],
+        [
+          876,
+          883
+        ],
+        [
+          886,
+          894
+        ],
+        [
+          970,
+          978
+        ],
+        [
+          1540,
+          1552
+        ],
+        [
+          1586,
+          1603
+        ],
+        [
+          1603,
+          1610
+        ],
+        [
+          1632,
+          1640
+        ],
+        [
+          1643,
+          1653
+        ],
+        [
+          1662,
+          1672
+        ],
+        [
+          1701,
+          1711
+        ],
+        [
+          1754,
+          1764
+        ],
+        [
+          1777,
+          1787
+        ],
+        [
+          1828,
+          1838
+        ],
+        [
+          1852,
+          1862
+        ],
+        [
+          1872,
+          1882
+        ],
+        [
+          1906,
+          1916
+        ],
+        [
+          1965,
+          1975
+        ],
+        [
+          1988,
+          1998
+        ],
+        [
+          2065,
+          2075
+        ],
+        [
+          2089,
+          2099
+        ],
+        [
+          2110,
+          2120
+        ],
+        [
+          2127,
+          2154
+        ],
+        [
+          2154,
+          2166
+        ],
+        [
+          2262,
+          2279
+        ],
+        [
+          2279,
+          2286
+        ]
+      ]
+    },
+    {
+      "name": "tools_chat_no_system",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Weather in Oslo?"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "definition_json": "{\"name\":\"get_weather\",\"description\":\"Current weather for a city.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"days\":{\"type\":\"integer\"}},\"required\":[\"city\"]}}"
+        }
+      ],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"]}}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜>Weather in Oslo?<｜Assistant｜></think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          161,
+          171
+        ],
+        [
+          208,
+          218
+        ],
+        [
+          227,
+          237
+        ],
+        [
+          265,
+          275
+        ],
+        [
+          347,
+          357
+        ],
+        [
+          375,
+          385
+        ],
+        [
+          395,
+          405
+        ],
+        [
+          439,
+          449
+        ],
+        [
+          460,
+          470
+        ],
+        [
+          705,
+          712
+        ],
+        [
+          762,
+          769
+        ],
+        [
+          772,
+          780
+        ],
+        [
+          856,
+          864
+        ],
+        [
+          1226,
+          1238
+        ],
+        [
+          1254,
+          1271
+        ],
+        [
+          1271,
+          1279
+        ]
+      ]
+    },
+    {
+      "name": "mid_conversation_system",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Be helpful."
+        },
+        {
+          "role": "user",
+          "content": "Tell me a fact."
+        },
+        {
+          "role": "assistant",
+          "content": "Water boils at 100 °C.",
+          "reasoning_content": "Pick something simple."
+        },
+        {
+          "role": "system",
+          "content": "From now on answer in one word."
+        },
+        {
+          "role": "user",
+          "content": "And ice?"
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nBe helpful.<｜User｜>Tell me a fact.<｜Assistant｜></think>Water boils at 100 °C.<｜end▁of▁sentence｜><｜System｜>From now on answer in one word.<｜User｜>And ice?<｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          145,
+          157
+        ],
+        [
+          172,
+          189
+        ],
+        [
+          189,
+          197
+        ],
+        [
+          220,
+          247
+        ],
+        [
+          247,
+          261
+        ],
+        [
+          292,
+          304
+        ],
+        [
+          312,
+          329
+        ],
+        [
+          329,
+          336
+        ]
+      ]
+    },
+    {
+      "name": "tool_result_then_user",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Weather in Paris?"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Call the tool.",
+          "tool_calls": [
+            {
+              "id": "c1",
+              "name": "get_weather",
+              "arguments": [
+                {
+                  "name": "city",
+                  "is_string": true,
+                  "value": "Paris"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Sunny, 25°C",
+          "tool_call_id": "c1"
+        },
+        {
+          "role": "user",
+          "content": "Thanks, and tomorrow?"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "definition_json": "{\"name\":\"get_weather\",\"description\":\"Current weather for a city.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"days\":{\"type\":\"integer\"}},\"required\":[\"city\"]}}"
+        }
+      ],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"]}}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜>Weather in Paris?<｜Assistant｜><think>Call the tool.</think>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"get_weather\">\n<｜DSML｜ parameter name=\"city\" string=\"true\">Paris</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result>Sunny, 25°C</tool_result>\n\nThanks, and tomorrow?<｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          252,
+          262
+        ],
+        [
+          299,
+          309
+        ],
+        [
+          318,
+          328
+        ],
+        [
+          356,
+          366
+        ],
+        [
+          438,
+          448
+        ],
+        [
+          466,
+          476
+        ],
+        [
+          486,
+          496
+        ],
+        [
+          530,
+          540
+        ],
+        [
+          551,
+          561
+        ],
+        [
+          796,
+          803
+        ],
+        [
+          853,
+          860
+        ],
+        [
+          863,
+          871
+        ],
+        [
+          947,
+          955
+        ],
+        [
+          1317,
+          1329
+        ],
+        [
+          1346,
+          1363
+        ],
+        [
+          1363,
+          1370
+        ],
+        [
+          1384,
+          1392
+        ],
+        [
+          1395,
+          1405
+        ],
+        [
+          1414,
+          1424
+        ],
+        [
+          1453,
+          1463
+        ],
+        [
+          1507,
+          1517
+        ],
+        [
+          1531,
+          1541
+        ],
+        [
+          1552,
+          1562
+        ],
+        [
+          1569,
+          1596
+        ],
+        [
+          1596,
+          1608
+        ],
+        [
+          1670,
+          1687
+        ],
+        [
+          1687,
+          1694
+        ]
+      ]
+    },
+    {
+      "name": "developer_role",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "developer",
+          "content": "Reply with JSON only."
+        },
+        {
+          "role": "user",
+          "content": "List two colors."
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reply with JSON only.<｜User｜>List two colors.<｜Assistant｜></think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          64,
+          76
+        ],
+        [
+          92,
+          109
+        ],
+        [
+          109,
+          117
+        ]
+      ]
+    },
+    {
+      "name": "assistant_last",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Say hi."
+        },
+        {
+          "role": "assistant",
+          "content": "Hi!"
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜User｜>Say hi.<｜Assistant｜></think>Hi!<｜end▁of▁sentence｜>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          41
+        ],
+        [
+          48,
+          65
+        ],
+        [
+          65,
+          73
+        ],
+        [
+          76,
+          103
+        ]
+      ]
+    },
+    {
+      "name": "unicode_and_escapes",
+      "thinking": true,
+      "effort": "high",
+      "messages": [
+        {
+          "role": "user",
+          "content": "日本語で \"quotes\" and \\backslash\\ \n new line?"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "",
+          "tool_calls": [
+            {
+              "id": "x",
+              "name": "search",
+              "arguments": [
+                {
+                  "name": "query",
+                  "is_string": true,
+                  "value": "引用 \"x\""
+                },
+                {
+                  "name": "filters",
+                  "is_string": false,
+                  "value": "{\"tags\": [\"a\", \"b\"], \"n\": 1.5, \"ok\": true}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "no results",
+          "tool_call_id": "x"
+        }
+      ],
+      "tools": [
+        {
+          "name": "search",
+          "definition_json": "{\"name\":\"search\",\"description\":\"Search the web — returns snippets.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"filters\":{\"type\":\"object\"}}},\"strict\":true}"
+        }
+      ],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"search\", \"description\": \"Search the web — returns snippets.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\"}}}, \"strict\": true}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜>日本語で \"quotes\" and \\backslash\\ \n new line?<｜Assistant｜><think></think>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"search\">\n<｜DSML｜ parameter name=\"query\" string=\"true\">引用 \"x\"</｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"filters\" string=\"false\">{\"tags\": [\"a\", \"b\"], \"n\": 1.5, \"ok\": true}</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result>no results</tool_result><｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          252,
+          262
+        ],
+        [
+          299,
+          309
+        ],
+        [
+          318,
+          328
+        ],
+        [
+          356,
+          366
+        ],
+        [
+          438,
+          448
+        ],
+        [
+          466,
+          476
+        ],
+        [
+          486,
+          496
+        ],
+        [
+          530,
+          540
+        ],
+        [
+          551,
+          561
+        ],
+        [
+          796,
+          803
+        ],
+        [
+          853,
+          860
+        ],
+        [
+          863,
+          871
+        ],
+        [
+          947,
+          955
+        ],
+        [
+          1318,
+          1330
+        ],
+        [
+          1379,
+          1396
+        ],
+        [
+          1396,
+          1403
+        ],
+        [
+          1403,
+          1411
+        ],
+        [
+          1414,
+          1424
+        ],
+        [
+          1433,
+          1443
+        ],
+        [
+          1467,
+          1477
+        ],
+        [
+          1527,
+          1537
+        ],
+        [
+          1550,
+          1560
+        ],
+        [
+          1645,
+          1655
+        ],
+        [
+          1669,
+          1679
+        ],
+        [
+          1690,
+          1700
+        ],
+        [
+          1707,
+          1734
+        ],
+        [
+          1734,
+          1746
+        ],
+        [
+          1783,
+          1800
+        ],
+        [
+          1800,
+          1807
+        ]
+      ]
+    },
+    {
+      "name": "image_between_text",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "第一张图有什么内容？",
+          "images": [
+            12
+          ]
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜User｜>第一张图\n\n<｜deepseek_image｜>\n\n有什么内容？<｜Assistant｜></think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          41
+        ],
+        [
+          55,
+          77
+        ],
+        [
+          97,
+          114
+        ],
+        [
+          114,
+          122
+        ]
+      ]
+    },
+    {
+      "name": "images_only_then_text",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "",
+          "images": [
+            0,
+            0
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "Two pictures.",
+          "reasoning_content": "Two pictures."
+        },
+        {
+          "role": "user",
+          "content": "Compare them.",
+          "images": [
+            13
+          ]
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n<｜User｜><｜deepseek_image｜>\n\n<｜deepseek_image｜><｜Assistant｜></think>Two pictures.<｜end▁of▁sentence｜><｜User｜>Compare them.\n\n<｜deepseek_image｜><｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          134,
+          146
+        ],
+        [
+          146,
+          168
+        ],
+        [
+          170,
+          192
+        ],
+        [
+          192,
+          209
+        ],
+        [
+          209,
+          217
+        ],
+        [
+          230,
+          257
+        ],
+        [
+          257,
+          269
+        ],
+        [
+          284,
+          306
+        ],
+        [
+          306,
+          323
+        ],
+        [
+          323,
+          330
+        ]
+      ]
+    },
+    {
+      "name": "image_tool_result",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Find a photo of Rome."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Search.",
+          "tool_calls": [
+            {
+              "id": "s1",
+              "name": "search",
+              "arguments": [
+                {
+                  "name": "query",
+                  "is_string": true,
+                  "value": "Rome photo"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Top result:",
+          "images": [
+            11
+          ],
+          "tool_call_id": "s1"
+        },
+        {
+          "role": "user",
+          "content": "Is it like mine?",
+          "images": [
+            0
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "search",
+          "definition_json": "{\"name\":\"search\",\"description\":\"Search the web — returns snippets.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"filters\":{\"type\":\"object\"}}},\"strict\":true}"
+        }
+      ],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"search\", \"description\": \"Search the web — returns snippets.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\"}}}, \"strict\": true}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜>Find a photo of Rome.<｜Assistant｜><think>Search.</think>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"search\">\n<｜DSML｜ parameter name=\"query\" string=\"true\">Rome photo</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result>Top result:\n\n<｜deepseek_image｜></tool_result>\n\n<｜deepseek_image｜>\n\nIs it like mine?<｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          252,
+          262
+        ],
+        [
+          299,
+          309
+        ],
+        [
+          318,
+          328
+        ],
+        [
+          356,
+          366
+        ],
+        [
+          438,
+          448
+        ],
+        [
+          466,
+          476
+        ],
+        [
+          486,
+          496
+        ],
+        [
+          530,
+          540
+        ],
+        [
+          551,
+          561
+        ],
+        [
+          796,
+          803
+        ],
+        [
+          853,
+          860
+        ],
+        [
+          863,
+          871
+        ],
+        [
+          947,
+          955
+        ],
+        [
+          1318,
+          1330
+        ],
+        [
+          1351,
+          1368
+        ],
+        [
+          1368,
+          1375
+        ],
+        [
+          1382,
+          1390
+        ],
+        [
+          1393,
+          1403
+        ],
+        [
+          1412,
+          1422
+        ],
+        [
+          1446,
+          1456
+        ],
+        [
+          1506,
+          1516
+        ],
+        [
+          1530,
+          1540
+        ],
+        [
+          1551,
+          1561
+        ],
+        [
+          1568,
+          1595
+        ],
+        [
+          1595,
+          1607
+        ],
+        [
+          1633,
+          1655
+        ],
+        [
+          1671,
+          1693
+        ],
+        [
+          1711,
+          1728
+        ],
+        [
+          1728,
+          1735
+        ]
+      ]
+    },
+    {
+      "name": "tool_result_one_text_block",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Weather in Paris?"
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Call the tool.",
+          "tool_calls": [
+            {
+              "id": "c1",
+              "name": "get_weather",
+              "arguments": [
+                {
+                  "name": "city",
+                  "is_string": true,
+                  "value": "Paris"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Sunny, 25°C",
+          "official_content": [
+            {
+              "type": "text",
+              "text": "Sunny, 25°C"
+            }
+          ],
+          "tool_call_id": "c1"
+        }
+      ],
+      "tools": [
+        {
+          "name": "get_weather",
+          "definition_json": "{\"name\":\"get_weather\",\"description\":\"Current weather for a city.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"city\":{\"type\":\"string\"},\"days\":{\"type\":\"integer\"}},\"required\":[\"city\"]}}"
+        }
+      ],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"get_weather\", \"description\": \"Current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\"}, \"days\": {\"type\": \"integer\"}}, \"required\": [\"city\"]}}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜>Weather in Paris?<｜Assistant｜><think>Call the tool.</think>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"get_weather\">\n<｜DSML｜ parameter name=\"city\" string=\"true\">Paris</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result>Sunny, 25°C</tool_result><｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          252,
+          262
+        ],
+        [
+          299,
+          309
+        ],
+        [
+          318,
+          328
+        ],
+        [
+          356,
+          366
+        ],
+        [
+          438,
+          448
+        ],
+        [
+          466,
+          476
+        ],
+        [
+          486,
+          496
+        ],
+        [
+          530,
+          540
+        ],
+        [
+          551,
+          561
+        ],
+        [
+          796,
+          803
+        ],
+        [
+          853,
+          860
+        ],
+        [
+          863,
+          871
+        ],
+        [
+          947,
+          955
+        ],
+        [
+          1317,
+          1329
+        ],
+        [
+          1346,
+          1363
+        ],
+        [
+          1363,
+          1370
+        ],
+        [
+          1384,
+          1392
+        ],
+        [
+          1395,
+          1405
+        ],
+        [
+          1414,
+          1424
+        ],
+        [
+          1453,
+          1463
+        ],
+        [
+          1507,
+          1517
+        ],
+        [
+          1531,
+          1541
+        ],
+        [
+          1552,
+          1562
+        ],
+        [
+          1569,
+          1596
+        ],
+        [
+          1596,
+          1608
+        ],
+        [
+          1647,
+          1664
+        ],
+        [
+          1664,
+          1671
+        ]
+      ]
+    },
+    {
+      "name": "assistant_one_text_block",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Say hello."
+        },
+        {
+          "role": "assistant",
+          "content": "Hello there.",
+          "official_content": [
+            {
+              "type": "text",
+              "text": "Hello there."
+            }
+          ],
+          "reasoning_content": "Greet."
+        },
+        {
+          "role": "user",
+          "content": "Again?"
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜User｜>Say hello.<｜Assistant｜></think>Hello there.<｜end▁of▁sentence｜><｜User｜>Again?<｜Assistant｜></think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          41
+        ],
+        [
+          51,
+          68
+        ],
+        [
+          68,
+          76
+        ],
+        [
+          88,
+          115
+        ],
+        [
+          115,
+          127
+        ],
+        [
+          133,
+          150
+        ],
+        [
+          150,
+          158
+        ]
+      ]
+    },
+    {
+      "name": "tool_result_image_first",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Find a photo of Rome."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Search.",
+          "tool_calls": [
+            {
+              "id": "s1",
+              "name": "search",
+              "arguments": [
+                {
+                  "name": "query",
+                  "is_string": true,
+                  "value": "Rome photo"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Top result.",
+          "images": [
+            0
+          ],
+          "tool_call_id": "s1"
+        },
+        {
+          "role": "user",
+          "content": "Is it like mine?",
+          "images": [
+            0
+          ]
+        }
+      ],
+      "tools": [
+        {
+          "name": "search",
+          "definition_json": "{\"name\":\"search\",\"description\":\"Search the web — returns snippets.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"filters\":{\"type\":\"object\"}}},\"strict\":true}"
+        }
+      ],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"search\", \"description\": \"Search the web — returns snippets.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\"}}}, \"strict\": true}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜>Find a photo of Rome.<｜Assistant｜><think>Search.</think>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"search\">\n<｜DSML｜ parameter name=\"query\" string=\"true\">Rome photo</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result><｜deepseek_image｜>\n\nTop result.</tool_result>\n\n<｜deepseek_image｜>\n\nIs it like mine?<｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          252,
+          262
+        ],
+        [
+          299,
+          309
+        ],
+        [
+          318,
+          328
+        ],
+        [
+          356,
+          366
+        ],
+        [
+          438,
+          448
+        ],
+        [
+          466,
+          476
+        ],
+        [
+          486,
+          496
+        ],
+        [
+          530,
+          540
+        ],
+        [
+          551,
+          561
+        ],
+        [
+          796,
+          803
+        ],
+        [
+          853,
+          860
+        ],
+        [
+          863,
+          871
+        ],
+        [
+          947,
+          955
+        ],
+        [
+          1318,
+          1330
+        ],
+        [
+          1351,
+          1368
+        ],
+        [
+          1368,
+          1375
+        ],
+        [
+          1382,
+          1390
+        ],
+        [
+          1393,
+          1403
+        ],
+        [
+          1412,
+          1422
+        ],
+        [
+          1446,
+          1456
+        ],
+        [
+          1506,
+          1516
+        ],
+        [
+          1530,
+          1540
+        ],
+        [
+          1551,
+          1561
+        ],
+        [
+          1568,
+          1595
+        ],
+        [
+          1595,
+          1607
+        ],
+        [
+          1620,
+          1642
+        ],
+        [
+          1671,
+          1693
+        ],
+        [
+          1711,
+          1728
+        ],
+        [
+          1728,
+          1735
+        ]
+      ]
+    },
+    {
+      "name": "tool_result_images_around_text",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Compare two charts."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "reasoning_content": "Search.",
+          "tool_calls": [
+            {
+              "id": "s1",
+              "name": "search",
+              "arguments": [
+                {
+                  "name": "query",
+                  "is_string": true,
+                  "value": "charts"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Chart A and chart B.",
+          "images": [
+            0,
+            8,
+            20
+          ],
+          "tool_call_id": "s1"
+        }
+      ],
+      "tools": [
+        {
+          "name": "search",
+          "definition_json": "{\"name\":\"search\",\"description\":\"Search the web — returns snippets.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"filters\":{\"type\":\"object\"}}},\"strict\":true}"
+        }
+      ],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"search\", \"description\": \"Search the web — returns snippets.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\"}}}, \"strict\": true}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜>Compare two charts.<｜Assistant｜><think>Search.</think>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"search\">\n<｜DSML｜ parameter name=\"query\" string=\"true\">charts</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result><｜deepseek_image｜>\n\nChart A \n\n<｜deepseek_image｜>\n\nand chart B.\n\n<｜deepseek_image｜></tool_result><｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          252,
+          262
+        ],
+        [
+          299,
+          309
+        ],
+        [
+          318,
+          328
+        ],
+        [
+          356,
+          366
+        ],
+        [
+          438,
+          448
+        ],
+        [
+          466,
+          476
+        ],
+        [
+          486,
+          496
+        ],
+        [
+          530,
+          540
+        ],
+        [
+          551,
+          561
+        ],
+        [
+          796,
+          803
+        ],
+        [
+          853,
+          860
+        ],
+        [
+          863,
+          871
+        ],
+        [
+          947,
+          955
+        ],
+        [
+          1318,
+          1330
+        ],
+        [
+          1349,
+          1366
+        ],
+        [
+          1366,
+          1373
+        ],
+        [
+          1380,
+          1388
+        ],
+        [
+          1391,
+          1401
+        ],
+        [
+          1410,
+          1420
+        ],
+        [
+          1444,
+          1454
+        ],
+        [
+          1500,
+          1510
+        ],
+        [
+          1524,
+          1534
+        ],
+        [
+          1545,
+          1555
+        ],
+        [
+          1562,
+          1589
+        ],
+        [
+          1589,
+          1601
+        ],
+        [
+          1614,
+          1636
+        ],
+        [
+          1648,
+          1670
+        ],
+        [
+          1686,
+          1708
+        ],
+        [
+          1722,
+          1739
+        ],
+        [
+          1739,
+          1746
+        ]
+      ]
+    },
+    {
+      "name": "user_adjacent_images",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Compare these.",
+          "images": [
+            0,
+            0,
+            14
+          ]
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜User｜><｜deepseek_image｜>\n\n<｜deepseek_image｜>\n\nCompare these.\n\n<｜deepseek_image｜><｜Assistant｜></think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          41
+        ],
+        [
+          41,
+          63
+        ],
+        [
+          65,
+          87
+        ],
+        [
+          105,
+          127
+        ],
+        [
+          127,
+          144
+        ],
+        [
+          144,
+          152
+        ]
+      ]
+    },
+    {
+      "name": "grounding_markers_in_assistant_history",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Where is the cat?",
+          "images": [
+            0
+          ]
+        },
+        {
+          "role": "assistant",
+          "content": "<｜ref｜>cat<｜/ref｜><｜box｜>[[10,20,30,40]]<｜/box｜>",
+          "reasoning_content": "Mark it with <｜point｜>[[5,5]]<｜/point｜> first.",
+          "tool_calls": [
+            {
+              "id": "s1",
+              "name": "search",
+              "arguments": [
+                {
+                  "name": "query",
+                  "is_string": true,
+                  "value": "<｜ref｜>cat<｜/ref｜>"
+                },
+                {
+                  "name": "area",
+                  "is_string": false,
+                  "value": "{\"shape\": \"<｜polygon｜>[[0,0],[1,1]]<｜/polygon｜>\"}"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "Echo <｜ref｜>cat<｜/ref｜>",
+          "tool_call_id": "s1"
+        },
+        {
+          "role": "user",
+          "content": "Is <｜box｜> a token?"
+        }
+      ],
+      "tools": [
+        {
+          "name": "search",
+          "definition_json": "{\"name\":\"search\",\"description\":\"Search the web — returns snippets.\",\"parameters\":{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\"},\"filters\":{\"type\":\"object\"}}},\"strict\":true}"
+        }
+      ],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\n\n\n## Tools\n\nYou have access to a set of tools to help answer the user's question. You can invoke tools by writing a \"<｜DSML｜ calls>\" block like the following:\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"$TOOL_NAME\">\n<｜DSML｜ parameter name=\"$PARAMETER_NAME\" string=\"true|false\">$PARAMETER_VALUE</｜DSML｜ parameter>\n...\n</｜DSML｜ invoke>\n<｜DSML｜ invoke name=\"$TOOL_NAME2\">\n...\n</｜DSML｜ invoke>\n</｜DSML｜ calls>\n\nString parameters should be specified as is and set `string=\"true\"`. For all other types (numbers, booleans, arrays, objects), pass the value in JSON format and set `string=\"false\"`.\n\nIf thinking_mode is enabled (triggered by <think>), you MUST output your complete reasoning inside <think>...</think> BEFORE any tool calls or final response.\n\nOtherwise, output directly after </think> with tool calls or final response.\n\n### Available Tool Schemas\n\n{\"name\": \"search\", \"description\": \"Search the web — returns snippets.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\"}}}, \"strict\": true}\n\nYou MUST strictly follow the above defined tool name and parameter schemas to invoke tool calls.\n<｜User｜><｜deepseek_image｜>\n\nWhere is the cat?<｜Assistant｜><think>Mark it with <｜point｜>[[5,5]]<｜/point｜> first.</think><｜ref｜>cat<｜/ref｜><｜box｜>[[10,20,30,40]]<｜/box｜>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"search\">\n<｜DSML｜ parameter name=\"query\" string=\"true\"><｜ref｜>cat<｜/ref｜></｜DSML｜ parameter>\n<｜DSML｜ parameter name=\"area\" string=\"false\">{\"shape\": \"<｜polygon｜>[[0,0],[1,1]]<｜/polygon｜>\"}</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result>Echo <｜ref｜>cat<｜/ref｜></tool_result>\n\nIs <｜box｜> a token?<｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          252,
+          262
+        ],
+        [
+          299,
+          309
+        ],
+        [
+          318,
+          328
+        ],
+        [
+          356,
+          366
+        ],
+        [
+          438,
+          448
+        ],
+        [
+          466,
+          476
+        ],
+        [
+          486,
+          496
+        ],
+        [
+          530,
+          540
+        ],
+        [
+          551,
+          561
+        ],
+        [
+          796,
+          803
+        ],
+        [
+          853,
+          860
+        ],
+        [
+          863,
+          871
+        ],
+        [
+          947,
+          955
+        ],
+        [
+          1318,
+          1330
+        ],
+        [
+          1330,
+          1352
+        ],
+        [
+          1371,
+          1388
+        ],
+        [
+          1388,
+          1395
+        ],
+        [
+          1408,
+          1421
+        ],
+        [
+          1428,
+          1442
+        ],
+        [
+          1449,
+          1457
+        ],
+        [
+          1457,
+          1468
+        ],
+        [
+          1471,
+          1483
+        ],
+        [
+          1483,
+          1494
+        ],
+        [
+          1509,
+          1521
+        ],
+        [
+          1524,
+          1534
+        ],
+        [
+          1543,
+          1553
+        ],
+        [
+          1577,
+          1587
+        ],
+        [
+          1625,
+          1636
+        ],
+        [
+          1639,
+          1651
+        ],
+        [
+          1653,
+          1663
+        ],
+        [
+          1676,
+          1686
+        ],
+        [
+          1735,
+          1750
+        ],
+        [
+          1763,
+          1779
+        ],
+        [
+          1783,
+          1793
+        ],
+        [
+          1807,
+          1817
+        ],
+        [
+          1828,
+          1838
+        ],
+        [
+          1845,
+          1872
+        ],
+        [
+          1872,
+          1884
+        ],
+        [
+          1967,
+          1984
+        ],
+        [
+          1984,
+          1991
+        ]
+      ]
+    },
+    {
+      "name": "control_spellings_in_user_text",
+      "thinking": true,
+      "effort": null,
+      "messages": [
+        {
+          "role": "system",
+          "content": "Mention <｜User｜> and </think> as text."
+        },
+        {
+          "role": "user",
+          "content": "Write <think>, </think>, <｜Assistant｜>, ｜DSML｜, and <｜ref｜> literally."
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜System｜>Reasoning Effort: 75 (range 1-100, the higher the value, the more thorough the reasoning)\n\nMention <｜User｜> and </think> as text.<｜User｜>Write <think>, </think>, <｜Assistant｜>, ｜DSML｜, and <｜ref｜> literally.<｜Assistant｜><think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          43
+        ],
+        [
+          176,
+          188
+        ],
+        [
+          270,
+          287
+        ],
+        [
+          287,
+          294
+        ]
+      ]
+    },
+    {
+      "name": "grounding_markers_in_call_and_argument_names",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Find it."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "n1",
+              "name": "find<｜ref｜>",
+              "arguments": [
+                {
+                  "name": "q<｜box｜>",
+                  "is_string": true,
+                  "value": "cat"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "none",
+          "tool_call_id": "n1"
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜User｜>Find it.<｜Assistant｜></think>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"find<｜ref｜>\">\n<｜DSML｜ parameter name=\"q<｜box｜>\" string=\"true\">cat</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result>none</tool_result><｜Assistant｜></think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          41
+        ],
+        [
+          49,
+          66
+        ],
+        [
+          66,
+          74
+        ],
+        [
+          77,
+          87
+        ],
+        [
+          96,
+          106
+        ],
+        [
+          139,
+          149
+        ],
+        [
+          167,
+          178
+        ],
+        [
+          199,
+          209
+        ],
+        [
+          223,
+          233
+        ],
+        [
+          244,
+          254
+        ],
+        [
+          261,
+          288
+        ],
+        [
+          288,
+          300
+        ],
+        [
+          331,
+          348
+        ],
+        [
+          348,
+          356
+        ]
+      ]
+    }
+  ]
+}

@@ -13,7 +13,15 @@ The model has 40 layers, each with 384 routed experts (top 6 plus one shared
 expert); layers 0-19 are the encoder and 20-39 the decoder, and layers 1 and 14
 read the Engram table. Unsloth's `UD-IQ2_XXS` quantizes routed
 gate/up to IQ1_S (layers 0-9), IQ2_XXS (10-24) and IQ2_S (25-39), and routed
-down to Q2_K, IQ2_XS, IQ2_XXS, IQ2_S and IQ3_XXS.
+down to Q2_K, IQ2_XS, IQ2_XXS, IQ2_S and IQ3_XXS. `UD-Q2_K_XL` quantizes routed
+gate/up to IQ2_XS (0-1), IQ2_XXS (2-14), IQ2_S (15-24) and IQ3_XXS (25-39), and
+routed down to MXFP4 (0-1, 15-19), IQ2_XXS (2-4), IQ3_XXS (5-14, 30-39) and
+IQ3_S (20-29). Its experts take 178.0 GiB, against 146.1 GiB, in seven slot
+size classes each, so a given expert cache holds a smaller share of them.
+
+`gufo model install deepseek41-q2` fetches the 1214 `UD-Q2_K_XL`, and
+`deepseek41` the 1214 `UD-IQ2_XXS`. The shards `-0000{1..6}-of-00007.gguf`
+hold 185.8 GiB, and the last is the same 125.9 GiB `Q5_K` Engram table.
 
 | Part | Size | Where |
 | --- | ---: | --- |

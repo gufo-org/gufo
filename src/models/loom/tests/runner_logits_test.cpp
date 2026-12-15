@@ -682,9 +682,9 @@ void TestExecutionPlan() {
   using W = std::vector<std::size_t>;
   CHECK(run(0, 2, 0, {}) == W{2, 2}, "two device rows: one width-2 epoch");
   CHECK(run(2, 0, 0, {}) == W{2, 2}, "two hosted rows: one width-2 epoch");
-  CHECK(run(2, 2, 0, {}) == W{2, 2, 2, 2},
-        "mixed: two width-2 epochs, not one of 4");
-  CHECK(run(1, 1, 0, {}) == W{1, 1}, "one of each: two serial epochs");
+  CHECK(run(2, 2, 0, {}) == W{4, 4, 4, 4},
+        "mixed, undrafted: hosted and device rows in one width-4 epoch");
+  CHECK(run(1, 1, 0, {}) == W{2, 2}, "one of each: one width-2 epoch");
   CHECK(run(0, 3, 0, {4, 0, 4}) == W{2, 1, 2},
         "an exhausted row neither runs nor widens the others");
   CHECK(run(0, 3, 3, {}) == W{3, 3, 3}, "drafted: width is rows, not depth");
@@ -1247,10 +1247,47 @@ void TestSpeculativeOff() {
   fake::reset();
 }
 
+void TestFailedModelIsLost() {
+  std::cerr << "failure: a failed epoch ends the model, a refused one not\n";
+  for (const bool refused : {true, false}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    Fixture f(false, 2);
+    CHECK(f.runner->DeviceUsable(), "a loaded model is usable");
+    auto slot = std::make_unique<LoomSlot>(0, f.pool);
+    loom_text_embed_decoder_t* decoder = nullptr;
+    loom_text_embed_decoder_open(f.model->embed(), &decoder);
+    LoomState state(*slot, decoder);
+    auto prepared = f.runner->PreparePrompt(Fixture::DefaultRequest());
+    f.runner->SetPromptContext(state, prepared->context);
+    for (std::size_t offset = 0;;) {
+      const auto step = f.runner->Prefill(state, prepared->tokens, offset, 64);
+      offset += step.consumed_tokens;
+      if (step.decode_ready)
+        break;
+    }
+    // Loom checks a plan before it submits anything; other errors come from
+    // submitted work (release builds keep only the status code).
+    fake::state().decode_error =
+        refused ? "model.c:1340: INVALID_ARGUMENT; invalid text epoch span 0"
+                : "UNKNOWN";
+    sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
+    const ext::TextRunnerDecode decode{state, 8, sampler};
+    auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
+    CHECK(steps.front().failure != nullptr, "the epoch failed");
+    CHECK(f.runner->DeviceUsable() == refused,
+          refused ? "a refused plan keeps the model" : "the model is lost");
+    CHECK((f.runner->PollDevice() == ext::DeviceProbeStatus::kLost) == !refused,
+          "the idle probe agrees");
+  }
+  fake::reset();
+}
+
 int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestFailedModelIsLost();
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();

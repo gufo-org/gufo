@@ -5,12 +5,13 @@
  * prefill), or are drawn at random. Weights are random blocks, larger than
  * the caches, so the reads stay DRAM-cold.
  *
- * Gate/up types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S. The output is checked
- * against the FP32-activation expert GEMV on the first slots. --tokens sets
- * the batch (2048 by default). --down-type gives the down projection its own
- * type, as the Unsloth Dynamic builds do (also IQ3_XXS 18 and Q2_K 10).
+ * Gate/up types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS. The output is
+ * checked against the FP32-activation expert GEMV on the first slots. --tokens
+ * sets the batch (2048 by default). --down-type gives the down projection its
+ * own type, as the Unsloth Dynamic builds do (also IQ3_S 21, MXFP4 39 and
+ * Q2_K 10).
  *
- *   ds41_f16_bench [--type 19|29|16|17|22] [--counts FILE] [--line N]
+ *   ds41_f16_bench [--type 19|29|16|17|22|18] [--counts FILE] [--line N]
  *                  [--reps N] [--tokens N] [--down-type 18|10|...]
  *   ds41_f16_bench --type 13|14|8 --dense M,K[,GROUPS] [--tokens N] [--reps N]
  *                  [--x-half 1]
@@ -52,6 +53,10 @@ int BlockBytes(int type) {
       return 82;
     case 18:
       return 98;
+    case 21:
+      return 110;
+    case 39:
+      return 136;
     case 10:
       return 84;
     default:
@@ -81,6 +86,9 @@ void* RandomWeights(int type, std::size_t bytes, std::mt19937& rng) {
     } else if (type == 10) {
       std::memcpy(&pattern[at + 80], &d, 2);  // Q2_K d and dmin
       std::memcpy(&pattern[at + 82], &d, 2);
+    } else if (type == 39) {
+      for (int i = 0; i < 8; ++i)  // the eight blocks' exponents: 2^-10 .. 2^-3
+        pattern[at + 17 * i] = static_cast<uint8_t>(118 + (rng() & 7));
     } else {
       std::memcpy(&pattern[at], &d, 2);
     }

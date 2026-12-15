@@ -81,6 +81,14 @@ public:
   [[nodiscard]] std::optional<HostUnameInfo> QueryUname() const;
   [[nodiscard]] std::optional<HostCpuInfo> QueryCpuInfo() const;
   [[nodiscard]] std::optional<HostMemInfo> QueryMemInfo() const;
+  /// Physical memory over the NUMA nodes (`devices/system/node/node*/meminfo`
+  /// MemTotal). A container's /proc/meminfo may report its cgroup limit
+  /// instead (LXCFS); the node files keep the host's figure.
+  [[nodiscard]] std::optional<std::uint64_t> QueryNodeMemTotal() const;
+  /// The process's cgroup v2 memory limit: the smallest memory.max from its
+  /// cgroup (`<proc>/self/cgroup`) up to `<sys>/fs/cgroup`; nullopt without
+  /// one.
+  [[nodiscard]] std::optional<std::uint64_t> QueryCgroupMemoryLimit() const;
   [[nodiscard]] std::vector<SysfsGpuDevice> QueryDrmGpuDevices() const;
 
   /// GTT of the first DRM card that reports it; nullopt without amdgpu sysfs
