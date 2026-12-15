@@ -90,12 +90,25 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
 
 ## Chat template
 
-`src/models/deepseek41flash/tests/fixtures/encoding-1017.json` holds 12
-conversations rendered by the official `encoding/encoding.py`: chat and
-thinking modes, every reasoning effort, history with and without tools,
-parallel calls whose results arrive out of order, a mid-conversation system
-message, Unicode and escapes. `deepseek41flash.chat_template` renders all 12
-byte for byte.
+`src/models/deepseek41flash/tests/fixtures/encoding-1017.json` (15
+conversations) and `encoding-1214.json` (those 15 and 7 more) hold prompts
+rendered by each release's official `encoding/encoding.py`: chat and thinking
+modes, every reasoning effort, history with and without tools, parallel calls
+whose results arrive out of order, a mid-conversation system message, Unicode
+and escapes, images in user and tool messages, text blocks, and grounding
+markers in assistant history. `tools/models/deepseek41flash/chat_goldens.py`
+writes them, and `--check` fails when a file differs from its encoder.
+`deepseek41flash.chat_template` renders every case byte for byte.
+
+The two encoders give the same prompt text for all 22 cases, and for 20,000
+random conversations apart from malformed ones. The 1214 encoder also records
+which spans are control tokens. It differs from 1017 in one place: grounding
+markers (`<｜ref｜>`, `<｜box｜>`, `<｜point｜>`, `<｜polygon｜>` and their closers)
+in an assistant's content, reasoning and call arguments are control tokens, as
+the model wrote them. Everywhere else request text stays text.
+The formatter follows the artifact's template hash: a 1214 GGUF reads those
+markers as control tokens, and every other GGUF keeps today's tokens. On the
+real vocabulary, 1017 mode gives the same token IDs as before for all 22 cases.
 
 ## Vision
 

@@ -78,17 +78,20 @@ constexpr std::string_view kSpecials[] = {"<｜begin▁of▁sentence｜>",
                                           "</think>",
                                           "｜DSML｜",
                                           "<｜deepseek_image｜>"};
+constexpr std::string_view kGrounding = "<｜ref｜>";
 constexpr int kUser = 256 + 2;
 constexpr int kAssistant = 256 + 3;
+constexpr int kGroundingId = 256 + 8;
 
-// A vocabulary of the 256 byte tokens (token `b` is byte `b`) and the
-// control tokens after them, without merges.
+// A vocabulary of the 256 byte tokens (token `b` is byte `b`), the control
+// tokens after them, and one grounding marker, without merges.
 std::vector<std::uint8_t> VocabGguf() {
   std::vector<std::string> tokens;
   for (unsigned b = 0; b < 256; ++b)
     tokens.push_back(ByteSymbol(b));
   for (const auto special : kSpecials)
     tokens.emplace_back(special);
+  tokens.emplace_back(kGrounding);
   std::vector<std::uint8_t> out;
   PutU32(out, 0x46554747);  // "GGUF"
   PutU32(out, 3);
@@ -139,6 +142,13 @@ int main() {
     ds41_vocab_tokenize_rendered_chat(vocab, text.data(), text.size(), &tokens);
     return Take(&tokens);
   };
+  const auto grounded = [&](std::string_view text,
+                            const ds41_text_span* literal, size_t n_literal) {
+    ds41_tokens tokens{};
+    ds41_vocab_tokenize_rendered_chat(vocab, text.data(), text.size(), &tokens,
+                                      literal, n_literal, true);
+    return Take(&tokens);
+  };
 
   const std::string_view text = "A\0B\0\0C"sv;
   Expect(plain(text) == Bytes(text), "plain text tokenizes past a NUL");
@@ -155,6 +165,17 @@ int main() {
   Expect(rendered(think.substr(0, think.size() - 1)) ==
              Bytes(think.substr(0, think.size() - 1)),
          "a spelling cut by the text's end stays text");
+
+  Expect(rendered(kGrounding) == Bytes(kGrounding),
+         "a grounding marker is text by default");
+  Expect(grounded(kGrounding, nullptr, 0) == std::vector<int>{kGroundingId},
+         "a grounding marker is a control token when asked");
+  const ds41_text_span request{0, kGrounding.size()};
+  Expect(grounded(kGrounding, &request, 1) == Bytes(kGrounding),
+         "a grounding marker inside request text stays text");
+  const std::string_view polygon = "<｜polygon｜>";
+  Expect(grounded(polygon, nullptr, 0) == Bytes(polygon),
+         "a grounding marker missing from the vocabulary stays text");
 
   ds41_vocab_destroy(vocab);
   ds41_model_close(&model);
