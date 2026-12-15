@@ -305,7 +305,7 @@ bool Model::HasDspark() const {
 std::uint32_t Model::PrefillBatch() const noexcept {
   // A TP2 rank runs the widest passes (its decoder's capacity).
   if (options_.tp != nullptr)
-    return DS41_MAX_PREFILL_BATCH;
+    return DS41_TP_PREFILL_BATCH;
   return options_.prefill_batch != 0 ? options_.prefill_batch
                                      : DS41_DEFAULT_PREFILL_BATCH;
 }

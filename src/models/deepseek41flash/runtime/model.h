@@ -70,6 +70,9 @@ inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
  * passes read less; the rows borrow about 0.6 MiB each from the expert cache
  * while a prompt runs. */
 inline constexpr uint32_t DS41_WIDE_PREFILL_BATCH = 16384;
+/* A TP2 rank's pass width: each pass reads every routed expert row once, so
+ * a pair with resident experts takes wider passes than one host's. */
+inline constexpr uint32_t DS41_TP_PREFILL_BATCH = 8192;
 
 struct ds41_session_snapshot {
   uint8_t* ptr;

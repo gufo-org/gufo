@@ -2775,7 +2775,7 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
    * resident experts leave room for the rows one host only maps for long
    * prompts (wide prefill); wider passes cut the per-pass work and the
    * exchanges' fixed costs, and leave each row's results unchanged. */
-  a.capacity = engine->tp ? kMaxBatch
+  a.capacity = engine->tp ? DS41_TP_PREFILL_BATCH
                           : (uint32_t)std::clamp<uint64_t>(
                                 budget / per_token / 16 * 16, kMinCapacity,
                                 engine->prefill_batch / 16 * 16);
