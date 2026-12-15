@@ -1140,10 +1140,47 @@ void TestSpeculativeOff() {
   fake::reset();
 }
 
+void TestFailedModelIsLost() {
+  std::cerr << "failure: a failed epoch ends the model, a refused one not\n";
+  for (const bool refused : {true, false}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    Fixture f(false, 2);
+    CHECK(f.runner->DeviceUsable(), "a loaded model is usable");
+    auto slot = std::make_unique<LoomSlot>(0, f.pool);
+    loom_text_embed_decoder_t* decoder = nullptr;
+    loom_text_embed_decoder_open(f.model->embed(), &decoder);
+    LoomState state(*slot, decoder);
+    auto prepared = f.runner->PreparePrompt(Fixture::DefaultRequest());
+    f.runner->SetPromptContext(state, prepared->context);
+    for (std::size_t offset = 0;;) {
+      const auto step = f.runner->Prefill(state, prepared->tokens, offset, 64);
+      offset += step.consumed_tokens;
+      if (step.decode_ready)
+        break;
+    }
+    // Loom checks a plan before it submits anything; other errors come from
+    // submitted work (release builds keep only the status code).
+    fake::state().decode_error =
+        refused ? "model.c:1340: INVALID_ARGUMENT; invalid text epoch span 0"
+                : "UNKNOWN";
+    sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
+    const ext::TextRunnerDecode decode{state, 8, sampler};
+    auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
+    CHECK(steps.front().failure != nullptr, "the epoch failed");
+    CHECK(f.runner->DeviceUsable() == refused,
+          refused ? "a refused plan keeps the model" : "the model is lost");
+    CHECK((f.runner->PollDevice() == ext::DeviceProbeStatus::kLost) == !refused,
+          "the idle probe agrees");
+  }
+  fake::reset();
+}
+
 int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestFailedModelIsLost();
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();
