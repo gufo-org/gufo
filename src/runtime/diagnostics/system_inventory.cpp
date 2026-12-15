@@ -103,6 +103,12 @@ SystemInventory CollectSystemInventory(const LinuxSysfs& sysfs) {
     inv.memory.available_bytes = mem_opt->available_bytes;
     inv.memory.free_bytes = mem_opt->free_bytes;
     inv.memory.is_unified = mem_opt->is_unified_memory;
+    // LXCFS reports the container's limit as MemTotal; the node files still
+    // count the host's RAM, which the GTT limit is measured against.
+    if (const auto nodes = sysfs.QueryNodeMemTotal();
+        nodes && *nodes > inv.memory.total_bytes)
+      inv.memory.total_bytes = *nodes;
+    inv.memory.cgroup_limit_bytes = sysfs.QueryCgroupMemoryLimit().value_or(0);
   } else if (const auto host_mem = platform::QueryHostMemory();
              host_mem && !linux_host) {
     inv.memory.total_bytes = host_mem->total_bytes;
@@ -271,6 +277,9 @@ std::string SystemInventory::ToJson() const {
   oss << "    \"totalBytes\": " << memory.total_bytes << ",\n";
   oss << "    \"availableBytes\": " << memory.available_bytes << ",\n";
   oss << "    \"freeBytes\": " << memory.free_bytes << ",\n";
+  if (memory.cgroup_limit_bytes != 0) {
+    oss << "    \"cgroupLimitBytes\": " << memory.cgroup_limit_bytes << ",\n";
+  }
   oss << "    \"memoryType\": \"" << EscapeJsonStr(memory.memory_type)
       << "\",\n";
   oss << "    \"isUnified\": " << (memory.is_unified ? "true" : "false")
@@ -341,6 +350,14 @@ std::string SystemInventory::ToHuman() const {
   oss << "System Memory       : "
       << (memory.total_bytes / (1024ULL * 1024 * 1024)) << " GiB ("
       << memory.memory_type << ")\n";
+  if (memory.cgroup_limit_bytes != 0) {
+    constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+    oss << "Memory Limit        : ";
+    if (memory.cgroup_limit_bytes < gib)
+      oss << (memory.cgroup_limit_bytes >> 20) << " MiB (cgroup)\n";
+    else
+      oss << (memory.cgroup_limit_bytes / gib) << " GiB (cgroup)\n";
+  }
   oss << "GPU Model           : " << gpu.name << " [" << gpu.architecture
       << ", " << gpu.compute_units << " CUs] (" << gpu.availability << ")\n";
   if (toolchain.os_name == "Linux") {

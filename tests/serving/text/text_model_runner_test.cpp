@@ -937,6 +937,204 @@ void TestSnapshotCeilingOverlapsCmaWithReserve() {
          "a cgroup limit is described when present");
 }
 
+/// Under a memory cgroup, session state (GTT) is budgeted where the kernel
+/// charges it (#2030). Readings follow the report: Strix Halo with 188 GiB of
+/// RAM and a 172 GiB GTT limit, gufo in an LXC container with
+/// memory.max = 72 GiB whose /proc/meminfo is LXCFS's view of the cgroup.
+void TestSnapshotCeilingBudgetsStateWhereCharged() {
+  using gufo::ext::HostMemorySample;
+  using gufo::ext::PinnableBytes;
+  using gufo::ext::SnapshotCeilingBytes;
+  using gufo::ext::SnapshotCeilingTerms;
+  constexpr std::uint64_t mib = std::uint64_t{1} << 20;
+  constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+  constexpr auto unbounded = std::numeric_limits<std::uint64_t>::max();
+  constexpr std::uint64_t reserve = gufo::server::kHostSnapshotHeadroomBytes;
+
+  // No cgroup limit: GTT figures and the charge answer change nothing.
+  HostMemorySample host{.available = 100 * gib, .outstanding = 40 * gib};
+  const auto host_ceiling = SnapshotCeilingBytes(host);
+  Expect(host_ceiling == 100 * gib - reserve - 40 * gib,
+         "without a cgroup the ceiling is available less reserve and state");
+  HostMemorySample host_gtt = host;
+  host_gtt.gtt_total = 172 * gib;
+  host_gtt.gtt_used = 171 * gib;
+  host_gtt.gtt_charged = false;
+  host_gtt.meminfo_is_cgroup_view = true;
+  Expect(SnapshotCeilingBytes(host_gtt) == host_ceiling &&
+             PinnableBytes(host_gtt) == PinnableBytes(host),
+         "without a cgroup limit GTT and the charge answer are ignored");
+  const auto host_terms = SnapshotCeilingTerms(host_gtt, reserve);
+  Expect(host_terms.cgroup == unbounded && host_terms.gtt == unbounded,
+         "without a cgroup only the host term applies");
+
+  // memory.max = 72 GiB, at admission: 44,854 MiB promised to sessions,
+  // the container's cgroup room 63,916 MiB. Today's ceiling comes out at the
+  // reported 14.6 GiB, trimming a 32 GiB request.
+  HostMemorySample lxc{.available = 72817 * mib,
+                       .outstanding = 44854 * mib,
+                       .total = 72 * gib,
+                       .meminfo_is_cgroup_view = true,
+                       .cgroup_limit = 72 * gib,
+                       .gtt_total = 172 * gib,
+                       .gtt_used = 60 * gib};
+  lxc.cgroup_available = 63916 * mib;
+  Expect(SnapshotCeilingBytes(lxc) == 14966 * mib,
+         "until the charge is measured, state comes off the cgroup room");
+  HostMemorySample charged = lxc;
+  charged.gtt_charged = true;
+  Expect(SnapshotCeilingBytes(charged) == 14966 * mib,
+         "a kernel that charges GTT keeps today's subtraction");
+
+  HostMemorySample uncharged = lxc;
+  uncharged.gtt_charged = false;
+  const auto terms = SnapshotCeilingTerms(uncharged, reserve);
+  Expect(terms.host == unbounded,
+         "the container's MemAvailable is the cgroup's, not the host's");
+  Expect(terms.cgroup == 63916 * mib - reserve,
+         "state not charged to the cgroup leaves its room to the cache");
+  Expect(terms.gtt == 172 * gib - 60 * gib - reserve - 44854 * mib,
+         "state is budgeted against GTT headroom instead");
+  Expect(SnapshotCeilingBytes(uncharged) == 63916 * mib - reserve &&
+             SnapshotCeilingBytes(uncharged) >= 32 * gib,
+         "the 72 GiB container grants the 32 GiB request");
+  Expect(PinnableBytes(uncharged) == 63916 * mib,
+         "pinnable memory follows the same terms without the reserve");
+
+  // A systemd scope: /proc/meminfo is the host's, so MemAvailable still
+  // bounds state there.
+  HostMemorySample scope = uncharged;
+  scope.meminfo_is_cgroup_view = false;
+  scope.available = 50 * gib;
+  Expect(SnapshotCeilingBytes(scope) == 50 * gib - reserve - 44854 * mib,
+         "host MemAvailable less state still bounds a scope");
+
+  // Overcommit: a 172 GiB container sees far more than the host has; the
+  // host's other GPU servers hold GTT the container cannot see otherwise.
+  HostMemorySample roomy{.available = 140 * gib,
+                         .total = 172 * gib,
+                         .meminfo_is_cgroup_view = true,
+                         .cgroup_limit = 172 * gib,
+                         .gtt_total = 172 * gib,
+                         .gtt_used = 160 * gib,
+                         .gtt_charged = false};
+  roomy.cgroup_available = 140 * gib;
+  Expect(SnapshotCeilingBytes(roomy) == 8 * gib,
+         "GTT headroom clamps an overcommitted container");
+  roomy.gtt_charged = true;
+  Expect(SnapshotCeilingBytes(roomy) == 8 * gib,
+         "GTT headroom clamps whether or not GTT is charged");
+  roomy.gtt_charged = std::nullopt;
+  roomy.outstanding = 6 * gib;
+  Expect(
+      SnapshotCeilingBytes(roomy) == 2 * gib && PinnableBytes(roomy) == 6 * gib,
+      "outstanding state comes off GTT headroom");
+  roomy.gtt_total = 0;
+  Expect(SnapshotCeilingBytes(roomy) == 140 * gib - reserve - 6 * gib,
+         "without GTT figures the cgroup and host terms decide");
+
+  // A 96 GiB carve-out holds session state in VRAM: GTT headroom bounds the
+  // ceiling but takes no state, and the host term stays.
+  HostMemorySample carve = uncharged;
+  carve.vram_total = 96 * gib;
+  carve.gtt_total = 64 * gib;
+  carve.gtt_used = 2 * gib;
+  const auto carve_terms = SnapshotCeilingTerms(carve, reserve);
+  Expect(carve_terms.gtt == 62 * gib - reserve,
+         "state in a carve-out does not come off GTT headroom");
+  Expect(carve_terms.host == 72817 * mib - reserve - 44854 * mib,
+         "with state outside GTT the host term still applies");
+
+  // The ceiling reproduces from the description: every term is named.
+  const auto text = gufo::ext::DescribeHostMemory(uncharged);
+  for (const auto& field :
+       {"cgroup_limit_bytes=" + std::to_string(72 * gib),
+        "cgroup_available_bytes=" + std::to_string(63916 * mib),
+        "gtt_total_bytes=" + std::to_string(172 * gib),
+        "gtt_used_bytes=" + std::to_string(60 * gib),
+        std::string("gtt_charged=no"), std::string("meminfo_cgroup_view=yes"),
+        "outstanding_state_bytes=" + std::to_string(44854 * mib),
+        "cgroup_term_bytes=" + std::to_string(terms.cgroup),
+        "gtt_term_bytes=" + std::to_string(terms.gtt),
+        "host_ceiling_bytes=" + std::to_string(63916 * mib - reserve)})
+    Expect(text.find(field) != std::string::npos,
+           "the description names " + field);
+  Expect(text.find("host_term_bytes") == std::string::npos,
+         "a term that does not apply is not described");
+  Expect(gufo::ext::DescribeHostMemory(lxc).find("gtt_charged=unknown") !=
+             std::string::npos,
+         "an unmeasured charge is described as unknown");
+}
+
+/// The charge is judged from the process's own GTT against its cgroup's
+/// memory other than anonymous and file pages, so pinned host memory (Gufo's
+/// pinned anonymous pages, or hipHostMalloc shared memory) stays out of it.
+void TestGttChargeDetection() {
+  using gufo::ext::DrmFdinfoGtt;
+  using gufo::ext::GttChargedToCgroup;
+  using gufo::ext::GttChargeReading;
+  constexpr std::uint64_t mib = std::uint64_t{1} << 20;
+  constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+  const GttChargeReading base{.process_gtt = 0, .cgroup_other = 5 * mib};
+  Expect(!GttChargedToCgroup(base,
+                             {.process_gtt = 1 * gib, .cgroup_other = 5 * mib}),
+         "small GTT growth decides nothing");
+  // Kernel 7.3.7, 10 GiB hipMalloc under memory.max = 6 GiB.
+  Expect(GttChargedToCgroup(base, {.process_gtt = 10 * gib,
+                                   .cgroup_other = 50 * mib}) == false,
+         "a flat cgroup beside growing GTT is not charged");
+  Expect(GttChargedToCgroup(
+             base, {.process_gtt = 10 * gib, .cgroup_other = 10 * gib}) == true,
+         "a cgroup growing with GTT is charged");
+  Expect(GttChargedToCgroup(base, {.process_gtt = 4 * gib,
+                                   .cgroup_other = 2 * gib + 5 * mib}) == true,
+         "half the growth counts as charged");
+  Expect(!GttChargedToCgroup({.process_gtt = 8 * gib, .cgroup_other = 0},
+                             {.process_gtt = 1 * gib, .cgroup_other = 0}),
+         "freed GTT decides nothing");
+
+  const auto amdgpu = DrmFdinfoGtt(
+      "pos:\t0\nflags:\t02100002\n"
+      "drm-driver:\tamdgpu\n"
+      "drm-pdev:\t0000:c5:00.0\n"
+      "drm-client-id:\t2957\n"
+      "drm-total-gtt:\t4202496 KiB\n"
+      "drm-total-vram:\t512 KiB\n");
+  Expect(amdgpu && amdgpu->bytes == 4202496ULL << 10,
+         "amdgpu fdinfo reports its GTT in KiB");
+  Expect(amdgpu && amdgpu->client == "0000:c5:00.0/2957",
+         "a descriptor names its DRM client, so duplicates count once");
+  const auto unnamed =
+      DrmFdinfoGtt("drm-driver:\tamdgpu\ndrm-total-gtt:\t3 MiB\n");
+  Expect(unnamed && unnamed->bytes == 3 * mib && unnamed->client.empty(),
+         "MiB units scale; a file without a client id has no key");
+  Expect(DrmFdinfoGtt("drm-driver:\tamdgpu\ndrm-total-gtt:\t4097\n")->bytes ==
+             4097,
+         "a figure without a unit is in bytes");
+  Expect(!DrmFdinfoGtt("drm-driver:\ti915\ndrm-total-gtt:\t3 MiB\n"),
+         "other drivers are not counted");
+  Expect(!DrmFdinfoGtt("pos:\t0\nflags:\t02\n"),
+         "files that are not DRM have no GTT");
+
+  using gufo::ext::ProcMeminfoIsLxcfs;
+  const std::string proc =
+      "50 45 0:47 / /proc rw,nosuid,nodev,noexec,relatime shared:17 - proc "
+      "proc rw\n";
+  Expect(!ProcMeminfoIsLxcfs(proc),
+         "a host's /proc/meminfo is the kernel's, whatever its memory.max");
+  Expect(ProcMeminfoIsLxcfs(proc +
+                            "123 50 0:52 /proc/meminfo /proc/meminfo "
+                            "rw,nosuid,nodev,relatime master:1 - fuse.lxcfs "
+                            "lxcfs rw,user_id=0,group_id=0,allow_other\n"),
+         "LXCFS mounted over /proc/meminfo is the cgroup's view");
+  Expect(ProcMeminfoIsLxcfs("88 50 0:40 /proc/meminfo /proc/meminfo rw - fuse "
+                            "lxcfs rw\n"),
+         "a plain fuse mount from lxcfs counts too");
+  Expect(!ProcMeminfoIsLxcfs("88 50 0:40 /proc/cpuinfo /proc/cpuinfo rw - "
+                             "fuse.lxcfs lxcfs rw\n"),
+         "only the meminfo mount matters");
+}
+
 void TestCgroupAvailableCountsReclaimableCache() {
   namespace fs = std::filesystem;
   using gufo::server::CgroupAvailableBytes;
@@ -1004,6 +1202,36 @@ void TestCgroupAvailableCountsReclaimableCache() {
   level("pod", std::to_string(40 * gib), 30 * gib, 5 * gib);
   Expect(CgroupAvailableBytes(root, member, host) == 15 * gib,
          "a tighter parent limit wins");
+  {
+    const auto memory = gufo::ext::ReadCgroupMemory(root, member);
+    Expect(memory.available == 15 * gib && memory.limit == 40 * gib &&
+               memory.charged == 30 * gib && memory.reclaimable == 5 * gib,
+           "the binding level's figures are reported");
+    Expect(memory.limits == std::vector<std::uint64_t>{80 * gib, 40 * gib},
+           "every limit on the path is listed, own cgroup first");
+    Expect(!memory.other, "without a file line no other memory is known");
+    stat("anon " + std::to_string(4 * gib) + "\nfile " +
+         std::to_string(20 * gib) + "\ninactive_file " +
+         std::to_string(32 * gib) + "\n");
+    Expect(gufo::ext::ReadCgroupMemory(root, member).other == 55 * gib,
+           "own memory.current less anonymous and file pages is other");
+    level("pod/ctr", "max", 9 * gib, std::nullopt);
+    stat("anon " + std::to_string(3 * gib) + "\nfile " +
+         std::to_string(1 * gib) + "\n");
+    const auto unlimited_own = gufo::ext::ReadCgroupMemory(root, member);
+    Expect(unlimited_own.other == 5 * gib &&
+               unlimited_own.limits == std::vector<std::uint64_t>{40 * gib},
+           "an unlimited own cgroup still reports its other memory");
+    fs::remove_all(root / "pod");
+    level("pod/ctr", "max", 9 * gib, std::nullopt);
+    stat("anon " + std::to_string(3 * gib) + "\nfile " +
+         std::to_string(1 * gib) + "\n");
+    write("pod", "memory.max", "max");
+    write("pod", "memory.current", std::to_string(9 * gib));
+    Expect(!gufo::ext::ReadCgroupMemory(root, member).other,
+           "without a limit on the path, memory.stat is not read");
+    level("pod", std::to_string(40 * gib), 30 * gib, 5 * gib);
+  }
 
   level("pod/ctr", "max", 79 * gib, 32 * gib);
   Expect(CgroupAvailableBytes(root, member, host) == 15 * gib,
@@ -1791,6 +2019,8 @@ int main() {
   TestSnapshotCeilingOverlapsCmaWithReserve();
   TestConfiguredHostReserve();
   TestCgroupAvailableCountsReclaimableCache();
+  TestSnapshotCeilingBudgetsStateWhereCharged();
+  TestGttChargeDetection();
   std::cout << "All text model runner tests passed\n";
   return 0;
 }
