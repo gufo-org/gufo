@@ -240,8 +240,8 @@ No overall speedup is claimed and the initial flags are not discarded.
 
 Measured on November 13, 2026 on the same Strix Halo with `gufo serve
 embedding --npu` (XDNA NPU, `HIP_VISIBLE_DEVICES=-1`) against the GPU on the
-same build, with `http_bench.py`. Text only; images, audio and video need the
-GPU. Golden-fixture cosine against float32 is at least 0.99931.
+same build, with `http_bench.py`. The rows are text. Golden-fixture cosine
+against float32 is at least 0.99931.
 
 | Concurrency × inputs × words | GPU | NPU | NPU / GPU |
 | --- | ---: | ---: | ---: |
@@ -255,3 +255,9 @@ GPU. Golden-fixture cosine against float32 is at least 0.99931.
 Matrix products run on `gufo::npu::BfpGemm`; norms, activations and the
 softmax on the CPU, which limits the NPU path: host memory traffic and about
 190 dependent NPU dispatches per request. See [the NPU notes](../../npu.md).
+
+Images, audio and video also run on the NPU. On December 15, 2026, with v0.42.0
+on gpuworker03 and the GPU off, one request for each returned 200 and the same
+token count as the GPU server on gpuworker02. The cosine of the NPU vector to
+the GPU vector was 0.9992 for a 32 × 32 JPEG with text, 0.9999 for 3 s of
+audio, and 0.9987 for a 2 s video. These are single requests, not benchmarks.
