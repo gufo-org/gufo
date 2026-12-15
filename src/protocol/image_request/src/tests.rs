@@ -160,6 +160,8 @@ fn parse_failures_per_dialect() {
     assert_eq!(message(json(Api::Txt2img, "")), "400 empty body");
 }
 
+const INIT_MESSAGE: &str = "400 init_images entries must be base64 images or data URLs";
+
 #[test]
 fn sdapi_numbers_and_order() {
     let seed = "400 seed must be an integer from -9007199254740991 to 9007199254740991";
@@ -179,14 +181,33 @@ fn sdapi_numbers_and_order() {
     let img2img =
         |members: &str| message(json(Api::Img2img, &format!(r#"{{"prompt":"p"{members}}}"#)));
     assert_eq!(img2img(r#","init_images":[]"#), "400 init_images required");
+    // The mask loads after the init image; white repaints unless inverted.
+    let mask = "400 mask must be a base64 image or data URL";
+    assert_eq!(img2img(r#","init_images":["bad"],"mask":"bad""#), INIT_MESSAGE);
+    assert_eq!(img2img(r#","init_images":["64,48"],"mask":"bad""#), mask);
+    assert_eq!(img2img(r#","init_images":["64,48"],"mask":1"#), mask);
     assert_eq!(
-        img2img(r#","init_images":["bad"],"mask":"m""#),
-        "400 mask (inpainting) is not supported"
+        img2img(r#","init_images":["64,48"],"mask":"64,48","inpainting_mask_invert":2"#),
+        "400 inpainting_mask_invert must be an integer from 0 to 1"
     );
+    let mut fake = Fake::default();
+    let body =
+        br#"{"prompt":"p","init_images":["64,48"],"mask":"64,48","inpainting_mask_invert":1}"#;
+    assert_eq!(run(Api::Img2img, b"", body, &mut fake).unwrap().mask_invert, 1);
     assert_eq!(
-        img2img(r#","init_images":[1]"#),
-        "400 init_images entries must be base64 images or data URLs"
+        fake.loads.iter().map(|load| load.0).collect::<Vec<_>>(),
+        [Source::Inline, Source::MaskInline]
     );
+    // The start image and its mask share the 32-megapixel budget.
+    assert_eq!(img2img(r#","init_images":["4096,4096"],"mask":"4096,4096""#), "ok");
+    assert_eq!(
+        img2img(r#","init_images":["4096,4096"],"mask":"5000,6000""#),
+        "400 image inputs exceed 32 megapixels combined"
+    );
+    let body =
+        br#"{"prompt":"p","init_images":["64,48"],"mask":null,"inpainting_mask_invert":"x"}"#;
+    assert_eq!(run(Api::Img2img, b"", body, &mut Fake::default()).unwrap().mask_invert, 0);
+    assert_eq!(img2img(r#","init_images":[1]"#), INIT_MESSAGE);
     // The init image loads before the strength check.
     let mut fake = Fake::default();
     let body = br#"{"prompt":"p","init_images":["80,112"],"denoising_strength":"x"}"#;
@@ -265,7 +286,7 @@ fn forms_keep_bytes_and_order() {
     let dup: [(&[u8], &[u8]); 3] = [(b"image", b"1,1"), (b"\xff", b"a"), (b"\xff", b"b")];
     assert_eq!(form(&dup, &mut fake), "400 duplicate field \u{fffd}");
     let mask: [(&[u8], &[u8]); 3] = [(b"image", b"1,1"), (b"mask", b"a"), (b"mask", b"b")];
-    assert!(form(&mask, &mut Fake::default()).starts_with("400 mask uploads"));
+    assert_eq!(form(&mask, &mut Fake::default()), "400 duplicate field mask");
     let field = vec![b'a'; 64 << 10];
     let mut long = vec![b'a'; (64 << 10) + 1];
     assert_eq!(form(&[(b"image", b"1,1"), (b"prompt", &field)], &mut Fake::default()), "ok");
@@ -319,6 +340,31 @@ fn forms_sum_pixels_after_each_load() {
     assert_eq!((init.init_from_upload, init.width, init.height), (1, 64, 128));
     let reference = edit(b"1");
     assert_eq!((reference.init_from_upload, reference.width, reference.height), (0, 1184, 896));
+    // A mask makes the first upload the start image at full strength too.
+    let mut fake = Fake::default();
+    let parts: [(&[u8], &[u8]); 4] =
+        [(b"mask", b"80,112"), (b"image", b"80,112"), (b"image", b"64,48"), (b"prompt", b"p")];
+    assert_eq!(form(&parts, &mut fake), "ok");
+    assert_eq!(fake.loads[0].0, Source::MaskUpload);
+    let mut body: Vec<u8> = parts.iter().flat_map(|(name, content)| part(name, content)).collect();
+    body.extend_from_slice(b"--b--\r\n");
+    let masked = run(Api::Edit, b"multipart/form-data; boundary=b", &body, &mut Fake::default());
+    let masked = masked.unwrap();
+    assert_eq!((masked.init_from_upload, masked.width, masked.height), (1, 64, 128));
+    // The mask's bytes count toward the 20 MiB of uploads.
+    let mut big = vec![b'0'; 20 << 20];
+    big[..5].copy_from_slice(b"1,1,,");
+    let parts: [(&[u8], &[u8]); 2] = [(b"image", &big), (b"mask", b"1,1")];
+    assert_eq!(form(&parts, &mut Fake::default()), "400 image inputs exceed 10 images or 20 MiB");
+    // Its pixels count toward the 32 megapixels of uploads.
+    let mut fake = Fake::default();
+    let parts: [(&[u8], &[u8]); 3] =
+        [(b"image", b"4096,4096"), (b"mask", b"5000,6000"), (b"prompt", b"p")];
+    assert_eq!(form(&parts, &mut fake), "400 image inputs exceed 32 megapixels combined");
+    assert_eq!(fake.loads.len(), 2);
+    let parts: [(&[u8], &[u8]); 3] =
+        [(b"mask", b"4096,4096"), (b"image", b"4096,4096"), (b"prompt", b"p")];
+    assert_eq!(form(&parts, &mut Fake::default()), "ok");
 }
 
 #[test]

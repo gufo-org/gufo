@@ -37,6 +37,10 @@ typedef enum GufoImageApi {
 typedef enum GufoImageSource {
   GUFO_IMAGE_UPLOAD = 0, /* raw form bytes; appended to the images */
   GUFO_IMAGE_INLINE = 1, /* base64 or data URL text; the init image */
+  /* The mask of an edit (raw form bytes; transparent repaints) or of img2img
+     (base64 or data URL text; white repaints). */
+  GUFO_IMAGE_MASK_UPLOAD = 2,
+  GUFO_IMAGE_MASK_INLINE = 3,
 } GufoImageSource;
 
 /* A byte range; data may be null only when len is 0. */
@@ -76,6 +80,7 @@ typedef struct GufoImageOptions {
   uint8_t default_loras;    /* the caller applies loras().defaults */
   uint8_t init_from_upload; /* the first upload is the init image */
   uint8_t background;       /* ext::ImageBackground; the caller checks it */
+  uint8_t mask_invert;      /* the caller inverts the img2img mask */
 } GufoImageOptions;
 
 /* An index into GufoImageLoras and its scale; the caller narrows it. */
@@ -98,7 +103,7 @@ typedef struct GufoImageHost {
   int (*serves_model)(void* context, const uint8_t* name, size_t len);
   /* Decodes one image (GufoImageSource) and reports its size. 0 loaded (the
      caller keeps it, in call order); 1 inline text that is not base64;
-     anything else failed. */
+     anything else failed. A mask comes at most once per request. */
   int (*load_image)(void* context, int32_t source, const uint8_t* bytes,
                     size_t len, int32_t* width, int32_t* height);
   /* Only after the whole body is accepted. 0 ok, anything else failed. */

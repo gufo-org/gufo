@@ -268,6 +268,20 @@ __global__ void Elementwise(const B* x, const B* other, B* y, std::size_t n,
   y[i] = Bf16(value);
 }
 
+// Inpainting: repainted rows keep the denoised latent; kept rows take the
+// start latent noised to `sigma` (as op 8), so the last step keeps it clean.
+__global__ void InpaintBlend(const B* latent, const B* noise,
+                             const B* image, const B* mask, B* y,
+                             std::size_t n, int cols, float sigma) {
+  const auto i =
+      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+  if (i >= n)
+    return;
+  const float m = float(mask[i / cols]);
+  const float kept = sigma * float(noise[i]) + (1.0F - sigma) * float(image[i]);
+  y[i] = Bf16(m * float(latent[i]) + (1.0F - m) * Round(kept));
+}
+
 __global__ void PrepareModulation(const B* x, B* y, int count, bool gates) {
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i < count) {
@@ -1623,6 +1637,21 @@ Matrix Runtime::NoiseMix(const Matrix& noise, const Matrix& image,
   auto out = New(noise.rows, noise.cols);
   Elementwise<<<Blocks(out.size()), 256, 0, stream_>>>(
       Ptr(noise), Ptr(image), Ptr(out), out.size(), 8, sigma);
+  Check(hipGetLastError());
+  return out;
+}
+
+Matrix Runtime::MaskBlend(const Matrix& latent, const Matrix& noise,
+                          const Matrix& image, const Matrix& mask,
+                          float sigma) {
+  if (latent.rows != noise.rows || latent.cols != noise.cols ||
+      latent.rows != image.rows || latent.cols != image.cols ||
+      mask.rows != latent.rows || mask.cols != 1)
+    throw std::logic_error("Qwen-Image inpainting shape mismatch");
+  auto out = New(latent.rows, latent.cols);
+  InpaintBlend<<<Blocks(out.size()), 256, 0, stream_>>>(
+      Ptr(latent), Ptr(noise), Ptr(image), Ptr(mask), Ptr(out), out.size(),
+      latent.cols, sigma);
   Check(hipGetLastError());
   return out;
 }

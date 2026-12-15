@@ -112,6 +112,10 @@ std::string Describe(const ext::ImageRequest& request) {
     out += " image=" + Image(image);
   if (request.init_image)
     out += " init=" + Image(*request.init_image);
+  if (request.mask)
+    out += " mask=" + std::to_string(request.mask->width) + 'x' +
+           std::to_string(request.mask->height) + ':' +
+           std::to_string(Fnv(request.mask->values));
   return out;
 }
 
@@ -669,11 +673,8 @@ void Edges(Harness& harness) {
     json(kImg2img,
          std::string(R"({"prompt":"a","init_images":)") + images_member + "}",
          "init_images");
-  json(kImg2img,
-       R"({"prompt":"a","mask":"m","init_images":)"
-       "[" +
-           images.inline_valid[0] + "]}",
-       "mask");
+  // The frozen handlers refused masks; sdapi_test and the Qwen-Image model
+  // test cover inpainting. A null mask stays absent on both.
   json(kImg2img,
        R"({"prompt":"a","mask":null,"denoising_strength":0.5,"init_images":)"
        "[" +
@@ -704,7 +705,6 @@ void Edges(Harness& harness) {
   form({{"image", png}, {"prompt", "a"}, {"\xff", "1"}, {"\xff", "2"}}, "dup");
   form({{"image", png}, {"prompt", "a"}, {"pr\xffompt", "1"}}, "ignored");
   form({{"image", png}, {"prompt", "a"}, {"prompt", "b"}}, "dup prompt");
-  form({{"image", png}, {"mask", "m"}, {"mask", "m"}}, "mask");
   form({{"prompt", "a"}}, "no image");
   form({{"image", images.invalid[0]}, {"prompt", "a"}, {"prompt", "a"}},
        "invalid before dup");

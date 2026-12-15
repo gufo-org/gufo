@@ -9,6 +9,7 @@ side goes through the OpenAI SDK; the sdapi side sends the bodies Open WebUI
 import base64
 import io
 import json
+import math
 import time
 
 import openai
@@ -17,6 +18,9 @@ from PIL import Image
 PROMPT = 'A small red cottage beside a lake at sunset, detailed illustration'
 NEGATIVE = 'blurry, low quality'
 EDIT = 'The same cottage in winter, covered in snow'
+INPAINT = 'A small red cottage beside a frozen lake covered in snow'
+# Kept pixels of a masked edit against the start image, above the boundary.
+KEPT_PSNR_DB = 30
 # Eight steps at 512 x 512 keep each image to seconds; Turbo accepts only 8.
 SIZE, STEPS, SEED = 512, 8, 7
 
@@ -33,6 +37,31 @@ def varied(encoded):
     assert len(set(data[i:i + 4] for i in range(0, len(data), 4 * 97))) > 16, (
         'flat image')
     return size
+
+
+def mask_pngs(size, boundary, invert=False):
+    """A size x size mask repainting rows from `boundary` (above it with
+    `invert`): white-on-black for sdapi and transparent-on-opaque for OpenAI."""
+    white = Image.new('L', (size, size), 0)
+    white.paste(255, (0, boundary, size, size))
+    if invert:
+        white = Image.eval(white, lambda value: 255 - value)
+    alpha = Image.new('RGBA', (size, size), (0, 0, 0, 255))
+    alpha.putalpha(Image.eval(white, lambda value: 255 - value))
+    out = []
+    for image in (white, alpha):
+        buffer = io.BytesIO()
+        image.save(buffer, format='PNG')
+        out.append(buffer.getvalue())
+    return out
+
+
+def psnr(a, b, box):
+    """RGB PSNR of two base64 PNGs inside `box`."""
+    first, second = (Image.open(io.BytesIO(base64.b64decode(x))).convert('RGB')
+                     .crop(box).tobytes() for x in (a, b))
+    error = sum((x - y) ** 2 for x, y in zip(first, second)) / len(first)
+    return 10 * math.log10(255 ** 2 / error) if error else float('inf')
 
 
 def run(evidence, url, model, loras, lora_default, smoke=False):
@@ -209,9 +238,59 @@ def run(evidence, url, model, loras, lora_default, smoke=False):
         assert json.loads(result['info'])['denoising_strength'] == 0.75
         error('img2img-without-image', 'img2img', {'prompt': PROMPT}, 400,
               'init_images required')
-        error('img2img-mask', 'img2img',
-              {'prompt': PROMPT, 'init_images': [start], 'mask': start}, 400,
-              'mask')
+
+    with evidence.case('inpainting') as case:
+        # The lower half repaints: white on sdapi, transparent on OpenAI.
+        start = reference[0]
+        upload = ('cottage.png', base64.b64decode(start), 'image/png')
+        white, alpha = mask_pngs(SIZE, SIZE // 2)
+        body = {'prompt': INPAINT, 'width': SIZE, 'height': SIZE,
+                'steps': STEPS, 'seed': SEED, 'init_images': [start],
+                'mask': base64.b64encode(white).decode(),
+                'denoising_strength': 1, **plain}
+        result = evidence.json(sdapi + 'img2img', label='img2img-mask',
+                               json=body)
+        images = result['images']
+        edit = {'model': model, 'prompt': INPAINT, 'steps': str(STEPS),
+                'seed': str(SEED), **({'loras': '[]'} if loras else {})}
+        masked = [item['b64_json'] for item in evidence.json(
+            url + '/v1/images/edits', label='edit-mask', data=edit, files={
+                'image[]': upload,
+                'mask': ('mask.png', alpha, 'image/png')})['data']]
+        same(images, masked, 'img2img mask equals the OpenAI edit mask')
+        inverted, _ = mask_pngs(SIZE, SIZE // 2, invert=True)
+        replay = evidence.json(sdapi + 'img2img', label='img2img-mask-invert',
+                               json={**body, 'inpainting_mask_invert': 1,
+                                     'mask': base64.b64encode(inverted).decode()})
+        same(replay['images'], images, 'inverted mask and seeded replay')
+        # Above the mask the start image survives up to the VAE round trip;
+        # the rows next to the boundary blend through the VAE decoder.
+        keep = (0, 0, SIZE, SIZE // 2 - 32)
+        repaint = (0, SIZE // 2, SIZE, SIZE)
+        case['kept_psnr_db'] = psnr(start, images[0], keep)
+        case['repainted_psnr_db'] = psnr(start, images[0], repaint)
+        assert case['kept_psnr_db'] >= KEPT_PSNR_DB, case
+        assert case['repainted_psnr_db'] < case['kept_psnr_db'] - 10, case
+        error('img2img-mask-size', 'img2img',
+              {**body, 'mask': base64.b64encode(mask_pngs(64, 32)[0]).decode()},
+              400, "start image's size")
+        # Pixels only partly selected (alpha 200, luma 55) repaint no block.
+        faint = Image.new('RGBA', (SIZE, SIZE), (0, 0, 0, 255))
+        faint.paste((0, 0, 0, 200), (0, SIZE // 2, SIZE, SIZE))
+        gray = Image.new('L', (SIZE, SIZE), 0)
+        gray.paste(55, (0, SIZE // 2, SIZE, SIZE))
+        faint_png, gray_png = io.BytesIO(), io.BytesIO()
+        faint.save(faint_png, format='PNG')
+        gray.save(gray_png, format='PNG')
+        code, raw, _ = evidence.call(
+            url + '/v1/images/edits', label='edit-mask-faint', data=edit,
+            files={'image[]': upload,
+                   'mask': ('mask.png', faint_png.getvalue(), 'image/png')})
+        assert code == 400 and 'no 16 x 16 block' in json.dumps(
+            json.loads(raw)), (code, raw[:500])
+        error('img2img-mask-faint', 'img2img',
+              {**body, 'mask': base64.b64encode(gray_png.getvalue()).decode()},
+              400, 'no 16 x 16 block')
 
     with evidence.case('batch'):
         batch = openai_json('openai-n2', n=2, **({'loras': []} if loras else {}))

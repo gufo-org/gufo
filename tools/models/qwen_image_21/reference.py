@@ -16,6 +16,7 @@ import numpy as np
 import torch
 import diffusers
 from diffusers import QwenImage21Pipeline
+from diffusers.image_processor import VaeImageProcessor
 from diffusers.pipelines.qwenimage21 import pipeline_qwenimage21 as pipeline_module
 from PIL import Image
 
@@ -46,7 +47,12 @@ def main():
                         help="Image to image start image (already at the output size)")
     parser.add_argument("--strength", type=float, default=1.0,
                         help="Diffusers img2img strength: run the last steps*strength steps of the schedule")
+    parser.add_argument("--mask", type=Path,
+                        help="Inpainting mask of --init-image (white repaints), blended after every "
+                             "step as in Diffusers' Qwen-Image inpaint pipeline")
     args = parser.parse_args()
+    if args.mask and not args.init_image:
+        parser.error("--mask requires --init-image")
     width, height = args.width or args.size, args.height or args.size
     cfg = args.guidance_scale > 1 and args.negative_prompt is not None
     img2img = args.init_image is not None and args.strength <= 0.9999
@@ -66,7 +72,8 @@ def main():
                              "decoded": not args.skip_decode,
                              "guidance_scale": args.guidance_scale if cfg else 1.0,
                              "negative_prompt": args.negative_prompt if cfg else None,
-                             "strength": args.strength if img2img else 1.0}}
+                             "strength": args.strength if img2img else 1.0,
+                             "mask": args.mask.name if args.mask else None}}
     step = [0]
     # Boundary names of the negative (unconditional) pass carry this prefix,
     # as in Gufo's observer.
@@ -223,7 +230,19 @@ def main():
         lambda module, inputs, out: compare("vae.decoded", out, True)
     )
 
+    inpaint = {}
+
     def callback(pipeline, index, timestep, values):
+        if inpaint:
+            # pipeline_qwenimage_inpaint.py: after each step the kept region
+            # takes the start latent noised to the next sigma (clean after the
+            # last step). Gufo keeps latents in BF16 throughout.
+            sigma = pipeline.scheduler.sigmas[index + 1].float()
+            kept = (sigma * inpaint["noise"].float()
+                    + (1 - sigma) * inpaint["image"].float()).to(torch.bfloat16)
+            mask = inpaint["mask"]
+            values["latents"] = (mask * values["latents"].to(torch.bfloat16)
+                                 + (1 - mask) * kept).to(torch.bfloat16)
         compare(f"latent.{index}", values["latents"])
         step[0] = index + 1
         return values
@@ -237,6 +256,29 @@ def main():
     if cfg:
         kwargs["negative_prompt"] = args.negative_prompt
         kwargs["true_cfg_scale"] = args.guidance_scale
+    if args.mask:
+        # Diffusers' Qwen-Image inpaint mask: grayscale, binarized at 0.5 at
+        # the output size, then nearest-sampled to the latent grid (one
+        # 16 x 16 token per latent position in 2.1).
+        processor = VaeImageProcessor(
+            vae_scale_factor=pipe.vae_scale_factor, do_normalize=False,
+            do_binarize=True, do_convert_grayscale=True)
+        with Image.open(args.mask) as source:
+            mask = processor.preprocess(source.convert("L"), height=height, width=width)
+        mask = torch.nn.functional.interpolate(mask, size=(height // 16, width // 16))
+        inpaint["mask"] = mask.reshape(1, target_rows, 1).to("cuda", torch.bfloat16)
+        compare("mask", inpaint["mask"])
+        inpaint["noise"] = latent.clone()
+        with Image.open(args.init_image) as source:
+            start = source.convert("RGBA")
+        if start.size != (width, height):
+            start = start.resize((width, height), Image.LANCZOS)
+        pixels = pipe.image_processor.preprocess(start, width=width, height=height)
+        with torch.inference_mode():
+            encoded = encode_vae_image(pixels.unsqueeze(2).to("cuda", torch.bfloat16), None)
+        inpaint["image"] = pipe._pack_latents(encoded, 1, encoded.shape[1], height // 16, width // 16)
+        if not img2img:
+            compare("init.vae.encoded", inpaint["image"])
     if img2img:
         # Diffusers img2img get_timesteps (pipeline_qwenimage_img2img.py):
         # skip int(steps - steps * strength) steps of the schedule; start at
@@ -256,8 +298,10 @@ def main():
             target_rows, probe.config.get("base_image_seq_len", 256),
             probe.config.get("max_image_seq_len", 4096),
             probe.config.get("base_shift", 0.5), probe.config.get("max_shift", 1.15))
-        truncated_timesteps(probe, args.steps, "cuda",
-                            sigmas=np.linspace(1.0, 1 / args.steps, args.steps), mu=mu)
+        # Turbo's checkpoint `sample_sigmas` replace the flow schedule, as in
+        # the pipeline.
+        sigmas = pipe.config.get("sample_sigmas") or np.linspace(1.0, 1 / args.steps, args.steps)
+        truncated_timesteps(probe, args.steps, "cuda", sigmas=sigmas, mu=mu)
         sigma = probe.sigmas[0].float()
         with Image.open(args.init_image) as source:
             start = source.convert("RGBA")

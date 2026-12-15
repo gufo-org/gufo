@@ -981,9 +981,12 @@ Result Model::Generate(const Request& request,
       negative.reset();
     }
     const bool img2img = request.init_image && request.strength < 1;
+    // Inpainting also encodes the start image at full strength: it supplies
+    // the kept region after every step.
+    const bool masked = request.init_image && request.mask;
     std::optional<Image> init_image;
     Matrix init_latent;
-    if (img2img) {
+    if (img2img || masked) {
       init_image =
           ResizeImage(*request.init_image, request.width, request.height);
       init_latent = EncodeVae(rt, impl_->weights, *init_image, cancelled,
@@ -1007,6 +1010,15 @@ Result Model::Generate(const Request& request,
       value = normal(rng);
     auto latent = rt.Upload(noise, height * width, 64);
     rt.Observe(observer, "noise", latent);
+    // Inpainting keeps the initial noise to re-noise the kept region.
+    Matrix initial_noise, token_mask;
+    if (masked) {
+      initial_noise = latent;
+      token_mask =
+          rt.Upload(TokenMask(*request.mask, request.width, request.height),
+                    height * width, 1);
+      rt.Observe(observer, "mask", token_mask);
+    }
     const auto denoise_start = Clock::now();
     const auto sigmas =
         sampling().DenoiseSigmas(steps, request.strength, height * width);
@@ -1039,6 +1051,11 @@ Result Model::Generate(const Request& request,
                    velocity);
       }
       latent = rt.Euler(latent, velocity, sigmas[step + 1] - sigmas[step]);
+      // Diffusers' inpaint blend: the kept region follows the start latent
+      // noised to the next sigma, clean after the last step.
+      if (masked)
+        latent = rt.MaskBlend(latent, initial_noise, init_latent, token_mask,
+                              sigmas[step + 1]);
       rt.Synchronize();
       rt.Observe(observer, "latent." + std::to_string(step), latent);
       if (step == 0)
