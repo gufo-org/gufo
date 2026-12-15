@@ -1475,8 +1475,11 @@ bool Executor::DefaultAttention(
            (w.type == GgmlType::kF32 || w.type == GgmlType::kF16 ||
             w.type == GgmlType::kBF16);
   };
+  // Rows projected beforehand (projections_ready: the MTP head's steps and
+  // catch-up, batched passes) take it too: up to eight rows, DenseBatch is
+  // Dense, whose rows the fused projection reproduces.
   const bool fused_indexer =
-      sparse && s.index_k != nullptr && !projections_ready &&
+      sparse && s.index_k != nullptr && n_tokens <= kVecBatch &&
       !MatrixRows(n_tokens) && small(l.indexer_k) && small(l.indexer_q) &&
       l.indexer_k.type == l.indexer_q.type &&
       l.indexer_k.rows == c.indexer_head_dim &&
@@ -1515,9 +1518,10 @@ bool Executor::DefaultAttention(
   // which the attention projections touch. It is a short latency-bound
   // launch, so where the decode overlap pays (decode_overlap_) it runs on
   // the side stream beside the projections, joined before the selection.
+  // Rows projected beforehand have nothing for it to overlap.
   bool indexed = false;
   bool indexer_side = false;
-  if (fused_indexer && decode_overlap_ && n_tokens <= kVecBatch) {
+  if (fused_indexer && decode_overlap_ && !projections_ready) {
     if (!Check(hipEventRecord(side_start_, stream_), "indexer fork",
                error_msg) ||
         !Check(hipStreamWaitEvent(side_stream_, side_start_, 0),
