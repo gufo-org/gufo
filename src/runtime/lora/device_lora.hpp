@@ -154,6 +154,30 @@ struct DeviceLoraPlan {
              hipStream_t stream) const;
   void SteerFp16(std::size_t site, void* y, SteeringRows rows,
                  hipStream_t stream) const;
+  // Whether the selection only steers: no LoRA update at any site. Such a
+  // plan runs the stock route with steering fused into the kernels that
+  // consume each write, and its decode steps can be captured.
+  [[nodiscard]] bool SteeringOnly() const noexcept;
+  // Whether every steered site holds a single term (SoleSteer).
+  [[nodiscard]] bool OneSteerPerSite() const noexcept;
+  // The site's last steering term, for a kernel that fuses it. The earlier
+  // terms are applied in place to `y` first, so the fused kernel sees the
+  // same input as a final Steer pass would. Returns no term when the site is
+  // not steered.
+  [[nodiscard]] SteeringTerm FuseSteer(std::size_t site, float* y,
+                                       SteeringRows rows,
+                                       hipStream_t stream) const;
+  // As FuseSteer, for a kernel that cannot reach the write before the
+  // earlier terms: the site's terms when it holds exactly one, else none.
+  [[nodiscard]] SteeringTerm SoleSteer(std::size_t site) const noexcept;
+  // out = residual + steer(update) at `site`, fused into one pass per row;
+  // returns false (and launches nothing) when the site is not steered.
+  bool SteerResidualAdd(std::size_t site, const float* residual, float* update,
+                        float* out, SteeringRows rows,
+                        hipStream_t stream) const;
+  // Names the device directions, coefficients and modes a captured graph
+  // bakes into its kernel arguments.
+  [[nodiscard]] std::uint64_t SteeringGraphIdentity() const noexcept;
 
   void AddEmbedding(std::size_t site, const int* ids, float* y,
                     std::uint32_t rows, hipStream_t stream) const;

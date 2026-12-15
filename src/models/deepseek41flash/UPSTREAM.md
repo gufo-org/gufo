@@ -37,8 +37,9 @@ from it. The V4 engine itself stays unchanged.
   cache, derived from IndrasMirror's `rank-1017-v4.bin`
   ([license](../../../licenses/xolotl-expert-rank.txt)).
 - `tools/probe/` holds the model-file probes used for the quality checks;
-  `tools/models/deepseek41flash/` holds the Engram split tool and the
-  generator of `runtime/expert_rank.inc`.
+  `tools/models/deepseek41flash/` holds the Engram split tool, the generator
+  of `runtime/expert_rank.inc`, and the generator of the chat template
+  fixtures.
 - `docs/internal/models/deepseek-v4.1-flash/` holds the model documentation and
   its measurement artifacts.
 

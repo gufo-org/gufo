@@ -213,5 +213,10 @@ double ds41_now_seconds(void);
 uint64_t ds41_align_up(uint64_t value, uint64_t alignment);
 const char* ds41_tensor_type_name(uint32_t type);
 uint64_t ds41_routed_expert_row_bytes(const ds41_tensor* tensor);
+/* Binds every tensor of the V4.1 layout in `m` into `w` and checks its type and
+ * shape, throwing std::runtime_error for an unsupported or misshapen tensor.
+ * Reads no tensor data and no metadata. */
+void ds41_weights_bind_tensors(ds41_weights* w, const ds41_model* m,
+                               uint32_t n_expert);
 
 #endif  // GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_MODEL_DATA_INTERNAL_H_

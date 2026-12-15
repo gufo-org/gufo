@@ -380,6 +380,11 @@ public:
     context->lazy_tools =
         !request.tools.empty() && !request.response_format &&
         request.tool_choice == ext::ChatRequest::ToolChoice::kAuto;
+    context->shaped =
+        request.response_format != nullptr ||
+        (!request.tools.empty() &&
+         request.tool_choice == ext::ChatRequest::ToolChoice::kRequired) ||
+        !request.forced_tool_name.empty();
     if (request.reasoning.budget_tokens && !close_tokens_.empty())
       context->reasoning_budget = request.reasoning.budget_tokens;
     if (const std::size_t media =
@@ -745,7 +750,7 @@ public:
   template<class Reserve>
   bool ReserveLocked(Reserve&& reserve) const {
     for (;;) {
-      if (model_->Check(reserve(), "reserve", 1) == 0)
+      if (model_->Run(reserve(), "reserve", 1) == 0)
         return true;
       if (!model_->ReleaseOldest())
         return false;
@@ -802,18 +807,18 @@ public:
       if (loom.slot->deferred >= 0) {
         const std::int32_t token =
             static_cast<std::int32_t>(loom.slot->deferred);
-        model_->Check(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
-                      "prefill");
+        model_->Run(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
+                    "prefill");
       }
       const std::size_t now = count - (last ? 1 : 0);
       const std::size_t step =
           std::max<std::size_t>(model_->info().prefill_capacity, 1);
       for (std::size_t done = 0; done < now;) {
         const std::size_t chunk = std::min(step, now - done);
-        model_->Check(loom_text_embed_row_prefill_request(
-                          embed, loom.row(), loom.context->request,
-                          offset + done, chunk, 0),
-                      "prefill");
+        model_->Run(loom_text_embed_row_prefill_request(
+                        embed, loom.row(), loom.context->request, offset + done,
+                        chunk, 0),
+                    "prefill");
         done += chunk;
       }
       loom.slot->deferred =
@@ -830,9 +835,9 @@ public:
                  prompt.begin() + offset + count - (last ? 1 : 0));
     loom.slot->deferred = last ? static_cast<std::int64_t>(prompt.back()) : -1;
     if (!input.empty())
-      model_->Check(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
-                                                input.size()),
-                    "prefill");
+      model_->Run(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
+                                              input.size()),
+                  "prefill");
     loom.slot->position += count;
     return {.consumed_tokens = count, .decode_ready = last};
   }
@@ -895,9 +900,8 @@ public:
     if (rows.empty())
       return;
     try {
-      model_->Check(
-          loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
-          "decode");
+      model_->Run(loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
+                  "decode");
       for (const auto i : packed)
         CommitLocked(Require(advances[i].state.get()));
     } catch (...) {
@@ -923,9 +927,10 @@ public:
   // package has a drafter. After the epoch each row's next selection is
   // known, so a response that ends here releases its withheld output (tool
   // calls) with its last token. Requests that sample on the host (logits)
-  // run their own undrafted epoch with the host's token. Each row reports
-  // the epoch it ran in: its width is the rows that epoch submitted, so a
-  // batch split into hosted and device epochs reports each one, and a row
+  // run undrafted with the host's token: in the device rows' epoch when no
+  // row drafts, else in their own. Each row reports the epoch it ran in: its
+  // width is the rows that epoch submitted, so a batch split into hosted and
+  // drafted device epochs reports each one, and a row
   // that ran no epoch (stopped, forced, out of budget) keeps the serial
   // default. The embed API returns no plan of its own, so this is the
   // cohort Gufo submitted in one successful call, not a device measurement.
@@ -1003,6 +1008,52 @@ public:
         steps[i].failure = std::current_exception();
       }
     }
+    // Without drafting, every row consumes one token: hosted rows the host's,
+    // device rows their own pending selection, which decode_batch feeds
+    // them. One epoch then serves both kinds instead of two.
+    const bool drafted =
+        std::any_of(limits.begin(), limits.end(), [](auto l) { return l; });
+    if (!hosted.empty() && !active.empty() && !drafted) {
+      try {
+        std::vector<std::uint32_t> all_rows;
+        std::vector<std::int32_t> all_tokens;
+        for (const auto& h : hosted) {
+          all_rows.push_back(Require(decodes[h.index].state.get()).row());
+          all_tokens.push_back(h.token);
+        }
+        for (const auto row : rows) {
+          all_rows.push_back(row);
+          all_tokens.push_back(loom_text_embed_row_token(embed, row));
+        }
+        model_->Check(
+            loom_text_embed_decode_batch_tokens(
+                embed, all_rows.data(), all_rows.size(), all_tokens.data()),
+            "decode");
+        for (auto& h : hosted) {
+          ran_in(steps[h.index], all_rows.size());
+          auto& loom = Require(decodes[h.index].state.get());
+          CommitLocked(loom);
+          if (loom.flag)
+            SampleNextLocked(loom, *h.probe);
+          else
+            loom.next.reset();
+          FinishLocked(loom, steps[h.index], decodes[h.index].max_tokens);
+        }
+        for (const auto i : active) {
+          ran_in(steps[i], all_rows.size());
+          auto& loom = Require(decodes[i].state.get());
+          CommitLocked(loom);
+          FinishLocked(loom, steps[i], decodes[i].max_tokens);
+        }
+      } catch (...) {
+        const auto failure = std::current_exception();
+        for (const auto& h : hosted)
+          steps[h.index].failure = failure;
+        for (const auto i : active)
+          steps[i].failure = failure;
+      }
+      return steps;
+    }
     if (!hosted.empty()) {
       try {
         std::vector<std::uint32_t> hosted_rows;
@@ -1011,10 +1062,10 @@ public:
           hosted_rows.push_back(Require(decodes[h.index].state.get()).row());
           hosted_tokens.push_back(h.token);
         }
-        model_->Check(loom_text_embed_decode_batch_tokens(
-                          embed, hosted_rows.data(), hosted_rows.size(),
-                          hosted_tokens.data()),
-                      "decode");
+        model_->Run(loom_text_embed_decode_batch_tokens(
+                        embed, hosted_rows.data(), hosted_rows.size(),
+                        hosted_tokens.data()),
+                    "decode");
         for (auto& h : hosted) {
           ran_in(steps[h.index], hosted.size());
           auto& loom = Require(decodes[h.index].state.get());
@@ -1034,10 +1085,8 @@ public:
     if (active.empty())
       return steps;
     try {
-      const bool drafted =
-          std::any_of(limits.begin(), limits.end(), [](auto l) { return l; });
       if (!drafted) {
-        model_->Check(
+        model_->Run(
             loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
             "decode");
         for (std::size_t k = 0; k < active.size(); ++k) {
@@ -1050,10 +1099,10 @@ public:
       }
       std::vector<std::int32_t> tokens(16 * rows.size());
       std::vector<std::uint32_t> counts(rows.size()), consumed(rows.size());
-      model_->Check(loom_text_embed_verify_batch(
-                        embed, rows.data(), rows.size(), limits.data(),
-                        tokens.data(), counts.data(), consumed.data()),
-                    "verify");
+      model_->Run(loom_text_embed_verify_batch(embed, rows.data(), rows.size(),
+                                               limits.data(), tokens.data(),
+                                               counts.data(), consumed.data()),
+                  "verify");
       for (std::size_t k = 0; k < active.size(); ++k) {
         auto& step = steps[active[k]];
         ran_in(step, active.size());
@@ -1084,6 +1133,14 @@ public:
   [[nodiscard]] std::size_t CheckpointPosition(
       const ext::TextRunnerState& state) const override {
     return dynamic_cast<const LoomState&>(state).position();
+  }
+
+  // A failed Loom model fails every later call (LoomModel::Run), so Gufo
+  // marks it lost: readiness fails and requests end at once until a restart.
+  [[nodiscard]] bool DeviceUsable() const override { return !model_->Failed(); }
+  [[nodiscard]] DeviceProbeStatus PollDevice() const override {
+    return model_->Failed() ? DeviceProbeStatus::kLost
+                            : DeviceProbeStatus::kUsable;
   }
 
 private:
@@ -1119,17 +1176,38 @@ private:
 
   // Releases the request's grammar once: the package samples on device, so
   // Gufo's token masks cannot apply; the package's parser reads the output.
-  static void Unconstrain(LoomState& loom, sampling::SamplerState& sampler) {
-    if (!loom.unconstrained) {
-      sampler = sampler.WithoutConstraint();
-      loom.unconstrained = true;
-    }
+  // A lazy tool grammar, or one that only keeps further calls out after a
+  // tool history, is expected to go; one the request asked for
+  // (response_format, required or named tools) is not enforced, which the log
+  // says once per load.
+  void Unconstrain(LoomState& loom, sampling::SamplerState& sampler) const {
+    if (loom.unconstrained)
+      return;
+    if (sampler.config().constraint != nullptr && loom.context != nullptr &&
+        loom.context->shaped)
+      WarnOnce(unenforced_grammar_,
+               model_->logits().enabled
+                   ? "this package's tool or reasoning syntax has no Gufo "
+                     "grammar"
+                   : "this package returns no logits",
+               "response_format and required tool calls are not enforced");
+    sampler = sampler.WithoutConstraint();
+    loom.unconstrained = true;
+  }
+
+  // Logs a degraded request kind the first time a request needs it.
+  static void WarnOnce(std::atomic<bool>& said, std::string_view why,
+                       std::string_view what) {
+    if (!said.exchange(true))
+      ext::Host{}.Log(ext::LogLevel::kWarn, "loom",
+                      std::string(why) + ": " + std::string(what) +
+                          " (sampling stays on the device)");
   }
 
   void ResetRowLocked(LoomState& loom) const {
     loom_text_embed_row_end(model_->embed(), loom.row());
-    model_->Check(loom_text_embed_row_reset(model_->embed(), loom.row()),
-                  "reset");
+    model_->Run(loom_text_embed_row_reset(model_->embed(), loom.row()),
+                "reset");
     loom.slot->position = 0;
     loom.slot->deferred = -1;
     loom.slot->stale = false;
@@ -1197,9 +1275,9 @@ private:
     const std::size_t width = model_->logits().width;
     loom.logits.assign(std::max(width, vocabulary), -3e38F);
     std::size_t count = 0;
-    model_->Check(loom_text_embed_row_logits(model_->embed(), loom.row(),
-                                             loom.logits.data(), width, &count),
-                  "logits");
+    model_->Run(loom_text_embed_row_logits(model_->embed(), loom.row(),
+                                           loom.logits.data(), width, &count),
+                "logits");
     // Ids the head has no row for stay at the padding value; ids past the
     // tokenizer are not tokens.
     const std::span<const float> row(loom.logits.data(), vocabulary);
@@ -1247,6 +1325,9 @@ private:
     // take) the package samples on device and its parser reads the output.
     if (!CanConstrain(loom))
       Unconstrain(loom, sampler);
+    if (!model_->logits().enabled && StaticNeed(sampler.config()))
+      WarnOnce(unenforced_controls_, "this package returns no logits",
+               "logprobs, min_p and repetition penalties are ignored");
     EnsureExtentLocked(loom, 2);
     const bool hosted = HostedLocked(loom, sampler.config());
     const bool consuming = loom.slot->deferred >= 0;
@@ -1258,8 +1339,8 @@ private:
     if (consuming) {
       const std::int32_t token = static_cast<std::int32_t>(loom.slot->deferred);
       loom.slot->deferred = -1;
-      model_->Check(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
-                    "prefill");
+      model_->Run(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
+                  "prefill");
       if (hosted) {
         if (loom.flag)
           SampleNextLocked(loom, sampler);
@@ -1305,7 +1386,7 @@ private:
     if (loom.slot->deferred < 0 &&
         static_cast<TextRunnerToken>(
             loom_text_embed_row_token(embed, loom.row())) == token) {
-      model_->Check(loom_text_embed_row_decode(embed, loom.row()), "decode");
+      model_->Run(loom_text_embed_row_decode(embed, loom.row()), "decode");
     } else {
       // A token other than the pending selection replaces it, after any
       // prompt token still deferred.
@@ -1314,9 +1395,9 @@ private:
         input.push_back(static_cast<std::int32_t>(loom.slot->deferred));
       loom.slot->deferred = -1;
       input.push_back(static_cast<std::int32_t>(token));
-      model_->Check(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
-                                                input.size()),
-                    "advance");
+      model_->Run(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
+                                              input.size()),
+                  "advance");
     }
     CommitLocked(loom);
   }
@@ -1335,15 +1416,14 @@ private:
     const std::uint32_t row = loom.row();
     if (loom.slot->deferred < 0) {
       const std::int32_t input = static_cast<std::int32_t>(token);
-      model_->Check(loom_text_embed_decode_batch_tokens(embed, &row, 1, &input),
-                    "decode");
+      model_->Run(loom_text_embed_decode_batch_tokens(embed, &row, 1, &input),
+                  "decode");
     } else {
       const std::int32_t input[2] = {
           static_cast<std::int32_t>(loom.slot->deferred),
           static_cast<std::int32_t>(token)};
       loom.slot->deferred = -1;
-      model_->Check(loom_text_embed_row_prefill(embed, row, input, 2),
-                    "advance");
+      model_->Run(loom_text_embed_row_prefill(embed, row, input, 2), "advance");
     }
     CommitLocked(loom);
     if (loom.flag)
@@ -1657,6 +1737,9 @@ private:
   // whether grammars may run around its reasoning at all.
   NativeDialect native_;
   bool reasoning_ok_{false};
+  // Whether the log already said what this load does not enforce (WarnOnce).
+  mutable std::atomic<bool> unenforced_grammar_{false};
+  mutable std::atomic<bool> unenforced_controls_{false};
   // Guarded by the model mutex: whether recently prepared prompts end inside
   // reasoning, by the SHA-256 of their chat body (InitialOutputState).
   static constexpr std::size_t kRecentPrompts = 32;

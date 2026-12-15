@@ -45,6 +45,19 @@ thread_local const ComponentTextCache::DiskClockTesting* disk_clock_testing{};
 // The checkpoint DiscardRetiredWrites is discarding on this thread: its
 // completion runs inside DiscardPending, here, only when it was discarded.
 thread_local std::uint64_t discarding_checkpoint{};
+// The terms behind a claimed host ceiling (the last ceiling sample), with the
+// sample's own ceiling when the claim differs: a runner clamped or raised it,
+// or a later call sampled again (docs/internal/cache.md).
+std::string CeilingTermsText(std::optional<std::size_t> claimed) {
+  const auto sample = ext::LastSnapshotCeilingSample();
+  if (!claimed || !sample)
+    return {};
+  std::string text = " " + ext::DescribeHostCeilingTerms(*sample);
+  if (const auto own = ext::SnapshotCeilingBytes(*sample); own != *claimed)
+    text += " sample_ceiling_bytes=" + std::to_string(own);
+  return text;
+}
+
 // The backing a refused capture had and what stopped it growing: a refusal
 // far below the budget is the host's reserve, not the budget (#1898). The
 // committed bytes include those given back under host pressure, and the
@@ -918,6 +931,7 @@ struct ComponentTextCache::Impl {
           "requested_bytes=" +
               std::to_string(requested) +
               " host_ceiling_bytes=" + std::to_string(host_ceiling) +
+              CeilingTermsText(claim.retained_snapshot_ceiling_bytes) +
               " owned_manifest_bytes=" + std::to_string(owned_manifest_bytes) +
               " slot_pinned_bytes=" + std::to_string(pinned) +
               " staging_capacity_bytes=" + std::to_string(staging) +

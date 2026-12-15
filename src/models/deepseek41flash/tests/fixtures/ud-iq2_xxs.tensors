@@ -1,0 +1,87 @@
+# Tensor table of the Unsloth DeepSeek-V4.1-Flash-1017 and -1214 UD-IQ2_XXS GGUFs, from their shard headers (the same in both), without the Engram shard.
+# Columns: layers (or "-" outside the layers), name, type, dimensions.
+- output.weight Q6_K 5120 129280
+- output_norm.weight F32 5120
+- token_embd.weight Q8_0 5120 129280
+2-2 attn_compressor_gate.weight BF16 5120 512
+8-8 attn_compressor_gate.weight BF16 5120 512
+14-14 attn_compressor_gate.weight BF16 5120 512
+2-2 attn_compressor_kv.weight BF16 5120 512
+8-8 attn_compressor_kv.weight BF16 5120 512
+14-14 attn_compressor_kv.weight BF16 5120 512
+20-20 attn_compressor_kv.weight BF16 5120 512
+2-2 attn_compressor_norm.weight F32 512
+8-8 attn_compressor_norm.weight F32 512
+14-14 attn_compressor_norm.weight F32 512
+20-20 attn_compressor_norm.weight F32 512
+0-26 attn_kv.weight Q8_0 5120 512
+27-39 attn_kv.weight Q6_K 5120 512
+0-39 attn_kv_a_norm.weight F32 512
+0-39 attn_norm.weight F32 5120
+0-26 attn_output_a.weight Q8_0 4096 8192
+27-39 attn_output_a.weight Q6_K 4096 8192
+0-26 attn_output_b.weight Q8_0 8192 5120
+27-39 attn_output_b.weight Q6_K 8192 5120
+0-26 attn_q_a.weight Q8_0 5120 1280
+27-39 attn_q_a.weight Q6_K 5120 1280
+0-39 attn_q_a_norm.weight F32 1280
+0-26 attn_q_b.weight Q8_0 1280 32768
+27-39 attn_q_b.weight Q6_K 1280 32768
+0-39 attn_sinks.weight F32 64
+1-1 engram_gate.weight F32 5120 4
+14-14 engram_gate.weight F32 5120 4
+1-1 engram_kv.weight Q6_K 6144 25600
+14-14 engram_kv.weight Q6_K 6144 25600
+0-39 exp_probs_b.bias F32 384
+0-39 exp_probs_b_vl.bias F32 384
+0-0 ffn_down_exps.weight Q2_K 2304 5120 384
+1-1 ffn_down_exps.weight IQ2_XS 2304 5120 384
+2-4 ffn_down_exps.weight IQ2_XXS 2304 5120 384
+5-9 ffn_down_exps.weight IQ2_XS 2304 5120 384
+10-19 ffn_down_exps.weight IQ2_S 2304 5120 384
+20-34 ffn_down_exps.weight IQ3_XXS 2304 5120 384
+35-39 ffn_down_exps.weight IQ2_S 2304 5120 384
+0-26 ffn_down_shexp.weight Q8_0 2304 5120
+27-39 ffn_down_shexp.weight Q5_K 2304 5120
+0-9 ffn_gate_exps.weight IQ1_S 5120 2304 384
+10-24 ffn_gate_exps.weight IQ2_XXS 5120 2304 384
+25-39 ffn_gate_exps.weight IQ2_S 5120 2304 384
+0-39 ffn_gate_inp.weight F32 5120 384
+0-26 ffn_gate_shexp.weight Q8_0 5120 2304
+27-39 ffn_gate_shexp.weight Q5_K 5120 2304
+0-39 ffn_norm.weight F32 5120
+0-9 ffn_up_exps.weight IQ1_S 5120 2304 384
+10-24 ffn_up_exps.weight IQ2_XXS 5120 2304 384
+25-39 ffn_up_exps.weight IQ2_S 5120 2304 384
+0-26 ffn_up_shexp.weight Q8_0 5120 2304
+27-39 ffn_up_shexp.weight Q5_K 5120 2304
+0-39 hc_attn_base.weight F32 24
+0-39 hc_attn_fn.weight F32 20480 24
+0-39 hc_attn_scale.weight F32 3
+0-39 hc_ffn_base.weight F32 24
+0-39 hc_ffn_fn.weight F32 20480 24
+0-39 hc_ffn_scale.weight F32 3
+2-2 indexer.attn_k.weight BF16 512 128
+8-8 indexer.attn_k.weight BF16 512 128
+14-14 indexer.attn_k.weight BF16 512 128
+20-20 indexer.attn_k.weight BF16 512 128
+2-2 indexer.attn_q_b.weight BF16 1280 4096
+8-8 indexer.attn_q_b.weight BF16 1280 4096
+14-14 indexer.attn_q_b.weight BF16 1280 4096
+20-20 indexer.attn_q_b.weight BF16 1280 4096
+24-24 indexer.attn_q_b.weight BF16 1280 4096
+28-28 indexer.attn_q_b.weight BF16 1280 4096
+32-32 indexer.attn_q_b.weight BF16 1280 4096
+36-36 indexer.attn_q_b.weight BF16 1280 4096
+2-2 indexer.k_norm.weight F32 128
+8-8 indexer.k_norm.weight F32 128
+14-14 indexer.k_norm.weight F32 128
+20-20 indexer.k_norm.weight F32 128
+2-2 indexer.proj.weight BF16 5120 32
+8-8 indexer.proj.weight BF16 5120 32
+14-14 indexer.proj.weight BF16 5120 32
+20-20 indexer.proj.weight BF16 5120 32
+24-24 indexer.proj.weight BF16 5120 32
+28-28 indexer.proj.weight BF16 5120 32
+32-32 indexer.proj.weight BF16 5120 32
+36-36 indexer.proj.weight BF16 5120 32

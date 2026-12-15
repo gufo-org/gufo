@@ -1,27 +1,27 @@
 # DeepSeek V4.1 Flash
 
 DeepSeek V4.1 Flash is a large mixture-of-experts model with text and image
-input. Gufo runs [Unsloth's `UD-IQ2_XXS` GGUF](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1017-GGUF),
+input. Gufo runs the 1214 release from
+[Unsloth's GGUFs](https://huggingface.co/unsloth/DeepSeek-V4.1-Flash-1214-GGUF),
 streaming its routed experts from the SSD, optionally sped up with Lucebox's
 DSpark drafter
-([Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF),
-MIT).
+([Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF](https://huggingface.co/Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF),
+MIT). `UD-Q2_K_XL` is more accurate than `UD-IQ2_XXS` and decodes slower.
 
 ## Files
 
 | File | Size | Needed for |
 | --- | --- | --- |
-| `UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-0000{1..5}-of-00006.gguf` | 154.0 GiB | Text |
-| `UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf` | 125.9 GiB | Text: the `Q5_K` Engram table |
-| `DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf` | 4.6 GiB | DSpark |
+| `UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-0000{1..6}-of-00006.gguf` | 279.8 GiB | Text, `deepseek41` |
+| `UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-0000{1..7}-of-00007.gguf` | 311.8 GiB | Text, `deepseek41-q2` |
+| `DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf` | 4.6 GiB | DSpark |
 | `mmproj-BF16.gguf` | 0.9 GiB | Images |
 
 ```sh
-gufo model install deepseek41
+gufo model install deepseek41  # or deepseek41-q2; deepseek41-1017 is 1017
 ```
 
-It installs the weights, the DSpark drafter and the image projector, and
-prints their paths.
+It installs the weights, DSpark drafter and image projector, and prints paths.
 
 The backbone is larger than a 128 GiB system's memory, so Gufo keeps its dense
 weights resident and reads routed experts from the SSD into a cache that fills
@@ -47,14 +47,14 @@ gufo model verify deepseek41
 
 ### Engram tables
 
-The last shard is an Engram table, an n-gram memory the model reads a few rows
-of for every token. Gufo reads those rows from the SSD, so the table takes no
-model memory. Unsloth's `engram/` folder also publishes the checkpoint's own
-`MXFP8` table (189 GiB). To use it, link it in place of the last shard:
+The last shard (125.9 GiB) is an Engram table, an n-gram memory the model
+reads a few rows of for every token. Gufo reads those rows from the SSD, so the
+table takes no model memory. Unsloth's `engram/` folder also has the
+checkpoint's own `MXFP8` table (189 GiB); link it in place of the last shard:
 
 ```sh
-ln -sf ../engram/DeepSeek-V4.1-Flash-1017-engram-MXFP8.gguf_file \
-  UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf
+ln -sf ../engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file \
+  UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf
 ```
 
 A table records its shard position. Linked into a build with a different
@@ -69,7 +69,7 @@ Pass the model ID, or the path of the first shard; Gufo finds the others.
 DIR=~/.local/share/gufo/models/deepseek41
 gufo serve llm --model deepseek41 --context 32768 --sessions 1 \
   --speculative dspark \
-  --dspark-model "$DIR/DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf" \
+  --dspark-model "$DIR/DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf" \
   --mmproj "$DIR/mmproj-BF16.gguf" --cache-disk ./cache
 ```
 
@@ -107,7 +107,7 @@ per request.
 
 ## Performance
 
-As of December 4, 2026, on Strix Halo with 128 GiB, streamed:
+As of December 4, 2026, on Strix Halo with 128 GiB, 1017 `UD-IQ2_XXS`, streamed:
 
 | Workload | Speed |
 | --- | --- |

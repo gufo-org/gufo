@@ -7,6 +7,8 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <hip/hip_runtime.h>
 
+#include <gufo/ext/experimental/steering_kernels.hpp>
+
 namespace gufo::hip {
 
 /// Computes RMSNorm on GPU: out = (x / sqrt(mean(x^2) + eps)) * weight
@@ -22,6 +24,15 @@ void LaunchPerHeadRMSNorm(const float* x, const float* weight, float* out,
 /// Computes residual add: out = a + b
 void LaunchResidualAdd(const float* a, const float* b, float* out,
                        std::size_t dim, hipStream_t stream = nullptr);
+
+/// One row: hidden += steer(update) (the steering term of the update's
+/// write), then out = LaunchRMSNorm(hidden, weight), in one single-block
+/// pass. Bit-identical to LaunchSteer on `update`, LaunchResidualAdd and
+/// LaunchRMSNorm; `update` is left unchanged.
+void LaunchSteerResidualRMSNorm(float* hidden, const float* update,
+                                const SteeringTerm& term, const float* weight,
+                                float* out, std::size_t dim, float eps,
+                                hipStream_t stream = nullptr);
 
 /// Batched RMSNorm across B tokens (optional BF16 output in single pass)
 void LaunchBatchedRMSNorm(const float* x, const float* weight, float* out,

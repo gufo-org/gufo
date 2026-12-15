@@ -38,7 +38,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 from gufo.gguf import parse_gguf  # noqa: E402
 
 BLOCK_BYTES = {16: 66, 17: 74, 18: 98, 19: 50, 20: 18 * 8, 21: 110, 22: 82, 23: 136, 29: 56,
-               10: 84, 11: 110, 12: 144, 13: 176, 14: 210}
+               10: 84, 11: 110, 12: 144, 13: 176, 14: 210, 39: 17 * 8}
 MAX_EXPERT = 384
 N_LAYER = 40
 ALIGN = 4096

@@ -120,6 +120,69 @@ void CheckFp16AndSlots(std::uint32_t width) {
     }
   }
 }
+
+// The fused forms reproduce LaunchSteer's bits: the steered residual add,
+// and a consumer applying row scales as y + scale * v.
+void CheckFused(std::uint32_t width, bool ablate) {
+  std::vector<float> y(kRows * width), h(kRows * width);
+  for (std::size_t i = 0; i < y.size(); ++i) {
+    y[i] = Sample(static_cast<std::uint32_t>(i), 5) * 4.0F;
+    h[i] = Sample(static_cast<std::uint32_t>(i), 11) * 8.0F;
+  }
+  const auto v = Unit(width);
+  const float s = ablate ? 0.75F : 1.5F;
+  DeviceBuffer<float> steered(y), dy(y), dh(h), out(h), dv(v),
+      scales(std::size_t{kRows});
+  const SteeringRows rows{kRows, width, width};
+  const gufo::hip::SteeringTerm term{dv.data(), s, ablate};
+  gufo::hip::LaunchSteer(steered.data(), rows, dv.data(), s, ablate, nullptr);
+  gufo::hip::LaunchSteerResidualAdd(dh.data(), dy.data(), out.data(), rows,
+                                    term, nullptr);
+  gufo::hip::LaunchSteerRowScales(dy.data(), 1, kRows, width, term,
+                                  scales.data(), nullptr);
+  const auto want = steered.CopyToHost();
+  const auto got = out.CopyToHost();
+  const auto scale = scales.CopyToHost();
+  for (std::uint32_t r = 0; r < kRows; ++r)
+    for (std::uint32_t i = 0; i < width; ++i) {
+      const std::size_t k = r * width + i;
+      Require(got[k] == h[k] + want[k], "steered residual add bits");
+      Require(std::fmaf(scale[r], v[i], y[k]) == want[k], "row scale bits");
+    }
+}
+
+// Pair scales of routed half rows against a float64 reference.
+void CheckPairScales(std::uint32_t width, bool ablate) {
+  constexpr std::uint32_t kSlots = 8;
+  std::vector<__half> pairs(kRows * kSlots * width);
+  std::vector<float> weights(kRows * kSlots);
+  for (std::size_t i = 0; i < pairs.size(); ++i)
+    pairs[i] = __float2half(Sample(static_cast<std::uint32_t>(i), 13));
+  for (std::size_t i = 0; i < weights.size(); ++i)
+    weights[i] = 0.125F + Sample(static_cast<std::uint32_t>(i), 17) * 0.1F;
+  const auto v = Unit(width);
+  const float s = ablate ? 1.0F : 1.5F;
+  DeviceBuffer<__half> dp(pairs);
+  DeviceBuffer<float> dw(weights), dv(v), scales(std::size_t{kRows});
+  gufo::hip::LaunchSteerPairScales(dp.data(), dw.data(), kSlots, kRows, width,
+                                   {dv.data(), s, ablate}, scales.data(),
+                                   nullptr);
+  const auto got = scales.CopyToHost();
+  for (std::uint32_t t = 0; t < kRows; ++t) {
+    double dot = 0;
+    for (std::uint32_t i = 0; i < width; ++i) {
+      double x = 0;
+      for (std::uint32_t k = 0; k < kSlots; ++k)
+        x += double(weights[t * kSlots + k]) *
+             __half2float(pairs[(t * kSlots + k) * width + i]);
+      dot += x * v[i];
+    }
+    const double want = ablate ? -double(s) * dot : double(s);
+    Require(std::abs(got[t] - want) <= 1e-4 * (1 + std::abs(want)),
+            "pair scale");
+  }
+}
+
 }  // namespace
 
 int main() {
@@ -127,6 +190,10 @@ int main() {
     CheckF32(width, true);
     CheckF32(width, false);
     CheckFp16AndSlots(width);
+    for (const bool ablate : {true, false}) {
+      CheckFused(width, ablate);
+      CheckPairScales(width, ablate);
+    }
   }
   std::puts("steering_kernel_test: ok");
   return 0;
