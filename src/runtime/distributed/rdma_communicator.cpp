@@ -305,7 +305,8 @@ public:
                 ? " windows=device"
                 : " windows=host" + (device_unavailable_.empty()
                                          ? std::string()
-                                         : " (" + device_unavailable_ + ")"));
+                                         : " (" + device_unavailable_ + ")")) +
+           (blocking_sync_ ? " sync=blocking" : " sync=default");
   }
 
   [[nodiscard]] bool BeginOperation(std::uint64_t scope_id,
@@ -617,6 +618,27 @@ public:
   }
 
 private:
+  /// Makes the device's host waits block instead of spin. A thread spinning
+  /// in a HIP wait holds off the per-CPU kernel work that completes this
+  /// link's transfers until the scheduler preempts it, milliseconds later:
+  /// with spinning waits, 1 to 2% of decode-sized queued exchanges took 2 to
+  /// 9 ms instead of 20 to 40 us. A failure keeps the default and shows in
+  /// Describe.
+  void UseBlockingSync() noexcept {
+    unsigned flags = 0;
+    if (hipGetDeviceFlags(&flags) != hipSuccess) {
+      return;
+    }
+    if ((flags & hipDeviceScheduleMask) == hipDeviceScheduleBlockingSync) {
+      blocking_sync_ = true;
+      return;
+    }
+    blocking_sync_ =
+        hipSetDeviceFlags(
+            (flags & ~static_cast<unsigned>(hipDeviceScheduleMask)) |
+            hipDeviceScheduleBlockingSync) == hipSuccess;
+  }
+
   /// The bootstrap and the link; `rounds` says where a failure left the
   /// peer.
   [[nodiscard]] bool Setup(TpBootstrap& bootstrap, SetupRounds* rounds,
@@ -634,6 +656,7 @@ private:
       SetError(error, "hipSetDevice for the TP RDMA communicator failed");
       return false;
     }
+    UseBlockingSync();
     std::uint32_t gid_index = 0;
     if (!SelectGid(config_, &link_layer_, &gid_index, error)) {
       return false;
@@ -1476,6 +1499,7 @@ private:
   bool initialized_{false};
   Placement placement_{Placement::kHostWrite};
   std::string device_unavailable_;
+  bool blocking_sync_{false};
   std::size_t data_offset_{kHostDataOffset};
   // Device windows, with device placement.
   DeviceWindows send_windows_{};
