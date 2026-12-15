@@ -1332,6 +1332,33 @@ void TestCopyDrafts() {
   fake::reset();
 }
 
+// The prefix new conversations share: the leading system turns, up to where
+// the first user turn's content starts; none without system turns or tools.
+void TestSharedPrefix() {
+  std::cerr << "shared prefix: system turns for the next conversation\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  Fixture f(false, 2);
+  ext::ChatRequest request;
+  request.messages.emplace_back(ext::ChatRole::kSystem, "Q7shared9 rules");
+  request.messages.emplace_back(ext::ChatRole::kUser, "Hi there");
+  const auto prompt = f.runner->PreparePrompt(request);
+  CHECK(prompt.has_value());
+  const std::string text(prompt->tokens.begin(), prompt->tokens.end());
+  const auto shared = prompt->shared_prefix_tokens;
+  CHECK(shared > 0 && shared < prompt->cache_prefix_tokens,
+        "between the system turn and the assistant framing: " +
+            std::to_string(shared));
+  CHECK(text.substr(0, shared).find("Q7shared9 rules") != std::string::npos &&
+            text.substr(0, shared).find("Hi there") == std::string::npos,
+        "it holds the system turn, not the user's: " + text.substr(0, shared));
+  ext::ChatRequest plain;
+  plain.messages.emplace_back(ext::ChatRole::kUser, "Q7shared9 Hi");
+  CHECK(f.runner->PreparePrompt(plain)->shared_prefix_tokens == 0,
+        "no system turns and no tools: nothing shared");
+  fake::reset();
+}
+
 // The package's rendering as text, and the prompt's token count.
 void TestRenderAndCount() {
   std::cerr << "render: the package's prompt as text, and its token count\n";
@@ -1434,6 +1461,7 @@ int main() {
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
   TestCopyDrafts();
+  TestSharedPrefix();
   TestRenderAndCount();
   TestFailedModelIsLost();
   TestLogprobs();

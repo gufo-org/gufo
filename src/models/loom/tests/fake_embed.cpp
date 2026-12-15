@@ -75,6 +75,8 @@ int Fail(loom_text_embed_t* e, const char* text) {
 }
 std::string Render(const std::string& body) {
   const auto& st = fake::state();
+  if (body.find("Q7shared9") != std::string::npos)
+    return "BODY:" + body;  // every message shapes the rendering
   if (body.find("Q7reasoning9") != std::string::npos)
     return "<|a|>Q7reasoning9" + st.reasoning_close + "Q7answer9";
   if (body.find("Q7copy9") != std::string::npos)
