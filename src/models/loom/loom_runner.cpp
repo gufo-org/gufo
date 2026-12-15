@@ -411,24 +411,29 @@ public:
     // framing begins: Gufo checkpoints before it so the next turn reuses all
     // earlier work, whatever the package's template.
     std::size_t stable = 0;
-    // Other sessions decode between the two renders: each of a long
-    // conversation holds the model mutex for tens of milliseconds.
+    // New conversations repeat the leading system turns and the tools: the
+    // prompt cache keeps a checkpoint where a render of only those (and a
+    // placeholder user turn) departs from this prompt.
+    std::size_t shared = 0;
+    // Other sessions decode between the renders: each of a long conversation
+    // holds the model mutex for tens of milliseconds.
     lock.unlock();
     if (next_turn && !request.messages.empty()) {
       ext::ChatRequest next = request;
       next.messages.emplace_back(ext::ChatRole::kAssistant, "\x01");
       next.messages.emplace_back(ext::ChatRole::kUser, "\x01");
-      const std::string next_body = ChatBody(model_->info().model_id, next);
-      std::vector<std::int32_t> next_tokens(model_->info().context_capacity);
-      std::size_t next_count = 0;
-      lock.lock();
-      if (loom_text_embed_chat_prepare(model_->embed(), next_body.data(),
-                                       next_body.size(), next_tokens.data(),
-                                       next_tokens.size(), &next_count,
-                                       nullptr) == 0) {
-        const std::size_t limit = std::min(count, next_count);
-        while (stable < limit && tokens[stable] == next_tokens[stable])
-          ++stable;
+      stable = CommonPrefix(next, tokens, count, lock);
+      std::size_t leading = 0;
+      while (leading < request.messages.size() &&
+             (request.messages[leading].role == ext::ChatRole::kSystem ||
+              request.messages[leading].role == ext::ChatRole::kDeveloper))
+        ++leading;
+      if ((leading > 0 || !request.tools.empty()) &&
+          leading < request.messages.size()) {
+        ext::ChatRequest head = request;
+        head.messages.resize(leading);
+        head.messages.emplace_back(ext::ChatRole::kUser, "\x01");
+        shared = CommonPrefix(head, tokens, count, lock);
       }
     }
     return ext::TextPreparedPrompt{
@@ -436,7 +441,31 @@ public:
                                                tokens.begin() + count),
         .context = std::move(context),
         .cache_prefix_tokens = stable < count ? stable : 0,
+        .shared_prefix_tokens = shared < stable ? shared : 0,
     };
+  }
+
+  // How many leading tokens of `tokens` (`count` of them) a render of
+  // `request` shares; zero when the package refuses it. Takes `lock` (the
+  // model mutex, released) for the render and keeps it.
+  [[nodiscard]] std::size_t CommonPrefix(
+      const ext::ChatRequest& request, const std::vector<std::int32_t>& tokens,
+      std::size_t count, std::unique_lock<std::recursive_mutex>& lock) const {
+    const std::string body = ChatBody(model_->info().model_id, request);
+    std::vector<std::int32_t> other(model_->info().context_capacity);
+    std::size_t other_count = 0;
+    if (!lock.owns_lock())
+      lock.lock();
+    std::size_t common = 0;
+    if (loom_text_embed_chat_prepare(model_->embed(), body.data(), body.size(),
+                                     other.data(), other.size(), &other_count,
+                                     nullptr) == 0) {
+      const std::size_t limit = std::min(count, other_count);
+      while (common < limit && tokens[common] == other[common])
+        ++common;
+    }
+    lock.unlock();
+    return common;
   }
 
   void SetPromptContext(
