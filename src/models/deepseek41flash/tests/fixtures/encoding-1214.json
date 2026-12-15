@@ -2217,6 +2217,103 @@
           294
         ]
       ]
+    },
+    {
+      "name": "grounding_markers_in_call_and_argument_names",
+      "thinking": false,
+      "effort": null,
+      "messages": [
+        {
+          "role": "user",
+          "content": "Find it."
+        },
+        {
+          "role": "assistant",
+          "content": "",
+          "tool_calls": [
+            {
+              "id": "n1",
+              "name": "find<｜ref｜>",
+              "arguments": [
+                {
+                  "name": "q<｜box｜>",
+                  "is_string": true,
+                  "value": "cat"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "content": "none",
+          "tool_call_id": "n1"
+        }
+      ],
+      "tools": [],
+      "expected": "<｜begin▁of▁sentence｜><｜User｜>Find it.<｜Assistant｜></think>\n\n<｜DSML｜ calls>\n<｜DSML｜ invoke name=\"find<｜ref｜>\">\n<｜DSML｜ parameter name=\"q<｜box｜>\" string=\"true\">cat</｜DSML｜ parameter>\n</｜DSML｜ invoke>\n</｜DSML｜ calls><｜end▁of▁sentence｜><｜User｜><tool_result>none</tool_result><｜Assistant｜></think>",
+      "special_spans": [
+        [
+          0,
+          29
+        ],
+        [
+          29,
+          41
+        ],
+        [
+          49,
+          66
+        ],
+        [
+          66,
+          74
+        ],
+        [
+          77,
+          87
+        ],
+        [
+          96,
+          106
+        ],
+        [
+          139,
+          149
+        ],
+        [
+          167,
+          178
+        ],
+        [
+          199,
+          209
+        ],
+        [
+          223,
+          233
+        ],
+        [
+          244,
+          254
+        ],
+        [
+          261,
+          288
+        ],
+        [
+          288,
+          300
+        ],
+        [
+          331,
+          348
+        ],
+        [
+          348,
+          356
+        ]
+      ]
     }
   ]
 }
