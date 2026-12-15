@@ -1057,7 +1057,7 @@ void TestSnapshotCeilingBudgetsStateWhereCharged() {
 /// The charge is judged from the process's own GTT against its cgroup's
 /// unfiled memory; pinned host memory is shared memory and stays out of it.
 void TestGttChargeDetection() {
-  using gufo::ext::DrmFdinfoGttBytes;
+  using gufo::ext::DrmFdinfoGtt;
   using gufo::ext::GttChargedToCgroup;
   using gufo::ext::GttChargeReading;
   constexpr std::uint64_t mib = std::uint64_t{1} << 20;
@@ -1081,17 +1081,27 @@ void TestGttChargeDetection() {
                              {.process_gtt = 1 * gib, .cgroup_unfiled = 0}),
          "freed GTT decides nothing");
 
-  Expect(DrmFdinfoGttBytes("pos:\t0\nflags:\t02100002\n"
-                           "drm-driver:\tamdgpu\n"
-                           "drm-total-gtt:\t4202496 KiB\n"
-                           "drm-total-vram:\t512 KiB\n") == 4202496ULL << 10,
+  const auto amdgpu = DrmFdinfoGtt(
+      "pos:\t0\nflags:\t02100002\n"
+      "drm-driver:\tamdgpu\n"
+      "drm-pdev:\t0000:c5:00.0\n"
+      "drm-client-id:\t2957\n"
+      "drm-total-gtt:\t4202496 KiB\n"
+      "drm-total-vram:\t512 KiB\n");
+  Expect(amdgpu && amdgpu->bytes == 4202496ULL << 10,
          "amdgpu fdinfo reports its GTT in KiB");
-  Expect(DrmFdinfoGttBytes("drm-driver:\tamdgpu\ndrm-total-gtt:\t3 MiB\n") ==
-             3 * mib,
-         "MiB units scale");
-  Expect(!DrmFdinfoGttBytes("drm-driver:\ti915\ndrm-total-gtt:\t3 MiB\n"),
+  Expect(amdgpu && amdgpu->client == "0000:c5:00.0/2957",
+         "a descriptor names its DRM client, so duplicates count once");
+  const auto unnamed =
+      DrmFdinfoGtt("drm-driver:\tamdgpu\ndrm-total-gtt:\t3 MiB\n");
+  Expect(unnamed && unnamed->bytes == 3 * mib && unnamed->client.empty(),
+         "MiB units scale; a file without a client id has no key");
+  Expect(DrmFdinfoGtt("drm-driver:\tamdgpu\ndrm-total-gtt:\t4097\n")->bytes ==
+             4097,
+         "a figure without a unit is in bytes");
+  Expect(!DrmFdinfoGtt("drm-driver:\ti915\ndrm-total-gtt:\t3 MiB\n"),
          "other drivers are not counted");
-  Expect(!DrmFdinfoGttBytes("pos:\t0\nflags:\t02\n"),
+  Expect(!DrmFdinfoGtt("pos:\t0\nflags:\t02\n"),
          "files that are not DRM have no GTT");
 }
 

@@ -99,9 +99,10 @@ std::uint64_t CgroupAvailableBytes(const std::filesystem::path& root,
                   ReadCgroupMemory(root, membership_text).available);
 }
 
-std::optional<std::uint64_t> DrmFdinfoGttBytes(std::string_view fdinfo) {
+std::optional<DrmClientGtt> DrmFdinfoGtt(std::string_view fdinfo) {
   bool amdgpu = false;
   std::optional<std::uint64_t> gtt;
+  std::string pdev, client_id;
   for (const auto record : fdinfo | std::views::split('\n')) {
     const std::string_view line(record.begin(), record.end());
     std::istringstream fields{std::string(line)};
@@ -110,6 +111,10 @@ std::optional<std::uint64_t> DrmFdinfoGttBytes(std::string_view fdinfo) {
       continue;
     if (key == "drm-driver:") {
       amdgpu = value == "amdgpu";
+    } else if (key == "drm-pdev:") {
+      pdev = value;
+    } else if (key == "drm-client-id:") {
+      client_id = value;
     } else if (key == "drm-total-gtt:") {
       std::uint64_t amount = 0;
       std::istringstream number(value);
@@ -122,7 +127,11 @@ std::optional<std::uint64_t> DrmFdinfoGttBytes(std::string_view fdinfo) {
                 : amount << shift;
     }
   }
-  return amdgpu ? gtt : std::nullopt;
+  if (!amdgpu || !gtt)
+    return std::nullopt;
+  return DrmClientGtt{
+      .client = client_id.empty() ? std::string() : pdev + "/" + client_id,
+      .bytes = *gtt};
 }
 
 std::optional<bool> GttChargedToCgroup(const GttChargeReading& baseline,
@@ -247,17 +256,29 @@ std::optional<GttFigures> ReadGttFigures() {
   return GttFigures{*total, *used};
 }
 
-// GTT held by this process's amdgpu DRM files, KFD allocations included.
+// GTT held by this process's amdgpu DRM clients, KFD allocations included.
+// Duplicated descriptors share a client and count once, as the DRM usage
+// stats contract asks.
 std::uint64_t ReadProcessGttBytes() {
   std::uint64_t total = 0;
+  std::vector<std::string> clients;
   std::error_code ec;
   for (const auto& entry :
        std::filesystem::directory_iterator("/proc/self/fdinfo", ec)) {
     std::ifstream file(entry.path());
     std::ostringstream text;
     text << file.rdbuf();
-    if (const auto gtt = DrmFdinfoGttBytes(text.view()))
-      total += *gtt;
+    const auto gtt = DrmFdinfoGtt(text.view());
+    if (!gtt)
+      continue;
+    if (!gtt->client.empty()) {
+      if (std::ranges::find(clients, gtt->client) != clients.end())
+        continue;
+      clients.push_back(gtt->client);
+    }
+    total = total > std::numeric_limits<std::uint64_t>::max() - gtt->bytes
+                ? std::numeric_limits<std::uint64_t>::max()
+                : total + gtt->bytes;
   }
   return total;
 }

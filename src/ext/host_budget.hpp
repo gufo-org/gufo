@@ -49,14 +49,22 @@ struct CgroupMemory {
 [[nodiscard]] CgroupMemory ReadCgroupMemory(const std::filesystem::path& root,
                                             std::string_view membership_text);
 
-/// Bytes of GTT the amdgpu DRM file of /proc/<pid>/fdinfo text holds
-/// (`drm-total-gtt`); nullopt for other files and drivers.
-[[nodiscard]] std::optional<std::uint64_t> DrmFdinfoGttBytes(
-    std::string_view fdinfo);
+/// The GTT of one amdgpu DRM client, from /proc/<pid>/fdinfo text.
+struct DrmClientGtt {
+  /// `drm-pdev` and `drm-client-id`: descriptors duplicated from one DRM file
+  /// share them and are counted once. Empty when the file names no client.
+  std::string client;
+  /// `drm-total-gtt`, in bytes.
+  std::uint64_t bytes{};
+};
+/// The GTT the amdgpu DRM file of /proc/<pid>/fdinfo text holds; nullopt for
+/// other files and drivers.
+[[nodiscard]] std::optional<DrmClientGtt> DrmFdinfoGtt(std::string_view fdinfo);
 
 /// The process's GTT and its cgroup's unfiled memory at one moment.
 struct GttChargeReading {
-  /// GTT held by this process's DRM files (DrmFdinfoGttBytes()).
+  /// GTT held by this process's DRM clients (DrmFdinfoGtt()), each counted
+  /// once.
   std::uint64_t process_gtt{};
   /// CgroupMemory::unfiled.
   std::uint64_t cgroup_unfiled{};
