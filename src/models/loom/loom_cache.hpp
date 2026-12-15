@@ -257,8 +257,8 @@ public:
     if (position == 0)
       throw std::runtime_error("loom image of an empty row");
     loom_text_embed_checkpoint_t* checkpoint = nullptr;
-    if (model_->Check(loom_text_embed_row_pin(embed, loom.row(), &checkpoint),
-                      "pin", 1) != 0)
+    if (model_->Run(loom_text_embed_row_pin(embed, loom.row(), &checkpoint),
+                    "pin", 1) != 0)
       throw cache::ResourceExhausted();
     std::size_t size = 0;
     loom_text_embed_checkpoint_info_t info{};
@@ -268,7 +268,7 @@ public:
     const int status = loom_text_embed_checkpoint_export(
         embed, checkpoint, loom.image.data(), size, &size, &info);
     loom_text_embed_checkpoint_release(embed, checkpoint);
-    model_->Check(status, "export checkpoint");
+    model_->Run(status, "export checkpoint");
     const ImageHeader header{.magic = kImageMagic,
                              .loom_position = info.position,
                              .position = loom.position,
@@ -332,7 +332,7 @@ public:
     if (loom_text_embed_row_position(model_->embed(), loom.row()) == 0)
       return Done(false);
     loom_text_embed_checkpoint_t* checkpoint = nullptr;
-    if (model_->Check(
+    if (model_->Run(
             loom_text_embed_row_pin(model_->embed(), loom.row(), &checkpoint),
             "pin", 1) != 0)
       return Done(false);
@@ -406,9 +406,9 @@ public:
     const auto* checkpoint = model_->Find(endpoint.checkpoint);
     int restored = 0;
     if (checkpoint != nullptr)
-      model_->Check(loom_text_embed_row_restore(model_->embed(), loom.row(),
-                                                checkpoint, &restored),
-                    "restore");
+      model_->Run(loom_text_embed_row_restore(model_->embed(), loom.row(),
+                                              checkpoint, &restored),
+                  "restore");
     loom.restore_ok = restored != 0;
     loom.deferred = endpoint.deferred;
     loom.stale = !loom.restore_ok;
@@ -456,16 +456,15 @@ public:
     std::lock_guard lock(model_->mutex());
     auto* embed = model_->embed();
     loom_text_embed_checkpoint_t* checkpoint = nullptr;
-    if (model_->Check(
-            loom_text_embed_checkpoint_import(embed, &info, image.data(),
-                                              image.size(), &checkpoint),
-            "import checkpoint", 1) != 0)
+    if (model_->Run(loom_text_embed_checkpoint_import(
+                        embed, &info, image.data(), image.size(), &checkpoint),
+                    "import checkpoint", 1) != 0)
       return false;
     int restored = 0;
     const int status =
         loom_text_embed_row_restore(embed, loom.row(), checkpoint, &restored);
     loom_text_embed_checkpoint_release(embed, checkpoint);
-    model_->Check(status, "restore");
+    model_->Run(status, "restore");
     ++loom.generation;
     loom.deferred = header.deferred;
     loom.stale = restored == 0;

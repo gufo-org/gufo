@@ -711,7 +711,7 @@ public:
   template<class Reserve>
   bool ReserveLocked(Reserve&& reserve) const {
     for (;;) {
-      if (model_->Check(reserve(), "reserve", 1) == 0)
+      if (model_->Run(reserve(), "reserve", 1) == 0)
         return true;
       if (!model_->ReleaseOldest())
         return false;
@@ -761,25 +761,25 @@ public:
       // Image prompts run through the request's checked input, whose rows
       // at image positions are projected features.
       if (!loom.context->projected) {
-        model_->Check(loom_text_embed_request_project(loom.context->request),
-                      "project images");
+        model_->Run(loom_text_embed_request_project(loom.context->request),
+                    "project images");
         loom.context->projected = true;
       }
       if (loom.slot->deferred >= 0) {
         const std::int32_t token =
             static_cast<std::int32_t>(loom.slot->deferred);
-        model_->Check(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
-                      "prefill");
+        model_->Run(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
+                    "prefill");
       }
       const std::size_t now = count - (last ? 1 : 0);
       const std::size_t step =
           std::max<std::size_t>(model_->info().prefill_capacity, 1);
       for (std::size_t done = 0; done < now;) {
         const std::size_t chunk = std::min(step, now - done);
-        model_->Check(loom_text_embed_row_prefill_request(
-                          embed, loom.row(), loom.context->request,
-                          offset + done, chunk, 0),
-                      "prefill");
+        model_->Run(loom_text_embed_row_prefill_request(
+                        embed, loom.row(), loom.context->request, offset + done,
+                        chunk, 0),
+                    "prefill");
         done += chunk;
       }
       loom.slot->deferred =
@@ -796,9 +796,9 @@ public:
                  prompt.begin() + offset + count - (last ? 1 : 0));
     loom.slot->deferred = last ? static_cast<std::int64_t>(prompt.back()) : -1;
     if (!input.empty())
-      model_->Check(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
-                                                input.size()),
-                    "prefill");
+      model_->Run(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
+                                              input.size()),
+                  "prefill");
     loom.slot->position += count;
     return {.consumed_tokens = count, .decode_ready = last};
   }
@@ -861,9 +861,8 @@ public:
     if (rows.empty())
       return;
     try {
-      model_->Check(
-          loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
-          "decode");
+      model_->Run(loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
+                  "decode");
       for (const auto i : packed)
         CommitLocked(Require(advances[i].state.get()));
     } catch (...) {
@@ -977,10 +976,10 @@ public:
           hosted_rows.push_back(Require(decodes[h.index].state.get()).row());
           hosted_tokens.push_back(h.token);
         }
-        model_->Check(loom_text_embed_decode_batch_tokens(
-                          embed, hosted_rows.data(), hosted_rows.size(),
-                          hosted_tokens.data()),
-                      "decode");
+        model_->Run(loom_text_embed_decode_batch_tokens(
+                        embed, hosted_rows.data(), hosted_rows.size(),
+                        hosted_tokens.data()),
+                    "decode");
         for (auto& h : hosted) {
           ran_in(steps[h.index], hosted.size());
           auto& loom = Require(decodes[h.index].state.get());
@@ -1003,7 +1002,7 @@ public:
       const bool drafted =
           std::any_of(limits.begin(), limits.end(), [](auto l) { return l; });
       if (!drafted) {
-        model_->Check(
+        model_->Run(
             loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
             "decode");
         for (std::size_t k = 0; k < active.size(); ++k) {
@@ -1016,10 +1015,10 @@ public:
       }
       std::vector<std::int32_t> tokens(16 * rows.size());
       std::vector<std::uint32_t> counts(rows.size()), consumed(rows.size());
-      model_->Check(loom_text_embed_verify_batch(
-                        embed, rows.data(), rows.size(), limits.data(),
-                        tokens.data(), counts.data(), consumed.data()),
-                    "verify");
+      model_->Run(loom_text_embed_verify_batch(embed, rows.data(), rows.size(),
+                                               limits.data(), tokens.data(),
+                                               counts.data(), consumed.data()),
+                  "verify");
       for (std::size_t k = 0; k < active.size(); ++k) {
         auto& step = steps[active[k]];
         ran_in(step, active.size());
@@ -1050,6 +1049,14 @@ public:
   [[nodiscard]] std::size_t CheckpointPosition(
       const ext::TextRunnerState& state) const override {
     return dynamic_cast<const LoomState&>(state).position();
+  }
+
+  // A failed Loom model fails every later call (LoomModel::Run), so Gufo
+  // marks it lost: readiness fails and requests end at once until a restart.
+  [[nodiscard]] bool DeviceUsable() const override { return !model_->Failed(); }
+  [[nodiscard]] DeviceProbeStatus PollDevice() const override {
+    return model_->Failed() ? DeviceProbeStatus::kLost
+                            : DeviceProbeStatus::kUsable;
   }
 
 private:
@@ -1094,8 +1101,8 @@ private:
 
   void ResetRowLocked(LoomState& loom) const {
     loom_text_embed_row_end(model_->embed(), loom.row());
-    model_->Check(loom_text_embed_row_reset(model_->embed(), loom.row()),
-                  "reset");
+    model_->Run(loom_text_embed_row_reset(model_->embed(), loom.row()),
+                "reset");
     loom.slot->position = 0;
     loom.slot->deferred = -1;
     loom.slot->stale = false;
@@ -1163,9 +1170,9 @@ private:
     const std::size_t width = model_->logits().width;
     loom.logits.assign(std::max(width, vocabulary), -3e38F);
     std::size_t count = 0;
-    model_->Check(loom_text_embed_row_logits(model_->embed(), loom.row(),
-                                             loom.logits.data(), width, &count),
-                  "logits");
+    model_->Run(loom_text_embed_row_logits(model_->embed(), loom.row(),
+                                           loom.logits.data(), width, &count),
+                "logits");
     // Ids the head has no row for stay at the padding value; ids past the
     // tokenizer are not tokens.
     const std::span<const float> row(loom.logits.data(), vocabulary);
@@ -1224,8 +1231,8 @@ private:
     if (consuming) {
       const std::int32_t token = static_cast<std::int32_t>(loom.slot->deferred);
       loom.slot->deferred = -1;
-      model_->Check(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
-                    "prefill");
+      model_->Run(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
+                  "prefill");
       if (hosted) {
         if (loom.flag)
           SampleNextLocked(loom, sampler);
@@ -1271,7 +1278,7 @@ private:
     if (loom.slot->deferred < 0 &&
         static_cast<TextRunnerToken>(
             loom_text_embed_row_token(embed, loom.row())) == token) {
-      model_->Check(loom_text_embed_row_decode(embed, loom.row()), "decode");
+      model_->Run(loom_text_embed_row_decode(embed, loom.row()), "decode");
     } else {
       // A token other than the pending selection replaces it, after any
       // prompt token still deferred.
@@ -1280,9 +1287,9 @@ private:
         input.push_back(static_cast<std::int32_t>(loom.slot->deferred));
       loom.slot->deferred = -1;
       input.push_back(static_cast<std::int32_t>(token));
-      model_->Check(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
-                                                input.size()),
-                    "advance");
+      model_->Run(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
+                                              input.size()),
+                  "advance");
     }
     CommitLocked(loom);
   }
@@ -1301,15 +1308,14 @@ private:
     const std::uint32_t row = loom.row();
     if (loom.slot->deferred < 0) {
       const std::int32_t input = static_cast<std::int32_t>(token);
-      model_->Check(loom_text_embed_decode_batch_tokens(embed, &row, 1, &input),
-                    "decode");
+      model_->Run(loom_text_embed_decode_batch_tokens(embed, &row, 1, &input),
+                  "decode");
     } else {
       const std::int32_t input[2] = {
           static_cast<std::int32_t>(loom.slot->deferred),
           static_cast<std::int32_t>(token)};
       loom.slot->deferred = -1;
-      model_->Check(loom_text_embed_row_prefill(embed, row, input, 2),
-                    "advance");
+      model_->Run(loom_text_embed_row_prefill(embed, row, input, 2), "advance");
     }
     CommitLocked(loom);
     if (loom.flag)

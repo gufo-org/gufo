@@ -41,6 +41,8 @@ struct State {
       "<tool_call>\n{\"name\": \"qprobe\", \"arguments\": {\"zz\": "
       "7}}\n</tool_call>"};
   std::string reasoning_close{"</think>"};
+  // Nonempty: a decode epoch fails with this error, as Loom formats it.
+  std::string decode_error;
 };
 
 State& state();
