@@ -315,6 +315,9 @@ at startup, after loading its model but before committing its RAM budget, with
 an ownership error naming the directory. The lock does not wait: a restarted
 server fails if its predecessor is still draining disk writes when the new one
 finishes loading its model.
+`--cache-disk-max-age` retires checkpoints not stored or restored within the
+limit, at startup and while idle; see the
+[cache reference](cache.md#component-cache-budgets).
 Do not share a directory with another model server; the component cache removes
 their checkpoint and temporary files too, including writes in progress.
 The server ignores `--cache-disk-staging-bytes` and logs

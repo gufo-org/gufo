@@ -600,6 +600,71 @@ void DiskUseHistorySurvivesCatalogRestart() {
   assert(recovered.EvictOne());
   assert(f.disk.Stats().managed_bytes == 0);
 }
+void DiskMaxAgeRetiresByLastStoreOrRestore() {
+  using std::chrono::hours;
+  using std::chrono::seconds;
+  using std::chrono::system_clock;
+  TieredFixture f;
+  const system_clock::time_point start{seconds{1'800'000'000}};
+  auto now = start;
+  const DiskWallClock clock = [&now] { return now; };
+  constexpr seconds kMaxAge{hours{24}};
+  const auto at = [&](auto offset) {
+    return std::chrono::duration_cast<seconds>(
+               (start + offset).time_since_epoch())
+        .count();
+  };
+  CheckpointId stale, restored, stored;
+  {
+    DiskCatalog catalog(f.ledger, f.disk, f.index, UINT64_MAX, SIZE_MAX,
+                        nullptr, clock);
+    const auto publish = [&](unsigned tokens) {
+      f.Append(tokens, tokens / 2);
+      auto checkpoint = f.Capture();
+      (void)f.Publish(*checkpoint, false);
+      catalog.Track(checkpoint->Id());
+      return checkpoint->Id();
+    };
+    stale = publish(8);
+    restored = publish(4);
+    // An unflushed record dates from its manifest: the real publication time.
+    const auto real = std::chrono::duration_cast<seconds>(
+                          system_clock::now().time_since_epoch())
+                          .count();
+    const auto unflushed = f.disk.UseHistory(stale).used_at_seconds;
+    assert(unflushed > real - 60 && unflushed <= real + 1);
+    now = start + hours{20};
+    stored = publish(4);
+    catalog.Touch(restored);
+    assert(catalog.RetireUnusedFor(kMaxAge) == 0);
+    now = start + hours{30};
+    std::vector<CheckpointId> retired;
+    assert(catalog.RetireUnusedFor(kMaxAge, [&](const DiskEviction& eviction) {
+      retired.push_back(eviction.description->Manifest().checkpoint);
+    }) == 1);
+    assert(retired == std::vector{stale});
+    assert(!f.disk.Open(stale) && f.disk.Open(restored) && f.disk.Open(stored));
+    // No limit retires nothing.
+    assert(catalog.RetireUnusedFor(seconds{0}) == 0);
+    assert(catalog.FlushUses() == 0);
+    assert(f.disk.UseHistory(restored).used_at_seconds == at(hours{20}));
+    assert(f.disk.UseHistory(stored).used_at_seconds == at(hours{20}));
+  }
+  // A restart reads the stamps back: exactly the limit stays, past it goes,
+  // and a reader pin defers retirement to a later call.
+  now = start + hours{44};
+  DiskCatalog recovered(f.ledger, f.disk, f.index, UINT64_MAX, SIZE_MAX,
+                        nullptr, clock);
+  assert(recovered.Size() == 2);
+  assert(recovered.RetireUnusedFor(kMaxAge) == 0);
+  now += seconds{1};
+  auto pin = f.disk.Pin(stored);
+  assert(recovered.RetireUnusedFor(kMaxAge) == 1);
+  assert(!f.disk.Open(restored) && f.disk.Open(stored));
+  pin = {};
+  assert(recovered.RetireUnusedFor(kMaxAge) == 1);
+  assert(recovered.Size() == 0 && f.disk.Stats().managed_bytes == 0);
+}
 void DiskReuseExpiresAfterAByteTurnoverAndSurvivesRestart() {
   for (const std::uint64_t turnover : {1U, 1U << 20}) {
     TieredFixture f;
@@ -2674,6 +2739,7 @@ int main(int argc, char** argv) {
   ResumedPromptOutlivesItsRestorePoint();
   SharedRestoreLendsNothing();
   DiskUseHistorySurvivesCatalogRestart();
+  DiskMaxAgeRetiresByLastStoreOrRestore();
   DiskReuseExpiresAfterAByteTurnoverAndSurvivesRestart();
   AUsedFrontierIsNotAnOptionalVictim();
   DiskEvictionNeedsNoLedgerHeadroom();

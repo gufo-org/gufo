@@ -467,6 +467,7 @@ captured; RAM-retained snapshots and their captures in progress share the RAM bu
 | Retained snapshot bytes, RAM | smaller of 32 GiB and half the available host RAM; an explicit value up to the available host RAM minus 4 GiB; 27B also checks HIP free memory | `--cache-ram-bytes` |
 | RAM checkpoint records | 128, independent of `--sessions` | internal safety limit |
 | Disk bytes | 8 GiB | `--cache-disk-bytes` |
+| Disk checkpoint age since last store or restore | no limit | `--cache-disk-max-age` |
 
 `--cache-ram-bytes off` turns the RAM cache off. The server then keeps no
 checkpoint in RAM, commits no cache backing, and computes no budget. Without
@@ -762,6 +763,7 @@ Qwen27B and Flash-Next use the same options with these meanings:
 | --- | --- |
 | `--cache-ram-bytes` | The automatic and explicit sizing above, as a cap. Pinned 64 KiB pages for up to about 89% of it are committed as captures need them, in equal steps of about 1 GiB, and stay committed; the rest is reserved for cache metadata, which grows with use. The pages hold checkpoint state, KV rows, partial tails and idle-session spill. There is no separate spill budget. Rows a checkpoint shares with a session ([shared pages](state-memory.md#shared-pages)) count against the cap like copies but commit no cache page. |
 | `--cache-disk-bytes` | Counts referenced, temporary, orphaned and access-history files. A lower budget at startup removes temporaries and orphans, then applies the same lineage-aware eviction order as runtime, using persisted access history when available. |
+| `--cache-disk-max-age` | Retires a disk checkpoint whose last store or restore is older than the limit, through the same retirement as eviction, which removes its manifest and token list with it. Runs at startup, before the budget trim, and on each idle scheduler tick. Each catalog record carries a wall-clock stamp; the access-history file keeps it across restarts, and a record without one dates from its manifest's modification time. Pinned checkpoints wait for a later tick. RAM checkpoints are unaffected, so a RAM copy evicted later can be written to disk again as a new store. |
 | `--cache-disk-staging-bytes` | Ignored, with an `event=option_ignored` warning. Disk transfers use an internal 8 MiB pinned buffer; checkpoints of any size stream through it. Writes move one 1 MiB piece at a time, whose size did not change write speed; restores read and check eight pieces in parallel while copying others out. |
 | `--cache-disk DIR` | Owned by one server. A second one fails at startup, before committing its RAM budget, with an ownership error naming the directory.  model's server sharing it. |
 
@@ -1075,9 +1077,11 @@ recency. Decoded images are cached as usual. `null` keeps the default, `true`.
 | `schema=component-cache-v1 event=option_ignored option=--cache-disk-staging-bytes` | Flash-Next: the staging option is ignored; disk transfers use the internal buffer |
 | `schema=component-cache-v1 event=disk_evicted reason=budget` | Startup applied lineage and persisted access ordering to fit a lowered `--cache-disk-bytes` |
 | `schema=component-cache-v1 event=disk_evicted reason=metadata` | Startup retired `entries` recovered disk checkpoints to fit the disk metadata allowance; reports `metadata_bytes` and `allowance_bytes` |
+| `schema=component-cache-v1 event=disk_evicted reason=max_age` | Startup or an idle tick retired `entries` disk checkpoints older than `--cache-disk-max-age`; reports `max_age_s` |
 | `schema=component-cache-v1 event=disk_over_metadata_allowance` | Warning: recovered disk metadata still exceeds the allowance after startup eviction, for example because entries are pinned |
 | `schema=component-cache-v1 event=disk_entry_evicted reason=admission` | A disk checkpoint was retired to make room for a write within `--cache-disk-bytes`; reports `tokens`, `checkpoint_id`, `purpose`, `superseded`, `reused` and `payload_bytes` |
 | `schema=component-cache-v1 event=disk_entry_evicted reason=metadata` | A disk checkpoint was retired so a publication or recovered entries fit the disk metadata allowance; same fields as `reason=admission` |
+| `schema=component-cache-v1 event=disk_entry_evicted reason=max_age` | A disk checkpoint was retired because its last store or restore is older than `--cache-disk-max-age`; same fields as `reason=admission` |
 | `schema=component-cache-v1 event=disk_over_budget` | Flash-Next: the directory still exceeds `--cache-disk-bytes` after startup reclamation and eviction; publication is refused until it fits |
 | `schema=component-cache-v1 event=staging_waited` | `--cache-ram-bytes off`: a disk capture waited `waited_ms` for queued writes to release the capture backing |
 | `schema=component-cache-v1 event=staging_exhausted` | A disk capture found no room in the capture backing after eviction and, with the RAM cache off, after waiting. Reports `tokens`, `staged_bytes`, `held_bytes` (backing captures hold, RAM checkpoints included when the RAM cache is on), `backing_bytes` (the pool staging allocates from: the RAM budget with the RAM cache on, else the disk-only capture backing), `waited_ms`, whether it was an exact `frontier`, `ram` (1 with the RAM cache on) and `ancestor_tokens` (the disk ancestor it inherits chunks from, 0 for none) |

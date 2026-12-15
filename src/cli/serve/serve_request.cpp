@@ -1,6 +1,7 @@
 #include "src/cli/serve/serve_request.hpp"
 
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <limits>
@@ -111,6 +112,10 @@ server::TextServeConfig TextOf(const GufoCliServeLlm& options) {
     text.cache_ram_reserve_bytes = options.cache_ram_reserve_bytes.value;
   Set(options.cache_disk_bytes, &text.cache_disk_bytes);
   Set(options.cache_disk_staging_bytes, &text.cache_disk_staging_bytes);
+  if (options.cache_disk_max_age_seconds.set)
+    text.cache_disk_max_age =
+        std::chrono::seconds{static_cast<std::chrono::seconds::rep>(
+            options.cache_disk_max_age_seconds.value)};
   text.log_progress = options.log_progress;
   text.trace_path = Native(options.trace_path);
   Set(options.tp_world_size, &text.tp_world_size);

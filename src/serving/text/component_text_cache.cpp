@@ -41,6 +41,7 @@ using Partition = SelectionPartitions::Partition;
 thread_local const ComponentTextCache::DiskMetadataTesting*
     disk_metadata_testing{};
 thread_local const ComponentTextCache::WriteWaitTesting* write_wait_testing{};
+thread_local const ComponentTextCache::DiskClockTesting* disk_clock_testing{};
 // The checkpoint DiscardRetiredWrites is discarding on this thread: its
 // completion runs inside DiscardPending, here, only when it was discarded.
 thread_local std::uint64_t discarding_checkpoint{};
@@ -681,6 +682,8 @@ struct ComponentTextCache::Impl {
   std::shared_ptr<const cache::Checkpoint> demotion;
   cache::CheckpointId demotion_id{};
   std::size_t disk_capacity{}, disk_step{};
+  // --cache-disk-max-age; zero keeps disk checkpoints until space is needed.
+  std::chrono::seconds disk_max_age{};
   // RAM that disk checkpoint metadata may hold (cache::DiskMetadataAllowance).
   std::size_t disk_metadata_allowance{SIZE_MAX};
   // The cache's own RAM budget. The ledger limit adds what the slots pinned.
@@ -996,7 +999,9 @@ struct ComponentTextCache::Impl {
                                         : cache::DiskMetadataAllowance(budget);
       catalog = std::make_unique<cache::DiskCatalog>(
           ledger, *disk, index, options->capacity_bytes,
-          disk_metadata_allowance, &*recovered_tokens);
+          disk_metadata_allowance, &*recovered_tokens,
+          disk_clock_testing ? disk_clock_testing->clock
+                             : cache::DiskWallClock{});
       recovered_tokens.reset();
       if (testing && testing->recovered)
         testing->recovered(*disk);
@@ -1041,6 +1046,7 @@ struct ComponentTextCache::Impl {
                                   resources->restore_stream);
       disk_capacity = options->capacity_bytes;
       disk_step = options->min_checkpoint_step_tokens;
+      disk_max_age = options->max_age;
       // The adapter's disk-tier observers, when it has any.
       cache::DiskObservers disk_observers;
       if (const auto* observed = dynamic_cast<const cache::DiskObserved*>(
@@ -1049,6 +1055,8 @@ struct ComponentTextCache::Impl {
       if (disk_observers.removed)
         disk->SetRemovalObserver(disk_observers.removed);
       disk->ReclaimOrphans();
+      // Before the budget trim, so that what is too old leaves first.
+      (void)RetireAgedDisk();
       if (disk->Stats().managed_bytes > disk_capacity) {
         // A lowered --cache-disk-bytes keeps its meaning: reclaim orphans and
         // temporaries first, then evict the oldest checkpoints by creation
@@ -1379,6 +1387,23 @@ struct ComponentTextCache::Impl {
   // The store reports a failed startup reclamation to every waiter: warn
   // once.
   std::atomic<bool> reclamation_failure_logged{};
+  std::size_t RetireAgedDisk() {
+    if (!catalog || disk_max_age.count() <= 0)
+      return 0;
+    WaitForDiskReclamation();
+    const std::lock_guard lock(mutex);
+    const auto retired =
+        catalog->RetireUnusedFor(disk_max_age, [](const auto& eviction) {
+          (void)LogDiskEviction(eviction, "max_age");
+        });
+    if (retired)
+      Logger::Info("cache",
+                   "schema=component-cache-v1 event=disk_evicted "
+                   "reason=max_age entries=" +
+                       std::to_string(retired) +
+                       " max_age_s=" + std::to_string(disk_max_age.count()));
+    return retired;
+  }
   void WaitForDiskReclamation() {
     if (!disk)
       return;
@@ -2401,6 +2426,13 @@ ComponentTextCache::DiskMetadataTesting::DiskMetadataTesting(
 }
 ComponentTextCache::DiskMetadataTesting::~DiskMetadataTesting() {
   disk_metadata_testing = previous_;
+}
+ComponentTextCache::DiskClockTesting::DiskClockTesting(Clock wall)
+    : clock(std::move(wall)), previous_(disk_clock_testing) {
+  disk_clock_testing = this;
+}
+ComponentTextCache::DiskClockTesting::~DiskClockTesting() {
+  disk_clock_testing = previous_;
 }
 ComponentTextCache::WriteWaitTesting::WriteWaitTesting(
     std::chrono::milliseconds cap)
@@ -4320,6 +4352,10 @@ std::size_t ComponentTextCache::RelieveHostPressure(
                      " " + ext::DescribeHostMemory(sample));
   }
   return released;
+}
+
+std::size_t ComponentTextCache::RetireAgedDisk() {
+  return impl_->RetireAgedDisk();
 }
 
 bool ComponentTextCache::ReclaimState(std::size_t bytes,

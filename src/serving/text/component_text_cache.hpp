@@ -151,6 +151,21 @@ public:
   private:
     const DiskMetadataTesting* previous_;
   };
+  // Tests only. While one is alive, caches constructed on its thread stamp
+  // and age disk checkpoints with `clock` in place of the system clock. The
+  // cache keeps a copy; what it captures must outlive the cache.
+  class DiskClockTesting {
+  public:
+    using Clock = std::function<std::chrono::system_clock::time_point()>;
+    explicit DiskClockTesting(Clock clock);
+    ~DiskClockTesting();
+    DiskClockTesting(const DiskClockTesting&) = delete;
+    DiskClockTesting& operator=(const DiskClockTesting&) = delete;
+    Clock clock;
+
+  private:
+    const DiskClockTesting* previous_;
+  };
   // State reserved ahead of choosing a session (ReserveState): incremental
   // ledger bytes plus an optional RAII pin on the idle live frontier that
   // `prompt` continues so neither reclaim nor another request can take it
@@ -232,6 +247,10 @@ public:
   std::size_t RelieveHostPressure(
       const ext::HostMemorySample& sample,
       std::optional<std::uint64_t> reserve = std::nullopt);
+  // --cache-disk-max-age: retire disk checkpoints whose last store or restore
+  // is older than the limit. Call only while no work runs (the idle
+  // scheduler); a no-op without the limit. Returns the number retired.
+  std::size_t RetireAgedDisk();
   // Released beyond the shortfall, so that pressure hovering at the reserve
   // does not release a little on every idle tick.
   static constexpr std::size_t kHostPressureReliefBytes = std::size_t{2} << 30;
