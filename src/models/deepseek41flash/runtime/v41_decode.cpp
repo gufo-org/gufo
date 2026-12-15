@@ -859,6 +859,11 @@ struct ds41_decoder : Activations {
   std::vector<std::pair<uint32_t, uint32_t>> image_runs;
   std::vector<float> host_h;
   std::vector<int32_t> host_ids;
+  /* A TP2 prefill pass's sd gather, started by moe() in two halves of rows
+   * (sd_split rows, then the rest) and finished by block() before each
+   * half's state pass; 0 without one. */
+  gufo::distributed::StartedGather sd_started[2];
+  uint32_t sd_split = 0;
 };
 
 namespace {
@@ -2473,6 +2478,30 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
    * hc expand. A TP2 rank sums its output columns of them as the expand
    * would and gathers the sums into sd, which the expand then takes with no
    * routed rows (ffn_rows). */
+  if (overlap) {
+    /* Each half's sums leave as soon as they are taken; block() finishes
+     * each half before its rows' state pass. */
+    const uint32_t h = std::min<uint32_t>(n - 1, (n / 2 + 127) / 128 * 128);
+    const uint32_t first[2] = {0, h}, count[2] = {h, n - h};
+    float* own = static_cast<float*>(tp_own(d));
+    for (int i = 0; i < 2; i++)
+      if (ds41_v41_slot_sum(
+              d->down6 + (uint64_t)first[i] * DS41_N_EXPERT_USED * dim_out,
+              d->sd + (uint64_t)first[i] * dim_out, DS41_N_EXPERT_USED,
+              own + (uint64_t)first[i] * dim_out, dim_out, count[i]) != 0 ||
+          !gufo::distributed::StartGather(
+              *tp->communicator, own + (uint64_t)first[i] * dim_out,
+              {.offset = 0,
+               .out = d->sd + (uint64_t)first[i] * kDim,
+               .rows = count[i],
+               .cols0 = ds41_tp_split::kDimRows,
+               .cols1 = kDim - ds41_tp_split::kDimRows,
+               .element_bytes = sizeof(float)},
+              nullptr, &d->sd_started[i], &tp->error))
+        return false;
+    d->sd_split = h;
+    return true;
+  }
   if (tp)
     return ds41_v41_slot_sum(d->down6, d->sd, DS41_N_EXPERT_USED,
                              static_cast<float*>(tp_own(d)), dim_out, n) == 0 &&
@@ -2528,6 +2557,34 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
                   d->ffn_comb) ||
         !moe(d, il, n))
       return false;
+    /* A TP2 prefill pass's sd arrives in two halves (moe): each half's rows
+     * close as soon as their half is in. */
+    if (const uint32_t split = d->sd_split) {
+      d->sd_split = 0;
+      const uint64_t hd = (uint64_t)kHc * kDim;
+      const uint32_t first[2] = {0, split}, count[2] = {split, n - split};
+      for (int i = 0; i < 2; i++) {
+        gufo::distributed::FinishGather(d->sd_started[i], nullptr);
+        const uint64_t f = first[i];
+        const bool ok =
+            then ? ds41_v41_hc_state_pass_summed(
+                       d->sd + f * kDim, d->ffn_post + f * kHc,
+                       d->ffn_comb + f * kHc * kHc, d->h2 + f * hd,
+                       d->h + f * hd, d->pre[prev] + f * kHc,
+                       f32(d, then->attn_norm), d->xn + f * kDim,
+                       f32(d, then->hc_attn_fn), d->mixes + f * kMixes, kHc,
+                       kDim, eps, count[i]) == 0
+                 : ds41_v41_hc_expand_sum(
+                       d->down6, d->sd + f * kDim, 0, d->h2 + f * hd,
+                       d->ffn_post + f * kHc, d->ffn_comb + f * kHc * kHc,
+                       d->h + f * hd, kHc, kDim, count[i]) == 0;
+        if (!ok)
+          return false;
+      }
+      if (then)
+        *mixed = true;
+      return true;
+    }
     if (!then)
       return ds41_v41_hc_expand_sum(d->down6, d->sd, ffn_rows(d), d->h2,
                                     d->ffn_post, d->ffn_comb, d->h, kHc, kDim,
