@@ -2583,8 +2583,11 @@ std::shared_ptr<SharedActivations> make_activations(ds41_engine* engine,
                               ? free_bytes - kDeviceReserve - fixed
                               : 0;
   /* A TP2 rank's pass width must not depend on its free memory: both ranks
-   * run passes of the prefill batch, and a rank short of memory fails. */
-  a.capacity = engine->tp ? engine->prefill_batch / 16 * 16
+   * run passes of the widest batch, and a rank short of memory fails. Its
+   * resident experts leave room for the rows one host only maps for long
+   * prompts (wide prefill); wider passes cut the per-pass work and the
+   * exchanges' fixed costs, and leave each row's results unchanged. */
+  a.capacity = engine->tp ? kMaxBatch
                           : (uint32_t)std::clamp<uint64_t>(
                                 budget / per_token / 16 * 16, kMinCapacity,
                                 engine->prefill_batch / 16 * 16);
