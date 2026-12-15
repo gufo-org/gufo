@@ -1120,6 +1120,9 @@ void TestSharedPrefix() {
   plain.messages.emplace_back(ext::ChatRole::kUser, "Q7shared9 Hi");
   CHECK(f.runner->PreparePrompt(plain)->shared_prefix_tokens == 0,
         "no system turns and no tools: nothing shared");
+  fake::reset();
+}
+
 // The package's rendering as text, and the prompt's token count.
 void TestRenderAndCount() {
   std::cerr << "render: the package's prompt as text, and its token count\n";
