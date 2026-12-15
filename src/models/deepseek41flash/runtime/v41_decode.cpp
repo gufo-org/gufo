@@ -1364,6 +1364,81 @@ bool keep_captures(ds41_decoder* d, uint32_t il, uint32_t n) {
   return rings.flush();
 }
 
+/* A TP2 prefill pass's two gathers after attention (oa, then attn_out) in two
+ * halves of rows, so each half's transfer runs while the GPU computes the
+ * other half: o_a(A) o_a(B) o_b(A) o_b(B), each half's gather started after
+ * its rows and finished before the next projection reads them. Every row's
+ * arithmetic is the whole batch's: the halves start at multiples of 128
+ * rows. */
+constexpr uint32_t kOverlapRows = 512;
+
+bool output_overlapped(ds41_decoder* d, const ds41_tensor* wo_a,
+                       const uint8_t* wo_a_dev, const ds41_tensor* wo_b,
+                       uint32_t groups, bool o_half, uint32_t n) {
+  using gufo::distributed::FinishGather;
+  using gufo::distributed::GatherBlock;
+  using gufo::distributed::StartedGather;
+  using gufo::distributed::StartGather;
+  ds41_tp* tp = d->engine->tp;
+  const void* wo_b_dev = dev(d, wo_b);
+  if (!wo_b_dev)
+    return false;
+  const uint32_t h = std::min<uint32_t>(n - 1, (n / 2 + 127) / 128 * 128);
+  const uint32_t first[2] = {0, h}, count[2] = {h, n - h};
+  const uint64_t qd = q_dim(d);
+  const uint64_t x_bytes = o_half ? sizeof(uint16_t) : sizeof(float);
+  const uint32_t oa_rows = groups * DS41_N_LORA_O;
+  const uint64_t oa_full = (uint64_t)DS41_N_OUT_GROUP * DS41_N_LORA_O;
+  const uint32_t ob_rows = (uint32_t)(wo_b->elements / wo_b->dim[0]);
+  char* own = static_cast<char*>(tp_own(d));
+  /* A started gather's join reads this rank's rows when it finishes, so o_b
+   * writes its rows past the oa rows (tp_own holds both). */
+  const uint64_t ob_offset =
+      ((uint64_t)n * oa_rows * sizeof(uint16_t) + 255) / 256 * 256;
+  StartedGather oa[2], out[2];
+  for (int i = 0; i < 2; i++) {
+    char* rows = own + (uint64_t)first[i] * oa_rows * sizeof(uint16_t);
+    if (ds41_v41_dense_f16(
+            (int)wo_a->type, wo_a_dev,
+            reinterpret_cast<const char*>(d->o) + first[i] * qd * x_bytes, rows,
+            DS41_N_LORA_O, count[i], kGroupDim, groups,
+            (o_half ? DS41_V41_DENSE_X_HALF : 0) | DS41_V41_DENSE_OUT_HALF))
+      return false;
+    const GatherBlock block{.offset = 0,
+                            .out = reinterpret_cast<char*>(d->oa) +
+                                   first[i] * oa_full * sizeof(uint16_t),
+                            .rows = count[i],
+                            .cols0 = ds41_tp_split::kOutputARows,
+                            .cols1 = oa_full - ds41_tp_split::kOutputARows,
+                            .element_bytes = sizeof(uint16_t)};
+    if (!StartGather(*tp->communicator, rows, block, nullptr, &oa[i],
+                     &tp->error))
+      return false;
+  }
+  for (int i = 0; i < 2; i++) {
+    FinishGather(oa[i], nullptr);
+    /* After the oa rows, which the other half's join still reads. */
+    char* rows = own + ob_offset + (uint64_t)first[i] * ob_rows * sizeof(float);
+    if (ds41_v41_dense_f16((int)wo_b->type, wo_b_dev,
+                           reinterpret_cast<const char*>(d->oa) +
+                               first[i] * oa_full * sizeof(uint16_t),
+                           rows, ob_rows, count[i], (uint32_t)wo_b->dim[0], 1,
+                           DS41_V41_DENSE_X_HALF))
+      return false;
+    const GatherBlock block{.offset = 0,
+                            .out = d->attn_out + (uint64_t)first[i] * kDim,
+                            .rows = count[i],
+                            .cols0 = ds41_tp_split::kDimRows,
+                            .cols1 = kDim - ds41_tp_split::kDimRows,
+                            .element_bytes = sizeof(float)};
+    if (!StartGather(*tp->communicator, rows, block, nullptr, &out[i],
+                     &tp->error))
+      return false;
+  }
+  for (int i = 0; i < 2; i++)
+    FinishGather(out[i], nullptr);
+  return true;
+}
 bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
   const ds41_layer_weights* l = &d->engine->weights->layer[il];
   const uint32_t ratio = ds41_layer_compress_ratio(il);
@@ -1651,6 +1726,11 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
     return gather_oa(false) && output_b(false);
   }
   /* Batches take all groups in one launch of the FP16 kernel's grid groups. */
+  if (tp && oa_half && n >= kOverlapRows &&
+      dense_f16(wo_a->type, DS41_N_LORA_O, kGroupDim, n) &&
+      dense_f16(wo_b->type, (uint32_t)(wo_b->elements / wo_b->dim[0]),
+                (uint32_t)wo_b->dim[0], n))
+    return output_overlapped(d, wo_a, wo_a_dev, wo_b, groups, o_half, n);
   if (dense_f16(wo_a->type, DS41_N_LORA_O, kGroupDim, n)) {
     if (ds41_v41_dense_f16((int)wo_a->type, wo_a_dev, d->o, oa, DS41_N_LORA_O,
                            n, kGroupDim, groups,
@@ -1981,6 +2061,11 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   if (f16_gate && ds41_v41_to_half(d->xn, x16, (uint64_t)n * kDim))
     return false;
   const uint16_t* shared_x16 = f16_gate ? x16 : nullptr;
+  /* A TP2 prefill pass sends the shared SwiGLU rows while the routed gate
+   * and up run, and the routed rows while the shared down projection runs. */
+  const bool overlap = tp && !d->engine->expert_store && n >= kOverlapRows &&
+                       f16_gate && f16_down;
+  gufo::distributed::StartedGather sm_gather;
   const void* gate = nullptr;
   const void* up = nullptr;
   const void* down = nullptr;
@@ -2135,11 +2220,22 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       rows_pred = 0;
     }
   } else {
-    /* A TP2 rank's shared SwiGLU rows join the routed rows' gather. */
+    /* A TP2 rank's shared SwiGLU rows join the routed rows' gather, or
+     * leave first in a prefill pass. */
     if (tp) {
       if (!shared_moe(d, l, n, shared_x16, true))
         return false;
       work.shared_done = true;
+      if (overlap && !gufo::distributed::StartGather(
+                         *tp->communicator, tp_own(d),
+                         {.offset = 0,
+                          .out = d->sm,
+                          .rows = n,
+                          .cols0 = ds41_tp_split::kSharedRows,
+                          .cols1 = DS41_N_FF_EXP - ds41_tp_split::kSharedRows,
+                          .element_bytes = sizeof(float)},
+                         nullptr, &sm_gather, &tp->error))
+        return false;
     }
     gate = dev(d, l->ffn_gate_exps);
     up = dev(d, l->ffn_up_exps);
@@ -2277,7 +2373,42 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     return false;
   /* A TP2 rank gathers the shared and routed SwiGLU rows, in one exchange
    * when they fit one, and runs the shared expert's down projection. */
-  if (tp) {
+  if (overlap) {
+    /* The routed rows in chunks that fit one exchange; the shared rows'
+     * gather finishes, and its down projection runs, while the first chunk
+     * is in flight. At most two gathers are started and unfinished. */
+    const uint64_t row_bytes =
+        std::max<uint64_t>(ds41_tp_split::kRoutedRows,
+                           DS41_N_FF_EXP - ds41_tp_split::kRoutedRows) *
+        sizeof(uint16_t);
+    const uint64_t per = std::max<uint64_t>(
+        1, (tp->communicator->MaxPartialBytes() - 16) / row_bytes);
+    gufo::distributed::StartedGather chunk[2];
+    uint32_t started = 0;
+    for (uint64_t r = 0; r < (uint64_t)rows; r += per, started++) {
+      const uint64_t m = std::min<uint64_t>(per, rows - r);
+      if (!gufo::distributed::StartGather(
+              *tp->communicator, mid16_own + r * ds41_tp_split::kRoutedRows,
+              {.offset = 0,
+               .out = mid16 + r * DS41_N_FF_EXP,
+               .rows = m,
+               .cols0 = ds41_tp_split::kRoutedRows,
+               .cols1 = DS41_N_FF_EXP - ds41_tp_split::kRoutedRows,
+               .element_bytes = sizeof(uint16_t)},
+              nullptr, &chunk[started % 2], &tp->error))
+        return false;
+      if (started == 0) {
+        gufo::distributed::FinishGather(sm_gather, nullptr);
+        if (!linear(d, l->ffn_down_shexp, d->sm, d->sd, n))
+          return false;
+      } else {
+        gufo::distributed::FinishGather(chunk[(started - 1) % 2], nullptr);
+      }
+    }
+    if (started == 0)
+      return false;
+    gufo::distributed::FinishGather(chunk[(started - 1) % 2], nullptr);
+  } else if (tp) {
     const size_t mid_bytes = mid_half ? sizeof(uint16_t) : sizeof(float);
     void* mid_out = mid_half ? (void*)mid16 : (void*)d->mid6;
     const gufo::distributed::GatherBlock blocks[2] = {

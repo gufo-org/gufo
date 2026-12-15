@@ -50,6 +50,25 @@ struct GatherBlock {
                                std::span<const GatherBlock> blocks,
                                hipStream_t stream, std::string* error);
 
+/// QueueGather in two halves, so the stream computes other work while the
+/// region is in flight: StartGather queues the staging of a single block's
+/// region (and the send), FinishGather the wait for the peer's region and the
+/// join. Between them the stream may queue anything that leaves the region
+/// at `own` and the block's output unread and unwritten, including one more
+/// StartGather on the same communicator (QueuePartial's rule) or gathers on
+/// another communicator. Finish every started gather, in order per
+/// communicator, before CheckQueued.
+struct StartedGather {
+  TpCommunicator::QueuedPartial queued;
+  const void* own{nullptr};
+  GatherBlock block;
+  std::uint32_t rank{0};
+};
+[[nodiscard]] bool StartGather(TpCommunicator& communicator, const void* own,
+                               const GatherBlock& block, hipStream_t stream,
+                               StartedGather* started, std::string* error);
+void FinishGather(const StartedGather& started, hipStream_t stream);
+
 }  // namespace gufo::distributed
 
 #endif  // GUFO_RUNTIME_DISTRIBUTED_TP_ALL_REDUCE_HPP_

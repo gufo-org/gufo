@@ -78,4 +78,44 @@ bool QueueGather(TpCommunicator& communicator, const void* own,
   return true;
 }
 
+bool StartGather(TpCommunicator& communicator, const void* own,
+                 const GatherBlock& block, hipStream_t stream,
+                 StartedGather* started, std::string* error) {
+  const std::uint32_t rank = communicator.rank();
+  const std::size_t own_bytes = block.rows *
+                                (rank == 0 ? block.cols0 : block.cols1) *
+                                block.element_bytes;
+  const std::size_t bytes = GatherBlockBytes(block.rows, block.cols0,
+                                             block.cols1, block.element_bytes);
+  if ((block.element_bytes != 2 && block.element_bytes != 4) ||
+      own_bytes % sizeof(float) != 0 || block.offset != 0 ||
+      bytes > communicator.MaxPartialBytes()) {
+    if (error != nullptr) {
+      *error = "TP gather of " + std::to_string(bytes) +
+               " bytes does not fit one exchange";
+    }
+    return false;
+  }
+  started->own = own;
+  started->block = block;
+  started->rank = rank;
+  if (!communicator.QueuePartial(bytes, &started->queued, error)) {
+    return false;
+  }
+  const auto& q = started->queued;
+  StagePartial(static_cast<const float*>(own), q.send, bytes / sizeof(float),
+               q.arrivals, q.ready, q.arrived, q.value, stream);
+  return true;
+}
+
+void FinishGather(const StartedGather& started, hipStream_t stream) {
+  const auto& q = started.queued;
+  WaitValue(q.arrived, q.value, q.wait_ticks, q.timed_out, stream);
+  const GatherBlock& block = started.block;
+  GatherColumns(static_cast<const char*>(started.own),
+                reinterpret_cast<const char*>(q.peer), block.out, block.rows,
+                block.cols0, block.cols1, block.element_bytes, started.rank,
+                stream);
+}
+
 }  // namespace gufo::distributed
