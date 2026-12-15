@@ -350,10 +350,14 @@ std::string SystemInventory::ToHuman() const {
   oss << "System Memory       : "
       << (memory.total_bytes / (1024ULL * 1024 * 1024)) << " GiB ("
       << memory.memory_type << ")\n";
-  if (memory.cgroup_limit_bytes != 0)
-    oss << "Memory Limit        : "
-        << (memory.cgroup_limit_bytes / (1024ULL * 1024 * 1024))
-        << " GiB (cgroup)\n";
+  if (memory.cgroup_limit_bytes != 0) {
+    constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+    oss << "Memory Limit        : ";
+    if (memory.cgroup_limit_bytes < gib)
+      oss << (memory.cgroup_limit_bytes >> 20) << " MiB (cgroup)\n";
+    else
+      oss << (memory.cgroup_limit_bytes / gib) << " GiB (cgroup)\n";
+  }
   oss << "GPU Model           : " << gpu.name << " [" << gpu.architecture
       << ", " << gpu.compute_units << " CUs] (" << gpu.availability << ")\n";
   if (toolchain.os_name == "Linux") {
