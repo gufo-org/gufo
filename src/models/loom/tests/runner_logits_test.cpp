@@ -1138,6 +1138,90 @@ void TestCopyDrafts() {
               std::to_string(run.lookup_accepted) + " of " +
               std::to_string(run.lookup));
   }
+  // One batch: two rows copy their prompt's document, a third (another
+  // prompt, nothing to copy) verifies the drafter's proposals beside them.
+  // Each row's text is what it writes alone.
+  fake::reset();
+  fake::state().draft_depth = 3;
+  fake::state().copy_text = doc;
+  Fixture f(false, 3);
+  ext::ChatRequest copying;
+  copying.messages.emplace_back(ext::ChatRole::kUser, "Q7copy9");
+  const int base =
+      static_cast<int>(f.runner->PreparePrompt(copying)->tokens.size());
+  fake::state().script = [doc, base](int last, int position, float* out) {
+    PeakScript(last, position, out);
+    const int index = position - base;
+    if (index < 0)
+      return;
+    for (int v = 0; v < fake::kBytes; ++v)
+      out[v] = -20.0F;
+    out[index < static_cast<int>(doc.size())
+            ? static_cast<unsigned char>(doc[index])
+            : fake::kEos] = 5.0F;
+  };
+  const ext::ChatRequest requests[] = {copying, copying,
+                                       Fixture::DefaultRequest()};
+  const auto alone = f.Generate(2, {}, 150, requests[2]).text;
+  struct Row {
+    std::unique_ptr<LoomSlot> slot;
+    std::unique_ptr<LoomState> state;
+    std::unique_ptr<sampling::SamplerState> sampler;
+    std::string text;
+    std::size_t left{150};
+    bool done{false};
+  };
+  std::vector<Row> rows(3);
+  for (std::uint32_t r = 0; r < 3; ++r) {
+    rows[r].slot = std::make_unique<LoomSlot>(r, f.pool);
+    loom_text_embed_decoder_t* decoder = nullptr;
+    loom_text_embed_decoder_open(f.model->embed(), &decoder);
+    rows[r].state = std::make_unique<LoomState>(*rows[r].slot, decoder);
+    rows[r].state->SetStopAtEos(true);
+    auto prepared = f.runner->PreparePrompt(requests[r]);
+    f.runner->SetPromptContext(*rows[r].state, prepared->context);
+    for (std::size_t offset = 0;;) {
+      const auto step =
+          f.runner->Prefill(*rows[r].state, prepared->tokens, offset, 64);
+      offset += step.consumed_tokens;
+      if (step.decode_ready)
+        break;
+    }
+    rows[r].sampler = std::make_unique<sampling::SamplerState>(
+        sampling::SamplingConfig{}, std::span<const sampling::TokenId>());
+  }
+  std::size_t copied = 0;
+  for (int round = 0; round < 200; ++round) {
+    std::vector<ext::TextRunnerDecode> decodes;
+    std::vector<std::size_t> which;
+    for (std::size_t r = 0; r < 3; ++r) {
+      if (!rows[r].done) {
+        decodes.push_back({*rows[r].state, rows[r].left, *rows[r].sampler});
+        which.push_back(r);
+      }
+    }
+    if (decodes.empty())
+      break;
+    auto steps = f.runner->DecodeBatch(decodes);
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+      auto& row = rows[which[i]];
+      if (steps[i].failure)
+        std::rethrow_exception(steps[i].failure);
+      copied += steps[i].lookup_accepted_tokens;
+      for (const auto& selection : steps[i].selections) {
+        row.sampler->Accept(selection.token);
+        row.text += selection.piece;
+        --row.left;
+      }
+      row.done = steps[i].stop || row.left == 0 ||
+                 (steps[i].selections.empty() && !steps[i].stop);
+    }
+  }
+  CHECK(rows[0].text == doc && rows[1].text == doc,
+        "copying rows in a batch: " + rows[0].text + " | " + rows[1].text);
+  CHECK(rows[2].text == alone,
+        "the drafter's row beside them: " + rows[2].text + " vs " + alone);
+  CHECK(copied > 0, "the batch verified copies");
   fake::reset();
 }
 

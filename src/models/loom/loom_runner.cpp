@@ -1072,6 +1072,11 @@ public:
         }
         const std::size_t accepted = counts[k] ? counts[k] - 1 : 0;
         if (copied[k]) {
+          // Copied proposals are drafts too (lookup is their subset), as the
+          // other runners count them.
+          step.draft_rounds = 1;
+          step.draft_tokens = copied[k];
+          step.draft_accepted_tokens = accepted;
           step.lookup_tokens = copied[k];
           step.lookup_accepted_tokens = accepted;
           loom.lookup.Observe(copy_starts[k], copied[k], accepted);
@@ -1327,6 +1332,10 @@ private:
                                                 input.size()),
                     "advance");
     }
+    // A forced token (a reasoning budget's close) joins the copy history, so
+    // the answer after it can still copy.
+    if (loom.history_ok && loom.history.size() == loom.slot->position)
+      loom.history.push_back(static_cast<std::int32_t>(token));
     CommitLocked(loom);
   }
 
