@@ -378,6 +378,11 @@ public:
     context->lazy_tools =
         !request.tools.empty() && !request.response_format &&
         request.tool_choice == ext::ChatRequest::ToolChoice::kAuto;
+    context->shaped =
+        request.response_format != nullptr ||
+        (!request.tools.empty() &&
+         request.tool_choice == ext::ChatRequest::ToolChoice::kRequired) ||
+        !request.forced_tool_name.empty();
     if (request.reasoning.budget_tokens && !close_tokens_.empty())
       context->reasoning_budget = request.reasoning.budget_tokens;
     if (const std::size_t media =
@@ -1085,14 +1090,15 @@ private:
 
   // Releases the request's grammar once: the package samples on device, so
   // Gufo's token masks cannot apply; the package's parser reads the output.
-  // A lazy tool grammar is expected to go; one that shapes the whole response
+  // A lazy tool grammar, or one that only keeps further calls out after a
+  // tool history, is expected to go; one the request asked for
   // (response_format, required or named tools) is not enforced, which the log
   // says once per load.
   void Unconstrain(LoomState& loom, sampling::SamplerState& sampler) const {
     if (loom.unconstrained)
       return;
-    if (sampler.config().constraint != nullptr &&
-        (loom.context == nullptr || !loom.context->lazy_tools))
+    if (sampler.config().constraint != nullptr && loom.context != nullptr &&
+        loom.context->shaped)
       WarnOnce(unenforced_grammar_,
                model_->logits().enabled
                    ? "this package's tool or reasoning syntax has no Gufo "
