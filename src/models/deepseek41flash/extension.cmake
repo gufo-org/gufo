@@ -155,8 +155,12 @@ function(_deepseek41flash_test name labels)
   if(NOT TARGET ${target})
     return()
   endif()
+  set(fixtures "${GUFO_EXTENSION_BUILD_ROOT}/tests/fixtures")
   target_compile_definitions(${target} PRIVATE
-    GUFO_DS41_CHAT_GOLDENS="${GUFO_EXTENSION_BUILD_ROOT}/tests/fixtures/encoding-1017.json")
+    GUFO_DS41_CHAT_GOLDENS_1017="${fixtures}/encoding-1017.json"
+    GUFO_DS41_CHAT_GOLDENS_1214="${fixtures}/encoding-1214.json"
+    GUFO_DS41_GGUF_TEMPLATE_1017="${fixtures}/gguf-template-1017.jinja"
+    GUFO_DS41_GGUF_TEMPLATE_1214="${fixtures}/gguf-template-1214.jinja")
   add_test(NAME deepseek41flash.${name} COMMAND ${target})
   set_tests_properties(deepseek41flash.${name} PROPERTIES
     LABELS "deepseek41flash;${labels}" SKIP_RETURN_CODE 77)
