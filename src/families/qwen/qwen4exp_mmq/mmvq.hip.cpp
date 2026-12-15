@@ -1742,8 +1742,8 @@ static __device__ __forceinline__ float sketch_unorder(uint32_t word) {
 }
 
 constexpr int kSketchGroups = 3;  // 32-weight groups per lane, K <= 3072
-constexpr int kSketchRowsPerWave = 4;
-constexpr int kSketchWaves = 8;
+constexpr int kSketchRowsPerWave = 2;
+constexpr int kSketchWaves = 16;
 
 // Approximate logits of one row from the two-bit sketch (SketchQ4K): each
 // lane holds its groups' Q8_1 inputs, and the block's largest logit goes to

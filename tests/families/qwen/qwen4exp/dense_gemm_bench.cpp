@@ -640,11 +640,69 @@ void RunSketchSweep(int reps) {
               static_cast<unsigned long long>(hash));
 }
 
+// Qwen4-35B-A3B's Q8_0 decode projections at 9..32 rows (the integer
+// matrix tiles of multi-session verification), weights evicted per launch.
+void RunQ8DecodeSweep(int reps) {
+  struct Shape {
+    const char* name;
+    std::size_t m;
+    std::size_t k;
+  };
+  const Shape shapes[] = {{"outproj", 2048, 4096},
+                          {"shexp_dn", 2048, 512},
+                          {"shexp_gu", 512, 2048},
+                          {"attn_in", 9216, 2048},
+                          {"ssm_in", 12288, 2048}};
+  auto* evict_src = Zeros(std::size_t{128} << 20);
+  auto* evict_dst = Zeros(std::size_t{128} << 20);
+  const auto evict = [&] {
+    CheckHip(hipMemcpy(evict_dst, evict_src, std::size_t{128} << 20,
+                       hipMemcpyDeviceToDevice),
+             "evict");
+  };
+  for (const Shape& s : shapes) {
+    auto* w = Upload(Q8Weights(s.m, s.k, 71U));
+    for (const int n : {9, 12, 16, 24, 32}) {
+      auto* x = Upload(FloatActivations(std::size_t{32} * s.k, 72U));
+      void* q8 = Zeros(qwen4exp_mmq_q8_1_bytes(32, static_cast<int>(s.k)));
+      if (qwen4exp_mmq_quantize_q8_1(x, q8, 32, static_cast<int>(s.k), nullptr))
+        throw std::runtime_error("quantize");
+      auto* y =
+          static_cast<float*>(Zeros(std::size_t{32} * s.m * sizeof(float)));
+      const auto gemv = [&] {
+        if (qwen4exp_mmq_q8_0_dense_vec_preq(w, nullptr, q8, y,
+                                             static_cast<int>(s.m), n,
+                                             static_cast<int>(s.k), nullptr))
+          throw std::runtime_error("q8 decode");
+      };
+      const double cold = ColdMedianMs(gemv, evict, reps);
+      const double bytes = static_cast<double>(s.m) * s.k / 32 * 34;
+      std::printf(
+          "%-8s rows %2d  m %5zu  k %5zu  cold %7.1f us  (%.0f GB/s)  "
+          "hash %016llx\n",
+          s.name, n, s.m, s.k, cold * 1e3, bytes / cold / 1e6,
+          static_cast<unsigned long long>(Hash(
+              y,
+              std::size_t{static_cast<std::size_t>(n)} * s.m * sizeof(float))));
+      CheckHip(hipFree(x), "hipFree");
+      CheckHip(hipFree(q8), "hipFree");
+      CheckHip(hipFree(y), "hipFree");
+    }
+    CheckHip(hipFree(w), "hipFree");
+  }
+  CheckHip(hipFree(evict_src), "hipFree");
+  CheckHip(hipFree(evict_dst), "hipFree");
+}
+
 int main(int argc, char** argv) try {
   const std::uint32_t tokens = argc > 1 ? std::atoi(argv[1]) : 4096;
   const int reps = argc > 2 ? std::atoi(argv[2]) : 10;
   if (argc > 3 && std::string(argv[3]) == "w8a8") {
     RunW8A8Sweep({512, 1024, 2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "q8dec") {
+    RunQ8DecodeSweep(reps);
     return 0;
   }
   if (argc > 3 && std::string(argv[3]) == "sketch") {
