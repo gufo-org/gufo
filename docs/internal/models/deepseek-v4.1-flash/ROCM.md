@@ -19,10 +19,9 @@ routed down to MXFP4 (0-1, 15-19), IQ2_XXS (2-4), IQ3_XXS (5-14, 30-39) and
 IQ3_S (20-29). Its experts take 178.0 GiB, against 146.1 GiB, in seven slot
 size classes each, so a given expert cache holds a smaller share of them.
 
-`gufo model install` does not fetch `UD-Q2_K_XL`. Download `UD-Q2_K_XL/` from
-the same repository and pass the path of its first shard to `--model`. The
-shards `-0000{1..6}-of-00007.gguf` hold 185.8 GiB, and the last is the same
-125.9 GiB `Q5_K` Engram table.
+`gufo model install deepseek41-q2` fetches the 1214 `UD-Q2_K_XL`, and
+`deepseek41` the 1214 `UD-IQ2_XXS`. The shards `-0000{1..6}-of-00007.gguf`
+hold 185.8 GiB, and the last is the same 125.9 GiB `Q5_K` Engram table.
 
 | Part | Size | Where |
 | --- | ---: | --- |
