@@ -433,6 +433,9 @@ public:
   bool lazy_tools{false};
   // The rendered prompt, where a request's copy drafts come from.
   std::vector<std::int32_t> tokens;
+  // The request may call tools, and Gufo's parsers read this package's
+  // native calls: they stream raw from their marker (LoomRunner::raw_calls_).
+  bool stream_calls{false};
   // The request asks for a constrained answer: a response format, or a
   // required or named tool call.
   bool shaped{false};

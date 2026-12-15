@@ -20,7 +20,8 @@ gufo serve llm --model loom-fun/<name>
 |---|---|---|
 | APIs, scheduling, which sessions step together | ✓ | |
 | Prefix cache policy (component cache) | ✓ | checkpoints and images it stores |
-| Chat rendering, tokenizer, output and tool parsing | | package programs |
+| Chat rendering, tokenizer, output parsing | | package programs |
+| Tool-call parsing | Qwen XML and Hermes calls, as they stream | other formats, at the end of the response |
 | Kernels: prefill chunks, packed decode epochs, drafted verify | | ✓ |
 | KV memory | logs it | allocates and pages it |
 | Sampling | with logits: grammars, logprobs, min-p, penalties | otherwise, on device |

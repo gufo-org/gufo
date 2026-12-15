@@ -77,6 +77,11 @@ public:
   std::vector<std::int32_t> history;
   speculative::PromptLookup<std::int32_t> lookup;
   bool history_ok{false};
+  // The response wrote a native call marker: from it on, its raw text goes
+  // to Gufo's parser instead of the package's output reader.
+  bool raw_calls{false};
+  // Whether the raw output is inside the model's reasoning markers.
+  bool raw_reasoning{false};
 
   // Host sampling (the logits capability). `flag` is what the row's bound
   // sampling asks of the package's next epoch; `sticky` keeps it on once a
@@ -150,6 +155,19 @@ public:
                      "loom: this preset's state cannot be saved as images; "
                      "the prompt cache stays in device memory\n");
     }
+    if (model_->chat_config()) {
+      // Calls in a syntax Gufo parses itself stream as the model writes them
+      // (argument deltas), instead of after the response as the package's
+      // reader returns them.
+      const auto& chat = *model_->chat_config();
+      const auto format = chat.member_str("call_format");
+      if (format == "qwen_xml" || format == "hermes") {
+        qwen_calls_ = format == "qwen_xml";
+        raw_calls_ = chat.member_str("call_marker", "<tool_call>");
+        think_open_ = Trimmed(chat.member_str("think_open"));
+        think_end_ = Trimmed(chat.member_str("think_end"));
+      }
+    }
     close_tokens_ = DiscoverReasoningClose();
     const char* source = close_tokens_.empty() ? "probe" : "template";
     if (close_tokens_.empty())
@@ -197,6 +215,14 @@ public:
                           native_.reasoning_close + "'")
                              .c_str());
     }
+  }
+
+  // The dialect Gufo parses calls with: the package's own for Qwen XML, else
+  // the JSON markup that raw Hermes calls and ToolMarkup both write.
+  [[nodiscard]] sampling::JsonConstraint::ToolFormat ToolFormat()
+      const override {
+    return qwen_calls_ ? sampling::JsonConstraint::ToolFormat::kQwen
+                       : sampling::JsonConstraint::ToolFormat::kJson;
   }
 
   // The grammar's view of the model's own tokens (see loom_dialect.hpp):
@@ -422,6 +448,9 @@ public:
     context->lazy_tools =
         !request.tools.empty() && !request.response_format &&
         request.tool_choice == ext::ChatRequest::ToolChoice::kAuto;
+    context->stream_calls =
+        !raw_calls_.empty() && !request.tools.empty() &&
+        request.tool_choice != ext::ChatRequest::ToolChoice::kNone;
     context->shaped =
         request.response_format != nullptr ||
         (!request.tools.empty() &&
@@ -523,6 +552,8 @@ public:
       loom.history.clear();
     loom.lookup.Clear();
     loom.lookup.BeginRequest();
+    loom.raw_calls = false;
+    loom.raw_reasoning = loom.reasoning;
     loom.ResetHost();
     model_->Check(loom_text_embed_decoder_reset(loom.decoder), "decoder");
   }
@@ -1507,6 +1538,13 @@ private:
     if (loom.tail.size() > 160)
       loom.tail.erase(0, loom.tail.size() - 160);
     loom.piece_key = key;
+    if (loom.raw_calls) {
+      // A stop token's text (a request that ignores EOS) stays out, as the
+      // package's reader keeps it out.
+      loom.piece = IsStopToken(static_cast<std::uint32_t>(token)) ? "" : raw;
+      loom.produced = true;
+      return loom.piece;
+    }
     loom.piece = OutputLocked(loom, raw, false);
     // The prompt opened reasoning and the model closed it at once: the
     // output reader consumed the close as framing, so restore it for
@@ -1528,7 +1566,48 @@ private:
                        (close == std::string::npos || open > close);
     if (loom.reasoning)
       ++loom.reasoning_tokens;
+    if (loom.context != nullptr && loom.context->stream_calls)
+      RawCallsLocked(loom, raw.size());
     return loom.piece;
+  }
+
+  // Where the last `marker` in the response's tail starts, when this token
+  // (the tail's last `size` bytes) completed it.
+  static std::size_t Completed(const LoomState& loom, std::string_view marker,
+                               std::size_t size) {
+    if (marker.empty())
+      return std::string::npos;
+    const auto at = loom.tail.rfind(marker);
+    const auto begin = loom.tail.size() - std::min(size, loom.tail.size());
+    return at != std::string::npos && at + marker.size() > begin
+               ? at
+               : std::string::npos;
+  }
+
+  // Hands the response to Gufo's parser at its first native call marker
+  // outside reasoning: the marker and everything after it stream raw. The
+  // package's reader withholds call syntax, including a marker's first
+  // tokens before it is complete, so nothing of it was streamed yet; a
+  // reasoning block the reader left open is closed first.
+  void RawCallsLocked(LoomState& loom, std::size_t size) const {
+    const auto opened = Completed(loom, think_open_, size);
+    const auto closed = Completed(loom, think_end_, size);
+    if (opened != std::string::npos || closed != std::string::npos)
+      loom.raw_reasoning = opened != std::string::npos &&
+                           (closed == std::string::npos || opened > closed);
+    const auto at = Completed(loom, raw_calls_, size);
+    if (loom.raw_reasoning || at == std::string::npos)
+      return;
+    if (loom.reasoning) {
+      loom.piece += "</think>";
+      loom.reasoning = false;
+    }
+    // A reader that let the marker through in this token released it already.
+    const std::string_view calls = std::string_view(loom.tail).substr(at);
+    if (!std::string_view(loom.piece).ends_with(calls))
+      loom.piece += calls;
+    loom.emitted = true;
+    loom.raw_calls = true;
   }
 
   std::string OutputLocked(LoomState& loom, std::string_view raw,
@@ -1600,13 +1679,18 @@ private:
     const bool spent = step.selections.size() >= remaining;
     if (!eos && !spent)
       return;
+    // Raw calls were streamed whole; Gufo's parser reads them.
+    if (loom.raw_calls) {
+      loom.flushed = true;
+      return;
+    }
     std::string tail = OutputLocked(loom, {}, true);
     std::string json(kTextBuffer, '\0');
     std::size_t size = 0;
     if (loom_text_embed_output_tools(loom.context->request, eos ? 0 : 1,
                                      json.data(), json.size(), &size) == 0) {
       json.resize(size);
-      tail += ToolMarkup(json);
+      tail += ToolMarkup(json, qwen_calls_);
     }
     loom.flushed = true;
     step.selections.back().piece += tail;
@@ -1830,6 +1914,13 @@ private:
   // whether grammars may run around its reasoning at all.
   NativeDialect native_;
   bool reasoning_ok_{false};
+  // Calls Gufo parses raw (Qwen XML or Hermes): the marker that starts one,
+  // empty for other dialects; whether they are Qwen XML; the raw reasoning
+  // markers around them.
+  std::string raw_calls_;
+  bool qwen_calls_{false};
+  std::string think_open_;
+  std::string think_end_;
   // Whether the log already said what this load does not enforce (WarnOnce).
   mutable std::atomic<bool> unenforced_grammar_{false};
   mutable std::atomic<bool> unenforced_controls_{false};

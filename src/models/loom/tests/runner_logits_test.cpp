@@ -28,6 +28,7 @@ struct Run {
   std::vector<int> tokens;
   std::vector<std::optional<sampling::TokenLogprobs>> logprobs;
   std::string text;
+  std::vector<std::string> pieces;  // per selection, as Gufo streams them
   bool stopped{false};
   std::size_t lookup{0}, lookup_accepted{0};
   std::size_t epochs_host{0}, epochs_device{0}, exported{0};
@@ -106,6 +107,7 @@ public:
         run.tokens.push_back(static_cast<int>(selection.token));
         run.logprobs.push_back(selection.logprobs);
         run.text += selection.piece;
+        run.pieces.push_back(selection.piece);
         ++n;
       }
       run.stopped = step.stop;
@@ -393,6 +395,109 @@ void TestLazyGrammarStaysOnDevice() {
   // After the marker the grammar owns the output: a name and JSON arguments.
   CHECK(run.text.find("\"name\"") != std::string::npos,
         "call body follows: " + run.text);
+}
+
+void TestRawCalls() {
+  std::cerr << "raw calls: Gufo's parser reads Hermes and Qwen calls as they "
+               "stream\n";
+  // The model writes text, a native call, then stops.
+  const auto scripted = [](int base, std::string plan) {
+    return [base, plan](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0)
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[index < static_cast<int>(plan.size())
+              ? static_cast<unsigned char>(plan[index])
+              : fake::kEos] = 5.0F;
+    };
+  };
+  const std::string call =
+      "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</"
+      "parameter>\n</function>\n</tool_call>";
+  for (const bool tools : {true, false}) {
+    fake::reset();
+    fake::state().withhold_calls = true;
+    Fixture f(false, 2,
+              R"({"call_format":"qwen_xml","call_marker":"<tool_call>",)"
+              R"("think_open":"<think>\n","think_end":"</think>"})");
+    CHECK(f.runner->ToolDialectId() == "qwen", "Qwen XML packages parse Qwen");
+    ext::ChatRequest request = Fixture::DefaultRequest();
+    if (tools)
+      request.tools.push_back(
+          {.name = "get_weather", .parameters_json = R"({"type":"object"})"});
+    const auto prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    fake::state().script =
+        scripted(static_cast<int>(prompt->tokens.size()), "ok " + call);
+    const auto run = f.Generate(0, {}, 200, request);
+    if (!tools) {
+      // Without tools the package's reader keeps its say: calls withheld.
+      CHECK(run.text == "ok ", "no tools, no raw calls: " + run.text);
+      continue;
+    }
+    CHECK(run.text == "ok " + call, "the call once, raw: " + run.text);
+    // The call's arguments arrive while the model writes them, not at EOS.
+    std::size_t city = 0;
+    for (std::string streamed; city < run.pieces.size(); ++city) {
+      streamed += run.pieces[city];
+      if (streamed.find("Paris") != std::string::npos)
+        break;
+    }
+    CHECK(city + 10 < run.pieces.size(),
+          "arguments stream before the call ends");
+  }
+  // Hermes: two calls with text between them, after content that ends in
+  // the marker's first byte. Each call streams raw exactly once.
+  {
+    fake::reset();
+    fake::state().withhold_calls = true;
+    Fixture f(false, 2,
+              R"({"call_format":"hermes","call_marker":"<tool_call>",)"
+              R"("think_open":"<think>\n","think_end":"</think>"})");
+    CHECK(f.runner->ToolDialectId() == "json", "Hermes packages parse JSON");
+    ext::ChatRequest request = Fixture::DefaultRequest();
+    request.tools.push_back(
+        {.name = "get_weather", .parameters_json = R"({"type":"object"})"});
+    const std::string hermes =
+        "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": "
+        "\"Oslo\"}}\n</tool_call>";
+    const std::string plan = "x <" + hermes + "\nthen " + hermes;
+    const auto prompt = f.runner->PreparePrompt(request);
+    fake::state().script =
+        scripted(static_cast<int>(prompt->tokens.size()), plan);
+    const auto run = f.Generate(0, {}, 300, request);
+    CHECK(run.text == plan, "both calls raw, the content intact: " + run.text);
+  }
+  // A call the package's reader returned at the end, for Qwen's parser.
+  const auto markup = [](std::string_view arguments) {
+    json::Value function = json::Value::object();
+    function["name"] = "f";
+    function["arguments"] = std::string(arguments);
+    json::Value call = json::Value::object();
+    call["function"] = function;
+    json::Value calls = json::Value::array();
+    calls.push_back(call);
+    return ToolMarkup(calls.dump(), true);
+  };
+  CHECK(markup(R"({"city":"Paris","n":3})") ==
+            "<tool_call>\n<function=f>\n<parameter=city>\nParis\n</"
+            "parameter>\n<parameter=n>\n3\n</parameter>\n</function>\n</"
+            "tool_call>",
+        "Qwen markup of parsed calls");
+  // What Qwen's tags cannot carry goes as the JSON body its parser also reads.
+  CHECK(markup(R"("not json")") ==
+            "<tool_call>\n{\"name\":\"f\",\"arguments\":\"not json\"}\n</"
+            "tool_call>",
+        "arguments that are not an object: " + markup(R"("not json")"));
+  CHECK(markup(R"({"text":"a\n</parameter>\nb"})").find("<parameter=") ==
+            std::string::npos,
+        "a value holding the closing delimiter: " +
+            markup(R"({"text":"a\n</parameter>\nb"})"));
+  CHECK(markup(R"({"a>b":1})").find("<parameter=") == std::string::npos,
+        "a key that would end its tag");
 }
 
 void TestDialectGating() {
@@ -715,6 +820,8 @@ void TestDialects() {
           format + ": auto tool use on the device");
     fake::reset();
     fake::state().script = PeakScript;
+    // Formats Gufo parses raw: the package's reader withholds their calls.
+    fake::state().withhold_calls = format == "qwen_xml" || format == "hermes";
     Fixture f(true, 2, c.chat);
     const auto syntax = f.runner->ToolGrammarSyntax(ext::ChatRequest{});
     CHECK(syntax.has_value(),
@@ -1336,6 +1443,7 @@ int main() {
   TestJsonGrammar();
   TestToolChoiceRequired();
   TestLazyGrammarStaysOnDevice();
+  TestRawCalls();
   TestDialectGating();
   TestBatchMix();
   TestExecutionPlan();
