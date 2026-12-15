@@ -1096,6 +1096,23 @@ void TestSpeculativeNeedsDrafter() {
   std::filesystem::remove_all(dir);
 }
 
+// The package's rendering as text, and the prompt's token count.
+void TestRenderAndCount() {
+  std::cerr << "render: the package's prompt as text, and its token count\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  Fixture f(false, 2);
+  const auto request = Fixture::DefaultRequest();
+  const auto prepared = f.runner->PreparePrompt(request);
+  CHECK(prepared.has_value());
+  const auto text = f.runner->RenderPrompt(request);
+  CHECK(text.has_value() && text->rfind("PROMPT:", 0) == 0,
+        "the chat program's rendering: " + text.value_or("(none)"));
+  CHECK(f.runner->CountPromptTokens(request) == prepared->tokens.size(),
+        "counted as prepared");
+  fake::reset();
+}
+
 // --speculative off: a package with a drafter decodes undrafted epochs, and
 // no step reports a draft.
 void TestSpeculativeOff() {
@@ -1180,6 +1197,7 @@ int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestRenderAndCount();
   TestFailedModelIsLost();
   TestLogprobs();
   TestRepetitionPenalty();
