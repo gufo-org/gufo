@@ -23,10 +23,10 @@ gufo model install deepseek41  # or deepseek41-q2; deepseek41-1017 is 1017
 
 It installs the weights, DSpark drafter and image projector, and prints paths.
 
-The backbone is larger than a 128 GiB system's memory, so Gufo keeps its dense
-weights resident and reads routed experts from the SSD into a cache that fills
-the free memory. Put the files on a fast NVMe drive. `--expert-cache-bytes N`
-caps the cache to leave memory for other work.
+The backbone exceeds 128 GiB. Gufo keeps dense weights resident and caches
+routed experts from SSD in free memory. On Linux this can be dedicated VRAM
+when the GPU uses a large BIOS carve-out. Use a fast NVMe drive and set
+`--expert-cache-bytes N` to limit the cache if you need room for other work.
 
 Downloads write each file over several connections at once, which can leave
 it scattered on the drive. Rewriting each file once with a sequential copy

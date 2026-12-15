@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -33,6 +34,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/pages.hpp"
 #include "src/runtime/hip/address_space.hpp"
+#include "src/runtime/hip/expert_stream/page_budget.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -109,16 +111,16 @@ hipMemAllocationProp DeviceProp(int device) {
   return prop;
 }
 
-bool DevicePagesAvailable(int device) {
+PageBudget DevicePageBudget(int device) {
   if (!platform::DevicePagesUseHostMemory())
-    return false;
+    return {};
   int supported = 0;
   if (hipDeviceGetAttribute(&supported,
                             hipDeviceAttributeVirtualMemoryManagementSupported,
                             device) != hipSuccess ||
       !supported) {
     (void)hipGetLastError();
-    return false;
+    return {};
   }
   const hipMemAllocationProp prop = DeviceProp(device);
   size_t granularity = 0;
@@ -126,19 +128,35 @@ bool DevicePagesAvailable(int device) {
                                      hipMemAllocationGranularityMinimum) !=
       hipSuccess) {
     (void)hipGetLastError();
-    return false;
+    return {};
   }
   if (!granularity || kPageBytes % granularity != 0)
-    return false;
+    return {};
   // As Gufo's PagePool lends: only where the heap covers host memory, so the
   // whole cache fits in one kind of memory.
   size_t heap_free = 0, heap_total = 0;
   const auto host = platform::QueryHostMemory();
   if (hipMemGetInfo(&heap_free, &heap_total) != hipSuccess) {
     (void)hipGetLastError();
-    return false;
+    return {};
   }
-  return mem::HeapCoversHost(heap_total, host ? host->total_bytes : 0);
+  if (!host || !mem::HeapCoversHost(heap_total, host->total_bytes))
+    return {};
+
+  // A large BIOS carve-out is outside Linux's MemAvailable. Match HIP's
+  // heap to this device's VRAM, not another card or a shared GTT heap.
+  char bus[32]{};
+  if (hipDeviceGetPCIBusId(bus, sizeof(bus), device) != hipSuccess) {
+    (void)hipGetLastError();
+    return {host->total_bytes, false};
+  }
+  for (char& c : bus)
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  const auto dir = std::filesystem::path("/sys/bus/pci/devices") / bus;
+  uint64_t vram = 0, gtt = 0;
+  std::ifstream(dir / "mem_info_vram_total") >> vram;
+  std::ifstream(dir / "mem_info_gtt_total") >> gtt;
+  return PageBudgetForHeap(host->total_bytes, heap_total, vram, gtt);
 }
 
 /* Unmaps `mapped_bytes` from `at` and releases `count` page handles. */
@@ -159,13 +177,11 @@ void UnmapPages(uint8_t* at, uint64_t mapped_bytes,
  * the model, between its launches. */
 enum class MapResult { kMapped, kRefused, kUnsettled };
 MapResult MapClassPages(int device, ClassRange& range, uint64_t bytes,
-                        Chunk& chunk) {
+                        Chunk& chunk, uint64_t range_bytes) {
   const hipMemAllocationProp prop = DeviceProp(device);
   if (!range.base) {
-    const auto host = platform::QueryHostMemory();
     const uint64_t reserved =
-        ((host ? host->total_bytes : 0) + kPageBytes - 1) / kPageBytes *
-        kPageBytes;
+        (range_bytes + kPageBytes - 1) / kPageBytes * kPageBytes;
     void* const base = reserved
                            ? mem::ReserveAddresses(reserved, &range.reserved_at)
                            : nullptr;
@@ -809,7 +825,7 @@ struct Store::Impl {
   std::vector<Chunk> chunks;
   std::vector<ClassRange> ranges;  // per size class, with device pages
   int device = 0;
-  bool device_pages = false;   // DevicePagesAvailable at Create
+  PageBudget pages;            // Zero range for managed allocations.
   bool pages_refused = false;  // until chunks are freed
   /* After a failed remap barrier (stamped settle_failed_at): growth that
    * needs one waits until settle_retry, settle_backoff after the failure. A
@@ -961,18 +977,20 @@ struct Store::Impl {
       (void)hipEventDestroy(routes_done);
   }
 
-  /* Memory the cache may take now: host memory, and with device pages the
-   * device heap too, which they are charged to. */
   uint64_t available_memory() const {
-    const uint64_t host = AvailableMemory();
-    if (!device_pages)
-      return host;
+    if (!pages.range_bytes)
+      return AvailableMemory();
     size_t heap_free = 0, heap_total = 0;
-    if (hipMemGetInfo(&heap_free, &heap_total) != hipSuccess) {
+    const auto status = pages.dedicated
+                            ? mem::MemGetInfo(&heap_free, &heap_total)
+                            : hipMemGetInfo(&heap_free, &heap_total);
+    if (status != hipSuccess) {
       (void)hipGetLastError();
       return 0;
     }
-    return std::min<uint64_t>(host, heap_free);
+    if (pages.dedicated)
+      return CarveOutAvailable(heap_free);
+    return std::min<uint64_t>(AvailableMemory(), heap_free);
   }
 
   /* Frees the newest chunk. A device-page chunk returns its pages, and its
@@ -1034,7 +1052,7 @@ struct Store::Impl {
     Chunk chunk;
     chunk.size_class = size_class;
     uint8_t* first = nullptr;  // the first new slot
-    if (device_pages) {
+    if (pages.range_bytes) {
       if (pages_refused)
         return false;
       ClassRange& range = ranges[size_class];
@@ -1052,7 +1070,8 @@ struct Store::Impl {
       if ((!range.base || NeedsSettle(range)) &&
           std::chrono::steady_clock::now() < settle_retry)
         return false;
-      const MapResult mapped = MapClassPages(device, range, bytes, chunk);
+      const MapResult mapped =
+          MapClassPages(device, range, bytes, chunk, pages.range_bytes);
       if (mapped == MapResult::kUnsettled) {
         // Not the heap: a later growth tries again, after a back-off.
         settle_backoff =
@@ -1513,10 +1532,14 @@ std::unique_ptr<Store> Store::Create(const Layout& layout,
     return nullptr;
   }
   store->device = device;
-  store->device_pages = DevicePagesAvailable(device);
+  store->pages = DevicePageBudget(device);
+  if (store->pages.dedicated)
+    server::Logger::LogFormatted(server::LogLevel::kInfo, tag,
+                                 "expert cache: dedicated %.2f GiB VRAM heap",
+                                 double(store->pages.range_bytes) / kGiB);
   // A cache that lost pages maps new ones at the same addresses, which must
   // wait for the device's work (RemapBarrier), as Gufo's page pool does.
-  if (store->device_pages)
+  if (store->pages.range_bytes)
     mem::InstallRemapBarrierDevice();
   try {
     store->readers = std::make_unique<ReadPool>(store->read_buffers, device);
@@ -2695,6 +2718,14 @@ uint64_t Store::ReleasedBytes() const {
 
 uint64_t Store::FloorBytes() const {
   return impl_->live_floor();
+}
+
+uint64_t Store::BudgetAvailableBytes() const {
+  return UsesHostBudget() ? AvailableMemory() : impl_->available_memory();
+}
+
+bool Store::UsesHostBudget() const {
+  return !impl_->pages.dedicated;
 }
 
 bool Store::PrefetchIdle() const {

@@ -183,6 +183,9 @@ public:
   /* Free memory below which the cache stops growing
    * (Policy::live_floor_bytes). */
   uint64_t FloorBytes() const;
+  // Room for the cache before the caller sets aside its own headroom.
+  uint64_t BudgetAvailableBytes() const;
+  bool UsesHostBudget() const;
 
   /* Routes are device [n_tokens][top_k]; -1 marks a dropped row. On success
    * tables[0..pieces) hold the layer's device tables, valid until the next
