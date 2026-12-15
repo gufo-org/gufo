@@ -1,4 +1,4 @@
-# Tensor table of the Unsloth DeepSeek-V4.1-Flash-1017 UD-IQ2_XXS GGUF, from its shard headers, without the Engram shard.
+# Tensor table of the Unsloth DeepSeek-V4.1-Flash-1017 and -1214 UD-IQ2_XXS GGUFs, from their shard headers (the same in both), without the Engram shard.
 # Columns: layers (or "-" outside the layers), name, type, dimensions.
 - output.weight Q6_K 5120 129280
 - output_norm.weight F32 5120

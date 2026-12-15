@@ -1,19 +1,26 @@
 // DeepSeek V4.1 Flash weight layout: the loader binds the tensor table of each
 // supported Unsloth build and refuses a routed expert type its kernels lack.
-// The tables in tests/fixtures come from the builds' shard headers.
+// The tables in tests/fixtures come from the builds' shard headers. Every
+// build that `gufo model install` fetches (models.lock.json) must have one.
+#include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <functional>
+#include <gufo/ext/json.hpp>
+#include <iterator>
 #include <map>
 #include <memory>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "runtime/native_internal.h"
+#include "tests/support/source_path.hpp"
 
 namespace {
 
@@ -52,7 +59,8 @@ struct Entry {
 };
 
 std::vector<Entry> ReadTable(const std::string& file) {
-  const std::string path = std::string(GUFO_DS41_FIXTURES) + "/" + file;
+  const std::string path =
+      gufo::testing::SourcePath(GUFO_DS41_FIXTURES) + "/" + file;
   std::ifstream in(path);
   if (!in) {
     std::fprintf(stderr, "weights_layout_test: cannot read %s\n", path.c_str());
@@ -158,21 +166,66 @@ void CheckBuild(const std::string& file,
           DS41_TENSOR_MXFP4);
 }
 
+// The fixture of each build the lock installs: the weights directory of a
+// model's files, lower-cased, e.g. UD-Q2_K_XL/... is ud-q2_k_xl.tensors.
+std::map<std::string, std::set<std::string>> InstalledBuilds() {
+  const std::string path = gufo::testing::SourcePath(GUFO_DS41_MODELS_LOCK);
+  std::ifstream in(path, std::ios::binary);
+  if (!in) {
+    std::fprintf(stderr, "weights_layout_test: cannot read %s\n", path.c_str());
+    std::exit(1);
+  }
+  const std::string text{std::istreambuf_iterator<char>(in), {}};
+  const gufo::json::Value lock = gufo::json::parse(text);
+  std::map<std::string, std::set<std::string>> builds;
+  const gufo::json::Value* models = lock.find("models");
+  Expect(models != nullptr && !models->empty(), "the lock lists models");
+  if (models == nullptr)
+    return builds;
+  for (const auto& [id, model] : models->members()) {
+    const gufo::json::Value* weights = model.find("weights");
+    const gufo::json::Value* files =
+        weights == nullptr ? nullptr : weights->find("files");
+    Expect(files != nullptr && !files->empty(), id + " locks weights");
+    if (files == nullptr)
+      continue;
+    for (const auto& file : files->items()) {
+      const std::string& name = file.member_str("path");
+      const size_t slash = name.find('/');
+      Expect(slash != std::string::npos, id + " weights sit in a directory");
+      std::string build = name.substr(0, slash);
+      std::transform(build.begin(), build.end(), build.begin(),
+                     [](unsigned char c) { return std::tolower(c); });
+      builds[build + ".tensors"].insert(id);
+    }
+  }
+  return builds;
+}
+
 }  // namespace
 
 int main() {
-  CheckBuild("ud-iq2_xxs.tensors",
-             {{0, DS41_TENSOR_IQ1_S, DS41_TENSOR_Q2_K},
-              {12, DS41_TENSOR_IQ2_XXS, DS41_TENSOR_IQ2_S},
-              {39, DS41_TENSOR_IQ2_S, DS41_TENSOR_IQ2_S}});
-  CheckBuild("ud-q2_k_xl.tensors",
-             {{0, DS41_TENSOR_IQ2_XS, DS41_TENSOR_MXFP4},
-              {3, DS41_TENSOR_IQ2_XXS, DS41_TENSOR_IQ2_XXS},
-              {7, DS41_TENSOR_IQ2_XXS, DS41_TENSOR_IQ3_XXS},
-              {17, DS41_TENSOR_IQ2_S, DS41_TENSOR_MXFP4},
-              {22, DS41_TENSOR_IQ2_S, DS41_TENSOR_IQ3_S},
-              {25, DS41_TENSOR_IQ3_XXS, DS41_TENSOR_IQ3_S},
-              {39, DS41_TENSOR_IQ3_XXS, DS41_TENSOR_IQ3_XXS}});
+  // {layer, gate and up type, down type} rows to check in each build.
+  const std::map<std::string, std::vector<std::vector<uint32_t>>> kBuilds = {
+      {"ud-iq2_xxs.tensors",
+       {{0, DS41_TENSOR_IQ1_S, DS41_TENSOR_Q2_K},
+        {12, DS41_TENSOR_IQ2_XXS, DS41_TENSOR_IQ2_S},
+        {39, DS41_TENSOR_IQ2_S, DS41_TENSOR_IQ2_S}}},
+      {"ud-q2_k_xl.tensors",
+       {{0, DS41_TENSOR_IQ2_XS, DS41_TENSOR_MXFP4},
+        {3, DS41_TENSOR_IQ2_XXS, DS41_TENSOR_IQ2_XXS},
+        {7, DS41_TENSOR_IQ2_XXS, DS41_TENSOR_IQ3_XXS},
+        {17, DS41_TENSOR_IQ2_S, DS41_TENSOR_MXFP4},
+        {22, DS41_TENSOR_IQ2_S, DS41_TENSOR_IQ3_S},
+        {25, DS41_TENSOR_IQ3_XXS, DS41_TENSOR_IQ3_S},
+        {39, DS41_TENSOR_IQ3_XXS, DS41_TENSOR_IQ3_XXS}}},
+  };
+  for (const auto& [fixture, ids] : InstalledBuilds()) {
+    Expect(kBuilds.count(fixture) != 0,
+           *ids.begin() + " installs a build with no " + fixture + " check");
+  }
+  for (const auto& [fixture, by_layer] : kBuilds)
+    CheckBuild(fixture, by_layer);
   if (failures == 0)
     std::printf("PASS\n");
   return failures == 0 ? 0 : 1;

@@ -161,7 +161,8 @@ function(_deepseek41flash_test name labels)
     GUFO_DS41_CHAT_GOLDENS_1214="${fixtures}/encoding-1214.json"
     GUFO_DS41_GGUF_TEMPLATE_1017="${fixtures}/gguf-template-1017.jinja"
     GUFO_DS41_GGUF_TEMPLATE_1214="${fixtures}/gguf-template-1214.jinja"
-    GUFO_DS41_FIXTURES="${fixtures}")
+    GUFO_DS41_FIXTURES="${fixtures}"
+    GUFO_DS41_MODELS_LOCK="${GUFO_EXTENSION_BUILD_ROOT}/models.lock.json")
   add_test(NAME deepseek41flash.${name} COMMAND ${target})
   set_tests_properties(deepseek41flash.${name} PROPERTIES
     LABELS "deepseek41flash;${labels}" SKIP_RETURN_CODE 77)
@@ -181,7 +182,8 @@ _deepseek41flash_test(vision_prompt "cpu;vision"
 _deepseek41flash_test(gguf_loader "cpu;gguf"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 _deepseek41flash_test(weights_layout "cpu;gguf"
-  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip
+    gufo_test_source_path)
 _deepseek41flash_test(tokenizer "cpu;tokenization"
   LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 _deepseek41flash_test(checkpoint_size "cpu;cache"
