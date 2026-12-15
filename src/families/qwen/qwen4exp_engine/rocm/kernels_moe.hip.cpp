@@ -117,15 +117,15 @@ __global__ void RouterTopKKernel(const float* logits, std::uint32_t stride,
                               blockIdx.x, probs, shared, chosen, chosen_p);
 }
 
-/// grid (tokens, dim chunks of kThreads). Up to kMaxSlots slots, every read
+/// grid (dim chunks of kThreads, tokens). Up to kMaxSlots slots, every read
 /// is issued before the first product (a slot loop waits out each load in
 /// turn), and the sum still runs slot by slot from zero.
 __global__ void MoeEpilogueKernel(const float* expert_out, const float* weights,
                                   const float* shared_out, const float* gate,
                                   std::uint32_t gate_stride, float* out,
                                   std::uint32_t k, std::uint32_t dim) {
-  const std::uint32_t t = blockIdx.x;
-  const std::uint32_t i = blockIdx.y * blockDim.x + threadIdx.x;
+  const std::uint32_t t = blockIdx.y;
+  const std::uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= dim) {
     return;
   }
@@ -174,8 +174,8 @@ __global__ void MoeEpilogueVec4Kernel(const ExpertT* expert_out,
                                       const float* gate,
                                       std::uint32_t gate_stride, float* out,
                                       std::uint32_t k, std::uint32_t dim) {
-  const std::uint32_t t = blockIdx.x;
-  const std::uint32_t i = (blockIdx.y * blockDim.x + threadIdx.x) * 4;
+  const std::uint32_t t = blockIdx.y;
+  const std::uint32_t i = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
   if (i >= dim) {
     return;
   }
@@ -213,12 +213,12 @@ __global__ void MtpHiddenKernel(const float* base, const float* alt,
   }
 }
 
-/// MtpHiddenKernel in 16-byte pieces over grid (tokens, chunks of kThreads).
+/// MtpHiddenKernel in 16-byte pieces over grid (chunks of kThreads, tokens).
 __global__ void MtpHiddenVec4Kernel(const float4* base, const float4* alt,
                                     const std::int32_t* row, float4* dst,
                                     std::uint32_t width4) {
-  const std::uint32_t t = blockIdx.x;
-  const std::uint32_t i = blockIdx.y * blockDim.x + threadIdx.x;
+  const std::uint32_t t = blockIdx.y;
+  const std::uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= width4) {
     return;
   }
@@ -238,14 +238,14 @@ __global__ void MtpAddEmbeddingKernel(const float* embedding, float* residual,
   }
 }
 
-/// MtpAddEmbeddingKernel in 16-byte pieces over grid (tokens, chunks of
-/// kThreads): the same one add per element. `hidden4` is hidden / 4.
+/// MtpAddEmbeddingKernel in 16-byte pieces over grid (chunks of
+/// kThreads, tokens): the same one add per element. `hidden4` is hidden / 4.
 __global__ void MtpAddEmbeddingVec4Kernel(const float4* embedding,
                                           float4* residual,
                                           std::uint32_t hidden4,
                                           std::uint32_t streams) {
-  const std::uint32_t t = blockIdx.x;
-  const std::uint32_t i = blockIdx.y * blockDim.x + threadIdx.x;
+  const std::uint32_t t = blockIdx.y;
+  const std::uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= streams * hidden4) {
     return;
   }
@@ -1045,7 +1045,7 @@ void MoeEpilogue(const float* expert_out, const float* weights,
                  const float* shared, const float* gate,
                  std::uint32_t gate_stride, float* out, std::uint32_t n_tokens,
                  std::uint32_t k, std::uint32_t dim, hipStream_t stream) {
-  hipLaunchKernelGGL(MoeEpilogueKernel, dim3(n_tokens, Blocks(dim)),
+  hipLaunchKernelGGL(MoeEpilogueKernel, dim3(Blocks(dim), n_tokens),
                      dim3(kThreads), 0, stream, expert_out, weights, shared,
                      gate, gate_stride, out, k, dim);
 }
@@ -1061,7 +1061,7 @@ void MoeEpilogueVec4(const float* expert_out, const float* weights,
     return;
   }
   hipLaunchKernelGGL(MoeEpilogueVec4Kernel<float>,
-                     dim3(n_tokens, Blocks(dim / 4)), dim3(kThreads), 0, stream,
+                     dim3(Blocks(dim / 4), n_tokens), dim3(kThreads), 0, stream,
                      expert_out, weights, shared, gate, gate_stride, out, k,
                      dim);
 }
@@ -1072,7 +1072,7 @@ void MoeEpilogueVec4F16(const __half* expert_out, const float* weights,
                         std::uint32_t n_tokens, std::uint32_t k,
                         std::uint32_t dim, hipStream_t stream) {
   hipLaunchKernelGGL(MoeEpilogueVec4Kernel<__half>,
-                     dim3(n_tokens, Blocks(dim / 4)), dim3(kThreads), 0, stream,
+                     dim3(Blocks(dim / 4), n_tokens), dim3(kThreads), 0, stream,
                      expert_out, weights, shared, gate, gate_stride, out, k,
                      dim);
 }
@@ -1086,7 +1086,7 @@ void MtpHidden(const float* base, const float* alt, const std::int32_t* row,
                            16 ==
                        0;
   if (aligned && width % 4 == 0) {
-    hipLaunchKernelGGL(MtpHiddenVec4Kernel, dim3(n_tokens, Blocks(width / 4)),
+    hipLaunchKernelGGL(MtpHiddenVec4Kernel, dim3(Blocks(width / 4), n_tokens),
                        dim3(kThreads), 0, stream,
                        reinterpret_cast<const float4*>(base),
                        reinterpret_cast<const float4*>(alt), row,
@@ -1106,7 +1106,7 @@ void MtpAddEmbedding(const float* embedding, float* residual,
                        0;
   if (aligned && hidden % 4 == 0) {
     hipLaunchKernelGGL(
-        MtpAddEmbeddingVec4Kernel, dim3(n_tokens, Blocks(streams * hidden / 4)),
+        MtpAddEmbeddingVec4Kernel, dim3(Blocks(streams * hidden / 4), n_tokens),
         dim3(kThreads), 0, stream, reinterpret_cast<const float4*>(embedding),
         reinterpret_cast<float4*>(residual), hidden / 4, streams);
     return;
