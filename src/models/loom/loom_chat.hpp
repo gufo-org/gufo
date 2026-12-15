@@ -24,7 +24,7 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
 std::string SamplingBody(const std::string& model,
                          const sampling::SamplingConfig& config,
                          bool logits = false);
-std::string ToolMarkup(std::string_view calls_json);
+std::string ToolMarkup(std::string_view calls_json, bool qwen = false);
 
 }  // namespace gufo::loom
 

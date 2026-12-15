@@ -7,6 +7,7 @@
 #include <cstring>
 #include <map>
 #include <memory>
+#include <string_view>
 
 #include "loom_text_embed.h"
 
@@ -45,6 +46,9 @@ struct loom_text_embed_t {
 struct loom_text_embed_request_t {
   std::string body;
   bool logits{false};
+  // The output reader's response so far and the bytes it released.
+  std::string response;
+  std::size_t released{0};
 };
 struct loom_text_embed_decoder_t {};
 
@@ -151,11 +155,34 @@ int loom_text_embed_row_prefill_request(loom_text_embed_t*, uint32_t,
                                         size_t, int) {
   return 2;
 }
-int loom_text_embed_output_feed(loom_text_embed_request_t*, const char* text,
-                                size_t n, int, char* out, size_t capacity,
+// Text passes through. With withhold_calls, as a package's reader: tool
+// syntax from the call marker on is withheld, and so is a tail that may still
+// become the marker.
+int loom_text_embed_output_feed(loom_text_embed_request_t* r, const char* text,
+                                size_t n, int final, char* out, size_t capacity,
                                 size_t* out_size) {
-  *out_size = std::min(n, capacity);
-  std::memcpy(out, text, *out_size);
+  static constexpr std::string_view kMarker = "<tool_call>";
+  if (!fake::state().withhold_calls) {
+    *out_size = std::min(n, capacity);
+    std::memcpy(out, text, *out_size);
+    return 0;
+  }
+  r->response.append(text, n);
+  const std::string_view response = r->response;
+  std::size_t settled = std::min(response.find(kMarker), response.size());
+  if (settled == response.size() && !final) {
+    for (std::size_t k = std::min(kMarker.size() - 1, response.size()); k > 0;
+         --k) {
+      if (response.ends_with(kMarker.substr(0, k))) {
+        settled -= k;
+        break;
+      }
+    }
+  }
+  settled = std::max(settled, r->released);
+  *out_size = std::min(settled - r->released, capacity);
+  std::memcpy(out, response.data() + r->released, *out_size);
+  r->released += *out_size;
   return 0;
 }
 int loom_text_embed_output_close(loom_text_embed_request_t*, char*, size_t,
