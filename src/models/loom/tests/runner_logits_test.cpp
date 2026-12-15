@@ -1222,6 +1222,9 @@ void TestCopyDrafts() {
   CHECK(rows[2].text == alone,
         "the drafter's row beside them: " + rows[2].text + " vs " + alone);
   CHECK(copied > 0, "the batch verified copies");
+  fake::reset();
+}
+
 // The package's rendering as text, and the prompt's token count.
 void TestRenderAndCount() {
   std::cerr << "render: the package's prompt as text, and its token count\n";
