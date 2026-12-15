@@ -93,7 +93,8 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
 ## Limits
 
 - Strict tools, JSON schemas, logprobs, min-p and penalties need a package
-  built with logits. Without them, requests are served unconstrained.
+  built with logits. Without them, requests are served unconstrained, and
+  the log says so once per load, the first time a request needs them.
 - Greedy output can differ from loom-serve at near-ties, because Loom's
   results depend on batch shape.
 - Containers need `--security-opt seccomp=unconfined`.

@@ -1085,11 +1085,31 @@ private:
 
   // Releases the request's grammar once: the package samples on device, so
   // Gufo's token masks cannot apply; the package's parser reads the output.
-  static void Unconstrain(LoomState& loom, sampling::SamplerState& sampler) {
-    if (!loom.unconstrained) {
-      sampler = sampler.WithoutConstraint();
-      loom.unconstrained = true;
-    }
+  // A lazy tool grammar is expected to go; one that shapes the whole response
+  // (response_format, required or named tools) is not enforced, which the log
+  // says once per load.
+  void Unconstrain(LoomState& loom, sampling::SamplerState& sampler) const {
+    if (loom.unconstrained)
+      return;
+    if (sampler.config().constraint != nullptr &&
+        (loom.context == nullptr || !loom.context->lazy_tools))
+      WarnOnce(unenforced_grammar_,
+               model_->logits().enabled
+                   ? "this package's tool or reasoning syntax has no Gufo "
+                     "grammar"
+                   : "this package returns no logits",
+               "response_format and required tool calls are not enforced");
+    sampler = sampler.WithoutConstraint();
+    loom.unconstrained = true;
+  }
+
+  // Logs a degraded request kind the first time a request needs it.
+  static void WarnOnce(std::atomic<bool>& said, std::string_view why,
+                       std::string_view what) {
+    if (!said.exchange(true))
+      ext::Host{}.Log(ext::LogLevel::kWarn, "loom",
+                      std::string(why) + ": " + std::string(what) +
+                          " (sampling stays on the device)");
   }
 
   void ResetRowLocked(LoomState& loom) const {
@@ -1213,6 +1233,9 @@ private:
     // take) the package samples on device and its parser reads the output.
     if (!CanConstrain(loom))
       Unconstrain(loom, sampler);
+    if (!model_->logits().enabled && StaticNeed(sampler.config()))
+      WarnOnce(unenforced_controls_, "this package returns no logits",
+               "logprobs, min_p and repetition penalties are ignored");
     EnsureExtentLocked(loom, 2);
     const bool hosted = HostedLocked(loom, sampler.config());
     const bool consuming = loom.slot->deferred >= 0;
@@ -1623,6 +1646,9 @@ private:
   // whether grammars may run around its reasoning at all.
   NativeDialect native_;
   bool reasoning_ok_{false};
+  // Whether the log already said what this load does not enforce (WarnOnce).
+  mutable std::atomic<bool> unenforced_grammar_{false};
+  mutable std::atomic<bool> unenforced_controls_{false};
   // Guarded by the model mutex: whether recently prepared prompts end inside
   // reasoning, by the SHA-256 of their chat body (InitialOutputState).
   static constexpr std::size_t kRecentPrompts = 32;
