@@ -1049,6 +1049,29 @@ uint64_t ds41_routed_expert_row_bytes(const ds41_tensor* t) {
   return (t->dim[0] / info->block_elems) * info->block_bytes;
 }
 
+void ds41_tensor_take_rank_rows(ds41_tensor* t, uint32_t rank,
+                                uint64_t rank0_rows) {
+  const gguf_type_info* info = tensor_type(t->type);
+  const uint64_t rows = t->dim[1];
+  const uint64_t experts = t->ndim == 3 ? t->dim[2] : 1;
+  if (!info || t->dim[0] % info->block_elems != 0 || t->full_rows != 0 ||
+      rank > 1 || t->ndim < 2 || t->ndim > 3 || !experts || rank0_rows == 0 ||
+      rank0_rows >= rows || rows > UINT32_MAX)
+    throw std::runtime_error("ds41: tensor rows do not split over two ranks");
+  const uint64_t row_bytes = (t->dim[0] / info->block_elems) * info->block_bytes;
+  if (rows * row_bytes * experts != t->bytes)
+    throw std::runtime_error("ds41: tensor rows do not split over two ranks");
+  const uint64_t first = rank == 0 ? 0 : rank0_rows;
+  const uint64_t taken = rank == 0 ? rank0_rows : rows - rank0_rows;
+  t->abs_offset += first * row_bytes;
+  t->rel_offset += first * row_bytes;
+  t->full_rows = static_cast<uint32_t>(rows);
+  t->first_row = static_cast<uint32_t>(first);
+  t->dim[1] = taken;
+  t->elements = t->elements / rows * taken;
+  t->bytes = taken * row_bytes * experts;
+}
+
 [[noreturn]] static void tensor_reject(const ds41_tensor* t, const char* what) {
   fprintf(stderr, "ds41: tensor %.*s %s\n", (int)t->name.len, t->name.ptr,
           what);
