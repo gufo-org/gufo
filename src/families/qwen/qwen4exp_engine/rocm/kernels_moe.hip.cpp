@@ -387,6 +387,73 @@ __global__ void PenaltyArgmaxPartialKernel(const float* logits,
     partial[row * kArgmaxParts + blockIdx.x] = best;
 }
 
+// Tokens of one PenaltyArgmaxSpanKernel block.
+constexpr std::uint32_t kPenaltySpan = 4096;
+
+/// PenaltyArgmaxPartialKernel over a contiguous span of the vocabulary per
+/// block: the span's penalty entries are found once and scattered into a
+/// token -> entry table in LDS, instead of a binary search over the row's
+/// whole list for every token. Every token gets the same value, and the
+/// candidate order (value, then lowest index) does not depend on which
+/// thread visits it, so the partial results rank the same.
+__global__ void PenaltyArgmaxSpanKernel(
+    const float* logits, GreedyPenaltyRows penalties, float repeat,
+    float frequency, float presence, PenaltyArgmaxCandidate* partial,
+    std::uint32_t vocab, std::uint32_t span) {
+  __shared__ PenaltyArgmaxCandidate shared[kThreads / 32];
+  __shared__ std::uint32_t entry[kPenaltySpan];
+  __shared__ std::uint32_t range[2];
+  const unsigned row = blockIdx.y;
+  const auto* src = logits + std::size_t(row) * vocab;
+  const std::uint32_t lo = blockIdx.x * span;
+  const std::uint32_t hi = min(vocab, lo + span);
+  for (std::uint32_t i = threadIdx.x; i < span; i += blockDim.x)
+    entry[i] = UINT32_MAX;
+  if (threadIdx.x < 2) {
+    // The first entry at or after lo (thread 0) or hi (thread 1).
+    const std::uint32_t bound = threadIdx.x == 0 ? lo : hi;
+    auto begin = penalties.offsets[row];
+    auto end = penalties.offsets[row + 1];
+    while (begin < end) {
+      const auto mid = begin + (end - begin) / 2;
+      if (penalties.penalties[mid].token < bound)
+        begin = mid + 1;
+      else
+        end = mid;
+    }
+    range[threadIdx.x] = begin;
+  }
+  __syncthreads();
+  // The binary search finds a token's first entry: keep the lowest.
+  for (std::uint32_t e = range[0] + threadIdx.x; e < range[1]; e += blockDim.x)
+    atomicMin(&entry[penalties.penalties[e].token - lo], e);
+  __syncthreads();
+  PenaltyArgmaxCandidate best{-INFINITY, INT32_MAX};
+  for (std::uint32_t token = lo + threadIdx.x; token < hi;
+       token += blockDim.x) {
+    if (!isfinite(src[token]))
+      continue;
+    double value = src[token];
+    if (const std::uint32_t e = entry[token - lo]; e != UINT32_MAX) {
+      const auto penalty = penalties.penalties[e];
+      // Preserve the CPU's FP64 operations. In particular, do not narrow
+      // the adjusted logit before comparing close candidates.
+      if (penalty.repeated && repeat != 1.0F)
+        value = value <= 0 ? __dmul_rn(value, double(repeat))
+                           : __ddiv_rn(value, double(repeat));
+      value = __dadd_rn(value, -__dmul_rn(double(frequency),
+                                          double(penalty.generated_count)));
+      if (penalty.generated_count != 0)
+        value = __dadd_rn(value, -double(presence));
+    }
+    best =
+        BetterPenaltyCandidate(best, {value, static_cast<std::int32_t>(token)});
+  }
+  best = PenaltyArgmaxBlock(best, shared);
+  if (threadIdx.x == 0)
+    partial[row * kArgmaxParts + blockIdx.x] = best;
+}
+
 __global__ void PenaltyArgmaxFinishKernel(const float* logits,
                                           const PenaltyArgmaxCandidate* partial,
                                           ArgmaxCandidate* out,
@@ -1111,8 +1178,14 @@ void PenalizedArgmax(const float* logits, GreedyPenaltyRows penalties,
                      hipStream_t stream) {
   if (rows == 0 || rows > 7 || vocab == 0)
     throw std::invalid_argument("invalid penalty argmax shape");
-  PenaltyArgmaxPartialKernel<<<dim3(kArgmaxParts, rows), kThreads, 0, stream>>>(
-      logits, penalties, repeat, frequency, presence, partial, vocab);
+  const std::uint32_t span = (vocab + kArgmaxParts - 1) / kArgmaxParts;
+  if (span <= kPenaltySpan)
+    PenaltyArgmaxSpanKernel<<<dim3(kArgmaxParts, rows), kThreads, 0, stream>>>(
+        logits, penalties, repeat, frequency, presence, partial, vocab, span);
+  else
+    PenaltyArgmaxPartialKernel<<<dim3(kArgmaxParts, rows), kThreads, 0,
+                                 stream>>>(logits, penalties, repeat, frequency,
+                                           presence, partial, vocab);
   PenaltyArgmaxFinishKernel<<<rows, kThreads, 0, stream>>>(logits, partial, out,
                                                            vocab);
 }
