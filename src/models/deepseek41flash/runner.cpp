@@ -531,9 +531,10 @@ public:
                 .incremental_prefill = true,
                 .final_token_advance_required = false,
                 .incremental_text_is_exact = true,
-                // A TP2 pair decodes one token per step of one session at a
-                // time: its steps carry no draft plan.
-                .multi_token_decode = !tp(),
+                // A TP2 pair decodes one session at a time, in DSpark
+                // cycles (PlanDecodeStep) when it runs the drafter, else one
+                // token per step.
+                .multi_token_decode = !tp() || use_dspark_,
                 .batched_multi_token_decode = !tp(),
                 .batched_multi_token_decode_max_width = tp() ? 1u : 8u,
                 .prefix_reuse = true,
@@ -979,6 +980,13 @@ public:
           .logprobs = std::move(logprobs),
       });
     }
+    // A TP2 pair's next step runs one token at a time when less than two
+    // remain (TpExecutor::DecodeStep), and rank 0 alone then selects: the
+    // cycle's unevaluated last token evaluates here, on both ranks.
+    if (tp() && !step.stop && max_tokens - emitted.size() < 2 &&
+        !deepseek.session().EvaluatePending(&error)) {
+      throw std::runtime_error("DeepSeek DSpark decode failed: " + error);
+    }
     const auto stats_after = deepseek.session().DsparkStatistics();
     step.draft_rounds = stats_after.steps - stats_before.steps;
     step.draft_tokens =
@@ -1155,6 +1163,22 @@ public:
   }
 
   void Idle() const override { wide_->Idle(); }
+
+  // A TP2 step is one DSpark cycle: the rank holding the drafter chooses
+  // its width and shares the block (ds41_sessions_dspark_step_batch), so the
+  // plan only marks the step as a cycle.
+  [[nodiscard]] std::optional<std::uint32_t> PlanDecodeStep(
+      TextRunnerState&, std::size_t max_tokens, const sampling::SamplerState&,
+      std::size_t) const override {
+    if (!use_dspark_ || max_tokens < 2)
+      return std::nullopt;
+    return 1u;
+  }
+  [[nodiscard]] TextDecodeStep DecodeStepPlanned(
+      TextRunnerState& state, std::size_t max_tokens,
+      sampling::SamplerState& sampler, std::uint32_t) const override {
+    return DecodeStep(state, max_tokens, sampler);
+  }
 
   [[nodiscard]] std::string TpModelIdentity() const override {
     return tp_identity_;
@@ -1559,8 +1583,6 @@ std::shared_ptr<ext::TextModelRunner> CreateDeepSeekTpTextRunner(
     return fail(
         "DeepSeek V4.1 runs TP with two ranks over an RDMA "
         "communicator");
-  if (options.speculative.backend != ext::TextSpeculativeBackend::kDisabled)
-    return fail("DeepSeek V4.1 TP=2 does not run the DSpark drafter yet");
   if (!options.vision_model_path.empty())
     return fail("DeepSeek V4.1 TP=2 does not take image input yet");
   auto communicator = gufo::distributed::CreatePairCommunicator(pair, error);

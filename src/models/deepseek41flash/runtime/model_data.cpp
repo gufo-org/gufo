@@ -1896,6 +1896,46 @@ static uint64_t dspark_resident_bytes(const ds41_dspark_model* dspark) {
   return total;
 }
 
+/* A TP2 pair holds one DSpark drafter, on the rank with more headroom for it
+ * (ds41_tp_place_drafter): the ranks trade their headroom once, so both place
+ * it alike, and the other rank drops it. False when it fits neither rank or
+ * the trade fails. */
+static bool place_tp_drafter(ds41_engine* e, uint64_t available,
+                             uint64_t resident, uint64_t session_reserve) {
+  const uint64_t drafter =
+      dspark_resident_bytes(e->dspark) + ds41_dspark_head_bytes(e);
+  const uint64_t used = resident + session_reserve;
+  uint64_t own = available == 0 ? UINT64_MAX / 2
+                 : available > used ? available - used
+                                    : 0;
+  uint64_t peer = 0;
+  std::string error;
+  if (!e->tp->communicator->TransferBulk(&own, sizeof own, false, &peer,
+                                         sizeof peer, false, nullptr,
+                                         &error)) {
+    fprintf(stderr, "ds41: TP drafter placement failed: %s\n", error.c_str());
+    return false;
+  }
+  const uint64_t headroom0 = e->tp->rank == 0 ? own : peer;
+  const uint64_t headroom1 = e->tp->rank == 0 ? peer : own;
+  const ds41_tp_drafter_placement placement =
+      ds41_tp_place_drafter(headroom0, headroom1, drafter);
+  gufo::server::Logger::LogFormatted(
+      gufo::server::LogLevel::kInfo, "tp", "%s",
+      ds41_tp_drafter_event(placement, headroom0, headroom1, drafter).c_str());
+  if (!placement.fits) {
+    fprintf(stderr, "ds41: the DSpark drafter fits neither TP rank\n");
+    return false;
+  }
+  e->tp->drafter_rank = (int)placement.rank;
+  if (placement.rank != e->tp->rank) {
+    model_close(&e->dspark->file);
+    delete e->dspark;
+    e->dspark = nullptr;
+  }
+  return true;
+}
+
 static void ds41_release_instance_lock(void) {
   g_ds41_lock.Release();
 }
@@ -1977,8 +2017,6 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     if (opt->tp) {
       if (opt->tp->world_size() != 2 || opt->tp->rank() > 1)
         throw std::runtime_error("TP runs two ranks");
-      if (opt->dspark_model_path && opt->dspark_model_path[0])
-        throw std::runtime_error("TP=2 does not run the DSpark drafter yet");
       e->tp = new ds41_tp();
       e->tp->communicator = opt->tp;
       e->tp->rank = opt->tp->rank();
@@ -2045,7 +2083,14 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
             : 0;
     uint64_t resident =
         model_resident_bytes(e->model, e->weights, streaming) + router_bytes;
-    const uint64_t needed = resident + dspark_resident_bytes(e->dspark) + (2ull << 30);
+    if (e->tp && e->dspark && !place_tp_drafter(e, available, resident, 2ull << 30)) {
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
+    }
+    const uint64_t needed = resident + dspark_resident_bytes(e->dspark) +
+                            (e->tp && e->dspark ? ds41_dspark_head_bytes(e) : 0) +
+                            (2ull << 30);
     if (e->tp && available != 0 && needed > available) {
       gufo::server::Logger::LogFormatted(
           gufo::server::LogLevel::kError, "ds41",
@@ -2181,7 +2226,13 @@ bool ds41_engine_fit_expert_cache(ds41_engine* e) {
 }
 
 bool ds41_engine_has_dspark(const ds41_engine* e) {
-  return e && e->dspark && e->dspark->device;
+  /* A TP2 rank without the pair's drafter verifies its peer's blocks. */
+  return e && ((e->dspark && e->dspark->device) ||
+               (e->tp && e->tp->drafter_rank >= 0));
+}
+
+bool ds41_engine_tp_drafts(const ds41_engine* e) {
+  return e && e->tp && e->tp->drafter_rank >= 0;
 }
 
 int ds41_engine_vocab_size(const ds41_engine* e) {

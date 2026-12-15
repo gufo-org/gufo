@@ -14,6 +14,10 @@
 struct ds41_tp {
   std::shared_ptr<gufo::distributed::TpCommunicator> communicator;
   uint32_t rank = 0;
+  /* The rank that holds the pair's DSpark drafter
+   * (ds41_tp_place_drafter), -1 without one. The other rank's sessions
+   * verify the blocks it drafts. */
+  int drafter_rank = -1;
   /* The first failure of a gather this evaluation, for its caller. */
   std::string error;
 };

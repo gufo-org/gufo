@@ -232,6 +232,9 @@ int ds41_sessions_eval_batch(const ds41_session_batch_item* items,
                              size_t error_capacity);
 void ds41_session_begin_request(ds41_session* session);
 bool ds41_engine_has_dspark(const ds41_engine* engine);
+/* A TP2 rank whose pair runs a DSpark drafter (on either rank): its DSpark
+ * cycles take each block from the drafting rank. */
+bool ds41_engine_tp_drafts(const ds41_engine* engine);
 bool ds41_engine_exact_prefill(const ds41_engine* engine);
 /* Uploads the MoE gates' image routing bias (blk.N.exp_probs_b_vl). Then
  * every position holding DS41_IMAGE_TOKEN is an image position, as the
