@@ -82,8 +82,9 @@ inline constexpr std::uint64_t kGttChargeProbeBytes = std::uint64_t{2} << 30;
 [[nodiscard]] std::optional<bool> GttChargedToCgroup(
     const GttChargeReading& baseline, const GttChargeReading& now);
 /// Host RAM still available (MemAvailable minus free CMA, or the
-/// platform's figure), after cgroup limits and less the state the host has
-/// promised to sessions but not committed: PinnableBytes(SampleHostMemory()).
+/// platform's figure) less the state the host has promised to sessions but
+/// not committed, within the cgroup and GTT terms under a cgroup limit:
+/// PinnableBytes(SampleHostMemory()).
 /// Unified-memory device allocations draw from the same RAM, so HIP's device
 /// capacity is not used.
 [[nodiscard]] std::uint64_t HostAvailableBytes();

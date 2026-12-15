@@ -537,9 +537,9 @@ against what it is charged to, and is the smallest of three terms:
 
 | Term | Value | Applies |
 | --- | --- | --- |
-| `host_term_bytes` | MemAvailable less the larger of free CMA pages and the reserve, less outstanding state | Always, except when /proc/meminfo is the cgroup's own view (LXCFS: MemTotal equals a `memory.max` on the path) and GTT is not charged to the cgroup |
+| `host_term_bytes` | MemAvailable less the larger of free CMA pages and the reserve, less outstanding state | Always, except when /proc/meminfo is the cgroup's own view (LXCFS: MemTotal equals a `memory.max` on the path), GTT is not charged to the cgroup and the GTT term counts the state |
 | `cgroup_term_bytes` | Room under the tightest `memory.max` (`memory.current` less reclaimable inactive file pages) less the reserve; less outstanding state too unless GTT is known not to be charged | Under a limit |
-| `gtt_term_bytes` | `mem_info_gtt_total` less `mem_info_gtt_used` (all processes), less the reserve and outstanding state | Under a limit, when amdgpu reports GTT |
+| `gtt_term_bytes` | `mem_info_gtt_total` less `mem_info_gtt_used` (all processes), less the reserve, and less outstanding state unless VRAM is the larger pool (a carve-out holds the state) | Under a limit, when amdgpu reports GTT |
 
 Session state is GTT. Kernels without memcg accounting for GPU memory do not
 charge it to the cgroup: on kernel 7.3.7 a 10 GiB `hipMalloc` succeeds under
@@ -560,10 +560,13 @@ other processes hold.
 `host_ceiling_bytes`: `host_available_bytes`, `cma_free_bytes`, under a limit
 `cgroup_available_bytes`, `cgroup_limit_bytes`, `cgroup_charged_bytes`,
 `cgroup_reclaimable_bytes`, `meminfo_total_bytes`, `meminfo_cgroup_view`,
-`gtt_total_bytes`, `gtt_used_bytes` and `gtt_charged`, then
+`gtt_total_bytes`, `gtt_used_bytes`, `vram_total_bytes` and `gtt_charged`, then
 `outstanding_state_bytes`, `host_reserve_bytes` and every term that applies.
-The ceiling is the smallest term; a runner that clamps it further (Qwen 27B by
-HIP's free memory) also logs `sample_ceiling_bytes`. In an LXC container,
+The ceiling is the smallest term. When the runner's claim differs from the
+logged sample's ceiling, `sample_ceiling_bytes` gives the sample's own: a
+runner may clamp it further (Qwen 27B by HIP's free memory) or raise it
+(DeepSeek 4.1 takes the larger of the ceiling and the automatic budget), and
+another component may sample again between the claim and the log. In an LXC container,
 `host_available_bytes` is LXCFS's figure and can exceed
 `cgroup_available_bytes` by gigabytes: LXCFS counts the container's page cache
 as available, while the cgroup term counts only clean inactive file pages.

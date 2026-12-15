@@ -45,10 +45,9 @@ thread_local const ComponentTextCache::DiskClockTesting* disk_clock_testing{};
 // The checkpoint DiscardRetiredWrites is discarding on this thread: its
 // completion runs inside DiscardPending, here, only when it was discarded.
 thread_local std::uint64_t discarding_checkpoint{};
-// The terms of the host ceiling a runner claimed, from the sample it measured
-// (ext::LastSnapshotCeilingSample), so ram_admission reproduces it: the
-// ceiling is the smallest term. A runner that clamps it further (Qwen 27B by
-// HIP's free memory) claims less, and the sample's own ceiling is logged.
+// The terms behind a claimed host ceiling (the last ceiling sample), with the
+// sample's own ceiling when the claim differs: a runner clamped or raised it,
+// or a later call sampled again (docs/internal/cache.md).
 std::string CeilingTermsText(std::optional<std::size_t> claimed) {
   const auto sample = ext::LastSnapshotCeilingSample();
   if (!claimed || !sample)
