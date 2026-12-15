@@ -677,6 +677,52 @@ void aext_register(gufo::ext::Registry&) {}
             out.write(f"target_include_directories(gufo_bext INTERFACE {(self.source / 'src/families/test/base').as_posix()})\n")
         self.configure(directories, error="violates include allowlist")
 
+    def vendoring(self, name, value="7"):
+        """External `name` vendoring the CMake project vlib and linking it."""
+        directory = self.external(name)
+        vlib = directory / "third_party/vlib"
+        vlib.mkdir(parents=True)
+        # The project's own target names and an option, as ggml's.
+        (vlib / "CMakeLists.txt").write_text(
+            "add_library(vlib STATIC vlib.cpp)\nadd_library(vlib::vlib ALIAS vlib)\n"
+            "target_compile_definitions(vlib PRIVATE VLIB_VALUE=${VLIB_VALUE})\n")
+        (vlib / "vlib.cpp").write_text("int vlib_value() { return VLIB_VALUE; }\n")
+        (directory / "src/external.cpp").write_text(f"""#include "gufo/ext/registry.hpp"
+int vlib_value();
+void {name}_provider_register(gufo::ext::Registry&) {{ (void)vlib_value(); }}
+void {name}_register(gufo::ext::Registry&) {{}}
+""")
+        (directory / "extension.cmake").write_text(
+            f"set(VLIB_VALUE {value})\n"
+            "gufo_extension_vendor(NAME vlib SOURCE_DIR third_party/vlib)\n"
+            f"gufo_extension_target(NAME gufo_{name} SOURCES src/external.cpp "
+            "LINK_LIBRARIES gufo_ext_runtime vlib::vlib)\n")
+        return directory
+
+    def test_external_vendored_project(self):
+        # Extensions vendoring identical copies of one project share it in
+        # one configure. A different copy fails, naming what differs, and so
+        # does a link to the copy from an extension that doesn't vendor it.
+        aext, bext = self.vendoring("aext"), self.vendoring("bext")
+        self.configure(f"-DGUFO_EXTENSION_DIRS={aext.as_posix()};{bext.as_posix()}")
+        built = [e["name"] for e in self.run_fixture()["builtExtensions"]]
+        self.assertIn("aext", built)
+        self.assertIn("bext", built)
+        cext = self.vendoring("cext", value="8")
+        self.configure(f"-DGUFO_EXTENSION_DIRS={aext.as_posix()};{cext.as_posix()}",
+                       error="extensions aext and cext vendor different copies of vlib "
+                             "(they differ in variable VLIB_VALUE)")
+        dext = self.vendoring("dext")
+        with (dext / "third_party/vlib/vlib.cpp").open("a") as out:
+            out.write("// patched\n")
+        self.configure(f"-DGUFO_EXTENSION_DIRS={aext.as_posix()};{dext.as_posix()}",
+                       error="extensions aext and dext vendor different copies of vlib (they differ in sources)")
+        eext = self.external("eext")
+        (eext / "extension.cmake").write_text(
+            "gufo_extension_target(NAME gufo_eext SOURCES src/external.cpp LINK_LIBRARIES gufo_ext_runtime vlib)\n")
+        self.configure(f"-DGUFO_EXTENSION_DIRS={aext.as_posix()};{eext.as_posix()}",
+                       error="extension target gufo_eext links vlib, which aext vendored as vlib")
+
     def test_external_extension_allowlist_violation(self):
         external_dir = Path(self.temporary.name) / "bad_ext"
         external_dir.mkdir(parents=True, exist_ok=True)

@@ -51,6 +51,24 @@ cmake -B build -DGUFO_EXTENSION_DIRS=/path/to/extension_template
 cmake --build build --target gufo
 ```
 
+### Vendored projects
+
+Add a third-party CMake project your extension carries, such as ggml, with
+`gufo_extension_vendor` instead of `add_subdirectory`, then link its targets by
+their own names:
+
+```cmake
+set(GGML_HIP ON)  # the project's options, as plain variables, before the call
+gufo_extension_vendor(NAME ggml SOURCE_DIR third_party/ggml)
+gufo_extension_target(NAME my_model SOURCES src/engine.cpp LINK_LIBRARIES gufo_ext_runtime ggml)
+```
+
+CMake target names are global and extensions built into one Gufo share one
+symbol namespace, so two extensions that vendor `ggml` share one copy. That
+works only when the copies are identical: the same files, and the same
+variables set before the call. Otherwise configure fails and names what
+differs; install one of the extensions on its own as a module instead.
+
 ### Using Nix
 
 Copy this template into an independent repository and run `nix build`. Its
