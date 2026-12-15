@@ -1005,6 +1005,10 @@ struct ComponentTextCache::Impl {
       recovered_tokens.reset();
       if (testing && testing->recovered)
         testing->recovered(*disk);
+      // What is too old leaves before either trim ranks what is left, and
+      // before indexing, like the metadata trim below.
+      disk_max_age = options->max_age;
+      (void)RetireAgedDisk();
       // Recovered checkpoints over the allowance retire before indexing, so
       // their index records are never charged; orphan reclamation has not
       // started yet, so no wait is needed.
@@ -1046,7 +1050,6 @@ struct ComponentTextCache::Impl {
                                   resources->restore_stream);
       disk_capacity = options->capacity_bytes;
       disk_step = options->min_checkpoint_step_tokens;
-      disk_max_age = options->max_age;
       // The adapter's disk-tier observers, when it has any.
       cache::DiskObservers disk_observers;
       if (const auto* observed = dynamic_cast<const cache::DiskObserved*>(
@@ -1055,8 +1058,6 @@ struct ComponentTextCache::Impl {
       if (disk_observers.removed)
         disk->SetRemovalObserver(disk_observers.removed);
       disk->ReclaimOrphans();
-      // Before the budget trim, so that what is too old leaves first.
-      (void)RetireAgedDisk();
       if (disk->Stats().managed_bytes > disk_capacity) {
         // A lowered --cache-disk-bytes keeps its meaning: reclaim orphans and
         // temporaries first, then evict the oldest checkpoints by creation
