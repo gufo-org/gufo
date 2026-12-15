@@ -22,7 +22,11 @@ struct CpuInventory {
 };
 
 struct MemoryInventory {
+  /// Host physical memory. In a container whose /proc/meminfo reports its
+  /// cgroup limit (LXCFS), the NUMA node total.
   std::uint64_t total_bytes{0};
+  /// The process's cgroup v2 memory limit; 0 without one.
+  std::uint64_t cgroup_limit_bytes{0};
   std::uint64_t available_bytes{0};
   std::uint64_t free_bytes{0};
   std::string memory_type{"Unified"};

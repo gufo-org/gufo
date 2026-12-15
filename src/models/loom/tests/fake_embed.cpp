@@ -278,6 +278,8 @@ int loom_text_embed_row_prefill(loom_text_embed_t* e, uint32_t row,
   return 0;
 }
 int loom_text_embed_row_decode(loom_text_embed_t* e, uint32_t row) {
+  if (!fake::state().decode_error.empty())
+    return Fail(e, fake::state().decode_error.c_str());
   const int token = e->rows[row].pending;
   const std::uint32_t rows[1] = {row};
   const int32_t tokens[1] = {token};

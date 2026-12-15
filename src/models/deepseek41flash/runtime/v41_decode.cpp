@@ -1488,13 +1488,12 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
 bool routed_f16_type(int type) {
   return type == (int)DS41_TENSOR_IQ1_S || type == (int)DS41_TENSOR_IQ1_M ||
          type == (int)DS41_TENSOR_IQ2_XXS || type == (int)DS41_TENSOR_IQ2_XS ||
-         type == (int)DS41_TENSOR_IQ2_S;
+         type == (int)DS41_TENSOR_IQ2_S || type == (int)DS41_TENSOR_IQ3_XXS;
 }
 
-/* Down projections also take IQ3_XXS and Q2_K (the Unsloth Dynamic builds). */
 bool routed_f16_down_type(int type) {
-  return routed_f16_type(type) || type == (int)DS41_TENSOR_IQ3_XXS ||
-         type == (int)DS41_TENSOR_Q2_K;
+  return routed_f16_type(type) || type == (int)DS41_TENSOR_IQ3_S ||
+         type == (int)DS41_TENSOR_MXFP4 || type == (int)DS41_TENSOR_Q2_K;
 }
 
 /* Routed experts per layer of the loaded build. */
@@ -1525,6 +1524,10 @@ uint64_t expert_block_bytes(int type) {
       return 84;
     case DS41_TENSOR_IQ3_XXS:
       return 98;
+    case DS41_TENSOR_IQ3_S:
+      return 110;
+    case DS41_TENSOR_MXFP4:
+      return 8 * 17;
     default:
       return 0;
   }
@@ -1742,12 +1745,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const int rows = (int)n * used;
   /* Small batches take gate, up and SwiGLU in one pass when gate and up share
    * a type (the IQ2 types too: the pair runs as fast as two mmvq launches). */
-  const bool fused_pair =
-      gate_type == up_type && (gate_type == (int)DS41_TENSOR_IQ1_S ||
-                               gate_type == (int)DS41_TENSOR_IQ1_M ||
-                               gate_type == (int)DS41_TENSOR_IQ2_XXS ||
-                               gate_type == (int)DS41_TENSOR_IQ2_XS ||
-                               gate_type == (int)DS41_TENSOR_IQ2_S);
+  const bool fused_pair = gate_type == up_type && routed_f16_type(gate_type);
   const bool grouped =
       n > 1 && n <= d->decode_rows && expert_block_bytes(gate_type) &&
       expert_block_bytes(up_type) && expert_block_bytes(down_type);

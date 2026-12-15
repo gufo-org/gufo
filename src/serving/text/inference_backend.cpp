@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "gufo/ext/text.hpp"
+#include "src/ext/host_budget.hpp"
 #include "src/formats/gguf/cpp/gguf_reader.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/model/prompt_too_long.hpp"
@@ -843,6 +844,11 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
       on_progress(progress, message);
   };
   report(0.0, "Opening model");
+  // Under a cgroup limit, the first sample is the baseline from which the
+  // host budget tells whether this kernel charges GTT to the cgroup; take it
+  // before weights and session state allocate. Serve, the CLI and tensor
+  // parallel ranks all load here.
+  (void)ext::SampleHostMemory();
   std::shared_ptr<const core::GgufReader> reader;
   const ext::TextProvider* provider = nullptr;
   if (std::error_code ec; std::filesystem::is_directory(model_path, ec)) {

@@ -204,6 +204,12 @@ diagnostics::DiagnosticReport CollectDiagnostics(
     mem_check.details["availableBytes"] =
         std::to_string(inventory.memory.available_bytes);
     mem_check.details["memoryType"] = inventory.memory.memory_type;
+    // Under a container limit the host's RAM and the limit differ; both
+    // matter: the GTT limit is the host's, the RAM cache's room the limit's.
+    if (inventory.memory.cgroup_limit_bytes != 0) {
+      mem_check.details["cgroupLimitBytes"] =
+          std::to_string(inventory.memory.cgroup_limit_bytes);
+    }
     report.AddCheck(std::move(mem_check));
   }
 

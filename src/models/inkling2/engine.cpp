@@ -18,6 +18,7 @@
 #include <gufo/ext/platform/prefault.hpp>
 #include <limits>
 #include <map>
+#include <optional>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -289,6 +290,8 @@ struct Engine::Impl {
   float *Qb, *Kb, *Vb, *Rb, *Gb, *Sb, *Ob, *AOp, *AO, *h, *hn, *mixf, *rlog,
       *wts;
   float *dynK, *dynV, *gu, *act, *ye, *moe;
+  // Per-token steering scales of the ubatch's attention or expert write.
+  float* p_steer_scale;
   int* ids_d;
   int* tok_d;
   int* off_d;
@@ -365,7 +368,9 @@ struct Engine::Impl {
   // device argmax and GPU linear sampler workspaces
   float* d_amax_ws = nullptr;
   int* d_amax = nullptr;
-  int* h_amax = nullptr;    // pinned
+  int* h_amax = nullptr;  // pinned
+  // Per-row LoRA/steering logit status of a step (CheckAdaptedRows), pinned.
+  std::uint32_t* h_lora_status = nullptr;
   float* h_rows = nullptr;  // pinned [kMaxB][vocab]: a verification's logits
   float* d_ls_temp = nullptr;
   float* d_ls_minp = nullptr;
@@ -662,6 +667,8 @@ struct Engine::Impl {
         (void)hipEventDestroy(e);
     if (h_amax)
       (void)hipHostFree(h_amax);
+    if (h_lora_status)
+      (void)hipHostFree(h_lora_status);
     if (h_rows)
       (void)hipHostFree(h_rows);
     if (h_ls_temp)
@@ -722,6 +729,7 @@ struct Engine::Impl {
     Sb = NewBuf(u * 24);
     Ob = NewBuf(u * kQ);
     AOp = NewBuf(u * kEmbd);
+    p_steer_scale = NewBuf(u);
     AO = NewBuf(u * kEmbd);
     h = NewBuf(u * kEmbd);
     hn = NewBuf(u * kEmbd);
@@ -879,6 +887,7 @@ struct Engine::Impl {
     for (auto& b : d_blk)
       b = NewBuf(B * kEmbd);
     d_moe_part = NewBuf(B * 8 * kEmbd);
+    d_steer_scale = NewBuf(2 * kMaxB);
     d_ids8 = NewInts(B * 8);
     d_qa = NewRaw(B * 3 * fs::kQaBytesPerVector);
     d_qs = NewBuf(B * 3 * fs::kQsFloatsPerVector);
@@ -895,6 +904,9 @@ struct Engine::Impl {
     d_amax_ws = NewBuf(B * 64 * 2);
     d_amax = NewInts(B);
     Check(hipHostMalloc(reinterpret_cast<void**>(&h_amax), B * sizeof(int)),
+          "pinned");
+    Check(hipHostMalloc(reinterpret_cast<void**>(&h_lora_status),
+                        B * sizeof(std::uint32_t)),
           "pinned");
     Check(hipHostMalloc(reinterpret_cast<void**>(&h_rows),
                         B * cfg->n_vocab_text * sizeof(float)),
@@ -1382,7 +1394,20 @@ struct Engine::Impl {
       else
         ss.lora_->Add(AttentionSite(ip), Ob, AOp, T,
                       ::gufo::hip::LowRankRegime::Matrix, s);
-      ss.lora_->Steer(AttentionSite(ip), AOp, SteerRows(T), s);
+    }
+    // A steering-only plan steers the write as its consumers read it.
+    const ::gufo::hip::SteeringTerm attn_steer =
+        PrefillSteer<Adapted>(ss, AttentionSite(ip));
+    const float* attn_sv = attn_steer.v;
+    const float* attn_ss = nullptr;
+    if constexpr (Adapted) {
+      if (attn_sv != nullptr) {
+        ::gufo::hip::LaunchSteerRowScales(AOp, 1, static_cast<std::uint32_t>(T),
+                                          kEmbd, attn_steer, p_steer_scale, s);
+        attn_ss = p_steer_scale;
+      } else {
+        ss.lora_->Steer(AttentionSite(ip), AOp, SteerRows(T), s);
+      }
     }
     // E. residual / block bookkeeping
     if (ubatch_cps != nullptr) {
@@ -1392,16 +1417,18 @@ struct Engine::Impl {
         float* dst =
             cp.conv + static_cast<std::size_t>(slot_idx) * kConvChannels * 3;
         kk::ConvStateCapture(s, AOp, cs + kConvOffAttn * 3,
-                             dst + kConvOffAttn * 3, cp.local_t, kEmbd);
+                             dst + kConvOffAttn * 3, cp.local_t, kEmbd, attn_sv,
+                             attn_ss);
       }
     }
     if (ip % cfg->attn_res_block != 0) {
       fs::ConvAdd(s, AOp, cs + kConvOffAttn * 3, DF(L.attn_post_conv), cur, T,
-                  kEmbd, 1.0f / std::sqrt(5.0f));
+                  kEmbd, 1.0f / std::sqrt(5.0f), attn_sv, attn_ss);
     } else {
       kk::Conv(s, AOp, cs + kConvOffAttn * 3, DF(L.attn_post_conv), nullptr, AO,
-               T, kEmbd, 128, 1.0f / std::sqrt(5.0f));
-      kk::ConvStateUpdate(s, AOp, cs + kConvOffAttn * 3, T, kEmbd);
+               T, kEmbd, 128, 1.0f / std::sqrt(5.0f), attn_sv, attn_ss);
+      kk::ConvStateUpdate(s, AOp, cs + kConvOffAttn * 3, T, kEmbd, attn_sv,
+                          attn_ss);
       // The partial sum so far becomes a finished block; the next one starts at
       // the attention output. Nothing before this point writes `cur`, so
       // swapping buffers replaces two copies.
@@ -1470,6 +1497,17 @@ struct Engine::Impl {
 
     // G. MoE
     if (Moe<Adapted>(L, lf[ip], side, ss.lora_.get(), ExpertSite(ip))) {
+      // Expert pair rows: the token's weighted sum is steered as the tail
+      // forms it.
+      const ::gufo::hip::SteeringTerm moe_steer =
+          PrefillSteer<Adapted>(ss, ExpertSite(ip));
+      const float* moe_ss = nullptr;
+      if (moe_steer.v != nullptr) {
+        ::gufo::hip::LaunchSteerPairScales(ye, wts, 8,
+                                           static_cast<std::uint32_t>(T), kEmbd,
+                                           moe_steer, p_steer_scale, s);
+        moe_ss = p_steer_scale;
+      }
       if (ubatch_cps != nullptr) {
         for (const auto& cp : *ubatch_cps) {
           if (cp.conv == nullptr)
@@ -1477,12 +1515,12 @@ struct Engine::Impl {
           float* dst =
               cp.conv + static_cast<std::size_t>(slot_idx) * kConvChannels * 3;
           fs::MoeTailStateCapture(s, ye, cs + kConvOffFfn * 3,
-                                  dst + kConvOffFfn * 3, cp.local_t, kEmbd,
-                                  wts);
+                                  dst + kConvOffFfn * 3, cp.local_t, kEmbd, wts,
+                                  moe_steer.v, moe_ss);
         }
       }
       fs::MoeTail(s, ye, cs + kConvOffFfn * 3, DF(L.ffn_post_conv), cur, T,
-                  kEmbd, 1.0f / std::sqrt(5.0f), wts);
+                  kEmbd, 1.0f / std::sqrt(5.0f), wts, moe_steer.v, moe_ss);
     } else {
       if (ubatch_cps != nullptr) {
         for (const auto& cp : *ubatch_cps) {
@@ -1539,6 +1577,18 @@ struct Engine::Impl {
   /// The routed experts of the ubatch. True: the fast kernels left the per-slot
   /// rows in `ye` (the caller fuses their sum into the tail, MoeTail); false:
   /// the sum is in `moe`.
+  /// The term a fused steering-only plan (FusesSteering) applies at `site`
+  /// of a prefill ubatch; none for a stock pass or any other plan.
+  template<bool Adapted, typename S>
+  ::gufo::hip::SteeringTerm PrefillSteer(const S& ss,
+                                         std::uint32_t site) const {
+    if constexpr (Adapted) {
+      if (FusesSteering(ss.lora_.get()))
+        return ss.lora_->SoleSteer(site);
+    }
+    return {};
+  }
+
   template<bool Adapted>
   bool Moe(const LayerWeights& L, const LayerFast& F,
            const std::function<void()>& side,
@@ -1581,7 +1631,9 @@ struct Engine::Impl {
                               ::gufo::hip::LowRankRegime::Matrix,
                               {mws.goff, cfg->n_expert, nullptr}},
                              s);
-        plan->SteerFp16(site, ye, SteerRows(P, ids_d), s);
+        // A fused plan steers the slot sums in the tail (see Ubatch).
+        if (!FusesSteering(plan))
+          plan->SteerFp16(site, ye, SteerRows(P, ids_d), s);
       }
       return true;
     }
@@ -1621,6 +1673,73 @@ struct Engine::Impl {
              rows ? rows : static_cast<int>(wt.ne[1]), 1);
   }
 
+  /// A steering-only plan fused into this decode step's ConvResid launches
+  /// (DecodeNImpl<false>, VerifyNImpl<false>): set while the step is built or
+  /// captured.
+  const ::gufo::hip::DeviceLoraPlan* steer_ = nullptr;
+  struct SteerScope {
+    Impl* impl;
+    SteerScope(Impl* i, const ::gufo::hip::DeviceLoraPlan* plan) : impl(i) {
+      impl->steer_ = plan;
+    }
+    ~SteerScope() { impl->steer_ = nullptr; }
+  };
+  /// Key bit of the graphs that bake steer_'s terms.
+  static constexpr int kSteerGraphBit = 1 << 30;
+  /// SteeringGraphIdentity of the steered graphs in graphs/vgraphs.
+  std::uint64_t steer_graph_identity_ = 0;
+  /// Whether a plan runs the stock step with its steering fused: it only
+  /// steers, one term per site.
+  static bool FusesSteering(const ::gufo::hip::DeviceLoraPlan* plan) {
+    return plan != nullptr && plan->SteeringOnly() && plan->OneSteerPerSite();
+  }
+  /// Drops the steered graphs when `plan` (if any) steers differently.
+  void SteerGraphs(const ::gufo::hip::DeviceLoraPlan* plan) {
+    if (plan == nullptr ||
+        steer_graph_identity_ == plan->SteeringGraphIdentity())
+      return;
+    for (auto* map : {&graphs, &vgraphs})
+      for (auto it = map->begin(); it != map->end();)
+        if ((it->first & kSteerGraphBit) != 0) {
+          (void)hipGraphExecDestroy(it->second);
+          it = map->erase(it);
+        } else {
+          ++it;
+        }
+    std::erase_if(failed_graphs, [](int key) {
+      return ((key < 0 ? -key : key) & kSteerGraphBit) != 0;
+    });
+    steer_graph_identity_ = plan->SteeringGraphIdentity();
+  }
+  /// Adds the direction of the fused steering term at `site` (if any) to a
+  /// decode prefetch list.
+  void TouchSteer(fs::TouchList& tl, std::uint32_t site) const {
+    if (steer_ == nullptr)
+      return;
+    const auto term = steer_->SoleSteer(site);
+    tl.Add(term.v, term.v != nullptr ? kEmbd * sizeof(float) : 0);
+  }
+  /// Per-row steering scales of the attention and the expert write ([2][B]).
+  float* d_steer_scale = nullptr;
+  /// Points `ca` at the fused steering of the write at `site`. The kernel
+  /// that applies `ca` reduces each decode row's scale itself; verification
+  /// rows (`cap`: a row reads the steered inputs of the rows before it) read
+  /// the scales a pre-pass writes into `scales`.
+  void FuseSteer(fs::ConvResidArgs& ca, std::uint32_t site, float* scales) {
+    if (steer_ == nullptr)
+      return;
+    const auto term = steer_->SoleSteer(site);
+    if (term.v == nullptr)
+      return;
+    ca.steer_v = term.v;
+    ca.steer_coefficient = term.coefficient;
+    ca.steer_ablate = term.ablate ? 1 : 0;
+    if (ca.cap != nullptr) {
+      fs::ConvResidSteerScales(ds, ca, nb, scales);
+      ca.steer_scale = scales;
+    }
+  }
+
   // the post-conv + residual of the last op is deferred so that the next mix
   // can absorb it
   struct Pending {
@@ -1630,6 +1749,8 @@ struct Engine::Impl {
   void FlushPending() {
     if (!pend.on)
       return;
+    // A steered decode row without pre-pass scales takes one block per row,
+    // which reduces the row's scale itself (fs::ConvResid).
     fs::ConvResid(ds, pend.a, nb);
     pend.on = false;
   }
@@ -1863,6 +1984,10 @@ struct Engine::Impl {
       tl.Add(D(L.attn_output), L.attn_output.size_bytes);
       if (ctl_half)
         tl.Add(HW(L.ffn_gate_inp), L.ffn_gate_inp.size_bytes / 2);
+      // The steering direction of the attention write, which the next mix
+      // reads on the critical path.
+      if constexpr (!Adapted)
+        TouchSteer(tl, AttentionSite(ip));
       Prefetch(tl);
     }
     // C. conv + clip + KV write (in the attention launch for distinct
@@ -1992,6 +2117,8 @@ struct Engine::Impl {
       ca.blk = nullptr;
       ca.cap = VCap(slot_idx);
       ca.ri = VRows();
+      if constexpr (!Adapted)
+        FuseSteer(ca, AttentionSite(ip), d_steer_scale);
       if (ip % static_cast<int>(cfg->attn_res_block) == 0) {
         ca.blk = NewBlock();
         d_states[d_ns++] = ca.blk;
@@ -2007,6 +2134,9 @@ struct Engine::Impl {
       const LayerWeights& N = w->layers[d_visits[vi + 1].ip];
       fs::TouchList tl;
       tl.Add(D(N.attn_q), N.attn_q.size_bytes);
+      // This visit's expert write direction, read by the next visit's mix.
+      if constexpr (!Adapted)
+        TouchSteer(tl, ExpertSite(ip));
       if (ctl_half && d_visits[vi + 1].msg)
         for (int j = 0; j < 3; ++j) {
           const LoopController& c = N.loop[kStreamQ + j];
@@ -2128,6 +2258,8 @@ struct Engine::Impl {
       ca.blk = nullptr;
       ca.cap = VCap(slot_idx);
       ca.ri = VRows();
+      if constexpr (!Adapted)
+        FuseSteer(ca, ExpertSite(ip), d_steer_scale + kMaxB);
       pend.on = true;
       pend.a = ca;
     }
@@ -2369,21 +2501,28 @@ struct Engine::Impl {
                std::int32_t* step_sampled = nullptr,
                std::exception_ptr* failures = nullptr,
                BatchSelection selection = BatchSelection::Validate) {
-    if (selection == BatchSelection::Adapted ||
-        (selection == BatchSelection::Validate && sess[0]->adapted()))
+    const bool adapted =
+        selection == BatchSelection::Adapted ||
+        (selection == BatchSelection::Validate && sess[0]->adapted());
+    const auto* plan = adapted ? sess[0]->lora_.get() : nullptr;
+    if (adapted && !FusesSteering(plan))
       DecodeNImpl<true>(sess, tokens, outs, n, step_argmax, pinned, linear,
                         step_sampled, failures);
     else
       DecodeNImpl<false>(sess, tokens, outs, n, step_argmax, pinned, linear,
-                         step_sampled, failures);
+                         step_sampled, failures, plan);
   }
 
+  /// With `steer` (a steering-only plan, FusesSteering), the stock step runs
+  /// with its steering fused into the ConvResid launches, captured under key
+  /// bit 30.
   template<bool Adapted>
   void DecodeNImpl(Session* const* sess, const std::int32_t* tokens,
                    std::vector<float>* const* outs, int n,
                    std::int32_t* step_argmax, const bool* pinned,
                    std::span<const Engine::LinearSample> linear,
-                   std::int32_t* step_sampled, std::exception_ptr* failures) {
+                   std::int32_t* step_sampled, std::exception_ptr* failures,
+                   const ::gufo::hip::DeviceLoraPlan* steer = nullptr) {
     nb = n;
     int maxpos = 0;
     std::int32_t step[2 * kMaxB] = {};
@@ -2404,14 +2543,21 @@ struct Engine::Impl {
                            48 * sizeof(fs::SlotEntry), hipMemcpyDeviceToDevice,
                            ds),
             "slot table");
-    const int key = ctx * 128 + n + (decode_prefetch ? (1 << 29) : 0);
-    std::uint32_t status[kMaxB];
+    const int key = ctx * 128 + n + (decode_prefetch ? (1 << 29) : 0) +
+                    (steer != nullptr ? kSteerGraphBit : 0);
+    std::uint32_t* const status = h_lora_status;
+    const bool checked = Adapted || steer != nullptr;
     if constexpr (Adapted) {
       auto* plan = sess[0]->lora_.get();
       const ::gufo::hip::DeviceLoraPlan::Submission submission{*plan, ds};
       BuildDecode<true>(ctx, plan);
       CheckAdaptedRows(*plan, n, status);
     } else {
+      SteerGraphs(steer);
+      std::optional<::gufo::hip::DeviceLoraPlan::Submission> submission;
+      if (steer != nullptr)
+        submission.emplace(*steer, ds);
+      const SteerScope scope{this, steer};
       auto it = graphs.find(key);
       if (it == graphs.end() && failed_graphs.count(key) == 0)
         it = CaptureGraph(ctx, key);
@@ -2421,6 +2567,8 @@ struct Engine::Impl {
         BuildDecode(ctx);  // capture was invalidated (see CaptureGraph): run
                            // this step eagerly; a failed key is not retried
       }
+      if (steer != nullptr)
+        CheckAdaptedRows(*steer, n, status);
     }
     const std::size_t V = cfg->n_vocab_text;
     for (int b = 0; b < n; ++b) {
@@ -2468,10 +2616,10 @@ struct Engine::Impl {
     // Advance every finite lane before a failed lane without a failure slot
     // throws, so the outcome does not depend on lane order.
     for (int b = 0; b < n; ++b)
-      if (!Adapted || status[b] != UINT32_MAX)
+      if (!checked || status[b] != UINT32_MAX)
         sess[b]->pos_ += 1;
     nb = 1;
-    if constexpr (Adapted)
+    if (checked)
       for (int b = 0; b < n; ++b)
         if (status[b] == UINT32_MAX)
           ::gufo::hip::ReportNonfiniteLora(failures ? &failures[b] : nullptr);
@@ -2490,13 +2638,16 @@ struct Engine::Impl {
                std::int32_t* sampled = nullptr,
                std::exception_ptr* failures = nullptr,
                BatchSelection selection = BatchSelection::Validate) {
-    if (selection == BatchSelection::Adapted ||
-        (selection == BatchSelection::Validate && sess[0]->adapted()))
+    const bool adapted =
+        selection == BatchSelection::Adapted ||
+        (selection == BatchSelection::Validate && sess[0]->adapted());
+    const auto* plan = adapted ? sess[0]->lora_.get() : nullptr;
+    if (adapted && !FusesSteering(plan))
       VerifyNImpl<true>(sess, counts, ng, tokens, out, argmax, linear, sampled,
                         failures);
     else
       VerifyNImpl<false>(sess, counts, ng, tokens, out, argmax, linear, sampled,
-                         failures);
+                         failures, plan);
   }
 
   template<bool Adapted>
@@ -2504,7 +2655,8 @@ struct Engine::Impl {
                    const std::int32_t* tokens, std::span<const float>* out,
                    std::int32_t* argmax,
                    std::span<const Engine::LinearSample> linear,
-                   std::int32_t* sampled, std::exception_ptr* failures) {
+                   std::int32_t* sampled, std::exception_ptr* failures,
+                   const ::gufo::hip::DeviceLoraPlan* steer = nullptr) {
     int n = 0;
     std::int32_t step[3 * kMaxB] = {};
     int maxpos = 0;
@@ -2542,15 +2694,22 @@ struct Engine::Impl {
     } off{&verify_mode, &verify_one_session};
     // Several sessions take the per-row attention kernel: their own graphs.
     const int key = ctx * 128 + n + (ng > 1 ? (1 << 28) : 0) +
-                    (decode_prefetch ? (1 << 29) : 0);
+                    (decode_prefetch ? (1 << 29) : 0) +
+                    (steer != nullptr ? kSteerGraphBit : 0);
     const int fkey = -key;  // failed verification captures
-    std::uint32_t status[kMaxB];
+    std::uint32_t* const status = h_lora_status;
+    const bool checked = Adapted || steer != nullptr;
+    std::optional<::gufo::hip::DeviceLoraPlan::Submission> submission;
     if constexpr (Adapted) {
       auto* plan = sess[0]->lora_.get();
-      const ::gufo::hip::DeviceLoraPlan::Submission submission{*plan, ds};
+      submission.emplace(*plan, ds);
       BuildDecode<true>(ctx, plan);
       CheckAdaptedRows(*plan, n, status);
     } else {
+      SteerGraphs(steer);
+      if (steer != nullptr)
+        submission.emplace(*steer, ds);
+      const SteerScope scope{this, steer};
       auto it = vgraphs.find(key);
       if (it == vgraphs.end() && failed_graphs.count(fkey) == 0) {
         it = CaptureGraph(ctx, key);
@@ -2561,6 +2720,8 @@ struct Engine::Impl {
         Check(hipGraphLaunch(it->second, ds), "graph launch");
       else
         BuildDecode(ctx);
+      if (steer != nullptr)
+        CheckAdaptedRows(*steer, n, status);
     }
     const std::size_t V = cfg->n_vocab_text;
     if (out != nullptr) {
@@ -2579,7 +2740,7 @@ struct Engine::Impl {
     if (!linear.empty() && sampled != nullptr)
       LaunchLinearSample(linear, n);
     Check(hipStreamSynchronize(ds), "verify sync");
-    if constexpr (Adapted) {
+    if (checked) {
       // Drop every failed lane's rows before a lane without a failure slot
       // throws, so none of them can commit.
       bool failed[kMaxB] = {};

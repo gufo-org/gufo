@@ -364,6 +364,74 @@ void DeviceLoraPlan::SteerFp16(std::size_t site, void* y, SteeringRows rows,
     LaunchSteerFp16(y, rows, s.v, s.coefficient, s.ablate, stream);
   }
 }
+bool DeviceLoraPlan::SteeringOnly() const noexcept {
+  if (!Steering())
+    return false;
+  for (const auto& updates : sites)
+    if (!updates.empty())
+      return false;
+  return true;
+}
+bool DeviceLoraPlan::OneSteerPerSite() const noexcept {
+  for (const auto& terms : steers)
+    if (terms.size() > 1)
+      return false;
+  return true;
+}
+SteeringTerm DeviceLoraPlan::FuseSteer(std::size_t site, float* y,
+                                       SteeringRows rows,
+                                       hipStream_t stream) const {
+  if (!Steers(site))
+    return {};
+  const auto& terms = steers[site];
+  for (std::size_t i = 0; i + 1 < terms.size(); ++i) {
+    rows.width = terms[i].width;
+    LaunchSteer(y, rows, terms[i].v, terms[i].coefficient, terms[i].ablate,
+                stream);
+  }
+  const auto& last = terms.back();
+  return {last.v, last.coefficient, last.ablate};
+}
+SteeringTerm DeviceLoraPlan::SoleSteer(std::size_t site) const noexcept {
+  if (!Steers(site) || steers[site].size() != 1)
+    return {};
+  const auto& term = steers[site].front();
+  return {term.v, term.coefficient, term.ablate};
+}
+bool DeviceLoraPlan::SteerResidualAdd(std::size_t site, const float* residual,
+                                      float* update, float* out,
+                                      SteeringRows rows,
+                                      hipStream_t stream) const {
+  const SteeringTerm term = FuseSteer(site, update, rows, stream);
+  if (term.v == nullptr)
+    return false;
+  rows.width = steers[site].back().width;
+  LaunchSteerResidualAdd(residual, update, out, rows, term, stream);
+  return true;
+}
+std::uint64_t DeviceLoraPlan::SteeringGraphIdentity() const noexcept {
+  // FNV-1a over every steered site's terms.
+  std::uint64_t h = 1469598103934665603ULL;
+  const auto mix = [&h](const void* data, std::size_t size) {
+    const auto* bytes = static_cast<const unsigned char*>(data);
+    for (std::size_t i = 0; i < size; ++i) {
+      h ^= bytes[i];
+      h *= 1099511628211ULL;
+    }
+  };
+  for (std::size_t site = 0; site < steers.size(); ++site) {
+    for (const auto& term : steers[site]) {
+      const auto address = reinterpret_cast<std::uintptr_t>(term.v);
+      const std::uint32_t mode = term.ablate ? 1U : 0U;
+      mix(&site, sizeof(site));
+      mix(&address, sizeof(address));
+      mix(&term.width, sizeof(term.width));
+      mix(&term.coefficient, sizeof(term.coefficient));
+      mix(&mode, sizeof(mode));
+    }
+  }
+  return h;
+}
 void DeviceLoraPlan::AddEmbedding(std::size_t site, const int* ids, float* y,
                                   std::uint32_t rows,
                                   hipStream_t stream) const {

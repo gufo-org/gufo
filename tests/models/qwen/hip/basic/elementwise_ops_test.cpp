@@ -25,6 +25,7 @@
 #include "src/models/qwen/modules/residual.hpp"
 #include "src/runtime/hip/detail/hip_graph_decode_executor.hpp"
 #include "src/runtime/hip/hip_utils.hpp"
+#include "src/runtime/lora/steering_kernels.hpp"
 #include "src/runtime/quant/ggml_dequant.hpp"
 #include "tests/models/qwen/hip/support/bfloat16.hpp"
 #include "tests/models/qwen/hip/support/comparisons.hpp"
@@ -152,6 +153,69 @@ void TestGpuResidualAdd() {
                              "GPU residual-add output");
 }
 
+// The fused steered residual add and RMS norm (Qwen3.8-27B decode) keeps the
+// bits of LaunchSteer on the update, LaunchResidualAdd and LaunchRMSNorm, on
+// the cached decode width and the generic path, and leaves `update` alone.
+void TestGpuSteerResidualRMSNorm() {
+  for (const std::size_t dim : {5120U, 2048U, 5121U}) {
+    std::vector<float> hidden(dim), update(dim), weight(dim), v(dim);
+    double square = 0.0;
+    for (std::size_t i = 0; i < dim; ++i) {
+      hidden[i] = static_cast<float>(static_cast<int>(i % 127) - 63) / 16.0F;
+      update[i] =
+          static_cast<float>(static_cast<int>((i * 7) % 251) - 125) / 32.0F;
+      weight[i] = 0.5F + static_cast<float>(i % 31) / 32.0F;
+      v[i] = static_cast<float>(static_cast<int>((i * 13) % 199) - 99);
+      square += static_cast<double>(v[i]) * v[i];
+    }
+    for (auto& x : v)
+      x = static_cast<float>(x / std::sqrt(square));
+    gufo::test::DeviceBuffer<float> dv(v), dw(weight);
+    for (const bool ablate : {true, false}) {
+      for (const bool weighted : {false, true}) {
+        const float coefficient = ablate ? 0.75F : 1.5F;
+        const float* w = weighted ? dw.data() : nullptr;
+        // Reference: the eager kernels in sequence.
+        gufo::test::DeviceBuffer<float> ref_hidden(hidden), ref_update(update),
+            ref_out(dim);
+        gufo::hip::LaunchSteer(ref_update.data(),
+                               {1, static_cast<std::uint32_t>(dim),
+                                static_cast<std::uint32_t>(dim)},
+                               dv.data(), coefficient, ablate, nullptr);
+        gufo::hip::LaunchResidualAdd(ref_hidden.data(), ref_update.data(),
+                                     ref_hidden.data(), dim);
+        gufo::hip::LaunchRMSNorm(ref_hidden.data(), w, ref_out.data(), dim,
+                                 1e-6F);
+        // Fused.
+        gufo::test::DeviceBuffer<float> got_hidden(hidden), got_update(update),
+            got_out(dim);
+        gufo::hip::LaunchSteerResidualRMSNorm(
+            got_hidden.data(), got_update.data(),
+            {dv.data(), coefficient, ablate}, w, got_out.data(), dim, 1e-6F);
+        HIP_CHECK(hipDeviceSynchronize());
+        const auto want_hidden = ref_hidden.CopyToHost();
+        const auto want_out = ref_out.CopyToHost();
+        const auto have_hidden = got_hidden.CopyToHost();
+        const auto have_out = got_out.CopyToHost();
+        const auto have_update = got_update.CopyToHost();
+        for (std::size_t i = 0; i < dim; ++i) {
+          if (std::bit_cast<std::uint32_t>(have_hidden[i]) !=
+                  std::bit_cast<std::uint32_t>(want_hidden[i]) ||
+              std::bit_cast<std::uint32_t>(have_out[i]) !=
+                  std::bit_cast<std::uint32_t>(want_out[i]) ||
+              std::bit_cast<std::uint32_t>(have_update[i]) !=
+                  std::bit_cast<std::uint32_t>(update[i])) {
+            std::cerr << "steered residual RMSNorm bits differ: dim " << dim
+                      << " ablate " << ablate << " weighted " << weighted
+                      << " at " << i << "\n";
+            std::exit(1);
+          }
+        }
+      }
+    }
+  }
+}
+
 #endif  // defined(ENGINE_ENABLE_HIP)
 
 int main() {
@@ -166,6 +230,7 @@ int main() {
   TestGpuRMSNorm();
   TestGpuBatchedRMSNorm();
   TestGpuResidualAdd();
+  TestGpuSteerResidualRMSNorm();
   std::cout << "Qwen elementwise GPU ops test passed on gfx1151.\n";
   return 0;
 #else

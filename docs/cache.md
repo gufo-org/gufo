@@ -88,6 +88,10 @@ With a reserve set, the automatic budget is the RAM available at load minus
 the reserve, without the 32 GiB cap. When other processes later push available
 RAM below the reserve, the cache gives memory back until it recovers.
 
+In a container with a memory limit, the cache is budgeted against the room
+under the limit, and session state against the GPU memory it uses, unless
+the kernel charges GPU memory to the container.
+
 A checkpoint that can't fit in the RAM budget is kept on disk only, or not at
 all without `--cache-disk`. Size an explicit `--cache-ram-bytes` to at least
 the model's state per token times your longest conversation, plus about 10%:

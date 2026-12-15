@@ -43,6 +43,8 @@ struct State {
   std::string reasoning_close{"</think>"};
   // The document a request naming Q7copy9 renders in its prompt.
   std::string copy_text;
+  // Nonempty: a decode epoch fails with this error, as Loom formats it.
+  std::string decode_error;
 };
 
 State& state();

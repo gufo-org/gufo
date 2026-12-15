@@ -213,9 +213,10 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
                                    rows, hidden_size, inputs, arena_.stream);
         lora_->AddFp16(site, input, projection, rows, LowRankRegime::Matrix,
                        arena_.stream);
-        SteerRows(*lora_, site, projection, rows, hidden_size, arena_.stream);
-        LaunchBatchedResidualAdd(hidden, projection, hidden, rows, hidden_size,
-                                 arena_.stream);
+        if (!SteerResidual(lora_.get(), site, hidden, projection, rows,
+                           hidden_size, arena_.stream))
+          LaunchBatchedResidualAdd(hidden, projection, hidden, rows,
+                                   hidden_size, arena_.stream);
         return;
       }
     }
@@ -777,12 +778,14 @@ tokenization::TokenId QwenGpuExecutor::ForwardPromptChunkImpl(
         lora_->Add(LoraSite(l, kLoraFfnDown), arena_.d_ffn_act,
                    arena_.d_ffn_out, batch_size, LowRankRegime::Matrix,
                    arena_.stream);
-        SteerRows(*lora_, LoraSite(l, kLoraFfnDown), arena_.d_ffn_out,
-                  batch_size, hidden_size, arena_.stream);
       }
-      LaunchBatchedResidualAdd(arena_.d_hidden, arena_.d_ffn_out,
-                               arena_.d_hidden, batch_size, hidden_size,
-                               arena_.stream);
+      if (!SteerResidual(Adapted ? lora_.get() : nullptr,
+                         LoraSite(l, kLoraFfnDown), arena_.d_hidden,
+                         arena_.d_ffn_out, batch_size, hidden_size,
+                         arena_.stream))
+        LaunchBatchedResidualAdd(arena_.d_hidden, arena_.d_ffn_out,
+                                 arena_.d_hidden, batch_size, hidden_size,
+                                 arena_.stream);
     }
 
     if (capture_prompt_hidden_) {

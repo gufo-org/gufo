@@ -408,14 +408,16 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
                               scratch.ssm.out.data(),
                               scratch.attention.output.data(), batch_size,
                               LowRankRegime::SmallRows, arena.stream);
-      SteerRows(*coordinator->lora_, LoraSite(layer_index, kLoraMixerOut),
-                scratch.attention.output.data(), batch_size, hidden_size,
-                arena.stream);
     }
 
-    LaunchBatchedResidualAdd(
-        scratch.decode.hidden.data(), scratch.attention.output.data(),
-        scratch.decode.hidden.data(), batch_size, hidden_size, arena.stream);
+    if (!SteerResidual(Adapted ? coordinator->lora_.get() : nullptr,
+                       LoraSite(layer_index, kLoraMixerOut),
+                       scratch.decode.hidden.data(),
+                       scratch.attention.output.data(), batch_size, hidden_size,
+                       arena.stream))
+      LaunchBatchedResidualAdd(
+          scratch.decode.hidden.data(), scratch.attention.output.data(),
+          scratch.decode.hidden.data(), batch_size, hidden_size, arena.stream);
     LaunchBatchedRMSNorm(scratch.decode.hidden.data(),
                          static_cast<const float*>(layer.ffn_norm.data),
                          scratch.decode.normed.data(), nullptr, batch_size,
@@ -433,12 +435,14 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
                               scratch.ffn.activation.data(),
                               scratch.ffn.out.data(), batch_size,
                               LowRankRegime::SmallRows, arena.stream);
-      SteerRows(*coordinator->lora_, LoraSite(layer_index, kLoraFfnDown),
-                scratch.ffn.out.data(), batch_size, hidden_size, arena.stream);
     }
-    LaunchBatchedResidualAdd(
-        scratch.decode.hidden.data(), scratch.ffn.out.data(),
-        scratch.decode.hidden.data(), batch_size, hidden_size, arena.stream);
+    if (!SteerResidual(Adapted ? coordinator->lora_.get() : nullptr,
+                       LoraSite(layer_index, kLoraFfnDown),
+                       scratch.decode.hidden.data(), scratch.ffn.out.data(),
+                       batch_size, hidden_size, arena.stream))
+      LaunchBatchedResidualAdd(
+          scratch.decode.hidden.data(), scratch.ffn.out.data(),
+          scratch.decode.hidden.data(), batch_size, hidden_size, arena.stream);
 
     for (std::size_t row = 0; row < batch_size; ++row) {
       auto& state_arena = items[row].executor->arena_;
@@ -599,7 +603,7 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
   // Rollback replays every committed row of a chain from the pinned state.
   for (const auto& item : items)
     if (item.executor->arena_.EnsureSsmReplayCapacity(item.tokens.size()))
-      item.executor->graph_executor_.Reset();
+      item.executor->ResetGraphs();
   for (const auto& item : items)
     item.executor->arena_.EnsureKvRows(
         item.position + static_cast<std::uint32_t>(item.tokens.size()));
@@ -888,14 +892,16 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
                              scratch.ssm.out.data(),
                              scratch.attention.output.data(), batch_size,
                              LowRankRegime::SmallRows, arena_.stream);
-      SteerRows(*coordinator.lora_, LoraSite(layer_index, kLoraMixerOut),
-                scratch.attention.output.data(), batch_size, hidden_size,
-                arena_.stream);
     }
 
-    LaunchBatchedResidualAdd(
-        scratch.decode.hidden.data(), scratch.attention.output.data(),
-        scratch.decode.hidden.data(), batch_size, hidden_size, arena_.stream);
+    if (!SteerResidual(Adapted ? coordinator.lora_.get() : nullptr,
+                       LoraSite(layer_index, kLoraMixerOut),
+                       scratch.decode.hidden.data(),
+                       scratch.attention.output.data(), batch_size, hidden_size,
+                       arena_.stream))
+      LaunchBatchedResidualAdd(
+          scratch.decode.hidden.data(), scratch.attention.output.data(),
+          scratch.decode.hidden.data(), batch_size, hidden_size, arena_.stream);
     LaunchBatchedRMSNorm(scratch.decode.hidden.data(),
                          static_cast<const float*>(layer.ffn_norm.data),
                          scratch.decode.normed.data(), nullptr, batch_size,
@@ -913,12 +919,14 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
                              scratch.ffn.activation.data(),
                              scratch.ffn.out.data(), batch_size,
                              LowRankRegime::SmallRows, arena_.stream);
-      SteerRows(*coordinator.lora_, LoraSite(layer_index, kLoraFfnDown),
-                scratch.ffn.out.data(), batch_size, hidden_size, arena_.stream);
     }
-    LaunchBatchedResidualAdd(
-        scratch.decode.hidden.data(), scratch.ffn.out.data(),
-        scratch.decode.hidden.data(), batch_size, hidden_size, arena_.stream);
+    if (!SteerResidual(Adapted ? coordinator.lora_.get() : nullptr,
+                       LoraSite(layer_index, kLoraFfnDown),
+                       scratch.decode.hidden.data(), scratch.ffn.out.data(),
+                       batch_size, hidden_size, arena_.stream))
+      LaunchBatchedResidualAdd(
+          scratch.decode.hidden.data(), scratch.ffn.out.data(),
+          scratch.decode.hidden.data(), batch_size, hidden_size, arena_.stream);
     if (capture_prompt_hidden_) {
       if (const auto tap = arena_.GetTargetLayerCaptureIndex(layer_index);
           tap.has_value()) {
