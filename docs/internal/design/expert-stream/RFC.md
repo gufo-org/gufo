@@ -80,7 +80,7 @@ Non-goals:
 - **Table**: per piece, a device array mapping expert id to the address the
   kernels read: a slot for a hit, a stage row for a miss.
 - **Grant**: the bytes serving lets the store keep, given at `Fit`.
-- **Floor**: free host memory below which the cache stops growing and,
+- **Floor**: free memory in the cache's pool below which it stops growing and,
   while serving, gives memory back.
 - **Ranking**: the experts to cache first, supplied by the extension.
 - **Tails file**: a copy of the end of every expert, normally on a second
@@ -167,8 +167,15 @@ release under pressure read swapped pages back. Device pages are not
 swapped, and they are what lending through `mem::PageLender` needs. Each
 class's slots lie back to back in one reserved address range, mapped in
 128 MiB chunks as the class grows, so slots may cross pages and no chunk
-leaves a part page unused. The cache grows only while both the host and the
-device heap stay above the floor.
+leaves a part page unused. Shared device pages grow only while both the host
+and the device heap stay above the floor.
+
+On Linux, when the HIP heap matches the device's VRAM and VRAM is larger
+than GTT, device pages draw from the BIOS carve-out outside host RAM.
+Each class reserves an address range the size of that heap. Its budget is
+free device memory less outstanding session state and the dispatch reserve.
+Releasing these pages makes room for wide prefill but cannot relieve host
+pressure, so idle host-pressure relief skips them.
 
 Releasing and regrowing reuses addresses. Until a barrier has flushed its
 translations, the device keeps reaching the page an address had before it
@@ -244,7 +251,7 @@ struct TextRunnerExpertCacheClaim {
 
 Once the sessions and the prompt cache's backing exist, serving gives the
 prompt cache its budget (`--cache-ram-bytes`, or the share times the
-sessions), then grants the store what it holds plus `HostAvailableBytes()`,
+sessions), then grants the store what it holds plus `Store::BudgetAvailableBytes()`,
 less the headroom and the prompt-cache budget its backing has not committed
 yet. It calls `Store::Fit(grant)` and logs both budgets
 (`expert_cache_grant`).

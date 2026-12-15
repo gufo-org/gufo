@@ -496,6 +496,9 @@ struct TextRunnerPool::Impl {
   void RelieveExperts(ext::HostMemorySample& sample, std::uint64_t reserve) {
 #if defined(ENGINE_ENABLE_HIP)
     auto* store = validated.resources.expert_cache.store;
+    // Releasing carve-out pages cannot relieve host or cgroup pressure.
+    if (!store->UsesHostBudget())
+      return;
     const std::uint64_t relief = ComponentTextCache::kHostPressureReliefBytes;
     if (sample.available < reserve) {
       const auto shortfall = reserve - sample.available;

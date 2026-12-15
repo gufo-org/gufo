@@ -4,6 +4,8 @@
 #include <cstdlib>
 #include <iostream>
 
+#include "src/runtime/hip/expert_stream/page_budget.hpp"
+
 namespace {
 
 void Expect(bool condition, const char* message) {
@@ -65,5 +67,25 @@ int main() {
   Expect(ChooseWeightPlacement(kCarveOut, kShardFiles) == Placement::kManaged,
          "the shard-file total would not fit that carve-out");
 
-  std::cout << "Weight placement checks passed.\n";
+  using gufo::expert_stream::CarveOutAvailable;
+  using gufo::expert_stream::PageBudgetForHeap;
+  constexpr auto host = 31 * kGiB;
+  constexpr auto gtt = 95 * kGiB;
+  const auto pages = PageBudgetForHeap(host, kCarveOut, kCarveOut, gtt);
+  Expect(pages.dedicated && pages.range_bytes == kCarveOut,
+         "a VRAM-backed class can grow beyond host RAM");
+  Expect(CarveOutAvailable(80 * kGiB) == 76 * kGiB &&
+             CarveOutAvailable(kDispatchReserve - 1) == 0,
+         "VRAM growth preserves dispatch space without underflow");
+  const auto shared =
+      PageBudgetForHeap(125 * kGiB, 124 * kGiB, kGiB / 2, 124 * kGiB);
+  Expect(!shared.dedicated && shared.range_bytes == 125 * kGiB,
+         "GTT pages still use the host budget and address range");
+  Expect(
+      !PageBudgetForHeap(host, gtt, kCarveOut, gtt).dedicated &&
+          !PageBudgetForHeap(host, kCarveOut, kCarveOut, 0).dedicated &&
+          !PageBudgetForHeap(host, kCarveOut, kCarveOut, kCarveOut).dedicated,
+      "mismatched, missing or ambiguous heap figures keep the host limit");
+
+  std::cout << "Heap placement checks passed.\n";
 }

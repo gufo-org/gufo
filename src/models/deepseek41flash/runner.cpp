@@ -162,12 +162,15 @@ public:
     const auto start = std::chrono::steady_clock::now();
     const std::uint64_t need =
         bytes + (store ? store->FloorBytes() : 0) + kWidePrefillMarginBytes;
-    const std::uint64_t available = ext::HostAvailableBytes();
+    const auto available_bytes = [store] {
+      return store ? store->BudgetAvailableBytes() : ext::HostAvailableBytes();
+    };
+    const std::uint64_t available = available_bytes();
     const std::uint64_t released =
         store && available < need ? store->Release(need - available) : 0;
     const bool held = store && available < need;
     const auto mapping = std::chrono::steady_clock::now();
-    const std::uint64_t after = ext::HostAvailableBytes();
+    const std::uint64_t after = available_bytes();
     const bool mapped = after >= need && session.MapWideScratch();
     const auto end = std::chrono::steady_clock::now();
     const auto ms = [](auto from, auto to) {
