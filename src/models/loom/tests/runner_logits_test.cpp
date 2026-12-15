@@ -577,9 +577,9 @@ void TestExecutionPlan() {
   using W = std::vector<std::size_t>;
   CHECK(run(0, 2, 0, {}) == W{2, 2}, "two device rows: one width-2 epoch");
   CHECK(run(2, 0, 0, {}) == W{2, 2}, "two hosted rows: one width-2 epoch");
-  CHECK(run(2, 2, 0, {}) == W{2, 2, 2, 2},
-        "mixed: two width-2 epochs, not one of 4");
-  CHECK(run(1, 1, 0, {}) == W{1, 1}, "one of each: two serial epochs");
+  CHECK(run(2, 2, 0, {}) == W{4, 4, 4, 4},
+        "mixed, undrafted: hosted and device rows in one width-4 epoch");
+  CHECK(run(1, 1, 0, {}) == W{2, 2}, "one of each: one width-2 epoch");
   CHECK(run(0, 3, 0, {4, 0, 4}) == W{2, 1, 2},
         "an exhausted row neither runs nor widens the others");
   CHECK(run(0, 3, 3, {}) == W{3, 3, 3}, "drafted: width is rows, not depth");
