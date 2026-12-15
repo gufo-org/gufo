@@ -733,19 +733,23 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
       const bool vec_rows = n_tokens <= kVecBatch;
       if (!vec_rows)
         mix.mixed_q8 = nullptr;
-      if (!options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens,
-                                         stream_)) {
+      if (options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens,
+                                        stream_)) {
+        inject_fused_ = nullptr;
+        q8t_src_ = nullptr;
+        half_src_ = nullptr;
+        if (vec_rows)
+          mixed_q8_ready_ = {mixed, s_.mixed_q8_1, n_tokens, c.hidden_size};
+        inject_parts_ = fused_inject ? HcInjectParts(c.hidden_size) : 1;
+        return inject == nullptr || m.inject.empty() || fused_inject ||
+               Dense(m.inject, s_.xn, inject, n_tokens, error_msg);
+      }
+      // An ops override may decline a steered mix (Qwen4expOps): the combine
+      // and the mixer then run unfused below, as they would without it.
+      if (p.steer.v == nullptr) {
         AssignError(error_msg, "fused HC mixer failed");
         return false;
       }
-      inject_fused_ = nullptr;
-      q8t_src_ = nullptr;
-      half_src_ = nullptr;
-      if (vec_rows)
-        mixed_q8_ready_ = {mixed, s_.mixed_q8_1, n_tokens, c.hidden_size};
-      inject_parts_ = fused_inject ? HcInjectParts(c.hidden_size) : 1;
-      return inject == nullptr || m.inject.empty() || fused_inject ||
-             Dense(m.inject, s_.xn, inject, n_tokens, error_msg);
     }
     // Another mixer follows after all: run the combine Combine left.
     if (p.moe)
