@@ -411,18 +411,12 @@ std::vector<tokenization::TokenId> QwenGpuExecutor::ForwardTokenBatchImpl(
     }
 
     if (!SteerResidual(Adapted ? coordinator->lora_.get() : nullptr,
-
                        LoraSite(layer_index, kLoraMixerOut),
-
                        scratch.decode.hidden.data(),
-                       scratch.attention.output.data(),
-
-                       batch_size, hidden_size, arena.stream))
-
+                       scratch.attention.output.data(), batch_size, hidden_size,
+                       arena.stream))
       LaunchBatchedResidualAdd(
-
           scratch.decode.hidden.data(), scratch.attention.output.data(),
-
           scratch.decode.hidden.data(), batch_size, hidden_size, arena.stream);
     LaunchBatchedRMSNorm(scratch.decode.hidden.data(),
                          static_cast<const float*>(layer.ffn_norm.data),
@@ -901,18 +895,12 @@ QwenGpuExecutor::ForwardVerificationBatchImpl(
     }
 
     if (!SteerResidual(Adapted ? coordinator.lora_.get() : nullptr,
-
                        LoraSite(layer_index, kLoraMixerOut),
-
                        scratch.decode.hidden.data(),
-                       scratch.attention.output.data(),
-
-                       batch_size, hidden_size, arena_.stream))
-
+                       scratch.attention.output.data(), batch_size, hidden_size,
+                       arena_.stream))
       LaunchBatchedResidualAdd(
-
           scratch.decode.hidden.data(), scratch.attention.output.data(),
-
           scratch.decode.hidden.data(), batch_size, hidden_size, arena_.stream);
     LaunchBatchedRMSNorm(scratch.decode.hidden.data(),
                          static_cast<const float*>(layer.ffn_norm.data),

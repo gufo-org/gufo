@@ -120,7 +120,6 @@ void CheckFp16AndSlots(std::uint32_t width) {
     }
   }
 }
-}  // namespace
 
 // The fused forms reproduce LaunchSteer's bits: the steered residual add,
 // and a consumer applying row scales as y + scale * v.
@@ -183,6 +182,8 @@ void CheckPairScales(std::uint32_t width, bool ablate) {
             "pair scale");
   }
 }
+
+}  // namespace
 
 int main() {
   for (const auto width : kWidths) {
