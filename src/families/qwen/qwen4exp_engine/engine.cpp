@@ -14,8 +14,6 @@
 #include <type_traits>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_all_reduce.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_partition.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
@@ -29,6 +27,8 @@
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
+#include "src/runtime/distributed/tp_all_reduce.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -394,7 +394,7 @@ std::shared_ptr<Model> Model::Load(
   exec.ops = options.ops;
   exec.text_lora = m->SupportsTextLora();
   if (options.tp_communicator != nullptr) {
-    auto reduce = distributed::MakeTpAllReduce(options.tp_communicator);
+    auto reduce = gufo::distributed::MakeTpAllReduce(options.tp_communicator);
     exec.all_reduce = std::move(reduce.reduce);
     exec.reduce_status = std::move(reduce.status);
   }

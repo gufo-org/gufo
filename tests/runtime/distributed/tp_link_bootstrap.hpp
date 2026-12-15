@@ -17,13 +17,13 @@
 #include <utility>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
 #include "src/platform/os/net.hpp"
+#include "src/runtime/distributed/rdma_communicator.hpp"
 #include "src/serving/text/tp_link.hpp"
 
 namespace gufo::tests::qwen4exp {
 
-namespace distributed = gufo::models::qwen4exp::distributed;
+namespace distributed = gufo::distributed;
 namespace net = gufo::net;
 namespace server = gufo::server;
 

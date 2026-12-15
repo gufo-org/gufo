@@ -1,10 +1,10 @@
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_all_reduce.hpp"
+#include "src/runtime/distributed/tp_all_reduce.hpp"
 
 #include <utility>
 
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_kernels.hpp"
+#include "src/runtime/distributed/tp_exchange_kernels.hpp"
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 
 TpAllReduce MakeTpAllReduce(std::shared_ptr<TpCommunicator> communicator) {
   TpAllReduce result;
@@ -28,4 +28,4 @@ TpAllReduce MakeTpAllReduce(std::shared_ptr<TpCommunicator> communicator) {
   return result;
 }
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed

@@ -6,6 +6,7 @@
       "src/runtime/cache/",
       "src/runtime/constraint/",
       "src/runtime/diagnostics/",
+      "src/runtime/distributed/",
       "src/runtime/hip/",
       "src/runtime/logging/",
       "src/runtime/lora/",

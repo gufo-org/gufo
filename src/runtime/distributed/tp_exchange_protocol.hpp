@@ -1,5 +1,5 @@
-#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
-#define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
+#ifndef GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
+#define GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
 
 #include <cstddef>
 #include <cstdint>
@@ -7,7 +7,7 @@
 
 #include "src/platform/os/rdma.hpp"
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 
 // The order and identity rules of the TP=2 RDMA exchange, without the
 // device: what each exchange's message carries and how the completions of
@@ -135,6 +135,6 @@ private:
   std::uint32_t early_length_{0};
 };
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed
 
-#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
+#endif  // GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_

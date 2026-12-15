@@ -1,4 +1,4 @@
-#include "src/families/qwen/qwen4exp_engine/distributed/rdma_gid.hpp"
+#include "src/runtime/distributed/rdma_gid.hpp"
 
 #include <array>
 #include <cstdint>
@@ -9,9 +9,9 @@
 
 namespace {
 
-using gufo::models::qwen4exp::distributed::RdmaGidEntry;
-using gufo::models::qwen4exp::distributed::RdmaGidType;
-using gufo::models::qwen4exp::distributed::SelectRoceV2Gid;
+using gufo::distributed::RdmaGidEntry;
+using gufo::distributed::RdmaGidType;
+using gufo::distributed::SelectRoceV2Gid;
 
 void Require(bool condition, const char* message) {
   if (!condition) {

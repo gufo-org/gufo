@@ -1,4 +1,4 @@
-#include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
+#include "src/runtime/distributed/rdma_communicator.hpp"
 
 #include <algorithm>
 #include <array>
@@ -12,12 +12,12 @@
 #include <thread>
 #include <utility>
 
-#include "src/families/qwen/qwen4exp_engine/distributed/rdma_gid.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_kernels.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_protocol.hpp"
 #include "src/platform/os/rdma.hpp"
+#include "src/runtime/distributed/rdma_gid.hpp"
+#include "src/runtime/distributed/tp_exchange_kernels.hpp"
+#include "src/runtime/distributed/tp_exchange_protocol.hpp"
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 namespace {
 
 namespace rdma = platform::rdma;
@@ -1548,4 +1548,4 @@ std::shared_ptr<TpCommunicator> CreateRdmaCommunicator(
   return communicator;
 }
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed

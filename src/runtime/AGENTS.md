@@ -15,6 +15,7 @@ diagnostics and logging.
 | `sched/` | Scheduling policy and `cancellable_gate.hpp` |
 | `hip/` | HIP allocations, session state, scratch arenas, copy engines, expert streaming |
 | `diagnostics/`, `logging/` | `gufo diagnose` probes; logging and traces |
+| `distributed/` | TP=2 tensor transport: RDMA communicator, exchange protocol, GID choice (`gufo_distributed_host`, `gufo_distributed_hip`) |
 
 ## Boundaries
 

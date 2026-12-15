@@ -22,8 +22,8 @@ set(gufo_pr_targets
   transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test text_lora_test steering_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
   qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test qwen4exp_image_context_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test qwen4exp_script_extension_test
-  qwen4exp_weight_source_test qwen4exp_mtp_format_reject_test qwen4exp_tp_partition_test qwen4exp_rdma_gid_test
-  qwen4exp_tp_exchange_protocol_test qwen4exp_ngram_test
+  qwen4exp_weight_source_test qwen4exp_mtp_format_reject_test qwen4exp_tp_partition_test
+  distributed_rdma_gid_test distributed_tp_exchange_protocol_test qwen4exp_ngram_test
   gguf_identity_test sha256_test
   png_test jpeg_decode_test wav_decode_test audio_decode_test base64_test websocket_frame_test
   http_request_test multipart_test chat_request_test embedding_request_test speech_request_test image_request_test
@@ -76,16 +76,14 @@ list(REMOVE_ITEM gufo_pr_tests
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test
   qwen4exp_script_extension_test qwen4exp_weight_source_test
   qwen4exp_mtp_format_reject_test
-  qwen4exp_tp_partition_test qwen4exp_rdma_gid_test
-  qwen4exp_tp_exchange_protocol_test qwen4exp_ngram_test)
+  qwen4exp_tp_partition_test qwen4exp_ngram_test)
 list(APPEND gufo_pr_tests
   "qwen4exp\.continuation_layout" "qwen4exp\.dflash2_policy"
   "qwen4exp\.image_context"
   "qwen4exp\.rope_scaling" "qwen4exp\.runner_options"
   "qwen4exp\.script_extension" "qwen4exp\.weight_source"
   "qwen4exp\.mtp_format_reject"
-  "qwen4exp\.tp_partition" "qwen4exp\.rdma_gid" "qwen4exp\.ngram"
-  "qwen4exp\.tp_exchange_protocol")
+  "qwen4exp\.tp_partition" "qwen4exp\.ngram")
 # BEGIN GENERATED MODEL CTEST OVERRIDES
 list(REMOVE_ITEM gufo_pr_tests
   deepseek41flash_chat_template_test deepseek41flash_text_contract_test inkling2_policy_test

@@ -502,6 +502,9 @@ target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
   Threads::Threads gufo_json gufo_safetensors gufo_rust PkgConfig::WEBP)
 
+# The TP=2 transport, shared by the families and models that run as a pair.
+add_subdirectory(src/runtime/distributed)
+
 # Family libraries come before the model that needs them; they may depend on
 # gufo_core and on each other, never on a model directory.
 add_subdirectory(src/families/qwen)
@@ -867,6 +870,7 @@ if (BUILD_TESTING)
   add_subdirectory(tests/runtime/cache)
   add_subdirectory(tests/runtime/sched)
   add_subdirectory(tests/runtime/mem)
+  add_subdirectory(tests/runtime/distributed)
   add_subdirectory(tests/extensions)
 
   # Opt-in live process-failure checks, never preloaded into hosted tests or

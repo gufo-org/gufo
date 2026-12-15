@@ -1,8 +1,8 @@
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_protocol.hpp"
+#include "src/runtime/distributed/tp_exchange_protocol.hpp"
 
 #include <utility>
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 namespace {
 
 using platform::rdma::Completion;
@@ -150,4 +150,4 @@ bool ExchangeSequence::Take(const Completion& completion, bool* repost,
   return true;
 }
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed

@@ -1,12 +1,12 @@
-#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_KERNELS_HPP_
-#define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_KERNELS_HPP_
+#ifndef GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_KERNELS_HPP_
+#define GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_KERNELS_HPP_
 
 #include <hip/hip_runtime.h>
 
 #include <cstddef>
 #include <cstdint>
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 
 /// The arrived value of a failed communicator: it releases every wait, and
 /// StagePartial then leaves the send window alone.
@@ -37,6 +37,6 @@ void WaitValue(const std::uint64_t* flag, std::uint64_t value,
 void AddPeerPartial(const float* peer, float* data, std::size_t count,
                     hipStream_t stream);
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed
 
-#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_KERNELS_HPP_
+#endif  // GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_KERNELS_HPP_

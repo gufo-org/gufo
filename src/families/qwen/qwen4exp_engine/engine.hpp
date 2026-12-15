@@ -46,6 +46,10 @@ class Stages;
 class WeightSource;
 }  // namespace gufo::ext::qwen::qwen4exp
 
+namespace gufo::distributed {
+class TpCommunicator;
+}  // namespace gufo::distributed
+
 namespace gufo::models::qwen4exp {
 
 struct MtpCandidateLogits;
@@ -62,10 +66,6 @@ struct PrefillCheckpoint;
 namespace rocm {
 struct Qwen4expOps;
 }  // namespace rocm
-
-namespace distributed {
-class TpCommunicator;
-}  // namespace distributed
 
 struct ModelOptions {
   std::uint32_t max_context = 4096;
@@ -95,7 +95,7 @@ struct ModelOptions {
   /// TP=2: this rank's connected communicator. Each rank then loads its share
   /// of the split weights and every forward sums the split blocks with the
   /// peer. Null runs the whole model on one host.
-  std::shared_ptr<distributed::TpCommunicator> tp_communicator;
+  std::shared_ptr<gufo::distributed::TpCommunicator> tp_communicator;
 };
 
 class Session;
@@ -125,7 +125,7 @@ public:
     return *options_.traits;
   }
   /// The TP communicator (ModelOptions::tp_communicator); null on one host.
-  [[nodiscard]] const std::shared_ptr<distributed::TpCommunicator>&
+  [[nodiscard]] const std::shared_ptr<gufo::distributed::TpCommunicator>&
   TpCommunicator() const noexcept {
     return options_.tp_communicator;
   }

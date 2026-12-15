@@ -3,7 +3,7 @@
 // messages, identity and size checks, the peer's abort, and the immediates
 // both ranks derive.
 
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_protocol.hpp"
+#include "src/runtime/distributed/tp_exchange_protocol.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -13,17 +13,17 @@
 
 namespace {
 
-using gufo::models::qwen4exp::distributed::CheckHostHeader;
-using gufo::models::qwen4exp::distributed::ExchangeSequence;
-using gufo::models::qwen4exp::distributed::ExpectedMessage;
-using gufo::models::qwen4exp::distributed::HostHeader;
-using gufo::models::qwen4exp::distributed::HostImmediate;
-using gufo::models::qwen4exp::distributed::kAbortImmediate;
-using gufo::models::qwen4exp::distributed::kGenericReceive;
-using gufo::models::qwen4exp::distributed::kReceiveTag;
-using gufo::models::qwen4exp::distributed::kSendTag;
-using gufo::models::qwen4exp::distributed::Placement;
-using gufo::models::qwen4exp::distributed::WindowImmediate;
+using gufo::distributed::CheckHostHeader;
+using gufo::distributed::ExchangeSequence;
+using gufo::distributed::ExpectedMessage;
+using gufo::distributed::HostHeader;
+using gufo::distributed::HostImmediate;
+using gufo::distributed::kAbortImmediate;
+using gufo::distributed::kGenericReceive;
+using gufo::distributed::kReceiveTag;
+using gufo::distributed::kSendTag;
+using gufo::distributed::Placement;
+using gufo::distributed::WindowImmediate;
 using gufo::platform::rdma::Completion;
 using gufo::platform::rdma::CompletionKind;
 
@@ -79,8 +79,7 @@ bool Take(ExchangeSequence& sequence, const Completion& completion,
 // What exchange `operation` of `bytes` must carry.
 ExpectedMessage Window(std::uint64_t scope, std::uint64_t operation,
                        std::uint32_t bytes) {
-  return gufo::models::qwen4exp::distributed::WindowMessage(scope, operation,
-                                                            bytes);
+  return gufo::distributed::WindowMessage(scope, operation, bytes);
 }
 
 // The peer's message of that exchange.
@@ -169,8 +168,7 @@ void WindowRejectsWrongIdentitySizeAndOrder() {
           "a short message was accepted");
   // 60 and 64 bytes pad to the same length: only the immediate tells them
   // apart.
-  Require(gufo::models::qwen4exp::distributed::PaddedLength(60) == 64,
-          "padding changed");
+  Require(gufo::distributed::PaddedLength(60) == 64, "padding changed");
   ExchangeSequence exact_size(Placement::kWindowSend);
   Require(exact_size.Begin(0, Window(5, 0, 64), &error), error);
   Require(!Take(exact_size, Message(5, 0, 60), nullptr, &error),

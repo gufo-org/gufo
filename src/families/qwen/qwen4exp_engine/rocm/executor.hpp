@@ -396,7 +396,7 @@ public:
     bool text_lora{false};
     /// TP=2: exchanges `bytes` of this rank's partial sum at `data` with the
     /// peer and adds the peer's partial in place, queued on `stream` without
-    /// waiting (see distributed::MakeTpAllReduce). Required, with
+    /// waiting (see gufo::distributed::MakeTpAllReduce). Required, with
     /// `reduce_status`, for a split model.
     std::function<bool(float*, std::size_t, hipStream_t, std::string*)>
         all_reduce;

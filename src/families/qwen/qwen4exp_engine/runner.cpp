@@ -29,8 +29,6 @@
 #include "src/families/qwen/control_tokens/control_tokens.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_adapter.hpp"
 #include "src/families/qwen/qwen4exp_engine/continuation_identity.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "src/families/qwen/qwen4exp_engine/image_context.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
@@ -47,6 +45,8 @@
 #include "src/families/qwen/vision/image_cache.hpp"
 #include "src/families/qwen/vision/prompt.hpp"
 #include "src/runtime/constraint/constraint_error.hpp"
+#include "src/runtime/distributed/rdma_communicator.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -1113,7 +1113,8 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
     const std::function<bool(const Model&, bool use_mtp, Fingerprints*,
                              std::string* error)>& fingerprints,
     std::string* error,
-    std::shared_ptr<distributed::TpCommunicator> tp_communicator = nullptr) {
+    std::shared_ptr<gufo::distributed::TpCommunicator> tp_communicator =
+        nullptr) {
   const std::string name(traits.display_name());
   std::uint32_t max_context = options.max_context;
   if (max_context == 0) {
@@ -1264,7 +1265,7 @@ namespace {
 std::shared_ptr<ext::TextModelRunner> CreateGgufRunner(
     const ModelTraits& traits, const rocm::Qwen4expOps& ops,
     const ext::TextRunnerOptions& options,
-    std::shared_ptr<distributed::TpCommunicator> tp_communicator,
+    std::shared_ptr<gufo::distributed::TpCommunicator> tp_communicator,
     std::string* error) {
   std::shared_ptr<const core::GgufReader> reader = options.reader;
   if (!reader) {
@@ -1338,7 +1339,7 @@ std::shared_ptr<ext::TextModelRunner> CreateGgufRunner(
 }
 
 /// The serving layer's bootstrap as the communicator's.
-class PairBootstrap final : public distributed::TpBootstrap {
+class PairBootstrap final : public gufo::distributed::TpBootstrap {
 public:
   explicit PairBootstrap(std::shared_ptr<ext::experimental::TpBootstrap> pair)
       : pair_(std::move(pair)) {}
@@ -1385,13 +1386,13 @@ std::shared_ptr<ext::TextModelRunner> CreateQwen4expTpTextRunner(
   // it: the pointer the model holds owns both, the communicator going first.
   struct Transport {
     std::shared_ptr<PairBootstrap> bootstrap;
-    std::shared_ptr<distributed::TpCommunicator> communicator;
+    std::shared_ptr<gufo::distributed::TpCommunicator> communicator;
     ~Transport() { communicator.reset(); }
   };
   auto transport = std::make_shared<Transport>();
   transport->bootstrap = std::make_shared<PairBootstrap>(pair.bootstrap);
   std::string transport_error;
-  transport->communicator = distributed::CreateRdmaCommunicator(
+  transport->communicator = gufo::distributed::CreateRdmaCommunicator(
       {.rank = pair.rank,
        .hip_device = device,
        .rdma_device = pair.rdma_device,
@@ -1403,7 +1404,7 @@ std::shared_ptr<ext::TextModelRunner> CreateQwen4expTpTextRunner(
   server::Logger::Info(
       "tp", "event=tp_communicator rank=" + std::to_string(pair.rank) + " " +
                 transport->communicator->Describe());
-  std::shared_ptr<distributed::TpCommunicator> communicator(
+  std::shared_ptr<gufo::distributed::TpCommunicator> communicator(
       transport, transport->communicator.get());
   return CreateGgufRunner(traits, ops, options, std::move(communicator), error);
 }

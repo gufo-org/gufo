@@ -42,17 +42,16 @@
 #include <string>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
-#include "tests/families/qwen/qwen4exp/tp_link_bootstrap.hpp"
+#include "src/runtime/distributed/rdma_communicator.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
+#include "tests/runtime/distributed/tp_link_bootstrap.hpp"
 #include QWEN4EXP_TEST_MODEL_OPS
 #include QWEN4EXP_TEST_MODEL_TRAITS
 
 namespace {
 
 namespace q = gufo::models::qwen4exp;
-namespace distributed = q::distributed;
 namespace sampling = gufo::sampling;
 
 struct Options {
@@ -75,7 +74,7 @@ struct Options {
   std::string bind;
   std::string peer;
   std::string token_file;
-  distributed::RdmaCommunicatorConfig config;
+  gufo::distributed::RdmaCommunicatorConfig config;
   std::string out;
   std::string compare;
   /// Fails on any token or logit byte that differs from --compare.
@@ -96,7 +95,7 @@ struct Record {
 /// One model call's TP scope, numbered the same on both ranks.
 class Scope {
 public:
-  Scope(const std::shared_ptr<distributed::TpCommunicator>& communicator,
+  Scope(const std::shared_ptr<gufo::distributed::TpCommunicator>& communicator,
         std::uint64_t* index)
       : communicator_(communicator.get()), index_(++*index) {
     std::string error;
@@ -120,7 +119,7 @@ public:
   Scope& operator=(const Scope&) = delete;
 
 private:
-  distributed::TpCommunicator* communicator_;
+  gufo::distributed::TpCommunicator* communicator_;
   std::uint64_t index_;
 };
 
@@ -248,7 +247,7 @@ bool Compare(const Record& run, const Record& reference, bool exact) {
 
 std::vector<std::int32_t> DecodeAlone(
     q::Session& session,
-    const std::shared_ptr<distributed::TpCommunicator>& communicator,
+    const std::shared_ptr<gufo::distributed::TpCommunicator>& communicator,
     std::uint64_t* scope, std::uint32_t count, bool mtp) {
   auto sampler = Greedy();
   std::vector<std::int32_t> tokens;
@@ -272,7 +271,7 @@ std::vector<std::int32_t> DecodeAlone(
 
 std::vector<std::vector<std::int32_t>> DecodeBatch(
     q::Model& model, const Options& options,
-    const std::shared_ptr<distributed::TpCommunicator>& communicator,
+    const std::shared_ptr<gufo::distributed::TpCommunicator>& communicator,
     std::uint64_t* scope, std::span<const std::int32_t> prompt) {
   if (options.batch < 2)
     return {};
@@ -338,7 +337,7 @@ int Run(const Options& options) {
   if (hipSetDevice(options.config.hip_device) != hipSuccess)
     Die("hipSetDevice", "failed");
   std::unique_ptr<gufo::tests::qwen4exp::LinkBootstrap> bootstrap;
-  std::shared_ptr<distributed::TpCommunicator> communicator;
+  std::shared_ptr<gufo::distributed::TpCommunicator> communicator;
   std::string error;
   if (options.world == 2) {
     bootstrap = gufo::tests::qwen4exp::Pair(options.rank, options.bind,
@@ -348,7 +347,7 @@ int Run(const Options& options) {
     auto config = options.config;
     config.rank = options.rank;
     communicator =
-        distributed::CreateRdmaCommunicator(config, *bootstrap, &error);
+        gufo::distributed::CreateRdmaCommunicator(config, *bootstrap, &error);
     if (!communicator)
       Die("communicator", error);
     std::printf("rank %u %s\n", options.rank, communicator->Describe().c_str());

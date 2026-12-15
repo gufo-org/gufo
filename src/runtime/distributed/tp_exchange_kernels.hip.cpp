@@ -1,8 +1,8 @@
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_kernels.hpp"
+#include "src/runtime/distributed/tp_exchange_kernels.hpp"
 
 #include <algorithm>
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 namespace {
 
 constexpr unsigned kThreads = 256;
@@ -111,4 +111,4 @@ void WaitValue(const std::uint64_t* flag, std::uint64_t value,
                      ticks, timed_out);
 }
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed

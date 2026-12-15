@@ -4,9 +4,9 @@
 // exchange's peer partial and every bulk byte is checked. Start rank 0
 // first:
 //
-//   qwen4exp_tp_exchange_bench --rank 0 --bind ADDR:29620 --token-file T \
+//   distributed_tp_exchange_bench --rank 0 --bind ADDR:29620 --token-file T \
 //       --rdma DEV
-//   qwen4exp_tp_exchange_bench --rank 1 --peer ADDR:29620 --token-file T \
+//   distributed_tp_exchange_bench --rank 1 --peer ADDR:29620 --token-file T \
 //       --rdma DEV
 //
 // The bootstrap and the bench's barriers run over the authenticated TP=2
@@ -45,13 +45,13 @@
 #include <utility>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_kernels.hpp"
-#include "tests/families/qwen/qwen4exp/tp_link_bootstrap.hpp"
+#include "src/runtime/distributed/rdma_communicator.hpp"
+#include "src/runtime/distributed/tp_exchange_kernels.hpp"
+#include "tests/runtime/distributed/tp_link_bootstrap.hpp"
 
 namespace {
 
-namespace distributed = gufo::models::qwen4exp::distributed;
+namespace distributed = gufo::distributed;
 using gufo::tests::qwen4exp::LinkBootstrap;
 using gufo::tests::qwen4exp::Pair;
 using Clock = std::chrono::steady_clock;
