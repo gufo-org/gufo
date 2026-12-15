@@ -628,11 +628,27 @@ __global__ void logscale_k(float* tau, int pos0, int t_count, float floor_,
   tau[t] = 1.0f + alpha * logf(r);
 }
 
+// Row t of x as the conv kernels read it: with kSteer, steered by direction
+// sv and the row's scale ss[t].
+template<bool kSteer>
+__device__ __forceinline__ float conv_input(const float* __restrict__ x,
+                                            size_t t, int C, int c,
+                                            const float* __restrict__ sv,
+                                            const float* __restrict__ ss) {
+  const float v = x[t * C + c];
+  if constexpr (kSteer)
+    return fmaf(ss[t], sv[c], v);
+  return v;
+}
+
+template<bool kSteer = false>
 __global__ void conv_k(const float* __restrict__ x,
                        const float* __restrict__ state,
                        const float* __restrict__ w,
                        const float* __restrict__ dyn, float* __restrict__ out,
-                       int t_count, int C, int hd, float scale) {
+                       int t_count, int C, int hd, float scale,
+                       const float* __restrict__ sv = nullptr,
+                       const float* __restrict__ ss = nullptr) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   const int t = blockIdx.y;
   if (c >= C)
@@ -640,7 +656,7 @@ __global__ void conv_k(const float* __restrict__ x,
   float xin[4];
   for (int i = 0; i < 4; ++i) {
     const int idx = t - 3 + i;
-    xin[i] = idx >= 0 ? x[static_cast<size_t>(idx) * C + c]
+    xin[i] = idx >= 0 ? conv_input<kSteer>(x, idx, C, c, sv, ss)
                       : state[static_cast<size_t>(c) * 3 + idx + 3];
   }
   float y = 0.f;
@@ -672,10 +688,33 @@ __global__ void conv_state_k(const float* __restrict__ x,
     state[static_cast<size_t>(c) * 3 + j] = nw[j];
 }
 
+// conv_state_k reading x steered (conv_input).
+__global__ void conv_state_steer_k(const float* __restrict__ x,
+                             float* __restrict__ state, int t_count, int C,
+                             const float* __restrict__ sv,
+                             const float* __restrict__ ss) {
+  const int c = blockIdx.x * blockDim.x + threadIdx.x;
+  if (c >= C)
+    return;
+  float old[3] = {state[static_cast<size_t>(c) * 3],
+                  state[static_cast<size_t>(c) * 3 + 1],
+                  state[static_cast<size_t>(c) * 3 + 2]};
+  float nw[3];
+  for (int j = 0; j < 3; ++j) {
+    const int idx = t_count + j;  // index in concat(state(3), x(T))
+    nw[j] = idx < 3 ? old[idx] : conv_input<true>(x, idx - 3, C, c, sv, ss);
+  }
+  for (int j = 0; j < 3; ++j)
+    state[static_cast<size_t>(c) * 3 + j] = nw[j];
+}
+
+template<bool kSteer = false>
 __global__ void conv_state_capture_k(const float* __restrict__ x,
                                      const float* __restrict__ old_state,
                                      float* __restrict__ dst_state, int t_count,
-                                     int C) {
+                                     int C,
+                                     const float* __restrict__ sv = nullptr,
+                                     const float* __restrict__ ss = nullptr) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c >= C)
     return;
@@ -683,7 +722,7 @@ __global__ void conv_state_capture_k(const float* __restrict__ x,
     const int idx = t_count + j;
     dst_state[static_cast<size_t>(c) * 3 + j] =
         idx < 3 ? old_state[static_cast<size_t>(c) * 3 + idx]
-                : x[static_cast<size_t>(idx - 3) * C + c];
+                : conv_input<kSteer>(x, idx - 3, C, c, sv, ss);
   }
 }
 
@@ -870,10 +909,14 @@ void LogScale(hipStream_t s, float* tau, int pos0, int t_count, float floor_,
 
 void Conv(hipStream_t s, const float* x, const float* state, const float* w,
           const float* dyn, float* out, int t_count, int channels, int hd,
-          float scale) {
+          float scale, const float* sv, const float* ss) {
   const dim3 grid((channels + 127) / 128, t_count);
-  conv_k<<<grid, 128, 0, s>>>(x, state, w, dyn, out, t_count, channels, hd,
-                              scale);
+  if (sv != nullptr)
+    conv_k<true><<<grid, 128, 0, s>>>(x, state, w, dyn, out, t_count, channels,
+                                      hd, scale, sv, ss);
+  else
+    conv_k<<<grid, 128, 0, s>>>(x, state, w, dyn, out, t_count, channels, hd,
+                                scale);
   Check(hipGetLastError(), "conv");
 }
 
@@ -896,15 +939,24 @@ void Mix(hipStream_t s, const MixStates& states, const float* query, int nq,
   Check(hipGetLastError(), "mix");
 }
 void ConvStateUpdate(hipStream_t s, const float* x, float* state, int t_count,
-                     int channels) {
-  conv_state_k<<<(channels + 127) / 128, 128, 0, s>>>(x, state, t_count,
-                                                      channels);
+                     int channels, const float* sv, const float* ss) {
+  if (sv != nullptr)
+    conv_state_steer_k<<<(channels + 127) / 128, 128, 0, s>>>(
+        x, state, t_count, channels, sv, ss);
+  else
+    conv_state_k<<<(channels + 127) / 128, 128, 0, s>>>(x, state, t_count,
+                                                        channels);
   Check(hipGetLastError(), "conv_state");
 }
 void ConvStateCapture(hipStream_t s, const float* x, const float* old_state,
-                      float* dst_state, int t_count, int channels) {
-  conv_state_capture_k<<<(channels + 127) / 128, 128, 0, s>>>(
-      x, old_state, dst_state, t_count, channels);
+                      float* dst_state, int t_count, int channels,
+                      const float* sv, const float* ss) {
+  if (sv != nullptr)
+    conv_state_capture_k<true><<<(channels + 127) / 128, 128, 0, s>>>(
+        x, old_state, dst_state, t_count, channels, sv, ss);
+  else
+    conv_state_capture_k<<<(channels + 127) / 128, 128, 0, s>>>(
+        x, old_state, dst_state, t_count, channels);
   Check(hipGetLastError(), "conv_state_capture");
 }
 void Add(hipStream_t s, const float* a, const float* b, float* out, int n) {

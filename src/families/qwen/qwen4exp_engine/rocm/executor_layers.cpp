@@ -570,6 +570,8 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
                        const float* inject_w, const DeviceMixer* next) const {
   const Config& c = config();
   inject_fused_ = nullptr;
+  // The term of the write this combine reads (a fused steering pass).
+  const hip::SteeringTerm steer = std::exchange(steer_, {});
   const bool moe_vec = std::exchange(moe_vec_pending_, false);
   const bool fuse_next =
       next != nullptr && gamma != nullptr && FusedMixer(*next, n_tokens);
@@ -604,7 +606,7 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
             gamma, s_.xn_half, s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count,
             c.rms_eps, stream_, deferred ? s_.block_out : nullptr,
             deferred ? s_.hc_defer_w : nullptr, s_.inject, fused_w, res16,
-            res16_live_)) {
+            res16_live_, steer)) {
       inject_fused_ = fused_w;
       if (res16 != nullptr)
         res16_live_ = true;
@@ -639,7 +641,7 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
         res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn_half,
         s_.xn_q8t, n_tokens, c.hidden_size, c.hc_count, c.rms_eps, stream_,
         defer_now ? s_.hc_defer_w : nullptr, s_.inject,
-        defer_now ? fused_inject : nullptr, read16 ? s_.res16 : nullptr);
+        defer_now ? fused_inject : nullptr, read16 ? s_.res16 : nullptr, steer);
     if (res_deferred_)
       inject_fused_ = fused_inject;
     return;
@@ -649,19 +651,19 @@ void Executor::Combine(float* res, const float* gamma, std::uint32_t n_tokens,
   if (fuse_next) {
     pending_combine_ = {next,      res,           gamma, s_.block_out,
                         s_.inject, inject_parts_, s_.xn, s_.xn_q8_1,
-                        n_tokens,  moe_vec};
+                        n_tokens,  moe_vec,       steer};
     xn_q8_ready_ = {s_.xn, s_.xn_q8_1, n_tokens, c.HcDim()};
     return;
   }
   if (!MatrixRows(n_tokens) && UnpaddedQ8(c.HcDim()) &&
       HcCombineQ8_1(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn,
                     s_.xn_q8_1, n_tokens, c.hidden_size, c.hc_count, c.rms_eps,
-                    stream_)) {
+                    stream_, steer)) {
     xn_q8_ready_ = {s_.xn, s_.xn_q8_1, n_tokens, c.HcDim()};
     return;
   }
   HcCombine(res, s_.block_out, s_.inject, inject_parts_, gamma, s_.xn, n_tokens,
-            c.hidden_size, c.hc_count, c.rms_eps, stream_);
+            c.hidden_size, c.hc_count, c.rms_eps, stream_, false, steer);
 }
 
 bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
@@ -716,6 +718,7 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
                                         : WeightBytes(*mix_next_)) /
             16 * 16;
       }
+      mix.steer = p.steer;
       if (p.moe) {
         mix.moe_out = s_.down_e;
         mix.moe_weights = s_.weights;
@@ -730,25 +733,30 @@ bool Executor::HcMix(const DeviceMixer& m, const float* res, bool normed,
       const bool vec_rows = n_tokens <= kVecBatch;
       if (!vec_rows)
         mix.mixed_q8 = nullptr;
-      if (!options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens,
-                                         stream_)) {
+      if (options_.ops->hc_mix_q8_fused(hc_fused_state_, mix, n_tokens,
+                                        stream_)) {
+        inject_fused_ = nullptr;
+        q8t_src_ = nullptr;
+        half_src_ = nullptr;
+        if (vec_rows)
+          mixed_q8_ready_ = {mixed, s_.mixed_q8_1, n_tokens, c.hidden_size};
+        inject_parts_ = fused_inject ? HcInjectParts(c.hidden_size) : 1;
+        return inject == nullptr || m.inject.empty() || fused_inject ||
+               Dense(m.inject, s_.xn, inject, n_tokens, error_msg);
+      }
+      // An ops override may decline a steered mix (Qwen4expOps): the combine
+      // and the mixer then run unfused below, as they would without it.
+      if (p.steer.v == nullptr) {
         AssignError(error_msg, "fused HC mixer failed");
         return false;
       }
-      inject_fused_ = nullptr;
-      q8t_src_ = nullptr;
-      half_src_ = nullptr;
-      if (vec_rows)
-        mixed_q8_ready_ = {mixed, s_.mixed_q8_1, n_tokens, c.hidden_size};
-      inject_parts_ = fused_inject ? HcInjectParts(c.hidden_size) : 1;
-      return inject == nullptr || m.inject.empty() || fused_inject ||
-             Dense(m.inject, s_.xn, inject, n_tokens, error_msg);
     }
     // Another mixer follows after all: run the combine Combine left.
     if (p.moe)
       PendingMoeEpilogue(p.n);
     HcCombineQ8_1(p.res, p.block_out, p.inject, p.inject_parts, p.gamma, p.xn,
-                  p.xn_q8, p.n, c.hidden_size, c.hc_count, c.rms_eps, stream_);
+                  p.xn_q8, p.n, c.hidden_size, c.hc_count, c.rms_eps, stream_,
+                  p.steer);
   }
   // Without `normed` this mixer's grouped norm of res is computed here (F32);
   // otherwise the previous combine produced it, as F16 plus tiled Q8 on the

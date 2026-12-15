@@ -1594,6 +1594,66 @@ __device__ __forceinline__ float block_sum(float v, float* red /*[32]*/) {
 
 // post-conv + residual: out = (x + w . history) * scale; block: blk = cur, cur
 // = out; else cur += out.
+// Row `row` of a ConvResid write as its consumers read it: the sum of its
+// nsum partials in order.
+__device__ __forceinline__ float conv_resid_x(const ConvResidArgs& a, int row,
+                                              int c) {
+  if (a.nsum == 8) {
+    // Every partial in flight at once, as conv_resid_elem reads them.
+    float v[8];
+#pragma unroll
+    for (int e = 0; e < 8; ++e)
+      v[e] = a.x[((size_t)row * 8 + e) * 2304 + c];
+    float xc = 0.f;
+#pragma unroll
+    for (int e = 0; e < 8; ++e)
+      xc += v[e];
+    return xc;
+  }
+  if (a.nsum > 1) {
+    float xc = 0.f;
+    for (int e = 0; e < a.nsum; ++e)
+      xc += a.x[((size_t)row * a.nsum + e) * 2304 + c];
+    return xc;
+  }
+  return a.x[(size_t)row * 2304 + c];
+}
+
+// The steering scale of row `row` (coefficient, or -coefficient * (x . v) for
+// ablation) in one fixed order for every launch shape: 576 lanes of 4
+// channels (lane t takes t, t + 576, ...), a wave shuffle tree per 32 lanes
+// and the 18 wave sums in order. A block of any multiple of 32 threads steps
+// over the lanes, so the mix, the standalone ConvResid and the verification
+// pre-pass give a row the same bits. Every thread of the block calls it.
+__device__ __forceinline__ float conv_resid_steer_scale(const ConvResidArgs& a,
+                                                        int row) {
+  if (!a.steer_ablate)
+    return a.steer_coefficient;
+  __shared__ float wave_sums[18];
+  for (unsigned base = 0; base < 576; base += blockDim.x) {
+    const unsigned lane = base + threadIdx.x;
+    if (base + (threadIdx.x & ~31u) < 576) {  // whole waves only
+      float d = 0.f;
+#pragma unroll
+      for (int r = 0; r < 4; ++r) {
+        const int c = static_cast<int>(lane) + r * 576;
+        d = fmaf(conv_resid_x(a, row, c), a.steer_v[c], d);
+      }
+      d = wsum(d);
+      if ((threadIdx.x & 31u) == 0)
+        wave_sums[lane / 32] = d;
+    }
+  }
+  __syncthreads();
+  float total = 0.f;
+  for (int w = 0; w < 18; ++w)
+    total += wave_sums[w];
+  __syncthreads();
+  return -a.steer_coefficient * total;
+}
+
+// kSteer: row r's input is steered with the pre-pass scale steer_scale[r].
+template<bool kSteer = false>
 __device__ __forceinline__ void conv_resid_elem(const ConvResidArgs& a, int c,
                                                 int tok = 0) {
   const size_t to = (size_t)tok * 2304;
@@ -1616,6 +1676,8 @@ __device__ __forceinline__ void conv_resid_elem(const ConvResidArgs& a, int c,
     } else {
       xc = a.x[(size_t)r * 2304 + c];
     }
+    if constexpr (kSteer)
+      xc = fmaf(a.steer_scale[r], a.steer_v[c], xc);
     return xc;
   };
   const float xc = input(tok);
@@ -1650,12 +1712,25 @@ __device__ __forceinline__ void conv_resid_elem(const ConvResidArgs& a, int c,
 // The same for a whole 512-thread block (k_mix prologue): every load of the 5
 // elements per thread is issued before the first one is consumed, instead of
 // one dependent chain per element.
+// kOwn (with kSteer): no pre-pass scales; the block reduces its row's.
+template<bool kSteer = false, bool kOwn = false>
 __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
                                                  int tok) {
   constexpr int R = 4;  // 2304 / 576 = 4 exact
   const size_t to = (size_t)tok * 2304;
   const SlotEntry* sl = a.slot + tok * 48;
   float xin[R][4], wv[R][4], cv[R];
+  // Without pre-pass scales (`own`), the row's steering scale is reduced
+  // here from the raw row the loop below loads with every other operand:
+  // lane t holds channels t + r * 576, the order of conv_resid_steer_scale.
+  constexpr bool own = kSteer && kOwn;
+  float sv[kSteer ? R : 1];
+  // The direction does not depend on the producers: its loads go first.
+  if constexpr (own) {
+#pragma unroll
+    for (int r = 0; r < R; ++r)
+      sv[r] = a.steer_v[threadIdx.x + r * 576];
+  }
 #pragma unroll
   for (int r = 0; r < R; ++r) {
     const int c = threadIdx.x + r * 576;
@@ -1677,9 +1752,29 @@ __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
       } else {
         xc = a.x[(size_t)row * 2304 + c];
       }
+      if constexpr (kSteer)
+        xc = fmaf(a.steer_scale[row], a.steer_v[c], xc);
       return xc;
     };
-    const float xc = input(tok);
+    float xc;
+    if constexpr (own) {
+      // input()'s loads unsteered (steered below; the same sum as
+      // conv_resid_x for the 8 or 1 partials a mix job carries).
+      if (a.nsum == 8) {
+        float v[8];
+#pragma unroll
+        for (int e = 0; e < 8; ++e)
+          v[e] = a.x[((size_t)tok * 8 + e) * 2304 + c];
+        xc = 0.f;
+#pragma unroll
+        for (int e = 0; e < 8; ++e)
+          xc += v[e];
+      } else {
+        xc = a.x[(size_t)tok * 2304 + c];
+      }
+    } else {
+      xc = input(tok);
+    }
     xin[r][3] = xc;
     if (a.cap) {
       const int j = a.ri ? a.ri[tok] : tok;
@@ -1694,6 +1789,40 @@ __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
     for (int i = 0; i < 4; ++i)
       wv[r][i] = a.w[(size_t)c * 4 + i];
     cv[r] = a.cur[to + c];
+  }
+  if constexpr (own) {
+    {
+      float scale = a.steer_coefficient;
+      if (a.steer_ablate) {
+        // Read back as four float4 and a float2, summed in wave order.
+        __shared__ __align__(16) float wave_sums[20];
+        float d = 0.f;
+#pragma unroll
+        for (int r = 0; r < R; ++r)
+          d = fmaf(xin[r][3], sv[r], d);
+        d = wsum(d);
+        if ((threadIdx.x & 31u) == 0)
+          wave_sums[threadIdx.x / 32] = d;
+        __syncthreads();
+        const float4* w4 = reinterpret_cast<const float4*>(wave_sums);
+        float total = 0.f;
+#pragma unroll
+        for (int w = 0; w < 4; ++w) {
+          const float4 q = w4[w];
+          total += q.x;
+          total += q.y;
+          total += q.z;
+          total += q.w;
+        }
+        const float2 tail = reinterpret_cast<const float2*>(wave_sums)[8];
+        total += tail.x;
+        total += tail.y;
+        scale = -a.steer_coefficient * total;
+      }
+#pragma unroll
+      for (int r = 0; r < R; ++r)
+        xin[r][3] = fmaf(scale, sv[r], xin[r][3]);
+    }
   }
 #pragma unroll
   for (int r = 0; r < R; ++r) {
@@ -1717,10 +1846,26 @@ __device__ __forceinline__ void conv_resid_block(const ConvResidArgs& a,
     }
   }
 }
+template<bool kSteer = false>
 __global__ void __launch_bounds__(256) k_conv_resid(ConvResidArgs a) {
   const int c = blockIdx.x * 256 + threadIdx.x;
   if (c < 2304)
-    conv_resid_elem(a, c, blockIdx.z);
+    conv_resid_elem<kSteer>(a, c, blockIdx.z);
+}
+
+// A steered decode ConvResid without pre-pass scales (no `cap`): one block
+// per row, as the k_mix prologue, reducing the row's scale in the block.
+__global__ void __launch_bounds__(576) k_conv_resid_rows_steer(ConvResidArgs a) {
+  conv_resid_block<true, true>(a, blockIdx.x);
+}
+
+// The scales of a step's rows (conv_resid_steer_scale) for rows that read
+// the steered inputs of the rows before them (verification, `cap`).
+__global__ void __launch_bounds__(576) k_conv_resid_steer_scales(
+    ConvResidArgs a, float* scales) {
+  const float scale = conv_resid_steer_scale(a, blockIdx.x);
+  if (threadIdx.x == 0)
+    scales[blockIdx.x] = scale;
 }
 
 typedef _Float16 v4h __attribute__((ext_vector_type(4)));
@@ -1730,13 +1875,37 @@ __device__ __forceinline__ float4 h4f(v4h v) {
 // Attention-residual mix, one block (18 waves = 576 threads = 2304/4) per query
 // row. Optional prologue: the previous op's post-conv + residual (single-row
 // jobs); optional epilogue: RMS norm with weights.
+template<bool kSteer = false, bool kOwn = false>
 __global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
   __shared__ float sc[8], coef[8], red[18];
   const int q = blockIdx.x, tok = blockIdx.y, wave = threadIdx.x / 32,
             lane = threadIdx.x % 32;
   const size_t toff = (size_t)tok * 2304;
+  // A steered prologue reduces its row before it writes it: the waves whose
+  // state the prologue leaves alone load it first, under that reduction.
+  float4 xpre[kSteer ? 18 : 1];
+  bool loaded = false;
+  if constexpr (kSteer) {
+    loaded = j.has_cr && wave < j.n && j.st[wave] != j.cr.cur &&
+             j.st[wave] != j.cr.blk;
+    if (loaded) {
+      const float4* xp = (const float4*)(j.st[wave] + toff);
+      const v4h* xh = j.sh[wave]
+                          ? (const v4h*)((const _Float16*)j.sh[wave] + toff)
+                          : nullptr;
+      if (xh) {
+#pragma unroll
+        for (int i = 0; i < 18; ++i)
+          xpre[i] = h4f(xh[lane + 32 * i]);
+      } else {
+#pragma unroll
+        for (int i = 0; i < 18; ++i)
+          xpre[i] = xp[lane + 32 * i];
+      }
+    }
+  }
   if (j.has_cr) {
-    conv_resid_block(j.cr, tok);
+    conv_resid_block<kSteer, kOwn>(j.cr, tok);
     __syncthreads();
   }
   const float* qv = j.query + (size_t)q * 2304;
@@ -1747,7 +1916,11 @@ __global__ void __launch_bounds__(576) k_mix(MixJob j, float eps) {
     const float4* qp = (const float4*)qv;
     float ss = 0.f, d = 0.f;
     float4 xv[18];
-    if (xh) {
+    if (loaded) {
+#pragma unroll
+      for (int i = 0; i < 18; ++i)
+        xv[i] = xpre[i];
+    } else if (xh) {
 #pragma unroll
       for (int i = 0; i < 18; ++i)
         xv[i] = h4f(xh[lane + 32 * i]);
@@ -4536,15 +4709,30 @@ __device__ __forceinline__ float moe_slot_sum(const float* __restrict__ pairs,
 // 16 tokens of 256 channels and keeps the 4-token window in registers.
 // SL = 1: the same with the input rows themselves (hip::conv_k + hip::add_k of
 // the attention output).
-template<int SL>
+// With kSteer, token t's input is steered by sv (the direction) and ss[t]
+// (its LaunchSteerRowScales / LaunchSteerPairScales scale).
+template<int SL, bool kSteer = false>
+__device__ __forceinline__ float steered_slot_sum(
+    const float* __restrict__ pairs, const float* __restrict__ sw, size_t t,
+    int c, int C, const float* __restrict__ sv, const float* __restrict__ ss) {
+  const float a = moe_slot_sum<SL>(pairs, sw, t, c, C);
+  if constexpr (kSteer)
+    return fmaf(ss[t], sv[c], a);
+  return a;
+}
+template<int SL, bool kSteer = false>
 __global__ void __launch_bounds__(256)
     k_moe_tail(const float* __restrict__ pairs, const float* __restrict__ state,
                const float* __restrict__ w, float* __restrict__ cur, int T,
-               int C, float scale, const float* __restrict__ sw) {
+               int C, float scale, const float* __restrict__ sw,
+               const float* __restrict__ sv = nullptr,
+               const float* __restrict__ ss = nullptr) {
   const int c = blockIdx.x * 256 + threadIdx.x, t0 = blockIdx.y * 16;
   if (c >= C)
     return;
-  auto slot_sum = [&](int t) { return moe_slot_sum<SL>(pairs, sw, t, c, C); };
+  auto slot_sum = [&](int t) {
+    return steered_slot_sum<SL, kSteer>(pairs, sw, t, c, C, sv, ss);
+  };
   float xin[4];
 #pragma unroll
   for (int i = 0; i < 3; ++i) {
@@ -4577,10 +4765,12 @@ __global__ void __launch_bounds__(256)
 
 // The convolution history after the ubatch: its last 3 inputs (as
 // hip::conv_state_k), the inputs being the slot sums of k_moe_tail.
-template<int SL>
+template<int SL, bool kSteer = false>
 __global__ void k_moe_tail_state(const float* __restrict__ pairs,
                                  float* __restrict__ state, int T, int C,
-                                 const float* __restrict__ sw) {
+                                 const float* __restrict__ sw,
+                                 const float* __restrict__ sv = nullptr,
+                                 const float* __restrict__ ss = nullptr) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c >= C)
     return;
@@ -4593,7 +4783,7 @@ __global__ void k_moe_tail_state(const float* __restrict__ pairs,
       nw[j] = old[idx];
     } else {
       const size_t t = idx - 3;
-      const float a = moe_slot_sum<SL>(pairs, sw, t, c, C);
+      const float a = steered_slot_sum<SL, kSteer>(pairs, sw, t, c, C, sv, ss);
       nw[j] = a;
     }
   }
@@ -4601,11 +4791,13 @@ __global__ void k_moe_tail_state(const float* __restrict__ pairs,
     state[(size_t)c * 3 + j] = nw[j];
 }
 
-template<int SL>
+template<int SL, bool kSteer = false>
 __global__ void k_moe_tail_state_capture(const float* __restrict__ pairs,
                                          const float* __restrict__ old_state,
                                          float* __restrict__ dst_state, int T,
-                                         int C, const float* __restrict__ sw) {
+                                         int C, const float* __restrict__ sw,
+                                         const float* __restrict__ sv = nullptr,
+                                         const float* __restrict__ ss = nullptr) {
   const int c = blockIdx.x * blockDim.x + threadIdx.x;
   if (c >= C)
     return;
@@ -4615,7 +4807,7 @@ __global__ void k_moe_tail_state_capture(const float* __restrict__ pairs,
       dst_state[(size_t)c * 3 + j] = old_state[(size_t)c * 3 + idx];
     } else {
       const size_t t = idx - 3;
-      const float a = moe_slot_sum<SL>(pairs, sw, t, c, C);
+      const float a = steered_slot_sum<SL, kSteer>(pairs, sw, t, c, C, sv, ss);
       dst_state[(size_t)c * 3 + j] = a;
     }
   }
@@ -5783,7 +5975,15 @@ void TouchN(hipStream_t s, const TouchList& l, int blocks) {
 }
 
 void Mix(hipStream_t s, const MixJob& j, float eps) {
-  k_mix<<<dim3(j.nq, j.ntok), 576, 0, s>>>(j, eps);
+  if (j.has_cr && j.cr.steer_v != nullptr && j.cr.steer_scale == nullptr) {
+    if (j.cr.cap != nullptr)
+      throw std::invalid_argument(
+          "inkling2: a steered verification mix needs pre-pass scales");
+    k_mix<true, true><<<dim3(j.nq, j.ntok), 576, 0, s>>>(j, eps);
+  } else if (j.has_cr && j.cr.steer_v != nullptr)
+    k_mix<true><<<dim3(j.nq, j.ntok), 576, 0, s>>>(j, eps);
+  else
+    k_mix<<<dim3(j.nq, j.ntok), 576, 0, s>>>(j, eps);
   Chk("mix");
 }
 void Rms(hipStream_t s, const NormJobs& j, float eps, int nb) {
@@ -5859,8 +6059,22 @@ void AttnDecodeSegs(hipStream_t s, const AttnArgs& a0, int nb,
   ia::decode_reduce<<<dim3(24, 1, nb), 128, 0, s>>>(a);
   Chk("attn_decode_segs");
 }
+void ConvResidSteerScales(hipStream_t s, const ConvResidArgs& a, int nb,
+                          float* scales) {
+  k_conv_resid_steer_scales<<<nb, 576, 0, s>>>(a, scales);
+  Chk("conv_resid_steer_scales");
+}
+
 void ConvResid(hipStream_t s, const ConvResidArgs& a, int nb) {
-  k_conv_resid<<<dim3(9, 1, nb), 256, 0, s>>>(a);
+  if (a.steer_v != nullptr && a.steer_scale == nullptr) {
+    if (a.cap != nullptr)
+      throw std::invalid_argument(
+          "inkling2: a steered verification ConvResid needs pre-pass scales");
+    k_conv_resid_rows_steer<<<nb, 576, 0, s>>>(a);
+  } else if (a.steer_v != nullptr)
+    k_conv_resid<true><<<dim3(9, 1, nb), 256, 0, s>>>(a);
+  else
+    k_conv_resid<<<dim3(9, 1, nb), 256, 0, s>>>(a);
   Chk("conv_resid");
 }
 __global__ void __launch_bounds__(256)
@@ -6521,25 +6735,46 @@ void MoeDownPrefill(hipStream_t s, int fmt, int tile, const void* w,
 }
 
 void MoeTail(hipStream_t s, const float* pairs, float* state, const float* w,
-             float* cur, int t, int c, float scale, const float* sw) {
-  k_moe_tail<8><<<dim3((c + 255) / 256, (t + 15) / 16), 256, 0, s>>>(
-      pairs, state, w, cur, t, c, scale, sw);
-  k_moe_tail_state<8><<<(c + 127) / 128, 128, 0, s>>>(pairs, state, t, c, sw);
+             float* cur, int t, int c, float scale, const float* sw,
+             const float* sv, const float* ss) {
+  if (sv != nullptr) {
+    k_moe_tail<8, true><<<dim3((c + 255) / 256, (t + 15) / 16), 256, 0, s>>>(
+        pairs, state, w, cur, t, c, scale, sw, sv, ss);
+    k_moe_tail_state<8, true>
+        <<<(c + 127) / 128, 128, 0, s>>>(pairs, state, t, c, sw, sv, ss);
+  } else {
+    k_moe_tail<8><<<dim3((c + 255) / 256, (t + 15) / 16), 256, 0, s>>>(
+        pairs, state, w, cur, t, c, scale, sw);
+    k_moe_tail_state<8><<<(c + 127) / 128, 128, 0, s>>>(pairs, state, t, c, sw);
+  }
   Chk("moe_tail");
 }
 void MoeTailStateCapture(hipStream_t s, const float* pairs,
                          const float* old_state, float* dst_state, int t, int c,
-                         const float* sw) {
-  k_moe_tail_state_capture<8>
-      <<<(c + 127) / 128, 128, 0, s>>>(pairs, old_state, dst_state, t, c, sw);
+                         const float* sw, const float* sv, const float* ss) {
+  if (sv != nullptr)
+    k_moe_tail_state_capture<8, true><<<(c + 127) / 128, 128, 0, s>>>(
+        pairs, old_state, dst_state, t, c, sw, sv, ss);
+  else
+    k_moe_tail_state_capture<8>
+        <<<(c + 127) / 128, 128, 0, s>>>(pairs, old_state, dst_state, t, c, sw);
   Chk("moe_tail_state_capture");
 }
 
 void ConvAdd(hipStream_t s, const float* x, float* state, const float* w,
-             float* cur, int t, int c, float scale) {
-  k_moe_tail<1><<<dim3((c + 255) / 256, (t + 15) / 16), 256, 0, s>>>(
-      x, state, w, cur, t, c, scale, nullptr);
-  k_moe_tail_state<1><<<(c + 127) / 128, 128, 0, s>>>(x, state, t, c, nullptr);
+             float* cur, int t, int c, float scale, const float* sv,
+             const float* ss) {
+  if (sv != nullptr) {
+    k_moe_tail<1, true><<<dim3((c + 255) / 256, (t + 15) / 16), 256, 0, s>>>(
+        x, state, w, cur, t, c, scale, nullptr, sv, ss);
+    k_moe_tail_state<1, true>
+        <<<(c + 127) / 128, 128, 0, s>>>(x, state, t, c, nullptr, sv, ss);
+  } else {
+    k_moe_tail<1><<<dim3((c + 255) / 256, (t + 15) / 16), 256, 0, s>>>(
+        x, state, w, cur, t, c, scale, nullptr);
+    k_moe_tail_state<1>
+        <<<(c + 127) / 128, 128, 0, s>>>(x, state, t, c, nullptr);
+  }
   Chk("conv_add");
 }
 

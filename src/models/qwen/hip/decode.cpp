@@ -1,6 +1,7 @@
 #if defined(ENGINE_ENABLE_HIP)
 #include <gufo/ext/experimental/dispatch_telemetry.hpp>
 #include <gufo/ext/experimental/hip_utils.hpp>
+#include <optional>
 #include <stdexcept>
 
 #include "src/families/qwen/hip_common/attention_policy.hpp"
@@ -59,7 +60,14 @@ tokenization::TokenId QwenGpuExecutor::ForwardTokenImpl(
                            self.arena_.stream));
 
   EmitDecodeRouteTelemetry(self.weights_, self.policy_);
+  // A steering-only plan runs the stock step with steering fused into its
+  // residual adds, captured in its own graph.
+  const DeviceLoraPlan* steering = Adapted ? nullptr : self.lora_.get();
+  auto& graph = steering ? self.steered_graph_executor_ : self.graph_executor_;
   auto graph_key = self.graph_key_;
+  if (steering)
+    graph_key.workload_identity = ExtendQwenGraphWorkloadIdentity(
+        graph_key.workload_identity, steering->SteeringGraphIdentity());
   const auto target_layers = self.arena_.GetTargetLayerCapture();
   graph_key.workload_identity = ExtendQwenGraphWorkloadIdentity(
       graph_key.workload_identity, target_layers.size());
@@ -71,49 +79,51 @@ tokenization::TokenId QwenGpuExecutor::ForwardTokenImpl(
       graph_key.workload_identity, self.arena_.RecurrentIoIdentity());
   const QwenGraphRejection graph_rejections = ResolveQwenGraphRejections(
       compute_logits, use_split_k_decode,
-      !Adapted && self.graph_executor_.IsEnabled() &&
+      !Adapted && graph.IsEnabled() &&
           pos >= self.vision_input_.layout().PrefixLength());
   detail::EmitQwenGraphEligibility(
       graph_key.execution_identity, graph_key.workload_identity,
       static_cast<std::uint32_t>(graph_rejections));
 
   const auto launch_captured_graph = [&]() {
-    if (!self.graph_executor_.Launch(self.arena_.stream, graph_key)) {
-      self.graph_executor_.Reset();
+    if (!graph.Launch(self.arena_.stream, graph_key)) {
+      graph.Reset();
       throw std::runtime_error(
           "Qwen HIP graph launch failed; captured graph was invalidated");
     }
   };
 
+  const auto step = [&]() {
+    if (steering)
+      ExecuteSteeredDecodeStep(self.arena_, self.weights_, self.policy_,
+                               token_id, pos, compute_logits, recurrent_state,
+                               &self.vision_input_, *steering);
+    else
+      ExecuteDecodeStep(self.arena_, self.weights_, self.policy_, token_id, pos,
+                        compute_logits, recurrent_state, &self.vision_input_);
+  };
+  std::optional<DeviceLoraPlan::Submission> submission;
+  if (self.lora_)
+    submission.emplace(*self.lora_, self.arena_.stream);
   if constexpr (Adapted) {
-    DeviceLoraPlan::Submission submission{*self.lora_, self.arena_.stream};
     ExecuteAdaptedDecodeStep(self.arena_, self.weights_, self.policy_, token_id,
                              pos, compute_logits, recurrent_state,
                              &self.vision_input_, *self.lora_);
   } else if (graph_rejections == QwenGraphRejection::kNone) {
-    if (self.graph_executor_.IsCapturedFor(graph_key)) {
+    if (graph.IsCapturedFor(graph_key)) {
       launch_captured_graph();
     } else {
-      // Target feature taps change the captured copy operations.
-      if (self.graph_executor_.IsCaptured())
-        self.graph_executor_.Reset();
-      const bool ok =
-          self.graph_executor_.TryCapture(self.arena_.stream, graph_key, [&]() {
-            ExecuteDecodeStep(self.arena_, self.weights_, self.policy_,
-                              token_id, pos, compute_logits, recurrent_state,
-                              &self.vision_input_);
-          });
-      if (ok) {
+      // Target feature taps (and a new steering selection) change the
+      // captured operations.
+      if (graph.IsCaptured())
+        graph.Reset();
+      if (graph.TryCapture(self.arena_.stream, graph_key, step))
         launch_captured_graph();
-      } else {
-        ExecuteDecodeStep(self.arena_, self.weights_, self.policy_, token_id,
-                          pos, compute_logits, recurrent_state,
-                          &self.vision_input_);
-      }
+      else
+        step();
     }
   } else {
-    ExecuteDecodeStep(self.arena_, self.weights_, self.policy_, token_id, pos,
-                      compute_logits, recurrent_state, &self.vision_input_);
+    step();
   }
 
   if (!compute_logits) {
@@ -126,7 +136,7 @@ tokenization::TokenId QwenGpuExecutor::ForwardTokenImpl(
                            hipMemcpyDeviceToHost, self.arena_.stream));
   HIP_CHECK(hipStreamSynchronize(self.arena_.stream));
 
-  if constexpr (Adapted)
+  if (Adapted || steering)
     if (next_token_id == UINT32_MAX)
       ReportNonfiniteLora(nullptr);
   const auto result = CheckedSampleToken(next_token_id, config.vocab_size);

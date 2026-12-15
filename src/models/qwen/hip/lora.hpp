@@ -7,6 +7,8 @@
 #include <initializer_list>
 #include <utility>
 
+#include "src/families/qwen/kernels/ops/norm_residual.hpp"
+
 namespace gufo::hip {
 class QwenGpuModel;
 
@@ -61,5 +63,36 @@ inline void SteerRows(const DeviceLoraPlan& plan, std::uint32_t site, float* y,
                       std::size_t rows, std::size_t hidden,
                       hipStream_t stream) {
   plan.Steer(site, y, {static_cast<std::uint32_t>(rows), 0, hidden}, stream);
+}
+
+// hidden += steer(update) for `rows` hidden-width rows at a steered site of
+// the plan, in one fused pass. Returns false, launching nothing, when there
+// is no plan or the site is not steered; the caller then adds as usual.
+inline bool SteerResidual(const DeviceLoraPlan* plan, std::uint32_t site,
+                          float* hidden, float* update, std::size_t rows,
+                          std::size_t hidden_size, hipStream_t stream) {
+  return plan != nullptr &&
+         plan->SteerResidualAdd(
+             site, hidden, update, hidden,
+             {static_cast<std::uint32_t>(rows),
+              static_cast<std::uint32_t>(hidden_size), hidden_size},
+             stream);
+}
+
+// SteerResidual followed by the RMS norm of the updated row into `normed`,
+// in one pass (LaunchSteerResidualRMSNorm): a decode row's residual add and
+// the norm that reads it. Returns false, launching nothing, as SteerResidual.
+inline bool SteerResidualNorm(const DeviceLoraPlan* plan, std::uint32_t site,
+                              float* hidden, float* update, const float* weight,
+                              float* normed, std::size_t hidden_size, float eps,
+                              hipStream_t stream) {
+  if (plan == nullptr || !plan->Steers(site))
+    return false;
+  const auto width = static_cast<std::uint32_t>(hidden_size);
+  const SteeringTerm term =
+      plan->FuseSteer(site, update, {1, width, hidden_size}, stream);
+  LaunchSteerResidualRMSNorm(hidden, update, term, weight, normed, hidden_size,
+                             eps, stream);
+  return true;
 }
 }  // namespace gufo::hip
