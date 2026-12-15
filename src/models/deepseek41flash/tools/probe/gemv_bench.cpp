@@ -210,7 +210,10 @@ int main(int argc, char** argv) {
       {"iq2xs_down", 17, 74, 5120, 2304, true},
       {"iq2s_up", 22, 82, 2304, 5120, false},
       {"iq2s_down", 22, 82, 5120, 2304, true},
+      {"iq3xxs_up", 18, 98, 2304, 5120, false},
       {"iq3xxs_down", 18, 98, 5120, 2304, true},
+      {"iq3s_down", 21, 110, 5120, 2304, true},
+      {"mxfp4_down", 39, 136, 5120, 2304, true},
       {"q2k_down", 10, 84, 5120, 2304, true},
   };
   constexpr int kExperts = 384;

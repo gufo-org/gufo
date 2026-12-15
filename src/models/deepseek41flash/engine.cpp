@@ -239,7 +239,8 @@ std::vector<int> Model::EncodeChat(std::span<const ChatMessage> messages,
     ds41_tokens tokens{};
     ds41_tokenize_rendered_chat(engine_, rendered.data() + from,
                                 rendered.size() - from, &tokens, literal.data(),
-                                literal.size());
+                                literal.size(),
+                                options.release == TemplateRelease::k1214);
     return TakeTokens(&tokens);
   };
   auto tokens = encode(0);

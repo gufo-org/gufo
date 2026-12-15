@@ -173,11 +173,12 @@ void ds41_tokens_free(ds41_tokens* tokens);
 void ds41_tokenize_text(ds41_engine* engine, const char* text, size_t len,
                         ds41_tokens* out);
 /* Control-token spellings become their tokens, except where they overlap
- * one of `literal` (ordered byte ranges of `text`), which stays text. */
+ * one of `literal` (ordered byte ranges of `text`), which stays text. With
+ * `grounding`, the eight grounding markers are control tokens too. */
 void ds41_tokenize_rendered_chat(ds41_engine* engine, const char* text,
                                  size_t len, ds41_tokens* out,
                                  const ds41_text_span* literal = nullptr,
-                                 size_t n_literal = 0);
+                                 size_t n_literal = 0, bool grounding = false);
 /* Where the last pretokenizer piece of plain `text` starts: appending to
  * `text` can change only that piece. */
 size_t ds41_last_piece_start(const char* text, size_t len);

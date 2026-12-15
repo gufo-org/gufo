@@ -8,12 +8,13 @@
                              apply_to = function)
 #endif
 
-/* Batched routed-expert projections for IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS and IQ2_S
- * weights (and IQ3_XXS and Q2_K down projections) on the FP16 matrix cores. The
- * activations are rounded to FP16 (11-bit mantissa, against the 8-bit block
- * quantization of MMQ's Q8_1 inputs) and each weight decodes to FP16 with its
- * sub-block scale folded in, so the K loop issues no per-block scale arithmetic
- * beside the matrix-core products; the products accumulate in FP32.
+/* Batched routed-expert projections for IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S
+ * and IQ3_XXS weights (and IQ3_S, MXFP4 and Q2_K down projections) on the FP16
+ * matrix cores. The activations are rounded to FP16 (11-bit mantissa, against
+ * the 8-bit block quantization of MMQ's Q8_1 inputs) and each weight decodes to
+ * FP16 with its sub-block scale folded in, so the K loop issues no per-block
+ * scale arithmetic beside the matrix-core products; the products accumulate in
+ * FP32.
  *
  * Work is listed by the host: `rows` holds the slots grouped by expert
  * (expert e owns rows[bounds[e] .. bounds[e + 1])), and each tile entry
@@ -443,6 +444,123 @@ struct Format<18> {
   }
 };
 
+/* IQ3_S (110 bytes): d, qs[64], qh[8], signs[32], scales[4]. Sub-block ib
+ * has eight codebook bytes, a qh byte whose bit 2 l and 2 l + 1 extend the
+ * two entries of group l to nine bits, four sign bytes (a bit mask per group)
+ * and the scale nibble ib % 2 of scales[ib / 2]: weight = d (1 + 2 s) *
+ * +-magnitude. */
+template<>
+struct Format<21> {
+  static constexpr int kBytes = 110, kWords = 28;
+  static constexpr bool kAligned = false;
+  static constexpr bool kShareActivations = true;
+  struct Tables {
+    uint2 grid[512];
+    uint2 signs[256];
+  };
+  static __device__ void fill(Tables& t, int tid) {
+    for (int i = tid; i < 512; i += 256) {
+      const uint32_t g = iq3s_grid[i];
+      t.grid[i] = make_uint2(pack_half2(static_cast<float>(g & 0xffu),
+                                        static_cast<float>((g >> 8) & 0xffu)),
+                             pack_half2(static_cast<float>((g >> 16) & 0xffu),
+                                        static_cast<float>(g >> 24)));
+    }
+    uint32_t w[2] = {0, 0};
+#pragma unroll
+    for (int j = 0; j < 8; ++j)
+      w[j / 4] |= ((uint32_t)(tid >> j) & 1u) << (8 * (j % 4) + 7);
+    t.signs[tid] = make_uint2(w[0], w[1]);
+  }
+  struct Sub {
+    uint32_t q[2], qh, signs;
+    uint32_t scale;  // half2 (s, s)
+  };
+  static __device__ __forceinline__ Sub sub(const Raw<kWords>& b, int ib) {
+    const uint32_t qh = (b.w[(66 + ib) / 4] >> (8 * ((66 + ib) % 4))) & 0xffu;
+    const uint32_t sc =
+        (b.w[(106 + ib / 2) / 4] >> (8 * ((106 + ib / 2) % 4))) >>
+        (4 * (ib % 2));
+    const float scale =
+        half_bits(b.w[0]) * static_cast<float>(1 + 2 * (sc & 15u));
+    return {{__builtin_amdgcn_alignbyte(b.w[2 * ib + 1], b.w[2 * ib], 2),
+             __builtin_amdgcn_alignbyte(b.w[2 * ib + 2], b.w[2 * ib + 1], 2)},
+            qh,
+            __builtin_amdgcn_alignbyte(b.w[19 + ib], b.w[18 + ib], 2),
+            pack_half2(scale, scale)};
+  }
+  static __device__ __forceinline__ void decode(const Sub& s, int l,
+                                                const Tables& t,
+                                                uint32_t* out) {
+    const uint32_t q = s.q[l / 2] >> (16 * (l % 2));
+    const uint2 g0 = t.grid[(q & 0xffu) | ((s.qh << (8 - 2 * l)) & 0x100u)];
+    const uint2 g1 =
+        t.grid[((q >> 8) & 0xffu) | ((s.qh << (7 - 2 * l)) & 0x100u)];
+    Format<16>::apply_f16(make_uint4(g0.x, g0.y, g1.x, g1.y),
+                          t.signs[(s.signs >> (8 * l)) & 0xffu], s.scale, out);
+  }
+};
+
+/* MXFP4 (136 bytes, word aligned: eight 17-byte blocks of 32 values): an E8M0
+ * exponent e and 16 bytes of E2M1 codes, the low nibbles the first 16 values
+ * and the high nibbles the last 16. A code is a sign bit and an index into
+ * {0, 1, 2, 3, 4, 6, 8, 12}: weight = that value * 2^(e - 128). Every value
+ * is a power of two or three times one, so the high byte of its FP16 comes
+ * from a byte permute (the low byte is zero) and the scale multiplies
+ * exactly. */
+template<>
+struct Format<39> {
+  static constexpr int kBytes = 136, kWords = 34;
+  static constexpr bool kAligned = true;
+  static constexpr bool kShareActivations = false;
+  struct Tables {
+    uint32_t unused;
+  };
+  static __device__ void fill(Tables&, int) {}
+  struct Sub {
+    uint32_t q[4];
+    uint32_t scale;  // half2 (s, s)
+  };
+  static __device__ __forceinline__ uint32_t word_at(const Raw<kWords>& b,
+                                                     int byte) {
+    const int w = byte / 4, shift = byte % 4;
+    return shift ? __builtin_amdgcn_alignbyte(b.w[w + 1], b.w[w], shift)
+                 : b.w[w];
+  }
+  static __device__ __forceinline__ Sub sub(const Raw<kWords>& b, int ib) {
+    const uint32_t e = (b.w[(17 * ib) / 4] >> (8 * ((17 * ib) % 4))) & 0xffu;
+    const float scale =
+        __uint_as_float(e < 2 ? 0x00200000u << e : (e - 1) << 23);
+    return {{word_at(b, 17 * ib + 1), word_at(b, 17 * ib + 5),
+             word_at(b, 17 * ib + 9), word_at(b, 17 * ib + 13)},
+            pack_half2(scale, scale)};
+  }
+  static __device__ __forceinline__ void codes(uint32_t c, uint32_t scale_bits,
+                                               uint32_t* out) {
+    const uint32_t high =
+        __builtin_amdgcn_perm(0x4a484644u, 0x42403c00u, c & 0x07070707u) |
+        ((c & 0x08080808u) << 4);
+    const half2_t scale = __builtin_bit_cast(half2_t, scale_bits);
+    out[0] = __builtin_bit_cast(
+        uint32_t, __builtin_bit_cast(
+                      half2_t, __builtin_amdgcn_perm(high, 0u, 0x050c040cu)) *
+                      scale);
+    out[1] = __builtin_bit_cast(
+        uint32_t, __builtin_bit_cast(
+                      half2_t, __builtin_amdgcn_perm(high, 0u, 0x070c060cu)) *
+                      scale);
+  }
+  /* l is a lane-dependent group of eight: groups 0 and 1 are the low
+   * nibbles of code bytes 0-7 and 8-15, groups 2 and 3 the high nibbles. */
+  static __device__ __forceinline__ void decode(const Sub& s, int l,
+                                                const Tables&, uint32_t* out) {
+    const uint32_t w0 = (l & 1) ? s.q[2] : s.q[0];
+    const uint32_t w1 = (l & 1) ? s.q[3] : s.q[1];
+    codes(l >= 2 ? w0 >> 4 : w0, s.scale, out);
+    codes(l >= 2 ? w1 >> 4 : w1, s.scale, out + 2);
+  }
+};
+
 /* Q2_K (84 bytes, word aligned): scales[16], qs[64], d, dmin. Sub-block ib
  * (half ib / 4 of the block, bit pair ib % 4 of its 32 code bytes) has two
  * 16-value scale bytes: weight = d (sc & 15) q - dmin (sc >> 4). Group l
@@ -735,13 +853,9 @@ void launch_routed(const uint8_t* w, const uint8_t* w_up,
                    const int32_t* bounds, const int32_t* tiles,
                    uint32_t n_tiles, const float* route_w, float limit, void* y,
                    int y_half, uint32_t m, uint32_t k) {
-  /* IQ3_XXS serves down projections only: no pair kernels. */
-  if constexpr (kType == 18)
-    routed_f16_kernel<kType, false, false>
-        <<<dim3((m + 255) / 256, n_tiles), 256>>>(
-            w, nullptr, w_table, w_up_table, expert_bytes, x, x_div, rows,
-            bounds, tiles, nullptr, 0.0f, y, m, k);
-  else if (w_up && y_half)
+  /* IQ3_S and MXFP4 serve down projections only: ds41_v41_routed_f16 refuses
+   * them a w_up. */
+  if (w_up && y_half)
     routed_f16_kernel<kType, true, true>
         <<<dim3((m + 127) / 128, n_tiles), 256>>>(
             w, w_up, w_table, w_up_table, expert_bytes, x, x_div, rows, bounds,
@@ -795,11 +909,20 @@ extern "C" int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
       launch_routed<22>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
                         tiles, n_tiles, route_w, limit, y, y_half, m, k);
       break;
-    /* Down projections only (the Unsloth Dynamic builds' IQ3_XXS and Q2_K). */
     case 18:
+      launch_routed<18>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
+                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      break;
+    case 21:
       if (b)
         return 1;
-      launch_routed<18>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
+      launch_routed<21>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
+                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      break;
+    case 39:
+      if (b)
+        return 1;
+      launch_routed<39>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
                         tiles, n_tiles, route_w, limit, y, y_half, m, k);
       break;
     case 10:
