@@ -41,6 +41,8 @@ struct State {
       "<tool_call>\n{\"name\": \"qprobe\", \"arguments\": {\"zz\": "
       "7}}\n</tool_call>"};
   std::string reasoning_close{"</think>"};
+  // The output reader withholds tool calls, as packages' readers do.
+  bool withhold_calls{false};
 };
 
 State& state();
