@@ -431,6 +431,9 @@ public:
   // The request declares tools with tool_choice auto and no response format:
   // its grammar is lazy, free until the call marker has been written.
   bool lazy_tools{false};
+  // The request asks for a constrained answer: a response format, or a
+  // required or named tool call.
+  bool shaped{false};
   [[nodiscard]] bool has_images() const { return !images.empty(); }
 };
 
