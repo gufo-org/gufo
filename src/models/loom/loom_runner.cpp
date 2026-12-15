@@ -889,9 +889,10 @@ public:
   // package has a drafter. After the epoch each row's next selection is
   // known, so a response that ends here releases its withheld output (tool
   // calls) with its last token. Requests that sample on the host (logits)
-  // run their own undrafted epoch with the host's token. Each row reports
-  // the epoch it ran in: its width is the rows that epoch submitted, so a
-  // batch split into hosted and device epochs reports each one, and a row
+  // run undrafted with the host's token: in the device rows' epoch when no
+  // row drafts, else in their own. Each row reports the epoch it ran in: its
+  // width is the rows that epoch submitted, so a batch split into hosted and
+  // drafted device epochs reports each one, and a row
   // that ran no epoch (stopped, forced, out of budget) keeps the serial
   // default. The embed API returns no plan of its own, so this is the
   // cohort Gufo submitted in one successful call, not a device measurement.
@@ -969,6 +970,52 @@ public:
         steps[i].failure = std::current_exception();
       }
     }
+    // Without drafting, every row consumes one token: hosted rows the host's,
+    // device rows their own pending selection, which decode_batch feeds
+    // them. One epoch then serves both kinds instead of two.
+    const bool drafted =
+        std::any_of(limits.begin(), limits.end(), [](auto l) { return l; });
+    if (!hosted.empty() && !active.empty() && !drafted) {
+      try {
+        std::vector<std::uint32_t> all_rows;
+        std::vector<std::int32_t> all_tokens;
+        for (const auto& h : hosted) {
+          all_rows.push_back(Require(decodes[h.index].state.get()).row());
+          all_tokens.push_back(h.token);
+        }
+        for (const auto row : rows) {
+          all_rows.push_back(row);
+          all_tokens.push_back(loom_text_embed_row_token(embed, row));
+        }
+        model_->Check(
+            loom_text_embed_decode_batch_tokens(
+                embed, all_rows.data(), all_rows.size(), all_tokens.data()),
+            "decode");
+        for (auto& h : hosted) {
+          ran_in(steps[h.index], all_rows.size());
+          auto& loom = Require(decodes[h.index].state.get());
+          CommitLocked(loom);
+          if (loom.flag)
+            SampleNextLocked(loom, *h.probe);
+          else
+            loom.next.reset();
+          FinishLocked(loom, steps[h.index], decodes[h.index].max_tokens);
+        }
+        for (const auto i : active) {
+          ran_in(steps[i], all_rows.size());
+          auto& loom = Require(decodes[i].state.get());
+          CommitLocked(loom);
+          FinishLocked(loom, steps[i], decodes[i].max_tokens);
+        }
+      } catch (...) {
+        const auto failure = std::current_exception();
+        for (const auto& h : hosted)
+          steps[h.index].failure = failure;
+        for (const auto i : active)
+          steps[i].failure = failure;
+      }
+      return steps;
+    }
     if (!hosted.empty()) {
       try {
         std::vector<std::uint32_t> hosted_rows;
@@ -1000,8 +1047,6 @@ public:
     if (active.empty())
       return steps;
     try {
-      const bool drafted =
-          std::any_of(limits.begin(), limits.end(), [](auto l) { return l; });
       if (!drafted) {
         model_->Check(
             loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
