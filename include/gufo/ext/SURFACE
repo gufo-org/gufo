@@ -206,6 +206,7 @@ src/runtime/cache/types.hpp
 src/runtime/constraint/json_constraint.hpp
 src/runtime/constraint/json_schema_lexeme.hpp
 src/runtime/distributed/pair_communicator.hpp
+src/runtime/distributed/tp_all_reduce.hpp
 src/runtime/distributed/tp_communicator.hpp
 src/runtime/distributed/tp_exchange_kernels.hpp
 src/runtime/hip/admission_memory.hpp

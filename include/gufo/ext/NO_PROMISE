@@ -111,6 +111,7 @@ src/platform/os/gpu_budget.hpp
 src/platform/os/rocblas_kernels.hpp
 src/platform/os/storage_medium.hpp
 src/runtime/distributed/pair_communicator.hpp
+src/runtime/distributed/tp_all_reduce.hpp
 src/runtime/distributed/tp_communicator.hpp
 src/runtime/distributed/tp_exchange_kernels.hpp
 src/runtime/hip/admission_memory.hpp

@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <span>
 #include <string>
 
 #include "src/runtime/distributed/tp_communicator.hpp"
@@ -22,6 +23,32 @@ struct TpAllReduce {
 };
 [[nodiscard]] TpAllReduce MakeTpAllReduce(
     std::shared_ptr<TpCommunicator> communicator);
+
+/// One row-split output of a gather (QueueGather): this rank's packed `rows`
+/// x `cols[rank]` block of `element_bytes`-byte elements (2 or 4) lies at
+/// `offset` bytes into the sent region on both ranks, and the joined full
+/// rows go to `out` (GatherColumns), which must not overlap the region.
+struct GatherBlock {
+  std::size_t offset{0};
+  void* out{nullptr};
+  std::size_t rows{0};
+  std::size_t cols0{0};
+  std::size_t cols1{0};
+  std::size_t element_bytes{4};
+};
+/// The bytes a block takes in the sent region: the wider rank's block,
+/// rounded to 16 bytes, so both ranks place the next block at one offset.
+[[nodiscard]] std::size_t GatherBlockBytes(std::size_t rows, std::size_t cols0,
+                                           std::size_t cols1,
+                                           std::size_t element_bytes) noexcept;
+/// Queues one exchange of the region at `own` holding `blocks` on `stream`
+/// without waiting: the GPU stages the region, waits for the peer's and joins
+/// each block, so both ranks hold the same full rows. Fails, queuing nothing,
+/// for a region over MaxPartialBytes or blocks that do not fit it in order.
+/// CheckQueued reports a failed exchange.
+[[nodiscard]] bool QueueGather(TpCommunicator& communicator, const void* own,
+                               std::span<const GatherBlock> blocks,
+                               hipStream_t stream, std::string* error);
 
 }  // namespace gufo::distributed
 

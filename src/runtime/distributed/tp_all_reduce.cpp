@@ -1,5 +1,7 @@
 #include "src/runtime/distributed/tp_all_reduce.hpp"
 
+#include <algorithm>
+#include <string>
 #include <utility>
 
 #include "src/runtime/distributed/tp_exchange_kernels.hpp"
@@ -26,6 +28,54 @@ TpAllReduce MakeTpAllReduce(std::shared_ptr<TpCommunicator> communicator) {
     return communicator->CheckQueued(error);
   };
   return result;
+}
+
+std::size_t GatherBlockBytes(std::size_t rows, std::size_t cols0,
+                             std::size_t cols1,
+                             std::size_t element_bytes) noexcept {
+  return (rows * std::max(cols0, cols1) * element_bytes + 15) / 16 * 16;
+}
+
+bool QueueGather(TpCommunicator& communicator, const void* own,
+                 std::span<const GatherBlock> blocks, hipStream_t stream,
+                 std::string* error) {
+  const std::uint32_t rank = communicator.rank();
+  std::size_t bytes = 0;
+  bool valid = !blocks.empty();
+  for (const GatherBlock& block : blocks) {
+    const std::size_t own_bytes = block.rows *
+                                  (rank == 0 ? block.cols0 : block.cols1) *
+                                  block.element_bytes;
+    valid = valid && (block.element_bytes == 2 || block.element_bytes == 4) &&
+            own_bytes % sizeof(float) == 0 && block.offset % 16 == 0 &&
+            block.offset >= bytes;
+    bytes = block.offset + GatherBlockBytes(block.rows, block.cols0,
+                                            block.cols1, block.element_bytes);
+  }
+  if (!valid || bytes > communicator.MaxPartialBytes()) {
+    if (error != nullptr) {
+      *error = "TP gather of " + std::to_string(bytes) +
+               " bytes does not fit one exchange";
+    }
+    return false;
+  }
+  TpCommunicator::QueuedPartial queued;
+  if (!communicator.QueuePartial(bytes, &queued, error)) {
+    return false;
+  }
+  StagePartial(static_cast<const float*>(own), queued.send,
+               bytes / sizeof(float), queued.arrivals, queued.ready,
+               queued.arrived, queued.value, stream);
+  WaitValue(queued.arrived, queued.value, queued.wait_ticks, queued.timed_out,
+            stream);
+  const auto* mine = static_cast<const char*>(own);
+  const auto* theirs = reinterpret_cast<const char*>(queued.peer);
+  for (const GatherBlock& block : blocks) {
+    GatherColumns(mine + block.offset, theirs + block.offset, block.out,
+                  block.rows, block.cols0, block.cols1, block.element_bytes,
+                  rank, stream);
+  }
+  return true;
 }
 
 }  // namespace gufo::distributed
