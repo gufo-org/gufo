@@ -108,7 +108,8 @@ CgroupMemory ReadCgroupMemory(const std::filesystem::path& root,
       if (const auto stat = ReadCgroupStat(own_level->first);
           stat && stat->file && stat->anon) {
         const auto used = own_level->second;
-        const auto paged = std::min(used, *stat->file + *stat->anon);
+        const auto paged = std::min(
+            used, std::min(used, *stat->file) + std::min(used, *stat->anon));
         memory.other = used - paged;
       }
     break;
@@ -428,10 +429,11 @@ HostCeilingTerms SnapshotCeilingTerms(const HostMemorySample& sample,
   constexpr auto unbounded = std::numeric_limits<std::uint64_t>::max();
   HostCeilingTerms terms;
   const bool limited = sample.cgroup_available != unbounded;
-  // Session state is GTT. Where the kernel does not charge GTT to the
-  // cgroup, state promised to sessions takes nothing of the cgroup's room
-  // and is budgeted against GTT and the host instead (#2030). Until that is
-  // measured, it comes off the cgroup room as well.
+  // Session state is GTT, unless a carve-out larger than GTT holds it. Where
+  // the kernel does not charge GTT to the cgroup, state promised to sessions
+  // takes nothing of the cgroup's room and is budgeted against GTT and the host
+  // instead (#2030). Until that is measured, it comes off the cgroup room as
+  // well.
   const bool state_outside_cgroup = limited && sample.gtt_charged == false;
   // With a large carve-out, session state lives in VRAM rather than GTT.
   const bool state_in_gtt =

@@ -541,7 +541,7 @@ against what it is charged to, and is the smallest of three terms:
 | `cgroup_term_bytes` | Room under the tightest `memory.max` (`memory.current` less reclaimable inactive file pages) less the reserve; less outstanding state too unless GTT is known not to be charged | Under a limit |
 | `gtt_term_bytes` | `mem_info_gtt_total` less `mem_info_gtt_used` (all processes), less the reserve, and less outstanding state unless VRAM is the larger pool (a carve-out holds the state) | Under a limit, when amdgpu reports GTT |
 
-Session state is GTT. Kernels without memcg accounting for GPU memory do not
+Session state is GTT, unless a VRAM carve-out larger than GTT holds it. Kernels without memcg accounting for GPU memory do not
 charge it to the cgroup: on kernel 7.3.7 a 10 GiB `hipMalloc` succeeds under
 `memory.max` = 6 GiB with `memory.current` unchanged. Pinned host memory, where
 the RAM cache lives, is charged: Gufo pins anonymous pages, and
