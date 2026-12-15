@@ -160,10 +160,20 @@ int ds41_v41_dense_f16(int type, const void* w, const void* x, void* out,
 int ds41_v41_dense_f16_pair(int type, const void* w1, void* out1, uint32_t m1,
                             const void* w2, void* out2, uint32_t m2,
                             const void* x, uint32_t n, uint32_t k, uint32_t io);
+/* Slots per routed_f16 tile for `slots` routed slots over `n_experts`
+ * experts: 128 once the experts average at least 64 slots each, where the
+ * wider tile decodes each weight fragment for twice the products (IQ2_XS at
+ * 384 experts: 7% faster at 64 per expert, 14% at 96; 3% slower at 44), else
+ * 64. The width changes which workgroup computes an output, not its sum
+ * order. */
+inline uint32_t ds41_v41_routed_tile_slots(uint32_t slots, uint32_t n_experts) {
+  return (uint64_t)slots >= 64ull * n_experts ? 128u : 64u;
+}
 /* Batched routed experts (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS; down
  * projections also IQ3_S, MXFP4 and Q2_K) on the FP16 matrix cores, with FP16
  * activations x. rows lists the slots grouped by expert, expert e owning
- * rows[bounds[e] .. bounds[e + 1]), and tiles[0:n_tiles] names 64 of them each
+ * rows[bounds[e] .. bounds[e + 1]), and tiles[0:n_tiles] names tile_slots (64
+ * or 128) of them each
  * as expert | index << 16 (see ds41_v41_routed_plan). A slot s reads x row s /
  * x_div. With w_up, y[s, r] = route_w[s] * silu(min(gate, limit)) * clamp(up,
  * +-limit), FP16 if y_half, else FP32; without it, y (FP32) [s, r] = (W x)[r].
@@ -173,26 +183,31 @@ int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
                         uint64_t expert_bytes, const uint16_t* x,
                         uint32_t x_div, const int32_t* rows,
                         const int32_t* bounds, const int32_t* tiles,
-                        uint32_t n_tiles, const float* route_w, float limit,
-                        void* y, int y_half, uint32_t m, uint32_t k,
+                        uint32_t n_tiles, uint32_t tile_slots,
+                        const float* route_w, float limit, void* y, int y_half,
+                        uint32_t m, uint32_t k,
                         const void* const* w_table = nullptr,
                         const void* const* w_up_table = nullptr);
 /* y[0:n] = x[0:n] rounded to FP16 (bits). */
 int ds41_v41_to_half(const float* x, uint16_t* y, uint64_t n);
 /* Host side: rows[slots], bounds[n_experts + 1] and tiles (at most
- * slots / 64 + n_experts entries) from the slot experts ids[slots]; negative
+ * slots / tile_slots + n_experts entries) from the slot experts ids[slots],
+ * tile_slots per tile; negative
  * ids are skipped. Returns the tile count. */
 uint32_t ds41_v41_routed_plan(const int32_t* ids, uint32_t slots,
                               uint32_t n_experts, int32_t* rows,
-                              int32_t* bounds, int32_t* tiles);
+                              int32_t* bounds, int32_t* tiles,
+                              uint32_t tile_slots);
 
 /* Device-side stable plan with the same layout. Supports 1..512 experts;
- * tiles has slots / 64 + n_experts entries, unused entries set to -1. Launch
+ * tiles has slots / tile_slots + n_experts entries, unused entries set to
+ * -1. Launch
  * routed_f16 with that upper bound; unused tiles return before reading weights.
  */
 int ds41_v41_routed_plan_device(const int32_t* ids, uint32_t slots,
                                 uint32_t n_experts, int32_t* rows,
-                                int32_t* bounds, int32_t* tiles);
+                                int32_t* bounds, int32_t* tiles,
+                                uint32_t tile_slots);
 
 /* dst[r, 0:cols] = src[r, 0:cols] for `rows` rows with the given strides
  * (floats). */

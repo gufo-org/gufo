@@ -18,7 +18,8 @@
  *
  * Work is listed by the host: `rows` holds the slots grouped by expert
  * (expert e owns rows[bounds[e] .. bounds[e + 1])), and each tile entry
- * (expert | index << 16) names 64 of them. A workgroup takes one tile and
+ * (expert | index << 16) names 64 or 128 of them (the tile width, chosen per
+ * call by ds41_v41_routed_tile_slots). A workgroup takes one tile and
  * 128 (gate/up pair) or 256 (single) weight rows; a wave holds 16 rows of
  * each pair projection, or 32 rows, as the B operand (lane = weight row), so
  * one decoded weight fragment feeds every live 16-slot tile and the stores
@@ -34,10 +35,8 @@ namespace {
 
 typedef float float8 __attribute__((ext_vector_type(8)));
 
-constexpr int kSlots = 64;              // slots per tile
 constexpr int kStageK = 64;             // activation values per LDS stage
 constexpr int kStages = 256 / kStageK;  // stages per weight block
-constexpr int kVec = kStageK / 32;      // 16-byte words staged per thread
 constexpr int kActPitch = kStageK + 8;  // halves; rows land on distinct banks
 
 typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
@@ -646,7 +645,7 @@ __device__ __forceinline__ float finite_or_zero(float v) {
   return __builtin_isfinite(v) ? v : 0.0f;
 }
 
-template<int kType, bool kPair, bool kHalfOut>
+template<int kType, int kSlots, bool kPair, bool kHalfOut>
 __global__ __launch_bounds__(256) void routed_f16_kernel(
     const uint8_t* __restrict__ w0, const uint8_t* __restrict__ w1,
     const uint8_t* const* __restrict__ w0_table,
@@ -657,6 +656,9 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
     float limit, void* __restrict__ y, uint32_t m, uint32_t k) {
   using F = Format<kType>;
   using Block = Raw<F::kWords>;
+  constexpr int kTiles = kSlots / 16;         // 16-slot product tiles per tile
+  constexpr int kParts = 256 / kSlots;        // threads staging one slot
+  constexpr int kVec = kStageK / kParts / 8;  // 16-byte words per thread
   __shared__ typename F::Tables tables;
   __shared__ __attribute__((aligned(16))) _Float16 act[2][kSlots * kActPitch];
   __shared__ int32_t slot_of[kSlots];
@@ -690,11 +692,11 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
     wp[p] = base + (uint64_t)(row[p] < m ? row[p] : m - 1) * row_bytes;
   }
 
-  float8 acc[2][4];
+  float8 acc[2][kTiles];
 #pragma unroll
   for (int p = 0; p < 2; ++p)
 #pragma unroll
-    for (int t = 0; t < 4; ++t)
+    for (int t = 0; t < kTiles; ++t)
       acc[p][t] = float8{};
 
   /* Activation staging: a quarter of the stage (32 values) of one slot per
@@ -705,10 +707,10 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
   const int st = tid % kSlots, sq = tid / kSlots;
   __syncthreads();
   const int32_t s_slot = slot_of[st];
-  const uint16_t* xs =
-      s_slot >= 0 ? x + (uint64_t)(s_slot / (int)x_div) * k + kStageK / 4 * sq
-                  : nullptr;
-  const int as = st * kActPitch + kStageK / 4 * sq;
+  const uint16_t* xs = s_slot >= 0 ? x + (uint64_t)(s_slot / (int)x_div) * k +
+                                         kStageK / kParts * sq
+                                   : nullptr;
+  const int as = st * kActPitch + kStageK / kParts * sq;
   u32x4 next[kVec];
   if (xs) {
 #pragma unroll
@@ -771,7 +773,7 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
           }
           const int kk = jj * 32 + e2 * 16;
 #pragma unroll
-          for (int t = 0; t < 4; ++t) {
+          for (int t = 0; t < kTiles; ++t) {
             if (t < live) {
               const _Float16* ar = cur + (t * 16 + lane % 16) * kActPitch + kk;
               const u32x4 a0 = *reinterpret_cast<const u32x4*>(ar + 8 * h);
@@ -805,7 +807,7 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
    * parity of its weight row; with the slots there it followed the route's
    * place in its expert's list, which changes with the batch (E114). */
 #pragma unroll
-  for (int t = 0; t < 4; ++t) {
+  for (int t = 0; t < kTiles; ++t) {
     if (t >= live)
       continue;
     const int32_t slot = slot_of[t * 16 + lane % 16];
@@ -842,7 +844,7 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
   }
 }
 
-template<int kType>
+template<int kType, int kSlots>
 void launch_routed(const uint8_t* w, const uint8_t* w_up,
                    const uint8_t* const* w_table,
                    const uint8_t* const* w_up_table, uint64_t expert_bytes,
@@ -853,20 +855,38 @@ void launch_routed(const uint8_t* w, const uint8_t* w_up,
   /* IQ3_S serves down projections only: ds41_v41_routed_f16 refuses it a
    * w_up. */
   if (w_up && y_half)
-    routed_f16_kernel<kType, true, true>
+    routed_f16_kernel<kType, kSlots, true, true>
         <<<dim3((m + 127) / 128, n_tiles), 256>>>(
             w, w_up, w_table, w_up_table, expert_bytes, x, x_div, rows, bounds,
             tiles, route_w, limit, y, m, k);
   else if (w_up)
-    routed_f16_kernel<kType, true, false>
+    routed_f16_kernel<kType, kSlots, true, false>
         <<<dim3((m + 127) / 128, n_tiles), 256>>>(
             w, w_up, w_table, w_up_table, expert_bytes, x, x_div, rows, bounds,
             tiles, route_w, limit, y, m, k);
   else
-    routed_f16_kernel<kType, false, false>
+    routed_f16_kernel<kType, kSlots, false, false>
         <<<dim3((m + 255) / 256, n_tiles), 256>>>(
             w, nullptr, w_table, w_up_table, expert_bytes, x, x_div, rows,
             bounds, tiles, nullptr, 0.0f, y, m, k);
+}
+
+template<int kType>
+void launch_routed(uint32_t tile_slots, const uint8_t* w, const uint8_t* w_up,
+                   const uint8_t* const* w_table,
+                   const uint8_t* const* w_up_table, uint64_t expert_bytes,
+                   const uint16_t* x, uint32_t x_div, const int32_t* rows,
+                   const int32_t* bounds, const int32_t* tiles,
+                   uint32_t n_tiles, const float* route_w, float limit, void* y,
+                   int y_half, uint32_t m, uint32_t k) {
+  if (tile_slots == 128)
+    launch_routed<kType, 128>(w, w_up, w_table, w_up_table, expert_bytes, x,
+                              x_div, rows, bounds, tiles, n_tiles, route_w,
+                              limit, y, y_half, m, k);
+  else
+    launch_routed<kType, 64>(w, w_up, w_table, w_up_table, expert_bytes, x,
+                             x_div, rows, bounds, tiles, n_tiles, route_w,
+                             limit, y, y_half, m, k);
 }
 
 }  // namespace
@@ -875,11 +895,13 @@ extern "C" int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
                                    uint64_t expert_bytes, const uint16_t* x,
                                    uint32_t x_div, const int32_t* rows,
                                    const int32_t* bounds, const int32_t* tiles,
-                                   uint32_t n_tiles, const float* route_w,
-                                   float limit, void* y, int y_half, uint32_t m,
-                                   uint32_t k, const void* const* w_table,
+                                   uint32_t n_tiles, uint32_t tile_slots,
+                                   const float* route_w, float limit, void* y,
+                                   int y_half, uint32_t m, uint32_t k,
+                                   const void* const* w_table,
                                    const void* const* w_up_table) {
-  if (k % 256 != 0 || n_tiles == 0 || x_div == 0)
+  if (k % 256 != 0 || n_tiles == 0 || x_div == 0 ||
+      (tile_slots != 64 && tile_slots != 128))
     return 1;
   const auto* a = static_cast<const uint8_t*>(w);
   const auto* b = static_cast<const uint8_t*>(w_up);
@@ -887,42 +909,51 @@ extern "C" int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
   const auto* tb = reinterpret_cast<const uint8_t* const*>(w_up_table);
   switch (type) {
     case 19:
-      launch_routed<19>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
-                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      launch_routed<19>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
+                        bounds, tiles, n_tiles, route_w, limit, y, y_half, m,
+                        k);
       break;
     case 29:
-      launch_routed<29>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
-                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      launch_routed<29>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
+                        bounds, tiles, n_tiles, route_w, limit, y, y_half, m,
+                        k);
       break;
     case 16:
-      launch_routed<16>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
-                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      launch_routed<16>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
+                        bounds, tiles, n_tiles, route_w, limit, y, y_half, m,
+                        k);
       break;
     case 17:
-      launch_routed<17>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
-                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      launch_routed<17>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
+                        bounds, tiles, n_tiles, route_w, limit, y, y_half, m,
+                        k);
       break;
     case 22:
-      launch_routed<22>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
-                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      launch_routed<22>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
+                        bounds, tiles, n_tiles, route_w, limit, y, y_half, m,
+                        k);
       break;
     case 18:
-      launch_routed<18>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
-                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      launch_routed<18>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
+                        bounds, tiles, n_tiles, route_w, limit, y, y_half, m,
+                        k);
       break;
     case 21:
       if (b)
         return 1;
-      launch_routed<21>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
-                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      launch_routed<21>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
+                        bounds, tiles, n_tiles, route_w, limit, y, y_half, m,
+                        k);
       break;
     case 10:
-      launch_routed<10>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
-                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      launch_routed<10>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
+                        bounds, tiles, n_tiles, route_w, limit, y, y_half, m,
+                        k);
       break;
     case 39:
-      launch_routed<39>(a, b, ta, tb, expert_bytes, x, x_div, rows, bounds,
-                        tiles, n_tiles, route_w, limit, y, y_half, m, k);
+      launch_routed<39>(tile_slots, a, b, ta, tb, expert_bytes, x, x_div, rows,
+                        bounds, tiles, n_tiles, route_w, limit, y, y_half, m,
+                        k);
       break;
     default:
       return 1;
@@ -954,9 +985,10 @@ __global__ void routed_counts_kernel(const int32_t* ids, uint32_t slots,
   }
 }
 
-// One thread per expert; preserve the host plan's expert/64-slot tile order.
+// One thread per expert; preserve the host plan's expert/tile order.
 __global__ void routed_bounds_kernel(int32_t* bounds, int32_t* tiles,
-                                     uint32_t experts, uint32_t tile_cap) {
+                                     uint32_t experts, uint32_t tile_cap,
+                                     uint32_t tile_slots) {
   __shared__ uint32_t counts[512];
   const uint32_t tid = threadIdx.x;
   counts[tid] = tid < experts ? (uint32_t)bounds[tid + 1] : 0;
@@ -968,12 +1000,12 @@ __global__ void routed_bounds_kernel(int32_t* bounds, int32_t* tiles,
   uint32_t first = 0, tile = 0;
   for (uint32_t e = 0; e < tid; e++) {
     first += counts[e];
-    tile += (counts[e] + kSlots - 1) / kSlots;
+    tile += (counts[e] + tile_slots - 1) / tile_slots;
   }
   bounds[tid] = (int32_t)first;
   if (tid + 1 == experts)
     bounds[experts] = (int32_t)(first + counts[tid]);
-  for (uint32_t t = 0; t * kSlots < counts[tid]; t++)
+  for (uint32_t t = 0; t * tile_slots < counts[tid]; t++)
     tiles[tile + t] = (int32_t)(tid | (t << 16));
 }
 
@@ -1033,7 +1065,8 @@ extern "C" int ds41_v41_to_half(const float* x, uint16_t* y, uint64_t n) {
 
 extern "C" uint32_t ds41_v41_routed_plan(const int32_t* ids, uint32_t slots,
                                          uint32_t n_experts, int32_t* rows,
-                                         int32_t* bounds, int32_t* tiles) {
+                                         int32_t* bounds, int32_t* tiles,
+                                         uint32_t tile_slots) {
   for (uint32_t e = 0; e <= n_experts; ++e)
     bounds[e] = 0;
   for (uint32_t s = 0; s < slots; ++s)
@@ -1043,7 +1076,8 @@ extern "C" uint32_t ds41_v41_routed_plan(const int32_t* ids, uint32_t slots,
     bounds[e + 1] += bounds[e];
   uint32_t n_tiles = 0;
   for (uint32_t e = 0; e < n_experts; ++e)
-    for (int32_t t = 0; t * kSlots < bounds[e + 1] - bounds[e]; ++t)
+    for (int32_t t = 0; t * (int32_t)tile_slots < bounds[e + 1] - bounds[e];
+         ++t)
       tiles[n_tiles++] = (int32_t)(e | (uint32_t)t << 16);
   /* Fill each bucket in slot order, using the next bucket's start as a cursor.
    */
@@ -1058,12 +1092,13 @@ extern "C" uint32_t ds41_v41_routed_plan(const int32_t* ids, uint32_t slots,
 
 extern "C" int ds41_v41_routed_plan_device(const int32_t* ids, uint32_t slots,
                                            uint32_t n_experts, int32_t* rows,
-                                           int32_t* bounds, int32_t* tiles) {
-  if (slots == 0 || n_experts == 0 || n_experts > 512)
+                                           int32_t* bounds, int32_t* tiles,
+                                           uint32_t tile_slots) {
+  if (slots == 0 || n_experts == 0 || n_experts > 512 || tile_slots == 0)
     return 1;
   routed_counts_kernel<<<n_experts, 256>>>(ids, slots, bounds);
   routed_bounds_kernel<<<1, 512>>>(bounds, tiles, n_experts,
-                                   slots / kSlots + n_experts);
+                                   slots / tile_slots + n_experts, tile_slots);
   routed_rows_kernel<<<n_experts, 256>>>(ids, slots, bounds, rows);
   return hipGetLastError() == hipSuccess ? 0 : 1;
 }

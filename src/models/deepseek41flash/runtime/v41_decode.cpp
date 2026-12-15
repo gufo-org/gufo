@@ -2133,24 +2133,28 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       int32_t* plan_rows = w.d->routed_plan;
       int32_t* plan_bounds = plan_rows + w.rows;
       int32_t* plan_tiles = plan_bounds + n_expert(w.d) + 1;
+      const uint32_t tile_slots =
+          ds41_v41_routed_tile_slots(w.rows, n_expert(w.d));
       const uint32_t n_tiles =
-          std::min<uint32_t>(w.rows, w.rows / 64 + n_expert(w.d));
+          std::min<uint32_t>(w.rows, w.rows / tile_slots + n_expert(w.d));
       const uint64_t down_bytes = (uint64_t)DS41_N_FF_EXP * kDim / 256 *
                                   expert_block_bytes(w.down_type);
       const auto* down_table = static_cast<const void* const*>(info->table[2]);
       return ds41_v41_routed_plan_device(info->hit_ids, w.rows, n_expert(w.d),
-                                         plan_rows, plan_bounds,
-                                         plan_tiles) == 0 &&
+                                         plan_rows, plan_bounds, plan_tiles,
+                                         tile_slots) == 0 &&
              ds41_v41_routed_f16(
                  w.gate_type, info->table[0], info->table[1], expert_bytes,
                  w.x16, w.used, plan_rows, plan_bounds, plan_tiles, n_tiles,
-                 w.d->route_w, kSwigluLimit, w.mid16, 1, DS41_N_FF_EXP, kDim,
+                 tile_slots, w.d->route_w, kSwigluLimit, w.mid16, 1,
+                 DS41_N_FF_EXP, kDim,
                  static_cast<const void* const*>(info->table[0]),
                  static_cast<const void* const*>(info->table[1])) == 0 &&
-             ds41_v41_routed_f16(
-                 w.down_type, info->table[2], nullptr, down_bytes, w.mid16, 1,
-                 plan_rows, plan_bounds, plan_tiles, n_tiles, nullptr, 0.0f,
-                 w.d->down6, 0, kDim, DS41_N_FF_EXP, down_table, nullptr) == 0;
+             ds41_v41_routed_f16(w.down_type, info->table[2], nullptr,
+                                 down_bytes, w.mid16, 1, plan_rows, plan_bounds,
+                                 plan_tiles, n_tiles, tile_slots, nullptr, 0.0f,
+                                 w.d->down6, 0, kDim, DS41_N_FF_EXP, down_table,
+                                 nullptr) == 0;
     }
     if (w.n == 1) {
       if (ds41_v41_gemv_experts_swiglu(
@@ -2287,7 +2291,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   const int32_t* plan_rows = d->routed_plan;
   int32_t* plan_bounds = d->routed_plan + rows;
   int32_t* plan_tiles = plan_bounds + n_expert(d) + 1;
-  uint32_t n_tiles = 0;
+  uint32_t n_tiles = 0, tile_slots = 64;
   if (!small) {
     // The loader admits only routed types the FP16 kernels take. Both
     // projections consume the device plan. When the store's read overlap
@@ -2295,12 +2299,13 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     // cover only the rows the reads filled.
     if (!f16_gate || !f16_down)
       return false;
-    n_tiles =
-        std::min<uint32_t>((uint32_t)rows, (uint32_t)rows / 64 + n_expert(d));
+    tile_slots = ds41_v41_routed_tile_slots((uint32_t)rows, n_expert(d));
+    n_tiles = std::min<uint32_t>((uint32_t)rows,
+                                 (uint32_t)rows / tile_slots + n_expert(d));
     if (ds41_v41_routed_plan_device(
             work.gate_up_done ? work.info.miss_ids : d->route_ids,
             (uint32_t)rows, n_expert(d), d->routed_plan, plan_bounds,
-            plan_tiles))
+            plan_tiles, tile_slots))
       return false;
   }
   /* The streamed store already ran the resident experts' gate+up during the
@@ -2362,7 +2367,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
         (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type);
     if (ds41_v41_routed_f16(gate_type, gate, up, expert_bytes, x16,
                             (uint32_t)used, plan_rows, plan_bounds, plan_tiles,
-                            n_tiles, d->route_w, kSwigluLimit,
+                            n_tiles, tile_slots, d->route_w, kSwigluLimit,
                             f16_down ? (void*)mid16_own : (void*)mid, f16_down,
                             ff, kDim, gate_table, up_table))
       return false;
@@ -2468,8 +2473,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
         (uint64_t)dim_out * DS41_N_FF_EXP / 256 * expert_block_bytes(down_type);
     if (ds41_v41_routed_f16(down_type, down, nullptr, expert_bytes, mid16, 1,
                             plan_rows, plan_bounds, plan_tiles, n_tiles,
-                            nullptr, 0.0f, d->down6, 0, dim_out, DS41_N_FF_EXP,
-                            down_table, nullptr))
+                            tile_slots, nullptr, 0.0f, d->down6, 0, dim_out,
+                            DS41_N_FF_EXP, down_table, nullptr))
       return false;
   } else {
     return false;  // the loader admits only down types the FP16 kernel takes

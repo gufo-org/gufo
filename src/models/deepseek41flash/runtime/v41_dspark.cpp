@@ -443,21 +443,24 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
    * chunked GEMV passes that re-read hot drafter experts. */
   if (routed_f16_experts) {
     const uint32_t slots = n * kRouted;
-    const uint32_t n_tiles = std::min(slots, slots / 64 + DS41_DSPARK_EXPERTS);
+    const uint32_t tile_slots =
+        ds41_v41_routed_tile_slots(slots, DS41_DSPARK_EXPERTS);
+    const uint32_t n_tiles =
+        std::min(slots, slots / tile_slots + DS41_DSPARK_EXPERTS);
     auto* xn_half = reinterpret_cast<uint16_t*>(s.u);
     auto* mid_half = reinterpret_cast<uint16_t*>(s.g);
     if (ds41_v41_to_half(s.xn, xn_half, (uint64_t)n * kDim) ||
         ds41_v41_routed_plan_device(s.route_ids, slots, DS41_DSPARK_EXPERTS,
-                                    s.route_rows, s.route_bounds,
-                                    s.route_tiles) ||
+                                    s.route_rows, s.route_bounds, s.route_tiles,
+                                    tile_slots) ||
         ds41_v41_routed_f16(gu_type, st.gate_exps.p, st.up_exps.p, gu_bytes,
                             xn_half, kRouted, s.route_rows, s.route_bounds,
-                            s.route_tiles, n_tiles, s.route_w, kSwigluLimit,
-                            mid_half, 1, DS41_N_FF_EXP, kDim) ||
+                            s.route_tiles, n_tiles, tile_slots, s.route_w,
+                            kSwigluLimit, mid_half, 1, DS41_N_FF_EXP, kDim) ||
         ds41_v41_routed_f16((int)st.down_exps.type, st.down_exps.p, nullptr,
                             down_bytes, mid_half, 1, s.route_rows,
-                            s.route_bounds, s.route_tiles, n_tiles, nullptr,
-                            0.0f, s.down, 0, kDim, DS41_N_FF_EXP))
+                            s.route_bounds, s.route_tiles, n_tiles, tile_slots,
+                            nullptr, 0.0f, s.down, 0, kDim, DS41_N_FF_EXP))
       return false;
   } else if (gemv_experts && n > 1) {
     for (uint32_t r = 0; r < n; r += DS41_V41_EXPERT_PLAN_COLS) {
