@@ -543,14 +543,16 @@ against what it is charged to, and is the smallest of three terms:
 
 Session state is GTT. Kernels without memcg accounting for GPU memory do not
 charge it to the cgroup: on kernel 7.3.7 a 10 GiB `hipMalloc` succeeds under
-`memory.max` = 6 GiB with `memory.current` unchanged, while `hipHostMalloc`
-pinned memory, where the RAM cache lives, is charged as shared memory. Gufo
-measures this instead of assuming it: the first sample at load start is the
-baseline, and once the process's own GTT (`drm-total-gtt` in its amdgpu
-fdinfo) has grown by 2 GiB, GTT counts as charged if the cgroup's
-`memory.current` less file pages grew by at least half as much. The answer is
-kept for the process (`gtt_charged=yes|no`, `unknown` until then, when today's
-subtraction applies). The GTT term also guards the other direction: a
+`memory.max` = 6 GiB with `memory.current` unchanged. Pinned host memory, where
+the RAM cache lives, is charged: Gufo pins anonymous pages, and
+`hipHostMalloc` memory is shared memory. Neither appears in the GTT figures.
+Gufo measures the charge instead of assuming it: the sample taken when a text
+model starts loading is the baseline, and once the process's own GTT
+(`drm-total-gtt` in its amdgpu fdinfo, each DRM client counted once) has grown
+by 2 GiB, GTT counts as charged if the cgroup's `memory.current` less
+anonymous and file pages grew by at least half as much. The answer is kept for
+the process (`gtt_charged=yes|no`, `unknown` until then). While it is unknown
+or yes, outstanding state comes off the cgroup room too. The GTT term also guards the other direction: a
 container whose limit exceeds what the host has left still sees the GTT that
 other processes hold.
 

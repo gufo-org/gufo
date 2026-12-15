@@ -1055,30 +1055,30 @@ void TestSnapshotCeilingBudgetsStateWhereCharged() {
 }
 
 /// The charge is judged from the process's own GTT against its cgroup's
-/// unfiled memory; pinned host memory is shared memory and stays out of it.
+/// memory other than anonymous and file pages, so pinned host memory (Gufo's
+/// pinned anonymous pages, or hipHostMalloc shared memory) stays out of it.
 void TestGttChargeDetection() {
   using gufo::ext::DrmFdinfoGtt;
   using gufo::ext::GttChargedToCgroup;
   using gufo::ext::GttChargeReading;
   constexpr std::uint64_t mib = std::uint64_t{1} << 20;
   constexpr std::uint64_t gib = std::uint64_t{1} << 30;
-  const GttChargeReading base{.process_gtt = 0, .cgroup_unfiled = 5 * mib};
-  Expect(!GttChargedToCgroup(
-             base, {.process_gtt = 1 * gib, .cgroup_unfiled = 5 * mib}),
+  const GttChargeReading base{.process_gtt = 0, .cgroup_other = 5 * mib};
+  Expect(!GttChargedToCgroup(base,
+                             {.process_gtt = 1 * gib, .cgroup_other = 5 * mib}),
          "small GTT growth decides nothing");
   // Kernel 7.3.7, 10 GiB hipMalloc under memory.max = 6 GiB.
   Expect(GttChargedToCgroup(base, {.process_gtt = 10 * gib,
-                                   .cgroup_unfiled = 50 * mib}) == false,
+                                   .cgroup_other = 50 * mib}) == false,
          "a flat cgroup beside growing GTT is not charged");
-  Expect(GttChargedToCgroup(base, {.process_gtt = 10 * gib,
-                                   .cgroup_unfiled = 10 * gib}) == true,
+  Expect(GttChargedToCgroup(
+             base, {.process_gtt = 10 * gib, .cgroup_other = 10 * gib}) == true,
          "a cgroup growing with GTT is charged");
-  Expect(
-      GttChargedToCgroup(base, {.process_gtt = 4 * gib,
-                                .cgroup_unfiled = 2 * gib + 5 * mib}) == true,
-      "half the growth counts as charged");
-  Expect(!GttChargedToCgroup({.process_gtt = 8 * gib, .cgroup_unfiled = 0},
-                             {.process_gtt = 1 * gib, .cgroup_unfiled = 0}),
+  Expect(GttChargedToCgroup(base, {.process_gtt = 4 * gib,
+                                   .cgroup_other = 2 * gib + 5 * mib}) == true,
+         "half the growth counts as charged");
+  Expect(!GttChargedToCgroup({.process_gtt = 8 * gib, .cgroup_other = 0},
+                             {.process_gtt = 1 * gib, .cgroup_other = 0}),
          "freed GTT decides nothing");
 
   const auto amdgpu = DrmFdinfoGtt(
@@ -1179,17 +1179,28 @@ void TestCgroupAvailableCountsReclaimableCache() {
            "the binding level's figures are reported");
     Expect(memory.limits == std::vector<std::uint64_t>{80 * gib, 40 * gib},
            "every limit on the path is listed, own cgroup first");
-    Expect(!memory.unfiled, "without a file line nothing is unfiled");
-    stat("anon 1\nfile " + std::to_string(20 * gib) + "\ninactive_file " +
+    Expect(!memory.other, "without a file line no other memory is known");
+    stat("anon " + std::to_string(4 * gib) + "\nfile " +
+         std::to_string(20 * gib) + "\ninactive_file " +
          std::to_string(32 * gib) + "\n");
-    Expect(gufo::ext::ReadCgroupMemory(root, member).unfiled == 59 * gib,
-           "own memory.current less file pages is unfiled");
+    Expect(gufo::ext::ReadCgroupMemory(root, member).other == 55 * gib,
+           "own memory.current less anonymous and file pages is other");
     level("pod/ctr", "max", 9 * gib, std::nullopt);
-    stat("file " + std::to_string(1 * gib) + "\n");
+    stat("anon " + std::to_string(3 * gib) + "\nfile " +
+         std::to_string(1 * gib) + "\n");
     const auto unlimited_own = gufo::ext::ReadCgroupMemory(root, member);
-    Expect(unlimited_own.unfiled == 8 * gib &&
+    Expect(unlimited_own.other == 5 * gib &&
                unlimited_own.limits == std::vector<std::uint64_t>{40 * gib},
-           "an unlimited own cgroup still reports its unfiled memory");
+           "an unlimited own cgroup still reports its other memory");
+    fs::remove_all(root / "pod");
+    level("pod/ctr", "max", 9 * gib, std::nullopt);
+    stat("anon " + std::to_string(3 * gib) + "\nfile " +
+         std::to_string(1 * gib) + "\n");
+    write("pod", "memory.max", "max");
+    write("pod", "memory.current", std::to_string(9 * gib));
+    Expect(!gufo::ext::ReadCgroupMemory(root, member).other,
+           "without a limit on the path, memory.stat is not read");
+    level("pod", std::to_string(40 * gib), 30 * gib, 5 * gib);
   }
 
   level("pod/ctr", "max", 79 * gib, 32 * gib);

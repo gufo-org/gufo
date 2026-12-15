@@ -19,7 +19,7 @@ against the memory it is charged to (#2030).
   bounds the ceiling.
 - `CgroupMemory` and `ReadCgroupMemory(root, membership)` return the binding
   cgroup level's figures, every limit on the path and the process cgroup's
-  unfiled memory. `CgroupAvailableBytes` returns what it did before.
+  memory other than anonymous and file pages (`other`, under a limit only). `CgroupAvailableBytes` returns what it did before.
 - `DrmClientGtt`, `DrmFdinfoGtt`, `GttChargeReading`, `kGttChargeProbeBytes`
   and `GttChargedToCgroup` measure whether this kernel charges the process's GTT
   to its cgroup.

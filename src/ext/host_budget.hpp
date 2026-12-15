@@ -37,10 +37,12 @@ struct CgroupMemory {
   /// Inactive file pages of that level, less dirty and writeback pages,
   /// counted as free.
   std::uint64_t reclaimable{};
-  /// The process's own cgroup memory.current less its file pages (page cache
-  /// and shared memory, where pinned host memory lives): what GPU memory
-  /// would raise if the kernel charged it here. Nullopt when unreadable.
-  std::optional<std::uint64_t> unfiled;
+  /// The process's own cgroup memory.current less its anonymous and file
+  /// pages, read only under a limit: what GPU memory would raise if the
+  /// kernel charged it here. Pinned host memory stays out of it: Gufo pins
+  /// anonymous pages, and hipHostMalloc memory is shared memory, which
+  /// memory.stat counts as file pages. Nullopt when unreadable or unlimited.
+  std::optional<std::uint64_t> other;
   /// Every memory.max on the path, the process's own cgroup first.
   std::vector<std::uint64_t> limits;
 };
@@ -61,19 +63,19 @@ struct DrmClientGtt {
 /// other files and drivers.
 [[nodiscard]] std::optional<DrmClientGtt> DrmFdinfoGtt(std::string_view fdinfo);
 
-/// The process's GTT and its cgroup's unfiled memory at one moment.
+/// The process's GTT and its cgroup's other memory at one moment.
 struct GttChargeReading {
   /// GTT held by this process's DRM clients (DrmFdinfoGtt()), each counted
   /// once.
   std::uint64_t process_gtt{};
-  /// CgroupMemory::unfiled.
-  std::uint64_t cgroup_unfiled{};
+  /// CgroupMemory::other.
+  std::uint64_t cgroup_other{};
 };
 /// Process GTT growth from which GttChargedToCgroup() decides.
 inline constexpr std::uint64_t kGttChargeProbeBytes = std::uint64_t{2} << 30;
 /// Whether the kernel charges this process's GTT to its memory cgroup,
 /// judged from the growth between two readings: charged when the cgroup's
-/// unfiled memory grew by at least half the process's GTT growth. Kernels
+/// other memory grew by at least half the process's GTT growth. Kernels
 /// without memcg accounting for GPU memory leave memory.current flat while
 /// GTT grows (kernel 7.3.7: 10 GiB hipMalloc under a 6 GiB memory.max).
 /// Nullopt until the process's GTT grew by kGttChargeProbeBytes.

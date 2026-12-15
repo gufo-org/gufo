@@ -17,6 +17,40 @@
 
 namespace gufo::ext {
 
+namespace {
+
+struct CgroupStat {
+  std::optional<std::uint64_t> inactive_file;
+  std::optional<std::uint64_t> file;
+  std::optional<std::uint64_t> anon;
+  std::uint64_t unreclaimable = 0;
+};
+
+// The memory.stat keys the budget reads; nullopt when the file is missing or
+// malformed.
+std::optional<CgroupStat> ReadCgroupStat(const std::filesystem::path& path) {
+  std::ifstream stat_file(path / "memory.stat");
+  if (!stat_file)
+    return std::nullopt;
+  CgroupStat stat;
+  for (std::string key; stat_file >> key;) {
+    std::uint64_t value = 0;
+    if (!(stat_file >> value))
+      return std::nullopt;
+    if (key == "inactive_file")
+      stat.inactive_file = value;
+    else if (key == "file")
+      stat.file = value;
+    else if (key == "anon")
+      stat.anon = value;
+    else if (key == "file_dirty" || key == "file_writeback")
+      stat.unreclaimable += value;
+  }
+  return stat;
+}
+
+}  // namespace
+
 CgroupMemory ReadCgroupMemory(const std::filesystem::path& root,
                               std::string_view membership_text) {
   CgroupMemory memory;
@@ -33,6 +67,7 @@ CgroupMemory ReadCgroupMemory(const std::filesystem::path& root,
       continue;
     // Walk the relative part so the supplied root is the final iteration,
     // including when the membership names the root itself.
+    std::optional<std::pair<std::filesystem::path, std::uint64_t>> own_level;
     for (bool own = true;; relative = relative.parent_path(), own = false) {
       const auto path = relative.empty() ? root : root / relative;
       std::ifstream limit_file(path / "memory.max");
@@ -40,53 +75,42 @@ CgroupMemory ReadCgroupMemory(const std::filesystem::path& root,
       std::uint64_t limit = 0, used = 0;
       const bool limited = static_cast<bool>(limit_file >> limit);
       const bool counted = static_cast<bool>(used_file >> used);
-      if (counted && (limited || own)) {
+      if (counted && own)
+        own_level.emplace(path, used);
+      if (counted && limited) {
         // memory.current includes page cache the kernel reclaims under
         // pressure. Count inactive file pages as free; the active ones may
         // still be in use, so they stay charged. Dirty and writeback pages
         // cannot be dropped until written, so they stay charged too. A
         // malformed memory.stat is ignored.
-        std::ifstream stat_file(path / "memory.stat");
-        std::uint64_t inactive_file = 0, unreclaimable = 0, file = 0;
-        bool found = false, found_file = false, valid = true;
-        for (std::string key; stat_file >> key;) {
-          std::uint64_t value = 0;
-          if (!(stat_file >> value)) {
-            valid = false;
-            break;
-          }
-          if (key == "inactive_file") {
-            inactive_file = value;
-            found = true;
-          } else if (key == "file") {
-            file = value;
-            found_file = true;
-          } else if (key == "file_dirty" || key == "file_writeback") {
-            unreclaimable += value;
-          }
-        }
-        if (own && found_file && valid)
-          memory.unfiled = used - std::min(used, file);
-        if (limited) {
-          memory.limits.push_back(limit);
-          const std::uint64_t reclaimable =
-              found && valid
-                  ? std::min(used, inactive_file -
-                                       std::min(inactive_file, unreclaimable))
-                  : 0;
-          const std::uint64_t charged = used - reclaimable;
-          const std::uint64_t room = limit > charged ? limit - charged : 0;
-          if (room < memory.available) {
-            memory.available = room;
-            memory.limit = limit;
-            memory.charged = used;
-            memory.reclaimable = reclaimable;
-          }
+        const auto stat = ReadCgroupStat(path);
+        memory.limits.push_back(limit);
+        const std::uint64_t reclaimable =
+            stat && stat->inactive_file
+                ? std::min(used,
+                           *stat->inactive_file - std::min(*stat->inactive_file,
+                                                           stat->unreclaimable))
+                : 0;
+        const std::uint64_t charged = used - reclaimable;
+        const std::uint64_t room = limit > charged ? limit - charged : 0;
+        if (room < memory.available) {
+          memory.available = room;
+          memory.limit = limit;
+          memory.charged = used;
+          memory.reclaimable = reclaimable;
         }
       }
       if (relative.empty())
         break;
     }
+    // Only a limited path needs to know where GPU memory is charged.
+    if (own_level && !memory.limits.empty())
+      if (const auto stat = ReadCgroupStat(own_level->first);
+          stat && stat->file && stat->anon) {
+        const auto used = own_level->second;
+        const auto paged = std::min(used, *stat->file + *stat->anon);
+        memory.other = used - paged;
+      }
     break;
   }
   return memory;
@@ -140,10 +164,9 @@ std::optional<bool> GttChargedToCgroup(const GttChargeReading& baseline,
       now.process_gtt - baseline.process_gtt < kGttChargeProbeBytes)
     return std::nullopt;
   const std::uint64_t grown = now.process_gtt - baseline.process_gtt;
-  const std::uint64_t charged =
-      now.cgroup_unfiled > baseline.cgroup_unfiled
-          ? now.cgroup_unfiled - baseline.cgroup_unfiled
-          : 0;
+  const std::uint64_t charged = now.cgroup_other > baseline.cgroup_other
+                                    ? now.cgroup_other - baseline.cgroup_other
+                                    : 0;
   return charged >= grown / 2;
 }
 
@@ -290,15 +313,15 @@ std::uint64_t ReadProcessGttBytes() {
 class GttChargeProbe {
 public:
   std::optional<bool> Observe(std::uint64_t gtt_used,
-                              std::optional<std::uint64_t> unfiled) {
+                              std::optional<std::uint64_t> other) {
     const std::lock_guard lock(mutex_);
-    if (decided_ || !unfiled)
+    if (decided_ || !other)
       return decided_;
     if (last_gtt_used_ && Distance(*last_gtt_used_, gtt_used) < kStepBytes)
       return decided_;
     last_gtt_used_ = gtt_used;
     const GttChargeReading now{.process_gtt = ReadProcessGttBytes(),
-                               .cgroup_unfiled = *unfiled};
+                               .cgroup_other = *other};
     // A lower point is the better baseline: GTT freed since says nothing.
     if (!baseline_ || now.process_gtt < baseline_->process_gtt) {
       baseline_ = now;
@@ -357,7 +380,7 @@ HostMemorySample SampleHostMemory() {
     sample.gtt_total = gtt->total;
     sample.gtt_used = gtt->used;
     sample.gtt_charged =
-        ProcessGttChargeProbe().Observe(gtt->used, cgroup.unfiled);
+        ProcessGttChargeProbe().Observe(gtt->used, cgroup.other);
   }
   return sample;
 }
