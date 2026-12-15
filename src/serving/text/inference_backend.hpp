@@ -52,6 +52,13 @@ using ext::TextDFlashDraftPolicyName;
     const ext::ReasoningMarkup& reasoning,
     const std::function<std::string(tokenization::TokenId)>& decode);
 
+/// Whether a request that names no drafter decodes with DFlash2, when the
+/// runner offers it: it samples, or its prompt opens reasoning. Greedy text
+/// output keeps the server's drafter. The choice reads only the request, so
+/// a seeded request still reproduces, and greedy output never depends on it.
+[[nodiscard]] bool DefaultsToDflash2(
+    bool samples, TextGenerationBackend::InitialOutputState initial) noexcept;
+
 /// Thread-safe HTTP inference facade over shared immutable GPU model resources
 /// and a bounded pool of request-owned executor sessions.
 class InferenceBackend final : public TextGenerationBackend {

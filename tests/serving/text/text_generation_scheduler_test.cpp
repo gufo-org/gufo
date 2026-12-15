@@ -5578,6 +5578,22 @@ void TestBackendRejectsInvalidSamplingDefaults() {
 }
 #endif
 
+void TestDefaultDrafter() {
+  using State = gufo::server::TextGenerationBackend::InitialOutputState;
+  using gufo::server::DefaultsToDflash2;
+  Expect(DefaultsToDflash2(true, State::kContent) &&
+             DefaultsToDflash2(true, State::kReasoning) &&
+             DefaultsToDflash2(true, State::kAuto),
+         "a sampled request drafts with DFlash2");
+  Expect(DefaultsToDflash2(false, State::kReasoning),
+         "a greedy request that thinks drafts with DFlash2");
+  Expect(!DefaultsToDflash2(false, State::kContent) &&
+             !DefaultsToDflash2(false, State::kContentAfterReasoning),
+         "greedy text output keeps the server's drafter");
+  Expect(!DefaultsToDflash2(false, State::kAuto),
+         "a greedy request that may not think keeps the server's drafter");
+}
+
 void TestReasoningTokenCount() {
   using State = gufo::server::TextGenerationBackend::InitialOutputState;
   using Pieces = std::vector<std::string>;
@@ -6112,6 +6128,7 @@ int main() {
   TestAdapterSelectionKeepsFrontierAlignment();
   TestTokenLogprobs();
   TestReasoningTokenCount();
+  TestDefaultDrafter();
   TestPublicationWaitUsesRecentSubstantialPrefill();
   // Log assertions in this binary match the plain "[LEVEL] [component]" text
   // captured from a redirected sink; a TTY stderr would tint the level tag.

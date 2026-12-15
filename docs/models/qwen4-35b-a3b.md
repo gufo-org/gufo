@@ -42,7 +42,9 @@ predictor. It needs no extra file and is still faster than plain generation.
 To load both, pass `--speculative mtp --dflash-model <drafter path>`. Each
 chat, Messages or Responses request may then choose its drafter with
 `"speculative": "mtp"` or `"speculative": "dflash2"`; a request that names
-none uses MTP. This mode does not support the disk cache yet.
+none uses DFlash2 when it samples or thinks, and MTP otherwise (greedy
+answers without thinking, where MTP is faster). This mode does not support the
+disk cache yet.
 
 To accept images, add `--mmproj <path>` with the image projector path that
 `gufo model install` printed.

@@ -135,7 +135,39 @@ struct TextSubmission {
                               request.speculative + "'");
 }
 
+/// The drafter a request that chose none decodes with (DefaultsToDflash2).
+/// Sampled MTP keeps noticeably fewer proposals per verification (Qwen4:
+/// 1.3-1.7 against 2.0-2.2 tokens per step at C4/C8). With greedy decoding
+/// the drafters propose about as well, and DFlash2's cheaper step wins while
+/// the request thinks (Qwen4 swapctl IQ suite, thinking on: C1 decode +6.4 %,
+/// C8 suite time -5.3 %), but not on greedy text output (thinking off: C1 and
+/// C8 -3 %, Czech -19 %). Verification over the full vocabulary decides every
+/// greedy token, so the choice never changes greedy output; a sampled request
+/// still reproduces for a fixed seed, as the choice reads only the request and
+/// the loaded drafters, never load.
+/// Returns the routed copy, or nothing when the request keeps its drafter.
+[[maybe_unused]] std::optional<ChatRequest> RouteDefaultDrafter(
+    const ChatRequest& request, const TextModelRunner& runner,
+    const sampling::SamplingConfig& sampling) {
+  if (!request.speculative.empty() ||
+      !DefaultsToDflash2(sampling.uses_random_sampling(),
+                         runner.InitialOutputState(request)))
+    return std::nullopt;
+  const auto offered = runner.Descriptor().capabilities.request_drafters;
+  if (std::ranges::find(offered, std::string_view("dflash2")) == offered.end())
+    return std::nullopt;
+  auto routed = request;
+  routed.speculative = "dflash2";
+  return routed;
+}
+
 }  // namespace
+
+bool DefaultsToDflash2(
+    bool samples, TextGenerationBackend::InitialOutputState initial) noexcept {
+  return samples ||
+         initial == TextGenerationBackend::InitialOutputState::kReasoning;
+}
 
 std::size_t CountReasoningTokens(
     std::string_view text, std::span<const std::size_t> ends,
@@ -1280,8 +1312,11 @@ InferenceBackend::Result InferenceBackend::chat(
     return {};
   }
   CheckRequestDrafter(request, state->scheduler->runner());
-  return impl_->Chat(state, request, state->Admit(request.lora), max_tokens,
-                     sampling_config, is_cancelled, on_token);
+  const auto routed =
+      RouteDefaultDrafter(request, state->scheduler->runner(), sampling_config);
+  return impl_->Chat(state, routed ? *routed : request,
+                     state->Admit(request.lora), max_tokens, sampling_config,
+                     is_cancelled, on_token);
 }
 
 InferenceBackend::Result InferenceBackend::Impl::Chat(
@@ -1373,20 +1408,23 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
   }
 
   CheckRequestDrafter(request, state->scheduler->runner());
+  const auto routed =
+      RouteDefaultDrafter(request, state->scheduler->runner(), sampling_config);
+  const auto& drafted = routed ? *routed : request;
   auto selection = state->Admit(request.lora);
   auto effective_sampling = sampling_config;
   std::optional<sampling::JsonConstraint::ToolFormat> tool_format;
   std::string tool_dialect;
   auto constrained =
-      ConstrainChatRequest(request, state->scheduler->runner(),
+      ConstrainChatRequest(drafted, state->scheduler->runner(),
                            &effective_sampling, &tool_format, &tool_dialect);
-  const auto& effective_request = constrained ? *constrained : request;
+  const auto& effective_request = constrained ? *constrained : drafted;
   auto prompt = state->scheduler->runner().PreparePrompt(effective_request);
   if (!prompt.has_value() || prompt->tokens.empty()) {
     // As the generic fallback, prepare again when waited, keeping the
     // selection admitted now.
     return std::make_shared<Impl::DeferredChat>(
-        [state, request, max_tokens, sampling_config,
+        [state, request = drafted, max_tokens, sampling_config,
          selection = std::move(selection)](const TokenCallback& on_token,
                                            const CancellationCheck& cancelled) {
           return Impl::Chat(state, request, selection, max_tokens,
