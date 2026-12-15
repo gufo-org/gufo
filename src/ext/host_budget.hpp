@@ -108,8 +108,9 @@ struct HostMemorySample {
   /// MemTotal; zero when unknown.
   std::uint64_t total{};
   /// Whether /proc/meminfo is a container's view of its cgroup (LXCFS):
-  /// MemTotal equals a memory.max on the process's cgroup path. Its
-  /// MemAvailable then counts nothing outside the cgroup.
+  /// LXCFS serves it (ProcMeminfoIsLxcfs()) and MemTotal equals a memory.max
+  /// on the process's cgroup path. Its MemAvailable then counts nothing
+  /// outside the cgroup.
   bool meminfo_is_cgroup_view{};
   /// The limit, charged and reclaimable figures behind cgroup_available
   /// (CgroupMemory); the limit is the maximum without one.
@@ -153,6 +154,11 @@ struct HostCeilingTerms {
 /// derive from and without the ceiling, which is their minimum.
 [[nodiscard]] std::string DescribeHostCeilingTerms(
     const HostMemorySample& sample);
+
+/// Whether /proc/self/mountinfo text mounts LXCFS over /proc/meminfo. A host
+/// whose memory.max equals MemTotal (systemd's MemoryMax=100%) has the
+/// kernel's own meminfo and is not a cgroup view.
+[[nodiscard]] bool ProcMeminfoIsLxcfs(std::string_view mountinfo);
 
 /// MemAvailable, MemTotal and CmaFree from /proc/meminfo text; nullopt when
 /// MemAvailable is missing. The other fields keep their defaults.

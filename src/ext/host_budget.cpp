@@ -220,6 +220,26 @@ std::optional<std::uint64_t> MeminfoAvailableBytes(std::string_view meminfo) {
   return KiBToBytes(SaturatingSubtract(*kib.available, kib.cma_free));
 }
 
+bool ProcMeminfoIsLxcfs(std::string_view mountinfo) {
+  for (const auto record : mountinfo | std::views::split('\n')) {
+    const std::string_view line(record.begin(), record.end());
+    // "<id> <parent> <dev> <root> <mount point> <options> [tags] - <type>
+    // <source> <super options>"
+    const auto separator = line.find(" - ");
+    if (separator == std::string_view::npos)
+      continue;
+    std::istringstream mount{std::string(line.substr(0, separator))};
+    std::istringstream kind{std::string(line.substr(separator + 3))};
+    std::string id, parent, dev, root, point, type, source;
+    if (!(mount >> id >> parent >> dev >> root >> point) ||
+        point != "/proc/meminfo" || !(kind >> type >> source))
+      continue;
+    if (type == "fuse.lxcfs" || (type.starts_with("fuse") && source == "lxcfs"))
+      return true;
+  }
+  return false;
+}
+
 std::optional<HostMemorySample> MeminfoSample(std::string_view meminfo) {
   const auto kib = ParseMeminfoKiB(meminfo);
   if (!kib.available)
@@ -372,12 +392,18 @@ HostMemorySample SampleHostMemory() {
   // Without a cgroup limit nothing below reads GTT: the host figures decide.
   if (cgroup.limits.empty())
     return sample;
-  // LXCFS reports the container's memory.max as MemTotal, to the KiB.
+  // LXCFS reports the container's memory.max as MemTotal, to the KiB. A
+  // limit can also equal the host's MemTotal (MemoryMax=100%), so the mount
+  // must be LXCFS's too.
   constexpr std::uint64_t kib = 1024;
-  sample.meminfo_is_cgroup_view =
-      std::ranges::any_of(cgroup.limits, [&](std::uint64_t limit) {
+  if (std::ranges::any_of(cgroup.limits, [&](std::uint64_t limit) {
         return sample.total != 0 && sample.total / kib == limit / kib;
-      });
+      })) {
+    std::ifstream mountinfo("/proc/self/mountinfo");
+    std::ostringstream mountinfo_text;
+    mountinfo_text << mountinfo.rdbuf();
+    sample.meminfo_is_cgroup_view = ProcMeminfoIsLxcfs(mountinfo_text.view());
+  }
   if (const auto gtt = ReadGttFigures()) {
     sample.gtt_total = gtt->total;
     sample.gtt_used = gtt->used;

@@ -1115,6 +1115,24 @@ void TestGttChargeDetection() {
          "other drivers are not counted");
   Expect(!DrmFdinfoGtt("pos:\t0\nflags:\t02\n"),
          "files that are not DRM have no GTT");
+
+  using gufo::ext::ProcMeminfoIsLxcfs;
+  const std::string proc =
+      "50 45 0:47 / /proc rw,nosuid,nodev,noexec,relatime shared:17 - proc "
+      "proc rw\n";
+  Expect(!ProcMeminfoIsLxcfs(proc),
+         "a host's /proc/meminfo is the kernel's, whatever its memory.max");
+  Expect(ProcMeminfoIsLxcfs(proc +
+                            "123 50 0:52 /proc/meminfo /proc/meminfo "
+                            "rw,nosuid,nodev,relatime master:1 - fuse.lxcfs "
+                            "lxcfs rw,user_id=0,group_id=0,allow_other\n"),
+         "LXCFS mounted over /proc/meminfo is the cgroup's view");
+  Expect(ProcMeminfoIsLxcfs("88 50 0:40 /proc/meminfo /proc/meminfo rw - fuse "
+                            "lxcfs rw\n"),
+         "a plain fuse mount from lxcfs counts too");
+  Expect(!ProcMeminfoIsLxcfs("88 50 0:40 /proc/cpuinfo /proc/cpuinfo rw - "
+                             "fuse.lxcfs lxcfs rw\n"),
+         "only the meminfo mount matters");
 }
 
 void TestCgroupAvailableCountsReclaimableCache() {

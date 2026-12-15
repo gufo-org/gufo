@@ -26,6 +26,9 @@ against the memory it is charged to (#2030).
 - `DrmClientGtt`, `DrmFdinfoGtt`, `GttChargeReading`, `kGttChargeProbeBytes`
   and `GttChargedToCgroup` measure whether this kernel charges the process's GTT
   to its cgroup.
+- `ProcMeminfoIsLxcfs(mountinfo)` tells LXCFS's /proc/meminfo from the
+  kernel's; `meminfo_is_cgroup_view` needs it as well as a MemTotal that
+  equals a limit on the path.
 - `DescribeHostCeilingTerms(sample)` itemizes the terms and the figures they
   derive from. `DescribeHostMemory` itemizes them too, followed by
   `host_ceiling_bytes`.
