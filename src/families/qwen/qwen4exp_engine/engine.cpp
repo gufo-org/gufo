@@ -200,9 +200,6 @@ std::shared_ptr<Model> Model::Load(
   if (!m->source_->BindTrunk(m->weights_.get(), error_msg)) {
     return nullptr;
   }
-  if (custom_weights)
-    m->weights_->hadamard_folded |=
-        HadamardFoldedOrUnreadable(model_path, m->base_metadata_unreadable_);
   if (!options.traits->AcceptsConfig(m->weights_->config, error_msg) ||
       !options.traits->AcceptsWeights(*m->weights_, nullptr, error_msg)) {
     return nullptr;
@@ -386,6 +383,9 @@ std::shared_ptr<Model> Model::Load(
   m->text_lora_traversal_ =
       m->builtin_traversal_ ||
       (exec.stage_hooks & ext::qwen::qwen4exp::kTextAdapters);
+  if (custom_weights && m->text_lora_traversal_)
+    m->weights_->hadamard_folded |=
+        HadamardFoldedOrUnreadable(model_path, m->base_metadata_unreadable_);
   if (m->dflash_) {
     exec.dflash2_layers = m->dflash_->TargetLayers();
     exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;
