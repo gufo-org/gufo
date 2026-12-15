@@ -392,6 +392,8 @@ public:
   // The request declares tools with tool_choice auto and no response format:
   // its grammar is lazy, free until the call marker has been written.
   bool lazy_tools{false};
+  // The rendered prompt, where a request's copy drafts come from.
+  std::vector<std::int32_t> tokens;
   [[nodiscard]] bool has_images() const { return !images.empty(); }
 };
 

@@ -29,6 +29,7 @@ struct Run {
   std::vector<std::optional<sampling::TokenLogprobs>> logprobs;
   std::string text;
   bool stopped{false};
+  std::size_t lookup{0}, lookup_accepted{0};
   std::size_t epochs_host{0}, epochs_device{0}, exported{0};
 };
 
@@ -108,6 +109,8 @@ public:
         ++n;
       }
       run.stopped = step.stop;
+      run.lookup += step.lookup_tokens;
+      run.lookup_accepted += step.lookup_accepted_tokens;
       if (step.selections.empty() && !step.stop)
         break;
     }
@@ -1096,6 +1099,48 @@ void TestSpeculativeNeedsDrafter() {
   std::filesystem::remove_all(dir);
 }
 
+// Copy drafts: a response repeating its prompt verifies copied proposals in
+// place of the drafter's, and the text is the model's own.
+void TestCopyDrafts() {
+  std::cerr << "copy drafts: repeated context is verified as proposals\n";
+  const std::string doc =
+      "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu "
+      "xi omicron pi rho sigma tau upsilon phi chi psi omega";
+  for (const std::uint32_t depth : {3u, 0u}) {
+    fake::reset();
+    fake::state().draft_depth = depth;
+    fake::state().copy_text = doc;
+    Fixture f(false, 2);
+    ext::ChatRequest request;
+    request.messages.emplace_back(ext::ChatRole::kUser, "Q7copy9");
+    const int base =
+        static_cast<int>(f.runner->PreparePrompt(request)->tokens.size());
+    // The model writes the document again, then stops.
+    fake::state().script = [doc, base](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0)
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[index < static_cast<int>(doc.size())
+              ? static_cast<unsigned char>(doc[index])
+              : fake::kEos] = 5.0F;
+    };
+    const auto run = f.Generate(0, {}, 400, request);
+    CHECK(run.text == doc, "the model's own text: " + run.text);
+    if (depth == 0) {
+      CHECK(run.lookup == 0, "no drafter: nothing is verified");
+      continue;
+    }
+    CHECK(run.lookup > 0 && 2 * run.lookup_accepted > run.lookup,
+          "copies are proposed and mostly kept: " +
+              std::to_string(run.lookup_accepted) + " of " +
+              std::to_string(run.lookup));
+  }
+  fake::reset();
+}
+
 // --speculative off: a package with a drafter decodes undrafted epochs, and
 // no step reports a draft.
 void TestSpeculativeOff() {
@@ -1144,6 +1189,7 @@ int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestCopyDrafts();
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();

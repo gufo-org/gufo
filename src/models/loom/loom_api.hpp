@@ -67,6 +67,7 @@
   X(loom_text_embed_row_token)           \
   X(loom_text_embed_tokenize)            \
   X(loom_text_embed_verify_batch)        \
+  X(loom_text_embed_verify_batch_drafts) \
   X(loom_text_embed_vocabulary_size)
 
 namespace gufo::loom {
@@ -199,6 +200,7 @@ inline const Api& LoadApi() {
 #define loom_text_embed_row_token (::gufo::loom::LoadApi().loom_text_embed_row_token)
 #define loom_text_embed_tokenize (::gufo::loom::LoadApi().loom_text_embed_tokenize)
 #define loom_text_embed_verify_batch (::gufo::loom::LoadApi().loom_text_embed_verify_batch)
+#define loom_text_embed_verify_batch_drafts (::gufo::loom::LoadApi().loom_text_embed_verify_batch_drafts)
 #define loom_text_embed_vocabulary_size (::gufo::loom::LoadApi().loom_text_embed_vocabulary_size)
 // clang-format on
 

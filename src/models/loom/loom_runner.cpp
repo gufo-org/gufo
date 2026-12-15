@@ -27,6 +27,8 @@
 // other request, and every package without the capability, keeps the device
 // path unchanged.
 
+#include <gufo/ext/prompt_lookup.hpp>
+
 #include "loom_cache.hpp"
 #include "loom_chat.hpp"
 #include "loom_dialect.hpp"
@@ -69,6 +71,12 @@ public:
   bool budget_closed{false};
   // Whether any canonical output text was streamed yet.
   bool emitted{false};
+  // Copy drafts (prompt lookup): the request's committed tokens and the
+  // pending selection after them, and the index over them. Off for the rest
+  // of the request once the history no longer matches the row.
+  std::vector<std::int32_t> history;
+  speculative::PromptLookup<std::int32_t> lookup;
+  bool history_ok{false};
 
   // Host sampling (the logits capability). `flag` is what the row's bound
   // sampling asks of the package's next epoch; `sticky` keeps it on once a
@@ -363,6 +371,8 @@ public:
                                   loom_text_embed_error(model_->embed()));
     auto context = std::make_shared<LoomPromptContext>(model_, handle);
     tokens.resize(count);
+    if (model_->draft_depth() > 0)
+      context->tokens = tokens;
     context->opens_reasoning = OpensReasoningLocked(tokens);
     RememberReasoningLocked(key, context->opens_reasoning);
     // Automatic tool use stays on the device where a lazy grammar cannot
@@ -462,6 +472,18 @@ public:
     loom.reasoning_tokens = 0;
     loom.budget_closed = false;
     loom.emitted = false;
+    // The rendered prompt is the history copies come from, however much of
+    // it a restore covers (text prompts only: image rows hold placeholder
+    // tokens).
+    loom.history_ok = loom.context != nullptr &&
+                      !loom.context->tokens.empty() &&
+                      !loom.context->has_images();
+    if (loom.history_ok)
+      loom.history = loom.context->tokens;
+    else
+      loom.history.clear();
+    loom.lookup.Clear();
+    loom.lookup.BeginRequest();
     loom.ResetHost();
     model_->Check(loom_text_embed_decoder_reset(loom.decoder), "decoder");
   }
@@ -909,6 +931,11 @@ public:
     const std::uint32_t depth = model_->draft_depth();
     std::vector<std::size_t> active;
     std::vector<std::uint32_t> rows, limits;
+    // Per active row: the copied proposals (16 slots), how many, and where in
+    // the history they were copied from.
+    std::vector<std::int32_t> drafts;
+    std::vector<std::uint32_t> copied;
+    std::vector<std::size_t> copy_starts;
     // Rows whose token the host chose: index, token, the request's sampler
     // after accepting it.
     struct Hosted {
@@ -961,10 +988,18 @@ public:
                 : static_cast<std::uint32_t>(
                       std::min<std::size_t>(depth + 1, remaining));
         EnsureExtentLocked(loom, limit ? depth + 2 : 2);
+        drafts.resize(drafts.size() + 16);
+        std::size_t copy_start = 0;
+        const std::uint32_t copies = CopyLocked(
+            loom, static_cast<std::int32_t>(selection.token),
+            sampler.config().temperature > 0.0F, limit ? limit - 1 : 0,
+            drafts.data() + drafts.size() - 16, &copy_start);
         steps[i].selections.push_back(std::move(selection));
         active.push_back(i);
         rows.push_back(loom.row());
         limits.push_back(limit);
+        copied.push_back(copies);
+        copy_starts.push_back(copy_start);
       } catch (...) {
         steps[i].failure = std::current_exception();
       }
@@ -1016,10 +1051,11 @@ public:
       }
       std::vector<std::int32_t> tokens(16 * rows.size());
       std::vector<std::uint32_t> counts(rows.size()), consumed(rows.size());
-      model_->Check(loom_text_embed_verify_batch(
-                        embed, rows.data(), rows.size(), limits.data(),
-                        tokens.data(), counts.data(), consumed.data()),
-                    "verify");
+      model_->Check(
+          loom_text_embed_verify_batch_drafts(
+              embed, rows.data(), rows.size(), limits.data(), drafts.data(),
+              copied.data(), tokens.data(), counts.data(), consumed.data()),
+          "verify");
       for (std::size_t k = 0; k < active.size(); ++k) {
         auto& step = steps[active[k]];
         ran_in(step, active.size());
@@ -1031,11 +1067,18 @@ public:
           step.selections.push_back(
               {.token = token, .piece = PieceLocked(loom, token)});
           CommitLocked(loom);
+          if (loom.history_ok)
+            loom.history.push_back(static_cast<std::int32_t>(token));
         }
-        if (limits[k]) {
+        const std::size_t accepted = counts[k] ? counts[k] - 1 : 0;
+        if (copied[k]) {
+          step.lookup_tokens = copied[k];
+          step.lookup_accepted_tokens = accepted;
+          loom.lookup.Observe(copy_starts[k], copied[k], accepted);
+        } else if (limits[k]) {
           step.draft_rounds = 1;
           step.draft_tokens = depth;
-          step.draft_accepted_tokens = counts[k] ? counts[k] - 1 : 0;
+          step.draft_accepted_tokens = accepted;
         }
         FinishLocked(loom, step, decodes[active[k]].max_tokens);
       }
@@ -1377,6 +1420,47 @@ private:
                   "read output");
     text.resize(size);
     return text;
+  }
+
+  // Copy drafts: when the request's committed tokens and its pending
+  // selection `anchor` repeat an earlier stretch of its context
+  // (speculative::PromptLookup's rules: 12 tokens, 24 for sampled requests,
+  // fewer where the last accepted copy left off), up to `limit` of the tokens
+  // that followed it are written to `drafts`. The device verifies them in
+  // place of the package drafter's proposals. Returns their count; `start` is
+  // their source.
+  std::uint32_t CopyLocked(LoomState& loom, std::int32_t anchor, bool sampled,
+                           std::size_t limit, std::int32_t* drafts,
+                           std::size_t* start) const {
+    if (!loom.history_ok)
+      return 0;
+    if (loom.history.size() != loom.slot->position) {
+      // A step outside DecodeBatch's device path (host sampling, a forced
+      // token) consumed tokens the history did not see.
+      loom.history_ok = false;
+      return 0;
+    }
+    loom.history.push_back(anchor);
+    if (limit == 0 || !loom.lookup.Step(loom.slot->position))
+      return 0;  // a request's first step copies nothing
+    using Lookup = speculative::PromptLookup<std::int32_t>;
+    loom.lookup.Extend(loom.history, sampled);
+    const auto match = loom.lookup.Find(
+        loom.history, {},
+        sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch);
+    if (match.length == 0)
+      return 0;
+    const std::size_t have =
+        std::min(limit, loom.lookup.IndexedTokens() - match.start);
+    std::uint32_t n = 0;
+    for (; n < have; ++n) {
+      const std::int32_t token = loom.history[match.start + n];
+      if (IsStopToken(static_cast<std::uint32_t>(token)))
+        break;  // a stop is never kept as a draft
+      drafts[n] = token;
+    }
+    *start = match.start;
+    return n;
   }
 
   // Ends the response when the next selection is EOS or the token budget is

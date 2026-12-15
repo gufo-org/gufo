@@ -41,6 +41,8 @@ struct State {
       "<tool_call>\n{\"name\": \"qprobe\", \"arguments\": {\"zz\": "
       "7}}\n</tool_call>"};
   std::string reasoning_close{"</think>"};
+  // The document a request naming Q7copy9 renders in its prompt.
+  std::string copy_text;
 };
 
 State& state();

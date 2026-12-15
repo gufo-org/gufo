@@ -73,6 +73,8 @@ std::string Render(const std::string& body) {
   const auto& st = fake::state();
   if (body.find("Q7reasoning9") != std::string::npos)
     return "<|a|>Q7reasoning9" + st.reasoning_close + "Q7answer9";
+  if (body.find("Q7copy9") != std::string::npos)
+    return "<doc>" + st.copy_text + "</doc>";
   if (body.find("qprobe") != std::string::npos)
     return "<tools>qprobe</tools>" + st.tool_call_text;
   return "PROMPT:" + body.substr(0, 8);
@@ -333,22 +335,43 @@ int loom_text_embed_decode_batch_tokens(loom_text_embed_t* e,
 // A drafter that never gets a draft accepted: each row consumes its pending
 // token and emits only the next selection, as one recorded epoch.
 int loom_text_embed_verify_batch(loom_text_embed_t* e, const uint32_t* rows,
-                                 size_t count, const uint32_t*, int32_t* tokens,
-                                 uint32_t* counts, uint32_t* consumed) {
+                                 size_t count, const uint32_t* limits,
+                                 int32_t* tokens, uint32_t* counts,
+                                 uint32_t* consumed) {
+  return loom_text_embed_verify_batch_drafts(e, rows, count, limits, nullptr,
+                                             nullptr, tokens, counts, consumed);
+}
+// The fake drafter proposes nothing the model keeps; copied proposals are
+// verified greedily against the scripted model, as on device.
+int loom_text_embed_verify_batch_drafts(
+    loom_text_embed_t* e, const uint32_t* rows, size_t count,
+    const uint32_t* limits, const int32_t* drafts, const uint32_t* draft_counts,
+    int32_t* tokens, uint32_t* counts, uint32_t* consumed) {
   if (fake::state().draft_depth == 0)
     return Fail(e, "no drafting");
   fake::Epoch epoch;
   for (size_t i = 0; i < count; ++i) {
     auto& r = e->rows[rows[i]];
-    const int token = r.pending;
-    r.position += 1;
-    Select(e, rows[i], token);
-    tokens[16 * i] = r.pending;
-    counts[i] = 1;
-    consumed[i] = 1;
-    epoch.rows.push_back(rows[i]);
-    epoch.tokens.push_back(token);
-    epoch.exported.push_back(r.valid);
+    const uint32_t proposed =
+        draft_counts && limits[i]
+            ? std::min(
+                  {draft_counts[i], fake::state().draft_depth, limits[i] - 1})
+            : 0;
+    uint32_t n = 0;
+    for (;;) {
+      const int token = r.pending;
+      r.position += 1;
+      Select(e, rows[i], token);
+      epoch.rows.push_back(rows[i]);
+      epoch.tokens.push_back(token);
+      epoch.exported.push_back(r.valid);
+      tokens[16 * i + n] = r.pending;
+      ++n;
+      if (n > proposed || r.pending != drafts[16 * i + n - 1])
+        break;
+    }
+    counts[i] = n;
+    consumed[i] = n;
   }
   fake::state().epochs.push_back(epoch);
   return 0;
