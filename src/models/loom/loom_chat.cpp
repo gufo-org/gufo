@@ -211,7 +211,18 @@ std::string ToolMarkup(std::string_view calls_json, bool qwen) {
       const auto name = function->member_str("name");
       const auto text = function->member_str("arguments");
       const auto arguments = ParseOr(text, json::Value(text));
-      if (!qwen) {
+      // Qwen's parser also reads a JSON body: used for arguments its tags
+      // cannot carry (not an object, a name or key that would end a tag, a
+      // value holding the closing delimiter).
+      const auto tag = [](std::string_view text) {
+        return !text.empty() && text.find_first_of("<>\n") == text.npos;
+      };
+      bool spellable = arguments.is_object() && tag(name);
+      for (const auto& [key, value] : arguments.members())
+        spellable = spellable && tag(key) &&
+                    !(value.is_string() &&
+                      value.str().find("\n</parameter>") != std::string::npos);
+      if (!qwen || !spellable) {
         json::Value block = json::Value::object();
         block["name"] = name;
         block["arguments"] = arguments;

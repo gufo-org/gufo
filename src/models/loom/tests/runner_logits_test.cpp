@@ -446,14 +446,55 @@ void TestRawCalls() {
     CHECK(city + 10 < run.pieces.size(),
           "arguments stream before the call ends");
   }
+  // Hermes: two calls with text between them, after content that ends in
+  // the marker's first byte. Each call streams raw exactly once.
+  {
+    fake::reset();
+    fake::state().withhold_calls = true;
+    Fixture f(false, 2,
+              R"({"call_format":"hermes","call_marker":"<tool_call>",)"
+              R"("think_open":"<think>\n","think_end":"</think>"})");
+    CHECK(f.runner->ToolDialectId() == "json", "Hermes packages parse JSON");
+    ext::ChatRequest request = Fixture::DefaultRequest();
+    request.tools.push_back(
+        {.name = "get_weather", .parameters_json = R"({"type":"object"})"});
+    const std::string hermes =
+        "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": "
+        "\"Oslo\"}}\n</tool_call>";
+    const std::string plan = "x <" + hermes + "\nthen " + hermes;
+    const auto prompt = f.runner->PreparePrompt(request);
+    fake::state().script =
+        scripted(static_cast<int>(prompt->tokens.size()), plan);
+    const auto run = f.Generate(0, {}, 300, request);
+    CHECK(run.text == plan, "both calls raw, the content intact: " + run.text);
+  }
   // A call the package's reader returned at the end, for Qwen's parser.
-  CHECK(ToolMarkup(R"([{"id":"c","type":"function","function":{"name":"f",)"
-                   R"("arguments":"{\"city\":\"Paris\",\"n\":3}"}}])",
-                   true) ==
+  const auto markup = [](std::string_view arguments) {
+    json::Value function = json::Value::object();
+    function["name"] = "f";
+    function["arguments"] = std::string(arguments);
+    json::Value call = json::Value::object();
+    call["function"] = function;
+    json::Value calls = json::Value::array();
+    calls.push_back(call);
+    return ToolMarkup(calls.dump(), true);
+  };
+  CHECK(markup(R"({"city":"Paris","n":3})") ==
             "<tool_call>\n<function=f>\n<parameter=city>\nParis\n</"
             "parameter>\n<parameter=n>\n3\n</parameter>\n</function>\n</"
             "tool_call>",
         "Qwen markup of parsed calls");
+  // What Qwen's tags cannot carry goes as the JSON body its parser also reads.
+  CHECK(markup(R"("not json")") ==
+            "<tool_call>\n{\"name\":\"f\",\"arguments\":\"not json\"}\n</"
+            "tool_call>",
+        "arguments that are not an object: " + markup(R"("not json")"));
+  CHECK(markup(R"({"text":"a\n</parameter>\nb"})").find("<parameter=") ==
+            std::string::npos,
+        "a value holding the closing delimiter: " +
+            markup(R"({"text":"a\n</parameter>\nb"})"));
+  CHECK(markup(R"({"a>b":1})").find("<parameter=") == std::string::npos,
+        "a key that would end its tag");
 }
 
 void TestDialectGating() {
@@ -776,6 +817,8 @@ void TestDialects() {
           format + ": auto tool use on the device");
     fake::reset();
     fake::state().script = PeakScript;
+    // Formats Gufo parses raw: the package's reader withholds their calls.
+    fake::state().withhold_calls = format == "qwen_xml" || format == "hermes";
     Fixture f(true, 2, c.chat);
     const auto syntax = f.runner->ToolGrammarSyntax(ext::ChatRequest{});
     CHECK(syntax.has_value(),

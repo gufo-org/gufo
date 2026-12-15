@@ -72,10 +72,8 @@ public:
   // The response wrote a native call marker: from it on, its raw text goes
   // to Gufo's parser instead of the package's output reader.
   bool raw_calls{false};
-  // Whether the raw output is inside the model's reasoning markers, and the
-  // last canonical text streamed before this token.
+  // Whether the raw output is inside the model's reasoning markers.
   bool raw_reasoning{false};
-  std::string shown;
 
   // Host sampling (the logits capability). `flag` is what the row's bound
   // sampling asks of the package's next epoch; `sticky` keeps it on once a
@@ -495,7 +493,6 @@ public:
     loom.emitted = false;
     loom.raw_calls = false;
     loom.raw_reasoning = loom.reasoning;
-    loom.shown.clear();
     loom.ResetHost();
     model_->Check(loom_text_embed_decoder_reset(loom.decoder), "decoder");
   }
@@ -1376,7 +1373,9 @@ private:
       loom.tail.erase(0, loom.tail.size() - 160);
     loom.piece_key = key;
     if (loom.raw_calls) {
-      loom.piece = raw;
+      // A stop token's text (a request that ignores EOS) stays out, as the
+      // package's reader keeps it out.
+      loom.piece = IsStopToken(static_cast<std::uint32_t>(token)) ? "" : raw;
       loom.produced = true;
       return loom.piece;
     }
@@ -1401,12 +1400,8 @@ private:
                        (close == std::string::npos || open > close);
     if (loom.reasoning)
       ++loom.reasoning_tokens;
-    if (loom.context != nullptr && loom.context->stream_calls) {
+    if (loom.context != nullptr && loom.context->stream_calls)
       RawCallsLocked(loom, raw.size());
-      loom.shown += loom.piece;
-      if (loom.shown.size() > 160)
-        loom.shown.erase(0, loom.shown.size() - 160);
-    }
     return loom.piece;
   }
 
@@ -1425,9 +1420,9 @@ private:
 
   // Hands the response to Gufo's parser at its first native call marker
   // outside reasoning: the marker and everything after it stream raw. The
-  // package's reader withholds call syntax; whatever of the marker it already
-  // streamed is not repeated, and a reasoning block it left open is closed
-  // first.
+  // package's reader withholds call syntax, including a marker's first
+  // tokens before it is complete, so nothing of it was streamed yet; a
+  // reasoning block the reader left open is closed first.
   void RawCallsLocked(LoomState& loom, std::size_t size) const {
     const auto opened = Completed(loom, think_open_, size);
     const auto closed = Completed(loom, think_end_, size);
@@ -1437,17 +1432,14 @@ private:
     const auto at = Completed(loom, raw_calls_, size);
     if (loom.raw_reasoning || at == std::string::npos)
       return;
-    const std::string streamed = loom.shown + loom.piece;
-    const std::string_view calls = std::string_view(loom.tail).substr(at);
-    std::size_t repeated = std::min(calls.size(), raw_calls_.size());
-    while (repeated > 0 &&
-           !std::string_view(streamed).ends_with(calls.substr(0, repeated)))
-      --repeated;
     if (loom.reasoning) {
       loom.piece += "</think>";
       loom.reasoning = false;
     }
-    loom.piece += calls.substr(repeated);
+    // A reader that let the marker through in this token released it already.
+    const std::string_view calls = std::string_view(loom.tail).substr(at);
+    if (!std::string_view(loom.piece).ends_with(calls))
+      loom.piece += calls;
     loom.emitted = true;
     loom.raw_calls = true;
   }
