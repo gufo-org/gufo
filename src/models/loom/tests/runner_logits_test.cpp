@@ -1096,8 +1096,7 @@ void TestSpeculativeNeedsDrafter() {
   std::filesystem::remove_all(dir);
 }
 
-// --speculative off: a package with a drafter decodes undrafted epochs, and
-// no step reports a draft.
+// The package's rendering as text, and the prompt's token count.
 void TestRenderAndCount() {
   std::cerr << "render: the package's prompt as text, and its token count\n";
   fake::reset();
@@ -1114,6 +1113,8 @@ void TestRenderAndCount() {
   fake::reset();
 }
 
+// --speculative off: a package with a drafter decodes undrafted epochs, and
+// no step reports a draft.
 void TestSpeculativeOff() {
   std::cerr << "speculative off: the package's drafter stays idle\n";
   fake::reset();

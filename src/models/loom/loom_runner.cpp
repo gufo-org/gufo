@@ -343,15 +343,29 @@ public:
     return prepared->tokens.size();
   }
 
-  // The package's rendering of the prompt as text (/apply-template).
+  // The package's rendering of the prompt as text (/apply-template). An
+  // image renders as one "<image>", not the rows it is projected into.
   [[nodiscard]] std::optional<std::string> RenderPrompt(
       const ext::ChatRequest& request) const override {
     const auto prepared = PrepareWith(request, false);
     if (!prepared)
       return std::nullopt;
+    const auto& context =
+        dynamic_cast<const LoomPromptContext&>(*prepared->context);
+    const auto& tokens = prepared->tokens;
     std::lock_guard lock(model_->mutex());
-    return DecodeLocked(std::vector<std::int32_t>(prepared->tokens.begin(),
-                                                  prepared->tokens.end()));
+    std::string text;
+    std::size_t from = 0;
+    for (const auto& [offset, count] : context.images) {
+      text += DecodeLocked(std::vector<std::int32_t>(
+          tokens.begin() + static_cast<std::ptrdiff_t>(from),
+          tokens.begin() + static_cast<std::ptrdiff_t>(offset)));
+      text += "<image>";
+      from = offset + count;
+    }
+    return text + DecodeLocked(std::vector<std::int32_t>(
+                      tokens.begin() + static_cast<std::ptrdiff_t>(from),
+                      tokens.end()));
   }
 
   // Renders `request` with the package's chat program; with `next_turn`, also
