@@ -431,6 +431,8 @@ public:
   // The request declares tools with tool_choice auto and no response format:
   // its grammar is lazy, free until the call marker has been written.
   bool lazy_tools{false};
+  // The rendered prompt, where a request's copy drafts come from.
+  std::vector<std::int32_t> tokens;
   // The request may call tools, and Gufo's parsers read this package's
   // native calls: they stream raw from their marker (LoomRunner::raw_calls_).
   bool stream_calls{false};

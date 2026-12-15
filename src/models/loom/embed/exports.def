@@ -46,4 +46,5 @@ EXPORTS
   loom_text_embed_row_token
   loom_text_embed_tokenize
   loom_text_embed_verify_batch
+  loom_text_embed_verify_batch_drafts
   loom_text_embed_vocabulary_size

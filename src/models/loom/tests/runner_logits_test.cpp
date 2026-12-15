@@ -30,6 +30,7 @@ struct Run {
   std::string text;
   std::vector<std::string> pieces;  // per selection, as Gufo streams them
   bool stopped{false};
+  std::size_t lookup{0}, lookup_accepted{0};
   std::size_t epochs_host{0}, epochs_device{0}, exported{0};
 };
 
@@ -110,6 +111,8 @@ public:
         ++n;
       }
       run.stopped = step.stop;
+      run.lookup += step.lookup_tokens;
+      run.lookup_accepted += step.lookup_accepted_tokens;
       if (step.selections.empty() && !step.stop)
         break;
     }
@@ -1203,6 +1206,132 @@ void TestSpeculativeNeedsDrafter() {
   std::filesystem::remove_all(dir);
 }
 
+// Copy drafts: a response repeating its prompt verifies copied proposals in
+// place of the drafter's, and the text is the model's own.
+void TestCopyDrafts() {
+  std::cerr << "copy drafts: repeated context is verified as proposals\n";
+  const std::string doc =
+      "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu "
+      "xi omicron pi rho sigma tau upsilon phi chi psi omega";
+  for (const std::uint32_t depth : {3u, 0u}) {
+    fake::reset();
+    fake::state().draft_depth = depth;
+    fake::state().copy_text = doc;
+    Fixture f(false, 2);
+    ext::ChatRequest request;
+    request.messages.emplace_back(ext::ChatRole::kUser, "Q7copy9");
+    const int base =
+        static_cast<int>(f.runner->PreparePrompt(request)->tokens.size());
+    // The model writes the document again, then stops.
+    fake::state().script = [doc, base](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0)
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[index < static_cast<int>(doc.size())
+              ? static_cast<unsigned char>(doc[index])
+              : fake::kEos] = 5.0F;
+    };
+    const auto run = f.Generate(0, {}, 400, request);
+    CHECK(run.text == doc, "the model's own text: " + run.text);
+    if (depth == 0) {
+      CHECK(run.lookup == 0, "no drafter: nothing is verified");
+      continue;
+    }
+    CHECK(run.lookup > 0 && 2 * run.lookup_accepted > run.lookup,
+          "copies are proposed and mostly kept: " +
+              std::to_string(run.lookup_accepted) + " of " +
+              std::to_string(run.lookup));
+  }
+  // One batch: two rows copy their prompt's document, a third (another
+  // prompt, nothing to copy) verifies the drafter's proposals beside them.
+  // Each row's text is what it writes alone.
+  fake::reset();
+  fake::state().draft_depth = 3;
+  fake::state().copy_text = doc;
+  Fixture f(false, 3);
+  ext::ChatRequest copying;
+  copying.messages.emplace_back(ext::ChatRole::kUser, "Q7copy9");
+  const int base =
+      static_cast<int>(f.runner->PreparePrompt(copying)->tokens.size());
+  fake::state().script = [doc, base](int last, int position, float* out) {
+    PeakScript(last, position, out);
+    const int index = position - base;
+    if (index < 0)
+      return;
+    for (int v = 0; v < fake::kBytes; ++v)
+      out[v] = -20.0F;
+    out[index < static_cast<int>(doc.size())
+            ? static_cast<unsigned char>(doc[index])
+            : fake::kEos] = 5.0F;
+  };
+  const ext::ChatRequest requests[] = {copying, copying,
+                                       Fixture::DefaultRequest()};
+  const auto alone = f.Generate(2, {}, 150, requests[2]).text;
+  struct Row {
+    std::unique_ptr<LoomSlot> slot;
+    std::unique_ptr<LoomState> state;
+    std::unique_ptr<sampling::SamplerState> sampler;
+    std::string text;
+    std::size_t left{150};
+    bool done{false};
+  };
+  std::vector<Row> rows(3);
+  for (std::uint32_t r = 0; r < 3; ++r) {
+    rows[r].slot = std::make_unique<LoomSlot>(r, f.pool);
+    loom_text_embed_decoder_t* decoder = nullptr;
+    loom_text_embed_decoder_open(f.model->embed(), &decoder);
+    rows[r].state = std::make_unique<LoomState>(*rows[r].slot, decoder);
+    rows[r].state->SetStopAtEos(true);
+    auto prepared = f.runner->PreparePrompt(requests[r]);
+    f.runner->SetPromptContext(*rows[r].state, prepared->context);
+    for (std::size_t offset = 0;;) {
+      const auto step =
+          f.runner->Prefill(*rows[r].state, prepared->tokens, offset, 64);
+      offset += step.consumed_tokens;
+      if (step.decode_ready)
+        break;
+    }
+    rows[r].sampler = std::make_unique<sampling::SamplerState>(
+        sampling::SamplingConfig{}, std::span<const sampling::TokenId>());
+  }
+  std::size_t copied = 0;
+  for (int round = 0; round < 200; ++round) {
+    std::vector<ext::TextRunnerDecode> decodes;
+    std::vector<std::size_t> which;
+    for (std::size_t r = 0; r < 3; ++r) {
+      if (!rows[r].done) {
+        decodes.push_back({*rows[r].state, rows[r].left, *rows[r].sampler});
+        which.push_back(r);
+      }
+    }
+    if (decodes.empty())
+      break;
+    auto steps = f.runner->DecodeBatch(decodes);
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+      auto& row = rows[which[i]];
+      if (steps[i].failure)
+        std::rethrow_exception(steps[i].failure);
+      copied += steps[i].lookup_accepted_tokens;
+      for (const auto& selection : steps[i].selections) {
+        row.sampler->Accept(selection.token);
+        row.text += selection.piece;
+        --row.left;
+      }
+      row.done = steps[i].stop || row.left == 0 ||
+                 (steps[i].selections.empty() && !steps[i].stop);
+    }
+  }
+  CHECK(rows[0].text == doc && rows[1].text == doc,
+        "copying rows in a batch: " + rows[0].text + " | " + rows[1].text);
+  CHECK(rows[2].text == alone,
+        "the drafter's row beside them: " + rows[2].text + " vs " + alone);
+  CHECK(copied > 0, "the batch verified copies");
+  fake::reset();
+}
+
 // The prefix new conversations share: the leading system turns, up to where
 // the first user turn's content starts; none without system turns or tools.
 void TestSharedPrefix() {
@@ -1331,6 +1460,7 @@ int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestCopyDrafts();
   TestSharedPrefix();
   TestRenderAndCount();
   TestFailedModelIsLost();
