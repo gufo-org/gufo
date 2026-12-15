@@ -65,7 +65,16 @@ struct ExpectedMessage {
 /// Device windows place each message at the start of a window, on a page as
 /// direct placement requires; lengths are padded to this.
 inline constexpr std::size_t kWindowLengthAlign = 32;
+/// Every message up to this size is sent at this length. The USB4 driver
+/// holds a receive credit only for a send of the same length as the
+/// previous one; a length change costs a release and a full handshake
+/// round trip, or a 1-2 ms sleep when the peer answers busy. Decode's small
+/// exchanges of different sizes all travel at one length.
+inline constexpr std::size_t kSmallMessageBytes = 32 * 1024;
 [[nodiscard]] constexpr std::size_t PaddedLength(std::size_t bytes) noexcept {
+  if (bytes <= kSmallMessageBytes) {
+    return kSmallMessageBytes;
+  }
   return (bytes + kWindowLengthAlign - 1) / kWindowLengthAlign *
          kWindowLengthAlign;
 }

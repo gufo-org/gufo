@@ -167,8 +167,15 @@ void WindowRejectsWrongIdentitySizeAndOrder() {
                 nullptr, &error),
           "a short message was accepted");
   // 60 and 64 bytes pad to the same length: only the immediate tells them
-  // apart.
-  Require(gufo::distributed::PaddedLength(60) == 64, "padding changed");
+  // apart. Every small message travels at one length, larger ones at their
+  // size rounded to 32 bytes.
+  using gufo::distributed::kSmallMessageBytes;
+  using gufo::distributed::PaddedLength;
+  Require(PaddedLength(60) == PaddedLength(64) &&
+              PaddedLength(64) == kSmallMessageBytes &&
+              PaddedLength(kSmallMessageBytes) == kSmallMessageBytes &&
+              PaddedLength(kSmallMessageBytes + 1) == kSmallMessageBytes + 32,
+          "padding changed");
   ExchangeSequence exact_size(Placement::kWindowSend);
   Require(exact_size.Begin(0, Window(5, 0, 64), &error), error);
   Require(!Take(exact_size, Message(5, 0, 60), nullptr, &error),
