@@ -143,6 +143,11 @@ struct LayerWeights {
   HcMixer nextn_head;  ///< Output mixer of the draft block.
 };
 
+[[nodiscard]] bool HasHadamardMetadata(const core::GgufReader& reader);
+/// Check the artifact even if a custom binder did not inspect its basis.
+[[nodiscard]] bool HadamardFoldedOrUnreadable(const std::string& path,
+                                              bool& unreadable);
+
 struct ModelWeights {
   Config config;
   /// The artifact declares a Hadamard-rotated (Prism) basis, which request

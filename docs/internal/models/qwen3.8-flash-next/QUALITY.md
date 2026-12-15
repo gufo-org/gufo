@@ -1,5 +1,11 @@
 # Qwen3.8 Flash-Next quality
 
+## Text LoRA with extension stages, December 15, 2026
+
+On gfx1151 with UD-Q4_K_XL, `qwen38_flash_next_text_lora_test` ran all 300 dense adapter sites through custom stages. With zero B at every site, the frontier logits matched the same stages without an adapter byte for byte after 40 and 1,025 prompt rows and after the next decode step. Separate nonzero adapters for Q, K, V, attention output, GDN QKV, GDN gate, GDN output, shared gate, shared up and shared down each changed logits on a 40-row prefill and when enabled only for decode after an identical stock prefix. With a nonzero adapter, all 3,228,160 logits from a packed batch of 2, 7 and 4 rows matched independent sessions byte for byte.
+
+With native Q8 shared projections and a deferred epilogue, the custom `MoeFfn` read byte-identical F32 inputs on 1,025 rows with and without a zero-scale shared up update. The test rejected omitted, zero-row, partial and duplicate calls for active shared updates, as well as registration without the opt-in or with the folded-base flag set.
+
 ## TP=2 across two hosts, December 2026
 
 With TP=2 each rank computes half of every split block. Its precision

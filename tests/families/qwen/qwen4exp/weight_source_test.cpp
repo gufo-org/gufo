@@ -2,12 +2,14 @@
 
 #include <chrono>
 #include <cstdint>
-#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <vector>
+
+#include "tests/fixtures/gguf_builder.hpp"
 
 namespace {
 
@@ -16,12 +18,8 @@ void Require(bool ok, const char* msg) {
     throw std::runtime_error(msg);
 }
 
-void WriteEmptyGguf(const std::filesystem::path& path) {
-  std::vector<std::uint8_t> bytes(32, 0);
-  const std::uint32_t magic = 0x46554747U;
-  const std::uint32_t version = 3U;
-  std::memcpy(bytes.data(), &magic, sizeof(magic));
-  std::memcpy(bytes.data() + 4, &version, sizeof(version));
+void WriteGguf(const std::filesystem::path& path,
+               const std::vector<std::uint8_t>& bytes) {
   std::ofstream out(path, std::ios::binary | std::ios::trunc);
   Require(static_cast<bool>(out), "failed to open temp GGUF for writing");
   out.write(reinterpret_cast<const char*>(bytes.data()),
@@ -47,11 +45,33 @@ struct TempDir {
 }  // namespace
 
 int main() {
+  namespace q = gufo::models::qwen4exp;
   TempDir temp;
   const auto trunk = temp.path / "trunk.gguf";
+  bool unreadable = false;
+  Require(
+      q::HadamardFoldedOrUnreadable(trunk.string(), unreadable) && unreadable,
+      "missing base must refuse text LoRA");
+  for (const char* key : {"general.version", "prism.hadamard.version",
+                          "prism.hadamard.gdn_v_grouped"}) {
+    gufo::test_fixture::GgufBuilder builder;
+    builder.AddMetadataUint32(key, 1);
+    const auto bytes = builder.Build();
+    auto reader =
+        gufo::core::GgufReader::OpenMemory(bytes.data(), bytes.size());
+    const bool marked = std::string_view(key) != "general.version";
+    Require(reader && q::HasHadamardMetadata(*reader) == marked, key);
+    WriteGguf(trunk, bytes);
+    Require(
+        q::HadamardFoldedOrUnreadable(trunk.string(), unreadable) == marked &&
+            !unreadable,
+        key);
+  }
+
   const auto sidecar = temp.path / "sidecar.gguf";
-  WriteEmptyGguf(trunk);
-  WriteEmptyGguf(sidecar);
+  const auto empty = gufo::test_fixture::GgufBuilder().Build(0);
+  WriteGguf(trunk, empty);
+  WriteGguf(sidecar, empty);
 
   auto source = gufo::ext::qwen::qwen4exp::CreateGgufWeightSource("test");
   std::string error;

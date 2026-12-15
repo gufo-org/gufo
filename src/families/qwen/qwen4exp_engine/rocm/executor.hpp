@@ -375,6 +375,7 @@ public:
     /// Per-layer stages (stages.hpp); null runs the GGUF defaults. Must
     /// outlive the executor.
     ext::qwen::qwen4exp::Stages* stages{nullptr};
+    std::uint32_t stage_hooks{ext::qwen::qwen4exp::kNoStageHooks};
     /// A DFlash2 drafter is attached (dflash2.hpp): speculative sessions
     /// verify its proposals, and every pass captures its target features
     /// (DflashFeatures) at these layers (Dflash2::TargetLayers; incoai's
@@ -1184,6 +1185,15 @@ private:
   /// scalar pass's MTP catch-up and draft passes inside a layer yield;
   /// LoraAt never applies it to the draft block (Layer::kMtp).
   mutable const hip::DeviceLoraPlan* pass_lora_{nullptr};
+  static hip::LowRankRegime LoraRegime(std::uint32_t rows);
+  static constexpr std::uint32_t kSharedLoraMask =
+      (1U << kLoraSharedGate) | (1U << kLoraSharedUp) | (1U << kLoraSharedDown);
+  static constexpr std::uint32_t kMoeLoraMask =
+      kSharedLoraMask | (1U << kLoraRoutedDown);
+  /// Sites covered by the current MoeFfn call through DefaultStages.
+  mutable std::uint32_t moe_lora_mask_{0};
+  /// Rows of the current MoeFfn call, which every covered update must span.
+  mutable std::uint32_t moe_lora_rows_{0};
   /// Adapted updates that read F16 projection rows (AddFp16), counted on
   /// the host so GPU tests can report the route; passes run one at a time.
   mutable std::uint32_t lora_half_adds_{0};

@@ -733,13 +733,13 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
       // The wide FFN reads the mix only through its F16 rows (router, routed
       // experts) and the shared expert's tiled Q8 rows, or its F16 rows
       // too when its projections are BF16 ones uploaded as F16 (Q8_K_XL):
-      // then the mixer writes F16 rows alone. Shared gate and up updates
-      // read the F32 rows.
+      // then the mixer writes F16 rows alone. Custom MoeFfn stages and
+      // shared gate and up updates can read the F32 rows directly.
       const bool shexp_half =
           l.shexp_gate.f16_projection && l.shexp_up.f16_projection &&
           l.shexp_down.f16_projection && DenseF16Route(l.shexp_gate, rows) &&
           DenseF16Route(l.shexp_up, rows) && DenseF16Route(l.shexp_down, rows);
-      const bool no_f32 = prefill_phase && defer_residual_ &&
+      const bool no_f32 = default_stages_ && prefill_phase && defer_residual_ &&
                           rows <= options_.max_batch &&
                           l.router.type == GgmlType::kF16 &&
                           ((l.shexp_gate.type == GgmlType::kQ8_0 &&
