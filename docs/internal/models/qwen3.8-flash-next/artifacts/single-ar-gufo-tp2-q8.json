@@ -1,0 +1,194 @@
+{
+  "artifactType": "model-bench-table",
+  "fingerprint": {
+    "canonical": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 16.2.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.8-300.fc45.x86_64",
+      "memoryTotalBytes": 134136205312,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0"
+    },
+    "fingerprintId": "e3991ef0ddbc120fb9bc0fc134b813805e60b2d1a56e134d8576a2bb5ddbb016",
+    "schemaVersion": "1.0.0"
+  },
+  "measuredOn": "2026-12-15",
+  "mode": null,
+  "model": {
+    "id": "Qwen3.8-Flash-Next",
+    "variant": null
+  },
+  "notes": [
+    "pp2048/tg128; depth is a cached conversation prefix of synthetic text (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+    "synthetic text: 1.159 tokens/word, template overhead 12 tokens",
+    "TP=2 pair: rank 0 serves HTTP here, rank 1 runs the same command on a second host; the rank options' addresses and token are not recorded"
+  ],
+  "referenceName": "llama.cpp",
+  "rows": {
+    "0": {
+      "command": "gufo serve --port 58387 --sessions 1 llm --model Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf --context 262144 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1",
+      "counts": [
+        {
+          "cache_n": 0,
+          "completion_sha256": "e4ce8b4e093e4135e501e76ff661e3d832472511cd939fcff6a89984ebd46134",
+          "draft_n": 0,
+          "draft_n_accepted": 0,
+          "predicted_n": 128,
+          "prompt_n": 2040
+        }
+      ],
+      "pp": 1352.87,
+      "pp_sd": null,
+      "samples": 1,
+      "tg": 36.41,
+      "tg_sd": null,
+      "workload": "prose"
+    },
+    "131072": {
+      "command": "gufo serve --port 58387 --sessions 1 llm --model Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf --context 262144 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1",
+      "counts": [
+        {
+          "cache_n": 131124,
+          "completion_sha256": "3794aaa6e85e7275f6e8c98f17d3747d1d9289385c1ebb769f58bf5595fd7aac",
+          "draft_n": 0,
+          "draft_n_accepted": 0,
+          "predicted_n": 128,
+          "prompt_n": 2048
+        }
+      ],
+      "pp": 1327.79,
+      "pp_sd": null,
+      "samples": 1,
+      "tg": 35.75,
+      "tg_sd": null,
+      "workload": "prose"
+    },
+    "258048": {
+      "command": "gufo serve --port 58387 --sessions 1 llm --model Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf --context 262144 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1",
+      "counts": [
+        {
+          "cache_n": 258009,
+          "completion_sha256": "9995ed320a4867057ecfc699d7ea5aa8e916ec93c60058af568d40bcb984177f",
+          "draft_n": 0,
+          "draft_n_accepted": 0,
+          "predicted_n": 128,
+          "prompt_n": 2038
+        }
+      ],
+      "pp": 862.1,
+      "pp_sd": null,
+      "samples": 1,
+      "tg": 32.18,
+      "tg_sd": null,
+      "workload": "prose"
+    },
+    "32768": {
+      "command": "gufo serve --port 58387 --sessions 1 llm --model Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf --context 262144 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1",
+      "counts": [
+        {
+          "cache_n": 32765,
+          "completion_sha256": "59f0db0cab6abd682dd2864a0426afb933b83965025e191a4507c0d582702838",
+          "draft_n": 0,
+          "draft_n_accepted": 0,
+          "predicted_n": 128,
+          "prompt_n": 2059
+        }
+      ],
+      "pp": 968.61,
+      "pp_sd": null,
+      "samples": 1,
+      "tg": 36.39,
+      "tg_sd": null,
+      "workload": "prose"
+    },
+    "4096": {
+      "command": "gufo serve --port 58387 --sessions 1 llm --model Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf --context 262144 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1",
+      "counts": [
+        {
+          "cache_n": 4096,
+          "completion_sha256": "538be206902507bd306c930fa7a0ef2e739e3984701b194b4f83af3f28577073",
+          "draft_n": 0,
+          "draft_n_accepted": 0,
+          "predicted_n": 128,
+          "prompt_n": 2042
+        }
+      ],
+      "pp": 1282.22,
+      "pp_sd": null,
+      "samples": 1,
+      "tg": 36.43,
+      "tg_sd": null,
+      "workload": "prose"
+    },
+    "65536": {
+      "command": "gufo serve --port 58387 --sessions 1 llm --model Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf --context 262144 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1",
+      "counts": [
+        {
+          "cache_n": 65539,
+          "completion_sha256": "6566d0658dd2e114141697f496d353e62e236879ea9cb7d7e9ff1bbd25a1e768",
+          "draft_n": 0,
+          "draft_n_accepted": 0,
+          "predicted_n": 128,
+          "prompt_n": 2060
+        }
+      ],
+      "pp": 1304.3,
+      "pp_sd": null,
+      "samples": 1,
+      "tg": 35.42,
+      "tg_sd": null,
+      "workload": "prose"
+    }
+  },
+  "schemaVersion": 1,
+  "server": {
+    "command": [
+      "gufo",
+      "serve",
+      "--port",
+      "58387",
+      "--sessions",
+      "1",
+      "llm",
+      "--model",
+      "Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf",
+      "--context",
+      "262144",
+      "--served-model-name",
+      "bench",
+      "--think",
+      "off",
+      "--max-pending-per-client",
+      "8",
+      "--tp-world-size",
+      "2",
+      "--tp-rank",
+      "0",
+      "--tp-bind",
+      "<private>",
+      "--tp-token-file=<private>",
+      "--tp-rdma-device=usb4_rdma0",
+      "--tp-gid-index=1"
+    ]
+  },
+  "source": {
+    "buildMode": "nix-release",
+    "dirty": true,
+    "revision": "0a10ef22587342eb3627ab71e5c74a0e3d2420f3"
+  },
+  "table": "single-ar",
+  "target": "gufo-tp2-q8",
+  "topology": {
+    "tpWorldSize": 2
+  }
+}

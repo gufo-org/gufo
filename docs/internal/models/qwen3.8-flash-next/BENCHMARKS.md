@@ -82,6 +82,112 @@ request decode rates. C1 cross-checks the single-user table.
 
 ![Multiple users, MTP](artifacts/charts/multi-mtp.svg)
 
+## Two hosts over RDMA
+
+A TP=2 pair runs the model on two Strix Halo hosts: each holds half of every
+split weight block, and they sum their partial results over RDMA after each
+mixer and MoE block ([setup](../../server.md#tp2-across-two-hosts)). The
+workloads are those of the one-host tables; "Gufo" is the same build on one
+host, and gain is the pair over it. With twice the memory, a single user also
+reaches depths one host cannot hold (context 262,144).
+
+Measured on December 15, 2026: a release build of `adb90a36` on two Strix
+Halo hosts (Ryzen AI MAX+ 395, 128 GB) linked by two USB4 cables at Gen3
+through thunderbolt-ibverbs, both in the balanced power mode; the one-host
+column ran on the first of them. Prefill is 3–18% slower on the pair: every
+mixer and MoE block waits for its exchange. Decode gains 23–31% in AR and
+14–34% with MTP, except for a single user on repetitive text: under TP=2 copy verification stays at 8 rows
+(both ranks must agree on the width), which accepts about 7 tokens per step
+against 15 on one host.
+
+### Single user, autoregressive
+
+<!-- bench:single-ar-tp2 -->
+| Flash-Next Q4 AR<br>Depth (tokens) | Gufo pp (tok/s) | Gufo RDMA pp (tok/s) | Gain | Gufo tg (tok/s) | Gufo RDMA tg (tok/s) | Gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1757.65 | 1442.54 | -17.9% | 31.67 | 39.65 | +25.2% |
+| 4,096 | 1582.31 | 1358.35 | -14.2% | 31.65 | 40.17 | +26.9% |
+| 32,768 | 1431.54 | 1372.05 | -4.2% | 31.65 | 39.91 | +26.1% |
+| 65,536 | 1485.63 | 1367.78 | -7.9% | 31.40 | 40.06 | +27.6% |
+| 131,072 | 1517.01 | 1393.58 | -8.1% | 31.14 | 38.92 | +25.0% |
+| 258,048 | — | 1289.83 | — | — | 38.63 | — |
+<!-- /bench -->
+
+![Single user, autoregressive, one host and RDMA](artifacts/charts/single-ar-tp2.svg)
+
+### Single user, MTP
+
+<!-- bench:single-mtp-tp2 -->
+| Flash-Next Q4 MTP<br>Depth (tokens) | Gufo pp (tok/s) | Gufo RDMA pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | Gufo RDMA tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | Gufo RDMA tg repetitive (tok/s) | Gain repetitive |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 1750.70 | 1565.79 | -10.6% | 45.14 | 60.39 | +33.8% | 174.34 | 175.50 | +0.7% |
+| 4,096 | 1636.33 | 1441.02 | -11.9% | 49.42 | 62.82 | +27.1% | 164.22 | 161.50 | -1.7% |
+| 32,768 | 1433.01 | 1392.12 | -2.9% | 48.21 | 60.55 | +25.6% | 157.41 | 153.15 | -2.7% |
+| 65,536 | 1454.58 | 1398.45 | -3.9% | 48.44 | 59.55 | +22.9% | 147.58 | 146.99 | -0.4% |
+| 131,072 | 1464.46 | 1376.04 | -6.0% | 50.30 | 64.64 | +28.5% | 156.50 | 153.88 | -1.7% |
+| 258,048 | — | 1269.86 | — | — | 56.53 | — | — | 139.22 | — |
+<!-- /bench -->
+
+![Single user, MTP, one host and RDMA](artifacts/charts/single-mtp-tp2.svg)
+
+### Multiple users, autoregressive
+
+<!-- bench:multi-ar-tp2 -->
+| Flash-Next Q4 AR<br>Users | Gufo AR (tok/s) | Gufo RDMA AR (tok/s) | Gain |
+| ---: | ---: | ---: | ---: |
+| 1 | 31.82 | 40.58 | +27.5% |
+| 2 | 57.99 | 73.42 | +26.6% |
+| 4 | 99.66 | 124.05 | +24.5% |
+| 6 | 126.50 | 158.89 | +25.6% |
+| 8 | 144.21 | 188.41 | +30.6% |
+<!-- /bench -->
+
+![Multiple users, autoregressive, one host and RDMA](artifacts/charts/multi-ar-tp2.svg)
+
+### Multiple users, MTP
+
+<!-- bench:multi-mtp-tp2 -->
+| Flash-Next Q4 MTP<br>Users | Gufo mixed (tok/s) | Gufo RDMA mixed (tok/s) | Gain | Gufo repetitive (tok/s) | Gufo RDMA repetitive (tok/s) | Gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 45.05 | 60.31 | +33.9% | 176.20 | 176.14 | -0.0% |
+| 2 | 81.36 | 92.98 | +14.3% | 190.43 | 247.16 | +29.8% |
+| 4 | 129.87 | 154.09 | +18.6% | 262.23 | 321.35 | +22.5% |
+| 6 | 154.56 | 191.05 | +23.6% | 279.65 | 336.78 | +20.4% |
+| 8 | 173.46 | 216.29 | +24.7% | 286.21 | 350.78 | +22.6% |
+<!-- /bench -->
+
+![Multiple users, MTP, one host and RDMA](artifacts/charts/multi-mtp-tp2.svg)
+
+### Full Q8 model
+
+The `Q8_0` checkpoint (about 188 GB) does not fit one 128 GB host, so it has
+no one-host column.
+
+<!-- bench:tp2-q8 -->
+| Flash-Next Q8 RDMA<br>Depth (tokens) | pp (tok/s) | tg AR (tok/s) | tg MTP mixed (tok/s) | tg MTP repetitive (tok/s) |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 1352.87 | 36.41 | 51.69 | 149.66 |
+| 4,096 | 1282.22 | 36.43 | 52.65 | 137.54 |
+| 32,768 | 968.61 | 36.39 | 53.35 | 131.35 |
+| 65,536 | 1304.30 | 35.42 | 50.76 | 122.76 |
+| 131,072 | 1327.79 | 35.75 | 55.66 | 112.46 |
+| 258,048 | 862.10 | 32.18 | 44.87 | 85.22 |
+<!-- /bench -->
+
+![Flash-Next Q8 RDMA](artifacts/charts/tp2-q8.svg)
+
+<!-- bench:tp2-q8-multi -->
+| Flash-Next Q8 RDMA<br>Users | AR (tok/s) | MTP mixed (tok/s) | MTP repetitive (tok/s) |
+| ---: | ---: | ---: | ---: |
+| 1 | 36.82 | 53.19 | 151.06 |
+| 2 | 67.34 | 87.08 | 171.11 |
+| 4 | 117.04 | 142.70 | 186.24 |
+| 6 | 153.16 | 158.57 | 197.13 |
+| 8 | 179.64 | 188.51 | 205.52 |
+<!-- /bench -->
+
+![Flash-Next Q8 RDMA, multiple users](artifacts/charts/tp2-q8-multi.svg)
+
 ## DFlash2 against MTP (December 1, 2026)
 
 HTTP decode, gfx1151, UD-Q4_K_XL target; DFlash2 is incoai's Q4_K_M drafter,

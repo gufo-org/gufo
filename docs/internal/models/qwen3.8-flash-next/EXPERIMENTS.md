@@ -1,5 +1,19 @@
 # Qwen3.8 Flash-Next experiments
 
+## TP=2 follow-ups (December 15, 2026)
+
+Measured on a Q8_0 + shared-Q8_0 MTP pair (two Strix Halo hosts, two USB4
+cables at Gen3) against the TP=2 engine as merged. Each row bounds the gain
+with a throwaway patch first.
+
+| Experiment | Outcome |
+| --- | --- |
+| Split LM head across ranks | **Rejected**: computing the whole head twice per token cost 2 ms per output token (greedy MTP 50.0 → 45.5 tok/s; four users 64.4 → 60.5; sampled 43.6 → 43.2, within noise). Splitting saves at most half of that, about 5% greedy and 3% for four users, before its exchange; sampled requests would exchange about 0.5 MB of logits per row. |
+| Split MTP draft heads | **Rejected**: the draft is 6.4% (greedy), 7.7% (sampled) and 7.8% (four users) of decode time, about 1 ms per call; after the extra all-reduce a split gains at most 2–3%. |
+| Overlap the two halves of a prefill chunk | **Rejected**: skipping every prefill exchange left 32K-token prefill unchanged with a cold page cache (918 against 929 tok/s); an earlier +36% came from rank 1 reading the n-gram table from a slow disk. |
+| Split the n-gram table by heads | **Rejected**: each rank kept half the heads' rows and the ranks summed their zero-filled gathers, with outputs identical to the whole table. Disk reads per 32K-token prompt halved (about 2 GB to 1 GB per host), but warm decode was unchanged (main reads 2 MB per request once warm) and warm prefill lost 4% (1,393 → about 1,335 tok/s) to the 10 KB per token exchange. |
+| BF16 partial sums on the wire for multi-row exchanges | **Rejected** (measured on an earlier TP=2 implementation): prefill +0.4–1.7%, but AR and MTP no longer matched token for token and Q4 greedy MTP lost 9.5%. |
+
 ## Text LoRA up to rank 512 (December 12, 2026)
 
 **Retained.** Above rank 64 the F16 tile runs in passes of 64 ranks. On 2,048 rows of the mixer at rank 512 it took 2.88 ms against 27.63 ms for the original kernel with F16 input (hot `low_rank_bench`, gfx1151). A synthetic rank-512 adapter at all 96 sites added 15.5 to 16.1% to prefill; see the [server runs](BENCHMARKS.md#text-lora-above-rank-64-december-12-2026).
