@@ -496,8 +496,15 @@ void RunMoeVecSweep(int reps, int share) {
       std::memcpy(w.data() + b * block, &d, 2);
       std::memcpy(w.data() + b * block + 2, &d, 2);
     }
-    auto* gate = Upload(w);
-    auto* up = Upload(w);
+    // Eight layers' copies, rotated per launch, so no launch finds its
+    // experts in the 32 MiB MALL as one model layer would not.
+    constexpr int kLayers = 8;
+    std::vector<std::uint8_t*> gates, ups;
+    for (int l = 0; l < kLayers; ++l) {
+      gates.push_back(Upload(w));
+      ups.push_back(Upload(w));
+    }
+    int layer = 0;
     std::vector<float> x(8 * k);
     for (auto& v : x)
       v = static_cast<float>(Next(&seed) % 2001) / 1000.0F - 1.0F;
@@ -531,9 +538,10 @@ void RunMoeVecSweep(int reps, int share) {
                  "ids");
         total += MedianMs(
             [&] {
-              if (qwen4exp_mmq_moe_gated_vec_preq(type, gate, up, dq, ids, out,
-                                                  rows, k, n, experts, used,
-                                                  nullptr))
+              layer = (layer + 1) % kLayers;
+              if (qwen4exp_mmq_moe_gated_vec_preq(
+                      type, gates[layer], ups[layer], dq, ids, out, rows, k, n,
+                      experts, used, nullptr))
                 throw std::runtime_error("moe gated vec");
             },
             reps);
@@ -556,11 +564,80 @@ void RunMoeVecSweep(int reps, int share) {
           type, n, distinct, ms * 1e3, moved / ms / 1e6,
           static_cast<unsigned long long>(hash));
     }
-    for (void* p : {static_cast<void*>(gate), static_cast<void*>(up),
-                    static_cast<void*>(dx), dq, static_cast<void*>(out),
+    for (int l = 0; l < kLayers; ++l) {
+      (void)hipFree(gates[l]);
+      (void)hipFree(ups[l]);
+    }
+    for (void* p : {static_cast<void*>(dx), dq, static_cast<void*>(out),
                     static_cast<void*>(ids)})
       (void)hipFree(p);
   }
+}
+
+// The MTP draft head's two-bit sketch route (98304 x 2048, Q4_K rescore):
+// time per launch over four weight copies, the sketch bytes' bandwidth and
+// an FNV-1a hash of the logits.
+void RunSketchSweep(int reps) {
+  constexpr int rows = 98304, k = 2048, groups = k / 32, kCopies = 4;
+  std::uint32_t seed = 91U;
+  std::vector<std::uint8_t> codes(std::size_t{rows} * groups * 8);
+  for (auto& c : codes)
+    c = static_cast<std::uint8_t>(Next(&seed));
+  std::vector<std::uint8_t> scales(std::size_t{rows} * groups);
+  for (auto& c : scales)
+    c = static_cast<std::uint8_t>(Next(&seed) % 64);
+  std::vector<float> row_scales(rows);
+  for (auto& v : row_scales)
+    v = 0.01F + static_cast<float>(Next(&seed) % 100) * 1e-4F;
+  std::vector<std::uint8_t> w(std::size_t{rows} * (k / 256) * 144);
+  for (std::size_t i = 0; i < w.size(); ++i)
+    w[i] = static_cast<std::uint8_t>(Next(&seed));
+  for (std::size_t b = 0; b < w.size() / 144; ++b) {
+    const __half d = __float2half(0.001F);
+    std::memcpy(w.data() + b * 144, &d, 2);
+    std::memcpy(w.data() + b * 144 + 2, &d, 2);
+  }
+  std::vector<void*> dc, ds, dr, dw;
+  for (int c = 0; c < kCopies; ++c) {
+    dc.push_back(Upload(codes));
+    ds.push_back(Upload(scales));
+    dr.push_back(Upload(row_scales));
+    dw.push_back(Upload(w));
+  }
+  std::vector<float> x(k);
+  for (auto& v : x)
+    v = static_cast<float>(Next(&seed) % 2001) / 1000.0F - 1.0F;
+  auto* dx = Upload(x);
+  void* dq = Zeros(qwen4exp_mmq_q8_1_bytes(1, k));
+  if (qwen4exp_mmq_quantize_q8_1(dx, dq, 1, k, nullptr))
+    throw std::runtime_error("quantize");
+  auto* out = static_cast<float*>(Zeros(rows * sizeof(float)));
+  auto* counters = static_cast<std::uint32_t*>(Zeros(64));
+  int copy = 0;
+  const double ms = MedianMs(
+      [&] {
+        copy = (copy + 1) % kCopies;
+        if (qwen4exp_mmq_q4_K_sketch_vec_preq(
+                dc[copy], ds[copy], static_cast<const float*>(dr[copy]),
+                dw[copy], dq, out, counters, rows, k, 0.5F, nullptr))
+          throw std::runtime_error("sketch");
+      },
+      reps);
+  std::vector<float> host(rows);
+  CheckHip(
+      hipMemcpy(host.data(), out, rows * sizeof(float), hipMemcpyDeviceToHost),
+      "download");
+  std::uint64_t hash = 1469598103934665603ULL;
+  for (const float v : host) {
+    std::uint32_t b;
+    std::memcpy(&b, &v, 4);
+    hash = (hash ^ b) * 1099511628211ULL;
+  }
+  const double bytes =
+      static_cast<double>(codes.size() + scales.size() + row_scales.size() * 4);
+  std::printf("sketch rows %d  %7.1f us  (%.0f GB/s sketch)  hash %016llx\n",
+              rows, ms * 1e3, bytes / ms / 1e6,
+              static_cast<unsigned long long>(hash));
 }
 
 int main(int argc, char** argv) try {
@@ -568,6 +645,10 @@ int main(int argc, char** argv) try {
   const int reps = argc > 2 ? std::atoi(argv[2]) : 10;
   if (argc > 3 && std::string(argv[3]) == "w8a8") {
     RunW8A8Sweep({512, 1024, 2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "sketch") {
+    RunSketchSweep(reps);
     return 0;
   }
   if (argc > 3 && std::string(argv[3]) == "moevec") {

@@ -692,6 +692,114 @@ void CheckQ4KDraftHead() {
                "batch-width invariance passed\n";
 }
 
+// The batched greedy draft head's sketch route: each row of a 1..8-row
+// launch equals its one-row launch bit for bit (candidates, rescored logits
+// and sketch logits alike), and every counter returns to zero.
+void CheckQ4KSketchRows() {
+  constexpr std::uint32_t kRows = 4133, kCols = 2048, kBlocks = kCols / 32;
+  constexpr std::uint32_t kInputs = 8, kStride = kRows + 7;
+  std::uint32_t state = 0x2545F491U;
+  const auto next = [&] {
+    state = state * 1664525U + 1013904223U;
+    return state >> 8;
+  };
+  std::vector<std::uint8_t> q8(std::size_t{kRows} * kBlocks * 34);
+  for (std::size_t b = 0; b < std::size_t{kRows} * kBlocks; ++b) {
+    const auto d =
+        static_cast<_Float16>(1.0e-4F * static_cast<float>(1 + next() % 100));
+    std::memcpy(&q8[b * 34], &d, 2);
+    for (int i = 0; i < 32; ++i)
+      q8[b * 34 + 2 + i] = static_cast<std::uint8_t>(
+          static_cast<std::int8_t>(static_cast<int>(next() % 255) - 127));
+  }
+  const std::size_t q4_bytes = std::size_t{kRows} * (kCols / 256) * 144;
+  const std::size_t groups = std::size_t{kRows} * kBlocks;
+  const auto words =
+      static_cast<std::size_t>(qwen4exp_mmq_q4_K_sketch_counters());
+  auto device_q8 = Allocate<std::uint8_t>(q8.size());
+  auto device_q4 = Allocate<std::uint8_t>(q4_bytes);
+  auto codes = Allocate<q::DraftSketchGroup>(groups);
+  auto scales = Allocate<std::uint8_t>(groups);
+  auto row_scales = Allocate<float>(kRows);
+  auto counters = Allocate<std::uint32_t>(words);
+  CheckHip(
+      hipMemcpy(device_q8.get(), q8.data(), q8.size(), hipMemcpyHostToDevice),
+      "sketch Q8_0 rows");
+  CheckHip(hipMemset(counters.get(), 0, words * sizeof(std::uint32_t)),
+           "sketch counters");
+  q::QuantizeQ8_0ToQ4K(device_q8.get(), device_q4.get(), kRows, kCols, nullptr);
+  q::SketchQ4K(device_q4.get(), codes.get(), scales.get(), row_scales.get(),
+               kRows, kCols, nullptr);
+  const std::size_t q8_row = qwen4exp_mmq_q8_1_bytes(1, kCols);
+  std::vector<float> x(std::size_t{kInputs} * kCols);
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    const int spike = static_cast<int>(next() % kRows);
+    for (std::uint32_t i = 0; i < kCols; ++i) {
+      float v =
+          static_cast<float>(static_cast<int>(next() % 2001) - 1000) / 400.0F;
+      if (t % 2 == 0)
+        v += 0.05F *
+             static_cast<float>(static_cast<std::int8_t>(
+                 q8[(std::size_t{static_cast<std::uint32_t>(spike)} * kBlocks +
+                     i / 32) *
+                        34 +
+                    2 + i % 32]));
+      x[std::size_t{t} * kCols + i] = v;
+    }
+  }
+  auto device_x = Allocate<float>(x.size());
+  auto x_q8 = Allocate<std::uint8_t>(qwen4exp_mmq_q8_1_bytes(kInputs, kCols));
+  CheckHip(hipMemcpy(device_x.get(), x.data(), x.size() * sizeof(float),
+                     hipMemcpyHostToDevice),
+           "sketch inputs");
+  if (qwen4exp_mmq_quantize_q8_1(device_x.get(), x_q8.get(), kInputs, kCols,
+                                 nullptr) != 0)
+    throw std::runtime_error("sketch input quantization");
+  constexpr float kMargin = 10.0F;
+  auto single = Allocate<float>(kRows);
+  std::vector<float> want(std::size_t{kInputs} * kRows);
+  for (std::uint32_t t = 0; t < kInputs; ++t) {
+    if (qwen4exp_mmq_q4_K_sketch_vec_preq(
+            codes.get(), scales.get(), row_scales.get(), device_q4.get(),
+            x_q8.get() + t * q8_row, single.get(), counters.get(), kRows, kCols,
+            kMargin, nullptr) != 0)
+      throw std::runtime_error("one-row sketch");
+    CheckHip(hipMemcpy(want.data() + std::size_t{t} * kRows, single.get(),
+                       kRows * sizeof(float), hipMemcpyDeviceToHost),
+             "one-row sketch logits");
+  }
+  auto batch = Allocate<float>(std::size_t{kInputs} * kStride);
+  std::vector<float> got(std::size_t{kInputs} * kStride);
+  for (std::uint32_t n = 1; n <= kInputs; ++n) {
+    if (qwen4exp_mmq_q4_K_sketch_rows_preq(
+            codes.get(), scales.get(), row_scales.get(), device_q4.get(),
+            x_q8.get(), batch.get(), counters.get(), kRows, static_cast<int>(n),
+            kCols, kStride, kMargin, nullptr) != 0)
+      throw std::runtime_error("batched sketch, " + std::to_string(n) +
+                               " rows");
+    CheckHip(hipMemcpy(got.data(), batch.get(),
+                       std::size_t{n} * kStride * sizeof(float),
+                       hipMemcpyDeviceToHost),
+             "batched sketch logits");
+    for (std::uint32_t t = 0; t < n; ++t)
+      if (std::memcmp(got.data() + std::size_t{t} * kStride,
+                      want.data() + std::size_t{t} * kRows,
+                      kRows * sizeof(float)) != 0)
+        throw std::runtime_error("batched sketch row " + std::to_string(t) +
+                                 " of " + std::to_string(n) +
+                                 " differs from its one-row launch");
+    std::vector<std::uint32_t> left(words);
+    CheckHip(hipMemcpy(left.data(), counters.get(),
+                       words * sizeof(std::uint32_t), hipMemcpyDeviceToHost),
+             "batched sketch counters");
+    for (const auto w : left)
+      if (w != 0)
+        throw std::runtime_error("batched sketch counters not cleared");
+  }
+  std::cout << "Q4_K draft head sketch: 1..8-row launches equal one-row "
+               "launches, counters cleared\n";
+}
+
 // The greedy draft head's sketch route: every row within the margin of the
 // largest sketch logit gets the dense kernel's logit bit for bit, every other
 // row its sketch logit, the counters return to zero, and the argmax matches.
@@ -836,6 +944,7 @@ int main() {
   try {
     CheckQ4KDraftHead();
     CheckQ4KSketch();
+    CheckQ4KSketchRows();
     CheckRemapDraftIds();
     CheckPenaltyArgmax(257);
     CheckPenaltyArgmax(248320);
