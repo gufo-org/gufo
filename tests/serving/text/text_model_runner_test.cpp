@@ -1033,6 +1033,18 @@ void TestSnapshotCeilingBudgetsStateWhereCharged() {
   Expect(SnapshotCeilingBytes(roomy) == 140 * gib - reserve - 6 * gib,
          "without GTT figures the cgroup and host terms decide");
 
+  // A 96 GiB carve-out holds session state in VRAM: GTT headroom bounds the
+  // ceiling but takes no state, and the host term stays.
+  HostMemorySample carve = uncharged;
+  carve.vram_total = 96 * gib;
+  carve.gtt_total = 64 * gib;
+  carve.gtt_used = 2 * gib;
+  const auto carve_terms = SnapshotCeilingTerms(carve, reserve);
+  Expect(carve_terms.gtt == 62 * gib - reserve,
+         "state in a carve-out does not come off GTT headroom");
+  Expect(carve_terms.host == 72817 * mib - reserve - 44854 * mib,
+         "with state outside GTT the host term still applies");
+
   // The ceiling reproduces from the description: every term is named.
   const auto text = gufo::ext::DescribeHostMemory(uncharged);
   for (const auto& field :

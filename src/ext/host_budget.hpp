@@ -122,6 +122,10 @@ struct HostMemorySample {
   /// Whether this kernel charges the process's GTT to its memory cgroup
   /// (GttChargedToCgroup()); nullopt until measured.
   std::optional<bool> gtt_charged;
+  /// amdgpu VRAM (the BIOS carve-out on an APU) of the same device, sampled
+  /// with the GTT figures. Session state is GTT only while VRAM is the
+  /// smaller pool.
+  std::uint64_t vram_total{};
 };
 
 /// Each bound the snapshot ceiling (or, without the reserve, PinnableBytes())
@@ -129,14 +133,16 @@ struct HostMemorySample {
 struct HostCeilingTerms {
   /// available less the larger of free CMA pages and the reserve, less
   /// outstanding state. Not applied under a cgroup limit that GTT is not
-  /// charged to when /proc/meminfo is the cgroup's view.
+  /// charged to when /proc/meminfo is the cgroup's view and the GTT term
+  /// counts the state.
   std::uint64_t host{std::numeric_limits<std::uint64_t>::max()};
   /// cgroup_available less the reserve; less outstanding state too unless
   /// the kernel is known not to charge GTT to the cgroup.
   std::uint64_t cgroup{std::numeric_limits<std::uint64_t>::max()};
-  /// GTT limit less GTT used (all processes), less the reserve and
-  /// outstanding state. Only under a cgroup limit: the container cannot see
-  /// the host's memory, but GTT figures are global.
+  /// GTT limit less GTT used (all processes), less the reserve, and less
+  /// outstanding state unless VRAM is the larger pool (a carve-out holds the
+  /// state). Only under a cgroup limit: the container cannot see the host's
+  /// memory, but GTT figures are global.
   std::uint64_t gtt{std::numeric_limits<std::uint64_t>::max()};
 };
 /// The terms of `sample` with `reserve` kept back from each.

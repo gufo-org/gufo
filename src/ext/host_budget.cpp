@@ -242,6 +242,7 @@ std::optional<std::uint64_t> ReadNumber(const std::filesystem::path& path) {
 struct GttFigures {
   std::uint64_t total = 0;
   std::uint64_t used = 0;
+  std::uint64_t vram_total = 0;
 };
 
 // The DRM device with the largest GTT pool: the integrated GPU on the APUs
@@ -276,7 +277,8 @@ std::optional<GttFigures> ReadGttFigures() {
   const auto used = ReadNumber(*device / "mem_info_gtt_used");
   if (!total || !used || *total == 0)
     return std::nullopt;
-  return GttFigures{*total, *used};
+  return GttFigures{*total, *used,
+                    ReadNumber(*device / "mem_info_vram_total").value_or(0)};
 }
 
 // GTT held by this process's amdgpu DRM clients, KFD allocations included.
@@ -379,6 +381,7 @@ HostMemorySample SampleHostMemory() {
   if (const auto gtt = ReadGttFigures()) {
     sample.gtt_total = gtt->total;
     sample.gtt_used = gtt->used;
+    sample.vram_total = gtt->vram_total;
     sample.gtt_charged =
         ProcessGttChargeProbe().Observe(gtt->used, cgroup.other);
   }
@@ -404,7 +407,10 @@ HostCeilingTerms SnapshotCeilingTerms(const HostMemorySample& sample,
   // and is budgeted against GTT and the host instead (#2030). Until that is
   // measured, it comes off the cgroup room as well.
   const bool state_outside_cgroup = limited && sample.gtt_charged == false;
-  if (!(state_outside_cgroup && sample.meminfo_is_cgroup_view))
+  // With a large carve-out, session state lives in VRAM rather than GTT.
+  const bool state_in_gtt =
+      sample.gtt_total != 0 && sample.vram_total < sample.gtt_total;
+  if (!(state_outside_cgroup && state_in_gtt && sample.meminfo_is_cgroup_view))
     terms.host = SaturatingSubtract(
         SaturatingSubtract(sample.available,
                            std::max(sample.cma_free, reserve)),
@@ -420,7 +426,7 @@ HostCeilingTerms SnapshotCeilingTerms(const HostMemorySample& sample,
       terms.gtt = SaturatingSubtract(
           SaturatingSubtract(
               SaturatingSubtract(sample.gtt_total, sample.gtt_used), reserve),
-          sample.outstanding);
+          state_in_gtt ? sample.outstanding : 0);
   }
   return terms;
 }
@@ -475,7 +481,8 @@ std::string DescribeHostCeilingTerms(const HostMemorySample& sample) {
         (sample.meminfo_is_cgroup_view ? "yes" : "no");
     if (sample.gtt_total != 0)
       text += " gtt_total_bytes=" + std::to_string(sample.gtt_total) +
-              " gtt_used_bytes=" + std::to_string(sample.gtt_used);
+              " gtt_used_bytes=" + std::to_string(sample.gtt_used) +
+              " vram_total_bytes=" + std::to_string(sample.vram_total);
     text += std::string(" gtt_charged=") + (!sample.gtt_charged   ? "unknown"
                                             : *sample.gtt_charged ? "yes"
                                                                   : "no");
