@@ -5,11 +5,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <fstream>
+#include <gufo/ext/json.hpp>
+#include <iterator>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "runtime/native_internal.h"
+#include "tests/support/source_path.hpp"
 
 namespace {
 
@@ -70,28 +74,36 @@ std::string ByteSymbol(unsigned b) {
   return out;
 }
 
-constexpr std::string_view kSpecials[] = {"<｜begin▁of▁sentence｜>",
-                                          "<｜end▁of▁sentence｜>",
-                                          "<｜User｜>",
-                                          "<｜Assistant｜>",
-                                          "<think>",
-                                          "</think>",
-                                          "｜DSML｜",
-                                          "<｜deepseek_image｜>"};
+constexpr std::pair<int, std::string_view> kOfficialControlTokens[] = {
+    {0, "<｜begin▁of▁sentence｜>"},
+    {1, "<｜end▁of▁sentence｜>"},
+    {128799, "<｜System｜>"},
+    {128803, "<｜User｜>"},
+    {128804, "<｜Assistant｜>"},
+    {128821, "<think>"},
+    {128822, "</think>"},
+    {128825, "｜DSML｜"},
+    {129264, "<｜deepseek_image｜>"}};
 constexpr std::string_view kGrounding = "<｜ref｜>";
-constexpr int kUser = 256 + 2;
-constexpr int kAssistant = 256 + 3;
-constexpr int kGroundingId = 256 + 8;
+constexpr int kByteBase = 3;
+constexpr int kSystem = 128799;
+constexpr int kUser = 128803;
+constexpr int kAssistant = 128804;
+constexpr int kGroundingId = 129278;
+constexpr int kVocabSize = 129279;
 
-// A vocabulary of the 256 byte tokens (token `b` is byte `b`), the control
-// tokens after them, and one grounding marker, without merges.
+// A vocabulary with the 256 byte tokens (token `b` is byte `kByteBase + b`),
+// the control tokens and one grounding marker at their official ids, and no
+// merges.
 std::vector<std::uint8_t> VocabGguf() {
   std::vector<std::string> tokens;
+  for (int id = 0; id < kVocabSize; ++id)
+    tokens.push_back("<unused_" + std::to_string(id) + ">");
   for (unsigned b = 0; b < 256; ++b)
-    tokens.push_back(ByteSymbol(b));
-  for (const auto special : kSpecials)
-    tokens.emplace_back(special);
-  tokens.emplace_back(kGrounding);
+    tokens[kByteBase + b] = ByteSymbol(b);
+  for (const auto& [id, spelling] : kOfficialControlTokens)
+    tokens[id] = std::string(spelling);
+  tokens[kGroundingId] = std::string(kGrounding);
   std::vector<std::uint8_t> out;
   PutU32(out, 0x46554747);  // "GGUF"
   PutU32(out, 3);
@@ -112,7 +124,7 @@ std::vector<int> Take(ds41_tokens* tokens) {
 std::vector<int> Bytes(std::string_view text) {
   std::vector<int> out;
   for (const char c : text)
-    out.push_back(static_cast<unsigned char>(c));
+    out.push_back(kByteBase + static_cast<unsigned char>(c));
   return out;
 }
 
@@ -150,6 +162,14 @@ int main() {
     return Take(&tokens);
   };
 
+  const auto rendered_with_literal = [&](std::string_view text,
+                                         ds41_text_span literal) {
+    ds41_tokens tokens{};
+    ds41_vocab_tokenize_rendered_chat(vocab, text.data(), text.size(), &tokens,
+                                      &literal, 1);
+    return Take(&tokens);
+  };
+
   const std::string_view text = "A\0B\0\0C"sv;
   Expect(plain(text) == Bytes(text), "plain text tokenizes past a NUL");
 
@@ -159,6 +179,21 @@ int main() {
   chat.push_back(kAssistant);
   Expect(rendered("<｜User｜>x\0y<｜Assistant｜>"sv) == chat,
          "a control token after a NUL is still read");
+
+  std::vector<int> system_chat = {kSystem};
+  for (int b : Bytes("rule"sv))
+    system_chat.push_back(b);
+  system_chat.push_back(kUser);
+  system_chat.push_back(kByteBase + 'q');
+  system_chat.push_back(kAssistant);
+  Expect(
+      rendered("<｜System｜>rule<｜User｜>q<｜Assistant｜>"sv) == system_chat,
+      "a system block opens with token 128799, not five text pieces");
+
+  const std::string_view spelled = "<｜System｜>"sv;
+  Expect(rendered_with_literal("a<｜System｜>b"sv, {1, spelled.size()}) ==
+             Bytes("a<｜System｜>b"sv),
+         "request text that spells the system token stays text");
 
   // The counted text ends before the spelling does.
   const std::string_view think = "<think>";
@@ -176,6 +211,41 @@ int main() {
   const std::string_view polygon = "<｜polygon｜>";
   Expect(grounded(polygon, nullptr, 0) == Bytes(polygon),
          "a grounding marker missing from the vocabulary stays text");
+
+  std::ifstream prompts(gufo::testing::SourcePath(GUFO_DS41_CHAT_GOLDENS_1017),
+                        std::ios::binary);
+  std::ifstream ids(gufo::testing::SourcePath(GUFO_DS41_CONTROL_IDS),
+                    std::ios::binary);
+  Expect(prompts && ids, "the fixtures open");
+  if (prompts && ids) {
+    const auto prompt_doc = gufo::json::parse(
+        std::string{std::istreambuf_iterator<char>(prompts), {}});
+    const auto id_doc =
+        gufo::json::parse(std::string{std::istreambuf_iterator<char>(ids), {}});
+    const auto is_control_id = [](int id) {
+      return id < kByteBase || id >= 128000;
+    };
+    std::size_t cases = 0;
+    for (const auto& golden : prompt_doc.find("cases")->items()) {
+      const std::string name = golden.member_str("name");
+      const std::string prompt = golden.member_str("expected");
+      const auto* official = id_doc.find("control_ids")->find(name);
+      if (official == nullptr) {
+        Expect(false, name + ": has official control ids");
+        continue;
+      }
+      std::vector<int> want;
+      for (const auto& id : official->items())
+        want.push_back(static_cast<int>(id.as_size()));
+      std::vector<int> got;
+      for (const int id : rendered(prompt))
+        if (is_control_id(id))
+          got.push_back(id);
+      Expect(got == want, name + ": control tokens match the official ids");
+      ++cases;
+    }
+    Expect(cases == 15, "every fixture case was compared");
+  }
 
   ds41_vocab_destroy(vocab);
   ds41_model_close(&model);
