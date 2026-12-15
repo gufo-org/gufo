@@ -2752,21 +2752,20 @@ bool UnquantizedF16Gemm(const void* w, const __half* x, float* out,
                         hipStream_t stream) {
   if (m == 0 || batch == 0 || k == 0 || k % 32 != 0)
     return false;
-  // Wide batches reuse each staged fragment across 128 rows and 64 tokens.
-  // With activations cold, as in prefill, the router takes 347 against 500
-  // us at 4,096 tokens (128 x 128 tiles); hot, the larger tile wins.
-  // Every output keeps its two K16 chains in K order.
-  if (batch >= 1024) {
+  // Every tile keeps each output's two K16 chains in K order. Qwen4 prefill
+  // runs 4,096+ rows faster in 128 x 64 tiles and 1,024+ in 128 x 128.
+  const auto launch = [&]<int BM, int BN>() {
     hipLaunchKernelGGL(
-        (DenseF16GEMMKernel<128, 64, 2, 2, 4, 1, false, false, false, true>),
-        dim3((batch + 63) / 64, (m + 127) / 128), dim3(kThreads), 0, stream, w,
-        x, out, batch, m, k);
-    return true;
-  }
-  hipLaunchKernelGGL(
-      (DenseF16GEMMKernel<64, 64, 2, 2, 4, 1, false, false, false, true>),
-      dim3((batch + 63) / 64, (m + 63) / 64), dim3(kThreads), 0, stream, w, x,
-      out, batch, m, k);
+        (DenseF16GEMMKernel<BM, BN, 2, 2, 4, 1, false, false, false, true>),
+        dim3((batch + BN - 1) / BN, (m + BM - 1) / BM), dim3(kThreads), 0,
+        stream, w, x, out, batch, m, k);
+  };
+  if (batch >= 4096)
+    launch.template operator()<128, 64>();
+  else if (batch >= 1024)
+    launch.template operator()<128, 128>();
+  else
+    launch.template operator()<64, 64>();
   return true;
 }
 
