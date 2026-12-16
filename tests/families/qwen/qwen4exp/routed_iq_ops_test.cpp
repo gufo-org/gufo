@@ -268,6 +268,83 @@ bool TestGated(int type, int tokens, Case c, std::uint32_t seed) {
   return Close(what, got, want);
 }
 
+/// Every expert row dequantized once, for the wide prefill cases.
+std::vector<float> DequantAll(int type, const std::vector<std::uint8_t>& w,
+                              int experts, int m, int k) {
+  const std::size_t row_bytes =
+      static_cast<std::size_t>(k / 256) * BlockBytes(type);
+  std::vector<float> out(static_cast<std::size_t>(experts) * m * k);
+  for (std::size_t r = 0; r < static_cast<std::size_t>(experts) * m; ++r)
+    DequantRow(type, w.data() + r * row_bytes, out.data() + r * k, k);
+  return out;
+}
+
+/// qwen4exp_mmq_iq_moe_raw (the tiled prefill route): tokens x used slots
+/// routed over all experts, some experts left unused.
+bool TestRaw(int type, int tokens, Case c, std::uint32_t seed) {
+  const auto w = MakeExperts(type, c.experts, c.m, c.k, seed);
+  const auto dense = DequantAll(type, w, c.experts, c.m, c.k);
+  std::uint32_t state = seed * 17 + 3;
+  std::vector<float> x(static_cast<std::size_t>(tokens) * c.k);
+  for (auto& v : x)
+    v = Uniform(&state, -1.0F, 1.0F);
+  // Distinct experts per token, drawn from the first 3/4 of them, so the
+  // rest get no rows.
+  std::vector<std::int32_t> ids(static_cast<std::size_t>(tokens) * c.used);
+  const int pool = std::max(c.used, c.experts * 3 / 4);
+  for (int t = 0; t < tokens; ++t)
+    for (int j = 0; j < c.used; ++j) {
+      std::int32_t id = 0;
+      bool unique = false;
+      while (!unique) {
+        id = static_cast<std::int32_t>(NextRandom(&state) % pool);
+        unique =
+            std::find(ids.begin() + t * c.used, ids.begin() + t * c.used + j,
+                      id) == ids.begin() + t * c.used + j;
+      }
+      ids[t * c.used + j] = id;
+    }
+  std::vector<double> want(static_cast<std::size_t>(tokens) * c.used * c.m);
+  for (int t = 0; t < tokens; ++t)
+    for (int j = 0; j < c.used; ++j)
+      for (int r = 0; r < c.m; ++r) {
+        const float* row =
+            dense.data() +
+            (static_cast<std::size_t>(ids[t * c.used + j]) * c.m + r) * c.k;
+        double acc = 0;
+        for (int i = 0; i < c.k; ++i)
+          acc += double(row[i]) * x[t * c.k + i];
+        want[(static_cast<std::size_t>(t) * c.used + j) * c.m + r] = acc;
+      }
+
+  auto* dw = Upload(w);
+  auto* dx = Upload(x);
+  auto* dids = Upload(ids);
+  float* dout = nullptr;
+  CheckHip(hipMalloc(&dout, want.size() * sizeof(float)), "hipMalloc");
+  const int rc = qwen4exp_mmq_iq_moe_raw(type, dw, dx, dids, dout, c.m, c.k,
+                                         tokens, c.experts, c.used, nullptr);
+  std::vector<float> got(want.size(), NAN);
+  if (rc == 0) {
+    CheckHip(hipDeviceSynchronize(), "sync");
+    CheckHip(hipMemcpy(got.data(), dout, got.size() * sizeof(float),
+                       hipMemcpyDeviceToHost),
+             "hipMemcpy");
+  }
+  hipFree(dw);
+  hipFree(dx);
+  hipFree(dids);
+  hipFree(dout);
+  char what[96];
+  std::snprintf(what, sizeof(what), "iq_moe_raw %s m%d k%d tokens %d used %d",
+                Name(type), c.m, c.k, tokens, c.used);
+  if (rc != 0) {
+    std::printf("%-44s rc %d FAIL\n", what, rc);
+    return false;
+  }
+  return Close(what, got, want);
+}
+
 }  // namespace
 
 int main() {
@@ -290,6 +367,15 @@ int main() {
     for (const int tokens : {1, 2, 4}) {
       ok &= TestGated(type, tokens, gate_up, ++seed);
     }
+  }
+  // The tiled prefill route: wide token counts over 32 experts.
+  const Case wide_gate_up{512, 2048, 32, 8};
+  const Case wide_down{2048, 512, 32, 1};
+  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS}) {
+    for (const int tokens : {64, 160}) {
+      ok &= TestRaw(type, tokens, wide_gate_up, ++seed);
+    }
+    ok &= TestRaw(type, 512, wide_down, ++seed);
   }
   // Q4_K keeps its existing paths.
   ok &= TestVec(kQ4K, 1, gate_up, ++seed);

@@ -175,4 +175,12 @@ int qwen4exp_mmq_q5_K_moe_raw(
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
     hipStream_t stream);
 
+// The tiled routed projection (as qwen4exp_mmq_q4_K_moe_raw) for the
+// IQ2_XXS, IQ2_XS, IQ2_S and IQ3_XXS experts of low-bit Qwen4-35B-A3B
+// files; weight_type is the ggml type id. Other types return -1.
+int qwen4exp_mmq_iq_moe_raw(
+    int weight_type, const void * W, const float * X_f32, const int32_t * ids,
+    float * out, int M, int K, int n_tokens, int n_experts, int n_expert_used,
+    hipStream_t stream);
+
 }
