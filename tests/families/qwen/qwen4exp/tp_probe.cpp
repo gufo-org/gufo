@@ -44,6 +44,7 @@
 
 #include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
+#include "src/families/qwen/qwen4exp_engine/distributed/usb4_stream_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
 #include "tests/families/qwen/qwen4exp/tp_link_bootstrap.hpp"
 #include QWEN4EXP_TEST_MODEL_OPS
@@ -76,6 +77,9 @@ struct Options {
   std::string peer;
   std::string token_file;
   distributed::RdmaCommunicatorConfig config;
+  /// Linux thunderbolt_stream device (for example /dev/tbstream0); mutually
+  /// exclusive with --rdma.
+  std::string usb4_stream;
   std::string out;
   std::string compare;
   /// Fails on any token or logit byte that differs from --compare.
@@ -345,10 +349,19 @@ int Run(const Options& options) {
                                             options.peer, options.token_file);
     if (!bootstrap)
       return 1;
-    auto config = options.config;
-    config.rank = options.rank;
-    communicator =
-        distributed::CreateRdmaCommunicator(config, *bootstrap, &error);
+    if (!options.usb4_stream.empty()) {
+      distributed::Usb4StreamCommunicatorConfig usb4_config;
+      usb4_config.rank = options.rank;
+      usb4_config.hip_device = options.config.hip_device;
+      usb4_config.device_path = options.usb4_stream;
+      communicator = distributed::CreateUsb4StreamCommunicator(
+          usb4_config, *bootstrap, &error);
+    } else {
+      auto config = options.config;
+      config.rank = options.rank;
+      communicator =
+          distributed::CreateRdmaCommunicator(config, *bootstrap, &error);
+    }
     if (!communicator)
       Die("communicator", error);
     std::printf("rank %u %s\n", options.rank, communicator->Describe().c_str());
@@ -457,6 +470,8 @@ int main(int argc, char** argv) {
       options.peer = argv[++at];
     } else if (arg == "--rdma" && has_value) {
       options.config.rdma_device = argv[++at];
+    } else if (arg == "--usb4-stream" && has_value) {
+      options.usb4_stream = argv[++at];
     } else if (arg == "--rdma-port" && has_value) {
       options.config.rdma_port =
           static_cast<std::uint8_t>(std::stoul(argv[++at]));
@@ -481,7 +496,8 @@ int main(int argc, char** argv) {
           "[--batch-drafts N] "
           "[--world 1|2] [--rank R (--bind ADDR:PORT | --peer HOST:PORT) "
           "--token-file T] "
-          "[--rdma DEVICE] [--rdma-port N] [--gid N] [--hip-device N] "
+          "[--rdma DEVICE | --usb4-stream PATH] [--rdma-port N] [--gid N] "
+          "[--hip-device N] "
           "[--out FILE] [--compare FILE [--exact]]\n"
           "       %s --record FILE --compare FILE [--exact]\n",
           argv[0], argv[0]);
@@ -497,10 +513,12 @@ int main(int argc, char** argv) {
                ? 0
                : 3;
   }
+  const bool has_rdma = !options.config.rdma_device.empty();
+  const bool has_usb4 = !options.usb4_stream.empty();
   if (options.model.empty() || (options.world != 1 && options.world != 2) ||
       options.batch > 8 || options.rank > 1 ||
       (options.world == 2 &&
-       (options.config.rdma_device.empty() || options.token_file.empty() ||
+       ((has_rdma == has_usb4) || options.token_file.empty() ||
         (options.rank == 0 ? options.bind.empty() : options.peer.empty())))) {
     std::fprintf(stderr, "%s: invalid options\n", argv[0]);
     return 2;

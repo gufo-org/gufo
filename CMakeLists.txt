@@ -2227,6 +2227,12 @@ endfunction()
   target_link_libraries(platform_rdma_test PRIVATE gufo_platform)
   add_test(NAME platform_rdma_test COMMAND platform_rdma_test)
   set_tests_properties(platform_rdma_test PROPERTIES LABELS "cpu;platform")
+  add_executable(platform_usb4_stream_test
+    tests/platform/os/platform_usb4_stream_test.cpp)
+  target_link_libraries(platform_usb4_stream_test PRIVATE gufo_platform)
+  add_test(NAME platform_usb4_stream_test COMMAND platform_usb4_stream_test)
+  set_tests_properties(platform_usb4_stream_test PROPERTIES
+    LABELS "cpu;platform")
   if(NOT WIN32)
     # The leaf transcribes the libibverbs ABI; this compares it with
     # rdma-core's header wherever the compiler finds one (the Nix test build
