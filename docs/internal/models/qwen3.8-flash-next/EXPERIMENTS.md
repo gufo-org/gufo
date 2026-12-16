@@ -8,9 +8,9 @@ with a throwaway patch first.
 
 | Experiment | Outcome |
 | --- | --- |
-| Split LM head across ranks | **Rejected**: computing the whole head twice per token cost 2 ms per output token (greedy MTP 50.0 → 45.5 tok/s; four users 64.4 → 60.5; sampled 43.6 → 43.2, within noise). Splitting saves at most half of that, about 5% greedy and 3% for four users, before its exchange; sampled requests would exchange about 0.5 MB of logits per row. |
+| Split LM head across ranks | **Worth doing** as a follow-up, after a first rejection: each rank scores half the vocabulary and the ranks swap halves, about 0.5 MB per row, with byte-identical logits. On top of the prefill overlap below (Q4), long greedy MTP answers gain 3–4% (81.3 → 83.9, 74.3 → 76.8 and 89.7 → 93.1 tok/s); with every follow-up, AR goes from 42 to 44 tok/s and four AR users from 103 to 107. |
 | Split MTP draft heads | **Rejected**: the draft is 6.4% (greedy), 7.7% (sampled) and 7.8% (four users) of decode time, about 1 ms per call; after the extra all-reduce a split gains at most 2–3%. |
-| Overlap the two halves of a prefill chunk | **Rejected**: skipping every prefill exchange left 32K-token prefill unchanged with a cold page cache (918 against 929 tok/s); an earlier +36% came from rank 1 reading the n-gram table from a slow disk. |
+| Overlap the two halves of a prefill chunk | **Worth doing** as a follow-up, after a wrong rejection: skipping every prefill exchange had left a 32K-token prefill unchanged, but those prompts were random words whose n-gram rows came from disk, so the test timed the SSD. On ordinary text (Q4 with MTP) the overlap takes prefill from 1,650 to 2,056 tok/s at 3,764 tokens and from 1,556 to 1,857 at 30,026, with identical output. |
 | Split the n-gram table by heads | **Rejected**: each rank kept half the heads' rows and the ranks summed their zero-filled gathers, with outputs identical to the whole table. Disk reads per 32K-token prompt halved (about 2 GB to 1 GB per host), but warm decode was unchanged (main reads 2 MB per request once warm) and warm prefill lost 4% (1,393 → about 1,335 tok/s) to the 10 KB per token exchange. |
 | BF16 partial sums on the wire for multi-row exchanges | **Rejected** (measured on an earlier TP=2 implementation): prefill +0.4–1.7%, but AR and MTP no longer matched token for token and Q4 greedy MTP lost 9.5%. |
 

@@ -221,7 +221,7 @@ block, the LM head, the token embeddings and the n-gram table stay whole on
 both ranks. TP=2 changes only the order of the partial sums, so the ranks'
 results are identical to each other but not bit-identical to one host.
 [Benchmarks](BENCHMARKS.md#two-hosts-over-rdma) and
-[rejected follow-ups](EXPERIMENTS.md#tp2-follow-ups-december-15-2026).
+[measured follow-ups](EXPERIMENTS.md#tp2-follow-ups-december-15-2026).
 
 ## Tools and artifacts
 
