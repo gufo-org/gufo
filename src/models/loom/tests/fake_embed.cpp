@@ -89,9 +89,19 @@ std::string Render(const std::string& body) {
 
 extern "C" {
 int loom_text_embed_open_ex(const loom_text_embed_options_ex_t* o,
-                            loom_text_embed_t** out, char*, size_t) {
+                            loom_text_embed_t** out, char* error,
+                            size_t error_size) {
+  const std::uint32_t rows = o->base.rows ? o->base.rows : 4;
+  const std::uint32_t spans = std::max(rows, o->span_capacity);
+  fake::state().opened_spans = spans;
+  if (spans < fake::state().reject_spans_below) {
+    std::snprintf(error, error_size,
+                  "compilation.c:70: INVALID_ARGUMENT; head.loom:1:1: "
+                  "TARGET/034: target rejected 'cfg.cond_br'");
+    return 2;
+  }
   auto* e = new loom_text_embed_t;
-  e->rows.resize(o->base.rows ? o->base.rows : 4);
+  e->rows.resize(rows);
   e->logits = o->logits != 0 && fake::state().declares_logits;
   *out = e;
   return 0;

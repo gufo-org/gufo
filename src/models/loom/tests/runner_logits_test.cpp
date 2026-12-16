@@ -1359,6 +1359,26 @@ void TestSharedPrefix() {
   fake::reset();
 }
 
+// Kernels the compiler rejects at the sessions' span count: one retry with a
+// multiple of 8, and a model that loads.
+void TestSpanCapacityRetry() {
+  std::cerr << "open: a span count Loom cannot compile is widened once\n";
+  fake::reset();
+  fake::state().reject_spans_below = 8;
+  {
+    Fixture f(false, 4);
+    CHECK(fake::state().opened_spans == 8, "reopened with room for 8 spans");
+    CHECK(f.model->info().rows == 4, "still four sessions");
+  }
+  fake::reset();
+  fake::state().reject_spans_below = 2;
+  {
+    Fixture f(false, 2);
+    CHECK(fake::state().opened_spans == 2, "a span count that compiles stays");
+  }
+  fake::reset();
+}
+
 // The package's rendering as text, and the prompt's token count.
 void TestRenderAndCount() {
   std::cerr << "render: the package's prompt as text, and its token count\n";
@@ -1460,6 +1480,7 @@ int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestSpanCapacityRetry();
   TestCopyDrafts();
   TestSharedPrefix();
   TestRenderAndCount();
