@@ -53,6 +53,8 @@ struct State {
   // kernel; the spans the last open asked for.
   std::uint32_t reject_spans_below{0};
   std::uint32_t opened_spans{0};
+  // Checkpoints released, in order.
+  std::vector<const void*> released;
 };
 
 State& state();

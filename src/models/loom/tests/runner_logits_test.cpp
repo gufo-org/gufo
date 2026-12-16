@@ -1774,6 +1774,36 @@ void TestScannedInkling2() {
   fake::reset();
 }
 
+// Under pool pressure the least recently used checkpoint goes first: a
+// prefix every request restores outlives ones captured after it.
+void TestCheckpointRelease() {
+  std::cerr << "checkpoints: released least recently used first\n";
+  fake::reset();
+  std::vector<const void*> order;
+  {
+    Fixture f(false, 2);
+    auto* const shared = reinterpret_cast<loom_text_embed_checkpoint_t*>(0x10);
+    auto* const first = reinterpret_cast<loom_text_embed_checkpoint_t*>(0x20);
+    auto* const second = reinterpret_cast<loom_text_embed_checkpoint_t*>(0x30);
+    const auto shared_id = f.model->Keep(shared);
+    const auto first_id = f.model->Keep(first);
+    f.model->Keep(second);
+    CHECK(f.model->Use(shared_id) == shared, "a restore finds it");
+    CHECK(f.model->ReleaseLeastRecent());
+    CHECK(f.model->ReleaseLeastRecent());
+    CHECK(fake::state().released == std::vector<const void*>({first, second}),
+          "captured-only checkpoints go first");
+    CHECK(f.model->Use(first_id) == nullptr, "a released one misses");
+    CHECK(f.model->Use(shared_id) == shared, "the restored one stays");
+    CHECK(f.model->ReleaseLeastRecent());
+    CHECK(!f.model->ReleaseLeastRecent(), "none left");
+    order = fake::state().released;
+  }
+  CHECK(order.size() == 3 && fake::state().released.size() == 3,
+        "nothing is released twice at close");
+  fake::reset();
+}
+
 void TestExtraStops() {
   std::cerr << "extra stops: llm_config's extra_eos_ids end a response\n";
   for (const bool logits : {false, true}) {
@@ -1856,6 +1886,7 @@ int main() {
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
   TestExtraStops();
+  TestCheckpointRelease();
   TestScannedGemma4();
   TestScannedInkling2();
   TestSpanCapacityRetry();
