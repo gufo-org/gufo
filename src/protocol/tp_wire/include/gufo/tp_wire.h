@@ -214,6 +214,9 @@ typedef struct GufoTpConfig {
   uint8_t use_mtp;
   uint8_t vision;
   uint8_t yarn;
+  /* The widest decode step the rank's memory fits, 0 for no limit. The only
+   * field that may differ: both ranks then use the narrower one. */
+  uint32_t decode_rows;
 } GufoTpConfig;
 
 /* TpBulkHeader. */

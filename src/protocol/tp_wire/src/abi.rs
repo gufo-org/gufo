@@ -175,6 +175,9 @@ pub struct GufoTpConfig {
     pub use_mtp: u8,
     pub vision: u8,
     pub yarn: u8,
+    /// The widest decode step the rank's memory fits, 0 for no limit. The
+    /// only field that may differ: both ranks then use the narrower one.
+    pub decode_rows: u32,
 }
 
 /// `TpBulkHeader`.

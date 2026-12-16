@@ -1033,6 +1033,7 @@ fn configurations_round_trip_and_refuse_malformed_payloads() {
         use_mtp: 1,
         vision: 0,
         yarn: 1,
+        decode_rows: 64,
     };
     let mut out = Writer(Vec::new());
     config::encode(&value, &mut out).unwrap();

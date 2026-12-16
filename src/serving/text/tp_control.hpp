@@ -47,6 +47,10 @@ struct TpControlConfig {
   /// stores its half of what rank 0's disk tier retains, so both ranks give
   /// it the same capacity.
   std::uint64_t disk_cache_bytes{0};
+  /// The widest decode step this rank's memory fits
+  /// (`TpTextRunner::TpDecodeRows`), zero for no limit. The ranks' may
+  /// differ: both use the narrower one (`TpControlChannel::decode_rows`).
+  std::uint32_t decode_rows{0};
 };
 
 enum class TpControlCommandKind : std::uint8_t {
@@ -322,6 +326,11 @@ public:
   /// from the handshake, after its whole load, while the restarted peer waits
   /// for a new pairing. Handshake and the destructor end the watch.
   void WatchPeerUntilHandshake(std::function<void(std::string)> on_lost);
+  /// The narrower of the ranks' decode widths (TpControlConfig::decode_rows),
+  /// zero for no limit; agreed in Handshake.
+  [[nodiscard]] std::uint32_t decode_rows() const noexcept {
+    return decode_rows_;
+  }
   /// Exchanges and compares both ranks' configurations once each loaded.
   /// The peer may still load its model (and hash its files, on a first
   /// start): its configuration must arrive within `timeout` (a pair's
@@ -358,6 +367,7 @@ private:
   TpSession session_;
   std::uint32_t world_size_{1};
   std::uint32_t max_context_{0};
+  std::uint32_t decode_rows_{0};
   bool handshaken_{false};
   std::mutex send_mutex_;
   std::mutex receive_mutex_;

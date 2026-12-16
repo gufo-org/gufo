@@ -107,6 +107,13 @@ public:
   /// join a pair.
   [[nodiscard]] virtual std::string TpModelIdentity() const { return {}; }
 
+  /// The widest decode step (rows of one request) this rank's free memory
+  /// fits, or zero when it does not depend on memory. Serving gives both
+  /// ranks the narrower one through LimitTpDecodeRows, before any state
+  /// exists, so every step has the same shape on both.
+  [[nodiscard]] virtual std::uint32_t TpDecodeRows() const { return 0; }
+  virtual void LimitTpDecodeRows(std::uint32_t /*rows*/) const {}
+
   /// Bind and release the collective scope of one TP2 model call, named by
   /// its channel-wide instruction index, so its exchanges pair only with the
   /// same call on the peer. Runners without collectives need nothing.
