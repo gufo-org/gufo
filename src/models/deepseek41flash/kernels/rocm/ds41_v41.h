@@ -197,6 +197,19 @@ int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
                         uint32_t m, uint32_t k,
                         const void* const* w_table = nullptr,
                         const void* const* w_up_table = nullptr);
+/* ds41_v41_routed_f16 for the slots at positions [lo, hi) of `rows` (the
+ * tiles holding them run; only those rows are stored). With `sorted`, a
+ * gate/up pair stores the row of position p at y row p, and a single
+ * projection reads position p's activations from x row p (the sorted pair's
+ * output); results are the unranged call's. A gate/up pair needs FP16
+ * output (y_half) for a ranged or sorted call. */
+int ds41_v41_routed_f16_range(
+    int type, const void* w, const void* w_up, uint64_t expert_bytes,
+    const uint16_t* x, uint32_t x_div, const int32_t* rows,
+    const int32_t* bounds, const int32_t* tiles, uint32_t n_tiles,
+    uint32_t tile_slots, const float* route_w, float limit, void* y, int y_half,
+    uint32_t m, uint32_t k, const void* const* w_table,
+    const void* const* w_up_table, int32_t lo, int32_t hi, int sorted);
 /* y[0:n] = x[0:n] rounded to FP16 (bits). */
 int ds41_v41_to_half(const float* x, uint16_t* y, uint64_t n);
 /* Host side: rows[slots], bounds[n_experts + 1] and tiles (at most

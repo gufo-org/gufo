@@ -1175,6 +1175,65 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
          ds41_v41_routed_f16(t.type, dg, nullptr, expert_bytes, x16, 1, dplan,
                              dbounds, dbounds + n_experts + 1, n_tiles,
                              tile_slots, nullptr, 0.0f, y, 0, M, K) == 0;
+  /* The same launch in three row ranges of the plan, with the sorted layout
+   * the TP2 prefill pipelines: a gate/up pair stores plan position p at row
+   * p, and a single projection reads position p's activations from row p.
+   * Both must equal the unranged launch bit for bit. */
+  bool ranged = ok;
+  if (ok) {
+    std::vector<int32_t> order(rows);
+    (void)hipDeviceSynchronize();
+    (void)hipMemcpy(order.data(), dplan, rows * sizeof(int32_t),
+                    hipMemcpyDeviceToHost);
+    const int32_t cut[] = {0, rows / 3, 2 * rows / 3, rows};
+    if (pair) {
+      uint16_t* ys = nullptr;
+      ranged = Alloc(&ys, sizeof(uint16_t) * n_out) == hipSuccess;
+      for (int i = 0; ranged && i < 3; ++i)
+        ranged =
+            ds41_v41_routed_f16_range(
+                t.type, dg, du, expert_bytes, x16, used, dplan, dbounds,
+                dbounds + n_experts + 1, n_tiles, tile_slots, droute, kLimit,
+                ys, 1, M, K, nullptr, nullptr, cut[i], cut[i + 1], 1) == 0;
+      if (ranged) {
+        std::vector<uint16_t> full(n_out), sorted(n_out);
+        (void)hipDeviceSynchronize();
+        (void)hipMemcpy(full.data(), y16, n_out * sizeof(uint16_t),
+                        hipMemcpyDeviceToHost);
+        (void)hipMemcpy(sorted.data(), ys, n_out * sizeof(uint16_t),
+                        hipMemcpyDeviceToHost);
+        for (int pos = 0; ranged && pos < rows; ++pos)
+          ranged = order[pos] >= 0 &&
+                   std::memcmp(&sorted[static_cast<std::size_t>(pos) * M],
+                               &full[static_cast<std::size_t>(order[pos]) * M],
+                               M * sizeof(uint16_t)) == 0;
+      }
+      (void)hipFree(ys);
+    } else {
+      std::vector<float> xo(static_cast<std::size_t>(rows) * K);
+      for (int pos = 0; pos < rows; ++pos)
+        std::memcpy(&xo[static_cast<std::size_t>(pos) * K],
+                    &x[static_cast<std::size_t>(order[pos]) * K],
+                    K * sizeof(float));
+      auto* dxo = Device(xo);
+      uint16_t* xo16 = nullptr;
+      float* ys = nullptr;
+      ranged = dxo &&
+               Alloc(&xo16, sizeof(uint16_t) * xo.size()) == hipSuccess &&
+               Alloc(&ys, sizeof(float) * n_out) == hipSuccess &&
+               ds41_v41_to_half(dxo, xo16, xo.size()) == 0;
+      for (int i = 0; ranged && i < 3; ++i)
+        ranged =
+            ds41_v41_routed_f16_range(
+                t.type, dg, nullptr, expert_bytes, xo16, 1, dplan, dbounds,
+                dbounds + n_experts + 1, n_tiles, tile_slots, nullptr, 0.0f, ys,
+                0, M, K, nullptr, nullptr, cut[i], cut[i + 1], 1) == 0;
+      ranged = ranged && Host(ys, n_out) == Host(y, n_out);
+      for (void* q : {static_cast<void*>(dxo), static_cast<void*>(xo16),
+                      static_cast<void*>(ys)})
+        (void)hipFree(q);
+    }
+  }
   double e = INFINITY, e16 = 0.0;
   if (ok) {
     const auto hg = Host(g, n_out);
@@ -1199,8 +1258,9 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
   }
   std::printf(
       "routed f16 %-8s M=%d K=%d tokens=%d experts=%d pair=%d tiles=%u "
-      "rel_err=%.2e half_out_err=%.2e\n",
-      t.name, M, K, n_tokens, n_experts, pair, n_tiles, e, e16);
+      "rel_err=%.2e half_out_err=%.2e ranged=%s\n",
+      t.name, M, K, n_tokens, n_experts, pair, n_tiles, e, e16,
+      ranged ? "same" : "DIFFERENT");
   for (void* p :
        {static_cast<void*>(dg), static_cast<void*>(du), static_cast<void*>(dx),
         static_cast<void*>(dxs), static_cast<void*>(dids),
@@ -1208,7 +1268,7 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
         static_cast<void*>(g), static_cast<void*>(u), static_cast<void*>(y),
         static_cast<void*>(y16), static_cast<void*>(x16)})
     (void)hipFree(p);
-  return e < 2e-3 && e16 < 2e-3;
+  return e < 2e-3 && e16 < 2e-3 && ranged;
 }
 
 /* Every Q2_S64 token width against its single-token columns, bit for bit:

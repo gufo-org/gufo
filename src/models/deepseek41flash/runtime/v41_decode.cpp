@@ -2545,6 +2545,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
                                                  (int)n, n_expert(d), used, 0);
     if (status)
       return false;
+  } else if (f16_gate && overlap) {
+    mid_half = true;  // the overlapped gathers below run the projections
   } else if (f16_gate) {
     const uint64_t expert_bytes =
         (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type);
@@ -2567,19 +2569,47 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
   /* A TP2 rank gathers the shared and routed SwiGLU rows, in one exchange
    * when they fit one, and runs the shared expert's down projection. */
   if (overlap) {
-    /* The routed rows in chunks that fit one exchange; the shared rows'
-     * gather finishes, and its down projection runs, while the first chunk
-     * is in flight. At most two gathers are started and unfinished. */
+    /* The routed rows in parts that fit one exchange, in the plan's expert
+     * order (sorted): each part's gate/up runs while the previous part is in
+     * flight, and each part's down projection while the later ones are. The
+     * shared rows' gather finishes, and the shared down projection runs,
+     * after the first part. At most two gathers are started and unfinished.
+     * Every row's products are the unsplit call's (the kernel's tiles do not
+     * change), so results are unchanged. */
     const uint64_t row_bytes =
         std::max<uint64_t>(ds41_tp_split::kRoutedRows,
                            DS41_N_FF_EXP - ds41_tp_split::kRoutedRows) *
         sizeof(uint16_t);
     const uint64_t per = std::max<uint64_t>(
         1, (tp->communicator->MaxPartialBytes() - 16) / row_bytes);
-    gufo::distributed::StartedGather chunk[2];
-    uint32_t started = 0;
-    for (uint64_t r = 0; r < (uint64_t)rows; r += per, started++) {
-      const uint64_t m = std::min<uint64_t>(per, rows - r);
+    constexpr uint32_t kMaxParts = 16;
+    const uint32_t parts = (uint32_t)std::clamp<uint64_t>(
+        ((uint64_t)rows + per - 1) / per, 2, kMaxParts);
+    if ((uint64_t)rows > per * kMaxParts) {
+      tp->error = "TP2 routed rows exceed the overlapped gather parts";
+      return false;
+    }
+    uint32_t bound[kMaxParts + 1];
+    for (uint32_t i = 0; i <= parts; i++)
+      bound[i] = (uint32_t)((uint64_t)rows * i / parts);
+    const uint64_t gu_bytes =
+        (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type);
+    const uint64_t down_bytes =
+        (uint64_t)dim_out * DS41_N_FF_EXP / 256 * expert_block_bytes(down_type);
+    gufo::distributed::StartedGather chunk[kMaxParts];
+    bool finished[kMaxParts] = {};
+    for (uint32_t i = 0; i < parts; i++) {
+      if (ds41_v41_routed_f16_range(
+              gate_type, gate, up, gu_bytes, x16, (uint32_t)used, plan_rows,
+              plan_bounds, plan_tiles, n_tiles, tile_slots, d->route_w,
+              kSwigluLimit, mid16_own, 1, ff, kDim, nullptr, nullptr,
+              (int32_t)bound[i], (int32_t)bound[i + 1], 1))
+        return false;
+      if (i >= 2) {
+        gufo::distributed::FinishGather(chunk[i - 2], nullptr);
+        finished[i - 2] = true;
+      }
+      const uint64_t r = bound[i], m = bound[i + 1] - bound[i];
       if (!gufo::distributed::StartGather(
               *tp->communicator, mid16_own + r * ds41_tp_split::kRoutedRows,
               {.offset = 0,
@@ -2588,19 +2618,24 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
                .cols0 = ds41_tp_split::kRoutedRows,
                .cols1 = DS41_N_FF_EXP - ds41_tp_split::kRoutedRows,
                .element_bytes = sizeof(uint16_t)},
-              nullptr, &chunk[started % 2], &tp->error))
+              nullptr, &chunk[i], &tp->error))
         return false;
-      if (started == 0) {
+      if (i == 0) {
         gufo::distributed::FinishGather(sm_gather, nullptr);
         if (!linear(d, l->ffn_down_shexp, d->sm, d->sd, n))
           return false;
-      } else {
-        gufo::distributed::FinishGather(chunk[(started - 1) % 2], nullptr);
       }
     }
-    if (started == 0)
-      return false;
-    gufo::distributed::FinishGather(chunk[(started - 1) % 2], nullptr);
+    for (uint32_t i = 0; i < parts; i++) {
+      if (!finished[i])
+        gufo::distributed::FinishGather(chunk[i], nullptr);
+      if (ds41_v41_routed_f16_range(
+              down_type, down, nullptr, down_bytes, mid16, 1, plan_rows,
+              plan_bounds, plan_tiles, n_tiles, tile_slots, nullptr, 0.0f,
+              d->down6, 0, dim_out, DS41_N_FF_EXP, nullptr, nullptr,
+              (int32_t)bound[i], (int32_t)bound[i + 1], 1))
+        return false;
+    }
   } else if (tp) {
     const size_t mid_bytes = mid_half ? sizeof(uint16_t) : sizeof(float);
     void* mid_out = mid_half ? (void*)mid16 : (void*)d->mid6;
@@ -2631,8 +2666,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
     if (!gathered || !linear(d, l->ffn_down_shexp, d->sm, d->sd, n))
       return false;
   }
-  /* Each (token, slot) row multiplies its own expert's down projection. */
-  if (grouped) {
+  /* Each (token, slot) row multiplies its own expert's down projection
+   * (the overlapped gathers already ran it). */
+  if (overlap) {
+  } else if (grouped) {
     if (!grouped_gemv(down_type, down, nullptr, d->mid6, DS41_N_FF_EXP, 1,
                       d->down6, dim_out, DS41_N_FF_EXP, down_table, nullptr,
                       work.down_done ? small_plan : d->expert_plan,
