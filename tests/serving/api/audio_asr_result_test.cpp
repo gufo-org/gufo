@@ -448,6 +448,70 @@ void TestTimestampGranularities() {
   assert(untimed.member_str("text") == "untimed" && !untimed.contains("words"));
 }
 
+void TestDiarizedJson() {
+  auto result = TimedResult();
+  result.text = "Hello Yes";
+  gufo::server::AsrService service(
+      {.validate_model = false,
+       .model_id = "asr-result-test",
+       .runner = [&](const gufo::ext::TranscriptionRequest&,
+                     const gufo::ext::CancellationCheck&,
+                     TranscriptionResult* out, std::string*) {
+         *out = result;
+         return true;
+       }});
+  const std::pair<std::string, std::string> format{"response_format",
+                                                   "diarized_json"};
+  const auto post = [&] {
+    auto response = PostTranscription(service, {format});
+    assert(response.status == 200);
+    return gufo::json::parse(response.body);
+  };
+  auto body = post();
+  assert(body.member_str("task") == "transcribe");
+  assert(body.find("usage")->member_size("seconds") == 2);
+  assert(!body.contains("words"));
+  const auto& segments = body.find("segments")->items();
+  assert(segments.size() == 2);
+  assert(segments[0].member_str("id") != segments[1].member_str("id"));
+  assert(segments[0].member_str("type") == "transcript.text.segment");
+  assert(segments[0].member_double("end") > segments[1].member_double("start"));
+  assert(segments[1].member_str("speaker") == "speaker-1");
+  auto stream = PostTranscription(service, {format, {"stream", "true"}});
+  assert(stream.status == 200 && stream.streaming_body);
+  std::vector<std::string> events;
+  stream.streaming_body([&](std::string_view data) {
+    events.emplace_back(data);
+    return true;
+  });
+  assert(events.size() == 4);
+  for (std::size_t i = 0; i < 2; ++i)
+    assert(events[i + 1] == "event: transcript.text.segment\ndata: " +
+                                segments[i].dump() + "\n\n");
+  assert(events.back().starts_with("event: transcript.text.done"));
+  auto close = PostTranscription(service, {format, {"stream", "true"}});
+  int writes = 0;
+  close.streaming_body([&](std::string_view) { return ++writes < 2; });
+  assert(writes == 2 && close.stream_log->error_code == "cancelled");
+
+  result.segments[0].speaker.reset();
+  auto partial = post();
+  assert(partial.member_str("text") == result.text);
+  assert(partial.member_str("diarization_status") == "partial");
+  assert(partial.find("segments")->size() == 1);
+  for (auto& row : result.segments)
+    row.text.clear();
+  auto words = post();
+  assert(words.find("segments")->items()[0].member_str("text") == "Hello");
+  assert(words.find("segments")->items()[0].member_double("start") == 0.1);
+  result.words[0].end = 10.0;
+  auto invalid = post();
+  assert(invalid.member_str("text") == result.text &&
+         invalid.contains("incomplete"));
+  assert(invalid.find("segments")->empty());
+  assert(invalid.member_str("diarization_status") == "unavailable");
+}
+
 enum class SseMode {
   kComplete,
   kPartial,
@@ -657,6 +721,7 @@ int main() {
   TestProviderCapabilities();
   TestProviderTokenBudget();
   TestTimestampGranularities();
+  TestDiarizedJson();
   TestExecutionProvenance();
   for (const auto mode :
        {SseMode::kComplete, SseMode::kPartial, SseMode::kInvalidBounds,

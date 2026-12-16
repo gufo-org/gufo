@@ -90,6 +90,56 @@ std::string ServerTiming(const ext::TranscriptionTimings& timings) {
   return value.str();
 }
 
+// Use only validated, clamped times. Some providers report speaker activity
+// separately from the words. In that case each labelled word is one exact
+// interval. Joining neighbouring words could invent speech across a gap.
+void Diarize(json::Value* body) {
+  const auto* rows = body->find("segments");
+  std::string_view key = "text";
+  if (body->contains("words") &&
+      std::ranges::none_of(rows->items(), [](const auto& row) {
+        return !row.member_str("text").empty();
+      })) {
+    rows = body->find("words");
+    key = "word";
+  }
+  auto segments = json::Value::array();
+  bool missing = false;
+  for (const auto& row : rows->items()) {
+    const auto text = row.member_str(std::string(key));
+    if (text.empty())
+      continue;
+    if (!row.contains("speaker")) {
+      missing = true;
+      continue;
+    }
+    auto segment = json::Value::object();
+    segment["type"] = "transcript.text.segment";
+    segment["id"] = "seg_" + std::to_string(segments.size());
+    segment["speaker"] = row.member_str("speaker");
+    segment["text"] = text;
+    segment["start"] = row.member_double("start");
+    segment["end"] = row.member_double("end");
+    segments.push_back(std::move(segment));
+  }
+  auto usage = json::Value::object();
+  usage["type"] = "duration";
+  usage["seconds"] = std::round(body->member_double("duration"));
+  auto output = json::Value::object();
+  for (const auto* field : {"task", "type", "text", "duration", "incomplete",
+                            "timestamp_failure_reason"}) {
+    if (const auto* value = body->find(field))
+      output[field] = *value;
+  }
+  if (segments.empty() && !body->member_str("text").empty())
+    output["diarization_status"] = "unavailable";
+  else if (missing)
+    output["diarization_status"] = "partial";
+  output["segments"] = std::move(segments);
+  output["usage"] = std::move(usage);
+  *body = std::move(output);
+}
+
 HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   Multipart parts;
   TranscriptionFields requested{.segments = false, .words = false};
@@ -156,10 +206,13 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   const MultipartPart* response_format = Find(parts, "response_format");
   const std::string format =
       response_format == nullptr ? "json" : response_format->body;
-  if (format != "json" && format != "text" && format != "verbose_json") {
-    return Error(400, "Bad Request",
-                 "response_format must be json, text, or verbose_json",
-                 "invalid_response_format");
+  const bool diarized = format == "diarized_json";
+  if (format != "json" && format != "text" && format != "verbose_json" &&
+      !diarized) {
+    return Error(
+        400, "Bad Request",
+        "response_format must be json, text, verbose_json, or diarized_json",
+        "invalid_response_format");
   }
   if (const MultipartPart* temperature = Find(parts, "temperature");
       temperature != nullptr) {
@@ -200,8 +253,9 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
     }
     stream = value->body == "true";
   }
-  if (stream && format != "json") {
-    return Error(400, "Bad Request", "streaming transcription requires json",
+  if (stream && format != "json" && !diarized) {
+    return Error(400, "Bad Request",
+                 "streaming transcription requires json or diarized_json",
                  "invalid_response_format");
   }
   std::size_t maximum_tokens = service.default_new_tokens();
@@ -263,7 +317,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
          language = language == nullptr || language->body.empty()
                         ? std::optional<std::string>{}
                         : std::optional<std::string>{language->body},
-         maximum_tokens, cancelled = request.is_cancelled,
+         maximum_tokens, diarized, cancelled = request.is_cancelled,
          log = response.stream_log](const HttpResponse::BodyWriter& write) {
           bool connected = true;
           auto send = [&](json::Value event) {
@@ -338,6 +392,15 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
             log->error_event_sent = send(std::move(event));
             return;
           }
+          if (diarized) {
+            Diarize(&done);
+            for (const auto& segment : done.find("segments")->items()) {
+              if (!send(segment)) {
+                log->error_code = "cancelled";
+                return;
+              }
+            }
+          }
           send(std::move(done));
           log->details = "model=" + service.model_id() +
                          " chunks=" + std::to_string(result.chunks) +
@@ -381,7 +444,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   } else {
     json::Value body = json::Value::object();
     body["text"] = core::Utf8Decoder{}.Push(result.text, true);
-    if (format == "verbose_json") {
+    if (format == "verbose_json" || diarized) {
       body["task"] = "transcribe";
       body["language"] = Lower(result.language);
       if (!AppendTranscriptionTimestamps(result, &body, &error, requested)) {
@@ -389,6 +452,8 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
                      "invalid_transcription_result");
       }
     }
+    if (diarized)
+      Diarize(&body);
     response.body = body.dump();
   }
   response.headers.emplace_back("X-Gufo-Schema",

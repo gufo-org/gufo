@@ -663,7 +663,7 @@ Qwen3-ASR serving uses its own model process:
 `POST /v1/audio/transcriptions` accepts OpenAI-compatible multipart fields
 `file`, `model`, `language`, `prompt`, `response_format`, `temperature`, and
 `max_tokens`, and `stream`. The native route is deterministic (`temperature=0`)
-and supports `json`, `text`, and `verbose_json`. `stream=true` with JSON emits
+and supports `json`, `text`, `verbose_json` and `diarized_json`. `stream=true` with JSON emits
 OpenAI transcript delta/done events. Long uploads are split within model
 capacity; `max_tokens` applies per chunk. A request without `max_tokens`
 (OpenAI clients omit it) gets the provider's `DefaultNewTokens()`, 256 by
@@ -699,6 +699,16 @@ so raise the limit with `--max-request-bytes` to serve long recordings, here to
 ```sh
 ./result/bin/gufo serve asr --model <model-dir> --max-request-bytes 268435456
 ```
+
+Use `response_format=diarized_json` for speaker-labelled segments. Each
+`transcript.text.segment` has a string `id`, a `speaker`, `text` and `start`
+and `end` times in seconds. Overlaps are preserved. When the provider gives
+speaker activity separately from aligned words, each labelled word gets its
+own segment. Unlabelled speech stays in the full transcript. The response
+reports `diarization_status` as `partial` for missing labels or `unavailable`
+when no text could be attributed. Usage measures audio duration in seconds.
+With `stream=true`, the server sends text deltas, then the validated segment
+events after decoding and finally `transcript.text.done` with the full result.
 
 `verbose_json`, the streamed `transcript.text.done` event and
 `gufo transcribe --format json` (schema `gufo.transcription.v1`, whatever the
