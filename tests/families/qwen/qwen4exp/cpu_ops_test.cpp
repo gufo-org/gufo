@@ -41,6 +41,8 @@ int main() {
       {GgmlType::kIQ2_XS, "IQ2_XS", 74, gufo::quant::DequantizeIQ2_XS},
       {GgmlType::kIQ2_S, "IQ2_S", 82, gufo::quant::DequantizeIQ2_S},
       {GgmlType::kIQ3_XXS, "IQ3_XXS", 98, gufo::quant::DequantizeIQ3_XXS},
+      {GgmlType::kIQ3_S, "IQ3_S", 110, gufo::quant::DequantizeIQ3_S},
+      {GgmlType::kIQ4_XS, "IQ4_XS", 136, gufo::quant::DequantizeIQ4_XS},
   };
   for (const Format& f : formats) {
     // Two experts of one row each; every byte pattern is a valid grid and

@@ -460,6 +460,8 @@ bool Executor::Experts(const DeviceTensor& w, const float* x,
       case GgmlType::kIQ2_XS:
       case GgmlType::kIQ2_S:
       case GgmlType::kIQ3_XXS:
+      case GgmlType::kIQ3_S:
+      case GgmlType::kIQ4_XS:
         rc = qwen4exp_mmq_iq_moe_raw(static_cast<int>(w.type), w.data, x, ids,
                                      out, M, K, T, E, U, stream_);
         break;
@@ -493,7 +495,8 @@ bool Executor::GatedExperts(const DeviceTensor& a, const DeviceTensor& b,
       (a.type == GgmlType::kQ4_K || a.type == GgmlType::kQ5_K ||
        a.type == GgmlType::kQ6_K || a.type == GgmlType::kQ8_0 ||
        a.type == GgmlType::kIQ2_XXS || a.type == GgmlType::kIQ2_XS ||
-       a.type == GgmlType::kIQ2_S || a.type == GgmlType::kIQ3_XXS)) {
+       a.type == GgmlType::kIQ2_S || a.type == GgmlType::kIQ3_XXS ||
+       a.type == GgmlType::kIQ3_S || a.type == GgmlType::kIQ4_XS)) {
     // The shared expert quantized the same rows (or their producer did).
     const void* ready = ReadyQ8(x, n_tokens, a.cols);
     if ((ready != nullptr

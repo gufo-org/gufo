@@ -89,6 +89,12 @@ void DequantizeRow(const TensorRef& t, std::uint64_t e, std::uint64_t row,
     case GgmlType::kIQ3_XXS:
       gufo::quant::DequantizeIQ3_XXS(src, out, k);
       break;
+    case GgmlType::kIQ3_S:
+      gufo::quant::DequantizeIQ3_S(src, out, k);
+      break;
+    case GgmlType::kIQ4_XS:
+      gufo::quant::DequantizeIQ4_XS(src, out, k);
+      break;
     default:
       std::memset(out, 0, k * sizeof(float));
       break;

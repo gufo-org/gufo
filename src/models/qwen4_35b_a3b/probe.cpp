@@ -30,13 +30,13 @@ bool ProbeQwen4Gguf(const core::GgufReader& reader) {
   const auto trunk_layers = *block_count - nextn_layers;
   // Check only canonical weights bound by ModelWeights::Bind. Appended MTP
   // layers and unrelated tensors are not loaded as part of the trunk.
-  // IQ2_XXS..IQ3_XXS: the routed experts of Unsloth's low-bit files.
-  static constexpr std::array<core::GgmlType, 9> kExpertFormats = {
-      core::GgmlType::kQ4_K,   core::GgmlType::kQ5_K,
-      core::GgmlType::kQ6_K,   core::GgmlType::kQ5_1,
-      core::GgmlType::kQ8_0,   core::GgmlType::kIQ2_XXS,
-      core::GgmlType::kIQ2_XS, core::GgmlType::kIQ2_S,
-      core::GgmlType::kIQ3_XXS};
+  // IQ2_XXS..IQ4_XS: the routed experts of low-bit files (UD-IQ2_XXS,
+  // UD-Q2_K_XL).
+  static constexpr std::array<core::GgmlType, 11> kExpertFormats = {
+      core::GgmlType::kQ4_K,   core::GgmlType::kQ5_K,  core::GgmlType::kQ6_K,
+      core::GgmlType::kQ5_1,   core::GgmlType::kQ8_0,  core::GgmlType::kIQ2_XXS,
+      core::GgmlType::kIQ2_XS, core::GgmlType::kIQ2_S, core::GgmlType::kIQ3_XXS,
+      core::GgmlType::kIQ3_S,  core::GgmlType::kIQ4_XS};
   for (const auto& tensor : reader.GetTensors()) {
     auto name = tensor.name;
     if (!name.starts_with("blk.")) {

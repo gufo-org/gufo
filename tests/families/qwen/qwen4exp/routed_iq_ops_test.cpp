@@ -1,5 +1,6 @@
-// Routed expert projections in the IQ formats of Unsloth's low-bit
-// Qwen4-35B-A3B files (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS) against a CPU
+// Routed expert projections in the IQ formats of low-bit Qwen4-35B-A3B
+// files (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS; IQ3_S and IQ4_XS down projections
+// of the Q2_K_XL mixes) against a CPU
 // reference: each expert row dequantized with ggml's reference decoder and
 // dotted with the input in double precision. The GPU quantizes the input to
 // Q8_1, so results match to a tolerance, not bit for bit.
@@ -25,6 +26,8 @@ constexpr int kIQ2XXS = 16;
 constexpr int kIQ2XS = 17;
 constexpr int kIQ3XXS = 18;
 constexpr int kIQ2S = 22;
+constexpr int kIQ3S = 21;
+constexpr int kIQ4XS = 23;
 
 void CheckHip(hipError_t error, const char* operation) {
   if (error != hipSuccess)
@@ -54,6 +57,10 @@ const char* Name(int type) {
       return "IQ2_S";
     case kIQ3XXS:
       return "IQ3_XXS";
+    case kIQ3S:
+      return "IQ3_S";
+    case kIQ4XS:
+      return "IQ4_XS";
     case kQ4K:
       return "Q4_K";
     default:
@@ -71,6 +78,10 @@ std::size_t BlockBytes(int type) {
       return 82;
     case kIQ3XXS:
       return 98;
+    case kIQ3S:
+      return 110;
+    case kIQ4XS:
+      return 136;
     case kQ4K:
       return 144;
     default:
@@ -116,6 +127,12 @@ void DequantRow(int type, const std::uint8_t* row, float* out, int k) {
       break;
     case kIQ3XXS:
       gufo::quant::DequantizeIQ3_XXS(row, out, k);
+      break;
+    case kIQ3S:
+      gufo::quant::DequantizeIQ3_S(row, out, k);
+      break;
+    case kIQ4XS:
+      gufo::quant::DequantizeIQ4_XS(row, out, k);
       break;
     case kQ4K:
       gufo::quant::DequantizeQ4_K(row, out, k);
@@ -383,7 +400,7 @@ int main() {
   const Case gate_up{512, 2048, 16, 8};
   const Case down{2048, 512, 16, 1};
   std::uint32_t seed = 1;
-  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS}) {
+  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS, kIQ3S, kIQ4XS}) {
     for (const int tokens : {1, 2, 4, 8}) {
       ok &= TestVec(type, tokens, gate_up, ++seed);
     }
@@ -392,7 +409,7 @@ int main() {
       ok &= TestVec(type, slots, down, ++seed);
     }
   }
-  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS}) {
+  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS, kIQ3S, kIQ4XS}) {
     for (const int tokens : {1, 2, 3, 4, 5, 6, 7, 8}) {
       ok &= TestGated(type, tokens, gate_up, ++seed);
     }
@@ -403,7 +420,7 @@ int main() {
   // The tiled prefill route: wide token counts over 32 experts.
   const Case wide_gate_up{512, 2048, 32, 8};
   const Case wide_down{2048, 512, 32, 1};
-  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS}) {
+  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS, kIQ3S, kIQ4XS}) {
     for (const int tokens : {64, 160, 300}) {
       ok &= TestRaw(type, tokens, wide_gate_up, ++seed);
       ok &= TestRaw(type, tokens, wide_gate_up, ++seed, /*hinted=*/true);

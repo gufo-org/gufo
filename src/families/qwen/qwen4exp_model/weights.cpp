@@ -46,6 +46,10 @@ struct Format {
       return {256, 82};
     case GgmlType::kIQ3_XXS:
       return {256, 98};
+    case GgmlType::kIQ3_S:
+      return {256, 110};
+    case GgmlType::kIQ4_XS:
+      return {256, 136};
     default:
       return {0, 0};
   }
@@ -205,13 +209,14 @@ struct Binder {
     const auto dense = mtp_block ? mtp_dense : trunk_dense;
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
     // re-encoded as Q8_0 at upload, in any layer.
-    // IQ2_XXS..IQ3_XXS: Unsloth's low-bit files (routed decode and prefill
-    // kernels in qwen4exp_mmq).
-    const auto experts = {GgmlType::kQ4_K,    GgmlType::kQ5_K,
-                          GgmlType::kQ6_K,    GgmlType::kQ5_1,
-                          GgmlType::kQ8_0,    GgmlType::kBF16,
-                          GgmlType::kIQ2_XXS, GgmlType::kIQ2_XS,
-                          GgmlType::kIQ2_S,   GgmlType::kIQ3_XXS};
+    // IQ2_XXS..IQ3_XXS, and the IQ3_S / IQ4_XS down projections of the
+    // Q2_K_XL mixes: low-bit files (routed decode and prefill kernels in
+    // qwen4exp_mmq).
+    const auto experts = {
+        GgmlType::kQ4_K,    GgmlType::kQ5_K,   GgmlType::kQ6_K,
+        GgmlType::kQ5_1,    GgmlType::kQ8_0,   GgmlType::kBF16,
+        GgmlType::kIQ2_XXS, GgmlType::kIQ2_XS, GgmlType::kIQ2_S,
+        GgmlType::kIQ3_XXS, GgmlType::kIQ3_S,  GgmlType::kIQ4_XS};
 
     l.hc_attn = Mixer(p + "hc_attn", c, true);
     l.hc_ffn = Mixer(p + "hc_ffn", c, true);
