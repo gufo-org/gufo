@@ -145,6 +145,18 @@ int CheckArtifactTemplates() {
         {{"general.architecture", "deepseek41"},
          {"tokenizer.chat_template", ReadFile(GUFO_DS41_GGUF_TEMPLATE_1214)}},
         true, false, TemplateRelease::k1214);
+  // DeepSeek's own templates, which a GGUF converted from the official
+  // repository carries (#2090).
+  check(
+      "DeepSeek 1017 template",
+      {{"general.architecture", "deepseek41"},
+       {"tokenizer.chat_template", ReadFile(GUFO_DS41_OFFICIAL_TEMPLATE_1017)}},
+      true, false, TemplateRelease::k1017);
+  check(
+      "DeepSeek 1214 template",
+      {{"general.architecture", "deepseek41"},
+       {"tokenizer.chat_template", ReadFile(GUFO_DS41_OFFICIAL_TEMPLATE_1214)}},
+      true, false, TemplateRelease::k1214);
   return failures;
 }
 

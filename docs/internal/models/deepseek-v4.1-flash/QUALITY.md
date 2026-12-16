@@ -139,6 +139,19 @@ The formatter follows the artifact's template hash: a 1214 GGUF reads those
 markers as control tokens, and every other GGUF keeps today's tokens. On the
 real vocabulary, 1017 mode gives the same token IDs as before for all 22 cases.
 
+The pinned template hashes (`kPinnedTemplates`) are Unsloth's 1214 template,
+the 1017 template the formatter was first pinned to, and DeepSeek's own
+`chat_template.jinja` of each release (`deepseek-template-RELEASE.jinja`),
+which a GGUF converted straight from the official repository carries (#2090).
+`chat_goldens.py --template T --out encoding-RELEASE.json` renders a
+release's cases with a template through Jinja2 and a thinking prompt at every
+API reasoning effort; a template is pinned only when every prompt matches and
+every effort gets the formatter's budget. Unsloth's 1214 template and both
+official templates pass; the first 1017 template is not among the fixtures.
+Unsloth's 1017 template matches all 15 cases but fails the
+efforts (`medium` renders 62, `minimal` and `xhigh` raise), so it stays
+unpinned and renders as 1017 with a warning.
+
 ## Vision
 
 `vision_reference.py` runs the official preprocessing, ViT and aligner on the

@@ -9,6 +9,15 @@ ranges. `--check` renders again and fails when the file differs.
   chat_goldens.py --encoder encoding.py --source 'repo revision' \
       --cases cases.json --out encoding-RELEASE.json [--check]
 
+`--template` checks a GGUF chat template against a fixture instead: it
+renders each case with the template (Jinja2, as Hugging Face transformers
+does), and a thinking prompt at every API reasoning effort, and fails unless
+every prompt equals the case's `expected` and every effort gets the
+formatter's budget. A template is pinned in `kPinnedTemplates` only when it
+passes for its release.
+
+  chat_goldens.py --template chat_template.jinja --out encoding-RELEASE.json
+
 A message holds what Gufo's API layer turns a request into: `content`, with
 `images` as byte offsets into it, as ChatMessage has it. `official_content`
 sends the encoder the same message as content blocks instead.
@@ -24,6 +33,8 @@ SCHEMA = "gufo.ds41-chat-goldens.v1"
 CONVENTIONS = ("deepseek-recipe: request tools in a leading system message; "
                "developer is system")
 EFFORTS = {"low": "low", "max": "max", None: "high", "high": "high"}
+# The budget the formatter writes for each API effort (EffortBudget).
+EFFORT_BUDGETS = {"minimal": 50, "low": 50, "medium": 75, "high": 75, "xhigh": 75, "max": 100}
 
 
 def load_encoder(path):
@@ -118,14 +129,79 @@ def generate(encoder, source, encoder_sha256, cases):
     return out
 
 
+def check_template(template_path, fixture_path):
+    """Renders a fixture's cases with a Jinja chat template; returns the mismatches."""
+    import jinja2
+    import jinja2.ext
+    import jinja2.sandbox
+
+    def raise_exception(message):
+        raise jinja2.TemplateError(message)
+
+    def tojson(value, ensure_ascii=False, indent=None, separators=None, sort_keys=False):
+        return json.dumps(value, ensure_ascii=ensure_ascii, indent=indent,
+                          separators=separators, sort_keys=sort_keys)
+
+    env = jinja2.sandbox.ImmutableSandboxedEnvironment(
+        trim_blocks=True, lstrip_blocks=True, extensions=[jinja2.ext.loopcontrols])
+    env.filters["tojson"] = tojson
+    env.globals["raise_exception"] = raise_exception
+    with open(template_path) as f:
+        template = env.from_string(f.read())
+    with open(fixture_path) as f:
+        cases = json.load(f)["cases"]
+    mismatches = []
+    for case in cases:
+        messages = official_messages(case)
+        try:
+            rendered = template.render(
+                messages=messages,
+                thinking_mode="thinking" if case["thinking"] else "chat",
+                reasoning_effort=EFFORTS[case["effort"]],
+                add_generation_prompt=messages[-1]["role"] != "assistant")
+        except jinja2.TemplateError as error:
+            mismatches.append(f"{case['name']}: {error}")
+            continue
+        if rendered != case["expected"]:
+            at = next((i for i, (a, b) in enumerate(zip(rendered, case["expected"]))
+                       if a != b), min(len(rendered), len(case["expected"])))
+            mismatches.append(f"{case['name']}: differs at character {at}: "
+                              f"{case['expected'][at:at + 40]!r} != {rendered[at:at + 40]!r}")
+    for effort, budget in EFFORT_BUDGETS.items():
+        want = f"Reasoning Effort: {budget} "
+        try:
+            rendered = template.render(
+                messages=[{"role": "user", "content": "hi"}], thinking_mode="thinking",
+                reasoning_effort=effort, add_generation_prompt=True)
+        except jinja2.TemplateError as error:
+            mismatches.append(f"effort {effort}: {error}")
+            continue
+        if want not in rendered:
+            mismatches.append(f"effort {effort}: no {want!r} in the prompt")
+    return len(cases) + len(EFFORT_BUDGETS), mismatches
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    parser.add_argument("--encoder", required=True)
-    parser.add_argument("--source", required=True)
-    parser.add_argument("--cases", required=True)
+    parser.add_argument("--encoder")
+    parser.add_argument("--template")
+    parser.add_argument("--source")
+    parser.add_argument("--cases")
     parser.add_argument("--out", required=True)
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    if args.template:
+        if args.encoder or args.source or args.cases or args.check:
+            parser.error("--template takes only --out")
+        count, mismatches = check_template(args.template, args.out)
+        for mismatch in mismatches:
+            print(mismatch, file=sys.stderr)
+        if mismatches:
+            sys.exit(f"{args.template}: {len(mismatches)} of {count} cases differ from {args.out}")
+        print(f"{args.template}: {count} cases match {args.out} and the formatter's efforts")
+        return
+    if not (args.encoder and args.source and args.cases):
+        parser.error("--encoder, --source and --cases are required without --template")
     with open(args.encoder, "rb") as f:
         encoder_sha256 = hashlib.sha256(f.read()).hexdigest()
     with open(args.cases) as f:
