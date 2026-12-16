@@ -221,8 +221,8 @@ int qwen4exp_mmq_moe_impl(
                 tag, M, K, n_tokens, n_experts, n_expert_used);
         return -1;
     }
-    if (K % 32 != 0) {
-        fprintf(stderr, "%s: K=%d must be a multiple of 32\n", tag, K);
+    if (K % ggml_blck_size(type) != 0) {
+        fprintf(stderr, "%s: K=%d is not a whole weight block\n", tag, K);
         return -1;
     }
     if (n_expert_used > n_experts) {
