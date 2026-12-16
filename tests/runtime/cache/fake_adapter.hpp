@@ -74,6 +74,7 @@ public:
   [[nodiscard]] std::vector<Rows> PlanPrefill(const Slot&, Rows first,
                                               Rows end) const override;
   void SetPrefillPassRows(Rows rows);
+  void SetGridOnPassEnds(bool on) { grid_on_pass_ends_ = on; }
   [[nodiscard]] Rows OptionalCaptureBoundary(const Slot&, Rows position,
                                              Rows prompt) const override {
     return capture_margin_ == 0 ? position
@@ -149,6 +150,7 @@ private:
   std::atomic<bool> fail_transfer_{false};
   std::atomic<std::size_t> invalidations_{};
   Rows prefill_pass_rows_{2048};
+  bool grid_on_pass_ends_{false};
   Rows capture_margin_{0};
 };
 

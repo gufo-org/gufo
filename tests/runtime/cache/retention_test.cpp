@@ -110,6 +110,44 @@ void Planning() {
   assert(plan.size() == 2 && plan[1].boundary == 10000);
   assert(PlanCaptures(adapter, *slot, {10000, 0, 1500, 0, true, false, {}, 0})
              .size() == 2);
+  // Grid points on pass ends, or halfway through a pass of 8192 rows or
+  // more: each snaps to the stop before it, once, and one with none past the
+  // reused prefix is dropped. Required and branch points still split passes.
+  adapter.SetGridOnPassEnds(true);
+  adapter.SetPrefillPassRows(16384);
+  plan = PlanCaptures(adapter, *slot, {17287, 0, 0, 0, true, false, {}});
+  assert(plan.size() == 3 && plan[0].boundary == 8192 &&
+         plan[0].purpose == CheckpointPurpose::kGrid && plan[0].splits_pass &&
+         plan[1].boundary == 16384 &&
+         plan[1].purpose == CheckpointPurpose::kGrid && !plan[1].splits_pass &&
+         plan[2].boundary == 17287);
+  // After a reused prefix, the half is that of the pass that follows it.
+  plan = PlanCaptures(adapter, *slot, {17287, 8192, 0, 0, true, false, {}});
+  assert(plan.size() == 3 && plan[0].boundary == 8192 &&
+         plan[1].boundary == 12288 && plan[1].splits_pass &&
+         plan[2].boundary == 17287);
+  adapter.SetPrefillPassRows(12000);
+  plan = PlanCaptures(adapter, *slot, {17287, 0, 0, 0, true, false, {}});
+  assert(plan.size() == 3 && plan[0].boundary == 4096 &&
+         plan[1].boundary == 12000);
+  adapter.SetPrefillPassRows(4096);
+  plan = PlanCaptures(adapter, *slot, {17287, 0, 0, 0, true, false, {}});
+  assert(plan.size() == 5 && plan[0].boundary == 4096 &&
+         plan[3].boundary == 16384);
+  adapter.SetPrefillPassRows(6000);
+  plan = PlanCaptures(adapter, *slot, {17287, 0, 0, 0, true, false, {}});
+  assert(plan.size() == 3 && plan[0].boundary == 6000 &&
+         plan[1].boundary == 12000);
+  plan = PlanCaptures(adapter, *slot, {9000, 0, 0, 0, true, false, {}});
+  assert(plan.size() == 2 && plan[0].boundary == 6000);
+  adapter.SetPrefillPassRows(16384);
+  plan = PlanCaptures(adapter, *slot,
+                      {17287, 0, 1500, 0, true, false, {}, 4, branch});
+  assert(plan.size() == 5 && plan[0].boundary == 1500 && plan[0].required &&
+         plan[1].boundary == 4100 && plan[2].boundary == 8192 &&
+         plan[3].boundary == 16384);
+  adapter.SetGridOnPassEnds(false);
+  adapter.SetPrefillPassRows(2048);
   // Flash-Next keeps about 133 MB of private state per checkpoint.
   assert(GridLimit(2ULL << 30, 133'100'000) == 1);
   assert(GridLimit(8ULL << 30, 133'100'000) == 4);

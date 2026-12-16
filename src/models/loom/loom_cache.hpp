@@ -168,8 +168,11 @@ public:
   }
   [[nodiscard]] cache::Capabilities GetCapabilities() const override {
     // Endpoint mode names device checkpoints (never written to disk); image
-    // mode carries portable bytes.
-    return {.continuation = true, .persistent_encoding = images_.has_value()};
+    // mode carries portable bytes. A prefill pass is one Loom epoch, so grid
+    // captures keep to pass ends and halves (PlanPrefill).
+    return {.continuation = true,
+            .persistent_encoding = images_.has_value(),
+            .grid_on_pass_ends = true};
   }
   [[nodiscard]] std::span<const cache::ComponentDescriptor> Components()
       const override {
