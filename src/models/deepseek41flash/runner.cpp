@@ -969,6 +969,13 @@ public:
       ThrowEvaluationError(deepseek.session(), "decode", error);
     }
     deepseek.set_position(deepseek.session().Position());
+    if (const int drawn = deepseek.session().DeviceSample(sampler);
+        drawn >= 0) {
+      const bool stop = deepseek.stop_at_eos() && model_->IsStopToken(drawn);
+      return {.stop = stop,
+              .token = static_cast<TextRunnerToken>(drawn),
+              .piece = stop ? std::string{} : model_->DecodeToken(drawn)};
+    }
     const auto logits = deepseek.session().CopyLogits(&error);
     if (logits.empty()) {
       throw std::runtime_error("DeepSeek token selection failed: " + error);

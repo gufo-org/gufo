@@ -514,6 +514,20 @@ int ds41_session_sample(const ds41_session* s, float temperature, int top_k,
                                  top_p, min_p, rng_state);
 }
 
+int ds41_session_device_sample(ds41_session* s, float temperature, double u,
+                               double u2, int* token, int* uniforms) {
+  if (!s || !s->valid || !s->logits_dirty || !token || !uniforms)
+    return 1;
+  ds41_v41_sample_result r{};
+  if (!ds41_decoder_sample(s->decoder, s->logits_row, nullptr, nullptr, 0,
+                           temperature, u, u2, &r) ||
+      r.degenerate || r.token < 0 || r.token >= (int)vocab(s))
+    return 1;
+  *token = r.token;
+  *uniforms = r.uniforms;
+  return 0;
+}
+
 int ds41_session_eval(ds41_session* s, int token, char* error,
                       size_t capacity) {
   if (s)
@@ -527,7 +541,9 @@ int ds41_session_eval(ds41_session* s, int token, char* error,
               "a speculative step's last token is not evaluated yet");
     return 1;
   }
-  return eval(s, &token, 1, error, capacity) ? 0 : 1;
+  /* The logits stay on the device until read: a device draw
+   * (ds41_session_device_sample) never downloads them. */
+  return eval(s, &token, 1, error, capacity, 0, nullptr, true) ? 0 : 1;
 }
 
 int ds41_sessions_eval_batch(const ds41_session_batch_item* items, size_t count,
