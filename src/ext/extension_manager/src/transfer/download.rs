@@ -91,6 +91,8 @@ struct Job {
     hashing: bool,
     finished: bool,
     verified_once: bool,
+    /// The part file starts over: this call creates it at its full size.
+    fresh: bool,
 }
 
 /// How a transfer's request ended.
@@ -276,6 +278,33 @@ fn backoff(attempts: u32) -> Instant {
     Instant::now() + Duration::from_secs(30u64.min(1u64 << attempts.min(31)))
 }
 
+/// The bytes of `path` on disk: the blocks POSIX allocated (a sparse file
+/// holds only the ranges written), on Windows the length of a file that is
+/// neither sparse nor compressed, else none.
+#[cfg(unix)]
+fn allocated(path: &Path) -> u64 {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::metadata(path).map_or(0, |m| m.blocks().saturating_mul(512))
+}
+
+#[cfg(windows)]
+fn allocated(path: &Path) -> u64 {
+    use std::os::windows::fs::MetadataExt;
+    const SPARSE_OR_COMPRESSED: u32 = 0x200 | 0x800;
+    std::fs::metadata(path)
+        .map_or(0, |m| if m.file_attributes() & SPARSE_OR_COMPRESSED == 0 { m.len() } else { 0 })
+}
+
+/// The free space a prepared job still takes: its remaining ranges, less
+/// what a resumed part file already holds of them.
+fn needed_space(job: &Job) -> u64 {
+    let remaining = job.chunks.iter().map(|chunk| chunk.end - chunk.cursor).sum::<u64>();
+    if job.fresh {
+        return remaining;
+    }
+    remaining.min(job.item.size.saturating_sub(allocated(&job.part)))
+}
+
 struct Downloader<'a, D: Disk> {
     disk: &'a mut D,
     store: PathBuf,
@@ -307,6 +336,15 @@ impl<D: Disk> Drop for Downloader<'_, D> {
         for job in &mut self.jobs {
             if let Some(hash) = job.hash.take() {
                 let _ = hash.join();
+            }
+            // A part this call created that holds no finished range is only
+            // reserved space (all of it on NTFS): the next call would start
+            // it over anyway.
+            if job.fresh && !job.finished && !job.progress.exists() {
+                if let Ok(mut out) = job.out.lock() {
+                    *out = None;
+                }
+                let _ = std::fs::remove_file(&job.part);
             }
         }
     }
@@ -352,7 +390,8 @@ impl<'a, D: Disk> Downloader<'a, D> {
     fn run(&mut self, items: &[Item]) -> Result<()> {
         fs::create_directories(&self.store.join("blobs"))?;
         fs::create_directories(&self.store.join("downloads"))?;
-        let mut needed = 0u64;
+        let (mut remaining, mut needed) = (0u64, 0u64);
+        let mut prepared = Vec::new();
         for item in items {
             if self.present(item) {
                 continue;
@@ -382,14 +421,17 @@ impl<'a, D: Disk> Downloader<'a, D> {
                 hashing: false,
                 finished: false,
                 verified_once: false,
+                fresh: false,
             });
             let at = self.jobs.len() - 1;
             if self.reuse(at)? {
                 continue;
             }
             self.prepare(at)?;
-            needed +=
-                self.jobs[at].chunks.iter().map(|chunk| chunk.end - chunk.cursor).sum::<u64>();
+            let job = &self.jobs[at];
+            remaining += job.chunks.iter().map(|chunk| chunk.end - chunk.cursor).sum::<u64>();
+            needed += needed_space(job);
+            prepared.push(at);
         }
         if self.jobs.is_empty() {
             return Ok(());
@@ -421,13 +463,16 @@ impl<'a, D: Disk> Downloader<'a, D> {
                 b" free",
             ]));
         }
-        self.total = needed;
+        for at in prepared {
+            self.allocate(at)?;
+        }
+        self.total = remaining;
         self.started = Instant::now();
         self.reported = self.started;
-        if needed > 0 {
+        if remaining > 0 {
             let text = format!(
                 "Downloading {} over {} connections\n",
-                size_text(needed),
+                size_text(remaining),
                 self.options.connections
             );
             self.disk.write_err(text.as_bytes())?;
@@ -551,16 +596,25 @@ impl<'a, D: Disk> Downloader<'a, D> {
             // A new file: the old one may be a hard link into the Hugging
             // Face cache, which must not be truncated.
             let _ = std::fs::remove_file(&job.part);
-            let created = File::create(&job.part).and_then(|file| file.set_len(size));
-            if let Err(error) = created {
-                let text = error.to_string();
-                return Err(fail(&[b"cannot resize ", display(&job.part), b": ", text.as_bytes()]));
-            }
         } else if job.done > 0 {
             let text = [&b"Resuming "[..], job.item.path.as_bytes(), b"\n"].concat();
             self.disk.write_err(&text)?;
         }
+        job.fresh = !resumed;
+        Ok(())
+    }
+
+    /// Creates a fresh part file at its full size, which NTFS allocates at
+    /// once, so only after the free space was checked.
+    fn allocate(&mut self, at: usize) -> Result<()> {
         let job = &self.jobs[at];
+        if job.fresh {
+            let created = File::create(&job.part).and_then(|file| file.set_len(job.item.size));
+            if let Err(error) = created {
+                let text = error.to_string();
+                return Err(fail(&[b"cannot resize ", display(&job.part), b": ", text.as_bytes()]));
+            }
+        }
         if job.chunks.is_empty() || job.done == job.chunks.len() {
             self.start_hash(at);
         }
@@ -621,7 +675,8 @@ impl<'a, D: Disk> Downloader<'a, D> {
         job.verified_once = true;
         let _ = std::fs::remove_file(&job.part);
         self.total += job.item.size;
-        self.prepare(at)
+        self.prepare(at)?;
+        self.allocate(at)
     }
 
     fn add(&mut self, mut transfer: Transfer) {
@@ -938,5 +993,96 @@ mod tests {
         let items = value.as_array().unwrap();
         let read: Vec<usize> = items.iter().map(|item| index_of(item, 9)).collect();
         assert_eq!(read, vec![1, 9, 9, 9]);
+    }
+
+    /// A disk that, like NTFS, takes a part file's whole length from its free
+    /// space.
+    struct Ntfs {
+        capacity: u64,
+        downloads: PathBuf,
+    }
+
+    impl Ntfs {
+        fn parts(&self) -> u64 {
+            let entries = std::fs::read_dir(&self.downloads).unwrap();
+            entries.map(|entry| entry.unwrap().metadata().unwrap().len()).sum()
+        }
+    }
+
+    impl Disk for Ntfs {
+        fn write_err(&mut self, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
+        fn available_space(&mut self, _: &Path) -> Result<u64> {
+            Ok(self.capacity.saturating_sub(self.parts()))
+        }
+        fn clone_file(&mut self, _: &Path, _: &Path) -> Result<bool> {
+            Ok(false)
+        }
+    }
+
+    /// An endpoint that answers 404 to every request.
+    fn missing_endpoint() -> String {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().flatten() {
+                let mut request = [0u8; 4096];
+                let _ = std::io::Read::read(&mut stream, &mut request);
+                let _ = stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n");
+            }
+        });
+        format!("http://{address}")
+    }
+
+    #[test]
+    fn free_space_is_checked_before_part_files_take_it() {
+        let _env = crate::host::env::lock();
+        let endpoint = missing_endpoint();
+        crate::host::env::set("HF_ENDPOINT", Some(Path::new(&endpoint)));
+        let root = crate::fs::scratch("download-space");
+        crate::host::env::set("HF_HUB_CACHE", Some(&root.join("hub")));
+        let (store, mib) = (root.join("store"), 1u64 << 20);
+        let options = Options { connections: 2, chunk_bytes: mib };
+        let item = |name: &str, sha256: char| Item {
+            repo: "a/b".into(),
+            revision: "main".into(),
+            path: name.into(),
+            size: 3 * mib,
+            sha256: sha256.to_string().repeat(64),
+        };
+        let items = [item("x", 'a'), item("y", 'b')];
+        let downloads = store.join("downloads");
+        let mut disk = Ntfs { capacity: 7 * mib, downloads: downloads.clone() };
+        let message = |result: Result<()>| match result {
+            Err(Error::Message(text)) => String::from_utf8(text).unwrap(),
+            other => panic!("{other:?}"),
+        };
+
+        // 6 MiB fit in 7: the transfer starts, then fails, and releases the
+        // part files it created.
+        let failed = message(fetch(&mut disk, &items, &store, options, Some(&root)));
+        assert!(failed.contains("404"), "{failed}");
+        assert_eq!(disk.parts(), 0);
+        // 6 MiB do not fit in 5, and nothing was reserved for them.
+        disk.capacity = 5 * mib;
+        let refused = message(fetch(&mut disk, &items, &store, options, Some(&root)));
+        assert!(refused.starts_with("downloading needs 6.3 MB, but "), "{refused}");
+        assert!(refused.ends_with(" has 5.2 MB free"), "{refused}");
+        assert_eq!(disk.parts(), 0);
+        // A resumed part already holds its remaining ranges, and is kept.
+        let part = downloads.join(format!("{}.part", items[0].sha256));
+        let progress = downloads.join(format!("{}.progress", items[0].sha256));
+        std::fs::write(&part, vec![0u8; (3 * mib) as usize]).unwrap();
+        std::fs::write(&progress, format!(r#"{{"size":{},"chunk":{mib},"done":[0]}}"#, 3 * mib))
+            .unwrap();
+        disk.capacity = 4 * mib;
+        let failed = message(fetch(&mut disk, &items[..1], &store, options, Some(&root)));
+        assert!(failed.contains("404"), "{failed}");
+        assert!(part.exists() && progress.exists());
+
+        crate::host::env::set("HF_ENDPOINT", None);
+        crate::host::env::set("HF_HUB_CACHE", None);
+        let _ = std::fs::remove_dir_all(root);
     }
 }
