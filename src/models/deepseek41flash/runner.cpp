@@ -404,11 +404,23 @@ public:
   /// Installs the request's adapter selection. A changed one resets a
   /// populated continuation, which belongs to the previous selection.
   void InstallLora(std::shared_ptr<const TextLoraSelection> selection) {
-    if (!session_->InstallLora(std::move(selection)) ||
-        (session_->Position() == 0 && position_ == 0))
+    const bool changed = session_->InstallLora(selection);
+    auto previous = std::exchange(selection_, std::move(selection));
+    if (!changed || (session_->Position() == 0 && position_ == 0))
       return;
-    if (!adapter_->Invalidate(*slot_))
+    if (!adapter_->Invalidate(*slot_)) {
+      // The evaluated state still belongs to the previous selection: keep
+      // its plan, so a later request with this selection resets it.
+      try {
+        (void)session_->InstallLora(previous);
+        selection_ = std::move(previous);
+      } catch (...) {
+        // Without the old plan, drop the state the new one cannot use.
+        session_->Invalidate();
+        position_ = 0;
+      }
       throw std::runtime_error("DeepSeek cannot reset a changed selection");
+    }
     position_ = 0;
   }
 
@@ -443,6 +455,8 @@ private:
   cache::Slot* slot_{};
   std::shared_ptr<WidePrefill> wide_;
   std::size_t position_{0};
+  // The selection the session's plan was installed from.
+  std::shared_ptr<const TextLoraSelection> selection_;
   std::shared_ptr<const vision::Prompt> images_;
   std::map<std::size_t, std::shared_ptr<const vision::Encoder::Embedding>>
       embeddings_;
