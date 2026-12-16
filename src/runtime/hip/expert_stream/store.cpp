@@ -1113,9 +1113,12 @@ struct Store::Impl {
    * occupied slots of class `own`, ascending, or among larger classes when
    * `own` has none, so a smaller class does not take a larger class's slots
    * while its own can be reused. Without class_bound, among class `own`
-   * and larger at once. With class_bound, the class's slots that hold a
-   * smaller class's expert (a long prompt's, without class_bound) come
-   * first, so decode returns the slots to their class. A batch's protected
+   * and larger at once. With class_bound, a smaller class's expert in the
+   * class's slots (a prompt's) competes on its keep value per byte of the
+   * slot: evicting all of those first made each decode hand back slots the
+   * next prompt read again (2-4K-token prompts after 128-token answers
+   * 8-9% slower on DeepSeek V4.1 Flash), and plain keep values kept most of
+   * them through decode (decode +2% instead of +7%). A batch's protected
    * hits are handled at pop time (the protection differs per prepare). */
   void rebuild_victims(uint32_t own) {
     VictimList& list = victims[own];
@@ -1126,16 +1129,24 @@ struct Store::Impl {
     const auto lower = [](const Victim& a, const Victim& b) {
       return a.score < b.score;  // max-heap of the kVictims smallest
     };
-    enum Pick { kSmaller, kSame, kLarger };
-    const auto scan = [&](Pick pick) {
+    const auto scan = [&](bool larger) {
       for (uint32_t i = 0; i < slots.size(); ++i) {
         const Slot& s = slots[i];
         if (s.layer == kNoSlot ||
-            (pick == kLarger ? s.size_class <= own : s.size_class != own) ||
-            (pick == kSmaller && layer_class[s.layer] >= own))
+            (larger ? s.size_class <= own : s.size_class != own))
           continue;
         const Entry& e = entry(s.layer, s.expert);
-        const Victim v{keep(s.layer, s.expert), i, s.layer, s.expert, e.last};
+        /* Decode weighs an expert held in a larger class's slot by the
+         * bytes it occupies: its keep value (minus its scaled age) grows by
+         * the slot's size over its own. */
+        const uint32_t held = layer_class[s.layer];
+        const double score =
+            keep(s.layer, s.expert) *
+            (class_bound && held < s.size_class
+                 ? static_cast<double>(class_bytes[s.size_class]) /
+                       static_cast<double>(class_bytes[held])
+                 : 1.0);
+        const Victim v{score, i, s.layer, s.expert, e.last};
         if (list.entries.size() < kVictims) {
           list.entries.push_back(v);
           std::push_heap(list.entries.begin(), list.entries.end(), lower);
@@ -1146,22 +1157,10 @@ struct Store::Impl {
         }
       }
     };
-    std::vector<Victim> first;
-    if (class_bound) {
-      scan(kSmaller);
-      std::sort(list.entries.begin(), list.entries.end(), lower);
-      first.swap(list.entries);
-    }
-    scan(kSame);
+    scan(false);
     if (list.entries.empty() || !class_bound)
-      scan(kLarger);
+      scan(true);
     std::sort(list.entries.begin(), list.entries.end(), lower);
-    if (!first.empty()) {
-      // The smaller experts' slots, then the rest of the class (both may
-      // list a slot: the second pop finds it reoccupied or used).
-      first.insert(first.end(), list.entries.begin(), list.entries.end());
-      list.entries.swap(first);
-    }
   }
 
   /* `hits` marks the experts of `layer` the current batch found resident:

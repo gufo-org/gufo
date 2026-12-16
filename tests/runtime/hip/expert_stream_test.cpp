@@ -450,8 +450,9 @@ void EvictionKeepsClass(int32_t* routes) {
 void EvictionFollowsBatch(int32_t* routes) {
   // The same two classes. A prompt batch whose own class is all hits takes
   // the larger class's coldest slot, though it is shorter than sweep_tokens
-  // (a long prompt's last pass); decode then returns that slot to its class
-  // before evicting a colder expert of the class itself.
+  // (a long prompt's last pass); decode then evicts within the class by keep
+  // value per byte, so the prompt's expert, as used as the class's own but
+  // holding a larger slot than it fills, goes first.
   Model m(16, 2, {{3072}, {2048}});
   Check(m.ok, "eviction-batch fixture");
   if (!m.ok)
@@ -484,15 +485,56 @@ void EvictionFollowsBatch(int32_t* routes) {
     hot = run.Run(1, {3, 3}) && hot;
   Check(hot && hits() == before + 16,
         "eviction-batch prompt admits into the larger class");
-  // Layer 0's expert 1 is colder than layer 1's expert 3 in its slot, yet
-  // decode evicts the latter.
   Check(run.Run(0, {0, 0}), "eviction-batch decode miss");
   before = hits();
   Check(run.Run(0, {1, 1}) && hits() == before + 2,
         "eviction-batch decode keeps the class's own expert");
   before = hits();
   Check(run.Run(1, {3, 3}) && hits() == before,
-        "eviction-batch decode returns the slot to its class");
+        "eviction-batch decode evicts the prompt's larger-slot expert");
+}
+
+void EvictionWeighsBytes(int32_t* routes) {
+  // As EvictionFollowsBatch, but the class's own expert has aged well past
+  // the prompt's expert in its larger slot: decode keeps the prompt's expert,
+  // whose keep value per byte stays higher, and evicts the colder one.
+  Model m(16, 2, {{3072}, {2048}});
+  Check(m.ok, "eviction-bytes fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.cache_limit_bytes = 2 * m.Slot(0) + 2 * m.Slot(1);
+  policy.recent_rows = 1;  // two-token batches are prompt batches
+  policy.log_tag = "expert_stream_test";
+  policy.ranking_source = "test ranking";
+  policy.ranking = {{1, 0, 1}, {1, 1, 1}, {0, 0, 1}, {0, 1, 1}};
+  auto store = Store::Create(m.layout, policy);
+  Check(store != nullptr, "eviction-bytes create");
+  if (!store)
+    return;
+  Runner run{m, *store, routes};
+  const uint64_t stage = uint64_t{3072} * policy.prefetch_stage_rows;
+  Check(store->Fit(stage + 2 * m.Slot(1)) &&
+            store->Fit(stage + policy.cache_limit_bytes) &&
+            store->GetStats().cache_bytes == policy.cache_limit_bytes,
+        "eviction-bytes fit fills both classes");
+  for (int i = 0; i < 8; ++i)
+    Check(run.Run(0, {1, 1}), "eviction-bytes ageing layer 0's expert 0");
+  Check(run.Run(1, {0, 1, 3, 3}), "eviction-bytes prompt");
+  // Dropped rows advance layer 0's clock alone: its expert 1 ages.
+  for (int i = 0; i < 64; ++i)
+    Check(run.Run(0, {-1, -1}), "eviction-bytes ageing layer 0's expert 1");
+  const auto hits = [&] { return store->GetStats().hits; };
+  uint64_t before = hits();
+  Check(run.Run(1, {3, 3}) && hits() == before + 2,
+        "eviction-bytes prompt's expert resident");
+  Check(run.Run(0, {0, 0}), "eviction-bytes decode miss");
+  before = hits();
+  Check(run.Run(1, {3, 3}) && hits() == before + 2,
+        "eviction-bytes decode keeps the prompt's hotter expert");
+  before = hits();
+  Check(run.Run(0, {1, 1}) && hits() == before,
+        "eviction-bytes decode evicts the class's colder expert");
 }
 
 void CallerStream(int32_t* routes) {
@@ -843,6 +885,7 @@ int main() {
   ReleaseKeepsHottest(routes);
   EvictionKeepsClass(routes);
   EvictionFollowsBatch(routes);
+  EvictionWeighsBytes(routes);
   CallerStream(routes);
   FailedPrepareCachesNothing(routes);
   PrefetchWindowWraps(routes);
