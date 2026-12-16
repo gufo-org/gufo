@@ -17,9 +17,10 @@ layers) `blk.N.engram_kv.weight`, and refuses a file with any other tensor. A
 routed expert pair must have as many experts as the loaded model. DSpark keeps
 its original weights; the adapted target verifies its proposals.
 
-The routed update runs per row in prefill too, without grouping rows by expert,
-so a pair above rank 4 does not get the grouped F16 matrix kernel there.
-Sessions verify in one pass only when their selections match.
+Prefill adds a token's six routed updates to the shared expert's output in one
+launch; decode and verification update each routed row. Neither groups rows by
+expert, so a pair above rank 4 does not get the grouped F16 matrix kernel in
+prefill. Sessions verify in one pass only when their selections match.
 
 A request whose adapted logits are not finite fails on its own. A scale large
 enough to overflow the residual usually does not reach that check: the norms

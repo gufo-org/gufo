@@ -2627,23 +2627,6 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   } else {
     return false;  // the loader admits only down types the FP16 kernel takes
   }
-  /* Each routed row's own expert factors, from the down projection's input
-   * rows (weighted by the router). Without expert runs every rank takes the
-   * per-row kernel. */
-  if (!lora_launch(d, [&](const gufo::hip::DeviceLoraPlan& plan) {
-        const gufo::hip::LowRankRoutes routes{.experts = d->route_ids,
-                                              .weights = nullptr,
-                                              .compact_to_pair = nullptr,
-                                              .regime = lora_regime(d, n)};
-        const size_t site = lora_site(il, DS41_LORA_FFN_DOWN_EXPS);
-        if (f16_down)
-          plan.AddIndexedFp16Input(site, mid16, d->down6, (uint32_t)rows,
-                                   routes, nullptr);
-        else
-          plan.AddIndexed(site, d->mid6, d->down6, (uint32_t)rows, routes,
-                          nullptr);
-      }))
-    return false;
   /* The routed rows (down6) and the shared output (sd) are summed by block()'s
    * hc expand. A TP2 rank sums its output columns of them as the expand
    * would and gathers the sums into sd, which the expand then takes with no
@@ -2677,7 +2660,25 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                              static_cast<float*>(tp_own(d)), dim_out, n) == 0 &&
            tp_gather(d, tp_own(d), d->sd, n, kDim, ds41_tp_split::kDimRows,
                      sizeof(float));
-  return d->engine->expert_store || shared_moe(d, l, n, shared_x16);
+  /* A streamed layer ran the shared expert beside its reads. */
+  if (!d->engine->expert_store && !shared_moe(d, l, n, shared_x16))
+    return false;
+  /* Each routed row takes its own expert's factors, from the down projection's
+   * input rows (weighted by the router). A batch adds a token's
+   * DS41_N_EXPERT_USED updates to the shared output, written once, instead of
+   * to each routed row; few rows finish sooner with a block per routed row. */
+  return lora_launch(d, [&](const gufo::hip::DeviceLoraPlan& plan) {
+    const size_t site = lora_site(il, DS41_LORA_FFN_DOWN_EXPS);
+    if (small)
+      plan.AddIndexed(site, d->mid6, d->down6, (uint32_t)rows,
+                      {.experts = d->route_ids,
+                       .weights = nullptr,
+                       .compact_to_pair = nullptr},
+                      nullptr);
+    else
+      plan.AddSum(site, f16_down ? static_cast<const void*>(mid16) : d->mid6,
+                  f16_down, d->sd, n, (uint32_t)used, d->route_ids, nullptr);
+  });
 }
 
 /* The routed rows block()'s FFN close adds to sd: none on a TP2 rank, whose

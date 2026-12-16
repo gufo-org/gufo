@@ -119,14 +119,25 @@ and the alternated `main` / branch runs ([exactness](QUALITY.md#tp2-exactness)).
 
 As of December 16, 2026, on Strix Halo: the 1214 `UD-IQ2_XXS`, streamed, one
 session, autoregressive and greedy, without the prompt cache. The adapter has
-rank 1 on all 122 accepted projections. Each value is the mean of four server
-runs' medians, in balanced order, after a warm-up request of each kind.
+rank 1 on all 122 accepted projections. Each value is the mean of two to four
+server runs' medians, in balanced order, after warm-up requests.
 
 | Workload | No adapter | Adapter at scale 1 | Change |
 | --- | --- | --- | --- |
-| Prefill of a long document | 1,095.3 tokens/s | 1,041.2 tokens/s | −4.9% |
+| Prefill of a long document | 1,093.6 tokens/s | 1,075.4 tokens/s | −1.7% |
 | Decode after it | 19.19 tokens/s | 18.84 tokens/s | −1.8% |
 | Decode after a short prompt | 19.77 tokens/s | 19.45 tokens/s | −1.6% |
+
+With DSpark the drafter keeps its original weights, so an adapter can also
+change how many of its tokens are accepted. Six prompts (code, document
+summary, explanation, maths, story, chat) of up to 256 reply tokens, two
+rounds, at scale 1. One prompt's speed varied by up to 23% between rounds.
+
+| Adapter | Accepted | Tokens per round | Decode | Change |
+| --- | --- | --- | --- | --- |
+| None | 71.4% | 2.66 | 29.1 tokens/s | |
+| Rank 1, all projections | 70.3% | 2.58 | 28.8 tokens/s | −1.0% |
+| Rank 8, 14 layers | 69.6% | 2.56 | 28.3 tokens/s | −2.9% |
 
 ## Loading time
 

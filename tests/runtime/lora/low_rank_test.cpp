@@ -203,13 +203,6 @@ void CheckIndexed(bool half_factors) {
       kRank, {experts.data(), weights.data(), compact_to_pair.data()}, nullptr);
   Expect(y16.CopyToHost(), mapped, 2e-3, "F16");
 
-  // F16 input beside F32 output rows.
-  DeviceBuffer<float> y_mixed(initial);
-  gufo::hip::LaunchIndexedLowRankAddFp16Input(
-      x16.data(), a.view, b.view, kMultiplier, y_mixed.data(), kRows, kIn, kOut,
-      kRank, {experts.data(), weights.data(), compact_to_pair.data()}, nullptr);
-  Expect(y_mixed.CopyToHost(), mapped, 1e-5, "F16 input");
-
   // The indexed launchers enforce the same rank and width limits.
   for (const auto [in, rank] : {std::pair<std::uint32_t, std::uint32_t>{kIn, 0},
                                 {kIn, 513},
@@ -333,6 +326,78 @@ void ExpectDense(std::span<const float> x, std::span<const float> a,
   }
 }
 
+// Each output row takes the summed updates of its group of routed rows.
+void CheckSum(bool half, std::uint32_t in, std::uint32_t out,
+              std::uint32_t rank, std::uint32_t group) {
+  using gufo::test::dense_lora::BitEqual;
+  constexpr std::uint32_t kSumRows = 3;
+  const std::uint32_t pairs = kSumRows * group;
+  const auto value = [](std::size_t i, unsigned step) {
+    return (static_cast<float>(i * step % 17) - 8.0F) / 8.0F;
+  };
+  std::vector<float> x(std::size_t{pairs} * in), y(std::size_t{kSumRows} * out),
+      a_host(std::size_t{kExperts} * rank * in),
+      b_host(std::size_t{kExperts} * out * rank);
+  for (std::size_t i = 0; i < x.size(); ++i)
+    x[i] = value(i, 5);
+  for (std::size_t i = 0; i < y.size(); ++i)
+    y[i] = value(i, 3);
+  for (std::size_t i = 0; i < a_host.size(); ++i)
+    a_host[i] = value(i, 7);
+  for (std::size_t i = 0; i < b_host.size(); ++i)
+    b_host[i] = value(i, 11);
+  // Every third pair is inactive, so one group of a single row has none.
+  std::vector<int> experts(pairs);
+  for (std::uint32_t i = 0; i < pairs; ++i)
+    experts[i] = i % 3 == 1 ? -1 : static_cast<int>(i % kExperts);
+
+  std::vector<double> want(y.begin(), y.end()), size(y.size(), 1.0);
+  for (std::uint32_t i = 0; i < pairs; ++i) {
+    if (experts[i] < 0)
+      continue;
+    const std::size_t e = static_cast<std::size_t>(experts[i]);
+    for (std::uint32_t k = 0; k < rank; ++k) {
+      double t = 0, t_size = 0;
+      for (std::uint32_t c = 0; c < in; ++c) {
+        const double v = double{a_host[(e * rank + k) * in + c]} *
+                         x[std::size_t{i} * in + c];
+        t += v;
+        t_size += std::abs(v);
+      }
+      for (std::uint32_t o = 0; o < out; ++o) {
+        const double w = kMultiplier * double{b_host[(e * out + o) * rank + k]};
+        want[std::size_t{i / group} * out + o] += w * t;
+        size[std::size_t{i / group} * out + o] += std::abs(w) * t_size;
+      }
+    }
+  }
+  const auto a = Upload(a_host, half), b = Upload(b_host, half);
+  DeviceBuffer<float> dx(x);
+  DeviceBuffer<__half> dx16(std::vector<__half>(x.begin(), x.end()));
+  DeviceBuffer<int> ids(experts);
+  for (const bool x_half : {false, true}) {
+    const auto run = [&](std::uint32_t first, std::uint32_t rows, float* dy) {
+      const std::size_t at = std::size_t{first} * group;
+      gufo::hip::LaunchLowRankSum(
+          x_half ? static_cast<const void*>(dx16.data() + at * in)
+                 : dx.data() + at * in,
+          x_half, a.view, b.view, kMultiplier, dy + std::size_t{first} * out,
+          rows, group, in, out, rank, ids.data() + at, nullptr);
+    };
+    DeviceBuffer<float> batch(y), single(y);
+    run(0, kSumRows, batch.data());
+    for (std::uint32_t r = 0; r < kSumRows; ++r)
+      run(r, 1, single.data());
+    const auto got = batch.CopyToHost();
+    for (std::size_t i = 0; i < want.size(); ++i)
+      if (!(std::abs(got[i] - want[i]) <= 1e-5 * size[i]))
+        throw std::runtime_error("incorrect low-rank sum at " +
+                                 std::to_string(i));
+    if (!BitEqual(got, single.CopyToHost()))
+      throw std::runtime_error("a low-rank sum changed with the batch");
+  }
+}
+
 // Two experts with runs of 19 and 34 rows. Compact input (Inkling) and
 // pair-order input (Qwen4) put each row at different positions. Small rows
 // take the original kernel, which must meet the float32 bound.
@@ -405,19 +470,6 @@ void CheckIndexedTile(bool half, std::uint32_t rank) {
   routes.runs = {bounds.data(), kExperts, padded.data()};
   if (!BitEqual(got, run(x, routes)))
     throw std::runtime_error("indexed row changed with run position");
-  if (half) {
-    // Float32 output rows hold the sums that half output rows round once.
-    DeviceBuffer<__half> dx(std::vector<__half>(x.begin(), x.end()));
-    DeviceBuffer<float> dy(initial);
-    gufo::hip::LaunchIndexedLowRankAddFp16Input(dx.data(), a.view, b.view,
-                                                kMultiplier, dy.data(), rows,
-                                                in, out, rank, routes, nullptr);
-    auto rounded = dy.CopyToHost();
-    for (auto& v : rounded)
-      v = __half2float(__float2half(v));
-    if (!BitEqual(got, rounded))
-      throw std::runtime_error("indexed output type changed the update");
-  }
 
   for (unsigned i = 0; i < rows; ++i) {
     const auto base = std::span(initial).subspan(i * out, out);
@@ -1359,6 +1411,11 @@ int main() {
   for (const bool half_factors : {true, false}) {
     CheckIndexed(half_factors);
     CheckEmbedding(half_factors);
+    for (const std::uint32_t rank : {1U, 3U, 5U, 9U})
+      for (const std::uint32_t group : {1U, 6U, 8U})
+        CheckSum(half_factors, 36, 1030, rank, group);
+    CheckSum(half_factors, 4100, 40, 2, 6);
+    CheckSum(half_factors, 36, 40, gufo::hip::kLowRankMaxRank, 8);
   }
   for (const std::uint32_t rank : {5U, 65U, 128U, 256U, 512U}) {
     CheckIndexedTile(false, rank);
