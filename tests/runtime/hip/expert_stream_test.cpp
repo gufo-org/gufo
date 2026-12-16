@@ -448,16 +448,17 @@ void EvictionKeepsClass(int32_t* routes) {
 }
 
 void EvictionFollowsBatch(int32_t* routes) {
-  // The same two classes. A prompt-scale batch whose own class is all hits
-  // takes the larger class's coldest slot; decode then returns that slot to
-  // its class before evicting a colder expert of the class itself.
+  // The same two classes. A prompt batch whose own class is all hits takes
+  // the larger class's coldest slot, though it is shorter than sweep_tokens
+  // (a long prompt's last pass); decode then returns that slot to its class
+  // before evicting a colder expert of the class itself.
   Model m(16, 2, {{3072}, {2048}});
   Check(m.ok, "eviction-batch fixture");
   if (!m.ok)
     return;
   Policy policy;
   policy.cache_limit_bytes = 2 * m.Slot(0) + 2 * m.Slot(1);
-  policy.sweep_tokens = 2;  // two-token batches are prompt-scale
+  policy.recent_rows = 1;  // two-token batches are prompt batches
   policy.log_tag = "expert_stream_test";
   policy.ranking_source = "test ranking";
   policy.ranking = {{1, 0, 1}, {1, 1, 1}, {0, 0, 1}, {0, 1, 1}};

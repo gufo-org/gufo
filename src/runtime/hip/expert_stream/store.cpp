@@ -883,10 +883,16 @@ struct Store::Impl {
     bool class_bound = true;  // the rule it was built with
   };
   std::vector<VictimList> victims;  // per class, indexed like free_slots
-  /* Whether evictions keep to the own class (above). A prompt-scale batch
-   * may take larger classes' slots, so the cache follows a long prompt's
-   * expert mix; decode keeps each class's slots, which a prompt's
-   * small-class experts would otherwise fill. Set per prepare. */
+  /* Whether evictions keep to the own class (above). A prompt batch, of
+   * more than Policy::recent_rows tokens, may take larger classes' slots, so
+   * the cache follows a prompt's expert mix; decode keeps each class's
+   * slots, which a prompt's small-class experts would otherwise fill. The
+   * bound is decode scale rather than sweep_tokens: a long prompt's last
+   * pass is often shorter than sweep_tokens (21,101 tokens in 4,096-row
+   * passes end with 621), and evicting it like decode handed the prompt's
+   * slots back before the next prompt (the following prompts' prefill
+   * 4-6% slower on DeepSeek V4.1 Flash at a 92 GiB cache). Set per
+   * prepare. */
   bool class_bound = true;
   std::array<uint8_t*, kReadWorkers> read_buffers{};
   std::unique_ptr<ReadPool> readers;
@@ -2293,7 +2299,7 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
   std::shared_ptr<PrefetchJob> adopted;
   uint64_t dropped = 0;
   uint64_t trace_demand = 0, trace_adopted = 0, trace_read_wait = 0;
-  store->class_bound = n_tokens < policy.sweep_tokens;
+  store->class_bound = n_tokens <= policy.recent_rows;
   const bool phase = misses || !store->readers->Idle();
   if (phase)
     adopted = store->readers->Resolve(

@@ -89,7 +89,9 @@ struct Policy {
   double seed_uses = 0.5;
   /* Once full, a batch larger than recent_rows tokens admits only the
    * experts its last recent_rows tokens route and those it routes at least
-   * max(4, tokens / 32) times. */
+   * max(4, tokens / 32) times. Batches up to recent_rows tokens (decode)
+   * evict within their size class; larger ones may take larger classes'
+   * slots. */
   uint32_t recent_rows = 16;
   /* Batches of at least sweep_tokens adopt a prefill-scale prefetch. */
   uint32_t sweep_tokens = 1024;
