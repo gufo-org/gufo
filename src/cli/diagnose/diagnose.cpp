@@ -276,8 +276,11 @@ diagnostics::DiagnosticReport CollectDiagnostics(
       if (gtt.vram_total_bytes != 0)
         gtt_check.details["vramBytes"] = std::to_string(gtt.vram_total_bytes);
       // A BIOS reserve is missing from RAM, so a GTT derived from RAM would
-      // stay small: the reserve is the setting to change first (#2105).
-      if (diagnostics::CarveOutAboveMinimum(gtt.vram_total_bytes)) {
+      // stay small: the reserve is the setting to change first (#2105). Only
+      // an RDNA 3.5 APU's VRAM is such a reserve; a discrete card's is its
+      // own memory.
+      if (gufo::hip::IsRdna35(inventory.gpu.architecture) &&
+          diagnostics::CarveOutAboveMinimum(gtt.vram_total_bytes)) {
         gtt_check.status = diagnostics::DiagnosticStatus::kWarn;
         gtt_check.message =
             "The BIOS reserves " + FormatGib(gtt.vram_total_bytes) +
