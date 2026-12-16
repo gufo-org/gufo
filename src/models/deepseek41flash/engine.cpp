@@ -341,6 +341,11 @@ bool Model::EnableImageRouting(std::string* error_msg) {
 }
 
 ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
+  // Serving refuses TP2 adapters too; a rank holds slices of these
+  // projections and its FFN down paths skip the updates.
+  if (options_.tp)
+    throw std::invalid_argument(path +
+                                ": text LoRA is not supported under TP2");
   const ds41_weights& weights = *engine_->weights;
   std::vector<lora::TextSite> sites;
   for (std::uint32_t il = 0; il < DS41_N_LAYER; ++il) {
