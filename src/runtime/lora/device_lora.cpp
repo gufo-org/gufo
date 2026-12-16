@@ -346,6 +346,13 @@ void DeviceLoraPlan::AddIndexedFp16(std::size_t site, const void* x, void* y,
     LaunchIndexedLowRankAddFp16(x, f.a, f.b, m, y, pairs, f.inputs, f.outputs,
                                 f.rank, routes, stream);
 }
+void DeviceLoraPlan::AddSum(std::size_t site, const void* x, bool x_half,
+                            float* y, std::uint32_t rows, std::uint32_t group,
+                            const int* experts, hipStream_t stream) const {
+  for (const auto& [f, m] : sites[site])
+    LaunchLowRankSum(x, x_half, f.a, f.b, m, y, rows, group, f.inputs,
+                     f.outputs, f.rank, experts, stream);
+}
 void DeviceLoraPlan::Steer(std::size_t site, float* y, SteeringRows rows,
                            hipStream_t stream) const {
   if (!Steers(site))

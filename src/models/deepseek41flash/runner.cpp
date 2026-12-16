@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <exception>
 #include <gufo/ext/component_cache_resources.hpp>
+#include <gufo/ext/experimental/device_lora.hpp>
 #include <gufo/ext/experimental/expert_stream.hpp>
 #include <gufo/ext/experimental/text_tp.hpp>
 #include <gufo/ext/experimental/tp_communicator.hpp>
@@ -400,6 +401,29 @@ public:
     };
   }
 
+  /// Installs the request's adapter selection. A changed one resets a
+  /// populated continuation, which belongs to the previous selection.
+  void InstallLora(std::shared_ptr<const TextLoraSelection> selection) {
+    const bool changed = session_->InstallLora(selection);
+    auto previous = std::exchange(selection_, std::move(selection));
+    if (!changed || (session_->Position() == 0 && position_ == 0))
+      return;
+    if (!adapter_->Invalidate(*slot_)) {
+      // The evaluated state still belongs to the previous selection: keep
+      // its plan, so a later request with this selection resets it.
+      try {
+        (void)session_->InstallLora(previous);
+        selection_ = std::move(previous);
+      } catch (...) {
+        // Without the old plan, drop the state the new one cannot use.
+        session_->Invalidate();
+        position_ = 0;
+      }
+      throw std::runtime_error("DeepSeek cannot reset a changed selection");
+    }
+    position_ = 0;
+  }
+
   [[nodiscard]] Session& session() const { return *session_; }
   [[nodiscard]] ContinuationAdapter& adapter() const { return *adapter_; }
   [[nodiscard]] cache::Slot& slot() const { return *slot_; }
@@ -431,6 +455,8 @@ private:
   cache::Slot* slot_{};
   std::shared_ptr<WidePrefill> wide_;
   std::size_t position_{0};
+  // The selection the session's plan was installed from.
+  std::shared_ptr<const TextLoraSelection> selection_;
   std::shared_ptr<const vision::Prompt> images_;
   std::map<std::size_t, std::shared_ptr<const vision::Encoder::Embedding>>
       embeddings_;
@@ -481,9 +507,30 @@ std::vector<int> DeepSeekEngineTokens(std::span<const TextRunnerToken> tokens) {
   return converted;
 }
 
+// Throws a failed evaluation's error; an adapted target's nonfinite logits
+// have their own type.
+[[noreturn]] void ThrowEvaluationError(const Session& session,
+                                       std::string_view what,
+                                       const std::string& error) {
+  if (session.NonfiniteLogits())
+    hip::ReportNonfiniteLora(nullptr);
+  throw std::runtime_error("DeepSeek " + std::string(what) +
+                           " failed: " + error);
+}
+
 class DeepSeekTextRunner final : public HipTextModelRunner,
-                                 public ext::experimental::TpTextRunner {
+                                 public ext::experimental::TpTextRunner,
+                                 public TextLoraCapability {
 public:
+  TextLoraCapability* TextLora() override { return this; }
+  TextLoraRegistration Register(const std::string& path) override {
+    return lora_factors_.Track([&] { return model_->RegisterLora(path); });
+  }
+  void Install(
+      TextRunnerState& state,
+      std::shared_ptr<const TextLoraSelection> selection) const override {
+    RequireDeepSeekState(state).InstallLora(std::move(selection));
+  }
   [[nodiscard]] std::string ToolDialectId() const override {
     return std::string(kToolDialectId);
   }
@@ -895,7 +942,7 @@ public:
     // prompts whose replay starts within the rows it holds (CanContinue).
     if (!deepseek.session().Sync(prefix, &error, whole_end, spans, after)) {
       deepseek.set_position(0);
-      throw std::runtime_error("DeepSeek prefill failed: " + error);
+      ThrowEvaluationError(deepseek.session(), "prefill", error);
     }
     deepseek.set_position(next_position);
     if (!kept.empty()) {
@@ -919,7 +966,7 @@ public:
     // A speculative step's last token may be unevaluated.
     std::string error;
     if (!deepseek.session().EvaluatePending(&error)) {
-      throw std::runtime_error("DeepSeek decode failed: " + error);
+      ThrowEvaluationError(deepseek.session(), "decode", error);
     }
     deepseek.set_position(deepseek.session().Position());
     const auto logits = deepseek.session().CopyLogits(&error);
@@ -942,7 +989,7 @@ public:
     auto& deepseek = RequireDeepSeekState(state);
     std::string error;
     if (!deepseek.session().Evaluate(static_cast<int>(token), &error)) {
-      throw std::runtime_error("DeepSeek decode failed: " + error);
+      ThrowEvaluationError(deepseek.session(), "decode", error);
     }
     deepseek.set_position(deepseek.position() + 1);
   }
@@ -989,7 +1036,7 @@ public:
     if (!deepseek.session().DsparkStep(
             max_tokens, max_draft_tokens_, &emitted, &error,
             bridge ? bridge->hook() : nullptr, deepseek.stop_at_eos())) {
-      throw std::runtime_error("DeepSeek DSpark decode failed: " + error);
+      ThrowEvaluationError(deepseek.session(), "DSpark decode", error);
     }
     if (emitted.empty()) {
       throw std::runtime_error("DeepSeek DSpark decode produced no tokens");
@@ -1072,6 +1119,7 @@ public:
     std::array<Session::DsparkStats, 8> stats_before{};
     std::array<std::vector<int>, 8> emitted{};
     std::array<std::optional<DsparkSamplerBridge>, 8> bridges{};
+    std::array<bool, 8> nonfinite{};
     for (std::size_t index = 0; index < decodes.size(); ++index) {
       auto& deepseek = RequireDeepSeekState(decodes[index].state.get());
       states[index] = &deepseek;
@@ -1088,6 +1136,7 @@ public:
           .emitted = &emitted[index],
           .sampler = bridges[index] ? bridges[index]->hook() : nullptr,
           .stop_at_eos = states[index]->stop_at_eos(),
+          .nonfinite = &nonfinite[index],
       };
     }
 
@@ -1106,6 +1155,10 @@ public:
 
     std::vector<TextDecodeStep> steps(decodes.size());
     for (std::size_t index = 0; index < decodes.size(); ++index) {
+      if (nonfinite[index]) {
+        hip::ReportNonfiniteLora(&steps[index].failure);
+        continue;
+      }
       if (emitted[index].empty()) {
         throw std::runtime_error("DeepSeek DSpark batch produced no tokens");
       }
@@ -1160,6 +1213,14 @@ public:
     if (advances.size() < 2 || advances.size() > 8) {
       throw std::invalid_argument(
           "DeepSeek batched decode requires two to eight sessions");
+    }
+    // Sessions advance one at a time either way; the base reports an adapted
+    // session's failure to its own request.
+    if (std::ranges::any_of(advances, [](const auto& advance) {
+          return RequireDeepSeekState(advance.state.get()).session().Adapted();
+        })) {
+      TextModelRunner::AdvanceBatch(advances);
+      return;
     }
 
     std::array<SessionBatchItem, 8> items{};
@@ -1404,6 +1465,7 @@ private:
   TemplateRelease release_;
   std::string tp_identity_;  // TpModelIdentity: empty off a TP2 pair
   cache::Identity component_identity_;
+  hip::ResidentLoraFactors lora_factors_;
 };
 
 // Hashes and uploads the sidecar at load, so the first image request pays

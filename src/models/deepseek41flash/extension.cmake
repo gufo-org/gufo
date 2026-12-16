@@ -200,6 +200,12 @@ foreach(name IN ITEMS attention candidate_mask draft_sampling expert_store
   _deepseek41flash_test(${name} "hip;gpu;rdna35;quality"
     LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
 endforeach()
+# Needs a model: GUFO_DS41_MODEL, or the first argument.
+_deepseek41flash_test(text_lora "hip;gpu;rdna35;external-model"
+  LINK_LIBRARIES gufo_deepseek41flash_hip gufo_deepseek41flash gufo_ext_hip)
+if(TEST deepseek41flash.text_lora)
+  set_tests_properties(deepseek41flash.text_lora PROPERTIES RUN_SERIAL TRUE)
+endif()
 if(TARGET deepseek41flash_mmq_typed_test)
   target_link_libraries(deepseek41flash_mmq_typed_test PRIVATE
     gufo_deepseek41flash_mmq)

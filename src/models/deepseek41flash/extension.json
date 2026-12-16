@@ -368,6 +368,13 @@
       ],
       "role": "test"
     },
+    "deepseek41flash_text_lora_test": {
+      "requires": [
+        "testing",
+        "hip"
+      ],
+      "role": "test"
+    },
     "deepseek41flash_load_probe": {
       "requires": [
         "testing",

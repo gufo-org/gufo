@@ -187,6 +187,11 @@ struct DeviceLoraPlan {
   void AddIndexedFp16(std::size_t site, const void* x, void* y,
                       std::uint32_t pairs, LowRankRoutes routes,
                       hipStream_t stream) const;
+  // Sums the updates of each output row's `group` routed input rows, half
+  // with x_half, into it.
+  void AddSum(std::size_t site, const void* x, bool x_half, float* y,
+              std::uint32_t rows, std::uint32_t group, const int* experts,
+              hipStream_t stream) const;
 
   static bool Install(std::unique_ptr<DeviceLoraPlan>& current,
                       std::unique_ptr<DeviceLoraPlan>& retired,

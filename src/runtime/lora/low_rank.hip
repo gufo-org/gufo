@@ -188,6 +188,87 @@ __global__ __launch_bounds__(kThreads) void LowRankAddKernel(
   }
 }
 
+// One block per output row: the rank vectors of its `group` input rows, each
+// with its own expert's factors and the reduction above, then one
+// read-modify-write of the row with the sum of their updates in group order.
+constexpr unsigned kSumSlots = 2 * kLowRankChunk;
+template<typename Input, typename FactorA, typename FactorB>
+__global__ __launch_bounds__(kThreads) void LowRankSumKernel(
+    const Input* __restrict__ x, const FactorA* __restrict__ a,
+    const FactorB* __restrict__ b, float multiplier, float* __restrict__ y,
+    unsigned in, unsigned out, unsigned rank, unsigned group,
+    const int* __restrict__ experts) {
+  __shared__ float partial[kSumSlots][kThreads];
+  __shared__ float t[kLowRankMaxGroup * kLowRankMaxRank];
+  const unsigned tid = threadIdx.x;
+  const unsigned in4 = in / 4;
+  const std::size_t first = std::size_t{blockIdx.x} * group;
+  // The rank vectors in flight, kSumSlots at a time: `base` is the first one's
+  // place in t.
+  unsigned base = 0, slots = 0;
+  const auto reduce = [&] {
+    __syncthreads();
+    for (unsigned stride = kThreads / 2; stride > 0; stride >>= 1) {
+      if (tid < stride) {
+#pragma unroll
+        for (unsigned j = 0; j < kSumSlots; ++j) {
+          partial[j][tid] += partial[j][tid + stride];
+        }
+      }
+      __syncthreads();
+    }
+    if (tid < slots)
+      t[base + tid] = partial[tid][0];
+    __syncthreads();
+    base += slots;
+    slots = 0;
+  };
+  for (unsigned r = 0; r < group; ++r) {
+    const int expert = experts[first + r];
+    const Input* xr = x + (first + r) * in;
+    const FactorA* ar = a + std::size_t(max(expert, 0)) * rank * in;
+    for (unsigned k0 = 0; k0 < rank; k0 += kLowRankChunk) {
+      float s[kLowRankChunk] = {};
+      if (expert >= 0) {
+        for (unsigned i = tid; i < in4; i += kThreads) {
+          const float4 v = Load4(xr, i);
+#pragma unroll
+          for (unsigned j = 0; j < kLowRankChunk; ++j) {
+            if (k0 + j < rank) {
+              const float4 w =
+                  Load4(ar + static_cast<std::size_t>(k0 + j) * in, i);
+              s[j] += w.x * v.x + w.y * v.y + w.z * v.z + w.w * v.w;
+            }
+          }
+        }
+      }
+      const unsigned used = min(kLowRankChunk, rank - k0);
+      if (slots + used > kSumSlots)
+        reduce();
+#pragma unroll
+      for (unsigned j = 0; j < kLowRankChunk; ++j) {
+        if (j < used)
+          partial[slots + j][tid] = s[j];
+      }
+      slots += used;
+    }
+  }
+  reduce();
+  float* yr = y + static_cast<std::size_t>(blockIdx.x) * out;
+  for (std::size_t o = tid; o < out; o += kThreads) {
+    float sum = 0.0F;
+    for (unsigned r = 0; r < group; ++r) {
+      const int expert = experts[first + r];
+      if (expert < 0)
+        continue;
+      const FactorB* bo = b + (std::size_t(expert) * out + o) * rank;
+      for (unsigned k = 0; k < rank; ++k)
+        sum += Widen(bo[k]) * t[r * rank + k];
+    }
+    yr[o] += multiplier * sum;
+  }
+}
+
 // Matrix work above rank 4: per term, one launch with one block per
 // tile of 16 rows, F16 WMMA with float32 accumulation, and no scratch. Per
 // row and pass p over 64 ranks:
@@ -738,6 +819,28 @@ void LaunchIndexedLowRankAddFp16(const void* x, LowRankFactor a,
   Launch<true>(static_cast<const __half*>(x), a, b, multiplier,
                static_cast<__half*>(y), rows, in, out, rank, routes.regime, {},
                stream, 0, 0, routes);
+}
+
+void LaunchLowRankSum(const void* x, bool x_half, LowRankFactor a,
+                      LowRankFactor b, float multiplier, float* y,
+                      std::uint32_t rows, std::uint32_t group, std::uint32_t in,
+                      std::uint32_t out, std::uint32_t rank, const int* experts,
+                      hipStream_t stream) {
+  CheckShape(in, rank);
+  if (group == 0 || group > kLowRankMaxGroup)
+    throw std::invalid_argument("a low-rank sum takes 1 to 8 rows per output");
+  WithFactors(a, b, [&](const auto* fa, const auto* fb) {
+    if (!rows || !out)
+      return;
+    if (x_half)
+      LowRankSumKernel<<<rows, kThreads, 0, stream>>>(
+          static_cast<const __half*>(x), fa, fb, multiplier, y, in, out, rank,
+          group, experts);
+    else
+      LowRankSumKernel<<<rows, kThreads, 0, stream>>>(
+          static_cast<const float*>(x), fa, fb, multiplier, y, in, out, rank,
+          group, experts);
+  });
 }
 
 void CheckLoraLogits(const float* logits, std::uint32_t* tokens,

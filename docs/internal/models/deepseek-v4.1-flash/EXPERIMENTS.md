@@ -32,6 +32,7 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode | `MXFP4` expert GEMV: single-token FMAs take FP16 weights (`v_fma_mix_f32`, three permutes per four codes instead of a byte conversion and three sign operations per weight); fused pairs and grouped decodes keep float weights, which measured faster there | Bit-identical to the float decode. 6 experts: up 177.3 → 176.0 us, down 168.4 → 166.1; grouped up n=2 712 → 704, n=16 5100 → 5076; pair unchanged (memory-bound at 212-239 GB/s of a measured 248) |
 | DSpark | Q2_S64 draft head: accumulator columns unrolled (a runtime column loop kept 20 accumulators in scratch) and columns past n repeat the last token instead of a per-column guard | Bit-identical at every width 2-20 (new test); 129280 x 5120: n=4 1.07 → 0.89 ms, n=8 1.45 → 1.16, n=16 2.12 → 1.65, n=20 4.22 → 1.87 |
 | Streaming | Expert reads are 1 MiB tasks cut at 4 KiB file offsets over 16 workers, not 32 MiB tasks over 8: a missed expert's piece was one worker's single-stream read (3 MB through dm-crypt: 4.2 ms whole, 2.0 ms as three parallel reads). Pinned bounce buffers 256 → 16 MiB | Same bytes (store tests pass). UD-IQ2_XXS, 32 GiB cache, two alternated pairs: tg128 7.40/7.29 → 8.71/8.78 tok/s, pp2048 225/226 → 233/242, host wait 97/99 → 82/81 ms per token; 96 GiB cache: seed read 33.5 → 28.0 s, tg256 16.71 → 17.44 |
+| Summed routed LoRA updates | Prefill adds a token's six expert updates to the shared output in one write | 252 → 90 ms per 8.5K-token prefill, rank 1; prefill cost −3.8% → −1.7% |
 
 ## Speculation
 
@@ -247,4 +248,6 @@ Rejected or not taken:
   slower than main because the cache holds less: decode no longer prefetches
   (69 against 152 GiB prefetched over the run, 92.5% against 94.2% route
   hits), while each of those requests decodes 1.2-2.7 s faster.
-- Direction and LoRA adapters (E97, E98) are not part of the core engine.
+- Routed LoRA updates summed per token in decode: 5.8 → 16.6 us per launch, as
+  one longer block replaces six concurrent ones. Prefill keeps the sum.
+- Direction adapters (E97) are not part of the core engine.

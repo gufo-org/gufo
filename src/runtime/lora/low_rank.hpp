@@ -11,6 +11,9 @@ namespace gufo::hip {
 /// Largest rank `LaunchLowRankAdd` accepts.
 inline constexpr std::uint32_t kLowRankMaxRank = 512;
 
+/// Most input rows `LaunchLowRankSum` adds to one output row.
+inline constexpr std::uint32_t kLowRankMaxGroup = 8;
+
 // Ranks reduced in one pass over the input row.
 inline constexpr std::uint32_t kLowRankChunk = 4;
 
@@ -108,6 +111,17 @@ void LaunchIndexedLowRankAddFp16(const void* x, LowRankFactor a,
                                  std::uint32_t rows, std::uint32_t in,
                                  std::uint32_t out, std::uint32_t rank,
                                  LowRankRoutes routes, hipStream_t stream);
+/// Adds the updates of `group` consecutive input rows, each from the factors of
+/// its own expert in `experts`, to one output row: for a projection whose
+/// routed outputs are summed anyway, this moves each output once instead of
+/// `group` times. `x` holds rows * group rows, IEEE half with `x_half`; a
+/// negative expert ID adds nothing. Float32 arithmetic at any rank, and a row's
+/// bits do not depend on the batch.
+void LaunchLowRankSum(const void* x, bool x_half, LowRankFactor a,
+                      LowRankFactor b, float multiplier, float* y,
+                      std::uint32_t rows, std::uint32_t group, std::uint32_t in,
+                      std::uint32_t out, std::uint32_t rank, const int* experts,
+                      hipStream_t stream);
 
 /// Adds B times the selected vocabulary row of A to each unnormalized
 /// embedding.
