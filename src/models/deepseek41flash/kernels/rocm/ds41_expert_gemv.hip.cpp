@@ -2021,9 +2021,12 @@ extern "C" int ds41_v41_gemv_experts(int type, const void* w,
                                      float* y, uint32_t m, uint32_t k,
                                      const void* const* w_table,
                                      int zero_dropped) {
-  return dispatch(type, w, nullptr, w_table, nullptr, nullptr, 0.0f,
-                  expert_bytes, ids, slots, x, x_slot, slots_per_x, y, m, k,
-                  zero_dropped);
+  const int rc = dispatch(type, w, nullptr, w_table, nullptr, nullptr, 0.0f,
+                          expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
+                          m, k, zero_dropped);
+  if (rc == 0)
+    ds41_v41_bridge(slots * expert_bytes);
+  return rc;
 }
 
 extern "C" int ds41_v41_gemv_experts_swiglu(
@@ -2034,9 +2037,12 @@ extern "C" int ds41_v41_gemv_experts_swiglu(
     const void* const* w_up_table, int zero_dropped) {
   if (!gate || !up)
     return 1;
-  return dispatch(type, gate, up, w_table, w_up_table, route_w, limit,
-                  expert_bytes, ids, slots, x, x_slot, slots_per_x, y, m, k,
-                  zero_dropped);
+  const int rc = dispatch(type, gate, up, w_table, w_up_table, route_w, limit,
+                          expert_bytes, ids, slots, x, x_slot, slots_per_x, y,
+                          m, k, zero_dropped);
+  if (rc == 0)
+    ds41_v41_bridge(2 * slots * expert_bytes);
+  return rc;
 }
 
 extern "C" int ds41_v41_expert_plan(const int32_t* ids, uint32_t slots,
@@ -2052,7 +2058,8 @@ extern "C" int ds41_v41_expert_plan(const int32_t* ids, uint32_t slots,
   return 1;
 }
 
-extern "C" int ds41_v41_gemv_experts_grouped(
+namespace {
+int grouped_impl(
     int type, const void* w, const void* w_up, const float* route_w,
     float limit, uint64_t expert_bytes, const int32_t* plan, uint32_t slots,
     uint32_t cols, const float* x, uint32_t x_slot, uint32_t slots_per_x,
@@ -2118,4 +2125,20 @@ extern "C" int ds41_v41_gemv_experts_grouped(
     default:
       return 1;
   }
+}
+}  // namespace
+
+extern "C" int ds41_v41_gemv_experts_grouped(
+    int type, const void* w, const void* w_up, const float* route_w,
+    float limit, uint64_t expert_bytes, const int32_t* plan, uint32_t slots,
+    uint32_t cols, const float* x, uint32_t x_slot, uint32_t slots_per_x,
+    float* y, uint32_t m, uint32_t k, const void* const* w_table,
+    const void* const* w_up_table, int zero_dropped) {
+  const int rc = grouped_impl(type, w, w_up, route_w, limit, expert_bytes,
+                              plan, slots, cols, x, x_slot, slots_per_x, y, m,
+                              k, w_table, w_up_table, zero_dropped);
+  /* At most `slots` distinct experts: the bridge's estimate. */
+  if (rc == 0)
+    ds41_v41_bridge((w_up ? 2 : 1) * slots * expert_bytes);
+  return rc;
 }

@@ -2,6 +2,7 @@
 #include "ds41_v41.h"
 
 #include <hip/hip_fp16.h>
+#include <hip/hip_ext.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -3949,6 +3950,19 @@ uint32_t max_comp_len(uint32_t pos0, uint32_t n, uint32_t ratio) {
 }
 
 }  // namespace
+
+__global__ void bridge_kernel() {}
+
+extern "C" void ds41_v41_bridge(uint64_t bytes) {
+  if (bytes < DS41_V41_BRIDGE_BYTES)
+    return;
+  /* A failed launch only loses the head start: clear its error so the next
+   * launch check does not report it. */
+  if (hipExtLaunchKernel(reinterpret_cast<const void*>(bridge_kernel), dim3(1),
+                         dim3(32), nullptr, 0, nullptr, nullptr, nullptr,
+                         hipExtAnyOrderLaunch) != hipSuccess)
+    (void)hipGetLastError();
+}
 
 extern "C" int ds41_v41_matmul_bf16(const uint16_t* w, const float* x,
                                     float* out, uint32_t rows, uint32_t k,

@@ -17,6 +17,15 @@
 extern "C" {
 #endif
 
+/* After a launch that streams at least DS41_V41_BRIDGE_BYTES (about 60 us
+ * of DRAM reads), an empty kernel launched on the null stream without its
+ * barrier: the next ordered kernel then starts about 4 us sooner after the
+ * long one ends (the command processor resolves the barrier of the packet
+ * right behind a long kernel late). Smaller launches skip it, where the
+ * extra packet costs more than it saves. Changes no ordering or results. */
+#define DS41_V41_BRIDGE_BYTES (14ull << 20)
+void ds41_v41_bridge(uint64_t bytes);
+
 /* out[t, r] = sum_k W[r, k] * x[t, k]; W is row-major BF16 or F32. */
 int ds41_v41_matmul_bf16(const uint16_t* w, const float* x, float* out,
                          uint32_t rows, uint32_t k, uint32_t n);

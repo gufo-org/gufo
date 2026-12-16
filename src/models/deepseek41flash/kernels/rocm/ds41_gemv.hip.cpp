@@ -786,14 +786,43 @@ int run(int type, const void* w, const void* w_up, float limit, const float* x,
   }
 }
 
+/* Weight bytes of an m x k matrix of a run() type. */
+uint64_t matrix_bytes(int type, uint32_t m, uint32_t k) {
+  const uint64_t blocks = (uint64_t)m * (k / 256);
+  switch (type) {
+    case 13:
+      return blocks * Format<13>::kBlockBytes;
+    case 8:
+      return blocks * Format<8>::kBlockBytes;
+    case 12:
+      return blocks * Format<12>::kBlockBytes;
+    case 14:
+      return blocks * Format<14>::kBlockBytes;
+    default:
+      return 0;
+  }
+}
+
+/* run(), then the bridge after a launch that streams `bytes`. */
+int run_bridged(uint64_t bytes, int type, const void* w, const void* w_up,
+                float limit, const float* x, float* y, uint32_t m, uint32_t k,
+                uint32_t rows_per_x, int slices, Second second, Tokens tokens) {
+  const int rc =
+      run(type, w, w_up, limit, x, y, m, k, rows_per_x, slices, second, tokens);
+  if (rc == 0)
+    ds41_v41_bridge(bytes);
+  return rc;
+}
+
 }  // namespace
 
 extern "C" int ds41_v41_gemv(int type, const void* w, const float* x, float* y,
                              uint32_t m, uint32_t k, uint32_t rows_per_x,
                              int slices, uint32_t n, uint64_t x_stride,
                              uint32_t y_stride) {
-  return run(type, w, nullptr, 0.0f, x, y, m, k, rows_per_x, slices,
-             Second{nullptr, nullptr, 0}, Tokens{n, x_stride, y_stride});
+  return run_bridged(matrix_bytes(type, m, k), type, w, nullptr, 0.0f, x, y, m,
+                     k, rows_per_x, slices, Second{nullptr, nullptr, 0},
+                     Tokens{n, x_stride, y_stride});
 }
 
 extern "C" int ds41_v41_gemv_pair(int type, const void* w1, float* y1,
@@ -802,8 +831,9 @@ extern "C" int ds41_v41_gemv_pair(int type, const void* w1, float* y1,
                                   int slices, uint32_t n) {
   if (!w2 || m2 == 0)
     return 1;
-  return run(type, w1, nullptr, 0.0f, x, y1, m1 + m2, k, 0, slices,
-             Second{w2, y2, m1}, Tokens{n, k, m1});
+  return run_bridged(matrix_bytes(type, m1 + m2, k), type, w1, nullptr, 0.0f,
+                     x, y1, m1 + m2, k, 0, slices, Second{w2, y2, m1},
+                     Tokens{n, k, m1});
 }
 
 extern "C" int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,
@@ -812,8 +842,9 @@ extern "C" int ds41_v41_gemv_swiglu(int type, const void* gate, const void* up,
                                     uint32_t n) {
   if (!up)
     return 1;
-  return run(type, gate, up, limit, x, y, m, k, 0, slices,
-             Second{nullptr, nullptr, 0}, Tokens{n, k, m});
+  return run_bridged(2 * matrix_bytes(type, m, k), type, gate, up, limit, x, y,
+                     m, k, 0, slices, Second{nullptr, nullptr, 0},
+                     Tokens{n, k, m});
 }
 
 namespace {
