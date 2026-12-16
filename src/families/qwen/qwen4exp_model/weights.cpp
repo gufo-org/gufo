@@ -38,6 +38,14 @@ struct Format {
       return {256, 176};
     case GgmlType::kQ6_K:
       return {256, 210};
+    case GgmlType::kIQ2_XXS:
+      return {256, 66};
+    case GgmlType::kIQ2_XS:
+      return {256, 74};
+    case GgmlType::kIQ2_S:
+      return {256, 82};
+    case GgmlType::kIQ3_XXS:
+      return {256, 98};
     default:
       return {0, 0};
   }
@@ -147,8 +155,10 @@ struct Binder {
     const std::uint64_t hc_dim = c.HcDim();
     // Q5_K / Q6_K (the model file's own MTP block) are re-encoded as Q8_0 at
     // upload, as is a BF16 down projection (UD-Q8_K_XL's MTP block).
-    const auto mixer_types = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                              GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    // Q4_K: Unsloth's low-bit files (UD-IQ2_XXS), also re-encoded.
+    const auto mixer_types = {GgmlType::kQ8_0, GgmlType::kQ4_K, GgmlType::kQ5_K,
+                              GgmlType::kQ6_K, GgmlType::kBF16, GgmlType::kF16,
+                              GgmlType::kF32};
     m.norm = Get(prefix + "_norm.weight", hc_dim, 1, 1, {GgmlType::kF32});
     // Newer converters write [down | inject] as one weight, since both read
     // the same normalized streams.
@@ -179,12 +189,19 @@ struct Binder {
     const std::string p = "blk." + std::to_string(il) + ".";
     const std::uint64_t hidden = c.hidden_size;
     const std::uint64_t hc_dim = c.HcDim();
-    const auto dense = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                        GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    // Q4_K (UD-IQ2_XXS) is re-encoded as Q8_0 at upload, as Q5_K / Q6_K.
+    const auto dense = {GgmlType::kQ8_0, GgmlType::kQ4_K, GgmlType::kQ5_K,
+                        GgmlType::kQ6_K, GgmlType::kBF16, GgmlType::kF16,
+                        GgmlType::kF32};
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
     // re-encoded as Q8_0 at upload, in any layer.
-    const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                          GgmlType::kQ5_1, GgmlType::kQ8_0, GgmlType::kBF16};
+    // IQ2_XXS..IQ3_XXS: Unsloth's low-bit files (routed decode and prefill
+    // kernels in qwen4exp_mmq).
+    const auto experts = {GgmlType::kQ4_K,    GgmlType::kQ5_K,
+                          GgmlType::kQ6_K,    GgmlType::kQ5_1,
+                          GgmlType::kQ8_0,    GgmlType::kBF16,
+                          GgmlType::kIQ2_XXS, GgmlType::kIQ2_XS,
+                          GgmlType::kIQ2_S,   GgmlType::kIQ3_XXS};
 
     l.hc_attn = Mixer(p + "hc_attn", c, true);
     l.hc_ffn = Mixer(p + "hc_ffn", c, true);
@@ -340,8 +357,12 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
   w.token_embd = b.Get("token_embd.weight", c.hidden_size, c.vocab_size, 1,
                        {GgmlType::kQ8_0, GgmlType::kIQ4_NL, GgmlType::kQ6_K,
                         GgmlType::kBF16, GgmlType::kF16, GgmlType::kF32});
-  w.output =
-      b.Get("output.weight", c.hidden_size, c.vocab_size, 1, dense, false);
+  // Low-bit Unsloth files (UD-IQ2_XXS) store the head as Q5_K; the upload
+  // re-encodes it as Q8_0 (DeviceModel CopyAsQ8_0).
+  w.output = b.Get("output.weight", c.hidden_size, c.vocab_size, 1,
+                   {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
+                    GgmlType::kBF16, GgmlType::kF16, GgmlType::kF32},
+                   false);
   if (w.output.empty()) {
     w.output = w.token_embd;
   }

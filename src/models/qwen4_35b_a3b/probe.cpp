@@ -30,9 +30,13 @@ bool ProbeQwen4Gguf(const core::GgufReader& reader) {
   const auto trunk_layers = *block_count - nextn_layers;
   // Check only canonical weights bound by ModelWeights::Bind. Appended MTP
   // layers and unrelated tensors are not loaded as part of the trunk.
-  static constexpr std::array<core::GgmlType, 5> kExpertFormats = {
-      core::GgmlType::kQ4_K, core::GgmlType::kQ5_K, core::GgmlType::kQ6_K,
-      core::GgmlType::kQ5_1, core::GgmlType::kQ8_0};
+  // IQ2_XXS..IQ3_XXS: the routed experts of Unsloth's low-bit files.
+  static constexpr std::array<core::GgmlType, 9> kExpertFormats = {
+      core::GgmlType::kQ4_K,   core::GgmlType::kQ5_K,
+      core::GgmlType::kQ6_K,   core::GgmlType::kQ5_1,
+      core::GgmlType::kQ8_0,   core::GgmlType::kIQ2_XXS,
+      core::GgmlType::kIQ2_XS, core::GgmlType::kIQ2_S,
+      core::GgmlType::kIQ3_XXS};
   for (const auto& tensor : reader.GetTensors()) {
     auto name = tensor.name;
     if (!name.starts_with("blk.")) {

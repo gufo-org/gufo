@@ -232,7 +232,8 @@ struct Uploader {
       }
       return CopyAsQ8_0(t, /*bf16=*/true);
     }
-    if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K) &&
+    if ((t.type == core::GgmlType::kQ6_K || t.type == core::GgmlType::kQ5_K ||
+         t.type == core::GgmlType::kQ4_K) &&
         t.experts == 1)
       return CopyAsQ8_0(t);
     DeviceTensor d = Copy(t);
@@ -374,7 +375,7 @@ struct Uploader {
     return UploadWidened(t);
   }
 
-  /// Re-encodes an IQ4_NL, Q5_K, Q6_K or BF16 tensor's rows as Q8_0 into
+  /// Re-encodes an IQ4_NL, Q4_K, Q5_K, Q6_K or BF16 tensor's rows as Q8_0 into
   /// `dst`, row `r` at `dst + r * (cols / 32) * 34`, spread over the host
   /// cores. Rows are independent, so this is a load-time choice, not a
   /// numeric one.
@@ -405,7 +406,9 @@ struct Uploader {
           }
           continue;
         }
-        if (t.type == core::GgmlType::kQ5_K) {
+        if (t.type == core::GgmlType::kQ4_K) {
+          quant::DequantizeQ4_K(in, values.data(), t.cols);
+        } else if (t.type == core::GgmlType::kQ5_K) {
           quant::DequantizeQ5_K(in, values.data(), t.cols);
         } else if (t.type == core::GgmlType::kBF16) {
           WidenBF16(reinterpret_cast<const std::uint16_t*>(in), values.data(),
@@ -456,7 +459,7 @@ struct Uploader {
       return {};
     }
     if (t.type != core::GgmlType::kIQ4_NL && t.type != core::GgmlType::kQ6_K &&
-        t.type != core::GgmlType::kQ5_K &&
+        t.type != core::GgmlType::kQ5_K && t.type != core::GgmlType::kQ4_K &&
         !(bf16 && t.type == core::GgmlType::kBF16 && t.cols % 32 == 0)) {
       return Copy(t);
     }
@@ -1255,7 +1258,8 @@ struct Uploader {
     // (llama.cpp's Q8_0 conversion keeps the mixers at BF16) are re-encoded to
     // it; otherwise they would run as separate kernels.
     const auto dense = [&](const TensorRef& t) {
-      return t.type == core::GgmlType::kQ5_K ||
+      return t.type == core::GgmlType::kQ4_K ||
+                     t.type == core::GgmlType::kQ5_K ||
                      t.type == core::GgmlType::kQ6_K ||
                      t.type == core::GgmlType::kBF16
                  ? CopyAsQ8_0(t, /*bf16=*/true)
