@@ -90,7 +90,9 @@ struct Policy {
   /* Once full, a batch larger than recent_rows tokens admits only the
    * experts its last recent_rows tokens route and those it routes at least
    * max(4, min(tokens, narrow_rows) / 32) times: a wide prefill pass admits
-   * what the narrow passes it replaces would have. */
+   * what the narrow passes it replaces would have. Batches up to recent_rows
+   * tokens (decode) evict within their size class; larger ones may take
+   * larger classes' slots. */
   uint32_t recent_rows = 16;
   /* Rows of a default (narrow) prompt pass. Batches of more than
    * recent_rows and at most narrow_rows tokens feed the narrow prompt
