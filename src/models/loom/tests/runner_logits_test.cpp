@@ -1451,6 +1451,26 @@ void TestRenderAndCount() {
   fake::reset();
 }
 
+// tool_choice none renders no tools (the package would render them anyway).
+void TestToolChoiceNone() {
+  std::cerr << "tool_choice none: the tools stay out of the prompt\n";
+  fake::reset();
+  Fixture f(false, 2);
+  ext::ChatRequest request;
+  request.messages.emplace_back(ext::ChatRole::kUser, "Q7shared9");
+  request.tools.push_back(
+      {.name = "get_weather", .parameters_json = R"({"type":"object"})"});
+  const auto with_tools = f.runner->RenderPrompt(request);
+  CHECK(with_tools && with_tools->find("get_weather") != std::string::npos,
+        "auto renders the tools: " + with_tools.value_or("(none)"));
+  request.tool_choice = ext::ChatRequest::ToolChoice::kNone;
+  const auto without = f.runner->RenderPrompt(request);
+  CHECK(without && without->find("get_weather") == std::string::npos &&
+            without->find("tool_choice") == std::string::npos,
+        "none renders none: " + without.value_or("(none)"));
+  fake::reset();
+}
+
 // --speculative off: a package with a drafter decodes undrafted epochs, and
 // no step reports a draft.
 void TestSpeculativeOff() {
@@ -1678,6 +1698,7 @@ int main() {
   TestSeedStream();
   TestJsonGrammar();
   TestToolChoiceRequired();
+  TestToolChoiceNone();
   TestLazyGrammarStaysOnDevice();
   TestRawCalls();
   TestDialectGating();
