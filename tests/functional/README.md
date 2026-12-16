@@ -642,6 +642,14 @@ only affected suites. Reuse matching baseline evidence; do not repeat the whole
 correctness matrix on main. A baseline must match the revision, harness,
 toolchain, weights, settings and preceding cache history.
 
+To qualify a TP=2 pair, give `run.py` a command that starts rank 1 on the
+other host with the same arguments plus `--tp-rank 1 --tp-peer ...`, then
+`exec`s rank 0 with `--tp-rank 0 --tp-bind ...` in the foreground: the runner
+then talks to rank 0 and stops the pair through it. Give `--startup-timeout`
+enough time for the slower host's load, and mount `--cache-disk` paths on both
+hosts. Every suite runs unchanged against a pair
+([TP=2 reference](../../docs/internal/server.md#tp2-across-two-hosts)).
+
 Use `deepseek41` for DeepSeek V4.1. For another model, such as one an extension
 serves, use `provider`: `sampling-defaults` then expects the defaults the
 server reports in `/props`, in both thinking modes, and writes the thinking

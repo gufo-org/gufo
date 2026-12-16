@@ -16,6 +16,7 @@ import subprocess
 import threading
 import time
 import urllib.request
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -29,9 +30,11 @@ from gufo.serving_bench import (
     run_request,
 )
 
-from .artifacts import artifact_path, load_artifact, merge_rows, new_artifact, public_command, save_artifact
+from .artifacts import (
+    TP2_TARGET, artifact_path, load_artifact, merge_rows, new_artifact, public_command, save_artifact,
+)
 from .config import BenchConfig, TableSpec
-from .servers import HipMemory, Server, drop_file_cache, wait_process_exit
+from .servers import HipMemory, PairServer, Server, drop_file_cache, wait_process_exit
 
 print = functools.partial(print, flush=True)  # progress must reach redirected logs immediately
 
@@ -49,6 +52,23 @@ WORDS = (
     "shared by neighbours who remember older winters when snow closed the "
     "road for weeks and stories were traded by firelight instead of coins"
 ).split()
+
+
+@dataclass(frozen=True)
+class Pair:
+    """A TP=2 pair: rank 0 runs here, rank 1 on `peer_host` over ssh.
+
+    Both ranks run the same command with the same model paths; `extra` holds
+    the options both need (token file, RDMA device, GID index).
+    """
+
+    peer_host: str
+    bind: str
+    extra: tuple[str, ...] = ()
+
+    def args(self, rank: int) -> list[str]:
+        place = ["--tp-bind", self.bind] if rank == 0 else ["--tp-peer", self.bind]
+        return ["--tp-world-size", "2", "--tp-rank", str(rank), *place, *self.extra]
 
 
 class Session:
@@ -72,9 +92,15 @@ class Session:
         depths: list[int] | None = None,
         modes: list[str] | None = None,
         context: int | None = None,
+        pair: Pair | None = None,
+        artifact_target: str | None = None,
     ):
         self.config = config
         self.target = target
+        if pair is not None and target != "gufo":
+            raise ValueError("a TP=2 pair runs Gufo only")
+        self.pair = pair
+        self._artifact_target = artifact_target
         self.gufo_binary = gufo_binary
         self.reference_binary = reference_binary
         self.source = source
@@ -104,6 +130,19 @@ class Session:
     @property
     def request_model(self) -> str:
         return MODEL_ALIAS
+
+    @property
+    def artifact_target(self) -> str:
+        """The artifacts' target name: a pair's sit beside the one-host ones."""
+        if self._artifact_target:
+            return self._artifact_target
+        return TP2_TARGET if self.pair else self.target
+
+    def spec_value(self, spec: dict[str, Any], key: str) -> Any:
+        """A table setting, or its `tp2_` override when measuring a pair."""
+        if self.pair and f"tp2_{key}" in spec:
+            return spec[f"tp2_{key}"]
+        return spec[key]
 
     # ----- server commands -------------------------------------------------
 
@@ -147,6 +186,12 @@ class Session:
         readiness = self.config.data["gufo"]["readiness"] if self.target == "gufo" else self.config.data["reference"]["readiness"]
         log = self.log_dir / f"{table.id}-{self.target}-{tag}.log"
         placeholder = Server([], readiness, log)
+        if self.target == "gufo" and self.pair:
+            command = self.gufo_command(table, mode=mode, context=context, sessions=sessions, port=placeholder.port)
+            pair = PairServer(command + self.pair.args(0), command + self.pair.args(1), self.pair.peer_host,
+                              readiness, log)
+            pair.port = placeholder.port  # the port the command names
+            return pair
         if self.target == "gufo":
             command = self.gufo_command(table, mode=mode, context=context, sessions=sessions, port=placeholder.port)
         else:
@@ -176,8 +221,14 @@ class Session:
         version = self.reference_version(mode)
         if version:
             notes = [f"{self.config.reference_name}: {version}", *notes]
-        return new_artifact(self.config, table, self.target, mode=mode, command=command,
-                            source=self.source, fingerprint=self.fingerprint, notes=notes)
+        if self.pair:
+            notes = [*notes, "TP=2 pair: rank 0 serves HTTP here, rank 1 runs the same command "
+                             "on a second host; the rank options' addresses and token are not recorded"]
+        artifact = new_artifact(self.config, table, self.artifact_target, mode=mode, command=command,
+                                source=self.source, fingerprint=self.fingerprint, notes=notes)
+        if self.pair:
+            artifact["topology"] = {"tpWorldSize": 2}
+        return artifact
 
     def store(self, path: Path, artifact: dict[str, Any]) -> None:
         existing = None if self.fresh else load_artifact(path)
@@ -326,7 +377,7 @@ def run_loading(session: Session, table: TableSpec) -> None:
                                         "`echo 3 > /proc/sys/vm/drop_caches`"),
                                        f"readiness = HTTP 200 on {cfg.data['gufo' if session.target == 'gufo' else 'reference']['readiness']}"])
     artifact["rows"] = rows
-    session.store(artifact_path(cfg, table, session.target), artifact)
+    session.store(artifact_path(cfg, table, session.artifact_target), artifact)
 
 
 def run_single(session: Session, table: TableSpec, display_table: TableSpec | None = None) -> None:
@@ -344,7 +395,7 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
         print(f"{table.id}: {cfg.reference_name} has no {cfg.speculative['label']} mode; the table compares against its AR column")
         return
     cfg.require_files(table.variant)
-    depths = [int(d) for d in spec["depths"]]
+    depths = [int(d) for d in session.spec_value(spec, "depths")]
     if session.depths:
         depths = [d for d in depths if d in session.depths]
     keys = _selected_rows(session, table, {d: f"{d:,}" for d in depths}, display_table)
@@ -358,7 +409,7 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
     base_seed = int(spec.get("prefix", {}).get("seed", 1))
     mode = cfg.speculative["mode"] if table.speculative else "ar"
 
-    context = session.context or int(spec["context"])
+    context = session.context or int(session.spec_value(spec, "context"))
     server = session.server(table, mode=mode, context=context, sessions=1, tag="single")
     rows: dict[str, Any] = {}
     with server:
@@ -433,7 +484,7 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
     ])
     artifact["rows"] = rows
     if rows:
-        session.store(artifact_path(cfg, table, session.target), artifact)
+        session.store(artifact_path(cfg, table, session.artifact_target), artifact)
     if failures:
         raise SystemExit(f"{table.id}: {len(failures)} depth(s) failed; see the artifact notes")
 
@@ -576,11 +627,19 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
         modes = [m for m in modes if m == "ar" or cfg.reference_speculative is not None]
     if session.modes:
         modes = [m for m in modes if m in session.modes]
-    for mode in modes:
+    runs = [(mode, keys) for mode in modes]
+    if (session.target == "gufo" and session.modes and "ar" in session.modes
+            and "ar" not in spec.get("modes", ["ar"])):
+        # The isolated C1 AR control a speculative-only table checks its
+        # completions against, for a new build or topology.
+        runs = [("ar", [1]), *runs]
+    for mode, keys in runs:
         # Reference AR keeps the unsuffixed name; its speculative run is suffixed like Gufo's.
-        path = artifact_path(cfg, table, session.target, None if (session.target != "gufo" and mode == "ar") else mode)
+        path = artifact_path(cfg, table, session.artifact_target,
+                             None if (session.target != "gufo" and mode == "ar") else mode)
         reference = None
-        ar_path = artifact_path(cfg, table, "gufo", "ar")
+        # Gufo's speculative modes check against the same topology's AR.
+        ar_path = artifact_path(cfg, table, session.artifact_target if session.target == "gufo" else "gufo", "ar")
         if path != ar_path and ar_path.exists():
             reference = load_reference_report(ar_path)
         if mode != "ar":
@@ -588,7 +647,8 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
             if missing:
                 raise RuntimeError(
                     f"{table.id}: missing isolated AR completion hashes for {', '.join(sorted(missing))}; "
-                    f"qualify C1 AR once and save its report to {ar_path}"
+                    f"qualify C1 AR once (run --table {table.base or table.id} --mode ar) "
+                    f"and save its report to {ar_path}"
                 )
         combined = None if session.fresh else load_artifact(path)
         for users in keys:
@@ -742,7 +802,7 @@ def run_memory(session: Session, table: TableSpec) -> None:
                                        "during the request; idle_gib is the same counter before the server started",
                                        f"server mode: {mode}"])
     artifact["rows"] = rows
-    session.store(artifact_path(cfg, table, session.target), artifact)
+    session.store(artifact_path(cfg, table, session.artifact_target), artifact)
 
 
 def _png(size: int, seed: int) -> bytes:
@@ -803,7 +863,7 @@ def run_image_encoder(session: Session, table: TableSpec) -> None:
         f"{warmup} warm-up then {repetitions} timed samples per size; includes the projector encode and the "
         "prefill of the image and text tokens on both servers"])
     artifact["rows"] = rows
-    session.store(artifact_path(cfg, table, session.target), artifact)
+    session.store(artifact_path(cfg, table, session.artifact_target), artifact)
 
 
 RUNNERS = {
@@ -816,6 +876,11 @@ RUNNERS = {
 
 
 def run_table(session: Session, table: TableSpec) -> None:
+    if session.pair and table.kind in {"loading", "memory", "image-encoder"}:
+        # They read one host's GPU memory, encoder or file cache alone: a
+        # pair's rank 1 would load from a page cache this host never reset.
+        print(f"{table.id}: skipped; not measured on a TP=2 pair")
+        return
     if (session.target == "reference" and table.kind != "loading"
             and not session.config.data["reference"].get("stage_timings", True)):
         raise RuntimeError(

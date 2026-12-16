@@ -8,6 +8,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import urllib.error
+import time
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -18,9 +20,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 from gufo import serving_bench
 from gufo.model_bench.charts import render_charts
 from gufo.model_bench.config import BenchConfig, load_config
-from gufo.model_bench.llm import Session, _measure_depth, run_loading, run_multi, run_single, run_table
+from gufo.model_bench.artifacts import public_command
+from gufo.model_bench.llm import Pair, Session, _measure_depth, run_loading, run_multi, run_single, run_table
 from gufo.model_bench.render import _serving_rate, layout_for, parse_table, render_table
-from gufo.model_bench.servers import HipMemory, Server
+from gufo.model_bench.servers import HipMemory, PairServer, Server
 
 
 def check(condition, message):
@@ -815,6 +818,69 @@ with tempfile.TemporaryDirectory() as interrupted_dir:
     check(stopped, "an interrupted start stops the server")
 
 
+# A TP=2 pair: rank 1 exiting first fails readiness and stops rank 0; a rank 0
+# killed without its goodbye leaves rank 1 to be stopped here.
+class LocalPair(PairServer):
+    def peer_argv(self):
+        return self.peer_command
+
+
+def unreachable(request, timeout):
+    raise urllib.error.URLError("not ready")
+
+
+def ready(request, timeout):
+    return MagicMock(status=200, __enter__=lambda self: self, __exit__=lambda *exc: None)
+
+
+with tempfile.TemporaryDirectory() as pair_dir:
+    pair = LocalPair(["sleep", "60"], ["sh", "-c", "exit 3"], "peer", "/ready",
+                     Path(pair_dir, "pair.log"))
+    with patch("gufo.model_bench.servers.urllib.request.urlopen", side_effect=unreachable):
+        try:
+            pair.start(timeout=30)
+        except RuntimeError as error:
+            check("rank 1 exited with 3" in str(error), "rank 1's early exit fails readiness")
+        else:
+            raise AssertionError("rank 1's early exit must fail readiness")
+    check(pair.failure_exit_code == 3 and pair.process.poll() is not None,
+          "rank 1's early exit stops rank 0 and reports rank 1's code")
+    check(pair.peer_log_path.name == "pair-rank1.log", "rank 1 logs beside rank 0")
+
+    pair = LocalPair(["sleep", "60"], ["sleep", "60"], "peer", "/ready", Path(pair_dir, "kill.log"))
+    with patch("gufo.model_bench.servers.urllib.request.urlopen", side_effect=ready):
+        pair.start(timeout=30)
+    started = time.perf_counter()
+    pair.stop()
+    check(pair.peer.poll() is not None and time.perf_counter() - started < 30,
+          "a rank 0 stopped without a clean exit has rank 1 stopped at once")
+
+    armed = Path(pair_dir, "armed")
+    clean_exit = ("import pathlib, signal, sys, time\n"
+                  "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+                  f"pathlib.Path({str(armed)!r}).touch()\n"
+                  "time.sleep(60)\n")
+    graceful = LocalPair([sys.executable, "-c", clean_exit], ["sleep", "1"], "peer",
+                         "/ready", Path(pair_dir, "graceful.log"))
+    with patch("gufo.model_bench.servers.urllib.request.urlopen", side_effect=ready):
+        graceful.start(timeout=30)
+    while not armed.exists():
+        time.sleep(0.01)
+    graceful.stop()
+    check(graceful.process.returncode == 0 and graceful.peer.returncode == 0,
+          "after a clean rank 0 exit, rank 1 is left to finish by itself")
+
+pair_args = Pair(peer_host="peer", bind="198.51.100.1:29600",
+                 extra=("--tp-token-file", "/etc/gufo/tp.token", "--tp-rdma-device=rdma0"))
+check(pair_args.args(0)[:6] == ["--tp-world-size", "2", "--tp-rank", "0", "--tp-bind", "198.51.100.1:29600"]
+      and pair_args.args(1)[:6] == ["--tp-world-size", "2", "--tp-rank", "1", "--tp-peer", "198.51.100.1:29600"],
+      "rank 0 binds where rank 1 connects")
+check(public_command(["/opt/gufo", *pair_args.args(0), "--tp-bind=198.51.100.1:1"])
+      == ["gufo", "--tp-world-size", "2", "--tp-rank", "0", "--tp-bind", "<private>",
+          "--tp-token-file", "<private>", "--tp-rdma-device=rdma0", "--tp-bind=<private>"],
+      "published commands hide the pair's address and token file")
+
+
 def fake_urlopen_diverging(request, timeout):
     del timeout
     body = json.loads(request.data)
@@ -1062,7 +1128,49 @@ with tempfile.TemporaryDirectory() as directory:
                           "missing quality references fail explicitly")
                 else:
                     raise AssertionError("speculative runs require AR quality references")
+            control = Session(
+                config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
+                source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+                log_dir=Path(directory), document=document, todo_only=False, fresh=True,
+                modes=["ar"], artifact_target="gufo-onehost",
+            )
+            control.server = MagicMock(return_value=MagicMock())
+            with patch("gufo.model_bench.llm.run_corpus_benchmark") as bench, \
+                    patch("gufo.model_bench.llm.wait_process_exit"), \
+                    patch("gufo.model_bench.llm.save_artifact") as saved, \
+                    patch("sys.stdout", new=io.StringIO()):
+                bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
+                                                  "results": {"c1": {}}}
+                run_multi(control, table)
+            check(bench.call_count == len(table.workload_tables())
+                  and all(call.kwargs["mode"] == "ar" and call.kwargs["sessions"] == 1
+                          for call in control.server.call_args_list)
+                  and all(call.args[0].name.endswith("-gufo-onehost-ar.json") for call in saved.call_args_list),
+                  "--mode ar measures each workload's C1 AR control under the target")
             session.server.assert_not_called()
+            both = Session(
+                config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
+                source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+                log_dir=Path(directory), document=document, todo_only=False, fresh=True,
+                modes=["ar", config.speculative["mode"]], artifact_target="gufo-onehost-both",
+            )
+            both.server = MagicMock(return_value=MagicMock())
+            with patch("gufo.model_bench.llm.run_corpus_benchmark") as bench, \
+                    patch("gufo.model_bench.llm.wait_process_exit"), \
+                    patch("gufo.model_bench.llm.save_artifact"), \
+                    patch("sys.stdout", new=io.StringIO()):
+                bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
+                                                  "results": {"c1": {}}}
+                try:
+                    run_multi(both, table)
+                except RuntimeError as exception:
+                    # The control was not saved here, so the speculative run
+                    # that follows it finds no hashes: it was not dropped.
+                    check("missing isolated AR completion hashes" in str(exception)
+                          and both.server.call_args_list[0].kwargs["mode"] == "ar",
+                          "--mode ar with the speculative mode measures the control, then the speculative run")
+                else:
+                    raise AssertionError("the speculative run after the AR control was dropped")
         with patch("gufo.model_bench.render.load_artifact", return_value=None) as load:
             rendered = render_table(config, table, None)
             check("Gufo AR" not in rendered and "llama.cpp AR" not in rendered,
@@ -1311,6 +1419,36 @@ with patch("gufo.model_bench.llm.shutil.which", return_value="/bin/llama-server"
         patch.object(session, "reference_version"):
     session.server(config.table("single-ar"), mode="ar", context=4096, sessions=1, tag="test")
     which.assert_called_once_with("llama-server")
+
+paired = Session(
+    config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
+    source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+    log_dir=Path("/tmp"), document="", todo_only=False, pair=pair_args,
+)
+pair_server = paired.server(config.table("single-ar"), mode="ar", context=4096, sessions=1, tag="test")
+rank0, rank1 = pair_args.args(0), pair_args.args(1)
+check(isinstance(pair_server, PairServer)
+      and pair_server.command[-len(rank0):] == rank0 and pair_server.peer_command[-len(rank1):] == rank1
+      and pair_server.command[:-len(rank0)] == pair_server.peer_command[:-len(rank1)],
+      "both ranks run the same command with their rank's options")
+check(f"--port {pair_server.port} " in " ".join(pair_server.command) + " "
+      and pair_server.base_url.endswith(f":{pair_server.port}"),
+      "a pair is polled on the port its rank 0 serves")
+check(paired.artifact_target == "gufo-tp2" and paired.spec_value({"context": 1, "tp2_context": 2}, "context") == 2
+      and paired.spec_value({"context": 1}, "context") == 1,
+      "a pair stores its own artifacts and uses its own depths and context")
+with patch.object(paired, "server") as pair_launch, patch("gufo.model_bench.llm.drop_file_cache"), \
+        patch.object(config, "require_files"), patch("sys.stdout", new=io.StringIO()):
+    for table_id in ("loading", "memory"):
+        run_table(paired, config.table(table_id))
+    pair_launch.assert_not_called()
+try:
+    Session(config, "reference", gufo_binary=Path("gufo"), reference_binary="llama-server",
+            source={}, fingerprint={}, log_dir=Path("/tmp"), document="", todo_only=False, pair=pair_args)
+except ValueError:
+    pass
+else:
+    raise AssertionError("a pair runs Gufo only")
 
 import hashlib
 plain = serving_bench._completion_sha256([], ["Hel", "lo"])

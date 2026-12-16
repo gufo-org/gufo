@@ -1637,6 +1637,50 @@ gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
 | `--tp-transport tcp\|rdma` | How the control and cache connections carry frames after pairing (default `tcp`). |
 | `--tp-rdma-device NAME`, `--tp-rdma-port N`, `--tp-gid-index N` | The RDMA device of the tensor exchanges (required), its port and GID; `gufo diagnose --section rdma` lists them. |
 
+### Link
+
+Each host needs an RDMA device on a link the two hosts share; check it as
+[two machines](../two-machines.md#hardware) shows.
+
+- **InfiniBand** cards with a direct cable need no further options.
+- **RoCE v2** needs the GID index of the address the hosts reach each other
+  on, usually its IPv4-mapped GID: pass it as `--tp-gid-index`.
+
+**USB4** cables between two Strix Halo hosts work without network cards
+through the out-of-tree [thunderbolt-ibverbs](https://github.com/neuhaus/donnerkeule)
+driver, which exposes each cable's DMA rings as RoCE v2 devices. It needs an
+IPv4 address on a network device (a dummy one will do), and `thunderbolt_net`
+unloaded, since that driver takes the same rings:
+
+```sh
+sudo modprobe -r thunderbolt_net
+sudo ip link add tbv0 type dummy
+sudo ip addr add 10.77.0.1/24 dev tbv0 && sudo ip link set tbv0 up  # .2 on rank 1
+sudo modprobe thunderbolt_ibverbs roce_netdev=tbv0
+gufo diagnose --section rdma   # usb4_rdma0, ...; GID 1 is the IPv4-mapped one
+```
+
+Then pass `--tp-rdma-device usb4_rdma0 --tp-gid-index 1`. To keep the setup
+across reboots, put `blacklist thunderbolt_net` and the driver's options in
+`/etc/modprobe.d/`. Check `rx_speed` and `rx_lanes` under
+`/sys/bus/thunderbolt/devices/*/`: Strix Halo links often train at Gen2
+(2 × 10 Gb/s) from boot and at Gen3 (2 × 20 Gb/s) after a replug. Reload the
+driver on both hosts after a replug. An `rdma-persistent-naming` udev rule
+that renames the devices breaks their verbs nodes, so exclude `usb4_rdma*`
+from it.
+
+Registering memory pins it, so run each rank with an unlimited locked-memory
+limit: `--ulimit memlock=-1` in a container, `LimitMEMLOCK=infinity` in a
+systemd unit.
+
+As of December 2026, two Strix Halo hosts with two USB4 cables at Gen3 exchange
+a decode step's partial sum (10 KiB) in 24.5 µs and 16 MiB at 7.2 GB/s each
+way (median, `qwen4exp_tp_exchange_bench --rdma`). Decode and prefill rates
+over this link are in the model's
+[benchmarks](models/qwen3.8-flash-next/BENCHMARKS.md#two-hosts-over-rdma).
+
+### Pairing and shutdown
+
 The ranks pair before either loads, then compare in a handshake after loading:
 context length, prefill chunk, MTP, draft length, sessions, vision, YaRN, the
 disk tier's capacity, and a digest of the model files each loaded (weights,

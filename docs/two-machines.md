@@ -23,10 +23,10 @@ greedy, one user:
 | Prefill, 28,499 tokens | 566 tokens/s | 1,837 tokens/s |
 
 One machine streams most of this model's experts from its SSD. The pair keeps
-all of them in memory. Qwen3.8-Flash-Next fits one machine; on a pair, as of
-the same date, it decodes 39 tokens/s against 32 with AR and 67-81 against
-51-63 with MTP, but prefills slower: 1,547 against 1,956 tokens/s at 28,775
-tokens ([benchmarks](internal/models/qwen3.8-flash-next/BENCHMARKS.md#tp2-pair-december-16-2026)).
+all of them in memory. Qwen3.8-Flash-Next fits one machine; on a pair, as of the same date, one user
+decodes 36 tokens/s against 31 with AR and 61 against 45 with MTP, and prompts
+prefill at 1,823 against 1,514 tokens/s after 32,768 tokens of context
+([benchmarks](internal/models/qwen3.8-flash-next/BENCHMARKS.md#two-hosts-over-rdma)).
 The [full benchmarks](internal/models/deepseek-v4.1-flash/BENCHMARKS.md#tp2-pair)
 list the settings and raw results.
 

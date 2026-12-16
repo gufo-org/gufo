@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import sys
 from pathlib import Path
+from typing import Any
 
 from gufo.serving_bench import load_fingerprint, source_identity
 
@@ -42,6 +43,17 @@ def build_parser() -> argparse.ArgumentParser:
                      help="discard rows of an existing artifact instead of merging into them")
     run.add_argument("--depths", default=None, help="comma-separated depths to measure in single-user tables")
     run.add_argument("--mode", action="append", default=[], help="restrict to a mode: ar or the speculative mode")
+    run.add_argument("--tp-peer-host", default=None,
+                     help="measure a TP=2 pair: rank 1 runs the same --gufo binary and model paths on this "
+                          "ssh destination; results are stored as target gufo-tp2")
+    run.add_argument("--tp-bind", default=None, metavar="ADDR:PORT",
+                     help="rank 0's --tp-bind, which rank 1 reaches as --tp-peer (required with --tp-peer-host)")
+    run.add_argument("--tp-arg", action="append", default=[], metavar="ARG",
+                     help="option both ranks get, e.g. --tp-arg=--tp-token-file=/etc/gufo/tp.token "
+                          "--tp-arg=--tp-rdma-device=rdma0 (repeatable)")
+    run.add_argument("--artifact-target", default=None,
+                     help="store results under this target name instead, e.g. gufo-onehost for the "
+                          "one-host run of the build a pair measures")
     run.add_argument("--context", type=int, default=None,
                      help="override the single-user tables' context capacity (e.g. to fit a reference server in RAM)")
 
@@ -106,6 +118,21 @@ def cmd_render(config: BenchConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def _pair(args: argparse.Namespace) -> Any:
+    """The TP=2 pair the run measures, from the --tp-* options; none for one host."""
+    from .llm import Pair
+
+    if not args.tp_peer_host:
+        if args.tp_bind or args.tp_arg:
+            raise SystemExit("--tp-bind and --tp-arg need --tp-peer-host")
+        return None
+    if args.target != "gufo":
+        raise SystemExit("--tp-peer-host measures Gufo only")
+    if not args.tp_bind:
+        raise SystemExit("--tp-peer-host needs --tp-bind")
+    return Pair(peer_host=args.tp_peer_host, bind=args.tp_bind, extra=tuple(args.tp_arg))
+
+
 def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
     if config.category != "llm":
         raise SystemExit(f"category {config.category!r} is not implemented yet")
@@ -127,6 +154,7 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
         repetitions=args.repetitions, fresh=args.fresh,
         depths=[int(d) for d in args.depths.split(",")] if args.depths else None,
         modes=args.mode or None, context=args.context,
+        pair=_pair(args), artifact_target=args.artifact_target,
     )
     wanted = _table_ids(args.table)
     tables = [t for t in config.tables() if not wanted or t.id in wanted]
