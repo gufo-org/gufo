@@ -988,15 +988,15 @@ public:
   }
 
   // Runs a row reservation (0: reserved, 1: no capacity). When the device
-  // pool cannot back it, retained checkpoints are released oldest first (their
-  // cache entries then miss and re-prefill) and it is tried again, as
-  // loom-serve's prefix cache gives way under pressure.
+  // pool cannot back it, retained checkpoints are released least recently
+  // used first (their cache entries then miss and re-prefill) and it is tried
+  // again, as loom-serve's prefix cache gives way under pressure.
   template<class Reserve>
   bool ReserveLocked(Reserve&& reserve) const {
     for (;;) {
       if (model_->Run(reserve(), "reserve", 1) == 0)
         return true;
-      if (!model_->ReleaseOldest())
+      if (!model_->ReleaseLeastRecent())
         return false;
     }
   }

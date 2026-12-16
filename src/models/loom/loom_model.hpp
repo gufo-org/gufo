@@ -234,8 +234,8 @@ public:
     fingerprint_ = PackageFingerprint(path, preset);
   }
   ~LoomModel() {
-    for (auto& [id, checkpoint] : checkpoints_)
-      loom_text_embed_checkpoint_release(embed_, checkpoint);
+    for (auto& [id, retained] : checkpoints_)
+      loom_text_embed_checkpoint_release(embed_, retained.checkpoint);
     loom_text_embed_close(embed_);
   }
   LoomModel(const LoomModel&) = delete;
@@ -305,25 +305,32 @@ public:
   // Checkpoint handles named by cache payloads.
   std::uint64_t Keep(loom_text_embed_checkpoint_t* checkpoint) {
     const auto id = next_checkpoint_++;
-    checkpoints_.emplace(id, checkpoint);
+    checkpoints_.emplace(id, Retained{checkpoint, ++use_clock_});
     return id;
   }
-  loom_text_embed_checkpoint_t* Find(std::uint64_t id) const {
+  // A checkpoint a restore is about to use: it becomes the most recently
+  // used.
+  loom_text_embed_checkpoint_t* Use(std::uint64_t id) {
     const auto found = checkpoints_.find(id);
-    return found == checkpoints_.end() ? nullptr : found->second;
+    if (found == checkpoints_.end())
+      return nullptr;
+    found->second.used = ++use_clock_;
+    return found->second.checkpoint;
   }
-  // Releases the oldest retained checkpoint (its cache entry then misses);
-  // false when none is left. Used when the device pool cannot back a row.
-  bool ReleaseOldest() {
+  // Releases the least recently used retained checkpoint, captured or
+  // restored last longest ago (its cache entry then misses); false when none
+  // is left. Used when the device pool cannot back a row. A prefix every
+  // request restores, such as a shared system prompt, stays.
+  bool ReleaseLeastRecent() {
     std::lock_guard lock(mutex_);
     if (checkpoints_.empty())
       return false;
-    auto oldest = checkpoints_.begin();
+    auto least = checkpoints_.begin();
     for (auto it = checkpoints_.begin(); it != checkpoints_.end(); ++it)
-      if (it->first < oldest->first)
-        oldest = it;
-    loom_text_embed_checkpoint_release(embed_, oldest->second);
-    checkpoints_.erase(oldest);
+      if (it->second.used < least->second.used)
+        least = it;
+    loom_text_embed_checkpoint_release(embed_, least->second.checkpoint);
+    checkpoints_.erase(least);
     return true;
   }
   void Release(std::uint64_t id) {
@@ -331,7 +338,7 @@ public:
     const auto found = checkpoints_.find(id);
     if (found == checkpoints_.end())
       return;
-    loom_text_embed_checkpoint_release(embed_, found->second);
+    loom_text_embed_checkpoint_release(embed_, found->second.checkpoint);
     checkpoints_.erase(found);
   }
 
@@ -344,8 +351,14 @@ private:
   std::optional<json::Value> chat_config_;
   std::vector<std::int32_t> extra_stops_;
   mutable std::recursive_mutex mutex_;
-  std::unordered_map<std::uint64_t, loom_text_embed_checkpoint_t*> checkpoints_;
+  struct Retained {
+    loom_text_embed_checkpoint_t* checkpoint;
+    // use_clock_ when it was captured or last restored.
+    std::uint64_t used;
+  };
+  std::unordered_map<std::uint64_t, Retained> checkpoints_;
   std::uint64_t next_checkpoint_{1};
+  std::uint64_t use_clock_{0};
   std::string fingerprint_;
   mutable std::atomic<bool> failed_{false};
 
