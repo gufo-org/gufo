@@ -86,6 +86,35 @@ completion equals its isolated single-user AR run.
 
 ![Multiple users, DSpark](artifacts/charts/multi-dspark.svg)
 
+## TP2 pair
+
+Measured December 16, 2026 on two Strix Halo `gfx1151` hosts with 128 GiB
+each, joined by two USB4 cables (one USB4 RDMA device, GID 1;
+[setup](ROCM.md#tp2-pair)), against one of them alone. Unsloth `UD-Q2_K_XL`
+(185.8 GiB, `Q5_K` Engram on disk), Lucebox's DSpark drafter, HTTP, greedy,
+thinking on, `--context 32768 --sessions 1`. The pair runs with
+`--cache-ram-bytes 4294967296` and keeps every expert resident; one host
+streams its experts through a 90 GiB expert cache (84 GiB with the drafter).
+Decode is 12 chat prompts × 400 tokens, one run each, and every reply is
+identical between the pair and one host. Prefill is one cold prompt per size
+on a fresh server, `max_tokens` 1.
+
+| Workload | One host | TP2 pair | Gain |
+| --- | ---: | ---: | ---: |
+| Decode, AR, median (range) | 11.41 (9.22-13.21) tok/s | 24.61 (23.54-24.77) tok/s | 2.16× |
+| Decode, DSpark, median (range) | 12.51 (10.39-14.40) tok/s | 31.56 (26.00-38.95) tok/s | 2.52× |
+| Prefill, 2,817 tokens | 205.8 tok/s | 1,318.2 tok/s | 6.41× |
+| Prefill, 7,934 tokens | 298.6 tok/s | 1,528.0 tok/s | 5.12× |
+| Prefill, 28,499 tokens | 566.0 tok/s | 1,837.2 tok/s | 3.25× |
+
+The pair's first AR reply (20.56 tok/s) runs while its kernels warm up; its
+median and range exclude it. One host's AR row is the branch leg of the
+alternated `main` / branch run. Prefill on a pair that has just served the 12 decode
+replies was 1,270.4 / 1,462.8 / 1,748.3 tok/s, 3.6-4.8% lower than on a fresh
+pair; the cause is not known. Raw results are in `artifacts/tp2/`: the pair's
+decode, DSpark, prefill and long-prompt runs, and one host's prefill, DSpark
+and the alternated `main` / branch runs ([exactness](QUALITY.md#tp2-exactness)).
+
 ## Loading time
 
 One session, context capacity 262,144, DSpark. Cold model files (page cache

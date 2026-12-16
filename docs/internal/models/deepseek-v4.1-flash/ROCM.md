@@ -149,6 +149,61 @@ time, dense FP16 projections a fifth, and expert read stalls, attention and
 the HC state passes the rest. The FP16 kernels sum in weight-row order, so
 batched logits don't depend on the batch size.
 
+## TP2 pair
+
+Two hosts can hold `UD-Q2_K_XL` whole: each rank keeps its rows of every
+split tensor, routed experts included, resident. The serving options and the
+pair's lifecycle are in the [server reference](../../server.md#tp2-across-two-hosts);
+this section covers the DeepSeek side and the link it was measured on.
+
+**Link.** Two USB4 cables join the hosts; the USB4 RDMA driver exposes them as
+RoCE v2 devices (`gufo diagnose --section rdma` lists them), and the pair uses
+one device with GID index 1. The driver stripes its rails over both cables, so
+a second device adds no bandwidth ([EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair)).
+The pairing and control connections run over TCP on another network. Measured
+with `distributed_tp_exchange_bench`: a 10 KiB exchange takes 21 µs at p50,
+and bulk copies reach 6.8 GB/s per direction device to device.
+
+**Rank roles.** Rank 0 serves HTTP, runs the scheduler and the prompt cache,
+and sends each model call to rank 1, which runs it on its own rows. Both ranks
+take every token in every call, so their exchanges pair one for one.
+
+**Split.** Each rank computes 32 of the 64 query heads; half of `o_a`'s rows
+(4,096); `o_b`, the shared and routed down projections 2,560 of 5,120; routed
+gate and up 1,152 of 2,304 per expert; shared gate and up 1,280 and 1,024; the
+head 64,768 and 64,512 of the vocabulary. The rest (embeddings, `q_a`, KV,
+router, HC mix, Engram) is replicated. After each split product the ranks
+exchange their column blocks (`GatherColumns`), so both hold the full result
+with the same arithmetic as one host. A decode layer has four exchanges (oa,
+attention output, shared and routed mid in one region, sd): 161 per token at
+about 53 µs each, about 8.5 ms of a 41 ms token. Prefill runs 8,192-row
+passes and overlaps each gather with the other half of its rows.
+
+**Memory per rank.** Each rank uploads about 93 GiB at load (43 s from a warm
+page cache) and has about 106-108 GiB of device memory in use after loading.
+With the 8,192-row passes, rank 1 keeps about 10 GiB of host memory free and
+rank 0 about 19 GiB; the Engram table stays on disk on both. The pair runs
+with `--cache-ram-bytes 4294967296`: rank 1 holds half of each of rank 0's
+checkpoints, and rank 0's automatic prompt cache (13 GB) exceeds what rank 1
+can hold, which refuses the pair at startup.
+
+**Drafter.** With `--speculative dspark` the ranks exchange their free memory
+at load, and the drafter (4.72 GiB resident, plus a copy of the full head for
+its rerank) loads on the rank with more, logging `tp_drafter_placement`. That
+rank drafts each block and sends it over the link; both verify the same rows,
+in greedy blocks only (the other rank has no proposal distributions for
+sampled drafts). The drafter pass, 4.9-5.8 ms of a ~76 ms cycle, is the only
+work the other rank waits for; verification takes the rest.
+
+**Known failure.** On December 16, 2026 the link failed mid-prefill with
+`Work Request Flushed Error (status 5)`; both ranks exited. Afterwards every
+queue pair failed with `Transport endpoint is not connected` while the ports
+still reported `ACTIVE`. Reloading the driver left the data path dead (retry
+counter exceeded); rebooting both hosts restored it. After a driver reload the
+same cable can appear under different device names on the two hosts (match
+them by node GUID), so check the pair with `distributed_tp_exchange_bench`
+before serving.
+
 ## Kernels
 
 `kernels/rocm/ds41_v41.h` lists every kernel. Batches run on the model's FP16

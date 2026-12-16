@@ -96,6 +96,59 @@ through one episode (a 5.2K-token prompt at 116 instead of 229 tok/s, and the
 reply after it). Compare prompt runs only when the log's read wait per token
 matches the control (about 3.0 ms for the 4.5K-token prompt).
 
+## TP=2 pair
+
+Measured December 15-16, 2026 on two Strix Halo hosts (128 GiB each) joined by
+USB4 RDMA, `UD-Q2_K_XL`, greedy, 12 prompts × 400 tokens unless noted;
+prefill at 2,817 / 7,934 / 28,499 tokens (3K / 8K / 32K). "One host" streams
+its experts, since 185.8 GiB does not fit. Every retained row kept greedy
+output identical to one host ([QUALITY.md](QUALITY.md#tp2-exactness)); the
+setup is in [ROCM.md](ROCM.md#tp2-pair).
+
+| Area | Retained | Evidence |
+| --- | --- | --- |
+| Split | Exact row split: each rank computes its rows of every split tensor and the ranks join their column blocks, so both hold one host's output bit for bit | No precision gate needed; hashes equal on every run |
+| Experts | Each rank keeps its rows of every routed expert resident, read once at load; no streaming under TP | Decode per prompt: one host 9.2-12.2, streamed TP 10-13, resident TP 17.7-19.2 tok/s (alternated, 6 prompts) |
+| Link | The communicator's device blocks in its host waits instead of spinning (`hipDeviceScheduleBlockingSync`): HIP's spinning host waits held off the per-CPU work that completes USB4 transfers | Pipelined ≤ 64 KiB exchanges, p99 1-8 ms → 80-350 µs; p50 unchanged at 17-40 µs |
+| Link | Every message up to 32 KiB travels at 32 KiB: the USB4 driver keeps its receive credit only for a send of the previous send's length, and a length change costs a release, a handshake round trip and a 1-2 ms sleep when the peer is busy | Decode 18-19 → 23.5-24.1 tok/s |
+| Prefill | Passes of 8,192 rows under TP (one host keeps its own widths) | 4,096-row passes 1,313 / 1,552 / 1,712 → 1,323 / 1,555 / 1,788 tok/s; costs ~3 GiB of host memory per rank |
+| Prefill | Each gather site splits its rows in two halves: half A's gather leaves while half B computes, and each half's FFN close starts when its sums arrive | Before: 1,084 / 1,377 / 1,512; attention + MoE halves 1,310 / 1,507 / 1,662; + the sd gather and HC pass in halves 1,313 / 1,552 / 1,712 tok/s. Rule found on the way: a started gather's own rows must stay intact until it finishes (the first attempt overwrote them and changed the output) |
+| Prefill | Routed FP16 tiles of 128 slots when the experts average 64 or more slots each (also on one host) | Kernel, `IQ2_XS`, 64 → 128 slots: 2,816 rows 39.2 → 40.3 ms, 4,096 55.3 → 51.6, 6,144 79.0 → 69.5, 8,192 101.7 → 93.6; pair 1,323 / 1,555 / 1,788 → 1,358 / 1,548 / 1,831 tok/s; one host unchanged within 1.9% |
+| DSpark | The drafter runs on the rank with more memory left and shares each block over the link; both ranks verify the same rows | 12 prompts 26.0-39.4, median 32.1 tok/s against plain TP ~24 |
+
+Rejected or not taken:
+
+- **Exchange-free floors** (exchanges skipped, output wrong, timing only):
+  decode 30.2-30.9 tok/s, prefill 1,606 / 1,708 / 1,758 tok/s. With every
+  wait and copy removed, a 3K prompt still takes ~1,650 tok/s of compute.
+- **K-split of `o_b` and the down projections** (each rank sums its K half,
+  one reduce instead of the oa and mid gathers): skipping those two gathers
+  measured 25.6-26.2 against 23.7-24.5 tok/s, so ~25.5 at best. It changes
+  the FP32 sum order and gives up identity with one host: not taken.
+- **A second RDMA device** with each large gather's later half on it:
+  prefill 1,157 / 1,362 / 1,514 against 1,084 / 1,377 / 1,512 tok/s, decode
+  24.2. The driver already stripes its rails over both cables.
+- **Weight prefetch during exchanges.** On a side stream: 20.4-20.9 against
+  23.7-24.4 tok/s, and the same with zero bytes, so the loss is the
+  cross-stream event per gather. Inside the wait kernel, in extra blocks:
+  23.8-24.6 tok/s, noise; the next GEMVs kept their times (weights are
+  coarse-grained managed memory, and the MALL gain of a microbenchmark,
+  231 → 825 GB/s up to 28 MB, did not carry over).
+- **Lane-parallel Sinkhorn in the small HC mix**: 12.2 → 8.1 µs at `-O3`,
+  but the release build's `-ffast-math` serial loop is already 7.2 µs, and the
+  lane version was slower and not bit-identical.
+- **CPU pinning and spin waits while the pair streamed experts**: separate
+  CPUs for the main and worker threads gave 20-22 against 10-12 tok/s, but a
+  whole-process pin dropped to 4.8 in another build. `HIP_BLOCK_SYNC`,
+  `ROC_ACTIVE_WAIT_TIMEOUT`, `SCHED_IDLE`, sleeping spins and blocking-sync
+  events did not fix the waits the device flag fixes. Moot with resident
+  experts.
+- **DSpark draft ahead of the next cycle**: a cycle's only rank-0-only work
+  is the drafter pass, 4.9-5.8 ms of ~76 ms; the host time between cycles is
+  ~0, so there is nothing to hide it behind. Sharing the block device to
+  device instead of through the host: both ranks need the tokens on the host
+  (embedding rows, Engram hashes and reads) before verifying.
+
 ## Rejected
 
 - Expert cache use half-life 4,096 tokens or use cap 8 (instead of 2,048

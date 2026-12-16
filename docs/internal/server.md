@@ -1591,12 +1591,23 @@ endpoints that require one; the Gufo server itself ignores credentials.
 
 ## TP=2 across two hosts
 
-`gufo serve llm` can split Qwen3.8-Flash-Next across two hosts: each host
-holds half of every split weight block, and the two ranks sum their partial
-results over an RDMA link after each mixer and MoE block. **Rank 0** serves
-HTTP and runs the scheduler and the cache; **rank 1** serves nothing, runs
-each model call rank 0 makes on its own half, and keeps its half of rank 0's
-checkpoints. Other models refuse `--tp-world-size 2` at load.
+`gufo serve llm` can split Qwen3.8-Flash-Next and DeepSeek V4.1 Flash across
+two hosts. **Rank 0** serves HTTP and runs the scheduler and the cache;
+**rank 1** serves nothing, runs each model call rank 0 makes on its own half,
+and keeps its half of rank 0's checkpoints. Other models refuse
+`--tp-world-size 2` at load.
+
+- Qwen3.8-Flash-Next: each host holds half of every split weight block, and
+  the two ranks sum their partial results over an RDMA link after each mixer
+  and MoE block.
+- DeepSeek V4.1 Flash: each host holds its half of the rows of every split
+  tensor, routed experts included, all resident in memory (about 93 GiB per
+  host for `UD-Q2_K_XL`; the Engram tables stay on disk). The ranks exchange
+  their halves of each split output over the link, so each one sees the full
+  result one host computes, and greedy output matches one host's. With
+  `--speculative dspark` the drafter loads on the rank with more memory left,
+  which logs `tp_drafter_placement`; the pair fails to start when it fits
+  neither. Image input (`--mmproj`) is refused.
 
 ```sh
 (umask 077; head -c 32 /dev/urandom > tp.token)
