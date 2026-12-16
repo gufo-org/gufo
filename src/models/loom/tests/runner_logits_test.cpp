@@ -1245,9 +1245,9 @@ void TestCopyDrafts() {
               std::to_string(run.lookup_accepted) + " of " +
               std::to_string(run.lookup));
   }
-  // One batch: two rows copy their prompt's document, a third (another
-  // prompt, nothing to copy) verifies the drafter's proposals beside them.
-  // Each row's text is what it writes alone.
+  // One batch: two rows that could copy their prompt's document, and a third
+  // (another prompt, nothing to copy). While rows share an epoch none copies
+  // (CopyGate); each row's text is what it writes alone.
   fake::reset();
   fake::state().draft_depth = 3;
   fake::state().copy_text = doc;
@@ -1314,7 +1314,8 @@ void TestCopyDrafts() {
       auto& row = rows[which[i]];
       if (steps[i].failure)
         std::rethrow_exception(steps[i].failure);
-      copied += steps[i].lookup_accepted_tokens;
+      if (steps.size() > 1)
+        copied += steps[i].lookup_tokens;
       for (const auto& selection : steps[i].selections) {
         row.sampler->Accept(selection.token);
         row.text += selection.piece;
@@ -1328,7 +1329,7 @@ void TestCopyDrafts() {
         "copying rows in a batch: " + rows[0].text + " | " + rows[1].text);
   CHECK(rows[2].text == alone,
         "the drafter's row beside them: " + rows[2].text + " vs " + alone);
-  CHECK(copied > 0, "the batch verified copies");
+  CHECK(copied == 0, "no copies beside other rows");
   fake::reset();
 }
 
@@ -1377,6 +1378,53 @@ void TestSpanCapacityRetry() {
     CHECK(fake::state().opened_spans == 2, "a span count that compiles stays");
   }
   fake::reset();
+}
+
+// The copy gate: copies that make epochs slower back off, copies that make
+// them faster keep going, with short drafting runs to keep measuring.
+void TestCopyGate() {
+  std::cerr << "copy gate: copies stay only where they speed epochs up\n";
+  // Feeds `epochs` eligible epochs at width 2: copying epochs run at
+  // `copy_rate` tokens/ms, the others at `plain_rate`. Returns how many
+  // copied.
+  const auto run = [](CopyGate& gate, double copy_rate, double plain_rate,
+                      int epochs) {
+    int copied = 0;
+    for (int e = 0; e < epochs; ++e) {
+      const bool copy = gate.Allow(2);
+      copied += copy;
+      gate.Observe(2, copy, copy ? copy_rate : plain_rate, 1.0);
+    }
+    return copied;
+  };
+  {
+    CopyGate gate;
+    const int copied = run(gate, 12.0, 10.0, 640);
+    // Copying runs of 56 epochs between drafting runs of 8.
+    CHECK(copied >= 640 * 56 / 64 - 24,
+          "faster copies keep copying: " + std::to_string(copied));
+  }
+  {
+    CopyGate gate;
+    const int copied = run(gate, 7.0, 10.0, 640);
+    CHECK(copied < 640 / 4,
+          "slower copies back off: " + std::to_string(copied));
+    CHECK(run(gate, 7.0, 10.0, 640) < 640 / 16,
+          "and stay off while they keep losing");
+  }
+  {
+    // Width 1 learns apart from width 2.
+    CopyGate gate;
+    run(gate, 7.0, 10.0, 640);
+    int alone = 0;
+    for (int e = 0; e < 64; ++e) {
+      const bool copy = gate.Allow(1);
+      alone += copy;
+      gate.Observe(1, copy, copy ? 12.0 : 10.0, 1.0);
+    }
+    CHECK(alone >= 48,
+          "another width copies on its own measure: " + std::to_string(alone));
+  }
 }
 
 // The package's rendering as text, and the prompt's token count.
@@ -1481,6 +1529,7 @@ int main() {
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
   TestSpanCapacityRetry();
+  TestCopyGate();
   TestCopyDrafts();
   TestSharedPrefix();
   TestRenderAndCount();
