@@ -5,13 +5,13 @@
  * prefill), or are drawn at random. Weights are random blocks, larger than
  * the caches, so the reads stay DRAM-cold.
  *
- * Gate/up types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS. The output is
- * checked against the FP32-activation expert GEMV on the first slots. --tokens
- * sets the batch (2048 by default). --down-type gives the down projection its
- * own type, as the Unsloth Dynamic builds do (also IQ3_S 21, MXFP4 39 and
- * Q2_K 10).
+ * Gate/up types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, MXFP4. The
+ * output is checked against the FP32-activation expert GEMV on the first
+ * slots. --tokens sets the batch (2048 by default). --down-type gives the down
+ * projection its own type, as the Unsloth Dynamic builds do (also IQ3_S 21
+ * and Q2_K 10).
  *
- *   ds41_f16_bench [--type 19|29|16|17|22|18] [--counts FILE] [--line N]
+ *   ds41_f16_bench [--type 19|29|16|17|22|18|39] [--counts FILE] [--line N]
  *                  [--reps N] [--tokens N] [--down-type 18|10|...]
  *   ds41_f16_bench --type 13|14|8 --dense M,K[,GROUPS] [--tokens N] [--reps N]
  *                  [--x-half 1]

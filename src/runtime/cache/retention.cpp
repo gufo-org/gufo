@@ -83,6 +83,8 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
       if (pass != passes.begin() && position - *std::prev(pass) <= 128 &&
           *std::prev(pass) > r.reused && *std::prev(pass) - r.reused >= 2048)
         position = *std::prev(pass);
+      else if (!std::ranges::binary_search(passes, position))
+        position = adapter.OptionalCaptureBoundary(slot, position, r.prompt);
       if (position > r.reused && position - r.reused >= 2048 &&
           r.prompt - position > 128) {
         add(position, CheckpointPurpose::kGrid, false);
@@ -91,6 +93,8 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
     }
   }
   const auto learned = [&](Rows position) {
+    if (!std::ranges::binary_search(passes, position))
+      position = adapter.OptionalCaptureBoundary(slot, position, r.prompt);
     if (position < r.reused || position - r.reused < 512)
       return;
     Rows planned = 0;

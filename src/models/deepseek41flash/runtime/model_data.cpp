@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "../kernels/rocm/resident_api.h"
+#include "engram_row_cache.h"
 #include "expert_store.h"
 #include "model.h"
 #include "model_data_internal.h"
@@ -1022,6 +1023,7 @@ static bool tensor_is_routed_gate_up_type(uint32_t type) {
     case DS41_TENSOR_IQ2_XS:
     case DS41_TENSOR_IQ2_S:
     case DS41_TENSOR_IQ3_XXS:
+    case DS41_TENSOR_MXFP4:
       return true;
     default:
       return false;
@@ -1135,27 +1137,25 @@ static void weights_validate_layout(const ds41_weights* w) {
     tensor_expect_dense(l->attn_output_b, 2, out_low_dim, DS41_N_EMBD);
 
     if (ds41_layer_is_kv_source(il)) {
-      tensor_expect(l->attn_compressor_kv, DS41_TENSOR_BF16, 2, DS41_N_EMBD,
-                    DS41_N_HEAD_DIM);
+      tensor_expect_dense(l->attn_compressor_kv, 2, DS41_N_EMBD,
+                          DS41_N_HEAD_DIM);
       tensor_expect(l->attn_compressor_norm, DS41_TENSOR_F32, 1,
                     DS41_N_HEAD_DIM);
       if (ratio > 1) {
-        tensor_expect(l->attn_compressor_gate, DS41_TENSOR_BF16, 2, DS41_N_EMBD,
-                      DS41_N_HEAD_DIM);
+        tensor_expect_dense(l->attn_compressor_gate, 2, DS41_N_EMBD,
+                            DS41_N_HEAD_DIM);
       } else if (l->attn_compressor_gate) {
         tensor_reject(l->attn_compressor_gate,
                       "is unexpected on a ratio-1 layer");
       }
-      tensor_expect(l->indexer_attn_k, DS41_TENSOR_BF16, 2, DS41_N_HEAD_DIM,
-                    DS41_N_INDEXER_HEAD_DIM);
+      tensor_expect_dense(l->indexer_attn_k, 2, DS41_N_HEAD_DIM,
+                          DS41_N_INDEXER_HEAD_DIM);
       tensor_expect(l->indexer_k_norm, DS41_TENSOR_F32, 1,
                     DS41_N_INDEXER_HEAD_DIM);
     }
     if (ds41_layer_is_index_source(il)) {
-      tensor_expect(l->indexer_attn_q_b, DS41_TENSOR_BF16, 2, DS41_N_LORA_Q,
-                    index_q_dim);
-      tensor_expect(l->indexer_proj, DS41_TENSOR_BF16, 2, DS41_N_EMBD,
-                    DS41_N_INDEXER_HEAD);
+      tensor_expect_dense(l->indexer_attn_q_b, 2, DS41_N_LORA_Q, index_q_dim);
+      tensor_expect_dense(l->indexer_proj, 2, DS41_N_EMBD, DS41_N_INDEXER_HEAD);
     }
     if (ds41_layer_engram_slot(il) >= 0) {
       tensor_expect(l->engram_gate, DS41_TENSOR_F32, 2, DS41_N_EMBD,
@@ -1706,7 +1706,8 @@ static void warn_free_cma(void) {
  */
 
 static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
-                        const ds41_model* backbone, const std::string& path) {
+                        const ds41_model* backbone, const std::string& path,
+                        uint32_t engram_index) {
   model_open(&e->file, {path});
   const ds41_model* m = &e->file;
   /* The Engram file has no architecture of its own; it belongs to the build
@@ -1724,16 +1725,16 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
   /* A build may link the Engram file another build published (they share
    * one table), whose split header names its own position; say so. */
   uint32_t engram_no = 0, engram_count = 0;
-  const uint32_t backbone_count = backbone->n_shards + 1;
+  const uint32_t build_count = backbone->n_shards + 1;
   if (model_get_u32(m, "split.no", &engram_no) &&
       model_get_u32(m, "split.count", &engram_count) &&
-      (engram_count != backbone_count || engram_no + 1 != backbone_count))
+      (engram_count != build_count || engram_no != engram_index))
     gufo::server::Logger::LogFormatted(
         gufo::server::LogLevel::kWarn, "ds41",
         "Engram %s is labelled shard %u of %u but serves as shard %u of %u of "
         "this build (a table shared with another build)",
-        path.c_str(), engram_no + 1, engram_count, backbone_count,
-        backbone_count);
+        path.c_str(), engram_no + 1, engram_count, engram_index + 1,
+        build_count);
   ds41_tensor* t = required_tensor(m, "per_layer_token_embd.weight");
   tensor_expect_dims(t, 2, DS41_ENGRAM_HEAD_DIM, (uint64_t)rows, 0);
   if (t->type != DS41_TENSOR_IQ4_NL && t->type != DS41_TENSOR_Q5_K &&
@@ -1741,12 +1742,42 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
     tensor_reject(t, "has an unsupported Engram row type");
   e->table = t;
   e->row_bytes = t->bytes / (uint64_t)rows;
+  /* 256 MiB holds about 1.45M Q5_K rows: the distinct rows of some eight
+   * long prompts, while costing the expert cache little. Allocated at load,
+   * so the expert cache sizes around it. */
+  e->rows = new EngramRowCache(256ull << 20, e->row_bytes);
 #if defined(__linux__)
   /* Rows are read with positioned reads; without the hint each read would
    * pull in read-ahead the next row does not use. */
   for (uint32_t i = 0; i < m->n_shards; i++)
     (void)posix_fadvise(m->shard_fd[i], 0, 0, POSIX_FADV_RANDOM);
 #endif
+}
+
+/* The index of a split build's Engram file: the shard holding one tensor
+ * (the table), found from the GGUF headers because builds place it
+ * differently: last in UD-IQ2_XXS, before a last shard of dense tensors in
+ * UD-Q4_K_XL. A linked table keeps its own split header, so the files, not
+ * their labels, decide. Without such a shard, the last; engram_open then
+ * reports what it found. */
+static size_t engram_shard_index(const std::vector<std::string>& paths) {
+  size_t index = paths.size() - 1;
+  for (size_t i = 1; i < paths.size(); ++i) {
+    uint8_t head[16];  // magic, version, tensor count (little-endian)
+    const gufo::platform::PlatformFile f =
+        gufo::platform::OpenReadFile(paths[i]);
+    const bool read = gufo::platform::FileValid(f) &&
+                      gufo::platform::ReadFileAt(f, head, sizeof(head), 0) ==
+                          sizeof(head);
+    if (gufo::platform::FileValid(f))
+      gufo::platform::CloseFile(f);
+    uint64_t n_tensors = 0;
+    if (read)
+      memcpy(&n_tensors, head + 8, sizeof(n_tensors));
+    if (read && n_tensors == 1)
+      index = i;
+  }
+  return index;
 }
 
 /* Builds published before the llama.cpp layout name the Engram file in
@@ -1766,6 +1797,7 @@ static void require_current_layout(const ds41_model* m, const char* path) {
 static void engram_close(ds41_engram_tables* e) {
   if (!e)
     return;
+  delete e->rows;
   model_close(&e->file);
   free(e);
 }
@@ -1869,11 +1901,12 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     e->weights =
         static_cast<ds41_weights*>(ds41_xcalloc(1, sizeof(ds41_weights)));
 
-    /* The last shard of a build is the Engram file all builds share. */
+    /* One shard of a build is the Engram file all builds share. */
     std::vector<std::string> shards = model_shard_paths(opt->model_path);
-    const std::string engram_path = shards.back();
+    const size_t engram_index = engram_shard_index(shards);
+    const std::string engram_path = shards[engram_index];
     if (shards.size() > 1)
-      shards.pop_back();
+      shards.erase(shards.begin() + (std::ptrdiff_t)engram_index);
     model_open(e->model, shards);
     require_current_layout(e->model, opt->model_path);
     if (shards.size() == 1 && engram_path == shards[0])
@@ -1884,7 +1917,8 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     {
       e->engram = static_cast<ds41_engram_tables*>(
           ds41_xcalloc(1, sizeof(ds41_engram_tables)));
-      engram_open(e->engram, e->weights, e->model, engram_path);
+      engram_open(e->engram, e->weights, e->model, engram_path,
+                  (uint32_t)engram_index);
       gufo::server::Logger::LogFormatted(
           gufo::server::LogLevel::kInfo, "ds41",
           "%s: %u backbone shard(s), %.2f GiB device-eligible weights; Engram %s "

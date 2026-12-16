@@ -207,12 +207,13 @@ public:
   [[nodiscard]] int Position() const;
   [[nodiscard]] int ContextSize() const;
   [[nodiscard]] std::uint32_t PrefillCapacity() const;
-  /// Wide prefill rows (ds41_decoder_map_wide): the bytes a map takes (0:
-  /// none), whether a prompt with `remaining` uncached tokens runs wider
-  /// passes once they are mapped, and mapping and releasing them.
-  [[nodiscard]] std::uint64_t WideScratchBytes() const;
+  /// Wide prefill rows (ds41_decoder_map_wide): the bytes a map for a
+  /// prompt of `remaining` uncached tokens takes (0: none), whether such a
+  /// prompt runs wider passes once they are mapped, and mapping and
+  /// releasing them.
+  [[nodiscard]] std::uint64_t WideScratchBytes(std::uint64_t remaining) const;
   [[nodiscard]] bool WantsWidePrefill(std::uint64_t remaining) const;
-  [[nodiscard]] bool MapWideScratch();
+  [[nodiscard]] bool MapWideScratch(std::uint64_t remaining);
   void ReleaseWideScratch();
   [[nodiscard]] std::uint64_t PayloadBytes() const;
 

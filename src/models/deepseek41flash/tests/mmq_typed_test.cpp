@@ -36,9 +36,36 @@ constexpr TypeCase kQ4K = {"Q4_K", 12, 144, 256};
 constexpr TypeCase kExpertOnlyTypes[] = {
     {"IQ3_XXS", 18, 98, 256},
     {"IQ3_S", 21, 110, 256},
-    {"MXFP4", 39, 17, 32},
     {"Q2_K", 10, 84, 256},
 };
+// MXFP4 routed experts (UD-Q4_K_XL's gate, up and down; UD-Q2_K_XL's down in
+// some layers): eight 17-byte blocks of 32 values per 256-value block, as the
+// kernels take them.
+constexpr TypeCase kMxfp4 = {"MXFP4", 39, 136, 256};
+
+// MXFP4 from the OCP Microscaling specification v1.0, independent of the
+// kernels' tables: a block is an E8M0 exponent byte (scale 2^(e - 127)) and
+// 16 bytes of E2M1 codes, element j in the low nibble of byte j and element
+// j + 16 in its high nibble. E2M1: sign, two exponent bits (bias 1), one
+// mantissa bit; exponent 0 is subnormal (0 or 0.5).
+float E2M1(uint8_t code) {
+  const int exponent = (code >> 1) & 3, mantissa = code & 1;
+  const float magnitude =
+      exponent == 0 ? 0.5f * mantissa
+                    : std::ldexp(1.0f + 0.5f * mantissa, exponent - 1);
+  return (code & 8) ? -magnitude : magnitude;
+}
+
+void DequantizeMxfp4(const uint8_t* src, float* dst, int k) {
+  for (int b = 0; b < k / 32; ++b) {
+    const uint8_t* block = src + 17 * b;
+    const float scale = std::ldexp(1.0f, block[0] - 127);
+    for (int j = 0; j < 16; ++j) {
+      dst[32 * b + j] = scale * E2M1(block[1 + j] & 0xF);
+      dst[32 * b + j + 16] = scale * E2M1(block[1 + j] >> 4);
+    }
+  }
+}
 
 uint16_t RandomHalf(std::mt19937& rng) {
   // Normal f16 scales in [2^-8, 2^-5) with a random sign.
@@ -67,13 +94,15 @@ std::vector<uint8_t> RandomBlocks(const TypeCase& t, std::size_t blocks,
                                                            << 12);
         put(48 + 2 * i, word);
       }
+    } else if (t.type == 39) {
+      // MXFP4 scales 2^-7 to 2^0, the routed experts' range.
+      for (int i = 0; i < 8; ++i)
+        block[17 * i] = static_cast<uint8_t>(120 + rng() % 8);
     } else if (t.type == 14) {
       put(208, RandomHalf(rng));  // Q6_K keeps d after its scales
     } else if (t.type == 10) {
       put(80, RandomHalf(rng));  // Q2_K keeps d and dmin after its codes
       put(82, RandomHalf(rng));
-    } else if (t.type == 39) {
-      block[0] = static_cast<uint8_t>(118 + rng() % 8);  // scale 2^-10 .. 2^-3
     } else {
       put(0, RandomHalf(rng));
       if (t.type == 13 || t.type == 12)
@@ -260,17 +289,6 @@ double RelativeError(const std::vector<float>& got,
     ref += want[i] * want[i];
   }
   return std::sqrt(err / std::max(ref, 1e-30));
-}
-
-void DequantizeMxfp4(const uint8_t* src, float* dst, int k) {
-  for (int b = 0; b < k / 32; ++b) {
-    const uint8_t* block = src + 17 * b;
-    const float scale = std::ldexp(1.0f, block[0] - 128);
-    for (int j = 0; j < 16; ++j) {
-      dst[32 * b + j] = kMxfp4Values[block[1 + j] & 15] * scale;
-      dst[32 * b + 16 + j] = kMxfp4Values[block[1 + j] >> 4] * scale;
-    }
-  }
 }
 
 // Host dequantization of one row of any type the vec kernels take.
@@ -768,6 +786,59 @@ bool ExpertGemvCase(const TypeCase& t, int M, int K, bool per_slot,
   (void)hipFree(got);
   (void)hipFree(want);
   return e < 2e-2 && dropped_zero;
+}
+
+// The FP32 expert GEMV against the specification's dequantized products in
+// double precision, directly and through the streamed store's pointer
+// table (which must match bit for bit).
+bool ExpertHostCase(const TypeCase& t, int M, int K, bool per_slot,
+                    std::mt19937& rng) {
+  constexpr int kExperts = 12;
+  constexpr int kSlots = 6;
+  const std::size_t expert_bytes =
+      static_cast<std::size_t>(M) * K / t.block_values * t.block_bytes;
+  const auto w = RandomBlocks(
+      t, static_cast<std::size_t>(kExperts) * M * K / t.block_values, rng);
+  std::normal_distribution<float> normal;
+  std::vector<float> x(static_cast<std::size_t>(per_slot ? kSlots : 1) * K);
+  for (auto& v : x)
+    v = normal(rng);
+  const std::vector<int32_t> ids = {3, 11, 0, 7, -1, 5};
+  std::vector<float> slot_x(static_cast<std::size_t>(kSlots) * K);
+  for (int s = 0; s < kSlots; ++s)
+    std::copy_n(x.begin() + (per_slot ? static_cast<std::size_t>(s) * K : 0), K,
+                slot_x.begin() + static_cast<std::size_t>(s) * K);
+  const auto want = HostProducts(t, w, ids, slot_x, M, K);
+  std::vector<const void*> table_host(kExperts);
+  auto* dw = Device(w);
+  for (int e = 0; e < kExperts; ++e)
+    table_host[e] = reinterpret_cast<const uint8_t*>(dw) + e * expert_bytes;
+  auto* dtable = Device(table_host);
+  auto* dx = Device(x);
+  auto* dids = Device(ids);
+  const std::size_t n_out = static_cast<std::size_t>(M) * kSlots;
+  float *got = nullptr, *got_table = nullptr;
+  (void)Alloc(&got, sizeof(float) * n_out);
+  (void)Alloc(&got_table, sizeof(float) * n_out);
+  bool ok = !want.empty() &&
+            ds41_v41_gemv_experts(t.type, dw, expert_bytes, dids, kSlots, dx,
+                                  per_slot ? K : 0, 1, got, M, K) == 0 &&
+            ds41_v41_gemv_experts(t.type, dw, expert_bytes, dids, kSlots, dx,
+                                  per_slot ? K : 0, 1, got_table, M, K,
+                                  reinterpret_cast<const void* const*>(dtable),
+                                  1) == 0;
+  const auto g = ok ? Host(got, n_out) : std::vector<float>();
+  const auto gt = ok ? Host(got_table, n_out) : std::vector<float>();
+  const double e = ok ? RelativeError(g, want) : INFINITY;
+  const bool table_same =
+      ok && std::memcmp(g.data(), gt.data(), n_out * sizeof(float)) == 0;
+  std::printf("experts host %-8s M=%d K=%d per_slot=%d rel_err=%.2e table=%s\n",
+              t.name, M, K, per_slot, e, table_same ? "same" : "DIFFERENT");
+  for (void* p : {static_cast<void*>(dw), static_cast<void*>(dtable),
+                  static_cast<void*>(dx), static_cast<void*>(dids),
+                  static_cast<void*>(got), static_cast<void*>(got_table)})
+    (void)hipFree(p);
+  return e < 1e-5 && table_same;
 }
 
 /* Fused gate/up SwiGLU (dense GEMV for Q5_K/Q8_0, routed experts for the IQ
@@ -1409,6 +1480,26 @@ int main(int argc, char** argv) {
     ok = RoutedF16Case(t, 5120, 2304, 300, 384, 6, false, rng) && ok;
     ok = RoutedF16Case(t, 33, 256, 33, 16, 6, false, rng) && ok;
   }
+  /* MXFP4: the vendored mmvq against the specification (checks the host
+   * reference too), then the FP32 expert GEMV against both. */
+  ok = MoeVecCase(kMxfp4, 256, 1024, 1, 6, rng) && ok;
+  ok = MoeVecCase(kMxfp4, 128, 2304, 6, 1, rng) && ok;
+  ok = ExpertHostCase(kMxfp4, 2304, 5120, false, rng) && ok;
+  ok = ExpertHostCase(kMxfp4, 5120, 2304, true, rng) && ok;
+  ok = ExpertHostCase(kMxfp4, 96, 256, true, rng) && ok;
+  ok = ExpertGemvCase(kMxfp4, 2304, 5120, false, rng) && ok;
+  ok = ExpertGemvCase(kMxfp4, 512, 2304, true, rng) && ok;
+  ok = ExpertGemvCase(kMxfp4, 5120, 2304, true, rng) && ok;
+  for (const int n : {2, 3, 4, 5, 6, 7, 8, 12, 16})
+    ok = ExpertTokensCase(kMxfp4, 512, 2304, n, rng) && ok;
+  ok = SwigluCase(kMxfp4, 2304, 5120, rng) && ok;
+  for (const int n_experts : {16, 384}) {
+    ok = RoutedF16Case(kMxfp4, 256, 1024, 200, n_experts, 6, true, rng) && ok;
+    ok = RoutedF16Case(kMxfp4, 512, 2304, 200, n_experts, 6, false, rng) && ok;
+  }
+  ok = RoutedF16Case(kMxfp4, 5120, 2304, 300, 384, 6, false, rng) && ok;
+  ok = RoutedF16Case(kMxfp4, 33, 256, 33, 16, 6, true, rng) && ok;
+  ok = RoutedF16Case(kMxfp4, 33, 256, 33, 16, 6, false, rng) && ok;
   ds41_mmq_cleanup();
   if (g_failed_allocations > 0)
     std::printf(

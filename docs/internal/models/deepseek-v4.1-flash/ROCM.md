@@ -23,6 +23,12 @@ size classes each, so a given expert cache holds a smaller share of them.
 `deepseek41` the 1214 `UD-IQ2_XXS`. The shards `-0000{1..6}-of-00007.gguf`
 hold 185.8 GiB, and the last is the same 125.9 GiB `Q5_K` Engram table.
 
+`UD-Q4_K_XL` (`gufo model install deepseek41-q4`) quantizes every routed
+projection to MXFP4: 268.9 GiB of experts, 17.9 MiB each, in one slot size
+class. Its indexer projections are `Q8_0`, and its Engram table is a 194.6 GiB
+`Q8_0` one in shard 8 of 9, before a last shard of dense tensors. The loader
+finds the Engram shard as the one holding a single tensor.
+
 | Part | Size | Where |
 | --- | ---: | --- |
 | Dense weights (attention, shared experts, head, router, mix) | 7.0 GiB | Device heap |
@@ -80,6 +86,18 @@ evaluation and overlap the layers before them. A 2,048-token batch issues
 about 98,000 reads: under 10% of its bytes but nearly all of its read
 operations. The wait stays around 0.1 ms per batch when warm. On Linux the
 table is opened with `POSIX_FADV_RANDOM`.
+
+Unsloth's `engram/` folder also has the checkpoint's `MXFP8` table (189 GiB).
+To use it with `UD-IQ2_XXS`, link it in place of the last shard:
+
+```sh
+ln -sf ../engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file \
+  UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf
+```
+
+A table records its shard position, which must match the build's: Gufo
+refuses a split model whose shards disagree. Copy the table and run
+`tools/models/deepseek41flash/engram_split.py` to rewrite the position.
 
 ## Decode
 

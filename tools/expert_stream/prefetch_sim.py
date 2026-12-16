@@ -31,8 +31,9 @@ class CachePolicy:
     decay: float = DECAY        # ticks (prepares) to halve a score
     count_cap: int = 4          # most routes counted per call
     recent_bonus: float = 4.0   # routed in the batch's last 16 rows
-    admit_div: int = 32         # prefill admits counts >= max(admit_min, n / admit_div)
+    admit_div: int = 32         # prefill admits counts >= max(admit_min, min(n, narrow_rows) / admit_div)
     admit_min: int = 4
+    narrow_rows: int = 2048
     admit_all: bool = False     # prefill admits every expert it read
     floor: float = 0.0          # weight of the seeded (popularity) score kept as a floor
 
@@ -163,7 +164,7 @@ class Cache:
             if self.slot_of[layer, e] < 0:
                 missing.append(e)
                 admit[e] = (pol.admit_all or n <= RECENT_ROWS or recent[e] > 0
-                            or counts[e] >= max(pol.admit_min, n // pol.admit_div))
+                            or counts[e] >= max(pol.admit_min, min(n, pol.narrow_rows) // pol.admit_div))
         return missing, admit, hits.reshape(ids.shape)
 
     def admit(self, layer, missing, admit):

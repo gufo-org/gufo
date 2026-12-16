@@ -213,6 +213,7 @@ int main(int argc, char** argv) {
       {"iq3xxs_up", 18, 98, 2304, 5120, false},
       {"iq3xxs_down", 18, 98, 5120, 2304, true},
       {"iq3s_down", 21, 110, 5120, 2304, true},
+      {"mxfp4_up", 39, 136, 2304, 5120, false},
       {"mxfp4_down", 39, 136, 5120, 2304, true},
       {"q2k_down", 10, 84, 5120, 2304, true},
   };
