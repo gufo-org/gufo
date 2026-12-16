@@ -230,6 +230,7 @@ public:
                    "drafter\n");
     loom_text_embed_logits_info(embed_, &logits_);
     chat_config_ = LoadChatConfig(path);
+    extra_stops_ = LoadExtraStops(path);
     fingerprint_ = PackageFingerprint(path, preset);
   }
   ~LoomModel() {
@@ -248,6 +249,14 @@ public:
   // when it has one.
   [[nodiscard]] const std::optional<json::Value>& chat_config() const {
     return chat_config_;
+  }
+  // Tokens beside the package's stop token that end a response
+  // (llm_config.json "extra_eos_ids", as llama.cpp's end-of-generation
+  // tokens): Loom's sampler stops only at the stop token, so Gufo ends the
+  // response at these itself. Gemma 4 writes <|tool_response> after its
+  // calls, then <eos>.
+  [[nodiscard]] bool ExtraStop(std::int32_t id) const {
+    return std::ranges::find(extra_stops_, id) != extra_stops_.end();
   }
   // The logits capability of this load (enabled: rows can be read).
   [[nodiscard]] const loom_text_embed_logits_info_t& logits() const {
@@ -333,6 +342,7 @@ private:
   std::uint32_t draft_depth_{0};
   loom_text_embed_logits_info_t logits_{};
   std::optional<json::Value> chat_config_;
+  std::vector<std::int32_t> extra_stops_;
   mutable std::recursive_mutex mutex_;
   std::unordered_map<std::uint64_t, loom_text_embed_checkpoint_t*> checkpoints_;
   std::uint64_t next_checkpoint_{1};
@@ -369,6 +379,29 @@ private:
     } catch (const std::exception&) {
     }
     return std::nullopt;
+  }
+
+  // llm_config.json's "extra_eos_ids"; none without the file.
+  static std::vector<std::int32_t> LoadExtraStops(const std::string& path) {
+    std::vector<std::int32_t> ids;
+    const auto manifest = ManifestPath(path);
+    if (!manifest)
+      return ids;
+    std::ifstream in(manifest->parent_path() / "llm_config.json",
+                     std::ios::binary);
+    if (!in)
+      return ids;
+    const std::string text((std::istreambuf_iterator<char>(in)), {});
+    try {
+      const auto config = json::parse(text);
+      if (const auto* extra = config.find("extra_eos_ids");
+          extra != nullptr && extra->is_array())
+        for (const auto& id : extra->items())
+          if (id.is_number())
+            ids.push_back(static_cast<std::int32_t>(id.as_size(0)));
+    } catch (const std::exception&) {
+    }
+    return ids;
   }
 
   // The card declares "llm.logits" (the package carries the readback).

@@ -65,6 +65,9 @@ public:
   bool produced{false};
   bool unconstrained{false};
   bool flushed{false};
+  // A drafted step consumed one of the package's extra stop tokens: the
+  // response has ended, though the row went on.
+  bool ended{false};
   // Whether the streamed output is inside reasoning, and its token count.
   bool reasoning{false};
   std::size_t reasoning_tokens{0};
@@ -389,10 +392,12 @@ public:
     return native_.tools.has_value();
   }
 
+  // The package's stop token or one of its extra ones (LoomModel::ExtraStop).
   [[nodiscard]] bool IsStopToken(std::uint32_t id) const {
     std::lock_guard lock(model_->mutex());
-    return loom_text_embed_is_stop_token(model_->embed(),
-                                         static_cast<std::int32_t>(id)) != 0;
+    const auto token = static_cast<std::int32_t>(id);
+    return loom_text_embed_is_stop_token(model_->embed(), token) != 0 ||
+           model_->ExtraStop(token);
   }
 
   [[nodiscard]] std::uint32_t VocabularySize() const override {
@@ -646,6 +651,7 @@ public:
     loom.produced = false;
     loom.unconstrained = false;
     loom.flushed = false;
+    loom.ended = false;
     loom.reasoning = loom.context != nullptr && loom.context->opens_reasoning;
     loom.reasoning_tokens = 0;
     loom.budget_closed = false;
@@ -1307,10 +1313,19 @@ public:
         auto& loom = Require(decodes[active[k]].state.get());
         CommitLocked(loom);
         // Every output but the last entered state; the last stays pending.
+        // An extra stop among them (LoomModel::ExtraStop: Loom accepts past
+        // it) ends the response there; the row cannot rewind, so the tokens
+        // it consumed after the stop are reported too, without text, and the
+        // response's history matches the row.
         for (std::uint32_t j = 0; j + 1 < counts[k]; ++j) {
           const auto token = static_cast<TextRunnerToken>(tokens[16 * k + j]);
+          std::string piece = PieceLocked(loom, token);
+          if (loom.stop_at_eos() && model_->ExtraStop(tokens[16 * k + j]))
+            loom.ended = true;
+          if (loom.ended)
+            piece.clear();
           step.selections.push_back(
-              {.token = token, .piece = PieceLocked(loom, token)});
+              {.token = token, .piece = std::move(piece)});
           CommitLocked(loom);
           if (loom.history_ok)
             loom.history.push_back(static_cast<std::int32_t>(token));
@@ -1494,9 +1509,7 @@ private:
     const auto token = state.Sample(row);
     LoomState::HostNext next;
     next.token = token;
-    next.stop = loom.stop_at_eos() &&
-                loom_text_embed_is_stop_token(model_->embed(),
-                                              static_cast<std::int32_t>(token));
+    next.stop = loom.stop_at_eos() && IsStopToken(token);
     next.rng = state.rng_state();
     next.logprobs =
         sampling::CollectLogprobs(row, token, state.config().logprobs);
@@ -1581,7 +1594,9 @@ private:
     }
     const auto token = static_cast<TextRunnerToken>(
         loom_text_embed_row_token(embed, loom.row()));
-    if (loom.stop_at_eos() && loom_text_embed_row_is_eos(embed, loom.row()))
+    if (loom.stop_at_eos() &&
+        (loom.ended || loom_text_embed_row_is_eos(embed, loom.row()) ||
+         model_->ExtraStop(static_cast<std::int32_t>(token))))
       return {.stop = true, .token = token};
     return {.token = token, .piece = PieceLocked(loom, token)};
   }
@@ -1806,7 +1821,10 @@ private:
     const bool eos = loom.next
                          ? loom.next->stop
                          : loom.stop_at_eos() &&
-                               loom_text_embed_row_is_eos(embed, loom.row());
+                               (loom.ended ||
+                                loom_text_embed_row_is_eos(embed, loom.row()) ||
+                                model_->ExtraStop(loom_text_embed_row_token(
+                                    embed, loom.row())));
     const bool spent = step.selections.size() >= remaining;
     if (!eos && !spent)
       return;
