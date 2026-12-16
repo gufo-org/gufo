@@ -24,6 +24,10 @@ contract:
   19-token prompt of `qwen38_flash_next_tp_probe` (UD-Q4_K_XL, MTP Q8_0), the
   largest prefill logit difference is 0.85, and greedy output changes
   formatting at token 12 of the second batch member.
+- A prompt pass runs as two overlapped batches, with the state and output of
+  the same two batches run one after the other. Check it by comparing a probe
+  run with `--prompt-tokens 2048 --prefill-step 1024` and one without the
+  step, with `--exact`.
 
 Against the F32 reference (`qwen38_flash_next_reference_probe`, the same
 prompt's last position):

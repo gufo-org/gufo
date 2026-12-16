@@ -2104,7 +2104,8 @@ bool Executor::AllReduce(float* data, std::uint32_t rows,
     return true;
   const std::size_t bytes =
       std::size_t{rows} * config().hidden_size * sizeof(float);
-  if (!options_.all_reduce(data, bytes, stream_, error_msg)) {
+  const auto& sum = pair_sums_ ? options_.start_reduce : options_.all_reduce;
+  if (!sum(data, bytes, stream_, error_msg)) {
     if (error_msg != nullptr && error_msg->empty())
       *error_msg = "TP all-reduce failed";
     return false;

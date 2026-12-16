@@ -17,8 +17,17 @@ namespace gufo::distributed {
 /// reduce_status) over `communicator`'s queued exchanges: the GPU stages
 /// each partial and waits for the peer's on its own stream, then adds it in
 /// place, so the host queues a whole forward without waiting.
+///
+/// `start` and `finish` are the two halves of `reduce`: start stages the
+/// partial, and finish waits for the peer's and adds it, so the stream can
+/// compute other rows while the partials cross the link. Sums finish in the
+/// order they started, at most two are in flight, and `reduce` needs none.
 struct TpAllReduce {
-  std::function<bool(float*, std::size_t, hipStream_t, std::string*)> reduce;
+  using Sum =
+      std::function<bool(float*, std::size_t, hipStream_t, std::string*)>;
+  Sum reduce;
+  Sum start;
+  Sum finish;
   std::function<bool(std::string*)> status;
 };
 [[nodiscard]] TpAllReduce MakeTpAllReduce(
