@@ -1,6 +1,7 @@
 #include "src/runtime/distributed/tp_all_reduce.hpp"
 
 #include <algorithm>
+#include <deque>
 #include <string>
 #include <utility>
 
@@ -9,20 +10,50 @@
 namespace gufo::distributed {
 
 TpAllReduce MakeTpAllReduce(std::shared_ptr<TpCommunicator> communicator) {
+  struct Started {
+    TpCommunicator::QueuedPartial partial;
+    const float* data{nullptr};
+    std::size_t bytes{0};
+  };
+  auto started = std::make_shared<std::deque<Started>>();
   TpAllReduce result;
-  result.reduce = [communicator](float* data, std::size_t bytes,
-                                 hipStream_t stream, std::string* error) {
-    TpCommunicator::QueuedPartial queued;
-    if (!communicator->QueuePartial(bytes, &queued, error)) {
+  result.start = [communicator, started](float* data, std::size_t bytes,
+                                         hipStream_t stream,
+                                         std::string* error) {
+    // The communicator reuses a window two exchanges on.
+    if (started->size() >= 2) {
+      if (error != nullptr)
+        *error = "a third TP sum started with two in flight";
       return false;
     }
-    const std::size_t count = bytes / sizeof(float);
-    StagePartial(data, queued.send, count, queued.arrivals, queued.ready,
-                 queued.arrived, queued.value, stream);
+    TpCommunicator::QueuedPartial queued;
+    if (!communicator->QueuePartial(bytes, &queued, error))
+      return false;
+    StagePartial(data, queued.send, bytes / sizeof(float), queued.arrivals,
+                 queued.ready, queued.arrived, queued.value, stream);
+    started->push_back({queued, data, bytes});
+    return true;
+  };
+  result.finish = [started](float* data, std::size_t bytes, hipStream_t stream,
+                            std::string* error) {
+    if (started->empty() || started->front().data != data ||
+        started->front().bytes != bytes) {
+      if (error != nullptr)
+        *error = "TP sums finished out of order";
+      return false;
+    }
+    const auto queued = started->front().partial;
+    started->pop_front();
     WaitValue(queued.arrived, queued.value, queued.wait_ticks, queued.timed_out,
               stream);
-    AddPeerPartial(queued.peer, data, count, stream);
+    AddPeerPartial(queued.peer, data, bytes / sizeof(float), stream);
     return true;
+  };
+  result.reduce = [start = result.start, finish = result.finish](
+                      float* data, std::size_t bytes, hipStream_t stream,
+                      std::string* error) {
+    return start(data, bytes, stream, error) &&
+           finish(data, bytes, stream, error);
   };
   result.status = [communicator = std::move(communicator)](std::string* error) {
     return communicator->CheckQueued(error);

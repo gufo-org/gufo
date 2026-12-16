@@ -362,9 +362,14 @@ std::shared_ptr<Model> Model::Load(
       return nullptr;
   }
   rocm::Executor::Options exec;
-  exec.max_batch = std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
-                            options.max_context);
   exec.narrow_batch = m->PrefillThroughCapacity();
+  // A TP=2 prompt pass is at most two narrow batches, whose exchanges
+  // overlap (Executor::ForwardPair). Both ranks size it alike; one host's
+  // wide passes depend on its free memory.
+  exec.max_batch = options.tp_communicator != nullptr
+                       ? std::min(2 * exec.narrow_batch, options.max_context)
+                       : std::min(kWidePrefillChunkTokens + kPrefillTailTokens,
+                                  options.max_context);
   exec.max_logit_rows =
       m->mtp_weights_ || m->dflash_
           ? static_cast<std::uint32_t>(std::min<std::uint64_t>(
@@ -396,6 +401,8 @@ std::shared_ptr<Model> Model::Load(
   if (options.tp_communicator != nullptr) {
     auto reduce = gufo::distributed::MakeTpAllReduce(options.tp_communicator);
     exec.all_reduce = std::move(reduce.reduce);
+    exec.start_reduce = std::move(reduce.start);
+    exec.finish_reduce = std::move(reduce.finish);
     exec.reduce_status = std::move(reduce.status);
   }
   m->executor_ =
@@ -502,9 +509,7 @@ std::uint32_t Model::PrefillThroughCapacity() const noexcept {
 std::size_t Model::StepThrough(std::size_t remaining,
                                std::size_t budget) const {
   const std::size_t narrow = PrefillThroughCapacity();
-  // Under TP=2 both ranks keep narrow passes: free memory is local.
   const bool wide = budget > narrow && remaining > narrow &&
-                    options_.tp_communicator == nullptr &&
                     executor_->AcquireWidePasses(remaining);
   return wide ? std::size_t{executor_->pass_rows()} : narrow;
 }
@@ -1147,21 +1152,36 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
       std::max<std::uint32_t>(1, model_->config().compress_ratio);
   // A prompt longer than one narrow pass takes wide passes when the host can
   // spare their scratch (the runner already asked when its step allows it).
-  // Under TP=2 both ranks keep narrow passes: free memory is local.
-  if (prefill && tokens.size() > exec.narrow_batch() &&
-      model_->TpCommunicator() == nullptr)
+  if (prefill && tokens.size() > exec.narrow_batch())
     (void)exec.AcquireWidePasses(tokens.size());
   for (std::size_t off = 0; off < tokens.size();) {
     const auto remaining = tokens.size() - off;
-    const auto capacity = remaining <= exec.pass_rows()
-                              ? std::size_t{exec.pass_rows()}
-                              : model_->PassChunk();
+    auto capacity = remaining <= exec.pass_rows()
+                        ? std::size_t{exec.pass_rows()}
+                        : model_->PassChunk();
+    // A TP rank takes more than one narrow batch only as a paired prompt pass.
+    if (!prefill && model_->TpCommunicator() != nullptr)
+      capacity = std::min<std::size_t>(capacity, exec.narrow_batch());
     std::size_t n = std::min<std::size_t>(capacity, remaining);
     // A following pass starts on a selection block (WmmaCausalAttention).
-    if (const auto end = tokens_.size() + n;
-        prefill && off + n < tokens.size() && end % ratio != 0 &&
-        n > end % ratio)
-      n -= end % ratio;
+    const auto align = [&] {
+      if (const auto end = tokens_.size() + n;
+          prefill && off + n < tokens.size() && end % ratio != 0 &&
+          n > end % ratio)
+        n -= end % ratio;
+    };
+    align();
+    // A TP rank runs a pass wider than one batch only as two batches
+    // (Executor::ForwardPair), whose halves must each fit a batch: a last
+    // pass of nearly two batches from a position off a selection block does
+    // not split so. It then takes one batch now; both ranks decide alike.
+    if (prefill && model_->TpCommunicator() != nullptr &&
+        n > exec.narrow_batch() &&
+        !exec.PairsPass(static_cast<std::uint32_t>(tokens_.size()),
+                        static_cast<std::uint32_t>(n))) {
+      n = exec.narrow_batch();
+      align();
+    }
     // This pass captures boundaries [next_boundary, last_boundary) in place.
     std::size_t last_boundary = next_boundary;
     // True when the pass ends at its only boundary and the live session is
