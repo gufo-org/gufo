@@ -329,9 +329,8 @@ struct Uploader {
     if (t.empty() || !ok || RejectFormat(t)) {
       return {};
     }
-    // The model file's MTP block: Q5_K (Q4_K in UD-IQ2_XXS) rows dequantized
-    // on the host.
-    if (t.type == core::GgmlType::kQ5_K || t.type == core::GgmlType::kQ4_K)
+    // The model file's MTP block: Q5_K rows dequantized on the host.
+    if (t.type == core::GgmlType::kQ5_K)
       return UploadWidened(t);
     switch (HcInjectUploadFor(t.type)) {
       case HcInjectUpload::kCopy:
@@ -647,17 +646,11 @@ struct Uploader {
       for (std::size_t i = 0; i < count; ++i) {
         host[i] = static_cast<float>(half[i]);
       }
-    } else if (t.type == core::GgmlType::kQ5_K ||
-               t.type == core::GgmlType::kQ4_K) {
+    } else if (t.type == core::GgmlType::kQ5_K) {
       const auto* src = static_cast<const std::uint8_t*>(t.data);
       for (std::size_t r = 0; r < t.rows * t.experts; ++r) {
-        if (t.type == core::GgmlType::kQ4_K) {
-          quant::DequantizeQ4_K(src + r * t.RowBytes(),
-                                host.data() + r * t.cols, t.cols);
-        } else {
-          quant::DequantizeQ5_K(src + r * t.RowBytes(),
-                                host.data() + r * t.cols, t.cols);
-        }
+        quant::DequantizeQ5_K(src + r * t.RowBytes(), host.data() + r * t.cols,
+                              t.cols);
       }
     } else {
       WidenBF16(static_cast<const std::uint16_t*>(t.data), host.data(), count);
@@ -684,11 +677,9 @@ struct Uploader {
                           DeviceTensor& hidden) {
     if (t.empty() || !ok || RejectFormat(t))
       return;
-    // A Q4_K, Q5_K or Q6_K block (the model file's own) is re-encoded as Q8_0
-    // first.
-    const bool reencode = t.type == core::GgmlType::kQ4_K ||
-                          t.type == core::GgmlType::kQ5_K ||
-                          t.type == core::GgmlType::kQ6_K;
+    // A Q5_K or Q6_K block (the model file's own) is re-encoded as Q8_0 first.
+    const bool reencode =
+        t.type == core::GgmlType::kQ5_K || t.type == core::GgmlType::kQ6_K;
     const auto combined = reencode ? CopyAsQ8_0(t) : Copy(t);
     if (!ok || (!Measuring() && !stager.Finish(error))) {
       Fail("MTP projection upload failed");
@@ -751,9 +742,8 @@ struct Uploader {
     // re-encoded as one Q8_0 tensor, which is what each part takes on its own.
     // Stacking them lets the draft block keep the fused projection and its
     // cache-only catch-up.
-    const bool k_stack = type == core::GgmlType::kQ4_K ||
-                         type == core::GgmlType::kQ5_K ||
-                         type == core::GgmlType::kQ6_K;
+    const bool k_stack =
+        type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
     for (const TensorRef* t : parts) {
       if (RejectFormat(*t))
         return d;
@@ -762,8 +752,7 @@ struct Uploader {
            !k_stack && !widen) ||
           (k_stack && t->experts != 1)) {
         Fail(
-            "stacked upload needs F32, BF16, Q8_0 or single-expert "
-            "Q4_K/Q5_K/Q6_K "
+            "stacked upload needs F32, BF16, Q8_0 or single-expert Q5_K/Q6_K "
             "tensors of one shape");
         return d;
       }
@@ -1314,9 +1303,8 @@ struct Uploader {
     // (the draft block) are re-encoded as one Q8_0 stack.
     const auto stackable = [](std::initializer_list<const TensorRef*> parts) {
       const core::GgmlType type = (*parts.begin())->type;
-      const bool k_quant = type == core::GgmlType::kQ4_K ||
-                           type == core::GgmlType::kQ5_K ||
-                           type == core::GgmlType::kQ6_K;
+      const bool k_quant =
+          type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
       if (type != core::GgmlType::kQ8_0 && !k_quant) {
         return false;
       }
