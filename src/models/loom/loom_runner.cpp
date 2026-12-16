@@ -208,13 +208,18 @@ private:
 
 // Package call formats Gufo's host parses through a dialect registered here
 // (loom_register), by call_format: their calls stream as the model writes
-// them. The marker opening a call is the syntax's own.
+// them. The marker opening a call is the syntax's own. Where that opener also
+// starts other output (every Inkling 2 message starts with
+// <|message_model|>), `trigger` is the later part of the call header that
+// only a call writes; the raw text still starts at the call's opener.
 struct ScannedFormat {
   std::string_view call_format;
   std::string_view id;
+  std::string_view trigger;
 };
-inline constexpr std::array<ScannedFormat, 1> kScannedFormats{{
-    {"gemma4", "loom-gemma4"},
+inline constexpr std::array<ScannedFormat, 2> kScannedFormats{{
+    {"gemma4", "loom-gemma4", ""},
+    {"inkling2", "loom-inkling2", "<|content_invoke_tool_json|>"},
 }};
 
 const ScannedFormat* FindScannedFormat(std::string_view call_format) {
@@ -313,6 +318,7 @@ public:
         // The host finds calls by the syntax's opener: the raw text Gufo
         // hands it starts there.
         raw_calls_ = scanned_syntax_->open;
+        raw_trigger_ = std::string(scanned->trigger);
       }
     }
     close_tokens_ = DiscoverReasoningClose();
@@ -1809,16 +1815,28 @@ private:
   // outside reasoning: the marker and everything after it stream raw. The
   // package's reader withholds call syntax, including a marker's first
   // tokens before it is complete, so nothing of it was streamed yet; a
-  // reasoning block the reader left open is closed first.
+  // reasoning block the reader left open is closed first. With a trigger
+  // (ScannedFormat), the call is known once the trigger completes, and the
+  // raw text starts at the opener before it, past only the function name; a
+  // header longer than the tail keeps the package's parser.
   void RawCallsLocked(LoomState& loom, std::size_t size) const {
     const auto opened = Completed(loom, think_open_, size);
     const auto closed = Completed(loom, think_end_, size);
     if (opened != std::string::npos || closed != std::string::npos)
       loom.raw_reasoning = opened != std::string::npos &&
                            (closed == std::string::npos || opened > closed);
-    const auto at = Completed(loom, raw_calls_, size);
+    auto at =
+        Completed(loom, raw_trigger_.empty() ? raw_calls_ : raw_trigger_, size);
     if (loom.raw_reasoning || at == std::string::npos)
       return;
+    if (!raw_trigger_.empty()) {
+      const auto trigger = at;
+      at = trigger == 0 ? std::string::npos
+                        : loom.tail.rfind(raw_calls_, trigger - 1);
+      if (at == std::string::npos ||
+          loom.tail.find('<', at + raw_calls_.size()) < trigger)
+        return;
+    }
     if (loom.reasoning) {
       loom.piece += "</think>";
       loom.reasoning = false;
@@ -2147,8 +2165,10 @@ private:
   std::string raw_calls_;
   bool qwen_calls_{false};
   // A scanned format (kScannedFormats): the dialect the host parses calls
-  // with, and their syntax.
+  // with, their syntax, and the header part that tells a call (empty: the
+  // opener does).
   std::string dialect_id_;
+  std::string raw_trigger_;
   std::optional<Syntax> scanned_syntax_;
   std::string think_open_;
   std::string think_end_;
