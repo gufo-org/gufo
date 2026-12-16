@@ -99,12 +99,15 @@ std::vector<std::uint8_t> CompatibilityIdentity(
     throw std::invalid_argument(
         "DeepSeek disk cache requires an artifact fingerprint");
   }
+  // Tokenizer v2 reads <｜System｜> as control token 128799. A v1 checkpoint
+  // holds its five text pieces, and restoring a v1 frontier would keep them in
+  // a continued conversation.
   std::ostringstream identity;
   identity << "schema=gufo-text-continuation-v2\n"
            << "model_kind=deepseek41\n"
            << "artifact_id=" << ext::kGgufIdentityScheme << ':'
            << artifact_fingerprint << '\n'
-           << "tokenizer=joyai-byte-bpe-v1\n"
+           << "tokenizer=joyai-byte-bpe-v2\n"
            << "chat_template=" << ChatTemplateId(release) << '\n'
            << "chat_template_reference_sha256="
            << EncoderReferenceSha256(release) << '\n'

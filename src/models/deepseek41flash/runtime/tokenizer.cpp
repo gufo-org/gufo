@@ -170,6 +170,7 @@ struct ds41_vocab {
     int n_vocab;
     int bos_id;
     int eos_id;
+    int system_id;
     int user_id;
     int assistant_id;
     int think_start_id;
@@ -601,6 +602,7 @@ ds41_vocab *ds41_vocab_create(const ds41_model *model) {
 
     vocab->bos_id       = vocab_lookup(vocab, "<｜begin▁of▁sentence｜>");
     vocab->eos_id       = vocab_lookup(vocab, "<｜end▁of▁sentence｜>");
+    vocab->system_id    = vocab_lookup(vocab, "<｜System｜>");
     vocab->user_id      = vocab_lookup(vocab, "<｜User｜>");
     vocab->assistant_id = vocab_lookup(vocab, "<｜Assistant｜>");
     vocab->think_start_id = vocab_lookup(vocab, "<think>");
@@ -657,6 +659,7 @@ static bool special_token_at(const ds41_vocab *vocab, const char *p,
     } specials[] = {
         {"<｜begin▁of▁sentence｜>", vocab->bos_id},
         {"<｜end▁of▁sentence｜>",   vocab->eos_id},
+        {"<｜System｜>",            vocab->system_id},
         {"<｜User｜>",              vocab->user_id},
         {"<｜Assistant｜>",         vocab->assistant_id},
         {"<think>",                vocab->think_start_id},
