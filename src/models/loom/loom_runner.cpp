@@ -122,6 +122,82 @@ LoomState& Require(ext::TextRunnerState& state) {
   return *loom;
 }
 
+// Whether copy drafts pay depends on the package: verifying copied spans
+// beats a DFlash drafter's proposals, while next to Qwen4's MTP drafter an
+// epoch holding a copied span runs slower for every row in it. The gate
+// compares drafted epochs in which some row could copy, by output tokens per
+// millisecond at each batch width, in alternating runs: copying (kFirstCopyRun
+// epochs until both rates are known, then kCopyRun) and drafting alone
+// (kPlainRun). The first epoch of a run is not measured: after copied tokens
+// the drafter first catches up. Where copying measures slower, its run ends
+// and the drafting run grows by kFirst epochs, doubling to kMax while copies
+// keep losing. Copies are verified either way, so this changes only speed.
+class CopyGate {
+public:
+  // Called once per drafted epoch that has copies to offer: whether to copy.
+  [[nodiscard]] bool Allow(std::size_t width) {
+    auto& w = At(width);
+    if (w.left == 0) {
+      w.copying = !w.copying;
+      w.left = !w.copying  ? kPlainRun + w.penalty
+               : w.Known() ? kCopyRun
+                           : kFirstCopyRun;
+      w.settling = true;
+    }
+    --w.left;
+    return w.copying;
+  }
+  void Observe(std::size_t width, bool copied, double tokens, double ms) {
+    auto& w = At(width);
+    if (w.settling || ms <= 0.0) {
+      w.settling = false;
+      return;
+    }
+    auto& bucket = copied ? w.copy : w.plain;
+    const double rate = tokens / ms;
+    bucket.rate = bucket.n ? bucket.rate + kAlpha * (rate - bucket.rate) : rate;
+    ++bucket.n;
+    if (!copied || !w.Known())
+      return;
+    if (w.copy.rate < kMargin * w.plain.rate) {
+      w.penalty = std::clamp<std::size_t>(w.penalty ? 2 * w.penalty : kFirst,
+                                          kFirst, kMax);
+      w.left = 0;  // the drafting run starts with the next epoch
+    } else {
+      w.penalty = 0;
+    }
+  }
+
+  static constexpr std::size_t kFirstCopyRun = 24;
+  static constexpr std::size_t kCopyRun = 56;
+  static constexpr std::size_t kPlainRun = 8;
+  static constexpr std::size_t kMinSamples = 4;
+  static constexpr std::size_t kFirst = 16;
+  static constexpr std::size_t kMax = 512;
+  static constexpr double kMargin = 0.98;
+  static constexpr double kAlpha = 0.1;
+
+private:
+  struct Bucket {
+    double rate{0.0};
+    std::size_t n{0};
+  };
+  struct Width {
+    Bucket copy, plain;
+    bool copying{false}, settling{false};
+    std::size_t left{0}, penalty{0};
+    [[nodiscard]] bool Known() const {
+      return copy.n >= kMinSamples && plain.n >= kMinSamples;
+    }
+  };
+  Width& At(std::size_t width) {
+    if (widths_.size() <= width)
+      widths_.resize(width + 1);
+    return widths_[width];
+  }
+  std::vector<Width> widths_;
+};
+
 // --------------------------------------------------------------- runner ---
 
 class LoomRunner final : public ext::TextModelRunner {
@@ -1108,6 +1184,17 @@ public:
         steps[i].failure = std::current_exception();
       }
     }
+    // Copies offered this epoch go through the gate (CopyGate), in epochs of
+    // one row only: beside other rows a copied span changes the epoch for
+    // all of them (Qwen4's MTP drafter: the other rows' decode slows by a
+    // fifth), which one epoch's rate does not show fairly.
+    if (active.size() > 1)
+      std::fill(copied.begin(), copied.end(), 0);
+    const bool offered =
+        std::any_of(copied.begin(), copied.end(), [](auto c) { return c; });
+    const bool copying = offered && copy_gate_.Allow(active.size());
+    if (offered && !copying)
+      std::fill(copied.begin(), copied.end(), 0);
     // Without drafting, every row consumes one token: hosted rows the host's,
     // device rows their own pending selection, which decode_batch feeds
     // them. One epoch then serves both kinds instead of two.
@@ -1199,11 +1286,21 @@ public:
       }
       std::vector<std::int32_t> tokens(16 * rows.size());
       std::vector<std::uint32_t> counts(rows.size()), consumed(rows.size());
+      const auto started = std::chrono::steady_clock::now();
       model_->Run(
           loom_text_embed_verify_batch_drafts(
               embed, rows.data(), rows.size(), limits.data(), drafts.data(),
               copied.data(), tokens.data(), counts.data(), consumed.data()),
           "verify");
+      if (offered) {
+        const double ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - started)
+                              .count();
+        double produced = 0.0;
+        for (std::size_t k = 0; k < active.size(); ++k)
+          produced += counts[k];
+        copy_gate_.Observe(active.size(), copying, produced, ms);
+      }
       for (std::size_t k = 0; k < active.size(); ++k) {
         auto& step = steps[active[k]];
         ran_in(step, active.size());
@@ -1948,6 +2045,8 @@ private:
   // whether grammars may run around its reasoning at all.
   NativeDialect native_;
   bool reasoning_ok_{false};
+  // Guarded by the model mutex: whether copy drafts pay for this package.
+  mutable CopyGate copy_gate_;
   // Calls Gufo parses raw (Qwen XML or Hermes): the marker that starts one,
   // empty for other dialects; whether they are Qwen XML; the raw reasoning
   // markers around them.
