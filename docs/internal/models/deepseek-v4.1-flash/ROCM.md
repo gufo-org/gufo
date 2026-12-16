@@ -194,11 +194,33 @@ can hold, which refuses the pair at startup.
 **Drafter.** With `--speculative dspark` the ranks exchange their free memory
 at load, and the drafter (4.72 GiB resident, plus a copy of the full head for
 its rerank) loads on the rank with more, logging `tp_drafter_placement`. That
-rank drafts each block and sends it over the link; both verify the same rows,
-in greedy blocks only (the other rank has no proposal distributions for
-sampled drafts). The drafter pass, 4.9-5.8 ms per cycle, is the only work
-the other rank waits for. Verification takes the rest: 51.9 ms with one
-draft and 79.2 ms with five, against 39.5 ms for a plain step.
+rank drafts each block and sends it over the link; both verify the same rows.
+A sampled block is accepted on the drafting rank alone, which sends the other
+rank the outcome (32 bytes, one more transfer per sampled cycle that drafts),
+so the pair gives one host's tokens ([exactness](QUALITY.md#tp2-exactness)).
+The drafter pass, 4.9-5.8 ms per cycle, is the only work the other rank waits
+for. Verification takes the rest: 51.9 ms with one draft and 79.2 ms with
+five, against 39.5 ms for a plain step. When rank 1 holds the drafter it
+keeps about 4 GiB of host memory free and backs at most 3 GB of prompt cache:
+run the pair with `--cache-ram-bytes 2147483648`.
+
+**Sampled DSpark speed.** December 16, 2026, drafter on rank 0, the request
+set of the [exactness](QUALITY.md#tp2-exactness) runs, tokens over decode
+time per group. "Greedy blocks" is `main` with the runner's position fix only
+(unfixed `main` fails every sampled DSpark request); exact is this branch.
+
+| Group | Greedy blocks | Exact | Accepted drafts per round |
+| --- | ---: | ---: | --- |
+| 9 sampled, 300 tokens | 39.17 / 35.58 tok/s | 39.83 / 39.11 / 40.11 tok/s | 1.76-1.86 → 2.14 |
+| 2 long sampled, 200 tokens | 30.34 / 30.87 tok/s | 30.19 / 30.00 / 30.55 tok/s | 1.11 → 1.44 |
+| 4 greedy, 300 tokens | 39.64 / 39.76 tok/s | 39.62 / 40.17 / 40.12 tok/s | 1.78-1.79 → 1.80-1.83 |
+
+Exact sampled blocks are wider (3.47 drafts per round against 2.53-2.69),
+since sampled cycles keep one host's confidence cut instead of the learned
+width policy, so more accepted drafts buy 1.7-12.7% in tok/s. One more
+greedy-blocks run was dropped: after a transient slowdown in its second
+request (12.6 tok/s), the learned policy stopped drafting for the rest of the
+run, a separate issue of that policy.
 
 **Known failure.** On December 16, 2026 the link failed mid-prefill with
 `Work Request Flushed Error (status 5)`; both ranks exited. Afterwards every
