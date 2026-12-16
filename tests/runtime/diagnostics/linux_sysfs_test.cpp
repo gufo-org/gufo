@@ -78,6 +78,11 @@ int main() {
     card_gtt |= gpu.card_name == "card1" && gpu.gtt &&
                 gpu.gtt->total_bytes == 67147419648ull;
   Expect(card_gtt, "the DRM card carries its GTT counters");
+  Expect(gtt->vram_total_bytes == 0, "a card without VRAM counters reports 0");
+  // The 96 GiB BIOS reserve of #2105.
+  Write(card / "mem_info_vram_total", "103079215104\n");
+  Expect(sysfs.QueryGtt()->vram_total_bytes == 103079215104ull,
+         "QueryGtt reads the VRAM size beside GTT");
   Write(card / "mem_info_gtt_used", "not-a-number\n");
   Expect(!sysfs.QueryGtt(), "unparsable GTT counters report no GTT");
 
@@ -91,6 +96,11 @@ int main() {
   static_assert(!gufo::diagnostics::GttBelowRecommended(
       123977 * kMiB - 1000 * kMiB, ram));
   static_assert(gufo::diagnostics::RecommendedGttBytes(1ull << 30) == 0);
+  static_assert(!gufo::diagnostics::CarveOutAboveMinimum(0));
+  static_assert(!gufo::diagnostics::CarveOutAboveMinimum(512 * kMiB));
+  static_assert(!gufo::diagnostics::CarveOutAboveMinimum(1536 * kMiB));
+  static_assert(gufo::diagnostics::CarveOutAboveMinimum(2048 * kMiB));
+  static_assert(gufo::diagnostics::CarveOutAboveMinimum(96ull << 30));
 
   // A laptop that also carries a discrete AMD GPU (an eGPU dock, or a Strix
   // Point gaming laptop): the discrete card is enumerated first, so the
