@@ -8,6 +8,7 @@
 #include <limits>
 #include <memory>
 #include <numeric>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -750,6 +751,102 @@ void Logprobs() {
           "a greedy request that observes logprobs keeps the greedy step");
   }
 }
+// A TP2 rank without the drafter adopts its peer's verification of a sampled
+// block: it records the same tokens from the same target rows and takes the
+// peer's RNG state, so its sampler matches the drafting rank's exactly
+// (history, RNG, logprobs) and every later draw agrees.
+void TpAdoption() {
+  using gufo::models::deepseek_v41_flash::DsparkSamplerBridge;
+  using gufo::sampling::SamplerState;
+  using gufo::sampling::SamplingConfig;
+  const std::array<std::array<float, 10>, 3> rows{{
+      {-0.5F, 0.1F, -1.F, 0.2F, -0.7F, 0.3F, -0.2F, 0.F, 1.F, 0.8F},
+      {0.4F, -0.3F, 0.9F, 0.F, 0.2F, -1.F, 0.5F, 0.1F, -0.2F, 0.3F},
+      {1.2F, 0.7F, -0.4F, 0.6F, 0.F, 0.3F, -0.8F, 0.2F, 0.5F, -0.1F},
+  }};
+  ds41_dspark_candidates candidates{};
+  for (uint32_t i = 0; i < DS41_DSPARK_CANDIDATES; ++i) {
+    candidates.ids[i] = static_cast<int32_t>(i);
+    candidates.logits[i] = -0.1F * i;
+  }
+  for (const bool logprobs : {false, true}) {
+    for (std::int64_t seed = 1; seed <= 64; ++seed) {
+      SamplingConfig config;
+      config.temperature = 0.8F;
+      config.repeat_penalty = 1.1F;  // history shapes later draws
+      config.seed = seed;
+      if (logprobs)
+        config.logprobs = 2;
+      DsparkSamplerBridge drafter{SamplerState(config)};
+      DsparkSamplerBridge peer{SamplerState(config)};
+      const auto* d = drafter.hook();
+      const auto* p = peer.hook();
+      Check((p->adopt != nullptr) == logprobs,
+            "adopt records rows only for logprobs");
+      // The drafter proposes two drafts, verifies them and draws the token
+      // after the accepted prefix, as finish does.
+      int drafts[2];
+      for (uint32_t row = 0; row < 2; ++row)
+        drafts[row] = d->propose(d->ctx, row, &candidates);
+      std::vector<int> tokens;
+      uint32_t row = 0;
+      for (; row < 2; ++row) {
+        const int token = d->verify(d->ctx, row, rows[row].data(),
+                                    rows[row].size(), drafts[row]);
+        tokens.push_back(token);
+        if (token != drafts[row])
+          break;
+      }
+      if (row == 2)
+        tokens.push_back(d->sample(d->ctx, rows[2].data(), rows[2].size()));
+      // The peer adopts each token from the row it was drawn from.
+      for (size_t i = 0; i < tokens.size(); ++i) {
+        if (p->adopt)
+          p->adopt(p->ctx, rows[i].data(), rows[i].size(), tokens[i]);
+        else
+          p->accept(p->ctx, tokens[i]);
+      }
+      p->set_rng(p->ctx, d->rng(d->ctx));
+      Check(peer.rng_state() == drafter.rng_state(), "adopted RNG state");
+      Check(peer.logprobs().size() == drafter.logprobs().size(),
+            "adopted logprobs count");
+      for (size_t i = 0; i < peer.logprobs().size(); ++i)
+        Check(peer.logprobs()[i].selected.token ==
+                      drafter.logprobs()[i].selected.token &&
+                  peer.logprobs()[i].selected.logprob ==
+                      drafter.logprobs()[i].selected.logprob,
+              "adopted logprobs match the drafter's");
+      // Later draws agree: same history (penalties) and RNG.
+      for (uint32_t i = 0; i < 4; ++i)
+        Check(p->sample(p->ctx, rows[i % 3].data(), rows[i % 3].size()) ==
+                  d->sample(d->ctx, rows[i % 3].data(), rows[i % 3].size()),
+              "draws after adoption agree");
+    }
+  }
+  // A constraint's runtime failure is mirrored; any other one is not.
+  DsparkSamplerBridge bridge{SamplerState({.temperature = 1.F, .seed = 5})};
+  const auto* h = bridge.hook();
+  int kind = 0;
+  try {
+    throw gufo::sampling::ConstraintRuntimeError("grammar");
+  } catch (...) {
+    kind = h->failure(h->ctx);
+  }
+  Check(kind == 2, "a constraint failure is kind 2");
+  try {
+    throw std::runtime_error("other");
+  } catch (...) {
+    kind = h->failure(h->ctx);
+  }
+  Check(kind == 1, "another failure is kind 1");
+  bool raised = false;
+  try {
+    h->raise(h->ctx, "peer grammar");
+  } catch (const gufo::sampling::ConstraintRuntimeError& error) {
+    raised = std::string(error.what()) == "peer grammar";
+  }
+  Check(raised, "raise throws the peer's constraint failure");
+}
 }  // namespace
 
 int main() {
@@ -765,10 +862,11 @@ int main() {
   DeviceTargetDraw();
   MaskedTargetDraw();
   GrammarDeviceMask();
+  TpAdoption();
   std::puts(
       "PASS: logprobs, post-Markov top8, fused Markov selection, learned "
       "confidence, "
       "device target draws, masked device draws, grammar masks, device q, "
       "exact sampled "
-      "correction and seeded replay");
+      "correction, seeded replay and TP2 adoption");
 }

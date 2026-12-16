@@ -104,22 +104,22 @@ loading. The Engram table stays on disk on both. Qwen3.8-Flash-Next uses about
 
 **Drafter.** With `--speculative dspark`, the ranks compare their free memory
 when they load, and the drafter (about 5.4 GiB) loads on the machine with
-more. The log names the choice (`tp_drafter_placement`). That machine drafts,
-and the other one receives the drafts over the link; the pair fails to start
-when the drafter fits neither.
+more. The log names the choice (`tp_drafter_placement`). That machine drafts
+and verifies sampled drafts, and the other one receives the drafts and the
+verified tokens over the link, so a seeded request gives the same tokens as on
+one machine. The pair fails to start when the drafter fits neither.
 
 **Prompt cache.** Rank 1 keeps its half of every checkpoint rank 0 caches, so
 rank 1 must fit rank 0's cache size. Rank 0 sizes its cache from its own free
 memory, which can be more than rank 1 has left: set `--cache-ram-bytes` on
-both (4 GiB fits DeepSeek V4.1 Flash). A disk tier needs `--cache-disk` with
-the same `--cache-disk-bytes` on both, or on neither.
+both (4 GiB fits DeepSeek V4.1 Flash, 2 GiB when rank 1 holds the drafter). A
+disk tier needs `--cache-disk` with the same `--cache-disk-bytes` on both, or
+on neither.
 
 ## Limits
 
 - Image input is refused: don't pass `--mmproj` to a pair.
 - LoRA adapters are refused.
-- A sampled DeepSeek request drafts greedy blocks under DSpark, which accepts
-  fewer drafts than on one machine. Greedy requests are unaffected.
 - If either machine exits or loses the link, rank 0 fails its open requests
   and exits. Run both under a supervisor that restarts them together; a
   restarted rank pairs again.

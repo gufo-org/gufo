@@ -110,12 +110,36 @@ gate. Measured December 15-16, 2026 with `UD-Q2_K_XL`, greedy:
   gathers in flight byte for byte; `mmq_typed` checks the routed kernel at both
   tile widths against its reference.
 
-Under TP the drafter proposes greedy blocks also for sampled requests, since
-the rank without the drafter has no proposal distributions to verify sampled
-drafts against. The target still draws every row with the request's sampler,
-so the output keeps its distribution, but a seeded sampled request can differ
-from one host, where DSpark verifies sampled drafts against their
-distributions and consumes the draws differently.
+**Sampled DSpark.** Only the rank holding the drafter has a sampled block's
+proposal distributions, so that rank verifies the block exactly as one host
+does: it drafts with the request's sampler, accepts or corrects each row
+against the target row (p/q acceptance, residual draw) and draws the token
+after the accepted prefix, consuming the same draws in the same order. It
+then sends the other rank the outcome (`ds41_tp_outcome` in
+`runtime/tp_dspark.h`: accepted rows, the next token, the draft-argmax count
+and the RNG state, 32 bytes), and that rank records the same tokens, with
+logprobs from its own identical target rows, and takes the RNG state. A
+sampled block's share (`ds41_tp_block`) also carries the RNG state after
+drafting, so a cycle that verifies no drafts draws its token on both ranks
+alike. A failure on the drafting rank travels in the outcome with its
+message; a constraint's runtime failure is raised as such on both ranks.
+Greedy blocks keep their 24-byte share and send no outcome.
+
+Measured December 16, 2026 (`artifacts/tp2/tp2-sampled-dspark.json`): nine
+seeded sampled requests (four prompts × temperatures 0.6-1.0 with top-p 0.95
+or top-k 40, one prompt with two more seeds, one with logprobs), two seeded
+long prompts (8,192 and 20,000 tokens, top-p 0.95) and four greedy prompts
+gave identical text, logprobs and draft counts (rounds, drafted, accepted) on
+one host and on the pair, on every run: three pair runs with the drafter on
+rank 0 and one with it on rank 1, where rank 0 adopts and serves the tokens.
+Greedy hashes equal `main` on the pair and on one host.
+
+Before this, a sampled DSpark request on the pair verified greedy blocks, so
+its tokens followed the drafter's learned widths and changed from run to run
+with the same seed; and every such request failed at its end (HTTP 500, *TP
+ranks ran different model calls*): when a cycle evaluated its pending token
+before a one-token step, the runner left its position one short, which a
+greedy request's own selection on rank 1 hid. The runner now counts it.
 
 ## Chat template
 

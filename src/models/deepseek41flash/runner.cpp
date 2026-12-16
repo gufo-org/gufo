@@ -1074,10 +1074,13 @@ public:
     }
     // A TP2 pair's next step runs one token at a time when less than two
     // remain (TpExecutor::DecodeStep), and rank 0 alone then selects: the
-    // cycle's unevaluated last token evaluates here, on both ranks.
-    if (tp() && !step.stop && max_tokens - emitted.size() < 2 &&
-        !deepseek.session().EvaluatePending(&error)) {
-      throw std::runtime_error("DeepSeek DSpark decode failed: " + error);
+    // cycle's unevaluated last token evaluates here, on both ranks, and the
+    // position counts it, since rank 1's advance only adds the advanced
+    // token to it.
+    if (tp() && !step.stop && max_tokens - emitted.size() < 2) {
+      if (!deepseek.session().EvaluatePending(&error))
+        throw std::runtime_error("DeepSeek DSpark decode failed: " + error);
+      deepseek.set_position(deepseek.session().Position());
     }
     const auto stats_after = deepseek.session().DsparkStatistics();
     step.draft_rounds = stats_after.steps - stats_before.steps;
@@ -1651,12 +1654,16 @@ std::shared_ptr<ext::TextModelRunner> CreateRunner(
                        ", at least 1 GiB in all" + ")");
     }
     // A pair refuses ranks whose weights or pass shapes differ: the
-    // prefill batch fixes a TP rank's pass width (make_activations).
+    // prefill batch fixes a TP rank's pass width (make_activations). The
+    // DSpark exchange version names what a cycle sends (runtime/tp_dspark.h):
+    // version 2 verifies sampled blocks on the drafting rank alone.
     std::string tp_identity;
     if (tp) {
       tp_identity = "model=" + core::GgufIdentityHex(*reader) +
                     " max_context=" + std::to_string(max_context) +
                     " prefill_batch=" + std::to_string(model->PrefillBatch());
+      if (use_dspark)
+        tp_identity += " dspark_exchange=2";
     }
     auto runner = std::make_shared<DeepSeekTextRunner>(
         std::move(model), max_context, use_dspark,
