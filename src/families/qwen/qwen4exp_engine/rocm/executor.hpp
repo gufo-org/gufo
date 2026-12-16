@@ -815,6 +815,12 @@ public:
   /// Rows one pass may take now: the mapped wide set's, otherwise
   /// narrow_batch. A TP=2 rank's prompt pass always takes two narrow batches
   /// (ForwardPair).
+  /// Whether a TP=2 prompt pass of `tokens` rows from `position` can run as
+  /// two batches (ForwardPair). A TP rank runs no wider pass otherwise.
+  [[nodiscard]] bool PairsPass(std::uint32_t position,
+                               std::uint32_t tokens) const noexcept {
+    return PairLead(position, tokens) != 0;
+  }
   [[nodiscard]] std::uint32_t pass_rows() const noexcept {
     if (pair_.scratch.res != nullptr)
       return options_.max_batch;

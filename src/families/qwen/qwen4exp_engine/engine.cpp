@@ -1164,10 +1164,24 @@ bool Session::Feed(std::span<const std::int32_t> tokens, std::string* error_msg,
       capacity = std::min<std::size_t>(capacity, exec.narrow_batch());
     std::size_t n = std::min<std::size_t>(capacity, remaining);
     // A following pass starts on a selection block (WmmaCausalAttention).
-    if (const auto end = tokens_.size() + n;
-        prefill && off + n < tokens.size() && end % ratio != 0 &&
-        n > end % ratio)
-      n -= end % ratio;
+    const auto align = [&] {
+      if (const auto end = tokens_.size() + n;
+          prefill && off + n < tokens.size() && end % ratio != 0 &&
+          n > end % ratio)
+        n -= end % ratio;
+    };
+    align();
+    // A TP rank runs a pass wider than one batch only as two batches
+    // (Executor::ForwardPair), whose halves must each fit a batch: a last
+    // pass of nearly two batches from a position off a selection block does
+    // not split so. It then takes one batch now; both ranks decide alike.
+    if (prefill && model_->TpCommunicator() != nullptr &&
+        n > exec.narrow_batch() &&
+        !exec.PairsPass(static_cast<std::uint32_t>(tokens_.size()),
+                        static_cast<std::uint32_t>(n))) {
+      n = exec.narrow_batch();
+      align();
+    }
     // This pass captures boundaries [next_boundary, last_boundary) in place.
     std::size_t last_boundary = next_boundary;
     // True when the pass ends at its only boundary and the live session is
