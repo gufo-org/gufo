@@ -33,6 +33,11 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | DSpark | Q2_S64 draft head: accumulator columns unrolled (a runtime column loop kept 20 accumulators in scratch) and columns past n repeat the last token instead of a per-column guard | Bit-identical at every width 2-20 (new test); 129280 x 5120: n=4 1.07 → 0.89 ms, n=8 1.45 → 1.16, n=16 2.12 → 1.65, n=20 4.22 → 1.87 |
 | Streaming | Expert reads are 1 MiB tasks cut at 4 KiB file offsets over 16 workers, not 32 MiB tasks over 8: a missed expert's piece was one worker's single-stream read (3 MB through dm-crypt: 4.2 ms whole, 2.0 ms as three parallel reads). Pinned bounce buffers 256 → 16 MiB | Same bytes (store tests pass). UD-IQ2_XXS, 32 GiB cache, two alternated pairs: tg128 7.40/7.29 → 8.71/8.78 tok/s, pp2048 225/226 → 233/242, host wait 97/99 → 82/81 ms per token; 96 GiB cache: seed read 33.5 → 28.0 s, tg256 16.71 → 17.44 |
 | Summed routed LoRA updates | Prefill adds a token's six expert updates to the shared output in one write | 252 → 90 ms per 8.5K-token prefill, rank 1; prefill cost −3.8% → −1.7% |
+| Decode | After a launch that streams at least 14 MiB, an empty kernel launched with `hipExtAnyOrderLaunch`: the next ordered kernel starts ~4 us sooner after a long one (6.5 us gap, 10.6 us after ms-long kernels, against 1.8 us normally). Smaller launches skip it, where the packet costs 0.2-1.8 us | Bit-identical (greedy output hash). `UD-Q2_K_XL` tg128 19.26/19.22/19.34 → 19.45/19.55/19.58 tok/s |
+| Prefill | A prompt batch predicts its next layer only after a layer read 1/64 of its route rows: with a cache holding nearly every expert, each layer's router pass (~1.6 ms at 2,048 rows) and its reads of unrouted experts cost more than the misses it hid | `UD-Q2_K_XL`, two alternated pairs: pp2048 1,253/1,296 → 1,356/1,355, pp8192 1,424/1,419 → 1,470/1,465 tok/s, 2.5 → 0.01 GiB prefetched; 92 GiB cache (92.6% hits either way): pp2048 354-360 → 360, pp8192 928-933 → 969-971 |
+| Decode | A streamed decode batch routes on its own stream beside the shared expert's gate/up (both read only the FFN input); the last layer's dropped rows and traces keep the null stream. A high-priority stream was slower (router 84-121 us) | Bit-identical, AR and DSpark. tg256 19.57-19.65 → 19.72-19.73 tok/s (three pairs); DSpark tg128 47.9 → 49.3 |
+| Decode | `IQ2_XXS` expert gate/up blocks take one row tile instead of two (432 blocks over six experts instead of 216) | Bit-identical; tg256 19.69/19.72 → 19.79/19.79 |
+| Decode | The fused MoE sum and collapse-norm loads its six routed rows before adding them, in the same order (a runtime row loop waited on each load) | Bit-identical; 12.7 → 8.4 us per call, tg +0.2% |
 
 ## Speculation
 
@@ -155,6 +160,24 @@ Rejected or not taken:
   (embedding rows, Engram hashes and reads) before verifying.
 
 ## Rejected
+
+- Decode attempts, all bit-identical but not faster on `UD-Q2_K_XL`: the
+  single-token router loading all 20 row chunks before its FMAs (26.1 →
+  29.3 us); the fused HC expand, collapse and norm over 8 workgroups with a
+  last-block norm (8 → 14 us); expert GEMVs with 1 or 4 blocks loaded ahead
+  instead of 2 (only `IQ2_S` gate/up gained, 219 → 212 us); `IQ2_XXS`
+  activations held in registers; `IQ2_XXS/XS/S` weights assembled by
+  permutes from {0, 1, 2} codebook selectors and 0x00/0x80 sign bytes (≈4 →
+  ≈2.75 VALU operations per weight; cache-resident time −9%/+5%/+5%, streamed
+  176/203/225 against 175/189/219 us, so the kernels are not VALU-bound);
+  the routed gate/up launched unordered behind the shared expert's down
+  (inside the noise, and unsafe when the store uploads its tables first);
+  decode Engram rows copied by a kernel from pinned memory instead of a DMA
+  upload (8.6 → 6.2 us before the projection).
+- The prefill routed FP16 GEMMs reach 27-29 TOPS for every gate/up format
+  under the same random routing (`ds41_f16_bench`): with ~32 slots per
+  expert at 2,048 tokens a 64-slot tile is half empty, so dequantization,
+  not the format, sets the rate.
 
 - Expert cache use half-life 4,096 tokens or use cap 8 (instead of 2,048
   and 4): three 512-token DSpark replies ran at 7.46/11.44/11.25 and
