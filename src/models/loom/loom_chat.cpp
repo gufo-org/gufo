@@ -125,7 +125,11 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
     messages.push_back(std::move(out));
   }
   body["messages"] = std::move(messages);
-  if (!request.tools.empty()) {
+  // tool_choice "none" renders no tools, as Gufo's own runners do: the
+  // packages' chat programs (checked on hrx-system v0.3.0 packages) render
+  // the tools whatever tool_choice says, so the model would still call them.
+  if (!request.tools.empty() &&
+      request.tool_choice != ext::ChatRequest::ToolChoice::kNone) {
     json::Value tools = json::Value::array();
     for (const auto& tool : request.tools) {
       auto definition = ParseOr(tool.definition_json, json::Value());
@@ -141,9 +145,10 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
         definition["function"] = std::move(function);
       }
       // "strict" is Gufo's to enforce (the host grammar over the returned
-      // logits); Loom's chat parser (hrx-system v0.1.0) refuses strict=true
-      // outright ("strict constrained tool sampling is not implemented"), so
-      // the rendered prompt carries it off.
+      // logits). Chat programs of hrx-system v0.1.0 packages refused
+      // strict=true outright ("strict constrained tool sampling is not
+      // implemented"); v0.3.0 ones accept and ignore it. It is sent off so
+      // that older packages render too.
       if (definition.is_object() && definition.contains("function") &&
           definition["function"].is_object() &&
           definition["function"].contains("strict"))
@@ -151,13 +156,10 @@ std::string ChatBody(const std::string& model, const ext::ChatRequest& request,
       tools.push_back(std::move(definition));
     }
     body["tools"] = std::move(tools);
-    if (request.tool_choice == ext::ChatRequest::ToolChoice::kNone) {
-      body["tool_choice"] = "none";
-    }
     // Required and named tool calls are enforced on the host (the grammar over
-    // the returned logits); Loom's chat parser (hrx-system v0.1.0) accepts only
-    // "auto" and "none" for tool_choice, so the prompt is rendered with the
-    // default (auto).
+    // the returned logits). Chat programs of hrx-system v0.1.0 packages accept
+    // only "auto" and "none" for tool_choice, and v0.3.0 ones render every
+    // value as "auto", so it is left at the default.
   }
   if (request.reasoning.enabled.has_value()) {
     json::Value kwargs = json::Value::object();
