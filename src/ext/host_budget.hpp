@@ -11,8 +11,9 @@
 
 namespace gufo::ext {
 
-/// MemAvailable from /proc/meminfo text minus CmaFree, in bytes. Free CMA
-/// pages count as available but only hold movable pages, not GPU
+/// MemAvailable from /proc/meminfo text minus CmaFree and the page cache
+/// CMA pages may hold (CmaPageCacheBytes() of MeminfoSample()), in bytes.
+/// Free CMA pages count as available but only hold movable pages, not GPU
 /// allocations; the kernel's KHO scratch area can make that several GiB.
 /// Nullopt when MemAvailable is missing.
 [[nodiscard]] std::optional<std::uint64_t> MeminfoAvailableBytes(
@@ -81,7 +82,7 @@ inline constexpr std::uint64_t kGttChargeProbeBytes = std::uint64_t{2} << 30;
 /// Nullopt until the process's GTT grew by kGttChargeProbeBytes.
 [[nodiscard]] std::optional<bool> GttChargedToCgroup(
     const GttChargeReading& baseline, const GttChargeReading& now);
-/// Host RAM still available (MemAvailable minus free CMA, or the
+/// Host RAM still available (MemAvailable minus CMA pages, or the
 /// platform's figure) less the state the host has promised to sessions but
 /// not committed, within the cgroup and GTT terms under a cgroup limit:
 /// PinnableBytes(SampleHostMemory()).
@@ -101,6 +102,14 @@ struct HostMemorySample {
   /// but they hold only movable pages (page cache, anonymous memory), never
   /// pinned or GPU memory.
   std::uint64_t cma_free{};
+  /// The CMA area, free pages and used: CmaTotal or cma_free, whichever is
+  /// larger, and from SampleHostMemory() at least the most free CMA pages
+  /// this process has seen. KHO scratch is CMA that CmaTotal does not count,
+  /// so until it drains this is less than its size (#2096).
+  std::uint64_t cma_area{};
+  /// Active(file) plus Inactive(file): page cache, which MemAvailable counts
+  /// wherever it sits.
+  std::uint64_t file{};
   /// Room left under the process's cgroup v2 limits; the maximum without one.
   std::uint64_t cgroup_available{std::numeric_limits<std::uint64_t>::max()};
   /// State promised to sessions but not yet committed (mem::LessOutstanding).
@@ -130,13 +139,22 @@ struct HostMemorySample {
   std::uint64_t vram_total{};
 };
 
+/// The page cache that may sit in CMA pages: the CMA area less its free
+/// pages, at most `file`. MemAvailable counts it, but reclaiming it frees CMA
+/// pages, which pinned and GPU memory cannot use. A host under memory
+/// pressure fills free KHO scratch with page cache, so subtracting only free
+/// CMA pages showed it as available, and a streamed expert cache grew into
+/// the memory the GPU still needed (#2096).
+[[nodiscard]] std::uint64_t CmaPageCacheBytes(const HostMemorySample& sample);
+
 /// Each bound the snapshot ceiling (or, without the reserve, PinnableBytes())
 /// takes the smallest of; the maximum when a bound does not apply.
 struct HostCeilingTerms {
-  /// available less the larger of free CMA pages and the reserve, less
-  /// outstanding state. Not applied under a cgroup limit that GTT is not
-  /// charged to when /proc/meminfo is the cgroup's view and the GTT term
-  /// counts the state.
+  /// available less the larger of CMA pages and the reserve, less
+  /// outstanding state. CMA pages are the free ones and the page cache in
+  /// the others (CmaPageCacheBytes()). Not applied under a cgroup limit that
+  /// GTT is not charged to when /proc/meminfo is the cgroup's view and the GTT
+  /// term counts the state.
   std::uint64_t host{std::numeric_limits<std::uint64_t>::max()};
   /// cgroup_available less the reserve; less outstanding state too unless
   /// the kernel is known not to charge GTT to the cgroup.
@@ -160,8 +178,9 @@ struct HostCeilingTerms {
 /// kernel's own meminfo and is not a cgroup view.
 [[nodiscard]] bool ProcMeminfoIsLxcfs(std::string_view mountinfo);
 
-/// MemAvailable, MemTotal and CmaFree from /proc/meminfo text; nullopt when
-/// MemAvailable is missing. The other fields keep their defaults.
+/// MemAvailable, MemTotal, CmaFree, CmaTotal and the file pages from
+/// /proc/meminfo text; nullopt when MemAvailable is missing. The other fields
+/// keep their defaults.
 [[nodiscard]] std::optional<HostMemorySample> MeminfoSample(
     std::string_view meminfo);
 /// This host's sample now: /proc/meminfo, /proc/self/cgroup and the state
@@ -169,23 +188,23 @@ struct HostCeilingTerms {
 /// whether GTT is charged to the cgroup.
 [[nodiscard]] HostMemorySample SampleHostMemory();
 /// RAM that pinned and GPU memory may still take: SnapshotCeilingTerms()
-/// without a reserve. Without a cgroup limit, available less free CMA pages
-/// less outstanding state. Under one, also within the cgroup limit and GTT
-/// headroom; outstanding state comes off the cgroup room only while GTT may be
-/// charged to it.
+/// without a reserve. Without a cgroup limit, available less CMA pages (free,
+/// and holding page cache) less outstanding state. Under one, also within the
+/// cgroup limit and GTT headroom; outstanding state comes off the cgroup room
+/// only while GTT may be charged to it.
 [[nodiscard]] std::uint64_t PinnableBytes(const HostMemorySample& sample);
 /// Automatic snapshot budget: half of PinnableBytes(), or
 /// SnapshotCeilingBytes() when --cache-ram-reserve-bytes set the reserve.
 [[nodiscard]] std::uint64_t SnapshotBudgetBytes(const HostMemorySample& sample);
 /// Most an explicit cache limit may pin: the smallest of
 /// SnapshotCeilingTerms() with the host reserve (mem::HostReserveBytes()).
-/// Without a cgroup limit, available less the larger of free CMA pages and
-/// the reserve, less outstanding state. The reserve and free CMA pages
-/// overlap: the OS and other processes keep their headroom in pages pins
-/// cannot use, so it is not subtracted twice (#1198). Pins still never count
-/// CMA pages. Under a cgroup limit, session state is budgeted where it is
-/// charged: against the cgroup only when the kernel charges GTT there, and
-/// always against GTT headroom (#2030).
+/// Without a cgroup limit, available less the larger of CMA pages (free, and
+/// holding page cache) and the reserve, less outstanding state. The reserve and
+/// free CMA pages overlap: the OS and other processes keep their headroom in
+/// pages pins cannot use, so it is not subtracted twice (#1198). Pins still
+/// never count CMA pages. Under a cgroup limit, session state is budgeted where
+/// it is charged: against the cgroup only when the kernel charges GTT there,
+/// and always against GTT headroom (#2030).
 [[nodiscard]] std::uint64_t SnapshotCeilingBytes(
     const HostMemorySample& sample);
 /// How far the host's available memory is below its reserve:

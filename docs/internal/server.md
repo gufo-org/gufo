@@ -208,13 +208,19 @@ pixel/encoded bytes, hits, misses and evictions.
 
 `--cache-ram-bytes 0` (the default) selects an automatic snapshot budget capped
 at 32 GiB and half the available host RAM after model/state allocation, respecting
-container limits. Available RAM is `MemAvailable` minus `CmaFree`: free CMA
-pages, such as the kernel's KHO scratch area on Ubuntu 26.04, only hold
-movable pages, not GPU allocations. 27B also checks HIP free memory. A
-positive value sets a byte cap that may exceed the automatic budget, up to
-`MemAvailable` minus the larger of `CmaFree` and a 4 GiB host reserve (within
-a container, its limit minus 4 GiB). The OS keeps its reserve in the free CMA
-pages, which the cache cannot pin, so the two are not subtracted together. The
+container limits. Available RAM is `MemAvailable` minus the memory it counts
+in CMA pages: `CmaFree` and the page cache the rest of the CMA area may hold
+(at most `Active(file)` plus `Inactive(file)`). CMA pages, such as the
+kernel's KHO scratch area on Ubuntu 26.04, only hold movable pages, not GPU
+allocations, and reclaiming their page cache frees only CMA pages. The area is
+`CmaTotal`, but KHO scratch is outside it, so the process takes the most
+`CmaFree` it has seen as the area's size: page cache that fills the scratch
+before Gufo sees it free still counts as available (`gufo-org/gufo#2096`).
+27B also checks HIP free memory. A positive value sets a byte cap that may
+exceed the automatic budget, up to `MemAvailable` minus the larger of those
+CMA pages and a 4 GiB host reserve (within a container, its limit minus
+4 GiB). The OS keeps its reserve in the CMA pages, which the cache cannot pin,
+so the two are not subtracted together. The
 startup line reports both as `automatic_bytes` and `max_bytes`.
 `--cache-ram-reserve-bytes N` replaces the 4 GiB reserve with `N` everywhere it
 applies: the explicit-cap ceiling, the shortfall that makes the cache release

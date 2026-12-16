@@ -827,6 +827,87 @@ void TestConfiguredHostReserve() {
          "clearing the reserve restores the default");
 }
 
+/// CMA pages that hold page cache are no more pinnable than free ones
+/// (#2096). The DeepSeek V4.1 Flash report: 8.7 GiB of KHO scratch, CmaTotal
+/// 0, held 8.2 GiB of page cache at the load, which MemAvailable counted, so
+/// the streamed expert cache grew into the memory images still needed.
+void TestPinnableExcludesCmaPageCache() {
+  using gufo::ext::CmaPageCacheBytes;
+  using gufo::ext::HostMemorySample;
+  using gufo::ext::MeminfoAvailableBytes;
+  using gufo::ext::MeminfoSample;
+  using gufo::ext::PinnableBytes;
+  using gufo::ext::SnapshotCeilingBytes;
+  constexpr std::uint64_t gib = std::uint64_t{1} << 30;
+  constexpr std::uint64_t kib = 1024;
+
+  const auto parsed = MeminfoSample(
+      "MemTotal:       131144000 kB\n"
+      "MemAvailable:   111664788 kB\n"
+      "Active(file):     2000000 kB\n"
+      "Inactive(file):   9000000 kB\n"
+      "CmaTotal:               0 kB\n"
+      "CmaFree:           515472 kB\n");
+  Expect(parsed && parsed->file == 11000000 * kib &&
+             parsed->cma_free == 515472 * kib &&
+             parsed->cma_area == 515472 * kib,
+         "file pages parse; KHO scratch's area is at least its free pages");
+  Expect(CmaPageCacheBytes(*parsed) == 0,
+         "text alone cannot tell how much page cache KHO scratch holds");
+
+  // Once this process has seen the scratch drain (SampleHostMemory), its
+  // used pages count as CMA pages too, as far as page cache reaches.
+  HostMemorySample learned = *parsed;
+  learned.cma_area = 35 * gib / 4;  // 8.75 GiB
+  const std::uint64_t cma_cache = learned.cma_area - learned.cma_free;
+  Expect(CmaPageCacheBytes(learned) == cma_cache,
+         "used CMA pages may all hold page cache");
+  Expect(PinnableBytes(learned) == learned.available - learned.cma_area,
+         "neither free nor cached CMA pages are pinnable");
+  Expect(SnapshotCeilingBytes(learned) == learned.available - learned.cma_area,
+         "CMA pages beyond the reserve keep the reserve");
+  learned.file = 1 * gib;
+  Expect(CmaPageCacheBytes(learned) == 1 * gib &&
+             PinnableBytes(learned) ==
+                 learned.available - learned.cma_free - 1 * gib,
+         "CMA pages hold no more page cache than the host has");
+
+  // The failure: the scratch drained to 8.83 GiB free, the GPU took the rest.
+  HostMemorySample drained{.available = 8 * gib,
+                           .cma_free = 8 * gib,
+                           .cma_area = 9 * gib,
+                           .file = 4 * gib};
+  Expect(PinnableBytes(drained) == 0,
+         "a host whose available memory is all CMA pages has none to pin");
+
+  // Without CMA, or with all of it free, nothing changes.
+  const HostMemorySample none{.available = 40 * gib, .file = 20 * gib};
+  Expect(CmaPageCacheBytes(none) == 0 && PinnableBytes(none) == 40 * gib,
+         "no CMA area leaves page cache available");
+  const HostMemorySample free_area{.available = 40 * gib,
+                                   .cma_free = 8 * gib,
+                                   .cma_area = 8 * gib,
+                                   .file = 20 * gib};
+  Expect(PinnableBytes(free_area) == 32 * gib,
+         "an all-free CMA area is subtracted once");
+
+  // A registered CMA area is known from CmaTotal without draining.
+  Expect(MeminfoAvailableBytes("MemAvailable:   10485760 kB\n"
+                               "Inactive(file):  8388608 kB\n"
+                               "CmaTotal:        4194304 kB\n"
+                               "CmaFree:         1048576 kB\n") == 6 * gib,
+         "CmaTotal bounds the page cache in CMA pages");
+  Expect(MeminfoAvailableBytes("MemAvailable:   10485760 kB\n"
+                               "Active(file):    1048576 kB\n"
+                               "CmaTotal:        4194304 kB\n"
+                               "CmaFree:         1048576 kB\n") == 8 * gib,
+         "page cache bounds it when there is less");
+
+  const auto live = gufo::ext::SampleHostMemory();
+  Expect(live.cma_area >= live.cma_free,
+         "a live sample's CMA area covers its free pages");
+}
+
 void TestSnapshotCeilingOverlapsCmaWithReserve() {
   using gufo::ext::HostMemorySample;
   using gufo::ext::MeminfoSample;
@@ -2017,6 +2098,7 @@ int main() {
   TestMeminfoAvailableExcludesFreeCma();
   TestMeminfoByteRange();
   TestSnapshotCeilingOverlapsCmaWithReserve();
+  TestPinnableExcludesCmaPageCache();
   TestConfiguredHostReserve();
   TestCgroupAvailableCountsReclaimableCache();
   TestSnapshotCeilingBudgetsStateWhereCharged();

@@ -59,6 +59,14 @@ A GPU reset leaves the process unable to use the GPU again. Gufo returns 503
 instead of failing, `--stall-timeout-ms 120000` turns the hang into the same
 exit.
 
+## Requests fail with `out of memory`
+
+Check `/proc/meminfo`. A `CmaFree` above `CmaTotal` means the kernel keeps a
+**KHO scratch area** (Ubuntu 26.04 reserves about 8.7 GiB on a 128 GiB Strix
+Halo). The GPU can't use those pages, even when they hold page cache, and Gufo
+only learns their size once it sees them free. Unless the host uses kexec
+handover, boot with `kho=off` to give that memory back.
+
 ## Requests are slow
 
 - **Every turn processes the whole conversation:** check `timings.cache_n` in

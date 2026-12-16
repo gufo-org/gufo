@@ -110,7 +110,7 @@ void CheckHostBudgets() {
          "missing MemAvailable stays nullopt");
   // The two budget functions each sample live RAM, so they are checked against
   // the relation their formulas imply -- budget = pinnable / 2 and ceiling =
-  // pinnable + CmaFree - max(CmaFree, headroom), between pinnable - headroom
+  // pinnable + CMA - max(CMA, headroom), between pinnable - headroom
   // and pinnable -- rather than a ratio between independent samples. A host
   // or cgroup at or below the headroom legitimately reports a zero ceiling,
   // which no ratio assertion may treat as a failure; the allowance covers the
