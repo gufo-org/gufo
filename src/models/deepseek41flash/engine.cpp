@@ -550,8 +550,8 @@ std::uint32_t Session::PrefillCapacity() const {
   return ds41_session_prefill_capacity(session_);
 }
 
-std::uint64_t Session::WideScratchBytes() const {
-  return ds41_decoder_wide_bytes(ds41_session_decoder(session_));
+std::uint64_t Session::WideScratchBytes(std::uint64_t remaining) const {
+  return ds41_decoder_wide_bytes(ds41_session_decoder(session_), remaining);
 }
 
 bool Session::WantsWidePrefill(std::uint64_t remaining) const {
@@ -560,8 +560,8 @@ bool Session::WantsWidePrefill(std::uint64_t remaining) const {
          ds41_decoder_batch_capacity(decoder);
 }
 
-bool Session::MapWideScratch() {
-  return ds41_decoder_map_wide(ds41_session_decoder(session_)) == 0;
+bool Session::MapWideScratch(std::uint64_t remaining) {
+  return ds41_decoder_map_wide(ds41_session_decoder(session_), remaining) == 0;
 }
 
 void Session::ReleaseWideScratch() {

@@ -150,6 +150,10 @@ public:
   Matrix Euler(const Matrix& x, const Matrix& velocity, float dt);
   Matrix Guidance(const Matrix& positive, const Matrix& negative, float scale);
   Matrix NoiseMix(const Matrix& noise, const Matrix& image, float sigma);
+  /// Inpainting after a step: rows whose `mask` (rows x 1) is 1 keep
+  /// `latent`; rows at 0 take NoiseMix(noise, image, sigma).
+  Matrix MaskBlend(const Matrix& latent, const Matrix& noise,
+                   const Matrix& image, const Matrix& mask, float sigma);
   Matrix LatentScale(const Matrix& x, std::span<const float> mean,
                      std::span<const float> stddev, bool encode);
   Matrix VisionPosition(const Matrix& x, int height, int width);

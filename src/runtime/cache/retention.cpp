@@ -103,6 +103,8 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
         position = *std::prev(pass);
       else if (on_passes)
         continue;
+      else if (!std::ranges::binary_search(passes, position))
+        position = adapter.OptionalCaptureBoundary(slot, position, r.prompt);
       // Grid points that snap to one stop plan it once.
       if (on_passes && position == snapped)
         continue;
@@ -115,6 +117,8 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
     }
   }
   const auto learned = [&](Rows position) {
+    if (!std::ranges::binary_search(passes, position))
+      position = adapter.OptionalCaptureBoundary(slot, position, r.prompt);
     if (position < r.reused || position - r.reused < 512)
       return;
     Rows planned = 0;

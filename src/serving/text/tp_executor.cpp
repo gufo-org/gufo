@@ -899,6 +899,11 @@ public:
       cache::Rows end) const override {
     return inner_->PlanPrefill(As(slot).inner(), first, end);
   }
+  [[nodiscard]] cache::Rows OptionalCaptureBoundary(
+      const cache::Slot& slot, cache::Rows position,
+      cache::Rows prompt) const override {
+    return inner_->OptionalCaptureBoundary(As(slot).inner(), position, prompt);
+  }
   /// A prediction that sizes a capture; the pool asks for one at an aligned
   /// prefill boundary even without in-pass checkpoints.
   [[nodiscard]] std::vector<cache::ComponentPosition>

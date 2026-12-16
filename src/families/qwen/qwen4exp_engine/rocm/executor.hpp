@@ -1089,6 +1089,12 @@ private:
   /// With `sketch` (a greedy draft: only its argmax and confidence are
   /// read), the prefix rows near the argmax are exact and the rest come
   /// from DeviceModel::draft_sketch().
+  /// The Q4_K draft prefix's logits of `rows` (1-8) greedy draft rows, rows
+  /// draft_output().rows apart, through its two-bit sketch (DraftLogits'
+  /// route for each row); *sketched stays false, with nothing launched, for
+  /// a head without one.
+  bool DraftSketchLogits(const float* x, std::uint32_t rows, float* logits,
+                         bool* sketched, std::string* error_msg) const;
   bool DraftLogits(const Session& session, const float* x, float* logits,
                    bool sketch, std::string* error_msg) const;
   /// Selects the greedy token or compact candidates from MTP draft logits.

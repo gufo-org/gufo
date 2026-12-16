@@ -66,6 +66,22 @@ public:
       cache::MutationGuard&) override;
   [[nodiscard]] std::vector<cache::ComponentPosition> Positions(
       const cache::Slot&) const override;
+  [[nodiscard]] cache::Rows OptionalCaptureBoundary(
+      const cache::Slot&, cache::Rows position,
+      cache::Rows prompt) const override;
+  [[nodiscard]] std::vector<cache::ComponentPosition>
+  PrefillCheckpointPositions(const cache::Slot&, cache::Rows) const override;
+  // In-pass captures (ds41_decoder_set_captures). Whether a pass of a prompt
+  // of `prompt` tokens that covers `boundary` captures it in place: the
+  // state there holds no decoder-layer rows and no open compressor group.
+  [[nodiscard]] bool CapturesInPass(const cache::Slot&, cache::Rows boundary,
+                                    cache::Rows prompt) const;
+  // The boundaries the slot's next evaluations keep (none: no captures).
+  void SetInPassCaptures(cache::Slot&, std::span<const cache::Rows>);
+  // Exposes each kept boundary as the slot's state while `consume` runs with
+  // its index, then drops them all.
+  void ConsumeInPassCaptures(cache::Slot&,
+                             const std::function<void(std::size_t)>& consume);
   [[nodiscard]] std::vector<cache::Rows> PlanPrefill(
       const cache::Slot&, cache::Rows first, cache::Rows end) const override;
   void BeginRestore(cache::Slot&,

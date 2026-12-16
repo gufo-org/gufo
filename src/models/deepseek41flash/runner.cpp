@@ -154,25 +154,36 @@ public:
   explicit WidePrefill(std::shared_ptr<Model> model)
       : model_(std::move(model)) {}
 
-  // Makes room for the wide rows in the expert cache and maps them. Without
-  // room or a mapping the prompt keeps the default batch.
+  // Makes room for the wide rows in the expert cache and maps them when the
+  // reads they save outweigh what they cost (Worthwhile). Otherwise the
+  // prompt keeps the default batch; a prompt they do not pay for yet asks
+  // again at its next pass, with what that pass measured.
   void Acquire(Session& session, std::size_t remaining) {
     const std::lock_guard lock(mutex_);
     auto* store = model_->ExpertStore();
-    const std::uint64_t bytes = session.WideScratchBytes();
+    const std::uint64_t bytes = session.WideScratchBytes(remaining);
     if (owner_ || refused_ == &session || !bytes)
       return;
     const auto start = std::chrono::steady_clock::now();
     const std::uint64_t need =
         bytes + (store ? store->FloorBytes() : 0) + kWidePrefillMarginBytes;
     const std::uint64_t available = ext::HostAvailableBytes();
+    if (store && !Worthwhile(store->GetStats(), remaining, bytes,
+                             available < need ? need - available : 0))
+      return;
     const std::uint64_t released =
         store && available < need ? store->Release(need - available) : 0;
     const bool held = store && available < need;
     const auto mapping = std::chrono::steady_clock::now();
     const std::uint64_t after = ext::HostAvailableBytes();
-    const bool mapped = after >= need && session.MapWideScratch();
+    const bool mapped = after >= need && session.MapWideScratch(remaining);
     const auto end = std::chrono::steady_clock::now();
+    if (mapped) {
+      map_bytes_ += bytes;
+      map_ns_ += static_cast<std::uint64_t>(
+          std::chrono::duration_cast<std::chrono::nanoseconds>(end - mapping)
+              .count());
+    }
     const auto ms = [](auto from, auto to) {
       return std::to_string(
           std::chrono::duration<double, std::milli>(to - from).count());
@@ -211,6 +222,75 @@ public:
   }
 
 private:
+  // Whether wide passes for the `remaining` rows of a prompt save more than
+  // their `bytes` of rows cost, with `evicted` bytes of the expert cache given
+  // back for them. Wide passes save the reads a prompt's default passes
+  // repeat: the experts its rows route to that the cache does not hold. A
+  // cache that holds most of what prompts route (UD-IQ2_XXS on a 128 GiB
+  // Strix Halo: 2.0-2.6 MiB read per prompt row, 6.8 on the first, cold
+  // prompt) leaves too few to pay for the rows, which also take the pages the
+  // cache and the page cache would use; one that misses much more
+  // (UD-Q4_K_XL streamed on 192 GiB: 17-20 MiB per row) gains. Such a model
+  // still keeps default passes where the rows cost more than twice the read
+  // wait they could save: their mapping at what this host charged for new GPU
+  // pages (the wide rows' own maps, else the expert cache's), and the evicted
+  // experts mapped and read again as later misses need them. A 128 GiB Strix
+  // Halo serving from GTT makes GPU pages at 0.6-0.8 GB/s.
+  bool Worthwhile(const expert_stream::Stats& stats, std::uint64_t remaining,
+                  std::uint64_t bytes, std::uint64_t evicted) const {
+    // Below this the default passes have not measured enough to go by; the
+    // prompt's first pass adds its own rows.
+    constexpr std::uint64_t kMinMeasuredRows = 256;
+    constexpr std::uint64_t kMinReadBytesPerRow = std::uint64_t{12} << 20;
+    // The measured wait bounds the saving from above: it comes mostly from
+    // the first, cold passes, and a pass admits what it reuses, so later
+    // passes repeat fewer reads.
+    constexpr double kCostMargin = 2.0;
+    // A drive rate for evicted experts when the seed measured none.
+    constexpr double kDefaultReadBytesPerNs = 2.0;
+    const double rows = static_cast<double>(stats.narrow_tokens);
+    const double read_per_row =
+        rows ? static_cast<double>(stats.narrow_bytes_read) / rows : 0.0;
+    const std::uint64_t narrow =
+        std::max<std::uint64_t>(model_->PrefillBatch(), 1);
+    const double narrow_passes =
+        static_cast<double>((remaining + narrow - 1) / narrow);
+    const double wide_passes = static_cast<double>(
+        (remaining + DS41_WIDE_PREFILL_BATCH - 1) / DS41_WIDE_PREFILL_BATCH);
+    const double saved_ns =
+        rows ? static_cast<double>(stats.narrow_read_wait_ns) / rows *
+                   static_cast<double>(remaining) *
+                   (1.0 - wide_passes / narrow_passes)
+             : 0.0;
+    const double map_rate =
+        map_ns_ ? static_cast<double>(map_bytes_) / static_cast<double>(map_ns_)
+        : stats.map_ns ? static_cast<double>(stats.map_bytes) /
+                             static_cast<double>(stats.map_ns)
+                       : 0.0;
+    const double read_rate = stats.seed_read_ns
+                                 ? static_cast<double>(stats.seed_read_bytes) /
+                                       static_cast<double>(stats.seed_read_ns)
+                                 : kDefaultReadBytesPerNs;
+    const double cost_ns =
+        (map_rate > 0 ? static_cast<double>(bytes + evicted) / map_rate : 0.0) +
+        static_cast<double>(evicted) / read_rate;
+    const bool worth = stats.narrow_tokens >= kMinMeasuredRows &&
+                       read_per_row >= kMinReadBytesPerRow &&
+                       saved_ns > kCostMargin * cost_ns;
+    if (!worth)
+      server::Logger::Info(
+          "prefill",
+          "event=wide_prefill_skip remaining_tokens=" +
+              std::to_string(remaining) +
+              " measured_rows=" + std::to_string(stats.narrow_tokens) +
+              " read_mib_per_row=" + std::to_string(read_per_row / 1048576.0) +
+              " saved_ms=" + std::to_string(saved_ns / 1e6) +
+              " cost_ms=" + std::to_string(cost_ns / 1e6) +
+              " wide_bytes=" + std::to_string(bytes) +
+              " evicted_bytes=" + std::to_string(evicted));
+    return worth;
+  }
+
   // Unmaps the wide rows and lets the expert cache grow back.
   // Runs on request teardown, so it never throws.
   void ReleaseLocked() noexcept {
@@ -240,11 +320,14 @@ private:
   const Session* owner_{};
   const Session* refused_{};
   bool store_held_{false};
+  // The wide rows' maps so far: what this host charges for their pages.
+  std::uint64_t map_bytes_{};
+  std::uint64_t map_ns_{};
 };
 
 class DeepSeekTextRunnerState final : public TextRunnerState {
 public:
-  DeepSeekTextRunnerState(Session& session, cache::Adapter& adapter,
+  DeepSeekTextRunnerState(Session& session, ContinuationAdapter& adapter,
                           cache::Slot& slot, std::shared_ptr<WidePrefill> wide)
       : session_(&session),
         adapter_(&adapter),
@@ -280,6 +363,8 @@ public:
   }
 
   [[nodiscard]] Session& session() const { return *session_; }
+  [[nodiscard]] ContinuationAdapter& adapter() const { return *adapter_; }
+  [[nodiscard]] cache::Slot& slot() const { return *slot_; }
   [[nodiscard]] std::size_t position() const noexcept { return position_; }
   void set_position(std::size_t position) noexcept { position_ = position; }
 
@@ -302,7 +387,7 @@ public:
 
 private:
   Session* session_{};
-  cache::Adapter* adapter_{};
+  ContinuationAdapter* adapter_{};
   cache::Slot* slot_{};
   std::shared_ptr<WidePrefill> wide_;
   std::size_t position_{0};
@@ -415,7 +500,7 @@ public:
       cache::Adapter& adapter, cache::Slot& slot) const override {
     auto& deepseek = dynamic_cast<ContinuationAdapter&>(adapter);
     return std::make_unique<DeepSeekTextRunnerState>(deepseek.GetSession(slot),
-                                                     adapter, slot, wide_);
+                                                     deepseek, slot, wide_);
   }
   void ReconcileComponentState(TextRunnerState& state,
                                std::size_t position) const override {
@@ -447,6 +532,10 @@ public:
                 .batched_multi_token_decode = true,
                 .batched_multi_token_decode_max_width = 8u,
                 .prefix_reuse = true,
+                // A streamed pass split at a checkpoint reads its experts
+                // again; it keeps the checkpoints it covers instead.
+                .in_pass_checkpoint = model_->ExpertStore() != nullptr,
+                .max_in_pass_checkpoints = DS41_DECODER_MAX_CAPTURES,
             },
         .sampling_defaults = SamplingDefaults(),
         // Prompts beside decoders take one prefill batch per pass: larger
@@ -558,8 +647,17 @@ public:
     if (tokens.empty()) {
       return std::nullopt;
     }
-    return TextPreparedPrompt{DeepSeekRunnerTokens(tokens), nullptr, stable};
+    TextPreparedPrompt prepared{DeepSeekRunnerTokens(tokens), nullptr, stable};
+    // A streamed pass keeps a checkpoint it covers at no cost (in-pass
+    // checkpoints): offer one kEditTail tokens before the end, which a prompt
+    // with an edited last message continues. One nearer the end would hold
+    // decoder rows, or miss a prompt the edit made shorter.
+    if (model_->ExpertStore() != nullptr && tokens.size() > kEditTail)
+      prepared.shared_prefix_tokens = (tokens.size() - kEditTail) / 2 * 2;
+    return prepared;
   }
+
+  static constexpr std::size_t kEditTail = 256;
 
   [[nodiscard]] std::optional<std::size_t> CountPromptTokens(
       const ChatRequest& request) const override {
@@ -618,6 +716,47 @@ public:
   [[nodiscard]] TextPrefillStep Prefill(
       TextRunnerState& state, std::span<const TextRunnerToken> prompt,
       std::size_t offset, std::size_t max_input_tokens) const override {
+    return PrefillStep(state, prompt, offset, max_input_tokens, {}, {});
+  }
+
+  [[nodiscard]] std::optional<std::size_t> PrefillCheckpointBytes(
+      const TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::size_t boundary) const override {
+    const auto& deepseek = RequireDeepSeekState(state);
+    const std::size_t whole_end =
+        std::max(prompt.size(), state.prefill_prompt_end());
+    if (offset != deepseek.position() || boundary <= offset ||
+        boundary >= prompt.size() || boundary - offset >= max_input_tokens ||
+        !deepseek.adapter().CapturesInPass(deepseek.slot(), boundary,
+                                           whole_end))
+      return std::nullopt;
+    // The decoder keeps the window rows of a capture in rows of its own.
+    return 0;
+  }
+
+  [[nodiscard]] TextPrefillStep PrefillThrough(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const override {
+    if (!consume || boundaries.empty() ||
+        boundaries.size() > DS41_DECODER_MAX_CAPTURES ||
+        boundaries.front() <= offset ||
+        std::ranges::adjacent_find(boundaries, std::ranges::greater_equal{}) !=
+            boundaries.end())
+      throw std::logic_error("invalid DeepSeek in-pass checkpoint request");
+    return PrefillStep(state, prompt, offset, max_input_tokens, boundaries,
+                       consume);
+  }
+
+  // One prefill step; it keeps the `boundaries` it covers for `consume`
+  // (PrefillThrough).
+  [[nodiscard]] TextPrefillStep PrefillStep(
+      TextRunnerState& state, std::span<const TextRunnerToken> prompt,
+      std::size_t offset, std::size_t max_input_tokens,
+      std::span<const std::size_t> boundaries,
+      const InPassConsumer& consume) const {
     auto& deepseek = RequireDeepSeekState(state);
     if (offset != deepseek.position()) {
       throw std::logic_error(
@@ -692,6 +831,21 @@ public:
     }
     const auto after = DeepSeekEngineTokens(rest.first(after_size));
     std::string error;
+    // The boundaries this step passes, kept while it evaluates them.
+    std::vector<cache::Rows> kept;
+    for (const auto boundary : boundaries)
+      if (boundary <= next_position)
+        kept.push_back(boundary);
+    struct DropCaptures {
+      DeepSeekTextRunnerState& state;
+      bool set;
+      ~DropCaptures() {
+        if (set)
+          state.adapter().ConsumeInPassCaptures(state.slot(), {});
+      }
+    } drop{deepseek, !kept.empty()};
+    if (!kept.empty())
+      deepseek.adapter().SetInPassCaptures(deepseek.slot(), kept);
     // The decoder layers run over the whole prompt's last tokens only, also
     // when this step ends at a cache boundary: a capture there continues only
     // prompts whose replay starts within the rows it holds (CanContinue).
@@ -700,6 +854,10 @@ public:
       throw std::runtime_error("DeepSeek prefill failed: " + error);
     }
     deepseek.set_position(next_position);
+    if (!kept.empty()) {
+      drop.set = false;
+      deepseek.adapter().ConsumeInPassCaptures(deepseek.slot(), consume);
+    }
     if (next_position >= whole_end) {
       wide_->End(deepseek.session());
     }

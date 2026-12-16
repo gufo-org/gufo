@@ -17,7 +17,7 @@ int main(int argc, char** argv) {
                  "[SIZE] [STEPS] [IMAGE|-] [--trajectory] [--seed N] [--width "
                  "N] [--height N] [--image IMAGE ...] [--lora NAME=PATH]... "
                  "[--lora-default NAME:SCALE]... [--negative TEXT] "
-                 "[--guidance-scale X] [--init IMAGE --strength S]\n";
+                 "[--guidance-scale X] [--init IMAGE --strength S] [--mask IMAGE]\n";
     return 2;
   }
   try {
@@ -60,6 +60,16 @@ int main(int argc, char** argv) {
         request.strength = std::stod(argv[++i]);
       } else if (option == "--init" && i + 1 < argc) {
         request.init_image = DecodeImage(gufo::core::ReadImageFile(argv[++i]));
+      } else if (option == "--mask" && i + 1 < argc) {
+        // White repaints, by Pillow's integer luma, as on img2img.
+        const auto image = DecodeImage(gufo::core::ReadImageFile(argv[++i]));
+        Mask mask{image.width, image.height, {}};
+        for (std::size_t p = 0; p < image.rgba.size(); p += 4)
+          mask.values.push_back(static_cast<std::uint8_t>(
+              (image.rgba[p] * 19595 + image.rgba[p + 1] * 38470 +
+               image.rgba[p + 2] * 7471 + 0x8000) >>
+              16));
+        request.mask = std::move(mask);
       } else if (option == "--seed" && i + 1 < argc) {
         const std::string_view value(argv[++i]);
         const auto [end, error] = std::from_chars(
@@ -110,6 +120,7 @@ int main(int argc, char** argv) {
       return !trajectory || name == "noise" || name == "sigmas" ||
              name == "vae.decoded" || name.starts_with("latent.") ||
              name == "init.latent" || name == "init.vae.encoded" ||
+             name == "mask" ||
              name.ends_with(".guided") || name == "dit.0.output" ||
              name == "negative.dit.0.output";
     };

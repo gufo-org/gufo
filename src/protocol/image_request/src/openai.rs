@@ -9,11 +9,18 @@ use gufo_json::Value;
 /// `kMaxImageSeed`: seeds are exact in a JSON double.
 pub const MAX_SEED: u64 = (1 << 53) - 1;
 
-/// Decodes `fields`; `uploads` holds the sizes of an edit's images, `None`
-/// for a generation.
+/// The sizes of an edit's images, in order, and of its mask.
+#[derive(Clone, Copy)]
+pub struct Uploads<'a> {
+    pub images: &'a [(i32, i32)],
+    pub mask: Option<(i32, i32)>,
+}
+
+/// Decodes `fields`; `uploads` holds an edit's uploads, `None` for a
+/// generation.
 pub fn decode(
     fields: Fields<'_>,
-    uploads: Option<&[(i32, i32)]>,
+    uploads: Option<Uploads<'_>>,
     loras: &Loras<'_>,
     options: &mut GufoImageOptions,
     host: &mut impl Host,
@@ -54,7 +61,7 @@ pub fn decode(
     }
     let message = "strength must be a number from 0.01 to 1";
     options.strength = fields.real("strength", 0.01, 1.0, message)?.unwrap_or(1.0);
-    let (mut init, mut references) = (None, uploads.unwrap_or_default());
+    let (mut init, mut references) = (None, uploads.map_or(&[][..], |uploads| uploads.images));
     match uploads {
         // Base64 or a data URL; URLs are never fetched.
         None => {
@@ -68,11 +75,11 @@ pub fn decode(
                 init = Some(size);
             }
         }
-        // Below full strength, the first upload is the start image; any
-        // further images stay references.
-        Some(uploads) if options.strength < 1.0 => {
-            init = uploads.first().copied();
-            references = &uploads[1..];
+        // Below full strength or with a mask, the first upload is the start
+        // image; any further images stay references.
+        Some(uploads) if options.strength < 1.0 || uploads.mask.is_some() => {
+            init = uploads.images.first().copied();
+            references = &uploads.images[1..];
             options.init_from_upload = 1;
         }
         Some(_) => {}

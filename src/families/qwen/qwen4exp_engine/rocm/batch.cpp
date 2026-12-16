@@ -675,6 +675,21 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
                                        (slot[i] - subset_rows) * vocab;
   };
   const Scratch base = s_;
+  // Rows that only want a greedy token read the prefix through its two-bit
+  // sketch, as one-session drafts do (DraftLogits).
+  bool greedy_subset = subset_rows != 0;
+  for (std::uint32_t i = 0; i < n; ++i)
+    if (slot[i] < subset_rows && (items[i].output.candidates != nullptr ||
+                                  items[i].output.token == nullptr))
+      greedy_subset = false;
+  const auto prefix_logits = [&](float* staged) {
+    bool sketched = false;
+    if (greedy_subset &&
+        !DraftSketchLogits(base.mixed, subset_rows, staged, &sketched, error))
+      return false;
+    return sketched ||
+           DenseBatch(prefix_head, base.mixed, staged, subset_rows, error);
+  };
   const auto body = [&]() {
     if (!AnyActive(items))
       return true;
@@ -692,7 +707,7 @@ bool Executor::MtpHeads(std::span<const MtpHeadItem> items,
     if (subset_rows != 0) {
       float* staged =
           batch_logits_ + capacity - std::size_t{subset_rows} * prefix;
-      if (!DenseBatch(prefix_head, base.mixed, staged, subset_rows, error) ||
+      if (!prefix_logits(staged) ||
           !Check(
               hipMemcpy2DAsync(batch_logits_, kSmall * sizeof(float), staged,
                                prefix * sizeof(float), prefix * sizeof(float),

@@ -114,6 +114,17 @@ public:
   // may insert exact required captures; optional captures can reuse this plan.
   [[nodiscard]] virtual std::vector<Rows> PlanPrefill(const Slot&, Rows first,
                                                       Rows end) const = 0;
+  // Optional pure host query: where an optional capture planned at
+  // `position`, inside a prefill pass of a prompt of `prompt` rows, goes. An
+  // adapter whose passes cost about as much split as whole (a streamed pass
+  // reads every uncached weight its rows use, however few they are) returns
+  // the nearest boundary at or before it that its runner captures in place,
+  // or 0 for none.
+  [[nodiscard]] virtual Rows OptionalCaptureBoundary(const Slot&, Rows position,
+                                                     Rows prompt) const {
+    (void)prompt;
+    return position;
+  }
   // Optional pure host prediction for a supported in-pass checkpoint. The
   // actual capture must expose these exact coherent component positions.
   [[nodiscard]] virtual std::vector<ComponentPosition>

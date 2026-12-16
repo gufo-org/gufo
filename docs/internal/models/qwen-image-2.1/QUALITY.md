@@ -62,6 +62,7 @@ checkpoint's `sample_sigmas`, with shared initial noise at 256×256 and 8 steps.
 | Generation trajectory | Final-latent cosine 0.99995; PNG 45.5 dB |
 | Single-reference edit trajectory | Final-latent cosine 0.99991; PNG 50.2 dB |
 | Original-plus-mask edit trajectory | Final-latent cosine 0.999829; PNG 40.6 dB |
+| Masked inpainting trajectory | Final-latent cosine 0.999981; PNG 57.1 dB ([Inpainting](#inpainting)) |
 | Server | Default and explicit 8 steps, seed/edit/mask replay, independent `n=2`/concurrent seeds, size changes, transparency, disconnect recovery and invalid-step rejection pass |
 
 Use the commands above with 8 steps, `--model-revision`/`--diffusers-revision`
@@ -69,6 +70,48 @@ for the record, and `check_server.py --steps 8`. The pinned Diffusers revision
 needs `huggingface_hub>=1.32`. Fixtures:
 [original](artifacts/turbo-editing-input.png) and [mask](artifacts/turbo-editing-mask.png).
 These checks compare against the Turbo reference, not the base model's quality.
+
+## Inpainting
+
+The pinned Diffusers revisions have no Qwen-Image-2.1 inpaint pipeline. The
+reference is `QwenImage21Pipeline` at `aaf57d03a3edfbd9de457d2872417a92f149a91d`
+with the `mask_latents` blend of its Qwen-Image `pipeline_qwenimage_inpaint.py`
+applied in `callback_on_step_end`, and Diffusers' mask preprocessing (binarized
+at 0.5, nearest token). Both runs share the initial noise; 256×256, seed 42,
+the [original](artifacts/turbo-editing-input.png) and a 16-pixel-aligned
+[mask](artifacts/inpaint-mask.png) (white repaints), prompt "A small blue
+ceramic bowl on a white table against a plain white wall".
+[Measured evidence](artifacts/qualification.json) (`inpaint*` trajectories),
+2026-12-15, Torch 2.14.1, Transformers 5.17.0.
+
+| Masked edit trajectory | Steps | Final latent cosine | PNG PSNR | Kept region PSNR |
+| --- | ---: | ---: | ---: | ---: |
+| Base, strength 1 | 40 | 0.999973 | 53.6 dB | 44.2 dB |
+| Base, strength 0.75 | 30 of 40 | 0.999981 | 58.0 dB | 47.0 dB |
+| Turbo, strength 1 | 8 | 0.999981 | 57.1 dB | 42.8 dB |
+| Turbo, strength 0.75 | 6 of 8 | 0.999947 | 47.0 dB | 39.6 dB |
+
+Token masks are identical; the start latent agrees with cosine 0.999981.
+Kept region PSNR compares Gufo's image with the Lanczos-resized original
+outside the mask (49.0-50.0 dB at least 16 pixels from it, where the VAE
+decoder no longer mixes in repainted blocks); inside it, 8.0-11.8 dB. The
+bowl is blue in every image, and the table and wall are unchanged
+([Turbo output](artifacts/inpaint-turbo-output.png)). Server checks: the
+`img2img` mask equals the OpenAI edit mask, inverted masks and seeded replay
+give identical PNGs, and kept pixels stay at least 30 dB at 512×512
+(35.95 dB measured).
+
+```sh
+nix develop -c ./build/gpu-test/qwen_image_21_probe "$MODEL_DIR" /tmp/native-mask \
+  "$PROMPT" 256 8 - --trajectory --init "$ORIGINAL" --mask "$MASK" [--strength S]
+python3 tools/models/qwen_image_21/reference.py --model "$MODEL_DIR" \
+  --native /tmp/native-mask --output /tmp/official-mask --prompt "$PROMPT" \
+  --size 256 --steps 8 --init-image "$ORIGINAL" --mask "$MASK" [--strength S]
+```
+
+Run the reference outside `nix develop` (with a Torch whose HIP runtime matches
+its own ROCm libraries); the dev shell's ROCm 10.1 libraries crash a Torch
+built for ROCm 7.2 at its first kernel launch.
 
 ## ROCm 10.1 migration
 

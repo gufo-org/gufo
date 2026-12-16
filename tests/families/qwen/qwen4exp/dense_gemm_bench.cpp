@@ -478,11 +478,287 @@ void RunHeadSweep(int reps) {
     (void)hipFree(p);
 }
 
+// Qwen4-35B-A3B's routed gate/up of 2..8 decode rows (256 experts, top-8,
+// 2048 -> 512) per weight type; the bandwidth counts each distinct expert's
+// gate and up rows once. Token t keeps token 0's expert at a slot with
+// probability `share` percent, as verification rows of one request tend to.
+void RunMoeVecSweep(int reps, int share) {
+  constexpr int experts = 256, used = 8, rows = 512, k = 2048;
+  std::uint32_t seed = 77U;
+  for (const int type : {12, 13}) {
+    const std::size_t block = type == 12 ? 144 : 176;
+    const std::size_t bytes = std::size_t{experts} * rows * (k / 256) * block;
+    std::vector<std::uint8_t> w(bytes);
+    for (std::size_t i = 0; i < bytes; ++i)
+      w[i] = static_cast<std::uint8_t>(Next(&seed));
+    for (std::size_t b = 0; b < bytes / block; ++b) {
+      const __half d = __float2half(0.001F);
+      std::memcpy(w.data() + b * block, &d, 2);
+      std::memcpy(w.data() + b * block + 2, &d, 2);
+    }
+    // Eight layers' copies, rotated per launch, so no launch finds its
+    // experts in the 32 MiB MALL as one model layer would not.
+    constexpr int kLayers = 8;
+    std::vector<std::uint8_t*> gates, ups;
+    for (int l = 0; l < kLayers; ++l) {
+      gates.push_back(Upload(w));
+      ups.push_back(Upload(w));
+    }
+    int layer = 0;
+    std::vector<float> x(8 * k);
+    for (auto& v : x)
+      v = static_cast<float>(Next(&seed) % 2001) / 1000.0F - 1.0F;
+    auto* dx = Upload(x);
+    void* dq = Zeros(qwen4exp_mmq_q8_1_bytes(8, k));
+    if (qwen4exp_mmq_quantize_q8_1(dx, dq, 8, k, nullptr))
+      throw std::runtime_error("quantize");
+    auto* out = static_cast<float*>(Zeros(8 * used * rows * sizeof(float)));
+    auto* ids = static_cast<std::int32_t*>(Zeros(8 * used * 4));
+    for (int n = 2; n <= 8; ++n) {
+      double total = 0, unique = 0;
+      constexpr int kTrials = 8;
+      for (int trial = 0; trial < kTrials; ++trial) {
+        std::vector<std::int32_t> h(n * used);
+        for (int t = 0; t < n; ++t)
+          for (int j = 0; j < used; ++j) {
+            std::int32_t e;
+            do {
+              e = t > 0 && static_cast<int>(Next(&seed) % 100) < share
+                      ? h[j]
+                      : static_cast<std::int32_t>(Next(&seed) % experts);
+            } while (std::find(h.begin() + t * used, h.begin() + t * used + j,
+                               e) != h.begin() + t * used + j);
+            h[t * used + j] = e;
+          }
+        std::vector<std::int32_t> sorted = h;
+        std::sort(sorted.begin(), sorted.end());
+        unique += static_cast<double>(
+            std::unique(sorted.begin(), sorted.end()) - sorted.begin());
+        CheckHip(hipMemcpy(ids, h.data(), h.size() * 4, hipMemcpyHostToDevice),
+                 "ids");
+        total += MedianMs(
+            [&] {
+              layer = (layer + 1) % kLayers;
+              if (qwen4exp_mmq_moe_gated_vec_preq(
+                      type, gates[layer], ups[layer], dq, ids, out, rows, k, n,
+                      experts, used, nullptr))
+                throw std::runtime_error("moe gated vec");
+            },
+            reps);
+      }
+      std::vector<float> host(std::size_t{8} * used * rows);
+      CheckHip(hipMemcpy(host.data(), out, host.size() * sizeof(float),
+                         hipMemcpyDeviceToHost),
+               "download");
+      std::uint64_t hash = 1469598103934665603ULL;
+      for (std::size_t i = 0; i < static_cast<std::size_t>(n) * used * rows;
+           ++i) {
+        std::uint32_t b;
+        std::memcpy(&b, &host[i], 4);
+        hash = (hash ^ b) * 1099511628211ULL;
+      }
+      const double ms = total / kTrials, distinct = unique / kTrials;
+      const double moved = distinct * 2.0 * rows * (k / 256) * block;
+      std::printf(
+          "moe gated type %d rows %d  distinct %5.1f  %7.1f us  "
+          "(%.0f GB/s)  hash %016llx\n",
+          type, n, distinct, ms * 1e3, moved / ms / 1e6,
+          static_cast<unsigned long long>(hash));
+    }
+    for (int l = 0; l < kLayers; ++l) {
+      (void)hipFree(gates[l]);
+      (void)hipFree(ups[l]);
+    }
+    for (void* p : {static_cast<void*>(dx), dq, static_cast<void*>(out),
+                    static_cast<void*>(ids)})
+      (void)hipFree(p);
+  }
+}
+
+// The MTP draft head's two-bit sketch route (98304 x 2048, Q4_K rescore):
+// time per launch over four weight copies, the sketch bytes' bandwidth and
+// an FNV-1a hash of the logits.
+void RunSketchSweep(int reps) {
+  constexpr int rows = 98304, k = 2048, groups = k / 32, kCopies = 4;
+  std::uint32_t seed = 91U;
+  std::vector<std::uint8_t> codes(std::size_t{rows} * groups * 8);
+  for (auto& c : codes)
+    c = static_cast<std::uint8_t>(Next(&seed));
+  std::vector<std::uint8_t> scales(std::size_t{rows} * groups);
+  for (auto& c : scales)
+    c = static_cast<std::uint8_t>(Next(&seed) % 64);
+  std::vector<float> row_scales(rows);
+  for (auto& v : row_scales)
+    v = 0.01F + static_cast<float>(Next(&seed) % 100) * 1e-4F;
+  std::vector<std::uint8_t> w(std::size_t{rows} * (k / 256) * 144);
+  for (std::size_t i = 0; i < w.size(); ++i)
+    w[i] = static_cast<std::uint8_t>(Next(&seed));
+  for (std::size_t b = 0; b < w.size() / 144; ++b) {
+    const __half d = __float2half(0.001F);
+    std::memcpy(w.data() + b * 144, &d, 2);
+    std::memcpy(w.data() + b * 144 + 2, &d, 2);
+  }
+  std::vector<void*> dc, ds, dr, dw;
+  for (int c = 0; c < kCopies; ++c) {
+    dc.push_back(Upload(codes));
+    ds.push_back(Upload(scales));
+    dr.push_back(Upload(row_scales));
+    dw.push_back(Upload(w));
+  }
+  std::vector<float> x(k);
+  for (auto& v : x)
+    v = static_cast<float>(Next(&seed) % 2001) / 1000.0F - 1.0F;
+  auto* dx = Upload(x);
+  void* dq = Zeros(qwen4exp_mmq_q8_1_bytes(1, k));
+  if (qwen4exp_mmq_quantize_q8_1(dx, dq, 1, k, nullptr))
+    throw std::runtime_error("quantize");
+  auto* out = static_cast<float*>(Zeros(rows * sizeof(float)));
+  auto* counters = static_cast<std::uint32_t*>(Zeros(64));
+  int copy = 0;
+  const double ms = MedianMs(
+      [&] {
+        copy = (copy + 1) % kCopies;
+        if (qwen4exp_mmq_q4_K_sketch_vec_preq(
+                dc[copy], ds[copy], static_cast<const float*>(dr[copy]),
+                dw[copy], dq, out, counters, rows, k, 0.5F, nullptr))
+          throw std::runtime_error("sketch");
+      },
+      reps);
+  std::vector<float> host(rows);
+  CheckHip(
+      hipMemcpy(host.data(), out, rows * sizeof(float), hipMemcpyDeviceToHost),
+      "download");
+  std::uint64_t hash = 1469598103934665603ULL;
+  for (const float v : host) {
+    std::uint32_t b;
+    std::memcpy(&b, &v, 4);
+    hash = (hash ^ b) * 1099511628211ULL;
+  }
+  const double bytes =
+      static_cast<double>(codes.size() + scales.size() + row_scales.size() * 4);
+  std::printf("sketch rows %d  %7.1f us  (%.0f GB/s sketch)  hash %016llx\n",
+              rows, ms * 1e3, bytes / ms / 1e6,
+              static_cast<unsigned long long>(hash));
+}
+
+// Qwen4-35B-A3B's Q8_0 decode projections at 9..32 rows (the integer
+// matrix tiles of multi-session verification), weights evicted per launch.
+void RunQ8DecodeSweep(int reps) {
+  struct Shape {
+    const char* name;
+    std::size_t m;
+    std::size_t k;
+  };
+  const Shape shapes[] = {{"outproj", 2048, 4096}, {"attnout", 2048, 6144},
+                          {"shexp_dn", 2048, 512}, {"shexp_gu", 512, 2048},
+                          {"attn_in", 9216, 2048}, {"ssm_in", 12288, 2048}};
+  // Weight copies rotate past the 32 MiB MALL: each launch reads a copy the
+  // previous launches evicted, by reads only (no dirty lines to write back).
+  for (const Shape& s : shapes) {
+    const std::size_t bytes = s.m * s.k / 32 * 34;
+    const int copies =
+        static_cast<int>(std::max<std::size_t>(4, (160u << 20) / bytes + 1));
+    std::vector<void*> w(copies);
+    for (int c = 0; c < copies; ++c)
+      w[c] = Upload(Q8Weights(s.m, s.k, 71U));
+    for (const int n : {1, 8, 9, 12, 16, 20, 24, 32}) {
+      auto* x = Upload(FloatActivations(std::size_t{32} * s.k, 72U));
+      void* q8 = Zeros(qwen4exp_mmq_q8_1_bytes(32, static_cast<int>(s.k)));
+      if (qwen4exp_mmq_quantize_q8_1(x, q8, 32, static_cast<int>(s.k), nullptr))
+        throw std::runtime_error("quantize");
+      auto* y =
+          static_cast<float*>(Zeros(std::size_t{32} * s.m * sizeof(float)));
+      int next = 0;
+      const auto gemv = [&] {
+        if (qwen4exp_mmq_q8_0_dense_vec_preq(w[next], nullptr, q8, y,
+                                             static_cast<int>(s.m), n,
+                                             static_cast<int>(s.k), nullptr))
+          throw std::runtime_error("q8 decode");
+        next = (next + 1) % copies;
+      };
+      for (int i = 0; i < copies; ++i)
+        gemv();
+      const double ms = ColdMedianMs(gemv, [] {}, reps * copies);
+      std::printf(
+          "%-8s rows %2d  m %5zu  k %5zu  rotating %7.1f us  (%.0f GB/s)  "
+          "hash %016llx\n",
+          s.name, n, s.m, s.k, ms * 1e3, bytes / ms / 1e6,
+          static_cast<unsigned long long>(Hash(
+              y,
+              std::size_t{static_cast<std::size_t>(n)} * s.m * sizeof(float))));
+      CheckHip(hipFree(x), "hipFree");
+      CheckHip(hipFree(q8), "hipFree");
+      CheckHip(hipFree(y), "hipFree");
+    }
+    for (void* p : w)
+      CheckHip(hipFree(p), "hipFree");
+  }
+}
+
+/// The cache-invariant Q8_0 projections over many rows (MTP prompt
+/// catch-up) and multi-session verify widths: warm medians and output hashes.
+void RunQ8WideSweep(int reps) {
+  struct Shape {
+    const char* name;
+    std::size_t m;
+    std::size_t k;
+    int n;
+  };
+  const Shape shapes[] = {
+      {"fc_emb", 2048, 2048, 7168}, {"fc_hid", 2048, 2048, 28768},
+      {"hc_up", 8192, 256, 7168},   {"kv", 1024, 2048, 7168},
+      {"ssm_in", 12288, 2048, 40},  {"ssm_in", 12288, 2048, 48},
+      {"outproj", 2048, 4096, 64}};
+  for (const Shape& s : shapes) {
+    auto* w = Upload(Q8Weights(s.m, s.k, 71U));
+    auto* x =
+        Upload(FloatActivations(static_cast<std::size_t>(s.n) * s.k, 72U));
+    void* q8 = Zeros(qwen4exp_mmq_q8_1_bytes(s.n, static_cast<int>(s.k)));
+    if (qwen4exp_mmq_quantize_q8_1(x, q8, s.n, static_cast<int>(s.k), nullptr))
+      throw std::runtime_error("quantize");
+    auto* y = static_cast<float*>(
+        Zeros(static_cast<std::size_t>(s.n) * s.m * sizeof(float)));
+    const double ms = MedianMs(
+        [&] {
+          if (qwen4exp_mmq_q8_0_dense_vec_preq(w, nullptr, q8, y,
+                                               static_cast<int>(s.m), s.n,
+                                               static_cast<int>(s.k), nullptr))
+            throw std::runtime_error("q8 wide");
+        },
+        reps);
+    std::printf(
+        "%-8s n %5d  m %5zu  k %5zu  %9.1f us  %6.2f TOPS  hash %016llx\n",
+        s.name, s.n, s.m, s.k, ms * 1e3, 2.0 * s.n * s.m * s.k / ms / 1e9,
+        static_cast<unsigned long long>(
+            Hash(y, static_cast<std::size_t>(s.n) * s.m * sizeof(float))));
+    CheckHip(hipFree(x), "hipFree");
+    CheckHip(hipFree(q8), "hipFree");
+    CheckHip(hipFree(y), "hipFree");
+    CheckHip(hipFree(w), "hipFree");
+  }
+}
+
 int main(int argc, char** argv) try {
   const std::uint32_t tokens = argc > 1 ? std::atoi(argv[1]) : 4096;
   const int reps = argc > 2 ? std::atoi(argv[2]) : 10;
   if (argc > 3 && std::string(argv[3]) == "w8a8") {
     RunW8A8Sweep({512, 1024, 2048, 4096, 8192, 16384}, reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "q8wide") {
+    RunQ8WideSweep(reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "q8dec") {
+    RunQ8DecodeSweep(reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "sketch") {
+    RunSketchSweep(reps);
+    return 0;
+  }
+  if (argc > 3 && std::string(argv[3]) == "moevec") {
+    RunMoeVecSweep(reps, argc > 4 ? std::atoi(argv[4]) : 50);
     return 0;
   }
   if (argc > 3 && std::string(argv[3]) == "head") {

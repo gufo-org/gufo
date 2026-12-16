@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <gufo/ext/experimental/expert_stream.hpp>
 #include <string>
 #include <thread>
 #include <vector>
@@ -743,6 +744,7 @@ int main(int argc, char** argv) {
   uint32_t prefill_batch = 0;
   bool score = false;
   bool batch = false;
+  bool wide = false;
   bool upload = false;
   bool rendered = false;
   int spec_check = 0;
@@ -775,6 +777,8 @@ int main(int argc, char** argv) {
       score = true;
     } else if (std::strcmp(argv[i], "--batch") == 0) {
       batch = true;
+    } else if (std::strcmp(argv[i], "--wide") == 0) {
+      batch = wide = true;
     } else if (std::strcmp(argv[i], "--out") == 0 && i + 1 < argc) {
       out_dir = argv[++i];
     } else if (std::strcmp(argv[i], "--spec-check") == 0 && i + 1 < argc) {
@@ -831,7 +835,7 @@ int main(int argc, char** argv) {
         stderr,
         "usage: %s MODEL-00001-of-N.gguf [--upload] "
         "[--tokenize TEXTS [--rendered]] [--decode IDS [--generate N] "
-        "[--score] [--batch] [--context N] [--prefill-batch N] "
+        "[--score] [--batch] [--wide] [--context N] [--prefill-batch N] "
         "[--out DIR]] [--replay-check ROWS] [--exact-prefill] "
         "[--stream-experts [--expert-cache-bytes N]] "
         "[--spec-check CYCLES [--spec-width W] | --spec-bench N | "
@@ -982,8 +986,19 @@ int main(int argc, char** argv) {
     uint32_t step = 0;
     if (batch) {
       /* The prompt in decoder-sized batches with logits for every position. */
+      /* --wide: the streamed engine's wide rows, as a long served prompt. */
+      if (wide) {
+        if (auto* store = ds41_engine_expert_store(engine))
+          (void)store->Release(ds41_decoder_wide_bytes(decoder, tokens.size()) +
+                               (2ull << 30));
+      }
+      if (wide && ds41_decoder_map_wide(decoder, tokens.size()) != 0) {
+        std::fprintf(stderr, "wide rows not mapped\n");
+        return 1;
+      }
       const uint32_t cap = ds41_decoder_batch_capacity(decoder);
-      std::vector<float> rows((size_t)cap * vocab);
+      std::vector<float> rows(
+          (size_t)std::min<uint32_t>(cap, (uint32_t)tokens.size()) * vocab);
       while (step < tokens.size()) {
         const uint32_t n =
             std::min<uint32_t>(cap, (uint32_t)tokens.size() - step);

@@ -1662,6 +1662,32 @@ bool Executor::DraftLogits(const Session& session, const float* x,
   return DraftTableLogits(session, x, logits + prefix.rows, error_msg);
 }
 
+bool Executor::DraftSketchLogits(const float* x, std::uint32_t rows,
+                                 float* logits, bool* sketched,
+                                 std::string* error_msg) const {
+  *sketched = false;
+  const auto& prefix = model_->draft_output();
+  const auto& sketch = model_->draft_sketch();
+  if (sketch.codes == nullptr || prefix.type != GgmlType::kQ4_K ||
+      prefix.format_state != nullptr || prefix.cols != 2048 || rows == 0 ||
+      rows + 2 >
+          static_cast<std::uint32_t>(qwen4exp_mmq_q4_K_sketch_counters()))
+    return true;
+  Q8Input q;
+  if (!Quantize(x, rows, prefix.cols, &q, error_msg))
+    return false;
+  if (qwen4exp_mmq_q4_K_sketch_rows_preq(
+          sketch.codes, sketch.scales, sketch.row_scales, prefix.data, q.data,
+          logits, sketch.counters, static_cast<int>(prefix.rows),
+          static_cast<int>(rows), static_cast<int>(prefix.cols),
+          static_cast<int>(prefix.rows), kDraftSketchMargin, stream_) != 0) {
+    AssignError(error_msg, "Q4_K draft head sketch failed");
+    return false;
+  }
+  *sketched = true;
+  return true;
+}
+
 bool Executor::EnsureRollback(Session& session, std::uint32_t depth,
                               std::string* error_msg) const {
   if (depth <= session.rollback_depth_)
