@@ -223,8 +223,9 @@ struct Uploader {
     if (t.format_state != nullptr)
       return CopyFormat(t, hint);
     // The dense kernels decode neither Q6_K nor Q5_K (the model file's MTP
-    // block), and the routed ones do not decode BF16 (UD-Q8_K_XL's MTP
-    // block); re-encode those as Q8_0. Routed experts keep Q6_K.
+    // block) nor Q4_K (UD-IQ2_XXS's trunk projections), and the routed ones
+    // do not decode BF16 (UD-Q8_K_XL's MTP block); re-encode those as Q8_0.
+    // Routed experts keep Q4_K, Q5_K and Q6_K.
     if (t.type == core::GgmlType::kBF16 && t.experts > 1) {
       if (t.cols % 32 != 0) {
         Fail(std::string(t.name) + ": BF16 experts need whole 32-wide blocks");
@@ -451,8 +452,8 @@ struct Uploader {
   /// Q6_K output head or routed experts), re-encoded as Q8_0 on the
   /// host. IQ4_NL is exact in Q8_0: both are 32-element blocks with one F16
   /// scale, and the IQ4_NL code book is int8. Q6_K rounds once more, and so
-  /// does Q5_K. `bf16` re-encodes BF16 rows of whole 32-value blocks too (the
-  /// HC mixers, see Mixer(), and UD-Q8_K_XL's BF16 routed experts); other
+  /// do Q5_K and Q4_K. `bf16` re-encodes BF16 rows of whole 32-value blocks too
+  /// (the HC mixers, see Mixer(), and UD-Q8_K_XL's BF16 routed experts); other
   /// callers keep a BF16 tensor as stored.
   DeviceTensor CopyAsQ8_0(const TensorRef& t, bool bf16 = false) {
     if (t.empty() || !ok || RejectFormat(t)) {
@@ -1254,9 +1255,10 @@ struct Uploader {
   DeviceMixer Mixer(const HcMixer& m) {
     // The fast mixer paths read Q8_0: the single-launch decode mixer
     // (FusedMixer) and the wide prefill route (W8A8 down, fused HC
-    // projection). Q5_K / Q6_K (the model file's MTP block) and BF16
-    // (llama.cpp's Q8_0 conversion keeps the mixers at BF16) are re-encoded to
-    // it; otherwise they would run as separate kernels.
+    // projection). Q5_K / Q6_K (the model file's MTP block), Q4_K
+    // (UD-IQ2_XXS's trunk mixers) and BF16 (llama.cpp's Q8_0 conversion keeps
+    // the mixers at BF16) are re-encoded to it; otherwise they would run as
+    // separate kernels.
     const auto dense = [&](const TensorRef& t) {
       return t.type == core::GgmlType::kQ4_K ||
                      t.type == core::GgmlType::kQ5_K ||
