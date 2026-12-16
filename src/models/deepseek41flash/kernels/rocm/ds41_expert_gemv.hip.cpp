@@ -1901,7 +1901,7 @@ int launch(const void* w, const void* w_up, const void* const* w_table,
   const auto* table = reinterpret_cast<const uint8_t* const*>(w_table);
   const auto* table_up = reinterpret_cast<const uint8_t* const*>(w_up_table);
   if (w_up) {
-    constexpr int kTiles = (kType == 19 || kType == 16) ? 2 : 1;
+    constexpr int kTiles = kType == 19 ? 2 : 1;
     const dim3 blocks((m + kRows * kTiles - 1) / (kRows * kTiles), slots);
     expert_gemv_kernel<kType, U, true, kTable, false, kTiles>
         <<<blocks, kWave * kWaves>>>(
