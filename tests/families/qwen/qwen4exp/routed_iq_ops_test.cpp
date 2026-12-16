@@ -1,0 +1,299 @@
+// Routed expert projections in the IQ formats of Unsloth's low-bit
+// Qwen4-35B-A3B files (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS) against a CPU
+// reference: each expert row dequantized with ggml's reference decoder and
+// dotted with the input in double precision. The GPU quantizes the input to
+// Q8_1, so results match to a tolerance, not bit for bit.
+#include <gufo/ext/families/qwen/qwen4exp_mmq/qwen4exp_mmq.h>
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "src/runtime/quant/ggml_dequant.hpp"
+
+namespace {
+
+constexpr int kQ4K = 12;
+constexpr int kIQ2XXS = 16;
+constexpr int kIQ2XS = 17;
+constexpr int kIQ3XXS = 18;
+constexpr int kIQ2S = 22;
+
+void CheckHip(hipError_t error, const char* operation) {
+  if (error != hipSuccess)
+    throw std::runtime_error(std::string(operation) + ": " +
+                             hipGetErrorString(error));
+}
+
+std::uint32_t NextRandom(std::uint32_t* state) noexcept {
+  *state ^= *state << 13;
+  *state ^= *state >> 17;
+  *state ^= *state << 5;
+  return *state;
+}
+
+float Uniform(std::uint32_t* state, float lo, float hi) {
+  return lo + (hi - lo) * static_cast<float>(NextRandom(state) & 0xFFFFFFU) /
+                  static_cast<float>(0xFFFFFF);
+}
+
+const char* Name(int type) {
+  switch (type) {
+    case kIQ2XXS:
+      return "IQ2_XXS";
+    case kIQ2XS:
+      return "IQ2_XS";
+    case kIQ2S:
+      return "IQ2_S";
+    case kIQ3XXS:
+      return "IQ3_XXS";
+    case kQ4K:
+      return "Q4_K";
+    default:
+      return "?";
+  }
+}
+
+std::size_t BlockBytes(int type) {
+  switch (type) {
+    case kIQ2XXS:
+      return 66;
+    case kIQ2XS:
+      return 74;
+    case kIQ2S:
+      return 82;
+    case kIQ3XXS:
+      return 98;
+    case kQ4K:
+      return 144;
+    default:
+      throw std::runtime_error("unknown type");
+  }
+}
+
+void PutHalf(std::uint8_t* dst, float value) {
+  const __half h = __float2half(value);
+  std::memcpy(dst, &h, sizeof(h));
+}
+
+/// Random blocks: every bit pattern is a valid grid/sign index in these
+/// formats; only the fp16 scale(s) must be finite and modest.
+std::vector<std::uint8_t> MakeExperts(int type, int experts, int rows, int k,
+                                      std::uint32_t seed) {
+  const std::size_t blocks =
+      static_cast<std::size_t>(experts) * rows * (k / 256);
+  const std::size_t bytes = BlockBytes(type);
+  std::vector<std::uint8_t> data(blocks * bytes);
+  std::uint32_t state = seed;
+  for (auto& b : data)
+    b = static_cast<std::uint8_t>(NextRandom(&state));
+  for (std::size_t i = 0; i < blocks; ++i) {
+    std::uint8_t* block = data.data() + i * bytes;
+    PutHalf(block, Uniform(&state, 0.001F, 0.01F));
+    if (type == kQ4K)
+      PutHalf(block + 2, Uniform(&state, 0.0F, 0.002F));
+  }
+  return data;
+}
+
+void DequantRow(int type, const std::uint8_t* row, float* out, int k) {
+  switch (type) {
+    case kIQ2XXS:
+      gufo::quant::DequantizeIQ2_XXS(row, out, k);
+      break;
+    case kIQ2XS:
+      gufo::quant::DequantizeIQ2_XS(row, out, k);
+      break;
+    case kIQ2S:
+      gufo::quant::DequantizeIQ2_S(row, out, k);
+      break;
+    case kIQ3XXS:
+      gufo::quant::DequantizeIQ3_XXS(row, out, k);
+      break;
+    case kQ4K:
+      gufo::quant::DequantizeQ4_K(row, out, k);
+      break;
+    default:
+      throw std::runtime_error("unknown type");
+  }
+}
+
+/// out[t][j][r] = dot(W[ids[t][j]][r], x[t]).
+std::vector<double> Reference(int type, const std::vector<std::uint8_t>& w,
+                              const std::vector<float>& x,
+                              const std::vector<std::int32_t>& ids, int m,
+                              int k, int tokens, int used) {
+  const std::size_t row_bytes =
+      static_cast<std::size_t>(k / 256) * BlockBytes(type);
+  std::vector<double> out(static_cast<std::size_t>(tokens) * used * m);
+  std::vector<float> row(k);
+  for (int t = 0; t < tokens; ++t)
+    for (int j = 0; j < used; ++j) {
+      const int e = ids[t * used + j];
+      for (int r = 0; r < m; ++r) {
+        DequantRow(type,
+                   w.data() + (static_cast<std::size_t>(e) * m + r) * row_bytes,
+                   row.data(), k);
+        double acc = 0;
+        for (int c = 0; c < k; ++c)
+          acc += double(row[c]) * x[t * k + c];
+        out[(static_cast<std::size_t>(t) * used + j) * m + r] = acc;
+      }
+    }
+  return out;
+}
+
+template<typename T>
+T* Upload(const std::vector<T>& host) {
+  T* device = nullptr;
+  CheckHip(hipMalloc(&device, host.size() * sizeof(T)), "hipMalloc");
+  CheckHip(hipMemcpy(device, host.data(), host.size() * sizeof(T),
+                     hipMemcpyHostToDevice),
+           "hipMemcpy");
+  return device;
+}
+
+bool Close(const char* what, const std::vector<float>& got,
+           const std::vector<double>& want) {
+  double peak = 0, worst = 0;
+  for (std::size_t i = 0; i < want.size(); ++i) {
+    peak = std::max(peak, std::fabs(want[i]));
+    if (!std::isfinite(got[i]))
+      worst = INFINITY;
+    else
+      worst = std::max(worst, std::fabs(double(got[i]) - want[i]));
+  }
+  const bool ok = worst <= 0.02 * peak + 1e-3;
+  std::printf("%-44s max|err| %.3g of peak %.3g %s\n", what, worst, peak,
+              ok ? "ok" : "FAIL");
+  return ok;
+}
+
+struct Case {
+  int m, k, experts, used;
+};
+
+/// qwen4exp_mmq_moe_vec for one type; tokens x used slots.
+bool TestVec(int type, int tokens, Case c, std::uint32_t seed) {
+  const auto w = MakeExperts(type, c.experts, c.m, c.k, seed);
+  std::uint32_t state = seed * 7 + 1;
+  std::vector<float> x(static_cast<std::size_t>(tokens) * c.k);
+  for (auto& v : x)
+    v = Uniform(&state, -1.0F, 1.0F);
+  std::vector<std::int32_t> ids(static_cast<std::size_t>(tokens) * c.used);
+  for (auto& id : ids)
+    id = static_cast<std::int32_t>(NextRandom(&state) % c.experts);
+  const auto want = Reference(type, w, x, ids, c.m, c.k, tokens, c.used);
+
+  auto* dw = Upload(w);
+  auto* dx = Upload(x);
+  auto* dids = Upload(ids);
+  float* dout = nullptr;
+  CheckHip(hipMalloc(&dout, want.size() * sizeof(float)), "hipMalloc");
+  const int rc = qwen4exp_mmq_moe_vec(type, dw, dx, dids, dout, c.m, c.k,
+                                      tokens, c.experts, c.used, nullptr);
+  std::vector<float> got(want.size(), NAN);
+  if (rc == 0) {
+    CheckHip(hipDeviceSynchronize(), "sync");
+    CheckHip(hipMemcpy(got.data(), dout, got.size() * sizeof(float),
+                       hipMemcpyDeviceToHost),
+             "hipMemcpy");
+  }
+  hipFree(dw);
+  hipFree(dx);
+  hipFree(dids);
+  hipFree(dout);
+  char what[96];
+  std::snprintf(what, sizeof(what), "moe_vec %s m%d k%d tokens %d used %d",
+                Name(type), c.m, c.k, tokens, c.used);
+  if (rc != 0) {
+    std::printf("%-44s rc %d FAIL\n", what, rc);
+    return false;
+  }
+  return Close(what, got, want);
+}
+
+/// qwen4exp_mmq_moe_gated_vec: silu(gate) * up.
+bool TestGated(int type, int tokens, Case c, std::uint32_t seed) {
+  const auto gate = MakeExperts(type, c.experts, c.m, c.k, seed);
+  const auto up = MakeExperts(type, c.experts, c.m, c.k, seed + 101);
+  std::uint32_t state = seed * 13 + 5;
+  std::vector<float> x(static_cast<std::size_t>(tokens) * c.k);
+  for (auto& v : x)
+    v = Uniform(&state, -1.0F, 1.0F);
+  std::vector<std::int32_t> ids(static_cast<std::size_t>(tokens) * c.used);
+  for (auto& id : ids)
+    id = static_cast<std::int32_t>(NextRandom(&state) % c.experts);
+  const auto g = Reference(type, gate, x, ids, c.m, c.k, tokens, c.used);
+  const auto u = Reference(type, up, x, ids, c.m, c.k, tokens, c.used);
+  std::vector<double> want(g.size());
+  for (std::size_t i = 0; i < g.size(); ++i)
+    want[i] = g[i] / (1.0 + std::exp(-g[i])) * u[i];
+
+  auto* dg = Upload(gate);
+  auto* du = Upload(up);
+  auto* dx = Upload(x);
+  auto* dids = Upload(ids);
+  float* dout = nullptr;
+  CheckHip(hipMalloc(&dout, want.size() * sizeof(float)), "hipMalloc");
+  const int rc =
+      qwen4exp_mmq_moe_gated_vec(type, dg, du, dx, dids, dout, c.m, c.k, tokens,
+                                 c.experts, c.used, nullptr);
+  std::vector<float> got(want.size(), NAN);
+  if (rc == 0) {
+    CheckHip(hipDeviceSynchronize(), "sync");
+    CheckHip(hipMemcpy(got.data(), dout, got.size() * sizeof(float),
+                       hipMemcpyDeviceToHost),
+             "hipMemcpy");
+  }
+  hipFree(dg);
+  hipFree(du);
+  hipFree(dx);
+  hipFree(dids);
+  hipFree(dout);
+  char what[96];
+  std::snprintf(what, sizeof(what), "gated_vec %s m%d k%d tokens %d used %d",
+                Name(type), c.m, c.k, tokens, c.used);
+  if (rc != 0) {
+    std::printf("%-44s rc %d FAIL\n", what, rc);
+    return false;
+  }
+  return Close(what, got, want);
+}
+
+}  // namespace
+
+int main() {
+  bool ok = true;
+  // Qwen4-35B-A3B geometry: hidden 2048, expert FF 512, 8 of 256 experts
+  // (16 experts keep the reference fast; routing is what matters).
+  const Case gate_up{512, 2048, 16, 8};
+  const Case down{2048, 512, 16, 1};
+  std::uint32_t seed = 1;
+  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS}) {
+    for (const int tokens : {1, 2, 4, 8}) {
+      ok &= TestVec(type, tokens, gate_up, ++seed);
+    }
+    // The down projection: one expert per slot row, slot rows as tokens.
+    for (const int slots : {1, 8, 16}) {
+      ok &= TestVec(type, slots, down, ++seed);
+    }
+  }
+  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S}) {
+    for (const int tokens : {1, 2, 4}) {
+      ok &= TestGated(type, tokens, gate_up, ++seed);
+    }
+  }
+  // Q4_K keeps its existing paths.
+  ok &= TestVec(kQ4K, 1, gate_up, ++seed);
+  ok &= TestVec(kQ4K, 8, down, ++seed);
+  std::printf(ok ? "routed IQ ops: PASS\n" : "routed IQ ops: FAIL\n");
+  return ok ? 0 : 1;
+}
