@@ -36,10 +36,13 @@ struct HostMemInfo {
 };
 
 /// The amdgpu GTT pool: the system memory the GPU can map
-/// (`mem_info_gtt_total`, `mem_info_gtt_used`).
+/// (`mem_info_gtt_total`, `mem_info_gtt_used`), and beside it the VRAM, on an
+/// APU the memory the BIOS reserves for the GPU (`mem_info_vram_total`).
 struct GttInfo {
   std::uint64_t total_bytes{0};
   std::uint64_t used_bytes{0};
+  /// 0 when the driver does not report it.
+  std::uint64_t vram_total_bytes{0};
 };
 
 /// The GTT size docs/install.md recommends: RAM less 4 GiB.
@@ -54,6 +57,14 @@ struct GttInfo {
 [[nodiscard]] constexpr bool GttBelowRecommended(
     std::uint64_t gtt_bytes, std::uint64_t ram_bytes) noexcept {
   return gtt_bytes + (1ull << 30) < RecommendedGttBytes(ram_bytes);
+}
+
+/// True when the BIOS reserves more than 1 GiB above the 512 MiB minimum
+/// docs/install.md recommends. The reserve is missing from MemTotal, so GTT
+/// advice derived from MemTotal is wrong until it is lowered.
+[[nodiscard]] constexpr bool CarveOutAboveMinimum(
+    std::uint64_t vram_bytes) noexcept {
+  return vram_bytes > (512ull << 20) + (1ull << 30);
 }
 
 struct SysfsGpuDevice {

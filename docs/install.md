@@ -40,7 +40,7 @@ BIOS:
 3. Allow unlimited locked memory: `LimitMEMLOCK=infinity` for a systemd service,
    or `memlock unlimited` in `/etc/security/limits.d/` for your user.
 
-Reboot and check (`gufo diagnose` warns on a low GTT and prints these values):
+Reboot and check (`gufo diagnose` warns on a larger BIOS reserve or a low GTT, and prints these values):
 
 ```sh
 cat /sys/class/drm/card*/device/mem_info_vram_total   # 536870912 (512 MiB)
