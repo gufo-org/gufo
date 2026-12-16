@@ -361,11 +361,21 @@ void TestProviderTokenBudget() {
         gufo::server::AsrServiceOptions{.validate_model = false,
                                         .model_id = "asr-budget-test"});
   };
+  const gufo::server::AsrService invalid(
+      {.validate_model = true, .model_id = "asr-budget-test"});
+  assert(!invalid.ready());
+  assert(invalid.initialization_error().find("asr-budget-test") !=
+         std::string::npos);
   // A request without max_tokens gets the provider's default, not 256.
   auto long_recording = service(20000, 65536);
   assert(long_recording->ready());
   assert(long_recording->default_new_tokens() == 20000);
   budget_received = 0;
+  auto hot = PostTranscription(*long_recording, {{"temperature", "1"}});
+  assert(hot.status == 400 &&
+         hot.body.find("invalid_temperature") != std::string::npos);
+  assert(hot.body.find("Qwen3-ASR") == std::string::npos);
+  assert(budget_received == 0);
   assert(PostTranscription(*long_recording, {}).status == 200);
   assert(budget_received == 20000);
   assert(PostTranscription(*long_recording, {{"max_tokens", "65536"}}).status ==

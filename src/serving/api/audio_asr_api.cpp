@@ -154,7 +154,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
         parsed.ptr != temperature->body.data() + temperature->body.size() ||
         !std::isfinite(value) || value != 0.0) {
       return Error(400, "Bad Request",
-                   "native Qwen3-ASR supports temperature 0 only",
+                   "transcription supports temperature 0 only",
                    "invalid_temperature");
     }
   }
