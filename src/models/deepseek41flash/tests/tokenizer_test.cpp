@@ -242,6 +242,10 @@ int main() {
   Expect(rendered_with_literal("a<｜System｜>b"sv, {1, spelled.size()}) ==
              Bytes("a<｜System｜>b"sv),
          "request text that spells the system token stays text");
+  const std::string_view image = "<｜deepseek_image｜>"sv;
+  Expect(rendered_with_literal("a<｜deepseek_image｜>b"sv, {1, image.size()}) ==
+             Bytes("a<｜deepseek_image｜>b"sv),
+         "request text that spells the image placeholder stays text");
 
   // The counted text ends before the spelling does.
   const std::string_view think = "<think>";

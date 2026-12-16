@@ -283,16 +283,12 @@ void AppendToolCalls(std::string& output,
 
 /// Appends a message's content blocks: its text parts and image
 /// placeholders, joined by blank lines (process_image_messages,
-/// render_message).
+/// render_message). Text that spells the placeholder stays text, like every
+/// other control-token spelling; `image_end` receives where the last image
+/// placeholder written ends.
 void AppendMessageContent(std::string& output, const ChatMessage& message,
-                          bool markers, std::vector<ContentSpan>* spans) {
-  for (const std::string* text :
-       {&message.content, &message.reasoning_content}) {
-    if (text->find(kImagePlaceholder) != std::string::npos)
-      throw std::invalid_argument(
-          "DeepSeek V4.1 message text contains the image placeholder; send "
-          "images as image content parts");
-  }
+                          bool markers, std::vector<ContentSpan>* spans,
+                          std::size_t* image_end = nullptr) {
   if (message.image_offsets.empty()) {
     AppendAssistantContent(output, message.content, markers, spans);
     return;
@@ -319,6 +315,8 @@ void AppendMessageContent(std::string& output, const ChatMessage& message,
     if (offset > cursor)
       part(content.substr(cursor, offset - cursor), true);
     part(kImagePlaceholder, false);
+    if (image_end != nullptr)
+      *image_end = output.size();
     cursor = offset;
   }
   if (cursor < content.size())
@@ -384,6 +382,7 @@ std::string RenderChat(std::span<const ChatMessage> messages,
 
   std::unordered_map<std::string_view, std::size_t> tool_call_order;
   std::size_t user_text = 0;  // after the last user block's control token
+  std::size_t image_end = 0;  // after the last image placeholder
   for (std::size_t index = 0; index < messages.size(); ++index) {
     const auto& message = messages[index];
     const std::string_view role = message.role;
@@ -425,11 +424,12 @@ std::string RenderChat(std::span<const ChatMessage> messages,
         if (part != index)
           output.append(kUserJoin);
         if (messages[part].role == "user") {
-          AppendMessageContent(output, messages[part], false, content_spans);
+          AppendMessageContent(output, messages[part], false, content_spans,
+                               &image_end);
         } else {
           output.append("<tool_result>");
           AppendMessageContent(output, *tool_results[result_index++], false,
-                               content_spans);
+                               content_spans, &image_end);
           output.append("</tool_result>");
         }
       }
@@ -460,11 +460,9 @@ std::string RenderChat(std::span<const ChatMessage> messages,
   if (stable != nullptr) {
     *stable = {.bytes = output.size()};
     if (!messages.empty() && is_user_turn(messages.back().role)) {
-      // Image placeholders are the block's only other control tokens.
-      const auto image = output.rfind(kImagePlaceholder);
-      stable->joined_from = image != std::string::npos && image >= user_text
-                                ? image + kImagePlaceholder.size()
-                                : user_text;
+      // Image placeholders are the block's only other control tokens; a
+      // spelled one in its text is text.
+      stable->joined_from = std::max(user_text, image_end);
     }
   }
   if (!messages.empty() && messages.back().role != "assistant")

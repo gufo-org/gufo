@@ -97,9 +97,10 @@ struct ChatTemplateOptions {
 [[nodiscard]] std::string_view GenerationPrompt(bool enable_thinking);
 
 /// Renders the pinned DeepSeek V4.1 Flash conversation format of
-/// `options.release`. Throws std::invalid_argument for text containing
-/// kImagePlaceholder, which the official encoder rejects, and for invalid
-/// image offsets.
+/// `options.release`. Request text that spells kImagePlaceholder, or any
+/// other control token, stays text (the official encoder rejects the
+/// placeholder there); only `image_offsets` place images. Throws
+/// std::invalid_argument for invalid image offsets.
 [[nodiscard]] std::string RenderChat(std::span<const ChatMessage> messages,
                                      const ChatTemplateOptions& options = {});
 [[nodiscard]] std::string RenderChat(std::span<const ChatMessage> messages,
