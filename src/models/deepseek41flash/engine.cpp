@@ -71,6 +71,7 @@ std::shared_ptr<Model> Model::Load(const std::string& model_path,
   engine_options.prefill_batch = options.prefill_batch;
   engine_options.stream_experts = options.stream_experts;
   engine_options.expert_cache_bytes = options.expert_cache_bytes;
+  engine_options.tp = options.tp;
   engine_options.dspark_model_path = options.dspark_model_path.empty()
                                          ? nullptr
                                          : options.dspark_model_path.c_str();
@@ -239,7 +240,8 @@ std::vector<int> Model::EncodeChat(std::span<const ChatMessage> messages,
     ds41_tokens tokens{};
     ds41_tokenize_rendered_chat(engine_, rendered.data() + from,
                                 rendered.size() - from, &tokens, literal.data(),
-                                literal.size());
+                                literal.size(),
+                                options.release == TemplateRelease::k1214);
     return TakeTokens(&tokens);
   };
   auto tokens = encode(0);
@@ -301,6 +303,9 @@ bool Model::HasDspark() const {
 }
 
 std::uint32_t Model::PrefillBatch() const noexcept {
+  // A TP2 rank runs the widest passes (its decoder's capacity).
+  if (options_.tp != nullptr)
+    return DS41_TP_PREFILL_BATCH;
   return options_.prefill_batch != 0 ? options_.prefill_batch
                                      : DS41_DEFAULT_PREFILL_BATCH;
 }
@@ -549,8 +554,8 @@ std::uint32_t Session::PrefillCapacity() const {
   return ds41_session_prefill_capacity(session_);
 }
 
-std::uint64_t Session::WideScratchBytes() const {
-  return ds41_decoder_wide_bytes(ds41_session_decoder(session_));
+std::uint64_t Session::WideScratchBytes(std::uint64_t remaining) const {
+  return ds41_decoder_wide_bytes(ds41_session_decoder(session_), remaining);
 }
 
 bool Session::WantsWidePrefill(std::uint64_t remaining) const {
@@ -559,8 +564,8 @@ bool Session::WantsWidePrefill(std::uint64_t remaining) const {
          ds41_decoder_batch_capacity(decoder);
 }
 
-bool Session::MapWideScratch() {
-  return ds41_decoder_map_wide(ds41_session_decoder(session_)) == 0;
+bool Session::MapWideScratch(std::uint64_t remaining) {
+  return ds41_decoder_map_wide(ds41_session_decoder(session_), remaining) == 0;
 }
 
 void Session::ReleaseWideScratch() {

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cctype>
 #include <chrono>
 #include <cstdint>
@@ -178,23 +179,38 @@ public:
     // A disk tier stores checkpoint images, which need elastic state.
     embed_options.elastic = checkpoint_images;
     char error[2048] = {};
-    if (loom_text_embed_open_ex(&embed_options, &embed_, error,
-                                sizeof(error))) {
-      if (embed_options.logits) {
-        // A package whose state cannot return rows still serves, as before.
-        std::fprintf(stderr,
-                     "loom: logits unavailable (%s); sampling stays on the "
-                     "device\n",
-                     error);
-        embed_options.logits = 0;
-        error[0] = 0;
-        if (loom_text_embed_open_ex(&embed_options, &embed_, error,
-                                    sizeof(error)))
-          throw std::runtime_error(std::string("loom: ") + error);
-      } else {
-        throw std::runtime_error(std::string("loom: ") + error);
-      }
+    const auto open = [&] {
+      error[0] = 0;
+      return loom_text_embed_open_ex(&embed_options, &embed_, error,
+                                     sizeof(error));
+    };
+    int status = open();
+    // Loom's compiler can reject a package's kernels at a small span count
+    // that a wider one compiles (Qwen4 35B-A3B at 3 or 4 sessions: TARGET/034
+    // in head_q6_k_wmma_m32). One epoch never holds more spans than rows, so
+    // more capacity only pads the per-span regions: retry once with a
+    // multiple of 8.
+    const std::uint32_t rows = embed_options.base.rows;
+    const std::uint32_t wider = (rows + 7) / 8 * 8;
+    if (status != 0 && wider > rows &&
+        std::string_view(error).find("TARGET/") != std::string_view::npos) {
+      Warn(std::string("the package's kernels do not compile for ") +
+           std::to_string(rows) + " sessions (" + error +
+           "); opening with room for " + std::to_string(wider));
+      embed_options.span_capacity = wider;
+      status = open();
     }
+    if (status != 0 && embed_options.logits) {
+      // A package whose state cannot return rows still serves, as before.
+      std::fprintf(stderr,
+                   "loom: logits unavailable (%s); sampling stays on the "
+                   "device\n",
+                   error);
+      embed_options.logits = 0;
+      status = open();
+    }
+    if (status != 0)
+      throw std::runtime_error(std::string("loom: ") + error);
     loom_text_embed_info(embed_, &info_);
     // Loom drafts with the package's drafter: speculation without one would
     // decode autoregressively, so it is refused rather than ignored.
@@ -214,6 +230,7 @@ public:
                    "drafter\n");
     loom_text_embed_logits_info(embed_, &logits_);
     chat_config_ = LoadChatConfig(path);
+    extra_stops_ = LoadExtraStops(path);
     fingerprint_ = PackageFingerprint(path, preset);
   }
   ~LoomModel() {
@@ -233,6 +250,14 @@ public:
   [[nodiscard]] const std::optional<json::Value>& chat_config() const {
     return chat_config_;
   }
+  // Tokens beside the package's stop token that end a response
+  // (llm_config.json "extra_eos_ids", as llama.cpp's end-of-generation
+  // tokens): Loom's sampler stops only at the stop token, so Gufo ends the
+  // response at these itself. Gemma 4 writes <|tool_response> after its
+  // calls, then <eos>.
+  [[nodiscard]] bool ExtraStop(std::int32_t id) const {
+    return std::ranges::find(extra_stops_, id) != extra_stops_.end();
+  }
   // The logits capability of this load (enabled: rows can be read).
   [[nodiscard]] const loom_text_embed_logits_info_t& logits() const {
     return logits_;
@@ -250,6 +275,32 @@ public:
                                loom_text_embed_error(embed_));
     return status;
   }
+
+  // Check for calls that run the text model's device work: row reservations
+  // and resets, epochs, logits, checkpoint pins and restores. Checkpoint
+  // images and image projection keep Check: they commit memory or run a
+  // separate component outside the model's epochs, so their failure does not
+  // show that the model failed. Loom refuses an invalid plan or a reservation
+  // with the codes Refused() lists; any other failure ends the model, which
+  // keeps the failed work for its destruction
+  // (loom/serve/service/text/model.h), so every later call fails too. The
+  // model then reports itself lost (Failed), and Gufo stops serving it, as
+  // loom-serve retires a failed registration. A failure reported with a
+  // refusal code (device memory exhausted during submitted work) still goes
+  // unnoticed: the embed library returns only the status text.
+  int Run(int status, const char* what, int allowed = 0) const {
+    if (status != 0 && status != allowed) {
+      const std::string error = loom_text_embed_error(embed_);
+      if (!Refused(error) && !failed_.exchange(true))
+        ext::Host{}.Log(ext::LogLevel::kError, "loom",
+                        std::string("the model failed (") + what + ": " +
+                            error + "); it cannot serve until Gufo restarts");
+      throw std::runtime_error(std::string("loom: ") + what + ": " + error);
+    }
+    return status;
+  }
+  // A Run call failed: the model can no longer serve.
+  [[nodiscard]] bool Failed() const { return failed_.load(); }
 
   // Checkpoint handles named by cache payloads.
   std::uint64_t Keep(loom_text_embed_checkpoint_t* checkpoint) {
@@ -291,10 +342,23 @@ private:
   std::uint32_t draft_depth_{0};
   loom_text_embed_logits_info_t logits_{};
   std::optional<json::Value> chat_config_;
+  std::vector<std::int32_t> extra_stops_;
   mutable std::recursive_mutex mutex_;
   std::unordered_map<std::uint64_t, loom_text_embed_checkpoint_t*> checkpoints_;
   std::uint64_t next_checkpoint_{1};
   std::string fingerprint_;
+  mutable std::atomic<bool> failed_{false};
+
+  // Loom refused the call before submitting any work: the status codes of
+  // its plan and reservation checks. The model stays usable.
+  static bool Refused(std::string_view error) {
+    for (const std::string_view code :
+         {"INVALID_ARGUMENT", "OUT_OF_RANGE", "FAILED_PRECONDITION",
+          "RESOURCE_EXHAUSTED"})
+      if (error.find(code) != std::string_view::npos)
+        return true;
+    return false;
+  }
 
   // The "chat" object of the package's llm_config.json (the kit's input,
   // which model.json lists so loom-fetch delivers it).
@@ -315,6 +379,29 @@ private:
     } catch (const std::exception&) {
     }
     return std::nullopt;
+  }
+
+  // llm_config.json's "extra_eos_ids"; none without the file.
+  static std::vector<std::int32_t> LoadExtraStops(const std::string& path) {
+    std::vector<std::int32_t> ids;
+    const auto manifest = ManifestPath(path);
+    if (!manifest)
+      return ids;
+    std::ifstream in(manifest->parent_path() / "llm_config.json",
+                     std::ios::binary);
+    if (!in)
+      return ids;
+    const std::string text((std::istreambuf_iterator<char>(in)), {});
+    try {
+      const auto config = json::parse(text);
+      if (const auto* extra = config.find("extra_eos_ids");
+          extra != nullptr && extra->is_array())
+        for (const auto& id : extra->items())
+          if (id.is_number())
+            ids.push_back(static_cast<std::int32_t>(id.as_size(0)));
+    } catch (const std::exception&) {
+    }
+    return ids;
   }
 
   // The card declares "llm.logits" (the package carries the readback).
@@ -392,6 +479,14 @@ public:
   // The request declares tools with tool_choice auto and no response format:
   // its grammar is lazy, free until the call marker has been written.
   bool lazy_tools{false};
+  // The rendered prompt, where a request's copy drafts come from.
+  std::vector<std::int32_t> tokens;
+  // The request may call tools, and Gufo's parsers read this package's
+  // native calls: they stream raw from their marker (LoomRunner::raw_calls_).
+  bool stream_calls{false};
+  // The request asks for a constrained answer: a response format, or a
+  // required or named tool call.
+  bool shaped{false};
   [[nodiscard]] bool has_images() const { return !images.empty(); }
 };
 

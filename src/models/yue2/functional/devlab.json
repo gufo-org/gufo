@@ -1,0 +1,70 @@
+{
+  "assets": {
+    "yue2": {
+      "repo": "m-a-p/YuE2-3B",
+      "revision": "8f24312f187763b9854adeec87e437e2b03bbff1",
+      "patterns": [
+        "*.json",
+        "*.safetensors",
+        "*.tiktoken",
+        "LICENSE",
+        "README.md",
+        "THIRD_PARTY_NOTICES.md",
+        "licenses/*"
+      ],
+      "required": [
+        "config.json",
+        "yue2_generation_config.json",
+        "model.safetensors",
+        "qwen.tiktoken"
+      ]
+    },
+    "yue2-vae": {
+      "repo": "m-a-p/YuE2-Vae",
+      "revision": "152733a19ad43aa67e367f9b5503ef8075bb5126",
+      "patterns": [
+        "*.json",
+        "*.safetensors",
+        "LICENSE",
+        "README.md",
+        "THIRD_PARTY_NOTICES.md",
+        "licenses/*"
+      ],
+      "required": [
+        "config.json",
+        "model.safetensors"
+      ]
+    }
+  },
+  "models": {
+    "yue2-3b": {
+      "title": "YuE2-3B",
+      "category": "music",
+      "asset": "yue2",
+      "vae_asset": "yue2-vae",
+      "service": "music",
+      "serve": "audio-generation"
+    }
+  },
+  "rules": [
+    {
+      "id": "music",
+      "priority": 20,
+      "paths": [
+        "src/models/yue2/**",
+        "tests/models/yue2/**",
+        "src/ext/audio_generation*",
+        "include/gufo/ext/experimental/audio_generation.hpp",
+        "src/serving/media/media_jobs*",
+        "src/serving/media/media_service*",
+        "src/serving/media/media_serve_launch*",
+        "src/serving/api/media_api*",
+        "src/cli/dispatch/src/serve/media.rs",
+        "tests/functional/music_service.py"
+      ],
+      "owners": [
+        "yue2-3b"
+      ]
+    }
+  ]
+}

@@ -59,6 +59,14 @@ A GPU reset leaves the process unable to use the GPU again. Gufo returns 503
 instead of failing, `--stall-timeout-ms 120000` turns the hang into the same
 exit.
 
+## Requests fail with `out of memory`
+
+Check `/proc/meminfo`. A `CmaFree` above `CmaTotal` means the kernel keeps a
+**KHO scratch area** (Ubuntu 26.04 reserves about 8.7 GiB on a 128 GiB Strix
+Halo). The GPU can't use those pages, even when they hold page cache, and Gufo
+only learns their size once it sees them free. Unless the host uses kexec
+handover, boot with `kho=off` to give that memory back.
+
 ## Requests are slow
 
 - **Every turn processes the whole conversation:** check `timings.cache_n` in
@@ -74,6 +82,14 @@ exit.
   runs:** the host has less than about 2 GiB of available memory. Gufo
   finishes running requests, then gives RAM-cache memory back (the log shows
   `event=host_pressure_release`); retry, or close the other program.
+- **The model file is on a hard disk:** models with an n-gram table, such as
+  Qwen4-35B-A3B, read table rows from the model file for every token. When
+  the file sits on a spinning disk, or on storage whose random reads take
+  2 ms or more (ZFS pools, network shares), Gufo copies the table into RAM at
+  load if it fits beside every session: 11 GiB for Qwen4-35B-A3B Q4, which
+  takes about 75 s from a disk. The log line `event=ngram_table` shows the
+  choice; `reason=no_room` means it did not fit. Moving the model to an SSD
+  avoids both the copy and the slow reads.
 - **Prefill seems stuck:** start the server with `--log-progress` to log each
   prefill chunk and every 50 decoded tokens, with speeds.
 

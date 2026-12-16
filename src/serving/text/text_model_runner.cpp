@@ -1847,8 +1847,10 @@ void TextRunnerPool::Idle() const {
     sample = impl_->ExpertSample(sample, *reserve);
     impl_->RelieveExperts(sample, *reserve);
   }
-  if (impl_->component_cache)
+  if (impl_->component_cache) {
     (void)impl_->component_cache->RelieveHostPressure(sample, reserve);
+    (void)impl_->component_cache->RetireAgedDisk();
+  }
 }
 
 std::optional<std::uint64_t> TextRunnerPool::AdmissionShortfall() const {

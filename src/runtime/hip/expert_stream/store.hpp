@@ -89,10 +89,15 @@ struct Policy {
   double seed_uses = 0.5;
   /* Once full, a batch larger than recent_rows tokens admits only the
    * experts its last recent_rows tokens route and those it routes at least
-   * max(4, tokens / 32) times. Batches up to recent_rows tokens (decode)
-   * evict within their size class; larger ones may take larger classes'
-   * slots. */
+   * max(4, min(tokens, narrow_rows) / 32) times: a wide prefill pass admits
+   * what the narrow passes it replaces would have. Batches up to recent_rows
+   * tokens (decode) evict within their size class; larger ones may take
+   * larger classes' slots. */
   uint32_t recent_rows = 16;
+  /* Rows of a default (narrow) prompt pass. Batches of more than
+   * recent_rows and at most narrow_rows tokens feed the narrow prompt
+   * counters of Stats. */
+  uint32_t narrow_rows = 2048;
   /* Batches of at least sweep_tokens adopt a prefill-scale prefetch. */
   uint32_t sweep_tokens = 1024;
   uint32_t demand_stage_rows = 64;    // expert rows the demand stage holds
@@ -114,6 +119,19 @@ struct Stats {
   uint64_t cache_bytes = 0;
   uint64_t prefetch_bytes = 0;          // staged by background prefetch jobs
   uint64_t prefetch_dropped_bytes = 0;  // prefetched bytes no prepare consumed
+  /* Narrow prompt passes (Policy::narrow_rows): their tokens, the expert
+   * bytes their layers read (on demand or adopted from a prefetch) and the
+   * time they waited for demand reads. */
+  uint64_t narrow_tokens = 0;
+  uint64_t narrow_bytes_read = 0;
+  uint64_t narrow_read_wait_ns = 0;
+  /* Cache pages mapped and the time it took (device page creation, mapping
+   * and any remap barrier): what this host charges for new GPU pages. */
+  uint64_t map_bytes = 0;
+  uint64_t map_ns = 0;
+  /* The seed's reads: what the drive delivers for a bulk expert read. */
+  uint64_t seed_read_bytes = 0;
+  uint64_t seed_read_ns = 0;
 };
 
 /* What Prepare stages for the layer, for work overlapped with the reads. The

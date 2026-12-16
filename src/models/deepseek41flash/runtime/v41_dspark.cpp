@@ -427,7 +427,7 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
                             expert_block_bytes(gu_type) != 0;
   const auto routed_f16_ok = [](int type) {
     return type == 10 || type == 16 || type == 17 || type == 19 || type == 22 ||
-           type == 29;
+           type == 29 || type == 39;
   };
   const bool routed_f16_experts =
       n > DS41_V41_EXPERT_PLAN_COLS && gu_type == (int)st.up_exps.type &&
@@ -443,21 +443,24 @@ bool moe(const ds41_dspark_stage& st, ds41_dspark_scratch& s, uint32_t n) {
    * chunked GEMV passes that re-read hot drafter experts. */
   if (routed_f16_experts) {
     const uint32_t slots = n * kRouted;
-    const uint32_t n_tiles = std::min(slots, slots / 64 + DS41_DSPARK_EXPERTS);
+    const uint32_t tile_slots =
+        ds41_v41_routed_tile_slots(slots, DS41_DSPARK_EXPERTS);
+    const uint32_t n_tiles =
+        std::min(slots, slots / tile_slots + DS41_DSPARK_EXPERTS);
     auto* xn_half = reinterpret_cast<uint16_t*>(s.u);
     auto* mid_half = reinterpret_cast<uint16_t*>(s.g);
     if (ds41_v41_to_half(s.xn, xn_half, (uint64_t)n * kDim) ||
         ds41_v41_routed_plan_device(s.route_ids, slots, DS41_DSPARK_EXPERTS,
-                                    s.route_rows, s.route_bounds,
-                                    s.route_tiles) ||
+                                    s.route_rows, s.route_bounds, s.route_tiles,
+                                    tile_slots) ||
         ds41_v41_routed_f16(gu_type, st.gate_exps.p, st.up_exps.p, gu_bytes,
                             xn_half, kRouted, s.route_rows, s.route_bounds,
-                            s.route_tiles, n_tiles, s.route_w, kSwigluLimit,
-                            mid_half, 1, DS41_N_FF_EXP, kDim) ||
+                            s.route_tiles, n_tiles, tile_slots, s.route_w,
+                            kSwigluLimit, mid_half, 1, DS41_N_FF_EXP, kDim) ||
         ds41_v41_routed_f16((int)st.down_exps.type, st.down_exps.p, nullptr,
                             down_bytes, mid_half, 1, s.route_rows,
-                            s.route_bounds, s.route_tiles, n_tiles, nullptr,
-                            0.0f, s.down, 0, kDim, DS41_N_FF_EXP))
+                            s.route_bounds, s.route_tiles, n_tiles, tile_slots,
+                            nullptr, 0.0f, s.down, 0, kDim, DS41_N_FF_EXP))
       return false;
   } else if (gemv_experts && n > 1) {
     for (uint32_t r = 0; r < n; r += DS41_V41_EXPERT_PLAN_COLS) {
@@ -698,14 +701,55 @@ bool ds41_dspark_upload(ds41_dspark_model* m) {
   return ok;
 }
 
+namespace {
+/* A TP2 rank's output weight: its vocabulary rows of the whole tensor. */
+const ds41_tensor* sliced_output(const ds41_engine* engine) {
+  const ds41_tensor* w =
+      engine && engine->weights ? engine->weights->output : nullptr;
+  return w && ds41_tensor_is_slice(w) ? w : nullptr;
+}
+}  // namespace
+
+uint64_t ds41_dspark_head_bytes(const ds41_engine* engine) {
+  uint64_t bytes =
+      (uint64_t)DS41_N_VOCAB * (kDim / 256) * DS41_V41_Q2S64_BLOCK_BYTES;
+  if (const ds41_tensor* w = sliced_output(engine))
+    bytes += w->bytes / w->dim[1] * ds41_tensor_full_rows(w);
+  return bytes;
+}
+
 bool ds41_dspark_prepare_head(ds41_engine* engine) {
   if (!engine || !engine->dspark)
     return false;
   ds41_dspark_model* m = engine->dspark;
   uint32_t type = 0, rows = 0, k = 0;
   const void* exact_p = nullptr;
-  if (!ds41_engine_output_weight(engine, &type, &exact_p, &rows, &k) ||
-      rows != DS41_N_VOCAB || k != kDim || k % 256 != 0)
+  if (!ds41_engine_output_weight(engine, &type, &exact_p, &rows, &k))
+    return false;
+  /* A TP2 rank copies the whole output weight from the mapped model: the
+   * drafter ranks the whole vocabulary. */
+  if (const ds41_tensor* w = sliced_output(engine)) {
+    const uint64_t row_bytes = w->bytes / w->dim[1];
+    const uint64_t full = row_bytes * ds41_tensor_full_rows(w);
+    const uint8_t* src = ds41_model_bytes(
+        engine->model, w->abs_offset - (uint64_t)w->first_row * row_bytes);
+    void* copy = nullptr;
+    if (!src || hipMalloc(&copy, full) != hipSuccess) {
+      (void)hipGetLastError();
+      return false;
+    }
+    if (hipMemcpy(copy, src, full, hipMemcpyHostToDevice) != hipSuccess) {
+      (void)hipGetLastError();
+      (void)hipFree(copy);
+      return false;
+    }
+    m->full_head = copy;
+    m->full_head_bytes = full;
+    m->draft_head_exact_type = type;
+    exact_p = copy;
+    rows = (uint32_t)ds41_tensor_full_rows(w);
+  }
+  if (rows != DS41_N_VOCAB || k != kDim || k % 256 != 0)
     return false;
   if (type != DS41_TENSOR_Q8_0 && type != DS41_TENSOR_Q4_K &&
       type != DS41_TENSOR_Q5_K && type != DS41_TENSOR_Q6_K)
@@ -740,6 +784,10 @@ void ds41_dspark_free(ds41_dspark_model* m) {
   m->draft_head = nullptr;
   m->draft_head_bytes = 0;
   m->draft_head_exact_p = nullptr;
+  if (m->full_head)
+    (void)hipFree(m->full_head);
+  m->full_head = nullptr;
+  m->full_head_bytes = 0;
   m->markov_w2_qs = nullptr;
   m->markov_w2_scales = nullptr;
   if (m->device)
@@ -1075,11 +1123,18 @@ bool ds41_dspark_draft_batch(ds41_dspark_draft_request* requests,
     }
   } else {
     constexpr uint32_t kHeadRows = 8;
+    /* A TP2 rank's own output weight holds its vocabulary rows only. */
     for (uint32_t r = 0; r < head_rows && ok; r += kHeadRows)
-      ok = ds41_decoder_output_head(jobs[0].req->state->decoder,
-                                    head_x + (uint64_t)r * kDim,
-                                    sc.logits + (uint64_t)r * DS41_N_VOCAB,
-                                    std::min(kHeadRows, head_rows - r));
+      ok =
+          m->full_head
+              ? ds41_v41_linear(m->draft_head_exact_type, m->full_head,
+                                DS41_N_VOCAB, kDim, head_x + (uint64_t)r * kDim,
+                                sc.logits + (uint64_t)r * DS41_N_VOCAB,
+                                std::min(kHeadRows, head_rows - r))
+              : ds41_decoder_output_head(jobs[0].req->state->decoder,
+                                         head_x + (uint64_t)r * kDim,
+                                         sc.logits + (uint64_t)r * DS41_N_VOCAB,
+                                         std::min(kHeadRows, head_rows - r));
   }
   const int format = m->markov_w1.type == DS41_TENSOR_BF16  ? DS41_V41_ROW_BF16
                      : m->markov_w1.type == DS41_TENSOR_F16 ? DS41_V41_ROW_F16

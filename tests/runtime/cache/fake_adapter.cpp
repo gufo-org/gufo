@@ -333,7 +333,9 @@ FakeAdapter::FakeAdapter(Rows window_rows, Rows ring_rows, bool private_state)
     });
 }
 Capabilities FakeAdapter::GetCapabilities() const {
-  return {.continuation = true, .persistent_encoding = true};
+  return {.continuation = true,
+          .persistent_encoding = true,
+          .grid_on_pass_ends = grid_on_pass_ends_};
 }
 FakeAdapter::FakeAdapter(Rows rows_per_chunk)
     : components_{

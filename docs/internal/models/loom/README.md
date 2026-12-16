@@ -20,13 +20,25 @@ gufo serve llm --model loom-fun/<name>
 |---|---|---|
 | APIs, scheduling, which sessions step together | ✓ | |
 | Prefix cache policy (component cache) | ✓ | checkpoints and images it stores |
-| Chat rendering, tokenizer, output and tool parsing | | package programs |
+| Chat rendering, tokenizer, output parsing | | package programs |
+| Tool-call parsing | Qwen XML and Hermes calls, as they stream | other formats, at the end of the response |
 | Kernels: prefill chunks, packed decode epochs, drafted verify | | ✓ |
 | KV memory | logs it | allocates and pages it |
 | Sampling | with logits: grammars, logprobs, min-p, penalties | otherwise, on device |
 
 One Gufo session is one Loom row. Prefill runs in chunks of the package's
 prefill capacity; there is no layered prefill.
+
+A package with a drafter verifies proposals on the device. When a request's
+output repeats an earlier stretch of its context (Gufo's prompt-lookup rules,
+`speculative::PromptLookup`), the runner proposes the copied tokens instead of
+the drafter's; Loom verifies them as it verifies its own, so output is
+unchanged. Copied proposals count as drafts, with `lookup` as their subset.
+Whether copies pay depends on the package (they speed up Qwen3.5's DFlash
+drafter, not Qwen4's MTP drafter), so the runner copies only in epochs of
+one row and measures: runs of copying and drafting epochs are compared by
+output tokens per millisecond, and copies back off where they lose
+(`CopyGate`).
 
 ## Install and load
 
@@ -50,7 +62,8 @@ prefill capacity; there is no layered prefill.
 - **Logits.** A package that declares `llm.logits` opens with them, and
   reopens without them if its state can't return rows.
 - **Parameter files.** A file missing at its card path is looked up by
-  origin: in `--loom-<origin>`, else in the model directory. Loom then opens a
+  origin, at the origin's repository path in the model directory, where
+  `gufo model install` puts it (`Locate`, `loom_package.hpp`). Loom then opens a
   private directory of links, `$TMPDIR/gufo_loom_<pid>_*`, shaped like the
   one loom-fetch writes. Missing files are an error that names each one.
 - **SDK releases.** Gufo is built for one Loom SDK, pinned in
@@ -70,9 +83,10 @@ committed at load, except with `--cache-disk`, whose checkpoint images need
 elastic backing.
 
 At load the runner logs the device memory, the KV pool's share of it and the
-tokens the pool holds (`loom_text_embed_memory`). It claims no per-session
-state, because Gufo's per-session claim would count the shared pool once per
-session.
+tokens the pool holds (`loom_text_embed_memory`). Its resource claim splits
+that memory: each session claims an equal share of the KV pool, and the rest
+counts as resident weights. Gufo's state ledger does not see the pool's pages,
+which Loom pages itself; the prefix cache's checkpoints share them.
 
 ## Runtime
 
@@ -93,7 +107,8 @@ Windows) when the first package opens, so Gufo runs without it otherwise.
 ## Limits
 
 - Strict tools, JSON schemas, logprobs, min-p and penalties need a package
-  built with logits. Without them, requests are served unconstrained.
+  built with logits. Without them, requests are served unconstrained, and
+  the log says so once per load, the first time a request needs them.
 - Greedy output can differ from loom-serve at near-ties, because Loom's
   results depend on batch shape.
 - Containers need `--security-opt seccomp=unconfined`.

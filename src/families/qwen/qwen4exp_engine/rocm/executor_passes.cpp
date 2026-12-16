@@ -1,4 +1,5 @@
 #include <gufo/ext/experimental/hip_utils.hpp>
+#include <utility>
 
 #include "src/families/qwen/qwen4exp_engine/rocm/executor.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/executor_internal.hpp"
@@ -104,6 +105,8 @@ bool Executor::Run(Session& session, std::uint64_t key, bool graph,
     if (warm)
       session.warmed_.insert(key);
   }
+  if (synchronize && std::exchange(step_prefetch_, false))
+    PrefetchStep();
   return !synchronize || Drained("forward", error_msg);
 }
 
@@ -302,18 +305,34 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       sparse && complete > session.blocks_ ? complete - session.blocks_ : 0;
   // Decode-sized batches replay as graphs; a pooling backlog (the first
   // batch past the budget) needs the wider eager grid. A target under a
-  // request adapter plan runs eagerly.
+  // request adapter plan runs eagerly, unless the plan only steers and its
+  // terms fold into the combines (FusesSteering): those graphs carry key
+  // bit 37 and bake the plan's terms.
   const hip::DeviceLoraPlan* const plan = session.lora_.get();
+  const bool fused_steer = FusesSteering(plan) && plan->SteeringOnly();
   const std::uint32_t graph_pool_grid = n / std::max(c.compress_ratio, 1u) + 1;
-  const bool graph = plan == nullptr && !prefill_phase && n <= kVecBatch &&
-                     pool_grid <= graph_pool_grid &&
+  const bool graph = (plan == nullptr || fused_steer) && !prefill_phase &&
+                     n <= kVecBatch && pool_grid <= graph_pool_grid &&
                      session.position_ >= session.VisionLayout().PrefixLength();
   const std::uint64_t key = static_cast<std::uint64_t>(n) |
                             (static_cast<std::uint64_t>(n_logits) << 16) |
                             (static_cast<std::uint64_t>(speculative) << 32) |
                             (static_cast<std::uint64_t>(sparse) << 33) |
                             (std::uint64_t{logits != nullptr} << 34) |
-                            (std::uint64_t{chain} << 36);
+                            (std::uint64_t{chain} << 36) |
+                            (std::uint64_t{fused_steer} << 37);
+  if (fused_steer &&
+      session.steer_graph_identity_ != plan->SteeringGraphIdentity()) {
+    for (auto it = session.graphs_.begin(); it != session.graphs_.end();) {
+      if ((it->first & (std::uint64_t{1} << 37)) != 0) {
+        (void)hipGraphExecDestroy(it->second);
+        it = session.graphs_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+    session.steer_graph_identity_ = plan->SteeringGraphIdentity();
+  }
   // PLE first consumes the disk rows at its injection layer. Queue the
   // preceding layers before waiting, including on captured graph replay.
   // Both pieces use the same stream and arithmetic as the unsplit graph.
@@ -321,7 +340,7 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
       graph && c.ple_layer > 0 ? static_cast<std::uint32_t>(c.ple_layer) : 0;
   // The trunk layers apply the plan's updates. LoraAt skips the draft block
   // (Layer::kMtp), so MTP's catch-up at the end of this pass takes none.
-  const PassLora pass_lora{*this, plan};
+  const PassLora pass_lora{*this, plan, true};
   if (first_layer > 0) {
     const auto prefix = [&] {
       return ForwardBody(session, n, 0, false, speculative, sparse, start_pos,
@@ -349,7 +368,9 @@ bool Executor::Forward(Session& session, std::span<const std::int32_t> tokens,
     std::optional<hip::DeviceLoraPlan::Submission> submission;
     if (plan != nullptr)
       submission.emplace(*plan, stream_);
-    if (!Run(session, key, graph, body, error_msg, true, plan == nullptr)) {
+    step_prefetch_ = graph && decode_prefetch_ && !speculative && n == 1;
+    if (!Run(session, key, graph, body, error_msg, true,
+             plan == nullptr || fused_steer)) {
       return false;
     }
   }
@@ -672,7 +693,7 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
         WideProjections(n) && n <= options_.max_batch && l.linear &&
         !(options_.dflash2_mixed && DflashLayer(il)) &&
         DenseF16Route(l.ssm_in, n) && l.ssm_alpha_beta.type == GgmlType::kF16 &&
-        l.ssm_alpha_beta.cols == l.ssm_in.cols;
+        l.ssm_alpha_beta.cols == l.ssm_in.cols && !HasMixerInputLora(l);
     mix_next_ = l.linear ? &l.ssm_in : &l.attn_qkv;
     const bool mixed_ok = HcMix(l.hc_attn, s_.res, normed, s_.mixed, s_.inject,
                                 n, error_msg, half_only);
@@ -723,21 +744,35 @@ bool Executor::ForwardBody(Session& session, std::uint32_t n,
                                  il + 1 == c.num_layers && n > needed
                              ? (n - needed) / 128 * 128
                              : 0U;
+    // Each row window's FFN combine reads the mixer write: give every one
+    // the write's steering term.
+    const hip::SteeringTerm mixer_steer = steer_;
     const auto finish = [&](std::uint32_t rows) {
+      steer_ = mixer_steer;
       defer_residual_ =
           stages_->MoeDefersEpilogue(StageCtx(&l, rows, error_msg));
       // The wide FFN reads the mix only through its F16 rows (router, routed
-      // experts) and tiled Q8 rows (shared expert).
-      const bool no_f32 = prefill_phase && defer_residual_ &&
+      // experts) and the shared expert's tiled Q8 rows, or its F16 rows
+      // too when its projections are BF16 ones uploaded as F16 (Q8_K_XL):
+      // then the mixer writes F16 rows alone. Custom MoeFfn stages and
+      // shared gate and up updates can read the F32 rows directly.
+      const bool shexp_half =
+          l.shexp_gate.f16_projection && l.shexp_up.f16_projection &&
+          l.shexp_down.f16_projection && DenseF16Route(l.shexp_gate, rows) &&
+          DenseF16Route(l.shexp_up, rows) && DenseF16Route(l.shexp_down, rows);
+      const bool no_f32 = default_stages_ && prefill_phase && defer_residual_ &&
                           rows <= options_.max_batch &&
                           l.router.type == GgmlType::kF16 &&
-                          l.shexp_gate.type == GgmlType::kQ8_0 &&
-                          l.shexp_up.type == GgmlType::kQ8_0;
+                          ((l.shexp_gate.type == GgmlType::kQ8_0 &&
+                            l.shexp_up.type == GgmlType::kQ8_0) ||
+                           shexp_half) &&
+                          !HasSharedInputLora(l);
       Combine(s_.res, l.hc_ffn.norm.f32(), rows, InjectWeights(l.hc_ffn),
               &l.hc_ffn);
       mix_next_ = &l.router;
-      const bool mixed_ok = HcMix(l.hc_ffn, s_.res, true, s_.mixed, s_.inject,
-                                  rows, error_msg, false, no_f32);
+      const bool mixed_ok =
+          HcMix(l.hc_ffn, s_.res, true, s_.mixed, s_.inject, rows, error_msg,
+                no_f32 && shexp_half, no_f32);
       mix_next_ = nullptr;
       // A decode pass's MoE epilogue runs in the next layer's fused mixer
       // when the combine below joins it.

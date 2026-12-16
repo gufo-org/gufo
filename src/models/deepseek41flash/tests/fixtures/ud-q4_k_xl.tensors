@@ -1,0 +1,69 @@
+# Tensor table of the Unsloth DeepSeek-V4.1-Flash-1214 UD-Q4_K_XL GGUF, from its shard headers, without the Engram shard (shard 8).
+# Columns: layers (or "-" outside the layers), name, type, dimensions.
+- output.weight Q8_0 5120 129280
+- output_norm.weight F32 5120
+- token_embd.weight Q8_0 5120 129280
+2-2 attn_compressor_gate.weight Q8_0 5120 512
+8-8 attn_compressor_gate.weight Q8_0 5120 512
+14-14 attn_compressor_gate.weight Q8_0 5120 512
+2-2 attn_compressor_kv.weight Q8_0 5120 512
+8-8 attn_compressor_kv.weight Q8_0 5120 512
+14-14 attn_compressor_kv.weight Q8_0 5120 512
+20-20 attn_compressor_kv.weight Q8_0 5120 512
+2-2 attn_compressor_norm.weight F32 512
+8-8 attn_compressor_norm.weight F32 512
+14-14 attn_compressor_norm.weight F32 512
+20-20 attn_compressor_norm.weight F32 512
+0-39 attn_kv.weight Q8_0 5120 512
+0-39 attn_kv_a_norm.weight F32 512
+0-39 attn_norm.weight F32 5120
+0-39 attn_output_a.weight Q8_0 4096 8192
+0-39 attn_output_b.weight Q8_0 8192 5120
+0-39 attn_q_a.weight Q8_0 5120 1280
+0-39 attn_q_a_norm.weight F32 1280
+0-39 attn_q_b.weight Q8_0 1280 32768
+0-39 attn_sinks.weight F32 64
+1-1 engram_gate.weight F32 5120 4
+14-14 engram_gate.weight F32 5120 4
+1-1 engram_kv.weight Q8_0 6144 25600
+14-14 engram_kv.weight Q8_0 6144 25600
+0-39 exp_probs_b.bias F32 384
+0-39 exp_probs_b_vl.bias F32 384
+0-39 ffn_down_exps.weight MXFP4 2304 5120 384
+0-39 ffn_down_shexp.weight Q8_0 2304 5120
+0-39 ffn_gate_exps.weight MXFP4 5120 2304 384
+0-39 ffn_gate_inp.weight F32 5120 384
+0-39 ffn_gate_shexp.weight Q8_0 5120 2304
+0-39 ffn_norm.weight F32 5120
+0-39 ffn_up_exps.weight MXFP4 5120 2304 384
+0-39 ffn_up_shexp.weight Q8_0 5120 2304
+0-39 hc_attn_base.weight F32 24
+0-39 hc_attn_fn.weight F32 20480 24
+0-39 hc_attn_scale.weight F32 3
+0-39 hc_ffn_base.weight F32 24
+0-39 hc_ffn_fn.weight F32 20480 24
+0-39 hc_ffn_scale.weight F32 3
+2-2 indexer.attn_k.weight Q8_0 512 128
+8-8 indexer.attn_k.weight Q8_0 512 128
+14-14 indexer.attn_k.weight Q8_0 512 128
+20-20 indexer.attn_k.weight Q8_0 512 128
+2-2 indexer.attn_q_b.weight Q8_0 1280 4096
+8-8 indexer.attn_q_b.weight Q8_0 1280 4096
+14-14 indexer.attn_q_b.weight Q8_0 1280 4096
+20-20 indexer.attn_q_b.weight Q8_0 1280 4096
+24-24 indexer.attn_q_b.weight Q8_0 1280 4096
+28-28 indexer.attn_q_b.weight Q8_0 1280 4096
+32-32 indexer.attn_q_b.weight Q8_0 1280 4096
+36-36 indexer.attn_q_b.weight Q8_0 1280 4096
+2-2 indexer.k_norm.weight F32 128
+8-8 indexer.k_norm.weight F32 128
+14-14 indexer.k_norm.weight F32 128
+20-20 indexer.k_norm.weight F32 128
+2-2 indexer.proj.weight Q8_0 5120 32
+8-8 indexer.proj.weight Q8_0 5120 32
+14-14 indexer.proj.weight Q8_0 5120 32
+20-20 indexer.proj.weight Q8_0 5120 32
+24-24 indexer.proj.weight Q8_0 5120 32
+28-28 indexer.proj.weight Q8_0 5120 32
+32-32 indexer.proj.weight Q8_0 5120 32
+36-36 indexer.proj.weight Q8_0 5120 32

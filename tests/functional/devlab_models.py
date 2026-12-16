@@ -41,6 +41,8 @@ def asset_keys(plan, data):
             keys.add(model['draft_asset'])
         if 'checkpoint_asset' in model:
             keys.add(model['checkpoint_asset'])
+        if 'vae_asset' in model:
+            keys.add(model['vae_asset'])
         if model['category'] == 'tts':
             keys.add('asr')  # The main binary is the fixed intelligibility evaluator.
     return sorted(keys)
@@ -102,8 +104,11 @@ def llm_command(model_id, binary, assets, *, mode=None, context=32768, sessions=
 
 def service_command(model_id, binary, assets, audio_root, public_model):
     model = registry()['models'][model_id]
-    command = [str(binary), 'serve', model['service'], '--model', str(assets[model['asset']]),
+    # `serve` names the server when it differs from the functional service (music).
+    command = [str(binary), 'serve', model.get('serve', model['service']), '--model', str(assets[model['asset']]),
                '--served-model-name', public_model]
+    if 'vae_asset' in model:
+        command += ['--vae-model', str(assets[model['vae_asset']])]
     if model.get('variant') == 'base':
         command += ['--voice', f'narrator={audio_root / "clear-english-voice.wav"}',
                     '--voice-text', f'narrator={audio_root / "clear-english-voice.txt"}']

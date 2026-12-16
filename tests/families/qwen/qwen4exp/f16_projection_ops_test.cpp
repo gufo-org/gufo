@@ -372,6 +372,34 @@ void C12Case(std::uint32_t m, std::uint32_t k, bool bf16, bool ranged = false) {
       ++failures;
     }
   }
+  // Nine to sixteen rows in one launch (two tokens per wave) against the
+  // same rows in launches of eight and the rest.
+  if (k != q::kC12NarrowK) {
+    std::vector<float> wide_x(std::size_t{16} * k);
+    for (float& v : wide_x)
+      v = dist(rng);
+    Device dwx(wide_x.size() * sizeof(float));
+    dwx.Upload(wide_x);
+    for (std::uint32_t n = 9; n <= 16; ++n) {
+      Device got(std::size_t{n} * m * sizeof(float));
+      Device ref(std::size_t{n} * m * sizeof(float));
+      if (!q::SmallGemmC12(c12, dwx.as<float>(), got.as<float>(), n, m, k,
+                           nullptr) ||
+          !q::SmallGemmC12(c12, dwx.as<float>(), ref.as<float>(), 8, m, k,
+                           nullptr) ||
+          !q::SmallGemmC12(c12, dwx.as<float>() + std::size_t{8} * k,
+                           ref.as<float>() + std::size_t{8} * m, n - 8, m, k,
+                           nullptr))
+        throw std::runtime_error("SmallGemmC12 rejected wide " + what);
+      CheckHip(hipDeviceSynchronize(), "c12 wide");
+      if (got.Download() != ref.Download()) {
+        std::fprintf(stderr,
+                     "FAIL %s n=%u: C12 wide and split launches differ\n",
+                     what.c_str(), n);
+        ++failures;
+      }
+    }
+  }
   if (bf16 || k == q::kC12NarrowK)
     return;
   // The pair launch (gate and up rows of one width) against two launches.
@@ -883,6 +911,50 @@ void SwigluCase(std::size_t count) {
 
 }  // namespace
 
+/// SmallGemmWholeRows over a prompt's rows (several weight rows per wave)
+/// against the same rows in calls of eight, the decode group route.
+void WholeRowsCase(std::uint32_t m, std::uint32_t k, bool bf16) {
+  constexpr std::uint32_t n = 64 + 8 + 3;
+  const Weights w = MakeWeights(m, k, 57U + m);
+  std::vector<std::uint16_t> bits(w.f16.size());
+  for (std::size_t i = 0; i < bits.size(); ++i) {
+    std::uint16_t h;
+    std::memcpy(&h, &w.f16[i], 2);
+    // BF16: the F16 bit patterns with the exponent shifted to stay finite.
+    bits[i] = bf16 ? static_cast<std::uint16_t>((h & 0x8000U) |
+                                                ((h & 0x7fffU) >> 3) | 0x3000U)
+                   : h;
+  }
+  Device dw(bits.size() * 2);
+  dw.Upload(bits);
+  std::mt19937 rng(77U + k);
+  std::uniform_real_distribution<float> dist(-1.5F, 1.5F);
+  std::vector<float> x(std::size_t{n} * k);
+  for (float& v : x)
+    v = dist(rng);
+  Device dx(x.size() * sizeof(float));
+  dx.Upload(x);
+  Device got(std::size_t{n} * m * sizeof(float));
+  Device ref(std::size_t{n} * m * sizeof(float));
+  const q::WeightType type = bf16 ? q::WeightType::kBF16 : q::WeightType::kF16;
+  if (!q::SmallGemmWholeRows(dw.get(), type, dx.as<float>(), got.as<float>(), n,
+                             m, k, nullptr))
+    throw std::runtime_error("SmallGemmWholeRows rejected the prompt case");
+  for (std::uint32_t r = 0; r < n; r += 8) {
+    if (!q::SmallGemmWholeRows(dw.get(), type,
+                               dx.as<float>() + std::size_t{r} * k,
+                               ref.as<float>() + std::size_t{r} * m,
+                               std::min(8U, n - r), m, k, nullptr))
+      throw std::runtime_error("SmallGemmWholeRows rejected a decode group");
+  }
+  CheckHip(hipDeviceSynchronize(), "whole rows");
+  if (got.Download() != ref.Download()) {
+    std::fprintf(stderr, "FAIL whole rows %s %ux%u: prompt and decode differ\n",
+                 bf16 ? "bf16" : "f16", m, k);
+    ++failures;
+  }
+}
+
 int main() try {
   // DenseF16Gemm's tile plans at Qwen4-35B-A3B's shapes.
   DenseCase(2048, 4096, 1024, 0);          // SSM output, all row tiles
@@ -909,6 +981,9 @@ int main() try {
   PairCase(1024, 1024, 2560);  // legacy pair fallback (k % 2048 != 0)
   SmallEdgeCase();
   SmallLegacyCrossCheck();
+  WholeRowsCase(2048, 8192, true);  // MTP hidden projection
+  WholeRowsCase(512, 2048, false);
+  WholeRowsCase(1024, 512, true);
   SwigluCase(512 * 2048 + 1);
   NarrowRowsCase(1031, 4096, 4096 + 32);  // padded attention output rows
   NarrowRowsCase(65535 + 3, 4, 12);       // two launches

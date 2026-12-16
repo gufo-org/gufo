@@ -93,8 +93,14 @@ struct ds41_kv {
 struct ds41_tensor {
   ds41_str name;
   uint32_t ndim;
+  /* A TP2 rank's slice (ds41_tensor_take_rank_rows): the rows (dim[1]) of
+   * the whole tensor, 0 for the whole tensor. In the padding after `ndim`. */
+  uint32_t full_rows;
   uint64_t dim[DS41_MAX_DIMS];
   uint32_t type;
+  /* A TP2 slice's first row in the whole tensor. In the padding after
+   * `type`. */
+  uint32_t first_row;
   uint64_t rel_offset;
   uint64_t abs_offset;
   uint64_t elements;
@@ -192,12 +198,14 @@ struct ds41_weights {
   int64_t engram_multipliers[DS41_N_ENGRAM_LAYER * DS41_ENGRAM_MAX_NGRAM];
 };
 
-/* The Engram GGUF, the last shard of a build: one table of every Engram
+/* The Engram GGUF, one shard of a build: one table of every Engram
  * layer's rows, kept on disk and read row by row. */
+class EngramRowCache;
 struct ds41_engram_tables {
   ds41_model file;
   const ds41_tensor* table;
   uint64_t row_bytes;
+  EngramRowCache* rows;  // rows read before (engram_row_cache.h)
 };
 
 using token_vec = ds41_tokens;
@@ -213,5 +221,29 @@ double ds41_now_seconds(void);
 uint64_t ds41_align_up(uint64_t value, uint64_t alignment);
 const char* ds41_tensor_type_name(uint32_t type);
 uint64_t ds41_routed_expert_row_bytes(const ds41_tensor* tensor);
+/* Binds every tensor of the V4.1 layout in `m` into `w` and checks its type and
+ * shape, throwing std::runtime_error for an unsupported or misshapen tensor.
+ * Reads no tensor data and no metadata. */
+void ds41_weights_bind_tensors(ds41_weights* w, const ds41_model* m,
+                               uint32_t n_expert);
+/* Narrows `t` to the contiguous rows (dim[1]) that TP2 rank `rank` computes:
+ * rank 0 the first `rank0_rows`, rank 1 the rest; for a 3-D expert tensor
+ * those rows of each expert, whose experts then lie
+ * ds41_tensor_expert_stride apart. Throws std::runtime_error when the split
+ * is not on whole rows. */
+void ds41_tensor_take_rank_rows(ds41_tensor* t, uint32_t rank,
+                                uint64_t rank0_rows);
+inline bool ds41_tensor_is_slice(const ds41_tensor* t) {
+  return t->full_rows != 0;
+}
+/* The rows of the whole tensor, also for a rank's slice of it. */
+inline uint64_t ds41_tensor_full_rows(const ds41_tensor* t) {
+  return t->full_rows ? t->full_rows : t->dim[1];
+}
+/* File bytes from one expert of a 3-D expert tensor to the next: the whole
+ * expert's, also for a rank's slice of it. */
+inline uint64_t ds41_tensor_expert_stride(const ds41_tensor* t) {
+  return t->bytes / t->dim[2] / t->dim[1] * ds41_tensor_full_rows(t);
+}
 
 #endif  // GUFO_MODELS_DEEPSEEK_V41_FLASH_RUNTIME_MODEL_DATA_INTERNAL_H_

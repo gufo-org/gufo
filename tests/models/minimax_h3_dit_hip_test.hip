@@ -17,12 +17,12 @@
 #include <string_view>
 #include <vector>
 
-#include "src/runtime/hip/arch.hpp"
 #include "src/models/minimax_h3/attention.hip.hpp"
 #include "src/models/minimax_h3/dense.hip.hpp"
 #include "src/models/minimax_h3/dit.hpp"
 #include "src/models/minimax_h3/dit_ops.hip.hpp"
-#include "src/models/minimax_h3/sha256.hpp"
+#include "src/platform/crypto/sha256.hpp"
+#include "src/runtime/hip/arch.hpp"
 
 namespace {
 
@@ -1154,7 +1154,7 @@ int CheckReal() {
            "f5c7c96a6b33586d0aa5c6d77177b11b0c52eda935c40a3e9b325089b60047f5"},
       }};
   for (const auto& [path, hash] : expected_hashes) {
-    CHECK(h3::Sha256File(golden / path) == hash);
+    CHECK(gufo::crypto::Sha256FileHex(golden / path) == hash);
   }
   std::vector<std::uint16_t> hidden;
   std::vector<std::uint16_t> modulation;
@@ -1342,7 +1342,7 @@ int ProfileBlock(std::size_t rows, bool row_parallel) {
             << " activation_mib="
             << static_cast<double>(telemetry.activation_bytes) /
                    (1024.0 * 1024.0)
-            << " output_sha256=" << h3::Sha256(bytes) << '\n';
+            << " output_sha256=" << gufo::crypto::Sha256Hex(bytes) << '\n';
   return failures == 0 ? 0 : 1;
 }
 

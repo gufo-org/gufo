@@ -25,8 +25,12 @@ include/gufo/ext/experimental/object_generation.hpp
 include/gufo/ext/experimental/rocblas_gemm.hpp
 include/gufo/ext/experimental/snapshot_transfer.hpp
 include/gufo/ext/experimental/state_memory.hpp
+include/gufo/ext/experimental/steering_device.hpp
+include/gufo/ext/experimental/steering_kernels.hpp
+include/gufo/ext/experimental/storage_medium.hpp
 include/gufo/ext/experimental/text_lora.hpp
 include/gufo/ext/experimental/text_tp.hpp
+include/gufo/ext/experimental/tp_communicator.hpp
 include/gufo/ext/experimental/weight_upload.hpp
 include/gufo/ext/families/qwen/control_tokens/control_tokens.hpp
 include/gufo/ext/families/qwen/draft_vocab/draft_vocab.hpp
@@ -105,6 +109,11 @@ src/platform/npu/q8_gemm.hpp
 src/platform/os/cpu_topology.hpp
 src/platform/os/gpu_budget.hpp
 src/platform/os/rocblas_kernels.hpp
+src/platform/os/storage_medium.hpp
+src/runtime/distributed/pair_communicator.hpp
+src/runtime/distributed/tp_all_reduce.hpp
+src/runtime/distributed/tp_communicator.hpp
+src/runtime/distributed/tp_exchange_kernels.hpp
 src/runtime/hip/admission_memory.hpp
 src/runtime/hip/admission_query.hpp
 src/runtime/hip/arch.hpp
@@ -130,6 +139,7 @@ src/runtime/lora/adapter.hpp
 src/runtime/lora/device_lora.hpp
 src/runtime/lora/lora_leases.hpp
 src/runtime/lora/low_rank.hpp
+src/runtime/lora/steering_device.hpp
 src/runtime/lora/steering_kernels.hpp
 src/runtime/lora/text_adapter.hpp
 src/runtime/mem/ledger.hpp

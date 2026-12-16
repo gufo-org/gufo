@@ -7,7 +7,7 @@ to run the model and what speed to expect.
 <!-- BEGIN GENERATED MODEL TABLE -->
 | Model | Weights / supported inputs | Guide |
 | --- | --- | --- |
-| DeepSeek V4.1 Flash | Flash 1017 UD-IQ2_XXS GGUF, streamed experts; text and images | [Usage](deepseek-v4.1-flash.md) |
+| DeepSeek V4.1 Flash | Flash 1214 UD-IQ2_XXS or UD-Q2_K_XL GGUF, streamed experts; text and images | [Usage](deepseek-v4.1-flash.md) |
 | EmbeddingGemma 2 | BF16 safetensors; text/image to embeddings | [Usage](embeddinggemma-2.md) |
 | Inkling 2 Mini | Unsloth UD-Q4_K_XL GGUF; text/images | [Usage](inkling-2-mini.md) |
 | Loom packages | loom-fun packages: GGUF models on AMD Loom kernels | [Usage](loom.md) |
@@ -19,6 +19,7 @@ to run the model and what speed to expect.
 | Qwen3.8 27B | Q4/Q8 GGUF; text/images | [Usage and modes](qwen3.8-27b.md) |
 | Qwen3.8 Flash-Next | Sharded Q4 GGUF; text/images | [Usage and modes](qwen3.8-flash-next.md) |
 | Qwen4 35B-A3B | Sharded Q4/Q8 GGUF; text/images | [Usage](qwen4-35b-a3b.md) |
+| YuE2 3B | BF16 safetensors and an FP32 Oobleck decoder; style and lyrics to a 48 kHz stereo song with an ABC score | [Usage](yue2.md) |
 <!-- END GENERATED MODEL TABLE -->
 
 Install a model's weights with `gufo model install <id>`, as each page shows;

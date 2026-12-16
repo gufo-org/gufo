@@ -145,6 +145,13 @@ int main(int argc, char** argv) {
   write(meta, large);
   budget = std::filesystem::file_size(path) + 8192;
   reject("dense.lora_a exceeds available FP32 staging memory");
+  // A pair at the largest rank passes the rank check and is then refused for
+  // memory, before any staging.
+  large[0].dims = {sites.front().inputs = 64, lora::kTextLoraMaxRank};
+  large[1].dims = {lora::kTextLoraMaxRank, 5};
+  write(meta, large);
+  budget = std::filesystem::file_size(path) + 8192;
+  reject("dense.lora_a exceeds available FP32 staging memory");
   sites.front().inputs = 3;
   write(meta, factors);
   budget = std::numeric_limits<std::size_t>::max();
@@ -172,7 +179,8 @@ int main(int argc, char** argv) {
     reject(why);
   };
   corrupt([](auto& f) { f.pop_back(); }, "embed.lora_b");
-  corrupt([](auto& f) { f[0].dims[1] = 65; }, "rank");
+  corrupt([](auto& f) { f[0].dims[1] = f[1].dims[0] = 513; },
+          "dense.lora_a rank must be 1..512");
   corrupt([](auto& f) { f[1].dims[0] = 1; }, "dense.lora_b");
   corrupt([](auto& f) { f[3].dims[2] = 1; }, "expert.lora_b");
   corrupt([](auto& f) { std::swap(f[4].dims[0], f[4].dims[1]); },
@@ -210,9 +218,9 @@ int main(int argc, char** argv) {
       "requires F32");
   sites.front().inputs = 3;
   auto max_rank = factors;
-  max_rank[0].dims[1] = max_rank[1].dims[0] = 64;
+  max_rank[0].dims[1] = max_rank[1].dims[0] = lora::kTextLoraMaxRank;
   write(meta, max_rank);
-  assert(read().pairs.front().rank == 64);
+  assert(read().pairs.front().rank == lora::kTextLoraMaxRank);
   auto wrong = TextLoraMetadata("other");
   write(wrong, factors);
   reject("architecture");

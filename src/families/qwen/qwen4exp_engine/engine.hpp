@@ -3,6 +3,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <functional>
 #include <gufo/ext/prompt_lookup.hpp>
 #include <gufo/ext/sampling.hpp>
@@ -45,6 +46,10 @@ class Stages;
 class WeightSource;
 }  // namespace gufo::ext::qwen::qwen4exp
 
+namespace gufo::distributed {
+class TpCommunicator;
+}  // namespace gufo::distributed
+
 namespace gufo::models::qwen4exp {
 
 struct MtpCandidateLogits;
@@ -61,10 +66,6 @@ struct PrefillCheckpoint;
 namespace rocm {
 struct Qwen4expOps;
 }  // namespace rocm
-
-namespace distributed {
-class TpCommunicator;
-}  // namespace distributed
 
 struct ModelOptions {
   std::uint32_t max_context = 4096;
@@ -94,7 +95,7 @@ struct ModelOptions {
   /// TP=2: this rank's connected communicator. Each rank then loads its share
   /// of the split weights and every forward sums the split blocks with the
   /// peer. Null runs the whole model on one host.
-  std::shared_ptr<distributed::TpCommunicator> tp_communicator;
+  std::shared_ptr<gufo::distributed::TpCommunicator> tp_communicator;
 };
 
 class Session;
@@ -124,7 +125,7 @@ public:
     return *options_.traits;
   }
   /// The TP communicator (ModelOptions::tp_communicator); null on one host.
-  [[nodiscard]] const std::shared_ptr<distributed::TpCommunicator>&
+  [[nodiscard]] const std::shared_ptr<gufo::distributed::TpCommunicator>&
   TpCommunicator() const noexcept {
     return options_.tp_communicator;
   }
@@ -182,6 +183,14 @@ public:
   [[nodiscard]] std::uint32_t DecodeConcurrency() const noexcept {
     return options_.decode_concurrency;
   }
+  /// Whether the n-gram table serves its rows from memory.
+  [[nodiscard]] bool NgramResident() const noexcept {
+    return ngram_ && ngram_->Resident();
+  }
+  /// Keeps the n-gram table resident when its storage is slow and the host
+  /// holds it with `host_needed` bytes to spare (ChooseNgramPlacement), and
+  /// logs the choice. Call once after load, before any session exists.
+  void PlaceNgramTable(std::uint64_t host_needed);
   [[nodiscard]] std::string ModelName() const;
   /// Cache identity the weight source reports; empty for GGUF artifacts,
   /// whose callers hash the reader.
@@ -193,9 +202,8 @@ public:
     return *tokenizer_;
   }
   [[nodiscard]] std::size_t ResidentBytes() const noexcept;
-  /// Whether request adapters can target this model: its traits name
-  /// adapter sites (ModelTraits::TextLoraSites) and it runs the built-in
-  /// GGUF weights and stages.
+  /// Whether text LoRA can target this model. Custom stages or weight
+  /// sources require stages that opt in through kTextAdapters.
   [[nodiscard]] bool SupportsTextLora() const noexcept;
   /// Uploads a GGUF adapter declaring only the supported trunk sites.
   /// Throws std::invalid_argument for an unsupported model or adapter.
@@ -218,6 +226,7 @@ public:
   /// Caps wide copy verification (Executor::LimitCopyRows); call before any
   /// session is created.
   void LimitCopyRows(std::uint32_t rows) noexcept;
+  [[nodiscard]] std::uint32_t MaxCopyRows() const noexcept;
   /// Splits the following prefill passes into at most `groups` layer groups
   /// and calls `yield` between them, where other sessions may decode. One
   /// group, or an empty `yield`, restores unsplit passes.
@@ -290,6 +299,8 @@ private:
   [[nodiscard]] bool InDraftSubset(std::int32_t token) const;
   /// Loaded without custom stages or a custom weight source.
   bool builtin_traversal_{false};
+  bool text_lora_traversal_{false};
+  bool base_metadata_unreadable_{false};
   /// Request adapter state (the extension's device LoRA runtime), held by
   /// pointer so this header needs no HIP declarations.
   std::unique_ptr<hip::DeviceLoraModel> lora_model_;
@@ -367,6 +378,9 @@ public:
   struct BatchOutcome {
     bool completed{false};
     std::string error{};
+    /// What the failure threw, when it threw: its type tells a constraint's
+    /// runtime failure, which a TP=2 peer meets too, from this rank's own.
+    std::exception_ptr exception{};
   };
   struct DecodeRequest {
     Session* session;

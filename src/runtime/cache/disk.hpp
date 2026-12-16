@@ -323,6 +323,9 @@ enum class DiskPublicationStep {
 struct DiskUseHistory {
   std::uint64_t last_used{}, admitted_bytes{};
   std::optional<std::uint64_t> reused_at;
+  // Wall-clock time of the last store or restore, in seconds since the Unix
+  // epoch; 0 when unknown.
+  std::int64_t used_at_seconds{};
 };
 // Under kSeparate, a span from Tokens or DiskDescription::Tokens is valid
 // until ReleaseTokens for that checkpoint, its retirement or the store's
@@ -406,8 +409,10 @@ public:
       DiskReadStats* observation = nullptr);
   [[nodiscard]] DiskReadPin Pin(CheckpointId, std::uint64_t epoch = 0) const;
   // Advisory use history, independently checksummed and budgeted. Invalid or
-  // absent history returns zero. Writing never waits for a busy store; failure
-  // leaves the checkpoint and its immutable dependencies unchanged.
+  // absent history returns zero, except used_at_seconds: a record without it
+  // gives the manifest's modification time, the publication's. Writing never
+  // waits for a busy store; failure leaves the checkpoint and its immutable
+  // dependencies unchanged.
   [[nodiscard]] DiskUseHistory UseHistory(CheckpointId) const;
   [[nodiscard]] std::uint64_t LastUse(CheckpointId) const;
   [[nodiscard]] bool TryRecordUse(CheckpointId, std::uint64_t);

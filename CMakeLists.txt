@@ -502,6 +502,9 @@ target_include_directories(gufo_core PUBLIC ${CMAKE_SOURCE_DIR})
 target_link_libraries(gufo_core PUBLIC gufo_platform gufo_npu ICU::uc ICU::i18n
   Threads::Threads gufo_json gufo_safetensors gufo_rust PkgConfig::WEBP)
 
+# The TP=2 transport, shared by the families and models that run as a pair.
+add_subdirectory(src/runtime/distributed)
+
 # Family libraries come before the model that needs them; they may depend on
 # gufo_core and on each other, never on a model directory.
 add_subdirectory(src/families/qwen)
@@ -583,7 +586,8 @@ if (ENGINE_ENABLE_HIP)
     ${ROCPRIM_INCLUDE_DIR})
   # `hip_utils.hpp` in the public surface includes hipBLAS.
   target_link_libraries(gufo_ext_hip INTERFACE $<LINK_ONLY:gufo_hip_host>
-    $<LINK_ONLY:gufo_expert_stream_hip> hip::host roc::hipblas)
+    $<LINK_ONLY:gufo_expert_stream_hip> $<LINK_ONLY:gufo_distributed_hip>
+    hip::host roc::hipblas)
 else()
   target_link_libraries(gufo_ext_cache INTERFACE $<LINK_ONLY:gufo_cache>)
 endif()
@@ -648,8 +652,12 @@ target_link_libraries(gufo_serving PUBLIC gufo_ext_runtime gufo_logging
 # and the executor that replays rank 0's model calls on rank 1's runner.
 if(NOT WIN32)
   target_sources(gufo_serving PRIVATE src/serving/text/tp_executor.cpp
-    src/serving/text/tp_executor_worker.cpp)
+    src/serving/text/tp_executor_worker.cpp
+    src/serving/text/tp_serve.cpp)
   target_link_libraries(gufo_serving PUBLIC gufo_tp_control gufo_tp_peer_store)
+  # `gufo serve llm --tp-world-size 2` (inference_backend.cpp,
+  # text_serve_launch.cpp).
+  target_compile_definitions(gufo_serving PUBLIC GUFO_HAS_TP2=1)
 endif()
 # The executable's own objects carried production NDEBUG, the test binaries that
 # re-compiled these sources forced assertions on. One library can only pick
@@ -863,6 +871,7 @@ if (BUILD_TESTING)
   add_subdirectory(tests/runtime/cache)
   add_subdirectory(tests/runtime/sched)
   add_subdirectory(tests/runtime/mem)
+  add_subdirectory(tests/runtime/distributed)
   add_subdirectory(tests/extensions)
 
   # Opt-in live process-failure checks, never preloaded into hosted tests or
@@ -1145,6 +1154,14 @@ endfunction()
   target_link_libraries(tp_control_test PRIVATE gufo_tp_control)
   add_test(NAME tp_control_test COMMAND tp_control_test)
   set_tests_properties(tp_control_test PROPERTIES LABELS "cpu;tp2" TIMEOUT 30)
+
+  # `gufo serve llm --tp-*` usage errors, before anything pairs.
+  add_executable(tp_serve_options_test
+    tests/serving/text/tp_serve_options_test.cpp)
+  target_link_libraries(tp_serve_options_test PRIVATE gufo_serve_launch)
+  add_test(NAME tp_serve_options_test COMMAND tp_serve_options_test)
+  set_tests_properties(tp_serve_options_test PROPERTIES
+    LABELS "cpu;tp2;cli" TIMEOUT 30)
 
   # Two hosts, so never run by CTest: pairing, control latency and bulk
   # throughput of a TP=2 pair over TCP or RDMA.
@@ -1994,6 +2011,14 @@ endfunction()
     LABELS "cpu;models;minimax-h3;safetensors;residency;failure-injection")
   endif()
 
+  if (TARGET gufo_yue2)
+  add_executable(yue2_cpu_test tests/models/yue2/cpu_test.cpp)
+  target_link_libraries(yue2_cpu_test PRIVATE gufo_yue2)
+  add_test(NAME yue2_cpu_test COMMAND yue2_cpu_test)
+  set_tests_properties(yue2_cpu_test PROPERTIES
+    LABELS "cpu;models;yue2;quality")
+  endif()
+
   if (TARGET gufo_qwen3_tts)
   add_executable(qwen3_tts_loader_test
     tests/models/qwen3_tts/loader_test.cpp)
@@ -2026,6 +2051,14 @@ endfunction()
   set_tests_properties(qwen3_tts_predictor_cpu_test PROPERTIES
     LABELS "cpu;models;qwen3-tts;npu"
     SKIP_RETURN_CODE 77)
+
+  add_executable(qwen3_tts_prefix_cache_test
+    tests/models/qwen3_tts/prefix_cache_test.cpp)
+  target_include_directories(qwen3_tts_prefix_cache_test PRIVATE
+    ${PROJECT_SOURCE_DIR})
+  add_test(NAME qwen3_tts_prefix_cache_test COMMAND qwen3_tts_prefix_cache_test)
+  set_tests_properties(qwen3_tts_prefix_cache_test PROPERTIES
+    LABELS "cpu;models;qwen3-tts")
 
   add_executable(qwen3_tts_audio_test
     tests/models/qwen3_tts/audio_test.cpp)
@@ -2373,6 +2406,16 @@ endfunction()
     set_tests_properties(qwen3_tts_base_encoders_hip_test PROPERTIES
       LABELS "hip;gpu;rdna35;models;qwen3-tts;base;speech-encoder;speaker-encoder;quality;external-model;slow"
       SKIP_RETURN_CODE 77)
+    endif()
+
+    if (TARGET gufo_yue2_hip)
+    add_executable(yue2_hip_oracle_test tests/models/yue2/hip_oracle_test.cpp)
+    target_link_libraries(yue2_hip_oracle_test PRIVATE
+      gufo_yue2 gufo_yue2_hip hip::host)
+    add_test(NAME yue2_hip_oracle_test COMMAND yue2_hip_oracle_test)
+    set_tests_properties(yue2_hip_oracle_test PROPERTIES
+      LABELS "hip;gpu;gfx1151;models;yue2;quality;external-model;slow"
+      SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
     endif()
 
     if (TARGET gufo_minimax_h3_hip)

@@ -39,7 +39,7 @@ FORBIDDEN = {"gufo_serving", "gufo_http"}
 HIP_ONLY = {"gufo_hip_host", "gufo_cache_hip", "gufo_ext_hip",
             "gufo_qwen_kernels",
             "gufo_qwen_qwen4exp_engine", "gufo_qwen_qwen4exp_kernels",
-            "gufo_qwen_qwen4exp_mmq"}
+            "gufo_qwen_qwen4exp_mmq", "gufo_qwen_eager"}
 
 
 def library_manifests(root):

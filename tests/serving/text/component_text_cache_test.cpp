@@ -25,11 +25,13 @@
 #include <tuple>
 #include <utility>
 
+#include "src/platform/crypto/sha256.hpp"
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/cache/prefix_index.hpp"
 #include "src/runtime/cache/retention.hpp"
 #include "src/runtime/hip/component_cache_resources.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/runtime/lora/lora_leases.hpp"
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_cache_metrics.hpp"
@@ -3417,7 +3419,7 @@ void LoweredDiskBudgetEvictsOldestAtStartup() {
   second.front() = 999;
   for (const auto& prompt : {first, second}) {
     // Startup orphan reclamation holds the store lock on a worker, and the
-    // catalog writes each checkpoint's 40-byte use history at teardown only
+    // catalog writes each checkpoint's use history at teardown only
     // when it gets that lock. A pool torn down during reclamation would
     // leave a smaller directory and a recency that depend on timing, so
     // join reclamation before any write. The allowance is the default one,
@@ -3449,6 +3451,136 @@ void LoweredDiskBudgetEvictsOldestAtStartup() {
     assert(!evicted.cache_hit());
     evicted.Invalidate();
   }
+  std::filesystem::remove_all(directory);
+}
+void DiskMaxAgeRetiresAtStartupAndWhileIdle() {
+  using std::chrono::hours;
+  using std::chrono::seconds;
+  const TemporaryDirectory temp("gufo-component-max-age-test");
+  const std::filesystem::path directory = temp.path();
+  TextRunnerDiskCacheOptions disk{.directory = directory.string(),
+                                  .capacity_bytes = 1 << 20,
+                                  .staging_capacity_bytes = 7};
+  const std::vector<TextRunnerToken> first{10, 11, 12, 13, 14, 15, 16, 17, 18};
+  auto second = first;
+  second.front() = 999;
+  // Near the real time, so a stamp lost to a busy flush falls back to a
+  // manifest time close to the injected one.
+  const auto start =
+      std::chrono::time_point_cast<seconds>(std::chrono::system_clock::now());
+  auto now = start;
+  const ComponentTextCache::DiskClockTesting clock([&now] { return now; });
+  const auto open = [&](auto&& use) {
+    // Teardown writes each checkpoint's use history only when it gets the
+    // store lock, which startup orphan reclamation holds on a worker.
+    cache::DiskStore* store{};
+    const ComponentTextCache::DiskMetadataTesting allowance(
+        std::size_t{1} << 24,
+        [&](cache::DiskStore& recovered) { store = &recovered; });
+    TextRunnerPool pool(std::make_shared<Runner>(), 1, disk);
+    assert(store);
+    store->WaitForReclamation();
+    use(pool);
+  };
+  const auto publish = [&](TextRunnerPool& pool, const auto& prompt) {
+    auto request = pool.Acquire(prompt);
+    Prefill(request);
+    (void)Generate(request);
+    assert(request.Commit().disk_queued_bytes > 0);
+  };
+  open([&](TextRunnerPool& pool) { publish(pool, first); });
+  now = start + hours{20};
+  open([&](TextRunnerPool& pool) { publish(pool, second); });
+  const auto stored = ManagedBytes(directory);
+  now = start + hours{30};
+  // Without the limit nothing changes.
+  const auto unlimited = CaptureCacheLog([&] { open([](TextRunnerPool&) {}); });
+  assert(unlimited.find("reason=max_age") == std::string::npos);
+  assert(ManagedBytes(directory) == stored);
+  disk.max_age = hours{24};
+  // Each conversation stored its prompt (9 tokens) and its generated
+  // frontier (10). At startup both of the conversation stored 30 h ago
+  // leave; the one stored 10 h ago stays, and its restore counts as a use.
+  const auto startup = CaptureCacheLog([&] {
+    open([&](TextRunnerPool& pool) {
+      auto evicted = pool.Acquire(first);
+      assert(!evicted.cache_hit());
+      evicted.Invalidate();
+      auto retained = pool.Acquire(second);
+      assert(retained.cache_disk_hit());
+      retained.Invalidate();
+    });
+  });
+  assert(LogLines(startup, "event=disk_entry_evicted reason=max_age").size() ==
+         2);
+  assert(startup.find("event=disk_evicted reason=max_age entries=2 "
+                      "max_age_s=86400") != std::string::npos);
+  // While idle, 30 h after the store: the restored prompt stays, 20 h after
+  // its restore, and the unrestored frontier leaves. Past 24 h after the
+  // restore, the prompt leaves too.
+  const auto idle = [&](hours since_start, seconds extra = {}) {
+    return CaptureCacheLog([&] {
+      open([&](TextRunnerPool& pool) {
+        now = start + since_start + extra;
+        pool.Idle();
+      });
+    });
+  };
+  const auto frontier = idle(hours{50});
+  assert(frontier.find("reason=max_age tokens=10 ") != std::string::npos);
+  assert(frontier.find("reason=max_age tokens=9 ") == std::string::npos);
+  assert(ManagedBytes(directory) > 0);
+  const auto prompt = idle(hours{54}, seconds{1});
+  assert(prompt.find("reason=max_age tokens=9 ") != std::string::npos);
+  assert(ManagedBytes(directory) == 0);
+  std::filesystem::remove_all(directory);
+}
+void DiskMaxAgeRetiresBeforeTheMetadataTrim() {
+  // At startup, checkpoints past the age limit leave before the metadata
+  // allowance ranks what is left, so the trim never spends a younger
+  // checkpoint on room that age retirement frees anyway.
+  using std::chrono::hours;
+  const TemporaryDirectory temp("gufo-component-max-age-metadata-test");
+  const std::filesystem::path directory = temp.path();
+  TextRunnerDiskCacheOptions disk{.directory = directory.string(),
+                                  .capacity_bytes = 1 << 20,
+                                  .staging_capacity_bytes = 7};
+  const std::vector<TextRunnerToken> first{10, 11, 12, 13, 14, 15, 16, 17, 18};
+  auto second = first;
+  second.front() = 999;
+  const auto start = std::chrono::time_point_cast<std::chrono::seconds>(
+      std::chrono::system_clock::now());
+  auto now = start;
+  const ComponentTextCache::DiskClockTesting clock([&now] { return now; });
+  const auto open = [&](std::size_t allowance, auto&& use) {
+    cache::DiskStore* store{};
+    const ComponentTextCache::DiskMetadataTesting metadata(
+        allowance, [&](cache::DiskStore& recovered) { store = &recovered; });
+    TextRunnerPool pool(std::make_shared<Runner>(), 1, disk);
+    assert(store);
+    store->WaitForReclamation();
+    use(pool);
+  };
+  const auto publish = [&](const auto& prompt) {
+    open(std::size_t{1} << 24, [&](TextRunnerPool& pool) {
+      auto request = pool.Acquire(prompt);
+      Prefill(request);
+      (void)Generate(request);
+      assert(request.Commit().disk_queued_bytes > 0);
+    });
+  };
+  publish(first);
+  now = start + hours{20};
+  publish(second);
+  now = start + hours{30};
+  disk.max_age = hours{24};
+  // An allowance of one byte fits nothing: the conversation stored 30 h ago
+  // leaves for its age, and only the recent one for the allowance.
+  const auto log = CaptureCacheLog([&] { open(1, [](TextRunnerPool&) {}); });
+  assert(log.find("event=disk_evicted reason=max_age entries=2 ") !=
+         std::string::npos);
+  assert(log.find("event=disk_evicted reason=metadata entries=2 ") !=
+         std::string::npos);
   std::filesystem::remove_all(directory);
 }
 void OrphansLeaveBeforeCheckpoints() {
@@ -5699,9 +5831,9 @@ void StockChargesMeetAFixedBudget() {
 #if defined(__linux__) && defined(__x86_64__) && defined(__GLIBCXX__) && \
     _GLIBCXX_USE_CXX11_ABI && !defined(_GLIBCXX_DEBUG) &&                \
     __SIZEOF_POINTER__ == 8
-  assert(runner->ledger->Snapshot().ram_bytes == 69'547);
+  assert(runner->ledger->Snapshot().ram_bytes == 69'555);
   pressure =
-      runner->ledger->Reserve(cache::ResourceCategory::kMetadata, 4'121'324)
+      runner->ledger->Reserve(cache::ResourceCategory::kMetadata, 4'121'316)
           .Convert();
 #endif
   (void)lease->Commit({}, {}, frontier);
@@ -8236,6 +8368,42 @@ void SharedStateReserveCreditsContinuedFrontier() {
   assert(ledger.ChargedBytes() == 0);
   ledger.SetPromiseCap(0);
 }
+// Only selected handles that can change the arithmetic advance the cache tag.
+void AdaptedIdentityNamesFactorNumerics() {
+  auto snapshot = std::make_shared<ResolvedLora>();
+  auto terms = std::make_shared<ext::TextLoraSelection>();
+  snapshot->terms = terms;
+  snapshot->identity = {1, 2, 3};
+  const auto keyed = [&](std::string_view tag) {
+    crypto::Sha256Hasher hasher;
+    hasher.Update(
+        {reinterpret_cast<const std::uint8_t*>(tag.data()), tag.size()});
+    hasher.Update(std::array<std::uint8_t, 8>{});
+    hasher.Update(snapshot->identity);
+    const auto digest = hasher.Finish();
+    return std::vector<std::uint8_t>(digest.begin(), digest.end());
+  };
+  const auto add = [&](hip::LoraNumerics numerics) {
+    auto handle = std::make_shared<hip::DeviceLoraHandle>();
+    handle->numerics = numerics;
+    terms->push_back({handle, 1, {1}});
+    return RequestLora(snapshot, nullptr);
+  };
+  const RequestLora stock;
+  const auto original = add(hip::LoraNumerics::Factors);
+  assert(original.Selection() == keyed("gufo-text-lora-f16-v1"));
+  assert(original.Selection() != keyed("gufo-text-lora-fp32-v1"));
+  assert(add(hip::LoraNumerics::DenseTile).Selection() ==
+         keyed("gufo-text-lora-f16-v2"));
+  assert(add(hip::LoraNumerics::Factors).Selection() ==
+         keyed("gufo-text-lora-f16-v2"));
+  assert(add(hip::LoraNumerics::IndexedTile).Selection() ==
+         keyed("gufo-text-lora-f16-v3"));
+  assert(add(hip::LoraNumerics::DenseTile).Selection() ==
+         keyed("gufo-text-lora-f16-v3"));
+  assert(stock.Selection().empty() && stock.Inputs(nullptr) == nullptr);
+}
+
 // An adapted conversation continuing its idle live frontier over half of the
 // shared state cap gets the same credit and pin as a stock one (#1673), from
 // its own selection's tree. Stock, also with inputs that carry the
@@ -8404,6 +8572,8 @@ int main() {
   DiskBudgetEvictsAnUnpinnedConversation();
   DiskMetadataAllowanceRetiresOlderConversations();
   LoweredDiskBudgetEvictsOldestAtStartup();
+  DiskMaxAgeRetiresAtStartupAndWhileIdle();
+  DiskMaxAgeRetiresBeforeTheMetadataTrim();
   UnpersistedRequestStaysOffDisk();
   UnpersistedOverRamCaptureIsRefused();
   UncapturedRequestReusesWithoutCapturing();
@@ -8453,4 +8623,5 @@ int main() {
   RamCacheOffRefusesCapturesWithinTheDiskStep();
   SharedStateReserveCreditsContinuedFrontier();
   SharedStateReserveCreditsAdaptedFrontier();
+  AdaptedIdentityNamesFactorNumerics();
 }

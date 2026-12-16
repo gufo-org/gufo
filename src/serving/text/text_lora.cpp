@@ -5,6 +5,7 @@
 
 #include "src/platform/crypto/sha256.hpp"
 #include "src/runtime/logging/logging.hpp"
+#include "src/runtime/lora/lora_leases.hpp"
 #include "src/runtime/lora/text_adapter.hpp"
 
 namespace gufo::server {
@@ -37,8 +38,9 @@ TextLoraRegistry::TextLoraRegistry(ext::TextModelRunner& runner,
             std::string::npos ||
         registered.kind != file.kind || registered.ranks.empty() != steering ||
         !std::isfinite(registered.alpha) ||
-        std::ranges::any_of(registered.ranks,
-                            [](auto r) { return r < 1 || r > 64; }))
+        std::ranges::any_of(registered.ranks, [](auto r) {
+          return r < 1 || r > lora::kTextLoraMaxRank;
+        }))
       throw std::invalid_argument(
           file.path + (steering ? ": invalid steering vector registration"
                                 : ": invalid text LoRA registration"));
@@ -150,9 +152,9 @@ RequestLora::RequestLora(LoraSnapshot selection,
     : selection_(std::move(selection)) {
   if (!selection_ || !selection_->terms)
     return;
+  const auto tag = hip::PlanTags(*selection_->terms).cache;
   auto hash = [&](std::span<const std::uint8_t> original) {
     crypto::Sha256Hasher hasher;
-    constexpr std::string_view tag = "gufo-text-lora-fp32-v1";
     hasher.Update(
         {reinterpret_cast<const std::uint8_t*>(tag.data()), tag.size()});
     std::array<std::uint8_t, 8> length{};

@@ -258,6 +258,13 @@
         "tool-type-unions": 3.2,
         "tools": 23.2
       }
+    },
+    "yue2-3b": {
+      "load_s": 5,
+      "suites": {
+        "music-http": 45.0
+      },
+      "timing_s": 140
     }
   }
 }

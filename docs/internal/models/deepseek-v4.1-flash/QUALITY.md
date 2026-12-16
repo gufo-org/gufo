@@ -88,14 +88,69 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   against FP64 (≤ 7e-7 relative); `hc_state_pass` and `mmq_typed` check the
   fused HC, router and `Q8_0` kernels bit for bit against their unfused forms.
 
+## TP2 exactness
+
+A [TP2 pair](ROCM.md#tp2-pair) is exact by construction: each rank computes
+whole output rows with the kernels and sum order one host uses, and the ranks
+copy each other's rows instead of adding partial sums, so every activation is
+bit-identical to one host's. Nothing in the pair goes through the precision
+gate. Measured December 15-16, 2026 with `UD-Q2_K_XL`, greedy:
+
+- **Decode.** The 12-prompt × 400-token greedy set gives the same output
+  hashes on the pair as on one host (first four `8f6ab7ea`, `d3d55094`,
+  `7ae3b50e`, `ba35da2a`), plain and with DSpark, on every run.
+- **Long prompts.** Prompts of 5,474 and 12,030 tokens, prefilled in 8,192-row
+  passes with overlapped gathers, then decoded: `c394482ad56b064b` and
+  `a4aa617fe4a1be01`, equal to one host's.
+- **One host.** The 128-slot routed tiles also run on one host. Against `main`,
+  alternated main / branch / main / branch with a 90 GiB expert cache, both long
+  prompts and all 12 greedy prompts gave identical hashes on every leg.
+- **Tests.** `distributed_tp_queue_gather_test` runs both ranks in one process
+  over a loopback and checks queued multi-block gathers and two started
+  gathers in flight byte for byte; `mmq_typed` checks the routed kernel at both
+  tile widths against its reference.
+
+Under TP the drafter proposes greedy blocks also for sampled requests, since
+the rank without the drafter has no proposal distributions to verify sampled
+drafts against. The target still draws every row with the request's sampler,
+so the output keeps its distribution, but a seeded sampled request can differ
+from one host, where DSpark verifies sampled drafts against their
+distributions and consumes the draws differently.
+
 ## Chat template
 
-`src/models/deepseek41flash/tests/fixtures/encoding-1017.json` holds 12
-conversations rendered by the official `encoding/encoding.py`: chat and
-thinking modes, every reasoning effort, history with and without tools,
-parallel calls whose results arrive out of order, a mid-conversation system
-message, Unicode and escapes. `deepseek41flash.chat_template` renders all 12
-byte for byte.
+`src/models/deepseek41flash/tests/fixtures/encoding-1017.json` (15
+conversations) and `encoding-1214.json` (those 15 and 7 more) hold prompts
+rendered by each release's official `encoding/encoding.py`: chat and thinking
+modes, every reasoning effort, history with and without tools, parallel calls
+whose results arrive out of order, a mid-conversation system message, Unicode
+and escapes, images in user and tool messages, text blocks, and grounding
+markers in assistant history. `tools/models/deepseek41flash/chat_goldens.py`
+writes them, and `--check` fails when a file differs from its encoder.
+`deepseek41flash.chat_template` renders every case byte for byte.
+
+The two encoders give the same prompt text for all 22 cases, and for 20,000
+random conversations apart from malformed ones. The 1214 encoder also records
+which spans are control tokens. It differs from 1017 in one place: grounding
+markers (`<｜ref｜>`, `<｜box｜>`, `<｜point｜>`, `<｜polygon｜>` and their closers)
+in an assistant's content, reasoning and call arguments are control tokens, as
+the model wrote them. Everywhere else request text stays text.
+The formatter follows the artifact's template hash: a 1214 GGUF reads those
+markers as control tokens, and every other GGUF keeps today's tokens. On the
+real vocabulary, 1017 mode gives the same token IDs as before for all 22 cases.
+
+The pinned template hashes (`kPinnedTemplates`) are Unsloth's 1214 template,
+the 1017 template the formatter was first pinned to, and DeepSeek's own
+`chat_template.jinja` of each release (`deepseek-template-RELEASE.jinja`),
+which a GGUF converted straight from the official repository carries (#2090).
+`chat_goldens.py --template T --out encoding-RELEASE.json` renders a
+release's cases with a template through Jinja2 and a thinking prompt at every
+API reasoning effort; a template is pinned only when every prompt matches and
+every effort gets the formatter's budget. Unsloth's 1214 template and both
+official templates pass; the first 1017 template is not among the fixtures.
+Unsloth's 1017 template matches all 15 cases but fails the
+efforts (`medium` renders 62, `minimal` and `xhigh` raise), so it stays
+unpinned and renders as 1017 with a warning.
 
 ## Vision
 

@@ -69,6 +69,12 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   logits do not depend on the batch width. A Q8_0 re-encoding of it feeds
   only the MTP draft-vocabulary tables.
 
+## Text adapters
+
+The 40 trunk layers accept GGUF LoRA pairs on `attn_q` (query and gate interleaved by head), `attn_k`, `attn_v` and `attn_output` for full attention, `attn_qkv_gate` and `ssm_out` for GDN, `ffn_gate_shexp`, `ffn_up_shexp` and `ffn_down_shexp` for the shared expert, and `ffn_down_exps` for the routed experts. The fused GDN pair spans the full 12,288-column row in file order. Separate `attn_qkv` and `attn_gate` pairs, alpha and beta controls, routed expert gate and up pairs and MTP targets cause registration to fail.
+
+Input updates run before Q/K normalization, RoPE and KV storage or before GDN convolution and recurrence. Only layers with an input update split those fused prefill operations. Packed verification updates the full row batch once before any session reads it. Shared gate and up updates land before SwiGLU. Only layers with one leave the fused Q8_0 gate, up and SwiGLU launch in decode and verification, and keep the FP32 FFN input where the fused prefill mixer could otherwise omit it. MTP and DFlash2 use their original weights. See measurements for [mixer inputs](BENCHMARKS.md#attention-and-gdn-input-adapters-december-12-2026) and [shared gate and up](BENCHMARKS.md#shared-expert-gate-and-up-adapters-december-12-2026).
+
 ## DFlash2
 
 The shared engine's drafter (`src/families/qwen/qwen4exp_engine/dflash2.*`,

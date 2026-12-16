@@ -569,7 +569,11 @@ void TamperedFrame(const TpControlConfig& rank0_config,
   options.port = gufo::net::LocalPort(listener);
   // Rank 0's hello and proof, its configuration frame (header, payload and
   // tag), then the command frame: flip a byte inside the command's payload.
-  constexpr std::size_t kConfigFrame = GUFO_TP_HEADER_BYTES + 36 + 32;
+  // The configuration payload is nine u32 fields, the 32-byte model identity
+  // and the disk tier's capacity.
+  constexpr std::size_t kConfigPayload = 9 * 4 + 32 + 8;
+  constexpr std::size_t kConfigFrame =
+      GUFO_TP_HEADER_BYTES + kConfigPayload + 32;
   Tamperer tamperer(options.port, GUFO_TP_HELLO_BYTES + GUFO_TP_PROOF_BYTES +
                                       kConfigFrame + GUFO_TP_HEADER_BYTES + 4);
   auto through = options;
@@ -611,9 +615,11 @@ int main() {
                         .max_context = 4096,
                         .max_draft_tokens = 7,
                         .use_mtp = true,
-                        .prefill_chunk_tokens = 512};
+                        .prefill_chunk_tokens = 512,
+                        .decode_rows = 64};
   TpControlConfig rank1 = rank0;
   rank1.rank = 1;
+  rank1.decode_rows = 24;
   bool server_handshake = false;
   bool client_handshake = false;
   std::thread server_handshake_thread(
@@ -624,6 +630,22 @@ int main() {
   client_handshake_thread.join();
   Require(server_handshake, server_error);
   Require(client_handshake, client_error);
+  // Each rank fits the decode width to its own memory; both use the
+  // narrower one.
+  Require(server->decode_rows() == 24 && client->decode_rows() == 24,
+          "TP control agrees on the narrower decode width");
+
+  // A peer whose configuration never comes (it still loads, or hangs) fails
+  // the handshake once the load bound passed.
+  {
+    std::shared_ptr<TpControlChannel> waiting, silent;
+    MakePair(&waiting, &silent);
+    std::string error;
+    Require(!waiting->Handshake(rank0, &error, std::chrono::milliseconds(50)) &&
+                error.find("did not arrive within 50 ms") != std::string::npos,
+            "a TP handshake waits for the peer's configuration only so long: " +
+                error);
+  }
 
   TpControlCommand command{.sequence = 7,
                            .max_tokens = 4,
@@ -644,6 +666,25 @@ int main() {
           "TP control command round trip");
   Require(received.prompt_context.empty(),
           "a text-only request carries no prompt context");
+
+  // Rank 0's goodbye crosses as a command of its own, and one that names a
+  // request is refused before it is sent.
+  {
+    Require(server->SendCommand(
+                {.sequence = 0, .kind = TpControlCommandKind::kGoodbye},
+                &server_error),
+            server_error);
+    TpControlCommand got;
+    Require(client->ReceiveCommand(&got, &client_error), client_error);
+    Require(got.kind == TpControlCommandKind::kGoodbye && got.sequence == 0,
+            "TP goodbye round trip");
+    std::string goodbye_error;
+    Require(!server->SendCommand(
+                {.sequence = 5, .kind = TpControlCommandKind::kGoodbye},
+                &goodbye_error) &&
+                goodbye_error.find("goodbye") != std::string::npos,
+            "a goodbye naming a request is refused: " + goodbye_error);
+  }
 
   // A request with images carries its prompt context, byte for byte, and a
   // large one (pixels) crosses the channel in one frame.
@@ -784,13 +825,19 @@ int main() {
       TpControlCommand budgeted = with_source ? sourced : command;
       budgeted.sequence = with_source ? 13 : 12;
       budgeted.reasoning_budget = with_source ? 0 : 4096;
+      budgeted.reasoning_initial = with_source
+                                       ? gufo::ext::InitialOutputState::kThought
+                                       : gufo::ext::InitialOutputState::kAuto;
       Require(server->SendCommand(budgeted, &server_error), server_error);
       TpControlCommand got_budgeted;
       Require(client->ReceiveCommand(&got_budgeted, &client_error),
               client_error);
-      Require(got_budgeted.reasoning_budget == budgeted.reasoning_budget &&
-                  got_budgeted.constraint_source == budgeted.constraint_source,
-              "TP C1 command carries the reasoning budget exactly");
+      Require(
+          got_budgeted.reasoning_budget == budgeted.reasoning_budget &&
+              got_budgeted.reasoning_initial == budgeted.reasoning_initial &&
+              got_budgeted.constraint_source == budgeted.constraint_source,
+          "TP C1 command carries the reasoning budget and its initial "
+          "output state exactly");
     }
   }
 
@@ -1242,6 +1289,12 @@ int main() {
   refuses_mismatch("YaRN", [](TpControlConfig& config) { config.yarn = true; });
   refuses_mismatch("context",
                    [](TpControlConfig& config) { config.max_context = 8192; });
+  refuses_mismatch("disk cache bytes", [](TpControlConfig& config) {
+    config.disk_cache_bytes = std::uint64_t{1} << 30;
+  });
+  refuses_mismatch("different model files", [](TpControlConfig& config) {
+    config.model_identity[31] ^= 1;
+  });
 
   PairingGuards();
 

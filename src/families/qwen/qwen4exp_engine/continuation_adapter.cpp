@@ -256,7 +256,8 @@ ContinuationAdapter::ContinuationAdapter(std::shared_ptr<Model> model,
           mode == core::SessionMode::kSpeculative && model_ &&
                   model_->HasDflash2()
               ? model_->dflash_->WindowBytes()
-              : 0),
+              : 0,
+          model_ ? model_->device_->tp_world_size() : 1),
       identity_(std::move(identity)) {
   if ((mode != core::SessionMode::kAutoregressive &&
        mode != core::SessionMode::kSpeculative) ||

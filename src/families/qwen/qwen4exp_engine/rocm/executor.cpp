@@ -298,6 +298,8 @@ Session::~Session() {
   for (auto& [key, exec] : graphs_) {
     (void)hipGraphExecDestroy(exec);
   }
+  lora_.reset();
+  retired_lora_.reset();
   state_.reset();
 }
 
@@ -616,7 +618,7 @@ Executor::~Executor() {
     (void)hipEventDestroy(counts_ready_);
   }
   for (hipEvent_t event :
-       {side_start_, side_done_, prefetch_fork_, prefetch_done_}) {
+       {side_start_, side_done_, prefetch_fork_, prefetch_done_, step_fork_}) {
     if (event != nullptr)
       (void)hipEventDestroy(event);
   }
@@ -624,6 +626,8 @@ Executor::~Executor() {
     (void)hipStreamDestroy(side_stream_);
   if (prefetch_stream_ != nullptr)
     (void)hipStreamDestroy(prefetch_stream_);
+  if (step_stream_ != nullptr)
+    (void)hipStreamDestroy(step_stream_);
   if (beside_stream_ != nullptr)
     (void)hipStreamDestroy(beside_stream_);
   if (stream_ != nullptr) {
@@ -721,6 +725,10 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
              "prefetch fork event", error_msg) ||
       !Check(hipEventCreateWithFlags(&e->prefetch_done_, hipEventDisableTiming),
              "prefetch join event", error_msg) ||
+      !Check(hipStreamCreate(&e->step_stream_), "step prefetch stream",
+             error_msg) ||
+      !Check(hipEventCreateWithFlags(&e->step_fork_, hipEventDisableTiming),
+             "step prefetch event", error_msg) ||
       !Check(hipStreamCreateWithFlags(&e->beside_stream_, hipStreamNonBlocking),
              "parked session stream", error_msg)) {
     return nullptr;
@@ -795,14 +803,25 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
                                 static_cast<int>(k)),
         error_msg);
   };
-  s.xn_q8_1 = q8_1(hc_dim);
-  s.lo_q8_1 = q8_1(c.hc_low_rank);
+  // The fused mixer's rows (kFusedMixerRows).
+  const auto mixer_q8_1 = [&](std::size_t k) {
+    return Alloc<std::uint8_t>(
+        a,
+        qwen4exp_mmq_q8_1_bytes(static_cast<int>(kFusedMixerRows),
+                                static_cast<int>(k)),
+        error_msg);
+  };
+  s.xn_q8_1 = mixer_q8_1(hc_dim);
+  s.lo_q8_1 = mixer_q8_1(c.hc_low_rank);
   s.mixed_q8_1 = q8_1(hidden);
   s.gdn_q8_1 = q8_1(c.SsmValueDim());
   s.ctx_q8_1 = q8_1(c.AttentionQDim());
   e->hc_fused_state_ = Alloc<std::uint8_t>(
       a, e->options_.ops->hc_mix_q8_fused_state_bytes(), error_msg);
   e->gdn_fused_state_ = Alloc<std::uint8_t>(a, GdnFusedStateBytes(), error_msg);
+  // One per request of a decode batch (GatedDeltaNetBatch, up to eight).
+  e->gdn_batch_fused_state_ =
+      Alloc<std::uint8_t>(a, 8 * GdnFusedStateBytes(), error_msg);
   e->router_fused_state_ =
       Alloc<std::uint8_t>(a, RouterFusedStateBytes(), error_msg);
   e->router_batch_state_ =
@@ -1024,7 +1043,7 @@ std::unique_ptr<Executor> Executor::Create(const DeviceModel& model,
     if (!e->stages_->Attach({e->stage_scratch_, bytes, e->stream_, limits},
                             error_msg))
       return nullptr;
-    const std::uint32_t hooks = e->stages_->Hooks();
+    const std::uint32_t hooks = options.stage_hooks;
     e->prompt_layer_hook_ = (hooks & fn::kPromptLayers) != 0;
     e->allow_decode_graphs_ = (hooks & fn::kNoDecodeGraphs) == 0;
     e->allow_decode_overlap_ = (hooks & fn::kNoDecodeOverlap) == 0;
@@ -1080,7 +1099,14 @@ void Executor::SteerOutput(const DeviceLayer& l, float* out, std::uint32_t rows,
   if (pass_lora_ == nullptr || !pass_lora_->Steering())
     return;
   const auto layer = LayerHandle(l).index();
-  if (layer == ext::qwen::qwen4exp::Layer::kMtp)
+  const bool draft = layer == ext::qwen::qwen4exp::Layer::kMtp;
+  if (fuse_steer_ && out == s_.block_out) {
+    // The combine that reads this write applies its term.
+    steer_ = draft ? hip::SteeringTerm{}
+                   : pass_lora_->SoleSteer(SteerSite(layer, moe));
+    return;
+  }
+  if (draft)
     return;
   pass_lora_->Steer(SteerSite(layer, moe), out, {rows, 0, config().hidden_size},
                     stream_);
@@ -1417,6 +1443,9 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
   if (layout.ple_history)
     s->ple_history_ = state.data<float>(*layout.ple_history);
   s->control_ = state.data<Session::Control>(layout.control);
+  if (layout.lora_scratch)
+    s->lora_scratch_ = {state.data<float>(*layout.lora_scratch),
+                        hip::kLoraScratchFloats};
   if (layout.mtp) {
     const auto& ids = *layout.mtp;
     s->mtp_.target_hidden = state.data<float>(layout.mtp_target_hidden);
@@ -1631,6 +1660,32 @@ bool Executor::DraftLogits(const Session& session, const float* x,
     return false;
   }
   return DraftTableLogits(session, x, logits + prefix.rows, error_msg);
+}
+
+bool Executor::DraftSketchLogits(const float* x, std::uint32_t rows,
+                                 float* logits, bool* sketched,
+                                 std::string* error_msg) const {
+  *sketched = false;
+  const auto& prefix = model_->draft_output();
+  const auto& sketch = model_->draft_sketch();
+  if (sketch.codes == nullptr || prefix.type != GgmlType::kQ4_K ||
+      prefix.format_state != nullptr || prefix.cols != 2048 || rows == 0 ||
+      rows + 2 >
+          static_cast<std::uint32_t>(qwen4exp_mmq_q4_K_sketch_counters()))
+    return true;
+  Q8Input q;
+  if (!Quantize(x, rows, prefix.cols, &q, error_msg))
+    return false;
+  if (qwen4exp_mmq_q4_K_sketch_rows_preq(
+          sketch.codes, sketch.scales, sketch.row_scales, prefix.data, q.data,
+          logits, sketch.counters, static_cast<int>(prefix.rows),
+          static_cast<int>(rows), static_cast<int>(prefix.cols),
+          static_cast<int>(prefix.rows), kDraftSketchMargin, stream_) != 0) {
+    AssignError(error_msg, "Q4_K draft head sketch failed");
+    return false;
+  }
+  *sketched = true;
+  return true;
 }
 
 bool Executor::EnsureRollback(Session& session, std::uint32_t depth,
@@ -1894,6 +1949,8 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
     layout.ple_history = state.Fixed(std::size_t{c.PleConvHistory()} *
                                      c.HcDim() * sizeof(float));
   layout.control = state.Fixed(sizeof(Session::Control));
+  if (options_.text_lora)
+    layout.lora_scratch = state.Fixed(hip::kLoraScratchBytes);
   if (mode == core::SessionMode::kSpeculative) {
     // Wide copy verification keeps every verified trunk hidden row for the
     // draft catch-up (target_hidden); h is the draft block's own row.

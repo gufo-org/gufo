@@ -13,7 +13,21 @@ The model has 40 layers, each with 384 routed experts (top 6 plus one shared
 expert); layers 0-19 are the encoder and 20-39 the decoder, and layers 1 and 14
 read the Engram table. Unsloth's `UD-IQ2_XXS` quantizes routed
 gate/up to IQ1_S (layers 0-9), IQ2_XXS (10-24) and IQ2_S (25-39), and routed
-down to Q2_K, IQ2_XS, IQ2_XXS, IQ2_S and IQ3_XXS.
+down to Q2_K, IQ2_XS, IQ2_XXS, IQ2_S and IQ3_XXS. `UD-Q2_K_XL` quantizes routed
+gate/up to IQ2_XS (0-1), IQ2_XXS (2-14), IQ2_S (15-24) and IQ3_XXS (25-39), and
+routed down to MXFP4 (0-1, 15-19), IQ2_XXS (2-4), IQ3_XXS (5-14, 30-39) and
+IQ3_S (20-29). Its experts take 178.0 GiB, against 146.1 GiB, in seven slot
+size classes each, so a given expert cache holds a smaller share of them.
+
+`gufo model install deepseek41-q2` fetches the 1214 `UD-Q2_K_XL`, and
+`deepseek41` the 1214 `UD-IQ2_XXS`. The shards `-0000{1..6}-of-00007.gguf`
+hold 185.8 GiB, and the last is the same 125.9 GiB `Q5_K` Engram table.
+
+`UD-Q4_K_XL` (`gufo model install deepseek41-q4`) quantizes every routed
+projection to MXFP4: 268.9 GiB of experts, 17.9 MiB each, in one slot size
+class. Its indexer projections are `Q8_0`, and its Engram table is a 194.6 GiB
+`Q8_0` one in shard 8 of 9, before a last shard of dense tensors. The loader
+finds the Engram shard as the one holding a single tensor.
 
 | Part | Size | Where |
 | --- | ---: | --- |
@@ -73,6 +87,18 @@ about 98,000 reads: under 10% of its bytes but nearly all of its read
 operations. The wait stays around 0.1 ms per batch when warm. On Linux the
 table is opened with `POSIX_FADV_RANDOM`.
 
+Unsloth's `engram/` folder also has the checkpoint's `MXFP8` table (189 GiB).
+To use it with `UD-IQ2_XXS`, link it in place of the last shard:
+
+```sh
+ln -sf ../engram/DeepSeek-V4.1-Flash-1214-engram-MXFP8.gguf_file \
+  UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf
+```
+
+A table records its shard position, which must match the build's: Gufo
+refuses a split model whose shards disagree. Copy the table and run
+`tools/models/deepseek41flash/engram_split.py` to rewrite the position.
+
 ## Decode
 
 Every decode goes through the speculative step (`runtime/v41_session.cpp`),
@@ -122,6 +148,66 @@ On a fresh 20K-token document, routed FP16 kernels take about half of the
 time, dense FP16 projections a fifth, and expert read stalls, attention and
 the HC state passes the rest. The FP16 kernels sum in weight-row order, so
 batched logits don't depend on the batch size.
+
+## TP2 pair
+
+Two hosts can hold `UD-Q2_K_XL` whole: each rank keeps its rows of every
+split tensor, routed experts included, resident. The serving options and the
+pair's lifecycle are in the [server reference](../../server.md#tp2-across-two-hosts);
+this section covers the DeepSeek side and the link it was measured on.
+
+**Link.** Two USB4 cables join the hosts; the USB4 RDMA driver exposes them as
+RoCE v2 devices (`gufo diagnose --section rdma` lists them), and the pair uses
+one device with GID index 1. The driver stripes its rails over both cables, so
+a second device adds no bandwidth ([EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair)).
+The driver keeps a queue pair's receive credit only while its sends keep one
+length, so every message up to 32 KiB is sent at 32 KiB, and within one model
+call every message up to 1 MiB at the longest such length the call has sent
+(`ScopeLengths` in `src/runtime/distributed/tp_exchange_protocol.hpp`).
+The pairing and control connections run over TCP on another network. Measured
+with `distributed_tp_exchange_bench`: a 10 KiB exchange takes 21 µs at p50,
+and bulk copies reach 6.8 GB/s per direction device to device.
+
+**Rank roles.** Rank 0 serves HTTP, runs the scheduler and the prompt cache,
+and sends each model call to rank 1, which runs it on its own rows. Both ranks
+take every token in every call, so their exchanges pair one for one.
+
+**Split.** Each rank computes 32 of the 64 query heads; half of `o_a`'s rows
+(4,096); `o_b`, the shared and routed down projections 2,560 of 5,120; routed
+gate and up 1,152 of 2,304 per expert; shared gate and up 1,280 and 1,024; the
+head 64,768 and 64,512 of the vocabulary. The rest (embeddings, `q_a`, KV,
+router, HC mix, Engram) is replicated. After each split product the ranks
+exchange their column blocks (`GatherColumns`), so both hold the full result
+with the same arithmetic as one host. A decode layer has four exchanges (oa,
+attention output, shared and routed mid in one region, sd): 161 per token at
+about 53 µs each, about 8.5 ms of a 41 ms token. Prefill runs 8,192-row
+passes and overlaps each gather with the other half of its rows.
+
+**Memory per rank.** Each rank uploads about 93 GiB at load (43 s from a warm
+page cache) and has about 106-108 GiB of device memory in use after loading.
+With the 8,192-row passes, rank 1 keeps about 10 GiB of host memory free and
+rank 0 about 19 GiB; the Engram table stays on disk on both. The pair runs
+with `--cache-ram-bytes 4294967296`: rank 1 holds half of each of rank 0's
+checkpoints, and rank 0's automatic prompt cache (13 GB) exceeds what rank 1
+can hold, which refuses the pair at startup.
+
+**Drafter.** With `--speculative dspark` the ranks exchange their free memory
+at load, and the drafter (4.72 GiB resident, plus a copy of the full head for
+its rerank) loads on the rank with more, logging `tp_drafter_placement`. That
+rank drafts each block and sends it over the link; both verify the same rows,
+in greedy blocks only (the other rank has no proposal distributions for
+sampled drafts). The drafter pass, 4.9-5.8 ms per cycle, is the only work
+the other rank waits for. Verification takes the rest: 51.9 ms with one
+draft and 79.2 ms with five, against 39.5 ms for a plain step.
+
+**Known failure.** On December 16, 2026 the link failed mid-prefill with
+`Work Request Flushed Error (status 5)`; both ranks exited. Afterwards every
+queue pair failed with `Transport endpoint is not connected` while the ports
+still reported `ACTIVE`. Reloading the driver left the data path dead (retry
+counter exceeded); rebooting both hosts restored it. After a driver reload the
+same cable can appear under different device names on the two hosts (match
+them by node GUID), so check the pair with `distributed_tp_exchange_bench`
+before serving.
 
 ## Kernels
 

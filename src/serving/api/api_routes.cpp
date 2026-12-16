@@ -73,6 +73,14 @@ void RequestShutdown(int signal) noexcept {
   shutdown_signal.store(signal, std::memory_order_relaxed);
 }
 
+}  // namespace
+
+bool ShutdownRequested() noexcept {
+  return shutdown_signal.load(std::memory_order_relaxed) != 0;
+}
+
+namespace {
+
 class ShutdownSignals {
 public:
   ShutdownSignals() {

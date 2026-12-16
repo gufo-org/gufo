@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <gufo/ext/experimental/steering_device.hpp>
 
 #include "src/families/qwen/qwen4exp_kernels/hc_mix.hpp"
 #include "src/families/qwen/qwen4exp_model/config.hpp"
@@ -204,7 +205,7 @@ constexpr std::uint32_t kFusedWaves = kThreads / 32;
 constexpr std::uint32_t kFusedDownTiles = kFusedRank / kFusedWaves;
 constexpr std::uint32_t kFusedUnits = kFusedHidden / 32;
 constexpr std::uint32_t kFusedParts = kFusedHidden / kThreads;
-constexpr std::uint32_t kFusedMaxTokens = 8;
+constexpr std::uint32_t kFusedMaxTokens = 12;
 /// Most routed slots the fused MoE epilogue sums: 10 is the widest known
 /// geometry, so a 16-slot unroll would only cost registers.
 constexpr std::uint32_t kFusedMoeSlots = 10;
@@ -309,7 +310,8 @@ __device__ __forceinline__ void FusedCodes(const std::int8_t* qs, int i,
   __builtin_memcpy(v, qs + 4 * i, sizeof(v));
 }
 
-template<int kTokens, std::uint32_t kGeomHidden, std::uint32_t kGeomRank>
+template<int kTokens, std::uint32_t kGeomHidden, std::uint32_t kGeomRank,
+         bool kSteer = false>
 __launch_bounds__(kThreads) __global__
     void HcMixQ8FusedKernel(HcFusedMix a, HcFusedState* st) {
   // This launch's geometry (Flash-Next 2560 x rank 320, Qwen4-35B-A3B 2048 x
@@ -329,6 +331,9 @@ __launch_bounds__(kThreads) __global__
               ::gufo::models::qwen4exp::rocm::hc_fused_detail::kFusedParts,
       "geometry fits the fused state and lane mapping");
   __shared__ float shared[32];
+  // The steering projection's partials (SteerHeldRow).
+  __shared__ float steer_partial[kSteer ? ::gufo::hip::kSteerThreads : 1];
+  static_assert(kThreads == ::gufo::hip::kSteerThreads);
   __shared__ unsigned item;
   __shared__ unsigned last;
   __shared__ Q8_1Block lo_s[kTokens * kFusedRankBlocks];
@@ -397,6 +402,7 @@ __launch_bounds__(kThreads) __global__
     float r[kHeld];
     float b[kHeld];
     float gv[kHeld];
+    float sv[kSteer ? kHeld : 1];
 #pragma unroll
     for (std::uint32_t c = 0; c < kHeld; ++c) {
       const std::uint32_t i = threadIdx.x + c * blockDim.x;
@@ -404,7 +410,12 @@ __launch_bounds__(kThreads) __global__
       r[c] = dst[k];
       b[c] = src[k];
       gv[c] = g[k];
+      if constexpr (kSteer)
+        sv[c] = a.steer.v[k];
     }
+    // Each stream's item reduces the same row in the same order.
+    if constexpr (kSteer)
+      ::gufo::hip::SteerHeldRow(b, sv, a.steer, hidden, steer_partial);
     const float w =
         2.0f * SigmoidF(inject_sum.Sum() / static_cast<float>(streams));
     float ss = 0.0f;
@@ -553,13 +564,21 @@ __launch_bounds__(kThreads) __global__
     // The epilogue's operands: wave t's norm and inject weights.
     const std::uint32_t hidden = a.hidden;
     const std::uint32_t i = unit * 32 + lane;
-    float v[kFusedStreams];
+    // Past eight tokens a wave takes tokens wave and wave + 8.
+    constexpr unsigned kPerWave = (kTokens + kFusedWaves - 1) / kFusedWaves;
+    float vt[kPerWave][kFusedStreams];
     float wv[kFusedStreams][kFusedStreams];
     if (wave < kTokens) {
-      const float* x = a.xn + static_cast<std::size_t>(wave) * kFusedDim;
 #pragma unroll
-      for (std::uint32_t q = 0; q < kFusedStreams; ++q) {
-        v[q] = x[static_cast<std::size_t>(q) * hidden + i];
+      for (unsigned h = 0; h < kPerWave; ++h) {
+        const unsigned tw = wave + h * kFusedWaves;
+        if (tw >= kTokens)
+          break;
+        const float* x = a.xn + static_cast<std::size_t>(tw) * kFusedDim;
+#pragma unroll
+        for (std::uint32_t q = 0; q < kFusedStreams; ++q) {
+          vt[h][q] = x[static_cast<std::size_t>(q) * hidden + i];
+        }
       }
 #pragma unroll
       for (std::uint32_t o = 0; o < kFusedStreams; ++o) {
@@ -636,19 +655,40 @@ __launch_bounds__(kThreads) __global__
           if (lane == 0) {
             gate_s[0][s][e0 + r0 + r] = value;
           }
-        } else {
+        } else if constexpr (kTokens <= 8) {
           constexpr int kShift = 5 - FusedScatterLevels(kTokens);
           const float value = FusedScatterSum(sum, lane);
           const int t = lane >> kShift;
           if ((lane & ((1 << kShift) - 1)) == 0 && t < kTokens) {
             gate_s[t][s][e0 + r0 + r] = value;
           }
+        } else {
+          // Two groups of eight tokens, each the eight-token reduction (a
+          // row's sum is the scalar projection's at any width).
+          float lo8[8], hi8[8];
+#pragma unroll
+          for (int t = 0; t < 8; ++t) {
+            lo8[t] = sum[t];
+            hi8[t] = t + 8 < kTokens ? sum[t + 8] : 0.0f;
+          }
+          const float v_lo = FusedScatterSum(lo8, lane);
+          const float v_hi = FusedScatterSum(hi8, lane);
+          const int t = lane >> 2;
+          if ((lane & 3) == 0) {
+            gate_s[t][s][e0 + r0 + r] = v_lo;
+            if (t + 8 < kTokens)
+              gate_s[t + 8][s][e0 + r0 + r] = v_hi;
+          }
         }
       }
     }
     __syncthreads();
-    if (wave < kTokens) {
-      const std::uint32_t t = wave;
+#pragma unroll
+    for (unsigned h = 0; h < kPerWave; ++h) {
+      const std::uint32_t t = wave + h * kFusedWaves;
+      if (t >= kTokens)
+        break;
+      const float (&v)[kFusedStreams] = vt[h];
       float gv[kFusedStreams];
 #pragma unroll
       for (std::uint32_t q = 0; q < kFusedStreams; ++q) {
@@ -747,18 +787,19 @@ __launch_bounds__(kThreads) __global__
   }
 }
 
-template<int kTokens, std::uint32_t kHidden, std::uint32_t kRank>
+template<int kTokens, std::uint32_t kHidden, std::uint32_t kRank,
+         bool kSteer = false>
 inline void LaunchHcMixQ8Fused(const HcFusedMix& mix, HcFusedState* state,
                                std::uint32_t n_tokens, hipStream_t stream) {
   if (n_tokens == kTokens) {
     // A block per down tile and mix unit, so every unit can load its
     // weights early; the first blocks take the combine rows before units.
-    hipLaunchKernelGGL((HcMixQ8FusedKernel<kTokens, kHidden, kRank>),
+    hipLaunchKernelGGL((HcMixQ8FusedKernel<kTokens, kHidden, kRank, kSteer>),
                        dim3(kRank / kFusedWaves + kHidden / 32), dim3(kThreads),
                        0, stream, mix, state);
   } else if constexpr (kTokens < static_cast<int>(kFusedMaxTokens)) {
-    LaunchHcMixQ8Fused<kTokens + 1, kHidden, kRank>(mix, state, n_tokens,
-                                                    stream);
+    LaunchHcMixQ8Fused<kTokens + 1, kHidden, kRank, kSteer>(mix, state,
+                                                            n_tokens, stream);
   }
 }
 
@@ -789,8 +830,12 @@ bool HcMixQ8Fused(void* state, const HcFusedMix& mix, std::uint32_t n_tokens,
        (mix.moe_k > kFusedMoeSlots || mix.moe_block_out != mix.block_out))) {
     return false;
   }
-  LaunchHcMixQ8Fused<1, G.hidden, G.hc_rank>(
-      mix, static_cast<HcFusedState*>(state), n_tokens, stream);
+  if (mix.steer.v != nullptr)
+    LaunchHcMixQ8Fused<1, G.hidden, G.hc_rank, true>(
+        mix, static_cast<HcFusedState*>(state), n_tokens, stream);
+  else
+    LaunchHcMixQ8Fused<1, G.hidden, G.hc_rank>(
+        mix, static_cast<HcFusedState*>(state), n_tokens, stream);
   return true;
 }
 

@@ -37,6 +37,89 @@ fn text_options_keep_defaults_unless_given() {
     assert_eq!(config.max_pending_requests_per_client, None);
 }
 
+#[test]
+fn text_tp_options_reach_the_config() {
+    let (_, _, config) = text::parse(
+        &args(&[
+            "-m",
+            "a.gguf",
+            "--tp-world-size",
+            "2",
+            "--tp-rank",
+            "1",
+            "--tp-peer",
+            "10.0.0.1:29600",
+            "--tp-token-file",
+            "/run/tp.token",
+            "--tp-transport",
+            "rdma",
+            "--tp-rdma-device",
+            "rdma0",
+            "--tp-gid-index",
+            "3",
+        ]),
+        &[],
+        &float,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(config.tp_world_size, Some(2));
+    assert_eq!(config.tp_rank, Some(1));
+    assert_eq!(config.tp_peer, b"10.0.0.1:29600");
+    assert!(config.tp_bind.is_empty());
+    assert_eq!(config.tp_token_file, b"/run/tp.token");
+    assert_eq!(config.tp_transport, b"rdma");
+    assert_eq!(config.tp_rdma_device, b"rdma0");
+    assert_eq!(config.tp_rdma_port, None);
+    assert_eq!(config.tp_gid_index, Some(3));
+    assert!(config.tp_options_given);
+    let (_, _, plain) = text::parse(&args(&["-m", "a.gguf"]), &[], &float).unwrap().unwrap();
+    assert_eq!((plain.tp_world_size, plain.tp_rank), (None, None));
+    assert!(!plain.tp_options_given);
+    // An option given with its default value is still given; the world size
+    // alone is not a TP option.
+    for given in [&["--tp-rank", "0"][..], &["--tp-transport", "tcp"], &["--tp-rdma-port", "1"]] {
+        let argv: Vec<&str> = ["-m", "a.gguf"].into_iter().chain(given.iter().copied()).collect();
+        let (_, _, config) = text::parse(&args(&argv), &[], &float).unwrap().unwrap();
+        assert!(config.tp_options_given, "{given:?}");
+    }
+    let (_, _, world) = text::parse(&args(&["-m", "a.gguf", "--tp-world-size", "1"]), &[], &float)
+        .unwrap()
+        .unwrap();
+    assert!(!world.tp_options_given);
+}
+
+#[test]
+fn cache_disk_max_age_takes_a_unit() {
+    let max_age = |value: &str| {
+        let (_, _, config) =
+            text::parse(&args(&["-m", "a.gguf", "--cache-disk-max-age", value]), &[], &float)
+                .unwrap()
+                .unwrap();
+        config.cache_disk_max_age_seconds
+    };
+    assert_eq!(max_age("45s"), Some(45));
+    assert_eq!(max_age("90m"), Some(5400));
+    assert_eq!(max_age("24h"), Some(86400));
+    assert_eq!(max_age("7d"), Some(604800));
+    let (_, _, plain) = text::parse(&args(&["-m", "a.gguf"]), &[], &float).unwrap().unwrap();
+    assert_eq!(plain.cache_disk_max_age_seconds, None);
+    for invalid in ["", "24", "h", "0h", "-1h", "+1h", "1.5h", "1H", "1 h", "1w", "1hm"] {
+        assert_eq!(text::duration_seconds(invalid.as_bytes()), None, "{invalid:?}");
+        assert_eq!(
+            error(text::parse(&args(&["--cache-disk-max-age", invalid]), &[], &float)),
+            format!(
+                "--cache-disk-max-age must be a positive whole number followed by s, m, h or \
+d, such as 24h, not '{invalid}'"
+            )
+        );
+    }
+    // Seconds that fit a signed 64-bit count, and no more.
+    assert_eq!(text::duration_seconds(b"9223372036854775807s"), Some(i64::MAX as u64));
+    assert_eq!(text::duration_seconds(b"9223372036854775808s"), None);
+    assert_eq!(text::duration_seconds(b"106751991167301d"), None);
+}
+
 /// The first line of clap's message, after `error: `.
 fn error<T>(result: Result<T, Vec<u8>>) -> String {
     let text = String::from_utf8(result.err().unwrap()).unwrap();

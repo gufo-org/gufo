@@ -508,10 +508,16 @@ static iree_status_t loom_text_embed_open_model(
       embed->allocator, sizeof(uint64_t) * embed->rows,
       (void**)&embed->extents));
   memset(embed->extents, 0, sizeof(uint64_t) * embed->rows);
-  // One span per resident row, up to the epoch's input positions. The
-  // storage program sizes its per-span regions (logits slots) by it.
-  embed->span_capacity =
-      iree_min(text->prefill_capacity, (iree_host_size_t)embed->rows);
+  // One span per resident row (or the caller's count), up to the epoch's
+  // input positions. The storage program sizes its per-span regions (logits
+  // slots) by it.
+  iree_host_size_t spans = embed->rows;
+  if (ex->struct_size >= offsetof(loom_text_embed_options_ex_t, span_capacity) +
+                             sizeof(ex->span_capacity) &&
+      ex->span_capacity > spans) {
+    spans = ex->span_capacity;
+  }
+  embed->span_capacity = iree_min(text->prefill_capacity, spans);
   loom_runtime_memory_pool_t* memory_pool = loom_runtime_pool_memory(
       loom_runtime_device_group_pool_at(embed->group, 0));
   iree_host_size_t pool_tokens = 0;
@@ -926,6 +932,9 @@ loom_text_embed_vocabulary_size(loom_text_embed_t* embed) {
 //===----------------------------------------------------------------------===//
 
 #define LOOM_TEXT_EMBED_MAX_BATCH 256
+// Verifier inputs per span: the pending selection and at most 15 proposals
+// (draft_depth); also the token stride of the verify entries' outputs.
+#define LOOM_TEXT_EMBED_MAX_VERIFY 16
 
 // Binds a request's logits flag to a row. A request that asks for logits on a
 // handle opened without them is refused rather than silently ignored.
@@ -1254,6 +1263,14 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_verify_batch(
     loom_text_embed_t* embed, const uint32_t* rows, size_t count,
     const uint32_t* limits, int32_t* tokens, uint32_t* counts,
     uint32_t* consumed) {
+  return loom_text_embed_verify_batch_drafts(embed, rows, count, limits, NULL,
+                                             NULL, tokens, counts, consumed);
+}
+
+LOOM_TEXT_EMBED_EXPORT int loom_text_embed_verify_batch_drafts(
+    loom_text_embed_t* embed, const uint32_t* rows, size_t count,
+    const uint32_t* limits, const int32_t* drafts, const uint32_t* draft_counts,
+    int32_t* tokens, uint32_t* counts, uint32_t* consumed) {
   const iree_host_size_t width = embed->draft_depth + 1;
   for (size_t i = 0; i < count; ++i) {
     if (rows[i] < embed->rows && embed->logit_flag[rows[i]]) {
@@ -1273,22 +1290,37 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_verify_batch(
                                          "%zu drafted spans exceed the epoch budget",
                                          count));
   }
-  int32_t pending[LOOM_TEXT_EMBED_MAX_BATCH];
+  // Per span: the pending selection, then the caller's proposals (padded
+  // to the verifier's width; the output limit stops acceptance before the
+  // padding).
+  int32_t input[LOOM_TEXT_EMBED_MAX_BATCH][LOOM_TEXT_EMBED_MAX_VERIFY];
+  uint32_t output_limits[LOOM_TEXT_EMBED_MAX_BATCH];
   loom_serve_text_span_t spans[LOOM_TEXT_EMBED_MAX_BATCH];
   loom_serve_text_result_t results[LOOM_TEXT_EMBED_MAX_BATCH];
   for (size_t i = 0; i < count; ++i) {
-    pending[i] = loom_text_embed_row_token(embed, rows[i]);
+    const uint32_t proposed =
+        limits[i] && draft_counts
+            ? (uint32_t)iree_min(draft_counts[i], width - 1)
+            : 0;
+    input[i][0] = loom_text_embed_row_token(embed, rows[i]);
+    for (iree_host_size_t j = 1; j < width; ++j) {
+      input[i][j] = j <= proposed
+                        ? drafts[LOOM_TEXT_EMBED_MAX_VERIFY * i + j - 1]
+                        : input[i][proposed];
+    }
+    output_limits[i] = proposed ? iree_min(limits[i], proposed + 1) : limits[i];
     spans[i] = (loom_serve_text_span_t){
         .row_index = rows[i],
         .token_count = limits[i] ? width : 1,
-        .token_ids = &pending[i],
-        .flags = LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT |
-                 (limits[i] ? LOOM_SERVICE_TEXT_SPAN_FLAG_PROPOSE : 0),
+        .token_ids = input[i],
+        .flags =
+            LOOM_SERVICE_TEXT_SPAN_FLAG_SELECT |
+            (limits[i] && !proposed ? LOOM_SERVICE_TEXT_SPAN_FLAG_PROPOSE : 0),
     };
   }
   memset(results, 0, sizeof(results[0]) * count);
   iree_status_t status = loom_serve_text_model_verify(
-      embed->model, count, spans, limits, NULL, results);
+      embed->model, count, spans, output_limits, NULL, results);
   if (iree_status_is_ok(status)) {
     for (size_t i = 0; i < count; ++i) {
       counts[i] = results[i].output_count;

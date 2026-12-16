@@ -49,6 +49,48 @@ int main(int argc, char** argv) {
   if (ds41_mmq_init(0) != 0)
     return 1;
   Dense dense = {13, 176, 256, 0};
+  if (argc > 1 && std::strcmp(argv[1], "Q2_S64") == 0) {
+    /* The DSpark draft head (129280 x 5120, quantized from random Q8_0) at
+     * every token width the runtime launches. */
+    constexpr uint32_t m = 129280, k = 5120;
+    std::mt19937 rng(7);
+    std::vector<uint8_t> q8(static_cast<std::size_t>(m) * k / 32 * 34);
+    for (std::size_t i = 0; i < q8.size(); ++i)
+      q8[i] =
+          static_cast<uint8_t>(i % 34 < 2 ? (i % 34 ? 0x20 : rng()) : rng());
+    const std::size_t q2_bytes =
+        static_cast<std::size_t>(m) * (k / 256) * DS41_V41_Q2S64_BLOCK_BYTES;
+    void *src = nullptr, *q2 = nullptr;
+    float *x = nullptr, *y = nullptr;
+    const uint32_t widths[] = {1, 2, 4, 5, 8, 10, 16, 20};
+    (void)hipMalloc(&src, q8.size());
+    (void)hipMalloc(&q2, q2_bytes);
+    (void)hipMalloc(&x, 20ull * k * 4);
+    (void)hipMalloc(&y, 20ull * m * 4);
+    (void)hipMemset(x, 0, 20ull * k * 4);
+    (void)hipMemcpy(src, q8.data(), q8.size(), hipMemcpyHostToDevice);
+    if (ds41_v41_quantize_q2s64(8, src, q2, m, k) != 0)
+      return 1;
+    for (const uint32_t n : widths) {
+      for (int r = 0; r < 4; ++r)
+        ds41_v41_gemv_q2s64(q2, x, y, m, k, n);
+      hipEvent_t a, b;
+      (void)hipEventCreate(&a);
+      (void)hipEventCreate(&b);
+      constexpr int kReps = 32;
+      (void)hipEventRecord(a, 0);
+      for (int r = 0; r < kReps; ++r)
+        ds41_v41_gemv_q2s64(q2, x, y, m, k, n);
+      (void)hipEventRecord(b, 0);
+      (void)hipEventSynchronize(b);
+      float ms = 0;
+      (void)hipEventElapsedTime(&ms, a, b);
+      const double us = ms * 1000.0 / kReps;
+      std::printf("q2s64 head n=%-2u %8.1f us %6.1f GB/s\n", n, us,
+                  q2_bytes / us / 1e3);
+    }
+    return 0;
+  }
   if (argc > 1 && std::strcmp(argv[1], "Q6_K") == 0)
     dense = {14, 210, 256, 208};
   else if (argc > 1 && std::strcmp(argv[1], "Q8_0") == 0)
@@ -75,14 +117,15 @@ int main(int argc, char** argv) {
       (void)hipMemcpy(p, host.data(), bytes, hipMemcpyHostToDevice);
     }
     const int x_groups = s.rows_per_x ? s.m / s.rows_per_x : 1;
-    std::vector<float> xh(static_cast<std::size_t>(s.k) * x_groups);
+    std::vector<float> xh(static_cast<std::size_t>(s.k) *
+                          std::max(x_groups, 16));
     std::normal_distribution<float> normal;
     for (auto& v : xh)
       v = normal(rng);
     float *x = nullptr, *y0 = nullptr, *y1 = nullptr;
     (void)hipMalloc(&x, xh.size() * 4);
     (void)hipMalloc(&y0, s.m * 4);
-    (void)hipMalloc(&y1, s.m * 4);
+    (void)hipMalloc(&y1, static_cast<std::size_t>(s.m) * 16 * 4);
     (void)hipMemcpy(x, xh.data(), xh.size() * 4, hipMemcpyHostToDevice);
     hipEvent_t a, b;
     (void)hipEventCreate(&a);
@@ -128,6 +171,20 @@ int main(int argc, char** argv) {
                   std::sqrt(e / ref));
     }
     std::printf("\n");
+    /* Verification widths: the best slice count's time for n tokens. */
+    if (!s.rows_per_x) {
+      std::printf("%-8s tokens", s.name);
+      for (const uint32_t n : {2u, 3u, 4u, 5u, 8u, 12u, 16u}) {
+        double best = 1e30;
+        for (const int slices : {1, 2, 4, 8})
+          best = std::min(best, time([&](void* p) {
+                            ds41_v41_gemv(dense.type, p, x, y1, s.m, s.k, 0,
+                                          slices, n, s.k, s.m);
+                          }));
+        std::printf("  n%u %7.1f us", n, best);
+      }
+      std::printf("\n");
+    }
     for (auto* p : w)
       (void)hipFree(p);
     (void)hipFree(x);
@@ -153,7 +210,11 @@ int main(int argc, char** argv) {
       {"iq2xs_down", 17, 74, 5120, 2304, true},
       {"iq2s_up", 22, 82, 2304, 5120, false},
       {"iq2s_down", 22, 82, 5120, 2304, true},
+      {"iq3xxs_up", 18, 98, 2304, 5120, false},
       {"iq3xxs_down", 18, 98, 5120, 2304, true},
+      {"iq3s_down", 21, 110, 5120, 2304, true},
+      {"mxfp4_up", 39, 136, 2304, 5120, false},
+      {"mxfp4_down", 39, 136, 5120, 2304, true},
       {"q2k_down", 10, 84, 5120, 2304, true},
   };
   constexpr int kExperts = 384;
@@ -262,6 +323,74 @@ int main(int argc, char** argv) {
       }
     }
     std::printf("\n");
+    /* Grouped launches for n tokens (verification batches): top-6 routes
+     * per token, each expert's weights read once for its slots; gate/up
+     * shapes run the fused SwiGLU pair. Times include no planning. */
+    for (const int n : {2, 4, 8, 16}) {
+      const int slots = 6 * n;
+      std::vector<int32_t> gids(static_cast<std::size_t>(kRounds) * slots);
+      std::vector<int> distinct(kRounds);
+      for (int r = 0; r < kRounds; ++r) {
+        std::vector<bool> used(kExperts);
+        for (int t = 0; t < n; ++t) {
+          std::vector<bool> mine(kExperts);
+          for (int j = 0; j < 6; ++j) {
+            int id;
+            do
+              id = static_cast<int>(rng() % kExperts);
+            while (mine[id]);
+            mine[id] = true;
+            distinct[r] += used[id] ? 0 : 1;
+            used[id] = true;
+            gids[(static_cast<std::size_t>(r) * n + t) * 6 + j] = id;
+          }
+        }
+      }
+      int32_t *dids = nullptr, *plans = nullptr;
+      float *gx = nullptr, *gy = nullptr;
+      const std::size_t plan_ints = DS41_V41_EXPERT_PLAN_INTS(slots);
+      (void)hipMalloc(&dids, gids.size() * sizeof(int32_t));
+      (void)hipMalloc(&plans, plan_ints * kRounds * sizeof(int32_t));
+      (void)hipMalloc(&gx, static_cast<std::size_t>(slots) * e.k * 4);
+      (void)hipMalloc(&gy, static_cast<std::size_t>(slots) * e.m * 4);
+      (void)hipMemset(gx, 0, static_cast<std::size_t>(slots) * e.k * 4);
+      (void)hipMemcpy(dids, gids.data(), gids.size() * sizeof(int32_t),
+                      hipMemcpyHostToDevice);
+      for (int r = 0; r < kRounds; ++r)
+        ds41_v41_expert_plan(dids + r * slots, slots, plans + r * plan_ints);
+      auto run = [&](int r) {
+        ds41_v41_gemv_experts_grouped(e.type, w, e.per_slot ? nullptr : w_up,
+                                      nullptr, 0.0f, per_expert,
+                                      plans + r * plan_ints, slots, n, gx, e.k,
+                                      e.per_slot ? 1 : 6, gy, e.m, e.k);
+      };
+      for (int r = 0; r < 8; ++r)
+        run(r);
+      hipEvent_t a, b;
+      (void)hipEventCreate(&a);
+      (void)hipEventCreate(&b);
+      (void)hipEventRecord(a, 0);
+      for (int r = 0; r < kRounds; ++r)
+        run(r);
+      (void)hipEventRecord(b, 0);
+      (void)hipEventSynchronize(b);
+      float ms = 0;
+      (void)hipEventElapsedTime(&ms, a, b);
+      double experts_read = 0;
+      for (const int d : distinct)
+        experts_read += d;
+      const double us = ms * 1000.0 / kRounds;
+      const double bytes =
+          experts_read / kRounds * per_expert * (e.per_slot ? 1.0 : 2.0);
+      std::printf("%-12s grouped n=%-2d %7.1f us %5.1f GB/s\n", e.name, n, us,
+                  bytes / us / 1e3);
+      (void)hipEventDestroy(a);
+      (void)hipEventDestroy(b);
+      (void)hipFree(dids);
+      (void)hipFree(plans);
+      (void)hipFree(gx);
+      (void)hipFree(gy);
+    }
     (void)hipFree(w);
     if (w_up)
       (void)hipFree(w_up);

@@ -25,7 +25,7 @@ pub fn apply(
                 items.push(Item {
                     repo: c.repo.clone(),
                     revision: c.revision.clone(),
-                    path: file.path.clone(),
+                    path: c.repository_path(file).to_owned(),
                     size: file.size,
                     sha256: file.sha256.clone(),
                 });
@@ -39,7 +39,11 @@ pub fn apply(
         extension: model.extension.clone(),
         extension_version: model.extension_version.clone(),
         source: source.to_owned(),
-        components: components.iter().map(|&c| c.clone()).collect(),
+        // An installed record keeps paths in the model directory only.
+        components: components
+            .iter()
+            .map(|&c| Component { directory: String::new(), ..c.clone() })
+            .collect(),
     };
     store::materialize(host, directory, record, installed)?;
     store::collect_garbage(directory, installed);

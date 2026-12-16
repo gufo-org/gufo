@@ -20,6 +20,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <span>
 #include <string>
@@ -226,7 +227,9 @@ public:
   /// One block per request (1..kMaxSessions), then waits for the stream.
   /// With a sampled request in the batch every request gets the drafts it
   /// gets alone, bit for bit (given the `subset` rule above).
-  void Propose(hipStream_t s, std::span<Request> req);
+  /// `queued` runs once the pass is queued, before the wait.
+  void Propose(hipStream_t s, std::span<Request> req,
+               const std::function<void()>& queued = {});
 
 private:
   struct Impl;

@@ -28,10 +28,12 @@
 #include <vector>
 
 #include "../kernels/rocm/resident_api.h"
+#include "engram_row_cache.h"
 #include "expert_store.h"
 #include "model.h"
 #include "model_data_internal.h"
 #include "native_internal.h"
+#include "tp.h"
 #include "v41_dspark.h"
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/mapped_prefetch.hpp>
@@ -840,12 +842,30 @@ static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
                                                  uint64_t* cached_out) {
   std::vector<accelerator_tensor_span> spans;
   spans.reserve(static_cast<size_t>(m->n_tensors));
+  uint64_t packed = 0;
   for (uint64_t i = 0; i < m->n_tensors; i++) {
     const ds41_tensor* t = &m->tensors[i];
     if (t->bytes == 0 || !tensor_device_resident(t, weights, streaming))
       continue;
     if (t->abs_offset > m->size || t->bytes > m->size - t->abs_offset) {
       return false;
+    }
+    /* A TP2 rank's rows of every expert lie a whole expert apart in the
+     * file: they upload packed, one expert after the next. */
+    if (ds41_tensor_is_slice(t) && t->ndim == 3) {
+      const uint64_t row_bytes = t->bytes / t->dim[2];
+      const uint64_t column = (uint64_t)t->first_row * (row_bytes / t->dim[1]);
+      char label[96];
+      snprintf(label, sizeof(label), "tensor-rows:%" PRIu64, i);
+      if (ds41_gpu_cache_model_rows(m, m->size, t->abs_offset - column, t->dim[2],
+                                    ds41_tensor_expert_stride(t), column, row_bytes,
+                                    label) == 0) {
+        fprintf(stderr, "ds41: accelerator failed to cache the rank rows of tensor %" PRIu64 "\n",
+                i);
+        return false;
+      }
+      packed += t->bytes;
+      continue;
     }
     spans.push_back(
         accelerator_tensor_span{t->abs_offset, t->abs_offset + t->bytes});
@@ -857,7 +877,7 @@ static bool accelerator_cache_model_tensor_spans(const ds41_model* m,
             });
 
   const uint64_t max_span = accelerator_rocm_preload_span_bytes(m);
-  uint64_t cached = 0;
+  uint64_t cached = packed;
   uint64_t merged = 0;
   for (size_t i = 0; i < spans.size();) {
     uint64_t off = spans[i].off;
@@ -1021,16 +1041,17 @@ static bool tensor_is_routed_gate_up_type(uint32_t type) {
     case DS41_TENSOR_IQ2_XXS:
     case DS41_TENSOR_IQ2_XS:
     case DS41_TENSOR_IQ2_S:
+    case DS41_TENSOR_IQ3_XXS:
+    case DS41_TENSOR_MXFP4:
       return true;
     default:
       return false;
   }
 }
 
-/* Down projections also take IQ3_XXS and Q2_K (the Unsloth Dynamic builds). */
 static bool tensor_is_routed_down_type(uint32_t type) {
-  return tensor_is_routed_gate_up_type(type) || type == DS41_TENSOR_IQ3_XXS ||
-         type == DS41_TENSOR_Q2_K;
+  return tensor_is_routed_gate_up_type(type) || type == DS41_TENSOR_IQ3_S ||
+         type == DS41_TENSOR_MXFP4 || type == DS41_TENSOR_Q2_K;
 }
 
 /* Weight types the dense projections may use; the graph dispatches on them. */
@@ -1045,6 +1066,47 @@ uint64_t ds41_routed_expert_row_bytes(const ds41_tensor* t) {
   if (!info || (t->dim[0] % info->block_elems) != 0)
     ds41_die("routed expert row is not block aligned");
   return (t->dim[0] / info->block_elems) * info->block_bytes;
+}
+
+void ds41_tensor_take_rank_rows(ds41_tensor* t, uint32_t rank,
+                                uint64_t rank0_rows) {
+  const gguf_type_info* info = tensor_type(t->type);
+  const uint64_t rows = t->dim[1];
+  const uint64_t experts = t->ndim == 3 ? t->dim[2] : 1;
+  if (!info || t->dim[0] % info->block_elems != 0 || t->full_rows != 0 ||
+      rank > 1 || t->ndim < 2 || t->ndim > 3 || !experts || rank0_rows == 0 ||
+      rank0_rows >= rows || rows > UINT32_MAX)
+    throw std::runtime_error("ds41: tensor rows do not split over two ranks");
+  const uint64_t row_bytes = (t->dim[0] / info->block_elems) * info->block_bytes;
+  if (rows * row_bytes * experts != t->bytes)
+    throw std::runtime_error("ds41: tensor rows do not split over two ranks");
+  const uint64_t first = rank == 0 ? 0 : rank0_rows;
+  const uint64_t taken = rank == 0 ? rank0_rows : rows - rank0_rows;
+  t->abs_offset += first * row_bytes;
+  t->rel_offset += first * row_bytes;
+  t->full_rows = static_cast<uint32_t>(rows);
+  t->first_row = static_cast<uint32_t>(first);
+  t->dim[1] = taken;
+  t->elements = t->elements / rows * taken;
+  t->bytes = taken * row_bytes * experts;
+}
+
+/* Narrows every split weight (ds41_tp_split) to TP2 rank `rank`'s rows. */
+static void weights_take_rank(ds41_weights* w, uint32_t rank) {
+  using split = ds41_tp_split;
+  for (ds41_layer_weights& l : w->layer) {
+    ds41_tensor_take_rank_rows(l.attn_q_b, rank,
+                               (uint64_t)split::kHeads * DS41_N_HEAD_DIM);
+    ds41_tensor_take_rank_rows(l.attn_output_a, rank, split::kOutputARows);
+    ds41_tensor_take_rank_rows(l.attn_output_b, rank, split::kDimRows);
+    ds41_tensor_take_rank_rows(l.ffn_gate_exps, rank, split::kRoutedRows);
+    ds41_tensor_take_rank_rows(l.ffn_up_exps, rank, split::kRoutedRows);
+    ds41_tensor_take_rank_rows(l.ffn_down_exps, rank, split::kDimRows);
+    ds41_tensor_take_rank_rows(l.ffn_gate_shexp, rank, split::kSharedRows);
+    ds41_tensor_take_rank_rows(l.ffn_up_shexp, rank, split::kSharedRows);
+    ds41_tensor_take_rank_rows(l.ffn_down_shexp, rank, split::kDimRows);
+  }
+  ds41_tensor_take_rank_rows(w->output, rank, split::kVocabRows);
 }
 
 [[noreturn]] static void tensor_reject(const ds41_tensor* t, const char* what) {
@@ -1119,7 +1181,7 @@ static void weights_validate_layout(const ds41_weights* w) {
 
   for (uint32_t il = 0; il < DS41_N_LAYER; il++) {
     const ds41_layer_weights* l = &w->layer[il];
-    const uint32_t ratio = ds41_layer_compress_ratio(il);
+    const uint32_t ratio = ds41_expected_layer_compress_ratio(il);
 
     tensor_expect(l->hc_attn_fn, DS41_TENSOR_F32, 2, hc_dim, hc_mix_dim);
     tensor_expect(l->hc_attn_scale, DS41_TENSOR_F32, 1, 3);
@@ -1135,27 +1197,25 @@ static void weights_validate_layout(const ds41_weights* w) {
     tensor_expect_dense(l->attn_output_b, 2, out_low_dim, DS41_N_EMBD);
 
     if (ds41_layer_is_kv_source(il)) {
-      tensor_expect(l->attn_compressor_kv, DS41_TENSOR_BF16, 2, DS41_N_EMBD,
-                    DS41_N_HEAD_DIM);
+      tensor_expect_dense(l->attn_compressor_kv, 2, DS41_N_EMBD,
+                          DS41_N_HEAD_DIM);
       tensor_expect(l->attn_compressor_norm, DS41_TENSOR_F32, 1,
                     DS41_N_HEAD_DIM);
       if (ratio > 1) {
-        tensor_expect(l->attn_compressor_gate, DS41_TENSOR_BF16, 2, DS41_N_EMBD,
-                      DS41_N_HEAD_DIM);
+        tensor_expect_dense(l->attn_compressor_gate, 2, DS41_N_EMBD,
+                            DS41_N_HEAD_DIM);
       } else if (l->attn_compressor_gate) {
         tensor_reject(l->attn_compressor_gate,
                       "is unexpected on a ratio-1 layer");
       }
-      tensor_expect(l->indexer_attn_k, DS41_TENSOR_BF16, 2, DS41_N_HEAD_DIM,
-                    DS41_N_INDEXER_HEAD_DIM);
+      tensor_expect_dense(l->indexer_attn_k, 2, DS41_N_HEAD_DIM,
+                          DS41_N_INDEXER_HEAD_DIM);
       tensor_expect(l->indexer_k_norm, DS41_TENSOR_F32, 1,
                     DS41_N_INDEXER_HEAD_DIM);
     }
     if (ds41_layer_is_index_source(il)) {
-      tensor_expect(l->indexer_attn_q_b, DS41_TENSOR_BF16, 2, DS41_N_LORA_Q,
-                    index_q_dim);
-      tensor_expect(l->indexer_proj, DS41_TENSOR_BF16, 2, DS41_N_EMBD,
-                    DS41_N_INDEXER_HEAD);
+      tensor_expect_dense(l->indexer_attn_q_b, 2, DS41_N_LORA_Q, index_q_dim);
+      tensor_expect_dense(l->indexer_proj, 2, DS41_N_EMBD, DS41_N_INDEXER_HEAD);
     }
     if (ds41_layer_engram_slot(il) >= 0) {
       tensor_expect(l->engram_gate, DS41_TENSOR_F32, 2, DS41_N_EMBD,
@@ -1468,9 +1528,10 @@ static void engram_constants_load(ds41_weights* w, const ds41_model* m) {
 }
 
 /* Bind tensor names once into the fixed V4.1 layer layout. */
-static void weights_bind(ds41_weights* w, const ds41_model* m) {
+void ds41_weights_bind_tensors(ds41_weights* w, const ds41_model* m,
+                               uint32_t n_expert) {
   memset(w, 0, sizeof(*w));
-  w->n_expert = required_u32(m, "deepseek41.expert_count");
+  w->n_expert = n_expert;
   w->token_embd = required_tensor(m, "token_embd.weight");
   w->output_norm = required_tensor(m, "output_norm.weight");
   w->output = required_tensor(m, "output.weight");
@@ -1526,6 +1587,10 @@ static void weights_bind(ds41_weights* w, const ds41_model* m) {
     l->ffn_down_shexp = required_tensorf(m, "blk.%u.ffn_down_shexp.weight", il);
   }
   weights_validate_layout(w);
+}
+
+static void weights_bind(ds41_weights* w, const ds41_model* m) {
+  ds41_weights_bind_tensors(w, m, required_u32(m, "deepseek41.expert_count"));
   engram_constants_load(w, m);
 }
 
@@ -1670,24 +1735,33 @@ static void dspark_open(ds41_dspark_model* d, const char* path) {
   }
 }
 
-/* Free CMA pages count as available memory but only hold movable pages, so
- * the resident weights and every later GPU allocation must fit beside them.
- * The kernel's KHO scratch area (Ubuntu 26.04) can make that several GiB. */
+/* CMA pages count as available memory, free or holding page cache, but only
+ * hold movable pages, so the resident weights and every later GPU allocation
+ * must fit beside them. The kernel's KHO scratch area (Ubuntu 26.04) can make
+ * that several GiB. It is CMA that CmaTotal leaves out, so Gufo learns its
+ * size only from the free CMA pages it sees: page cache that fills it before
+ * the load counts as available until reclaim frees it (#2096). */
 static void warn_free_cma(void) {
   FILE* f = fopen("/proc/meminfo", "r");
   if (!f) return;
   char line[256];
-  unsigned long long cma_kib = 0;
-  while (fgets(line, sizeof(line), f))
-    if (sscanf(line, "CmaFree: %llu kB", &cma_kib) == 1) break;
+  unsigned long long cma_kib = 0, cma_total_kib = 0, value = 0;
+  while (fgets(line, sizeof(line), f)) {
+    if (sscanf(line, "CmaFree: %llu kB", &value) == 1) cma_kib = value;
+    else if (sscanf(line, "CmaTotal: %llu kB", &value) == 1) cma_total_kib = value;
+  }
   fclose(f);
-  if (cma_kib < (1ull << 20)) return;
+  const bool kho = cma_kib > cma_total_kib;
+  if (cma_kib < (1ull << 20) && !kho) return;
   gufo::server::Logger::LogFormatted(
       gufo::server::LogLevel::kWarn, "ds41",
       "%.2f GiB of the available memory is free CMA (CmaFree in /proc/meminfo), which GPU memory cannot use; "
-      "the resident model and its sessions need that memory. If it is the kernel's KHO scratch area "
-      "(Ubuntu 26.04), boot with kho=off",
-      (double)cma_kib / 1048576.0);
+      "the resident model and its sessions need that memory.%s",
+      (double)cma_kib / 1048576.0,
+      kho ? " CmaFree exceeds CmaTotal: the kernel's KHO scratch area (Ubuntu 26.04), whose pages that hold "
+            "page cache also count as available until reclaim frees them. Unless the host uses kexec "
+            "handover, boot with kho=off"
+          : "");
 }
 
 /* =========================================================================
@@ -1701,7 +1775,8 @@ static void warn_free_cma(void) {
  */
 
 static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
-                        const ds41_model* backbone, const std::string& path) {
+                        const ds41_model* backbone, const std::string& path,
+                        uint32_t engram_index) {
   model_open(&e->file, {path});
   const ds41_model* m = &e->file;
   /* The Engram file has no architecture of its own; it belongs to the build
@@ -1719,16 +1794,16 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
   /* A build may link the Engram file another build published (they share
    * one table), whose split header names its own position; say so. */
   uint32_t engram_no = 0, engram_count = 0;
-  const uint32_t backbone_count = backbone->n_shards + 1;
+  const uint32_t build_count = backbone->n_shards + 1;
   if (model_get_u32(m, "split.no", &engram_no) &&
       model_get_u32(m, "split.count", &engram_count) &&
-      (engram_count != backbone_count || engram_no + 1 != backbone_count))
+      (engram_count != build_count || engram_no != engram_index))
     gufo::server::Logger::LogFormatted(
         gufo::server::LogLevel::kWarn, "ds41",
         "Engram %s is labelled shard %u of %u but serves as shard %u of %u of "
         "this build (a table shared with another build)",
-        path.c_str(), engram_no + 1, engram_count, backbone_count,
-        backbone_count);
+        path.c_str(), engram_no + 1, engram_count, engram_index + 1,
+        build_count);
   ds41_tensor* t = required_tensor(m, "per_layer_token_embd.weight");
   tensor_expect_dims(t, 2, DS41_ENGRAM_HEAD_DIM, (uint64_t)rows, 0);
   if (t->type != DS41_TENSOR_IQ4_NL && t->type != DS41_TENSOR_Q5_K &&
@@ -1736,12 +1811,42 @@ static void engram_open(ds41_engram_tables* e, const ds41_weights* w,
     tensor_reject(t, "has an unsupported Engram row type");
   e->table = t;
   e->row_bytes = t->bytes / (uint64_t)rows;
+  /* 256 MiB holds about 1.45M Q5_K rows: the distinct rows of some eight
+   * long prompts, while costing the expert cache little. Allocated at load,
+   * so the expert cache sizes around it. */
+  e->rows = new EngramRowCache(256ull << 20, e->row_bytes);
 #if defined(__linux__)
   /* Rows are read with positioned reads; without the hint each read would
    * pull in read-ahead the next row does not use. */
   for (uint32_t i = 0; i < m->n_shards; i++)
     (void)posix_fadvise(m->shard_fd[i], 0, 0, POSIX_FADV_RANDOM);
 #endif
+}
+
+/* The index of a split build's Engram file: the shard holding one tensor
+ * (the table), found from the GGUF headers because builds place it
+ * differently: last in UD-IQ2_XXS, before a last shard of dense tensors in
+ * UD-Q4_K_XL. A linked table keeps its own split header, so the files, not
+ * their labels, decide. Without such a shard, the last; engram_open then
+ * reports what it found. */
+static size_t engram_shard_index(const std::vector<std::string>& paths) {
+  size_t index = paths.size() - 1;
+  for (size_t i = 1; i < paths.size(); ++i) {
+    uint8_t head[16];  // magic, version, tensor count (little-endian)
+    const gufo::platform::PlatformFile f =
+        gufo::platform::OpenReadFile(paths[i]);
+    const bool read = gufo::platform::FileValid(f) &&
+                      gufo::platform::ReadFileAt(f, head, sizeof(head), 0) ==
+                          sizeof(head);
+    if (gufo::platform::FileValid(f))
+      gufo::platform::CloseFile(f);
+    uint64_t n_tensors = 0;
+    if (read)
+      memcpy(&n_tensors, head + 8, sizeof(n_tensors));
+    if (read && n_tensors == 1)
+      index = i;
+  }
+  return index;
 }
 
 /* Builds published before the llama.cpp layout name the Engram file in
@@ -1761,6 +1866,7 @@ static void require_current_layout(const ds41_model* m, const char* path) {
 static void engram_close(ds41_engram_tables* e) {
   if (!e)
     return;
+  delete e->rows;
   model_close(&e->file);
   free(e);
 }
@@ -1797,6 +1903,46 @@ static uint64_t dspark_resident_bytes(const ds41_dspark_model* dspark) {
   total +=
       (uint64_t)DS41_N_VOCAB * (DS41_N_EMBD / 256) * DS41_V41_Q2S64_BLOCK_BYTES;
   return total;
+}
+
+/* A TP2 pair holds one DSpark drafter, on the rank with more headroom for it
+ * (ds41_tp_place_drafter): the ranks trade their headroom once, so both place
+ * it alike, and the other rank drops it. False when it fits neither rank or
+ * the trade fails. */
+static bool place_tp_drafter(ds41_engine* e, uint64_t available,
+                             uint64_t resident, uint64_t session_reserve) {
+  const uint64_t drafter =
+      dspark_resident_bytes(e->dspark) + ds41_dspark_head_bytes(e);
+  const uint64_t used = resident + session_reserve;
+  uint64_t own = available == 0 ? UINT64_MAX / 2
+                 : available > used ? available - used
+                                    : 0;
+  uint64_t peer = 0;
+  std::string error;
+  if (!e->tp->communicator->TransferBulk(&own, sizeof own, false, &peer,
+                                         sizeof peer, false, nullptr,
+                                         &error)) {
+    fprintf(stderr, "ds41: TP drafter placement failed: %s\n", error.c_str());
+    return false;
+  }
+  const uint64_t headroom0 = e->tp->rank == 0 ? own : peer;
+  const uint64_t headroom1 = e->tp->rank == 0 ? peer : own;
+  const ds41_tp_drafter_placement placement =
+      ds41_tp_place_drafter(headroom0, headroom1, drafter);
+  gufo::server::Logger::LogFormatted(
+      gufo::server::LogLevel::kInfo, "tp", "%s",
+      ds41_tp_drafter_event(placement, headroom0, headroom1, drafter).c_str());
+  if (!placement.fits) {
+    fprintf(stderr, "ds41: the DSpark drafter fits neither TP rank\n");
+    return false;
+  }
+  e->tp->drafter_rank = (int)placement.rank;
+  if (placement.rank != e->tp->rank) {
+    model_close(&e->dspark->file);
+    delete e->dspark;
+    e->dspark = nullptr;
+  }
+  return true;
 }
 
 static void ds41_release_instance_lock(void) {
@@ -1864,11 +2010,12 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     e->weights =
         static_cast<ds41_weights*>(ds41_xcalloc(1, sizeof(ds41_weights)));
 
-    /* The last shard of a build is the Engram file all builds share. */
+    /* One shard of a build is the Engram file all builds share. */
     std::vector<std::string> shards = model_shard_paths(opt->model_path);
-    const std::string engram_path = shards.back();
+    const size_t engram_index = engram_shard_index(shards);
+    const std::string engram_path = shards[engram_index];
     if (shards.size() > 1)
-      shards.pop_back();
+      shards.erase(shards.begin() + (std::ptrdiff_t)engram_index);
     model_open(e->model, shards);
     require_current_layout(e->model, opt->model_path);
     if (shards.size() == 1 && engram_path == shards[0])
@@ -1876,10 +2023,23 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
     e->vocab = ds41_vocab_create(e->model);
     config_validate_model(e->model);
     weights_bind(e->weights, e->model);
+    if (opt->tp) {
+      if (opt->tp->world_size() != 2 || opt->tp->rank() > 1)
+        throw std::runtime_error("TP runs two ranks");
+      e->tp = new ds41_tp();
+      e->tp->communicator = opt->tp;
+      e->tp->rank = opt->tp->rank();
+      weights_take_rank(e->weights, e->tp->rank);
+      gufo::server::Logger::LogFormatted(
+          gufo::server::LogLevel::kInfo, "ds41",
+          "event=tp_rank_weights rank=%u heads=%u..%u", e->tp->rank,
+          ds41_tp_head0(e->tp), ds41_tp_head0(e->tp) + ds41_tp_split::kHeads - 1);
+    }
     {
       e->engram = static_cast<ds41_engram_tables*>(
           ds41_xcalloc(1, sizeof(ds41_engram_tables)));
-      engram_open(e->engram, e->weights, e->model, engram_path);
+      engram_open(e->engram, e->weights, e->model, engram_path,
+                  (uint32_t)engram_index);
       gufo::server::Logger::LogFormatted(
           gufo::server::LogLevel::kInfo, "ds41",
           "%s: %u backbone shard(s), %.2f GiB device-eligible weights; Engram %s "
@@ -1909,7 +2069,15 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
       return 1;
     }
 
-    /* Stream when asked to, or when the whole model does not fit. */
+    /* Stream when asked to, or when the whole model does not fit. A TP2
+     * rank keeps its rows of every expert resident. */
+    if (e->tp && (opt->stream_experts || opt->expert_cache_bytes != 0)) {
+      fprintf(stderr, "ds41: a TP2 rank keeps every expert resident: drop --stream-experts "
+                      "and --expert-cache-bytes\n");
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
+    }
     bool streaming = opt->stream_experts || opt->expert_cache_bytes != 0;
     if (!narrow_f32_routers(e->weights, e->model)) {
       fprintf(stderr, "ds41: failed to upload the BF16 routers\n");
@@ -1924,7 +2092,26 @@ int ds41_engine_open(ds41_engine** out, const ds41_engine_options* opt) {
             : 0;
     uint64_t resident =
         model_resident_bytes(e->model, e->weights, streaming) + router_bytes;
-    const uint64_t needed = resident + dspark_resident_bytes(e->dspark) + (2ull << 30);
+    if (e->tp && e->dspark && !place_tp_drafter(e, available, resident, 2ull << 30)) {
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
+    }
+    const uint64_t needed = resident + dspark_resident_bytes(e->dspark) +
+                            (e->tp && e->dspark ? ds41_dspark_head_bytes(e) : 0) +
+                            (2ull << 30);
+    if (e->tp && available != 0 && needed > available) {
+      gufo::server::Logger::LogFormatted(
+          gufo::server::LogLevel::kError, "ds41",
+          "event=tp_rank_budget rank=%u resident_weights_bytes=%" PRIu64
+          " drafter_bytes=%" PRIu64 " session_reserve_bytes=%" PRIu64
+          " available_bytes=%" PRIu64 ": this rank's experts do not fit resident",
+          e->tp->rank, resident, dspark_resident_bytes(e->dspark), (uint64_t)(2ull << 30),
+          available);
+      ds41_engine_close(e);
+      *out = NULL;
+      return 1;
+    }
     if (!streaming && available != 0 && needed > available) {
       gufo::server::Logger::LogFormatted(
           gufo::server::LogLevel::kInfo, "ds41",
@@ -2048,7 +2235,13 @@ bool ds41_engine_fit_expert_cache(ds41_engine* e) {
 }
 
 bool ds41_engine_has_dspark(const ds41_engine* e) {
-  return e && e->dspark && e->dspark->device;
+  /* A TP2 rank without the pair's drafter verifies its peer's blocks. */
+  return e && ((e->dspark && e->dspark->device) ||
+               (e->tp && e->tp->drafter_rank >= 0));
+}
+
+bool ds41_engine_tp_drafts(const ds41_engine* e) {
+  return e && e->tp && e->tp->drafter_rank >= 0;
 }
 
 int ds41_engine_vocab_size(const ds41_engine* e) {
@@ -2074,6 +2267,7 @@ void ds41_engine_close(ds41_engine* e) {
   ds41_expert_store_log(e->expert_store);
   ds41_expert_store_destroy(e->expert_store);
   weights_free(e->weights);
+  delete e->tp;
   if (e->dspark) {
     ds41_dspark_free(e->dspark);
     model_close(&e->dspark->file);

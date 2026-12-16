@@ -208,13 +208,19 @@ pixel/encoded bytes, hits, misses and evictions.
 
 `--cache-ram-bytes 0` (the default) selects an automatic snapshot budget capped
 at 32 GiB and half the available host RAM after model/state allocation, respecting
-container limits. Available RAM is `MemAvailable` minus `CmaFree`: free CMA
-pages, such as the kernel's KHO scratch area on Ubuntu 26.04, only hold
-movable pages, not GPU allocations. 27B also checks HIP free memory. A
-positive value sets a byte cap that may exceed the automatic budget, up to
-`MemAvailable` minus the larger of `CmaFree` and a 4 GiB host reserve (within
-a container, its limit minus 4 GiB). The OS keeps its reserve in the free CMA
-pages, which the cache cannot pin, so the two are not subtracted together. The
+container limits. Available RAM is `MemAvailable` minus the memory it counts
+in CMA pages: `CmaFree` and the page cache the rest of the CMA area may hold
+(at most `Active(file)` plus `Inactive(file)`). CMA pages, such as the
+kernel's KHO scratch area on Ubuntu 26.04, only hold movable pages, not GPU
+allocations, and reclaiming their page cache frees only CMA pages. The area is
+`CmaTotal`, but KHO scratch is outside it, so the process takes the most
+`CmaFree` it has seen as the area's size: page cache that fills the scratch
+before Gufo sees it free still counts as available (`gufo-org/gufo#2096`).
+27B also checks HIP free memory. A positive value sets a byte cap that may
+exceed the automatic budget, up to `MemAvailable` minus the larger of those
+CMA pages and a 4 GiB host reserve (within a container, its limit minus
+4 GiB). The OS keeps its reserve in the CMA pages, which the cache cannot pin,
+so the two are not subtracted together. The
 startup line reports both as `automatic_bytes` and `max_bytes`.
 `--cache-ram-reserve-bytes N` replaces the 4 GiB reserve with `N` everywhere it
 applies: the explicit-cap ceiling, the shortfall that makes the cache release
@@ -315,6 +321,9 @@ at startup, after loading its model but before committing its RAM budget, with
 an ownership error naming the directory. The lock does not wait: a restarted
 server fails if its predecessor is still draining disk writes when the new one
 finishes loading its model.
+`--cache-disk-max-age` retires checkpoints not stored or restored within the
+limit, at startup and while idle; see the
+[cache reference](cache.md#component-cache-budgets).
 Do not share a directory with another model server; the component cache removes
 their checkpoint and temporary files too, including writes in progress.
 The server ignores `--cache-disk-staging-bytes` and logs
@@ -539,10 +548,13 @@ and work through llama-swap's image routes. LoRA adapters registered with
 [LoRA adapters](../models/qwen-image-2.1.md#lora-adapters). Flat
 `negative_prompt`, `guidance_scale` and `strength` fields (and a base64 `image`
 start image on generations) select classifier-free guidance and image to image
-on both routes. Below full strength, the first image of an edit is the start
-image and further images stay references; a provider that does not declare the `guidance` or
-`image_to_image` capability refuses them with 400, and a request that does not
-fit into free device memory returns 503. See
+on both routes. A `mask` upload on edits (transparent pixels repaint) selects
+inpainting; it counts toward the uploads' bytes and pixels. Below full strength
+or with a mask, the first image of an edit is the start image and further
+images stay references; a provider that does not
+declare the `guidance`, `image_to_image` or `inpainting` capability refuses
+them with 400, and a request that does not fit into free device memory returns
+503. See
 [Settings](../models/qwen-image-2.1.md#settings).
 
 Qwen3-TTS serving is enabled with a dedicated model process. All three 12Hz
@@ -832,8 +844,9 @@ processing defaults; `null` counts as omitted.
 | `lora` | Adapter list; see below |
 | `init_images` | `img2img` only, required: the first entry, as base64 or a base64 data URL; URLs are not fetched |
 | `denoising_strength` | `img2img` only: clamped to 0.01–1; omitted or negative is 0.75, as in sd.cpp and A1111. Ignored by `txt2img` |
-| `mask` | `img2img`: refused with 400 (no inpainting) |
-| `sampler_name`, `scheduler`, `clip_skip`, `enable_hr`, `hr_*`, `alwayson_scripts`, other fields | Ignored |
+| `mask` | `img2img` only: inpainting mask of the init image, as base64 or a base64 data URL, at its size. White (by luma) repaints, the rest is kept; init image and mask share the 32-megapixel budget; 400 if no pixel is repainted or the model does not declare `inpainting` |
+| `inpainting_mask_invert` | `img2img` with `mask`: 1 repaints black instead, 0 (default) white |
+| `sampler_name`, `scheduler`, `clip_skip`, `enable_hr`, `hr_*`, `alwayson_scripts`, `mask_blur`, `inpainting_fill`, `inpaint_full_res`, other fields | Ignored |
 
 Without `width` and `height`, `img2img` uses the init image's size on the
 32-pixel grid, scaled down to the size limits; one given side keeps its aspect
@@ -879,8 +892,9 @@ preview: `state.job_count` counts generations running or waiting, so clients
 that wait for an idle server do not wait forever.
 
 Deliberate differences from stable-diffusion.cpp: no `sd_cpp_extra_args`,
-`<lora:...>` tags, `mask`, `extra_images`, highres fix, ADetailer, previews or
-interrupt; samplers, schedulers and `clip_skip` are ignored; an omitted
+`<lora:...>` tags, `extra_images`, highres fix, ADetailer, previews or
+interrupt; masks repaint latent blocks (see the model's settings) without
+`mask_blur`; samplers, schedulers and `clip_skip` are ignored; an omitted
 `cfg_scale` is the model's default instead of sd.cpp's engine-wide 7; URL init
 images are never fetched (A1111's `api_enable_requests` setting has no
 equivalent); `img2img` requires `init_images`; wrong field types answer 400
@@ -1580,6 +1594,106 @@ inference and metrics.
 
 `gufo eval` sends `OPENAI_API_KEY` as a bearer credential to remote
 endpoints that require one; the Gufo server itself ignores credentials.
+
+## TP=2 across two hosts
+
+`gufo serve llm` can split Qwen3.8-Flash-Next and DeepSeek V4.1 Flash across
+two hosts. **Rank 0** serves HTTP and runs the scheduler and the cache;
+**rank 1** serves nothing, runs each model call rank 0 makes on its own half,
+and keeps its half of rank 0's checkpoints. Other models refuse
+`--tp-world-size 2` at load.
+
+- Qwen3.8-Flash-Next: each host holds half of every split weight block, and
+  the two ranks sum their partial results over an RDMA link after each mixer
+  and MoE block.
+- DeepSeek V4.1 Flash: each host holds its half of the rows of every split
+  tensor, routed experts included, all resident in memory (about 93 GiB per
+  host for `UD-Q2_K_XL`; the Engram tables stay on disk). The ranks exchange
+  their halves of each split output over the link, so each one sees the full
+  result one host computes, and greedy output matches one host's. With
+  `--speculative dspark` the drafter loads on the rank with more memory left,
+  which logs `tp_drafter_placement`; the pair fails to start when it fits
+  neither. Image input (`--mmproj`) is refused.
+
+```sh
+(umask 077; head -c 32 /dev/urandom > tp.token)
+# Copy the same file to the other host, private there too:
+#   install -m 600 tp.token /etc/gufo/tp.token
+# Host 1 (rank 0):
+gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
+  --tp-world-size 2 --tp-rank 0 --tp-bind 192.0.2.1:29600 \
+  --tp-token-file tp.token --tp-rdma-device rdma0
+# Host 2 (rank 1), with the same model, context, sessions and cache options:
+gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
+  --tp-world-size 2 --tp-rank 1 --tp-peer 192.0.2.1:29600 \
+  --tp-token-file tp.token --tp-rdma-device rdma0
+```
+
+| Option | Meaning |
+| --- | --- |
+| `--tp-world-size 2`, `--tp-rank 0\|1` | This host's place in the pair. |
+| `--tp-bind ADDR:PORT` (rank 0), `--tp-peer HOST:PORT` (rank 1) | Rank 0 accepts rank 1 on PORT (control), PORT+1 (cache notices) and PORT+2 (the RDMA communicator's setup); its `--port` may be none of these on the same address. |
+| `--tp-token-file PATH` | The pair's shared secret, 32 to 4096 random bytes, in a file the serving user owns with mode 0600 or 0400 (a rank refuses another user's file or one with any group or other bit, so a mounted secret needs that owner and mode). Every connection proves it and tags its frames with keys derived from it; frames are not encrypted. |
+| `--tp-transport tcp\|rdma` | How the control and cache connections carry frames after pairing (default `tcp`). |
+| `--tp-rdma-device NAME`, `--tp-rdma-port N`, `--tp-gid-index N` | The RDMA device of the tensor exchanges (required), its port and GID; `gufo diagnose --section rdma` lists them. |
+
+The ranks pair before either loads, then compare in a handshake after loading:
+context length, prefill chunk, MTP, draft length, sessions, vision, YaRN, the
+disk tier's capacity, and a digest of the model files each loaded (weights,
+MTP or draft model, and `--mmproj`). Give both the same options and files; a
+rank that differs refuses the pair. The first TP start hashes the model and
+MTP files whole for that digest; later starts reuse it while the files keep
+their size and timestamps. Rank 0 waits up to 12 minutes for rank 1 to pair;
+then each rank waits up to 60 minutes for the other's load, the hashing of a
+first start included, so a load over that fails the pair. A peer that dies
+while loading is reported within the link's keepalive. Rank 1 sizes its checkpoint store from the backing rank 0's cache
+committed, and refuses to start when it cannot hold that much. Its disk tier
+holds rank 1's half of what rank 0's retains, so both need `--cache-disk` with
+the same `--cache-disk-bytes`, or neither.
+
+A peer that exits or loses the link fails rank 0's open requests, and rank 0
+then exits with status 1. A model call that fails for another reason than the
+request's own constraint (a device or memory error, a lost exchange) breaks
+the pair at once too, since the other rank's half can no longer match it; so
+does such a failure of one member of a batched call. A constraint that cannot
+go on (a structured-output grammar limit, no valid token, a refused token)
+fails only its request on both ranks, when rank 1 holds the same constraint:
+rank 0 sends its source, and a source rank 1 cannot rebuild breaks the pair. A
+constraint without a source (one an extension built) runs one token at a time
+and is applied on rank 0 alone. Run both under a supervisor that restarts
+them; a restarted rank pairs again.
+
+Either rank exits at once on SIGINT or SIGTERM while it pairs or loads. Rank 0
+sends no goodbye when its HTTP server fails to start or throws, or a signal
+arrives between its load and serving, so rank 1 then exits with status 1. Once
+serving, on SIGINT or SIGTERM rank 0 shuts down as a single host does,
+releases its model and cache (which finishes the cache's disk writes), sends
+rank 1 its last cache notices and then tells rank 1 it stopped; rank 1 losing
+the link during that shutdown does not change rank 0's exit status. Rank 1
+exits with status 0 after rank 0's goodbye or its own SIGINT or SIGTERM, and
+with status 1 when the pair breaks. When it stops once serving, it drops its
+queued spill writes (copies already on disk stay) and, for up to 10 minutes,
+reads rank 0's last cache notices after a goodbye and finishes the disk writes
+rank 0's disk entries need, logging `tp_peer_store_flushing` progress, and
+closes its store. A graceful stop can thus take up to 10 minutes on rank 0
+(its cache's disk writes) and then up to 10 more on rank 1: give both
+supervisors stop timeouts that long (systemd `TimeoutStopSec`, `docker stop
+-t`), or a restart restores less; another signal during the flush abandons it
+at once, and rank 1 then exits with status 1 even after a goodbye. Since rank
+1 exits with status 0 after a graceful rank 0 stop, supervise the ranks
+together: restart rank 1 whenever rank 0 restarts, or run it with
+`Restart=always`. A restarted rank 1 with a disk tier waits up to 11 minutes
+for the previous one to release the store's directory before it pairs and
+loads its model.
+
+TP=2 refuses LoRA adapters before the ranks pair. The cache does not rewrite a
+replayed answer to the tokens a live frontier sampled for the same text, since
+rank 1 already has the request's prompt as rank 0 submitted it: a client that
+replays answers with a different tokenization reuses less of them than on one
+host.
+
+> **Warning:** the token authenticates the pair, but rank 0's bind address
+> receives model inputs in the clear. Bind it to a link the two hosts own.
 
 ## Lifecycle and limits
 

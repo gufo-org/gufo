@@ -131,6 +131,7 @@ const int kRoutes[] = {-1,
                        (1 << 12) | (4 << 8) | (8 << 4),
                        (1 << 12) | (8 << 8) | (2 << 4)};
 
+int TestQ8Gated();
 int Test() {
   constexpr int kExperts = 24;
   int failures = 0;
@@ -209,6 +210,111 @@ int Test() {
                               : "FAILED: ")
             << cases - failures << "/" << cases << " cases\n";
   return failures == 0 ? 0 : 1;
+}
+
+// Q8_0 gate/up rows of a 9-16-row grouped launch equal those of a launch
+// of eight rows and one of the rest (MoeBatch pairs two decode chunks).
+int TestQ8Gated() {
+  constexpr int kQ80 = 8;
+  constexpr int kExperts = 32;
+  constexpr int kUsed = 8;
+  constexpr int kHidden = 2048;
+  constexpr int kFf = 512;
+  const auto make = [](std::uint32_t seed) {
+    std::vector<std::uint8_t> w(std::size_t{kExperts} * kFf * (kHidden / 32) *
+                                34);
+    for (std::size_t b = 0; b < w.size(); b += 34) {
+      const __half d = __float2half(Uniform(&seed, 0.002F) + 0.004F);
+      std::memcpy(&w[b], &d, 2);
+      for (int i = 2; i < 34; ++i)
+        w[b + i] = static_cast<std::uint8_t>(NextRandom(&seed) & 0xFF);
+    }
+    return w;
+  };
+  std::uint8_t* gate = Upload(make(0x51U));
+  std::uint8_t* up = Upload(make(0x52U));
+  // Down rows: kHidden rows of kFf, the same block count.
+  std::uint8_t* down = Upload(make(0x53U));
+  int failures = 0;
+  for (int tokens = 9; tokens <= 16; ++tokens) {
+    std::uint32_t seed = 4099U * tokens;
+    std::vector<float> x(static_cast<std::size_t>(tokens) * kHidden);
+    for (auto& v : x)
+      v = Uniform(&seed, 1.0F);
+    // Each row's experts distinct; rows share a few hot experts.
+    std::vector<std::int32_t> ids(static_cast<std::size_t>(tokens) * kUsed);
+    for (int t = 0; t < tokens; ++t)
+      for (int j = 0; j < kUsed; ++j)
+        ids[t * kUsed + j] =
+            (j < 4 ? j * 2 : static_cast<int>(NextRandom(&seed) % 4) * 6 + j) %
+            kExperts;
+    float* d_x = Upload(x);
+    std::int32_t* d_ids = Upload(ids);
+    const std::size_t n = ids.size() * kFf;
+    float* got = Upload(std::vector<float>(n, 1.0F));
+    float* want = Upload(std::vector<float>(n, 2.0F));
+    const std::size_t split = std::size_t{8} * kUsed;
+    if (qwen4exp_mmq_moe_gated_vec(kQ80, gate, up, d_x, d_ids, got, kFf,
+                                   kHidden, tokens, kExperts, kUsed,
+                                   nullptr) != 0 ||
+        qwen4exp_mmq_moe_gated_vec(kQ80, gate, up, d_x, d_ids, want, kFf,
+                                   kHidden, 8, kExperts, kUsed, nullptr) != 0 ||
+        qwen4exp_mmq_moe_gated_vec(kQ80, gate, up, d_x + 8 * kHidden,
+                                   d_ids + split, want + split * kFf, kFf,
+                                   kHidden, tokens - 8, kExperts, kUsed,
+                                   nullptr) != 0)
+      throw std::runtime_error("Q8_0 gated launch failed");
+    std::vector<float> a(n);
+    std::vector<float> b(n);
+    CheckHip(hipMemcpy(a.data(), got, n * sizeof(float), hipMemcpyDeviceToHost),
+             "download");
+    CheckHip(
+        hipMemcpy(b.data(), want, n * sizeof(float), hipMemcpyDeviceToHost),
+        "download");
+    if (std::memcmp(a.data(), b.data(), n * sizeof(float)) != 0) {
+      std::cerr << "MISMATCH Q8_0 gated " << tokens << " rows\n";
+      ++failures;
+    }
+    // The down projection of every slot at once, against 8 rows' slots and
+    // the rest's.
+    const int slots = tokens * kUsed;
+    const std::size_t nd = static_cast<std::size_t>(slots) * kHidden;
+    float* dgot = Upload(std::vector<float>(nd, 1.0F));
+    float* dwant = Upload(std::vector<float>(nd, 2.0F));
+    if (qwen4exp_mmq_moe_vec(kQ80, down, got, d_ids, dgot, kHidden, kFf, slots,
+                             kExperts, 1, nullptr, nullptr, nullptr) != 0 ||
+        qwen4exp_mmq_moe_vec(kQ80, down, got, d_ids, dwant, kHidden, kFf,
+                             static_cast<int>(split), kExperts, 1, nullptr,
+                             nullptr, nullptr) != 0 ||
+        qwen4exp_mmq_moe_vec(kQ80, down, got + split * kFf, d_ids + split,
+                             dwant + split * kHidden, kHidden, kFf,
+                             slots - static_cast<int>(split), kExperts, 1,
+                             nullptr, nullptr, nullptr) != 0)
+      throw std::runtime_error("Q8_0 down launch failed");
+    std::vector<float> da(nd);
+    std::vector<float> db(nd);
+    CheckHip(
+        hipMemcpy(da.data(), dgot, nd * sizeof(float), hipMemcpyDeviceToHost),
+        "download");
+    CheckHip(
+        hipMemcpy(db.data(), dwant, nd * sizeof(float), hipMemcpyDeviceToHost),
+        "download");
+    if (std::memcmp(da.data(), db.data(), nd * sizeof(float)) != 0) {
+      std::cerr << "MISMATCH Q8_0 down " << tokens << " rows\n";
+      ++failures;
+    }
+    CheckHip(hipFree(dgot), "hipFree");
+    CheckHip(hipFree(dwant), "hipFree");
+    for (void* p : {static_cast<void*>(d_x), static_cast<void*>(d_ids),
+                    static_cast<void*>(got), static_cast<void*>(want)})
+      CheckHip(hipFree(p), "hipFree");
+  }
+  CheckHip(hipFree(gate), "hipFree");
+  CheckHip(hipFree(up), "hipFree");
+  CheckHip(hipFree(down), "hipFree");
+  std::cout << (failures == 0 ? "Q8_0 gated and down 9-16 rows match 8 + rest\n"
+                              : "FAILED: Q8_0 gated wide rows\n");
+  return failures;
 }
 
 // Gate/up timing over 256 experts in four weight sets: `tokens` rows of
@@ -392,7 +498,8 @@ int main(int argc, char** argv) {
     if (argc > 1 && std::string(argv[1]) == "--bench")
       return Bench(argc > 2 ? std::atoi(argv[2]) : 200,
                    argc > 3 ? std::atoi(argv[3]) : 0);
-    return Test();
+    const int failures = TestQ8Gated();
+    return Test() != 0 || failures != 0 ? 1 : 0;
   } catch (const std::exception& e) {
     std::cerr << "error: " << e.what() << "\n";
     return 1;

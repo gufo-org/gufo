@@ -20,6 +20,7 @@
 
 #include "src/runtime/cache/disk.hpp"
 #include "src/runtime/cache/ledger.hpp"
+#include "src/runtime/constraint/constraint_error.hpp"
 #include "src/runtime/logging/logging.hpp"
 #include "src/serving/text/tp_executor.hpp"
 #include "src/serving/text/tp_executor_detail.hpp"
@@ -34,6 +35,7 @@ using tp_detail::OpName;
 using tp_detail::RebuildConstraint;
 using tp_detail::RunsForward;
 using tp_detail::SetError;
+using tp_detail::UnsharedMemberFailure;
 
 /// One open request on rank 1: what it needs to execute rank 0's calls for it
 /// and to judge them.
@@ -161,6 +163,14 @@ public:
   void BeforeRelease(cache::ComponentId, cache::Rows,
                      cache::Rows) noexcept override {}
 };
+
+/// A disk notice rank 0 sent before its cache budget: a listing of the live
+/// files, or one removed file.
+struct EarlyNotice {
+  bool live{false};
+  std::vector<cache::TpDiskFile> files;
+};
+
 }  // namespace
 
 /// Rank 1's end of the bulk connection: its descriptors once, then rank 0's
@@ -195,6 +205,86 @@ public:
   void Start() {
     in_ = std::thread([this] { ReceiveLoop(); });
   }
+  /// Waits until the connection ended, as rank 0 ends it after its last
+  /// notice, or `timeout` passed. True when it ended with every notice
+  /// applied; false after the timeout or a notice that broke the protocol
+  /// (`Failure`), which also ends it.
+  bool AwaitEnd(std::chrono::milliseconds timeout) {
+    std::unique_lock<std::mutex> lock(mutex_);
+    const bool ended =
+        !in_.joinable() ||
+        received_.wait_for(lock, timeout, [&] { return received_all_; });
+    return ended && received_all_ && failure_.empty();
+  }
+  /// Before Start: waits for rank 0's committed backing (`kBudget`). Rank 0's
+  /// disk tier may report before it: its startup listing (`kLive`, an empty
+  /// one too: it still drops every file) and files it removed while it
+  /// opened (`kRemoved`, an announced file its startup trim dropped). They
+  /// are kept in `early`, in order, for the store that does not exist yet;
+  /// each then applies as it would have once the store existed, so a later
+  /// listing reconciles against the files an earlier one left. Nothing else
+  /// can come first: publications and releases need a request, and rank 0
+  /// serves none before it sent the budget. Rank 0 loads meanwhile: the
+  /// budget must arrive within `timeout`, or the connection is shut down.
+  std::size_t ReceiveBudget(std::vector<EarlyNotice>* early,
+                            std::chrono::milliseconds timeout) {
+    TpDeadline deadline(timeout, [this] { socket_->Shutdown(); });
+    try {
+      const auto budget = ReceiveBudgetFrames(early);
+      if (!deadline.Finish()) {
+        return budget;
+      }
+    } catch (...) {
+      if (!deadline.Finish()) {
+        throw;
+      }
+    }
+    throw std::runtime_error("rank 0's TP cache budget did not arrive within " +
+                             std::to_string(timeout.count()) +
+                             " ms (it may still be loading)");
+  }
+
+  /// ReceiveBudget without its bound.
+  std::size_t ReceiveBudgetFrames(std::vector<EarlyNotice>* early) {
+    for (;;) {
+      TpBulkHeader header;
+      std::string error;
+      if (!socket_->ReceiveHeader(&header, &error)) {
+        throw std::runtime_error("TP bulk budget failed: " + error);
+      }
+      if (header.kind == TpBulkKind::kBudget && header.bytes == 0) {
+        return static_cast<std::size_t>(header.first);
+      }
+      const bool live = header.kind == TpBulkKind::kLive &&
+                        header.bytes % (kFileBytes + 1) == 0 &&
+                        header.bytes <= kMaxPayload;
+      const bool removed =
+          header.kind == TpBulkKind::kRemoved && header.bytes == kFileBytes;
+      if (!live && !removed) {
+        throw std::runtime_error(
+            "TP bulk frame of kind " +
+            std::to_string(static_cast<unsigned>(header.kind)) +
+            " arrived before rank 0's cache budget");
+      }
+      std::vector<std::byte> payload(static_cast<std::size_t>(header.bytes));
+      if (!payload.empty() && !socket_->ReceivePayload(payload, &error)) {
+        throw std::runtime_error("TP bulk frame payload failed: " + error);
+      }
+      auto& notice = early->emplace_back();
+      notice.live = live;
+      if (removed) {
+        cache::TpDiskFile file{header.is_private != 0, {}};
+        std::memcpy(file.second.data(), payload.data(), kFileBytes);
+        notice.files.push_back(file);
+        continue;
+      }
+      for (std::size_t at = 0; at < payload.size(); at += kFileBytes + 1) {
+        cache::TpDiskFile file{payload[at + kFileBytes] != std::byte{0}, {}};
+        std::memcpy(file.second.data(), payload.data() + at, kFileBytes);
+        notice.files.push_back(file);
+      }
+    }
+  }
   /// Why the connection broke the protocol, or empty: rank 1's store no
   /// longer follows rank 0's cache then, so the pair must stop.
   [[nodiscard]] std::string Failure() const {
@@ -213,9 +303,10 @@ private:
     } catch (...) {
     }
   }
+  static constexpr std::size_t kFileBytes = 16;
+  static constexpr std::uint64_t kMaxPayload = std::uint64_t{1} << 28;
+
   void ReceiveLoop() noexcept {
-    constexpr std::size_t kFileBytes = 16;
-    constexpr std::uint64_t kMaxPayload = std::uint64_t{1} << 28;
     std::vector<std::byte> payload;
     for (;;) {
       TpBulkHeader header;
@@ -485,12 +576,79 @@ const cache::ComponentDescriptor& TpExecutor::Descriptor(
   throw std::invalid_argument("TP transfer names no component");
 }
 
-TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
-                       std::size_t state_count,
-                       std::shared_ptr<TpBulkSocket> bulk,
-                       std::shared_ptr<TpCallScope> scope,
-                       cache::TpPeerStoreOptions store,
-                       std::optional<std::size_t> load_read_ahead)
+bool TpExecutor::FinishPeerStore(std::chrono::milliseconds bound,
+                                 bool peer_ended) {
+  const auto start = std::chrono::steady_clock::now();
+  // Rank 0's last notices first, then no thread but the store's writer
+  // touches the store. After its goodbye rank 0 closes the bulk connection
+  // once its last notice is out, so this waits for that within `bound`;
+  // otherwise rank 0 may still run, and the connection waits only a moment.
+  bool notices = true;
+  if (peer_ended && bulk_ != nullptr && !bulk_->AwaitEnd(bound)) {
+    Logger::Warn("tp", "event=tp_peer_notices_incomplete");
+    notices = false;
+  }
+  bulk_.reset();
+  readers_.reset();
+  const auto dropped = store_->DropSpillWrites();
+  const auto elapsed_ms = [&] {
+    return std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - start)
+                              .count());
+  };
+  bool done = false;
+  for (;;) {
+    const auto stats = store_->Snapshot();
+    Logger::Info(
+        "tp", "event=tp_peer_store_flushing pending_writes=" +
+                  std::to_string(stats.queued_writes) +
+                  " pending_bytes=" + std::to_string(stats.queued_write_bytes) +
+                  " dropped_spills=" + std::to_string(dropped) +
+                  " elapsed_ms=" + elapsed_ms());
+    const auto left = bound - (std::chrono::steady_clock::now() - start);
+    if (left <= std::chrono::steady_clock::duration::zero()) {
+      break;
+    }
+    // Progress every 5 seconds while the writer works through the queue.
+    if (store_->Flush(std::min<std::chrono::milliseconds>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(left),
+            std::chrono::seconds(5)))) {
+      done = true;
+      break;
+    }
+  }
+  Logger::Info("tp", std::string("event=tp_peer_store_flushed complete=") +
+                         (done ? "true" : "false") +
+                         " elapsed_ms=" + elapsed_ms());
+  if (!done) {
+    return false;
+  }
+  // Closing the store rewrites an index cut back after a failed append. Its
+  // queues are empty, so this is quick; a closing store that still hangs is
+  // left to the process exit.
+  auto closed = std::make_shared<std::promise<void>>();
+  auto finished = closed->get_future();
+  std::thread close([store = std::move(store_), closed]() mutable {
+    store.reset();
+    closed->set_value();
+  });
+  const auto left =
+      std::max(bound - (std::chrono::steady_clock::now() - start),
+               std::chrono::steady_clock::duration(std::chrono::seconds(5)));
+  if (finished.wait_for(left) != std::future_status::ready) {
+    close.detach();
+    Logger::Warn("tp", "event=tp_peer_store_close_incomplete");
+    return false;
+  }
+  close.join();
+  return notices;
+}
+
+TpExecutor::TpExecutor(
+    std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
+    std::shared_ptr<TpBulkSocket> bulk, std::shared_ptr<TpCallScope> scope,
+    cache::TpPeerStoreOptions store, std::optional<std::size_t> load_read_ahead,
+    bool peer_budget, std::chrono::milliseconds budget_timeout)
     : runner_(std::move(runner)), scope_(std::move(scope)) {
   if (runner_ == nullptr || state_count == 0 || bulk == nullptr) {
     throw std::invalid_argument(
@@ -525,6 +683,11 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
     states_.push_back(std::move(state));
   }
   choices_.resize(states_.size());
+  // Rank 0 commits its cache's backing once its slots exist too.
+  std::vector<EarlyNotice> early;
+  if (peer_budget) {
+    store.ram_bytes = bulk_->ReceiveBudget(&early, budget_timeout);
+  }
   // As rank 0's cache does: backing is sized and committed once the slots
   // exist, from what the host still holds then.
   {
@@ -534,8 +697,18 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
         claim.retained_snapshot_ceiling_bytes.value_or(measured);
     // Only the host's ceiling bounds it here: in automatic mode rank 0 uses
     // its measured size, so the caller passes rank 0's resolved RAM size, or
-    // rank 1 could commit up to the ceiling while rank 0 keeps less.
-    store.ram_bytes = std::min(store.ram_bytes, ceiling);
+    // rank 1 could commit up to the ceiling while rank 0 keeps less. A store
+    // smaller than rank 0's cache would drop halves rank 0 still holds, and
+    // refuse stashes while its copies are being written, which breaks the
+    // pair under load: refuse to start instead.
+    if (store.ram_bytes > ceiling) {
+      throw std::runtime_error(
+          "rank 1 can hold " + std::to_string(ceiling) +
+          " bytes of cache backing, less than the " +
+          std::to_string(store.ram_bytes) +
+          " bytes rank 0's cache committed: give rank 0 a smaller RAM cache "
+          "or rank 1 more free host memory");
+    }
   }
   if (resources_->commit_backing && store.ram_bytes != 0) {
     resources_->commit_backing(store.ram_bytes);
@@ -546,6 +719,13 @@ TpExecutor::TpExecutor(std::shared_ptr<TextModelRunner> runner,
   const bool disk_tier = !store.disk_directory.empty();
   store_ = std::make_unique<cache::TpPeerStore>(resources_->allocate,
                                                 std::move(store));
+  for (const auto& notice : early) {
+    if (notice.live) {
+      store_->Live(notice.files);
+    } else {
+      store_->Removed(notice.files.front());
+    }
+  }
   // Disk loads are separate small reads; reading several ahead overlaps them
   // (zero loads each inline).
   read_ahead_ =
@@ -768,8 +948,11 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
     }
     prompt.push_back(static_cast<TextRunnerToken>(token));
   }
-  // A constraint or reasoning budget rank 1 cannot rebuild fails the request,
-  // not the pair.
+  // A reasoning budget rank 1 cannot rebuild fails the request, not the pair.
+  // A constraint it cannot rebuild breaks the pair: rank 0 builds it from the
+  // same source with the same code, so the ranks have diverged, and rank 0
+  // treats the constraint's runtime failures as shared on the promise that
+  // this rank holds it.
   auto sampling = begin.sampling;
   std::string constraint_error;
   if (begin.constraint_source) {
@@ -783,8 +966,8 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
   std::string budget_error;
   if (begin.reasoning_budget) {
     try {
-      sampling.reasoning_budget =
-          runner_->BuildReasoningBudget(*begin.reasoning_budget, prompt);
+      sampling.reasoning_budget = runner_->BuildReasoningBudget(
+          *begin.reasoning_budget, prompt, begin.reasoning_initial);
     } catch (const std::exception& exception) {
       budget_error = exception.what();
     } catch (...) {
@@ -797,6 +980,22 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
     request = std::make_unique<Request>(begin, sampling, prompt);
   } catch (...) {
     sampler_error = Describe(std::current_exception());
+  }
+  if (begin.constraint_source &&
+      (!constraint_error.empty() || request == nullptr)) {
+    const auto reason =
+        "TP request " + std::to_string(begin.sequence) +
+        (constraint_error.empty()
+             ? " has a constraint rank 1 could not build a sampler for: " +
+                   sampler_error
+             : " has a constraint rank 1 could not rebuild: " +
+                   constraint_error);
+    if (scope_ != nullptr) {
+      // Rank 0 may already wait in the request's first exchange.
+      scope_->Abort(reason);
+    }
+    SetError(error, reason);
+    return false;
   }
   if (request == nullptr) {
     // Its calls still run, on the request's plain sampler, so the stream
@@ -811,10 +1010,6 @@ bool TpExecutor::Open(const TpControlCommand& begin, std::string* error) {
   if (!budget_error.empty()) {
     request->Note("rank 1 could not rebuild the request's reasoning budget: " +
                   budget_error);
-  }
-  if (!constraint_error.empty()) {
-    request->Note("rank 1 could not rebuild the request's constraint: " +
-                  constraint_error);
   }
   if (begin.reasoning_budget && sampling.reasoning_budget == nullptr) {
     request->Note("rank 1 could not rebuild the request's reasoning budget");
@@ -948,8 +1143,16 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
     return false;
   }
   std::string call_error;
+  // A constraint's runtime failure in a decode under the request's
+  // constraint, which rank 0 meets at the same point: the scope ends cleanly
+  // and the request alone fails. Elsewhere it breaks the pair, as on rank 0.
+  bool mirrored_failure = false;
   // The call left logits rank 0 selects from next: choose after the scope.
   bool choose = false;
+  // The sampler follows the call's tokens after the scope: a constraint that
+  // refuses one fails the request, as on rank 0, not the pair.
+  std::optional<TextRunnerToken> accept_token;
+  std::optional<TextDecodeStep> decoded;
   try {
     auto& state = StateFor(instruction.state);
     // Multi-token cycles stop at EOS unless the request ignores it, on both
@@ -1013,9 +1216,7 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
                       " at instruction " + std::to_string(instruction.index));
         }
         runner_->Advance(state, token);
-        request.sampler.Accept(token);
-        DigestTpAdvance(request.digest, runner_->CheckpointPosition(state));
-        choose = request.greedy;
+        accept_token = token;
         break;
       }
       case TpInstructionOp::kDecode: {
@@ -1023,15 +1224,8 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
             DrawFromWire(instruction.rng, instruction.pending));
         // Rank 0's draft count, which it chose from its own history
         // (ExecuteCommand refuses a decode without one).
-        const auto step = tp_->DecodeStepPlanned(
+        decoded = tp_->DecodeStepPlanned(
             state, instruction.count, request.sampler, instruction.drafts - 1);
-        for (const auto& selection : step.selections) {
-          request.sampler.Accept(selection.token);
-        }
-        // Rank 0 usually decodes again, so a choice here would be wasted;
-        // an advance that follows selects on the spot.
-        DigestTpDecode(request.digest, step,
-                       runner_->CheckpointPosition(state));
         break;
       }
       case TpInstructionOp::kAdvanceBatch:
@@ -1045,17 +1239,55 @@ bool TpExecutor::ExecuteCall(std::uint64_t sequence, Request& request,
       case TpInstructionOp::kNone:
         throw std::logic_error("TP instruction has no model call");
     }
+  } catch (const sampling::ConstraintRuntimeError&) {
+    mirrored_failure = instruction.op == TpInstructionOp::kDecode &&
+                       request.sampler.config().constraint != nullptr;
+    call_error = "rank 1 " + std::string(OpName(instruction.op)) +
+                 " failed: " + Describe(std::current_exception());
+    DigestTpFailure(request.digest);
+    request.Note(call_error);
   } catch (...) {
     call_error = "rank 1 " + std::string(OpName(instruction.op)) +
                  " failed: " + Describe(std::current_exception());
     DigestTpFailure(request.digest);
     request.Note(call_error);
   }
+  if (forward && !call_error.empty() && !mirrored_failure &&
+      scope_ != nullptr) {
+    // Rank 0 may wait in an exchange this rank never made: fail it now
+    // instead of at its exchange timeout, and stop serving the pair.
+    scope_->Abort(call_error);
+    SetError(error, call_error);
+    return false;
+  }
   if (forward && !EndScope(instruction.index, error)) {
     if (!call_error.empty() && error != nullptr) {
       *error = call_error + "; " + *error;
     }
     return false;
+  }
+  if (call_error.empty() && (accept_token || decoded)) {
+    try {
+      auto& state = StateFor(instruction.state);
+      if (accept_token) {
+        request.sampler.Accept(*accept_token);
+        DigestTpAdvance(request.digest, runner_->CheckpointPosition(state));
+        choose = request.greedy;
+      } else {
+        for (const auto& selection : decoded->selections) {
+          request.sampler.Accept(selection.token);
+        }
+        // Rank 0 usually decodes again, so a choice here would be wasted;
+        // an advance that follows selects on the spot.
+        DigestTpDecode(request.digest, *decoded,
+                       runner_->CheckpointPosition(state));
+      }
+    } catch (...) {
+      call_error = "rank 1 " + std::string(OpName(instruction.op)) +
+                   " failed: " + Describe(std::current_exception());
+      DigestTpFailure(request.digest);
+      request.Note(call_error);
+    }
   }
   if (!call_error.empty() && !runner_->DeviceUsable()) {
     // A lost device fails every later call too: break the pair now.
@@ -1141,6 +1373,8 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
     return false;
   }
   std::vector<TextDecodeStep> steps;
+  std::string batch_error;
+  bool mirrored_failure = false;
   try {
     if (decode) {
       // Rank 0's draft count, which it chose from its own timings.
@@ -1162,11 +1396,36 @@ bool TpExecutor::ExecuteBatch(const TpInstruction& instruction,
   } catch (...) {
     // The batch failed as a whole, including members it had run.
     const auto failure = std::current_exception();
+    try {
+      std::rethrow_exception(failure);
+    } catch (const sampling::ConstraintRuntimeError&) {
+      // Shared only in a decode under a member's constraint, as on rank 0.
+      mirrored_failure =
+          decode && std::ranges::any_of(members, [](const Request* member) {
+            return member->sampler.config().constraint != nullptr;
+          });
+    } catch (...) {
+    }
+    batch_error = "rank 1 " + std::string(OpName(instruction.op)) +
+                  " failed: " + Describe(failure);
     for (auto& member : failures) {
       if (!member) {
         member = failure;
       }
     }
+  }
+  // A member's failure rank 0 may not share breaks the pair too.
+  for (std::size_t index = 0; batch_error.empty() && index < members.size();
+       ++index) {
+    batch_error = UnsharedMemberFailure(
+        index, failures[index],
+        decode && members[index]->sampler.config().constraint != nullptr);
+  }
+  if (!batch_error.empty() && !mirrored_failure && scope_ != nullptr) {
+    // As in ExecuteCall: rank 0 may wait in an exchange this rank never made.
+    scope_->Abort(batch_error);
+    SetError(error, batch_error);
+    return false;
   }
   if (!EndScope(instruction.index, error)) {
     return false;

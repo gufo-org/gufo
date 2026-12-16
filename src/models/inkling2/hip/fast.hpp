@@ -140,11 +140,25 @@ struct ConvResidArgs {
   // With `cap`: each row's index within its session's rows (a step may verify
   // several sessions, each one's rows consecutive); null: all rows one session.
   const int* ri = nullptr;
+  // Steering of the write (a steered launch when non-null): row b's input
+  // (after the nsum partials are added) becomes x + steer_scale[b] * steer_v,
+  // the scales from ConvResidSteerScales over this step's rows.
+  // A null steer_scale (no `cap`) has the launch reduce each row's scale in
+  // one block per row from steer_coefficient and steer_ablate instead, with
+  // no pre-pass.
+  const float* steer_v = nullptr;
+  const float* steer_scale = nullptr;
+  float steer_coefficient = 0.0f;
+  int steer_ablate = 0;
 };
 /// Rows of one verification step (Engine::kMaxVerifyRows).
 inline constexpr int kVerifyRows = 64;
 /// Batched (nb tokens): x, cur, blk are [nb][2304]; token b uses slot[b * 48].
 void ConvResid(hipStream_t s, const ConvResidArgs& a, int nb = 1);
+/// The steering scales of `a`'s nb rows into `scales`, in the order the
+/// ConvResid and mix kernels reduce a row without them.
+void ConvResidSteerScales(hipStream_t s, const ConvResidArgs& a, int nb,
+                          float* scales);
 /// After a verification step: every history of the session's 48 slots
 /// becomes the last 3 inputs of (history, the first `keep` of its captured
 /// rows, which start at step row `row0`).
@@ -415,17 +429,22 @@ void AttnPrefill(hipStream_t s, const PrefillAttn& a);
 /// After MoeDownPrefill: cur[t] += post conv (w, scale) of the slot sums of
 /// `pairs` weighted by `sw` ([t][8] routing weights), with the convolution
 /// history `state` [c][3], which is then advanced by the t inputs.
+/// With `sv`, token t's slot sum is steered by direction sv and scale ss[t]
+/// (also below).
 void MoeTail(hipStream_t s, const float* pairs, float* state, const float* w,
-             float* cur, int t, int c, float scale, const float* sw);
+             float* cur, int t, int c, float scale, const float* sw,
+             const float* sv = nullptr, const float* ss = nullptr);
 /// Captures the MoE post-convolution history after the first `t` tokens of
 /// `pairs` ([T][8][c], weighted by `sw`) without modifying `old_state`.
 void MoeTailStateCapture(hipStream_t s, const float* pairs,
                          const float* old_state, float* dst_state, int t, int c,
-                         const float* sw);
+                         const float* sw, const float* sv = nullptr,
+                         const float* ss = nullptr);
 /// cur[t] += post conv of x with the history `state`, which is then advanced
 /// (hip::Conv + ConvStateUpdate + Add in one pass).
 void ConvAdd(hipStream_t s, const float* x, float* state, const float* w,
-             float* cur, int t, int c, float scale);
+             float* cur, int t, int c, float scale, const float* sv = nullptr,
+             const float* ss = nullptr);
 
 /// Prefill loop controller and router over T tokens (F32 or exact-BF16 weights,
 /// tiled SIMT).

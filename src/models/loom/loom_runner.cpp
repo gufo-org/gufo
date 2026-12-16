@@ -16,6 +16,8 @@
 //   it, and streamed to Gufo in one canonical markup: reasoning inside
 //   <think>...</think>, answers as text, tool calls as <tool_call> JSON
 //   blocks. Gufo's parsers then serve every endpoint for every architecture.
+//   Calls in a syntax Gufo reads itself (Qwen XML, Hermes, and the formats
+//   loom_tool_scan.hpp registers) stream raw, in the model's own spelling.
 //
 // Sampling runs on device with the package's sampler (temperature, top-k,
 // top-p, seed). Gufo's grammar constraints, logprobs, min-p and penalties need
@@ -27,10 +29,13 @@
 // other request, and every package without the capability, keeps the device
 // path unchanged.
 
+#include <gufo/ext/prompt_lookup.hpp>
+
 #include "loom_cache.hpp"
 #include "loom_chat.hpp"
 #include "loom_dialect.hpp"
 #include "loom_source.hpp"
+#include "loom_tool_scan.hpp"
 
 namespace gufo::loom {
 namespace {
@@ -63,12 +68,26 @@ public:
   bool produced{false};
   bool unconstrained{false};
   bool flushed{false};
+  // A drafted step consumed one of the package's extra stop tokens: the
+  // response has ended, though the row went on.
+  bool ended{false};
   // Whether the streamed output is inside reasoning, and its token count.
   bool reasoning{false};
   std::size_t reasoning_tokens{0};
   bool budget_closed{false};
   // Whether any canonical output text was streamed yet.
   bool emitted{false};
+  // Copy drafts (prompt lookup): the request's committed tokens and the
+  // pending selection after them, and the index over them. Off for the rest
+  // of the request once the history no longer matches the row.
+  std::vector<std::int32_t> history;
+  speculative::PromptLookup<std::int32_t> lookup;
+  bool history_ok{false};
+  // The response wrote a native call marker: from it on, its raw text goes
+  // to Gufo's parser instead of the package's output reader.
+  bool raw_calls{false};
+  // Whether the raw output is inside the model's reasoning markers.
+  bool raw_reasoning{false};
 
   // Host sampling (the logits capability). `flag` is what the row's bound
   // sampling asks of the package's next epoch; `sticky` keeps it on once a
@@ -109,6 +128,137 @@ LoomState& Require(ext::TextRunnerState& state) {
   return *loom;
 }
 
+// Whether copy drafts pay depends on the package: verifying copied spans
+// beats a DFlash drafter's proposals, while next to Qwen4's MTP drafter an
+// epoch holding a copied span runs slower for every row in it. The gate
+// compares drafted epochs in which some row could copy, by output tokens per
+// millisecond at each batch width, in alternating runs: copying (kFirstCopyRun
+// epochs until both rates are known, then kCopyRun) and drafting alone
+// (kPlainRun). The first epoch of a run is not measured: after copied tokens
+// the drafter first catches up. Where copying measures slower, its run ends
+// and the drafting run grows by kFirst epochs, doubling to kMax while copies
+// keep losing. Copies are verified either way, so this changes only speed.
+class CopyGate {
+public:
+  // Called once per drafted epoch that has copies to offer: whether to copy.
+  [[nodiscard]] bool Allow(std::size_t width) {
+    auto& w = At(width);
+    if (w.left == 0) {
+      w.copying = !w.copying;
+      w.left = !w.copying  ? kPlainRun + w.penalty
+               : w.Known() ? kCopyRun
+                           : kFirstCopyRun;
+      w.settling = true;
+    }
+    --w.left;
+    return w.copying;
+  }
+  void Observe(std::size_t width, bool copied, double tokens, double ms) {
+    auto& w = At(width);
+    if (w.settling || ms <= 0.0) {
+      w.settling = false;
+      return;
+    }
+    auto& bucket = copied ? w.copy : w.plain;
+    const double rate = tokens / ms;
+    bucket.rate = bucket.n ? bucket.rate + kAlpha * (rate - bucket.rate) : rate;
+    ++bucket.n;
+    if (!copied || !w.Known())
+      return;
+    if (w.copy.rate < kMargin * w.plain.rate) {
+      w.penalty = std::clamp<std::size_t>(w.penalty ? 2 * w.penalty : kFirst,
+                                          kFirst, kMax);
+      w.left = 0;  // the drafting run starts with the next epoch
+    } else {
+      w.penalty = 0;
+    }
+  }
+
+  static constexpr std::size_t kFirstCopyRun = 24;
+  static constexpr std::size_t kCopyRun = 56;
+  static constexpr std::size_t kPlainRun = 8;
+  static constexpr std::size_t kMinSamples = 4;
+  static constexpr std::size_t kFirst = 16;
+  static constexpr std::size_t kMax = 512;
+  static constexpr double kMargin = 0.98;
+  static constexpr double kAlpha = 0.1;
+
+private:
+  struct Bucket {
+    double rate{0.0};
+    std::size_t n{0};
+  };
+  struct Width {
+    Bucket copy, plain;
+    bool copying{false}, settling{false};
+    std::size_t left{0}, penalty{0};
+    [[nodiscard]] bool Known() const {
+      return copy.n >= kMinSamples && plain.n >= kMinSamples;
+    }
+  };
+  Width& At(std::size_t width) {
+    if (widths_.size() <= width)
+      widths_.resize(width + 1);
+    return widths_[width];
+  }
+  std::vector<Width> widths_;
+};
+
+// ------------------------------------------------------------ dialects ---
+
+// Package call formats Gufo's host parses through a dialect registered here
+// (loom_register), by call_format: their calls stream as the model writes
+// them. The marker opening a call is the syntax's own.
+struct ScannedFormat {
+  std::string_view call_format;
+  std::string_view id;
+};
+inline constexpr std::array<ScannedFormat, 1> kScannedFormats{{
+    {"gemma4", "loom-gemma4"},
+}};
+
+const ScannedFormat* FindScannedFormat(std::string_view call_format) {
+  for (const auto& format : kScannedFormats)
+    if (format.call_format == call_format)
+      return &format;
+  return nullptr;
+}
+
+// The syntax of a scanned format; its spelling does not depend on the rest
+// of the package's chat configuration.
+const Syntax& ScannedSyntax(std::size_t index) {
+  static const auto syntaxes = [] {
+    std::vector<Syntax> all;
+    for (const auto& format : kScannedFormats) {
+      json::Value chat = json::Value::object();
+      chat["call_format"] = std::string(format.call_format);
+      all.push_back(*NativeDialectOf(chat).tools);
+    }
+    return all;
+  }();
+  return syntaxes.at(index);
+}
+
+template<std::size_t Index>
+void ScanFormat(std::string_view text,
+                std::span<const std::string_view> markers,
+                std::vector<ext::ScannedToolCall>* calls,
+                std::vector<std::pair<std::size_t, std::size_t>>* spans,
+                bool partial) {
+  ScanCalls(ScannedSyntax(Index), text, markers, calls, spans, partial);
+}
+
+template<std::size_t... Index>
+void RegisterScannedFormats(std::index_sequence<Index...>) {
+  (ext::RegisterToolDialect({
+       .markers = {std::string_view(ScannedSyntax(Index).open)},
+       .scan_tool_calls = &ScanFormat<Index>,
+       .id = std::string(kScannedFormats[Index].id),
+       .syntax = ScannedSyntax(Index),
+   }),
+   ...);
+}
+
 // --------------------------------------------------------------- runner ---
 
 class LoomRunner final : public ext::TextModelRunner {
@@ -141,6 +291,29 @@ public:
         std::fprintf(stderr,
                      "loom: this preset's state cannot be saved as images; "
                      "the prompt cache stays in device memory\n");
+    }
+    if (model_->chat_config()) {
+      // Calls in a syntax Gufo parses itself stream as the model writes them
+      // (argument deltas), instead of after the response as the package's
+      // reader returns them.
+      const auto& chat = *model_->chat_config();
+      const auto format = chat.member_str("call_format");
+      const auto* scanned = FindScannedFormat(format);
+      if (format == "qwen_xml" || format == "hermes" || scanned) {
+        qwen_calls_ = format == "qwen_xml";
+        raw_calls_ = chat.member_str("call_marker", "<tool_call>");
+        think_open_ = Trimmed(chat.member_str("think_open"));
+        think_end_ = Trimmed(chat.member_str("think_end"));
+      }
+      if (scanned) {
+        const auto index =
+            static_cast<std::size_t>(scanned - kScannedFormats.data());
+        dialect_id_ = std::string(scanned->id);
+        scanned_syntax_ = ScannedSyntax(index);
+        // The host finds calls by the syntax's opener: the raw text Gufo
+        // hands it starts there.
+        raw_calls_ = scanned_syntax_->open;
+      }
     }
     close_tokens_ = DiscoverReasoningClose();
     const char* source = close_tokens_.empty() ? "probe" : "template";
@@ -189,6 +362,21 @@ public:
                           native_.reasoning_close + "'")
                              .c_str());
     }
+  }
+
+  // The dialect Gufo parses calls with: the package's own for Qwen XML, else
+  // the JSON markup that raw Hermes calls and ToolMarkup both write.
+  [[nodiscard]] sampling::JsonConstraint::ToolFormat ToolFormat()
+      const override {
+    return qwen_calls_ ? sampling::JsonConstraint::ToolFormat::kQwen
+                       : sampling::JsonConstraint::ToolFormat::kJson;
+  }
+
+  // The registered dialect of a scanned format (kScannedFormats), else the
+  // built-in one ToolFormat names.
+  [[nodiscard]] std::string ToolDialectId() const override {
+    return dialect_id_.empty() ? ext::TextModelRunner::ToolDialectId()
+                               : dialect_id_;
   }
 
   // The grammar's view of the model's own tokens (see loom_dialect.hpp):
@@ -279,10 +467,12 @@ public:
     return native_.tools.has_value();
   }
 
+  // The package's stop token or one of its extra ones (LoomModel::ExtraStop).
   [[nodiscard]] bool IsStopToken(std::uint32_t id) const {
     std::lock_guard lock(model_->mutex());
-    return loom_text_embed_is_stop_token(model_->embed(),
-                                         static_cast<std::int32_t>(id)) != 0;
+    const auto token = static_cast<std::int32_t>(id);
+    return loom_text_embed_is_stop_token(model_->embed(), token) != 0 ||
+           model_->ExtraStop(token);
   }
 
   [[nodiscard]] std::uint32_t VocabularySize() const override {
@@ -334,6 +524,40 @@ public:
     return PrepareWith(request, true);
   }
 
+  // Counting needs only this conversation's rendering, not the next turn's.
+  [[nodiscard]] std::optional<std::size_t> CountPromptTokens(
+      const ext::ChatRequest& request) const override {
+    const auto prepared = PrepareWith(request, false);
+    if (!prepared)
+      return std::nullopt;
+    return prepared->tokens.size();
+  }
+
+  // The package's rendering of the prompt as text (/apply-template). An
+  // image renders as one "<image>", not the rows it is projected into.
+  [[nodiscard]] std::optional<std::string> RenderPrompt(
+      const ext::ChatRequest& request) const override {
+    const auto prepared = PrepareWith(request, false);
+    if (!prepared)
+      return std::nullopt;
+    const auto& context =
+        dynamic_cast<const LoomPromptContext&>(*prepared->context);
+    const auto& tokens = prepared->tokens;
+    std::lock_guard lock(model_->mutex());
+    std::string text;
+    std::size_t from = 0;
+    for (const auto& [offset, count] : context.images) {
+      text += DecodeLocked(std::vector<std::int32_t>(
+          tokens.begin() + static_cast<std::ptrdiff_t>(from),
+          tokens.begin() + static_cast<std::ptrdiff_t>(offset)));
+      text += "<image>";
+      from = offset + count;
+    }
+    return text + DecodeLocked(std::vector<std::int32_t>(
+                      tokens.begin() + static_cast<std::ptrdiff_t>(from),
+                      tokens.end()));
+  }
+
   // Renders `request` with the package's chat program; with `next_turn`, also
   // renders the next turn to find the stable cache prefix. Gufo asks for the
   // initial output state right after preparing the same request, so the
@@ -350,9 +574,11 @@ public:
     int status = loom_text_embed_chat_prepare(model_->embed(), body.data(),
                                               body.size(), tokens.data(),
                                               tokens.size(), &count, &handle);
+    bool with_effort = true;
     if (status != 0 && request.reasoning.effort.has_value()) {
       // A package without this effort level: Gufo's other runners ignore
       // an effort they do not support, so render without it.
+      with_effort = false;
       body = ChatBody(model_->info().model_id, request, false);
       status = loom_text_embed_chat_prepare(model_->embed(), body.data(),
                                             body.size(), tokens.data(),
@@ -363,6 +589,8 @@ public:
                                   loom_text_embed_error(model_->embed()));
     auto context = std::make_shared<LoomPromptContext>(model_, handle);
     tokens.resize(count);
+    if (model_->draft_depth() > 0)
+      context->tokens = tokens;
     context->opens_reasoning = OpensReasoningLocked(tokens);
     RememberReasoningLocked(key, context->opens_reasoning);
     // Automatic tool use stays on the device where a lazy grammar cannot
@@ -378,6 +606,14 @@ public:
     context->lazy_tools =
         !request.tools.empty() && !request.response_format &&
         request.tool_choice == ext::ChatRequest::ToolChoice::kAuto;
+    context->stream_calls =
+        !raw_calls_.empty() && !request.tools.empty() &&
+        request.tool_choice != ext::ChatRequest::ToolChoice::kNone;
+    context->shaped =
+        request.response_format != nullptr ||
+        (!request.tools.empty() &&
+         request.tool_choice == ext::ChatRequest::ToolChoice::kRequired) ||
+        !request.forced_tool_name.empty();
     if (request.reasoning.budget_tokens && !close_tokens_.empty())
       context->reasoning_budget = request.reasoning.budget_tokens;
     if (const std::size_t media =
@@ -411,24 +647,29 @@ public:
     // framing begins: Gufo checkpoints before it so the next turn reuses all
     // earlier work, whatever the package's template.
     std::size_t stable = 0;
-    // Other sessions decode between the two renders: each of a long
-    // conversation holds the model mutex for tens of milliseconds.
+    // New conversations repeat the leading system turns and the tools: the
+    // prompt cache keeps a checkpoint where a render of only those (and a
+    // placeholder user turn) departs from this prompt.
+    std::size_t shared = 0;
+    // Other sessions decode between the renders: each of a long conversation
+    // holds the model mutex for tens of milliseconds.
     lock.unlock();
     if (next_turn && !request.messages.empty()) {
       ext::ChatRequest next = request;
       next.messages.emplace_back(ext::ChatRole::kAssistant, "\x01");
       next.messages.emplace_back(ext::ChatRole::kUser, "\x01");
-      const std::string next_body = ChatBody(model_->info().model_id, next);
-      std::vector<std::int32_t> next_tokens(model_->info().context_capacity);
-      std::size_t next_count = 0;
-      lock.lock();
-      if (loom_text_embed_chat_prepare(model_->embed(), next_body.data(),
-                                       next_body.size(), next_tokens.data(),
-                                       next_tokens.size(), &next_count,
-                                       nullptr) == 0) {
-        const std::size_t limit = std::min(count, next_count);
-        while (stable < limit && tokens[stable] == next_tokens[stable])
-          ++stable;
+      stable = CommonPrefix(next, with_effort, tokens, count, lock);
+      std::size_t leading = 0;
+      while (leading < request.messages.size() &&
+             (request.messages[leading].role == ext::ChatRole::kSystem ||
+              request.messages[leading].role == ext::ChatRole::kDeveloper))
+        ++leading;
+      if ((leading > 0 || !request.tools.empty()) &&
+          leading < request.messages.size()) {
+        ext::ChatRequest head = request;
+        head.messages.resize(leading);
+        head.messages.emplace_back(ext::ChatRole::kUser, "\x01");
+        shared = CommonPrefix(head, with_effort, tokens, count, lock);
       }
     }
     return ext::TextPreparedPrompt{
@@ -436,7 +677,34 @@ public:
                                                tokens.begin() + count),
         .context = std::move(context),
         .cache_prefix_tokens = stable < count ? stable : 0,
+        .shared_prefix_tokens = shared < stable ? shared : 0,
     };
+  }
+
+  // How many leading tokens of `tokens` (`count` of them) a render of
+  // `request` shares; zero when the package refuses it. `with_effort` is
+  // whether the prompt rendered with the request's reasoning effort. Holds
+  // `lock` (the model mutex, released on entry) for the render only.
+  [[nodiscard]] std::size_t CommonPrefix(
+      const ext::ChatRequest& request, bool with_effort,
+      const std::vector<std::int32_t>& tokens, std::size_t count,
+      std::unique_lock<std::recursive_mutex>& lock) const {
+    const std::string body =
+        ChatBody(model_->info().model_id, request, with_effort);
+    std::vector<std::int32_t> other(model_->info().context_capacity);
+    std::size_t other_count = 0;
+    if (!lock.owns_lock())
+      lock.lock();
+    std::size_t common = 0;
+    if (loom_text_embed_chat_prepare(model_->embed(), body.data(), body.size(),
+                                     other.data(), other.size(), &other_count,
+                                     nullptr) == 0) {
+      const std::size_t limit = std::min(count, other_count);
+      while (common < limit && tokens[common] == other[common])
+        ++common;
+    }
+    lock.unlock();
+    return common;
   }
 
   void SetPromptContext(
@@ -458,10 +726,25 @@ public:
     loom.produced = false;
     loom.unconstrained = false;
     loom.flushed = false;
+    loom.ended = false;
     loom.reasoning = loom.context != nullptr && loom.context->opens_reasoning;
     loom.reasoning_tokens = 0;
     loom.budget_closed = false;
     loom.emitted = false;
+    // The rendered prompt is the history copies come from, however much of
+    // it a restore covers (text prompts only: image rows hold placeholder
+    // tokens).
+    loom.history_ok = loom.context != nullptr &&
+                      !loom.context->tokens.empty() &&
+                      !loom.context->has_images();
+    if (loom.history_ok)
+      loom.history = loom.context->tokens;
+    else
+      loom.history.clear();
+    loom.lookup.Clear();
+    loom.lookup.BeginRequest();
+    loom.raw_calls = false;
+    loom.raw_reasoning = loom.reasoning;
     loom.ResetHost();
     model_->Check(loom_text_embed_decoder_reset(loom.decoder), "decoder");
   }
@@ -711,7 +994,7 @@ public:
   template<class Reserve>
   bool ReserveLocked(Reserve&& reserve) const {
     for (;;) {
-      if (model_->Check(reserve(), "reserve", 1) == 0)
+      if (model_->Run(reserve(), "reserve", 1) == 0)
         return true;
       if (!model_->ReleaseOldest())
         return false;
@@ -768,18 +1051,18 @@ public:
       if (loom.slot->deferred >= 0) {
         const std::int32_t token =
             static_cast<std::int32_t>(loom.slot->deferred);
-        model_->Check(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
-                      "prefill");
+        model_->Run(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
+                    "prefill");
       }
       const std::size_t now = count - (last ? 1 : 0);
       const std::size_t step =
           std::max<std::size_t>(model_->info().prefill_capacity, 1);
       for (std::size_t done = 0; done < now;) {
         const std::size_t chunk = std::min(step, now - done);
-        model_->Check(loom_text_embed_row_prefill_request(
-                          embed, loom.row(), loom.context->request,
-                          offset + done, chunk, 0),
-                      "prefill");
+        model_->Run(loom_text_embed_row_prefill_request(
+                        embed, loom.row(), loom.context->request, offset + done,
+                        chunk, 0),
+                    "prefill");
         done += chunk;
       }
       loom.slot->deferred =
@@ -796,9 +1079,9 @@ public:
                  prompt.begin() + offset + count - (last ? 1 : 0));
     loom.slot->deferred = last ? static_cast<std::int64_t>(prompt.back()) : -1;
     if (!input.empty())
-      model_->Check(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
-                                                input.size()),
-                    "prefill");
+      model_->Run(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
+                                              input.size()),
+                  "prefill");
     loom.slot->position += count;
     return {.consumed_tokens = count, .decode_ready = last};
   }
@@ -861,9 +1144,8 @@ public:
     if (rows.empty())
       return;
     try {
-      model_->Check(
-          loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
-          "decode");
+      model_->Run(loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
+                  "decode");
       for (const auto i : packed)
         CommitLocked(Require(advances[i].state.get()));
     } catch (...) {
@@ -889,9 +1171,10 @@ public:
   // package has a drafter. After the epoch each row's next selection is
   // known, so a response that ends here releases its withheld output (tool
   // calls) with its last token. Requests that sample on the host (logits)
-  // run their own undrafted epoch with the host's token. Each row reports
-  // the epoch it ran in: its width is the rows that epoch submitted, so a
-  // batch split into hosted and device epochs reports each one, and a row
+  // run undrafted with the host's token: in the device rows' epoch when no
+  // row drafts, else in their own. Each row reports the epoch it ran in: its
+  // width is the rows that epoch submitted, so a batch split into hosted and
+  // drafted device epochs reports each one, and a row
   // that ran no epoch (stopped, forced, out of budget) keeps the serial
   // default. The embed API returns no plan of its own, so this is the
   // cohort Gufo submitted in one successful call, not a device measurement.
@@ -909,6 +1192,11 @@ public:
     const std::uint32_t depth = model_->draft_depth();
     std::vector<std::size_t> active;
     std::vector<std::uint32_t> rows, limits;
+    // Per active row: the copied proposals (16 slots), how many, and where in
+    // the history they were copied from.
+    std::vector<std::int32_t> drafts;
+    std::vector<std::uint32_t> copied;
+    std::vector<std::size_t> copy_starts;
     // Rows whose token the host chose: index, token, the request's sampler
     // after accepting it.
     struct Hosted {
@@ -961,13 +1249,78 @@ public:
                 : static_cast<std::uint32_t>(
                       std::min<std::size_t>(depth + 1, remaining));
         EnsureExtentLocked(loom, limit ? depth + 2 : 2);
+        drafts.resize(drafts.size() + 16);
+        std::size_t copy_start = 0;
+        const std::uint32_t copies = CopyLocked(
+            loom, static_cast<std::int32_t>(selection.token),
+            sampler.config().temperature > 0.0F, limit ? limit - 1 : 0,
+            drafts.data() + drafts.size() - 16, &copy_start);
         steps[i].selections.push_back(std::move(selection));
         active.push_back(i);
         rows.push_back(loom.row());
         limits.push_back(limit);
+        copied.push_back(copies);
+        copy_starts.push_back(copy_start);
       } catch (...) {
         steps[i].failure = std::current_exception();
       }
+    }
+    // Copies offered this epoch go through the gate (CopyGate), in epochs of
+    // one row only: beside other rows a copied span changes the epoch for
+    // all of them (Qwen4's MTP drafter: the other rows' decode slows by a
+    // fifth), which one epoch's rate does not show fairly.
+    if (active.size() > 1)
+      std::fill(copied.begin(), copied.end(), 0);
+    const bool offered =
+        std::any_of(copied.begin(), copied.end(), [](auto c) { return c; });
+    const bool copying = offered && copy_gate_.Allow(active.size());
+    if (offered && !copying)
+      std::fill(copied.begin(), copied.end(), 0);
+    // Without drafting, every row consumes one token: hosted rows the host's,
+    // device rows their own pending selection, which decode_batch feeds
+    // them. One epoch then serves both kinds instead of two.
+    const bool drafted =
+        std::any_of(limits.begin(), limits.end(), [](auto l) { return l; });
+    if (!hosted.empty() && !active.empty() && !drafted) {
+      try {
+        std::vector<std::uint32_t> all_rows;
+        std::vector<std::int32_t> all_tokens;
+        for (const auto& h : hosted) {
+          all_rows.push_back(Require(decodes[h.index].state.get()).row());
+          all_tokens.push_back(h.token);
+        }
+        for (const auto row : rows) {
+          all_rows.push_back(row);
+          all_tokens.push_back(loom_text_embed_row_token(embed, row));
+        }
+        model_->Check(
+            loom_text_embed_decode_batch_tokens(
+                embed, all_rows.data(), all_rows.size(), all_tokens.data()),
+            "decode");
+        for (auto& h : hosted) {
+          ran_in(steps[h.index], all_rows.size());
+          auto& loom = Require(decodes[h.index].state.get());
+          CommitLocked(loom);
+          if (loom.flag)
+            SampleNextLocked(loom, *h.probe);
+          else
+            loom.next.reset();
+          FinishLocked(loom, steps[h.index], decodes[h.index].max_tokens);
+        }
+        for (const auto i : active) {
+          ran_in(steps[i], all_rows.size());
+          auto& loom = Require(decodes[i].state.get());
+          CommitLocked(loom);
+          FinishLocked(loom, steps[i], decodes[i].max_tokens);
+        }
+      } catch (...) {
+        const auto failure = std::current_exception();
+        for (const auto& h : hosted)
+          steps[h.index].failure = failure;
+        for (const auto i : active)
+          steps[i].failure = failure;
+      }
+      return steps;
     }
     if (!hosted.empty()) {
       try {
@@ -977,10 +1330,10 @@ public:
           hosted_rows.push_back(Require(decodes[h.index].state.get()).row());
           hosted_tokens.push_back(h.token);
         }
-        model_->Check(loom_text_embed_decode_batch_tokens(
-                          embed, hosted_rows.data(), hosted_rows.size(),
-                          hosted_tokens.data()),
-                      "decode");
+        model_->Run(loom_text_embed_decode_batch_tokens(
+                        embed, hosted_rows.data(), hosted_rows.size(),
+                        hosted_tokens.data()),
+                    "decode");
         for (auto& h : hosted) {
           ran_in(steps[h.index], hosted.size());
           auto& loom = Require(decodes[h.index].state.get());
@@ -1000,10 +1353,8 @@ public:
     if (active.empty())
       return steps;
     try {
-      const bool drafted =
-          std::any_of(limits.begin(), limits.end(), [](auto l) { return l; });
       if (!drafted) {
-        model_->Check(
+        model_->Run(
             loom_text_embed_decode_batch(embed, rows.data(), rows.size()),
             "decode");
         for (std::size_t k = 0; k < active.size(); ++k) {
@@ -1016,26 +1367,58 @@ public:
       }
       std::vector<std::int32_t> tokens(16 * rows.size());
       std::vector<std::uint32_t> counts(rows.size()), consumed(rows.size());
-      model_->Check(loom_text_embed_verify_batch(
-                        embed, rows.data(), rows.size(), limits.data(),
-                        tokens.data(), counts.data(), consumed.data()),
-                    "verify");
+      const auto started = std::chrono::steady_clock::now();
+      model_->Run(
+          loom_text_embed_verify_batch_drafts(
+              embed, rows.data(), rows.size(), limits.data(), drafts.data(),
+              copied.data(), tokens.data(), counts.data(), consumed.data()),
+          "verify");
+      if (offered) {
+        const double ms = std::chrono::duration<double, std::milli>(
+                              std::chrono::steady_clock::now() - started)
+                              .count();
+        double produced = 0.0;
+        for (std::size_t k = 0; k < active.size(); ++k)
+          produced += counts[k];
+        copy_gate_.Observe(active.size(), copying, produced, ms);
+      }
       for (std::size_t k = 0; k < active.size(); ++k) {
         auto& step = steps[active[k]];
         ran_in(step, active.size());
         auto& loom = Require(decodes[active[k]].state.get());
         CommitLocked(loom);
         // Every output but the last entered state; the last stays pending.
+        // An extra stop among them (LoomModel::ExtraStop: Loom accepts past
+        // it) ends the response there; the row cannot rewind, so the tokens
+        // it consumed after the stop are reported too, without text, and the
+        // response's history matches the row.
         for (std::uint32_t j = 0; j + 1 < counts[k]; ++j) {
           const auto token = static_cast<TextRunnerToken>(tokens[16 * k + j]);
+          std::string piece = PieceLocked(loom, token);
+          if (loom.stop_at_eos() && model_->ExtraStop(tokens[16 * k + j]))
+            loom.ended = true;
+          if (loom.ended)
+            piece.clear();
           step.selections.push_back(
-              {.token = token, .piece = PieceLocked(loom, token)});
+              {.token = token, .piece = std::move(piece)});
           CommitLocked(loom);
+          if (loom.history_ok)
+            loom.history.push_back(static_cast<std::int32_t>(token));
         }
-        if (limits[k]) {
+        const std::size_t accepted = counts[k] ? counts[k] - 1 : 0;
+        if (copied[k]) {
+          // Copied proposals are drafts too (lookup is their subset), as the
+          // other runners count them.
+          step.draft_rounds = 1;
+          step.draft_tokens = copied[k];
+          step.draft_accepted_tokens = accepted;
+          step.lookup_tokens = copied[k];
+          step.lookup_accepted_tokens = accepted;
+          loom.lookup.Observe(copy_starts[k], copied[k], accepted);
+        } else if (limits[k]) {
           step.draft_rounds = 1;
           step.draft_tokens = depth;
-          step.draft_accepted_tokens = counts[k] ? counts[k] - 1 : 0;
+          step.draft_accepted_tokens = accepted;
         }
         FinishLocked(loom, step, decodes[active[k]].max_tokens);
       }
@@ -1050,6 +1433,14 @@ public:
   [[nodiscard]] std::size_t CheckpointPosition(
       const ext::TextRunnerState& state) const override {
     return dynamic_cast<const LoomState&>(state).position();
+  }
+
+  // A failed Loom model fails every later call (LoomModel::Run), so Gufo
+  // marks it lost: readiness fails and requests end at once until a restart.
+  [[nodiscard]] bool DeviceUsable() const override { return !model_->Failed(); }
+  [[nodiscard]] DeviceProbeStatus PollDevice() const override {
+    return model_->Failed() ? DeviceProbeStatus::kLost
+                            : DeviceProbeStatus::kUsable;
   }
 
 private:
@@ -1085,17 +1476,38 @@ private:
 
   // Releases the request's grammar once: the package samples on device, so
   // Gufo's token masks cannot apply; the package's parser reads the output.
-  static void Unconstrain(LoomState& loom, sampling::SamplerState& sampler) {
-    if (!loom.unconstrained) {
-      sampler = sampler.WithoutConstraint();
-      loom.unconstrained = true;
-    }
+  // A lazy tool grammar, or one that only keeps further calls out after a
+  // tool history, is expected to go; one the request asked for
+  // (response_format, required or named tools) is not enforced, which the log
+  // says once per load.
+  void Unconstrain(LoomState& loom, sampling::SamplerState& sampler) const {
+    if (loom.unconstrained)
+      return;
+    if (sampler.config().constraint != nullptr && loom.context != nullptr &&
+        loom.context->shaped)
+      WarnOnce(unenforced_grammar_,
+               model_->logits().enabled
+                   ? "this package's tool or reasoning syntax has no Gufo "
+                     "grammar"
+                   : "this package returns no logits",
+               "response_format and required tool calls are not enforced");
+    sampler = sampler.WithoutConstraint();
+    loom.unconstrained = true;
+  }
+
+  // Logs a degraded request kind the first time a request needs it.
+  static void WarnOnce(std::atomic<bool>& said, std::string_view why,
+                       std::string_view what) {
+    if (!said.exchange(true))
+      ext::Host{}.Log(ext::LogLevel::kWarn, "loom",
+                      std::string(why) + ": " + std::string(what) +
+                          " (sampling stays on the device)");
   }
 
   void ResetRowLocked(LoomState& loom) const {
     loom_text_embed_row_end(model_->embed(), loom.row());
-    model_->Check(loom_text_embed_row_reset(model_->embed(), loom.row()),
-                  "reset");
+    model_->Run(loom_text_embed_row_reset(model_->embed(), loom.row()),
+                "reset");
     loom.slot->position = 0;
     loom.slot->deferred = -1;
     loom.slot->stale = false;
@@ -1163,18 +1575,16 @@ private:
     const std::size_t width = model_->logits().width;
     loom.logits.assign(std::max(width, vocabulary), -3e38F);
     std::size_t count = 0;
-    model_->Check(loom_text_embed_row_logits(model_->embed(), loom.row(),
-                                             loom.logits.data(), width, &count),
-                  "logits");
+    model_->Run(loom_text_embed_row_logits(model_->embed(), loom.row(),
+                                           loom.logits.data(), width, &count),
+                "logits");
     // Ids the head has no row for stay at the padding value; ids past the
     // tokenizer are not tokens.
     const std::span<const float> row(loom.logits.data(), vocabulary);
     const auto token = state.Sample(row);
     LoomState::HostNext next;
     next.token = token;
-    next.stop = loom.stop_at_eos() &&
-                loom_text_embed_is_stop_token(model_->embed(),
-                                              static_cast<std::int32_t>(token));
+    next.stop = loom.stop_at_eos() && IsStopToken(token);
     next.rng = state.rng_state();
     next.logprobs =
         sampling::CollectLogprobs(row, token, state.config().logprobs);
@@ -1213,6 +1623,9 @@ private:
     // take) the package samples on device and its parser reads the output.
     if (!CanConstrain(loom))
       Unconstrain(loom, sampler);
+    if (!model_->logits().enabled && StaticNeed(sampler.config()))
+      WarnOnce(unenforced_controls_, "this package returns no logits",
+               "logprobs, min_p and repetition penalties are ignored");
     EnsureExtentLocked(loom, 2);
     const bool hosted = HostedLocked(loom, sampler.config());
     const bool consuming = loom.slot->deferred >= 0;
@@ -1224,8 +1637,8 @@ private:
     if (consuming) {
       const std::int32_t token = static_cast<std::int32_t>(loom.slot->deferred);
       loom.slot->deferred = -1;
-      model_->Check(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
-                    "prefill");
+      model_->Run(loom_text_embed_row_prefill(embed, loom.row(), &token, 1),
+                  "prefill");
       if (hosted) {
         if (loom.flag)
           SampleNextLocked(loom, sampler);
@@ -1256,7 +1669,9 @@ private:
     }
     const auto token = static_cast<TextRunnerToken>(
         loom_text_embed_row_token(embed, loom.row()));
-    if (loom.stop_at_eos() && loom_text_embed_row_is_eos(embed, loom.row()))
+    if (loom.stop_at_eos() &&
+        (loom.ended || loom_text_embed_row_is_eos(embed, loom.row()) ||
+         model_->ExtraStop(static_cast<std::int32_t>(token))))
       return {.stop = true, .token = token};
     return {.token = token, .piece = PieceLocked(loom, token)};
   }
@@ -1271,7 +1686,7 @@ private:
     if (loom.slot->deferred < 0 &&
         static_cast<TextRunnerToken>(
             loom_text_embed_row_token(embed, loom.row())) == token) {
-      model_->Check(loom_text_embed_row_decode(embed, loom.row()), "decode");
+      model_->Run(loom_text_embed_row_decode(embed, loom.row()), "decode");
     } else {
       // A token other than the pending selection replaces it, after any
       // prompt token still deferred.
@@ -1280,10 +1695,14 @@ private:
         input.push_back(static_cast<std::int32_t>(loom.slot->deferred));
       loom.slot->deferred = -1;
       input.push_back(static_cast<std::int32_t>(token));
-      model_->Check(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
-                                                input.size()),
-                    "advance");
+      model_->Run(loom_text_embed_row_prefill(embed, loom.row(), input.data(),
+                                              input.size()),
+                  "advance");
     }
+    // A forced token (a reasoning budget's close) joins the copy history, so
+    // the answer after it can still copy.
+    if (loom.history_ok && loom.history.size() == loom.slot->position)
+      loom.history.push_back(static_cast<std::int32_t>(token));
     CommitLocked(loom);
   }
 
@@ -1301,15 +1720,14 @@ private:
     const std::uint32_t row = loom.row();
     if (loom.slot->deferred < 0) {
       const std::int32_t input = static_cast<std::int32_t>(token);
-      model_->Check(loom_text_embed_decode_batch_tokens(embed, &row, 1, &input),
-                    "decode");
+      model_->Run(loom_text_embed_decode_batch_tokens(embed, &row, 1, &input),
+                  "decode");
     } else {
       const std::int32_t input[2] = {
           static_cast<std::int32_t>(loom.slot->deferred),
           static_cast<std::int32_t>(token)};
       loom.slot->deferred = -1;
-      model_->Check(loom_text_embed_row_prefill(embed, row, input, 2),
-                    "advance");
+      model_->Run(loom_text_embed_row_prefill(embed, row, input, 2), "advance");
     }
     CommitLocked(loom);
     if (loom.flag)
@@ -1341,6 +1759,13 @@ private:
     if (loom.tail.size() > 160)
       loom.tail.erase(0, loom.tail.size() - 160);
     loom.piece_key = key;
+    if (loom.raw_calls) {
+      // A stop token's text (a request that ignores EOS) stays out, as the
+      // package's reader keeps it out.
+      loom.piece = IsStopToken(static_cast<std::uint32_t>(token)) ? "" : raw;
+      loom.produced = true;
+      return loom.piece;
+    }
     loom.piece = OutputLocked(loom, raw, false);
     // The prompt opened reasoning and the model closed it at once: the
     // output reader consumed the close as framing, so restore it for
@@ -1362,7 +1787,48 @@ private:
                        (close == std::string::npos || open > close);
     if (loom.reasoning)
       ++loom.reasoning_tokens;
+    if (loom.context != nullptr && loom.context->stream_calls)
+      RawCallsLocked(loom, raw.size());
     return loom.piece;
+  }
+
+  // Where the last `marker` in the response's tail starts, when this token
+  // (the tail's last `size` bytes) completed it.
+  static std::size_t Completed(const LoomState& loom, std::string_view marker,
+                               std::size_t size) {
+    if (marker.empty())
+      return std::string::npos;
+    const auto at = loom.tail.rfind(marker);
+    const auto begin = loom.tail.size() - std::min(size, loom.tail.size());
+    return at != std::string::npos && at + marker.size() > begin
+               ? at
+               : std::string::npos;
+  }
+
+  // Hands the response to Gufo's parser at its first native call marker
+  // outside reasoning: the marker and everything after it stream raw. The
+  // package's reader withholds call syntax, including a marker's first
+  // tokens before it is complete, so nothing of it was streamed yet; a
+  // reasoning block the reader left open is closed first.
+  void RawCallsLocked(LoomState& loom, std::size_t size) const {
+    const auto opened = Completed(loom, think_open_, size);
+    const auto closed = Completed(loom, think_end_, size);
+    if (opened != std::string::npos || closed != std::string::npos)
+      loom.raw_reasoning = opened != std::string::npos &&
+                           (closed == std::string::npos || opened > closed);
+    const auto at = Completed(loom, raw_calls_, size);
+    if (loom.raw_reasoning || at == std::string::npos)
+      return;
+    if (loom.reasoning) {
+      loom.piece += "</think>";
+      loom.reasoning = false;
+    }
+    // A reader that let the marker through in this token released it already.
+    const std::string_view calls = std::string_view(loom.tail).substr(at);
+    if (!std::string_view(loom.piece).ends_with(calls))
+      loom.piece += calls;
+    loom.emitted = true;
+    loom.raw_calls = true;
   }
 
   std::string OutputLocked(LoomState& loom, std::string_view raw,
@@ -1379,6 +1845,47 @@ private:
     return text;
   }
 
+  // Copy drafts: when the request's committed tokens and its pending
+  // selection `anchor` repeat an earlier stretch of its context
+  // (speculative::PromptLookup's rules: 12 tokens, 24 for sampled requests,
+  // fewer where the last accepted copy left off), up to `limit` of the tokens
+  // that followed it are written to `drafts`. The device verifies them in
+  // place of the package drafter's proposals. Returns their count; `start` is
+  // their source.
+  std::uint32_t CopyLocked(LoomState& loom, std::int32_t anchor, bool sampled,
+                           std::size_t limit, std::int32_t* drafts,
+                           std::size_t* start) const {
+    if (!loom.history_ok)
+      return 0;
+    if (loom.history.size() != loom.slot->position) {
+      // A step outside DecodeBatch's device path (host sampling, a forced
+      // token) consumed tokens the history did not see.
+      loom.history_ok = false;
+      return 0;
+    }
+    loom.history.push_back(anchor);
+    if (limit == 0 || !loom.lookup.Step(loom.slot->position))
+      return 0;  // a request's first step copies nothing
+    using Lookup = speculative::PromptLookup<std::int32_t>;
+    loom.lookup.Extend(loom.history, sampled);
+    const auto match = loom.lookup.Find(
+        loom.history, {},
+        sampled ? Lookup::kSampledMinMatch : Lookup::kMinMatch);
+    if (match.length == 0)
+      return 0;
+    const std::size_t have =
+        std::min(limit, loom.lookup.IndexedTokens() - match.start);
+    std::uint32_t n = 0;
+    for (; n < have; ++n) {
+      const std::int32_t token = loom.history[match.start + n];
+      if (IsStopToken(static_cast<std::uint32_t>(token)))
+        break;  // a stop is never kept as a draft
+      drafts[n] = token;
+    }
+    *start = match.start;
+    return n;
+  }
+
   // Ends the response when the next selection is EOS or the token budget is
   // spent: releases withheld text and the parsed tool calls.
   void FinishLocked(LoomState& loom, ext::TextDecodeStep& step,
@@ -1389,17 +1896,26 @@ private:
     const bool eos = loom.next
                          ? loom.next->stop
                          : loom.stop_at_eos() &&
-                               loom_text_embed_row_is_eos(embed, loom.row());
+                               (loom.ended ||
+                                loom_text_embed_row_is_eos(embed, loom.row()) ||
+                                model_->ExtraStop(loom_text_embed_row_token(
+                                    embed, loom.row())));
     const bool spent = step.selections.size() >= remaining;
     if (!eos && !spent)
       return;
+    // Raw calls were streamed whole; Gufo's parser reads them.
+    if (loom.raw_calls) {
+      loom.flushed = true;
+      return;
+    }
     std::string tail = OutputLocked(loom, {}, true);
     std::string json(kTextBuffer, '\0');
     std::size_t size = 0;
     if (loom_text_embed_output_tools(loom.context->request, eos ? 0 : 1,
                                      json.data(), json.size(), &size) == 0) {
       json.resize(size);
-      tail += ToolMarkup(json);
+      tail += scanned_syntax_ ? WriteCalls(*scanned_syntax_, json)
+                              : ToolMarkup(json, qwen_calls_);
     }
     loom.flushed = true;
     step.selections.back().piece += tail;
@@ -1623,6 +2139,22 @@ private:
   // whether grammars may run around its reasoning at all.
   NativeDialect native_;
   bool reasoning_ok_{false};
+  // Guarded by the model mutex: whether copy drafts pay for this package.
+  mutable CopyGate copy_gate_;
+  // Calls Gufo parses raw (Qwen XML or Hermes): the marker that starts one,
+  // empty for other dialects; whether they are Qwen XML; the raw reasoning
+  // markers around them.
+  std::string raw_calls_;
+  bool qwen_calls_{false};
+  // A scanned format (kScannedFormats): the dialect the host parses calls
+  // with, and their syntax.
+  std::string dialect_id_;
+  std::optional<Syntax> scanned_syntax_;
+  std::string think_open_;
+  std::string think_end_;
+  // Whether the log already said what this load does not enforce (WarnOnce).
+  mutable std::atomic<bool> unenforced_grammar_{false};
+  mutable std::atomic<bool> unenforced_controls_{false};
   // Guarded by the model mutex: whether recently prepared prompts end inside
   // reasoning, by the SHA-256 of their chat body (InitialOutputState).
   static constexpr std::size_t kRecentPrompts = 32;
@@ -1689,4 +2221,7 @@ void loom_text_provider_register(gufo::ext::Registry& registry) {
 
 void loom_register(gufo::ext::Registry& registry) {
   (void)registry;
+  // Host-side, before any runner exists (ToolDialect's lifetime rule).
+  gufo::loom::RegisterScannedFormats(
+      std::make_index_sequence<gufo::loom::kScannedFormats.size()>());
 }

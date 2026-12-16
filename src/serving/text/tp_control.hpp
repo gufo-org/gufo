@@ -1,6 +1,7 @@
 #ifndef GUFO_SERVER_TP_CONTROL_HPP_
 #define GUFO_SERVER_TP_CONTROL_HPP_
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -38,6 +39,18 @@ struct TpControlConfig {
   /// Both ranks apply static YaRN (`--enable-yarn`), or neither: a rank that
   /// rotates positions differently reads another model's attention.
   bool yarn{false};
+  /// A digest of the provider and the model files the rank loaded (weights,
+  /// MTP or draft model, vision encoder): ranks that loaded different files
+  /// would combine partials of different models.
+  std::array<std::uint8_t, 32> model_identity{};
+  /// The disk tier's capacity (`--cache-disk-*`), zero without one: rank 1
+  /// stores its half of what rank 0's disk tier retains, so both ranks give
+  /// it the same capacity.
+  std::uint64_t disk_cache_bytes{0};
+  /// The widest decode step this rank's memory fits
+  /// (`TpTextRunner::TpDecodeRows`), zero for no limit. The ranks' may
+  /// differ: both use the narrower one (`TpControlChannel::decode_rows`).
+  std::uint32_t decode_rows{0};
 };
 
 enum class TpControlCommandKind : std::uint8_t {
@@ -47,6 +60,9 @@ enum class TpControlCommandKind : std::uint8_t {
   /// before running the same call itself, so both ranks make identical model
   /// calls in identical order. See `TpInstruction`.
   kInstruction = 2,
+  /// Rank 0 stops serving: rank 1 has run every earlier command, finishes
+  /// its store's writes and exits cleanly. Sequence 0, no other field.
+  kGoodbye = 3,
 };
 
 /// The model call an instruction asks rank 1 to make.
@@ -241,6 +257,9 @@ struct TpControlCommand {
   /// `sampling` has one. Rank 1 rebuilds the budget from it and the prompt as
   /// rank 0's runner built it, so both ranks force the same reasoning end.
   std::optional<std::uint64_t> reasoning_budget;
+  /// kSingle only, with `reasoning_budget`: the output state the request
+  /// starts in, which rank 0's budget was built from.
+  ext::InitialOutputState reasoning_initial{ext::InitialOutputState::kAuto};
   /// kSingle only: false when the request decodes past EOS (a raw completion
   /// with `ignore_eos`). Multi-token cycles stop at EOS on both ranks or on
   /// neither.
@@ -307,8 +326,18 @@ public:
   /// from the handshake, after its whole load, while the restarted peer waits
   /// for a new pairing. Handshake and the destructor end the watch.
   void WatchPeerUntilHandshake(std::function<void(std::string)> on_lost);
-  [[nodiscard]] bool Handshake(const TpControlConfig& config,
-                               std::string* error);
+  /// The narrower of the ranks' decode widths (TpControlConfig::decode_rows),
+  /// zero for no limit; agreed in Handshake.
+  [[nodiscard]] std::uint32_t decode_rows() const noexcept {
+    return decode_rows_;
+  }
+  /// Exchanges and compares both ranks' configurations once each loaded.
+  /// The peer may still load its model (and hash its files, on a first
+  /// start): its configuration must arrive within `timeout` (a pair's
+  /// `load_timeout`), or the channel is shut down and the handshake fails.
+  [[nodiscard]] bool Handshake(
+      const TpControlConfig& config, std::string* error,
+      std::chrono::milliseconds timeout = TpLinkOptions{}.load_timeout);
   [[nodiscard]] bool SendCommand(const TpControlCommand& command,
                                  std::string* error);
   [[nodiscard]] bool ReceiveCommand(TpControlCommand* command,
@@ -338,6 +367,7 @@ private:
   TpSession session_;
   std::uint32_t world_size_{1};
   std::uint32_t max_context_{0};
+  std::uint32_t decode_rows_{0};
   bool handshaken_{false};
   std::mutex send_mutex_;
   std::mutex receive_mutex_;

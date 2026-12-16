@@ -6,7 +6,9 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
+#include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -17,13 +19,14 @@
 #include <string_view>
 #include <vector>
 
-#include "src/models/qwen3_tts/hip/talker_ops.hpp"
+#include "src/families/qwen/eager/eager_ops.hpp"
 #include "src/models/qwen3_tts/hip/talker_runtime.hpp"
 #include "src/models/qwen3_tts/tokenizer.hpp"
 
 namespace {
 
 namespace qwen3_tts_hip = gufo::models::qwen3_tts::hip;
+namespace eager_ops = gufo::qwen::eager;
 namespace qwen3_tts = gufo::models::qwen3_tts;
 
 constexpr std::string_view kText =
@@ -98,7 +101,7 @@ void CheckBfloat16Operators() {
   for (const bool residual : {false, true}) {
     DeviceArray<float> values(input);
     DeviceArray<std::uint16_t> output{std::vector<std::uint16_t>(width)};
-    qwen3_tts_hip::LaunchBfloat16ResidualAddRMSNorm(
+    eager_ops::LaunchBfloat16ResidualAddRMSNorm(
         values.data, residual ? device_update.data : nullptr,
         device_weight.data, output.data, 1, width, 1e-6F, nullptr);
     auto expected = input;
@@ -119,7 +122,7 @@ void CheckBfloat16Operators() {
       continue;
     }
     DeviceArray<float> query(input), key(input), value(input);
-    Check(qwen3_tts_hip::LaunchBfloat16QkNormRoPE(
+    Check(eager_ops::LaunchBfloat16QkNormRoPE(
               query.data, key.data, value.data, device_weight.data,
               device_weight.data, 1, 1, 1, width, 7, 10000, 1e-6F, nullptr,
               nullptr, 0, 0, nullptr),
@@ -149,9 +152,9 @@ void CheckBfloat16Operators() {
   DeviceArray<std::uint32_t> device_codes(codes);
   const std::array<float, 1> text{1.0F / 256};
   DeviceArray<float> device_text(text), result(text);
-  qwen3_tts_hip::LaunchBatchedCodecEmbeddingSum(tables.data, device_codes.data,
-                                                device_text.data, result.data,
-                                                1, 2, 1, nullptr);
+  eager_ops::LaunchBatchedCodecEmbeddingSum(tables.data, device_codes.data,
+                                            device_text.data, result.data, 1, 2,
+                                            1, nullptr);
   Check(result.Read().front() == 1, "BF16 codec sum before text addition");
 
   // Cover both dot-product dispatches and causal/cache offsets. Future rows
@@ -174,9 +177,9 @@ void CheckBfloat16Operators() {
   DeviceArray<float> kc{std::vector<float>(keys.size())};
   DeviceArray<float> vc{std::vector<float>(values.size())};
   DeviceArray<std::uint16_t> output{std::vector<std::uint16_t>(queries.size())};
-  qwen3_tts_hip::LaunchBfloat16Attention(
-      q.data, k.data, v.data, kc.data, vc.data, output.data, 0, 0, tokens,
-      tokens, heads, 1, width, nullptr, false);
+  eager_ops::LaunchBfloat16Attention(q.data, k.data, v.data, kc.data, vc.data,
+                                     output.data, 0, 0, tokens, tokens, heads,
+                                     1, width, nullptr, false);
   const auto actual = output.Read();
   for (std::size_t p = 0; p < tokens; ++p) {
     for (std::size_t h = 0; h < heads; ++h) {
@@ -208,7 +211,7 @@ void CheckBfloat16Operators() {
     }
   }
   DeviceArray<std::uint16_t> last{std::vector<std::uint16_t>(heads * width)};
-  qwen3_tts_hip::LaunchBfloat16Attention(
+  eager_ops::LaunchBfloat16Attention(
       q.data + (tokens - 1) * heads * width, k.data + (tokens - 1) * width,
       v.data + (tokens - 1) * width, kc.data, vc.data, last.data, 0, tokens - 1,
       1, tokens, heads, 1, width, nullptr, true);
@@ -216,7 +219,7 @@ void CheckBfloat16Operators() {
   Check(std::equal(cached.begin(), cached.end(), actual.end() - cached.size()),
         "BF16 cached attention agrees with causal prefill");
   for (const std::size_t position : {0, 1, 15, 31}) {
-    qwen3_tts_hip::LaunchBfloat16Attention(
+    eager_ops::LaunchBfloat16Attention(
         q.data + position * heads * width, k.data + position * width,
         v.data + position * width, kc.data, vc.data, last.data, 0, position, 1,
         tokens, heads, 1, width, nullptr, true);
@@ -233,7 +236,7 @@ void CheckBfloat16Operators() {
         static_cast<std::uint32_t>(position)};
     DeviceArray<std::uint32_t> d_pos(pos_host);
     const std::size_t shared_cap = position < 32 ? 32 : tokens;
-    qwen3_tts_hip::LaunchBfloat16AttentionIndirectPos(
+    eager_ops::LaunchBfloat16AttentionIndirectPos(
         q.data + position * heads * width, k.data + position * width,
         v.data + position * width, kc.data, vc.data, last.data, 0, d_pos.data,
         shared_cap, tokens, heads, 1, width, nullptr, true);
@@ -244,12 +247,12 @@ void CheckBfloat16Operators() {
 
     DeviceArray<float> q_dir(input), k_dir(input), v_dir(input);
     DeviceArray<float> q_ind(input), k_ind(input), v_ind(input);
-    Check(qwen3_tts_hip::LaunchBfloat16QkNormRoPE(
+    Check(eager_ops::LaunchBfloat16QkNormRoPE(
               q_dir.data, k_dir.data, v_dir.data, device_weight.data,
               device_weight.data, 1, 1, 1, width,
               static_cast<std::uint32_t>(position), 10000, 1e-6F, nullptr,
               nullptr, 0, 0, nullptr) &&
-              qwen3_tts_hip::LaunchBfloat16QkNormRoPEIndirectPos(
+              eager_ops::LaunchBfloat16QkNormRoPEIndirectPos(
                   q_ind.data, k_ind.data, v_ind.data, device_weight.data,
                   device_weight.data, 1, 1, width, d_pos.data, 10000, 1e-6F,
                   nullptr, nullptr, 0, 0, nullptr),
@@ -277,12 +280,12 @@ void CheckBfloat16Operators() {
     DeviceArray<float> d_raw(raw);
     DeviceArray<std::uint16_t> d_bias(bias);
     DeviceArray<std::uint16_t> d_table{std::vector<std::uint16_t>(vocab * dim)};
-    qwen3_tts_hip::LaunchBfloat16BiasToBfloat16(
-        d_raw.data, d_bias.data, d_table.data, vocab, dim, nullptr);
+    eager_ops::LaunchBfloat16BiasToBfloat16(d_raw.data, d_bias.data,
+                                            d_table.data, vocab, dim, nullptr);
     const std::array<std::uint32_t, 1> target_code{4U};
     DeviceArray<std::uint32_t> d_code(target_code);
     DeviceArray<float> d_row{std::vector<float>(dim, 0.0F)};
-    qwen3_tts_hip::LaunchProjectedPredictorLookupIndirect(
+    eager_ops::LaunchProjectedPredictorLookupIndirect(
         d_table.data, d_code.data, vocab, d_row.data, dim, nullptr);
     const auto row = d_row.Read();
     for (std::size_t d = 0; d < dim; ++d) {
@@ -314,19 +317,19 @@ void CheckBfloat16Operators() {
     DeviceArray<std::uint16_t> d_pw(pw), d_pb(pb), d_pt(pt);
     DeviceArray<std::uint16_t> d_precomp{
         std::vector<std::uint16_t>(proj_vocab * proj_rows, 0)};
-    Check(qwen3_tts_hip::LaunchPrecomputeProjectedEmbeddings(
+    Check(eager_ops::LaunchPrecomputeProjectedEmbeddings(
               d_pw.data, d_pb.data, d_pt.data, d_precomp.data, proj_vocab,
               proj_rows, proj_cols, nullptr),
           "launch exact projected embedding precomputation");
     const auto precomp = d_precomp.Read();
     for (const std::size_t check_v : {0UL, 3UL, 31UL, 32UL, 36UL}) {
       DeviceArray<float> d_gemv{std::vector<float>(proj_rows, 0.0F)};
-      Check(qwen3_tts_hip::LaunchBfloat16Gemv(
+      Check(eager_ops::LaunchBfloat16Gemv(
                 d_pw.data, d_pt.data + check_v * proj_cols, d_gemv.data, 1,
                 proj_rows, proj_cols, nullptr),
             "launch reference BF16 GEMV");
-      qwen3_tts_hip::LaunchBfloat16Bias(d_gemv.data, d_pb.data, d_gemv.data, 1,
-                                        proj_rows, nullptr);
+      eager_ops::LaunchBfloat16Bias(d_gemv.data, d_pb.data, d_gemv.data, 1,
+                                    proj_rows, nullptr);
       const auto ref_row = d_gemv.Read();
       for (std::size_t r = 0; r < proj_rows; ++r) {
         Check(
@@ -368,17 +371,17 @@ void CheckBfloat16Operators() {
             std::vector<std::uint16_t>(count, 0)};
         DeviceArray<std::uint16_t> d_fused{
             std::vector<std::uint16_t>(count, 0)};
-        const std::array<qwen3_tts_hip::Bfloat16GemvGroup, 2> gate_up{{
+        const std::array<eager_ops::Bfloat16GemvGroup, 2> gate_up{{
             {d_gate_w.data, d_gate.data, ffn_rows},
             {d_up_w.data, d_up.data, ffn_rows},
         }};
-        Check(qwen3_tts_hip::LaunchBfloat16GemvGrouped(
-                  gate_up.data(), gate_up.size(), d_in.data, batch, ffn_cols,
-                  nullptr),
+        Check(eager_ops::LaunchBfloat16GemvGrouped(gate_up.data(),
+                                                   gate_up.size(), d_in.data,
+                                                   batch, ffn_cols, nullptr),
               "launch reference grouped gate/up GEMV");
-        qwen3_tts_hip::LaunchBfloat16SwiGlu(d_gate.data, d_up.data, nullptr,
-                                            d_reference.data, count, nullptr);
-        Check(qwen3_tts_hip::LaunchBfloat16GemvSwiGlu(
+        eager_ops::LaunchBfloat16SwiGlu(d_gate.data, d_up.data, nullptr,
+                                        d_reference.data, count, nullptr);
+        Check(eager_ops::LaunchBfloat16GemvSwiGlu(
                   d_gate_w.data, d_up_w.data, d_in.data, d_fused.data, batch,
                   ffn_rows, ffn_cols, nullptr),
               "launch fused gate/up GEMV with SwiGLU");
@@ -386,9 +389,9 @@ void CheckBfloat16Operators() {
               "fused SwiGLU GEMV must match grouped GEMV+SwiGLU bit-for-bit");
       }
     }
-    Check(!qwen3_tts_hip::LaunchBfloat16GemvSwiGlu(
-              d_pw.data, d_pw.data, d_pt.data, d_pt.data, 1, proj_rows,
-              proj_cols, nullptr),
+    Check(!eager_ops::LaunchBfloat16GemvSwiGlu(d_pw.data, d_pw.data, d_pt.data,
+                                               d_pt.data, 1, proj_rows,
+                                               proj_cols, nullptr),
           "fused SwiGLU GEMV must reject an output aliasing its input");
   }
 
@@ -464,7 +467,7 @@ void CheckBfloat16Operators() {
       return cands[kept - 1].first;
     };
 
-    const std::array<qwen3_tts_hip::PredictorSampleParams, 5> configs{{
+    const std::array<eager_ops::PredictorSampleParams, 5> configs{{
         {0U, 1.0F, 1.0F, 0U},
         {3U, 1.0F, 0.8F, 1U},
         {50U, 1.0F, 0.9F, 1U},
@@ -473,11 +476,11 @@ void CheckBfloat16Operators() {
     }};
     const std::array<double, 5> uniforms{0.01, 0.23, 0.51, 0.79, 0.98};
     for (const auto& cfg : configs) {
-      DeviceArray<qwen3_tts_hip::PredictorSampleParams> d_cfg(
-          std::span<const qwen3_tts_hip::PredictorSampleParams>(&cfg, 1));
+      DeviceArray<eager_ops::PredictorSampleParams> d_cfg(
+          std::span<const eager_ops::PredictorSampleParams>(&cfg, 1));
       for (const double u : uniforms) {
         DeviceArray<double> d_u(std::span<const double>(&u, 1));
-        Check(qwen3_tts_hip::LaunchSamplePredictorToken(
+        Check(eager_ops::LaunchSamplePredictorToken(
                   d_scores.data, vocab, true, d_cfg.data, d_u.data, d_out.data,
                   d_nf.data, nullptr),
               "launch GPU predictor sampler");
@@ -491,16 +494,65 @@ void CheckBfloat16Operators() {
     }
     scores[1234] = std::numeric_limits<float>::quiet_NaN();
     DeviceArray<float> d_nan(scores);
-    const qwen3_tts_hip::PredictorSampleParams cfg{50U, 1.0F, 0.9F, 1U};
+    const eager_ops::PredictorSampleParams cfg{50U, 1.0F, 0.9F, 1U};
     const double u = 0.5;
-    DeviceArray<qwen3_tts_hip::PredictorSampleParams> d_cfg(
-        std::span<const qwen3_tts_hip::PredictorSampleParams>(&cfg, 1));
+    DeviceArray<eager_ops::PredictorSampleParams> d_cfg(
+        std::span<const eager_ops::PredictorSampleParams>(&cfg, 1));
     DeviceArray<double> d_u(std::span<const double>(&u, 1));
-    Check(qwen3_tts_hip::LaunchSamplePredictorToken(
-              d_nan.data, vocab, true, d_cfg.data, d_u.data, d_out.data,
-              d_nf.data, nullptr),
+    Check(eager_ops::LaunchSamplePredictorToken(d_nan.data, vocab, true,
+                                                d_cfg.data, d_u.data,
+                                                d_out.data, d_nf.data, nullptr),
           "launch GPU predictor sampler on NaN");
     Check(d_nf.Read().front() != 0U, "NaN logit must set nonfinite flag");
+  }
+
+  // Lossless BF16 KV prefix snapshot save/restore round-trip.
+  {
+    constexpr std::size_t total_heads = 4, cap = 32, snap_tokens = 11,
+                          copy_tokens = 7, hd = 128;
+    std::vector<float> src_k(total_heads * cap * hd, 0.0F);
+    std::vector<float> src_v(total_heads * cap * hd, 0.0F);
+    for (std::size_t lh = 0; lh < total_heads; ++lh) {
+      for (std::size_t p = 0; p < snap_tokens; ++p) {
+        for (std::size_t d = 0; d < hd; ++d) {
+          const std::size_t idx = (lh * cap + p) * hd + d;
+          src_k[idx] = Bf16(
+              static_cast<float>(static_cast<int>((lh + p * 3 + d) % 29) - 14) /
+              8.0F);
+          src_v[idx] =
+              Bf16(static_cast<float>(
+                       static_cast<int>((lh * 5 + p + d * 2) % 31) - 15) /
+                   8.0F);
+        }
+      }
+    }
+    DeviceArray<float> d_sk(src_k), d_sv(src_v);
+    DeviceArray<std::uint16_t> d_pack_k{
+        std::vector<std::uint16_t>(total_heads * snap_tokens * hd, 0)};
+    DeviceArray<std::uint16_t> d_pack_v{
+        std::vector<std::uint16_t>(total_heads * snap_tokens * hd, 0)};
+    eager_ops::LaunchSaveKvPrefixBf16(d_sk.data, d_sv.data, d_pack_k.data,
+                                      d_pack_v.data, total_heads, cap,
+                                      snap_tokens, hd, nullptr);
+    DeviceArray<float> d_dk{std::vector<float>(src_k.size(), -99.0F)};
+    DeviceArray<float> d_dv{std::vector<float>(src_v.size(), -99.0F)};
+    eager_ops::LaunchRestoreKvPrefixBf16(d_pack_k.data, d_pack_v.data,
+                                         d_dk.data, d_dv.data, total_heads, cap,
+                                         snap_tokens, copy_tokens, hd, nullptr);
+    const auto out_k = d_dk.Read();
+    const auto out_v = d_dv.Read();
+    for (std::size_t lh = 0; lh < total_heads; ++lh) {
+      for (std::size_t p = 0; p < copy_tokens; ++p) {
+        for (std::size_t d = 0; d < hd; ++d) {
+          const std::size_t idx = (lh * cap + p) * hd + d;
+          Check(std::bit_cast<std::uint32_t>(out_k[idx]) ==
+                        std::bit_cast<std::uint32_t>(src_k[idx]) &&
+                    std::bit_cast<std::uint32_t>(out_v[idx]) ==
+                        std::bit_cast<std::uint32_t>(src_v[idx]),
+                "BF16 KV snapshot round-trip must be bit-identical");
+        }
+      }
+    }
   }
   std::cout << "PASS independent BF16 operator boundaries\n";
 }
@@ -728,7 +780,8 @@ void CheckPredictorHistory(qwen3_tts_hip::TalkerHipRuntime& runtime,
             << hidden.shape[0] * 15 << '\n';
 }
 
-void CheckFastPredictorAndOracle(const std::filesystem::path& model_root) {
+void CheckFastPredictorOracleAndPrefixCache(
+    const std::filesystem::path& model_root) {
   std::string error;
   auto runtime =
       qwen3_tts_hip::TalkerHipRuntime::Create(model_root.string(), 512, &error);
@@ -804,6 +857,67 @@ void CheckFastPredictorAndOracle(const std::filesystem::path& model_root) {
               << " frames=" << second_run.frames << " total_ms=" << ms
               << " ms_per_frame=" << (ms / second_run.frames) << '\n';
   }
+
+  // Multi-prefix KV snapshot exactness: compare cold generation of target2
+  // against prefix-snapshot-restored generation after switching instructions.
+  std::vector<std::uint32_t> inst_a, inst_b, text_1, text_2, text_b;
+  Check(tokenizer.EncodeInstructionPrompt(
+            "Speak warmly with clear diction and steady conversational pace.",
+            &inst_a, &error) &&
+            tokenizer.EncodeInstructionPrompt(
+                "Speak softly with calm empathy and gentle reassurance.",
+                &inst_b, &error) &&
+            tokenizer.EncodeAssistantPrompt("First warm sentence here.",
+                                            &text_1, &error) &&
+            tokenizer.EncodeAssistantPrompt(
+                "Second warm sentence testing prefix cache restore parity.",
+                &text_2, &error) &&
+            tokenizer.EncodeAssistantPrompt("Different empathetic turn.",
+                                            &text_b, &error),
+        "encode prefix-cache test prompts: " + error);
+  qwen3_tts_hip::CustomVoicePromptOutput p_a1, p_a2, p_b;
+  Check(runtime->BuildCustomVoicePrompt(text_1, inst_a, "vivian", "english",
+                                        &p_a1, &error) &&
+            runtime->BuildCustomVoicePrompt(text_2, inst_a, "vivian", "english",
+                                            &p_a2, &error) &&
+            runtime->BuildCustomVoicePrompt(text_b, inst_b, "vivian", "english",
+                                            &p_b, &error),
+        "build prefix-cache test prompts: " + error);
+  // Prefix-cache exactness, greedy and sampled: the cold reference is a
+  // fresh runtime, so nothing is reused. The warm runtime primes p_a1 (same
+  // instruction prefix as p_a2), switches to p_b so p_a2 restores the shared
+  // prefix from a snapshot, then replays p_a2 exactly from the in-place KV.
+  runtime.reset();
+  for (const bool sample : {false, true}) {
+    const qwen3_tts::SamplingOptions sampling{
+        .sample = sample, .seed = 42, .predictor_sample = sample};
+    qwen3_tts_hip::TalkerGenerationOutput unused, cold_a2, restored_a2,
+        replayed_a2;
+    {
+      auto cold = qwen3_tts_hip::TalkerHipRuntime::Create(model_root.string(),
+                                                          512, &error);
+      Check(cold != nullptr, "create cold HIP runtime: " + error);
+      Check(cold->Generate(p_a2, 24, sampling, &cold_a2, &error),
+            "cold p_a2: " + error);
+    }
+    auto warm = qwen3_tts_hip::TalkerHipRuntime::Create(model_root.string(),
+                                                        512, &error);
+    Check(warm != nullptr, "create warm HIP runtime: " + error);
+    Check(warm->Generate(p_a1, 8, sampling, &unused, &error), "prime p_a1");
+    Check(warm->Generate(p_b, 8, sampling, &unused, &error), "switch to p_b");
+    Check(warm->Generate(p_a2, 24, sampling, &restored_a2, &error),
+          "snapshot-restored p_a2");
+    Check(warm->Generate(p_a2, 24, sampling, &replayed_a2, &error),
+          "replayed p_a2");
+    Check(cold_a2.frames != 0 && cold_a2.frames == restored_a2.frames &&
+              cold_a2.codes == restored_a2.codes,
+          "KV prefix snapshot restore must match cold prefill bit-for-bit");
+    Check(cold_a2.frames == replayed_a2.frames &&
+              cold_a2.codes == replayed_a2.codes,
+          "exact prompt replay must match cold prefill bit-for-bit");
+    std::cout << "PASS prefix-cache bit-exact parity sample=" << sample
+              << " frames=" << restored_a2.frames << '\n';
+  }
 }
 
 }  // namespace
@@ -820,7 +934,7 @@ int main(int argc, char** argv) {
       artifacts / "internals" / "prefill_inputs_embeds.npy";
   if (std::filesystem::is_regular_file(model_root / "model.safetensors") &&
       !std::filesystem::is_regular_file(embeddings_path)) {
-    CheckFastPredictorAndOracle(model_root);
+    CheckFastPredictorOracleAndPrefixCache(model_root);
     return 0;
   }
   if (!std::filesystem::is_regular_file(model_root / "model.safetensors") ||

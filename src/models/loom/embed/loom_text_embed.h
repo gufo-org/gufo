@@ -178,6 +178,15 @@ int loom_text_embed_verify_batch(loom_text_embed_t* embed, const uint32_t* rows,
                                  size_t count, const uint32_t* limits,
                                  int32_t* tokens, uint32_t* counts,
                                  uint32_t* consumed);
+// verify_batch where a row may bring its own proposals (copied from its
+// context): a drafted row (limits[i] > 0) with draft_counts[i] > 0 verifies
+// drafts[16 * i ...] (at most draft_depth of them) instead of the device
+// drafter's, accepting at most min(limits[i], draft_counts[i] + 1) new
+// selections. NULL drafts and draft_counts are verify_batch.
+int loom_text_embed_verify_batch_drafts(
+    loom_text_embed_t* embed, const uint32_t* rows, size_t count,
+    const uint32_t* limits, const int32_t* drafts, const uint32_t* draft_counts,
+    int32_t* tokens, uint32_t* counts, uint32_t* consumed);
 
 // Row checkpoints: the exact consumed state of a row, sharing its device
 // pages (copy-on-write) until released. Restoring replaces a row's state.
@@ -260,6 +269,9 @@ typedef struct loom_text_embed_options_ex_t {
   // the package's), so each row can reach it at once. Zero keeps memory_bytes'
   // share of an elastic pool, else one native context shared by all rows.
   uint64_t row_context;
+  // Nonzero: the spans one epoch holds (at least rows, at most the package's
+  // prefill capacity). Zero: one span per row.
+  uint32_t span_capacity;
 } loom_text_embed_options_ex_t;
 
 int loom_text_embed_open_ex(const loom_text_embed_options_ex_t* options,

@@ -196,8 +196,9 @@ std::string SamplingBody(const std::string& model,
   return body.dump();
 }
 
-// Tool calls as Gufo's JSON dialect reads them.
-std::string ToolMarkup(std::string_view calls_json) {
+// Tool calls as Gufo's JSON dialect reads them, or with `qwen` its Qwen
+// dialect: string values raw, others as JSON.
+std::string ToolMarkup(std::string_view calls_json, bool qwen) {
   if (calls_json.empty())
     return {};
   std::string markup;
@@ -207,11 +208,33 @@ std::string ToolMarkup(std::string_view calls_json) {
       const auto* function = call.find("function");
       if (function == nullptr)
         continue;
-      json::Value block = json::Value::object();
-      block["name"] = function->member_str("name");
-      const auto arguments = function->member_str("arguments");
-      block["arguments"] = ParseOr(arguments, json::Value(arguments));
-      markup += "<tool_call>\n" + block.dump() + "\n</tool_call>";
+      const auto name = function->member_str("name");
+      const auto text = function->member_str("arguments");
+      const auto arguments = ParseOr(text, json::Value(text));
+      // Qwen's parser also reads a JSON body: used for arguments its tags
+      // cannot carry (not an object, a name or key that would end a tag, a
+      // value holding the closing delimiter).
+      const auto tag = [](std::string_view text) {
+        return !text.empty() && text.find_first_of("<>\n") == text.npos;
+      };
+      bool spellable = arguments.is_object() && tag(name);
+      for (const auto& [key, value] : arguments.members())
+        spellable = spellable && tag(key) &&
+                    !(value.is_string() &&
+                      value.str().find("\n</parameter>") != std::string::npos);
+      if (!qwen || !spellable) {
+        json::Value block = json::Value::object();
+        block["name"] = name;
+        block["arguments"] = arguments;
+        markup += "<tool_call>\n" + block.dump() + "\n</tool_call>";
+        continue;
+      }
+      markup += "<tool_call>\n<function=" + name + ">\n";
+      for (const auto& [key, value] : arguments.members())
+        markup += "<parameter=" + key + ">\n" +
+                  (value.is_string() ? value.str() : value.dump()) +
+                  "\n</parameter>\n";
+      markup += "</function>\n</tool_call>";
     }
   } catch (const std::exception& error) {
     // Loom writes this JSON itself; a parse failure is a bug, not input.

@@ -16,12 +16,11 @@
 #include <stdexcept>
 #include <string>
 
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/engine.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
 #include "tests/models/qwen38_flash_next/flash_next_options.hpp"
 
 namespace qfn = gufo::models::qwen4exp;
-namespace distributed = gufo::models::qwen4exp::distributed;
 
 namespace {
 
@@ -31,7 +30,7 @@ void Require(bool condition, const std::string& message) {
 }
 
 /// A communicator whose every exchange fails; nothing here may exchange.
-class StubCommunicator final : public distributed::TpCommunicator {
+class StubCommunicator final : public gufo::distributed::TpCommunicator {
 public:
   explicit StubCommunicator(std::uint32_t world) : world_(world) {}
   std::uint32_t rank() const noexcept override { return 0; }

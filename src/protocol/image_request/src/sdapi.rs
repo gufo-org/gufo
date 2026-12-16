@@ -4,7 +4,8 @@
 //! null counts as absent.
 
 use crate::{
-    GufoImageOptions, Host, Loras, Outcome, Source, bad_request, loras, named, parse_json, size,
+    GufoImageOptions, Host, Loras, Outcome, Source, bad_request, form, loras, named, parse_json,
+    size,
 };
 use gufo_json::Value;
 use gufo_json::access::{non_null, number};
@@ -90,9 +91,6 @@ pub fn decode(
         let Some(first) = images.and_then(<[Value]>::first) else {
             return bad_request("init_images required");
         };
-        if non_null(&root, "mask").is_some() {
-            return bad_request("mask (inpainting) is not supported");
-        }
         // Only the first entry is used, as in stable-diffusion.cpp.
         let message = "init_images entries must be base64 images or data URLs";
         let Value::String(image) = first else {
@@ -101,6 +99,26 @@ pub fn decode(
         let Some((width, height)) = host.load_image(Source::Inline, image.as_bytes())? else {
             return bad_request(message);
         };
+        // A1111 inpainting: white repaints; the invert flag swaps the sides.
+        if let Some(mask) = non_null(&root, "mask") {
+            let message = "mask must be a base64 image or data URL";
+            let Value::String(mask) = mask else {
+                return bad_request(message);
+            };
+            let Some((mask_width, mask_height)) =
+                host.load_image(Source::MaskInline, mask.as_bytes())?
+            else {
+                return bad_request(message);
+            };
+            // The start image and its mask share the uploads' pixel budget.
+            let area = |w: i32, h: i32| (w as usize).saturating_mul(h as usize);
+            let pixels = area(width, height).saturating_add(area(mask_width, mask_height));
+            if pixels > form::MAX_PIXELS {
+                return bad_request("image inputs exceed 32 megapixels combined");
+            }
+            let invert = integer(&root, "inpainting_mask_invert", 0, 1)?;
+            options.mask_invert = u8::from(invert == Some(1));
+        }
         // Omitted or negative values use sd.cpp's and A1111's 0.75; the
         // pipeline needs at least 0.01.
         options.strength = match real(&root, "denoising_strength")? {

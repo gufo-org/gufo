@@ -87,12 +87,15 @@ struct Allocation {
   }
 };
 
+// The pinned buffer PinnedUpload copies through at most.
+constexpr std::size_t kUploadBytes = 16ULL << 20;
+
 // Copies through one bounded pinned buffer: pageable async copies would leave
 // the sidecar's pages registered in ROCr's SVM cache.
 class PinnedUpload {
 public:
-  explicit PinnedUpload(hipStream_t stream, std::size_t bytes = kBytes)
-      : capacity_(std::min(bytes, kBytes)), stream_(stream) {
+  explicit PinnedUpload(hipStream_t stream, std::size_t bytes = kUploadBytes)
+      : capacity_(std::min(bytes, kUploadBytes)), stream_(stream) {
     Check(allocations_.Allocate(&data_, capacity_));
   }
   PinnedUpload(const PinnedUpload&) = delete;
@@ -112,7 +115,6 @@ public:
   }
 
 private:
-  static constexpr std::size_t kBytes = 16ULL << 20;
   gufo::hip::HostAllocations allocations_;
   void* data_{nullptr};
   std::size_t capacity_;
@@ -447,6 +449,42 @@ __global__ void Span(const float* aligned, const float* bias,
   output[i] = Round(value);
 }
 
+// The bytes of every buffer one Encode of `grid` allocates beside the
+// weights; Encode and Encoder::ScratchBytes size them alike.
+struct ScratchSizes {
+  unsigned count;   // ViT patches
+  unsigned merged;  // aligner rows
+  unsigned padded;  // patches padded to whole attention query tiles
+  std::size_t pixels, hidden, work, work2, normalized, qkv_elements, attention,
+      embedding, upload;
+
+  explicit ScratchSizes(const ImageGrid& grid)
+      : count(grid.vit_width * grid.vit_height),
+        merged(grid.llm_width * grid.llm_height),
+        // Attention rows padded to whole key tiles; the padding stays zero.
+        padded((count + kAttentionQueries - 1) / kAttentionQueries *
+               kAttentionQueries),
+        pixels(std::size_t{grid.width} * grid.height * 3),
+        hidden(std::size_t{count} * kHidden * sizeof(float)),
+        work(std::max(std::size_t{count} * 3 * kHidden,
+                      std::size_t{merged} * kEmbeddingWidth) *
+             sizeof(float)),
+        work2(std::size_t{count} * kFfn * sizeof(float)),
+        normalized(std::max(std::size_t{count} * kFfn,
+                            std::size_t{merged} * kMergeDim) *
+                   sizeof(Bf16)),
+        qkv_elements(std::max(std::size_t{3} * padded * kHidden,
+                              std::size_t{merged} * kEmbeddingWidth)),
+        attention(std::size_t{count} * kHidden * sizeof(Bf16)),
+        embedding(std::size_t{grid.Tokens()} * kEmbeddingWidth * sizeof(float)),
+        upload(std::min(pixels, kUploadBytes)) {}
+
+  [[nodiscard]] std::uint64_t Bytes() const {
+    return std::uint64_t{pixels} + hidden + work + work2 + normalized +
+           qkv_elements * sizeof(Bf16) + attention + embedding + upload;
+  }
+};
+
 std::uint16_t ToBf16(float value) {
   const auto bits = std::bit_cast<std::uint32_t>(value);
   return static_cast<std::uint16_t>((bits + 0x7fff + ((bits >> 16) & 1)) >> 16);
@@ -664,6 +702,10 @@ void Encoder::Upload() {
   impl_->Upload();
 }
 
+std::uint64_t Encoder::ScratchBytes(const ImageGrid& grid) {
+  return ScratchSizes(grid).Bytes();
+}
+
 Encoder::Embedding::~Embedding() {
   if (data_ != nullptr)
     (void)hipFree(data_);
@@ -691,28 +733,22 @@ std::shared_ptr<const Encoder::Embedding> Encoder::Encode(
   }
   impl_->Upload();
   const auto stream = impl_->stream;
-  const unsigned count = grid.vit_width * grid.vit_height;
-  const unsigned merged = grid.llm_width * grid.llm_height;
-  Allocation pixels(image.pixels.size());
-  Allocation hidden(std::size_t{count} * kHidden * sizeof(float));
-  Allocation work(std::max(std::size_t{count} * 3 * kHidden,
-                           std::size_t{merged} * kEmbeddingWidth) *
-                  sizeof(float));
-  Allocation work2(std::size_t{count} * kFfn * sizeof(float));
-  Allocation normalized(std::max(std::size_t{count} * kFfn,
-                                 std::size_t{merged} * kMergeDim) *
-                        sizeof(Bf16));
-  // Attention rows padded to whole key tiles; the padding stays zero.
+  const ScratchSizes sizes(grid);
+  const unsigned count = sizes.count;
+  const unsigned merged = sizes.merged;
+  const unsigned padded = sizes.padded;
   static_assert(kAttentionQueries % kKeyTile == 0);
-  const unsigned padded =
-      (count + kAttentionQueries - 1) / kAttentionQueries * kAttentionQueries;
-  const std::size_t qkv_size = std::max(std::size_t{3} * padded * kHidden,
-                                        std::size_t{merged} * kEmbeddingWidth);
-  Allocation qkv(qkv_size * sizeof(Bf16));
-  Check(hipMemsetAsync(qkv.data, 0, qkv_size * sizeof(Bf16), stream));
-  Allocation attention(std::size_t{count} * kHidden * sizeof(Bf16));
+  Allocation pixels(sizes.pixels);
+  Allocation hidden(sizes.hidden);
+  Allocation work(sizes.work);
+  Allocation work2(sizes.work2);
+  Allocation normalized(sizes.normalized);
+  Allocation qkv(sizes.qkv_elements * sizeof(Bf16));
+  Check(
+      hipMemsetAsync(qkv.data, 0, sizes.qkv_elements * sizeof(Bf16), stream));
+  Allocation attention(sizes.attention);
   {
-    PinnedUpload upload(stream, image.pixels.size());
+    PinnedUpload upload(stream, sizes.pixels);
     upload.Copy(pixels.data, image.pixels.data(), image.pixels.size());
   }
   const auto observe = [&](const std::string& stage, const float* data,
@@ -789,8 +825,7 @@ std::shared_ptr<const Encoder::Embedding> Encoder::Encode(
               kEmbeddingWidth, kEmbeddingWidth);
   auto embedding = std::shared_ptr<Embedding>(new Embedding);
   embedding->rows_ = grid.Tokens();
-  Check(hipMalloc(&embedding->data_, std::size_t{embedding->rows_} *
-                                         kEmbeddingWidth * sizeof(float)));
+  Check(hipMalloc(&embedding->data_, sizes.embedding));
   Span<<<Blocks(std::size_t{embedding->rows_} * kEmbeddingWidth), kThreads, 0,
          stream>>>(work.As<float>(), impl_->FloatWeight("mm.2.bias"),
                    impl_->FloatWeight("v.token_embd.img_start"),

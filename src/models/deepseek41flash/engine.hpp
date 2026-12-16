@@ -30,6 +30,8 @@ struct ModelOptions {
 
   /// Optional DSpark support model. Empty leaves speculative decoding off.
   std::string dspark_model_path;
+  /// Runs the model as one rank of a TP2 pair (ds41_engine_options::tp).
+  std::shared_ptr<gufo::distributed::TpCommunicator> tp;
 };
 
 class ContinuationAdapter;
@@ -116,6 +118,11 @@ public:
   /// Routes image positions with the MoE gates' image bias, for image
   /// prompts; enable it before creating sessions.
   [[nodiscard]] bool EnableImageRouting(std::string* error_msg = nullptr);
+  /// The TP2 pair's transport, or null on one GPU.
+  [[nodiscard]] const std::shared_ptr<gufo::distributed::TpCommunicator>&
+  TpCommunicator() const noexcept {
+    return options_.tp;
+  }
 
 private:
   Model(ds41_engine* engine, ModelOptions options);
@@ -207,12 +214,13 @@ public:
   [[nodiscard]] int Position() const;
   [[nodiscard]] int ContextSize() const;
   [[nodiscard]] std::uint32_t PrefillCapacity() const;
-  /// Wide prefill rows (ds41_decoder_map_wide): the bytes a map takes (0:
-  /// none), whether a prompt with `remaining` uncached tokens runs wider
-  /// passes once they are mapped, and mapping and releasing them.
-  [[nodiscard]] std::uint64_t WideScratchBytes() const;
+  /// Wide prefill rows (ds41_decoder_map_wide): the bytes a map for a
+  /// prompt of `remaining` uncached tokens takes (0: none), whether such a
+  /// prompt runs wider passes once they are mapped, and mapping and
+  /// releasing them.
+  [[nodiscard]] std::uint64_t WideScratchBytes(std::uint64_t remaining) const;
   [[nodiscard]] bool WantsWidePrefill(std::uint64_t remaining) const;
-  [[nodiscard]] bool MapWideScratch();
+  [[nodiscard]] bool MapWideScratch(std::uint64_t remaining);
   void ReleaseWideScratch();
   [[nodiscard]] std::uint64_t PayloadBytes() const;
 

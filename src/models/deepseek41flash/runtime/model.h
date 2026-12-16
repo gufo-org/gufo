@@ -3,7 +3,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+namespace gufo::distributed {
+class TpCommunicator;
+}
 
 namespace gufo::expert_stream {
 class Store;
@@ -49,11 +54,25 @@ struct ds41_engine_options {
   /* Streamed expert cache bytes; 0 sizes it from available memory. Nonzero
    * implies stream_experts. */
   uint64_t expert_cache_bytes;
+  /* Runs the engine as rank tp->rank() of a TP2 pair: it loads that rank's
+   * rows of the split weights (ds41_tp_split), streams its routed expert
+   * rows through the store, and every evaluation exchanges split outputs
+   * with the peer, which must run the same evaluations in the same order.
+   * Null runs the whole model on this GPU. */
+  std::shared_ptr<gufo::distributed::TpCommunicator> tp;
 };
 
 inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
 inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 2048;
 inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
+/* Rows of a streamed engine's wide prefill passes (ds41_decoder_map_wide).
+ * Every pass reads each uncached expert its rows route to, so fewer, wider
+ * passes read less; the rows borrow about 0.6 MiB each from the expert cache
+ * while a prompt runs. */
+inline constexpr uint32_t DS41_WIDE_PREFILL_BATCH = 16384;
+/* A TP2 rank's pass width: each pass reads every routed expert row once, so
+ * a pair with resident experts takes wider passes than one host's. */
+inline constexpr uint32_t DS41_TP_PREFILL_BATCH = 8192;
 
 struct ds41_session_snapshot {
   uint8_t* ptr;
@@ -173,11 +192,12 @@ void ds41_tokens_free(ds41_tokens* tokens);
 void ds41_tokenize_text(ds41_engine* engine, const char* text, size_t len,
                         ds41_tokens* out);
 /* Control-token spellings become their tokens, except where they overlap
- * one of `literal` (ordered byte ranges of `text`), which stays text. */
+ * one of `literal` (ordered byte ranges of `text`), which stays text. With
+ * `grounding`, the eight grounding markers are control tokens too. */
 void ds41_tokenize_rendered_chat(ds41_engine* engine, const char* text,
                                  size_t len, ds41_tokens* out,
                                  const ds41_text_span* literal = nullptr,
-                                 size_t n_literal = 0);
+                                 size_t n_literal = 0, bool grounding = false);
 /* Where the last pretokenizer piece of plain `text` starts: appending to
  * `text` can change only that piece. */
 size_t ds41_last_piece_start(const char* text, size_t len);
@@ -215,6 +235,9 @@ int ds41_sessions_eval_batch(const ds41_session_batch_item* items,
                              size_t error_capacity);
 void ds41_session_begin_request(ds41_session* session);
 bool ds41_engine_has_dspark(const ds41_engine* engine);
+/* A TP2 rank whose pair runs a DSpark drafter (on either rank): its DSpark
+ * cycles take each block from the drafting rank. */
+bool ds41_engine_tp_drafts(const ds41_engine* engine);
 bool ds41_engine_exact_prefill(const ds41_engine* engine);
 /* Uploads the MoE gates' image routing bias (blk.N.exp_probs_b_vl). Then
  * every position holding DS41_IMAGE_TOKEN is an image position, as the
@@ -281,14 +304,18 @@ uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
  * default batch, and their pinned Engram and embedding rows, only between
  * ds41_decoder_map_wide and ds41_decoder_release_wide; meanwhile the batch
  * capacity is DS41_MAX_PREFILL_BATCH. The scratch is shared by every decoder
- * of the engine and context. wide_bytes is the memory a map takes (0: no
- * wide rows). prefill_width is the batch a prompt with `remaining` uncached
+ * of the engine and context. A map backs the rows a prompt of `rows`
+ * tokens needs (0: every wide row), and the batch capacity is then that
+ * many rows; wide_bytes is the memory such a map takes (0: no wide rows).
+ * prefill_width is the batch a prompt with `remaining` uncached
  * tokens runs at once its rows are mapped. map returns 0 on success; release
  * waits for the device. */
-uint64_t ds41_decoder_wide_bytes(const ds41_decoder* decoder);
+uint64_t ds41_decoder_wide_bytes(const ds41_decoder* decoder, uint64_t rows);
+/* Whether the decoder's engine streams its routed experts. */
+bool ds41_decoder_streamed(const ds41_decoder* decoder);
 uint32_t ds41_decoder_prefill_width(const ds41_decoder* decoder,
                                     uint64_t remaining);
-int ds41_decoder_map_wide(ds41_decoder* decoder);
+int ds41_decoder_map_wide(ds41_decoder* decoder, uint64_t rows);
 void ds41_decoder_release_wide(ds41_decoder* decoder);
 /* Releases the wide rows of every decoder of the engine. */
 void ds41_engine_release_wide(ds41_engine* engine);
@@ -311,6 +338,26 @@ int ds41_decoder_eval(ds41_decoder* decoder, const int* tokens, uint32_t n,
 int ds41_decoder_eval_prompt(ds41_decoder* decoder, const int* tokens,
                              uint32_t n, uint32_t prompt_end, float* logits,
                              uint32_t logit_rows);
+/* In-pass captures. An evaluation that passes or ends at one of these
+ * ascending positions keeps the encoder layers' window rings aside as an
+ * evaluation ending there would leave them; they stay set, and held, until
+ * the next call (n = 0: none).
+ * Every other part of the state at such a position is a prefix of the
+ * state the evaluation leaves: the compressed rows and index keys are
+ * written once per position, and the decoder layers hold no rows of a
+ * position DS41_DECODER_REPLAY_ROWS or more before the prompt's end.
+ * capture_window returns the kept ring of an encoder layer
+ * ([DS41_N_SWA, head_dim], slot = position % DS41_N_SWA), or NULL when no
+ * evaluation has covered the capture. */
+#define DS41_DECODER_MAX_CAPTURES 8u
+/* Whether the decoder's prompts take them: its engine streams its routed
+ * experts, where a pass split at a capture reads its experts again, and
+ * replays the decoder layers over a prompt's last rows only. */
+bool ds41_decoder_in_pass_captures(const ds41_decoder* decoder);
+int ds41_decoder_set_captures(ds41_decoder* decoder, const uint32_t* positions,
+                              uint32_t n);
+void* ds41_decoder_capture_window(const ds41_decoder* decoder, uint32_t index,
+                                  uint32_t layer);
 /* Tokens of the prompt batch that follows the next evaluation (n = 0:
  * none). Once that evaluation's Engram rows are read, it reads theirs, and
  * the following evaluation uses them when it evaluates exactly these tokens

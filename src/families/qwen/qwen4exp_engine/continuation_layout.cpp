@@ -22,14 +22,24 @@ bool IsPool(ContinuationPart part) {
 ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
                                        std::uint32_t context,
                                        std::uint32_t kept_rows,
-                                       std::size_t draft_window_bytes)
+                                       std::size_t draft_window_bytes,
+                                       std::uint32_t trunk_shards)
     : context_(context), ratio_(c.compress_ratio), mtp_(mtp) {
   if (!context || context > c.MaxContextLength() || !ratio_ ||
       !c.full_attention_interval || !c.num_layers || !c.AttentionKvDim() ||
       !c.indexer_head_dim || !c.indexer_top_k || !c.ssm_conv_kernel ||
       !c.ssm_head_dim || !c.ssm_num_v_heads || !c.HcDim() || !c.vocab_size ||
-      (mtp && !kept_rows))
+      (mtp && !kept_rows) || !trunk_shards ||
+      c.ssm_num_k_heads % trunk_shards || c.ssm_num_v_heads % trunk_shards ||
+      c.num_kv_heads % trunk_shards)
     throw std::invalid_argument("invalid qwen4exp continuation geometry");
+  // This rank's trunk heads, as the device model keeps them.
+  const std::size_t key_dim =
+      std::size_t{c.ssm_num_k_heads / trunk_shards} * c.ssm_head_dim;
+  const std::size_t value_heads = c.ssm_num_v_heads / trunk_shards;
+  const std::size_t conv_channels = 2 * key_dim + value_heads * c.ssm_head_dim;
+  const std::size_t kv_dim =
+      std::size_t{c.num_kv_heads / trunk_shards} * c.head_dim;
   raw_capacity_ = std::min(context, std::max(c.indexer_top_k, ratio_ - 1));
   const auto add = [&](ContinuationPart part, std::size_t row,
                        std::size_t state, std::uint32_t layer = 0) {
@@ -50,18 +60,13 @@ ContinuationLayout::ContinuationLayout(const Config& c, bool mtp,
   for (std::uint32_t layer = 0; layer < c.num_layers; ++layer) {
     if (c.IsLinearLayer(layer)) {
       add(ContinuationPart::kConvolution, 0,
-          std::size_t{c.ssm_conv_kernel - 1} * c.SsmConvChannels() *
-              sizeof(float),
+          std::size_t{c.ssm_conv_kernel - 1} * conv_channels * sizeof(float),
           layer);
       add(ContinuationPart::kRecurrent, 0,
-          std::size_t{c.ssm_num_v_heads} * c.ssm_head_dim * c.ssm_head_dim *
-              sizeof(float),
-          layer);
+          value_heads * c.ssm_head_dim * c.ssm_head_dim * sizeof(float), layer);
     } else {
-      add(ContinuationPart::kKey, std::size_t{c.AttentionKvDim()} * 2, 0,
-          layer);
-      add(ContinuationPart::kValue, std::size_t{c.AttentionKvDim()} * 2, 0,
-          layer);
+      add(ContinuationPart::kKey, kv_dim * 2, 0, layer);
+      add(ContinuationPart::kValue, kv_dim * 2, 0, layer);
       add(ContinuationPart::kPooledKeys, std::size_t{c.indexer_head_dim} * 2, 0,
           layer);
       add(ContinuationPart::kRawKeys, 0,

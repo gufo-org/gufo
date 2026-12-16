@@ -15,8 +15,8 @@
 
 #include "src/models/minimax_h3/json.hpp"
 #include "src/models/minimax_h3/runtime.hpp"
-#include "src/models/minimax_h3/sha256.hpp"
 #include "src/models/minimax_h3/video_vae.hpp"
+#include "src/platform/crypto/sha256.hpp"
 
 namespace {
 
@@ -140,7 +140,7 @@ int main() {
       const h3::json::Value& entry = RequireField(files, name);
       CHECK(std::filesystem::file_size(golden / name) ==
             RequireField(entry, "bytes").AsUint64());
-      CHECK(h3::Sha256File(golden / name) ==
+      CHECK(gufo::crypto::Sha256FileHex(golden / name) ==
             RequireField(entry, "sha256").AsString());
     }
   } catch (const std::exception& exception) {

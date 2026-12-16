@@ -191,3 +191,98 @@ token. At scale 1, measured for SC117 and trial-217 only, prefill and AR
 decode stayed within 0.2 points. MTP decode rose to +1.8% for SC117 (25/25
 drafts accepted) and +14.9% for trial-217, whose 24/24 against stock's 25/25
 costs one more verification cycle.
+
+## Split text LoRA decode (December 12, 2026)
+
+On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and after the split decode change served the same two prompts in `gufo serve --sessions 1` with a 16,384-token context and speculation off. After a stock warm-up, each request skipped the prompt cache and generated 128 greedy tokens with top-5 logprobs. rockerBOO trial-217 ran at scale 1. To reproduce the comparison, use the split decode commit and its parent. These measurements predate slot-owned scratch and the revised F16 storage cutoff. Dense sites now reuse the same scratch address within a slot. Kernel signatures and launch shapes are unchanged. The table gives mean times and paired changes over two back-to-back comparisons, reversing build order in the second round. The returned choices matched byte for byte. All 8 measured requests recorded 0 ms of desktop GPU time.
+
+| Adapter | Prefill change, 1,917 / 2,120 tokens | Decode, 1,917 tokens (ms/token) | Decode, 2,120 tokens (ms/token) |
+| --- | ---: | ---: | ---: |
+| trial-217, rank 50 | 602.76 → 542.62 (-9.97%) | 674.29 → 610.87 (-9.41%) | -0.08% / -0.08% |
+
+With two simultaneous streams, one stock and one trial-217 at scale 1, the client measured 35.96 → 34.51 ms/token for stock and 34.95 → 33.47 for trial-217. Each stream generated 96 tokens on a two-session server. The interval from the first to the last text chunk divided by 95 includes waiting for the other selection. All 8 measured requests recorded 0 ms of desktop GPU time.
+
+## Tiled text LoRA prefill (December 12, 2026)
+
+On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds before and after the dense tile change, both with the revised F16 storage cutoff, served the same two prompts in `gufo serve --sessions 1` with a 16,384-token context and speculation off. After a stock warm-up, each request skipped the prompt cache and generated 32 greedy tokens with top-5 logprobs. trial-217 ran at scale 1. All 160 trial-217 tensors now fit F16, so all 80 rank-50 dense pairs take the tile. Each pair ran back to back under one GPU lock, base first in rounds 1 and 3. The table gives mean times and the mean paired change over three rounds. In the refreshed run the maximum desktop GPU time per request was 0 ms (20 ms cutoff).
+
+| Adapter | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode change, 1,917 / 2,120 tokens |
+| --- | ---: | ---: | ---: |
+| trial-217, rank 50 | 604.19 → 557.02 (−7.80%) | 678.51 → 626.43 (−7.68%) | −0.05% / +0.08% |
+
+With trial-217 at scale 1, all six pairs returned the same greedy tokens and text, with different logprobs. See [quality](QUALITY.md#tiled-text-lora-prefill-december-12-2026).
+
+## Indexed text LoRA prefill (December 12, 2026)
+
+On gfx1151 in the balanced power profile, UD-Q4_K_XL release builds of the dense and indexed tile builds served the same two prompts as the dense tile above. Each leg started a fresh one-session server with 16,384 tokens of context and speculation off. After a stock warm-up, each request skipped the prompt cache and generated 32 greedy tokens with top-5 logprobs. The table gives mean times and mean paired changes for two pairs per adapter in opposite order. The 16 measured requests recorded at most 3.28 ms of desktop GPU time each.
+
+| Adapter at scale 1 | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode change, 1,917 / 2,120 tokens |
+| --- | ---: | ---: | ---: |
+| Synthetic, rank 16 | 596.78 → 554.50 (−7.09%) | 668.24 → 616.09 (−7.80%) | +0.01% / +0.06% |
+| SC117 P3, rank 2 | 563.94 → 562.39 (−0.28%) | 634.39 → 636.72 (+0.37%) | −0.12% / +0.02% |
+
+SC117 P3 has 26 expert down stacks and 52 dense targets. All four adapted replies matched byte for byte in the choices field, including logprobs. Trial-217 has no routed stacks. The synthetic adapter targets only SC117's 26 expert stacks, with F16 factors and alpha 16. In file order, draw FP32 standard normals from NumPy `default_rng(64)`, scale A by `1/sqrt(512)` and B by `0.02/sqrt(16)`, then round to F16. All four synthetic pairs matched in greedy text and tokens and differed in logprobs. See [quality](QUALITY.md#indexed-text-lora-prefill-december-12-2026).
+
+At the 512 → 2,048 expert down projection (256 experts), `low_rank_bench --indexed` on those trees measured mean hot times in ms for 16,384 slots of 1.981 → 1.986 at rank 4, 2.352 → 2.031 at rank 5, 3.580 → 1.925 at rank 16 and 20.700 → 2.263 at rank 64. Two pairs in opposite order used random expert IDs, F16 factors, FP32 input and output and a padded slot map built before timing. The model uses F16 input and output.
+
+## Text LoRA above rank 64 (December 12, 2026)
+
+On gfx1151 in the balanced power profile, a UD-Q4_K_XL release build with the 512-rank cap and revised storage cutoff registered two adapters without applying them. Each of two legs started a fresh one-session server with 16,384 tokens of context and speculation off, and sent each prompt stock and with each adapter at scale 1, back to back. The second leg reversed the order. Requests skipped the prompt cache and generated 32 greedy tokens. The table gives the mean of the two legs and the mean paired change against stock. Each leg began with an eight-token stock warm-up. Across the 12 timed requests and two warm-ups, desktop GPU time peaked at 0 ms per request (20 ms cutoff).
+
+| Adapter | Prefill, 1,917 tokens (ms) | Prefill, 2,120 tokens (ms) | Decode, ms/token |
+| --- | ---: | ---: | ---: |
+| Stock | 518.6 | 582.1 | 17.49 / 17.92 |
+| OS-Software Uncensored Heretic, rank 200 at 40 dense sites | 540.2 (+4.2%) | 603.1 (+3.6%) | +0.73 / +0.88 |
+| OS-Software Heretic v2 Japanese fix, ranks 200–265, rank-2 routed down, `output.weight` removed | 560.1 (+8.0%) | 629.4 (+8.1%) | +0.80 / +0.97 |
+
+Both files are F32. Under the [factor storage rule](../../../cli.md#text-models), 386 values in 65 Heretic tensors and 484 values in 65 Japanese fix tensors round to zero. All 80 and 98 tensors respectively are stored as F16, using 69,632,000 and 117,596,160 bytes. All 40 and 35 dense pairs take the tile. The Japanese fix’s 14 routed pairs keep the original kernel at rank 2.
+
+## Attention and GDN input adapters (December 12, 2026)
+
+On gfx1151 with ROCm 10.1 and the balanced power profile, two fresh release servers per mode ran the same requests in opposite orders. Each had one session, context 16,384 and four adapters registered with `--lora-init-without-apply`. After a seven-token stock prompt and eight output tokens, requests used stock or a single adapter at scale 1. Raw completions used C++ source followed by a partial Python merge function, greedy sampling, top-5 logprobs and ignored EOS. Prompt lookup was off, with zero reused tokens and snapshot capture enabled.
+
+The three prompt-length columns give AR prefill time at the indicated prompt lengths, with 64, two and two generated tokens respectively. Decode uses the 512-token prompt and 64 generated tokens per leg. Times are means of the two legs. Changes in parentheses are paired against stock within each process, then averaged. Acceptance pools accepted and proposed tokens. The rank-1, 32 and 96 files are synthetic F16 pairs on every new input site with alpha equal to rank. Zero B forces the adapted routes at rank 1, so it includes the low-rank launches and eager decode. The two nonzero synthetic files and the stripped adapter can change the continuation and the acceptance rate.
+
+On Qwen4 the runs used built-in MTP and the gufo-org Q4_K_M DFlash2 drafter. The stripped file omits 80 shared-expert gate and up pairs from `Andrew-Cocchi/Elia-Qwen4-35B-A3B-GGUF`'s Decision LoRA. The remaining 140 pairs cover 60 inputs and 80 outputs. The 30 fused `attn_qkv_gate` pairs are rank 192 and the rest are rank 96. The synthetic rank-96 file uses rank 96 even for the fused pairs.
+
+### Qwen4 35B-A3B UD-Q4_K_XL
+
+| Adapter | 512 tokens (ms) | 2,048 tokens (ms) | 4,096 tokens (ms) | AR (ms/token) | MTP (ms/token) | MTP accepted | DFlash2 (ms/token) | DFlash2 accepted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 211.9 | 605.8 | 1175.4 | 17.28 | 9.77 | 82/96 (85.4%) | 6.97 | 100/104 (96.2%) |
+| Zero B, rank 1 | 222.4 (+4.9%) | 666.2 (+10.0%) | 1293.6 (+10.1%) | 17.92 (+0.64) | 9.97 (+0.20) | 82/96 (85.4%) | 7.10 (+0.14) | 100/102 (98.0%) |
+| Rank 32 | 217.9 (+2.8%) | 680.8 (+12.4%) | 1317.9 (+12.1%) | 18.06 (+0.78) | 10.29 (+0.52) | 80/98 (81.6%) | 6.92 (−0.05) | 102/104 (98.1%) |
+| Rank 96 | 221.0 (+4.3%) | 689.3 (+13.8%) | 1337.6 (+13.8%) | 18.40 (+1.12) | 10.71 (+0.94) | 78/94 (83.0%) | 6.98 (+0.02) | 104/114 (91.2%) |
+| Elia Decision stripped | 234.1 (+10.5%) | 727.2 (+20.1%) | 1419.5 (+20.8%) | 19.49 (+2.21) | 10.70 (+0.93) | 82/94 (87.2%) | 6.96 (−0.01) | 106/108 (98.1%) |
+
+### Qwen4 35B-A3B UD-Q8_K_XL
+
+| Adapter | 512 tokens (ms) | 2,048 tokens (ms) | 4,096 tokens (ms) | AR (ms/token) | MTP (ms/token) | MTP accepted | DFlash2 (ms/token) | DFlash2 accepted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 327.6 | 731.4 | 1380.8 | 25.79 | 14.41 | 80/94 (85.1%) | 9.16 | 102/104 (98.1%) |
+| Zero B, rank 1 | 427.8 (+30.6%) | 777.8 (+6.4%) | 1447.6 (+4.8%) | 26.07 (+0.28) | 14.54 (+0.13) | 80/94 (85.1%) | 9.36 (+0.20) | 102/104 (98.1%) |
+| Rank 32 | 422.3 (+28.9%) | 792.1 (+8.3%) | 1470.2 (+6.5%) | 26.22 (+0.43) | 14.90 (+0.50) | 80/102 (78.4%) | 9.36 (+0.20) | 102/102 (100.0%) |
+| Rank 96 | 427.9 (+30.6%) | 801.7 (+9.6%) | 1489.1 (+7.8%) | 26.53 (+0.74) | 14.92 (+0.52) | 80/96 (83.3%) | 9.24 (+0.08) | 104/106 (98.1%) |
+| Elia Decision stripped | 432.6 (+32.0%) | 840.9 (+15.0%) | 1575.5 (+14.1%) | 27.77 (+1.98) | 15.81 (+1.41) | 78/88 (88.6%) | 9.91 (+0.76) | 102/104 (98.1%) |
+
+On Q4, stripped Elia added 20.8% at 4,096 tokens and 2.21 ms/token in AR. DFlash2 accepted 106 of 108 proposals, with paired time changes of −0.05 and +0.03 ms/token. On Q8, the largest prefill cost was at 512 tokens, where zero B already added 30.6% and Elia added 32.0%. At 4,096 tokens these fell to 4.8% and 14.1%. Two legs on a single continuation give little information about acceptance on other prompts.
+
+On both bases stock and zero B returned byte-identical choices including top-5 logprobs at every length. At 512 tokens AR, MTP and DFlash2 also agreed byte for byte for each selection. On Q8 all three nonzero files changed the top-5 logprobs while preserving the greedy tokens on that prompt.
+
+## Shared-expert gate and up adapters (December 12, 2026)
+
+On gfx1151 with ROCm 10.1 and the balanced power profile, two fresh release servers per mode ran the same requests in opposite orders, with the AR prompt lengths reversed as well. Each had one session, context 16,384 and every file of the table registered with `--lora-init-without-apply`. After a seven-token stock prompt and eight output tokens, requests used stock or a single adapter at scale 1. Raw completions used C++ source followed by a partial Python merge function, greedy sampling, top-5 logprobs and ignored EOS. Prompt lookup was disabled with `cache_prompt: false` and snapshot capture stayed enabled; every response reported zero reused tokens.
+
+The three prompt-length columns give AR prefill time, with 64, two and two generated tokens respectively. Decode uses the 512-token prompt and 64 generated tokens per leg. Times are means of the two legs. Changes in parentheses are paired against stock within each process, then averaged. Acceptance pools accepted and proposed tokens over both legs. A stripped file is the original without its shared-expert gate and up pairs; its other tensors and alpha are byte-identical to the original. The stripped Elia file is the one measured for the [input sites](#attention-and-gdn-input-adapters-december-12-2026). The stripped AntiSlop file is new here. A layer with a gate or up update runs its shared projections, updates and SwiGLU separately in decode and verification. These figures are paired adapter costs on one prompt; they do not qualify stock speed or speculative acceptance for output-only adapters.
+
+The runs used built-in MTP and the gufo-org Q4_K_M DFlash2 drafter on UD-Q4_K_XL. `Andrew-Cocchi/Elia-Qwen4-35B-A3B-GGUF`'s Decision LoRA has 220 F16 pairs; the whole file adds 80 rank-96 shared gate and up pairs on all 40 layers to the 140 of the stripped one. `Sypher760/Qwen4-35B-A3B-AntiSlop-LoRA` (v2 file) has 84 rank-32 F32 pairs with alpha 64 on 28 layers; the stripped file keeps only its 28 shared down pairs.
+
+| Adapter | 512 tokens (ms) | 2,048 tokens (ms) | 4,096 tokens (ms) | AR (ms/token) | MTP (ms/token) | MTP accepted | DFlash2 (ms/token) | DFlash2 accepted |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stock | 208.5 | 588.1 | 1152.0 | 17.30 | 9.76 | 82/96 (85.4%) | 6.98 | 100/104 (96.2%) |
+| Elia Decision stripped | 230.6 (+10.6%) | 711.1 (+20.9%) | 1388.2 (+20.5%) | 19.39 (+2.09) | 10.69 (+0.93) | 82/94 (87.2%) | 6.95 (−0.04) | 106/108 (98.1%) |
+| Elia Decision whole | 231.8 (+11.2%) | 729.6 (+24.1%) | 1432.8 (+24.4%) | 20.25 (+2.95) | 10.92 (+1.16) | 82/92 (89.1%) | 7.15 (+0.16) | 106/108 (98.1%) |
+| AntiSlop stripped | 206.4 (−1.0%) | 590.6 (+0.4%) | 1158.8 (+0.6%) | 17.49 (+0.19) | 9.81 (+0.05) | 82/96 (85.4%) | 7.02 (+0.04) | 100/102 (98.0%) |
+| AntiSlop whole | 208.4 (−0.1%) | 598.3 (+1.7%) | 1180.9 (+2.5%) | 17.93 (+0.62) | 9.74 (−0.02) | 82/90 (91.1%) | 7.09 (+0.11) | 100/102 (98.0%) |
+
+Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 4,096 tokens, +0.84 and +0.87 ms/token in AR, +0.23 in MTP in both legs and +0.23 and +0.17 in DFlash2. For AntiSlop it was +2.1% and +1.7%, +0.38 and +0.49, −0.10 and −0.03, and +0.05 and +0.09. Each selection returned the same choices, top-5 logprobs included, in both legs and all three modes. AntiSlop kept stock's greedy tokens on this prompt and changed the top-5 logprobs.

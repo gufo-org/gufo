@@ -17,7 +17,7 @@
 namespace gufo::models::qwen4exp {
 
 bool Model::SupportsTextLora() const noexcept {
-  return builtin_traversal_ && !weights_->hadamard_folded &&
+  return text_lora_traversal_ && !weights_->hadamard_folded &&
          options_.tp_communicator == nullptr && traits().TextLoraSites().Any();
 }
 
@@ -30,12 +30,13 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
   if (!enabled.Any())
     throw std::invalid_argument(path + ": " + model +
                                 " does not support text LoRA");
-  // Custom stages and weight sources can replace the projections the
-  // updates attach to, or change their basis.
-  if (!builtin_traversal_)
+  if (!text_lora_traversal_)
     throw std::invalid_argument(
         path + ": " + model +
         " text LoRA requires the built-in GGUF weights and stages");
+  if (base_metadata_unreadable_)
+    throw std::invalid_argument(
+        path + ": cannot verify the base GGUF metadata for text LoRA");
   // Names and shapes cannot tell a rotated basis from the ordinary one.
   if (weights_->hadamard_folded)
     throw std::invalid_argument(path + ": Hadamard-folded " + model +
@@ -50,12 +51,32 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
                                      : lora::TextLayout::Dense,
                        w.cols, w.rows, w.experts});
     };
+    if (enabled.mixer_in) {
+      if (!layer.linear) {
+        declare(rocm::Executor::kLoraAttnQ, layer.attn_q);
+        declare(rocm::Executor::kLoraAttnK, layer.attn_k);
+        declare(rocm::Executor::kLoraAttnV, layer.attn_v);
+      } else if (layer.ssm_qkv.name != layer.ssm_gate.name) {
+        declare(rocm::Executor::kLoraSsmQkv, layer.ssm_qkv);
+        declare(rocm::Executor::kLoraSsmGate, layer.ssm_gate);
+      } else if (!device_->layers()[il].ssm_in.empty()) {
+        // Both views name the same GGUF tensor. Its one update spans
+        // the whole row, which requires a stacked device projection.
+        auto fused = layer.ssm_qkv;
+        fused.rows += layer.ssm_gate.rows;
+        declare(rocm::Executor::kLoraSsmQkv, fused);
+      }
+    }
     if (enabled.mixer_out)
       declare(rocm::Executor::kLoraMixerOut,
               layer.linear ? layer.ssm_out : layer.attn_out);
+    if (enabled.shared_gate_up) {
+      declare(rocm::Executor::kLoraSharedGate, layer.shexp_gate);
+      declare(rocm::Executor::kLoraSharedUp, layer.shexp_up);
+    }
     if (enabled.shared_down)
       declare(rocm::Executor::kLoraSharedDown, layer.shexp_down);
-    if (enabled.routed_down)
+    if (enabled.routed_down && builtin_traversal_)
       declare(rocm::Executor::kLoraRoutedDown, layer.ffn_down_exps);
   }
   return hip::RegisterDeviceLora(*lora_model_, path, "qwen4exp", sites,
@@ -98,7 +119,7 @@ bool Session::InstallLora(
   if (!hip::DeviceLoraPlan::Install(
           session_->lora_, session_->retired_lora_, *model_->lora_model_,
           model_->config().num_layers * rocm::Executor::kLoraSlots,
-          std::move(selection)))
+          std::move(selection), session_->lora_scratch_))
     return false;
   // Sync resets the old frontier before comparing tokens.
   const bool invalidated = !tokens_.empty();

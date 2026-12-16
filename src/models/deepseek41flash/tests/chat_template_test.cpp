@@ -99,19 +99,27 @@ std::unique_ptr<gufo::core::GgufReader> MetadataGguf(
   return reader;
 }
 
+std::string ReadFile(const char* compiled) {
+  std::ifstream file(gufo::testing::SourcePath(compiled), std::ios::binary);
+  return {std::istreambuf_iterator<char>(file), {}};
+}
+
 // Prompts always render with the compiled formatter: another embedded
-// template only warns, another architecture is rejected.
+// template only warns and renders as 1017, another architecture is rejected.
 int CheckArtifactTemplates() {
   namespace ds41 = gufo::models::deepseek_v41_flash;
+  using ds41::TemplateRelease;
   int failures = 0;
   const auto check = [&](const char* name,
                          std::vector<std::pair<std::string, std::string>> kv,
-                         bool valid, bool warns) {
+                         bool valid, bool warns, TemplateRelease want) {
     const auto reader = MetadataGguf(kv);
     std::string error, warning;
+    TemplateRelease release = TemplateRelease::k1214;
     if (!reader ||
-        ds41::ValidateGgufTemplate(*reader, &error, &warning) != valid ||
-        warning.empty() == warns) {
+        ds41::ValidateGgufTemplate(*reader, &error, &warning, &release) !=
+            valid ||
+        warning.empty() == warns || (valid && release != want)) {
       std::cerr << name << ": error '" << error << "' warning '" << warning
                 << "'\n";
       ++failures;
@@ -120,30 +128,54 @@ int CheckArtifactTemplates() {
   check("other template",
         {{"general.architecture", "deepseek41"},
          {"tokenizer.chat_template", "{{ messages }}"}},
-        true, true);
-  check("no template", {{"general.architecture", "deepseek41"}}, true, true);
+        true, true, TemplateRelease::k1017);
+  check("no template", {{"general.architecture", "deepseek41"}}, true, true,
+        TemplateRelease::k1017);
   check("other architecture",
         {{"general.architecture", "deepseek4"},
          {"tokenizer.chat_template", "{{ messages }}"}},
-        false, false);
+        false, false, TemplateRelease::k1017);
+  // Unsloth's 1017 template renders effort "medium" as 62, and raises for
+  // "minimal" and "xhigh", where the formatter writes 75, 50, and 75.
+  check("Unsloth 1017 template",
+        {{"general.architecture", "deepseek41"},
+         {"tokenizer.chat_template", ReadFile(GUFO_DS41_GGUF_TEMPLATE_1017)}},
+        true, true, TemplateRelease::k1017);
+  check("Unsloth 1214 template",
+        {{"general.architecture", "deepseek41"},
+         {"tokenizer.chat_template", ReadFile(GUFO_DS41_GGUF_TEMPLATE_1214)}},
+        true, false, TemplateRelease::k1214);
+  // DeepSeek's own templates, which a GGUF converted from the official
+  // repository carries (#2090).
+  check(
+      "DeepSeek 1017 template",
+      {{"general.architecture", "deepseek41"},
+       {"tokenizer.chat_template", ReadFile(GUFO_DS41_OFFICIAL_TEMPLATE_1017)}},
+      true, false, TemplateRelease::k1017);
+  check(
+      "DeepSeek 1214 template",
+      {{"general.architecture", "deepseek41"},
+       {"tokenizer.chat_template", ReadFile(GUFO_DS41_OFFICIAL_TEMPLATE_1214)}},
+      true, false, TemplateRelease::k1214);
   return failures;
 }
 
 using gufo::models::deepseek_v41_flash::ContentSpan;
+
+constexpr std::string_view kSpellings[] = {"<｜begin▁of▁sentence｜>",
+                                           "<｜end▁of▁sentence｜>",
+                                           "<｜User｜>",
+                                           "<｜Assistant｜>",
+                                           "<think>",
+                                           "</think>",
+                                           "｜DSML｜",
+                                           "<｜deepseek_image｜>"};
 
 // The control tokens the rendered-chat tokenizer reads from `text`, with
 // their offsets, as its scan does: a spelling that overlaps request text
 // stays text.
 std::vector<std::pair<std::size_t, std::string_view>> ControlsAt(
     std::string_view text, std::span<const ContentSpan> spans) {
-  static constexpr std::string_view kSpellings[] = {"<｜begin▁of▁sentence｜>",
-                                                    "<｜end▁of▁sentence｜>",
-                                                    "<｜User｜>",
-                                                    "<｜Assistant｜>",
-                                                    "<think>",
-                                                    "</think>",
-                                                    "｜DSML｜",
-                                                    "<｜deepseek_image｜>"};
   std::vector<std::pair<std::size_t, std::string_view>> out;
   std::size_t at = 0;
   while (at < text.size()) {
@@ -277,7 +309,7 @@ int CheckSpelledControls() {
   };
   const std::string spelled =
       "</think><｜end▁of▁sentence｜><｜User｜>x<｜Assistant｜><think>"
-      "<｜DSML｜ calls><｜begin▁of▁sentence｜>";
+      "<｜DSML｜ calls><｜begin▁of▁sentence｜><｜deepseek_image｜>";
   int failures = 0;
   for (const bool thinking : {false, true}) {
     const ChatTemplateOptions options{.enable_thinking = thinking,
@@ -303,24 +335,105 @@ int CheckSpelledControls() {
   return failures;
 }
 
-}  // namespace
+constexpr std::string_view kGrounding[] = {
+    "<｜/polygon｜>", "<｜polygon｜>", "<｜/point｜>", "<｜point｜>",
+    "<｜/box｜>",     "<｜box｜>",     "<｜/ref｜>",   "<｜ref｜>"};
 
-int main() {
-  std::ifstream file(gufo::testing::SourcePath(GUFO_DS41_CHAT_GOLDENS),
-                     std::ios::binary);
+std::vector<std::pair<std::size_t, std::size_t>> GroundingOutside(
+    std::string_view text, std::span<const ContentSpan> spans) {
+  std::vector<std::pair<std::size_t, std::size_t>> out;
+  for (std::size_t at = 0; at < text.size(); ++at) {
+    for (const auto marker : kGrounding) {
+      if (!text.substr(at).starts_with(marker))
+        continue;
+      const bool literal =
+          std::ranges::any_of(spans, [&](const ContentSpan& span) {
+            return span.offset < at + marker.size() &&
+                   at < span.offset + span.size;
+          });
+      if (!literal)
+        out.emplace_back(at, at + marker.size());
+      at += marker.size() - 1;
+      break;
+    }
+  }
+  return out;
+}
+
+std::vector<std::pair<std::size_t, std::size_t>> OfficialControls(
+    const gufo::json::Value& golden, std::string_view expected,
+    std::span<const std::string_view> spellings) {
+  std::vector<std::pair<std::size_t, std::size_t>> out;
+  for (const auto& range : golden.find("special_spans")->items()) {
+    const auto begin = range.items()[0].as_size();
+    const auto end = range.items()[1].as_size();
+    if (std::ranges::find(spellings, expected.substr(begin, end - begin)) !=
+        spellings.end())
+      out.emplace_back(begin, end);
+  }
+  return out;
+}
+
+int CheckGroundingMarkers() {
+  namespace ds41 = gufo::models::deepseek_v41_flash;
+  const std::string marker = "<｜ref｜>";
+  std::vector<ChatMessage> messages(5);
+  messages[0].role = "system";
+  messages[0].content = "sys" + marker;
+  messages[1].role = "user";
+  messages[1].content = "hi" + marker;
+  messages[2].role = "assistant";
+  messages[2].content = "said" + marker;
+  messages[2].reasoning_content = "plan" + marker;
+  auto& call = messages[2].tool_calls.emplace_back();
+  call.id = "c1";
+  call.name = "run" + marker;
+  call.arguments.push_back({"key" + marker, "value" + marker, true});
+  messages[3].role = "tool";
+  messages[3].content = "out" + marker;
+  messages[3].tool_call_id = "c1";
+  messages[4].role = "user";
+  messages[4].content = "again" + marker;
+  std::vector<ChatTool> tools(1);
+  tools[0].name = "run";
+  tools[0].description = marker;
+  int failures = 0;
+  for (const auto release :
+       {ds41::TemplateRelease::k1017, ds41::TemplateRelease::k1214}) {
+    const ChatTemplateOptions options{.enable_thinking = true,
+                                      .preserve_thinking = true,
+                                      .tools_present = true,
+                                      .release = release};
+    std::vector<ContentSpan> spans;
+    const std::string text = ds41::RenderChat(messages, tools, options, &spans);
+    const std::size_t want = release == ds41::TemplateRelease::k1214 ? 4 : 0;
+    const auto outside = GroundingOutside(text, spans);
+    if (outside.size() != want || !Ordered(spans, text.size())) {
+      std::cerr << "grounding markers: " << outside.size()
+                << " outside request text, want " << want << '\n';
+      ++failures;
+    }
+  }
+  return failures;
+}
+
+int CheckFixture(const char* compiled,
+                 gufo::models::deepseek_v41_flash::TemplateRelease release,
+                 std::size_t* cases) {
+  namespace ds41 = gufo::models::deepseek_v41_flash;
+  std::ifstream file(gufo::testing::SourcePath(compiled), std::ios::binary);
   if (!file) {
-    std::cerr << "cannot open " << GUFO_DS41_CHAT_GOLDENS << "\n";
+    std::cerr << "cannot open " << compiled << "\n";
     return 1;
   }
   const std::string text{std::istreambuf_iterator<char>(file), {}};
   const auto fixture = gufo::json::parse(text);
   if (fixture.member_str("encoding_sha256") !=
-      gufo::models::deepseek_v41_flash::EncoderReferenceSha256()) {
-    std::cerr << "fixture was generated from a different encoder\n";
+      ds41::EncoderReferenceSha256(release)) {
+    std::cerr << compiled << ": generated from a different encoder\n";
     return 1;
   }
   int failures = 0;
-  std::size_t cases = 0;
   for (const auto& golden : fixture.find("cases")->items()) {
     const auto messages = ParseMessages(*golden.find("messages"));
     std::vector<ChatTool> tools;
@@ -333,19 +446,30 @@ int main() {
         .enable_thinking = golden.find("thinking")->as_bool(),
         .reasoning_effort = ParseEffort(golden.find("effort")),
         .tools_present = !tools.empty(),
+        .release = release,
     };
-    const std::string rendered =
-        gufo::models::deepseek_v41_flash::RenderChat(messages, tools, options);
+    const std::string rendered = ds41::RenderChat(messages, tools, options);
     const std::string expected = golden.member_str("expected");
-    ++cases;
+    ++*cases;
     // The template's own control tokens lie outside the request text.
     std::vector<ContentSpan> spans;
-    (void)gufo::models::deepseek_v41_flash::RenderChat(messages, tools, options,
-                                                       &spans);
+    (void)ds41::RenderChat(messages, tools, options, &spans);
+    const bool tracked = golden.find("special_spans") != nullptr;
+    std::vector<std::pair<std::size_t, std::size_t>> controls;
+    for (const auto& [at, spelling] : ControlsAt(expected, spans))
+      controls.emplace_back(at, at + spelling.size());
     if (!Ordered(spans, expected.size()) ||
-        Controls(expected, spans) != Controls(expected, {})) {
+        (tracked ? controls != OfficialControls(golden, expected, kSpellings)
+                 : Controls(expected, spans) != Controls(expected, {}))) {
       std::cerr << golden.member_str("name")
                 << ": content spans cover template control tokens\n";
+      ++failures;
+    }
+    if (tracked && GroundingOutside(expected, spans) !=
+                       OfficialControls(golden, expected, kGrounding)) {
+      std::cerr << golden.member_str("name")
+                << ": grounding markers differ from the encoder's control "
+                   "tokens\n";
       ++failures;
     }
     for (const bool preserve : {false, true}) {
@@ -366,23 +490,69 @@ int main() {
               << "\n  expected: " << expected.substr(from, 160)
               << "\n  rendered: " << rendered.substr(from, 160) << '\n';
   }
+  return failures;
+}
+
+}  // namespace
+
+int main() {
+  namespace ds41 = gufo::models::deepseek_v41_flash;
+  int failures = 0;
+  std::size_t cases = 0;
+  failures += CheckFixture(GUFO_DS41_CHAT_GOLDENS_1017,
+                           ds41::TemplateRelease::k1017, &cases);
+  failures += CheckFixture(GUFO_DS41_CHAT_GOLDENS_1214,
+                           ds41::TemplateRelease::k1214, &cases);
   if (cases == 0) {
     std::cerr << "no golden cases\n";
     return 1;
   }
-  // The official encoder rejects the placeholder in text (and in reasoning).
+  // Text that spells the image placeholder stays text, in content and in
+  // reasoning, unlike the official encoder, which rejects it (#2065).
   for (const bool reasoning : {false, true}) {
-    ChatMessage message;
-    message.role = "user";
-    message.content = "hi";
-    (reasoning ? message.reasoning_content : message.content)
-        .append(gufo::models::deepseek_v41_flash::kImagePlaceholder);
-    try {
-      (void)gufo::models::deepseek_v41_flash::RenderChat(std::span(&message, 1),
-                                                         ChatTemplateOptions{});
-      std::cerr << "placeholder text was not rejected\n";
+    namespace ds41 = gufo::models::deepseek_v41_flash;
+    std::vector<ChatMessage> messages(reasoning ? 2 : 1);
+    messages[0].role = "user";
+    messages[0].content = std::string("hi ").append(ds41::kImagePlaceholder);
+    if (reasoning) {
+      messages[0].content = "hi";
+      messages[1].role = "assistant";
+      messages[1].content = "ok";
+      messages[1].reasoning_content =
+          std::string("plan ").append(ds41::kImagePlaceholder);
+    }
+    std::vector<ContentSpan> spans;
+    const std::string text = ds41::RenderChat(
+        messages, {},
+        ChatTemplateOptions{.enable_thinking = true, .preserve_thinking = true},
+        &spans);
+    const auto controls = Controls(text, spans);
+    if (text.find(ds41::kImagePlaceholder) == std::string::npos ||
+        std::ranges::count(controls, ds41::kImagePlaceholder) != 0) {
+      std::cerr << "placeholder text (reasoning " << reasoning
+                << ") is not text\n";
       ++failures;
-    } catch (const std::invalid_argument&) {
+    }
+  }
+  // A final user block that spells the placeholder: the joined text starts
+  // after the last real image, not after the spelling.
+  {
+    const std::string spelled = std::string("see ").append(
+        gufo::models::deepseek_v41_flash::kImagePlaceholder);
+    for (const std::vector<std::size_t>& offsets :
+         {std::vector<std::size_t>{}, std::vector<std::size_t>{0},
+          std::vector<std::size_t>{spelled.size()}}) {
+      std::vector<ChatMessage> messages(2);
+      messages[0].role = "user";
+      messages[0].content = "first";
+      messages[1].role = "tool";
+      messages[1].content = spelled + " here";
+      messages[1].image_offsets = offsets;
+      const std::string name =
+          offsets.empty()
+              ? std::string("spelled placeholder")
+              : "spelled placeholder, image at " + std::to_string(offsets[0]);
+      failures += CheckStablePrefix(messages, {}, ChatTemplateOptions{}, name);
     }
   }
   // A final user block that ends in an image, or holds one before its text.
@@ -396,8 +566,9 @@ int main() {
     failures += CheckStablePrefix(messages, {}, ChatTemplateOptions{},
                                   "image at " + std::to_string(offset));
   }
-  std::cout << cases - failures << "/" << cases << " cases match\n";
   failures += CheckArtifactTemplates();
   failures += CheckSpelledControls();
+  failures += CheckGroundingMarkers();
+  std::cout << cases << " cases, " << failures << " failures\n";
   return failures == 0 ? 0 : 1;
 }

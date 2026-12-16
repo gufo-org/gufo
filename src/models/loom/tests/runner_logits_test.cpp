@@ -24,11 +24,16 @@ static void CheckImpl(const char* file, int line, const char* text, bool ok,
 
 namespace {
 
+// Top-level llm_config.json members the next Fixture writes beside "chat".
+std::string g_llm_config_extra;
+
 struct Run {
   std::vector<int> tokens;
   std::vector<std::optional<sampling::TokenLogprobs>> logprobs;
   std::string text;
+  std::vector<std::string> pieces;  // per selection, as Gufo streams them
   bool stopped{false};
+  std::size_t lookup{0}, lookup_accepted{0};
   std::size_t epochs_host{0}, epochs_device{0}, exported{0};
 };
 
@@ -49,7 +54,9 @@ public:
     if (chat != "{}")
       std::ofstream(dir_ / "llm_config.json")
           << R"({"sdk":{"hrx_loom":")" LOOM_TEXT_EMBED_HRX_LOOM R"("},"chat":)"
-          << (chat.empty() ? R"({"call_format":"hermes"})" : chat) << "}";
+          << (chat.empty() ? R"({"call_format":"hermes"})" : chat)
+          << (g_llm_config_extra.empty() ? "" : "," + g_llm_config_extra)
+          << "}";
     fake::state().epochs.clear();
     ext::TextRunnerOptions options;
     options.model_path = dir_.string();
@@ -105,9 +112,12 @@ public:
         run.tokens.push_back(static_cast<int>(selection.token));
         run.logprobs.push_back(selection.logprobs);
         run.text += selection.piece;
+        run.pieces.push_back(selection.piece);
         ++n;
       }
       run.stopped = step.stop;
+      run.lookup += step.lookup_tokens;
+      run.lookup_accepted += step.lookup_accepted_tokens;
       if (step.selections.empty() && !step.stop)
         break;
     }
@@ -392,6 +402,109 @@ void TestLazyGrammarStaysOnDevice() {
         "call body follows: " + run.text);
 }
 
+void TestRawCalls() {
+  std::cerr << "raw calls: Gufo's parser reads Hermes and Qwen calls as they "
+               "stream\n";
+  // The model writes text, a native call, then stops.
+  const auto scripted = [](int base, std::string plan) {
+    return [base, plan](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0)
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[index < static_cast<int>(plan.size())
+              ? static_cast<unsigned char>(plan[index])
+              : fake::kEos] = 5.0F;
+    };
+  };
+  const std::string call =
+      "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</"
+      "parameter>\n</function>\n</tool_call>";
+  for (const bool tools : {true, false}) {
+    fake::reset();
+    fake::state().withhold_calls = true;
+    Fixture f(false, 2,
+              R"({"call_format":"qwen_xml","call_marker":"<tool_call>",)"
+              R"("think_open":"<think>\n","think_end":"</think>"})");
+    CHECK(f.runner->ToolDialectId() == "qwen", "Qwen XML packages parse Qwen");
+    ext::ChatRequest request = Fixture::DefaultRequest();
+    if (tools)
+      request.tools.push_back(
+          {.name = "get_weather", .parameters_json = R"({"type":"object"})"});
+    const auto prompt = f.runner->PreparePrompt(request);
+    CHECK(prompt.has_value());
+    fake::state().script =
+        scripted(static_cast<int>(prompt->tokens.size()), "ok " + call);
+    const auto run = f.Generate(0, {}, 200, request);
+    if (!tools) {
+      // Without tools the package's reader keeps its say: calls withheld.
+      CHECK(run.text == "ok ", "no tools, no raw calls: " + run.text);
+      continue;
+    }
+    CHECK(run.text == "ok " + call, "the call once, raw: " + run.text);
+    // The call's arguments arrive while the model writes them, not at EOS.
+    std::size_t city = 0;
+    for (std::string streamed; city < run.pieces.size(); ++city) {
+      streamed += run.pieces[city];
+      if (streamed.find("Paris") != std::string::npos)
+        break;
+    }
+    CHECK(city + 10 < run.pieces.size(),
+          "arguments stream before the call ends");
+  }
+  // Hermes: two calls with text between them, after content that ends in
+  // the marker's first byte. Each call streams raw exactly once.
+  {
+    fake::reset();
+    fake::state().withhold_calls = true;
+    Fixture f(false, 2,
+              R"({"call_format":"hermes","call_marker":"<tool_call>",)"
+              R"("think_open":"<think>\n","think_end":"</think>"})");
+    CHECK(f.runner->ToolDialectId() == "json", "Hermes packages parse JSON");
+    ext::ChatRequest request = Fixture::DefaultRequest();
+    request.tools.push_back(
+        {.name = "get_weather", .parameters_json = R"({"type":"object"})"});
+    const std::string hermes =
+        "<tool_call>\n{\"name\": \"get_weather\", \"arguments\": {\"city\": "
+        "\"Oslo\"}}\n</tool_call>";
+    const std::string plan = "x <" + hermes + "\nthen " + hermes;
+    const auto prompt = f.runner->PreparePrompt(request);
+    fake::state().script =
+        scripted(static_cast<int>(prompt->tokens.size()), plan);
+    const auto run = f.Generate(0, {}, 300, request);
+    CHECK(run.text == plan, "both calls raw, the content intact: " + run.text);
+  }
+  // A call the package's reader returned at the end, for Qwen's parser.
+  const auto markup = [](std::string_view arguments) {
+    json::Value function = json::Value::object();
+    function["name"] = "f";
+    function["arguments"] = std::string(arguments);
+    json::Value call = json::Value::object();
+    call["function"] = function;
+    json::Value calls = json::Value::array();
+    calls.push_back(call);
+    return ToolMarkup(calls.dump(), true);
+  };
+  CHECK(markup(R"({"city":"Paris","n":3})") ==
+            "<tool_call>\n<function=f>\n<parameter=city>\nParis\n</"
+            "parameter>\n<parameter=n>\n3\n</parameter>\n</function>\n</"
+            "tool_call>",
+        "Qwen markup of parsed calls");
+  // What Qwen's tags cannot carry goes as the JSON body its parser also reads.
+  CHECK(markup(R"("not json")") ==
+            "<tool_call>\n{\"name\":\"f\",\"arguments\":\"not json\"}\n</"
+            "tool_call>",
+        "arguments that are not an object: " + markup(R"("not json")"));
+  CHECK(markup(R"({"text":"a\n</parameter>\nb"})").find("<parameter=") ==
+            std::string::npos,
+        "a value holding the closing delimiter: " +
+            markup(R"({"text":"a\n</parameter>\nb"})"));
+  CHECK(markup(R"({"a>b":1})").find("<parameter=") == std::string::npos,
+        "a key that would end its tag");
+}
+
 void TestDialectGating() {
   std::cerr
       << "dialect: a package that declares none keeps tool grammars off\n";
@@ -577,9 +690,9 @@ void TestExecutionPlan() {
   using W = std::vector<std::size_t>;
   CHECK(run(0, 2, 0, {}) == W{2, 2}, "two device rows: one width-2 epoch");
   CHECK(run(2, 0, 0, {}) == W{2, 2}, "two hosted rows: one width-2 epoch");
-  CHECK(run(2, 2, 0, {}) == W{2, 2, 2, 2},
-        "mixed: two width-2 epochs, not one of 4");
-  CHECK(run(1, 1, 0, {}) == W{1, 1}, "one of each: two serial epochs");
+  CHECK(run(2, 2, 0, {}) == W{4, 4, 4, 4},
+        "mixed, undrafted: hosted and device rows in one width-4 epoch");
+  CHECK(run(1, 1, 0, {}) == W{2, 2}, "one of each: one width-2 epoch");
   CHECK(run(0, 3, 0, {4, 0, 4}) == W{2, 1, 2},
         "an exhausted row neither runs nor widens the others");
   CHECK(run(0, 3, 3, {}) == W{3, 3, 3}, "drafted: width is rows, not depth");
@@ -712,6 +825,10 @@ void TestDialects() {
           format + ": auto tool use on the device");
     fake::reset();
     fake::state().script = PeakScript;
+    // Formats Gufo parses raw: the package's reader withholds their calls.
+    fake::state().withhold_calls =
+        format == "qwen_xml" || format == "hermes" || format == "gemma4";
+    fake::state().call_marker = c.open;
     Fixture f(true, 2, c.chat);
     const auto syntax = f.runner->ToolGrammarSyntax(ext::ChatRequest{});
     CHECK(syntax.has_value(),
@@ -1096,6 +1213,244 @@ void TestSpeculativeNeedsDrafter() {
   std::filesystem::remove_all(dir);
 }
 
+// Copy drafts: a response repeating its prompt verifies copied proposals in
+// place of the drafter's, and the text is the model's own.
+void TestCopyDrafts() {
+  std::cerr << "copy drafts: repeated context is verified as proposals\n";
+  const std::string doc =
+      "alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu nu "
+      "xi omicron pi rho sigma tau upsilon phi chi psi omega";
+  for (const std::uint32_t depth : {3u, 0u}) {
+    fake::reset();
+    fake::state().draft_depth = depth;
+    fake::state().copy_text = doc;
+    Fixture f(false, 2);
+    ext::ChatRequest request;
+    request.messages.emplace_back(ext::ChatRole::kUser, "Q7copy9");
+    const int base =
+        static_cast<int>(f.runner->PreparePrompt(request)->tokens.size());
+    // The model writes the document again, then stops.
+    fake::state().script = [doc, base](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0)
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[index < static_cast<int>(doc.size())
+              ? static_cast<unsigned char>(doc[index])
+              : fake::kEos] = 5.0F;
+    };
+    const auto run = f.Generate(0, {}, 400, request);
+    CHECK(run.text == doc, "the model's own text: " + run.text);
+    if (depth == 0) {
+      CHECK(run.lookup == 0, "no drafter: nothing is verified");
+      continue;
+    }
+    CHECK(run.lookup > 0 && 2 * run.lookup_accepted > run.lookup,
+          "copies are proposed and mostly kept: " +
+              std::to_string(run.lookup_accepted) + " of " +
+              std::to_string(run.lookup));
+  }
+  // One batch: two rows that could copy their prompt's document, and a third
+  // (another prompt, nothing to copy). While rows share an epoch none copies
+  // (CopyGate); each row's text is what it writes alone.
+  fake::reset();
+  fake::state().draft_depth = 3;
+  fake::state().copy_text = doc;
+  Fixture f(false, 3);
+  ext::ChatRequest copying;
+  copying.messages.emplace_back(ext::ChatRole::kUser, "Q7copy9");
+  const int base =
+      static_cast<int>(f.runner->PreparePrompt(copying)->tokens.size());
+  fake::state().script = [doc, base](int last, int position, float* out) {
+    PeakScript(last, position, out);
+    const int index = position - base;
+    if (index < 0)
+      return;
+    for (int v = 0; v < fake::kBytes; ++v)
+      out[v] = -20.0F;
+    out[index < static_cast<int>(doc.size())
+            ? static_cast<unsigned char>(doc[index])
+            : fake::kEos] = 5.0F;
+  };
+  const ext::ChatRequest requests[] = {copying, copying,
+                                       Fixture::DefaultRequest()};
+  const auto alone = f.Generate(2, {}, 150, requests[2]).text;
+  struct Row {
+    std::unique_ptr<LoomSlot> slot;
+    std::unique_ptr<LoomState> state;
+    std::unique_ptr<sampling::SamplerState> sampler;
+    std::string text;
+    std::size_t left{150};
+    bool done{false};
+  };
+  std::vector<Row> rows(3);
+  for (std::uint32_t r = 0; r < 3; ++r) {
+    rows[r].slot = std::make_unique<LoomSlot>(r, f.pool);
+    loom_text_embed_decoder_t* decoder = nullptr;
+    loom_text_embed_decoder_open(f.model->embed(), &decoder);
+    rows[r].state = std::make_unique<LoomState>(*rows[r].slot, decoder);
+    rows[r].state->SetStopAtEos(true);
+    auto prepared = f.runner->PreparePrompt(requests[r]);
+    f.runner->SetPromptContext(*rows[r].state, prepared->context);
+    for (std::size_t offset = 0;;) {
+      const auto step =
+          f.runner->Prefill(*rows[r].state, prepared->tokens, offset, 64);
+      offset += step.consumed_tokens;
+      if (step.decode_ready)
+        break;
+    }
+    rows[r].sampler = std::make_unique<sampling::SamplerState>(
+        sampling::SamplingConfig{}, std::span<const sampling::TokenId>());
+  }
+  std::size_t copied = 0;
+  for (int round = 0; round < 200; ++round) {
+    std::vector<ext::TextRunnerDecode> decodes;
+    std::vector<std::size_t> which;
+    for (std::size_t r = 0; r < 3; ++r) {
+      if (!rows[r].done) {
+        decodes.push_back({*rows[r].state, rows[r].left, *rows[r].sampler});
+        which.push_back(r);
+      }
+    }
+    if (decodes.empty())
+      break;
+    auto steps = f.runner->DecodeBatch(decodes);
+    for (std::size_t i = 0; i < steps.size(); ++i) {
+      auto& row = rows[which[i]];
+      if (steps[i].failure)
+        std::rethrow_exception(steps[i].failure);
+      if (steps.size() > 1)
+        copied += steps[i].lookup_tokens;
+      for (const auto& selection : steps[i].selections) {
+        row.sampler->Accept(selection.token);
+        row.text += selection.piece;
+        --row.left;
+      }
+      row.done = steps[i].stop || row.left == 0 ||
+                 (steps[i].selections.empty() && !steps[i].stop);
+    }
+  }
+  CHECK(rows[0].text == doc && rows[1].text == doc,
+        "copying rows in a batch: " + rows[0].text + " | " + rows[1].text);
+  CHECK(rows[2].text == alone,
+        "the drafter's row beside them: " + rows[2].text + " vs " + alone);
+  CHECK(copied == 0, "no copies beside other rows");
+  fake::reset();
+}
+
+// The prefix new conversations share: the leading system turns, up to where
+// the first user turn's content starts; none without system turns or tools.
+void TestSharedPrefix() {
+  std::cerr << "shared prefix: system turns for the next conversation\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  Fixture f(false, 2);
+  ext::ChatRequest request;
+  request.messages.emplace_back(ext::ChatRole::kSystem, "Q7shared9 rules");
+  request.messages.emplace_back(ext::ChatRole::kUser, "Hi there");
+  const auto prompt = f.runner->PreparePrompt(request);
+  CHECK(prompt.has_value());
+  const std::string text(prompt->tokens.begin(), prompt->tokens.end());
+  const auto shared = prompt->shared_prefix_tokens;
+  CHECK(shared > 0 && shared < prompt->cache_prefix_tokens,
+        "between the system turn and the assistant framing: " +
+            std::to_string(shared));
+  CHECK(text.substr(0, shared).find("Q7shared9 rules") != std::string::npos &&
+            text.substr(0, shared).find("Hi there") == std::string::npos,
+        "it holds the system turn, not the user's: " + text.substr(0, shared));
+  ext::ChatRequest plain;
+  plain.messages.emplace_back(ext::ChatRole::kUser, "Q7shared9 Hi");
+  CHECK(f.runner->PreparePrompt(plain)->shared_prefix_tokens == 0,
+        "no system turns and no tools: nothing shared");
+  fake::reset();
+}
+
+// Kernels the compiler rejects at the sessions' span count: one retry with a
+// multiple of 8, and a model that loads.
+void TestSpanCapacityRetry() {
+  std::cerr << "open: a span count Loom cannot compile is widened once\n";
+  fake::reset();
+  fake::state().reject_spans_below = 8;
+  {
+    Fixture f(false, 4);
+    CHECK(fake::state().opened_spans == 8, "reopened with room for 8 spans");
+    CHECK(f.model->info().rows == 4, "still four sessions");
+  }
+  fake::reset();
+  fake::state().reject_spans_below = 2;
+  {
+    Fixture f(false, 2);
+    CHECK(fake::state().opened_spans == 2, "a span count that compiles stays");
+  }
+  fake::reset();
+}
+
+// The copy gate: copies that make epochs slower back off, copies that make
+// them faster keep going, with short drafting runs to keep measuring.
+void TestCopyGate() {
+  std::cerr << "copy gate: copies stay only where they speed epochs up\n";
+  // Feeds `epochs` eligible epochs at width 2: copying epochs run at
+  // `copy_rate` tokens/ms, the others at `plain_rate`. Returns how many
+  // copied.
+  const auto run = [](CopyGate& gate, double copy_rate, double plain_rate,
+                      int epochs) {
+    int copied = 0;
+    for (int e = 0; e < epochs; ++e) {
+      const bool copy = gate.Allow(2);
+      copied += copy;
+      gate.Observe(2, copy, copy ? copy_rate : plain_rate, 1.0);
+    }
+    return copied;
+  };
+  {
+    CopyGate gate;
+    const int copied = run(gate, 12.0, 10.0, 640);
+    // Copying runs of 56 epochs between drafting runs of 8.
+    CHECK(copied >= 640 * 56 / 64 - 24,
+          "faster copies keep copying: " + std::to_string(copied));
+  }
+  {
+    CopyGate gate;
+    const int copied = run(gate, 7.0, 10.0, 640);
+    CHECK(copied < 640 / 4,
+          "slower copies back off: " + std::to_string(copied));
+    CHECK(run(gate, 7.0, 10.0, 640) < 640 / 16,
+          "and stay off while they keep losing");
+  }
+  {
+    // Width 1 learns apart from width 2.
+    CopyGate gate;
+    run(gate, 7.0, 10.0, 640);
+    int alone = 0;
+    for (int e = 0; e < 64; ++e) {
+      const bool copy = gate.Allow(1);
+      alone += copy;
+      gate.Observe(1, copy, copy ? 12.0 : 10.0, 1.0);
+    }
+    CHECK(alone >= 48,
+          "another width copies on its own measure: " + std::to_string(alone));
+  }
+}
+
+// The package's rendering as text, and the prompt's token count.
+void TestRenderAndCount() {
+  std::cerr << "render: the package's prompt as text, and its token count\n";
+  fake::reset();
+  fake::state().script = PeakScript;
+  Fixture f(false, 2);
+  const auto request = Fixture::DefaultRequest();
+  const auto prepared = f.runner->PreparePrompt(request);
+  CHECK(prepared.has_value());
+  const auto text = f.runner->RenderPrompt(request);
+  CHECK(text.has_value() && text->rfind("PROMPT:", 0) == 0,
+        "the chat program's rendering: " + text.value_or("(none)"));
+  CHECK(f.runner->CountPromptTokens(request) == prepared->tokens.size(),
+        "counted as prepared");
+  fake::reset();
+}
+
 // --speculative off: a package with a drafter decodes undrafted epochs, and
 // no step reports a draft.
 void TestSpeculativeOff() {
@@ -1140,10 +1495,183 @@ void TestSpeculativeOff() {
   fake::reset();
 }
 
+// The calls ScanCalls reads from `text` with the Gemma 4 syntax.
+std::vector<ext::ScannedToolCall> ScanGemma4(
+    std::string_view text, bool partial,
+    std::vector<std::pair<std::size_t, std::size_t>>* spans = nullptr) {
+  const auto& syntax = ScannedSyntax(0);
+  const std::string_view markers[] = {syntax.open};
+  std::vector<ext::ScannedToolCall> calls;
+  ScanCalls(syntax, text, markers, &calls, spans, partial);
+  return calls;
+}
+
+void TestScannedGemma4() {
+  std::cerr << "gemma4: native calls stream through the registered dialect\n";
+  CHECK(kScannedFormats[0].call_format == "gemma4");
+  const std::string text =
+      "<|tool_call>call:get_weather{city:<|\"|>Paris, \"FR\"<|\"|>,days:3,"
+      "opts:{units:<|\"|>c<|\"|>,hours:[1,2]},ok:true}<tool_call|>"
+      " and <|tool_call>call:noop{}<tool_call|>";
+  std::vector<std::pair<std::size_t, std::size_t>> spans;
+  const auto calls = ScanGemma4(text, false, &spans);
+  CHECK(calls.size() == 2 && spans.size() == 2, "two calls");
+  if (calls.size() == 2) {
+    const auto& first = calls[0];
+    CHECK(first.name == "get_weather" && first.complete && first.valid);
+    CHECK(first.arguments.size() == 4, std::to_string(first.arguments.size()));
+    if (first.arguments.size() == 4) {
+      CHECK(first.arguments[0].name == "city" &&
+            first.arguments[0].value == "Paris, \"FR\"" &&
+            first.arguments[0].is_string);
+      CHECK(first.arguments[1].name == "days" &&
+            first.arguments[1].value == "3" && !first.arguments[1].is_string);
+      CHECK(first.arguments[2].value == R"({"units":"c","hours":[1,2]})",
+            first.arguments[2].value);
+      CHECK(first.arguments[3].value == "true");
+    }
+    CHECK(calls[1].name == "noop" && calls[1].arguments.empty());
+    CHECK(text.substr(spans[0].second, spans[1].first - spans[0].second) ==
+              " and ",
+          "the text between calls is content");
+  }
+
+  // Every prefix: at most the one unfinished call, its arguments and its
+  // open string only growing, and nothing of the closing delimiter.
+  std::size_t last_arguments = 0;
+  std::string last_open;
+  bool saw_open = false;
+  const auto first_call_end = text.find("<tool_call|>") + 12;
+  for (std::size_t n = 1; n < first_call_end; ++n) {
+    const auto partial = ScanGemma4(std::string_view(text).substr(0, n), true);
+    CHECK(partial.size() <= 1, "prefix " + std::to_string(n));
+    if (partial.empty())
+      continue;
+    const auto& call = partial[0];
+    CHECK(call.name == "get_weather", "prefix name " + call.name);
+    CHECK(call.arguments.size() >= last_arguments, "arguments only grow");
+    if (call.arguments.size() > last_arguments)
+      last_open.clear();
+    last_arguments = call.arguments.size();
+    if (call.unfinished) {
+      saw_open = true;
+      CHECK(call.unfinished->value.starts_with(last_open) &&
+                call.unfinished->value.find("<|") == std::string::npos,
+            "open string grows: '" + call.unfinished->value + "'");
+      last_open = call.unfinished->value;
+    }
+  }
+  CHECK(saw_open, "an open string streams");
+
+  // Malformed calls are content; a lone marker in prose too.
+  CHECK(ScanGemma4("<|tool_call>call:x{a:}<tool_call|>", false).empty());
+  CHECK(ScanGemma4("<|tool_call> is a marker", false).empty());
+  CHECK(ScanGemma4("<|tool_call>call:x{a:1", true).size() == 1,
+        "an unfinished call may still complete");
+
+  // The package reader's calls, spelled back natively, scan to the same.
+  const auto markup = WriteCalls(
+      ScannedSyntax(0),
+      R"([{"function":{"name":"get_weather","arguments":)"
+      R"("{\"days\":3,\"city\":\"Paris\",\"opts\":{\"b\":[true,null]}}"}},)"
+      R"({"function":{"name":"bad","arguments":"{\"q\":\"x<|\\\"|>y\"}"}}])");
+  CHECK(markup ==
+            "<|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>,days:3,"
+            "opts:{b:[true,null]}}<tool_call|>",
+        markup);
+  const auto back = ScanGemma4(markup, false);
+  CHECK(back.size() == 1 && back[0].arguments.size() == 3);
+}
+
+void TestExtraStops() {
+  std::cerr << "extra stops: llm_config's extra_eos_ids end a response\n";
+  for (const bool logits : {false, true}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    std::vector<int> free_run;
+    {
+      Fixture f(logits, 2);
+      free_run = f.Generate(0, {}, 24).tokens;
+    }
+    CHECK(free_run.size() == 24);
+    if (free_run.size() < 24)
+      continue;
+    // The first token that does not appear before position 6 stops there.
+    std::size_t at = 6;
+    while (at < free_run.size() &&
+           std::find(free_run.begin(), free_run.begin() + at, free_run[at]) !=
+               free_run.begin() + at)
+      ++at;
+    CHECK(at < free_run.size(), "a token new after position 6");
+    if (at >= free_run.size())
+      continue;
+    const int stop = free_run[at];
+    g_llm_config_extra = R"("extra_eos_ids":[)" + std::to_string(stop) + "]";
+    fake::reset();
+    fake::state().script = PeakScript;
+    Fixture f(logits, 2);
+    g_llm_config_extra.clear();
+    CHECK(f.runner->IsStopToken(static_cast<std::uint32_t>(stop)),
+          "an extra stop is a stop token");
+    const auto run = f.Generate(0, {}, 24);
+    CHECK(run.stopped, "the response stops");
+    CHECK(
+        run.tokens == std::vector<int>(free_run.begin(), free_run.begin() + at),
+        std::string(logits ? "logits" : "device") +
+            ": the same tokens up to the stop: " +
+            std::to_string(run.tokens.size()) + " of " + std::to_string(at));
+  }
+  fake::reset();
+}
+
+void TestFailedModelIsLost() {
+  std::cerr << "failure: a failed epoch ends the model, a refused one not\n";
+  for (const bool refused : {true, false}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    Fixture f(false, 2);
+    CHECK(f.runner->DeviceUsable(), "a loaded model is usable");
+    auto slot = std::make_unique<LoomSlot>(0, f.pool);
+    loom_text_embed_decoder_t* decoder = nullptr;
+    loom_text_embed_decoder_open(f.model->embed(), &decoder);
+    LoomState state(*slot, decoder);
+    auto prepared = f.runner->PreparePrompt(Fixture::DefaultRequest());
+    f.runner->SetPromptContext(state, prepared->context);
+    for (std::size_t offset = 0;;) {
+      const auto step = f.runner->Prefill(state, prepared->tokens, offset, 64);
+      offset += step.consumed_tokens;
+      if (step.decode_ready)
+        break;
+    }
+    // Loom checks a plan before it submits anything; other errors come from
+    // submitted work (release builds keep only the status code).
+    fake::state().decode_error =
+        refused ? "model.c:1340: INVALID_ARGUMENT; invalid text epoch span 0"
+                : "UNKNOWN";
+    sampling::SamplerState sampler({}, std::span<const sampling::TokenId>());
+    const ext::TextRunnerDecode decode{state, 8, sampler};
+    auto steps = f.runner->DecodeBatch(std::span(&decode, 1));
+    CHECK(steps.front().failure != nullptr, "the epoch failed");
+    CHECK(f.runner->DeviceUsable() == refused,
+          refused ? "a refused plan keeps the model" : "the model is lost");
+    CHECK((f.runner->PollDevice() == ext::DeviceProbeStatus::kLost) == !refused,
+          "the idle probe agrees");
+  }
+  fake::reset();
+}
+
 int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestExtraStops();
+  TestScannedGemma4();
+  TestSpanCapacityRetry();
+  TestCopyGate();
+  TestCopyDrafts();
+  TestSharedPrefix();
+  TestRenderAndCount();
+  TestFailedModelIsLost();
   TestLogprobs();
   TestRepetitionPenalty();
   TestMinP();
@@ -1151,6 +1679,7 @@ int main() {
   TestJsonGrammar();
   TestToolChoiceRequired();
   TestLazyGrammarStaysOnDevice();
+  TestRawCalls();
   TestDialectGating();
   TestBatchMix();
   TestExecutionPlan();

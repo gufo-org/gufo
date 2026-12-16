@@ -38,6 +38,7 @@ struct ds41_engine {
   uint32_t prefill_batch;  // most tokens per prefill batch
   bool exact_prefill;      // no decoder SWA bounded replay
   float* image_bias;       // device [layer][expert], or NULL without vision
+  struct ds41_tp* tp;      // this rank of a TP2 pair, or NULL
   /* Sessions whose latest frontier logits stay only on the device until read
    * or displaced by another session's evaluation. */
   ds41_session* dirty_logits[DS41_DECODER_MAX_JOINT];
@@ -63,7 +64,8 @@ void ds41_vocab_tokenize_rendered_chat(const ds41_vocab* vocab,
                                        const char* text, size_t len,
                                        ds41_tokens* tokens,
                                        const ds41_text_span* literal = nullptr,
-                                       size_t n_literal = 0);
+                                       size_t n_literal = 0,
+                                       bool grounding = false);
 char* ds41_vocab_token_text(const ds41_vocab* vocab, int token, size_t* length);
 int ds41_vocab_size(const ds41_vocab* vocab);
 int ds41_vocab_eos(const ds41_vocab* vocab);

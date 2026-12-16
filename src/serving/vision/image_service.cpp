@@ -100,6 +100,25 @@ void ValidateImageRequest(const ext::ImageRequest& request) {
     throw std::invalid_argument("strength below 1 requires an input image");
   if (request.init_image)
     CheckImage(*request.init_image);
+  if (request.mask) {
+    const auto& mask = *request.mask;
+    if (!request.init_image)
+      throw std::invalid_argument("mask requires a start image");
+    if (mask.width != request.init_image->width ||
+        mask.height != request.init_image->height ||
+        mask.values.size() != static_cast<std::size_t>(mask.width) *
+                                  static_cast<std::size_t>(mask.height))
+      throw std::invalid_argument(
+          "mask must have the start image's size (" +
+          std::to_string(request.init_image->width) + 'x' +
+          std::to_string(request.init_image->height) + ')');
+    if (std::ranges::all_of(mask.values,
+                            [](std::uint8_t value) { return value == 0; }))
+      throw std::invalid_argument(
+          "mask selects no pixels to repaint (transparent pixels on "
+          "/v1/images/edits; white pixels on img2img, black with "
+          "inpainting_mask_invert)");
+  }
   if (request.loras.size() > 16)
     throw std::invalid_argument("image requests apply at most 16 LoRAs");
   for (std::size_t i = 0; i < request.loras.size(); ++i) {
@@ -253,6 +272,9 @@ void ImageService::Validate(const Request& request) const {
   if (request.strength < 1 && !capabilities().image_to_image)
     throw std::invalid_argument("model " + model_id_ +
                                 " does not support image to image (strength)");
+  if (request.mask && !capabilities().inpainting)
+    throw std::invalid_argument("model " + model_id_ +
+                                " does not support inpainting (mask)");
   if (request.background == ext::ImageBackground::kTransparent &&
       !capabilities().transparent_background)
     throw std::invalid_argument(
@@ -332,6 +354,8 @@ std::vector<GeneratedImage> GenerateImages(
     if (request.init_image)
       details << " init_image=" << request.init_image->width << 'x'
               << request.init_image->height << " strength=" << request.strength;
+    if (request.mask)
+      details << " mask=1";
     if (const auto scale = request.guidance_scale
                                ? request.guidance_scale
                                : result.metrics.guidance_scale)
@@ -375,7 +399,7 @@ GufoImageText Borrow(std::string_view text) {
 /// Nullopt for inline text that is not base64.
 std::optional<ext::ImageBuffer> LoadImage(std::int32_t source,
                                           std::span<const std::uint8_t> bytes) {
-  if (source == GUFO_IMAGE_UPLOAD)
+  if (source == GUFO_IMAGE_UPLOAD || source == GUFO_IMAGE_MASK_UPLOAD)
     return DecodeImage(bytes);
   const auto text = View(bytes.data(), bytes.size());
   if (text.starts_with("data:"))
@@ -385,6 +409,22 @@ std::optional<ext::ImageBuffer> LoadImage(std::int32_t source,
                          decoded) != core::Base64Status::kOk)
     return std::nullopt;
   return DecodeImage(decoded);
+}
+
+/// OpenAI edit masks repaint transparent pixels; A1111 masks repaint white
+/// ones, by Pillow's integer luma (mode "L").
+ext::ImageMask ToMask(const ext::ImageBuffer& image, bool alpha) {
+  ext::ImageMask mask{image.width, image.height, {}};
+  mask.values.resize(image.rgba.size() / 4);
+  for (std::size_t i = 0; i < mask.values.size(); ++i) {
+    const auto* pixel = &image.rgba[i * 4];
+    mask.values[i] =
+        static_cast<std::uint8_t>(alpha ? 255 - pixel[3]
+                                        : (pixel[0] * 19595 + pixel[1] * 38470 +
+                                           pixel[2] * 7471 + 0x8000) >>
+                                              16);
+  }
+  return mask;
 }
 
 constexpr GufoImageHost kImageHost{
@@ -406,7 +446,11 @@ constexpr GufoImageHost kImageHost{
               return 1;
             *width = image->width;
             *height = image->height;
-            if (source == GUFO_IMAGE_UPLOAD)
+            if (source == GUFO_IMAGE_MASK_UPLOAD ||
+                source == GUFO_IMAGE_MASK_INLINE)
+              decoder.request.mask =
+                  ToMask(*image, source == GUFO_IMAGE_MASK_UPLOAD);
+            else if (source == GUFO_IMAGE_UPLOAD)
               decoder.request.images.push_back(std::move(*image));
             else
               decoder.request.init_image = std::move(image);
@@ -503,9 +547,12 @@ std::variant<DecodedImageRequest, ImageRequestRejection> DecodeImageRequest(
     // bounds every scale to 10 in magnitude.
     generation.loras.push_back({.name = files.at(lora.index).first,
                                 .scale = static_cast<float>(lora.scale)});
+  if (options.mask_invert && generation.mask)
+    for (auto& value : generation.mask->values)
+      value = static_cast<std::uint8_t>(255 - value);
   if (options.init_from_upload) {
-    // Below full strength, the first upload is the start image; any further
-    // images stay references.
+    // Below full strength or with a mask, the first upload is the start
+    // image; any further images stay references.
     if (generation.images.empty())
       throw std::logic_error("image decoder chose a missing upload");
     generation.init_image = std::move(generation.images.front());

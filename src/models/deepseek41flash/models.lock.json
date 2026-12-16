@@ -4,6 +4,260 @@
     "deepseek41": {
       "weights": {
         "source": {
+          "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+          "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+        },
+        "include": [
+          "UD-IQ2_XXS/*"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+            "size": 5782365,
+            "sha256": "a8c9b1b8f47f2fbc3075988a8018fc18a65bb927c86aad9315143db7c36544d0"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00002-of-00006.gguf",
+            "size": 49955898528,
+            "sha256": "65de4f0f898ee8068f0817e8114f999dea63f4e06d51438632f0251a0f5627b0"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00003-of-00006.gguf",
+            "size": 49950677152,
+            "sha256": "bc677326ac1815424a424648bba16b00c9af13b1282c3ba9f45067f1265dd993"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00004-of-00006.gguf",
+            "size": 48971472032,
+            "sha256": "0ecbbb359fd4a513054055601ecd1b10b45d4fd8919960495f9aadeb7aafedb0"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00005-of-00006.gguf",
+            "size": 16419623840,
+            "sha256": "0ad37bcc349a6b025b689431a88cf6c90e60b2e7aa1649ba186225444c588773"
+          },
+          {
+            "path": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf",
+            "size": 135172021792,
+            "sha256": "f3bc6fdadc2a644899973fe3360753b521cf709faf2cf3b3d6ab8aea2efdc78e"
+          }
+        ]
+      },
+      "dspark": {
+        "source": {
+          "hf": "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF",
+          "revision": "8b218357ba980f6f20a235683ab4084b402a58a3"
+        },
+        "include": [
+          "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+            "size": 4923041440,
+            "sha256": "8c7f297ec5675c5c722c898ee9ce8370922012cc3c12aef7f829914a16ed034c"
+          }
+        ]
+      },
+      "mmproj": {
+        "source": {
+          "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+          "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+        },
+        "include": [
+          "mmproj-BF16.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "mmproj-BF16.gguf",
+            "size": 972208288,
+            "sha256": "22fac260c90f56b49f7395c53a039670e18c8add620fbc295419919d8aacf346"
+          }
+        ]
+      }
+    },
+    "deepseek41-q2": {
+      "weights": {
+        "source": {
+          "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+          "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+        },
+        "include": [
+          "UD-Q2_K_XL/*"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf",
+            "size": 5782365,
+            "sha256": "e26321148a0e05090dd88e49c97b002ab4eb4f1549430bdbc8f5198eb8dd4af2"
+          },
+          {
+            "path": "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00002-of-00007.gguf",
+            "size": 48556572320,
+            "sha256": "318e9ebce04fa2311b245caf8b9ed8ff5109bb2d391728210e3925e455d1dad5"
+          },
+          {
+            "path": "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00003-of-00007.gguf",
+            "size": 49676109472,
+            "sha256": "d1dc03f318e59c99fe8e914aca71167ed054ff2fcdba9640e108aa55297225d5"
+          },
+          {
+            "path": "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00004-of-00007.gguf",
+            "size": 49739174048,
+            "sha256": "7b39913467f8da6fa0e40c40d06bae14af3473ef0445be823fc0590becc77408"
+          },
+          {
+            "path": "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00005-of-00007.gguf",
+            "size": 49896202912,
+            "sha256": "56f1a7b5dba8d7eb872da03682d05229ee0e3a820c83c713857b21f90f11151a"
+          },
+          {
+            "path": "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00006-of-00007.gguf",
+            "size": 1747692448,
+            "sha256": "fa9f09c83bb866e6a3eb503503cbed295bdc7fd338880090bdb8deac2b6a8b89"
+          },
+          {
+            "path": "UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00007-of-00007.gguf",
+            "size": 135172021792,
+            "sha256": "375dbff362ece43a40ff6254868857764fc7d6e496b8eab825a55649e674f1ef"
+          }
+        ]
+      },
+      "dspark": {
+        "source": {
+          "hf": "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF",
+          "revision": "8b218357ba980f6f20a235683ab4084b402a58a3"
+        },
+        "include": [
+          "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+            "size": 4923041440,
+            "sha256": "8c7f297ec5675c5c722c898ee9ce8370922012cc3c12aef7f829914a16ed034c"
+          }
+        ]
+      },
+      "mmproj": {
+        "source": {
+          "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+          "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+        },
+        "include": [
+          "mmproj-BF16.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "mmproj-BF16.gguf",
+            "size": 972208288,
+            "sha256": "22fac260c90f56b49f7395c53a039670e18c8add620fbc295419919d8aacf346"
+          }
+        ]
+      }
+    },
+    "deepseek41-q4": {
+      "weights": {
+        "source": {
+          "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+          "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+        },
+        "include": [
+          "UD-Q4_K_XL/*"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00001-of-00009.gguf",
+            "size": 5782086,
+            "sha256": "e2fde950acb6b31e84794cb4430c167704cd87d0205842b1820b52ac3e6026db"
+          },
+          {
+            "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00002-of-00009.gguf",
+            "size": 48129640000,
+            "sha256": "f95d71216fe4f7be7cd1136da2ed6b191f630a85c8a304996a57fee0a7798a3b"
+          },
+          {
+            "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00003-of-00009.gguf",
+            "size": 48129640000,
+            "sha256": "cfde8f1257371746882aa6c5607e7c43fa5533092ea997717c78942c9718c4f4"
+          },
+          {
+            "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00004-of-00009.gguf",
+            "size": 48129640000,
+            "sha256": "b38e21a8410c3469bd4d6aa3945b053e9ff7b90def7585623974041b20609dfd"
+          },
+          {
+            "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00005-of-00009.gguf",
+            "size": 48129640000,
+            "sha256": "f11db50070237bd026832b1fd09198599c48db827477623c2ddf7ce8b595eae3"
+          },
+          {
+            "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00006-of-00009.gguf",
+            "size": 48129640000,
+            "sha256": "4bf43867d04eafd64811334ff93700c14735c817b872211c4e28d9507fb72163"
+          },
+          {
+            "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00007-of-00009.gguf",
+            "size": 48129640000,
+            "sha256": "7ddf3f304582eded15d3e0a29fca9f0178f9ce05480278defd638c7ac86f2e19"
+          },
+          {
+            "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00008-of-00009.gguf",
+            "size": 208902215392,
+            "sha256": "0028dae06aef88321440d5177aee668f07075ab3b271984696aada010c3e0f02"
+          },
+          {
+            "path": "UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-00009-of-00009.gguf",
+            "size": 9165923392,
+            "sha256": "236422663bfd974e31a8819ff16aa132ab80a94ad3dba19aa9989380501222ce"
+          }
+        ]
+      },
+      "dspark": {
+        "source": {
+          "hf": "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF",
+          "revision": "8b218357ba980f6f20a235683ab4084b402a58a3"
+        },
+        "include": [
+          "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+            "size": 4923041440,
+            "sha256": "8c7f297ec5675c5c722c898ee9ce8370922012cc3c12aef7f829914a16ed034c"
+          }
+        ]
+      },
+      "mmproj": {
+        "source": {
+          "hf": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+          "revision": "d84dcdef7b153330554f89c54070152486b12b8f"
+        },
+        "include": [
+          "mmproj-BF16.gguf"
+        ],
+        "exclude": [],
+        "files": [
+          {
+            "path": "mmproj-BF16.gguf",
+            "size": 972208288,
+            "sha256": "22fac260c90f56b49f7395c53a039670e18c8add620fbc295419919d8aacf346"
+          }
+        ]
+      }
+    },
+    "deepseek41-1017": {
+      "weights": {
+        "source": {
           "hf": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
           "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8"
         },

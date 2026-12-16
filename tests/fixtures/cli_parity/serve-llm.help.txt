@@ -51,17 +51,29 @@ Scheduling:
       --max-buffered-output-total <N>  Maximum queued stream bytes across requests (default: 262144)
 
 Cache:
-      --cache-ram-bytes <N|off>       Retained RAM-cache byte budget (default: 0 = auto: half of free RAM, at most 32 GiB; explicit values may use free RAM minus 4 GiB). off keeps no RAM checkpoints and commits no cache memory; sessions still reuse their own live state, and --cache-disk still works (Qwen and Flash-Next then use up to 512 MiB of backing for disk captures)
-      --cache-ram-reserve-bytes <N>   RAM the cache leaves to the OS and other processes (default: 4294967296). When set, the automatic RAM-cache budget uses all free RAM above it instead of half, without the 32 GiB cap; the cache gives memory back when other processes push free RAM below it
-      --cache-disk <DIR>              Opt-in restart-safe continuation cache directory (Flash-Next: owned by one process)
-      --cache-disk-bytes <N>          Retained disk-cache byte budget (default: 8589934592)
-      --cache-disk-staging-bytes <N>  Flash-Next: pinned disk transfer buffer allocated at startup within the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). Other models: RAM limit for queued snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8 available RAM)
+      --cache-ram-bytes <N|off>        Retained RAM-cache byte budget (default: 0 = auto: half of free RAM, at most 32 GiB; explicit values may use free RAM minus 4 GiB). off keeps no RAM checkpoints and commits no cache memory; sessions still reuse their own live state, and --cache-disk still works (Qwen and Flash-Next then use up to 512 MiB of backing for disk captures)
+      --cache-ram-reserve-bytes <N>    RAM the cache leaves to the OS and other processes (default: 4294967296). When set, the automatic RAM-cache budget uses all free RAM above it instead of half, without the 32 GiB cap; the cache gives memory back when other processes push free RAM below it
+      --cache-disk <DIR>               Opt-in restart-safe continuation cache directory (Flash-Next: owned by one process)
+      --cache-disk-bytes <N>           Retained disk-cache byte budget (default: 8589934592)
+      --cache-disk-staging-bytes <N>   Flash-Next: pinned disk transfer buffer allocated at startup within the RAM ceiling, not a checkpoint size limit (default: 0 = 8 MiB). Other models: RAM limit for queued snapshots and each disk read (default: 0 = auto, at most the disk budget and 1/8 available RAM)
+      --cache-disk-max-age <DURATION>  Retire a disk checkpoint not stored or restored for DURATION: a whole number followed by s, m, h or d, such as 24h (default: no limit)
 
 Logging:
       --log-progress       Log live prefill and decode progress (needs --log-level=info or debug)
       --trace <PATH>       Append text request bodies, rendered prompts, generated text and replies to PATH as JSON Lines; the file holds client content
       --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)
   -v, --verbose            Shorthand for --log-level=debug
+
+Tensor Parallel (TP=2):
+      --tp-world-size <N>      Hosts that split the model's weights: 1, or 2 for a TP=2 pair (Flash-Next; default: 1)
+      --tp-rank <N>            This host's rank: 0 serves HTTP, 1 runs rank 0's model calls and serves nothing (default: 0)
+      --tp-bind <ADDR:PORT>    Rank 0: address to accept rank 1 on, using PORT to PORT+2
+      --tp-peer <HOST:PORT>    Rank 1: rank 0's --tp-bind
+      --tp-token-file <PATH>   File holding the pair's shared secret, 32 to 4096 random bytes; both ranks read the same contents. It must belong to the serving user and be private to it (mode 0600 or 0400)
+      --tp-transport <MODE>    How the pair's control and cache connections carry frames: tcp or rdma (default: tcp)
+      --tp-rdma-device <NAME>  RDMA device of the tensor exchanges (required with --tp-world-size 2)
+      --tp-rdma-port <N>       RDMA device port (default: 1)
+      --tp-gid-index <N>       RDMA GID index (default: 0 on InfiniBand, the port's RoCE v2 GID on RoCE)
 
 Text adapters:
       --lora <PATH>                     Register text GGUF adapters at scale 1, in CSV order

@@ -43,6 +43,8 @@ pub enum Api {
 pub enum Source {
     Upload = 0,
     Inline = 1,
+    MaskUpload = 2,
+    MaskInline = 3,
 }
 
 pub use gufo_ffi::Text as GufoImageText;
@@ -78,6 +80,7 @@ pub struct GufoImageOptions {
     pub default_loras: u8,
     pub init_from_upload: u8,
     pub background: u8,
+    pub mask_invert: u8,
 }
 
 #[repr(C)]
@@ -200,7 +203,8 @@ pub fn decode(
         Api::Edit => {
             let form = form::read(content_type, body, host)?;
             let fields = fields::Fields::Form(&form.fields);
-            openai::decode(fields, Some(&form.uploads), loras, options, host)
+            let uploads = openai::Uploads { images: &form.uploads, mask: form.mask };
+            openai::decode(fields, Some(uploads), loras, options, host)
         }
         Api::Txt2img | Api::Img2img => {
             sdapi::decode(body, api == Api::Img2img, loras, options, host)
@@ -278,7 +282,7 @@ impl Host for Callbacks {
             unsafe { (self.load_image)(context, source_id, bytes.data, bytes.len, width, height) };
         match (result, source) {
             (0, _) => Ok(Some(size)),
-            (1, Source::Inline) => Ok(None),
+            (1, Source::Inline | Source::MaskInline) => Ok(None),
             (1, _) => Err(Failure::Internal),
             _ => Err(Failure::Stopped),
         }

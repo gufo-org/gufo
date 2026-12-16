@@ -6,15 +6,14 @@
 #include <cmath>
 #include <cstring>
 #include <gufo/ext/experimental/device_lora.hpp>
-#include <gufo/ext/gguf_reader.hpp>
+#include <gufo/ext/host.hpp>
+#include <gufo/ext/host_budget.hpp>
 #include <limits>
 #include <numeric>
 #include <optional>
 #include <type_traits>
 
 #include "src/families/qwen/draft_vocab/draft_vocab.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_all_reduce.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
 #include "src/families/qwen/qwen4exp_engine/distributed/tp_partition.hpp"
 #include "src/families/qwen/qwen4exp_engine/mtp_sampling.hpp"
 #include "src/families/qwen/qwen4exp_engine/qwen4exp_continuation_hooks.hpp"
@@ -28,6 +27,8 @@
 #include "src/families/qwen/qwen4exp_model/ngram.hpp"
 #include "src/families/qwen/qwen4exp_model/rope_scaling.hpp"
 #include "src/families/qwen/qwen4exp_model/weights.hpp"
+#include "src/runtime/distributed/tp_all_reduce.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -180,7 +181,8 @@ std::shared_ptr<Model> Model::Load(
     return nullptr;
   }
   m->options_ = options;
-  m->builtin_traversal_ = !weights && !stages;
+  const bool custom_weights = weights != nullptr;
+  m->builtin_traversal_ = !custom_weights && !stages;
   m->source_ = weights ? std::move(weights)
                        : ext::qwen::qwen4exp::CreateGgufWeightSource(
                              std::string(options.traits->display_name()));
@@ -377,14 +379,22 @@ std::shared_ptr<Model> Model::Load(
   }
   exec.max_context = options.max_context;
   exec.stages = m->stages_.get();
+  exec.stage_hooks = exec.stages->Hooks();
+  m->text_lora_traversal_ =
+      m->builtin_traversal_ ||
+      (exec.stage_hooks & ext::qwen::qwen4exp::kTextAdapters);
+  if (custom_weights && m->text_lora_traversal_)
+    m->weights_->hadamard_folded |=
+        HadamardFoldedOrUnreadable(model_path, m->base_metadata_unreadable_);
   if (m->dflash_) {
     exec.dflash2_layers = m->dflash_->TargetLayers();
     exec.dflash2_mixed = m->dflash_->feature() == Dflash2::Feature::kMixedRead;
   }
   exec.bf16_prefill_residual = options.traits->bf16_prefill_residual();
   exec.ops = options.ops;
+  exec.text_lora = m->SupportsTextLora();
   if (options.tp_communicator != nullptr) {
-    auto reduce = distributed::MakeTpAllReduce(options.tp_communicator);
+    auto reduce = gufo::distributed::MakeTpAllReduce(options.tp_communicator);
     exec.all_reduce = std::move(reduce.reduce);
     exec.reduce_status = std::move(reduce.status);
   }
@@ -566,6 +576,51 @@ const Config& Model::config() const noexcept {
   return weights_->config;
 }
 
+void Model::PlaceNgramTable(std::uint64_t host_needed) {
+  if (!ngram_ || ngram_->Resident())
+    return;
+  const auto storage = ngram_->DescribeStorage();
+  const auto table_bytes = ngram_->EncodedBytes();
+  const auto available = ext::HostAvailableBytes();
+  const auto placement =
+      ChooseNgramPlacement(storage, table_bytes, available, host_needed);
+  std::string line =
+      "event=ngram_table device=" + storage.storage.device + " medium=" +
+      std::string(platform::StorageMediumName(storage.storage.medium));
+  if (storage.probe.has_value()) {
+    line +=
+        " probe_median_us=" + std::to_string(storage.probe->median.count()) +
+        " probe_reads=" + std::to_string(storage.probe->reads);
+  }
+  line += " table_bytes=" + std::to_string(table_bytes) +
+          " host_available_bytes=" + std::to_string(available) +
+          " host_needed_bytes=" + std::to_string(host_needed) +
+          " reason=" + std::string(placement.reason);
+  if (!placement.resident) {
+    // On slow storage without room, say what keeps the table on disk.
+    const bool slow = placement.reason == "no_room";
+    line += " resident=false";
+    if (slow)
+      server::Logger::Warn("loader", line);
+    else
+      server::Logger::Info("loader", line);
+    return;
+  }
+  const auto start = std::chrono::steady_clock::now();
+  std::string error;
+  const bool loaded = ngram_->LoadResident(&error);
+  const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - start)
+                      .count();
+  if (!loaded) {
+    server::Logger::Warn("loader",
+                         line + " resident=false error=\"" + error + "\"");
+    return;
+  }
+  server::Logger::Info("loader",
+                       line + " resident=true load_ms=" + std::to_string(ms));
+}
+
 std::size_t Model::ResidentBytes() const noexcept {
   return device_->resident_bytes() + (vision_ ? vision_->ResidentBytes() : 0);
 }
@@ -597,6 +652,10 @@ std::size_t Model::DeferredScratchBytes() const {
 
 void Model::LimitCopyRows(std::uint32_t rows) noexcept {
   executor_->LimitCopyRows(rows);
+}
+
+std::uint32_t Model::MaxCopyRows() const noexcept {
+  return executor_->max_copy_rows();
 }
 
 void Model::SetPrefillYield(std::size_t groups,
@@ -2156,7 +2215,9 @@ bool Session::PrepareDecode(const DecodeRequest& request,
     if (defer_head)
       return true;
     Dflash2::Request rq = D2Request(*pending, sampler, anchor);
-    model_->dflash_->Propose(exec.stream(), std::span(&rq, 1));
+    // The verification that follows starts with the first layer.
+    model_->dflash_->Propose(exec.stream(), std::span(&rq, 1),
+                             [&exec] { exec.PrefetchStep(); });
     ConstrainDflash2Drafts(rq, sampler);
     const auto& cal = sampled ? d2_cal_sampled_ : D2Calibration();
     const auto& rate = sampled ? d2_rate_sampled_ : D2Rate();
@@ -2620,6 +2681,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
         pending[i] = {};
     } catch (const std::exception& exception) {
       r.outcome->error = exception.what();
+      r.outcome->exception = std::current_exception();
       pending[i] = {};
     }
   }
@@ -2818,6 +2880,7 @@ bool Session::DecodeBatchImpl(std::span<const DecodeRequest> requests,
           session.FinishDecode(r, p, &r.outcome->error);
     } catch (const std::exception& exception) {
       r.outcome->error = exception.what();
+      r.outcome->exception = std::current_exception();
     }
   }
   deferred.flushed = true;
@@ -2880,6 +2943,7 @@ bool Session::EvaluateBatchImpl(std::span<const AdvanceRequest> requests,
       outcome.completed = true;
     } catch (const std::exception& exception) {
       outcome.error = exception.what();
+      outcome.exception = std::current_exception();
     }
   }
   return true;

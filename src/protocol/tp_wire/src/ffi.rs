@@ -331,6 +331,7 @@ unsafe fn command_from_c(c: &GufoTpCommand) -> Option<Command<'_>> {
         stop_at_eos: c.stop_at_eos != 0,
         constraint_source: source,
         reasoning_budget: (c.has_reasoning_budget != 0).then_some(c.reasoning_budget),
+        reasoning_initial: c.reasoning_initial,
         instruction: Instruction {
             op: i.op,
             index: i.index,
@@ -432,6 +433,7 @@ fn command_to_c(command: &Command, tools: &mut Vec<GufoTpTool>) -> GufoTpCommand
         stop_at_eos: command.stop_at_eos.into(),
         has_constraint_source: source.is_some().into(),
         has_reasoning_budget: command.reasoning_budget.is_some().into(),
+        reasoning_initial: command.reasoning_initial,
     }
 }
 

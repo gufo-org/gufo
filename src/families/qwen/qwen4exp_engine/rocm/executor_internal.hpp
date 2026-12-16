@@ -100,6 +100,8 @@ inline WeightType SmallType(GgmlType type) {
 // The tier's tiled kernels compute whole column tiles; below this width the
 // matrix-vector kernels read each weight once per row and win outright.
 inline constexpr std::uint32_t kVecBatch = 8;
+/// Rows of a decode batch's fused HC mixer (HcMixQ8Fused's widest launch).
+inline constexpr std::uint32_t kFusedMixerRows = 12;
 /// Rows of one draft head projection: a batch drafts at most eight sessions.
 inline constexpr std::uint32_t kDraftHeadRows = 8;
 // Keep prompt arithmetic independent of chunk width: every prefill pass, even
@@ -204,6 +206,9 @@ inline constexpr std::uint32_t kWideSetStep = 1024;
 inline constexpr std::size_t kPrefetchOutputBytes = std::size_t{12} << 20;
 inline constexpr std::size_t kPrefetchMixerBytes = std::size_t{4} << 20;
 inline constexpr std::uint32_t kPrefetchBlocks = 16;
+inline constexpr std::size_t kStepPrefetchMixerBytes = std::size_t{8} << 20;
+inline constexpr std::size_t kStepPrefetchInputBytes = std::size_t{16} << 20;
+inline constexpr std::uint32_t kStepPrefetchBlocks = 80;
 /// Head of the next projection that a fused decode mixer's idle blocks load
 /// into the cache once its down tiles are done (HcFusedMix::next).
 /// 512 KiB and 2 MiB measured the same, 3 MiB slower.

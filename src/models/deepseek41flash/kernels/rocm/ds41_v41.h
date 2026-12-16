@@ -89,14 +89,14 @@ int ds41_v41_markov_q4_finish(int exact_type, const void* exact_w,
                               const uint32_t* draw, float temperature,
                               void* scratch, struct ds41_v41_proposal* proposal,
                               int32_t* tokens, uint32_t token_index);
-/* Decode routed experts in IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS or IQ2_S with FP32
- * activations: y[s, 0:m] = W[ids[s]] x_s for s < slots, x_s = x + (s /
- * slots_per_x) * x_slot (x_slot 0 shares one input); expert e's blocks start
- * at w + e * expert_bytes, or at w_table[e] when w_table holds the expert's
- * base pointers (the streamed store's resident slots and stage rows), and a
- * negative id writes zeros unless zero_dropped is 0, which leaves y[s]
- * untouched for a later launch to fill. Every slot sees the same arithmetic.
- * Returns 1 for other types. */
+/* Decode routed experts in IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS,
+ * IQ3_S, MXFP4, Q2_K or Q4_K with FP32 activations: y[s, 0:m] = W[ids[s]] x_s
+ * for s < slots, x_s = x + (s / slots_per_x) * x_slot (x_slot 0 shares one
+ * input); expert e's blocks start at w + e * expert_bytes, or at w_table[e]
+ * when w_table holds the expert's base pointers (the streamed store's resident
+ * slots and stage rows), and a negative id writes zeros unless zero_dropped is
+ * 0, which leaves y[s] untouched for a later launch to fill. Every slot sees
+ * the same arithmetic. Returns 1 for other types. */
 int ds41_v41_gemv_experts(int type, const void* w, uint64_t expert_bytes,
                           const int32_t* ids, uint32_t slots, const float* x,
                           uint32_t x_slot, uint32_t slots_per_x, float* y,
@@ -160,38 +160,54 @@ int ds41_v41_dense_f16(int type, const void* w, const void* x, void* out,
 int ds41_v41_dense_f16_pair(int type, const void* w1, void* out1, uint32_t m1,
                             const void* w2, void* out2, uint32_t m2,
                             const void* x, uint32_t n, uint32_t k, uint32_t io);
-/* Batched routed experts (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S) on the FP16
- * matrix cores, with FP16 activations x. rows lists the slots grouped by
- * expert, expert e owning rows[bounds[e] .. bounds[e + 1]), and
- * tiles[0:n_tiles] names 64 of them each as expert | index << 16 (see
- * ds41_v41_routed_plan). A slot s reads x row s / x_div. With w_up, y[s, r] =
- * route_w[s] * silu(min(gate, limit)) * clamp(up, +-limit), FP16 if y_half,
- * else FP32; without it, y (FP32) [s, r] = (W x)[r]. Non-finite products read
- * as 0. Returns 1 for other types or k not a multiple of 256. */
+/* Slots per routed_f16 tile for `slots` routed slots over `n_experts`
+ * experts: 128 once the experts average at least 64 slots each, where the
+ * wider tile decodes each weight fragment for twice the products (IQ2_XS at
+ * 384 experts: 7% faster at 64 per expert, 14% at 96; 3% slower at 44), else
+ * 64. The width changes which workgroup computes an output, not its sum
+ * order. */
+inline uint32_t ds41_v41_routed_tile_slots(uint32_t slots, uint32_t n_experts) {
+  return (uint64_t)slots >= 64ull * n_experts ? 128u : 64u;
+}
+/* Batched routed experts (IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS; down
+ * projections also IQ3_S, MXFP4 and Q2_K) on the FP16 matrix cores, with FP16
+ * activations x. rows lists the slots grouped by expert, expert e owning
+ * rows[bounds[e] .. bounds[e + 1]), and tiles[0:n_tiles] names tile_slots (64
+ * or 128) of them each
+ * as expert | index << 16 (see ds41_v41_routed_plan). A slot s reads x row s /
+ * x_div. With w_up, y[s, r] = route_w[s] * silu(min(gate, limit)) * clamp(up,
+ * +-limit), FP16 if y_half, else FP32; without it, y (FP32) [s, r] = (W x)[r].
+ * Non-finite products read as 0. Returns 1 for other types or k not a multiple
+ * of 256. */
 int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
                         uint64_t expert_bytes, const uint16_t* x,
                         uint32_t x_div, const int32_t* rows,
                         const int32_t* bounds, const int32_t* tiles,
-                        uint32_t n_tiles, const float* route_w, float limit,
-                        void* y, int y_half, uint32_t m, uint32_t k,
+                        uint32_t n_tiles, uint32_t tile_slots,
+                        const float* route_w, float limit, void* y, int y_half,
+                        uint32_t m, uint32_t k,
                         const void* const* w_table = nullptr,
                         const void* const* w_up_table = nullptr);
 /* y[0:n] = x[0:n] rounded to FP16 (bits). */
 int ds41_v41_to_half(const float* x, uint16_t* y, uint64_t n);
 /* Host side: rows[slots], bounds[n_experts + 1] and tiles (at most
- * slots / 64 + n_experts entries) from the slot experts ids[slots]; negative
+ * slots / tile_slots + n_experts entries) from the slot experts ids[slots],
+ * tile_slots per tile; negative
  * ids are skipped. Returns the tile count. */
 uint32_t ds41_v41_routed_plan(const int32_t* ids, uint32_t slots,
                               uint32_t n_experts, int32_t* rows,
-                              int32_t* bounds, int32_t* tiles);
+                              int32_t* bounds, int32_t* tiles,
+                              uint32_t tile_slots);
 
 /* Device-side stable plan with the same layout. Supports 1..512 experts;
- * tiles has slots / 64 + n_experts entries, unused entries set to -1. Launch
+ * tiles has slots / tile_slots + n_experts entries, unused entries set to
+ * -1. Launch
  * routed_f16 with that upper bound; unused tiles return before reading weights.
  */
 int ds41_v41_routed_plan_device(const int32_t* ids, uint32_t slots,
                                 uint32_t n_experts, int32_t* rows,
-                                int32_t* bounds, int32_t* tiles);
+                                int32_t* bounds, int32_t* tiles,
+                                uint32_t tile_slots);
 
 /* dst[r, 0:cols] = src[r, 0:cols] for `rows` rows with the given strides
  * (floats). */
@@ -301,6 +317,15 @@ int ds41_v41_hc_state_pass(const float* y, const float* x, uint32_t rows,
                            float* h_out, const float* pre, const float* norm_w,
                            float* xn, const float* fn, float* mixes,
                            uint32_t hc, uint32_t dim, float eps, uint32_t n);
+/* ds41_v41_hc_state_pass's FFN close with y the sum of its routed rows
+ * already taken (ds41_v41_slot_sum; a TP2 rank's gathered sums): the kernel
+ * the routed-row form runs, so the state and mixes match it bit for bit. */
+int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
+                                  const float* comb, const float* h,
+                                  float* h_out, const float* pre,
+                                  const float* norm_w, float* xn,
+                                  const float* fn, float* mixes, uint32_t hc,
+                                  uint32_t dim, float eps, uint32_t n);
 /* out[t, b, i] = post[t, b] * y[t, i] + sum_a comb[t, a, b] * residual[t, a,
  * i]. */
 int ds41_v41_hc_expand(const float* y, const float* residual, const float* post,
@@ -312,6 +337,12 @@ int ds41_v41_hc_expand_sum(const float* x, const float* extra, uint32_t rows,
                            const float* residual, const float* post,
                            const float* comb, float* out, uint32_t hc,
                            uint32_t dim, uint32_t n);
+/* out[t, i] = extra[t, i] + sum_r x[t, r, i], summed in the order the hc
+ * expand kernels sum their y; extra may be NULL. A TP2 rank sums its columns
+ * of the routed and shared rows, and the hc kernels take the gathered y as
+ * their extra with no rows. */
+int ds41_v41_slot_sum(const float* x, const float* extra, uint32_t rows,
+                      float* out, uint32_t dim, uint32_t n);
 /* Fused decode hc_expand + hc_collapse_norm (hc == 4): writes expanded state
  * `out` and immediately collapses+RMSNorms it with `pre` and `norm_w` into
  * `xn`. */

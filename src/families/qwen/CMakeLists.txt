@@ -15,6 +15,7 @@
 #   config           CPU-only GGUF configuration extraction
 #   text             tokenizer + chat template
 #   kernels          shared HIP operators (ENGINE_ENABLE_HIP only)
+#   eager            BF16 eager-parity Qwen3 operators (ENGINE_ENABLE_HIP only)
 #   qwen4exp_mmq     vendored quantized GEMM tier of the qwen4exp models
 #                    (ENGINE_ENABLE_HIP only)
 #   vision           vision encoder, image prompt, image cache
@@ -34,6 +35,7 @@ add_subdirectory(config)
 add_subdirectory(text)
 if (ENGINE_ENABLE_HIP)
   add_subdirectory(kernels)
+  add_subdirectory(eager)
   add_subdirectory(qwen4exp_mmq)
 endif()
 add_subdirectory(vision)

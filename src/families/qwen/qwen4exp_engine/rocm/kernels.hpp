@@ -167,7 +167,7 @@ void HcCombine(float* res, const float* block_out, const float* inject,
                std::uint32_t inject_parts, const float* gamma, float* xn,
                std::uint32_t n_tokens, std::uint32_t hidden,
                std::uint32_t streams, float eps, hipStream_t stream,
-               bool decode = false);
+               bool decode = false, const hip::SteeringTerm& steer = {});
 /// The one-block-per-stream HcCombine that also writes xn's Q8_1 rows (as
 /// qwen4exp_mmq_quantize_q8_1 would) to `xn_q8` for a small-batch mixer down
 /// projection. False, with nothing launched, without `gamma` or unless
@@ -175,7 +175,8 @@ void HcCombine(float* res, const float* block_out, const float* inject,
 bool HcCombineQ8_1(float* res, const float* block_out, const float* inject,
                    std::uint32_t inject_parts, const float* gamma, float* xn,
                    void* xn_q8, std::uint32_t n_tokens, std::uint32_t hidden,
-                   std::uint32_t streams, float eps, hipStream_t stream);
+                   std::uint32_t streams, float eps, hipStream_t stream,
+                   const hip::SteeringTerm& steer = {});
 /// HcMixQ8Fused, the fused decode mixer (HcFusedMix), is a Qwen4expOps entry.
 /// HcCombine writing the normalized output as F16, the width the next
 /// mixer's projection and epilogue consume on the F16 mixer input route.
@@ -188,13 +189,19 @@ bool HcCombineQ8_1(float* res, const float* block_out, const float* inject,
 /// A deferring combine given `inject_w` also writes the next mixer's
 /// inject partials to `inject_out` (see HcCombineMoeF16). A non-null
 /// `res16` (with defer_w) reads the residual from its BF16 rows instead.
+///
+/// The combines above take an optional `steer`: the steering term of the
+/// block output's write, applied to the row as the combine reads it. A
+/// deferring HcCombineF16 also stores the steered row over block_out for
+/// the combine that settles the update.
 bool HcCombineF16(float* res, const float* block_out, const float* inject,
                   std::uint32_t inject_parts, const float* gamma, __half* xn,
                   void* xn_q8, std::uint32_t n_tokens, std::uint32_t hidden,
                   std::uint32_t streams, float eps, hipStream_t stream,
                   float* defer_w = nullptr, float* inject_out = nullptr,
                   const float* inject_w = nullptr,
-                  const std::uint16_t* res16 = nullptr);
+                  const std::uint16_t* res16 = nullptr,
+                  const hip::SteeringTerm& steer = {});
 /// res16 (BF16 bits of `count` residual values, count % 4 == 0) as F32.
 void ExpandRes16(const std::uint16_t* src, float* dst, std::size_t count,
                  hipStream_t stream);
@@ -224,7 +231,8 @@ bool HcCombineMoeF16(
     std::uint32_t hidden, std::uint32_t streams, float eps, hipStream_t stream,
     const float* prior_out = nullptr, const float* prior_w = nullptr,
     float* inject_out = nullptr, const float* inject_w = nullptr,
-    std::uint16_t* res16 = nullptr, bool res16_in = false);
+    std::uint16_t* res16 = nullptr, bool res16_in = false,
+    const hip::SteeringTerm& steer = {});
 
 /// x[i] = silu(x[i] * scale), in place over `count` floats.
 void SiluScale(float* x, float scale, std::size_t count, hipStream_t stream);
@@ -305,11 +313,11 @@ bool HcDownF16Gemm(const void* w, const void* x_tiled, __half* out,
 /// them), giving the same F16 values and results as kF16.
 enum class DenseWeights { kQ8_0, kF16, kC12 };
 
-/// Stacked Q8_0 QKV projection [(2 heads + 4) x 256, hidden], head
-/// normalization and RoPE: [13312,2560] Flash-Next, [9216,2048] Qwen4.
+/// Stacked Q8_0 QKV projection [(2 heads + 2 kv_heads) x 256, hidden], head
+/// normalization and RoPE: [13312,2560] Flash-Next, [9216,2048] Qwen4, or a
+/// Flash-Next TP2 rank's 12 query heads and one KV head [6656,2560].
 /// Writes Q/gates in F32 and K/V caches in F16, preserving separate rounding.
-/// Fixed geometry: 24 or 16 query heads, two KV heads, 256 dimensions, 64
-/// rotary.
+/// Fixed geometry: 256 dimensions, 64 rotary.
 /// Requires at least 1024 tokens; cache capacity must include position +
 /// tokens.
 /// With yarn enabled, applies YaRN with its constants (see rope_scaling.hpp).
@@ -320,7 +328,7 @@ bool AttentionF16Gemm(const void* weights, const __half* input,
                       float theta, float eps, std::uint32_t heads,
                       std::uint32_t hidden, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
-                      const YarnRope& yarn = {});
+                      const YarnRope& yarn = {}, std::uint32_t kv_heads = 2);
 bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
                       const __half* input, const float* q_gamma,
                       const float* k_gamma, float* query, float* gate,
@@ -329,7 +337,7 @@ bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
                       std::uint32_t heads, std::uint32_t hidden,
                       hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
-                      const YarnRope& yarn = {});
+                      const YarnRope& yarn = {}, std::uint32_t kv_heads = 2);
 
 /// Exact Q8_0 HC up projection and F16-input mixer (hidden a multiple of
 /// 64, rank of 32). Returns false below 96 tokens or for other shapes. low_rank
@@ -353,7 +361,8 @@ bool DenseF16Gemm(DenseWeights weights_format, const void* w, const __half* x,
                   hipStream_t stream, std::size_t input_stride = 0);
 /// The input row stride DenseF16Gemm reads fastest for an m x k projection
 /// over `batch` rows when it accepts padded rows (the [hidden, 4,096] and
-/// [hidden, 6,144] output projections from 1,024 rows), else zero. Rows
+/// [hidden, 6,144] output projections and a TP2 rank's half of one, from
+/// 1,024 rows), else zero. Rows
 /// 32 halves apart leave the 8 and 12 KiB pitches whose token tiles contend
 /// for the same cache sets: the C12 [2048, 4096] GEMM takes 3.6 instead of
 /// 4.8 ms at 7,214 tokens. Only the input addresses change.
@@ -673,6 +682,8 @@ struct GdnBatchItem {
 /// inactive requests are untouched. The caller zeros their output rows.
 /// A non-null `out_q8_1` also receives every output row's unpadded Q8_1
 /// row (quantize_q8_1's bytes) at its element offset from `out_base`.
+/// With `fused_state` (`count` zeroed GdnFusedStateBytes() blocks), the
+/// requests run in one launch with the same bytes.
 bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         std::uint32_t max_tokens, std::uint32_t active,
                         std::uint32_t qkv_stride, std::uint32_t z_stride,
@@ -680,7 +691,7 @@ bool GatedDeltaNetBatch(const GdnBatchItem* items, std::uint32_t count,
                         const float* norm_w, std::uint32_t k_heads,
                         std::uint32_t v_heads, float eps, hipStream_t stream,
                         const float* out_base = nullptr,
-                        void* out_q8_1 = nullptr);
+                        void* out_q8_1 = nullptr, void* fused_state = nullptr);
 
 /// Splits the interleaved [q|gate] projection (rows `qg_stride` apart) into
 /// q [t][heads][d] and gate [t][heads*d]. With non-null `k`, the row
@@ -859,7 +870,8 @@ void SelectBlocksBatch(const float* q, std::uint32_t* mask, float* scores,
                        std::uint32_t max_blocks, AttentionBatchTable table,
                        hipStream_t stream);
 /// Attention with split partials and compacted lists for each row against
-/// its session's caches (the decode route of Attention).
+/// its session's caches (the decode route of Attention). A null `mask`
+/// sweeps every row densely, as Attention does before the token budget.
 void AttentionBatch(const float* q, const std::uint32_t* mask,
                     std::uint32_t mask_words, float* out, float* partials,
                     std::uint32_t splits, std::uint32_t n_rows,

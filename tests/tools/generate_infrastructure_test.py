@@ -39,6 +39,7 @@ class GenerateInfrastructureTest(unittest.TestCase):
             "qwen3_tts",
             "qwen4_35b_a3b",
             "qwen_image_21",
+            "yue2",
         ]
         self.assertEqual(names, sorted(expected))
 

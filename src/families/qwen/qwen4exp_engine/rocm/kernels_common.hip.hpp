@@ -9,6 +9,7 @@
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <hipcub/block/block_radix_sort.hpp>
@@ -54,6 +55,14 @@ constexpr bool IsSsmOutShape(std::size_t m, std::size_t k) noexcept {
       [&](const Geometry& g) { return m == g.hidden && k == SsmValueRows(g); });
 }
 
+/// [hidden, value_dim / 2]: a TP2 rank's GDN output projection, over half of
+/// the value heads.
+constexpr bool IsTpSsmOutShape(std::size_t m, std::size_t k) noexcept {
+  return AnyKnownGeometry([&](const Geometry& g) {
+    return m == g.hidden && 2 * k == SsmValueRows(g);
+  });
+}
+
 /// [q|k|v|z or q|gate|k|v, hidden]: the GDN and attention input projections.
 constexpr bool IsInputProjectionShape(std::size_t m, std::size_t k) noexcept {
   return AnyKnownGeometry([&](const Geometry& g) {
@@ -66,6 +75,7 @@ constexpr bool IsInputProjectionShape(std::size_t m, std::size_t k) noexcept {
 static_assert(IsHcUpShape(10240, 320) && IsHcUpShape(8192, 256));
 
 static_assert(IsSsmOutShape(2560, 6144) && IsSsmOutShape(2048, 4096));
+static_assert(IsTpSsmOutShape(2560, 3072));
 
 static_assert(IsInputProjectionShape(16384, 2560) &&
               IsInputProjectionShape(13312, 2560) &&
@@ -234,6 +244,13 @@ __device__ float BlockSum(float v, float* shared) {
 /// four for the model's 2,560-wide, four-stream rows.
 __device__ __forceinline__ float4 Load4(const float* p) {
   return *reinterpret_cast<const float4*>(p);
+}
+
+/// Four halves already loaded as one 8-byte word.
+__device__ __forceinline__ float4 Unpack4(uint2 raw) {
+  const float2 lo = __half22float2(__builtin_bit_cast(__half2, raw.x));
+  const float2 hi = __half22float2(__builtin_bit_cast(__half2, raw.y));
+  return float4{lo.x, lo.y, hi.x, hi.y};
 }
 
 __device__ __forceinline__ float4 Load4(const __half* p) {

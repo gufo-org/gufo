@@ -153,6 +153,16 @@ enum StageHook : std::uint32_t {
   /// Invoke ReduceOutput() after every trunk layer's mixer and MoE output
   /// (disables deferred MoE epilogues so `out` is always materialized first).
   kReduceOutputs = 1U << 3,
+  /// Opt custom stages and weight sources into text LoRA. Preserve the
+  /// GGUF basis, site names and shapes, including across PromptLayer edits.
+  /// Linear and LinearGroup must leave in.x intact and overwrite each out
+  /// with its plain W x, contiguous F32 [rows * slots][w.rows()], with
+  /// independent rows, ordered on ctx.stream before the executor adds the
+  /// update. No bias, scaling or activation, even without an adapter.
+  /// Attention and LinearAttention must reach their defaults. MoeFfn must
+  /// use its default, SharedExpert or AddAdapter for all shared projections.
+  /// Routed expert adapters and steering require the built-in traversal.
+  kTextAdapters = 1U << 4,
 };
 
 /// Which trunk sub-block produced the output buffer passed to ReduceOutput().
@@ -186,6 +196,18 @@ public:
   /// stream when `side`; JoinSide orders the main stream after it.
   bool SharedExpert(const StageContext& ctx, const MoeRouting& routing,
                     const float* x, bool side) const;
+  /// In a custom MoeFfn, add the current update in place on ctx.stream.
+  /// Pass the projection's F32 input x [rows][w.cols()] and plain F32
+  /// output out [rows][w.rows()] for kShexpGate and kShexpUp before
+  /// SwiGLU, then kShexpDown after its projection. Call once per site
+  /// with the MoeFfn call's unmodified ctx and all its rows. Chunked calls
+  /// are unsupported. Other ids, wrong row counts and sites already
+  /// covered, here or by a delegated default, fail through ctx.error. A site
+  /// without an active update is a no-op. Skipping an active site fails
+  /// the pass. Never call between a side SharedExpert and JoinSide because
+  /// the rank scratch is shared.
+  bool AddAdapter(const StageContext& ctx, TensorId id, const float* x,
+                  float* out, std::uint32_t rows) const;
   bool JoinSide(const StageContext& ctx) const;
   /// Waits for the expert row counts (host_counts) on wide passes; queues
   /// nothing.
@@ -217,7 +239,8 @@ class Stages {
 public:
   virtual ~Stages() = default;
 
-  /// StageHook bits; read once when the executor is created.
+  /// Read once at model load, before Attach. The mask must not depend
+  /// on attachment state.
   [[nodiscard]] virtual std::uint32_t Hooks() const { return kNoStageHooks; }
   /// Device scratch the stages need, allocated once with the executor.
   [[nodiscard]] virtual std::size_t ScratchBytes(const Limits& limits) const {

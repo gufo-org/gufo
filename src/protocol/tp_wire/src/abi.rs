@@ -137,6 +137,9 @@ pub struct GufoTpCommand {
     pub stop_at_eos: u8,
     pub has_constraint_source: u8,
     pub has_reasoning_budget: u8,
+    /// The reasoning budget's initial output state
+    /// (`ext::InitialOutputState`, 0 to 3); zero without a budget.
+    pub reasoning_initial: u8,
 }
 
 /// `TpControlResponse`.
@@ -159,15 +162,22 @@ pub struct GufoTpResponse {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct GufoTpConfig {
+    /// The disk tier's capacity, 0 without one.
+    pub disk_cache_bytes: u64,
     pub rank: u32,
     pub world_size: u32,
     pub max_context: u32,
     pub prefill_chunk_tokens: u32,
     pub max_draft_tokens: u32,
     pub sessions: u32,
+    /// A digest of the provider and the model files each rank loaded.
+    pub model_identity: [u8; 32],
     pub use_mtp: u8,
     pub vision: u8,
     pub yarn: u8,
+    /// The widest decode step the rank's memory fits, 0 for no limit. The
+    /// only field that may differ: both ranks then use the narrower one.
+    pub decode_rows: u32,
 }
 
 /// `TpBulkHeader`.

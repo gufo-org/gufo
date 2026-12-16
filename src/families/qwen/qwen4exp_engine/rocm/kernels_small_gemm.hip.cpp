@@ -39,6 +39,83 @@ __global__ void SmallGemmKernel(const void* w, const float* x, float* out,
   SmallGemmRow<type, tokens, kWhole, kWideSteps>(w, x, out, m, k, row, lane);
 }
 
+/// SmallGemmKernel<type, tokens, true, true> with kRowsPerWave weight rows per
+/// wave: each loaded input element feeds every row's product, and each
+/// output keeps SmallGemmRow<kWhole>'s FMA chain (lane * 4 + step * 128,
+/// element order) and wave sum. m is a multiple of kRowsPerWave.
+template<WeightType type, unsigned tokens, unsigned kRowsPerWave>
+__global__ void SmallGemmRowsKernel(const void* w, const float* x, float* out,
+                                    std::uint32_t m, std::uint32_t k) {
+  static_assert(type == WeightType::kF16 || type == WeightType::kBF16);
+  x += std::size_t{blockIdx.y} * tokens * k;
+  out += std::size_t{blockIdx.y} * tokens * m;
+  const std::uint32_t lane = threadIdx.x % warpSize;
+  const std::uint32_t row0 =
+      (blockIdx.x * (blockDim.x / warpSize) + threadIdx.x / warpSize) *
+      kRowsPerWave;
+  if (row0 >= m)
+    return;
+  const auto* wrow = static_cast<const std::uint8_t*>(w) +
+                     std::size_t{RowBytes(type, k)} * row0;
+  const std::size_t row_bytes = RowBytes(type, k);
+  float acc[kRowsPerWave][tokens] = {};
+  // One step's loads at a time: eight rows already keep enough in flight.
+  constexpr unsigned kSteps = 1;
+  constexpr std::uint32_t stride = 32 * 4;
+  for (std::uint32_t i_base = lane * 4; i_base < k; i_base += stride * kSteps) {
+    float wv[kSteps][kRowsPerWave][4];
+    float4 xv[kSteps][tokens];
+#pragma unroll
+    for (unsigned st = 0; st < kSteps; ++st) {
+      const std::uint32_t i0 = i_base + st * stride;
+#pragma unroll
+      for (unsigned r = 0; r < kRowsPerWave; ++r) {
+        const ushort4 h4 = reinterpret_cast<const ushort4*>(
+            static_cast<const void*>(wrow + r * row_bytes))[i0 / 4];
+        if constexpr (type == WeightType::kBF16) {
+          wv[st][r][0] = Bf16ToF32(h4.x);
+          wv[st][r][1] = Bf16ToF32(h4.y);
+          wv[st][r][2] = Bf16ToF32(h4.z);
+          wv[st][r][3] = Bf16ToF32(h4.w);
+        } else {
+          wv[st][r][0] = __half2float(__ushort_as_half(h4.x));
+          wv[st][r][1] = __half2float(__ushort_as_half(h4.y));
+          wv[st][r][2] = __half2float(__ushort_as_half(h4.z));
+          wv[st][r][3] = __half2float(__ushort_as_half(h4.w));
+        }
+      }
+#pragma unroll
+      for (unsigned j = 0; j < tokens; ++j)
+        xv[st][j] = reinterpret_cast<const float4*>(
+            x + static_cast<std::size_t>(j) * k)[i0 / 4];
+    }
+#pragma unroll
+    for (unsigned st = 0; st < kSteps; ++st) {
+#pragma unroll
+      for (unsigned j = 0; j < tokens; ++j) {
+        const float e[4] = {xv[st][j].x, xv[st][j].y, xv[st][j].z, xv[st][j].w};
+#pragma unroll
+        for (unsigned r = 0; r < kRowsPerWave; ++r) {
+          float a = acc[r][j];
+#pragma unroll
+          for (unsigned q = 0; q < 4; ++q)
+            a = __builtin_fmaf(wv[st][r][q], e[q], a);
+          acc[r][j] = Materialize(a);
+        }
+      }
+    }
+  }
+#pragma unroll
+  for (unsigned r = 0; r < kRowsPerWave; ++r) {
+#pragma unroll
+    for (unsigned j = 0; j < tokens; ++j) {
+      const float total = WaveSum(acc[r][j]);
+      if (lane == 0)
+        out[static_cast<std::size_t>(j) * m + row0 + r] = total;
+    }
+  }
+}
+
 /// Two projections of one input in one launch (the shared expert's gate and
 /// up rows): waves of the first m_a rows run SmallGemmKernel's row for `a`,
 /// the others for `b`, so each output is the same as its own launch.
@@ -187,16 +264,17 @@ __device__ __forceinline__ float2 C12Widen(std::uint32_t w) {
 /// time (eight weights each), loading the next row's bytes meanwhile. kBf16:
 /// BF16 copies, in SmallGemmRow<kWhole>'s BF16 products.
 template<unsigned tokens, bool kBf16>
-__launch_bounds__(kC12Threads) __global__
-    void SmallGemmC12Kernel(const std::uint8_t* __restrict__ a,
-                            const uint4* __restrict__ side_a,
-                            const std::uint8_t* __restrict__ b,
-                            const uint4* __restrict__ side_b,
-                            const float* __restrict__ x,
-                            float* __restrict__ out_a,
-                            float* __restrict__ out_b, std::uint32_t m_a,
-                            std::uint32_t m_b, std::uint32_t k) {
-  static_assert(tokens <= kC12Threads / 32);
+__launch_bounds__(kC12Threads) __global__ void SmallGemmC12Kernel(
+    const std::uint8_t* __restrict__ a, const uint4* __restrict__ side_a,
+    const std::uint8_t* __restrict__ b, const uint4* __restrict__ side_b,
+    const float* __restrict__ x, float* __restrict__ out_a,
+    float* __restrict__ out_b, std::uint32_t m_a, std::uint32_t m_b,
+    std::uint32_t k, std::uint32_t n_live) {
+  // Past eight tokens wave t also takes token t + 8 (n_live of them): every
+  // block decodes its rows once for up to sixteen tokens.
+  constexpr unsigned kWaves = kC12Threads / 32;
+  constexpr unsigned kPerWave = (tokens + kWaves - 1) / kWaves;
+  static_assert(kPerWave <= 2);
 #if defined(__HIP_DEVICE_COMPILE__)
   if (warpSize != 32) {
     __builtin_trap();
@@ -207,7 +285,11 @@ __launch_bounds__(kC12Threads) __global__
   const std::uint32_t tid = threadIdx.x;
   const std::uint32_t lane = tid & 31u;
   const std::uint32_t tok = tid >> 5;
-  const bool active = tok < tokens;
+  const std::uint32_t live = kPerWave == 1 ? tokens : n_live;
+  bool active_h[kPerWave];
+#pragma unroll
+  for (unsigned h = 0; h < kPerWave; ++h)
+    active_h[h] = tok + h * kWaves < live;
   const std::uint32_t m = m_a + m_b;
   const std::uint32_t row0 = blockIdx.x * kC12Rows;
   const std::uint32_t rows = min(kC12Rows, m - row0);
@@ -219,79 +301,95 @@ __launch_bounds__(kC12Threads) __global__
                                    : b + std::size_t{row - m_a} * row_bytes;
     return base + std::size_t{k0} / 32 * kC12BlockBytes;
   };
-  float acc[kC12Rows];
+  float acc[kPerWave][kC12Rows];
 #pragma unroll
-  for (unsigned r = 0; r < kC12Rows; ++r) {
-    acc[r] = 0.0f;
-  }
+  for (unsigned h = 0; h < kPerWave; ++h)
+#pragma unroll
+    for (unsigned r = 0; r < kC12Rows; ++r) {
+      acc[h][r] = 0.0f;
+    }
   for (std::uint32_t k0 = 0; k0 < k; k0 += kCoopChunkK) {
-    float4 xr[kSteps];
-    if (active) {
-      const auto* xj =
-          reinterpret_cast<const float4*>(x + std::size_t{tok} * k);
+    float4 xr[kPerWave][kSteps];
 #pragma unroll
-      for (unsigned s = 0; s < kSteps; ++s) {
-        xr[s] = xj[(k0 >> 2) + s * 32 + lane];
+    for (unsigned h = 0; h < kPerWave; ++h) {
+      if (active_h[h]) {
+        const auto* xj = reinterpret_cast<const float4*>(
+            x + std::size_t{tok + h * kWaves} * k);
+#pragma unroll
+        for (unsigned s = 0; s < kSteps; ++s) {
+          xr[h][s] = xj[(k0 >> 2) + s * 32 + lane];
+        }
       }
     }
-    uint2 mv;
-    std::uint32_t nv;
-    std::uint32_t h;
-    std::uint32_t idx;
-    const auto load = [&](std::uint32_t r) {
-      const std::uint8_t* cb = chunk(r, k0);
-      mv = *reinterpret_cast<const uint2*>(cb + 8 * tid);
-      nv = *reinterpret_cast<const std::uint32_t*>(cb + kCoopChunkK + 4 * tid);
-      h = cb[kCoopChunkK * 3 / 2 + (tid >> 2)];
-      // An escaped block's index, in its first four code bytes.
-      idx = *reinterpret_cast<const std::uint32_t*>(cb + 32 * (tid >> 2));
-    };
-    load(0);
+    // Every row's bytes are requested before the first is decoded: with
+    // eight tokens the products of a row outlast one row's load.
+    uint2 mv[kC12Rows];
+    std::uint32_t nv[kC12Rows];
+    std::uint32_t h[kC12Rows];
+    std::uint32_t idx[kC12Rows];
+#pragma unroll
+    for (unsigned r = 0; r < kC12Rows; ++r) {
+      if (r < rows) {
+        const std::uint8_t* cb = chunk(r, k0);
+        mv[r] = *reinterpret_cast<const uint2*>(cb + 8 * tid);
+        nv[r] =
+            *reinterpret_cast<const std::uint32_t*>(cb + kCoopChunkK + 4 * tid);
+        h[r] = cb[kCoopChunkK * 3 / 2 + (tid >> 2)];
+        // An escaped block's index, in its first four code bytes.
+        idx[r] = *reinterpret_cast<const std::uint32_t*>(cb + 32 * (tid >> 2));
+      }
+    }
 #pragma unroll
     for (unsigned r = 0; r < kC12Rows; ++r) {
       if (r < rows) {
         uint4 d;
-        if (h == 0) [[unlikely]] {
-          d = (row0 + r < m_a ? side_a : side_b)[idx * 4 + (tid & 3)];
+        if (h[r] == 0) [[unlikely]] {
+          d = (row0 + r < m_a ? side_a : side_b)[idx[r] * 4 + (tid & 3)];
         } else {
-          d = C12Decode8<kBf16>(mv.x, mv.y, nv, h);
-        }
-        if (r + 1 < rows) {
-          load(r + 1);
+          d = C12Decode8<kBf16>(mv[r].x, mv[r].y, nv[r], h[r]);
         }
         w_lds[r & 1][tid] = d;
         __syncthreads();
-        if (active) {
+        if (active_h[0]) {
+          // The row's widened weights serve both of the wave's tokens.
           const auto* my_w = reinterpret_cast<const uint2*>(w_lds[r & 1]);
-          float acc_r = acc[r];
 #pragma unroll
           for (unsigned s = 0; s < kSteps; ++s) {
             const uint2 wr = my_w[s * 32 + lane];
             const float2 lo = C12Widen<kBf16>(wr.x);
             const float2 hi = C12Widen<kBf16>(wr.y);
-            acc_r = __builtin_fmaf(lo.x, xr[s].x, acc_r);
-            acc_r = __builtin_fmaf(lo.y, xr[s].y, acc_r);
-            acc_r = __builtin_fmaf(hi.x, xr[s].z, acc_r);
-            acc_r = __builtin_fmaf(hi.y, xr[s].w, acc_r);
-            acc_r = Materialize(acc_r);
+#pragma unroll
+            for (unsigned h = 0; h < kPerWave; ++h) {
+              if (h == 0 || active_h[h]) {
+                float acc_r = acc[h][r];
+                acc_r = __builtin_fmaf(lo.x, xr[h][s].x, acc_r);
+                acc_r = __builtin_fmaf(lo.y, xr[h][s].y, acc_r);
+                acc_r = __builtin_fmaf(hi.x, xr[h][s].z, acc_r);
+                acc_r = __builtin_fmaf(hi.y, xr[h][s].w, acc_r);
+                acc[h][r] = Materialize(acc_r);
+              }
+            }
           }
-          acc[r] = acc_r;
         }
       }
     }
     __syncthreads();
   }
-  if (active) {
+#pragma unroll
+  for (unsigned h = 0; h < kPerWave; ++h) {
+    if (!active_h[h])
+      continue;
+    const std::size_t t = tok + h * kWaves;
 #pragma unroll
     for (unsigned r = 0; r < kC12Rows; ++r) {
       if (r < rows) {
-        const float total = WaveSum(acc[r]);
+        const float total = WaveSum(acc[h][r]);
         const std::uint32_t row = row0 + r;
         if (lane == 0) {
           if (row < m_a) {
-            out_a[std::size_t{tok} * m_a + row] = total;
+            out_a[t * m_a + row] = total;
           } else {
-            out_b[std::size_t{tok} * m_b + (row - m_a)] = total;
+            out_b[t * m_b + (row - m_a)] = total;
           }
         }
       }
@@ -303,7 +401,7 @@ template<unsigned tokens>
 void LaunchSmallGemmC12(const C12Weights& a, const C12Weights& b,
                         const float* x, float* out_a, float* out_b,
                         std::uint32_t m_a, std::uint32_t m_b, std::uint32_t k,
-                        hipStream_t stream) {
+                        hipStream_t stream, std::uint32_t n_live = tokens) {
   const dim3 grid((m_a + m_b + kC12Rows - 1) / kC12Rows);
   const auto* rows_a = static_cast<const std::uint8_t*>(a.rows);
   const auto* rows_b = static_cast<const std::uint8_t*>(b.rows);
@@ -312,11 +410,11 @@ void LaunchSmallGemmC12(const C12Weights& a, const C12Weights& b,
   if (a.bf16) {
     hipLaunchKernelGGL((SmallGemmC12Kernel<tokens, true>), grid,
                        dim3(kC12Threads), 0, stream, rows_a, side_a, rows_b,
-                       side_b, x, out_a, out_b, m_a, m_b, k);
+                       side_b, x, out_a, out_b, m_a, m_b, k, n_live);
   } else {
     hipLaunchKernelGGL((SmallGemmC12Kernel<tokens, false>), grid,
                        dim3(kC12Threads), 0, stream, rows_a, side_a, rows_b,
-                       side_b, x, out_a, out_b, m_a, m_b, k);
+                       side_b, x, out_a, out_b, m_a, m_b, k, n_live);
   }
 }
 
@@ -473,7 +571,11 @@ bool SmallGemmC12Launch(const C12Weights& a, const C12Weights& b,
       LaunchSmallGemmC12<8>(a, b, x, out_a, out_b, m_a, m_b, k, stream);
       return true;
     default:
-      return false;
+      if (n_tokens > 16)
+        return false;
+      LaunchSmallGemmC12<16>(a, b, x, out_a, out_b, m_a, m_b, k, stream,
+                             n_tokens);
+      return true;
   }
 }
 
@@ -619,6 +721,21 @@ bool SmallGemmWholeRowsForType(const void* w, const float* x, float* out,
                        0;
   if (!aligned || k % (32 * 4 * 4) != 0)
     return false;
+  // Many groups (a prompt's rows): four weight rows per wave share each
+  // input load; every output's arithmetic is the same.
+  if constexpr (type != WeightType::kF32) {
+    constexpr unsigned kRowsPerWave = 8;
+    if (tokens >= 64 && group == 0 &&
+        m % (kRowsPerWave * kSmallGemmRows) == 0) {
+      const std::uint32_t groups = tokens / 8;
+      hipLaunchKernelGGL((SmallGemmRowsKernel<type, 8, kRowsPerWave>),
+                         dim3(m / (kRowsPerWave * kSmallGemmRows), groups),
+                         dim3(kSmallGemmRows * 32), 0, stream, w, x, out, m, k);
+      x += std::size_t{groups} * 8 * k;
+      out += std::size_t{groups} * 8 * m;
+      tokens -= groups * 8;
+    }
+  }
   if (tokens >= 8) {
     const auto consumed = SmallGemmGroups<type, true>(
         w, x, out, tokens, m, k, group != 0 ? group : SmallGemmGroupRows(m),

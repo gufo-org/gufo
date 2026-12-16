@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <gufo/ext/sha256.hpp>
+#include <iterator>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -79,6 +80,30 @@ void AppendContent(std::string& output, std::string_view text,
   const std::size_t begin = output.size();
   output.append(text);
   MarkContent(output, begin, spans);
+}
+
+constexpr std::string_view kGroundingMarkers[] = {
+    "<｜/polygon｜>", "<｜polygon｜>", "<｜/point｜>", "<｜point｜>",
+    "<｜/box｜>",     "<｜box｜>",     "<｜/ref｜>",   "<｜ref｜>"};
+
+void AppendAssistantContent(std::string& output, std::string_view text,
+                            bool markers, std::vector<ContentSpan>* spans) {
+  while (markers && !text.empty()) {
+    std::size_t at = text.size();
+    std::size_t length = 0;
+    for (const auto marker : kGroundingMarkers) {
+      if (const auto found = text.find(marker); found < at) {
+        at = found;
+        length = marker.size();
+      }
+    }
+    AppendContent(output, text.substr(0, at), spans);
+    if (length == 0)
+      return;
+    output.append(text.substr(at, length));
+    text.remove_prefix(at + length);
+  }
+  AppendContent(output, text, spans);
 }
 
 void AppendJsonString(std::string& output, std::string_view value) {
@@ -214,7 +239,7 @@ void AppendToolsPrompt(std::string& output, std::span<const ChatTool> tools,
 }
 
 void AppendToolCalls(std::string& output,
-                     std::span<const ChatMessage::ToolCall> calls,
+                     std::span<const ChatMessage::ToolCall> calls, bool markers,
                      std::vector<ContentSpan>* spans) {
   if (calls.empty()) {
     return;
@@ -235,12 +260,12 @@ void AppendToolCalls(std::string& output,
       output.append(DeepSeekToolSyntax::kParameterOpens[0]);
       output.push_back(' ');
       output.append(DeepSeekToolSyntax::kNameAttribute);
-      AppendContent(output, argument.name, spans);
+      AppendAssistantContent(output, argument.name, markers, spans);
       output.append("\" ");
       output.append(DeepSeekToolSyntax::kStringAttribute);
       output.append(argument.is_string ? "true" : "false");
       output.append("\">");
-      AppendContent(output, argument.value, spans);
+      AppendAssistantContent(output, argument.value, markers, spans);
       output.append(DeepSeekToolSyntax::kParameterCloses[0]);
       if (argument_index + 1 < call.arguments.size()) {
         output.push_back('\n');
@@ -258,18 +283,14 @@ void AppendToolCalls(std::string& output,
 
 /// Appends a message's content blocks: its text parts and image
 /// placeholders, joined by blank lines (process_image_messages,
-/// render_message).
+/// render_message). Text that spells the placeholder stays text, like every
+/// other control-token spelling; `image_end` receives where the last image
+/// placeholder written ends.
 void AppendMessageContent(std::string& output, const ChatMessage& message,
-                          std::vector<ContentSpan>* spans) {
-  for (const std::string* text :
-       {&message.content, &message.reasoning_content}) {
-    if (text->find(kImagePlaceholder) != std::string::npos)
-      throw std::invalid_argument(
-          "DeepSeek V4.1 message text contains the image placeholder; send "
-          "images as image content parts");
-  }
+                          bool markers, std::vector<ContentSpan>* spans,
+                          std::size_t* image_end = nullptr) {
   if (message.image_offsets.empty()) {
-    AppendContent(output, message.content, spans);
+    AppendAssistantContent(output, message.content, markers, spans);
     return;
   }
   if (message.role != "user" && message.role != "tool" &&
@@ -294,6 +315,8 @@ void AppendMessageContent(std::string& output, const ChatMessage& message,
     if (offset > cursor)
       part(content.substr(cursor, offset - cursor), true);
     part(kImagePlaceholder, false);
+    if (image_end != nullptr)
+      *image_end = output.size();
     cursor = offset;
   }
   if (cursor < content.size())
@@ -344,6 +367,7 @@ std::string RenderChat(std::span<const ChatMessage> messages,
       !options.preserve_thinking && !options.tools_present && tools.empty();
   const bool insert_system =
       !tools.empty() && (messages.empty() || !is_system(messages[0].role));
+  const bool markers = options.release == TemplateRelease::k1214;
 
   std::string output(kBos);
   if (thinking || insert_system ||
@@ -358,6 +382,7 @@ std::string RenderChat(std::span<const ChatMessage> messages,
 
   std::unordered_map<std::string_view, std::size_t> tool_call_order;
   std::size_t user_text = 0;  // after the last user block's control token
+  std::size_t image_end = 0;  // after the last image placeholder
   for (std::size_t index = 0; index < messages.size(); ++index) {
     const auto& message = messages[index];
     const std::string_view role = message.role;
@@ -365,7 +390,7 @@ std::string RenderChat(std::span<const ChatMessage> messages,
     if (is_system(role)) {
       if (!first)
         output.append(kSystem);
-      AppendMessageContent(output, message, content_spans);
+      AppendMessageContent(output, message, false, content_spans);
       if (first && !tools.empty()) {
         output.append("\n\n");
         AppendToolsPrompt(output, tools, content_spans);
@@ -399,11 +424,12 @@ std::string RenderChat(std::span<const ChatMessage> messages,
         if (part != index)
           output.append(kUserJoin);
         if (messages[part].role == "user") {
-          AppendMessageContent(output, messages[part], content_spans);
+          AppendMessageContent(output, messages[part], false, content_spans,
+                               &image_end);
         } else {
           output.append("<tool_result>");
-          AppendMessageContent(output, *tool_results[result_index++],
-                               content_spans);
+          AppendMessageContent(output, *tool_results[result_index++], false,
+                               content_spans, &image_end);
           output.append("</tool_result>");
         }
       }
@@ -421,11 +447,12 @@ std::string RenderChat(std::span<const ChatMessage> messages,
       output.append(kAssistant);
       if (thinking && index > 0 && !drop_thinking) {
         output.append(kThinkStart);
-        AppendContent(output, message.reasoning_content, content_spans);
+        AppendAssistantContent(output, message.reasoning_content, markers,
+                               content_spans);
       }
       output.append(kThinkEnd);
-      AppendMessageContent(output, message, content_spans);
-      AppendToolCalls(output, message.tool_calls, content_spans);
+      AppendMessageContent(output, message, markers, content_spans);
+      AppendToolCalls(output, message.tool_calls, markers, content_spans);
       output.append(kEos);
     }
   }
@@ -433,11 +460,9 @@ std::string RenderChat(std::span<const ChatMessage> messages,
   if (stable != nullptr) {
     *stable = {.bytes = output.size()};
     if (!messages.empty() && is_user_turn(messages.back().role)) {
-      // Image placeholders are the block's only other control tokens.
-      const auto image = output.rfind(kImagePlaceholder);
-      stable->joined_from = image != std::string::npos && image >= user_text
-                                ? image + kImagePlaceholder.size()
-                                : user_text;
+      // Image placeholders are the block's only other control tokens; a
+      // spelled one in its text is text.
+      stable->joined_from = std::max(user_text, image_end);
     }
   }
   if (!messages.empty() && messages.back().role != "assistant")
@@ -450,25 +475,38 @@ std::string_view GenerationPrompt(bool enable_thinking) {
 }
 
 bool ValidateGgufTemplate(const core::GgufReader& reader,
-                          std::string* error_msg, std::string* warning_msg) {
+                          std::string* error_msg, std::string* warning_msg,
+                          TemplateRelease* release) {
   if (reader.GetMetadataString("general.architecture") != "deepseek41") {
     AssignError(error_msg,
                 "DeepSeek V4.1 Flash artifact has unexpected architecture");
     return false;
   }
+  TemplateRelease selected = TemplateRelease::k1017;
   const auto raw_template = reader.GetMetadataString("tokenizer.chat_template");
-  const std::string built_in = "; rendering prompts with the built-in " +
-                               std::string(ChatTemplateId()) + " template";
+  const std::string built_in =
+      "; rendering prompts with the built-in " +
+      std::string(ChatTemplateId(TemplateRelease::k1017)) + " template";
   if (!raw_template.has_value() || raw_template->empty()) {
     AssignError(warning_msg,
                 "DeepSeek V4.1 GGUF has no tokenizer.chat_template" + built_in);
-  } else if (const std::string actual_hash = Sha256(*raw_template);
-             actual_hash != ArtifactTemplateSha256()) {
-    AssignError(warning_msg,
-                "DeepSeek V4.1 GGUF chat template differs from the 1017 "
-                "release (sha256 " +
-                    actual_hash + ")" + built_in);
+  } else {
+    const std::string actual_hash = Sha256(*raw_template);
+    const auto* pinned = std::ranges::find_if(
+        kPinnedTemplates, [&](const PinnedTemplate& known) {
+          return known.sha256 == actual_hash;
+        });
+    if (pinned != std::end(kPinnedTemplates)) {
+      selected = pinned->release;
+    } else {
+      AssignError(warning_msg,
+                  "DeepSeek V4.1 GGUF chat template differs from the 1017 and "
+                  "1214 releases (sha256 " +
+                      actual_hash + ")" + built_in);
+    }
   }
+  if (release != nullptr)
+    *release = selected;
   return true;
 }
 

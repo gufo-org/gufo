@@ -28,6 +28,8 @@ def timing_checks(model, reasons):
         checks = ['*.server_ms', '*.synthesis_ms']
     elif category == 'image':
         checks = ['*.server_ms', '*.prompt_ms', '*.denoise_ms', '*.vae_ms']
+    elif category == 'music':
+        checks = ['*.server_ms', '*.plan_ms', '*.semantic_ms', '*.acoustic_ms', '*.decode_ms']
     else:
         checks = ['*.server_ms']
     if build or unknown or any(any(part in path for part in ('loader', 'config', 'tensor', 'serve_request', 'dispatch/src/serve/', 'serve_launch', 'serving/launch/'))
@@ -140,7 +142,7 @@ def select(paths, data, tier='pr', ar=False, benchmark=False, base_models=None):
             suites = {'embedding': ['embedding-text', 'embedding-images', 'embedding-audio', 'embedding-video'],
                       'asr': ['asr-http'], 'tts': ['tts-http'], 'rerank': ['rerank-http'],
                       'image': ['image-smoke' if tier == 'pr' else 'image-http'],
-                      'loom': ['loom-smoke']}[model['category']]
+                      'music': ['music-http'], 'loom': ['loom-smoke']}[model['category']]
             result['groups'].append({'profile': key + ('/npu' if model.get('npu') else '/native'),
                                      'configuration': 'standard', 'settings': {}, 'suites': suites})
     return result

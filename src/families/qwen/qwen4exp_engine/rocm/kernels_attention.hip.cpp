@@ -406,26 +406,35 @@ __device__ __forceinline__ float SelectScoreBlock(const float* row_query,
   return total;
 }
 
+/// Block scores for decode and verification rows (kRows: the rows of a
+/// multi-session batch), with a fixed number of workgroups per row (grid.y)
+/// striding over the blocks: a graph sized for the whole context would
+/// otherwise launch a wave per 32 of its max_blocks in every row, nearly all
+/// of them empty at ordinary depths. Each score is SelectScoreBlock's. The
+/// pointers are restrict: the score stores cannot clobber the queries, which
+/// stay scalar loads inside the loop (otherwise every lane loads them).
 template<bool kRows = false>
 __global__ void SelectScoreKernel(
-    const float* q, const __half* blocks, float* scores, std::uint32_t n_tokens,
-    const std::uint32_t* start_pos, std::uint32_t first_token,
-    std::uint32_t ratio, std::uint32_t budget, std::uint32_t max_blocks,
-    [[maybe_unused]] AttentionBatchTable table = {}) {
-#pragma clang fp reassociate(off)
+    const float* __restrict__ q, const __half* __restrict__ blocks,
+    float* __restrict__ scores, const std::uint32_t* __restrict__ start_pos,
+    std::uint32_t first_token, std::uint32_t ratio, std::uint32_t budget,
+    std::uint32_t max_blocks, [[maybe_unused]] AttentionBatchTable table = {}) {
   const auto t0 = blockIdx.x;
   if constexpr (kRows)
     blocks = table.sessions[table.rows[t0].session].blocks;
-  const auto complete =
-      (BatchPosition<kRows>(table, start_pos, t0) + first_token + 1) / ratio;
-  const auto b = blockIdx.y * blockDim.x + threadIdx.x;
-  // The position comes from the device, the row size from the host: a block
-  // past max_blocks has no score slot in this row.
-  if (t0 >= n_tokens || complete <= budget || b >= complete || b >= max_blocks)
+  const std::uint32_t complete = min(
+      (BatchPosition<kRows>(table, start_pos, t0) + first_token + 1) / ratio,
+      max_blocks);
+  if (complete <= budget)
     return;
-  const float total = SelectScoreBlock(
-      q + std::size_t{t0} * kSelectHeads * kSelectDim, blocks, b);
-  scores[std::size_t{t0} * max_blocks + b] = total;
+  const float* row_query = q + std::size_t{t0} * kSelectHeads * kSelectDim;
+  float* row_scores = scores + std::size_t{t0} * max_blocks;
+  for (std::uint32_t base = blockIdx.y * blockDim.x; base < complete;
+       base += gridDim.y * blockDim.x) {
+    const std::uint32_t b = base + threadIdx.x;
+    if (b < complete)
+      row_scores[b] = SelectScoreBlock(row_query, blocks, b);
+  }
 }
 
 // Indexer scores on the matrix cores, for prompt passes (SelectBlocks picks it
@@ -1582,8 +1591,6 @@ constexpr std::uint32_t kWmmaHeadDim = 256;
 
 constexpr std::uint32_t kWmmaKvHeads = 2;
 
-constexpr std::uint32_t kWmmaKvWidth = kWmmaKvHeads * kWmmaHeadDim;
-
 constexpr std::uint32_t kWmmaHeads = 2;  // query heads per block, divides GQA
 
 // Sixteen queries keep the causal-tail accumulator in registers.
@@ -1614,7 +1621,7 @@ constexpr std::uint32_t kWmmaMemberShift = 28;
 /// four selections overlap far less than 32 (measured at 16k depth: 846
 /// versus 2,478 selected blocks against 512 per query).
 template<std::uint32_t kQueryRows, std::uint32_t kKeys, bool kPackHeads,
-         std::uint32_t kQueryHeads>
+         std::uint32_t kQueryHeads, std::uint32_t kKvHeads = kWmmaKvHeads>
 __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     const float* __restrict__ q, const float* __restrict__ gate,
     const __half* __restrict__ k_cache, const __half* __restrict__ v_cache,
@@ -1624,10 +1631,13 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   // The launcher accepts only four-token selection blocks. Keep that
   // geometry constant throughout the key sweep.
   constexpr std::uint32_t ratio = kWmmaRatio;
-  // Query heads per KV head, and the row width of the q and output rows.
+  // Query heads per KV head (of the whole model).
   constexpr std::uint32_t kWmmaGqa = kQueryHeads / kWmmaKvHeads;
-  constexpr std::uint32_t kWmmaAttnWidth = kQueryHeads * kWmmaHeadDim;
   constexpr std::uint32_t kHeadDim = kWmmaHeadDim;
+  // A TP rank holds whole query groups of fewer KV heads; each head's work is
+  // unchanged, only the row widths follow the heads present.
+  constexpr std::uint32_t kAttnWidth = kKvHeads * kWmmaGqa * kWmmaHeadDim;
+  constexpr std::uint32_t kKvWidth = kKvHeads * kWmmaHeadDim;
   constexpr std::uint32_t kRowBlocks = kPackHeads
                                            ? (kQueryRows * kWmmaGqa + 15) / 16
                                            : (kQueryRows / 16) * kWmmaHeads;
@@ -1659,10 +1669,10 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   // This improves cache reuse without changing any query's key sweep.
   const std::uint32_t linear = blockIdx.y * gridDim.x + blockIdx.x;
   const std::uint32_t query_group =
-      first_query_group + (kPackHeads ? linear / kWmmaKvHeads : blockIdx.x);
+      first_query_group + (kPackHeads ? linear / kKvHeads : blockIdx.x);
   const std::uint32_t query_start = query_group * kQueryRows;
   const std::uint32_t kv_head =
-      kPackHeads ? linear % kWmmaKvHeads : blockIdx.y / (kWmmaGqa / kWmmaHeads);
+      kPackHeads ? linear % kKvHeads : blockIdx.y / (kWmmaGqa / kWmmaHeads);
   const std::uint32_t first_query_head =
       kPackHeads ? kv_head * kWmmaGqa
                  : (kv_head * kWmmaGqa) +
@@ -1713,8 +1723,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     const std::uint32_t local_query = row_query(s_rb, sub);
     const bool live = row_live(s_rb, sub);
     const float* q_row =
-        q +
-        (static_cast<std::size_t>(live ? local_query : 0) * kWmmaAttnWidth) +
+        q + (static_cast<std::size_t>(live ? local_query : 0) * kAttnWidth) +
         (static_cast<std::size_t>(live ? row_head(s_rb, sub) : 0) * kHeadDim);
 #pragma unroll
     for (std::uint32_t ks = 0; ks < kKStepsPerWave; ++ks) {
@@ -2004,8 +2013,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     const std::uint32_t key_position = tile_key(tile, v_key);
     const bool live = key_position < context_end;
     const auto* src =
-        v_base +
-        (static_cast<std::size_t>(live ? key_position : 0) * kWmmaKvWidth);
+        v_base + (static_cast<std::size_t>(live ? key_position : 0) * kKvWidth);
 #pragma unroll
     for (std::uint32_t j = 0; j < kVRegs; ++j) {
       dst[j] = live ? *reinterpret_cast<const uint4*>(src + (j * 8))
@@ -2023,8 +2031,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       dst[n] =
           live ? *reinterpret_cast<const uint4*>(
                      k_base +
-                     (static_cast<std::size_t>(key_position) * kWmmaKvWidth) +
-                     d8)
+                     (static_cast<std::size_t>(key_position) * kKvWidth) + d8)
                : make_uint4(0u, 0u, 0u, 0u);
     }
   };
@@ -2360,7 +2367,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
         }
         const float denominator = row_sum[(rb * 16) + row];
         const std::size_t offset =
-            (static_cast<std::size_t>(row_query(rb, row)) * kWmmaAttnWidth) +
+            (static_cast<std::size_t>(row_query(rb, row)) * kAttnWidth) +
             (static_cast<std::size_t>(row_head(rb, row)) * kHeadDim) +
             (dim_tile * 16) + sub;
         float value =
@@ -2511,6 +2518,9 @@ void RerotateKeys(const __half* source, __half* destination,
                        rotary, pos_stride, theta, rope, from, to);
 }
 
+// Workgroups per row of a decode pass's block scores (SelectScoreKernel).
+constexpr std::uint32_t kSelectScoreGroups = 128;
+
 void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   float* scores, std::uint32_t n_tokens,
                   const std::uint32_t* start_pos, std::uint32_t first_token,
@@ -2545,10 +2555,12 @@ void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                        blocks, key_max, AttentionBatchTable{});
     return;
   } else {
-    const dim3 grid(n_tokens, (grid_blocks + kThreads - 1) / kThreads);
-    hipLaunchKernelGGL(SelectScoreKernel<>, grid, dim3(kThreads), 0, stream, q,
-                       blocks, scores, n_tokens, start_pos, first_token, ratio,
-                       budget, max_blocks, AttentionBatchTable{});
+    const std::uint32_t groups =
+        std::min(kSelectScoreGroups, (grid_blocks + kThreads - 1) / kThreads);
+    hipLaunchKernelGGL(SelectScoreKernel<>, dim3(n_tokens, groups),
+                       dim3(kThreads), 0, stream, q, blocks, scores, start_pos,
+                       first_token, ratio, budget, max_blocks,
+                       AttentionBatchTable{});
   }
   constexpr std::uint32_t kNarrowMarkThreads = 1024;
   const auto mark = n_tokens <= 4 ? SelectMarkKernel<kNarrowMarkThreads>
@@ -2611,14 +2623,18 @@ std::uint32_t WmmaCausalAttentionContextLimit(std::uint32_t heads,
                                               std::uint32_t kv_heads,
                                               std::uint32_t d,
                                               std::uint32_t ratio) {
-  // Flash-Next packs 24 query heads, Qwen4-35B-A3B 16, over two KV heads.
-  if (!AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; }) ||
-      kv_heads != kWmmaKvHeads || d != kWmmaHeadDim || ratio != kWmmaRatio)
+  // Flash-Next packs 24 query heads, Qwen4-35B-A3B 16, over two KV heads. A
+  // Flash-Next TP2 rank holds one KV head with its 12 query heads.
+  const bool whole =
+      kv_heads == kWmmaKvHeads &&
+      AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; });
+  const bool tp_rank = kv_heads == 1 && heads == 12;
+  if (!(whole || tp_rank) || d != kWmmaHeadDim || ratio != kWmmaRatio)
     return 0;
   return (std::uint32_t{1} << kWmmaMemberShift) * kWmmaRatio;
 }
 
-template<std::uint32_t kQueryHeads>
+template<std::uint32_t kQueryHeads, std::uint32_t kKvHeads = kWmmaKvHeads>
 static void LaunchWmmaCausalAttention(
     const float* q, const float* gate, const __half* k_cache,
     const __half* v_cache, const std::uint32_t* mask, std::uint32_t mask_words,
@@ -2631,9 +2647,9 @@ static void LaunchWmmaCausalAttention(
         last_only ? (n_tokens - 1) / kPackedQueries : 0;
     const dim3 grid(
         (n_tokens + kPackedQueries - 1) / kPackedQueries - first_group,
-        kWmmaKvHeads);
+        kKvHeads);
     hipLaunchKernelGGL((WmmaCausalAttentionKernel<kPackedQueries, kWmmaKeys,
-                                                  true, kQueryHeads>),
+                                                  true, kQueryHeads, kKvHeads>),
                        grid, dim3(kThreads), 0, stream, q, gate, k_cache,
                        v_cache, mask, mask_words, out, start_pos, n_tokens,
                        first_group);
@@ -2643,9 +2659,9 @@ static void LaunchWmmaCausalAttention(
       last_only ? (n_tokens - 1) / kWmmaQueryRows : 0;
   const dim3 grid(
       (n_tokens + kWmmaQueryRows - 1) / kWmmaQueryRows - first_group,
-      kWmmaKvHeads * (kGqa / kWmmaHeads));
+      kKvHeads * (kGqa / kWmmaHeads));
   hipLaunchKernelGGL((WmmaCausalAttentionKernel<kWmmaQueryRows, kWmmaKeys,
-                                                false, kQueryHeads>),
+                                                false, kQueryHeads, kKvHeads>),
                      grid, dim3(kThreads), 0, stream, q, gate, k_cache, v_cache,
                      mask, mask_words, out, start_pos, n_tokens, first_group);
 }
@@ -2673,7 +2689,11 @@ bool WmmaCausalAttention(const float* q, const float* gate,
         live_words > mask_words)
       return false;
   }
-  if (heads == 24) {
+  if (kv_heads == 1) {
+    LaunchWmmaCausalAttention<24, 1>(q, gate, k_cache, v_cache, mask,
+                                     mask_words, out, n_tokens, start_pos,
+                                     stream, last_only);
+  } else if (heads == 24) {
     LaunchWmmaCausalAttention<24>(q, gate, k_cache, v_cache, mask, mask_words,
                                   out, n_tokens, start_pos, stream, last_only);
   } else {
@@ -2746,10 +2766,11 @@ void SelectBlocksBatch(const float* q, std::uint32_t* mask, float* scores,
   // As the single-session launch: score columns past a row's complete
   // blocks return at once. The selection is the exact top `budget` with
   // lowest-index ties at any block size.
-  const dim3 grid(n_rows, (max_blocks + kThreads - 1) / kThreads);
+  const dim3 grid(n_rows, std::min(kSelectScoreGroups,
+                                   (max_blocks + kThreads - 1) / kThreads));
   hipLaunchKernelGGL(SelectScoreKernel<true>, grid, dim3(kThreads), 0, stream,
-                     q, nullptr, scores, n_rows, nullptr, 0U, ratio, budget,
-                     max_blocks, table);
+                     q, nullptr, scores, nullptr, 0U, ratio, budget, max_blocks,
+                     table);
   hipLaunchKernelGGL((SelectMarkKernel<kThreads, false, true>), dim3(n_rows),
                      dim3(kThreads), 0, stream, mask, scores, nullptr, 0U,
                      ratio, budget, mask_words, max_blocks, nullptr, nullptr,
@@ -2764,16 +2785,24 @@ void AttentionBatch(const float* q, const std::uint32_t* mask,
                     std::uint32_t* counts, std::uint32_t list_capacity,
                     std::uint32_t dense_extent, AttentionBatchTable table,
                     hipStream_t stream) {
-  // The decode route of Attention: lists at ratio 4, split partials.
-  if (d != 256 || ratio != 4 || mask == nullptr || lists == nullptr ||
-      counts == nullptr || list_capacity == 0 || partials == nullptr ||
-      (heads / kv_heads) % 4 != 0 || n_rows == 0) {
+  // The decode route of Attention: lists at ratio 4, split partials. Without
+  // a mask every row takes the dense sweep, which reads no list.
+  if (d != 256 || ratio != 4 ||
+      (mask != nullptr &&
+       (lists == nullptr || counts == nullptr || list_capacity == 0)) ||
+      partials == nullptr || (heads / kv_heads) % 4 != 0 || n_rows == 0) {
     return;
   }
   const std::uint32_t z = std::max(splits, 1U);
-  hipLaunchKernelGGL(CompactSelectionKernel<true>, dim3(n_rows), dim3(kThreads),
-                     0, stream, mask, mask_words, nullptr, ratio, lists, counts,
-                     list_capacity, table);
+  if (mask == nullptr) {
+    lists = nullptr;
+    counts = nullptr;
+    list_capacity = 0;
+  } else {
+    hipLaunchKernelGGL(CompactSelectionKernel<true>, dim3(n_rows),
+                       dim3(kThreads), 0, stream, mask, mask_words, nullptr,
+                       ratio, lists, counts, list_capacity, table);
+  }
   // Every head's arithmetic is the same in a block of two or four heads.
   hipLaunchKernelGGL((AttentionKernel<4, true>), dim3(heads / 4, n_rows, z),
                      dim3(kThreads), 0, stream, q, nullptr, nullptr, mask,

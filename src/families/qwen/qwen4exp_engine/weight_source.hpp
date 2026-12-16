@@ -94,7 +94,8 @@ public:
                        std::string* error) = 0;
   virtual std::unique_ptr<::gufo::tokenization::QwenTokenizer> Tokenizer(
       const Config& config, std::string* error) = 0;
-  /// The PLE n-gram table (Config::ple_layer >= 0), read from disk per token.
+  /// The PLE n-gram table (Config::ple_layer >= 0), read from disk per token
+  /// until Model::PlaceNgramTable keeps it resident.
   virtual std::unique_ptr<NgramTable> Ngram(const ModelWeights& weights,
                                             std::string* error) = 0;
   /// File regions TensorRef::shard indexes: the trunk's, or the draft

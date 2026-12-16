@@ -5,13 +5,15 @@
  * prefill), or are drawn at random. Weights are random blocks, larger than
  * the caches, so the reads stay DRAM-cold.
  *
- * Gate/up types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S. The output is checked
- * against the FP32-activation expert GEMV on the first slots. --tokens sets
- * the batch (2048 by default). --down-type gives the down projection its own
- * type, as the Unsloth Dynamic builds do (also IQ3_XXS 18 and Q2_K 10).
+ * Gate/up types: IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, MXFP4. The
+ * output is checked against the FP32-activation expert GEMV on the first
+ * slots. --tokens sets the batch (2048 by default). --down-type gives the down
+ * projection its own type, as the Unsloth Dynamic builds do (also IQ3_S 21
+ * and Q2_K 10).
  *
- *   ds41_f16_bench [--type 19|29|16|17|22] [--counts FILE] [--line N]
+ *   ds41_f16_bench [--type 19|29|16|17|22|18|39] [--counts FILE] [--line N]
  *                  [--reps N] [--tokens N] [--down-type 18|10|...]
+ *                  [--tile-slots 64|128]
  *   ds41_f16_bench --type 13|14|8 --dense M,K[,GROUPS] [--tokens N] [--reps N]
  *                  [--x-half 1]
  *
@@ -52,6 +54,10 @@ int BlockBytes(int type) {
       return 82;
     case 18:
       return 98;
+    case 21:
+      return 110;
+    case 39:
+      return 136;
     case 10:
       return 84;
     default:
@@ -81,6 +87,9 @@ void* RandomWeights(int type, std::size_t bytes, std::mt19937& rng) {
     } else if (type == 10) {
       std::memcpy(&pattern[at + 80], &d, 2);  // Q2_K d and dmin
       std::memcpy(&pattern[at + 82], &d, 2);
+    } else if (type == 39) {
+      for (int i = 0; i < 8; ++i)  // the eight blocks' exponents: 2^-10 .. 2^-3
+        pattern[at + 17 * i] = static_cast<uint8_t>(118 + (rng() & 7));
     } else {
       std::memcpy(&pattern[at], &d, 2);
     }
@@ -188,6 +197,7 @@ int DenseBench(int type, int m, int k, int groups, int reps, int kTokens,
 
 int main(int argc, char** argv) {
   int type = 19, line = 0, reps = 5, down_type = 0;
+  uint32_t tile_arg = 0;
   int dense_m = 0, dense_k = 0, dense_groups = 1, dense_tokens = 2048;
   bool x_half = false;
   const char* counts_path = nullptr;
@@ -198,6 +208,8 @@ int main(int argc, char** argv) {
       counts_path = argv[i + 1];
     else if (!std::strcmp(argv[i], "--line"))
       line = std::atoi(argv[i + 1]);
+    else if (!std::strcmp(argv[i], "--tile-slots"))
+      tile_arg = static_cast<uint32_t>(std::atoi(argv[i + 1]));
     else if (!std::strcmp(argv[i], "--reps"))
       reps = std::atoi(argv[i + 1]);
     else if (!std::strcmp(argv[i], "--x-half"))
@@ -299,9 +311,13 @@ int main(int argc, char** argv) {
 
   std::vector<int32_t> plan_rows(rows), bounds(kExperts + 1),
       tiles(rows / 64 + kExperts);
-  const uint32_t n_tiles =
-      ds41_v41_routed_plan(ids.data(), static_cast<uint32_t>(rows), kExperts,
-                           plan_rows.data(), bounds.data(), tiles.data());
+  const uint32_t tile_slots =
+      tile_arg
+          ? tile_arg
+          : ds41_v41_routed_tile_slots(static_cast<uint32_t>(rows), kExperts);
+  const uint32_t n_tiles = ds41_v41_routed_plan(
+      ids.data(), static_cast<uint32_t>(rows), kExperts, plan_rows.data(),
+      bounds.data(), tiles.data(), tile_slots);
   int32_t *drows = nullptr, *dbounds = nullptr, *dtiles = nullptr;
   (void)hipMalloc(&drows, rows * sizeof(int32_t));
   (void)hipMalloc(&dbounds, bounds.size() * sizeof(int32_t));
@@ -322,12 +338,12 @@ int main(int argc, char** argv) {
     (void)hipEventRecord(e0, 0);
     int rc = ds41_v41_to_half(dx, x16, static_cast<uint64_t>(tokens) * kDim) |
              ds41_v41_routed_f16(type, gate, up, expert_bytes, x16, kUsed,
-                                 drows, dbounds, dtiles, n_tiles, dw, 10.0f,
-                                 mid16, 1, kFf, kDim);
+                                 drows, dbounds, dtiles, n_tiles, tile_slots,
+                                 dw, 10.0f, mid16, 1, kFf, kDim);
     (void)hipEventRecord(e1, 0);
     rc |= ds41_v41_routed_f16(down_type, down, nullptr, down_bytes, mid16, 1,
-                              drows, dbounds, dtiles, n_tiles, nullptr, 0.0f,
-                              out, 0, kDim, kFf);
+                              drows, dbounds, dtiles, n_tiles, tile_slots,
+                              nullptr, 0.0f, out, 0, kDim, kFf);
     (void)hipEventRecord(e2, 0);
     (void)hipEventSynchronize(e2);
     if (rc) {

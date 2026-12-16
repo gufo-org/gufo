@@ -3,11 +3,13 @@
 
 // `gufo serve` for the text modality: its configuration and launcher,
 // run by `RunServer` (src/serving/launch/serve_launch.hpp).
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "src/runtime/sampling/sampling.hpp"
@@ -54,6 +56,8 @@ struct TextServeConfig {
   std::size_t cache_disk_bytes =
       TextRunnerDiskCacheOptions::kDefaultCapacityBytes;
   std::size_t cache_disk_staging_bytes = 0;
+  /// --cache-disk-max-age; zero keeps disk checkpoints until space is needed.
+  std::chrono::seconds cache_disk_max_age{0};
   bool log_progress = false;
   bool enable_yarn = false;
   std::string trace_path;
@@ -65,6 +69,24 @@ struct TextServeConfig {
   bool draft_policy_given = false;
   /// `--version` text the server reports for the loaded artifact.
   std::string served_version;
+  /// TP=2 (`--tp-*`): two hosts each hold half of the model's split weights.
+  /// Rank 0 serves HTTP; rank 1 runs rank 0's model calls and serves nothing.
+  std::uint32_t tp_world_size = 1;
+  std::uint32_t tp_rank = 0;
+  /// Rank 0: `ADDR:PORT` it listens on (PORT to PORT+2).
+  std::string tp_bind;
+  /// Rank 1: rank 0's `HOST:PORT`.
+  std::string tp_peer;
+  /// The pair's shared secret: the whole file, at least 32 random bytes.
+  std::filesystem::path tp_token_file;
+  /// How the control and bulk connections carry their frames: tcp or rdma.
+  std::string tp_transport = "tcp";
+  std::string tp_rdma_device;
+  std::uint32_t tp_rdma_port = 1;
+  std::optional<std::uint32_t> tp_gid_index;
+  /// Any `--tp-*` option other than `--tp-world-size` was given, even with
+  /// its default value: refused without `--tp-world-size 2`.
+  bool tp_options_given = false;
 };
 
 class ServeLaunchContext;
@@ -74,6 +96,23 @@ class ServeLaunchContext;
 /// result to return after the error was reported.
 std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
                                             TextServeConfig& config);
+
+/// Checks `config`'s `--tp-*` options (and what TP=2 refuses beside them)
+/// before anything pairs or loads: a usage error message, or empty. Rank 0's
+/// HTTP `host` and `port`, when given (a nonzero port), must not take one of
+/// the pair's ports.
+[[nodiscard]] std::string CheckTpOptions(const TextServeConfig& config,
+                                         std::string_view http_host = {},
+                                         int http_port = 0);
+
+/// Reads the pair's token from `path` (`--tp-token-file`). Like ssh with a
+/// private key, it refuses a file another user owns or with any group or
+/// other permission bits, checked on the file it opened (no owner check on
+/// Windows yet: `platform::OwnerOnly`), and a token outside the handshake's
+/// 32 to 4096 bytes, reading no more than one byte past that. Nullopt with
+/// `error` set when it refuses.
+[[nodiscard]] std::optional<std::string> ReadTpTokenFile(
+    const std::filesystem::path& path, std::string* error);
 
 }  // namespace gufo::server
 
