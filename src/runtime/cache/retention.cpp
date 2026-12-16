@@ -74,15 +74,24 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
   add(r.stable, CheckpointPurpose::kPrompt, true);
   add(r.prompt, CheckpointPurpose::kPrompt, true);
   if (r.grid && r.prompt) {
+    const bool on_passes = adapter.GetCapabilities().grid_on_pass_ends;
     const Rows grid = (r.prompt - 1) / 2048;
     const Rows count = std::min<Rows>(grid, 4);
     std::size_t planned = 0;
+    Rows snapped = 0;
     for (Rows i = 1; i <= count && planned < r.grid_limit; ++i) {
       Rows position = (grid / count * i + grid % count * i / count) * 2048;
       auto pass = std::ranges::upper_bound(passes, position);
-      if (pass != passes.begin() && position - *std::prev(pass) <= 128 &&
+      if (pass != passes.begin() &&
+          (on_passes || position - *std::prev(pass) <= 128) &&
           *std::prev(pass) > r.reused && *std::prev(pass) - r.reused >= 2048)
         position = *std::prev(pass);
+      else if (on_passes)
+        continue;
+      // Grid points that snap to one pass end plan it once.
+      if (on_passes && position == snapped)
+        continue;
+      snapped = position;
       if (position > r.reused && position - r.reused >= 2048 &&
           r.prompt - position > 128) {
         add(position, CheckpointPurpose::kGrid, false);

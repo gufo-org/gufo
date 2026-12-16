@@ -73,6 +73,7 @@ public:
   [[nodiscard]] std::vector<Rows> PlanPrefill(const Slot&, Rows first,
                                               Rows end) const override;
   void SetPrefillPassRows(Rows rows);
+  void SetGridOnPassEnds(bool on) { grid_on_pass_ends_ = on; }
   void SetExecutionComplete(Slot&, bool);
   [[nodiscard]] std::vector<ComponentPosition> PrefillCheckpointPositions(
       const Slot&, Rows boundary) const override;
@@ -139,6 +140,7 @@ private:
   std::atomic<bool> fail_transfer_{false};
   std::atomic<std::size_t> invalidations_{};
   Rows prefill_pass_rows_{2048};
+  bool grid_on_pass_ends_{false};
 };
 
 }  // namespace gufo::cache::testing
