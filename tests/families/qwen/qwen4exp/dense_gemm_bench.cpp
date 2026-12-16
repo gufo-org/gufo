@@ -551,7 +551,8 @@ void RunMoeVecSweep(int reps, int share) {
                          hipMemcpyDeviceToHost),
                "download");
       std::uint64_t hash = 1469598103934665603ULL;
-      for (std::size_t i = 0; i < static_cast<std::size_t>(n) * used * rows; ++i) {
+      for (std::size_t i = 0; i < static_cast<std::size_t>(n) * used * rows;
+           ++i) {
         std::uint32_t b;
         std::memcpy(&b, &host[i], 4);
         hash = (hash ^ b) * 1099511628211ULL;
