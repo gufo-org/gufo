@@ -174,7 +174,10 @@ Rejected or not taken:
   the routed gate/up launched unordered behind the shared expert's down
   (inside the noise, and unsafe when the store uploads its tables first);
   decode Engram rows copied by a kernel from pinned memory instead of a DMA
-  upload (8.6 → 6.2 us before the projection).
+  upload (8.6 → 6.2 us before the projection); the attention combine run by
+  each head group's last split block instead of its own launch (tg256
+  19.93/20.00 → 19.96/19.96, DSpark 49.9 → 49.5: one block combining 16
+  heads costs what the launch saved).
 - The prefill routed FP16 GEMMs reach 27-29 TOPS for every gate/up format
   under the same random routing (`ds41_f16_bench`): with ~32 slots per
   expert at 2,048 tokens a 64-slot tile is half empty, so dequantization,
