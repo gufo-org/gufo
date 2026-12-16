@@ -159,38 +159,6 @@ topology's AR control. A TP=2 pair refuses a DFlash2 drafter.
 
 ![Multiple users, MTP, one host and RDMA](artifacts/charts/multi-mtp-tp2.svg)
 
-### Full Q8 model
-
-The `Q8_0` checkpoint (about 188 GB) does not fit one 128 GB host, so it has
-no one-host column. These rows were measured on December 15, 2026 with
-`adb90a36`, before the rank prefill kernels, the overlapped prompt pass and the
-agreed copy verification width; they have not been re-measured since.
-
-<!-- bench:tp2-q8 -->
-| Flash-Next Q8 RDMA<br>Depth (tokens) | pp (tok/s) | tg AR (tok/s) | tg MTP mixed (tok/s) | tg MTP repetitive (tok/s) |
-| ---: | ---: | ---: | ---: | ---: |
-| 0 | 1352.87 | 36.41 | 51.69 | 149.66 |
-| 4,096 | 1282.22 | 36.43 | 52.65 | 137.54 |
-| 32,768 | 968.61 | 36.39 | 53.35 | 131.35 |
-| 65,536 | 1304.30 | 35.42 | 50.76 | 122.76 |
-| 131,072 | 1327.79 | 35.75 | 55.66 | 112.46 |
-| 258,048 | 862.10 | 32.18 | 44.87 | 85.22 |
-<!-- /bench -->
-
-![Flash-Next Q8 RDMA](artifacts/charts/tp2-q8.svg)
-
-<!-- bench:tp2-q8-multi -->
-| Flash-Next Q8 RDMA<br>Users | AR (tok/s) | MTP mixed (tok/s) | MTP repetitive (tok/s) |
-| ---: | ---: | ---: | ---: |
-| 1 | 36.82 | 53.19 | 151.06 |
-| 2 | 67.34 | 87.08 | 171.11 |
-| 4 | 117.04 | 142.70 | 186.24 |
-| 6 | 153.16 | 158.57 | 197.13 |
-| 8 | 179.64 | 188.51 | 205.52 |
-<!-- /bench -->
-
-![Flash-Next Q8 RDMA, multiple users](artifacts/charts/tp2-q8-multi.svg)
-
 ## DFlash2 against MTP (December 1, 2026)
 
 HTTP decode, gfx1151, UD-Q4_K_XL target; DFlash2 is incoai's Q4_K_M drafter,
