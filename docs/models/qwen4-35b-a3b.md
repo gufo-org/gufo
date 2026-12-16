@@ -25,6 +25,22 @@ To download the files yourself:
 
 Pass the first of the two model files to `--model`; Gufo finds the other.
 
+## Smaller 2-bit file
+
+Gufo also runs Unsloth's 2-bit `UD-IQ2_XXS` files from the same repository,
+which `gufo model install` does not download. The first file is 12 GB, about
+half of Q4's, and Gufo keeps it in about 15 GB of memory, so it fits 32 GB
+machines where Q4 does not. Answers are noticeably less accurate than Q4.
+
+Its built-in predictor is stored in a format Gufo can't draft with, so MTP
+needs the separate predictor file `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` from the
+same repository:
+
+```sh
+gufo serve llm --model <UD-IQ2_XXS first file> \
+  --speculative mtp --mtp-model <path to mtp-Qwen4-35B-A3B-Q8_0.gguf>
+```
+
 ## Run
 
 ```sh
@@ -37,7 +53,8 @@ tokens ahead and the model checks every guess, so the answers are exactly the
 ones the model would give on its own, only faster.
 
 Without the drafter, `--speculative mtp` uses the model's own built-in
-predictor. It needs no extra file and is still faster than plain generation.
+predictor. It needs no extra file (except with the 2-bit file, above) and is
+still faster than plain generation.
 
 To accept images, add `--mmproj <path>` with the image projector path that
 `gufo model install` printed.
