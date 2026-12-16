@@ -669,9 +669,13 @@ capacity; `max_tokens` applies per chunk. A request without `max_tokens`
 (OpenAI clients omit it) gets the provider's `DefaultNewTokens()`, 256 by
 default, as do realtime transcription turns; `max_tokens` is bounded by the provider's `MaximumNewTokens()`, 512 by
 default. A provider whose default is zero or above its maximum fails to load.
-Timestamp
-(`timestamp_granularities[]`) and logprobs (`include[]`) requests are rejected;
-unknown fields are ignored.
+With `response_format=verbose_json`, pass `timestamp_granularities[]=word` or
+`timestamp_granularities[]=segment` to select one kind of timing. Repeat the
+field to request both. Omitting it keeps all available timings. The server
+only returns rows the provider supplies. It still checks all timestamps
+and reports incomplete alignment even when you select just one kind.
+Other response formats reject this option. Logprobs (`include[]`) are
+unsupported. Gufo ignores unknown fields.
 Serve decodes the `file` (WAV, FLAC, MP3, Ogg Vorbis or Opus, WebM Vorbis or
 Opus, M4A/MP4 AAC, ALAC or Opus, raw AAC; up to 8 channels, 192 kHz and the
 provider's `MaximumAudioSeconds()`, 30 minutes by default) and passes every provider

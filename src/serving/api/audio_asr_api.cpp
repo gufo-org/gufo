@@ -92,12 +92,29 @@ std::string ServerTiming(const ext::TranscriptionTimings& timings) {
 
 HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   Multipart parts;
+  TranscriptionFields requested{.segments = false, .words = false};
+  bool invalid_granularity = false;
+  std::optional<std::string> duplicate;
   MultipartResult form = ParseMultipart(
       request.header("content-type"), request.body,
-      {.max_fields = kMaximumFields, .unique_names = true},
-      [&parts](const MultipartField& field) {
-        parts.emplace(std::string(field.name),
-                      MultipartPart{.body = std::string(field.content)});
+      {.max_fields = kMaximumFields, .unique_names = false},
+      [&](const MultipartField& field) {
+        if (field.name == "timestamp_granularities[]") {
+          if (field.content == "segment")
+            requested.segments = true;
+          else if (field.content == "word")
+            requested.words = true;
+          else
+            invalid_granularity = true;
+          return true;
+        }
+        // Only the array can repeat. Stop before copying a second file.
+        auto [it, inserted] = parts.try_emplace(std::string(field.name));
+        if (!inserted) {
+          duplicate = it->first;
+          return false;
+        }
+        it->second.body = field.content;
         return true;
       });
   if (form.status == MultipartStatus::kNotFormData ||
@@ -108,8 +125,8 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   }
   if (form.status == MultipartStatus::kTooManyFields) {
     form.detail = "multipart request contains too many fields";
-  } else if (form.status == MultipartStatus::kDuplicateField) {
-    form.detail = "multipart field is duplicated: " + form.detail;
+  } else if (duplicate) {
+    form.detail = "multipart field is duplicated: " + *duplicate;
   }
   if (form.status != MultipartStatus::kComplete) {
     return Error(400, "Bad Request", std::move(form.detail),
@@ -158,9 +175,16 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
                    "invalid_temperature");
     }
   }
-  if (Find(parts, "timestamp_granularities[]") != nullptr) {
+  if (invalid_granularity) {
     return Error(400, "Bad Request",
-                 "timestamp granularities are not supported",
+                 "timestamp_granularities[] must be segment or word",
+                 "invalid_timestamp_granularity");
+  }
+  if (!requested.segments && !requested.words) {
+    requested = {};
+  } else if (format != "verbose_json") {
+    return Error(400, "Bad Request",
+                 "timestamp_granularities[] requires verbose_json",
                  "unsupported_option");
   }
   // `include[]` only requests logprobs, which this server cannot return.
@@ -360,7 +384,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
     if (format == "verbose_json") {
       body["task"] = "transcribe";
       body["language"] = Lower(result.language);
-      if (!AppendTranscriptionTimestamps(result, &body, &error)) {
+      if (!AppendTranscriptionTimestamps(result, &body, &error, requested)) {
         return Error(500, "Internal Server Error", std::move(error),
                      "invalid_transcription_result");
       }

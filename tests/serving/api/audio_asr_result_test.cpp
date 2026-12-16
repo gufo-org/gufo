@@ -392,6 +392,62 @@ void TestProviderTokenBudget() {
   assert(budget_received == 128);
 }
 
+void TestTimestampGranularities() {
+  int calls = 0;
+  auto result = TimedResult();
+  result.text = "Hello Yes";
+  gufo::server::AsrService service(
+      {.validate_model = false,
+       .model_id = "asr-result-test",
+       .runner = [&](const gufo::ext::TranscriptionRequest&,
+                     const gufo::ext::CancellationCheck&,
+                     TranscriptionResult* out, std::string*) {
+         ++calls;
+         *out = result;
+         return true;
+       }});
+  using Field = std::pair<std::string, std::string>;
+  const Field verbose{"response_format", "verbose_json"};
+  const Field word{"timestamp_granularities[]", "word"};
+  const Field segment{"timestamp_granularities[]", "segment"};
+  const auto post = [&](std::vector<Field> fields) {
+    auto response = PostTranscription(service, fields);
+    assert(response.status == 200);
+    return gufo::json::parse(response.body);
+  };
+  auto all = post({verbose});
+  assert(all.contains("segments") && all.contains("words"));
+  assert(post({word, verbose, segment}).dump() == all.dump());
+  auto words = post({verbose, word, word});
+  assert(words.find("words")->items().size() == 2);
+  assert(words.contains("word_timestamp_source"));
+  assert(!words.contains("segments") &&
+         !words.contains("segment_timestamp_source"));
+  auto segments = post({segment, verbose});
+  assert(segments.find("segments")->items().size() == 2);
+  assert(segments.contains("segment_timestamp_source"));
+  assert(!segments.contains("words") &&
+         !segments.contains("word_timestamp_source"));
+  assert(PostTranscription(service, {word}).status == 400);
+  assert(PostTranscription(
+             service, {verbose, word, {"timestamp_granularities[]", "bad"}})
+             .status == 400);
+  for (const Field& field :
+       {verbose, Field{"file", "other"}, Field{"unknown", "x"}}) {
+    auto duplicate = PostTranscription(service, {field, field});
+    assert(duplicate.status == 400);
+    assert(duplicate.body.find("invalid_multipart") != std::string::npos);
+  }
+  assert(calls == 4);
+  result.words.front().end = 10.0;
+  auto invalid = post({verbose, segment});
+  assert(invalid.contains("incomplete") && invalid.find("segments")->empty());
+  result = {};
+  result.text = "untimed";
+  auto untimed = post({verbose, word});
+  assert(untimed.member_str("text") == "untimed" && !untimed.contains("words"));
+}
+
 enum class SseMode {
   kComplete,
   kPartial,
@@ -600,6 +656,7 @@ int main() {
   TestIncompleteAlignment();
   TestProviderCapabilities();
   TestProviderTokenBudget();
+  TestTimestampGranularities();
   TestExecutionProvenance();
   for (const auto mode :
        {SseMode::kComplete, SseMode::kPartial, SseMode::kInvalidBounds,
