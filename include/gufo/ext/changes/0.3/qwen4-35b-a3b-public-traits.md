@@ -5,6 +5,7 @@ Additive. The experimental header
 `gufo::models::qwen4_35b_a3b::Traits()` and
 `gufo::models::qwen4_35b_a3b::rocm::Ops()`. Extensions that depend on
 `qwen4_35b_a3b` can set both fields of `qwen4exp::ModelOptions` using the
-host's declarations. The existing model targets supply the definitions.
+host declarations. Link `gufo_ext_hip` for the operator table. CPU tools
+can use the traits without HIP. The model targets supply the definitions.
 
 Migration: none required.

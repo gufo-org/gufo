@@ -56,8 +56,7 @@ if(NOT GUFO_EXTENSION_FIXTURE)
     add_executable(qwen4_35b_a3b_public_test qwen4_35b_a3b_public_test.cpp)
     set_property(TARGET qwen4_35b_a3b_public_test PROPERTY INCLUDE_DIRECTORIES "")
     target_link_libraries(qwen4_35b_a3b_public_test PRIVATE gufo_ext_runtime
-      gufo::qwen_family gufo::qwen4_35b_a3b gufo::qwen4_35b_a3b_hip hip::host)
-    target_compile_definitions(qwen4_35b_a3b_public_test PRIVATE ENGINE_ENABLE_HIP=1)
+      gufo::qwen_family gufo::qwen4_35b_a3b gufo::qwen4_35b_a3b_hip gufo_ext_hip)
     add_test(NAME qwen4_35b_a3b_public_test COMMAND qwen4_35b_a3b_public_test)
     set_tests_properties(qwen4_35b_a3b_public_test PROPERTIES
       LABELS "hip;extensions;qwen4_35b_a3b")

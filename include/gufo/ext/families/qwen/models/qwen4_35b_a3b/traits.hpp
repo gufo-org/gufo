@@ -1,6 +1,8 @@
 #pragma once
 
-// Qwen4-35B-A3B's ModelTraits and per-launch operator table for extensions
-// that supply their own weight source to the qwen4exp engine.
-#include "src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp"
+// CPU tools can validate the model configuration without the HIP headers.
 #include "src/models/qwen4_35b_a3b/traits.hpp"
+
+#ifdef ENGINE_ENABLE_HIP
+#include "src/models/qwen4_35b_a3b/kernels/rocm/model_ops.hpp"
+#endif
