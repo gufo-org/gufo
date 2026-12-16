@@ -309,39 +309,9 @@ std::shared_ptr<Model> Model::Load(
     AssignError(error_msg, planar_error);
     return nullptr;
   }
-  if (dflash) {
-    const auto& embd = m->device_->q8_token_embd();
-    rocm::DeviceTensor head = m->device_->output();
-    if (head.format_state != nullptr) {
-      // The drafter scores Q8_0 head rows: the source's GGUF copy of a head
-      // the kernels read in its own format.
-      ext::qwen::qwen4exp::Tensor copy;
-      if (!m->source_->DraftHead(rocm::ToTensor(head), &copy, error_msg))
-        return nullptr;
-      if (!copy.empty())
-        head = rocm::FromTensor(copy);
-    }
-    if (embd.type != core::GgmlType::kQ8_0 ||
-        head.type != core::GgmlType::kQ8_0 || head.format_state != nullptr ||
-        embd.cols != c.hidden_size || head.cols != c.hidden_size) {
-      AssignError(error_msg,
-                  "DFlash2 needs the Q8_0 token embedding and output head");
-      return nullptr;
-    }
-    m->dflash_ = Dflash2::Open(
-        options.dflash_model_path,
-        {.token_embd = embd.data,
-         .output = head.data,
-         .width = static_cast<int>(c.hidden_size),
-         .layers = static_cast<int>(c.num_layers),
-         .vocab = static_cast<int>(c.vocab_size),
-         .prefix = m->d2_subset_ ? static_cast<int>(m->draft_prefix_) : 0,
-         .output_planar =
-             planar_head && head.data == m->device_->output().data},
-        error_msg);
-    if (!m->dflash_)
-      return nullptr;
-  }
+  if (dflash &&
+      !m->OpenDflash2(options.dflash_model_path, planar_head, error_msg))
+    return nullptr;
   if (planar_head && !m->device_->MakeHeadPlanar(error_msg))
     return nullptr;
   rocm::Executor::Options exec;

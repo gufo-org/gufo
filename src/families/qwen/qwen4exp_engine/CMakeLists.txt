@@ -42,6 +42,7 @@ set(QWEN4EXP_ENGINE_HIP_SOURCES
 add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   continuation_adapter.cpp
   dflash2.cpp
+  dflash2_attach.cpp
   drivers.cpp
   engine.cpp
   engine_batch.cpp
