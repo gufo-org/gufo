@@ -1148,6 +1148,29 @@ with tempfile.TemporaryDirectory() as directory:
                   and all(call.args[0].name.endswith("-gufo-onehost-ar.json") for call in saved.call_args_list),
                   "--mode ar measures each workload's C1 AR control under the target")
             session.server.assert_not_called()
+            both = Session(
+                config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
+                source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+                log_dir=Path(directory), document=document, todo_only=False, fresh=True,
+                modes=["ar", config.speculative["mode"]], artifact_target="gufo-onehost-both",
+            )
+            both.server = MagicMock(return_value=MagicMock())
+            with patch("gufo.model_bench.llm.run_corpus_benchmark") as bench, \
+                    patch("gufo.model_bench.llm.wait_process_exit"), \
+                    patch("gufo.model_bench.llm.save_artifact"), \
+                    patch("sys.stdout", new=io.StringIO()):
+                bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
+                                                  "results": {"c1": {}}}
+                try:
+                    run_multi(both, table)
+                except RuntimeError as exception:
+                    # The control was not saved here, so the speculative run
+                    # that follows it finds no hashes: it was not dropped.
+                    check("missing isolated AR completion hashes" in str(exception)
+                          and both.server.call_args_list[0].kwargs["mode"] == "ar",
+                          "--mode ar with the speculative mode measures the control, then the speculative run")
+                else:
+                    raise AssertionError("the speculative run after the AR control was dropped")
         with patch("gufo.model_bench.render.load_artifact", return_value=None) as load:
             rendered = render_table(config, table, None)
             check("Gufo AR" not in rendered and "llama.cpp AR" not in rendered,
@@ -1414,6 +1437,11 @@ check(f"--port {pair_server.port} " in " ".join(pair_server.command) + " "
 check(paired.artifact_target == "gufo-tp2" and paired.spec_value({"context": 1, "tp2_context": 2}, "context") == 2
       and paired.spec_value({"context": 1}, "context") == 1,
       "a pair stores its own artifacts and uses its own depths and context")
+with patch.object(paired, "server") as pair_launch, patch("gufo.model_bench.llm.drop_file_cache"), \
+        patch.object(config, "require_files"), patch("sys.stdout", new=io.StringIO()):
+    for table_id in ("loading", "memory"):
+        run_table(paired, config.table(table_id))
+    pair_launch.assert_not_called()
 try:
     Session(config, "reference", gufo_binary=Path("gufo"), reference_binary="llama-server",
             source={}, fingerprint={}, log_dir=Path("/tmp"), document="", todo_only=False, pair=pair_args)

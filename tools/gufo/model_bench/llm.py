@@ -632,7 +632,7 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
             and "ar" not in spec.get("modes", ["ar"])):
         # The isolated C1 AR control a speculative-only table checks its
         # completions against, for a new build or topology.
-        runs = [("ar", [1])]
+        runs = [("ar", [1]), *runs]
     for mode, keys in runs:
         # Reference AR keeps the unsuffixed name; its speculative run is suffixed like Gufo's.
         path = artifact_path(cfg, table, session.artifact_target,
@@ -876,8 +876,9 @@ RUNNERS = {
 
 
 def run_table(session: Session, table: TableSpec) -> None:
-    if session.pair and table.kind in {"memory", "image-encoder"}:
-        # Both read one host's GPU memory or encoder alone.
+    if session.pair and table.kind in {"loading", "memory", "image-encoder"}:
+        # They read one host's GPU memory, encoder or file cache alone: a
+        # pair's rank 1 would load from a page cache this host never reset.
         print(f"{table.id}: skipped; not measured on a TP=2 pair")
         return
     if (session.target == "reference" and table.kind != "loading"
