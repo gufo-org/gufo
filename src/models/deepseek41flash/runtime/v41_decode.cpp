@@ -69,6 +69,9 @@ constexpr uint32_t kPromptDecodeRows = 6;
  * of their next layer's predicted experts used 21% of its reads and delayed
  * the demand reads behind it (DSpark 14.6 -> 18.0 tok/s without it). */
 constexpr uint32_t kPrefillPredictTokens = 1024;
+/* A prompt batch predicts its next layer only once a layer read at least
+ * 1/kPredictMissShare of its route rows. */
+constexpr uint32_t kPredictMissShare = 64;
 constexpr uint32_t kTraceK = 12;
 /* Trace mode records router predictions up to kTraceLeads layers ahead for
  * batches of up to kTraceRows rows (decode, verification, short turns and
@@ -2261,7 +2264,12 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     StreamWork& w = *static_cast<StreamWork*>(context);
     if (!w.shared_done && !shared_moe(w.d, w.layer, w.n, w.x16))
       return false;
-    predict_next_layer(w.d, w.il, w.n);
+    /* A layer that read only a few of its rows (a cache holding nearly
+     * every expert) predicts nothing worth a router pass: the prediction's
+     * reads of experts the next layer does not route cost more than the
+     * rare misses it would hide. */
+    if (!info || (uint64_t)info->miss_rows * kPredictMissShare >= info->rows)
+      predict_next_layer(w.d, w.il, w.n);
     /* A TP2 rank's down projection needs the gathered SwiGLU rows, and both
      * ranks must gather in one order whatever their caches hold: the routed
      * rows all run after the reads. */
