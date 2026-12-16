@@ -20,7 +20,8 @@ set(gufo_pr_targets
   sched_policy_test
   extension_runtime_test extension_role_test
   transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test text_lora_test steering_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
-  qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test qwen4exp_image_context_test
+  qwen4exp_continuation_layout_test qwen4exp_dflash2_metadata_test
+  qwen4exp_dflash2_policy_test qwen4exp_image_context_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test qwen4exp_script_extension_test
   qwen4exp_weight_source_test qwen4exp_mtp_format_reject_test qwen4exp_tp_partition_test
   distributed_rdma_gid_test distributed_tp_exchange_protocol_test qwen4exp_ngram_test
@@ -72,14 +73,16 @@ if(NOT WIN32)
 endif()
 # The qwen4exp family tests are named qwen4exp.<name> in CTest.
 list(REMOVE_ITEM gufo_pr_tests
-  qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test
+  qwen4exp_continuation_layout_test qwen4exp_dflash2_metadata_test
+  qwen4exp_dflash2_policy_test
   qwen4exp_image_context_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test
   qwen4exp_script_extension_test qwen4exp_weight_source_test
   qwen4exp_mtp_format_reject_test
   qwen4exp_tp_partition_test qwen4exp_ngram_test)
 list(APPEND gufo_pr_tests
-  "qwen4exp\.continuation_layout" "qwen4exp\.dflash2_policy"
+  "qwen4exp\.continuation_layout" "qwen4exp\.dflash2_metadata"
+  "qwen4exp\.dflash2_policy"
   "qwen4exp\.image_context"
   "qwen4exp\.rope_scaling" "qwen4exp\.runner_options"
   "qwen4exp\.script_extension" "qwen4exp\.weight_source"

@@ -97,8 +97,9 @@ read the same K/V rows.
   hyper-connection mix the attention of layers 20, 24, 28, 32 and 36 consumes
   (the GGUF's `dflash.target_feature` = `hc_mixed`, which the converter
   writes; `Executor::CaptureDflash` copies `s_.mixed`, and those layers keep
-  their F32 mix in wide prefill). Without the key a drafter reads
-  Flash-Next's four-stream mean. The fused decode mixer writes the same bits as the
+  their F32 mix in wide prefill). Without the key, a drafter of this shape
+  still reads the mixed read (Unsloth's `MTP/dflash-*.gguf`, the same tensors,
+  omits it) and Flash-Next's reads its four-stream mean. The fused decode mixer writes the same bits as the
   batch path (`hc_mix_ops_test`), so a row's feature does not depend on its
   batch. The checkpoint's SGLang taps are not public; candidate
   definitions, every draft verified, thinking on, greedy (ggml-org Q8_0
