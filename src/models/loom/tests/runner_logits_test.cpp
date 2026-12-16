@@ -24,6 +24,9 @@ static void CheckImpl(const char* file, int line, const char* text, bool ok,
 
 namespace {
 
+// Top-level llm_config.json members the next Fixture writes beside "chat".
+std::string g_llm_config_extra;
+
 struct Run {
   std::vector<int> tokens;
   std::vector<std::optional<sampling::TokenLogprobs>> logprobs;
@@ -51,7 +54,9 @@ public:
     if (chat != "{}")
       std::ofstream(dir_ / "llm_config.json")
           << R"({"sdk":{"hrx_loom":")" LOOM_TEXT_EMBED_HRX_LOOM R"("},"chat":)"
-          << (chat.empty() ? R"({"call_format":"hermes"})" : chat) << "}";
+          << (chat.empty() ? R"({"call_format":"hermes"})" : chat)
+          << (g_llm_config_extra.empty() ? "" : "," + g_llm_config_extra)
+          << "}";
     fake::state().epochs.clear();
     ext::TextRunnerOptions options;
     options.model_path = dir_.string();
@@ -1488,6 +1493,47 @@ void TestSpeculativeOff() {
   fake::reset();
 }
 
+void TestExtraStops() {
+  std::cerr << "extra stops: llm_config's extra_eos_ids end a response\n";
+  for (const bool logits : {false, true}) {
+    fake::reset();
+    fake::state().script = PeakScript;
+    std::vector<int> free_run;
+    {
+      Fixture f(logits, 2);
+      free_run = f.Generate(0, {}, 24).tokens;
+    }
+    CHECK(free_run.size() == 24);
+    if (free_run.size() < 24)
+      continue;
+    // The first token that does not appear before position 6 stops there.
+    std::size_t at = 6;
+    while (at < free_run.size() &&
+           std::find(free_run.begin(), free_run.begin() + at, free_run[at]) !=
+               free_run.begin() + at)
+      ++at;
+    CHECK(at < free_run.size(), "a token new after position 6");
+    if (at >= free_run.size())
+      continue;
+    const int stop = free_run[at];
+    g_llm_config_extra = R"("extra_eos_ids":[)" + std::to_string(stop) + "]";
+    fake::reset();
+    fake::state().script = PeakScript;
+    Fixture f(logits, 2);
+    g_llm_config_extra.clear();
+    CHECK(f.runner->IsStopToken(static_cast<std::uint32_t>(stop)),
+          "an extra stop is a stop token");
+    const auto run = f.Generate(0, {}, 24);
+    CHECK(run.stopped, "the response stops");
+    CHECK(
+        run.tokens == std::vector<int>(free_run.begin(), free_run.begin() + at),
+        std::string(logits ? "logits" : "device") +
+            ": the same tokens up to the stop: " +
+            std::to_string(run.tokens.size()) + " of " + std::to_string(at));
+  }
+  fake::reset();
+}
+
 void TestFailedModelIsLost() {
   std::cerr << "failure: a failed epoch ends the model, a refused one not\n";
   for (const bool refused : {true, false}) {
@@ -1528,6 +1574,7 @@ int main() {
   TestDevicePathUnchanged();
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
+  TestExtraStops();
   TestSpanCapacityRetry();
   TestCopyGate();
   TestCopyDrafts();
