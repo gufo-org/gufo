@@ -78,9 +78,10 @@ struct Capabilities {
   // BeginSharedRestore can take rows from the storage a resident checkpoint
   // keeps them in; the cache then tells it where they are.
   bool shared_restore{false};
-  // Optional grid captures end only where PlanPrefill's passes end: the model
-  // cannot stop inside a pass, so a capture there would cost a pass of its
-  // own (Loom: one device epoch per pass).
+  // Optional grid captures end where PlanPrefill's passes end, or halfway
+  // through a pass of 8192 rows or more: the model cannot stop inside a pass,
+  // so each capture there costs a pass of its own (Loom: one device epoch per
+  // pass).
   bool grid_on_pass_ends{false};
 };
 

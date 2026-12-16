@@ -75,20 +75,35 @@ std::vector<CaptureCandidate> PlanCaptures(const Adapter& adapter,
   add(r.prompt, CheckpointPurpose::kPrompt, true);
   if (r.grid && r.prompt) {
     const bool on_passes = adapter.GetCapabilities().grid_on_pass_ends;
+    // Where an on-pass grid capture may end: each pass end, and halfway
+    // through a long pass, where one extra epoch keeps re-prefill after an
+    // edit short.
+    std::vector<Rows> stops;
+    if (on_passes) {
+      Rows start = r.reused;
+      for (const auto end : passes) {
+        const Rows half = (start + (end - start) / 2) / 2048 * 2048;
+        if (half > start && half - start >= 4096 && end - half >= 4096)
+          stops.push_back(half);
+        stops.push_back(end);
+        start = end;
+      }
+    }
+    const auto& ends = on_passes ? stops : passes;
     const Rows grid = (r.prompt - 1) / 2048;
     const Rows count = std::min<Rows>(grid, 4);
     std::size_t planned = 0;
     Rows snapped = 0;
     for (Rows i = 1; i <= count && planned < r.grid_limit; ++i) {
       Rows position = (grid / count * i + grid % count * i / count) * 2048;
-      auto pass = std::ranges::upper_bound(passes, position);
-      if (pass != passes.begin() &&
+      auto pass = std::ranges::upper_bound(ends, position);
+      if (pass != ends.begin() &&
           (on_passes || position - *std::prev(pass) <= 128) &&
           *std::prev(pass) > r.reused && *std::prev(pass) - r.reused >= 2048)
         position = *std::prev(pass);
       else if (on_passes)
         continue;
-      // Grid points that snap to one pass end plan it once.
+      // Grid points that snap to one stop plan it once.
       if (on_passes && position == snapped)
         continue;
       snapped = position;

@@ -168,8 +168,8 @@ public:
   }
   [[nodiscard]] cache::Capabilities GetCapabilities() const override {
     // Endpoint mode names device checkpoints (never written to disk); image
-    // mode carries portable bytes. A prefill pass is one Loom epoch, which a
-    // capture cannot stop inside (PlanPrefill).
+    // mode carries portable bytes. A prefill pass is one Loom epoch, so grid
+    // captures keep to pass ends and halves (PlanPrefill).
     return {.continuation = true,
             .persistent_encoding = images_.has_value(),
             .grid_on_pass_ends = true};
