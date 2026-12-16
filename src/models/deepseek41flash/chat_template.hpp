@@ -130,9 +130,13 @@ struct ChatTemplateOptions {
 }
 
 /// The GGUF chat templates the formatter is pinned to, by SHA-256: the 1017
-/// template it was first pinned to, then Unsloth's 1214 release. Unsloth's 1017
-/// template is not pinned: it maps effort "medium" to 62 and rejects "minimal"
-/// and "xhigh", which the formatter renders as 75, 50, and 75.
+/// template it was first pinned to, Unsloth's 1214 release, and DeepSeek's
+/// own `chat_template.jinja` of each release, which a GGUF converted from the
+/// official repository carries. Each renders the release's fixtures byte for
+/// byte (`chat_goldens.py --template`) and maps every reasoning effort as the
+/// formatter does. Unsloth's 1017 template is not pinned: it maps effort
+/// "medium" to 62 and rejects "minimal" and "xhigh", which the formatter
+/// renders as 75, 50, and 75.
 struct PinnedTemplate {
   std::string_view sha256;
   TemplateRelease release;
@@ -142,6 +146,12 @@ inline constexpr PinnedTemplate kPinnedTemplates[] = {
     {"6f9bd1f87d9dad376b4c79683934b4254396d826ae514ab0244efa904ce1d1a4",
      TemplateRelease::k1017},
     {"0bafd715f47eba5e428028ee0f274e4774c9b15f4aae5bc31195b32c6eeb6b74",
+     TemplateRelease::k1214},
+    // deepseek-ai/DeepSeek-V4.1-Flash-1017 at 08c8657f.
+    {"95b7033a693b321ceaefb6f89ad07d1e0cf2b095305711f934a4ac649456739d",
+     TemplateRelease::k1017},
+    // deepseek-ai/DeepSeek-V4.1-Flash-1214 at 1589ebaa.
+    {"fdcec095c496ddd4f7bf5272d906814a2f59c781a9a5075feefa6eae337b9910",
      TemplateRelease::k1214},
 };
 

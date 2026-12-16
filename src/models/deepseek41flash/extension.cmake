@@ -163,6 +163,8 @@ function(_deepseek41flash_test name labels)
     GUFO_DS41_CONTROL_IDS_1214="${fixtures}/encoding-1214-control-ids.json"
     GUFO_DS41_GGUF_TEMPLATE_1017="${fixtures}/gguf-template-1017.jinja"
     GUFO_DS41_GGUF_TEMPLATE_1214="${fixtures}/gguf-template-1214.jinja"
+    GUFO_DS41_OFFICIAL_TEMPLATE_1017="${fixtures}/deepseek-template-1017.jinja"
+    GUFO_DS41_OFFICIAL_TEMPLATE_1214="${fixtures}/deepseek-template-1214.jinja"
     GUFO_DS41_FIXTURES="${fixtures}"
     GUFO_DS41_MODELS_LOCK="${GUFO_EXTENSION_BUILD_ROOT}/models.lock.json")
   add_test(NAME deepseek41flash.${name} COMMAND ${target})
