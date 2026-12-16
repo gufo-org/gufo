@@ -10,7 +10,8 @@ add_custom_target(qwen4exp_tests)
 
 add_executable(qwen4exp_runner_options_test runner_options_test.cpp)
 target_include_directories(qwen4exp_runner_options_test PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(qwen4exp_runner_options_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+target_link_libraries(qwen4exp_runner_options_test PRIVATE
+  gufo_qwen_qwen4exp_engine_host gufo_mem)
 add_test(NAME qwen4exp.runner_options COMMAND qwen4exp_runner_options_test)
 set_tests_properties(qwen4exp.runner_options PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")

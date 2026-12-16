@@ -62,6 +62,7 @@ target_link_libraries(qwen_l1_ssm_module_test PRIVATE gufo_compare)
 add_qwen_cpu_test(qwen_fusion_route_test
   tests/models/qwen/hip/execution_policy_test.cpp
   "cpu;models;qwen;hip;policy;fusion")
+target_link_libraries(qwen_fusion_route_test PRIVATE gufo_mem)
 add_qwen_cpu_test(qwen_attention_policy_test
   tests/models/qwen/hip/attention_policy_test.cpp
   "cpu;models;qwen;hip;attention;dispatch")
