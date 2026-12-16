@@ -220,8 +220,11 @@ bool TestVec(int type, int tokens, Case c, std::uint32_t seed) {
   return Close(what, got, want);
 }
 
-/// qwen4exp_mmq_moe_gated_vec: silu(gate) * up.
-bool TestGated(int type, int tokens, Case c, std::uint32_t seed) {
+/// qwen4exp_mmq_moe_gated_vec: silu(gate) * up. With `preq`, the input is
+/// quantized first and goes through qwen4exp_mmq_moe_gated_vec_preq, as when
+/// the shared expert already quantized the same rows.
+bool TestGated(int type, int tokens, Case c, std::uint32_t seed,
+               bool preq = false) {
   const auto gate = MakeExperts(type, c.experts, c.m, c.k, seed);
   const auto up = MakeExperts(type, c.experts, c.m, c.k, seed + 101);
   std::uint32_t state = seed * 13 + 5;
@@ -243,9 +246,19 @@ bool TestGated(int type, int tokens, Case c, std::uint32_t seed) {
   auto* dids = Upload(ids);
   float* dout = nullptr;
   CheckHip(hipMalloc(&dout, want.size() * sizeof(float)), "hipMalloc");
-  const int rc =
-      qwen4exp_mmq_moe_gated_vec(type, dg, du, dx, dids, dout, c.m, c.k, tokens,
-                                 c.experts, c.used, nullptr);
+  void* dq = nullptr;
+  int rc = 0;
+  if (preq) {
+    CheckHip(hipMalloc(&dq, qwen4exp_mmq_q8_1_bytes(tokens, c.k)), "hipMalloc");
+    rc = qwen4exp_mmq_quantize_q8_1(dx, dq, tokens, c.k, nullptr);
+    if (rc == 0)
+      rc = qwen4exp_mmq_moe_gated_vec_preq(type, dg, du, dq, dids, dout, c.m,
+                                           c.k, tokens, c.experts, c.used,
+                                           nullptr);
+  } else {
+    rc = qwen4exp_mmq_moe_gated_vec(type, dg, du, dx, dids, dout, c.m, c.k,
+                                    tokens, c.experts, c.used, nullptr);
+  }
   std::vector<float> got(want.size(), NAN);
   if (rc == 0) {
     CheckHip(hipDeviceSynchronize(), "sync");
@@ -258,9 +271,11 @@ bool TestGated(int type, int tokens, Case c, std::uint32_t seed) {
   hipFree(dx);
   hipFree(dids);
   hipFree(dout);
+  if (dq != nullptr)
+    hipFree(dq);
   char what[96];
-  std::snprintf(what, sizeof(what), "gated_vec %s m%d k%d tokens %d used %d",
-                Name(type), c.m, c.k, tokens, c.used);
+  std::snprintf(what, sizeof(what), "gated_vec%s %s m%d k%d tokens %d used %d",
+                preq ? "_preq" : "", Name(type), c.m, c.k, tokens, c.used);
   if (rc != 0) {
     std::printf("%-44s rc %d FAIL\n", what, rc);
     return false;
@@ -280,8 +295,11 @@ std::vector<float> DequantAll(int type, const std::vector<std::uint8_t>& w,
 }
 
 /// qwen4exp_mmq_iq_moe_raw (the tiled prefill route): tokens x used slots
-/// routed over all experts, some experts left unused.
-bool TestRaw(int type, int tokens, Case c, std::uint32_t seed) {
+/// routed over all experts, some experts left unused. With `hinted`, the
+/// grid is bounded as the executor bounds it (RoutedHints): the largest
+/// expert bucket and the tile width fitted to the bucket counts.
+bool TestRaw(int type, int tokens, Case c, std::uint32_t seed,
+             bool hinted = false) {
   const auto w = MakeExperts(type, c.experts, c.m, c.k, seed);
   const auto dense = DequantAll(type, w, c.experts, c.m, c.k);
   std::uint32_t state = seed * 17 + 3;
@@ -317,6 +335,15 @@ bool TestRaw(int type, int tokens, Case c, std::uint32_t seed) {
         want[(static_cast<std::size_t>(t) * c.used + j) * c.m + r] = acc;
       }
 
+  if (hinted) {
+    std::vector<unsigned int> counts(c.experts, 0);
+    for (const std::int32_t id : ids)
+      ++counts[id];
+    qwen4exp_mmq_set_routed_max_expert_rows(
+        static_cast<int>(*std::max_element(counts.begin(), counts.end())));
+    qwen4exp_mmq_set_routed_tile_cols(
+        qwen4exp_mmq_routed_tile_cols_for_counts(counts.data(), c.experts));
+  }
   auto* dw = Upload(w);
   auto* dx = Upload(x);
   auto* dids = Upload(ids);
@@ -324,6 +351,8 @@ bool TestRaw(int type, int tokens, Case c, std::uint32_t seed) {
   CheckHip(hipMalloc(&dout, want.size() * sizeof(float)), "hipMalloc");
   const int rc = qwen4exp_mmq_iq_moe_raw(type, dw, dx, dids, dout, c.m, c.k,
                                          tokens, c.experts, c.used, nullptr);
+  qwen4exp_mmq_set_routed_max_expert_rows(0);
+  qwen4exp_mmq_set_routed_tile_cols(0);
   std::vector<float> got(want.size(), NAN);
   if (rc == 0) {
     CheckHip(hipDeviceSynchronize(), "sync");
@@ -336,8 +365,8 @@ bool TestRaw(int type, int tokens, Case c, std::uint32_t seed) {
   hipFree(dids);
   hipFree(dout);
   char what[96];
-  std::snprintf(what, sizeof(what), "iq_moe_raw %s m%d k%d tokens %d used %d",
-                Name(type), c.m, c.k, tokens, c.used);
+  std::snprintf(what, sizeof(what), "iq_moe_raw%s %s m%d k%d tokens %d used %d",
+                hinted ? "_hinted" : "", Name(type), c.m, c.k, tokens, c.used);
   if (rc != 0) {
     std::printf("%-44s rc %d FAIL\n", what, rc);
     return false;
@@ -363,19 +392,26 @@ int main() {
       ok &= TestVec(type, slots, down, ++seed);
     }
   }
-  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S}) {
-    for (const int tokens : {1, 2, 4}) {
+  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS}) {
+    for (const int tokens : {1, 2, 3, 4, 5, 6, 7, 8}) {
       ok &= TestGated(type, tokens, gate_up, ++seed);
+    }
+    for (const int tokens : {1, 8}) {
+      ok &= TestGated(type, tokens, gate_up, ++seed, /*preq=*/true);
     }
   }
   // The tiled prefill route: wide token counts over 32 experts.
   const Case wide_gate_up{512, 2048, 32, 8};
   const Case wide_down{2048, 512, 32, 1};
   for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS}) {
-    for (const int tokens : {64, 160}) {
+    for (const int tokens : {64, 160, 300}) {
       ok &= TestRaw(type, tokens, wide_gate_up, ++seed);
+      ok &= TestRaw(type, tokens, wide_gate_up, ++seed, /*hinted=*/true);
     }
     ok &= TestRaw(type, 512, wide_down, ++seed);
+    ok &= TestRaw(type, 512, wide_down, ++seed, /*hinted=*/true);
+    // Rows past the last full tile (M not a multiple of the tile height).
+    ok &= TestRaw(type, 96, Case{200, 512, 32, 8}, ++seed);
   }
   // Q4_K keeps its existing paths.
   ok &= TestVec(kQ4K, 1, gate_up, ++seed);
