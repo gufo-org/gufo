@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <memory>
+#include <span>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -241,6 +242,67 @@ const char* hip_model_range_ptr_from_fd(const void* model_map, uint64_t offset,
   return (const char*)dev;
 }
 
+/* Uploads `rows` rows of `stride` bytes from `offset` packed to `row_bytes`
+ * each (the bytes from `column` in every row) and registers them as the
+ * range at offset + column of `rows * row_bytes` bytes. */
+int hip_model_rows_from_fd(const void* model_map, uint64_t offset,
+                           uint64_t rows, uint64_t stride, uint64_t column,
+                           uint64_t row_bytes, const char* what) {
+  if (!g_model_has_shards || rows == 0 || row_bytes == 0 ||
+      column + row_bytes > stride)
+    return 0;
+  if (g_model_fd_host_base != NULL && model_map != g_model_fd_host_base)
+    return 0;
+  const uint64_t span = rows * stride;
+  uint32_t shard = 0;
+  while (shard < g_model_shards.size() &&
+         offset >= g_model_shards[shard].offset + g_model_shards[shard].size) {
+    shard++;
+  }
+  if (shard == g_model_shards.size() || offset < g_model_shards[shard].offset ||
+      span > g_model_shards[shard].offset + g_model_shards[shard].size - offset) {
+    fprintf(stderr,
+            DS41_GPU_LOG_PREFIX "model rows %" PRIu64 "+%" PRIu64
+                                " cross a GGUF shard\n",
+            offset, span);
+    return 0;
+  }
+  const uint64_t bytes = rows * row_bytes;
+  char* dev = hip_model_range_alloc(bytes, what);
+  if (!dev)
+    return 0;
+  std::string error;
+  if (!g_model_uploader) {
+    std::vector<gufo::core::GgufMappedRegion> regions;
+    for (const ModelShard& model_shard : g_model_shards) {
+      regions.push_back(gufo::core::GgufMappedRegion{
+          .data = model_shard.data,
+          .size = static_cast<size_t>(model_shard.size),
+          .file_descriptor = model_shard.file,
+      });
+    }
+    g_model_uploader = gufo::hip::WeightUpload::Create(regions, &error);
+  }
+  const gufo::hip::WeightUpload::ColumnRange range{
+      .src_offset = static_cast<size_t>(column),
+      .bytes = static_cast<size_t>(row_bytes)};
+  if (!g_model_uploader ||
+      !g_model_uploader->CopyColumns(
+          shard, offset - g_model_shards[shard].offset,
+          static_cast<size_t>(rows), static_cast<size_t>(stride),
+          std::span<const gufo::hip::WeightUpload::ColumnRange>(&range, 1),
+          dev, &error)) {
+    fprintf(stderr, DS41_GPU_LOG_PREFIX "model upload failed for %s: %s\n",
+            what ? what : "weights", error.c_str());
+    return 0;
+  }
+  g_model_ranges.push_back({model_map, offset + column, bytes, dev});
+  g_model_range_by_offset[offset + column] = g_model_ranges.size() - 1u;
+  g_model_range_bytes += bytes;
+  hip_model_load_progress_note(g_model_range_bytes);
+  return 1;
+}
+
 const char* hip_model_range_ptr(const void* model_map, uint64_t offset,
                                 uint64_t bytes, const char* what) {
   if (bytes == 0)
@@ -400,6 +462,20 @@ extern "C" int ds41_gpu_release_model_staging(void) {
             error.c_str());
   g_model_uploader.reset();
   return ok;
+}
+
+extern "C" int ds41_gpu_cache_model_rows(const void* model_map,
+                                         uint64_t model_size, uint64_t offset,
+                                         uint64_t rows, uint64_t stride,
+                                         uint64_t column, uint64_t row_bytes,
+                                         const char* label) {
+  if (!model_map || offset > model_size || rows == 0 ||
+      stride > (model_size - offset) / rows)
+    return 0;
+  if (hip_model_range_is_cached(model_map, offset + column, rows * row_bytes))
+    return 1;
+  return hip_model_rows_from_fd(model_map, offset, rows, stride, column,
+                                row_bytes, label ? label : "model_rows");
 }
 
 extern "C" int ds41_gpu_cache_model_range(const void* model_map,

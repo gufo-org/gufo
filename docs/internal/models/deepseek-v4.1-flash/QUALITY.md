@@ -88,6 +88,35 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   against FP64 (≤ 7e-7 relative); `hc_state_pass` and `mmq_typed` check the
   fused HC, router and `Q8_0` kernels bit for bit against their unfused forms.
 
+## TP2 exactness
+
+A [TP2 pair](ROCM.md#tp2-pair) is exact by construction: each rank computes
+whole output rows with the kernels and sum order one host uses, and the ranks
+copy each other's rows instead of adding partial sums, so every activation is
+bit-identical to one host's. Nothing in the pair goes through the precision
+gate. Measured December 15-16, 2026 with `UD-Q2_K_XL`, greedy:
+
+- **Decode.** The 12-prompt × 400-token greedy set gives the same output
+  hashes on the pair as on one host (first four `8f6ab7ea`, `d3d55094`,
+  `7ae3b50e`, `ba35da2a`), plain and with DSpark, on every run.
+- **Long prompts.** Prompts of 5,474 and 12,030 tokens, prefilled in 8,192-row
+  passes with overlapped gathers, then decoded: `c394482ad56b064b` and
+  `a4aa617fe4a1be01`, equal to one host's.
+- **One host.** The 128-slot routed tiles also run on one host. Against `main`,
+  alternated main / branch / main / branch with a 90 GiB expert cache, both long
+  prompts and all 12 greedy prompts gave identical hashes on every leg.
+- **Tests.** `distributed_tp_queue_gather_test` runs both ranks in one process
+  over a loopback and checks queued multi-block gathers and two started
+  gathers in flight byte for byte; `mmq_typed` checks the routed kernel at both
+  tile widths against its reference.
+
+Under TP the drafter proposes greedy blocks also for sampled requests, since
+the rank without the drafter has no proposal distributions to verify sampled
+drafts against. The target still draws every row with the request's sampler,
+so the output keeps its distribution, but a seeded sampled request can differ
+from one host, where DSpark verifies sampled drafts against their
+distributions and consumes the draws differently.
+
 ## Chat template
 
 `src/models/deepseek41flash/tests/fixtures/encoding-1017.json` (15

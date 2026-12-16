@@ -3,7 +3,12 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <vector>
+
+namespace gufo::distributed {
+class TpCommunicator;
+}
 
 namespace gufo::expert_stream {
 class Store;
@@ -49,6 +54,12 @@ struct ds41_engine_options {
   /* Streamed expert cache bytes; 0 sizes it from available memory. Nonzero
    * implies stream_experts. */
   uint64_t expert_cache_bytes;
+  /* Runs the engine as rank tp->rank() of a TP2 pair: it loads that rank's
+   * rows of the split weights (ds41_tp_split), streams its routed expert
+   * rows through the store, and every evaluation exchanges split outputs
+   * with the peer, which must run the same evaluations in the same order.
+   * Null runs the whole model on this GPU. */
+  std::shared_ptr<gufo::distributed::TpCommunicator> tp;
 };
 
 inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
@@ -59,6 +70,9 @@ inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
  * passes read less; the rows borrow about 0.6 MiB each from the expert cache
  * while a prompt runs. */
 inline constexpr uint32_t DS41_WIDE_PREFILL_BATCH = 16384;
+/* A TP2 rank's pass width: each pass reads every routed expert row once, so
+ * a pair with resident experts takes wider passes than one host's. */
+inline constexpr uint32_t DS41_TP_PREFILL_BATCH = 8192;
 
 struct ds41_session_snapshot {
   uint8_t* ptr;
@@ -221,6 +235,9 @@ int ds41_sessions_eval_batch(const ds41_session_batch_item* items,
                              size_t error_capacity);
 void ds41_session_begin_request(ds41_session* session);
 bool ds41_engine_has_dspark(const ds41_engine* engine);
+/* A TP2 rank whose pair runs a DSpark drafter (on either rank): its DSpark
+ * cycles take each block from the drafting rank. */
+bool ds41_engine_tp_drafts(const ds41_engine* engine);
 bool ds41_engine_exact_prefill(const ds41_engine* engine);
 /* Uploads the MoE gates' image routing bias (blk.N.exp_probs_b_vl). Then
  * every position holding DS41_IMAGE_TOKEN is an image position, as the

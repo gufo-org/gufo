@@ -1,9 +1,9 @@
-#include "src/families/qwen/qwen4exp_engine/distributed/rdma_gid.hpp"
+#include "src/runtime/distributed/rdma_gid.hpp"
 
 #include <algorithm>
 #include <vector>
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 namespace {
 
 bool Unset(const std::array<std::uint8_t, 16>& gid) {
@@ -57,4 +57,4 @@ std::optional<std::uint32_t> SelectRoceV2Gid(
   return std::nullopt;
 }
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed

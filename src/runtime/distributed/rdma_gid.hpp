@@ -1,5 +1,5 @@
-#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_RDMA_GID_HPP_
-#define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_RDMA_GID_HPP_
+#ifndef GUFO_RUNTIME_DISTRIBUTED_RDMA_GID_HPP_
+#define GUFO_RUNTIME_DISTRIBUTED_RDMA_GID_HPP_
 
 #include <array>
 #include <cstdint>
@@ -7,7 +7,7 @@
 #include <span>
 #include <string>
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 
 enum class RdmaGidType { kInfiniBand, kRoceV1, kRoceV2 };
 
@@ -25,6 +25,6 @@ struct RdmaGidEntry {
 [[nodiscard]] std::optional<std::uint32_t> SelectRoceV2Gid(
     std::span<const RdmaGidEntry> entries, std::string* error_msg);
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed
 
-#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_RDMA_GID_HPP_
+#endif  // GUFO_RUNTIME_DISTRIBUTED_RDMA_GID_HPP_

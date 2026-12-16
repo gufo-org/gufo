@@ -281,6 +281,12 @@
       ],
       "role": "test"
     },
+    "deepseek41flash_tp_plan_test": {
+      "requires": [
+        "testing"
+      ],
+      "role": "test"
+    },
     "deepseek41flash_vision_prompt_test": {
       "requires": [
         "testing",
@@ -440,6 +446,12 @@
     {
       "target": "deepseek41flash_text_contract_test",
       "ctest": "deepseek41flash\\.text_contract",
+      "check_pr": true,
+      "windows_build": true
+    },
+    {
+      "target": "deepseek41flash_tp_plan_test",
+      "ctest": "deepseek41flash\\.tp_plan",
       "check_pr": true,
       "windows_build": true
     }

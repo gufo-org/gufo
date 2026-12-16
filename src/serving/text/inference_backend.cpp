@@ -903,8 +903,10 @@ bool InferenceBackend::load(const std::string& model_path, std::string* error,
       SetError(error, "TP=2 does not serve LoRA adapters yet");
       return false;
     }
+    // Either drafter (MTP, or a draft model such as DSpark) bounds the
+    // pair's cycles; both ranks must agree on it.
     impl_->tp_max_draft_tokens =
-        options.speculative.backend == ext::TextSpeculativeBackend::kMtp
+        options.speculative.backend != ext::TextSpeculativeBackend::kDisabled
             ? options.speculative.max_draft_tokens
             : 0;
     impl_->tp_yarn = enable_yarn;

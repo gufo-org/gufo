@@ -1749,6 +1749,20 @@ __global__ void hc_expand_sum_kernel(const float* x, const float* extra,
   }
 }
 
+/* y = extra + sum_r x[r], summed as hc_expand_sum_kernel sums it: a TP2 rank
+ * sums its own columns, and the gathered rows equal the one-rank sum. */
+__global__ void slot_sum_kernel(const float* x, const float* extra,
+                                uint32_t rows, float* out, uint32_t dim) {
+  const uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= dim)
+    return;
+  const uint64_t t = blockIdx.y;
+  float y = extra ? extra[t * dim + i] : 0.0f;
+  for (uint32_t r = 0; r < rows; r++)
+    y += x[(t * rows + r) * dim + i];
+  out[t * dim + i] = y;
+}
+
 __global__ void hc_expand_kernel(const float* y, const float* residual,
                                  const float* post, const float* comb,
                                  float* out, uint32_t hc, uint32_t dim) {
@@ -4197,6 +4211,30 @@ extern "C" int ds41_v41_hc_state_pass(
   return launch_ok("hc state pass");
 }
 
+extern "C" int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
+                                             const float* comb, const float* h,
+                                             float* h_out, const float* pre,
+                                             const float* norm_w, float* xn,
+                                             const float* fn, float* mixes,
+                                             uint32_t hc, uint32_t dim,
+                                             float eps, uint32_t n) {
+  if (hc != 4 || dim % 256 != 0 || dim / 8 > 1024 || !y)
+    return 1;
+  if (n == 0)
+    return 0;
+  /* The kernel ds41_v41_hc_state_pass takes for routed rows, with none. */
+  if (dim / 8 <= 640)
+    hc_state_pass_moe_kernel<<<n, dim / 8>>>(y, nullptr, 0, post, comb, h,
+                                             h_out, pre, norm_w, xn, fn, mixes,
+                                             dim, n, eps);
+  else
+    hc_state_pass_kernel<true>
+        <<<dim3((n + kMixTokens - 1) / kMixTokens), dim / 8>>>(
+            y, nullptr, 0, post, comb, h, h_out, pre, norm_w, xn, fn, mixes,
+            dim, n, eps);
+  return launch_ok("hc state pass");
+}
+
 extern "C" int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
                                          const float* weight, float* out,
                                          uint32_t hc, uint32_t dim, float eps,
@@ -4292,6 +4330,16 @@ extern "C" int ds41_v41_hc_expand_sum(const float* x, const float* extra,
   hc_expand_sum_kernel<<<dim3(blocks_for(dim), n), kThreads>>>(
       x, extra, rows, residual, post, comb, out, hc, dim);
   return launch_ok("hc expand sum");
+}
+
+extern "C" int ds41_v41_slot_sum(const float* x, const float* extra,
+                                 uint32_t rows, float* out, uint32_t dim,
+                                 uint32_t n) {
+  if (n == 0)
+    return 0;
+  slot_sum_kernel<<<dim3(blocks_for(dim), n), kThreads>>>(x, extra, rows, out,
+                                                          dim);
+  return launch_ok("slot sum");
 }
 
 extern "C" int ds41_v41_compress_pool(const float* kv, const float* score,

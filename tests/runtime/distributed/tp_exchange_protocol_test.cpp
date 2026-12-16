@@ -3,7 +3,7 @@
 // messages, identity and size checks, the peer's abort, and the immediates
 // both ranks derive.
 
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_protocol.hpp"
+#include "src/runtime/distributed/tp_exchange_protocol.hpp"
 
 #include <cstdint>
 #include <iostream>
@@ -13,17 +13,17 @@
 
 namespace {
 
-using gufo::models::qwen4exp::distributed::CheckHostHeader;
-using gufo::models::qwen4exp::distributed::ExchangeSequence;
-using gufo::models::qwen4exp::distributed::ExpectedMessage;
-using gufo::models::qwen4exp::distributed::HostHeader;
-using gufo::models::qwen4exp::distributed::HostImmediate;
-using gufo::models::qwen4exp::distributed::kAbortImmediate;
-using gufo::models::qwen4exp::distributed::kGenericReceive;
-using gufo::models::qwen4exp::distributed::kReceiveTag;
-using gufo::models::qwen4exp::distributed::kSendTag;
-using gufo::models::qwen4exp::distributed::Placement;
-using gufo::models::qwen4exp::distributed::WindowImmediate;
+using gufo::distributed::CheckHostHeader;
+using gufo::distributed::ExchangeSequence;
+using gufo::distributed::ExpectedMessage;
+using gufo::distributed::HostHeader;
+using gufo::distributed::HostImmediate;
+using gufo::distributed::kAbortImmediate;
+using gufo::distributed::kGenericReceive;
+using gufo::distributed::kReceiveTag;
+using gufo::distributed::kSendTag;
+using gufo::distributed::Placement;
+using gufo::distributed::WindowImmediate;
 using gufo::platform::rdma::Completion;
 using gufo::platform::rdma::CompletionKind;
 
@@ -79,8 +79,7 @@ bool Take(ExchangeSequence& sequence, const Completion& completion,
 // What exchange `operation` of `bytes` must carry.
 ExpectedMessage Window(std::uint64_t scope, std::uint64_t operation,
                        std::uint32_t bytes) {
-  return gufo::models::qwen4exp::distributed::WindowMessage(scope, operation,
-                                                            bytes);
+  return gufo::distributed::WindowMessage(scope, operation, bytes);
 }
 
 // The peer's message of that exchange.
@@ -168,9 +167,36 @@ void WindowRejectsWrongIdentitySizeAndOrder() {
                 nullptr, &error),
           "a short message was accepted");
   // 60 and 64 bytes pad to the same length: only the immediate tells them
-  // apart.
-  Require(gufo::models::qwen4exp::distributed::PaddedLength(60) == 64,
+  // apart. Every small message travels at one length, larger ones at their
+  // size rounded to 32 bytes.
+  using gufo::distributed::kSmallMessageBytes;
+  using gufo::distributed::PaddedLength;
+  Require(PaddedLength(60) == PaddedLength(64) &&
+              PaddedLength(64) == kSmallMessageBytes &&
+              PaddedLength(kSmallMessageBytes) == kSmallMessageBytes &&
+              PaddedLength(kSmallMessageBytes + 1) == kSmallMessageBytes + 32,
           "padding changed");
+  // A scope's small messages share the longest length so far; a larger one
+  // keeps its own, and a new scope starts small again.
+  using gufo::distributed::kUniformMessageBytes;
+  using gufo::distributed::ScopeLengths;
+  ScopeLengths lengths;
+  const std::size_t region = 2 * 18 * 1024 + 64;
+  Require(lengths.Next(8 * 1024) == kSmallMessageBytes &&
+              lengths.Next(region) == PaddedLength(region) &&
+              lengths.Next(10 * 1024) == PaddedLength(region) &&
+              lengths.Next(kUniformMessageBytes + 1) ==
+                  PaddedLength(kUniformMessageBytes + 1) &&
+              lengths.Next(64) == PaddedLength(region),
+          "scope lengths changed");
+  lengths.Reset();
+  Require(lengths.Next(64) == kSmallMessageBytes, "a scope kept its length");
+  Require(
+      gufo::distributed::WindowMessage(0, 1, 64, PaddedLength(region)).length ==
+              PaddedLength(region) &&
+          gufo::distributed::WindowMessage(0, 1, region, kSmallMessageBytes)
+                  .length == PaddedLength(region),
+      "window message length");
   ExchangeSequence exact_size(Placement::kWindowSend);
   Require(exact_size.Begin(0, Window(5, 0, 64), &error), error);
   Require(!Take(exact_size, Message(5, 0, 60), nullptr, &error),

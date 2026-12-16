@@ -204,7 +204,72 @@ std::map<std::string, std::set<std::string>> InstalledBuilds() {
 
 }  // namespace
 
+/* A TP2 rank's row slice of a tensor: its offset, rows and bytes, and for
+ * an expert tensor the stride between experts, for an even split and the
+ * uneven 256-row-aligned splits; a split off whole rows is refused. */
+void CheckRankRows() {
+  // Q8_0: 34 bytes per 32 elements, so a 5120-wide row is 5440 bytes.
+  const uint64_t row = 5120 / 32 * 34;
+  const auto make = [&](std::vector<uint64_t> dims) {
+    ds41_tensor t{};
+    t.type = DS41_TENSOR_Q8_0;
+    t.ndim = static_cast<uint32_t>(dims.size());
+    t.elements = 1;
+    for (size_t i = 0; i < dims.size(); ++i) {
+      t.dim[i] = dims[i];
+      t.elements *= dims[i];
+    }
+    t.bytes = t.elements / 32 * 34;
+    t.abs_offset = 1000;
+    t.rel_offset = 100;
+    return t;
+  };
+  for (uint32_t rank = 0; rank < 2; ++rank) {
+    ds41_tensor dense = make({5120, 2304});
+    ds41_tensor_take_rank_rows(&dense, rank, 1280);
+    const uint64_t first = rank == 0 ? 0 : 1280;
+    const uint64_t rows = rank == 0 ? 1280 : 1024;
+    Expect(
+        dense.abs_offset == 1000 + first * row &&
+            dense.rel_offset == 100 + first * row && dense.dim[1] == rows &&
+            dense.bytes == rows * row && dense.elements == rows * 5120 &&
+            dense.first_row == first && ds41_tensor_full_rows(&dense) == 2304 &&
+            ds41_tensor_is_slice(&dense),
+        "an uneven dense split takes rank " + std::to_string(rank) + "'s rows");
+    ds41_tensor experts = make({5120, 2304, 384});
+    ds41_tensor_take_rank_rows(&experts, rank, 1152);
+    Expect(experts.abs_offset == 1000 + rank * 1152 * row &&
+               experts.dim[1] == 1152 && experts.bytes == 1152 * row * 384 &&
+               ds41_tensor_expert_stride(&experts) == 2304 * row,
+           "an expert split takes each expert's rows of rank " +
+               std::to_string(rank));
+  }
+  ds41_tensor whole = make({5120, 2304});
+  Expect(!ds41_tensor_is_slice(&whole) && ds41_tensor_full_rows(&whole) == 2304,
+         "a whole tensor is no slice");
+  for (uint64_t rank0_rows : {uint64_t{0}, uint64_t{2304}}) {
+    ds41_tensor t = make({5120, 2304});
+    bool refused = false;
+    try {
+      ds41_tensor_take_rank_rows(&t, 0, rank0_rows);
+    } catch (const std::runtime_error&) {
+      refused = true;
+    }
+    Expect(refused, "a split leaving a rank no rows is refused");
+  }
+  ds41_tensor twice = make({5120, 2304});
+  ds41_tensor_take_rank_rows(&twice, 1, 1152);
+  bool refused = false;
+  try {
+    ds41_tensor_take_rank_rows(&twice, 1, 576);
+  } catch (const std::runtime_error&) {
+    refused = true;
+  }
+  Expect(refused, "a slice is not split again");
+}
+
 int main() {
+  CheckRankRows();
   // {layer, gate and up type, down type} rows to check in each build.
   const std::map<std::string, std::vector<std::vector<uint32_t>>> kBuilds = {
       {"ud-iq2_xxs.tensors",

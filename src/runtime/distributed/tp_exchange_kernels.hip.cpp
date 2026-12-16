@@ -1,8 +1,8 @@
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_kernels.hpp"
+#include "src/runtime/distributed/tp_exchange_kernels.hpp"
 
 #include <algorithm>
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 namespace {
 
 constexpr unsigned kThreads = 256;
@@ -75,7 +75,45 @@ __global__ void AddPeerPartialKernel(const float* __restrict__ peer,
   }
 }
 
+// Copies in 2-byte units: every element size is a multiple.
+__global__ void GatherColumnsKernel(const std::uint16_t* __restrict__ block0,
+                                    const std::uint16_t* __restrict__ block1,
+                                    std::uint16_t* __restrict__ out,
+                                    std::size_t rows, std::size_t units0,
+                                    std::size_t units1) {
+  const std::size_t line = units0 + units1;
+  const std::size_t count = rows * line;
+  const std::size_t stride = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+  for (std::size_t i =
+           static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+       i < count; i += stride) {
+    const std::size_t row = i / line;
+    const std::size_t unit = i - row * line;
+    out[i] = unit < units0 ? block0[row * units0 + unit]
+                           : block1[row * units1 + (unit - units0)];
+  }
+}
+
 }  // namespace
+
+void GatherColumns(const void* own, const void* peer, void* out,
+                   std::size_t rows, std::size_t cols0, std::size_t cols1,
+                   std::size_t element_bytes, std::uint32_t rank,
+                   hipStream_t stream) {
+  const std::size_t units = element_bytes / 2;
+  const std::size_t count = rows * (cols0 + cols1) * units;
+  if (count == 0) {
+    return;
+  }
+  const auto* mine = static_cast<const std::uint16_t*>(own);
+  const auto* theirs = static_cast<const std::uint16_t*>(peer);
+  const auto blocks = static_cast<unsigned>(
+      std::min<std::size_t>(1024, (count + kThreads - 1) / kThreads));
+  hipLaunchKernelGGL(
+      GatherColumnsKernel, dim3(blocks), dim3(kThreads), 0, stream,
+      rank == 0 ? mine : theirs, rank == 0 ? theirs : mine,
+      static_cast<std::uint16_t*>(out), rows, cols0 * units, cols1 * units);
+}
 
 void AddPeerPartial(const float* peer, float* data, std::size_t count,
                     hipStream_t stream) {
@@ -111,4 +149,4 @@ void WaitValue(const std::uint64_t* flag, std::uint64_t value,
                      ticks, timed_out);
 }
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed

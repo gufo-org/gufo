@@ -1,0 +1,340 @@
+// QueueGather and StartGather/FinishGather over an in-process two-rank
+// loopback: each rank's send windows are the other rank's peer windows and
+// the arrival flag is already raised, so one GPU runs both ranks' halves in
+// turn. Covers a gather of several blocks of mixed element sizes at their
+// GatherBlockBytes offsets, two started gathers in flight on one
+// communicator, and both ranks' results agreeing bit for bit.
+
+#include <hip/hip_runtime.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "src/runtime/distributed/tp_all_reduce.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
+
+namespace {
+
+using gufo::distributed::GatherBlock;
+using gufo::distributed::GatherBlockBytes;
+using gufo::distributed::TpCommunicator;
+
+#define CHECK_HIP(call)                                                   \
+  do {                                                                    \
+    const hipError_t status = (call);                                     \
+    if (status != hipSuccess) {                                           \
+      std::fprintf(stderr, "%s: %s\n", #call, hipGetErrorString(status)); \
+      return 1;                                                           \
+    }                                                                     \
+  } while (false)
+
+constexpr std::size_t kWindowBytes = 1 << 20;
+constexpr int kWindows = 2;  // QueuePartial's two exchanges in flight
+
+// The device memory both loopback ranks share: window[rank][slot] is what a
+// rank sends in exchange slot `slot`, and its peer reads it there.
+struct Loopback {
+  void* window[2][kWindows]{};
+  std::uint64_t* ready[2]{};
+  std::uint32_t* arrivals[2][kWindows]{};
+  std::uint32_t* timed_out{nullptr};
+  std::uint64_t* arrived{nullptr};  // host-mapped, already raised
+};
+
+class LoopbackRank final : public TpCommunicator {
+public:
+  LoopbackRank(Loopback* shared, std::uint32_t rank)
+      : shared_(shared), rank_(rank) {}
+
+  std::uint32_t rank() const noexcept override { return rank_; }
+  int device_index() const noexcept override { return 0; }
+  std::string Describe() const override { return "loopback"; }
+  std::size_t MaxPartialBytes() const noexcept override { return kWindowBytes; }
+  Resident ResidentBytes() const noexcept override { return {}; }
+  bool BeginOperation(std::uint64_t, std::string*) override { return true; }
+  bool EndOperation(std::uint64_t, std::string*) override { return true; }
+  const float* ExchangePartial(const float*, std::size_t, hipStream_t,
+                               std::string*) override {
+    return nullptr;
+  }
+  bool StartPartial(const float*, std::size_t, hipStream_t,
+                    std::string*) override {
+    return false;
+  }
+  const float* FinishPartial(std::size_t, std::string*) override {
+    return nullptr;
+  }
+  bool QueuePartial(std::size_t bytes, QueuedPartial* partial,
+                    std::string* error) override {
+    if (bytes > kWindowBytes) {
+      *error = "loopback exchange too large";
+      return false;
+    }
+    const int slot = static_cast<int>(next_ % kWindows);
+    *partial = {
+        .send = static_cast<float*>(shared_->window[rank_][slot]),
+        .peer = static_cast<const float*>(shared_->window[1 - rank_][slot]),
+        .ready = shared_->ready[rank_],
+        .arrived = shared_->arrived,
+        .value = next_ + 1,
+        .arrivals = shared_->arrivals[rank_][slot],
+        .timed_out = shared_->timed_out,
+        .wait_ticks = ~0ULL,
+    };
+    ++next_;
+    return true;
+  }
+  bool CheckQueued(std::string*) override { return true; }
+  bool TransferBulk(const void*, std::size_t, bool, void*, std::size_t, bool,
+                    hipStream_t, std::string*) override {
+    return false;
+  }
+  void Abort(const std::string&) noexcept override {}
+
+private:
+  Loopback* shared_;
+  std::uint32_t rank_;
+  std::uint64_t next_{0};
+};
+
+// Byte b of element (row, column) of block `id`: distinct per position, so a
+// misplaced or converted element shows.
+std::uint8_t Byte(int id, std::size_t row, std::size_t column, std::size_t b) {
+  return static_cast<std::uint8_t>(id * 97 + row * 131 + column * 7 + b * 59 +
+                                   1);
+}
+
+struct Case {
+  std::size_t rows, cols0, cols1, element;
+};
+
+// A rank's packed region (its blocks at their offsets, sized for the wider
+// rank as StagePartial reads it) and the full matrix each block gathers to.
+struct Region {
+  std::vector<std::uint8_t> own[2];
+  std::vector<std::vector<std::uint8_t>> expected;
+  std::vector<std::size_t> offset;
+  std::size_t bytes{0};
+};
+
+Region MakeRegion(const std::vector<Case>& cases) {
+  Region region;
+  for (const Case& c : cases) {
+    region.offset.push_back(region.bytes);
+    region.bytes += GatherBlockBytes(c.rows, c.cols0, c.cols1, c.element);
+  }
+  for (auto& own : region.own) {
+    own.assign(region.bytes, 0);
+  }
+  for (std::size_t i = 0; i < cases.size(); ++i) {
+    const Case& c = cases[i];
+    const std::size_t full = c.cols0 + c.cols1;
+    std::vector<std::uint8_t> expected(c.rows * full * c.element);
+    for (std::uint32_t rank = 0; rank < 2; ++rank) {
+      const std::size_t width = rank == 0 ? c.cols0 : c.cols1;
+      const std::size_t first = rank == 0 ? 0 : c.cols0;
+      for (std::size_t row = 0; row < c.rows; ++row) {
+        for (std::size_t column = 0; column < width; ++column) {
+          for (std::size_t b = 0; b < c.element; ++b) {
+            const std::uint8_t v =
+                Byte(static_cast<int>(i), row, first + column, b);
+            region.own[rank][region.offset[i] +
+                             (row * width + column) * c.element + b] = v;
+            expected[(row * full + first + column) * c.element + b] = v;
+          }
+        }
+      }
+    }
+    region.expected.push_back(std::move(expected));
+  }
+  return region;
+}
+
+int Check(const char* what, std::uint32_t rank, void* out,
+          const std::vector<std::uint8_t>& expected) {
+  std::vector<std::uint8_t> got(expected.size());
+  CHECK_HIP(hipMemcpy(got.data(), out, got.size(), hipMemcpyDeviceToHost));
+  if (got != expected) {
+    std::size_t at = 0;
+    while (got[at] == expected[at]) {
+      ++at;
+    }
+    std::fprintf(stderr,
+                 "%s: rank %u gather differs at byte %zu of %zu (%u, want "
+                 "%u)\n",
+                 what, rank, at, got.size(), got[at], expected[at]);
+    return 1;
+  }
+  return 0;
+}
+
+// One QueueGather of several blocks per rank. The checked rank runs second,
+// so the peer's window is staged before its gather reads it.
+int QueueGatherCase(Loopback* shared, const std::vector<Case>& cases) {
+  const Region region = MakeRegion(cases);
+  for (std::uint32_t checked = 0; checked < 2; ++checked) {
+    LoopbackRank ranks[2] = {LoopbackRank(shared, 0), LoopbackRank(shared, 1)};
+    void* own[2] = {};
+    std::vector<void*> out[2];
+    for (std::uint32_t rank = 0; rank < 2; ++rank) {
+      CHECK_HIP(hipMalloc(&own[rank], region.bytes));
+      CHECK_HIP(hipMemcpy(own[rank], region.own[rank].data(), region.bytes,
+                          hipMemcpyHostToDevice));
+      for (const auto& expected : region.expected) {
+        void* p = nullptr;
+        CHECK_HIP(hipMalloc(&p, expected.size()));
+        CHECK_HIP(hipMemset(p, 0xA5, expected.size()));
+        out[rank].push_back(p);
+      }
+    }
+    for (std::uint32_t step = 0; step < 2; ++step) {
+      const std::uint32_t rank = step == 0 ? 1 - checked : checked;
+      std::vector<GatherBlock> blocks;
+      for (std::size_t i = 0; i < cases.size(); ++i) {
+        blocks.push_back({.offset = region.offset[i],
+                          .out = out[rank][i],
+                          .rows = cases[i].rows,
+                          .cols0 = cases[i].cols0,
+                          .cols1 = cases[i].cols1,
+                          .element_bytes = cases[i].element});
+      }
+      std::string error;
+      if (!gufo::distributed::QueueGather(ranks[rank], own[rank], blocks,
+                                          nullptr, &error)) {
+        std::fprintf(stderr, "QueueGather: %s\n", error.c_str());
+        return 1;
+      }
+      CHECK_HIP(hipDeviceSynchronize());
+    }
+    for (std::size_t i = 0; i < cases.size(); ++i) {
+      if (Check("QueueGather", checked, out[checked][i], region.expected[i]) !=
+          0) {
+        return 1;
+      }
+    }
+    for (std::uint32_t rank = 0; rank < 2; ++rank) {
+      CHECK_HIP(hipFree(own[rank]));
+      for (void* p : out[rank]) {
+        CHECK_HIP(hipFree(p));
+      }
+    }
+  }
+  return 0;
+}
+
+// Two started gathers in flight on each rank's communicator: both ranks
+// start both, then finish them in order, so every finish reads a staged
+// peer window and its own block, untouched since its start.
+int StartedPairCase(Loopback* shared, const Case (&cases)[2]) {
+  LoopbackRank ranks[2] = {LoopbackRank(shared, 0), LoopbackRank(shared, 1)};
+  Region region[2] = {MakeRegion({cases[0]}), MakeRegion({cases[1]})};
+  void* own[2][2] = {};
+  void* out[2][2] = {};
+  gufo::distributed::StartedGather started[2][2];
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    for (int g = 0; g < 2; ++g) {
+      CHECK_HIP(hipMalloc(&own[rank][g], region[g].bytes));
+      CHECK_HIP(hipMemcpy(own[rank][g], region[g].own[rank].data(),
+                          region[g].bytes, hipMemcpyHostToDevice));
+      CHECK_HIP(hipMalloc(&out[rank][g], region[g].expected[0].size()));
+      CHECK_HIP(hipMemset(out[rank][g], 0xA5, region[g].expected[0].size()));
+    }
+  }
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    for (int g = 0; g < 2; ++g) {
+      const GatherBlock block{.offset = 0,
+                              .out = out[rank][g],
+                              .rows = cases[g].rows,
+                              .cols0 = cases[g].cols0,
+                              .cols1 = cases[g].cols1,
+                              .element_bytes = cases[g].element};
+      std::string error;
+      if (!gufo::distributed::StartGather(ranks[rank], own[rank][g], block,
+                                          nullptr, &started[rank][g], &error)) {
+        std::fprintf(stderr, "StartGather: %s\n", error.c_str());
+        return 1;
+      }
+    }
+  }
+  CHECK_HIP(hipDeviceSynchronize());
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    for (int g = 0; g < 2; ++g) {
+      gufo::distributed::FinishGather(started[rank][g], nullptr);
+    }
+  }
+  CHECK_HIP(hipDeviceSynchronize());
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    for (int g = 0; g < 2; ++g) {
+      if (Check("StartGather", rank, out[rank][g], region[g].expected[0]) !=
+          0) {
+        return 1;
+      }
+      CHECK_HIP(hipFree(own[rank][g]));
+      CHECK_HIP(hipFree(out[rank][g]));
+    }
+  }
+  return 0;
+}
+
+int Run() {
+  Loopback shared;
+  for (std::uint32_t rank = 0; rank < 2; ++rank) {
+    CHECK_HIP(hipMalloc(reinterpret_cast<void**>(&shared.ready[rank]),
+                        sizeof(std::uint64_t)));
+    for (int slot = 0; slot < kWindows; ++slot) {
+      CHECK_HIP(hipMalloc(&shared.window[rank][slot], kWindowBytes));
+      CHECK_HIP(
+          hipMalloc(reinterpret_cast<void**>(&shared.arrivals[rank][slot]),
+                    sizeof(std::uint32_t)));
+      CHECK_HIP(
+          hipMemset(shared.arrivals[rank][slot], 0, sizeof(std::uint32_t)));
+    }
+  }
+  CHECK_HIP(hipMalloc(reinterpret_cast<void**>(&shared.timed_out),
+                      sizeof(std::uint32_t)));
+  CHECK_HIP(hipMemset(shared.timed_out, 0, sizeof(std::uint32_t)));
+  CHECK_HIP(hipHostMalloc(reinterpret_cast<void**>(&shared.arrived),
+                          sizeof(std::uint64_t), hipHostMallocMapped));
+  *shared.arrived = 1ULL << 62;  // every wait already satisfied
+
+  // The decoder's FFN gather: the shared expert's F32 rows (1280 + 1024)
+  // beside the routed FP16 rows (1152 + 1152), then a mixed region of odd
+  // widths (each rank's block stays a whole number of floats).
+  if (QueueGatherCase(&shared, {{1, 1280, 1024, 4}, {6, 1152, 1152, 2}}) != 0 ||
+      QueueGatherCase(&shared, {{3, 6, 4, 2}, {2, 333, 7, 4}, {2, 1, 3, 2}}) !=
+          0) {
+    return 1;
+  }
+  // A prefill pass's halves in flight together: attention output rows of
+  // FP16 o_a, then F32 output rows.
+  const Case pair[2] = {{64, 4096, 4096, 2}, {48, 2560, 2560, 4}};
+  if (StartedPairCase(&shared, pair) != 0) {
+    return 1;
+  }
+  std::uint32_t timed_out = 0;
+  CHECK_HIP(hipMemcpy(&timed_out, shared.timed_out, sizeof(timed_out),
+                      hipMemcpyDeviceToHost));
+  if (timed_out != 0) {
+    std::fprintf(stderr, "a loopback wait timed out\n");
+    return 1;
+  }
+  return 0;
+}
+
+}  // namespace
+
+int main() {
+  if (GatherBlockBytes(3, 6, 4, 2) != 48 ||
+      GatherBlockBytes(1, 1280, 1024, 4) != 5120) {
+    std::fprintf(stderr, "GatherBlockBytes rounding differs\n");
+    return 1;
+  }
+  if (Run() != 0) {
+    return 1;
+  }
+  std::printf("tp_queue_gather_test: ok\n");
+  return 0;
+}

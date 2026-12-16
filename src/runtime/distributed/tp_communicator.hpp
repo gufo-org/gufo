@@ -1,5 +1,5 @@
-#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_COMMUNICATOR_HPP_
-#define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_COMMUNICATOR_HPP_
+#ifndef GUFO_RUNTIME_DISTRIBUTED_TP_COMMUNICATOR_HPP_
+#define GUFO_RUNTIME_DISTRIBUTED_TP_COMMUNICATOR_HPP_
 
 #include <hip/hip_runtime.h>
 
@@ -7,7 +7,7 @@
 #include <cstdint>
 #include <string>
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 
 /// The ordered communication boundary of a TP=2 forward. A two-rank sum is
 /// one exchange followed by adding the returned peer partial to this rank's
@@ -128,6 +128,6 @@ public:
   virtual void Abort(const std::string& reason) noexcept = 0;
 };
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed
 
-#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_COMMUNICATOR_HPP_
+#endif  // GUFO_RUNTIME_DISTRIBUTED_TP_COMMUNICATOR_HPP_

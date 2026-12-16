@@ -4,9 +4,9 @@
 // exchange's peer partial and every bulk byte is checked. Start rank 0
 // first:
 //
-//   qwen4exp_tp_exchange_bench --rank 0 --bind ADDR:29620 --token-file T \
+//   distributed_tp_exchange_bench --rank 0 --bind ADDR:29620 --token-file T \
 //       --rdma DEV
-//   qwen4exp_tp_exchange_bench --rank 1 --peer ADDR:29620 --token-file T \
+//   distributed_tp_exchange_bench --rank 1 --peer ADDR:29620 --token-file T \
 //       --rdma DEV
 //
 // The bootstrap and the bench's barriers run over the authenticated TP=2
@@ -23,6 +23,11 @@
 // aborting rank checks that its own call fails; the peer checks that its
 // call fails with the peer's abort and prints the time from the Abort to its
 // failure. Both then exit 0.
+//
+// Pipelined columns queue exchanges back to back without draining the
+// stream, with --pipeline-work-us of device time before each (default 0,150),
+// as a decode step does; they report the device stall per exchange, whose
+// p99 is the tail a decode token pays.
 //
 // The bench prints each USB4 link's trained speed and lanes from sysfs next
 // to the transport; keep that line with the results, since a link trained at
@@ -45,13 +50,13 @@
 #include <utility>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_engine/distributed/rdma_communicator.hpp"
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_exchange_kernels.hpp"
-#include "tests/families/qwen/qwen4exp/tp_link_bootstrap.hpp"
+#include "src/runtime/distributed/rdma_communicator.hpp"
+#include "src/runtime/distributed/tp_exchange_kernels.hpp"
+#include "tests/runtime/distributed/tp_link_bootstrap.hpp"
 
 namespace {
 
-namespace distributed = gufo::models::qwen4exp::distributed;
+namespace distributed = gufo::distributed;
 using gufo::tests::qwen4exp::LinkBootstrap;
 using gufo::tests::qwen4exp::Pair;
 using Clock = std::chrono::steady_clock;
@@ -77,6 +82,9 @@ struct Options {
   std::optional<std::uint64_t> abort_at;
   Form abort_form{Form::kBlocking};
   std::size_t bulk_bytes{512U << 20};
+  /// Device work between two pipelined exchanges, as a decode layer's
+  /// kernels between its collectives (microseconds, one column each).
+  std::vector<double> pipeline_work_us{0.0, 150.0};
 };
 
 // Partial element i of rank r in exchange k, exact in float.
@@ -132,12 +140,18 @@ unsigned Blocks(std::size_t count) {
 struct Stats {
   double p50_us{0};
   double p99_us{0};
+  double mean_us{0};
 };
 
 Stats Summarize(std::vector<double> samples) {
   std::sort(samples.begin(), samples.end());
+  double sum = 0;
+  for (const double sample : samples) {
+    sum += sample;
+  }
   return {.p50_us = samples[samples.size() / 2],
-          .p99_us = samples[samples.size() * 99 / 100]};
+          .p99_us = samples[samples.size() * 99 / 100],
+          .mean_us = sum / static_cast<double>(samples.size())};
 }
 
 /// The first line of a sysfs attribute, or empty.
@@ -251,6 +265,11 @@ bool SyncClocks(LinkBootstrap& link, std::uint32_t rank,
   return true;
 }
 
+/// Writes the device wall clock to `*stamp`, ordered on the stream.
+__global__ void StampKernel(std::uint64_t* stamp) {
+  *stamp = wall_clock64();
+}
+
 /// Holds the stream for `ticks` of the device wall clock, so the queued
 /// exchange behind it still waits when the host aborts.
 __global__ void HoldKernel(std::uint64_t ticks) {
@@ -320,6 +339,10 @@ int Run(const Options& options) {
       hipStreamCreate(&stream) != hipSuccess) {
     return Fail("HIP", "allocation failed");
   }
+  std::uint64_t* stamps = nullptr;
+  if (hipMalloc(&stamps, sizeof(std::uint64_t) * 2 * 1024) != hipSuccess) {
+    return Fail("HIP", "stamp allocation failed");
+  }
   std::uint64_t exchange = 0;
   std::uint64_t scope = 1;
   // Fails with the phase whose exchanges delivered wrong peer values.
@@ -346,6 +369,7 @@ int Run(const Options& options) {
     return Fail("HIP", "no device wall clock rate");
   }
   const std::uint64_t hold_ticks = static_cast<std::uint64_t>(wall_khz) * 100;
+  const double wall_ticks_per_us = wall_khz / 1000.0;
   // Exchanges run so far per form, for --abort-at.
   std::uint64_t form_exchanges[3] = {0, 0, 0};
   // True when this rank aborts at one of the next `count` exchanges of
@@ -435,9 +459,17 @@ int Run(const Options& options) {
   };
   float* partial = partials[0];
   std::printf("latency per exchange in us; GB/s is bytes over blocking p50\n");
-  std::printf("%-10s %10s %10s %10s %10s %10s %10s %10s\n", "bytes",
-              "block p50", "block p99", "ovlp p50", "ovlp p99", "queue p50",
-              "queue p99", "block GB/s");
+  std::printf("%-10s %10s %10s %10s %10s %10s %10s %10s", "bytes", "block p50",
+              "block p99", "ovlp p50", "ovlp p99", "queue p50", "queue p99",
+              "block GB/s");
+  for (const double work_us : options.pipeline_work_us) {
+    std::printf(" %5.0fus p50 %5.0fus p99 %4.0fus mean", work_us, work_us,
+                work_us);
+  }
+  std::printf("\n");
+  std::printf(
+      "pipelined columns: device stall per queued exchange, back to "
+      "back with that much device work before each\n");
   for (const std::size_t bytes : sizes) {
     if (bytes > largest) {
       std::printf(
@@ -573,13 +605,79 @@ int Run(const Options& options) {
     if (!check("queued", bytes)) {
       return Fail("check", error);
     }
+    // Pipelined: queued exchanges back to back on one stream, the host never
+    // draining between them, with `work` of device time before each, as a
+    // decode step queues its layers. A sample is the device time from the
+    // stage to the release of the wait, the stall the exchange adds.
+    std::vector<Stats> pipelined;
+    for (const double work_us : options.pipeline_work_us) {
+      const int count_pipe = std::min(iterations, 1024);
+      const auto work_ticks =
+          static_cast<std::uint64_t>(work_us * wall_ticks_per_us);
+      if (hipMemsetAsync(stamps, 0, sizeof(std::uint64_t) * 2 * count_pipe,
+                         stream) != hipSuccess ||
+          !drain() || !bootstrap->Barrier() || !begin()) {
+        return Fail("pipelined setup", error);
+      }
+      for (int at = 0; at < count_pipe; ++at, ++exchange) {
+        distributed::TpCommunicator::QueuedPartial job;
+        hipLaunchKernelGGL(FillKernel, dim3(Blocks(count)), dim3(256), 0,
+                           stream, partial, count, options.rank, exchange);
+        if (work_ticks != 0) {
+          hipLaunchKernelGGL(HoldKernel, dim3(1), dim3(1), 0, stream,
+                             work_ticks);
+        }
+        if (!communicator->QueuePartial(bytes, &job, &error)) {
+          return peer_failed("pipelined queue");
+        }
+        hipLaunchKernelGGL(StampKernel, dim3(1), dim3(1), 0, stream,
+                           stamps + 2 * at);
+        distributed::StagePartial(partial, job.send, count, job.arrivals,
+                                  job.ready, job.arrived, job.value, stream);
+        distributed::WaitValue(job.arrived, job.value, job.wait_ticks,
+                               job.timed_out, stream);
+        hipLaunchKernelGGL(StampKernel, dim3(1), dim3(1), 0, stream,
+                           stamps + 2 * at + 1);
+        hipLaunchKernelGGL(CheckKernel, dim3(Blocks(count)), dim3(256), 0,
+                           stream, job.peer, count, peer_rank, exchange,
+                           mismatches);
+      }
+      std::vector<std::uint64_t> host_stamps(2 * count_pipe);
+      if (!drain() || hipMemcpy(host_stamps.data(), stamps,
+                                sizeof(std::uint64_t) * host_stamps.size(),
+                                hipMemcpyDeviceToHost) != hipSuccess) {
+        return Fail("HIP", error);
+      }
+      if (!communicator->CheckQueued(&error)) {
+        return peer_failed("pipelined exchange (CheckQueued)");
+      }
+      if (!end()) {
+        return Fail("end", error);
+      }
+      std::vector<double> stalls;
+      stalls.reserve(count_pipe);
+      for (int at = 0; at < count_pipe; ++at) {
+        stalls.push_back(
+            static_cast<double>(host_stamps[2 * at + 1] - host_stamps[2 * at]) /
+            wall_ticks_per_us);
+      }
+      pipelined.push_back(Summarize(std::move(stalls)));
+    }
+    if (!check("pipelined", bytes)) {
+      return Fail("check", error);
+    }
     const Stats block = Summarize(blocking);
     const Stats overlap = Summarize(overlapped);
     const Stats queue = Summarize(queued);
-    std::printf("%-10zu %10.1f %10.1f %10.1f %10.1f %10.1f %10.1f %10.2f\n",
+    std::printf("%-10zu %10.1f %10.1f %10.1f %10.1f %10.1f %10.1f %10.2f",
                 bytes, block.p50_us, block.p99_us, overlap.p50_us,
                 overlap.p99_us, queue.p50_us, queue.p99_us,
                 static_cast<double>(bytes) / block.p50_us / 1e3);
+    for (const Stats& pipe : pipelined) {
+      std::printf(" %10.1f %10.1f %10.1f", pipe.p50_us, pipe.p99_us,
+                  pipe.mean_us);
+    }
+    std::printf("\n");
   }
 
   // Bulk: both directions at once, as weight distribution at load: from and
@@ -673,6 +771,7 @@ int Run(const Options& options) {
   (void)hipFree(partials[0]);
   (void)hipFree(partials[1]);
   (void)hipFree(mismatches);
+  (void)hipFree(stamps);
   (void)hipStreamDestroy(stream);
   return 0;
 }
@@ -722,6 +821,15 @@ int main(int argc, char** argv) {
       options.abort_form = static_cast<Form>(found - std::begin(kFormNames));
     } else if (arg == "--bulk-mib" && has_value) {
       options.bulk_bytes = std::stoull(argv[++at]) << 20;
+    } else if (arg == "--pipeline-work-us" && has_value) {
+      options.pipeline_work_us.clear();
+      std::string list = argv[++at];
+      for (std::size_t from = 0; from <= list.size();) {
+        const std::size_t comma = std::min(list.find(',', from), list.size());
+        options.pipeline_work_us.push_back(
+            std::stod(list.substr(from, comma - from)));
+        from = comma + 1;
+      }
     } else {
       std::fprintf(
           stderr,
@@ -729,6 +837,7 @@ int main(int argc, char** argv) {
           "--token-file PATH --rdma DEVICE [--rdma-port N] [--gid N] "
           "[--hip-device N] "
           "[--host-windows] [--window-mib N] [--iterations N] [--bulk-mib N] "
+          "[--pipeline-work-us US[,US...]] "
           "[--abort-at N [--abort-form blocking|overlapped|queued]]\n",
           argv[0]);
       return 2;

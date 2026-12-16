@@ -30,6 +30,8 @@ struct ModelOptions {
 
   /// Optional DSpark support model. Empty leaves speculative decoding off.
   std::string dspark_model_path;
+  /// Runs the model as one rank of a TP2 pair (ds41_engine_options::tp).
+  std::shared_ptr<gufo::distributed::TpCommunicator> tp;
 };
 
 class ContinuationAdapter;
@@ -116,6 +118,11 @@ public:
   /// Routes image positions with the MoE gates' image bias, for image
   /// prompts; enable it before creating sessions.
   [[nodiscard]] bool EnableImageRouting(std::string* error_msg = nullptr);
+  /// The TP2 pair's transport, or null on one GPU.
+  [[nodiscard]] const std::shared_ptr<gufo::distributed::TpCommunicator>&
+  TpCommunicator() const noexcept {
+    return options_.tp;
+  }
 
 private:
   Model(ds41_engine* engine, ModelOptions options);

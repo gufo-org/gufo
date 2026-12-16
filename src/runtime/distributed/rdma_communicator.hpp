@@ -1,5 +1,5 @@
-#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_RDMA_COMMUNICATOR_HPP_
-#define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_RDMA_COMMUNICATOR_HPP_
+#ifndef GUFO_RUNTIME_DISTRIBUTED_RDMA_COMMUNICATOR_HPP_
+#define GUFO_RUNTIME_DISTRIBUTED_RDMA_COMMUNICATOR_HPP_
 
 #include <chrono>
 #include <cstddef>
@@ -10,10 +10,10 @@
 #include <string>
 #include <vector>
 
-#include "src/families/qwen/qwen4exp_engine/distributed/tp_communicator.hpp"
 #include "src/platform/os/net.hpp"
+#include "src/runtime/distributed/tp_communicator.hpp"
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 
 /// How the two ranks describe their queue pairs and windows to each other.
 /// The descriptions carry queue pair numbers and memory keys that let the
@@ -67,6 +67,6 @@ struct RdmaCommunicatorConfig {
     const RdmaCommunicatorConfig& config, TpBootstrap& bootstrap,
     std::string* error);
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed
 
-#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_RDMA_COMMUNICATOR_HPP_
+#endif  // GUFO_RUNTIME_DISTRIBUTED_RDMA_COMMUNICATOR_HPP_

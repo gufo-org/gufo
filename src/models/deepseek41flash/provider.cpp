@@ -1,4 +1,5 @@
 #include <chrono>
+#include <gufo/ext/experimental/text_tp.hpp>
 #include <gufo/ext/generated/deepseek41flash_constants.hpp>
 #include <gufo/ext/registry.hpp>
 #include <gufo/ext/text.hpp>
@@ -44,4 +45,7 @@ void deepseek41flash_provider_register(gufo::ext::Registry& registry) {
                                 .max_draft_tokens = 7,
                                 .min_draft_tokens = 1}},
   });
+  // `--tp-world-size 2` finds the factory by the text provider's id.
+  gufo::ext::experimental::RegisterTpTextRunnerFactory(
+      "deepseek41", &ds41::CreateDeepSeekTpTextRunner);
 }

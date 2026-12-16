@@ -22,8 +22,8 @@ set(gufo_pr_targets
   transcribe_cli_test json_test json_parse_test json_write_test json_constraint_test json_schema_test gguf_reader_test gguf_header_test text_lora_test steering_test safetensors_header_test qwen_config_test qwen_draft_vocab_test
   qwen4exp_continuation_layout_test qwen4exp_dflash2_policy_test qwen4exp_image_context_test
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test qwen4exp_script_extension_test
-  qwen4exp_weight_source_test qwen4exp_mtp_format_reject_test qwen4exp_tp_partition_test qwen4exp_rdma_gid_test
-  qwen4exp_tp_exchange_protocol_test qwen4exp_ngram_test
+  qwen4exp_weight_source_test qwen4exp_mtp_format_reject_test qwen4exp_tp_partition_test
+  distributed_rdma_gid_test distributed_tp_exchange_protocol_test qwen4exp_ngram_test
   gguf_identity_test sha256_test
   png_test jpeg_decode_test wav_decode_test audio_decode_test base64_test websocket_frame_test
   http_request_test multipart_test chat_request_test embedding_request_test speech_request_test image_request_test
@@ -43,12 +43,13 @@ set(gufo_pr_targets
   http_client_parity model_download_driver
   extension_diagnostics_test rerank_api_test media_api_test
   # BEGIN GENERATED MODEL PR TARGETS
-  deepseek41flash_chat_template_test deepseek41flash_text_contract_test embedding_gemma2_batch_scheduler_test
-  embedding_gemma2_config_test embedding_gemma2_embeddings_api_test embedding_gemma2_image_processor_test
-  embedding_gemma2_video_processor_test inkling2_policy_test inkling2_probe_test
-  inkling2_text_test loom_package_test loom_runner_logits_test minimax_h3_runtime_test
-  minimax_h3_sampling_test qwen27b_continuation_identity_test qwen27b_continuation_layout_test
-  qwen27b_prefill_groups_test qwen38_flash_next_config_test qwen38_flash_next_continuation_identity_test
+  deepseek41flash_chat_template_test deepseek41flash_text_contract_test deepseek41flash_tp_plan_test
+  embedding_gemma2_batch_scheduler_test embedding_gemma2_config_test embedding_gemma2_embeddings_api_test
+  embedding_gemma2_image_processor_test embedding_gemma2_video_processor_test
+  inkling2_policy_test inkling2_probe_test inkling2_text_test loom_package_test
+  loom_runner_logits_test minimax_h3_runtime_test minimax_h3_sampling_test
+  qwen27b_continuation_identity_test qwen27b_continuation_layout_test qwen27b_prefill_groups_test
+  qwen38_flash_next_config_test qwen38_flash_next_continuation_identity_test
   qwen38_flash_next_mtp_sampling_test qwen38_flash_next_probe_test qwen3_asr_audio_api_test
   qwen3_asr_config_test qwen3_asr_decode_test qwen3_asr_live_text_test qwen3_reranker_probe_test
   qwen3_reranker_prompt_test qwen3_tts_audio_api_test qwen3_tts_config_test
@@ -76,27 +77,25 @@ list(REMOVE_ITEM gufo_pr_tests
   qwen4exp_rope_scaling_test qwen4exp_runner_options_test
   qwen4exp_script_extension_test qwen4exp_weight_source_test
   qwen4exp_mtp_format_reject_test
-  qwen4exp_tp_partition_test qwen4exp_rdma_gid_test
-  qwen4exp_tp_exchange_protocol_test qwen4exp_ngram_test)
+  qwen4exp_tp_partition_test qwen4exp_ngram_test)
 list(APPEND gufo_pr_tests
   "qwen4exp\.continuation_layout" "qwen4exp\.dflash2_policy"
   "qwen4exp\.image_context"
   "qwen4exp\.rope_scaling" "qwen4exp\.runner_options"
   "qwen4exp\.script_extension" "qwen4exp\.weight_source"
   "qwen4exp\.mtp_format_reject"
-  "qwen4exp\.tp_partition" "qwen4exp\.rdma_gid" "qwen4exp\.ngram"
-  "qwen4exp\.tp_exchange_protocol")
+  "qwen4exp\.tp_partition" "qwen4exp\.ngram")
 # BEGIN GENERATED MODEL CTEST OVERRIDES
 list(REMOVE_ITEM gufo_pr_tests
-  deepseek41flash_chat_template_test deepseek41flash_text_contract_test inkling2_policy_test
-  inkling2_probe_test inkling2_text_test qwen38_flash_next_config_test qwen38_flash_next_mtp_sampling_test
-  qwen38_flash_next_probe_test qwen3_reranker_probe_test qwen3_reranker_prompt_test
-  qwen4_35b_a3b_probe_test)
+  deepseek41flash_chat_template_test deepseek41flash_text_contract_test deepseek41flash_tp_plan_test
+  inkling2_policy_test inkling2_probe_test inkling2_text_test qwen38_flash_next_config_test
+  qwen38_flash_next_mtp_sampling_test qwen38_flash_next_probe_test qwen3_reranker_probe_test
+  qwen3_reranker_prompt_test qwen4_35b_a3b_probe_test)
 list(APPEND gufo_pr_tests
-  "deepseek41flash\.chat_template" "deepseek41flash\.text_contract" "inkling2\.policy"
-  "inkling2\.probe" "inkling2\.text" "qwen38_flash_next\.config" "qwen38_flash_next\.mtp_sampling"
-  "qwen38_flash_next\.probe" "qwen3_reranker\.probe" "qwen3_reranker\.prompt"
-  "qwen4_35b_a3b\.probe")
+  "deepseek41flash\.chat_template" "deepseek41flash\.text_contract" "deepseek41flash\.tp_plan"
+  "inkling2\.policy" "inkling2\.probe" "inkling2\.text" "qwen38_flash_next\.config"
+  "qwen38_flash_next\.mtp_sampling" "qwen38_flash_next\.probe" "qwen3_reranker\.probe"
+  "qwen3_reranker\.prompt" "qwen4_35b_a3b\.probe")
 # END GENERATED MODEL CTEST OVERRIDES
 list(APPEND gufo_pr_tests
   gufo_version gufo_help serve_cli_test cli_parity_test eval_http_test functional_runner_test

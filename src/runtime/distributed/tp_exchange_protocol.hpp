@@ -1,5 +1,5 @@
-#ifndef GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
-#define GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
+#ifndef GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
+#define GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
 
 #include <cstddef>
 #include <cstdint>
@@ -7,7 +7,7 @@
 
 #include "src/platform/os/rdma.hpp"
 
-namespace gufo::models::qwen4exp::distributed {
+namespace gufo::distributed {
 
 // The order and identity rules of the TP=2 RDMA exchange, without the
 // device: what each exchange's message carries and how the completions of
@@ -65,15 +65,54 @@ struct ExpectedMessage {
 /// Device windows place each message at the start of a window, on a page as
 /// direct placement requires; lengths are padded to this.
 inline constexpr std::size_t kWindowLengthAlign = 32;
+/// Every message up to this size is sent at this length. The USB4 driver
+/// holds a receive credit only for a send of the same length as the
+/// previous one; a length change costs a release and a full handshake
+/// round trip, or a 1-2 ms sleep when the peer answers busy. Decode's small
+/// exchanges of different sizes all travel at one length.
+inline constexpr std::size_t kSmallMessageBytes = 32 * 1024;
 [[nodiscard]] constexpr std::size_t PaddedLength(std::size_t bytes) noexcept {
+  if (bytes <= kSmallMessageBytes) {
+    return kSmallMessageBytes;
+  }
   return (bytes + kWindowLengthAlign - 1) / kWindowLengthAlign *
          kWindowLengthAlign;
 }
+/// Small messages up to this size share one length across a scope.
+inline constexpr std::size_t kUniformMessageBytes = 1024 * 1024;
+/// The lengths a scope's messages travel at: every message up to
+/// kUniformMessageBytes goes at the longest padded length of the scope's
+/// small messages so far, a larger one at its own padded length. The USB4
+/// driver keeps its receive credit only while a queue pair's sends keep one
+/// length, so a speculative forward, whose larger exchanges would otherwise
+/// alternate with 32 KiB ones twice per layer, changes length once. Both
+/// ranks make the same exchanges in the same order, so they agree on every
+/// length.
+class ScopeLengths {
+public:
+  /// A new scope starts at the smallest length again.
+  void Reset() noexcept { length_ = 0; }
+  /// The length of the scope's next message, of `bytes`.
+  [[nodiscard]] std::size_t Next(std::size_t bytes) noexcept {
+    const std::size_t padded = PaddedLength(bytes);
+    if (bytes > kUniformMessageBytes) {
+      return padded;
+    }
+    length_ = padded > length_ ? padded : length_;
+    return length_;
+  }
+
+private:
+  std::size_t length_{0};
+};
 /// The message of an exchange of `bytes` in device windows, which both the
-/// sender posts and the receiver expects. `bytes` must fit 32 bits.
+/// sender posts and the receiver expects: `length` when nonzero (at least
+/// PaddedLength(bytes)), else PaddedLength(bytes). `bytes` and `length` must
+/// fit 32 bits.
 [[nodiscard]] ExpectedMessage WindowMessage(std::uint64_t scope_id,
                                             std::uint64_t operation_id,
-                                            std::size_t bytes) noexcept;
+                                            std::size_t bytes,
+                                            std::size_t length = 0) noexcept;
 
 /// A host window starts with the writer's header of its exchange; the
 /// partial follows at kHostDataOffset.
@@ -135,6 +174,6 @@ private:
   std::uint32_t early_length_{0};
 };
 
-}  // namespace gufo::models::qwen4exp::distributed
+}  // namespace gufo::distributed
 
-#endif  // GUFO_FAMILIES_QWEN_QWEN4EXP_ENGINE_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_
+#endif  // GUFO_RUNTIME_DISTRIBUTED_TP_EXCHANGE_PROTOCOL_HPP_

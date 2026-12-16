@@ -1,0 +1,896 @@
+{
+ "mode": "off",
+ "ready_s": 18.01847743988037,
+ "results": [
+  {
+   "i": 0,
+   "wall": 7.293063402175903,
+   "text": "We need answer user: \"Explain how a hash map handles collisions, with a short example in Python.\" Need produce final concise but informative. Need maybe explain hashing, collisions, common strategies: separate chaining, open addressing (linear probing, quadratic, double hashing), resizing/rehashing. Python dict uses open addressing with perturb probing? Actually CPython dict uses open addressing with linear probing? It uses perturb algorithm: index = (5*index + perturb + 1) & mask, perturb >>= 5. But for general explanation can mention chaining and open addressing. Provide short Python example maybe simulate separate chaining with list of buckets, or show dict collision? Since Python dict hides collisions. Could implement simple hash map with chaining. Need short example. Ensure accurate. Maybe include code:\n\nclass HashMap:\n    def __init__(self, size=8): self.buckets=[[] for _ in range(size)]\n    def _index(self,key): return hash(key)%len(self.buckets)\n    def put(self,key,value):\n       i=self._index(key)\n       for j,(k,v) in enumerate(self.buckets[i]):\n          if k==key: self.buckets[i][j]=(key,value); return\n       self.buckets[i].append((key,value))\n    def get(self,key):\n       i=self._index(key)\n       for k,v in self.buckets[i]:\n          if k==key: return v\n       raise KeyError(key)\n\nThen example:\nhm=HashMap(4)\nhm.put(\"apple\",1); hm.put(\"banana\",2)\nprint(hm.buckets) maybe collisions? Need demonstrate collision. Python hash randomization for strings, so not deterministic. Use integers? hash(int) often int itself, but modulo. If size=4, keys 1 and 5 collide. But hash(1)%4=1, hash(5)%4=1. Use ints.\u0000",
+   "sha": "b82eb5acd7c5bd8a",
+   "usage": {
+    "prompt_tokens": 68,
+    "completion_tokens": 400,
+    "total_tokens": 468,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+     "reasoning_tokens": 400
+    },
+    "cached_tokens": 0,
+    "prompt_tokens_per_second": 334.2290918752275,
+    "completion_tokens_per_second": 56.485618574614094,
+    "draft_tokens": 361,
+    "draft_tokens_accepted": 243,
+    "gufo": {
+     "component_cache": {
+      "schema": "component-cache-v1",
+      "reuse": "none",
+      "selection_reason": 6,
+      "deepest_live_tokens": 0,
+      "deepest_ram_tokens": 0,
+      "deepest_disk_tokens": 0,
+      "selected_tokens": 0,
+      "restored_bytes": 0,
+      "remapped_bytes": 0,
+      "prefilled_tokens": 68,
+      "captures": 2,
+      "captured_capacity_bytes": 272236544,
+      "borrowed_capacity_bytes": 0,
+      "copied_payload_bytes": 269468480,
+      "shared_payload_bytes": 0,
+      "captured_checkpoint_ids": [
+       2,
+       3
+      ],
+      "global_spill": {
+       "idle_bytes": 0,
+       "foreground_bytes": 0,
+       "idle_copy_ms": 0,
+       "foreground_copy_ms": 0,
+       "stream_wait_ms": 0,
+       "residual_wait_ms": 2.267915,
+       "reassignments": 1,
+       "idle_failures": 0
+      },
+      "global_ledger_bytes": 2305578794,
+      "global_ram_bytes": 2305578794,
+      "global_peak_ledger_bytes": 2305604304,
+      "global_peak_ram_bytes": 2305604304,
+      "global_persistence_pinned_bytes": 0,
+      "global_peak_persistence_pinned_bytes": 0,
+      "global_categories": {
+       "backing_free": {
+        "bytes": 1973813248,
+        "reserved_bytes": 0,
+        "peak_bytes": 2246049792
+       },
+       "backing_assigned": {
+        "bytes": 0,
+        "reserved_bytes": 0,
+        "peak_bytes": 0
+       },
+       "backing_materialized": {
+        "bytes": 0,
+        "reserved_bytes": 0,
+        "peak_bytes": 0
+       },
+       "private_state": {
+        "bytes": 266993664,
+        "reserved_bytes": 0,
+        "peak_bytes": 266993664
+       },
+       "private_tail": {
+        "bytes": 5242880,
+        "reserved_bytes": 0,
+        "peak_bytes": 5242880
+       },
+       "metadata": {
+        "bytes": 59529002,
+        "reserved_bytes": 0,
+        "peak_bytes": 59554512
+       },
+       "transfer_staging": {
+        "bytes": 0,
+        "reserved_bytes": 0,
+        "peak_bytes": 0
+       }
+      }
+     },
+     "cache_hit": false,
+     "cache_miss_reason": "no_checkpoint",
+     "cache_common_prefix_tokens": 0,
+     "cache_checkpoint_tokens": 0,
+     "cache_restore_bytes": 0,
+     "cache_snapshot_bytes": 269468480,
+     "cache_disk_queued_bytes": 0,
+     "cache_shared_bytes": 0,
+     "cache_restore_ms": 0,
+     "cache_snapshot_ms": 4.612314,
+     "cache_disk_enqueue_ms": 0.001914,
+     "cache_disk_hit": false,
+     "draft_rounds": 141,
+     "prefill_tokens": 68,
+     "prefill_chunks": 1,
+     "active_decode_prefill_chunks": 0,
+     "max_prefill_chunk_tokens": 68,
+     "max_prefill_layer_groups": 1,
+     "prefill_yield_rounds": 0,
+     "queue_depth_at_submit": 1,
+     "client_queue_depth_at_submit": 1,
+     "resident_requests_at_admission": 1,
+     "requested_logical_concurrency": 1,
+     "physical_execution_width": 1,
+     "queue_ms": 2.901925,
+     "shared_prefix_wait_ms": 0,
+     "prefill_ms": 203.453265,
+     "decode_ms": 7081.448519000002,
+     "ttft_ms": 206.415134,
+     "mean_inter_token_ms": 17.75387795238096,
+     "max_inter_token_ms": 75.000457,
+     "execution_plan": "serial-c1"
+    }
+   },
+   "timings": {
+    "prompt_n": 68,
+    "prompt_ms": 203.453265,
+    "prompt_per_token_ms": 2.9919597794117645,
+    "prompt_per_second": 334.2290918752275,
+    "predicted_n": 400,
+    "predicted_ms": 7081.448519000002,
+    "predicted_per_token_ms": 17.703621297500007,
+    "predicted_per_second": 56.485618574614094,
+    "cache_n": 0,
+    "cache_restore_ms": 0,
+    "cache_snapshot_ms": 4.612314,
+    "cache_disk_enqueue_ms": 0.001914,
+    "draft_rounds": 141,
+    "draft_n": 361,
+    "draft_n_accepted": 243,
+    "component_cache": {
+     "schema": "component-cache-v1",
+     "reuse": "none",
+     "selection_reason": 6,
+     "deepest_live_tokens": 0,
+     "deepest_ram_tokens": 0,
+     "deepest_disk_tokens": 0,
+     "selected_tokens": 0,
+     "restored_bytes": 0,
+     "remapped_bytes": 0,
+     "prefilled_tokens": 68,
+     "captures": 2,
+     "captured_capacity_bytes": 272236544,
+     "borrowed_capacity_bytes": 0,
+     "copied_payload_bytes": 269468480,
+     "shared_payload_bytes": 0,
+     "captured_checkpoint_ids": [
+      2,
+      3
+     ],
+     "global_spill": {
+      "idle_bytes": 0,
+      "foreground_bytes": 0,
+      "idle_copy_ms": 0,
+      "foreground_copy_ms": 0,
+      "stream_wait_ms": 0,
+      "residual_wait_ms": 2.267915,
+      "reassignments": 1,
+      "idle_failures": 0
+     },
+     "global_ledger_bytes": 2305578794,
+     "global_ram_bytes": 2305578794,
+     "global_peak_ledger_bytes": 2305604304,
+     "global_peak_ram_bytes": 2305604304,
+     "global_persistence_pinned_bytes": 0,
+     "global_peak_persistence_pinned_bytes": 0,
+     "global_categories": {
+      "backing_free": {
+       "bytes": 1973813248,
+       "reserved_bytes": 0,
+       "peak_bytes": 2246049792
+      },
+      "backing_assigned": {
+       "bytes": 0,
+       "reserved_bytes": 0,
+       "peak_bytes": 0
+      },
+      "backing_materialized": {
+       "bytes": 0,
+       "reserved_bytes": 0,
+       "peak_bytes": 0
+      },
+      "private_state": {
+       "bytes": 266993664,
+       "reserved_bytes": 0,
+       "peak_bytes": 266993664
+      },
+      "private_tail": {
+       "bytes": 5242880,
+       "reserved_bytes": 0,
+       "peak_bytes": 5242880
+      },
+      "metadata": {
+       "bytes": 59529002,
+       "reserved_bytes": 0,
+       "peak_bytes": 59554512
+      },
+      "transfer_staging": {
+       "bytes": 0,
+       "reserved_bytes": 0,
+       "peak_bytes": 0
+      }
+     }
+    },
+    "lookup_n": 9,
+    "lookup_n_accepted": 2
+   }
+  },
+  {
+   "i": 1,
+   "wall": 6.133404731750488,
+   "text": "We need to respond to user: \"Write a haiku about autumn rain, then explain its imagery.\" Simple. Need final answer. Ensure haiku maybe 5-7-5? English syllables approximate. Then explanation. Could be concise. Need maybe count syllables. Haiku: \"Cold rain taps the roof / golden leaves drift into mud / dusk smells like wet earth\" Count: Cold(1) rain(1) taps(1) the(1) roof(1)=5. gold-en(2) leaves(1) drift(1) in-to(2) mud(1)=7? golden=2, leaves=1, drift=1, into=2, mud=1 total7. dusk(1) smells(1) like(1) wet(1) earth(1)=5. Good. Explain imagery: auditory, visual, olfactory, mood. Final.\u0000**Haiku**\n\nCold rain taps the roof  \ngolden leaves drift into mud  \ndusk smells like wet earth  \n\n**Imagery**\n\nThe haiku uses sound, sight, and smell to create a quiet autumn scene. The \u201ccold rain taps the roof\u201d gives a soft, rhythmic sound, suggesting gentle rain rather than a storm. \u201cGolden leaves drift into mud\u201d paints a visual image of falling leaves losing their brightness as they settle into the damp ground, hinting at decay and the end of the season. Finally, \u201cdusk smells like wet earth\u201d brings in scent and atmosphere, evoking the cool, heavy feeling of evening after rain. Together, the imagery creates a mood of stillness, melancholy, and seasonal change.",
+   "sha": "4bc6ec9d57e72bf6",
+   "usage": {
+    "prompt_tokens": 65,
+    "completion_tokens": 342,
+    "total_tokens": 407,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+     "reasoning_tokens": 187
+    },
+    "cached_tokens": 0,
+    "prompt_tokens_per_second": 353.46739057223294,
+    "completion_tokens_per_second": 57.561694110404936,
+    "draft_tokens": 340,
+    "draft_tokens_accepted": 215,
+    "gufo": {
+     "component_cache": {
+      "schema": "component-cache-v1",
+      "reuse": "none",
+      "selection_reason": 6,
+      "deepest_live_tokens": 0,
+      "deepest_ram_tokens": 0,
+      "deepest_disk_tokens": 0,
+      "selected_tokens": 0,
+      "restored_bytes": 0,
+      "remapped_bytes": 0,
+      "prefilled_tokens": 65,
+      "captures": 2,
+      "captured_capacity_bytes": 272105472,
+      "borrowed_capacity_bytes": 0,
+      "copied_payload_bytes": 269388596,
+      "shared_payload_bytes": 0,
+      "captured_checkpoint_ids": [
+       33,
+       34
+      ],
+      "global_spill": {
+       "idle_bytes": 0,
+       "foreground_bytes": 0,
+       "idle_copy_ms": 0,
+       "foreground_copy_ms": 0,
+       "stream_wait_ms": 0,
+       "residual_wait_ms": 2.894261,
+       "reassignments": 2,
+       "idle_failures": 0
+      },
+      "global_ledger_bytes": 2312501980,
+      "global_ram_bytes": 2312501980,
+      "global_peak_ledger_bytes": 2312527978,
+      "global_peak_ram_bytes": 2312527978,
+      "global_persistence_pinned_bytes": 0,
+      "global_peak_persistence_pinned_bytes": 0,
+      "global_categories": {
+       "backing_free": {
+        "bytes": 1561264128,
+        "reserved_bytes": 0,
+        "peak_bytes": 2246049792
+       },
+       "backing_assigned": {
+        "bytes": 0,
+        "reserved_bytes": 0,
+        "peak_bytes": 65536
+       },
+       "backing_materialized": {
+        "bytes": 6881280,
+        "reserved_bytes": 0,
+        "peak_bytes": 6881280
+       },
+       "private_state": {
+        "bytes": 667484160,
+        "reserved_bytes": 0,
+        "peak_bytes": 667484160
+       },
+       "private_tail": {
+        "bytes": 17235968,
+        "reserved_bytes": 0,
+        "peak_bytes": 17235968
+       },
+       "metadata": {
+        "bytes": 59636444,
+        "reserved_bytes": 0,
+        "peak_bytes": 59662442
+       },
+       "transfer_staging": {
+        "bytes": 0,
+        "reserved_bytes": 0,
+        "peak_bytes": 0
+       }
+      }
+     },
+     "cache_hit": false,
+     "cache_miss_reason": "no_compatible_boundary",
+     "cache_common_prefix_tokens": 45,
+     "cache_checkpoint_tokens": 0,
+     "cache_restore_bytes": 0,
+     "cache_snapshot_bytes": 269388596,
+     "cache_disk_queued_bytes": 0,
+     "cache_shared_bytes": 0,
+     "cache_restore_ms": 0,
+     "cache_snapshot_ms": 5.313381,
+     "cache_disk_enqueue_ms": 0.001413,
+     "cache_disk_hit": false,
+     "draft_rounds": 111,
+     "prefill_tokens": 65,
+     "prefill_chunks": 1,
+     "active_decode_prefill_chunks": 0,
+     "max_prefill_chunk_tokens": 65,
+     "max_prefill_layer_groups": 1,
+     "prefill_yield_rounds": 0,
+     "queue_depth_at_submit": 1,
+     "client_queue_depth_at_submit": 1,
+     "resident_requests_at_admission": 1,
+     "requested_logical_concurrency": 1,
+     "physical_execution_width": 1,
+     "queue_ms": 1.831077,
+     "shared_prefix_wait_ms": 0,
+     "prefill_ms": 183.892494,
+     "decode_ms": 5941.45126,
+     "ttft_ms": 185.755512,
+     "mean_inter_token_ms": 17.433339134897352,
+     "max_inter_token_ms": 74.904534,
+     "execution_plan": "serial-c1"
+    }
+   },
+   "timings": {
+    "prompt_n": 65,
+    "prompt_ms": 183.892494,
+    "prompt_per_token_ms": 2.829115292307692,
+    "prompt_per_second": 353.46739057223294,
+    "predicted_n": 342,
+    "predicted_ms": 5941.45126,
+    "predicted_per_token_ms": 17.372664502923975,
+    "predicted_per_second": 57.56169411040494,
+    "cache_n": 0,
+    "cache_restore_ms": 0,
+    "cache_snapshot_ms": 5.313381,
+    "cache_disk_enqueue_ms": 0.001413,
+    "draft_rounds": 111,
+    "draft_n": 340,
+    "draft_n_accepted": 215,
+    "component_cache": {
+     "schema": "component-cache-v1",
+     "reuse": "none",
+     "selection_reason": 6,
+     "deepest_live_tokens": 0,
+     "deepest_ram_tokens": 0,
+     "deepest_disk_tokens": 0,
+     "selected_tokens": 0,
+     "restored_bytes": 0,
+     "remapped_bytes": 0,
+     "prefilled_tokens": 65,
+     "captures": 2,
+     "captured_capacity_bytes": 272105472,
+     "borrowed_capacity_bytes": 0,
+     "copied_payload_bytes": 269388596,
+     "shared_payload_bytes": 0,
+     "captured_checkpoint_ids": [
+      33,
+      34
+     ],
+     "global_spill": {
+      "idle_bytes": 0,
+      "foreground_bytes": 0,
+      "idle_copy_ms": 0,
+      "foreground_copy_ms": 0,
+      "stream_wait_ms": 0,
+      "residual_wait_ms": 2.894261,
+      "reassignments": 2,
+      "idle_failures": 0
+     },
+     "global_ledger_bytes": 2312501980,
+     "global_ram_bytes": 2312501980,
+     "global_peak_ledger_bytes": 2312527978,
+     "global_peak_ram_bytes": 2312527978,
+     "global_persistence_pinned_bytes": 0,
+     "global_peak_persistence_pinned_bytes": 0,
+     "global_categories": {
+      "backing_free": {
+       "bytes": 1561264128,
+       "reserved_bytes": 0,
+       "peak_bytes": 2246049792
+      },
+      "backing_assigned": {
+       "bytes": 0,
+       "reserved_bytes": 0,
+       "peak_bytes": 65536
+      },
+      "backing_materialized": {
+       "bytes": 6881280,
+       "reserved_bytes": 0,
+       "peak_bytes": 6881280
+      },
+      "private_state": {
+       "bytes": 667484160,
+       "reserved_bytes": 0,
+       "peak_bytes": 667484160
+      },
+      "private_tail": {
+       "bytes": 17235968,
+       "reserved_bytes": 0,
+       "peak_bytes": 17235968
+      },
+      "metadata": {
+       "bytes": 59636444,
+       "reserved_bytes": 0,
+       "peak_bytes": 59662442
+      },
+      "transfer_staging": {
+       "bytes": 0,
+       "reserved_bytes": 0,
+       "peak_bytes": 0
+      }
+     }
+    },
+    "lookup_n": 2,
+    "lookup_n_accepted": 0
+   }
+  },
+  {
+   "i": 2,
+   "wall": 3.408475875854492,
+   "text": "We need answer user: \"What are the main differences between TCP and UDP? Need produce final answer. Keep concise but thorough. No need complex.\u0000TCP and UDP are both transport-layer protocols, but they are designed for different needs:\n\n| Feature | TCP | UDP |\n|---|---|---|\n| Connection type | Connection-oriented | Connectionless |\n| Reliability | Reliable delivery | No guaranteed delivery |\n| Ordering | Data arrives in order | No ordering guarantee |\n| Error checking | Strong error checking and recovery | Basic error checking only |\n| Flow control | Yes | No |\n| Congestion control | Yes | No |\n| Speed | Slower due to overhead | Faster and lighter |\n| Header size | Larger | Smaller |\n| Use cases | Web browsing, email, file transfer | Video streaming, gaming, DNS, VoIP |\n\nIn short: **TCP prioritizes reliability**, while **UDP prioritizes speed and low overhead**.",
+   "sha": "73e816df25e57a22",
+   "usage": {
+    "prompt_tokens": 62,
+    "completion_tokens": 204,
+    "total_tokens": 266,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+     "reasoning_tokens": 31
+    },
+    "cached_tokens": 0,
+    "prompt_tokens_per_second": 351.8282662222523,
+    "completion_tokens_per_second": 63.27622321367773,
+    "draft_tokens": 203,
+    "draft_tokens_accepted": 138,
+    "gufo": {
+     "component_cache": {
+      "schema": "component-cache-v1",
+      "reuse": "none",
+      "selection_reason": 6,
+      "deepest_live_tokens": 0,
+      "deepest_ram_tokens": 0,
+      "deepest_disk_tokens": 0,
+      "selected_tokens": 0,
+      "restored_bytes": 0,
+      "remapped_bytes": 0,
+      "prefilled_tokens": 62,
+      "captures": 2,
+      "captured_capacity_bytes": 270532608,
+      "borrowed_capacity_bytes": 0,
+      "copied_payload_bytes": 269202200,
+      "shared_payload_bytes": 0,
+      "captured_checkpoint_ids": [
+       64,
+       65
+      ],
+      "global_spill": {
+       "idle_bytes": 0,
+       "foreground_bytes": 0,
+       "idle_copy_ms": 0,
+       "foreground_copy_ms": 0,
+       "stream_wait_ms": 0,
+       "residual_wait_ms": 3.530596,
+       "reassignments": 3,
+       "idle_failures": 0
+      },
+      "global_ledger_bytes": 2319423842,
+      "global_ram_bytes": 2319423842,
+      "global_peak_ledger_bytes": 2319450936,
+      "global_peak_ram_bytes": 2319450936,
+      "global_persistence_pinned_bytes": 0,
+      "global_peak_persistence_pinned_bytes": 0,
+      "global_categories": {
+       "backing_free": {
+        "bytes": 1151991808,
+        "reserved_bytes": 0,
+        "peak_bytes": 2246049792
+       },
+       "backing_assigned": {
+        "bytes": 0,
+        "reserved_bytes": 0,
+        "peak_bytes": 65536
+       },
+       "backing_materialized": {
+        "bytes": 13762560,
+        "reserved_bytes": 0,
+        "peak_bytes": 13762560
+       },
+       "private_state": {
+        "bytes": 1067974656,
+        "reserved_bytes": 0,
+        "peak_bytes": 1067974656
+       },
+       "private_tail": {
+        "bytes": 25952256,
+        "reserved_bytes": 0,
+        "peak_bytes": 25952256
+       },
+       "metadata": {
+        "bytes": 59742562,
+        "reserved_bytes": 0,
+        "peak_bytes": 59769656
+       },
+       "transfer_staging": {
+        "bytes": 0,
+        "reserved_bytes": 0,
+        "peak_bytes": 0
+       }
+      }
+     },
+     "cache_hit": false,
+     "cache_miss_reason": "no_compatible_boundary",
+     "cache_common_prefix_tokens": 45,
+     "cache_checkpoint_tokens": 0,
+     "cache_restore_bytes": 0,
+     "cache_snapshot_bytes": 269202200,
+     "cache_disk_queued_bytes": 0,
+     "cache_shared_bytes": 0,
+     "cache_restore_ms": 0,
+     "cache_snapshot_ms": 5.405385,
+     "cache_disk_enqueue_ms": 0.002024,
+     "cache_disk_hit": false,
+     "draft_rounds": 66,
+     "prefill_tokens": 62,
+     "prefill_chunks": 1,
+     "active_decode_prefill_chunks": 0,
+     "max_prefill_chunk_tokens": 62,
+     "max_prefill_layer_groups": 1,
+     "prefill_yield_rounds": 0,
+     "queue_depth_at_submit": 1,
+     "client_queue_depth_at_submit": 1,
+     "resident_requests_at_admission": 1,
+     "requested_logical_concurrency": 1,
+     "physical_execution_width": 1,
+     "queue_ms": 1.837349,
+     "shared_prefix_wait_ms": 0,
+     "prefill_ms": 176.222339,
+     "decode_ms": 3223.9598009999995,
+     "ttft_ms": 178.101907,
+     "mean_inter_token_ms": 15.897746098522175,
+     "max_inter_token_ms": 71.83886,
+     "execution_plan": "serial-c1"
+    }
+   },
+   "timings": {
+    "prompt_n": 62,
+    "prompt_ms": 176.222339,
+    "prompt_per_token_ms": 2.8422957903225807,
+    "prompt_per_second": 351.8282662222523,
+    "predicted_n": 204,
+    "predicted_ms": 3223.9598009999995,
+    "predicted_per_token_ms": 15.80372451470588,
+    "predicted_per_second": 63.27622321367773,
+    "cache_n": 0,
+    "cache_restore_ms": 0,
+    "cache_snapshot_ms": 5.405385,
+    "cache_disk_enqueue_ms": 0.002024,
+    "draft_rounds": 66,
+    "draft_n": 203,
+    "draft_n_accepted": 138,
+    "component_cache": {
+     "schema": "component-cache-v1",
+     "reuse": "none",
+     "selection_reason": 6,
+     "deepest_live_tokens": 0,
+     "deepest_ram_tokens": 0,
+     "deepest_disk_tokens": 0,
+     "selected_tokens": 0,
+     "restored_bytes": 0,
+     "remapped_bytes": 0,
+     "prefilled_tokens": 62,
+     "captures": 2,
+     "captured_capacity_bytes": 270532608,
+     "borrowed_capacity_bytes": 0,
+     "copied_payload_bytes": 269202200,
+     "shared_payload_bytes": 0,
+     "captured_checkpoint_ids": [
+      64,
+      65
+     ],
+     "global_spill": {
+      "idle_bytes": 0,
+      "foreground_bytes": 0,
+      "idle_copy_ms": 0,
+      "foreground_copy_ms": 0,
+      "stream_wait_ms": 0,
+      "residual_wait_ms": 3.530596,
+      "reassignments": 3,
+      "idle_failures": 0
+     },
+     "global_ledger_bytes": 2319423842,
+     "global_ram_bytes": 2319423842,
+     "global_peak_ledger_bytes": 2319450936,
+     "global_peak_ram_bytes": 2319450936,
+     "global_persistence_pinned_bytes": 0,
+     "global_peak_persistence_pinned_bytes": 0,
+     "global_categories": {
+      "backing_free": {
+       "bytes": 1151991808,
+       "reserved_bytes": 0,
+       "peak_bytes": 2246049792
+      },
+      "backing_assigned": {
+       "bytes": 0,
+       "reserved_bytes": 0,
+       "peak_bytes": 65536
+      },
+      "backing_materialized": {
+       "bytes": 13762560,
+       "reserved_bytes": 0,
+       "peak_bytes": 13762560
+      },
+      "private_state": {
+       "bytes": 1067974656,
+       "reserved_bytes": 0,
+       "peak_bytes": 1067974656
+      },
+      "private_tail": {
+       "bytes": 25952256,
+       "reserved_bytes": 0,
+       "peak_bytes": 25952256
+      },
+      "metadata": {
+       "bytes": 59742562,
+       "reserved_bytes": 0,
+       "peak_bytes": 59769656
+      },
+      "transfer_staging": {
+       "bytes": 0,
+       "reserved_bytes": 0,
+       "peak_bytes": 0
+      }
+     }
+    }
+   }
+  },
+  {
+   "i": 3,
+   "wall": 3.2835686206817627,
+   "text": "We need to respond to user: \"Summarize the plot of Romeo and Juliet in five sentences.\" Need final only five sentences. Ensure concise.\u0000Romeo Montague and Juliet Capulet fall in love at a masked ball, despite their families\u2019 bitter feud. They secretly marry with the help of Friar Laurence, hoping their union might bring peace. After Romeo kills Juliet\u2019s cousin Tybalt in revenge for Mercutio\u2019s death, he is banished from Verona. Juliet takes a potion to fake her death to avoid marrying another man, but Romeo does not receive the message explaining the plan. Believing Juliet is dead, Romeo kills himself beside her, and Juliet awakens to find him dead, then takes her own life, ending the feud in grief.",
+   "sha": "53bfd31cfdfb54df",
+   "usage": {
+    "prompt_tokens": 65,
+    "completion_tokens": 158,
+    "total_tokens": 223,
+    "prompt_tokens_details": {
+     "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+     "reasoning_tokens": 31
+    },
+    "cached_tokens": 0,
+    "prompt_tokens_per_second": 349.8837780288867,
+    "completion_tokens_per_second": 51.145276776790865,
+    "draft_tokens": 137,
+    "draft_tokens_accepted": 86,
+    "gufo": {
+     "component_cache": {
+      "schema": "component-cache-v1",
+      "reuse": "none",
+      "selection_reason": 6,
+      "deepest_live_tokens": 0,
+      "deepest_ram_tokens": 0,
+      "deepest_disk_tokens": 0,
+      "selected_tokens": 0,
+      "restored_bytes": 0,
+      "remapped_bytes": 0,
+      "prefilled_tokens": 65,
+      "captures": 2,
+      "captured_capacity_bytes": 272105472,
+      "borrowed_capacity_bytes": 0,
+      "copied_payload_bytes": 269388596,
+      "shared_payload_bytes": 0,
+      "captured_checkpoint_ids": [
+       95,
+       96
+      ],
+      "global_spill": {
+       "idle_bytes": 0,
+       "foreground_bytes": 0,
+       "idle_copy_ms": 0,
+       "foreground_copy_ms": 0,
+       "stream_wait_ms": 0,
+       "residual_wait_ms": 4.169235,
+       "reassignments": 4,
+       "idle_failures": 0
+      },
+      "global_ledger_bytes": 2458465988,
+      "global_ram_bytes": 2458465988,
+      "global_peak_ledger_bytes": 2458493458,
+      "global_peak_ram_bytes": 2458493458,
+      "global_persistence_pinned_bytes": 0,
+      "global_peak_persistence_pinned_bytes": 0,
+      "global_categories": {
+       "backing_free": {
+        "bytes": 876675072,
+        "reserved_bytes": 0,
+        "peak_bytes": 2246049792
+       },
+       "backing_assigned": {
+        "bytes": 0,
+        "reserved_bytes": 0,
+        "peak_bytes": 65536
+       },
+       "backing_materialized": {
+        "bytes": 20643840,
+        "reserved_bytes": 0,
+        "peak_bytes": 20643840
+       },
+       "private_state": {
+        "bytes": 1468465152,
+        "reserved_bytes": 0,
+        "peak_bytes": 1468465152
+       },
+       "private_tail": {
+        "bytes": 32833536,
+        "reserved_bytes": 0,
+        "peak_bytes": 32833536
+       },
+       "metadata": {
+        "bytes": 59848388,
+        "reserved_bytes": 0,
+        "peak_bytes": 59875858
+       },
+       "transfer_staging": {
+        "bytes": 0,
+        "reserved_bytes": 0,
+        "peak_bytes": 0
+       }
+      }
+     },
+     "cache_hit": false,
+     "cache_miss_reason": "no_compatible_boundary",
+     "cache_common_prefix_tokens": 45,
+     "cache_checkpoint_tokens": 0,
+     "cache_restore_bytes": 0,
+     "cache_snapshot_bytes": 269388596,
+     "cache_disk_queued_bytes": 0,
+     "cache_shared_bytes": 0,
+     "cache_restore_ms": 0,
+     "cache_snapshot_ms": 5.4151240000000005,
+     "cache_disk_enqueue_ms": 0.0015929999999999998,
+     "cache_disk_hit": false,
+     "draft_rounds": 56,
+     "prefill_tokens": 65,
+     "prefill_chunks": 1,
+     "active_decode_prefill_chunks": 0,
+     "max_prefill_chunk_tokens": 65,
+     "max_prefill_layer_groups": 1,
+     "prefill_yield_rounds": 0,
+     "queue_depth_at_submit": 1,
+     "client_queue_depth_at_submit": 1,
+     "resident_requests_at_admission": 1,
+     "requested_logical_concurrency": 1,
+     "physical_execution_width": 1,
+     "queue_ms": 2.201829,
+     "shared_prefix_wait_ms": 0,
+     "prefill_ms": 185.775975,
+     "decode_ms": 3089.2393190000016,
+     "ttft_ms": 188.021908,
+     "mean_inter_token_ms": 19.697327337579612,
+     "max_inter_token_ms": 87.139208,
+     "execution_plan": "serial-c1"
+    }
+   },
+   "timings": {
+    "prompt_n": 65,
+    "prompt_ms": 185.775975,
+    "prompt_per_token_ms": 2.858091923076923,
+    "prompt_per_second": 349.8837780288867,
+    "predicted_n": 158,
+    "predicted_ms": 3089.2393190000016,
+    "predicted_per_token_ms": 19.552147588607607,
+    "predicted_per_second": 51.145276776790865,
+    "cache_n": 0,
+    "cache_restore_ms": 0,
+    "cache_snapshot_ms": 5.4151240000000005,
+    "cache_disk_enqueue_ms": 0.0015929999999999998,
+    "draft_rounds": 56,
+    "draft_n": 137,
+    "draft_n_accepted": 86,
+    "component_cache": {
+     "schema": "component-cache-v1",
+     "reuse": "none",
+     "selection_reason": 6,
+     "deepest_live_tokens": 0,
+     "deepest_ram_tokens": 0,
+     "deepest_disk_tokens": 0,
+     "selected_tokens": 0,
+     "restored_bytes": 0,
+     "remapped_bytes": 0,
+     "prefilled_tokens": 65,
+     "captures": 2,
+     "captured_capacity_bytes": 272105472,
+     "borrowed_capacity_bytes": 0,
+     "copied_payload_bytes": 269388596,
+     "shared_payload_bytes": 0,
+     "captured_checkpoint_ids": [
+      95,
+      96
+     ],
+     "global_spill": {
+      "idle_bytes": 0,
+      "foreground_bytes": 0,
+      "idle_copy_ms": 0,
+      "foreground_copy_ms": 0,
+      "stream_wait_ms": 0,
+      "residual_wait_ms": 4.169235,
+      "reassignments": 4,
+      "idle_failures": 0
+     },
+     "global_ledger_bytes": 2458465988,
+     "global_ram_bytes": 2458465988,
+     "global_peak_ledger_bytes": 2458493458,
+     "global_peak_ram_bytes": 2458493458,
+     "global_persistence_pinned_bytes": 0,
+     "global_peak_persistence_pinned_bytes": 0,
+     "global_categories": {
+      "backing_free": {
+       "bytes": 876675072,
+       "reserved_bytes": 0,
+       "peak_bytes": 2246049792
+      },
+      "backing_assigned": {
+       "bytes": 0,
+       "reserved_bytes": 0,
+       "peak_bytes": 65536
+      },
+      "backing_materialized": {
+       "bytes": 20643840,
+       "reserved_bytes": 0,
+       "peak_bytes": 20643840
+      },
+      "private_state": {
+       "bytes": 1468465152,
+       "reserved_bytes": 0,
+       "peak_bytes": 1468465152
+      },
+      "private_tail": {
+       "bytes": 32833536,
+       "reserved_bytes": 0,
+       "peak_bytes": 32833536
+      },
+      "metadata": {
+       "bytes": 59848388,
+       "reserved_bytes": 0,
+       "peak_bytes": 59875858
+      },
+      "transfer_staging": {
+       "bytes": 0,
+       "reserved_bytes": 0,
+       "peak_bytes": 0
+      }
+     }
+    },
+    "lookup_n": 2,
+    "lookup_n_accepted": 0
+   }
+  }
+ ]
+}

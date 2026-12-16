@@ -16,6 +16,8 @@ pages explain how to install it, run models, and extend it with your own.
 ## Run it well
 
 - [Cache](cache.md): how Gufo reuses work across requests, and how to size it.
+- [Two machines](two-machines.md): serve one model from two Strix Halo machines
+  joined by USB4.
 - [Troubleshooting](troubleshooting.md): diagnostics, logs and common failures.
 - [Benchmarks](benchmarks.md): how the published speeds are measured.
 - [Versions](versions.md): what a release promises, where it's published and how to follow releases.

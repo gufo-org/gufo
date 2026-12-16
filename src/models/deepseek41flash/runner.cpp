@@ -10,6 +10,8 @@
 #include <exception>
 #include <gufo/ext/component_cache_resources.hpp>
 #include <gufo/ext/experimental/expert_stream.hpp>
+#include <gufo/ext/experimental/text_tp.hpp>
+#include <gufo/ext/experimental/tp_communicator.hpp>
 #include <gufo/ext/gguf_identity.hpp>
 #include <gufo/ext/host.hpp>
 #include <gufo/ext/host_budget.hpp>
@@ -441,7 +443,8 @@ std::vector<int> DeepSeekEngineTokens(std::span<const TextRunnerToken> tokens) {
   return converted;
 }
 
-class DeepSeekTextRunner final : public HipTextModelRunner {
+class DeepSeekTextRunner final : public HipTextModelRunner,
+                                 public ext::experimental::TpTextRunner {
 public:
   [[nodiscard]] std::string ToolDialectId() const override {
     return std::string(kToolDialectId);
@@ -528,9 +531,12 @@ public:
                 .incremental_prefill = true,
                 .final_token_advance_required = false,
                 .incremental_text_is_exact = true,
-                .multi_token_decode = true,
-                .batched_multi_token_decode = true,
-                .batched_multi_token_decode_max_width = 8u,
+                // A TP2 pair decodes one session at a time, in DSpark
+                // cycles (PlanDecodeStep) when it runs the drafter, else one
+                // token per step.
+                .multi_token_decode = !tp() || use_dspark_,
+                .batched_multi_token_decode = !tp(),
+                .batched_multi_token_decode_max_width = tp() ? 1u : 8u,
                 .prefix_reuse = true,
                 // A streamed pass split at a checkpoint reads its experts
                 // again; it keeps the checkpoints it covers instead.
@@ -543,7 +549,7 @@ public:
         // expert reads. Passes run unsplit.
         .scheduling = {.pass_tokens = model_->PrefillBatch(),
                        .max_layer_groups = 1u,
-                       .max_yield_decode_width = 8u},
+                       .max_yield_decode_width = tp() ? 1u : 8u},
     };
   }
 
@@ -581,7 +587,7 @@ public:
             .physical_width = 1,
         },
     };
-    for (std::size_t width = 2; width <= 8; ++width) {
+    for (std::size_t width = 2; width <= (tp() ? 1 : 8); ++width) {
       plans.push_back({
           .kind = TextExecutionPlanKind::kBatched,
           .physical_width = width,
@@ -974,6 +980,13 @@ public:
           .logprobs = std::move(logprobs),
       });
     }
+    // A TP2 pair's next step runs one token at a time when less than two
+    // remain (TpExecutor::DecodeStep), and rank 0 alone then selects: the
+    // cycle's unevaluated last token evaluates here, on both ranks.
+    if (tp() && !step.stop && max_tokens - emitted.size() < 2 &&
+        !deepseek.session().EvaluatePending(&error)) {
+      throw std::runtime_error("DeepSeek DSpark decode failed: " + error);
+    }
     const auto stats_after = deepseek.session().DsparkStatistics();
     step.draft_rounds = stats_after.steps - stats_before.steps;
     step.draft_tokens =
@@ -1101,6 +1114,11 @@ public:
 
   void AdvanceBatch(
       std::span<const TextRunnerAdvance> advances) const override {
+    // A TP2 rank evaluates one session at a time (ds41_decoder_eval_joint).
+    if (tp()) {
+      TextModelRunner::AdvanceBatch(advances);
+      return;
+    }
     if (advances.size() < 2 || advances.size() > 8) {
       throw std::invalid_argument(
           "DeepSeek batched decode requires two to eight sessions");
@@ -1146,7 +1164,54 @@ public:
 
   void Idle() const override { wide_->Idle(); }
 
+  // A TP2 step is one DSpark cycle: the rank holding the drafter chooses
+  // its width and shares the block (ds41_sessions_dspark_step_batch), so the
+  // plan only marks the step as a cycle.
+  [[nodiscard]] std::optional<std::uint32_t> PlanDecodeStep(
+      TextRunnerState&, std::size_t max_tokens, const sampling::SamplerState&,
+      std::size_t) const override {
+    if (!use_dspark_ || max_tokens < 2)
+      return std::nullopt;
+    return 1u;
+  }
+  [[nodiscard]] TextDecodeStep DecodeStepPlanned(
+      TextRunnerState& state, std::size_t max_tokens,
+      sampling::SamplerState& sampler, std::uint32_t) const override {
+    return DecodeStep(state, max_tokens, sampler);
+  }
+
+  [[nodiscard]] std::string TpModelIdentity() const override {
+    return tp_identity_;
+  }
+  void SetTpModelIdentity(std::string identity) {
+    tp_identity_ = std::move(identity);
+  }
+  [[nodiscard]] bool BeginTpOperation(std::uint64_t index,
+                                      std::string* error) const override {
+    const auto& communicator = model_->TpCommunicator();
+    return !communicator || communicator->BeginOperation(index, error);
+  }
+  [[nodiscard]] bool EndTpOperation(std::uint64_t index,
+                                    std::string* error) const override {
+    const auto& communicator = model_->TpCommunicator();
+    return !communicator || communicator->EndOperation(index, error);
+  }
+  void AbortTpOperation(std::string_view reason) const noexcept override {
+    const auto& communicator = model_->TpCommunicator();
+    if (!communicator)
+      return;
+    try {
+      communicator->Abort(std::string(reason));
+    } catch (...) {
+      communicator->Abort({});
+    }
+  }
+
 private:
+  [[nodiscard]] bool tp() const noexcept {
+    return model_->TpCommunicator() != nullptr;
+  }
+
   struct DeepSeekChatInput {
     std::vector<ChatMessage> messages;
     std::vector<ChatTool> tools;
@@ -1299,6 +1364,7 @@ private:
   std::size_t ram_share_bytes_;
   std::size_t sessions_;
   TemplateRelease release_;
+  std::string tp_identity_;  // TpModelIdentity: empty off a TP2 pair
   cache::Identity component_identity_;
 };
 
@@ -1333,8 +1399,12 @@ void PrepareVision(vision::Encoder& encoder) {
 
 }  // namespace
 
-std::shared_ptr<ext::TextModelRunner> CreateDeepSeekTextRunner(
-    const ext::TextRunnerOptions& options, std::string* error) {
+namespace {
+
+/// The runner on one GPU, or (`tp`) as one rank of a TP2 pair.
+std::shared_ptr<ext::TextModelRunner> CreateRunner(
+    const ext::TextRunnerOptions& options,
+    std::shared_ptr<gufo::distributed::TpCommunicator> tp, std::string* error) {
   const auto set_error = [&](std::string message) {
     if (error != nullptr) {
       *error = std::move(message);
@@ -1411,6 +1481,7 @@ std::shared_ptr<ext::TextModelRunner> CreateDeepSeekTextRunner(
       .max_context = max_context,
       .dspark_model_path =
           use_dspark ? options.speculative.draft_model_path : std::string{},
+      .tp = tp,
   };
   try {
     ApplyProviderOptions(options.provider_options, model_options);
@@ -1472,15 +1543,55 @@ std::shared_ptr<ext::TextModelRunner> CreateDeepSeekTextRunner(
                                    : "one per session") +
                        ", at least 1 GiB in all" + ")");
     }
-    return std::make_shared<DeepSeekTextRunner>(
+    // A pair refuses ranks whose weights or pass shapes differ: the
+    // prefill batch fixes a TP rank's pass width (make_activations).
+    std::string tp_identity;
+    if (tp) {
+      tp_identity = "model=" + core::GgufIdentityHex(*reader) +
+                    " max_context=" + std::to_string(max_context) +
+                    " prefill_batch=" + std::to_string(model->PrefillBatch());
+    }
+    auto runner = std::make_shared<DeepSeekTextRunner>(
         std::move(model), max_context, use_dspark,
         options.speculative.max_draft_tokens, std::move(model_fingerprint),
         std::move(support_fingerprint), std::move(vision), ram_share,
         options.session_count, release);
+    runner->SetTpModelIdentity(std::move(tp_identity));
+    return runner;
   } catch (const std::exception& e) {
     set_error(std::string("DeepSeek V4.1 load failed: ") + e.what());
     return nullptr;
   }
+}
+
+}  // namespace
+
+std::shared_ptr<ext::TextModelRunner> CreateDeepSeekTextRunner(
+    const ext::TextRunnerOptions& options, std::string* error) {
+  return CreateRunner(options, nullptr, error);
+}
+
+std::shared_ptr<ext::TextModelRunner> CreateDeepSeekTpTextRunner(
+    const ext::TextRunnerOptions& options,
+    const ext::experimental::TpPair& pair, std::string* error) {
+  const auto fail = [&](std::string message) {
+    if (error != nullptr)
+      *error = std::move(message);
+    return nullptr;
+  };
+  if (pair.world_size != 2 || pair.rank > 1 || pair.bootstrap == nullptr)
+    return fail(
+        "DeepSeek V4.1 runs TP with two ranks over an RDMA "
+        "communicator");
+  if (!options.vision_model_path.empty())
+    return fail("DeepSeek V4.1 TP=2 does not take image input yet");
+  auto communicator = gufo::distributed::CreatePairCommunicator(pair, error);
+  if (communicator == nullptr)
+    return nullptr;
+  server::Logger::Info(
+      "tp", "event=tp_communicator rank=" + std::to_string(pair.rank) + " " +
+                communicator->Describe());
+  return CreateRunner(options, std::move(communicator), error);
 }
 
 }  // namespace gufo::models::deepseek_v41_flash
