@@ -2133,7 +2133,11 @@ bool predict_first_layer(ds41_decoder* d, uint32_t n) {
   return true;
 }
 
-bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
+/* input_ready, when given, is an event recorded on the null stream after
+ * the FFN input and before anything else moe would wait behind; a side
+ * router waits on it instead of recording its own. */
+bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
+         hipEvent_t input_ready = nullptr) {
   const ds41_weights* w = d->engine->weights;
   const ds41_layer_weights* l = &w->layer[il];
   const int used = (int)DS41_N_EXPERT_USED;
@@ -2179,9 +2183,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                            !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n);
   if (fused_router) {
     hipStream_t stream = side_router ? d->router_stream : nullptr;
+    hipEvent_t start = input_ready ? input_ready : d->router_start;
     if (side_router &&
-        (hipEventRecord(d->router_start, nullptr) != hipSuccess ||
-         hipStreamWaitEvent(stream, d->router_start, 0) != hipSuccess))
+        ((!input_ready && hipEventRecord(start, nullptr) != hipSuccess) ||
+         hipStreamWaitEvent(stream, start, 0) != hipSuccess))
       return false;
     if (ds41_v41_router_bf16_route(
             w->router_bf16 + (uint64_t)il * n_expert(d) * DS41_N_EMBD, d->xn,
@@ -2818,9 +2823,11 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
     return false;
   /* The FFN uses this layer's attention pre-mix; its own pre-mix feeds the next
    * attention. */
+  /* A side-stream mix recorded mix_start right after the FFN input. */
+  const bool side_mix = d->mix_stream && n <= kMixStreamTokens;
   if (!hc_mix(d, l->hc_ffn_fn, l->hc_ffn_scale, l->hc_ffn_base, d->h2,
               d->pre[prev], d->ffn_post, d->ffn_comb, n) ||
-      !moe(d, il, n) || !join_mix(d, n))
+      !moe(d, il, n, side_mix ? d->mix_start : nullptr) || !join_mix(d, n))
     return false;
   if (then && mixed) {
     if (ds41_v41_hc_expand_sum_collapse_norm(
