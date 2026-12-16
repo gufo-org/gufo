@@ -14,8 +14,9 @@ contract:
 - Both ranks run the weight and activation encodings of one host.
 - Each rank's partial of a split block is F32, and the exchange carries it as
   F32.
-- TP changes the order of the sums over a split block's halves, and fixes
-  MTP copy verification at its narrowest width of 8 rows on both ranks. Each rank
+- Both ranks verify copied MTP tokens at the narrower of their two widths,
+  agreed when they pair.
+- TP changes the order of the sums over a split block's halves. Each rank
   adds its own partial and the peer's, so both ranks add identical operands
   and are bit-identical. Compare the two ranks' records with
   `qwen38_flash_next_tp_probe --record RANK1 --compare RANK0 --exact`.

@@ -732,6 +732,13 @@ public:
   [[nodiscard]] std::string TpModelIdentity() const override {
     return tp_model_identity_;
   }
+  // FitCopyRows fitted this rank's width when the runner was made.
+  [[nodiscard]] std::uint32_t TpDecodeRows() const override {
+    return model_->MaxCopyRows();
+  }
+  void LimitTpDecodeRows(std::uint32_t rows) const override {
+    model_->LimitCopyRows(rows);
+  }
   void SetTpModelIdentity(std::string identity) {
     tp_model_identity_ = std::move(identity);
   }
@@ -1011,17 +1018,10 @@ public:
   /// Each eight rows of wide copy verification past the first reserve
   /// rollback rows beside the sessions (ResourceClaim). Narrows the width
   /// until `sessions` fit in the free device memory, rather than refusing a
-  /// session count the ordinary verifier width fits. Under TP the width is
-  /// the narrowest one on both ranks, without a fit.
+  /// session count the ordinary verifier width fits. A TP rank fits its own
+  /// memory; the pair then uses the narrower width (LimitTpDecodeRows), since
+  /// it shapes each decode step's exchanges.
   void FitCopyRows(std::size_t sessions) {
-    // Under TP the width shapes each decode step's exchanges, which both
-    // ranks must run alike (text_tp.hpp), and each rank's free memory
-    // differs: use the narrowest width on both. A plan may carry the width
-    // later.
-    if (speculative_ && model_->TpCommunicator() != nullptr) {
-      model_->LimitCopyRows(8);
-      return;
-    }
     std::size_t free_bytes = 0, total_bytes = 0;
     if (!speculative_ ||
         mem::MemGetInfo(&free_bytes, &total_bytes) != hipSuccess)

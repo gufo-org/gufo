@@ -731,6 +731,7 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
           .disk_cache_bytes = DiskCacheEnabled(disk_cache_config)
                                   ? disk_cache_config.capacity_bytes
                                   : 0,
+          .decode_rows = hooks->TpDecodeRows(),
       };
       std::string control_error;
       if (!pair->control->Handshake(control_config, &control_error,
@@ -738,6 +739,8 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
         SetError(error, "TP handshake failed: " + control_error);
         return false;
       }
+      if (const auto rows = pair->control->decode_rows(); rows != 0)
+        hooks->LimitTpDecodeRows(rows);
       new_state->control = pair->control;
       new_state->tp_requests = std::make_shared<Impl::State::TpRequests>();
       new_state->tp_max_requests =

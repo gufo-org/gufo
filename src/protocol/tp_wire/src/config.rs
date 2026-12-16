@@ -5,7 +5,7 @@ use crate::abi::GufoTpConfig;
 use crate::error::{Error, Result};
 use crate::wire::{Reader, Writer};
 
-const BYTES: usize = 36 + IDENTITY_BYTES + 8;
+const BYTES: usize = 40 + IDENTITY_BYTES + 8;
 const IDENTITY_BYTES: usize = 32;
 
 pub fn encode(config: &GufoTpConfig, out: &mut Writer) -> Result<()> {
@@ -22,6 +22,7 @@ pub fn encode(config: &GufoTpConfig, out: &mut Writer) -> Result<()> {
         config.sessions,
         u32::from(config.vision),
         u32::from(config.yarn),
+        config.decode_rows,
     ] {
         out.u32(value);
     }
@@ -33,8 +34,9 @@ pub fn encode(config: &GufoTpConfig, out: &mut Writer) -> Result<()> {
 pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
     let mut read = Reader::new(payload);
     let mut field = || read.u32();
-    let fields: Option<[u32; 9]> = (|| {
+    let fields: Option<[u32; 10]> = (|| {
         Some([
+            field()?,
             field()?,
             field()?,
             field()?,
@@ -63,6 +65,7 @@ pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
                     sessions,
                     vision,
                     yarn,
+                    decode_rows,
                 ],
             ),
             Some(model_identity),
@@ -80,6 +83,7 @@ pub fn decode(payload: &[u8]) -> Result<GufoTpConfig> {
                 yarn,
                 model_identity,
                 disk_cache_bytes,
+                decode_rows,
             }),
             _ => Err(Error::invalid("TP control hello payload is invalid")),
         },

@@ -615,9 +615,11 @@ int main() {
                         .max_context = 4096,
                         .max_draft_tokens = 7,
                         .use_mtp = true,
-                        .prefill_chunk_tokens = 512};
+                        .prefill_chunk_tokens = 512,
+                        .decode_rows = 64};
   TpControlConfig rank1 = rank0;
   rank1.rank = 1;
+  rank1.decode_rows = 24;
   bool server_handshake = false;
   bool client_handshake = false;
   std::thread server_handshake_thread(
@@ -628,6 +630,10 @@ int main() {
   client_handshake_thread.join();
   Require(server_handshake, server_error);
   Require(client_handshake, client_error);
+  // Each rank fits the decode width to its own memory; both use the
+  // narrower one.
+  Require(server->decode_rows() == 24 && client->decode_rows() == 24,
+          "TP control agrees on the narrower decode width");
 
   // A peer whose configuration never comes (it still loads, or hangs) fails
   // the handshake once the load bound passed.

@@ -457,6 +457,7 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
       .use_mtp = static_cast<std::uint8_t>(config.use_mtp),
       .vision = static_cast<std::uint8_t>(config.vision),
       .yarn = static_cast<std::uint8_t>(config.yarn),
+      .decode_rows = config.decode_rows,
   };
   std::ranges::copy(config.model_identity, mine.model_identity);
   GufoTpConfig peer{};
@@ -528,6 +529,9 @@ bool TpControlChannel::Handshake(const TpControlConfig& config,
   }
   world_size_ = config.world_size;
   max_context_ = config.max_context;
+  decode_rows_ = mine.decode_rows == 0 || peer.decode_rows == 0
+                     ? std::max(mine.decode_rows, peer.decode_rows)
+                     : std::min(mine.decode_rows, peer.decode_rows);
   handshaken_ = true;
   return true;
 }

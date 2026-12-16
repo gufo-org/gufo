@@ -654,6 +654,10 @@ void Model::LimitCopyRows(std::uint32_t rows) noexcept {
   executor_->LimitCopyRows(rows);
 }
 
+std::uint32_t Model::MaxCopyRows() const noexcept {
+  return executor_->max_copy_rows();
+}
+
 void Model::SetPrefillYield(std::size_t groups,
                             std::function<void()> yield) const {
   if (groups < 2 || !yield) {
