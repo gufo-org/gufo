@@ -47,6 +47,10 @@ struct State {
   bool withhold_calls{false};
   // Nonempty: a decode epoch fails with this error, as Loom formats it.
   std::string decode_error;
+  // Opening with fewer epoch spans fails as Loom's compiler rejects a
+  // kernel; the spans the last open asked for.
+  std::uint32_t reject_spans_below{0};
+  std::uint32_t opened_spans{0};
 };
 
 State& state();

@@ -508,10 +508,16 @@ static iree_status_t loom_text_embed_open_model(
       embed->allocator, sizeof(uint64_t) * embed->rows,
       (void**)&embed->extents));
   memset(embed->extents, 0, sizeof(uint64_t) * embed->rows);
-  // One span per resident row, up to the epoch's input positions. The
-  // storage program sizes its per-span regions (logits slots) by it.
-  embed->span_capacity =
-      iree_min(text->prefill_capacity, (iree_host_size_t)embed->rows);
+  // One span per resident row (or the caller's count), up to the epoch's
+  // input positions. The storage program sizes its per-span regions (logits
+  // slots) by it.
+  iree_host_size_t spans = embed->rows;
+  if (ex->struct_size >= offsetof(loom_text_embed_options_ex_t, span_capacity) +
+                             sizeof(ex->span_capacity) &&
+      ex->span_capacity > spans) {
+    spans = ex->span_capacity;
+  }
+  embed->span_capacity = iree_min(text->prefill_capacity, spans);
   loom_runtime_memory_pool_t* memory_pool = loom_runtime_pool_memory(
       loom_runtime_device_group_pool_at(embed->group, 0));
   iree_host_size_t pool_tokens = 0;

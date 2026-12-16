@@ -269,6 +269,9 @@ typedef struct loom_text_embed_options_ex_t {
   // the package's), so each row can reach it at once. Zero keeps memory_bytes'
   // share of an elastic pool, else one native context shared by all rows.
   uint64_t row_context;
+  // Nonzero: the spans one epoch holds (at least rows, at most the package's
+  // prefill capacity). Zero: one span per row.
+  uint32_t span_capacity;
 } loom_text_embed_options_ex_t;
 
 int loom_text_embed_open_ex(const loom_text_embed_options_ex_t* options,

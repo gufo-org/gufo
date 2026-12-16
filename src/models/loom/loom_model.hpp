@@ -179,23 +179,38 @@ public:
     // A disk tier stores checkpoint images, which need elastic state.
     embed_options.elastic = checkpoint_images;
     char error[2048] = {};
-    if (loom_text_embed_open_ex(&embed_options, &embed_, error,
-                                sizeof(error))) {
-      if (embed_options.logits) {
-        // A package whose state cannot return rows still serves, as before.
-        std::fprintf(stderr,
-                     "loom: logits unavailable (%s); sampling stays on the "
-                     "device\n",
-                     error);
-        embed_options.logits = 0;
-        error[0] = 0;
-        if (loom_text_embed_open_ex(&embed_options, &embed_, error,
-                                    sizeof(error)))
-          throw std::runtime_error(std::string("loom: ") + error);
-      } else {
-        throw std::runtime_error(std::string("loom: ") + error);
-      }
+    const auto open = [&] {
+      error[0] = 0;
+      return loom_text_embed_open_ex(&embed_options, &embed_, error,
+                                     sizeof(error));
+    };
+    int status = open();
+    // Loom's compiler can reject a package's kernels at a small span count
+    // that a wider one compiles (Qwen4 35B-A3B at 3 or 4 sessions: TARGET/034
+    // in head_q6_k_wmma_m32). One epoch never holds more spans than rows, so
+    // more capacity only pads the per-span regions: retry once with a
+    // multiple of 8.
+    const std::uint32_t rows = embed_options.base.rows;
+    const std::uint32_t wider = (rows + 7) / 8 * 8;
+    if (status != 0 && wider > rows &&
+        std::string_view(error).find("TARGET/") != std::string_view::npos) {
+      Warn(std::string("the package's kernels do not compile for ") +
+           std::to_string(rows) + " sessions (" + error +
+           "); opening with room for " + std::to_string(wider));
+      embed_options.span_capacity = wider;
+      status = open();
     }
+    if (status != 0 && embed_options.logits) {
+      // A package whose state cannot return rows still serves, as before.
+      std::fprintf(stderr,
+                   "loom: logits unavailable (%s); sampling stays on the "
+                   "device\n",
+                   error);
+      embed_options.logits = 0;
+      status = open();
+    }
+    if (status != 0)
+      throw std::runtime_error(std::string("loom: ") + error);
     loom_text_embed_info(embed_, &info_);
     // Loom drafts with the package's drafter: speculation without one would
     // decode autoregressively, so it is refused rather than ignored.
