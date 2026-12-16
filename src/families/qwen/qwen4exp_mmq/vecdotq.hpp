@@ -1347,6 +1347,23 @@ struct Q5MoeFragment {
     const float2 dmf = __half22float2(dm);
     return __builtin_fmaf(-dmf.y, sumf_m, __builtin_fmaf(dmf.x, sumf_d, sum));
   }
+
+  // vec_dot_q5_K_q8_1 from the decoded fragment, for kernels that add it
+  // with `sum += Dot(...)` as they add vec_dot_q5_K_q8_1.
+  __device__ __forceinline__ float Dot(const block_q8_1* x, int iqs) const {
+    int u[2 * QR5_K];
+    float d8[QR5_K];
+#pragma unroll
+    for (int i = 0; i < QR5_K; ++i) {
+      const block_q8_1* bq8i = x + bq8_offset + i;
+      d8[i] = __low2float(bq8i->ds);
+      const int* q8 = (const int*)bq8i->qs + ((iqs / 2) % 4);
+      u[2 * i + 0] = q8[0];
+      u[2 * i + 1] = q8[4];
+    }
+    const auto* sc = reinterpret_cast<const uint8_t*>(aux);
+    return vec_dot_q5_K_q8_1_impl_vmmq(vl, vh, u, sc, sc + 2, dm, d8);
+  }
 };
 
 struct Q4MoeFragment {

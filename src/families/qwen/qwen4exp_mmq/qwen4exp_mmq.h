@@ -73,6 +73,19 @@ int qwen4exp_mmq_q4_K_sketch_vec_preq(const void* codes, const void* scales,
                                  uint32_t* counters, int M, int K, float margin,
                                  hipStream_t stream);
 
+// qwen4exp_mmq_q4_K_sketch_vec_preq for N (1-8) caller-quantized rows at
+// K = 2048, row t's logits at out + t * out_stride: each row gets its one-row
+// launch's logits. counters holds qwen4exp_mmq_q4_K_sketch_counters() words,
+// zero between launches.
+int qwen4exp_mmq_q4_K_sketch_rows_preq(const void* codes, const void* scales,
+                                       const float* row_scales, const void* W,
+                                       const void* X_q8, float* out,
+                                       uint32_t* counters, int M, int N, int K,
+                                       int out_stride, float margin,
+                                       hipStream_t stream);
+// Device counter words of the Q4_K draft head sketch.
+int qwen4exp_mmq_q4_K_sketch_counters(void);
+
 // Gate/up of 9-64 tokens over expert groups the caller already wrote from
 // ids (RouterBatch; moe_route.hpp's layout, counters included). x_q8, when
 // set, is x quantized as quantize_row_q8_1 does it. Same results as

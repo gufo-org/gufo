@@ -1596,11 +1596,16 @@ bool DeviceModel::SetDraftVocab(
     // Greedy drafts find their argmax candidates in a two-bit sketch of
     // these rows and rescore only those (Executor::DraftLogits).
     if (head.cols <= 3072) {
+      // The one-row route's maximum and exit count, then one maximum per
+      // row of the batched route.
+      const auto counter_words =
+          static_cast<std::size_t>(qwen4exp_mmq_q4_K_sketch_counters());
       const std::size_t groups = std::size_t{prefix_rows} * (head.cols / 32);
       void* sketch = nullptr;
       const std::size_t sketch_bytes =
           groups * (sizeof(DraftSketchGroup) + 1) +
-          std::size_t{prefix_rows} * sizeof(float) + 2 * sizeof(std::uint32_t);
+          std::size_t{prefix_rows} * sizeof(float) +
+          counter_words * sizeof(std::uint32_t);
       if (hipMalloc(&sketch, sketch_bytes) != hipSuccess)
         return fail("device allocation failed for the draft head sketch");
       allocations_.push_back(sketch);
@@ -1610,11 +1615,11 @@ bool DeviceModel::SetDraftVocab(
           reinterpret_cast<float*>(codes + groups * sizeof(DraftSketchGroup));
       auto* counters =
           reinterpret_cast<std::uint32_t*>(row_scales + prefix_rows);
-      auto* scales = reinterpret_cast<std::uint8_t*>(counters + 2);
+      auto* scales = reinterpret_cast<std::uint8_t*>(counters + counter_words);
       SketchQ4K(q4k, codes, scales, row_scales, prefix_rows, head.cols,
                 nullptr);
-      if (hipMemsetAsync(counters, 0, 2 * sizeof(std::uint32_t), nullptr) !=
-              hipSuccess ||
+      if (hipMemsetAsync(counters, 0, counter_words * sizeof(std::uint32_t),
+                         nullptr) != hipSuccess ||
           hipStreamSynchronize(nullptr) != hipSuccess)
         return fail("draft head sketch failed");
       draft_sketch_ = {codes, scales, row_scales, counters};

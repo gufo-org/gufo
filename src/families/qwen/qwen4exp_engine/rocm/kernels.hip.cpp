@@ -84,7 +84,7 @@ __global__ void RmsNormCachedKernel(const float* x, const float* gamma,
   }
 }
 
-/// grid (tokens, hidden chunks of kThreads): the stream loop stays inside
+/// grid (hidden chunks of kThreads, tokens): the stream loop stays inside
 /// the thread. With `inject_w` every block also contributes its slice of the
 /// inject dot products, written as partial sums [t][stream][chunk] that
 /// HcCombine totals (a fixed-order reduction, so the result is stable).
@@ -102,8 +102,9 @@ __global__ void HcMixEpilogueKernel(const float* xn, const float* gate,
   if constexpr (kStreams != 0) {
     streams = kStreams;
   }
-  const std::uint32_t t = blockIdx.x;
-  const std::uint32_t i = blockIdx.y * blockDim.x + threadIdx.x;
+  // Chunks vary fastest: consecutive blocks read one token's rows.
+  const std::uint32_t t = blockIdx.y;
+  const std::uint32_t i = blockIdx.x * blockDim.x + threadIdx.x;
   const std::size_t hc_dim = static_cast<std::size_t>(streams) * hidden;
   const float* x = xn + static_cast<std::size_t>(t) * hc_dim;
   const float* g = gate + static_cast<std::size_t>(t) * hc_dim;
@@ -175,8 +176,8 @@ __global__ void HcMixEpilogueKernel(const float* xn, const float* gate,
     for (std::uint32_t w = 0; w < blockDim.x / warpSize; ++w) {
       total += partial[threadIdx.x][w];
     }
-    inject[(static_cast<std::size_t>(t) * streams + threadIdx.x) * gridDim.y +
-           blockIdx.y] = total;
+    inject[(static_cast<std::size_t>(t) * streams + threadIdx.x) * gridDim.x +
+           blockIdx.x] = total;
   }
 }
 
@@ -185,8 +186,8 @@ __global__ void HcMixEpilogueVec4Kernel(const XnT* xn, const float* gate,
                                         const float* inject_w, float* mixed,
                                         float* inject, std::uint32_t hidden) {
   constexpr std::uint32_t kStreams = 4;
-  const std::uint32_t t = blockIdx.x;
-  const std::uint32_t i = (blockIdx.y * blockDim.x + threadIdx.x) * 4;
+  const std::uint32_t t = blockIdx.y;
+  const std::uint32_t i = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
   const std::size_t hc_dim = static_cast<std::size_t>(kStreams) * hidden;
   const XnT* x = xn + static_cast<std::size_t>(t) * hc_dim;
   float4 v[kStreams];
@@ -245,8 +246,8 @@ __global__ void HcMixEpilogueVec4Kernel(const XnT* xn, const float* gate,
     for (std::uint32_t w = 0; w < blockDim.x / warpSize; ++w) {
       total += partial[threadIdx.x][w];
     }
-    inject[(static_cast<std::size_t>(t) * kStreams + threadIdx.x) * gridDim.y +
-           blockIdx.y] = total;
+    inject[(static_cast<std::size_t>(t) * kStreams + threadIdx.x) * gridDim.x +
+           blockIdx.x] = total;
   }
 }
 
@@ -1375,12 +1376,12 @@ void HcMixEpilogue(const float* xn, const float* gate, const float* inject_w,
     mixed_q8 = nullptr;
   }
   if (streams == 4) {
-    hipLaunchKernelGGL(HcMixEpilogueKernel<4>, dim3(n_tokens, Blocks(hidden)),
+    hipLaunchKernelGGL(HcMixEpilogueKernel<4>, dim3(Blocks(hidden), n_tokens),
                        dim3(kThreads), 0, stream, xn, gate, inject_w, mixed,
                        inject, hidden, streams, mixed_q8);
     return;
   }
-  hipLaunchKernelGGL(HcMixEpilogueKernel<0>, dim3(n_tokens, Blocks(hidden)),
+  hipLaunchKernelGGL(HcMixEpilogueKernel<0>, dim3(Blocks(hidden), n_tokens),
                      dim3(kThreads), 0, stream, xn, gate, inject_w, mixed,
                      inject, hidden, streams, mixed_q8);
 }
@@ -1395,7 +1396,7 @@ void HcMixEpilogueVec4(const float* xn, const float* gate,
     return;
   }
   hipLaunchKernelGGL(HcMixEpilogueVec4Kernel<float>,
-                     dim3(n_tokens, HcInjectPartsVec4(hidden)), dim3(kThreads),
+                     dim3(HcInjectPartsVec4(hidden), n_tokens), dim3(kThreads),
                      0, stream, xn, gate, inject_w, mixed, inject, hidden);
 }
 
@@ -1412,7 +1413,7 @@ void HcMixEpilogueVec4F16(const __half* xn, const float* gate,
     return;
   }
   hipLaunchKernelGGL(HcMixEpilogueVec4Kernel<__half>,
-                     dim3(n_tokens, HcInjectPartsVec4(hidden)), dim3(kThreads),
+                     dim3(HcInjectPartsVec4(hidden), n_tokens), dim3(kThreads),
                      0, stream, xn, gate, inject_w, mixed, inject, hidden);
   if (mixed_half != nullptr) {
     NarrowActivations(mixed, mixed_half, false,

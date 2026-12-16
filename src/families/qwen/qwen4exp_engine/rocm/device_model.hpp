@@ -204,7 +204,7 @@ public:
   /// place; empty when the draft projects the full vocabulary.
   const DeviceTensor& draft_output() const noexcept { return draft_output_; }
   /// A two-bit sketch of a Q4_K draft_output() (SketchQ4K, 2.25 bits per
-  /// weight) and the two device counters its greedy draft head uses; null
+  /// weight) and the device counters its greedy draft heads use; null
   /// without one. It halves the bytes a greedy draft step's head reads.
   struct DraftSketch {
     const void* codes{nullptr};

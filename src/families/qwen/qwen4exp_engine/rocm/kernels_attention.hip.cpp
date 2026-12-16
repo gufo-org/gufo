@@ -406,26 +406,35 @@ __device__ __forceinline__ float SelectScoreBlock(const float* row_query,
   return total;
 }
 
+/// Block scores for decode and verification rows (kRows: the rows of a
+/// multi-session batch), with a fixed number of workgroups per row (grid.y)
+/// striding over the blocks: a graph sized for the whole context would
+/// otherwise launch a wave per 32 of its max_blocks in every row, nearly all
+/// of them empty at ordinary depths. Each score is SelectScoreBlock's. The
+/// pointers are restrict: the score stores cannot clobber the queries, which
+/// stay scalar loads inside the loop (otherwise every lane loads them).
 template<bool kRows = false>
 __global__ void SelectScoreKernel(
-    const float* q, const __half* blocks, float* scores, std::uint32_t n_tokens,
-    const std::uint32_t* start_pos, std::uint32_t first_token,
-    std::uint32_t ratio, std::uint32_t budget, std::uint32_t max_blocks,
-    [[maybe_unused]] AttentionBatchTable table = {}) {
-#pragma clang fp reassociate(off)
+    const float* __restrict__ q, const __half* __restrict__ blocks,
+    float* __restrict__ scores, const std::uint32_t* __restrict__ start_pos,
+    std::uint32_t first_token, std::uint32_t ratio, std::uint32_t budget,
+    std::uint32_t max_blocks, [[maybe_unused]] AttentionBatchTable table = {}) {
   const auto t0 = blockIdx.x;
   if constexpr (kRows)
     blocks = table.sessions[table.rows[t0].session].blocks;
-  const auto complete =
-      (BatchPosition<kRows>(table, start_pos, t0) + first_token + 1) / ratio;
-  const auto b = blockIdx.y * blockDim.x + threadIdx.x;
-  // The position comes from the device, the row size from the host: a block
-  // past max_blocks has no score slot in this row.
-  if (t0 >= n_tokens || complete <= budget || b >= complete || b >= max_blocks)
+  const std::uint32_t complete = min(
+      (BatchPosition<kRows>(table, start_pos, t0) + first_token + 1) / ratio,
+      max_blocks);
+  if (complete <= budget)
     return;
-  const float total = SelectScoreBlock(
-      q + std::size_t{t0} * kSelectHeads * kSelectDim, blocks, b);
-  scores[std::size_t{t0} * max_blocks + b] = total;
+  const float* row_query = q + std::size_t{t0} * kSelectHeads * kSelectDim;
+  float* row_scores = scores + std::size_t{t0} * max_blocks;
+  for (std::uint32_t base = blockIdx.y * blockDim.x; base < complete;
+       base += gridDim.y * blockDim.x) {
+    const std::uint32_t b = base + threadIdx.x;
+    if (b < complete)
+      row_scores[b] = SelectScoreBlock(row_query, blocks, b);
+  }
 }
 
 // Indexer scores on the matrix cores, for prompt passes (SelectBlocks picks it
@@ -2511,6 +2520,9 @@ void RerotateKeys(const __half* source, __half* destination,
                        rotary, pos_stride, theta, rope, from, to);
 }
 
+// Workgroups per row of a decode pass's block scores (SelectScoreKernel).
+constexpr std::uint32_t kSelectScoreGroups = 128;
+
 void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                   float* scores, std::uint32_t n_tokens,
                   const std::uint32_t* start_pos, std::uint32_t first_token,
@@ -2545,10 +2557,12 @@ void SelectBlocks(const float* q, const __half* blocks, std::uint32_t* mask,
                        blocks, key_max, AttentionBatchTable{});
     return;
   } else {
-    const dim3 grid(n_tokens, (grid_blocks + kThreads - 1) / kThreads);
-    hipLaunchKernelGGL(SelectScoreKernel<>, grid, dim3(kThreads), 0, stream, q,
-                       blocks, scores, n_tokens, start_pos, first_token, ratio,
-                       budget, max_blocks, AttentionBatchTable{});
+    const std::uint32_t groups =
+        std::min(kSelectScoreGroups, (grid_blocks + kThreads - 1) / kThreads);
+    hipLaunchKernelGGL(SelectScoreKernel<>, dim3(n_tokens, groups),
+                       dim3(kThreads), 0, stream, q, blocks, scores, start_pos,
+                       first_token, ratio, budget, max_blocks,
+                       AttentionBatchTable{});
   }
   constexpr std::uint32_t kNarrowMarkThreads = 1024;
   const auto mark = n_tokens <= 4 ? SelectMarkKernel<kNarrowMarkThreads>
@@ -2746,10 +2760,11 @@ void SelectBlocksBatch(const float* q, std::uint32_t* mask, float* scores,
   // As the single-session launch: score columns past a row's complete
   // blocks return at once. The selection is the exact top `budget` with
   // lowest-index ties at any block size.
-  const dim3 grid(n_rows, (max_blocks + kThreads - 1) / kThreads);
+  const dim3 grid(n_rows, std::min(kSelectScoreGroups,
+                                   (max_blocks + kThreads - 1) / kThreads));
   hipLaunchKernelGGL(SelectScoreKernel<true>, grid, dim3(kThreads), 0, stream,
-                     q, nullptr, scores, n_rows, nullptr, 0U, ratio, budget,
-                     max_blocks, table);
+                     q, nullptr, scores, nullptr, 0U, ratio, budget, max_blocks,
+                     table);
   hipLaunchKernelGGL((SelectMarkKernel<kThreads, false, true>), dim3(n_rows),
                      dim3(kThreads), 0, stream, mask, scores, nullptr, 0U,
                      ratio, budget, mask_words, max_blocks, nullptr, nullptr,
