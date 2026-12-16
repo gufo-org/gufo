@@ -28,6 +28,7 @@ public:
         .guidance_scale = request.guidance_scale,
         .init_image = request.init_image,
         .strength = request.strength,
+        .mask = request.mask,
     };
     req.images.reserve(request.images.size());
     for (const auto& img : request.images) {
@@ -53,6 +54,14 @@ public:
                 .guidance_scale = result.metrics.guidance_scale,
             },
     };
+  }
+
+  void ValidateRequest(const ext::ImageRequest& request) const override {
+    // Refuse a mask that selects no latent token before the request queues.
+    // Other sizes are refused by the model's own checks in Generate.
+    if (request.mask && request.width > 0 && request.height > 0 &&
+        request.width % 16 == 0 && request.height % 16 == 0)
+      (void)TokenMask(*request.mask, request.width, request.height);
   }
 
   std::optional<ext::ImageCapabilities> Capabilities() const override {

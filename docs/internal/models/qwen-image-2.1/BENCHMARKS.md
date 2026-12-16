@@ -32,6 +32,27 @@ Same host, build and method; separate Turbo weights with eight steps.
 Resident weights match the base model (28.5 GiB; 29.8 GiB with the editing
 vision encoder).
 
+### Inpainting
+
+A mask adds the start image's VAE encoding (prompt column) and one blend per
+step. Inconclusive timing control, 2026-12-15, `cmake --preset release`
+binary, HTTP, 1024×1024, eight steps, seed 42: the host was thermally limited
+(GPU at 99-102 °C during requests, about twice the times above even after
+cooling to 75 °C before each request), so only the paired comparison is
+meaningful. Medians of four warm runs in alternating order:
+
+| Mode | Prompt (s) | Denoising (s) | VAE (s) | Total (s) |
+| --- | ---: | ---: | ---: | ---: |
+| Generation | 0.092 | 34.87 | 1.33 | 36.29 |
+| Masked edit, start image only | 0.367 | 36.06 | 1.52 | 37.97 |
+| Edit, one reference | 2.88 | 57.25 | 1.47 | 61.65 |
+| Masked edit, start image plus the same image as reference | 3.13 | 54.84 | 1.51 | 59.46 |
+
+Denoising differences (+3.4% and -4.2%) stay inside the run-to-run spread of
+the same mode (33.0-38.4 s masked, 34.1-35.9 s generation), so a masked edit
+is within noise of its unmasked counterpart; repeat on a cool host before
+quoting absolute times.
+
 Concurrent requests are isolated and queued; concurrent GPU batching is not
 implemented. Do not report a two-step execution smoke check as model quality
 or normal generation performance.

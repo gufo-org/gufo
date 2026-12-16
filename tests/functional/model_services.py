@@ -160,7 +160,9 @@ def main():
                         'generate', 'txt2img', 'edit', 'img2img')
                     for mode in modes:
                         assert f'event=generated mode={mode} ' in log, mode
-                    assert all(' references=1 ' in line for line in log.splitlines()
+                    # A masked edit's only image is its start image.
+                    assert all((' references=0 ' if ' mask=1 ' in line else ' references=1 ') in line
+                               for line in log.splitlines()
                                if 'event=generated mode=edit ' in line), 'edits use one reference'
             elif args.service == 'rerank':
                 import rerank_service

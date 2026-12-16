@@ -137,6 +137,238 @@
         ],
         "disconnect_recovery_seconds": 6.548268012003973
       }
+    },
+    "inpaint": {
+      "date": "2026-12-15",
+      "size": 256,
+      "steps": 40,
+      "seed": 42,
+      "strength": 1.0,
+      "prompt": "A small blue ceramic bowl on a white table against a plain white wall",
+      "start_image": "turbo-editing-input.png",
+      "mask": "inpaint-mask.png (white repaints; 16-pixel-aligned rectangle)",
+      "reference": {
+        "torch": "2.14.1",
+        "transformers": "5.17.0",
+        "diffusers": "0.42.0.dev0",
+        "model_revision": "b3179ad355be050328e483a9dfdd9e60cd62adfa",
+        "model_directory": "Qwen-Image-2.1",
+        "model_index_sha256": "cf1ecd104ea090855d60d8cec0895c1e9d6ee41b2f87e231b678beecd1cf7809",
+        "diffusers_revision": "aaf57d03a3edfbd9de457d2872417a92f149a91d",
+        "teacher_forced": false,
+        "decoded": true,
+        "guidance_scale": 1.0,
+        "negative_prompt": null,
+        "strength": 1.0,
+        "mask": "inpaint-mask.png",
+        "initial_noise_sha256": "afa696abcb1661e78266f9e9cff5f11ede6e09093ebf6318359163206969d396",
+        "method": "QwenImage21Pipeline with the pipeline_qwenimage_inpaint.py mask_latents blend applied in callback_on_step_end"
+      },
+      "boundaries": {
+        "mask": {
+          "relative_l2": 0.0,
+          "cosine": 1.0
+        },
+        "init.vae.encoded": {
+          "relative_l2": 0.006091388869482598,
+          "cosine": 0.9999814624468526
+        },
+        "latent.39": {
+          "relative_l2": 0.007409903447662578,
+          "cosine": 0.9999725755035782
+        },
+        "vae.decoded": {
+          "relative_l2": 0.004824303935080557,
+          "cosine": 0.9999883653079819
+        }
+      },
+      "png": {
+        "exact": false,
+        "psnr_db": 53.610174202579415
+      },
+      "validation": {
+        "passed": true,
+        "failures": []
+      },
+      "kept_region_psnr_db": {
+        "outside_mask": 44.19,
+        "16_pixels_or_more_from_mask": 49.6,
+        "inside_mask": 8.36
+      }
+    },
+    "inpaint_turbo": {
+      "date": "2026-12-15",
+      "size": 256,
+      "steps": 8,
+      "seed": 42,
+      "strength": 1.0,
+      "prompt": "A small blue ceramic bowl on a white table against a plain white wall",
+      "start_image": "turbo-editing-input.png",
+      "mask": "inpaint-mask.png (white repaints; 16-pixel-aligned rectangle)",
+      "reference": {
+        "torch": "2.14.1",
+        "transformers": "5.17.0",
+        "diffusers": "0.42.0.dev0",
+        "model_revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
+        "model_directory": "Qwen-Image-2.1-Turbo-gufo",
+        "model_index_sha256": "97e2febeb19d93cb41fa44807cde8bd42757950b5dffeacdb0331fb2d390cf20",
+        "diffusers_revision": "aaf57d03a3edfbd9de457d2872417a92f149a91d",
+        "teacher_forced": false,
+        "decoded": true,
+        "guidance_scale": 1.0,
+        "negative_prompt": null,
+        "strength": 1.0,
+        "mask": "inpaint-mask.png",
+        "initial_noise_sha256": "afa696abcb1661e78266f9e9cff5f11ede6e09093ebf6318359163206969d396",
+        "method": "QwenImage21Pipeline with the pipeline_qwenimage_inpaint.py mask_latents blend applied in callback_on_step_end"
+      },
+      "boundaries": {
+        "mask": {
+          "relative_l2": 0.0,
+          "cosine": 1.0
+        },
+        "init.vae.encoded": {
+          "relative_l2": 0.006091388869482598,
+          "cosine": 0.9999814624468526
+        },
+        "latent.7": {
+          "relative_l2": 0.0062205972200782495,
+          "cosine": 0.999980724072906
+        },
+        "vae.decoded": {
+          "relative_l2": 0.0037315443722335494,
+          "cosine": 0.9999930498099139
+        }
+      },
+      "png": {
+        "exact": false,
+        "psnr_db": 57.06757009919268
+      },
+      "validation": {
+        "passed": true,
+        "failures": []
+      },
+      "kept_region_psnr_db": {
+        "outside_mask": 42.77,
+        "16_pixels_or_more_from_mask": 49.3,
+        "inside_mask": 8.02
+      }
+    },
+    "inpaint_strength_0.75": {
+      "date": "2026-12-15",
+      "size": 256,
+      "steps": 40,
+      "seed": 42,
+      "strength": 0.75,
+      "prompt": "A small blue ceramic bowl on a white table against a plain white wall",
+      "start_image": "turbo-editing-input.png",
+      "mask": "inpaint-mask.png (white repaints; 16-pixel-aligned rectangle)",
+      "reference": {
+        "torch": "2.14.1",
+        "transformers": "5.17.0",
+        "diffusers": "0.42.0.dev0",
+        "model_revision": "b3179ad355be050328e483a9dfdd9e60cd62adfa",
+        "model_directory": "Qwen-Image-2.1",
+        "model_index_sha256": "cf1ecd104ea090855d60d8cec0895c1e9d6ee41b2f87e231b678beecd1cf7809",
+        "diffusers_revision": "aaf57d03a3edfbd9de457d2872417a92f149a91d",
+        "teacher_forced": false,
+        "decoded": true,
+        "guidance_scale": 1.0,
+        "negative_prompt": null,
+        "strength": 0.75,
+        "mask": "inpaint-mask.png",
+        "initial_noise_sha256": "afa696abcb1661e78266f9e9cff5f11ede6e09093ebf6318359163206969d396",
+        "method": "QwenImage21Pipeline with the pipeline_qwenimage_inpaint.py mask_latents blend applied in callback_on_step_end"
+      },
+      "boundaries": {
+        "mask": {
+          "relative_l2": 0.0,
+          "cosine": 1.0
+        },
+        "init.vae.encoded": {
+          "relative_l2": 0.006091388869482598,
+          "cosine": 0.9999814624468526
+        },
+        "latent.29": {
+          "relative_l2": 0.006241374885319741,
+          "cosine": 0.9999805631559822
+        },
+        "vae.decoded": {
+          "relative_l2": 0.0025986797120274834,
+          "cosine": 0.9999966240244839
+        }
+      },
+      "png": {
+        "exact": false,
+        "psnr_db": 57.975786000653
+      },
+      "validation": {
+        "passed": true,
+        "failures": []
+      },
+      "kept_region_psnr_db": {
+        "outside_mask": 47.01,
+        "16_pixels_or_more_from_mask": 50.03,
+        "inside_mask": 11.76
+      }
+    },
+    "inpaint_turbo_strength_0.75": {
+      "date": "2026-12-15",
+      "size": 256,
+      "steps": 8,
+      "seed": 42,
+      "strength": 0.75,
+      "prompt": "A small blue ceramic bowl on a white table against a plain white wall",
+      "start_image": "turbo-editing-input.png",
+      "mask": "inpaint-mask.png (white repaints; 16-pixel-aligned rectangle)",
+      "reference": {
+        "torch": "2.14.1",
+        "transformers": "5.17.0",
+        "diffusers": "0.42.0.dev0",
+        "model_revision": "fc13ba1986fcb905854dc8de2f52eee395f49b5b",
+        "model_directory": "Qwen-Image-2.1-Turbo-gufo",
+        "model_index_sha256": "97e2febeb19d93cb41fa44807cde8bd42757950b5dffeacdb0331fb2d390cf20",
+        "diffusers_revision": "aaf57d03a3edfbd9de457d2872417a92f149a91d",
+        "teacher_forced": false,
+        "decoded": true,
+        "guidance_scale": 1.0,
+        "negative_prompt": null,
+        "strength": 0.75,
+        "mask": "inpaint-mask.png",
+        "initial_noise_sha256": "afa696abcb1661e78266f9e9cff5f11ede6e09093ebf6318359163206969d396",
+        "method": "QwenImage21Pipeline with the pipeline_qwenimage_inpaint.py mask_latents blend applied in callback_on_step_end"
+      },
+      "boundaries": {
+        "mask": {
+          "relative_l2": 0.0,
+          "cosine": 1.0
+        },
+        "init.vae.encoded": {
+          "relative_l2": 0.006091388869482598,
+          "cosine": 0.9999814624468526
+        },
+        "latent.5": {
+          "relative_l2": 0.010329609923466177,
+          "cosine": 0.9999468160349505
+        },
+        "vae.decoded": {
+          "relative_l2": 0.010841443011282544,
+          "cosine": 0.9999412470362927
+        }
+      },
+      "png": {
+        "exact": false,
+        "psnr_db": 47.04642958063805
+      },
+      "validation": {
+        "passed": true,
+        "failures": []
+      },
+      "kept_region_psnr_db": {
+        "outside_mask": 39.56,
+        "16_pixels_or_more_from_mask": 49.01,
+        "inside_mask": 9.06
+      }
     }
   },
   "vae_first_convolution": {

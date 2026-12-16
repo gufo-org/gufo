@@ -542,10 +542,13 @@ and work through llama-swap's image routes. LoRA adapters registered with
 [LoRA adapters](../models/qwen-image-2.1.md#lora-adapters). Flat
 `negative_prompt`, `guidance_scale` and `strength` fields (and a base64 `image`
 start image on generations) select classifier-free guidance and image to image
-on both routes. Below full strength, the first image of an edit is the start
-image and further images stay references; a provider that does not declare the `guidance` or
-`image_to_image` capability refuses them with 400, and a request that does not
-fit into free device memory returns 503. See
+on both routes. A `mask` upload on edits (transparent pixels repaint) selects
+inpainting; it counts toward the uploads' bytes and pixels. Below full strength
+or with a mask, the first image of an edit is the start image and further
+images stay references; a provider that does not
+declare the `guidance`, `image_to_image` or `inpainting` capability refuses
+them with 400, and a request that does not fit into free device memory returns
+503. See
 [Settings](../models/qwen-image-2.1.md#settings).
 
 Qwen3-TTS serving is enabled with a dedicated model process. All three 12Hz
@@ -835,8 +838,9 @@ processing defaults; `null` counts as omitted.
 | `lora` | Adapter list; see below |
 | `init_images` | `img2img` only, required: the first entry, as base64 or a base64 data URL; URLs are not fetched |
 | `denoising_strength` | `img2img` only: clamped to 0.01–1; omitted or negative is 0.75, as in sd.cpp and A1111. Ignored by `txt2img` |
-| `mask` | `img2img`: refused with 400 (no inpainting) |
-| `sampler_name`, `scheduler`, `clip_skip`, `enable_hr`, `hr_*`, `alwayson_scripts`, other fields | Ignored |
+| `mask` | `img2img` only: inpainting mask of the init image, as base64 or a base64 data URL, at its size. White (by luma) repaints, the rest is kept; init image and mask share the 32-megapixel budget; 400 if no pixel is repainted or the model does not declare `inpainting` |
+| `inpainting_mask_invert` | `img2img` with `mask`: 1 repaints black instead, 0 (default) white |
+| `sampler_name`, `scheduler`, `clip_skip`, `enable_hr`, `hr_*`, `alwayson_scripts`, `mask_blur`, `inpainting_fill`, `inpaint_full_res`, other fields | Ignored |
 
 Without `width` and `height`, `img2img` uses the init image's size on the
 32-pixel grid, scaled down to the size limits; one given side keeps its aspect
@@ -882,8 +886,9 @@ preview: `state.job_count` counts generations running or waiting, so clients
 that wait for an idle server do not wait forever.
 
 Deliberate differences from stable-diffusion.cpp: no `sd_cpp_extra_args`,
-`<lora:...>` tags, `mask`, `extra_images`, highres fix, ADetailer, previews or
-interrupt; samplers, schedulers and `clip_skip` are ignored; an omitted
+`<lora:...>` tags, `extra_images`, highres fix, ADetailer, previews or
+interrupt; masks repaint latent blocks (see the model's settings) without
+`mask_blur`; samplers, schedulers and `clip_skip` are ignored; an omitted
 `cfg_scale` is the model's default instead of sd.cpp's engine-wide 7; URL init
 images are never fetched (A1111's `api_enable_requests` setting has no
 equivalent); `img2img` requires `init_images`; wrong field types answer 400

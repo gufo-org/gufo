@@ -69,7 +69,22 @@ skips `int(steps - steps * strength)` steps and runs the rest, starting from
 start image resized to the output size (Diffusers samples the posterior). The
 fixed Turbo schedule is truncated the same way. Reference images keep conditioning the run next to a start
 image (on `/v1/images/edits` the first image below full strength). Without a negative prompt or scale and at strength 1 the
-unguided full-schedule path is unchanged. The negative prompt reuses the positive prompt's
+unguided full-schedule path is unchanged. Inpainting (`mask`) follows the
+`mask_latents` blend of Diffusers' Qwen-Image `inpaint` pipeline (the pinned
+revision has no Qwen-Image-2.1 inpaint pipeline): after every step, latent
+tokens outside the mask take `sigma * noise + (1 - sigma) * latent` of the
+start image at the next sigma, and the clean start latent after the last step.
+The start image is encoded at any strength; at strength 1 denoising starts from
+pure noise, as Diffusers' `is_strength_max`. One 2.1 latent token covers 16 × 16
+pixels. Gufo resizes the mask (0 keep, 255 repaint) to the output size with
+the start image's Lanczos filter and repaints every token holding a pixel of
+at least 128 (Diffusers binarizes at 0.5 and samples the nearest pixel); both
+agree on block-aligned masks. A mask that repaints no token is refused. The
+Lanczos resize and the undilated mask follow Diffusers; stable-diffusion.cpp
+resizes with nearest and grows the latent mask by one block. This blend is a
+sampler constraint, separate from the model's own "separate masks" editing
+(official README), where the mask is a reference image the prompt describes;
+the two combine. The negative prompt reuses the positive prompt's
 condition K/V for its leading reference images: block-causal rows never see
 later tokens, so rows before the first differing prompt token are identical;
 only its own text rows get a cache. Requests above 6144 condition rows (more

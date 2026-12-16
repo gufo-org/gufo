@@ -16,6 +16,7 @@
 namespace gufo::models::qwen_image_21 {
 
 using Image = ext::ImageBuffer;
+using Mask = ext::ImageMask;
 using Request = ext::ImageRequest;
 using Metrics = ext::ImageMetrics;
 using Result = ext::ImageResult;
@@ -60,12 +61,20 @@ float ResolveGuidance(const Request& request);
 std::string ConditionPrompt(std::string_view prompt,
                             ext::ImageBackground background);
 /// Qwen-Image-2.1 accepts reference images, transparent backgrounds, true
-/// classifier-free guidance and image to image.
+/// classifier-free guidance, image to image and inpainting.
 inline constexpr ext::ImageCapabilities kCapabilities{
     .edits = true,
     .transparent_background = true,
     .guidance = true,
-    .image_to_image = true};
+    .image_to_image = true,
+    .inpainting = true};
+/// Inpainting mask on the latent token grid of a `width` x `height` output,
+/// one value per 16 x 16 pixel token, row-major: 1 repaints the token, 0 keeps
+/// it. The mask is resized to the output size as the start image is, then a
+/// token repaints when any of its pixels is at least 128 (max-pooled, so
+/// edges stay inside the repainted region). Throws `std::invalid_argument`
+/// when no token repaints.
+std::vector<float> TokenMask(const Mask& mask, int width, int height);
 std::vector<float> FlowSigmas(int steps, int image_tokens);
 /// Image to image as Diffusers' img2img `strength`: the tail of a full
 /// schedule that runs its last `steps * strength` steps (at least one).

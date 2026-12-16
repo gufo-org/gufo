@@ -544,6 +544,72 @@ int main(int argc, char** argv) {
   ValidateRequest(Request{
       .prompt = "", .images = {}, .init_image = image, .strength = 0.5});
   static_assert(kCapabilities.guidance && kCapabilities.image_to_image);
+  // Inpainting: the mask needs the start image's size, at any strength.
+  static_assert(kCapabilities.inpainting);
+  const Mask pixel_mask{2, 2, {0, 0, 255, 0}};
+  ValidateRequest(Request{
+      .prompt = "", .images = {}, .init_image = image, .mask = pixel_mask});
+  for (const auto& invalid :
+       {Request{.prompt = "", .images = {}, .mask = pixel_mask},
+        Request{.prompt = "",
+                .images = {},
+                .init_image = image,
+                .mask = Mask{1, 2, {0, 255}}},
+        Request{.prompt = "",
+                .images = {},
+                .init_image = image,
+                .mask = Mask{2, 2, {255}}},
+        // Nonzero but never half selected (OpenAI alpha 200): no token.
+        Request{.prompt = "",
+                .images = {},
+                .init_image = image,
+                .mask = Mask{2, 2, {55, 55, 55, 55}}},
+        Request{.prompt = "",
+                .images = {},
+                .init_image = image,
+                .mask = Mask{2, 2, {0, 0, 0, 0}}}}) {
+    bool rejected = false;
+    try {
+      ValidateRequest(invalid);
+    } catch (const std::invalid_argument&) {
+      rejected = true;
+    }
+    assert(rejected);
+  }
+  // One value per 16 x 16 token, max-pooled after the resize to the output.
+  {
+    Mask mask{64, 32, std::vector<std::uint8_t>(64 * 32)};
+    mask.values[5 * 64 + 40] = 255;   // token (0, 2)
+    mask.values[31 * 64 + 63] = 128;  // token (1, 3), at the threshold
+    mask.values[20 * 64 + 3] = 127;   // below it
+    const auto tokens = TokenMask(mask, 64, 32);
+    const std::vector<float> expected{0, 0, 1, 0, 0, 0, 0, 1};
+    assert(tokens == expected);
+    // A start image at another size resizes its mask with it.
+    Mask half{32, 16, std::vector<std::uint8_t>(32 * 16)};
+    for (int y = 0; y < 16; ++y)
+      for (int x = 16; x < 32; ++x)
+        half.values[y * 32 + x] = 255;
+    const std::vector<float> right{0, 0, 1, 1, 0, 0, 1, 1};
+    assert(TokenMask(half, 64, 32) == right);
+    // An invalid output size, or a mask whose selected pixels fall below
+    // the threshold after the resize, is refused.
+    Mask speck{128, 64, std::vector<std::uint8_t>(128 * 64)};
+    speck.values[10 * 128 + 10] = 255;  // a lone pixel averages away at 1/2
+    assert(TokenMask(speck, 128, 64)[0] == 1);
+    for (const auto& [invalid, width] :
+         {std::pair{mask, 72}, std::pair{speck, 64},
+          std::pair{Mask{64, 32, std::vector<std::uint8_t>(64 * 32, 127)},
+                    64}}) {
+      bool rejected = false;
+      try {
+        (void)TokenMask(invalid, width, width / 2);
+      } catch (const std::invalid_argument&) {
+        rejected = true;
+      }
+      assert(rejected);
+    }
+  }
 
   // Flat request fields (#885): the same names on JSON generations and
   // multipart edits, as SDK `extra_body` sends them.
@@ -640,6 +706,31 @@ int main(int argc, char** argv) {
          captured.height == 32 && captured.negative_prompt == "blurry");
   http.body = edit_form(0, {{"prompt", "a"}, {"strength", "0.5"}});
   assert(gufo::server::HandleImageApiRequest(http, guided).status == 400);
+  // An edit mask (OpenAI: transparent repaints) makes the first image the
+  // start image at full strength too; the others stay references.
+  const auto masked_form = [&](int images,
+                               const std::vector<std::uint8_t>& mask,
+                               const Fields& fields) {
+    std::string part =
+        "--boundary\r\nContent-Disposition: form-data; name=\"mask\"; "
+        "filename=\"m.png\"\r\nContent-Type: image/png\r\n\r\n";
+    part.append(reinterpret_cast<const char*>(mask.data()), mask.size());
+    return part + "\r\n" + edit_form(images, fields);
+  };
+  http.body = masked_form(2, png, {{"prompt", "a"}, {"size", "256x256"}});
+  assert(gufo::server::HandleImageApiRequest(http, guided).status == 200);
+  assert(captured.strength == 1 && captured.init_image &&
+         captured.images.size() == 1 && captured.mask &&
+         captured.mask->width == 2 &&
+         captured.mask->values == std::vector<std::uint8_t>({0, 127, 255, 0}));
+  // Fully opaque, or another size than the start image: refused.
+  const auto opaque =
+      EncodePng(Image{2, 2, std::vector<std::uint8_t>(16, 255)});
+  const auto wide = EncodePng(Image{4, 2, std::vector<std::uint8_t>(32, 0)});
+  for (const auto* mask : {&opaque, &wide}) {
+    http.body = masked_form(1, *mask, {{"prompt", "a"}});
+    assert(gufo::server::HandleImageApiRequest(http, guided).status == 400);
+  }
   http.body = edit_form(1, {{"prompt", "a"}, {"guidance_scale", "x"}});
   assert(gufo::server::HandleImageApiRequest(http, guided).status == 400);
   // A provider without the capabilities refuses the fields instead of
@@ -652,6 +743,8 @@ int main(int argc, char** argv) {
           gufo::ext::ImageCapabilities{.edits = true}),
       "image-test");
   http.body = edit_form(1, {{"prompt", "a"}, {"strength", "0.5"}});
+  assert(gufo::server::HandleImageApiRequest(http, plain).status == 400);
+  http.body = masked_form(1, png, {{"prompt", "a"}});
   assert(gufo::server::HandleImageApiRequest(http, plain).status == 400);
   http.path = "/v1/images/generations";
   http.headers = {{"Content-Type", "application/json"}};

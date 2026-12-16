@@ -220,6 +220,45 @@ void ValidateRequest(const Request& request) {
     throw std::invalid_argument("strength below 1 requires an input image");
   if (request.init_image)
     CheckImage(*request.init_image);
+  if (request.mask) {
+    const auto& mask = *request.mask;
+    if (!request.init_image)
+      throw std::invalid_argument("mask requires a start image");
+    if (mask.width != request.init_image->width ||
+        mask.height != request.init_image->height ||
+        mask.values.size() != static_cast<std::size_t>(mask.width) *
+                                  static_cast<std::size_t>(mask.height))
+      throw std::invalid_argument("mask must have the start image's size");
+    (void)TokenMask(mask, request.width, request.height);
+  }
+}
+
+std::vector<float> TokenMask(const Mask& mask, int width, int height) {
+  if (width % 16 || height % 16 || width <= 0 || height <= 0)
+    throw std::invalid_argument("invalid inpainting output size");
+  // Resize as the start image (Pillow Lanczos), through a gray RGBA copy.
+  Image gray{mask.width, mask.height,
+             std::vector<std::uint8_t>(mask.values.size() * 4, 255)};
+  for (std::size_t i = 0; i < mask.values.size(); ++i)
+    for (int c = 0; c < 3; ++c)
+      gray.rgba[i * 4 + c] = mask.values[i];
+  const auto resized = ResizeImage(gray, width, height);
+  // A token repaints when any of its pixels is at least half selected, the
+  // threshold of Diffusers' binarized mask.
+  const int columns = width / 16;
+  std::vector<float> tokens(static_cast<std::size_t>(columns) * (height / 16));
+  bool any = false;
+  for (int y = 0; y < height; ++y)
+    for (int x = 0; x < width; ++x)
+      if (resized.rgba[(static_cast<std::size_t>(y) * width + x) * 4] >= 128) {
+        tokens[static_cast<std::size_t>(y / 16) * columns + x / 16] = 1;
+        any = true;
+      }
+  if (!any)
+    throw std::invalid_argument(
+        "mask repaints no 16 x 16 block: resized to the output size, no mask "
+        "pixel is at least half selected");
+  return tokens;
 }
 
 float ResolveGuidance(const Request& request) {

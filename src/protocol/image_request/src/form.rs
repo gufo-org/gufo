@@ -11,7 +11,7 @@ const MAX_IMAGES: usize = 10;
 /// `core::kMaxEncodedImageBytes`, for all uploads together.
 const MAX_IMAGE_BYTES: usize = 20 << 20;
 /// `core::kMaxImagePixels`, for all uploads together.
-const MAX_PIXELS: usize = 32 << 20;
+pub(crate) const MAX_PIXELS: usize = 32 << 20;
 const MAX_FIELD_BYTES: usize = 64 << 10;
 /// Fields whose text is JSON.
 const JSON_FIELDS: [&[u8]; 7] =
@@ -27,6 +27,8 @@ pub struct Form {
     pub fields: Vec<(Vec<u8>, Entry)>,
     /// The width and height of each upload, in order.
     pub uploads: Vec<(i32, i32)>,
+    /// The width and height of the mask upload.
+    pub mask: Option<(i32, i32)>,
     image_bytes: usize,
     pixels: usize,
 }
@@ -53,7 +55,24 @@ impl Form {
             return Ok(());
         }
         if name == b"mask" {
-            return bad_request("mask uploads are unsupported; provide annotated reference images");
+            if self.mask.is_some() {
+                return bad_request("duplicate field mask");
+            }
+            // The mask counts toward the upload bytes and pixels, not the images.
+            if data.len() > MAX_IMAGE_BYTES - self.image_bytes {
+                return bad_request("image inputs exceed 10 images or 20 MiB");
+            }
+            self.image_bytes += data.len();
+            let Some((width, height)) = host.load_image(Source::MaskUpload, data)? else {
+                return Err(Failure::Internal);
+            };
+            self.mask = Some((width, height));
+            let area = (width as usize).saturating_mul(height as usize);
+            self.pixels = self.pixels.saturating_add(area);
+            if self.pixels > MAX_PIXELS {
+                return bad_request("image inputs exceed 32 megapixels combined");
+            }
+            return Ok(());
         }
         if self.fields.iter().any(|(key, _)| key == name) {
             return bad_request_with("duplicate field ", name);

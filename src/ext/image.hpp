@@ -22,6 +22,14 @@ struct ImageBuffer {
   std::vector<std::uint8_t> rgba;
 };
 
+/// One byte per pixel, row-major: 255 repaints the pixel, 0 keeps it.
+/// Runners may threshold values in between.
+struct ImageMask {
+  int width{0};
+  int height{0};
+  std::vector<std::uint8_t> values;
+};
+
 struct ImageMetrics {
   double prompt_ms{0};
   double denoise_ms{0};
@@ -84,6 +92,11 @@ struct ImageRequest {
   /// `init_image` and `ImageCapabilities::image_to_image`.
   std::optional<ImageBuffer> init_image{};
   double strength{1};
+  /// Inpainting: the region of `init_image` to repaint, at its size, with at
+  /// least one nonzero value. The rest of the start image is kept. Applies at
+  /// any `strength`; at 1 the region starts from pure noise. Requires
+  /// `init_image` and `ImageCapabilities::inpainting`.
+  std::optional<ImageMask> mask{};
 };
 
 /// Request features a runner accepts beyond text-to-image generation. The
@@ -99,6 +112,8 @@ struct ImageCapabilities {
   bool guidance{false};
   /// Accepts `init_image` with `strength` below 1.
   bool image_to_image{false};
+  /// Accepts `mask` with `init_image`, at any `strength`.
+  bool inpainting{false};
 };
 
 /// Thrown by `ImageRunner::Generate` when the request does not fit into the
