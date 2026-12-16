@@ -271,6 +271,19 @@ void Run(const std::string& path, const std::filesystem::path& directory) {
   const auto prompt = model->Tokenize(text);
   const auto stock = Prompt(first, prompt);
   const auto stock_reply = Decode(first, 24);
+  // One decode row after a stock prompt, taking `selection` alone: the
+  // single-row paths must apply each update, not only prefill.
+  const auto decode_step = [&](const Selection& selection) {
+    first.Invalidate();
+    (void)Prompt(first, prompt);
+    (void)first.InstallLora(selection);
+    Check(first.Evaluate(stock_reply.front(), &error), error);
+    auto logits = Logits(first);
+    first.Invalidate();
+    return logits;
+  };
+  Install(first, nullptr);
+  const auto stock_step = decode_step(nullptr);
 
   for (std::size_t i = 0; i < projections.size(); ++i) {
     const auto selection = Select(files[i], 1.0F);
@@ -282,6 +295,10 @@ void Run(const std::string& path, const std::filesystem::path& directory) {
     Check(!first.InstallLora(Select(files[i], 1.0F)),
           "an equal selection reported a change");
     Check(Prompt(first, prompt) == adapted, "an equal selection lost state");
+    Install(first, nullptr);
+    Check(decode_step(selection) != stock_step,
+          "projection " + std::to_string(i) + " took no update in decode");
+    Install(first, nullptr);
   }
 
   const auto selection = Select(files.back(), 1.0F);
