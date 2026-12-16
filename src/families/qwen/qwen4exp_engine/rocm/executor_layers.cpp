@@ -1351,8 +1351,7 @@ bool Executor::DefaultLinearAttention(const DeviceLayer& l,
       half_output ? reinterpret_cast<__half*>(s_.gdn_out) : nullptr;
   // Shift successive rows off the 12 KiB pitch while retaining every half.
   // The existing F32 scratch has room for these slightly padded F16 rows.
-  // Only the shapes the padded GEMM takes (DenseF16PaddedStride): a TP=2
-  // rank's half-width projection keeps contiguous rows.
+  // Only the shapes the padded GEMM takes (DenseF16PaddedStride).
   const auto half_stride =
       half_output && !lora ? static_cast<std::uint32_t>(DenseF16PaddedStride(
                                  n_tokens, l.ssm_out.rows, l.ssm_out.cols))
@@ -1540,10 +1539,10 @@ bool Executor::DefaultAttention(
     const bool fused_projection =
         !projections_ready && WideProjections(n_tokens) &&
         n_tokens <= options_.max_batch && DenseF16Route(l.attn_qkv, n_tokens) &&
-        l.attn_qkv.rows == (2 * heads.attn + 4) * 256 &&
+        l.attn_qkv.rows == 2 * (heads.attn + heads.attn_kv) * 256 &&
         l.attn_qkv.cols == c.hidden_size && c.MatchGeometry().has_value() &&
-        heads.attn_kv == 2 && heads.attn_dim == 256 && c.rotary_dim == 64 &&
-        !HasMixerInputLora(l);
+        (heads.attn_kv == 2 || heads.attn_kv == 1) && heads.attn_dim == 256 &&
+        c.rotary_dim == 64 && !HasMixerInputLora(l);
     if (fused_projection) {
       PrepareHalfInput(x, n_tokens, l.attn_qkv.cols);
       prepared = AttentionF16Gemm(
@@ -1551,7 +1550,7 @@ bool Executor::DefaultAttention(
           static_cast<const __half*>(s_.x_half), l.attn_q_norm.f32(),
           l.attn_k_norm.f32(), s_.q, s_.attn_gate, s.k_cache, s.v_cache,
           n_tokens, pos, c.rope_theta, c.rms_eps, heads.attn, c.hidden_size,
-          stream_, s.rope, yarn_);
+          stream_, s.rope, yarn_, heads.attn_kv);
       if (!prepared) {
         AssignError(error_msg, "fused attention projection failed");
         return false;

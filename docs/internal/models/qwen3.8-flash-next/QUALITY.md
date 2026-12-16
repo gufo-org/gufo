@@ -12,6 +12,9 @@ With TP=2 each rank computes half of every split block. Its precision
 contract:
 
 - Both ranks run the weight and activation encodings of one host.
+- A rank's half of a split mixer runs one host's prefill kernels.
+  `attention_ops_test`, `projection_ops_test` and `routed_wmma_ops_test`
+  compare a rank's slice with the whole kernel's output bit for bit.
 - Each rank's partial of a split block is F32, and the exchange carries it as
   F32.
 - TP changes the order of the sums over a split block's halves, and fixes

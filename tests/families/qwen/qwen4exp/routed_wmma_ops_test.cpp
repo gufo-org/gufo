@@ -1885,6 +1885,33 @@ int main() {
     ok = Ok(Run(q::WeightType::kQ8_0, 3000, 1, 64, 2560, 640, 0x16160004U,
                 16)) &&
          ok;
+    // Q8_0 gate/up view (the Q8 model): separate projections on both tiles.
+    for (const std::uint32_t tile : {48U, 16U}) {
+      ok = Ok(Run(q::WeightType::kQ8_0, 300, 10, 64, 640, 2560, 0x08080001U,
+                  tile)) &&
+           ok;
+    }
+    // A TP2 rank's share of every expert: gate/up keep 320 of 640 output rows
+    // (a half-filled final 128-row tile), down keeps 320 of 640 inputs.
+    for (const std::uint32_t tile : {48U, 16U}) {
+      ok = Ok(Run(q::WeightType::kQ4_K, 300, 10, 64, 320, 2560, 0x32000001U,
+                  tile)) &&
+           ok;
+      ok = Ok(Run(q::WeightType::kQ5_K, 300, 10, 64, 320, 2560, 0x32000002U,
+                  tile)) &&
+           ok;
+      ok = Ok(Run(q::WeightType::kQ8_0, 300, 10, 64, 320, 2560, 0x32000005U,
+                  tile)) &&
+           ok;
+    }
+    for (const std::uint32_t tile : {128U, 16U}) {
+      ok = Ok(Run(q::WeightType::kQ5_1, 3000, 1, 64, 2560, 320, 0x32000003U,
+                  tile)) &&
+           ok;
+      ok = Ok(Run(q::WeightType::kQ8_0, 3000, 1, 64, 2560, 320, 0x32000004U,
+                  tile)) &&
+           ok;
+    }
     return ok ? 0 : 1;
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';
