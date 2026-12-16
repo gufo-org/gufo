@@ -20,7 +20,6 @@ struct Dflash2Metadata {
 
   [[nodiscard]] std::string Defaulted() const;
   [[nodiscard]] std::string Info() const;
-  [[nodiscard]] std::string Warning() const;
 };
 
 /// Validate the drafter against the target before any device allocation.

@@ -59,6 +59,11 @@ Dflash2Metadata ResolveDflash2Metadata(const core::GgufReader& r,
       dim("dflash.attention.sliding_window") !=
           static_cast<int>(Dflash2::kWindow))
     throw std::runtime_error("unsupported DFlash2 hyperparameters");
+  // Without the key, a drafter reads its checkpoint's feature: RadixArk's
+  // Qwen4-35B-A3B drafter, the only one of its shape, reads the mixed read
+  // (Unsloth's GGUF of it omits the key); Flash-Next's, the stream mean.
+  if (feature.empty() && spec.shape == d2::kQwen4Shape)
+    spec.feature = Dflash2::Feature::kMixedRead;
   const int width = spec.shape.embd;
   if (width != target.width)
     throw std::runtime_error("DFlash2 width " + std::to_string(width) +
@@ -124,24 +129,6 @@ std::string Dflash2Metadata::Info() const {
   line << " width=" << shape.embd << " block=" << d2::kBlock
        << " mask_id=" << mask_id << " defaulted=" << Defaulted();
   return line.str();
-}
-
-std::string Dflash2Metadata::Warning() const {
-  if (!default_feature && !default_causal && !default_theta)
-    return {};
-  std::string line = "event=dflash2_defaults defaulted=" + Defaulted();
-  if (default_causal)
-    line += " causal=false";
-  if (default_theta)
-    line += " rope_theta=10000";
-  if (default_feature) {
-    line += " dflash.target_feature defaults to stream_mean.";
-    if (shape.embd == d2::kQwen4Shape.embd)
-      line +=
-          " Mixed-feature qwen4-35b-a3b drafters need "
-          "dflash.target_feature=hc_mixed or draft acceptance can drop.";
-  }
-  return line;
 }
 
 }  // namespace gufo::models::qwen4exp

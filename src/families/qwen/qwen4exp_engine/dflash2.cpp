@@ -338,10 +338,6 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     out->target_layers_ = spec.target_layers;
     if (server::Logger::Enabled(server::LogLevel::kInfo))
       server::Logger::Info("gufo.dflash2", spec.Info());
-    if (server::Logger::Enabled(server::LogLevel::kWarn)) {
-      if (const auto warning = spec.Warning(); !warning.empty())
-        server::Logger::Warn("gufo.dflash2", warning);
-    }
     return out;
   } catch (const std::exception& e) {
     if (error)

@@ -85,7 +85,6 @@ int main() {
               "rope_theta=500000 target_layers=20,24,28,32,36 width=2048 "
               "block=8 mask_id=123 defaulted=none",
           "mixed config");
-  Require(mixed.Warning().empty(), "unexpected mixed warning");
 
   Fixture flash{.flash_next = true,
                 .feature = "stream_mean",
@@ -93,34 +92,28 @@ int main() {
                 .theta = 10000.f};
   const auto mean = Resolve(flash, 2560);
   Require(mean.feature == Dflash2::Feature::kStreamMean && !mean.causal &&
-              mean.target_layers.back() == 46 && mean.Warning().empty(),
+              mean.target_layers.back() == 46,
           "explicit legacy values");
 
+  // Unsloth's GGUF of the Qwen4 drafter omits the feature: it still reads
+  // the mixed read.
   Fixture missing{.feature = {}, .causal = {}, .theta = {}};
   const auto defaults = Resolve(missing);
   Require(defaults.Info() ==
-              "event=dflash2_load target_feature=stream_mean causal=false "
+              "event=dflash2_load target_feature=hc_mixed causal=false "
               "rope_theta=10000 target_layers=20,24,28,32,36 width=2048 "
               "block=8 mask_id=123 defaulted=dflash.target_feature,"
               "dflash.attention.causal,dflash.rope.freq_base",
-          "legacy defaults");
-  Require(defaults.Warning() ==
-              "event=dflash2_defaults defaulted=dflash.target_feature,"
-              "dflash.attention.causal,dflash.rope.freq_base "
-              "causal=false rope_theta=10000 "
-              "dflash.target_feature defaults to stream_mean. Mixed-feature "
-              "qwen4-35b-a3b drafters need dflash.target_feature=hc_mixed or "
-              "draft acceptance can drop.",
-          "mixed feature warning");
+          "Qwen4 defaults");
+  Require(Resolve({.feature = "stream_mean"}).feature ==
+              Dflash2::Feature::kStreamMean,
+          "explicit stream mean on the Qwen4 shape");
   missing.flash_next = true;
   const auto legacy = Resolve(missing, 2560);
   Require(legacy.feature == Dflash2::Feature::kStreamMean && !legacy.causal &&
-              legacy.theta == 10000.f &&
-              legacy.Warning().find("hc_mixed") == std::string::npos,
+              legacy.theta == 10000.f,
           "legacy Flash-Next");
-  Require(Resolve({.causal = {}}).Warning() ==
-              "event=dflash2_defaults defaulted=dflash.attention.causal "
-              "causal=false",
+  Require(Resolve({.causal = {}}).Defaulted() == "dflash.attention.causal",
           "only causal defaulted");
 
   Reject({.feature = "bad"}, "unsupported DFlash2 target feature bad");
