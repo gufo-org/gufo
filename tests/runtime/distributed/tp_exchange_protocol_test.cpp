@@ -176,6 +176,27 @@ void WindowRejectsWrongIdentitySizeAndOrder() {
               PaddedLength(kSmallMessageBytes) == kSmallMessageBytes &&
               PaddedLength(kSmallMessageBytes + 1) == kSmallMessageBytes + 32,
           "padding changed");
+  // A scope's small messages share the longest length so far; a larger one
+  // keeps its own, and a new scope starts small again.
+  using gufo::distributed::kUniformMessageBytes;
+  using gufo::distributed::ScopeLengths;
+  ScopeLengths lengths;
+  const std::size_t region = 2 * 18 * 1024 + 64;
+  Require(lengths.Next(8 * 1024) == kSmallMessageBytes &&
+              lengths.Next(region) == PaddedLength(region) &&
+              lengths.Next(10 * 1024) == PaddedLength(region) &&
+              lengths.Next(kUniformMessageBytes + 1) ==
+                  PaddedLength(kUniformMessageBytes + 1) &&
+              lengths.Next(64) == PaddedLength(region),
+          "scope lengths changed");
+  lengths.Reset();
+  Require(lengths.Next(64) == kSmallMessageBytes, "a scope kept its length");
+  Require(
+      gufo::distributed::WindowMessage(0, 1, 64, PaddedLength(region)).length ==
+              PaddedLength(region) &&
+          gufo::distributed::WindowMessage(0, 1, region, kSmallMessageBytes)
+                  .length == PaddedLength(region),
+      "window message length");
   ExchangeSequence exact_size(Placement::kWindowSend);
   Require(exact_size.Begin(0, Window(5, 0, 64), &error), error);
   Require(!Take(exact_size, Message(5, 0, 60), nullptr, &error),

@@ -1,5 +1,6 @@
 #include "src/runtime/distributed/tp_exchange_protocol.hpp"
 
+#include <algorithm>
 #include <utility>
 
 namespace gufo::distributed {
@@ -28,10 +29,11 @@ std::uint32_t WindowImmediate(std::uint64_t scope_id,
 }
 
 ExpectedMessage WindowMessage(std::uint64_t scope_id,
-                              std::uint64_t operation_id,
-                              std::size_t bytes) noexcept {
+                              std::uint64_t operation_id, std::size_t bytes,
+                              std::size_t length) noexcept {
   return {.immediate = WindowImmediate(scope_id, operation_id, bytes),
-          .length = static_cast<std::uint32_t>(PaddedLength(bytes))};
+          .length = static_cast<std::uint32_t>(
+              std::max(length, PaddedLength(bytes)))};
 }
 
 std::uint32_t HostImmediate(std::uint64_t operation_id) noexcept {

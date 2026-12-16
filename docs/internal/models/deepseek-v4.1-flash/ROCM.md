@@ -160,6 +160,10 @@ this section covers the DeepSeek side and the link it was measured on.
 RoCE v2 devices (`gufo diagnose --section rdma` lists them), and the pair uses
 one device with GID index 1. The driver stripes its rails over both cables, so
 a second device adds no bandwidth ([EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair)).
+The driver keeps a queue pair's receive credit only while its sends keep one
+length, so every message up to 32 KiB is sent at 32 KiB, and within one model
+call every message up to 1 MiB at the longest such length the call has sent
+(`ScopeLengths` in `src/runtime/distributed/tp_exchange_protocol.hpp`).
 The pairing and control connections run over TCP on another network. Measured
 with `distributed_tp_exchange_bench`: a 10 KiB exchange takes 21 µs at p50,
 and bulk copies reach 6.8 GB/s per direction device to device.
@@ -192,8 +196,9 @@ at load, and the drafter (4.72 GiB resident, plus a copy of the full head for
 its rerank) loads on the rank with more, logging `tp_drafter_placement`. That
 rank drafts each block and sends it over the link; both verify the same rows,
 in greedy blocks only (the other rank has no proposal distributions for
-sampled drafts). The drafter pass, 4.9-5.8 ms of a ~76 ms cycle, is the only
-work the other rank waits for; verification takes the rest.
+sampled drafts). The drafter pass, 4.9-5.8 ms per cycle, is the only work
+the other rank waits for. Verification takes the rest: 51.9 ms with one
+draft and 79.2 ms with five, against 39.5 ms for a plain step.
 
 **Known failure.** On December 16, 2026 the link failed mid-prefill with
 `Work Request Flushed Error (status 5)`; both ranks exited. Afterwards every

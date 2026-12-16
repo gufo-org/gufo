@@ -325,6 +325,7 @@ public:
       return false;
     }
     bound_scope_ = scope_id;
+    scope_lengths_.Reset();
     return true;
   }
 
@@ -372,8 +373,8 @@ public:
       return nullptr;
     }
     std::string transfer_error;
-    const float* peer =
-        Transfer(*bound_scope_, next_operation_, bytes, &transfer_error);
+    const float* peer = Transfer(*bound_scope_, next_operation_, bytes,
+                                 ScopeLength(bytes), &transfer_error);
     if (peer == nullptr) {
       Poison(error, std::move(transfer_error));
       return nullptr;
@@ -410,6 +411,7 @@ public:
       jobs_.push_back({.ready = ready,
                        .data = data,
                        .bytes = bytes,
+                       .length = ScopeLength(bytes),
                        .scope_id = *bound_scope_,
                        .operation_id = operation});
     }
@@ -500,6 +502,7 @@ public:
     {
       std::lock_guard jobs(jobs_mutex_);
       jobs_.push_back({.bytes = bytes,
+                       .length = ScopeLength(bytes),
                        .scope_id = *bound_scope_,
                        .operation_id = operation,
                        .queued = true});
@@ -786,6 +789,8 @@ private:
     hipEvent_t ready{nullptr};
     const float* data{nullptr};
     std::size_t bytes{0};
+    /// The padded message length (ScopeLength at enqueue time).
+    std::size_t length{0};
     std::uint64_t scope_id{0};
     std::uint64_t operation_id{0};
     /// A QueuePartial exchange: the GPU stages it and waits for it.
@@ -1133,12 +1138,19 @@ private:
     return true;
   }
 
+  /// The length of the bound scope's next exchange, of `bytes`. Under
+  /// `mutex_`, in exchange order.
+  [[nodiscard]] std::size_t ScopeLength(std::size_t bytes) noexcept {
+    return scope_lengths_.Next(bytes);
+  }
+
   /// Sends the partial staged for `operation` and waits for the peer's.
   /// Returns the peer's partial on the GPU, or null.
   [[nodiscard]] const float* Transfer(std::uint64_t scope_id,
                                       std::uint64_t operation,
-                                      std::size_t bytes, std::string* error) {
-    if (!TransferChunk(scope_id, operation, bytes, bytes, error)) {
+                                      std::size_t bytes, std::size_t length,
+                                      std::string* error) {
+    if (!TransferChunk(scope_id, operation, bytes, bytes, error, length)) {
       return nullptr;
     }
     return reinterpret_cast<const float*>(ReceiveDeviceWindow(operation) +
@@ -1159,14 +1171,14 @@ private:
                                    std::uint64_t operation,
                                    std::size_t send_bytes,
                                    std::size_t receive_bytes,
-                                   std::string* error) {
+                                   std::string* error, std::size_t length = 0) {
     const std::size_t window = (operation % kWindows) * config_.window_bytes;
     if (placement_ == Placement::kWindowSend) {
       if (!PostWindowsThrough(operation, error)) {
         return false;
       }
       const ExpectedMessage outgoing =
-          WindowMessage(scope_id, operation, send_bytes);
+          WindowMessage(scope_id, operation, send_bytes, length);
       {
         std::lock_guard lock(send_mutex_);
         if (!qp_->PostSend(kSendTag | operation,
@@ -1176,7 +1188,8 @@ private:
         }
       }
       return WaitForExchange(
-          operation, WindowMessage(scope_id, operation, receive_bytes), error);
+          operation, WindowMessage(scope_id, operation, receive_bytes, length),
+          error);
     }
     const HostHeader outgoing{
         .scope_id = scope_id,
@@ -1377,7 +1390,7 @@ private:
       } else if (job.queued) {
         if (WaitReady(job.operation_id + 1, &finished.error)) {
           finished.peer = Transfer(job.scope_id, job.operation_id, job.bytes,
-                                   &finished.error);
+                                   job.length, &finished.error);
         }
       } else if (!device ||
                  hipStreamWaitEvent(copy_stream_, job.ready, 0) != hipSuccess ||
@@ -1389,7 +1402,7 @@ private:
         finished.error = "HIP staging of an overlapped TP exchange failed";
       } else {
         finished.peer = Transfer(job.scope_id, job.operation_id, job.bytes,
-                                 &finished.error);
+                                 job.length, &finished.error);
       }
       const bool failed = finished.peer == nullptr;
       if (failed) {
@@ -1527,6 +1540,7 @@ private:
   // error_mutex_, send_mutex_.
   std::mutex mutex_;
   std::optional<std::uint64_t> bound_scope_;
+  ScopeLengths scope_lengths_;
   // Monotonic for the communicator's lifetime; the scope supplies the
   // request's identity.
   std::uint64_t next_operation_{0};

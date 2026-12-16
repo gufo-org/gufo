@@ -102,7 +102,7 @@ on a fresh server, `max_tokens` 1.
 | Workload | One host | TP2 pair | Gain |
 | --- | ---: | ---: | ---: |
 | Decode, AR, median (range) | 11.41 (9.22-13.21) tok/s | 24.61 (23.54-24.77) tok/s | 2.16× |
-| Decode, DSpark, median (range) | 12.51 (10.39-14.40) tok/s | 31.56 (26.00-38.95) tok/s | 2.52× |
+| Decode, DSpark, median (range) | 12.51 (10.39-14.40) tok/s | 39.44 (29.08-46.94) tok/s | 3.15× |
 | Prefill, 2,817 tokens | 205.8 tok/s | 1,318.2 tok/s | 6.41× |
 | Prefill, 7,934 tokens | 298.6 tok/s | 1,528.0 tok/s | 5.12× |
 | Prefill, 28,499 tokens | 566.0 tok/s | 1,837.2 tok/s | 3.25× |
