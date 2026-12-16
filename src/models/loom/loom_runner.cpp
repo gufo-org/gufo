@@ -16,6 +16,8 @@
 //   it, and streamed to Gufo in one canonical markup: reasoning inside
 //   <think>...</think>, answers as text, tool calls as <tool_call> JSON
 //   blocks. Gufo's parsers then serve every endpoint for every architecture.
+//   Calls in a syntax Gufo reads itself (Qwen XML, Hermes, and the formats
+//   loom_tool_scan.hpp registers) stream raw, in the model's own spelling.
 //
 // Sampling runs on device with the package's sampler (temperature, top-k,
 // top-p, seed). Gufo's grammar constraints, logprobs, min-p and penalties need
@@ -33,6 +35,7 @@
 #include "loom_chat.hpp"
 #include "loom_dialect.hpp"
 #include "loom_source.hpp"
+#include "loom_tool_scan.hpp"
 
 namespace gufo::loom {
 namespace {
@@ -201,6 +204,61 @@ private:
   std::vector<Width> widths_;
 };
 
+// ------------------------------------------------------------ dialects ---
+
+// Package call formats Gufo's host parses through a dialect registered here
+// (loom_register), by call_format: their calls stream as the model writes
+// them. The marker opening a call is the syntax's own.
+struct ScannedFormat {
+  std::string_view call_format;
+  std::string_view id;
+};
+inline constexpr std::array<ScannedFormat, 1> kScannedFormats{{
+    {"gemma4", "loom-gemma4"},
+}};
+
+const ScannedFormat* FindScannedFormat(std::string_view call_format) {
+  for (const auto& format : kScannedFormats)
+    if (format.call_format == call_format)
+      return &format;
+  return nullptr;
+}
+
+// The syntax of a scanned format; its spelling does not depend on the rest
+// of the package's chat configuration.
+const Syntax& ScannedSyntax(std::size_t index) {
+  static const auto syntaxes = [] {
+    std::vector<Syntax> all;
+    for (const auto& format : kScannedFormats) {
+      json::Value chat = json::Value::object();
+      chat["call_format"] = std::string(format.call_format);
+      all.push_back(*NativeDialectOf(chat).tools);
+    }
+    return all;
+  }();
+  return syntaxes.at(index);
+}
+
+template<std::size_t Index>
+void ScanFormat(std::string_view text,
+                std::span<const std::string_view> markers,
+                std::vector<ext::ScannedToolCall>* calls,
+                std::vector<std::pair<std::size_t, std::size_t>>* spans,
+                bool partial) {
+  ScanCalls(ScannedSyntax(Index), text, markers, calls, spans, partial);
+}
+
+template<std::size_t... Index>
+void RegisterScannedFormats(std::index_sequence<Index...>) {
+  (ext::RegisterToolDialect({
+       .markers = {std::string_view(ScannedSyntax(Index).open)},
+       .scan_tool_calls = &ScanFormat<Index>,
+       .id = std::string(kScannedFormats[Index].id),
+       .syntax = ScannedSyntax(Index),
+   }),
+   ...);
+}
+
 // --------------------------------------------------------------- runner ---
 
 class LoomRunner final : public ext::TextModelRunner {
@@ -240,11 +298,21 @@ public:
       // reader returns them.
       const auto& chat = *model_->chat_config();
       const auto format = chat.member_str("call_format");
-      if (format == "qwen_xml" || format == "hermes") {
+      const auto* scanned = FindScannedFormat(format);
+      if (format == "qwen_xml" || format == "hermes" || scanned) {
         qwen_calls_ = format == "qwen_xml";
         raw_calls_ = chat.member_str("call_marker", "<tool_call>");
         think_open_ = Trimmed(chat.member_str("think_open"));
         think_end_ = Trimmed(chat.member_str("think_end"));
+      }
+      if (scanned) {
+        const auto index =
+            static_cast<std::size_t>(scanned - kScannedFormats.data());
+        dialect_id_ = std::string(scanned->id);
+        scanned_syntax_ = ScannedSyntax(index);
+        // The host finds calls by the syntax's opener: the raw text Gufo
+        // hands it starts there.
+        raw_calls_ = scanned_syntax_->open;
       }
     }
     close_tokens_ = DiscoverReasoningClose();
@@ -302,6 +370,13 @@ public:
       const override {
     return qwen_calls_ ? sampling::JsonConstraint::ToolFormat::kQwen
                        : sampling::JsonConstraint::ToolFormat::kJson;
+  }
+
+  // The registered dialect of a scanned format (kScannedFormats), else the
+  // built-in one ToolFormat names.
+  [[nodiscard]] std::string ToolDialectId() const override {
+    return dialect_id_.empty() ? ext::TextModelRunner::ToolDialectId()
+                               : dialect_id_;
   }
 
   // The grammar's view of the model's own tokens (see loom_dialect.hpp):
@@ -1839,7 +1914,8 @@ private:
     if (loom_text_embed_output_tools(loom.context->request, eos ? 0 : 1,
                                      json.data(), json.size(), &size) == 0) {
       json.resize(size);
-      tail += ToolMarkup(json, qwen_calls_);
+      tail += scanned_syntax_ ? WriteCalls(*scanned_syntax_, json)
+                              : ToolMarkup(json, qwen_calls_);
     }
     loom.flushed = true;
     step.selections.back().piece += tail;
@@ -2070,6 +2146,10 @@ private:
   // markers around them.
   std::string raw_calls_;
   bool qwen_calls_{false};
+  // A scanned format (kScannedFormats): the dialect the host parses calls
+  // with, and their syntax.
+  std::string dialect_id_;
+  std::optional<Syntax> scanned_syntax_;
   std::string think_open_;
   std::string think_end_;
   // Whether the log already said what this load does not enforce (WarnOnce).
@@ -2141,4 +2221,7 @@ void loom_text_provider_register(gufo::ext::Registry& registry) {
 
 void loom_register(gufo::ext::Registry& registry) {
   (void)registry;
+  // Host-side, before any runner exists (ToolDialect's lifetime rule).
+  gufo::loom::RegisterScannedFormats(
+      std::make_index_sequence<gufo::loom::kScannedFormats.size()>());
 }

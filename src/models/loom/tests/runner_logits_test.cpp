@@ -826,7 +826,9 @@ void TestDialects() {
     fake::reset();
     fake::state().script = PeakScript;
     // Formats Gufo parses raw: the package's reader withholds their calls.
-    fake::state().withhold_calls = format == "qwen_xml" || format == "hermes";
+    fake::state().withhold_calls =
+        format == "qwen_xml" || format == "hermes" || format == "gemma4";
+    fake::state().call_marker = c.open;
     Fixture f(true, 2, c.chat);
     const auto syntax = f.runner->ToolGrammarSyntax(ext::ChatRequest{});
     CHECK(syntax.has_value(),
@@ -1493,6 +1495,94 @@ void TestSpeculativeOff() {
   fake::reset();
 }
 
+// The calls ScanCalls reads from `text` with the Gemma 4 syntax.
+std::vector<ext::ScannedToolCall> ScanGemma4(
+    std::string_view text, bool partial,
+    std::vector<std::pair<std::size_t, std::size_t>>* spans = nullptr) {
+  const auto& syntax = ScannedSyntax(0);
+  const std::string_view markers[] = {syntax.open};
+  std::vector<ext::ScannedToolCall> calls;
+  ScanCalls(syntax, text, markers, &calls, spans, partial);
+  return calls;
+}
+
+void TestScannedGemma4() {
+  std::cerr << "gemma4: native calls stream through the registered dialect\n";
+  CHECK(kScannedFormats[0].call_format == "gemma4");
+  const std::string text =
+      "<|tool_call>call:get_weather{city:<|\"|>Paris, \"FR\"<|\"|>,days:3,"
+      "opts:{units:<|\"|>c<|\"|>,hours:[1,2]},ok:true}<tool_call|>"
+      " and <|tool_call>call:noop{}<tool_call|>";
+  std::vector<std::pair<std::size_t, std::size_t>> spans;
+  const auto calls = ScanGemma4(text, false, &spans);
+  CHECK(calls.size() == 2 && spans.size() == 2, "two calls");
+  if (calls.size() == 2) {
+    const auto& first = calls[0];
+    CHECK(first.name == "get_weather" && first.complete && first.valid);
+    CHECK(first.arguments.size() == 4, std::to_string(first.arguments.size()));
+    if (first.arguments.size() == 4) {
+      CHECK(first.arguments[0].name == "city" &&
+            first.arguments[0].value == "Paris, \"FR\"" &&
+            first.arguments[0].is_string);
+      CHECK(first.arguments[1].name == "days" &&
+            first.arguments[1].value == "3" && !first.arguments[1].is_string);
+      CHECK(first.arguments[2].value == R"({"units":"c","hours":[1,2]})",
+            first.arguments[2].value);
+      CHECK(first.arguments[3].value == "true");
+    }
+    CHECK(calls[1].name == "noop" && calls[1].arguments.empty());
+    CHECK(text.substr(spans[0].second, spans[1].first - spans[0].second) ==
+              " and ",
+          "the text between calls is content");
+  }
+
+  // Every prefix: at most the one unfinished call, its arguments and its
+  // open string only growing, and nothing of the closing delimiter.
+  std::size_t last_arguments = 0;
+  std::string last_open;
+  bool saw_open = false;
+  const auto first_call_end = text.find("<tool_call|>") + 12;
+  for (std::size_t n = 1; n < first_call_end; ++n) {
+    const auto partial = ScanGemma4(std::string_view(text).substr(0, n), true);
+    CHECK(partial.size() <= 1, "prefix " + std::to_string(n));
+    if (partial.empty())
+      continue;
+    const auto& call = partial[0];
+    CHECK(call.name == "get_weather", "prefix name " + call.name);
+    CHECK(call.arguments.size() >= last_arguments, "arguments only grow");
+    if (call.arguments.size() > last_arguments)
+      last_open.clear();
+    last_arguments = call.arguments.size();
+    if (call.unfinished) {
+      saw_open = true;
+      CHECK(call.unfinished->value.starts_with(last_open) &&
+                call.unfinished->value.find("<|") == std::string::npos,
+            "open string grows: '" + call.unfinished->value + "'");
+      last_open = call.unfinished->value;
+    }
+  }
+  CHECK(saw_open, "an open string streams");
+
+  // Malformed calls are content; a lone marker in prose too.
+  CHECK(ScanGemma4("<|tool_call>call:x{a:}<tool_call|>", false).empty());
+  CHECK(ScanGemma4("<|tool_call> is a marker", false).empty());
+  CHECK(ScanGemma4("<|tool_call>call:x{a:1", true).size() == 1,
+        "an unfinished call may still complete");
+
+  // The package reader's calls, spelled back natively, scan to the same.
+  const auto markup = WriteCalls(
+      ScannedSyntax(0),
+      R"([{"function":{"name":"get_weather","arguments":)"
+      R"("{\"days\":3,\"city\":\"Paris\",\"opts\":{\"b\":[true,null]}}"}},)"
+      R"({"function":{"name":"bad","arguments":"{\"q\":\"x<|\\\"|>y\"}"}}])");
+  CHECK(markup ==
+            "<|tool_call>call:get_weather{city:<|\"|>Paris<|\"|>,days:3,"
+            "opts:{b:[true,null]}}<tool_call|>",
+        markup);
+  const auto back = ScanGemma4(markup, false);
+  CHECK(back.size() == 1 && back[0].arguments.size() == 3);
+}
+
 void TestExtraStops() {
   std::cerr << "extra stops: llm_config's extra_eos_ids end a response\n";
   for (const bool logits : {false, true}) {
@@ -1575,6 +1665,7 @@ int main() {
   TestSpeculativeNeedsDrafter();
   TestSpeculativeOff();
   TestExtraStops();
+  TestScannedGemma4();
   TestSpanCapacityRetry();
   TestCopyGate();
   TestCopyDrafts();
