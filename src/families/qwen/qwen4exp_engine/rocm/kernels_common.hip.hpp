@@ -9,6 +9,7 @@
 #include <hip/hip_bfloat16.h>
 #include <hip/hip_fp16.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <hipcub/block/block_radix_sort.hpp>
@@ -54,6 +55,14 @@ constexpr bool IsSsmOutShape(std::size_t m, std::size_t k) noexcept {
       [&](const Geometry& g) { return m == g.hidden && k == SsmValueRows(g); });
 }
 
+/// [hidden, value_dim / 2]: a TP2 rank's GDN output projection, over half of
+/// the value heads.
+constexpr bool IsTpSsmOutShape(std::size_t m, std::size_t k) noexcept {
+  return AnyKnownGeometry([&](const Geometry& g) {
+    return m == g.hidden && 2 * k == SsmValueRows(g);
+  });
+}
+
 /// [q|k|v|z or q|gate|k|v, hidden]: the GDN and attention input projections.
 constexpr bool IsInputProjectionShape(std::size_t m, std::size_t k) noexcept {
   return AnyKnownGeometry([&](const Geometry& g) {
@@ -66,6 +75,7 @@ constexpr bool IsInputProjectionShape(std::size_t m, std::size_t k) noexcept {
 static_assert(IsHcUpShape(10240, 320) && IsHcUpShape(8192, 256));
 
 static_assert(IsSsmOutShape(2560, 6144) && IsSsmOutShape(2048, 4096));
+static_assert(IsTpSsmOutShape(2560, 3072));
 
 static_assert(IsInputProjectionShape(16384, 2560) &&
               IsInputProjectionShape(13312, 2560) &&

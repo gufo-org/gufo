@@ -1591,8 +1591,6 @@ constexpr std::uint32_t kWmmaHeadDim = 256;
 
 constexpr std::uint32_t kWmmaKvHeads = 2;
 
-constexpr std::uint32_t kWmmaKvWidth = kWmmaKvHeads * kWmmaHeadDim;
-
 constexpr std::uint32_t kWmmaHeads = 2;  // query heads per block, divides GQA
 
 // Sixteen queries keep the causal-tail accumulator in registers.
@@ -1623,7 +1621,7 @@ constexpr std::uint32_t kWmmaMemberShift = 28;
 /// four selections overlap far less than 32 (measured at 16k depth: 846
 /// versus 2,478 selected blocks against 512 per query).
 template<std::uint32_t kQueryRows, std::uint32_t kKeys, bool kPackHeads,
-         std::uint32_t kQueryHeads>
+         std::uint32_t kQueryHeads, std::uint32_t kKvHeads = kWmmaKvHeads>
 __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     const float* __restrict__ q, const float* __restrict__ gate,
     const __half* __restrict__ k_cache, const __half* __restrict__ v_cache,
@@ -1633,10 +1631,13 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   // The launcher accepts only four-token selection blocks. Keep that
   // geometry constant throughout the key sweep.
   constexpr std::uint32_t ratio = kWmmaRatio;
-  // Query heads per KV head, and the row width of the q and output rows.
+  // Query heads per KV head (of the whole model).
   constexpr std::uint32_t kWmmaGqa = kQueryHeads / kWmmaKvHeads;
-  constexpr std::uint32_t kWmmaAttnWidth = kQueryHeads * kWmmaHeadDim;
   constexpr std::uint32_t kHeadDim = kWmmaHeadDim;
+  // A TP rank holds whole query groups of fewer KV heads; each head's work is
+  // unchanged, only the row widths follow the heads present.
+  constexpr std::uint32_t kAttnWidth = kKvHeads * kWmmaGqa * kWmmaHeadDim;
+  constexpr std::uint32_t kKvWidth = kKvHeads * kWmmaHeadDim;
   constexpr std::uint32_t kRowBlocks = kPackHeads
                                            ? (kQueryRows * kWmmaGqa + 15) / 16
                                            : (kQueryRows / 16) * kWmmaHeads;
@@ -1668,10 +1669,10 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
   // This improves cache reuse without changing any query's key sweep.
   const std::uint32_t linear = blockIdx.y * gridDim.x + blockIdx.x;
   const std::uint32_t query_group =
-      first_query_group + (kPackHeads ? linear / kWmmaKvHeads : blockIdx.x);
+      first_query_group + (kPackHeads ? linear / kKvHeads : blockIdx.x);
   const std::uint32_t query_start = query_group * kQueryRows;
   const std::uint32_t kv_head =
-      kPackHeads ? linear % kWmmaKvHeads : blockIdx.y / (kWmmaGqa / kWmmaHeads);
+      kPackHeads ? linear % kKvHeads : blockIdx.y / (kWmmaGqa / kWmmaHeads);
   const std::uint32_t first_query_head =
       kPackHeads ? kv_head * kWmmaGqa
                  : (kv_head * kWmmaGqa) +
@@ -1722,8 +1723,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     const std::uint32_t local_query = row_query(s_rb, sub);
     const bool live = row_live(s_rb, sub);
     const float* q_row =
-        q +
-        (static_cast<std::size_t>(live ? local_query : 0) * kWmmaAttnWidth) +
+        q + (static_cast<std::size_t>(live ? local_query : 0) * kAttnWidth) +
         (static_cast<std::size_t>(live ? row_head(s_rb, sub) : 0) * kHeadDim);
 #pragma unroll
     for (std::uint32_t ks = 0; ks < kKStepsPerWave; ++ks) {
@@ -2013,8 +2013,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
     const std::uint32_t key_position = tile_key(tile, v_key);
     const bool live = key_position < context_end;
     const auto* src =
-        v_base +
-        (static_cast<std::size_t>(live ? key_position : 0) * kWmmaKvWidth);
+        v_base + (static_cast<std::size_t>(live ? key_position : 0) * kKvWidth);
 #pragma unroll
     for (std::uint32_t j = 0; j < kVRegs; ++j) {
       dst[j] = live ? *reinterpret_cast<const uint4*>(src + (j * 8))
@@ -2032,8 +2031,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
       dst[n] =
           live ? *reinterpret_cast<const uint4*>(
                      k_base +
-                     (static_cast<std::size_t>(key_position) * kWmmaKvWidth) +
-                     d8)
+                     (static_cast<std::size_t>(key_position) * kKvWidth) + d8)
                : make_uint4(0u, 0u, 0u, 0u);
     }
   };
@@ -2369,7 +2367,7 @@ __launch_bounds__(256, 2) __global__ void WmmaCausalAttentionKernel(
         }
         const float denominator = row_sum[(rb * 16) + row];
         const std::size_t offset =
-            (static_cast<std::size_t>(row_query(rb, row)) * kWmmaAttnWidth) +
+            (static_cast<std::size_t>(row_query(rb, row)) * kAttnWidth) +
             (static_cast<std::size_t>(row_head(rb, row)) * kHeadDim) +
             (dim_tile * 16) + sub;
         float value =
@@ -2625,14 +2623,18 @@ std::uint32_t WmmaCausalAttentionContextLimit(std::uint32_t heads,
                                               std::uint32_t kv_heads,
                                               std::uint32_t d,
                                               std::uint32_t ratio) {
-  // Flash-Next packs 24 query heads, Qwen4-35B-A3B 16, over two KV heads.
-  if (!AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; }) ||
-      kv_heads != kWmmaKvHeads || d != kWmmaHeadDim || ratio != kWmmaRatio)
+  // Flash-Next packs 24 query heads, Qwen4-35B-A3B 16, over two KV heads. A
+  // Flash-Next TP2 rank holds one KV head with its 12 query heads.
+  const bool whole =
+      kv_heads == kWmmaKvHeads &&
+      AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; });
+  const bool tp_rank = kv_heads == 1 && heads == 12;
+  if (!(whole || tp_rank) || d != kWmmaHeadDim || ratio != kWmmaRatio)
     return 0;
   return (std::uint32_t{1} << kWmmaMemberShift) * kWmmaRatio;
 }
 
-template<std::uint32_t kQueryHeads>
+template<std::uint32_t kQueryHeads, std::uint32_t kKvHeads = kWmmaKvHeads>
 static void LaunchWmmaCausalAttention(
     const float* q, const float* gate, const __half* k_cache,
     const __half* v_cache, const std::uint32_t* mask, std::uint32_t mask_words,
@@ -2645,9 +2647,9 @@ static void LaunchWmmaCausalAttention(
         last_only ? (n_tokens - 1) / kPackedQueries : 0;
     const dim3 grid(
         (n_tokens + kPackedQueries - 1) / kPackedQueries - first_group,
-        kWmmaKvHeads);
+        kKvHeads);
     hipLaunchKernelGGL((WmmaCausalAttentionKernel<kPackedQueries, kWmmaKeys,
-                                                  true, kQueryHeads>),
+                                                  true, kQueryHeads, kKvHeads>),
                        grid, dim3(kThreads), 0, stream, q, gate, k_cache,
                        v_cache, mask, mask_words, out, start_pos, n_tokens,
                        first_group);
@@ -2657,9 +2659,9 @@ static void LaunchWmmaCausalAttention(
       last_only ? (n_tokens - 1) / kWmmaQueryRows : 0;
   const dim3 grid(
       (n_tokens + kWmmaQueryRows - 1) / kWmmaQueryRows - first_group,
-      kWmmaKvHeads * (kGqa / kWmmaHeads));
+      kKvHeads * (kGqa / kWmmaHeads));
   hipLaunchKernelGGL((WmmaCausalAttentionKernel<kWmmaQueryRows, kWmmaKeys,
-                                                false, kQueryHeads>),
+                                                false, kQueryHeads, kKvHeads>),
                      grid, dim3(kThreads), 0, stream, q, gate, k_cache, v_cache,
                      mask, mask_words, out, start_pos, n_tokens, first_group);
 }
@@ -2687,7 +2689,11 @@ bool WmmaCausalAttention(const float* q, const float* gate,
         live_words > mask_words)
       return false;
   }
-  if (heads == 24) {
+  if (kv_heads == 1) {
+    LaunchWmmaCausalAttention<24, 1>(q, gate, k_cache, v_cache, mask,
+                                     mask_words, out, n_tokens, start_pos,
+                                     stream, last_only);
+  } else if (heads == 24) {
     LaunchWmmaCausalAttention<24>(q, gate, k_cache, v_cache, mask, mask_words,
                                   out, n_tokens, start_pos, stream, last_only);
   } else {

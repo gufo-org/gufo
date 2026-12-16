@@ -313,11 +313,11 @@ bool HcDownF16Gemm(const void* w, const void* x_tiled, __half* out,
 /// them), giving the same F16 values and results as kF16.
 enum class DenseWeights { kQ8_0, kF16, kC12 };
 
-/// Stacked Q8_0 QKV projection [(2 heads + 4) x 256, hidden], head
-/// normalization and RoPE: [13312,2560] Flash-Next, [9216,2048] Qwen4.
+/// Stacked Q8_0 QKV projection [(2 heads + 2 kv_heads) x 256, hidden], head
+/// normalization and RoPE: [13312,2560] Flash-Next, [9216,2048] Qwen4, or a
+/// Flash-Next TP2 rank's 12 query heads and one KV head [6656,2560].
 /// Writes Q/gates in F32 and K/V caches in F16, preserving separate rounding.
-/// Fixed geometry: 24 or 16 query heads, two KV heads, 256 dimensions, 64
-/// rotary.
+/// Fixed geometry: 256 dimensions, 64 rotary.
 /// Requires at least 1024 tokens; cache capacity must include position +
 /// tokens.
 /// With yarn enabled, applies YaRN with its constants (see rope_scaling.hpp).
@@ -328,7 +328,7 @@ bool AttentionF16Gemm(const void* weights, const __half* input,
                       float theta, float eps, std::uint32_t heads,
                       std::uint32_t hidden, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
-                      const YarnRope& yarn = {});
+                      const YarnRope& yarn = {}, std::uint32_t kv_heads = 2);
 bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
                       const __half* input, const float* q_gamma,
                       const float* k_gamma, float* query, float* gate,
@@ -337,7 +337,7 @@ bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
                       std::uint32_t heads, std::uint32_t hidden,
                       hipStream_t stream,
                       const qwen::vision::DeviceRope* rope = nullptr,
-                      const YarnRope& yarn = {});
+                      const YarnRope& yarn = {}, std::uint32_t kv_heads = 2);
 
 /// Exact Q8_0 HC up projection and F16-input mixer (hidden a multiple of
 /// 64, rank of 32). Returns false below 96 tokens or for other shapes. low_rank
@@ -361,7 +361,8 @@ bool DenseF16Gemm(DenseWeights weights_format, const void* w, const __half* x,
                   hipStream_t stream, std::size_t input_stride = 0);
 /// The input row stride DenseF16Gemm reads fastest for an m x k projection
 /// over `batch` rows when it accepts padded rows (the [hidden, 4,096] and
-/// [hidden, 6,144] output projections from 1,024 rows), else zero. Rows
+/// [hidden, 6,144] output projections and a TP2 rank's half of one, from
+/// 1,024 rows), else zero. Rows
 /// 32 halves apart leave the 8 and 12 KiB pitches whose token tiles contend
 /// for the same cache sets: the C12 [2048, 4096] GEMM takes 3.6 instead of
 /// 4.8 ms at 7,214 tokens. Only the input addresses change.

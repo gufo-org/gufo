@@ -1,6 +1,7 @@
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_common.hip.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/kernels_routed_q8.hip.hpp"
+#include "src/families/qwen/qwen4exp_engine/rocm/kernels_ssm_boundary.hip.hpp"
 
 // qwen4exp kernels: the dense, routed and small projections (W8A8, F16, BF16)
 // and their tile plans. They follow the layouts and operator formulas in
@@ -1815,53 +1816,6 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
   return true;
 }
 
-constexpr unsigned kSsmProjectionTileTokens = 32;
-
-// The fused projection leaves each 32-token tile's first and last three
-// raw rows in qkv. Only the first three convolutions need another tile or
-// the previous chunk's history; all other rows are produced in LDS. A
-// thread takes four channels of a tile's three boundary tokens.
-__global__ void SsmConvBoundaryKernel(const float* qkv, const float* w,
-                                      const float* history, float* out,
-                                      std::uint32_t n_tokens,
-                                      std::uint32_t channels,
-                                      std::uint32_t stride) {
-  const std::uint32_t c = (blockIdx.x * blockDim.x + threadIdx.x) * 4;
-  const std::uint32_t t0 = blockIdx.y * kSsmProjectionTileTokens;
-  if (c >= channels) {
-    return;
-  }
-  float4 taps[4];
-#pragma unroll
-  for (int j = 0; j < 4; ++j)
-    taps[j] = *reinterpret_cast<const float4*>(w + (c + j) * 4);
-  // Input rows t0 - 3 .. t0 + 2.
-  float4 v[6];
-#pragma unroll
-  for (int j = 0; j < 6; ++j) {
-    const int src = static_cast<int>(t0) - 3 + j;
-    v[j] = float4{0.0F, 0.0F, 0.0F, 0.0F};
-    if (src < 0)
-      v[j] = *reinterpret_cast<const float4*>(
-          history + static_cast<std::size_t>(src + 3) * channels + c);
-    else if (src < static_cast<int>(n_tokens))
-      v[j] = *reinterpret_cast<const float4*>(
-          qkv + static_cast<std::size_t>(src) * stride + c);
-  }
-#pragma unroll
-  for (int z = 0; z < 3; ++z) {
-    const std::uint32_t t = t0 + z;
-    if (t >= n_tokens)
-      break;
-    *reinterpret_cast<float4*>(out + static_cast<std::size_t>(t) * channels +
-                               c) = float4{
-        SsmConv4Value(taps[0], v[z].x, v[z + 1].x, v[z + 2].x, v[z + 3].x),
-        SsmConv4Value(taps[1], v[z].y, v[z + 1].y, v[z + 2].y, v[z + 3].y),
-        SsmConv4Value(taps[2], v[z].z, v[z + 1].z, v[z + 2].z, v[z + 3].z),
-        SsmConv4Value(taps[3], v[z].w, v[z + 1].w, v[z + 2].w, v[z + 3].w)};
-  }
-}
-
 // Optional output layout for the stacked QKV projection. The projection's
 // 256-row tile covers one query, gate, key or value head.
 struct AttentionProjectionOutput {
@@ -1876,6 +1830,8 @@ struct AttentionProjectionOutput {
   float eps;
   const qwen::vision::DeviceRope* rope;
   YarnRope yarn;
+  /// KV heads of the projection: both, or a TP2 rank's one.
+  unsigned kv_heads = 2;
 };
 
 /// Dense F16 WMMA GEMM over Q8_0 or F16 weights: block = BM rows x BN tokens,
@@ -2283,21 +2239,24 @@ __launch_bounds__(256) __global__ void DenseF16GEMMKernel(
   if constexpr (kAttention) {
     static_assert(BM == 256 && BN == 128 && WM == 8 && WN == 1);
     static_assert(!kHcMix && !kSsmConv);
-    // Rows: [query | gate] per query head, then two key and two value heads.
-    constexpr unsigned stride = 36, dim = 256, kvwidth = 512;
-    const unsigned gated_rows = static_cast<unsigned>(m / dim) - 4;
+    // Rows: [query | gate] per query head, then the key and the value heads.
+    constexpr unsigned stride = 36, dim = 256;
+    const unsigned kv_heads = attention.kv_heads;
+    const unsigned kvwidth = kv_heads * dim;
+    const unsigned gated_rows = static_cast<unsigned>(m / dim) - 2 * kv_heads;
     const unsigned width = gated_rows / 2 * dim;
     float* scratch = reinterpret_cast<float*>(s_lds);
     float* tile = scratch + wave_id * 16 * stride;
     const unsigned projection_head = r_block / 256;
     const bool query =
         projection_head < gated_rows && (projection_head % 2) == 0;
-    const bool key =
-        projection_head >= gated_rows && projection_head < gated_rows + 2;
+    const bool key = projection_head >= gated_rows &&
+                     projection_head < gated_rows + kv_heads;
     const bool gate =
         projection_head < gated_rows && (projection_head % 2) == 1;
-    const unsigned head = projection_head < gated_rows ? projection_head / 2
-                                                       : projection_head % 2;
+    const unsigned head = projection_head < gated_rows
+                              ? projection_head / 2
+                              : (projection_head - gated_rows) % kv_heads;
 #pragma unroll
     for (int j = 0; j < kWaveTokTiles; ++j) {
 #pragma unroll
@@ -2653,8 +2612,12 @@ bool AttentionF16GemmImpl(const void* weights, const __half* input,
                           std::uint32_t heads, std::uint32_t hidden,
                           hipStream_t stream,
                           const qwen::vision::DeviceRope* rope,
-                          const YarnRope& yarn) {
-  if (!AnyKnownGeometry([&](const Geometry& g) { return heads == g.heads; }) ||
+                          const YarnRope& yarn, std::uint32_t kv_heads) {
+  // Every query head with both KV heads, or a TP2 rank's half with one.
+  if (!AnyKnownGeometry([&](const Geometry& g) {
+        return (kv_heads == 2 && heads == g.heads) ||
+               (kv_heads == 1 && 2 * heads == g.heads);
+      }) ||
       hidden % 32 != 0 || n_tokens == 0 || weights == nullptr ||
       input == nullptr || q_gamma == nullptr || k_gamma == nullptr ||
       query == nullptr || gate == nullptr || keys == nullptr ||
@@ -2662,28 +2625,43 @@ bool AttentionF16GemmImpl(const void* weights, const __half* input,
     return false;
   const AttentionProjectionOutput output{q_gamma, k_gamma, query,    gate,
                                          keys,    values,  position, theta,
-                                         eps,     rope,    yarn};
-  // One 256-row tile per query, gate, key or value head (52). Four row
-  // tiles per token tile in launch order share each activation tile's read
-  // (8.8 to 7.9 ms at 4,096 tokens). One K block per LDS stage halves the
-  // stage to 24 KB, so three blocks share a WGP instead of two (7.8 to
-  // 7.3 ms); the K order is unchanged.
-  // Query and gate rows per head, then two key and two value heads.
-  const unsigned row_tiles = 2 * heads + 4;
+                                         eps,     rope,    yarn,     kv_heads};
+  // One 256-row tile per query, gate, key or value head (52; 26 on a TP2
+  // rank). Four row tiles per token tile in launch order share each
+  // activation tile's read (8.8 to 7.9 ms at 4,096 tokens); the group must
+  // divide the tile count, so a TP2 rank pairs them. One K block per LDS
+  // stage halves the stage to 24 KB, so three blocks share a WGP instead of
+  // two (7.8 to 7.3 ms); the K order is unchanged.
+  // Query and gate rows per head, then the key and the value heads.
+  const unsigned row_tiles = 2 * (heads + kv_heads);
   const std::size_t rows = std::size_t{row_tiles} * 256;
+  const dim3 grid((n_tokens + 127) / 128, row_tiles);
+  const bool quads = row_tiles % 4 == 0;
   if (yarn.enabled != 0) {
-    LaunchDense<DenseKernel<kW, 256, 128, kW != 0 ? 2 : 1, 8, 1, 4, false,
-                            false, true, false, false, false, true>>(
-        dim3((n_tokens + 127) / 128, row_tiles), dim3(kThreads), stream,
-        weights, input, nullptr, n_tokens, rows, hidden, nullptr, nullptr,
-        nullptr, nullptr, nullptr, output);
+    if (quads) {
+      LaunchDense<DenseKernel<kW, 256, 128, kW != 0 ? 2 : 1, 8, 1, 4, false,
+                              false, true, false, false, false, true>>(
+          grid, dim3(kThreads), stream, weights, input, nullptr, n_tokens, rows,
+          hidden, nullptr, nullptr, nullptr, nullptr, nullptr, output);
+    } else {
+      LaunchDense<DenseKernel<kW, 256, 128, kW != 0 ? 2 : 1, 8, 1, 2, false,
+                              false, true, false, false, false, true>>(
+          grid, dim3(kThreads), stream, weights, input, nullptr, n_tokens, rows,
+          hidden, nullptr, nullptr, nullptr, nullptr, nullptr, output);
+    }
     return true;
   }
-  LaunchDense<
-      DenseKernel<kW, 256, 128, kW != 0 ? 2 : 1, 8, 1, 4, false, false, true>>(
-      dim3((n_tokens + 127) / 128, row_tiles), dim3(kThreads), stream, weights,
-      input, nullptr, n_tokens, rows, hidden, nullptr, nullptr, nullptr,
-      nullptr, nullptr, output);
+  if (quads) {
+    LaunchDense<DenseKernel<kW, 256, 128, kW != 0 ? 2 : 1, 8, 1, 4, false,
+                            false, true>>(
+        grid, dim3(kThreads), stream, weights, input, nullptr, n_tokens, rows,
+        hidden, nullptr, nullptr, nullptr, nullptr, nullptr, output);
+  } else {
+    LaunchDense<DenseKernel<kW, 256, 128, kW != 0 ? 2 : 1, 8, 1, 2, false,
+                            false, true>>(
+        grid, dim3(kThreads), stream, weights, input, nullptr, n_tokens, rows,
+        hidden, nullptr, nullptr, nullptr, nullptr, nullptr, output);
+  }
   return true;
 }
 
@@ -2694,10 +2672,10 @@ bool AttentionF16Gemm(const void* weights, const __half* input,
                       float theta, float eps, std::uint32_t heads,
                       std::uint32_t hidden, hipStream_t stream,
                       const qwen::vision::DeviceRope* rope,
-                      const YarnRope& yarn) {
+                      const YarnRope& yarn, std::uint32_t kv_heads) {
   return AttentionF16GemmImpl<0>(weights, input, q_gamma, k_gamma, query, gate,
                                  keys, values, n_tokens, position, theta, eps,
-                                 heads, hidden, stream, rope, yarn);
+                                 heads, hidden, stream, rope, yarn, kv_heads);
 }
 
 bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
@@ -2707,11 +2685,11 @@ bool AttentionF16Gemm(DenseWeights weights_format, const void* weights,
                       const std::uint32_t* position, float theta, float eps,
                       std::uint32_t heads, std::uint32_t hidden,
                       hipStream_t stream, const qwen::vision::DeviceRope* rope,
-                      const YarnRope& yarn) {
+                      const YarnRope& yarn, std::uint32_t kv_heads) {
   return WithDenseWeights(weights_format, [&]<int kW>() {
     return AttentionF16GemmImpl<kW>(
         weights, input, q_gamma, k_gamma, query, gate, keys, values, n_tokens,
-        position, theta, eps, heads, hidden, stream, rope, yarn);
+        position, theta, eps, heads, hidden, stream, rope, yarn, kv_heads);
   });
 }
 
@@ -2852,8 +2830,18 @@ bool DenseF16GemmImpl(const void* w, const __half* x, float* out,
   if (input_stride != 0 && input_stride != k) {
     // The SSM output projections of the known geometries ([hidden,
     // value_dim]), one launch walking every row tile of a token tile.
-    if (batch < 1024 || !IsSsmOutShape(m, k) || input_stride < k ||
-        input_stride % 8 != 0)
+    if (batch < 1024 || input_stride < k || input_stride % 8 != 0)
+      return false;
+    // A TP2 rank's half: two row tiles per token tile on 4 x 2 waves.
+    if (IsTpSsmOutShape(m, k)) {
+      LaunchDense<DenseKernel<kW, 256, 128, kW != 0 ? 2 : 1, 4, 2, 2, false,
+                              false, false, false, false, true>>(
+          dim3((batch + 127) / 128, (m + 255) / 256), dim3(kThreads), stream, w,
+          x, out, batch, m, k, nullptr, nullptr, nullptr, nullptr, nullptr,
+          AttentionProjectionOutput{}, PassCheckpoints{}, input_stride);
+      return true;
+    }
+    if (!IsSsmOutShape(m, k))
       return false;
     return SsmOutGemm<true, kW>(w, x, out, batch, m, k, input_stride, stream);
   }
@@ -2910,7 +2898,8 @@ bool DenseF16GemmImpl(const void* w, const __half* x, float* out,
 std::size_t DenseF16PaddedStride(std::size_t batch, std::size_t m,
                                  std::size_t k) {
   // NarrowActivationRows needs k and the stride in multiples of 4.
-  return batch >= 1024 && IsSsmOutShape(m, k) && k % 4 == 0 ? k + 32 : 0;
+  const bool shape = IsSsmOutShape(m, k) || IsTpSsmOutShape(m, k);
+  return batch >= 1024 && shape && k % 4 == 0 ? k + 32 : 0;
 }
 
 bool DenseF16Gemm(const void* w, const __half* x, float* out, std::size_t batch,
@@ -2936,10 +2925,16 @@ bool DenseF16SsmGemmImpl(const void* w, const __half* x, const float* conv_w,
                          PassCheckpoints checkpoints, hipStream_t z_stream,
                          hipEvent_t z_start) {
   // Flash-Next [16384 = 10240 qkv + 6144 z, 2560], Qwen4-35B-A3B
-  // [12288 = 8192 + 4096, 2048].
+  // [12288 = 8192 + 4096, 2048]; a TP2 rank holds half of the heads
+  // (Flash-Next [8192 = 5120 + 3072, 2560]).
   const bool geometry = AnyKnownGeometry([&](const Geometry& g) {
-    const std::uint32_t conv = 2 * 2048 + g.ssm_v_heads * 128;
-    return k == g.hidden && channels == conv && m == conv + g.ssm_v_heads * 128;
+    for (const std::uint32_t ranks : {1U, 2U}) {
+      const std::uint32_t v = g.ssm_v_heads / ranks * 128;
+      const std::uint32_t conv = 2 * 2048 / ranks + v;
+      if (k == g.hidden && channels == conv && m == conv + v)
+        return true;
+    }
+    return false;
   });
   if (n_tokens == 0 || !geometry || kernel != kSsmConvTaps) {
     return false;
