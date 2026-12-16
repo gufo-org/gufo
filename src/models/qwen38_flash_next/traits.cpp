@@ -72,7 +72,10 @@ constexpr qwen4exp::MtpCostTable kMtpCosts{
 // drafts, the kept ones and the first rejected), pooled where a later bin fell
 // below an earlier one. Sampled positions are binned by their top candidate's
 // probability; at the default top-p most of them are a single candidate (the
-// last bin, 88% kept; the former prior's 0.96 verified too far).
+// last bin, 88% kept; the former prior's 0.96 verified too far). Widths
+// maximize the session's long-run rate, as Qwen4's: replayed on
+// every-draft-verified observations at measured costs, modeled 1.6% faster
+// greedy and 0.9% sampled than each cycle's rate.
 constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
     .one = {0.0, 31.6, 37.0, 41.7, 45.9, 50.0, 53.5, 58.3, 63.0},
     .base = {0.0, 31.6, 46.8, 53.4, 65.0, 76.7, 85.6, 94.5, 95.5},
@@ -83,6 +86,7 @@ constexpr qwen4exp::Dflash2PolicyTable kDflash2Policy{
                      0.89, 0.93, 0.96, 0.99},
     .sampled_prior = {0.33, 0.33, 0.36, 0.41, 0.42, 0.47, 0.51, 0.55, 0.57,
                       0.69, 0.69, 0.69, 0.78, 0.88},
+    .long_run_rate = true,
 };
 
 class FlashNextTraits final : public qwen4exp::ModelTraits {
