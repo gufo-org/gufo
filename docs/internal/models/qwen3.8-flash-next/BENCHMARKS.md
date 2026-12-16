@@ -91,26 +91,27 @@ workloads are those of the one-host tables; "Gufo" is the same build on one
 host, and gain is the pair over it. With twice the memory, a single user also
 reaches depths one host cannot hold (context 262,144).
 
-Measured on December 15, 2026: a release build of `adb90a36` on two Strix
+Measured on December 16, 2026: a release build of `e8a2407b` on two Strix
 Halo hosts (Ryzen AI MAX+ 395, 128 GB) linked by two USB4 cables at Gen3
-through thunderbolt-ibverbs, both in the balanced power mode; the one-host
-column ran on the first of them. Prefill is 3–18% slower on the pair: every
-mixer and MoE block waits for its exchange. Decode gains 23–31% in AR and
-14–34% with MTP, except for a single user on repetitive text: under TP=2 copy verification stays at 8 rows
-(both ranks must agree on the width), which accepts about 7 tokens per step
-against 15 on one host.
+through thunderbolt-ibverbs; the one-host column is the same build on rank 0's
+host. The pair prefills 14–27% faster than one host: each rank runs one host's
+prefill kernels on its half, and a prompt pass runs as two batches whose
+exchanges overlap the other batch's compute. Decode gains 15–26% in AR and
+12–42% with MTP, including a single user on repetitive text, where the ranks
+agree on the copy verification width. Every MTP completion matched the same
+topology's AR control. A TP=2 pair refuses a DFlash2 drafter.
 
 ### Single user, autoregressive
 
 <!-- bench:single-ar-tp2 -->
 | Flash-Next Q4 AR<br>Depth (tokens) | Gufo pp (tok/s) | Gufo RDMA pp (tok/s) | Gain | Gufo tg (tok/s) | Gufo RDMA tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 1757.65 | 1442.54 | -17.9% | 31.67 | 39.65 | +25.2% |
-| 4,096 | 1582.31 | 1358.35 | -14.2% | 31.65 | 40.17 | +26.9% |
-| 32,768 | 1431.54 | 1372.05 | -4.2% | 31.65 | 39.91 | +26.1% |
-| 65,536 | 1485.63 | 1367.78 | -7.9% | 31.40 | 40.06 | +27.6% |
-| 131,072 | 1517.01 | 1393.58 | -8.1% | 31.14 | 38.92 | +25.0% |
-| 258,048 | — | 1289.83 | — | — | 38.63 | — |
+| 0 | 1681.19 | 1921.88 | +14.3% | 31.30 | 35.89 | +14.7% |
+| 4,096 | 1572.01 | 1848.59 | +17.6% | 31.19 | 36.67 | +17.6% |
+| 32,768 | 1514.42 | 1822.61 | +20.4% | 31.25 | 36.59 | +17.1% |
+| 65,536 | 1475.96 | 1803.41 | +22.2% | 31.08 | 37.25 | +19.9% |
+| 131,072 | 1502.07 | 1817.72 | +21.0% | 30.83 | 36.28 | +17.7% |
+| 258,048 | — | 1659.22 | — | — | 36.48 | — |
 <!-- /bench -->
 
 ![Single user, autoregressive, one host and RDMA](artifacts/charts/single-ar-tp2.svg)
@@ -120,12 +121,12 @@ against 15 on one host.
 <!-- bench:single-mtp-tp2 -->
 | Flash-Next Q4 MTP<br>Depth (tokens) | Gufo pp (tok/s) | Gufo RDMA pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | Gufo RDMA tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | Gufo RDMA tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 1750.70 | 1565.79 | -10.6% | 45.14 | 60.39 | +33.8% | 174.34 | 175.50 | +0.7% |
-| 4,096 | 1636.33 | 1441.02 | -11.9% | 49.42 | 62.82 | +27.1% | 164.22 | 161.50 | -1.7% |
-| 32,768 | 1433.01 | 1392.12 | -2.9% | 48.21 | 60.55 | +25.6% | 157.41 | 153.15 | -2.7% |
-| 65,536 | 1454.58 | 1398.45 | -3.9% | 48.44 | 59.55 | +22.9% | 147.58 | 146.99 | -0.4% |
-| 131,072 | 1464.46 | 1376.04 | -6.0% | 50.30 | 64.64 | +28.5% | 156.50 | 153.88 | -1.7% |
-| 258,048 | — | 1269.86 | — | — | 56.53 | — | — | 139.22 | — |
+| 0 | 1778.02 | 2034.61 | +14.4% | 44.50 | 60.92 | +36.9% | 163.88 | 224.06 | +36.7% |
+| 4,096 | 1558.26 | 1879.22 | +20.6% | 49.06 | 57.72 | +17.7% | 163.16 | 213.61 | +30.9% |
+| 32,768 | 1475.13 | 1812.13 | +22.8% | 45.54 | 60.45 | +32.7% | 148.39 | 197.56 | +33.1% |
+| 65,536 | 1432.78 | 1822.79 | +27.2% | 50.69 | 56.70 | +11.9% | 145.98 | 183.02 | +25.4% |
+| 131,072 | 1454.60 | 1774.86 | +22.0% | 53.56 | 62.21 | +16.2% | 150.69 | 194.62 | +29.2% |
+| 258,048 | — | 1642.23 | — | — | 58.26 | — | — | 176.44 | — |
 <!-- /bench -->
 
 ![Single user, MTP, one host and RDMA](artifacts/charts/single-mtp-tp2.svg)
@@ -135,11 +136,11 @@ against 15 on one host.
 <!-- bench:multi-ar-tp2 -->
 | Flash-Next Q4 AR<br>Users | Gufo AR (tok/s) | Gufo RDMA AR (tok/s) | Gain |
 | ---: | ---: | ---: | ---: |
-| 1 | 31.82 | 40.58 | +27.5% |
-| 2 | 57.99 | 73.42 | +26.6% |
-| 4 | 99.66 | 124.05 | +24.5% |
-| 6 | 126.50 | 158.89 | +25.6% |
-| 8 | 144.21 | 188.41 | +30.6% |
+| 1 | 31.21 | 37.91 | +21.5% |
+| 2 | 57.59 | 68.54 | +19.0% |
+| 4 | 98.12 | 118.38 | +20.6% |
+| 6 | 122.94 | 149.26 | +21.4% |
+| 8 | 139.41 | 175.87 | +26.2% |
 <!-- /bench -->
 
 ![Multiple users, autoregressive, one host and RDMA](artifacts/charts/multi-ar-tp2.svg)
@@ -149,11 +150,11 @@ against 15 on one host.
 <!-- bench:multi-mtp-tp2 -->
 | Flash-Next Q4 MTP<br>Users | Gufo mixed (tok/s) | Gufo RDMA mixed (tok/s) | Gain | Gufo repetitive (tok/s) | Gufo RDMA repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 45.05 | 60.31 | +33.9% | 176.20 | 176.14 | -0.0% |
-| 2 | 81.36 | 92.98 | +14.3% | 190.43 | 247.16 | +29.8% |
-| 4 | 129.87 | 154.09 | +18.6% | 262.23 | 321.35 | +22.5% |
-| 6 | 154.56 | 191.05 | +23.6% | 279.65 | 336.78 | +20.4% |
-| 8 | 173.46 | 216.29 | +24.7% | 286.21 | 350.78 | +22.6% |
+| 1 | 44.78 | 63.67 | +42.2% | 176.53 | 234.37 | +32.8% |
+| 2 | 78.64 | 98.28 | +25.0% | 187.04 | 235.14 | +25.7% |
+| 4 | 123.83 | 146.86 | +18.6% | 244.76 | 304.57 | +24.4% |
+| 6 | 145.48 | 182.66 | +25.6% | 258.39 | 328.45 | +27.1% |
+| 8 | 166.86 | 206.73 | +23.9% | 264.50 | 343.12 | +29.7% |
 <!-- /bench -->
 
 ![Multiple users, MTP, one host and RDMA](artifacts/charts/multi-mtp-tp2.svg)
@@ -161,7 +162,9 @@ against 15 on one host.
 ### Full Q8 model
 
 The `Q8_0` checkpoint (about 188 GB) does not fit one 128 GB host, so it has
-no one-host column.
+no one-host column. These rows were measured on December 15, 2026 with
+`adb90a36`, before the rank prefill kernels, the overlapped prompt pass and the
+agreed copy verification width; they have not been re-measured since.
 
 <!-- bench:tp2-q8 -->
 | Flash-Next Q8 RDMA<br>Depth (tokens) | pp (tok/s) | tg AR (tok/s) | tg MTP mixed (tok/s) | tg MTP repetitive (tok/s) |
@@ -293,23 +296,6 @@ Code continuation, a 584-space prompt, a dash line, a counted colour list
 and three chat prompts (code, verbatim copy, table) keep the same cycles,
 outputs and timings in both modes; `tests/functional/prompt_lookup.py`
 passes with MTP and DFlash2.
-
-## TP2 pair (December 16, 2026)
-
-Two Strix Halo `gfx1151` hosts with 128 GiB each joined by USB4 RDMA
-([two machines](../../../two-machines.md)), against one of them alone.
-`UD-Q4_K_XL`, shared Q8_0 MTP head, HTTP, greedy, thinking on, `--context
-32768 --sessions 1 --cache-ram-bytes 4294967296`; four chat prompts × up to
-400 tokens and one cold prompt per prefill size, one run each. The pair sums
-each split block's partial results, so its replies can differ from one host's
-and the two columns decode different lengths; compare tok/s, not totals.
-Raw results are in `artifacts/tp2/`. TP=2 refuses a DFlash2 drafter.
-
-| Workload | One host | TP2 pair |
-| --- | ---: | ---: |
-| Decode, AR (tok/s per prompt) | 32.1 / 32.1 / 32.2 / 32.2 | 39.2 / 39.1 / 38.9 / 39.2 |
-| Decode, MTP (tok/s per prompt) | 56.5 / 57.6 / 63.3 / 51.1 | 78.7 / 67.5 / 79.4 / 80.6 |
-| Prefill, 2,879 / 7,997 / 28,775 tokens (tok/s) | 1,905.6 / 2,027.2 / 1,955.5 | 1,463.5 / 1,511.5 / 1,547.1 |
 
 ## Loading time
 

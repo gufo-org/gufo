@@ -1639,8 +1639,8 @@ gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
 
 ### Link
 
-Each host needs an RDMA device on a link the two hosts share. `gufo diagnose
---section rdma` lists the devices, their ports and their GIDs with types.
+Each host needs an RDMA device on a link the two hosts share; check it as
+[two machines](../two-machines.md#hardware) shows.
 
 - **InfiniBand** cards with a direct cable need no further options.
 - **RoCE v2** needs the GID index of the address the hosts reach each other
