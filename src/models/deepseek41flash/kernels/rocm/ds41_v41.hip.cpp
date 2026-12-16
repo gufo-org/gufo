@@ -1368,6 +1368,8 @@ __global__ void __launch_bounds__(kMixSmallThreads)
  * issued up front instead of one per loop iteration. */
 constexpr uint32_t kCollapseThreads = 1024;
 constexpr uint32_t kCollapsePer = 8;
+/* The routed rows a decode MoE sum adds (the model's top-k). */
+constexpr uint32_t kCollapseRows = 6;
 
 template<uint32_t kHcN>
 __global__ void __launch_bounds__(kCollapseThreads)
@@ -4751,7 +4753,7 @@ namespace {
  * Computes the exact same per-stream expanded values as hc_expand_kernel /
  * hc_expand_sum_kernel, stores them to `out`, and immediately folds them into
  * the RMSNorm collapse without reading `out` back from memory. */
-template<bool kSum>
+template<bool kSum, uint32_t kRows = 0>
 __global__ void __launch_bounds__(kCollapseThreads)
     hc_expand_collapse_norm_kernel(const float* x, const float* extra,
                                    uint32_t rows, const float* residual,
@@ -4782,8 +4784,19 @@ __global__ void __launch_bounds__(kCollapseThreads)
       float yt;
       if constexpr (kSum) {
         yt = extra ? extra[t * dim + i] : 0.0f;
-        for (uint32_t r = 0; r < rows; r++)
-          yt += x[(t * rows + r) * dim + i];
+        if constexpr (kRows > 0) {
+          /* All rows load before the first add, which keep their order. */
+          float xr[kRows];
+#pragma unroll
+          for (uint32_t r = 0; r < kRows; r++)
+            xr[r] = x[(t * kRows + r) * dim + i];
+#pragma unroll
+          for (uint32_t r = 0; r < kRows; r++)
+            yt += xr[r];
+        } else {
+          for (uint32_t r = 0; r < rows; r++)
+            yt += x[(t * rows + r) * dim + i];
+        }
       } else {
         yt = x[t * dim + i];
       }
@@ -5176,8 +5189,13 @@ extern "C" int ds41_v41_hc_expand_sum_collapse_norm(
     return 1;
   if (n == 0)
     return 0;
-  hc_expand_collapse_norm_kernel<true><<<n, kCollapseThreads>>>(
-      x, extra, rows, residual, post, comb, out, pre, norm_w, xn, dim, eps);
+  if (rows == kCollapseRows)
+    hc_expand_collapse_norm_kernel<true, kCollapseRows>
+        <<<n, kCollapseThreads>>>(x, extra, rows, residual, post, comb, out,
+                                  pre, norm_w, xn, dim, eps);
+  else
+    hc_expand_collapse_norm_kernel<true><<<n, kCollapseThreads>>>(
+        x, extra, rows, residual, post, comb, out, pre, norm_w, xn, dim, eps);
   return launch_ok("hc expand sum collapse norm");
 }
 
