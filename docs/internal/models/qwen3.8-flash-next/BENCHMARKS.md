@@ -188,6 +188,23 @@ and three chat prompts (code, verbatim copy, table) keep the same cycles,
 outputs and timings in both modes; `tests/functional/prompt_lookup.py`
 passes with MTP and DFlash2.
 
+## TP2 pair (December 16, 2026)
+
+Two Strix Halo `gfx1151` hosts with 128 GiB each joined by USB4 RDMA
+([two machines](../../../two-machines.md)), against one of them alone.
+`UD-Q4_K_XL`, shared Q8_0 MTP head, HTTP, greedy, thinking on, `--context
+32768 --sessions 1 --cache-ram-bytes 4294967296`; four chat prompts × up to
+400 tokens and one cold prompt per prefill size, one run each. The pair sums
+each split block's partial results, so its replies can differ from one host's
+and the two columns decode different lengths; compare tok/s, not totals.
+Raw results are in `artifacts/tp2/`. TP=2 refuses a DFlash2 drafter.
+
+| Workload | One host | TP2 pair |
+| --- | ---: | ---: |
+| Decode, AR (tok/s per prompt) | 32.1 / 32.1 / 32.2 / 32.2 | 39.2 / 39.1 / 38.9 / 39.2 |
+| Decode, MTP (tok/s per prompt) | 56.5 / 57.6 / 63.3 / 51.1 | 78.7 / 67.5 / 79.4 / 80.6 |
+| Prefill, 2,879 / 7,997 / 28,775 tokens (tok/s) | 1,905.6 / 2,027.2 / 1,955.5 | 1,463.5 / 1,511.5 / 1,547.1 |
+
 ## Loading time
 
 C1, context capacity 262144, MTP. Cold target/sidecar files to HTTP readiness.

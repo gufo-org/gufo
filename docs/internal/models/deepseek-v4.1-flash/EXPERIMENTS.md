@@ -126,6 +126,9 @@ Rejected or not taken:
   one reduce instead of the oa and mid gathers): skipping those two gathers
   measured 25.6-26.2 against 23.7-24.5 tok/s, so ~25.5 at best. It changes
   the FP32 sum order and gives up identity with one host: not taken.
+- **20 KiB small-message padding** (decode's largest one-row message is
+  18,944 bytes): plain decode 23.7-24.6 against 23.9-24.9 tok/s at 32 KiB,
+  alternated, so not faster.
 - **A second RDMA device** with each large gather's later half on it:
   prefill 1,157 / 1,362 / 1,514 against 1,084 / 1,377 / 1,512 tok/s, decode
   24.2. The driver already stripes its rails over both cables.

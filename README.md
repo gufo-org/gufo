@@ -27,6 +27,8 @@ Windows.
 Gufo supports one model per use case, the best that fits, and checks each one
 against the original before optimizing it. Its cache is built for coding agents
 that resend long conversations, and extensions let you bring your own model.
+A model can also run across [two Strix Halo machines](docs/two-machines.md)
+joined by USB4.
 
 ## Models
 
@@ -145,10 +147,6 @@ Contributions are welcome: Gufo needs the Strix Halo community to keep
 improving. [CONTRIBUTING.md](CONTRIBUTING.md) explains what belongs in Gufo
 and what belongs in an extension. To add a model without changing Gufo,
 [write an extension](docs/writing-extensions.md).
-
-Community projects built on Gufo include
-[Gufo RDMA for Dual Strix Halo](https://github.com/neuhaus/gufo), which runs
-models across two machines and isn't merged yet.
 
 ## License
 

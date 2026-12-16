@@ -33,7 +33,7 @@ gufo serve llm --model flash-next-q4 --speculative dflash2 \
   --dflash-model "$DFLASH" --sessions 2 --context 32768
 ```
 
-With the MTP head instead; two hosts can also share the model ([TP=2](../internal/server.md#tp2-across-two-hosts)):
+With the MTP head instead; two machines can also share the model ([two machines](../two-machines.md)):
 
 ```sh
 MTP=~/.local/share/gufo/models/flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
