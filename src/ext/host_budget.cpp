@@ -1,6 +1,7 @@
 #include "src/ext/host_budget.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -176,16 +177,25 @@ namespace {
 struct MeminfoKiB {
   std::optional<std::uint64_t> available;
   std::uint64_t cma_free = 0;
+  std::uint64_t cma_total = 0;
+  std::uint64_t file = 0;
   std::uint64_t total = 0;
 };
+
+std::uint64_t SaturatingAdd(std::uint64_t value, std::uint64_t amount) {
+  constexpr auto max = std::numeric_limits<std::uint64_t>::max();
+  return value > max - amount ? max : value + amount;
+}
 
 MeminfoKiB ParseMeminfoKiB(std::string_view meminfo) {
   MeminfoKiB result;
   for (const auto record : meminfo | std::views::split('\n')) {
     const std::string_view line(record.begin(), record.end());
-    if (line.find("MemAvailable:") == std::string_view::npos &&
-        line.find("CmaFree:") == std::string_view::npos &&
-        line.find("MemTotal:") == std::string_view::npos)
+    constexpr std::string_view kKeys[] = {
+        "MemAvailable:", "CmaFree:", "CmaTotal:", "MemTotal:", "(file):"};
+    if (std::ranges::none_of(kKeys, [&](std::string_view key) {
+          return line.find(key) != std::string_view::npos;
+        }))
       continue;
     std::istringstream fields{std::string(line)};
     std::string key;
@@ -196,6 +206,10 @@ MeminfoKiB ParseMeminfoKiB(std::string_view meminfo) {
       result.available = kib;
     else if (key == "CmaFree:")
       result.cma_free = kib;
+    else if (key == "CmaTotal:")
+      result.cma_total = kib;
+    else if (key == "Active(file):" || key == "Inactive(file):")
+      result.file = SaturatingAdd(result.file, kib);
     else if (key == "MemTotal:")
       result.total = kib;
   }
@@ -211,14 +225,50 @@ std::uint64_t SaturatingSubtract(std::uint64_t value, std::uint64_t amount) {
   return value > amount ? value - amount : 0;
 }
 
+// The page cache that can sit in CMA pages: what the CMA area holds beyond
+// its free pages, at most all page cache. In any unit.
+std::uint64_t CmaPageCache(std::uint64_t cma_area, std::uint64_t cma_free,
+                           std::uint64_t file) {
+  return std::min(file, SaturatingSubtract(cma_area, cma_free));
+}
+
+// The available memory that lives in CMA pages: free CMA pages and the page
+// cache in the others.
+std::uint64_t CmaCounted(const HostMemorySample& sample) {
+  return SaturatingAdd(sample.cma_free, CmaPageCacheBytes(sample));
+}
+
+// The most free CMA pages this process has seen, in bytes: at least the size
+// of a CMA area that CmaTotal does not count, as KHO scratch.
+std::atomic<std::uint64_t>& LargestCmaFreeSeen() {
+  static std::atomic<std::uint64_t> largest{0};
+  return largest;
+}
+
+std::uint64_t ObserveCmaFree(std::uint64_t cma_free) {
+  auto& largest = LargestCmaFreeSeen();
+  std::uint64_t seen = largest.load(std::memory_order_relaxed);
+  while (seen < cma_free && !largest.compare_exchange_weak(
+                                seen, cma_free, std::memory_order_relaxed)) {
+  }
+  return std::max(seen, cma_free);
+}
+
 }  // namespace
+
+std::uint64_t CmaPageCacheBytes(const HostMemorySample& sample) {
+  return CmaPageCache(sample.cma_area, sample.cma_free, sample.file);
+}
 
 std::optional<std::uint64_t> MeminfoAvailableBytes(std::string_view meminfo) {
   const auto kib = ParseMeminfoKiB(meminfo);
   if (!kib.available)
     return std::nullopt;
-  // Both fields can exceed the byte range while their difference still fits.
-  return KiBToBytes(SaturatingSubtract(*kib.available, kib.cma_free));
+  // The fields can exceed the byte range while their difference still fits.
+  const std::uint64_t cma_cache = CmaPageCache(
+      std::max(kib.cma_total, kib.cma_free), kib.cma_free, kib.file);
+  return KiBToBytes(SaturatingSubtract(*kib.available,
+                                       SaturatingAdd(kib.cma_free, cma_cache)));
 }
 
 bool ProcMeminfoIsLxcfs(std::string_view mountinfo) {
@@ -245,9 +295,12 @@ std::optional<HostMemorySample> MeminfoSample(std::string_view meminfo) {
   const auto kib = ParseMeminfoKiB(meminfo);
   if (!kib.available)
     return std::nullopt;
-  return HostMemorySample{.available = KiBToBytes(*kib.available),
-                          .cma_free = KiBToBytes(kib.cma_free),
-                          .total = KiBToBytes(kib.total)};
+  return HostMemorySample{
+      .available = KiBToBytes(*kib.available),
+      .cma_free = KiBToBytes(kib.cma_free),
+      .cma_area = KiBToBytes(std::max(kib.cma_total, kib.cma_free)),
+      .file = KiBToBytes(kib.file),
+      .total = KiBToBytes(kib.total)};
 }
 
 namespace {
@@ -380,6 +433,9 @@ HostMemorySample SampleHostMemory() {
   HostMemorySample sample =
       parsed ? *parsed
              : HostMemorySample{.available = platform::AvailableMemoryBytes()};
+  // KHO scratch is CMA that CmaTotal leaves out; the most of it seen free
+  // bounds its size from below (#2096).
+  sample.cma_area = std::max(sample.cma_area, ObserveCmaFree(sample.cma_free));
   std::ifstream membership("/proc/self/cgroup");
   std::ostringstream membership_text;
   membership_text << membership.rdbuf();
@@ -441,7 +497,7 @@ HostCeilingTerms SnapshotCeilingTerms(const HostMemorySample& sample,
   if (!(state_outside_cgroup && state_in_gtt && sample.meminfo_is_cgroup_view))
     terms.host = SaturatingSubtract(
         SaturatingSubtract(sample.available,
-                           std::max(sample.cma_free, reserve)),
+                           std::max(CmaCounted(sample), reserve)),
         sample.outstanding);
   if (limited) {
     terms.cgroup = SaturatingSubtract(sample.cgroup_available, reserve);
@@ -497,6 +553,10 @@ std::string DescribeHostCeilingTerms(const HostMemorySample& sample) {
   std::string text =
       "host_available_bytes=" + std::to_string(sample.available) +
       " cma_free_bytes=" + std::to_string(sample.cma_free);
+  if (sample.cma_area != 0)
+    text +=
+        " cma_area_bytes=" + std::to_string(sample.cma_area) +
+        " cma_page_cache_bytes=" + std::to_string(CmaPageCacheBytes(sample));
   if (sample.cgroup_available != unbounded) {
     text +=
         " cgroup_available_bytes=" + std::to_string(sample.cgroup_available) +

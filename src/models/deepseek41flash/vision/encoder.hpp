@@ -54,8 +54,11 @@ public:
   /// Upload the weights now instead of in the first Encode. Repeated calls
   /// keep the existing upload.
   void Upload();
+  /// GPU and pinned memory one Encode of `grid` allocates beside the
+  /// weights, the returned embedding included.
+  [[nodiscard]] static std::uint64_t ScratchBytes(const ImageGrid& grid);
   /// `pixels` is the padded image of `grid` (PadImage). Calls are serialized
-  /// by the owner; scratch is sized by the image.
+  /// by the owner; scratch is sized by the image (ScratchBytes).
   [[nodiscard]] std::shared_ptr<const Embedding> Encode(
       const core::Image& pixels, const ImageGrid& grid,
       const Observer& observer = {},

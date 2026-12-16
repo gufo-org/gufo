@@ -221,6 +221,42 @@ public:
       ReleaseLocked();
   }
 
+  // Runs `allocate`, which takes `bytes` of new GPU or pinned memory, after
+  // the expert cache gave back what the host lacks for them beside the
+  // cache's floor, and lets the cache grow back afterwards unless the wide
+  // rows hold it. The cache grows only while its floor stays free, but a
+  // host whose free CMA pages fill with page cache shows that as available
+  // until reclaim frees them, so a request's image scratch can find none
+  // left (gufo-org/gufo#2096). Called where Acquire is, between passes.
+  template<class Allocate>
+  auto WithRoom(std::uint64_t bytes, const char* purpose, Allocate&& allocate) {
+    const std::lock_guard lock(mutex_);
+    auto* store = model_->ExpertStore();
+    const std::uint64_t need = bytes + (store ? store->FloorBytes() : 0);
+    const std::uint64_t available =
+        store ? ext::HostAvailableBytes() : std::uint64_t{0};
+    struct Restore {
+      WidePrefill& wide;
+      expert_stream::Store* store;
+      ~Restore() {
+        if (store && !wide.store_held_)
+          (void)store->Restore();
+      }
+    } restore{*this, store && available < need ? store : nullptr};
+    if (restore.store) {
+      const std::uint64_t released = store->Release(need - available);
+      server::Logger::Info(
+          "prefill",
+          std::string("event=make_room purpose=") + purpose +
+              " bytes=" + std::to_string(bytes) +
+              " available_before_bytes=" + std::to_string(available) +
+              " released_bytes=" + std::to_string(released) +
+              " available_after_release_bytes=" +
+              std::to_string(ext::HostAvailableBytes()));
+    }
+    return allocate();
+  }
+
 private:
   // Whether wide passes for the `remaining` rows of a prompt save more than
   // their `bytes` of rows cost, with `evicted` bytes of the expert cache given
@@ -380,7 +416,9 @@ public:
     auto& embedding = embeddings_[index];
     if (!embedding) {
       const auto& image = images_->images.at(index);
-      embedding = encoder.Encode(*image.pixels, image.grid);
+      embedding = wide_->WithRoom(
+          vision::Encoder::ScratchBytes(image.grid), "image_encode",
+          [&] { return encoder.Encode(*image.pixels, image.grid); });
     }
     return embedding->data();
   }

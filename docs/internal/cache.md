@@ -537,7 +537,7 @@ against what it is charged to, and is the smallest of three terms:
 
 | Term | Value | Applies |
 | --- | --- | --- |
-| `host_term_bytes` | MemAvailable less the larger of free CMA pages and the reserve, less outstanding state | Always, except when /proc/meminfo is the cgroup's own view (LXCFS is mounted over it and MemTotal equals a `memory.max` on the path), GTT is not charged to the cgroup and the GTT term counts the state |
+| `host_term_bytes` | MemAvailable less the larger of CMA pages (`CmaFree` and the page cache in the rest of the CMA area, logged as `cma_area_bytes` and `cma_page_cache_bytes`) and the reserve, less outstanding state | Always, except when /proc/meminfo is the cgroup's own view (LXCFS is mounted over it and MemTotal equals a `memory.max` on the path), GTT is not charged to the cgroup and the GTT term counts the state |
 | `cgroup_term_bytes` | Room under the tightest `memory.max` (`memory.current` less reclaimable inactive file pages) less the reserve; less outstanding state too unless GTT is known not to be charged | Under a limit |
 | `gtt_term_bytes` | `mem_info_gtt_total` less `mem_info_gtt_used` (all processes), less the reserve, and less outstanding state unless VRAM is the larger pool (a carve-out holds the state) | Under a limit, when amdgpu reports GTT |
 
