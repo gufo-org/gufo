@@ -1,8 +1,8 @@
 /* DeepSeek V4.1 Flash decode and prefill kernels; see ds41_v41.h. */
 #include "ds41_v41.h"
 
-#include <hip/hip_fp16.h>
 #include <hip/hip_ext.h>
+#include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -5186,7 +5186,7 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
                                           int32_t* ids, float* weights,
                                           uint32_t n_experts, uint32_t dim,
                                           uint32_t k, float route_scale,
-                                          uint32_t n) {
+                                          uint32_t n, hipStream_t stream) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
@@ -5195,7 +5195,7 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
     return 1;
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
-    router_bf16_route_single_kernel<<<gx, 128>>>(
+    router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
         w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale);
     return launch_ok("router bf16 route");
   }
@@ -5203,10 +5203,12 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
   const uint32_t waves = threads / 32u;
   const uint32_t gx = (n_experts + waves - 1u) / waves;
   if (n <= 4)
-    router_bf16_route_kernel<4><<<dim3(gx, 1), threads>>>(
+    router_bf16_route_kernel<4><<<dim3(gx, 1), threads, 0, stream>>>(
         w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale, n);
   else
-    router_bf16_route_kernel<8><<<dim3(gx, (n + 7u) / 8u), threads>>>(
-        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale, n);
+    router_bf16_route_kernel<8>
+        <<<dim3(gx, (n + 7u) / 8u), threads, 0, stream>>>(
+            w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
+            n);
   return launch_ok("router bf16 route");
 }

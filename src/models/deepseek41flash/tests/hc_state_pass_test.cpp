@@ -235,7 +235,8 @@ bool RouterFusedCase(uint32_t n, std::mt19937& rng) {
        ds41_v41_route(want_l, d_bias, want_i, want_w, kExperts, kTop, scale,
                       n) == 0 &&
        ds41_v41_router_bf16_route(d_w, d_x, got_l, d_bias, got_i, got_w,
-                                  kExperts, kDim, kTop, scale, n) == 0 &&
+                                  kExperts, kDim, kTop, scale, n,
+                                  nullptr) == 0 &&
        hipDeviceSynchronize() == hipSuccess;
   std::vector<int32_t> wi((std::size_t)n * kTop), gi((std::size_t)n * kTop);
   (void)hipMemcpy(wi.data(), want_i, wi.size() * sizeof(int32_t),
