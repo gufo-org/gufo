@@ -831,8 +831,8 @@ extern "C" int ds41_v41_gemv_pair(int type, const void* w1, float* y1,
                                   int slices, uint32_t n) {
   if (!w2 || m2 == 0)
     return 1;
-  return run_bridged(matrix_bytes(type, m1 + m2, k), type, w1, nullptr, 0.0f,
-                     x, y1, m1 + m2, k, 0, slices, Second{w2, y2, m1},
+  return run_bridged(matrix_bytes(type, m1 + m2, k), type, w1, nullptr, 0.0f, x,
+                     y1, m1 + m2, k, 0, slices, Second{w2, y2, m1},
                      Tokens{n, k, m1});
 }
 
