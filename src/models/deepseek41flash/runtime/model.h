@@ -236,6 +236,13 @@ int ds41_session_argmax(const ds41_session* session);
 int ds41_session_sample(const ds41_session* session, float temperature,
                         int top_k, float top_p, float min_p,
                         uint64_t* rng_state);
+/* Draws the frontier token on the device with plain softmax sampling at
+ * `temperature` (ds41_v41_sample_row: the host sampler's linear draw, from
+ * the same uniforms u, then u2). Nonzero when the logits are no longer on the
+ * device or the row has no finite logit; the caller then samples the host
+ * copy. *uniforms receives how many of u, u2 the draw consumed. */
+int ds41_session_device_sample(ds41_session* session, float temperature,
+                               double u, double u2, int* token, int* uniforms);
 int ds41_session_eval(ds41_session* session, int token, char* error,
                       size_t error_capacity);
 int ds41_sessions_eval_batch(const ds41_session_batch_item* items,

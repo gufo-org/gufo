@@ -69,6 +69,9 @@ constexpr uint32_t kPromptDecodeRows = 6;
  * of their next layer's predicted experts used 21% of its reads and delayed
  * the demand reads behind it (DSpark 14.6 -> 18.0 tok/s without it). */
 constexpr uint32_t kPrefillPredictTokens = 1024;
+/* A prompt batch predicts its next layer only once a layer read at least
+ * 1/kPredictMissShare of its route rows. */
+constexpr uint32_t kPredictMissShare = 64;
 constexpr uint32_t kTraceK = 12;
 /* Trace mode records router predictions up to kTraceLeads layers ahead for
  * batches of up to kTraceRows rows (decode, verification, short turns and
@@ -843,6 +846,10 @@ struct ds41_decoder : Activations {
   /* Recorded after the router so the store reads the routes while the
    * shared expert runs; without it the store's copy waits for the stream. */
   hipEvent_t routes_ready = nullptr;
+  /* A decode batch's router runs here, beside the shared expert's gate/up:
+   * both read only the FFN input, recorded ready in router_start. */
+  hipStream_t router_stream = nullptr;
+  hipEvent_t router_start = nullptr;
   /* hc_mix's side stream: mixes overlap the projections of their half. */
   hipStream_t mix_stream = nullptr;
   hipEvent_t mix_start = nullptr, mix_done = nullptr;
@@ -2126,16 +2133,67 @@ bool predict_first_layer(ds41_decoder* d, uint32_t n) {
   return true;
 }
 
-bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
+/* input_ready, when given, is an event recorded on the null stream after
+ * the FFN input and before anything else moe would wait behind; a side
+ * router waits on it instead of recording its own. */
+bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
+         hipEvent_t input_ready = nullptr) {
   const ds41_weights* w = d->engine->weights;
   const ds41_layer_weights* l = &w->layer[il];
   const int used = (int)DS41_N_EXPERT_USED;
-  if (w->router_bf16 && n <= d->decode_rows &&
-      n <= DS41_V41_ROUTER_FUSED_MAX_TOKENS && d->image_runs.empty()) {
+  const int gate_type = (int)l->ffn_gate_exps->type;
+  const int up_type = (int)l->ffn_up_exps->type;
+  const int down_type = (int)l->ffn_down_exps->type;
+  const int rows = (int)n * used;
+  /* A TP2 rank computes its rows of every expert: ff of the intermediate
+   * rows (gate, up) and dim_out of the output rows (down). Its SwiGLU rows
+   * land packed in its scratch (mid, or mid16_own as FP16) and the pair
+   * gathers the full rows into mid6 or mid16 before the down projection. */
+  ds41_tp* tp = d->engine->tp;
+  const uint32_t ff = (uint32_t)l->ffn_gate_exps->dim[1];
+  const uint32_t dim_out = (uint32_t)l->ffn_down_exps->dim[1];
+  /* The shared expert's SwiGLU rows lead the scratch; the routed rows
+   * follow, so one exchange gathers both. */
+  const uint64_t mid_offset =
+      tp ? gufo::distributed::GatherBlockBytes(
+               n, ds41_tp_split::kSharedRows,
+               DS41_N_FF_EXP - ds41_tp_split::kSharedRows, sizeof(float))
+         : 0;
+  float* mid =
+      tp ? reinterpret_cast<float*>(static_cast<char*>(tp_own(d)) + mid_offset)
+         : d->mid6;
+  /* Small batches take gate, up and SwiGLU in one pass when gate and up share
+   * a type (the IQ2 types too: the pair runs as fast as two mmvq launches;
+   * MXFP4's is 5% slower, but the streamed store's read overlap needs it). */
+  const bool fused_pair = gate_type == up_type && routed_f16_type(gate_type);
+  const bool grouped =
+      n > 1 && n <= d->decode_rows && expert_block_bytes(gate_type) &&
+      expert_block_bytes(up_type) && expert_block_bytes(down_type);
+  const bool small = n == 1 || grouped;
+  const bool fused_router = w->router_bf16 && n <= d->decode_rows &&
+                            n <= DS41_V41_ROUTER_FUSED_MAX_TOKENS &&
+                            d->image_runs.empty();
+  /* A decode batch over the expert store routes on router_stream, beside
+   * the shared expert (queued below), and hands the store routes_ready from
+   * there. Nothing on the null stream reads the routes before the host has
+   * seen them land, except the last layer's dropped rows and the trace. */
+  const bool side_router = fused_router && d->router_stream &&
+                           d->routes_ready && d->engine->expert_store &&
+                           small && !tp && !d->tracing &&
+                           !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n);
+  if (fused_router) {
+    hipStream_t stream = side_router ? d->router_stream : nullptr;
+    hipEvent_t start = input_ready ? input_ready : d->router_start;
+    if (side_router &&
+        ((!input_ready && hipEventRecord(start, nullptr) != hipSuccess) ||
+         hipStreamWaitEvent(stream, start, 0) != hipSuccess))
+      return false;
     if (ds41_v41_router_bf16_route(
             w->router_bf16 + (uint64_t)il * n_expert(d) * DS41_N_EMBD, d->xn,
             d->router, f32(d, l->ffn_exp_probs_b), d->route_ids, d->route_w,
-            n_expert(d), DS41_N_EMBD, used, DS41_EXPERT_WEIGHT_SCALE, n))
+            n_expert(d), DS41_N_EMBD, used, DS41_EXPERT_WEIGHT_SCALE, n,
+            stream) ||
+        (side_router && hipEventRecord(d->routes_ready, stream) != hipSuccess))
       return false;
   } else {
     if (!router_logits(d, il, n) ||
@@ -2172,35 +2230,6 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       !trace_predict(d, il, d->trace_tail,
                      d->xn + (uint64_t)(n - d->trace_tail) * kDim))
     return false;
-  const int gate_type = (int)l->ffn_gate_exps->type;
-  const int up_type = (int)l->ffn_up_exps->type;
-  const int down_type = (int)l->ffn_down_exps->type;
-  const int rows = (int)n * used;
-  /* A TP2 rank computes its rows of every expert: ff of the intermediate
-   * rows (gate, up) and dim_out of the output rows (down). Its SwiGLU rows
-   * land packed in its scratch (mid, or mid16_own as FP16) and the pair
-   * gathers the full rows into mid6 or mid16 before the down projection. */
-  ds41_tp* tp = d->engine->tp;
-  const uint32_t ff = (uint32_t)l->ffn_gate_exps->dim[1];
-  const uint32_t dim_out = (uint32_t)l->ffn_down_exps->dim[1];
-  /* The shared expert's SwiGLU rows lead the scratch; the routed rows
-   * follow, so one exchange gathers both. */
-  const uint64_t mid_offset =
-      tp ? gufo::distributed::GatherBlockBytes(
-               n, ds41_tp_split::kSharedRows,
-               DS41_N_FF_EXP - ds41_tp_split::kSharedRows, sizeof(float))
-         : 0;
-  float* mid =
-      tp ? reinterpret_cast<float*>(static_cast<char*>(tp_own(d)) + mid_offset)
-         : d->mid6;
-  /* Small batches take gate, up and SwiGLU in one pass when gate and up share
-   * a type (the IQ2 types too: the pair runs as fast as two mmvq launches;
-   * MXFP4's is 5% slower, but the streamed store's read overlap needs it). */
-  const bool fused_pair = gate_type == up_type && routed_f16_type(gate_type);
-  const bool grouped =
-      n > 1 && n <= d->decode_rows && expert_block_bytes(gate_type) &&
-      expert_block_bytes(up_type) && expert_block_bytes(down_type);
-  const bool small = n == 1 || grouped;
   const bool f16_gate =
       !small && gate_type == up_type && routed_f16_type(gate_type);
   const bool f16_down = !small && routed_f16_down_type(down_type);
@@ -2261,7 +2290,12 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     StreamWork& w = *static_cast<StreamWork*>(context);
     if (!w.shared_done && !shared_moe(w.d, w.layer, w.n, w.x16))
       return false;
-    predict_next_layer(w.d, w.il, w.n);
+    /* A layer that read only a few of its rows (a cache holding nearly
+     * every expert) predicts nothing worth a router pass: the prediction's
+     * reads of experts the next layer does not route cost more than the
+     * rare misses it would hide. */
+    if (!info || (uint64_t)info->miss_rows * kPredictMissShare >= info->rows)
+      predict_next_layer(w.d, w.il, w.n);
     /* A TP2 rank's down projection needs the gathered SwiGLU rows, and both
      * ranks must gather in one order whatever their caches hold: the routed
      * rows all run after the reads. */
@@ -2352,7 +2386,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     /* A TP2 rank always runs it here, so both ranks gather its rows at the
      * same point. */
     if ((small || tp) && d->routes_ready) {
-      if (hipEventRecord(d->routes_ready, nullptr) != hipSuccess ||
+      if ((!side_router &&
+           hipEventRecord(d->routes_ready, nullptr) != hipSuccess) ||
           !shared_moe(d, l, n, shared_x16, tp != nullptr))
         return false;
       work.shared_done = true;
@@ -2788,9 +2823,11 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
     return false;
   /* The FFN uses this layer's attention pre-mix; its own pre-mix feeds the next
    * attention. */
+  /* A side-stream mix recorded mix_start right after the FFN input. */
+  const bool side_mix = d->mix_stream && n <= kMixStreamTokens;
   if (!hc_mix(d, l->hc_ffn_fn, l->hc_ffn_scale, l->hc_ffn_base, d->h2,
               d->pre[prev], d->ffn_post, d->ffn_comb, n) ||
-      !moe(d, il, n) || !join_mix(d, n))
+      !moe(d, il, n, side_mix ? d->mix_start : nullptr) || !join_mix(d, n))
     return false;
   if (then && mixed) {
     if (ds41_v41_hc_expand_sum_collapse_norm(
@@ -3217,6 +3254,11 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
       hipStreamCreateWithFlags(&d->mix_stream, hipStreamNonBlocking) !=
           hipSuccess)
     d->mix_stream = nullptr;
+  if (hipEventCreateWithFlags(&d->router_start, hipEventDisableTiming) !=
+          hipSuccess ||
+      hipStreamCreateWithFlags(&d->router_stream, hipStreamNonBlocking) !=
+          hipSuccess)
+    d->router_stream = nullptr;
   d->host_h.resize((uint64_t)kHc * kDim);
   d->host_ids.resize(DS41_N_EXPERT_USED);
   return d;
@@ -3238,7 +3280,11 @@ void ds41_decoder_destroy(ds41_decoder* d) {
     (void)hipStreamSynchronize(d->mix_stream);
     (void)hipStreamDestroy(d->mix_stream);
   }
-  for (hipEvent_t event : {d->mix_start, d->mix_done})
+  if (d->router_stream) {
+    (void)hipStreamSynchronize(d->router_stream);
+    (void)hipStreamDestroy(d->router_stream);
+  }
+  for (hipEvent_t event : {d->mix_start, d->mix_done, d->router_start})
     if (event)
       (void)hipEventDestroy(event);
   if (d->pred_pinned)

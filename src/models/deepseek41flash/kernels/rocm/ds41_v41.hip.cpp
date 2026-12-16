@@ -1,6 +1,7 @@
 /* DeepSeek V4.1 Flash decode and prefill kernels; see ds41_v41.h. */
 #include "ds41_v41.h"
 
+#include <hip/hip_ext.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -1367,6 +1368,8 @@ __global__ void __launch_bounds__(kMixSmallThreads)
  * issued up front instead of one per loop iteration. */
 constexpr uint32_t kCollapseThreads = 1024;
 constexpr uint32_t kCollapsePer = 8;
+/* The routed rows a decode MoE sum adds (the model's top-k). */
+constexpr uint32_t kCollapseRows = 6;
 
 template<uint32_t kHcN>
 __global__ void __launch_bounds__(kCollapseThreads)
@@ -3950,6 +3953,19 @@ uint32_t max_comp_len(uint32_t pos0, uint32_t n, uint32_t ratio) {
 
 }  // namespace
 
+__global__ void bridge_kernel() {}
+
+extern "C" void ds41_v41_bridge(uint64_t bytes) {
+  if (bytes < DS41_V41_BRIDGE_BYTES)
+    return;
+  /* A failed launch only loses the head start: clear its error so the next
+   * launch check does not report it. */
+  if (hipExtLaunchKernel(reinterpret_cast<const void*>(bridge_kernel), dim3(1),
+                         dim3(32), nullptr, 0, nullptr, nullptr, nullptr,
+                         hipExtAnyOrderLaunch) != hipSuccess)
+    (void)hipGetLastError();
+}
+
 extern "C" int ds41_v41_matmul_bf16(const uint16_t* w, const float* x,
                                     float* out, uint32_t rows, uint32_t k,
                                     uint32_t n) {
@@ -4737,7 +4753,7 @@ namespace {
  * Computes the exact same per-stream expanded values as hc_expand_kernel /
  * hc_expand_sum_kernel, stores them to `out`, and immediately folds them into
  * the RMSNorm collapse without reading `out` back from memory. */
-template<bool kSum>
+template<bool kSum, uint32_t kRows = 0>
 __global__ void __launch_bounds__(kCollapseThreads)
     hc_expand_collapse_norm_kernel(const float* x, const float* extra,
                                    uint32_t rows, const float* residual,
@@ -4768,8 +4784,19 @@ __global__ void __launch_bounds__(kCollapseThreads)
       float yt;
       if constexpr (kSum) {
         yt = extra ? extra[t * dim + i] : 0.0f;
-        for (uint32_t r = 0; r < rows; r++)
-          yt += x[(t * rows + r) * dim + i];
+        if constexpr (kRows > 0) {
+          /* All rows load before the first add, which keep their order. */
+          float xr[kRows];
+#pragma unroll
+          for (uint32_t r = 0; r < kRows; r++)
+            xr[r] = x[(t * kRows + r) * dim + i];
+#pragma unroll
+          for (uint32_t r = 0; r < kRows; r++)
+            yt += xr[r];
+        } else {
+          for (uint32_t r = 0; r < rows; r++)
+            yt += x[(t * rows + r) * dim + i];
+        }
       } else {
         yt = x[t * dim + i];
       }
@@ -5162,8 +5189,13 @@ extern "C" int ds41_v41_hc_expand_sum_collapse_norm(
     return 1;
   if (n == 0)
     return 0;
-  hc_expand_collapse_norm_kernel<true><<<n, kCollapseThreads>>>(
-      x, extra, rows, residual, post, comb, out, pre, norm_w, xn, dim, eps);
+  if (rows == kCollapseRows)
+    hc_expand_collapse_norm_kernel<true, kCollapseRows>
+        <<<n, kCollapseThreads>>>(x, extra, rows, residual, post, comb, out,
+                                  pre, norm_w, xn, dim, eps);
+  else
+    hc_expand_collapse_norm_kernel<true><<<n, kCollapseThreads>>>(
+        x, extra, rows, residual, post, comb, out, pre, norm_w, xn, dim, eps);
   return launch_ok("hc expand sum collapse norm");
 }
 
@@ -5172,7 +5204,7 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
                                           int32_t* ids, float* weights,
                                           uint32_t n_experts, uint32_t dim,
                                           uint32_t k, float route_scale,
-                                          uint32_t n) {
+                                          uint32_t n, hipStream_t stream) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
@@ -5181,7 +5213,7 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
     return 1;
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
-    router_bf16_route_single_kernel<<<gx, 128>>>(
+    router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
         w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale);
     return launch_ok("router bf16 route");
   }
@@ -5189,10 +5221,12 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
   const uint32_t waves = threads / 32u;
   const uint32_t gx = (n_experts + waves - 1u) / waves;
   if (n <= 4)
-    router_bf16_route_kernel<4><<<dim3(gx, 1), threads>>>(
+    router_bf16_route_kernel<4><<<dim3(gx, 1), threads, 0, stream>>>(
         w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale, n);
   else
-    router_bf16_route_kernel<8><<<dim3(gx, (n + 7u) / 8u), threads>>>(
-        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale, n);
+    router_bf16_route_kernel<8>
+        <<<dim3(gx, (n + 7u) / 8u), threads, 0, stream>>>(
+            w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
+            n);
   return launch_ok("router bf16 route");
 }

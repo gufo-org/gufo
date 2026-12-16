@@ -453,6 +453,27 @@ int Session::SelectNext(float temperature, std::uint64_t* rng_state, int top_k,
                              rng_state);
 }
 
+int Session::DeviceSample(sampling::SamplerState& sampler) const {
+  const auto& config = sampler.config();
+  if (!(config.temperature > 0.F) || config.top_k != 0 || config.top_p != 1.F ||
+      config.min_p > 0.F || config.logprobs || config.penalties_enabled() ||
+      sampler.SaveDrawState().pending || sampler.NeedsConstraintMask())
+    return -1;
+  const std::uint64_t start = sampler.rng_state();
+  const double u = sampler.Uniform();
+  const std::uint64_t one = sampler.rng_state();
+  const double u2 = sampler.Uniform();
+  int token = -1, uniforms = 0;
+  if (ds41_session_device_sample(session_, config.temperature, u, u2, &token,
+                                 &uniforms) != 0) {
+    sampler.SetRngState(start);
+    return -1;
+  }
+  if (uniforms == 1)
+    sampler.SetRngState(one);
+  return token;
+}
+
 bool Session::Evaluate(int token, std::string* error_msg) {
   std::array<char, kErrorCapacity> error{};
   if (ds41_session_eval(session_, token, error.data(), error.size()) != 0) {
