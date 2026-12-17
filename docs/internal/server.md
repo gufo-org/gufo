@@ -2206,6 +2206,16 @@ observes queue time once at admission by a session, including cache preparation
 (state wait and cache restore), which is the `queue_ms` value in the request
 log, and time to first token at the first generated token. Requests that end
 before admission or before a token are not observed.
+
+`gufo_decode_submission_rows` measures how full decode calls are. The runner
+pool records one row for each single-request call (`Advance`, including serial
+fallback, or a multi-token `DecodeStep`) and the number of submitted rows for
+each `AdvanceBatch` or `DecodeBatch` call. A multi-token row can accept several
+tokens. The histogram includes calls that fail. It excludes requests cancelled
+before submission and prefill. A plan may allow more rows, and the runner may
+split a batch internally. Divide the increase in `_sum` by
+the increase in `_count` over the same interval to get mean rows per call.
+
 When the scheduler finishes or cancels a request, whether or not the client
 reads the result, it adds the request's cached prompt tokens
 (`llamacpp:prompt_tokens_cached_total`), prefill and decode seconds

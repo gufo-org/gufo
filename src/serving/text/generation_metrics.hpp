@@ -62,6 +62,7 @@ struct TextMetrics {
   core::metrics::Histogram e2e_request_seconds;
   core::metrics::Histogram time_per_output_token_seconds;
   core::metrics::Histogram inter_token_seconds;
+  core::metrics::Histogram decode_submission_rows;
   core::metrics::Histogram request_prefill_seconds;
   core::metrics::Histogram request_decode_seconds;
   core::metrics::Histogram request_prompt_tokens;
@@ -189,6 +190,12 @@ inline TextMetrics::TextMetrics() {
       "gufo_inter_token_latency_seconds",
       "Time between consecutive generated tokens within a request",
       kTokenLatencySeconds);
+  static constexpr std::array<double, 11> kDecodeRows = {1, 2, 3,  4,  5, 6,
+                                                         7, 8, 16, 32, 64};
+  decode_submission_rows = registry.Add<Histogram>(
+      "gufo_decode_submission_rows",
+      "Rows submitted per text runner decode call, including failed calls",
+      kDecodeRows);
   request_prefill_seconds = registry.Add<Histogram>(
       "gufo_request_prefill_time_seconds",
       "Timed prefill work per successful request", kRequestLatencySeconds);

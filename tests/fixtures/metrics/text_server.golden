@@ -149,6 +149,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -442,6 +458,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -735,6 +767,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -1028,6 +1076,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -1321,6 +1385,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -1614,6 +1694,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -1907,6 +2003,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -2200,6 +2312,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -2493,6 +2621,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -2786,6 +2930,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -3079,6 +3239,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -3372,6 +3548,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -3665,6 +3857,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -3958,6 +4166,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -4251,6 +4475,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -4544,6 +4784,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -4858,6 +5114,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -5181,6 +5453,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -5483,6 +5771,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0
@@ -5776,6 +6080,22 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
+# TYPE gufo_decode_submission_rows histogram
+gufo_decode_submission_rows_bucket{le="1"} 0
+gufo_decode_submission_rows_bucket{le="2"} 0
+gufo_decode_submission_rows_bucket{le="3"} 0
+gufo_decode_submission_rows_bucket{le="4"} 0
+gufo_decode_submission_rows_bucket{le="5"} 0
+gufo_decode_submission_rows_bucket{le="6"} 0
+gufo_decode_submission_rows_bucket{le="7"} 0
+gufo_decode_submission_rows_bucket{le="8"} 0
+gufo_decode_submission_rows_bucket{le="16"} 0
+gufo_decode_submission_rows_bucket{le="32"} 0
+gufo_decode_submission_rows_bucket{le="64"} 0
+gufo_decode_submission_rows_bucket{le="+Inf"} 0
+gufo_decode_submission_rows_sum 0
+gufo_decode_submission_rows_count 0
 # HELP gufo_request_prefill_time_seconds Timed prefill work per successful request
 # TYPE gufo_request_prefill_time_seconds histogram
 gufo_request_prefill_time_seconds_bucket{le="0.001"} 0

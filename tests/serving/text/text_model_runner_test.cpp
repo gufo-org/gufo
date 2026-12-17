@@ -30,6 +30,7 @@
 #include "src/runtime/mem/ledger.hpp"
 #include "tests/runtime/cache/fake_adapter.hpp"
 #include "tests/runtime/constraint/typed_tagged_syntax.hpp"
+#include "tests/serving/metrics/metrics_values.hpp"
 #include "tests/serving/text/fake_cache_resources.hpp"
 #include "tests/support/temporary_directory.hpp"
 
@@ -220,6 +221,10 @@ public:
         {
             .kind = TextExecutionPlanKind::kBatched,
             .physical_width = 4,
+        },
+        {
+            .kind = TextExecutionPlanKind::kBatched,
+            .physical_width = 8,
         },
     };
   }
@@ -584,6 +589,48 @@ void TestBatchedAdvancePreservesIndependentRequests() {
          "batched advance independently updates both request states");
   first.Invalidate();
   second.Invalidate();
+}
+
+void TestDecodeSubmissionRows() {
+  namespace metrics = gufo::server::testing;
+  constexpr auto name = "gufo_decode_submission_rows";
+  const auto count = metrics::HistogramCount(name);
+  const auto sum = metrics::HistogramSum(name);
+  const auto bucket = [](int limit) {
+    return metrics::Unsigned("gufo_decode_submission_rows_bucket{le=\"" +
+                             std::to_string(limit) + "\"}");
+  };
+  const auto singles = bucket(1);
+  const auto small = bucket(4);
+  const auto total = bucket(8);
+
+  auto stats = std::make_shared<FakeStats>();
+  TextRunnerPool pool(std::make_shared<FakeRunner>(stats, 64, 1024), 8);
+  const auto plan = pool.SelectDecodePlan(8);
+  TextRunnerToken prompt = 0;
+  for (const auto width : {8U, 8U, 4U, 1U}) {
+    std::vector<TextRunnerPool::Request> requests;
+    std::vector<TextRunnerPool::Request*> rows;
+    requests.reserve(width);
+    for (std::size_t i = 0; i < width; ++i) {
+      auto& request = requests.emplace_back(pool.Acquire({++prompt}));
+      Expect(request.Prefill(1).decode_ready && !request.SelectNext().stop,
+             "row ready to advance");
+      rows.push_back(&request);
+    }
+    if (width == 1) {
+      requests.front().Advance();
+    } else {
+      // The four-row submission also uses the width-eight plan.
+      pool.AdvanceBatch(rows, plan);
+    }
+  }
+  Expect(metrics::HistogramCount(name) - count == 4 &&
+             metrics::HistogramSum(name) - sum == 21,
+         "count each advance once and sum the rows submitted to the runner");
+  Expect(bucket(1) - singles == 1 && bucket(4) - small == 2 &&
+             bucket(8) - total == 4,
+         "bucket submitted rows independently of the plan width");
 }
 
 void TestReasoningDelimitersFollowTheRunner() {
@@ -2093,6 +2140,7 @@ int main() {
   TestAbandonedRequestRollsBackState();
   TestRequestBindsAndClearsCancellation();
   TestBatchedAdvancePreservesIndependentRequests();
+  TestDecodeSubmissionRows();
   TestResourceClaimsAreValidatedBeforeAllocation();
   TestRamCacheOptionParsing();
   TestMeminfoAvailableExcludesFreeCma();
