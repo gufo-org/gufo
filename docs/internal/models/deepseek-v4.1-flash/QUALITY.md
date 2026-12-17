@@ -91,7 +91,7 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   multi-token router, one host's greedy DSpark set (12 prompts) and its
   sampled set (seeded, logprobs, 8K and 20K histories, 15 requests) keep the
   previous build's hashes, as they do with prefill attention at six waves per
-  SIMD.
+  SIMD and the indexer scores at ten.
 
 ## TP2 exactness
 

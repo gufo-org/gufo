@@ -1929,16 +1929,18 @@ __global__ __launch_bounds__(256) void indexer_score_small_kernel(
  * binary16 [token][dim] (double buffered), and the relu-weighted head sum
  * stays in fp32. Rows were 128 per block, each block converting every head's
  * queries again: twice the rows halve that traffic. head_dim 128; grid
- * (ceil(len / kScoreWmmaRows), ceil(n / 16)). */
+ * (ceil(len / kScoreWmmaRows), ceil(n / 16)). Ten waves per SIMD (144
+ * VGPRs, was 224) fit two 16-wave blocks per WGP: 8,192 tokens over a 20K
+ * history 22.4 -> 15.2 ms, the same scores. */
 constexpr uint32_t kScoreWmmaWaves = 16, kScoreWmmaRows = 16 * kScoreWmmaWaves,
                    kScoreWmmaTokens = 32;
 template<bool kMasked>
-__global__
-__launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
-    const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
-    float* score, uint64_t score_stride, const uint32_t* mask,
-    uint64_t mask_stride, uint32_t pos0, uint32_t n, uint32_t ratio,
-    uint32_t heads) {
+__global__ __launch_bounds__(32 * kScoreWmmaWaves)
+    __attribute__((amdgpu_waves_per_eu(10))) void indexer_score_wmma_kernel(
+        const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
+        float* score, uint64_t score_stride, const uint32_t* mask,
+        uint64_t mask_stride, uint32_t pos0, uint32_t n, uint32_t ratio,
+        uint32_t heads) {
   using v16h = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
   using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
   union Frag {
