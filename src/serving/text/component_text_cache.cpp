@@ -1496,8 +1496,6 @@ struct ComponentTextCache::Impl {
               Spaced(queued->manifest.purpose))
             prior = std::max(prior, queued->manifest.tokens.size());
         if (prior && checkpoint->Boundary() - prior < disk_step) {
-          // Routine spacing, not a failure: long conversations refuse
-          // several checkpoints per second here, so keep it below INFO.
           Logger::Debug(
               "cache",
               "schema=component-cache-v1 event=persistence_refused "
