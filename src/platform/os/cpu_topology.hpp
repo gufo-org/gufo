@@ -24,6 +24,11 @@ std::vector<std::vector<int>> LastLevelCacheGroups(
 /// unsupported or fails; the thread then keeps its affinity.
 bool PinCurrentThread(const std::vector<int>& cpus) noexcept;
 
+/// Restricts every current thread of the process to `cpus`; threads started
+/// later inherit their creator's affinity. Returns false when that is
+/// unsupported or fails for a thread.
+bool PinProcess(const std::vector<int>& cpus) noexcept;
+
 }  // namespace gufo::platform
 
 #endif  // GUFO_CORE_PLATFORM_CPU_TOPOLOGY_HPP_

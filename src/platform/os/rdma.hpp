@@ -62,6 +62,11 @@ struct DeviceInfo {
 [[nodiscard]] bool ListDevices(std::vector<DeviceInfo>* devices,
                                std::string* error);
 
+/// The CPUs that currently take the interrupts of the host's verbs devices
+/// (the PCI functions behind them, such as a USB4 host controller), with
+/// their SMT siblings, ascending. Empty when the OS does not say.
+[[nodiscard]] std::vector<int> InterruptCpus();
+
 /// An open verbs device port and its protection domain. It must outlive its
 /// regions, completion queues and queue pairs.
 class Device {

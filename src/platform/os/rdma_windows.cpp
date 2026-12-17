@@ -25,6 +25,10 @@ bool Available(std::string* error) {
   return Unavailable(error);
 }
 
+std::vector<int> InterruptCpus() {
+  return {};
+}
+
 bool ListDevices(std::vector<DeviceInfo>* devices, std::string* error) {
   devices->clear();
   return Unavailable(error);
