@@ -194,7 +194,7 @@ inline TextMetrics::TextMetrics() {
                                                          7, 8, 16, 32, 64};
   decode_submission_rows = registry.Add<Histogram>(
       "gufo_decode_submission_rows",
-      "Rows submitted per ordinary text runner advance, including failed calls",
+      "Rows submitted per text runner decode call, including failed calls",
       kDecodeRows);
   request_prefill_seconds = registry.Add<Histogram>(
       "gufo_request_prefill_time_seconds",

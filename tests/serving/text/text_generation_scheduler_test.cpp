@@ -1792,7 +1792,7 @@ bool NearlyEqual(double left, double right) {
 
 void TestModelOwnedBatchMetrics() {
   constexpr auto rows = "gufo_decode_submission_rows";
-  const auto before = gufo::server::testing::HistogramCount(rows);
+  const auto before = gufo::server::testing::HistogramSum(rows);
   for (const std::size_t actual_width : {1U, 2U}) {
     namespace metrics = gufo::server::testing;
     const auto prompt_before = metrics::TotalPromptTokens();
@@ -1832,8 +1832,9 @@ void TestModelOwnedBatchMetrics() {
                slot_tokens() - slot_before == 24,
            "speculative batches and HTTP completion count each token once");
   }
-  Expect(gufo::server::testing::HistogramCount(rows) == before,
-         "multi-token verification contributes no ordinary advances");
+  // Two requests, four multi-token steps each, for both runner widths.
+  Expect(gufo::server::testing::HistogramSum(rows) - before == 16,
+         "multi-token decode counts one row per request per step");
 }
 
 void TestSessionMetrics() {

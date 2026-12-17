@@ -1653,9 +1653,9 @@ TextDecodeStep TextRunnerPool::Request::DecodeStep(std::size_t max_tokens) {
 
   impl_->CapturePromptSnapshot();
   impl_->state_reusable = false;
-  auto step = impl_->runner->DecodeStep(
-      dynamic_cast<TextRunnerState&>(impl_->lease->state()), max_tokens,
-      impl_->sampler);
+  auto& state = dynamic_cast<TextRunnerState&>(impl_->lease->state());
+  Metrics().decode_submission_rows.Observe(1);
+  auto step = impl_->runner->DecodeStep(state, max_tokens, impl_->sampler);
   if (step.selections.size() > max_tokens ||
       (step.selections.empty() && !step.stop)) {
     throw std::runtime_error("text runner returned an invalid decode step");
@@ -2019,6 +2019,7 @@ std::vector<TextDecodeStep> TextRunnerPool::DecodeBatch(
     request->CapturePromptSnapshot();
     request->impl_->state_reusable = false;
   }
+  Metrics().decode_submission_rows.Observe(static_cast<double>(decodes.size()));
   auto steps = impl_->validated.runner->DecodeBatch(decodes);
   if (steps.size() != requests.size()) {
     throw std::runtime_error(

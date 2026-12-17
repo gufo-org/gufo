@@ -149,7 +149,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -458,7 +458,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -767,7 +767,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -1076,7 +1076,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -1385,7 +1385,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -1694,7 +1694,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -2003,7 +2003,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -2312,7 +2312,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -2621,7 +2621,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -2930,7 +2930,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -3239,7 +3239,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -3548,7 +3548,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -3857,7 +3857,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -4166,7 +4166,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -4475,7 +4475,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -4784,7 +4784,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -5114,7 +5114,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -5453,7 +5453,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -5771,7 +5771,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
@@ -6080,7 +6080,7 @@ gufo_inter_token_latency_seconds_bucket{le="30"} 0
 gufo_inter_token_latency_seconds_bucket{le="+Inf"} 0
 gufo_inter_token_latency_seconds_sum 0
 gufo_inter_token_latency_seconds_count 0
-# HELP gufo_decode_submission_rows Rows submitted per ordinary text runner advance, including failed calls
+# HELP gufo_decode_submission_rows Rows submitted per text runner decode call, including failed calls
 # TYPE gufo_decode_submission_rows histogram
 gufo_decode_submission_rows_bucket{le="1"} 0
 gufo_decode_submission_rows_bucket{le="2"} 0
