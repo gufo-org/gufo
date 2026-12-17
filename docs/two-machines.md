@@ -43,7 +43,10 @@ Other models refuse `--tp-world-size 2` when they load.
 - Two USB4 cables directly between them. Two cables give more bandwidth than
   one, and the link uses both through a single RDMA device.
 - A kernel driver that exposes the USB4 link as an RDMA (RoCE v2) device, and
-  its `libibverbs` provider. Gufo loads `libibverbs` at run time.
+  its `libibverbs` provider: use [gufo-org/donnerkeule](https://github.com/gufo-org/donnerkeule),
+  the fork of the `thunderbolt-ibverbs` driver that pairs are tested with. It
+  keeps the link up when a machine's memory is nearly full. Gufo loads
+  `libibverbs` at run time.
 - An ordinary network between the machines for pairing and control messages.
 
 The slower machine sets the pace. Machines of different makes can ship
@@ -142,8 +145,11 @@ pairing timeouts, shutdown and the disk tier in detail.
 
 - **The pair stops with `Work Request Flushed Error`, and new pairs fail
   with `Transport endpoint is not connected` while the ports still show
-  `active`.** The link's data path is down. Reloading the driver may not
-  bring it back; rebooting both machines does.
+  `active`.** The driver stopped the link after a failed transfer. Stop
+  both ranks, then reload the driver on both machines with
+  `sudo rmmod thunderbolt_ibverbs && sudo modprobe thunderbolt_ibverbs roce_netdev=tbv0`.
+  If `gufo diagnose --section rdma` doesn't list the devices as `active`
+  again, reboot both machines.
 - **The pair fails to connect after a driver reload.** The same cable can
   get a different device name on each machine. Match the devices by their
   node GUID (`/sys/class/infiniband/<device>/node_guid`) and pass each

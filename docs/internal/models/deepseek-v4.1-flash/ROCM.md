@@ -156,7 +156,8 @@ split tensor, routed experts included, resident. The serving options and the
 pair's lifecycle are in the [server reference](../../server.md#tp2-across-two-hosts);
 this section covers the DeepSeek side and the link it was measured on.
 
-**Link.** Two USB4 cables join the hosts; the USB4 RDMA driver exposes them as
+**Link.** Two USB4 cables join the hosts; the USB4 RDMA driver
+([gufo-org/donnerkeule](https://github.com/gufo-org/donnerkeule)) exposes them as
 RoCE v2 devices (`gufo diagnose --section rdma` lists them), and the pair uses
 one device with GID index 1. The driver stripes its rails over both cables, so
 a second device adds no bandwidth ([EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair)).
