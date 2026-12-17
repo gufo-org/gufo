@@ -2531,12 +2531,6 @@ __device__ __forceinline__ float max16(float v) {
   v = fmaxf(v, dpp_f32<0x141>(v));
   return fmaxf(v, dpp_f32<0x140>(v));
 }
-__device__ __forceinline__ float sum16(float v) {
-  v += dpp_f32<0xb1>(v);
-  v += dpp_f32<0x4e>(v);
-  v += dpp_f32<0x141>(v);
-  return v + dpp_f32<0x140>(v);
-}
 
 constexpr uint32_t kAttnRope = 64;  // the fused rotations' rope_dim
 constexpr uint32_t kAttnRows = 16;
@@ -2593,13 +2587,17 @@ __device__ __forceinline__ void lds_barrier() {
  * q holds DS41_V41_DENSE_OUT_QROPE heads: the FP16 dimensions are the values
  * the FP32 rows round to, and the rope dimensions the same floats. The
  * kernel's code is kept within the instruction cache (a rolled epilogue,
- * DPP reductions, table decoding); larger code ran several times slower. */
+ * DPP reductions, table decoding); larger code ran several times slower.
+ * Six waves per SIMD (235 VGPRs instead of 253) let two blocks share a
+ * compute unit, which hides each block's barrier phases: 8,192 rows of 32
+ * heads 18.0 -> 14.6 ms. */
 template<bool kQRope>
-__global__ __launch_bounds__(256) void attention_f16_kernel(
-    const void* q, const float* ring, const float* chunk, uint32_t window,
-    uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
-    uint32_t ratio, const float* sinks, float* out, _Float16* out16,
-    uint32_t pos0, uint32_t heads, float scale, const float2* rope) {
+__global__ __launch_bounds__(256)
+    __attribute__((amdgpu_waves_per_eu(6))) void attention_f16_kernel(
+        const void* q, const float* ring, const float* chunk, uint32_t window,
+        uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
+        uint32_t ratio, const float* sinks, float* out, _Float16* out16,
+        uint32_t pos0, uint32_t heads, float scale, const float2* rope) {
   constexpr uint32_t DIM = 512, HEADS = 32, ROWS = kAttnRows, ROPE = kAttnRope,
                      TAIL = DIM - ROPE;
   const uint32_t token = blockIdx.x;
@@ -2810,9 +2808,19 @@ __global__ __launch_bounds__(256) void attention_f16_kernel(
                                : -INFINITY;
       const float m_new = fmaxf(soft_max[jj], max16(s));
       const float e = l16 < nr ? expf(s - m_new) : 0.0f;
-      const float sum = sum16(e);
+      /* The sum's last exchange enters the denominator's FMA, with the
+       * other partial added after it: fast math left this order to the
+       * compiler, whose choice changed with the register budget. */
+      float part_sum = e;
+      part_sum += dpp_f32<0xb1>(part_sum);
+      part_sum += dpp_f32<0x4e>(part_sum);
+      part_sum += dpp_f32<0x141>(part_sum);
+      const float last = dpp_f32<0x140>(part_sum);
       const float factor = expf(soft_max[jj] - m_new);
-      soft_den[jj] = soft_den[jj] * factor + sum;
+      {
+#pragma clang fp reassociate(off) contract(off)
+        soft_den[jj] = __builtin_fmaf(soft_den[jj], factor, last) + part_sum;
+      }
       soft_max[jj] = m_new;
       if (l16 == 0)
         softmax_rescale[head] = factor;
