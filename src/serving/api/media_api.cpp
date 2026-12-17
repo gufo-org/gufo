@@ -22,6 +22,7 @@
 #include "src/formats/audio_decode/cpp/audio.hpp"
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/formats/image/image.hpp"
+#include "src/platform/os/mapped_file.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/multipart.hpp"
 
@@ -540,29 +541,34 @@ HttpResponse FileResponse(const MediaJobSnapshot& job, std::string_view name,
   }
   // Stream from a handle opened now: the file stays readable if the job is
   // deleted or expires mid-download, and a large result never sits in
-  // memory.
-  auto input = std::make_shared<std::ifstream>(file.path, std::ios::binary);
-  if (!*input)
+  // memory. The platform handle shares delete access on Windows, where an
+  // ifstream would keep the job's files, and so its ID, from being removed.
+  struct OpenFile {
+    platform::PlatformFile handle;
+    ~OpenFile() { platform::CloseFile(handle); }
+  };
+  auto input = std::make_shared<OpenFile>(platform::OpenReadFile(file.path));
+  if (!platform::FileValid(input->handle))
     return ErrorResponse(503, "the job content is unavailable",
                          "content_unavailable");
-  return {.status = 200,
-          .reason = "OK",
-          .body = {},
-          .headers = {{"Content-Type", file.media_type}},
-          .streaming_body =
-              [input](const HttpResponse::BodyWriter& write) {
-                std::string chunk(std::size_t{1} << 20, '\0');
-                while (*input) {
-                  input->read(chunk.data(),
-                              static_cast<std::streamsize>(chunk.size()));
-                  const auto count = input->gcount();
-                  if (count <= 0 ||
-                      !write(std::string_view(chunk.data(),
-                                              static_cast<std::size_t>(count))))
-                    return;
-                }
-              },
-          .log_details = "job=" + job.id + " file=" + std::string(name)};
+  return {
+      .status = 200,
+      .reason = "OK",
+      .body = {},
+      .headers = {{"Content-Type", file.media_type}},
+      .streaming_body =
+          [input](const HttpResponse::BodyWriter& write) {
+            std::string chunk(std::size_t{1} << 20, '\0');
+            std::uint64_t offset = 0;
+            while (true) {
+              const std::size_t count = platform::ReadFileAt(
+                  input->handle, chunk.data(), chunk.size(), offset);
+              if (count == 0 || !write(std::string_view(chunk.data(), count)))
+                return;
+              offset += count;
+            }
+          },
+      .log_details = "job=" + job.id + " file=" + std::string(name)};
 }
 
 // `Prefer: wait` blocks until the job ends; `wait=N` for at most N seconds.
@@ -604,17 +610,31 @@ std::optional<std::chrono::seconds> PreferWait(const HttpRequest& request) {
   return wait;
 }
 
+// `X-Gufo-Job-ID` chooses the hex digits of the job's ID, so a client that
+// holds its POST with `Prefer: wait` can read or cancel the job meanwhile.
+std::string JobSuffix(const HttpRequest& request) {
+  std::string suffix = request.header("x-gufo-job-id");
+  if (!suffix.empty() &&
+      (suffix.size() != 24 ||
+       suffix.find_first_not_of("0123456789abcdef") != std::string::npos))
+    Reject("X-Gufo-Job-ID", "X-Gufo-Job-ID must be 24 lowercase hex digits",
+           "invalid_value");
+  return suffix;
+}
+
 HttpResponse CreateJob(const HttpRequest& request, MediaService& service,
                        const Route& route, json::Value metadata,
                        const MediaStage& stage, MediaWork work) {
   auto created = service.store().Create(
       route.id_prefix, std::string(route.kind), service.model_id(),
-      std::move(metadata), stage, std::move(work));
+      std::move(metadata), stage, std::move(work), JobSuffix(request));
   switch (created.result) {
     case MediaJobResult::kOk:
       break;
     case MediaJobResult::kQueueFull:
       return ErrorResponse(429, created.error, "queue_full");
+    case MediaJobResult::kExists:
+      return ErrorResponse(409, created.error, "job_exists");
     case MediaJobResult::kStageFailed:
       return ErrorResponse(400, created.error, "invalid_request");
     default:

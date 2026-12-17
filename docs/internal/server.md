@@ -2020,7 +2020,11 @@ runner's `gufo.phase`, `gufo.completed` and `gufo.total`, its result metadata
 `/score` the score of a music job; both answer 409 `job_not_ready` until the
 job completes. Range requests are not supported. `DELETE {route}/{id}` cancels
 a queued or running job through the runner's cancellation check and removes
-its files; a running FFmpeg step finishes before they go. `Prefer: wait` (24
+its files; a running FFmpeg step finishes before they go. The `POST` header
+`X-Gufo-Job-ID`, 24 lowercase hex digits, chooses the digits of the job's ID
+(`audio_<digits>` on an audio route; 409 `job_exists` while the server holds
+that ID), so a client can follow or cancel a job whose `POST` it holds. Draw
+new digits for each job. `Prefer: wait` (24
 hours) or `wait=N` (seconds, at most 24 hours) holds the `POST` until the job
 ends and returns the content with `Preference-Applied: wait`, 400 when the job
 found its input invalid (`invalid_input`: an unreadable or oversized video, a

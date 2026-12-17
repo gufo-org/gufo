@@ -12,6 +12,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -940,9 +941,23 @@ void TestJobLifecycle() {
               "unknown job file");
   ExpectError(Handle(Request("POST", "/v1/audio/music/" + id, "", {}), service),
               405, "", "POST on a job");
+  // A download open across the DELETE still reads the whole file, and the
+  // DELETE still removes the job's directory (an open ifstream blocked it on
+  // Windows).
+  auto download = gufo::server::HandleMediaApiRequest(
+      Request("GET", "/v1/audio/music/" + id + "/content", "", {}), service);
   const auto deleted =
       Handle(Request("DELETE", "/v1/audio/music/" + id, "", {}), service);
   Check(deleted.status == 200, "deleted");
+  Check(!std::filesystem::exists(fixture.root / id),
+        "delete during a download removes the job's files");
+  std::string streamed;
+  if (download.streaming_body)
+    download.streaming_body([&streamed](std::string_view chunk) {
+      streamed.append(chunk);
+      return true;
+    });
+  Check(streamed == content.body, "a download survives the delete");
   Check(Json(deleted).find("deleted")->as_bool(), "deleted flag");
   ExpectError(Get(service, "/v1/audio/music/" + id), 404, "",
               "gone after delete");
@@ -980,6 +995,42 @@ void TestCancellation() {
   const auto next =
       Post(service, "/v1/audio/music", R"({"prompt":"b","duration":1})", true);
   Check(next.status == 200, "next job after a cancellation");
+}
+
+// `X-Gufo-Job-ID` names the job before its POST returns.
+void TestChosenJobId() {
+  auto fixture = MakeAudio(MusicCapabilities(), "music-chosen-id");
+  auto& service = *fixture.service;
+  fixture.runner->gate->block = true;
+  const auto post = [&service](const std::string& digits) {
+    return Handle(Request("POST", "/v1/audio/music",
+                          R"({"prompt":"a","duration":1})", "application/json",
+                          {{"Prefer", "wait"}, {"X-Gufo-Job-ID", digits}}),
+                  service);
+  };
+  const std::string digits = "0123456789abcdef01234567";
+  const std::string path = "/v1/audio/music/audio_" + digits;
+
+  auto held =
+      std::async(std::launch::async, [&] { return post(digits).status; });
+  fixture.runner->gate->WaitEntered();
+  Check(Json(Get(service, path)).member_str("status") == "in_progress",
+        "readable while its POST is held");
+  const auto refused = post(digits);
+  Check(refused.status == 409 &&
+            Json(refused).find("error")->member_str("code") == "job_exists",
+        "an ID names one job");
+  Check(std::filesystem::exists(fixture.root / ("audio_" + digits) /
+                                ".gufo-media-job"),
+        "the refused job left the first one's files alone");
+  Check(Handle(Request("DELETE", path, "", {}), service).status == 200,
+        "cancelled while its POST is held");
+  Check(held.get() == 404, "the held POST reports the deleted job");
+
+  for (const std::string bad :
+       {"0123", "0123456789ABCDEF01234567", "../../../../../etc/passwd",
+        "0123456789abcdef012345678"})
+    ExpectError(post(bad), 400, "X-Gufo-Job-ID", "malformed ID " + bad);
 }
 
 void TestFailure() {
@@ -1342,6 +1393,7 @@ int main() {
   TestMultipart();
   TestJobLifecycle();
   TestCancellation();
+  TestChosenJobId();
   TestFailure();
   TestFoley();
   TestImageUpscale();

@@ -104,6 +104,7 @@ enum class MediaJobResult : std::uint8_t {
   kQueueFull,
   kNotFound,
   kNotReady,
+  kExists,
   kStageFailed,
   kIoError,
 };
@@ -129,10 +130,12 @@ public:
     std::optional<MediaJobSnapshot> job;
     std::string error;
   };
-  /// IDs are `<prefix>_<24 hex digits>`.
+  /// IDs are `<prefix>_<24 hex digits>`; `suffix` chooses the digits, random
+  /// when empty. kExists when the store still holds that ID.
   [[nodiscard]] Created Create(std::string_view prefix, std::string kind,
                                std::string model, json::Value metadata,
-                               const MediaStage& stage, MediaWork work);
+                               const MediaStage& stage, MediaWork work,
+                               std::string suffix = {});
   [[nodiscard]] std::optional<MediaJobSnapshot> Get(std::string_view id);
   /// A completed job's published file.
   [[nodiscard]] MediaJobResult File(std::string_view id, std::string_view name,
