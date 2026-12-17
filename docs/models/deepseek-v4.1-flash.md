@@ -102,19 +102,19 @@ turns it off and `--reasoning-effort low` shortens it; the
 ## Performance
 
 As of December 17, 2026, the 1214 release, one user, greedy, 2,048-token
-prompts, 128 generated tokens and a warm expert cache. Strix Halo streams
-through a 92 GiB cache; Gorgon Halo holds `UD-IQ2_XXS` in memory:
+prompts and 128 generated tokens. Strix Halo streams through a 92 GiB cache;
+Gorgon Halo holds `UD-IQ2_XXS` in memory. **Warming** is a new server's first
+pass; **warm** is after its expert cache has filled.
 
-| Workload | `UD-IQ2_XXS`, Strix Halo | `UD-IQ2_XXS`, Gorgon Halo | `UD-Q2_K_XL`, Gorgon Halo |
-| --- | ---: | ---: | ---: |
-| Prefill | 1,137.32 tokens/s | 1,404.77 tokens/s | 1,349.01 tokens/s |
-| Prefill after 32,768 tokens | 1,167.73 tokens/s | 1,302.35 tokens/s | 1,262.66 tokens/s |
-| Decode, AR | 20.67 tokens/s | 20.84 tokens/s | 19.86 tokens/s |
-| Decode, AR, after 32,768 tokens | 20.43 tokens/s | 20.33 tokens/s | 19.58 tokens/s |
-| Decode, DSpark | 18.11 tokens/s | 30.26 tokens/s | 29.20 tokens/s |
+| Workload | `UD-IQ2_XXS`, Strix Halo, warming | Warm | `UD-IQ2_XXS`, Gorgon Halo | `UD-Q2_K_XL`, Gorgon Halo, warming | Warm |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Prefill (tokens/s) | 561.48 | 1,137.32 | 1,404.77 | 1,316.10 | 1,309.53 |
+| Prefill after 32,768 tokens | 994.87 | 1,167.73 | 1,302.35 | 1,263.57 | 1,273.88 |
+| Decode, AR | 15.75 | 20.67 | 20.84 | 19.84 | 20.22 |
+| Decode, AR, after 32,768 tokens | 19.20 | 20.43 | 20.33 | 19.57 | 19.68 |
+| Decode, DSpark | 15.1 | 18.11 | 30.26 | 26.1 | 29.20 |
 
 DSpark ran over HTTP on varied prompts, which miss the 92 GiB cache more than
-the benchmark prompt. At temperature 1 it decodes 20.07, 31.85 and 30.06.
+the benchmark prompt. Warm, at temperature 1, it decodes 20.07, 31.85 and 30.06.
 
-The [full benchmarks](../internal/models/deepseek-v4.1-flash/BENCHMARKS.md)
-cover streaming on 128 GiB, context depth, concurrent users and loading.
+[Full benchmarks](../internal/models/deepseek-v4.1-flash/BENCHMARKS.md): depth, users, loading.
