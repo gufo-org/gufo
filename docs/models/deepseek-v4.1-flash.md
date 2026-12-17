@@ -10,18 +10,25 @@ MIT). `UD-Q2_K_XL` is more accurate than `UD-IQ2_XXS` and decodes slower;
 `UD-Q4_K_XL` is the most accurate and needs about 192 GiB of memory to run
 well.
 
+- **Strix Halo (128 GiB):** run `UD-IQ2_XXS` (`deepseek41`) with
+  `--stream-experts --expert-cache-bytes 98784247808` (a 92 GiB expert cache)
+  and DSpark.
+- **Gorgon Halo (192 GiB) or [two Strix Halo machines](../two-machines.md):**
+  run `UD-Q2_K_XL` (`deepseek41-q2`).
+
 ## Files
 
-| File | Size | Needed for |
-| --- | --- | --- |
-| `UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-0000{1..6}-of-00006.gguf` | 279.8 GiB | Text, `deepseek41` |
-| `UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-0000{1..7}-of-00007.gguf` | 311.8 GiB | Text, `deepseek41-q2` |
-| `UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-0000{1..9}-of-00009.gguf` | 471.9 GiB | Text, `deepseek41-q4` |
-| `DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf` | 4.6 GiB | DSpark |
-| `mmproj-BF16.gguf` | 0.9 GiB | Images |
+| Model ID | Build | Files | Size |
+| --- | --- | --- | --- |
+| `deepseek41` | 1214 `UD-IQ2_XXS` | `UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-0000{1..6}-of-00006.gguf` | 279.8 GiB |
+| `deepseek41-q2` | 1214 `UD-Q2_K_XL` | `UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-0000{1..7}-of-00007.gguf` | 311.8 GiB |
+| `deepseek41-q4` | 1214 `UD-Q4_K_XL` | `UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-0000{1..9}-of-00009.gguf` | 471.9 GiB |
+| `deepseek41-1017` | 1017 `UD-IQ2_XXS` | The earlier 1017 release | |
+| All | DSpark drafter | `DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf` | 4.6 GiB |
+| All | Image projector | `mmproj-BF16.gguf` | 0.9 GiB |
 
 ```sh
-gufo model install deepseek41  # or deepseek41-q2, deepseek41-q4; deepseek41-1017 is 1017
+gufo model install deepseek41-q2  # any model ID from the table
 ```
 
 It installs the weights, DSpark drafter and image projector, and prints paths.
@@ -45,18 +52,14 @@ done
 gufo model verify deepseek41
 ```
 
-### Engram tables
-
-The one shard holding a single tensor is an Engram table, an n-gram memory the
-model reads a few rows of per token from the SSD, so it takes no model memory.
-`UD-Q4_K_XL` ships a `Q8_0` table (195 GiB) as shard 8, the others a `Q5_K` one
-(126 GiB) as their last shard. Linking Unsloth's `MXFP8` table instead is
-described in the [ROCm notes](../internal/models/deepseek-v4.1-flash/ROCM.md#engram).
+The shard holding a single tensor is an Engram table (`Q8_0`, 195 GiB, in
+`UD-Q4_K_XL`; `Q5_K`, 126 GiB, in the others), an n-gram memory read from the
+SSD a few rows per token, so it takes no model memory
+([ROCm notes](../internal/models/deepseek-v4.1-flash/ROCM.md#engram)).
 
 ## Run
 
-Pass the model ID, or the path of the first shard; Gufo finds the others.
-Strix Halo (128 GiB) streams `UD-IQ2_XXS`:
+Pass the model ID, or the path of the first shard. Strix Halo streams `UD-IQ2_XXS`:
 
 ```sh
 DIR=~/.local/share/gufo/models/deepseek41
@@ -65,56 +68,53 @@ gufo serve llm --model deepseek41 --stream-experts --sessions 1 \
   --expert-cache-bytes 98784247808 --speculative dspark --dspark-model "$DSPARK"
 ```
 
-Gorgon Halo (192 GiB) holds `UD-IQ2_XXS` in memory, and streams `UD-Q4_K_XL`
-(268.9 GiB of routed experts, 17.9 MiB each):
+Gorgon Halo (192 GiB) streams `UD-Q2_K_XL`, or `UD-Q4_K_XL` (268.9 GiB of
+routed experts, 17.9 MiB each):
 
 ```sh
-gufo serve llm --model deepseek41 --sessions 1 \
-  --speculative dspark --dspark-model "$DSPARK"
-Q4=~/.local/share/gufo/models/deepseek41-q4
-gufo serve llm --model deepseek41-q4 --stream-experts --sessions 1 \
-  --speculative dspark \
-  --dspark-model "$Q4/DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+M=deepseek41-q2  # or deepseek41-q4
+gufo serve llm --model $M --stream-experts --sessions 1 --speculative dspark \
+  --dspark-model ~/.local/share/gufo/models/$M/DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf
 ```
 
 Add `--mmproj` with the installed `mmproj-BF16.gguf` for images, `--cache-disk ./cache`
 to keep prompt-cache checkpoints across restarts, and
 [`--lora`](../cli.md#text-models) for GGUF text adapters.
 
-## Decoding modes
-
-| Mode | Options | What happens |
-| --- | --- | --- |
-| AR | none | The model produces one token per step. |
-| DSpark | `--speculative dspark --dspark-model PATH` | The drafter proposes tokens; the target checks them and keeps only the ones it agrees with. |
+With **DSpark** the drafter proposes tokens and the model keeps only the ones
+it agrees with; **AR**, the default, produces one token per step.
 
 ## Thinking
 
-Thinking is on by default with `high` effort, as in the
-[DeepSeek API](https://api-docs.deepseek.com/guides/thinking_mode). Use
-`--think off` to turn it off, or `--reasoning-effort low` for shorter
-reasoning. The [reasoning controls](../server.md#reasoning-controls) set both
-per request.
+Thinking is on with `high` effort, as in the
+[DeepSeek API](https://api-docs.deepseek.com/guides/thinking_mode). `--think off`
+turns it off and `--reasoning-effort low` shortens it; the
+[reasoning controls](../server.md#reasoning-controls) set both per request.
 
 ## Limits
 
 - Linux is tested; Windows builds but hasn't been run with this model.
-- One 128 GiB host streams the experts (two hold them: [two machines](../two-machines.md)),
-  so a new server's first requests are slower while the expert cache warms up.
+- A streaming server's first requests are slower while the expert cache warms up.
 - Prompts run the decoder layers only over their last 140 tokens, as DeepSeek's
   own inference engine does; the
   [quality report](../internal/models/deepseek-v4.1-flash/QUALITY.md) measures the difference.
 
 ## Performance
 
-As of December 4, 2026, on Strix Halo with 128 GiB, 1017 `UD-IQ2_XXS`, streamed:
+As of December 16, 2026, on a `gfx1151` system with 192 GiB, the 1214 release,
+one user, greedy, 2,048-token prompts and 128 generated tokens; `UD-IQ2_XXS`
+held in memory and `UD-Q2_K_XL` streamed:
 
-| Workload | Speed |
-| --- | --- |
-| Prefill, AR | 1,071.83 tokens/s |
-| Decode, one user, AR | 18.48 tokens/s |
-| Decode, one user, DSpark | 26.04 tokens/s |
-| Decode, 8 concurrent users, AR | 81.77 tokens/s in total |
+| Workload | `UD-IQ2_XXS` | `UD-Q2_K_XL` |
+| --- | ---: | ---: |
+| Prefill | 1,404.77 tokens/s | 1,349.01 tokens/s |
+| Prefill after 32,768 tokens | 1,302.35 tokens/s | 1,262.66 tokens/s |
+| Decode, AR | 20.84 tokens/s | 19.86 tokens/s |
+| Decode, AR, after 32,768 tokens | 20.33 tokens/s | 19.58 tokens/s |
+| Decode, DSpark | Not measured | 29.7 tokens/s |
+
+DSpark was measured over HTTP on ordinary prompts. At temperature 1,
+`UD-Q2_K_XL` decodes 19.77 tokens/s with AR and 27.6 with DSpark.
 
 The [full benchmarks](../internal/models/deepseek-v4.1-flash/BENCHMARKS.md)
-cover context depth, repetitive text and loading.
+cover streaming on 128 GiB, context depth, concurrent users and loading.
