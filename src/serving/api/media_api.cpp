@@ -551,24 +551,24 @@ HttpResponse FileResponse(const MediaJobSnapshot& job, std::string_view name,
   if (!platform::FileValid(input->handle))
     return ErrorResponse(503, "the job content is unavailable",
                          "content_unavailable");
-  return {.status = 200,
-          .reason = "OK",
-          .body = {},
-          .headers = {{"Content-Type", file.media_type}},
-          .streaming_body =
-              [input](const HttpResponse::BodyWriter& write) {
-                std::string chunk(std::size_t{1} << 20, '\0');
-                std::uint64_t offset = 0;
-                while (true) {
-                  const std::size_t count = platform::ReadFileAt(
-                      input->handle, chunk.data(), chunk.size(), offset);
-                  if (count == 0 ||
-                      !write(std::string_view(chunk.data(), count)))
-                    return;
-                  offset += count;
-                }
-              },
-          .log_details = "job=" + job.id + " file=" + std::string(name)};
+  return {
+      .status = 200,
+      .reason = "OK",
+      .body = {},
+      .headers = {{"Content-Type", file.media_type}},
+      .streaming_body =
+          [input](const HttpResponse::BodyWriter& write) {
+            std::string chunk(std::size_t{1} << 20, '\0');
+            std::uint64_t offset = 0;
+            while (true) {
+              const std::size_t count = platform::ReadFileAt(
+                  input->handle, chunk.data(), chunk.size(), offset);
+              if (count == 0 || !write(std::string_view(chunk.data(), count)))
+                return;
+              offset += count;
+            }
+          },
+      .log_details = "job=" + job.id + " file=" + std::string(name)};
 }
 
 // `Prefer: wait` blocks until the job ends; `wait=N` for at most N seconds.
