@@ -98,26 +98,34 @@ streams its experts through a 90 GiB expert cache (84 GiB with the drafter).
 Decode is 12 chat prompts × 400 tokens, one run each, and every reply is
 identical between the pair and one host. One host's rows are from December
 16 (2,817 / 7,934 / 28,499-token prompts, one cold prompt per size). The
-pair's rows are from December 17 with the driver's default parameters: each
-prompt size runs twice per server, every request with its own leading text so
-nothing is reused (2,820 / 7,942 / 28,501 tokens), `max_tokens` 1, two servers
-per binary, alternated with the previous build; the range covers the four
-requests except one cold first request.
+pair's rows are from December 17 with the driver's default parameters and
+rank 0's host's power limits raised to rank 1's (STAPM 120 W, slow PPT 140 W,
+fast PPT 160 W, set with `ryzenadj`; its firmware sets 85 / 85 / 120 W and the
+change does not survive a reboot). Prefill sends every request with its own
+leading text so nothing is reused (2,820 / 7,942 / 28,501 tokens),
+`max_tokens` 1; the range covers the warm requests of three servers (a
+server's first request is a cold outlier). Decode is one server, alternated
+with the previous build.
 
 | Workload | One host | TP2 pair | Gain |
 | --- | ---: | ---: | ---: |
-| Decode, AR, median (range) | 11.41 (9.22-13.21) tok/s | 26.27 (25.75-26.59) tok/s | 2.30× |
-| Decode, DSpark, median (range) | 12.51 (10.39-14.40) tok/s | 41.43 (34.10-52.22) tok/s | 3.31× |
-| Prefill, ~2.8K tokens | 205.8 tok/s | 1,585-1,609 tok/s | 7.8× |
-| Prefill, ~7.9K tokens | 298.6 tok/s | 1,905-1,960 tok/s | 6.5× |
-| Prefill, ~28.5K tokens | 566.0 tok/s | 1,920-1,924 tok/s | 3.4× |
+| Decode, AR, median (range) | 11.41 (9.22-13.21) tok/s | 26.97 (26.64-27.32) tok/s | 2.36× |
+| Decode, DSpark, median (range) | 12.51 (10.39-14.40) tok/s | 44.43 (35.27-54.89) tok/s | 3.55× |
+| Prefill, ~2.8K tokens | 205.8 tok/s | 1,740-1,750 tok/s | 8.5× |
+| Prefill, ~7.9K tokens | 298.6 tok/s | 2,051-2,115 tok/s | 7.0× |
+| Prefill, ~28.5K tokens | 566.0 tok/s | 2,126-2,135 tok/s | 3.8× |
 
-The same pair before the changes in [EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair)
-dated December 17, measured the same way: AR 24.12, DSpark 39.24 tok/s
-(medians), prefill 1,296-1,402 / 1,603-1,621 / 1,864-1,868 tok/s. With
-exchanges skipped (wrong output, timing only) prefill reaches 1,642-1,726 /
-2,110-2,123 / 1,923-1,930 tok/s: the 28.5K prompt is compute-bound on the
-slower rank, and no exchange change can bring the 2.8K one to 2,000.
+With rank 0's firmware power limits, the build before the router, attention
+and indexer changes in [EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair) measured AR
+26.27 (25.75-26.59) and DSpark 41.43 (34.10-52.22) tok/s, prefill 1,585-1,609
+/ 1,905-1,960 / 1,920-1,924 tok/s; with the raised limits it measures AR
+27.02, DSpark 43.13-44.42 (medians of two servers) and prefill 1,730-1,731 /
+2,075-2,086 / 2,099 tok/s. The same pair before the other changes dated
+December 17, measured the same way with the firmware limits: AR 24.12, DSpark
+39.24 tok/s (medians), prefill 1,296-1,402 / 1,603-1,621 / 1,864-1,868 tok/s.
+With exchanges skipped (wrong output, timing only) that build prefilled
+1,642-1,726 / 2,110-2,123 / 1,923-1,930 tok/s: the 28.5K prompt is
+compute-bound on the slower rank.
 
 The pair's first AR reply (21.2 tok/s) runs while its kernels warm up; its
 median and range exclude it. One host's AR row is the branch leg of the
@@ -126,12 +134,13 @@ percent below prefill after idle: the first ~7.9K request of a server reached
 1,952-1,960 tok/s against 1,905-1,915 for its repeat, and on December 16 a
 pair that had just served the 12 decode replies prefilled 3.6-4.8% lower than
 a fresh one; on December 17, plain decode right after the prefill set gave
-20.8-20.9 tok/s on two of four replies against 26.1 on a fresh pair. Rank 0's host runs the same kernels ~8% slower than rank 1's
-under sustained load (same 240 GB/s burst DRAM read on both; the rank 1 host
-runs the AMD PMF `performance` platform profile, the rank 0 host exposes no
-platform profile), so rank 0 sets the pace. Raw results are in
+20.8-20.9 tok/s on two of four replies against 26.1 on a fresh pair. With its firmware power limits, rank 0's host runs the same kernels ~8%
+slower than rank 1's under sustained load, so rank 0 sets the pace: its
+firmware holds the package near 86 W where rank 1's (AMD PMF `performance`
+platform profile) draws 109 W ([EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair));
+with the raised limits it draws 97-115 W under the same load. Raw results are in
 `artifacts/tp2/`: the pair's decode, DSpark, prefill and long-prompt runs
-(`tp2-opt-*` for December 17), and one host's prefill, DSpark and the
+(`tp2-opt-*` for December 17, `tp2-kernels-*` for the router, attention and indexer changes), and one host's prefill, DSpark and the
 alternated `main` / branch runs ([exactness](QUALITY.md#tp2-exactness)).
 
 ## Text LoRA overhead

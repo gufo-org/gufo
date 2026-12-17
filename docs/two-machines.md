@@ -13,14 +13,14 @@ replies are identical to one machine's. With Qwen3.8-Flash-Next they add their
 partial sums, so a reply can differ slightly from one machine's.
 
 As of December 17, 2026, with DeepSeek V4.1 Flash `UD-Q2_K_XL` (186 GiB),
-greedy, one user:
+greedy, one user, both machines at the same power limits:
 
 | Workload | One machine | Pair |
 | --- | ---: | ---: |
-| Decode, AR | 11.4 tokens/s | 26.3 tokens/s |
-| Decode, DSpark | 12.5 tokens/s | 41.4 tokens/s |
-| Prefill, 2,820 tokens | 206 tokens/s | 1,590 tokens/s |
-| Prefill, 28,501 tokens | 566 tokens/s | 1,921 tokens/s |
+| Decode, AR | 11.4 tokens/s | 27.0 tokens/s |
+| Decode, DSpark | 12.5 tokens/s | 44.4 tokens/s |
+| Prefill, 2,820 tokens | 206 tokens/s | 1,745 tokens/s |
+| Prefill, 28,501 tokens | 566 tokens/s | 2,130 tokens/s |
 
 One machine streams most of this model's experts from its SSD. The pair keeps
 all of them in memory. Qwen3.8-Flash-Next fits one machine; on a pair, as of the same date, one user
@@ -45,6 +45,11 @@ Other models refuse `--tp-world-size 2` when they load.
 - A kernel driver that exposes the USB4 link as an RDMA (RoCE v2) device, and
   its `libibverbs` provider. Gufo loads `libibverbs` at run time.
 - An ordinary network between the machines for pairing and control messages.
+
+The slower machine sets the pace. Machines of different makes can ship
+different sustained power limits: one measured pair's firmware held one
+machine near 86 W against 109 W for the other, and the pair prefilled up to 9%
+slower than with both at the higher limits.
 
 Leave the USB4 RDMA driver's tuning parameters (`dmabuf_poll_us`,
 `dmabuf_status_retry_us`, `dmabuf_busy_retry_us`) at their defaults, 0, 100
