@@ -138,10 +138,8 @@ a fresh one; on December 17, plain decode right after the prefill set gave
 slower than rank 1's under sustained load, so rank 0 sets the pace: its
 firmware holds the package near 86 W where rank 1's (AMD PMF `performance`
 platform profile) draws 109 W ([EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair));
-with the raised limits it draws 97-115 W under the same load. Raw results are in
-`artifacts/tp2/`: the pair's decode, DSpark, prefill and long-prompt runs
-(`tp2-opt-*` for December 17, `tp2-kernels-*` for the router, attention and indexer changes), and one host's prefill, DSpark and the
-alternated `main` / branch runs ([exactness](QUALITY.md#tp2-exactness)).
+with the raised limits it draws 97-115 W under the same load. Every reply is
+compared by hash with one host's ([exactness](QUALITY.md#tp2-exactness)).
 
 ## Text LoRA overhead
 
