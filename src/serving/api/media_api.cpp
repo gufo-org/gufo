@@ -604,17 +604,31 @@ std::optional<std::chrono::seconds> PreferWait(const HttpRequest& request) {
   return wait;
 }
 
+// `X-Gufo-Job-ID` chooses the hex digits of the job's ID, so a client that
+// holds its POST with `Prefer: wait` can read or cancel the job meanwhile.
+std::string JobSuffix(const HttpRequest& request) {
+  std::string suffix = request.header("x-gufo-job-id");
+  if (!suffix.empty() &&
+      (suffix.size() != 24 ||
+       suffix.find_first_not_of("0123456789abcdef") != std::string::npos))
+    Reject("X-Gufo-Job-ID", "X-Gufo-Job-ID must be 24 lowercase hex digits",
+           "invalid_value");
+  return suffix;
+}
+
 HttpResponse CreateJob(const HttpRequest& request, MediaService& service,
                        const Route& route, json::Value metadata,
                        const MediaStage& stage, MediaWork work) {
   auto created = service.store().Create(
       route.id_prefix, std::string(route.kind), service.model_id(),
-      std::move(metadata), stage, std::move(work));
+      std::move(metadata), stage, std::move(work), JobSuffix(request));
   switch (created.result) {
     case MediaJobResult::kOk:
       break;
     case MediaJobResult::kQueueFull:
       return ErrorResponse(429, created.error, "queue_full");
+    case MediaJobResult::kExists:
+      return ErrorResponse(409, created.error, "job_exists");
     case MediaJobResult::kStageFailed:
       return ErrorResponse(400, created.error, "invalid_request");
     default:

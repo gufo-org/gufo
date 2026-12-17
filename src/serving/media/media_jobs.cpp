@@ -335,7 +335,8 @@ const std::string& MediaJobStore::initialization_error() const noexcept {
 
 MediaJobStore::Created MediaJobStore::Create(
     std::string_view prefix, std::string kind, std::string model,
-    json::Value metadata, const MediaStage& stage, MediaWork work) {
+    json::Value metadata, const MediaStage& stage, MediaWork work,
+    std::string suffix) {
   if (!ready())
     return {.result = MediaJobResult::kIoError,
             .job = std::nullopt,
@@ -348,10 +349,11 @@ MediaJobStore::Created MediaJobStore::Create(
               .job = std::nullopt,
               .error = "the media job queue is full"};
   }
+  if (suffix.empty())
+    suffix = impl_->options.id_factory ? impl_->options.id_factory()
+                                       : RandomSuffix();
   auto job = std::make_shared<Impl::Job>();
-  job->snapshot.id = std::string(prefix) + "_" +
-                     (impl_->options.id_factory ? impl_->options.id_factory()
-                                                : RandomSuffix());
+  job->snapshot.id = std::string(prefix) + "_" + suffix;
   job->snapshot.kind = std::move(kind);
   job->snapshot.model = std::move(model);
   job->snapshot.created_at = impl_->Now();
@@ -361,18 +363,20 @@ MediaJobStore::Created MediaJobStore::Create(
   job->directory = impl_->options.root / job->snapshot.id;
   job->work = std::move(work);
   std::error_code error;
-  std::filesystem::create_directories(job->directory, error);
-  if (!error) {
-    std::ofstream marker(job->directory / kMarker);
-    if (!marker)
-      error = std::make_error_code(std::errc::io_error);
-  }
-  if (error) {
+  // The directory claims the ID: it lives from here until the job is gone.
+  const bool claimed = std::filesystem::create_directory(job->directory, error);
+  if (!claimed && !error)
+    return {.result = MediaJobResult::kExists,
+            .job = std::nullopt,
+            .error = "job " + job->snapshot.id + " already exists"};
+  if (claimed && !std::ofstream(job->directory / kMarker)) {
+    error = std::make_error_code(std::errc::io_error);
     RemoveDirectory(job->directory);
+  }
+  if (error)
     return {.result = MediaJobResult::kIoError,
             .job = std::nullopt,
             .error = "cannot create the job directory: " + error.message()};
-  }
   // Staging runs outside the lock: it may copy a large input.
   if (stage) {
     std::string stage_error;
