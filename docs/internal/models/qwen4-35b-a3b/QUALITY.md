@@ -240,3 +240,22 @@ but matched-token decode differs from prefill by mean KL 0.10 on Q8 and
 0.12 on Q4, so a history whose replies were decoded drifts from its cold
 replay on every qwen4exp quant. With `No explanation.` added, the case keeps
 `RED` by 3.2 nats warm and cold.
+
+## UD-IQ2_XXS, December 17, 2026
+
+Unsloth's UD-IQ2_XXS (IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS routed experts, Q4_K trunk
+projections re-encoded as Q8_0) on gfx1150, against llama.cpp
+1.1.1-dev (build 1, commit 88405c1) on the CPU (`llama-perplexity --kl-divergence-base`, ten
+2,048-token windows, 10,230 scored rows), scored with
+`qwen4_35b_a3b_gpu_probe --kld-base`:
+
+| Compared with llama.cpp CPU | Mean KL | Median KL | 99th pct KL | Same top |
+| --- | ---: | ---: | ---: | ---: |
+| llama.cpp Vulkan, same revision | 0.0185 | 0.0122 | 0.111 | 93.09% |
+| Gufo `102081b` | 0.0202 | 0.0135 | 0.111 | 92.50% |
+
+NLL 2.4583 against the base's 2.4614. Gufo's gap to the CPU reference is the
+size of the Q4 file's (0.016) and 0.0017 above llama.cpp's GPU path. Stacking
+the Q4_K linear-attention projections leaves every row bit-identical. This
+measures the implementation, not the quantization: Unsloth's file loses more
+against BF16 than Q4 does.

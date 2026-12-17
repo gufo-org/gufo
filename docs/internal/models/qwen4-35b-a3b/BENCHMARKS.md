@@ -286,3 +286,26 @@ The runs used built-in MTP and the gufo-org Q4_K_M DFlash2 drafter on UD-Q4_K_XL
 | AntiSlop whole | 208.4 (−0.1%) | 598.3 (+1.7%) | 1180.9 (+2.5%) | 17.93 (+0.62) | 9.74 (−0.02) | 82/90 (91.1%) | 7.09 (+0.11) | 100/102 (98.0%) |
 
 Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 4,096 tokens, +0.84 and +0.87 ms/token in AR, +0.23 in MTP in both legs and +0.23 and +0.17 in DFlash2. For AntiSlop it was +2.1% and +1.7%, +0.38 and +0.49, −0.10 and −0.03, and +0.05 and +0.09. Each selection returned the same choices, top-5 logprobs included, in both legs and all three modes. AntiSlop kept stock's greedy tokens on this prompt and changed the top-5 logprobs.
+
+## UD-IQ2_XXS on Strix Point, December 17, 2026
+
+Ryzen AI 9 HX 375 (Radeon 890M, gfx1150), 32 GB, on AC. Gufo branch build
+`102081b` with Unsloth's two UD-IQ2_XXS files and
+`--speculative mtp --mtp-model MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (load RSS
+15.5 GB). llama.cpp 1.1.1-dev (build 1, commit 88405c1) Vulkan, same first file,
+`-fa on --spec-type draft-mtp --spec-draft-n-max 2`, run back to back.
+Single requests through each server's chat API, thinking off, greedy. Energy
+is the APU's package power (amdgpu `power1_input`, sampled every 0.5 s) minus
+its idle power measured for 30 s before each mode, times the request time.
+
+| Mode | Engine | Decode tok/s (400 out) | Net J/token | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K | Net J, 8K request |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| power-saver | Gufo | 39.5 | 0.40 | 31.8 / 44.6 | 653 / 640 | 241 |
+| power-saver | llama.cpp | 36.3 | 0.42 | 33.9 / 32.5 | 316 / 310 | 363 |
+| performance | Gufo | 45.6 | 0.81 | 41.1 / 37.6 | 839 / 778 | 546 |
+| performance | llama.cpp | 39.6 | 1.19 | 35.8 / 38.8 | 349 / 398 | 921 |
+
+Draft acceptance on the 400-token answer: Gufo 269 of 452, llama.cpp 237 of
+323. Decode is memory-bound and moves little between modes; prefill doubles
+llama.cpp's in both, so an 8K request costs Gufo about a third less energy.
+Short answers after a prompt vary with draft acceptance, request by request.

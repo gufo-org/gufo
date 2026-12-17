@@ -1,6 +1,6 @@
 // The CPU reference decodes every routed expert format the binder accepts:
-// a row of each low-bit IQ format (Unsloth's UD-IQ2_XXS experts) must come
-// back as ggml's reference decoder writes it, not as zeros. CPU-only.
+// a row of each low-bit IQ format (the UD-IQ2_XXS and UD-Q2_K_XL experts) must
+// come back as ggml's reference decoder writes it, not as zeros. CPU-only.
 #include "src/families/qwen/qwen4exp_model/cpu_ops.hpp"
 
 #include <cstdint>

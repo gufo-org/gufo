@@ -9,8 +9,8 @@ Strix Point).
 `qwen4exp_mmq.h` is the public adapter. It supplies Q8_0 dense projections and
 Q4_K, Q5_K, Q5_1 and Q8_0 routed expert projections, including the paired
 Q4_K gate/up path, and IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S and IQ4_XS
-routed experts (vector decode and the tiled prefill route). `qwen4exp_ggml_stubs.*` supplies the minimal context and scratch
-pool without the ggml graph runtime. Gufo owns scheduling and HIP graphs.
+routed experts (vector decode and the tiled prefill route).
+`qwen4exp_ggml_stubs.*` supplies the minimal context and scratch pool without the ggml graph runtime. Gufo owns scheduling and HIP graphs.
 
 The kernels use native HIP runtime, hipBLAS and HIP numeric types. The
 upstream runtime aliases, NVIDIA capability dispatch and PTX branches have

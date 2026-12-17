@@ -211,7 +211,7 @@ struct Binder {
     const auto dense = mtp_block ? mtp_dense : trunk_dense;
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
     // re-encoded as Q8_0 at upload, in any layer. The IQ formats of the
-    // low-bit trunks (UD-IQ2_XXS, UD-IQ3_XXS, UD-Q2_K_XL) run as stored;
+    // 2-bit trunks (UD-IQ2_XXS, UD-Q2_K_XL) run as stored;
     // the draft block keeps the sidecar's formats.
     const std::initializer_list<GgmlType> trunk_experts = {
         GgmlType::kQ4_K,    GgmlType::kQ5_K,   GgmlType::kQ6_K,
