@@ -1668,8 +1668,33 @@ Each host needs an RDMA device on a link the two hosts share; check it as
   on, usually its IPv4-mapped GID: pass it as `--tp-gid-index`.
 
 **USB4** cables between two Strix Halo hosts work without network cards
-through the out-of-tree [thunderbolt-ibverbs](https://github.com/neuhaus/donnerkeule)
-driver, which exposes each cable's DMA rings as RoCE v2 devices. It needs an
+through the out-of-tree thunderbolt-ibverbs driver, which exposes each
+cable's DMA rings as RoCE v2 devices. Use the
+[gufo-org/donnerkeule](https://github.com/gufo-org/donnerkeule) fork of
+[neuhaus/donnerkeule](https://github.com/neuhaus/donnerkeule). On top of it, the
+fork carries:
+
+- **Memory:** a credit filler that sends from one zeroed page. Before, each
+  filler needed up to 1 MiB of contiguous memory, and when that failed on a
+  host with nearly full memory, the driver stopped every rail until it was
+  reloaded.
+- **Tuning:** `dmabuf_poll_us`, `dmabuf_status_retry_us` and
+  `dmabuf_busy_retry_us`, writable at run time.
+- **Diagnostics:** each device's cable identity in `node_desc`, and the
+  `tbv_perf` tracepoint.
+
+The pair results in the model docs were measured with AMD's **USB4 H2H
+Enhancement** applied at boot, before the thunderbolt driver loads (the fork's
+[`tools/usb4-h2h`](https://github.com/gufo-org/donnerkeule/tree/main/tools/usb4-h2h)).
+It lifts a cap of about 10 Gb/s per DMA path. With two cables at Gen3, one
+way rises from about 39 to 61-66 Gb/s; Gufo's bulk exchanges reach the
+7.0-7.2 GB/s per direction quoted below. Pairs weren't measured without
+it. The driver's run-time parameters stay at their defaults
+(`dmabuf_poll_us` 0, `dmabuf_status_retry_us` 100, `dmabuf_busy_retry_us`
+1000): as of December 2026, other values left pair decode within 1-2%.
+
+> **Warning:** the H2H tool writes to the SMU through the BIOS mailbox. A
+> wrong message can hang the machine until a watchdog resets it. It needs an
 IPv4 address on a network device (a dummy one will do), and `thunderbolt_net`
 unloaded, since that driver takes the same rings:
 
