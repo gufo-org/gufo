@@ -50,9 +50,12 @@ struct SessionFit {
   /// Sessions that fit at full context; zero when none does.
   std::size_t full_sessions{0};
   /// With kShared: what the demand-mapped state of all sessions may take
-  /// together. The fixed state of all sessions plus this equals the memory
-  /// `full_sessions` sessions at full context take, so every other budget
-  /// (the RAM cache, snapshots, scratch) sees what it would with only them.
+  /// together. Normally the memory `full_sessions` sessions at full context
+  /// take less the fixed state of all sessions, so every other budget (the
+  /// RAM cache, snapshots, scratch) sees what it would with only them; when
+  /// that falls short of one full context's demand-mapped state (such as
+  /// `full_sessions == 1` with nonzero fixed state), it floors at
+  /// `demand_bytes` provided `capacity` holds that plus all fixed state.
   std::size_t cap_bytes{0};
 };
 [[nodiscard]] SessionFit FitSessions(std::size_t sessions,

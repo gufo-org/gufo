@@ -5,12 +5,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
 #include "gufo/ext/continuation.hpp"
 #include "gufo/ext/experimental/text_tp.hpp"
 #include "gufo/ext/gguf_reader.hpp"
+#include "gufo/ext/state.hpp"
 #include "gufo/ext/text.hpp"
 
 namespace gufo::ext::qwen::qwen4exp {
@@ -29,6 +31,60 @@ inline constexpr std::uint32_t DecodeConcurrencyForSessions(
     std::size_t session_count) {
   return static_cast<std::uint32_t>(
       std::clamp<std::size_t>(session_count, 1, 8));
+}
+
+struct CopyRowFit {
+  mem::SessionFit fit{};
+  /// Whether `full_sessions * session_bytes - sessions * fixed >= demand_bytes`
+  /// (sharing without dipping into the fractional remainder beyond
+  /// `full_sessions`).
+  bool from_held{false};
+};
+
+[[nodiscard]] inline CopyRowFit FitCopyRowWidth(std::size_t sessions,
+                                                std::size_t session_bytes,
+                                                std::size_t demand_bytes,
+                                                std::size_t capacity) noexcept {
+  const mem::SessionFit fit =
+      mem::FitSessions(sessions, session_bytes, demand_bytes, capacity);
+  bool from_held = false;
+  if (fit.kind == mem::SessionFit::Kind::kShared) {
+    const std::size_t demand = std::min(demand_bytes, session_bytes);
+    const std::size_t fixed = session_bytes - demand;
+    const std::size_t held = fit.full_sessions * session_bytes;
+    const std::size_t fixed_all = sessions * fixed;
+    from_held = held >= fixed_all && held - fixed_all >= demand;
+  }
+  return {fit, from_held};
+}
+
+/// Widest copy verification width (multiples of 8 from `max_rows` down to 8)
+/// that fits every session at full context, else the widest width that shares
+/// from `full_sessions` alone (`from_held`), else the widest width that shares
+/// one full context by dipping into the remainder; falls back to 8 if every
+/// width refuses.
+template<typename FitFn>
+[[nodiscard]] inline std::uint32_t SelectCopyRows(std::uint32_t max_rows,
+                                                  FitFn&& fit) {
+  const std::uint32_t start = max_rows >= 8 ? (max_rows / 8) * 8 : 8;
+  std::optional<std::uint32_t> shared_held;
+  std::optional<std::uint32_t> shared_fallback;
+  for (std::uint32_t rows = start; rows >= 8; rows -= 8) {
+    const CopyRowFit result = fit(rows);
+    if (result.fit.kind == mem::SessionFit::Kind::kFits)
+      return rows;
+    if (result.fit.kind == mem::SessionFit::Kind::kShared) {
+      if (result.from_held) {
+        if (!shared_held)
+          shared_held = rows;
+      } else if (!shared_fallback) {
+        shared_fallback = rows;
+      }
+    }
+    if (rows == 8)
+      break;
+  }
+  return shared_held.value_or(shared_fallback.value_or(8));
 }
 
 #if defined(ENGINE_ENABLE_HIP)
