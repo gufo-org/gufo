@@ -471,6 +471,8 @@ void TestDiarizedJson() {
   assert(body.member_str("task") == "transcribe");
   assert(body.find("usage")->member_size("seconds") == 2);
   assert(!body.contains("words"));
+  assert(body.member_size("speaker_count") == 2);
+  assert(body.member_str("diarization_status") == "complete");
   const auto& segments = body.find("segments")->items();
   assert(segments.size() == 2);
   assert(segments[0].member_str("id") != segments[1].member_str("id"));
@@ -494,6 +496,10 @@ void TestDiarizedJson() {
   close.streaming_body([&](std::string_view) { return ++writes < 2; });
   assert(writes == 2 && close.stream_log->error_code == "cancelled");
 
+  result.segments[0].speaker = "speaker-1";
+  auto single = post();
+  assert(single.member_size("speaker_count") == 1);
+  assert(single.member_str("diarization_status") == "complete");
   result.segments[0].speaker.reset();
   auto partial = post();
   assert(partial.member_str("text") == result.text);
@@ -504,8 +510,18 @@ void TestDiarizedJson() {
   auto words = post();
   assert(words.find("segments")->items()[0].member_str("text") == "Hello");
   assert(words.find("segments")->items()[0].member_double("start") == 0.1);
+  result.unaligned_words = 1;
+  result.alignment_status = "partial";
+  auto unaligned = post();
+  assert(unaligned.member_str("diarization_status") == "partial");
+  assert(unaligned.member_size("unaligned_words") == 1);
+  assert(unaligned.member_str("alignment_status") == "partial");
+  assert(unaligned.member_size("speaker_count") == 2);
+  assert(unaligned.member_str("text") == result.text);
   result.words[0].end = 10.0;
   auto invalid = post();
+  assert(invalid.contains("speaker_count") &&
+         invalid.member_size("speaker_count") == 0);
   assert(invalid.member_str("text") == result.text &&
          invalid.contains("incomplete"));
   assert(invalid.find("segments")->empty());

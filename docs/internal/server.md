@@ -705,8 +705,14 @@ Use `response_format=diarized_json` for speaker-labelled segments. Each
 and `end` times in seconds. Overlaps are preserved. When the provider gives
 speaker activity separately from aligned words, each labelled word gets its
 own segment. Unlabelled speech stays in the full transcript. The response
-reports `diarization_status` as `partial` for missing labels or `unavailable`
-when no text could be attributed. Usage measures audio duration in seconds.
+reports `speaker_count`, the distinct labels on the returned segments.
+This counts attributed speakers only. The `diarization_status` is `complete`
+when all reported speech rows have labels, `partial` for missing labels or
+unaligned words in the word fallback, and `unavailable` when no transcript
+text could be attributed. Silence with no rows has no status. A complete
+set of labels can still accompany an incomplete decoding. Provider
+`alignment_status` and `unaligned_words` are preserved when present.
+Usage measures audio duration in seconds.
 With `stream=true`, the server sends text deltas, then the validated segment
 events after decoding and finally `transcript.text.done` with the full result.
 

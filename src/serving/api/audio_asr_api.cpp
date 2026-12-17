@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -104,7 +105,10 @@ void Diarize(json::Value* body) {
     key = "word";
   }
   auto segments = json::Value::array();
-  bool missing = false;
+  std::unordered_set<std::string> speakers;
+  // Forced alignment can omit words entirely. Every remaining word may
+  // have a speaker even though only part of the transcript was attributed.
+  bool missing = key == "word" && body->contains("unaligned_words");
   for (const auto& row : rows->items()) {
     const auto text = row.member_str(std::string(key));
     if (text.empty())
@@ -116,7 +120,9 @@ void Diarize(json::Value* body) {
     auto segment = json::Value::object();
     segment["type"] = "transcript.text.segment";
     segment["id"] = "seg_" + std::to_string(segments.size());
-    segment["speaker"] = row.member_str("speaker");
+    const auto speaker = row.member_str("speaker");
+    speakers.insert(speaker);
+    segment["speaker"] = speaker;
     segment["text"] = text;
     segment["start"] = row.member_double("start");
     segment["end"] = row.member_double("end");
@@ -126,15 +132,19 @@ void Diarize(json::Value* body) {
   usage["type"] = "duration";
   usage["seconds"] = std::round(body->member_double("duration"));
   auto output = json::Value::object();
-  for (const auto* field : {"task", "type", "text", "duration", "incomplete",
-                            "timestamp_failure_reason"}) {
+  for (const auto* field :
+       {"task", "type", "text", "duration", "incomplete",
+        "timestamp_failure_reason", "alignment_status", "unaligned_words"}) {
     if (const auto* value = body->find(field))
       output[field] = *value;
   }
-  if (segments.empty() && !body->member_str("text").empty())
+  output["speaker_count"] = speakers.size();
+  if (segments.empty() && (!body->member_str("text").empty() || missing))
     output["diarization_status"] = "unavailable";
   else if (missing)
     output["diarization_status"] = "partial";
+  else if (!segments.empty())
+    output["diarization_status"] = "complete";
   output["segments"] = std::move(segments);
   output["usage"] = std::move(usage);
   *body = std::move(output);
