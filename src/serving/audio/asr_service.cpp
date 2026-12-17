@@ -116,7 +116,7 @@ struct AsrService::Impl {
       if (!provider || !provider->probe ||
           !provider->probe(options.model_root.string())) {
         initialization_error =
-            "Qwen3-ASR service requires the supported 1.7B model";
+            "no ASR provider recognized the model for " + requested_id;
         return;
       }
     }
