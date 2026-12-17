@@ -739,12 +739,13 @@ struct Uploader {
     std::size_t size = 0;
     const core::GgmlType type = (*parts.begin())->type;
     const bool widen = type == core::GgmlType::kBF16;
-    // A Q5_K or Q6_K stack (the draft block's query, key and value rows) is
-    // re-encoded as one Q8_0 tensor, which is what each part takes on its own.
-    // Stacking them lets the draft block keep the fused projection and its
-    // cache-only catch-up.
-    const bool k_stack =
-        type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
+    // A Q4_K, Q5_K or Q6_K stack (the draft block's query, key and value
+    // rows; the low-bit trunks' linear-attention projections) is re-encoded
+    // as one Q8_0 tensor, which is what each part takes on its own. Stacking
+    // them keeps the fused projection and the draft's cache-only catch-up.
+    const bool k_stack = type == core::GgmlType::kQ4_K ||
+                         type == core::GgmlType::kQ5_K ||
+                         type == core::GgmlType::kQ6_K;
     for (const TensorRef* t : parts) {
       if (RejectFormat(*t))
         return d;
@@ -753,8 +754,8 @@ struct Uploader {
            !k_stack && !widen) ||
           (k_stack && t->experts != 1)) {
         Fail(
-            "stacked upload needs F32, BF16, Q8_0 or single-expert Q5_K/Q6_K "
-            "tensors of one shape");
+            "stacked upload needs F32, BF16, Q8_0 or single-expert "
+            "Q4_K/Q5_K/Q6_K tensors of one shape");
         return d;
       }
       rows += t->rows;
@@ -1301,12 +1302,13 @@ struct Uploader {
     d.hc_attn = Mixer(l.hc_attn);
     d.hc_ffn = Mixer(l.hc_ffn);
     // Projections of one input are stacked into one Q8_0 GEMV where the
-    // quantization allows; otherwise they stay separate. Q5_K / Q6_K parts
-    // (the draft block) are re-encoded as one Q8_0 stack.
+    // quantization allows; otherwise they stay separate. Q4_K / Q5_K / Q6_K
+    // parts are re-encoded as one Q8_0 stack.
     const auto stackable = [](std::initializer_list<const TensorRef*> parts) {
       const core::GgmlType type = (*parts.begin())->type;
-      const bool k_quant =
-          type == core::GgmlType::kQ5_K || type == core::GgmlType::kQ6_K;
+      const bool k_quant = type == core::GgmlType::kQ4_K ||
+                           type == core::GgmlType::kQ5_K ||
+                           type == core::GgmlType::kQ6_K;
       if (type != core::GgmlType::kQ8_0 && !k_quant) {
         return false;
       }
