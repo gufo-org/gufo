@@ -10,11 +10,10 @@ MIT). `UD-Q2_K_XL` is more accurate than `UD-IQ2_XXS` and decodes slower;
 `UD-Q4_K_XL` is the most accurate and needs about 192 GiB of memory to run
 well.
 
-- **Strix Halo (128 GiB):** run `UD-IQ2_XXS` (`deepseek41`) with
-  `--stream-experts --expert-cache-bytes 98784247808` (a 92 GiB expert cache)
-  and DSpark.
+- **Strix Halo (128 GiB):** run `UD-IQ2_XXS` (`deepseek41`), streamed, with
+  DSpark ([command](#run)).
 - **Gorgon Halo (192 GiB) or [two Strix Halo machines](../two-machines.md):**
-  run `UD-Q2_K_XL` (`deepseek41-q2`).
+  run `UD-Q2_K_XL` (`deepseek41-q2`, [command](#run)).
 
 ## Files
 
@@ -59,7 +58,8 @@ SSD a few rows per token, so it takes no model memory
 
 ## Run
 
-Pass the model ID, or the path of the first shard. Strix Halo streams `UD-IQ2_XXS`:
+Pass the model ID, or the path of the first shard. Strix Halo streams `UD-IQ2_XXS`
+through a 92 GiB expert cache:
 
 ```sh
 DIR=~/.local/share/gufo/models/deepseek41
@@ -101,20 +101,20 @@ turns it off and `--reasoning-effort low` shortens it; the
 
 ## Performance
 
-As of December 16, 2026, on a `gfx1151` system with 192 GiB, the 1214 release,
-one user, greedy, 2,048-token prompts and 128 generated tokens; `UD-IQ2_XXS`
-held in memory and `UD-Q2_K_XL` streamed:
+As of December 17, 2026, the 1214 release, one user, greedy, 2,048-token
+prompts, 128 generated tokens and a warm expert cache. Strix Halo streams
+through a 92 GiB cache; Gorgon Halo holds `UD-IQ2_XXS` in memory:
 
-| Workload | `UD-IQ2_XXS` | `UD-Q2_K_XL` |
-| --- | ---: | ---: |
-| Prefill | 1,404.77 tokens/s | 1,349.01 tokens/s |
-| Prefill after 32,768 tokens | 1,302.35 tokens/s | 1,262.66 tokens/s |
-| Decode, AR | 20.84 tokens/s | 19.86 tokens/s |
-| Decode, AR, after 32,768 tokens | 20.33 tokens/s | 19.58 tokens/s |
-| Decode, DSpark | Not measured | 29.7 tokens/s |
+| Workload | `UD-IQ2_XXS`, Strix Halo | `UD-IQ2_XXS`, Gorgon Halo | `UD-Q2_K_XL`, Gorgon Halo |
+| --- | ---: | ---: | ---: |
+| Prefill | 1,137.32 tokens/s | 1,404.77 tokens/s | 1,349.01 tokens/s |
+| Prefill after 32,768 tokens | 1,167.73 tokens/s | 1,302.35 tokens/s | 1,262.66 tokens/s |
+| Decode, AR | 20.67 tokens/s | 20.84 tokens/s | 19.86 tokens/s |
+| Decode, AR, after 32,768 tokens | 20.43 tokens/s | 20.33 tokens/s | 19.58 tokens/s |
+| Decode, DSpark | 18.11 tokens/s | 30.26 tokens/s | 29.20 tokens/s |
 
-DSpark was measured over HTTP on ordinary prompts. At temperature 1,
-`UD-Q2_K_XL` decodes 19.77 tokens/s with AR and 27.6 with DSpark.
+DSpark ran over HTTP on varied prompts, which miss the 92 GiB cache more than
+the benchmark prompt. At temperature 1 it decodes 20.07, 31.85 and 30.06.
 
 The [full benchmarks](../internal/models/deepseek-v4.1-flash/BENCHMARKS.md)
 cover streaming on 128 GiB, context depth, concurrent users and loading.
