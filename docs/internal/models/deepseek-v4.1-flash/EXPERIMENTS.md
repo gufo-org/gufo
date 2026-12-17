@@ -42,6 +42,17 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Sampling | Plain sampled AR steps (temperature only, no logprobs, penalties or grammar) draw on the device with `ds41_v41_sample_row`, the verification draw, from the same uniforms; the logits stay on the device instead of a 517 KB download and a host softmax per token | Same seeded tokens (T=1, seed 7, tg256 sha `8c3bb876`). `UD-Q2_K_XL` tg256 at T=1: 19.64/19.78 → 20.08/20.16 tok/s |
 | Streaming | While decode-sized prepare calls arrive, the expert store reads one 4 KiB page directly every 10 ms (until 250 ms after the last): an idle drive leaves its active power state after ~30 ms, and a 50 ms decode step left every missed expert paying the wake-up (Flash-Next's n-gram table does the same) | Same outputs. `UD-Q2_K_XL` tg256, four alternated pairs: read wait 1.43/0.97/1.34/1.25 → 1.00/1.01/1.00/0.98 ms per token, 19.53/19.88/19.71/19.73 → 19.85/19.84/19.88/19.82 tok/s |
 | Decode | The fused MoE sum and collapse-norm loads its six routed rows before adding them, in the same order (a runtime row loop waited on each load) | Bit-identical; 12.7 → 8.4 us per call, tg +0.2% |
+| Decode | One token's `o_a` and `o_b`, and its shared expert's gate/up and down projection, each take one launch when both matrices have one type: 48 workgroups stay resident and claim row tiles from atomic counters, the second matrix's once every tile of the first is stored. Between two launches the memory idled while the first one's last workgroups finished and the second one's started. A chain takes no bridge kernel: behind it an empty kernel, or one that waits for the chain's last tile, changed nothing (339.2 against 339.4 us with three small kernels behind) | Bit-identical (new `mmq_typed` cases, greedy output hashes, AR and DSpark). `UD-Q2_K_XL` per layer: `Q8_0` `o_a`+`o_b` 348.7 → 339.4 us, `Q6_K` 271.5 → 262.4; shared expert unchanged in kernel time, one boundary fewer. Profiled token 50.93 → 50.26 ms |
+| Decode | The GEMV body adds its slice partials in a written order (`fp reassociate(off)`): fast math reordered the sum when the body was inlined into the chained kernel, which changed outputs by an ulp | All 276 kernel variants hash as before |
+| Engram | Pool workers claim one row of a decode step's 24 instead of four: a row the page cache lacks is one drive read, and four in a row on one worker outlasted the layer they hide behind | Layer 1 wait per token 390-540 → 35-75 us (85% → 15-30% of tokens waited); submitting costs 26 us more |
+| Decode | A step asks the OS for its tokens' embedding rows (`WILLNEED`) before dequantizing them: a row that left the page cache then arrives as one read instead of a fault per page with the GPU idle | Token start 240-480 → 58-250 us, depending on the page cache's state |
+
+With all four on `UD-Q2_K_XL` (192 GiB host, December 2026): six chat requests
+of 256 tokens over HTTP 19.07 → 19.65 tok/s on an alternated pair with a
+rested drive; a second pair, run while the drive throttled random reads, is
+inconclusive (16.67 → 18.47). `gufo bench` tg256 20.10 ± 0.21 → 20.24 ± 0.18,
+within its spread. DSpark 29.26/29.58 → 29.90/29.70 tok/s, within noise.
+Replies are identical throughout.
 
 ## Speculation
 
@@ -325,4 +336,61 @@ Rejected or not taken:
   hits), while each of those requests decodes 1.2-2.7 s faster.
 - Routed LoRA updates summed per token in decode: 5.8 → 16.6 us per launch, as
   one longer block replaces six concurrent ones. Prefill keeps the sum.
+- Routed experts' gate/up and down projection chained in one launch like the
+  dense pairs: bit-identical and 4-20 us faster standalone for six experts
+  (`IQ3_XXS` into `IQ3_S` 382 → 366 us), but in the model the two launches
+  already ran faster than standalone (`IQ3_XXS` pair 352 us against the
+  chain's 357) and the profiled token stayed at 50.26 ms. The chain holds
+  both formats' registers (199-222 VGPRs against 144), and `IQ2_S`/`IQ2_XS`
+  gate/up lost even standalone.
+- Other decode attempts on `UD-Q2_K_XL`, none faster: holding the routed down
+  projection behind the next layer (DSpark 29.75 → 29.42 tok/s); a host
+  cache of dequantized embedding rows (the page cache already serves repeats;
+  first touches are the cost); a resident embedding table (its 703 MB come
+  out of the expert cache); `O_DIRECT` Engram reads.
+- DSpark verification, profiled on `UD-Q2_K_XL` (16 rows 178-195 ms, 6 rows
+  112 ms, one token 50 ms): the routed experts are 54% of a 16-row pass and
+  read each distinct expert once, the dense matrices 25%, the drafter 6.4 ms
+  a cycle. A fifth of the GPU's time is idle, most of it waiting on missed
+  experts' reads (4-10 ms each). Attempts, none faster:
+  - The store's wait for a batch's routes spinning on an event instead of
+    `hipStreamSynchronize`: tg256 60.2/55.2 against 61.1/61.3 tok/s. The
+    30 us between the routes' copy and the expert plan are the store's
+    resolve (10 us) and the launches (14 us), not the wake-up.
+  - One grid of mix blocks for all of a batch's tokens, reading each mix row
+    once: bit-identical, but slower alone (16 tokens 35.2 → 40.6 us). The
+    per-token blocks already find the 2 MB of mix rows in cache; the mix's
+    145-318 us in a pass is its side stream waiting for wave slots, off the
+    critical path.
+  - The null stream waiting until the router stream reached a batch's router,
+    so the shared expert queues behind it: the router still took 155-213 us
+    beside the shared expert (44-100 us alone). It stays the critical path of
+    a verification layer, about 50 us of idle GPU per layer.
+  - One launch for a batch's router: the matvec in 128-thread blocks, whose
+    last blocks to finish route one token each. Bit-identical, and in the
+    profile the routes land before the shared expert ends (router 157 + 35 →
+    105 us, idle in a two-row pass 5.8 → 2.7 ms), but without the profiler
+    tg256 61.5/61.4 → 61.2 tok/s and chat 28.19 → 28.23: the gap was the
+    profiler's.
+  - Block verification (Sun et al. 2024) for sampled blocks: exact, also
+    with the confidence cut, as a block's length depends on its drafts alone.
+    The drafter proposes its top token as a point mass from 0.7, where the
+    rule equals the per-token one, so it applied to 17 of 463 cycles of a
+    temperature 1 chat and kept as many drafts in expectation (6.3 against
+    6.3). Sampling every position's q instead trades the point mass's
+    acceptance p(top) for 1 - TV(p, q), lower wherever the target is surer
+    than the drafter.
+- DSpark policy, traced on six chat prompts (`UD-Q2_K_XL`, 256 tokens each):
+  greedy 28.2 tok/s over 649 cycles, temperature 1 31.1 over 463 drafted
+  ones. A cycle is the 2.4 ms head, the 5.2 ms drafter and a verification of
+  49 ms (plain), 68, 80, 93, 103, 110 ms for one to five drafts, the rows'
+  routed experts at the memory's bandwidth. The learned confidence is
+  calibrated within 0.05 in every decile (0.55 predicted and observed, 0.97
+  against 0.99), and the sampled cut at 0.6 sits where another row stops
+  paying: a row is worth verifying while its chance of being reached and
+  accepted exceeds its 10-13 ms times the request's rate (0.3-0.4 here), and
+  the first row past the cut is accepted 19-51% of the time after a first
+  draft accepted 72%. Draft trees, several drafts per position and pipelined
+  drafting (surveyed: SpecTr, traversal verification, DDTree, PEARL) all
+  spend rows below that bar or a drafter pass that is 7% of a cycle.
 - Direction adapters (E97) are not part of the core engine.
