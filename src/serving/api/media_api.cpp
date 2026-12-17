@@ -22,6 +22,7 @@
 #include "src/formats/audio_decode/cpp/audio.hpp"
 #include "src/formats/base64/cpp/base64.hpp"
 #include "src/formats/image/image.hpp"
+#include "src/platform/os/mapped_file.hpp"
 #include "src/serving/api/api_routes.hpp"
 #include "src/serving/api/multipart.hpp"
 
@@ -540,9 +541,14 @@ HttpResponse FileResponse(const MediaJobSnapshot& job, std::string_view name,
   }
   // Stream from a handle opened now: the file stays readable if the job is
   // deleted or expires mid-download, and a large result never sits in
-  // memory.
-  auto input = std::make_shared<std::ifstream>(file.path, std::ios::binary);
-  if (!*input)
+  // memory. The platform handle shares delete access on Windows, where an
+  // ifstream would keep the job's files, and so its ID, from being removed.
+  struct OpenFile {
+    platform::PlatformFile handle;
+    ~OpenFile() { platform::CloseFile(handle); }
+  };
+  auto input = std::make_shared<OpenFile>(platform::OpenReadFile(file.path));
+  if (!platform::FileValid(input->handle))
     return ErrorResponse(503, "the job content is unavailable",
                          "content_unavailable");
   return {.status = 200,
@@ -552,14 +558,14 @@ HttpResponse FileResponse(const MediaJobSnapshot& job, std::string_view name,
           .streaming_body =
               [input](const HttpResponse::BodyWriter& write) {
                 std::string chunk(std::size_t{1} << 20, '\0');
-                while (*input) {
-                  input->read(chunk.data(),
-                              static_cast<std::streamsize>(chunk.size()));
-                  const auto count = input->gcount();
-                  if (count <= 0 ||
-                      !write(std::string_view(chunk.data(),
-                                              static_cast<std::size_t>(count))))
+                std::uint64_t offset = 0;
+                while (true) {
+                  const std::size_t count = platform::ReadFileAt(
+                      input->handle, chunk.data(), chunk.size(), offset);
+                  if (count == 0 ||
+                      !write(std::string_view(chunk.data(), count)))
                     return;
+                  offset += count;
                 }
               },
           .log_details = "job=" + job.id + " file=" + std::string(name)};

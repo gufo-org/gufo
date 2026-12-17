@@ -941,9 +941,23 @@ void TestJobLifecycle() {
               "unknown job file");
   ExpectError(Handle(Request("POST", "/v1/audio/music/" + id, "", {}), service),
               405, "", "POST on a job");
+  // A download open across the DELETE still reads the whole file, and the
+  // DELETE still removes the job's directory (an open ifstream blocked it on
+  // Windows).
+  auto download = gufo::server::HandleMediaApiRequest(
+      Request("GET", "/v1/audio/music/" + id + "/content", "", {}), service);
   const auto deleted =
       Handle(Request("DELETE", "/v1/audio/music/" + id, "", {}), service);
   Check(deleted.status == 200, "deleted");
+  Check(!std::filesystem::exists(fixture.root / id),
+        "delete during a download removes the job's files");
+  std::string streamed;
+  if (download.streaming_body)
+    download.streaming_body([&streamed](std::string_view chunk) {
+      streamed.append(chunk);
+      return true;
+    });
+  Check(streamed == content.body, "a download survives the delete");
   Check(Json(deleted).find("deleted")->as_bool(), "deleted flag");
   ExpectError(Get(service, "/v1/audio/music/" + id), 404, "",
               "gone after delete");
