@@ -1791,6 +1791,8 @@ bool NearlyEqual(double left, double right) {
 }
 
 void TestModelOwnedBatchMetrics() {
+  constexpr auto rows = "gufo_decode_submission_rows";
+  const auto before = gufo::server::testing::HistogramCount(rows);
   for (const std::size_t actual_width : {1U, 2U}) {
     namespace metrics = gufo::server::testing;
     const auto prompt_before = metrics::TotalPromptTokens();
@@ -1830,6 +1832,8 @@ void TestModelOwnedBatchMetrics() {
                slot_tokens() - slot_before == 24,
            "speculative batches and HTTP completion count each token once");
   }
+  Expect(gufo::server::testing::HistogramCount(rows) == before,
+         "multi-token verification contributes no ordinary advances");
 }
 
 void TestSessionMetrics() {
@@ -3939,6 +3943,8 @@ void TestSessionStatesFollowAdmittedRequests() {
 }
 
 void TestQueuedAndPrefillCancellation() {
+  constexpr auto rows = "gufo_decode_submission_rows";
+  const auto before = gufo::server::testing::HistogramCount(rows);
   {
     auto control = std::make_shared<FakeControl>();
     control->block_advance_label = 1;
@@ -3955,6 +3961,8 @@ void TestQueuedAndPrefillCancellation() {
     const auto events = control->Events();
     Expect(EventIndex(events, EventKind::kPrefill, 2) == events.size(),
            "cancelled queued request never acquires a model state");
+    Expect(gufo::server::testing::HistogramCount(rows) - before == 2,
+           "queued cancellation adds no decode submission");
   }
 
   {
@@ -4007,6 +4015,8 @@ void TestDecodeCancellationAndStateReclamation() {
 }
 
 void TestFourResidentRequestsMakeProgress() {
+  constexpr auto rows = "gufo_decode_submission_rows";
+  const auto before = gufo::server::testing::HistogramCount(rows);
   auto control = std::make_shared<FakeControl>();
   auto scheduler = MakeScheduler(control, 4);
 
@@ -4024,9 +4034,13 @@ void TestFourResidentRequestsMakeProgress() {
                result.execution_plan == "serial-fallback",
            "C=4 telemetry exposes the physical serial fallback");
   }
+  Expect(gufo::server::testing::HistogramCount(rows) - before == 12,
+         "serial fallback counts each scalar runner call");
 }
 
 void TestRunnerFailureInvalidatesAndDoesNotPoisonReplacement() {
+  constexpr auto rows = "gufo_decode_submission_rows";
+  const auto before = gufo::server::testing::HistogramCount(rows);
   auto control = std::make_shared<FakeControl>();
   control->throw_advance_label = 9;
   auto scheduler = MakeScheduler(control, 1);
@@ -4040,6 +4054,8 @@ void TestRunnerFailureInvalidatesAndDoesNotPoisonReplacement() {
              "injected scheduler runner failure";
   }
   Expect(failed, "runner failure reaches the submitting client");
+  Expect(gufo::server::testing::HistogramCount(rows) - before == 1,
+         "a failed advance still counts as one submission");
   Expect(!scheduler->SessionStates().front().processing,
          "a failed request releases its visible session");
   // A probe still pending at its bound also reports a usable device.

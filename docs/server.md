@@ -197,11 +197,11 @@ nothing, into the same exit.
 
 ## Metrics
 
-`/metrics` exports llama-server's Prometheus counters: tokens processed and
-generated, cached prompt tokens, speeds, queue depth and speculative
-acceptance. `gufo_request_queue_seconds` and `gufo_time_to_first_token_seconds`
-are histograms of the wait before a session admits a request, equal to
-`queue_ms` in the request log, and of the time to the first generated token.
+`/metrics` exports llama-server's Prometheus counters for tokens, cache hits,
+speeds, queue depth and speculative acceptance. `gufo_request_queue_seconds`
+tracks the wait for admission (`queue_ms` in the request log), and
+`gufo_time_to_first_token_seconds` tracks time to the first generated token.
+`gufo_decode_submission_rows` shows the batch sizes sent for ordinary decoding.
 `gufo_slot_*` counters split tokens and prefill and decode seconds by session
 ([details](internal/server.md#metrics)). `/slots` shows what each session is
 doing, `/props` which model, build and settings are running, and
