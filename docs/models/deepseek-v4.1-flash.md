@@ -17,14 +17,20 @@ well.
 
 ## Files
 
-| Model ID | Build | Files | Size |
-| --- | --- | --- | --- |
-| `deepseek41` | 1214 `UD-IQ2_XXS` | `UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-0000{1..6}-of-00006.gguf` | 279.8 GiB |
-| `deepseek41-q2` | 1214 `UD-Q2_K_XL` | `UD-Q2_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-0000{1..7}-of-00007.gguf` | 311.8 GiB |
-| `deepseek41-q4` | 1214 `UD-Q4_K_XL` | `UD-Q4_K_XL/DeepSeek-V4.1-Flash-1214-UD-Q4_K_XL-0000{1..9}-of-00009.gguf` | 471.9 GiB |
-| `deepseek41-1017` | 1017 `UD-IQ2_XXS` | The earlier 1017 release | |
-| All | DSpark drafter | `DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf` | 4.6 GiB |
-| All | Image projector | `mmproj-BF16.gguf` | 0.9 GiB |
+| Model ID | Build | Download | Engram on SSD | Other weights |
+| --- | --- | ---: | --- | ---: |
+| `deepseek41` | 1214 `UD-IQ2_XXS` | 300.5 GB, 6 shards | `Q5_K`, 135.2 GB | 165.3 GB |
+| `deepseek41-q2` | 1214 `UD-Q2_K_XL` | 334.8 GB, 7 shards | `Q5_K`, 135.2 GB | 199.6 GB |
+| `deepseek41-q4` | 1214 `UD-Q4_K_XL` | 506.9 GB, 9 shards | `Q8_0`, 208.9 GB | 297.9 GB |
+| `deepseek41-1017` | 1017 `UD-IQ2_XXS` | 300.5 GB, 6 shards | `Q5_K`, 135.2 GB | 165.3 GB |
+| All | DSpark drafter | 4.9 GB | | |
+| All | Image projector | 1.0 GB | | |
+
+Sizes match
+[Unsloth's requirements](https://unsloth.ai/docs/models/deepseek-v4.1-flash#deepseek-v4.1-flash-1214-requirements-1).
+**Engram** is an n-gram memory the model reads from the SSD a few rows per
+token, so it takes no model memory; it is the last shard, or shard 8 in
+`UD-Q4_K_XL` ([ROCm notes](../internal/models/deepseek-v4.1-flash/ROCM.md#engram)).
 
 ```sh
 gufo model install deepseek41-q2  # any model ID from the table
@@ -50,11 +56,6 @@ find "$DIR" -name '*.gguf' | while read -r f; do
 done
 gufo model verify deepseek41
 ```
-
-The shard holding a single tensor is an Engram table (`Q8_0`, 195 GiB, in
-`UD-Q4_K_XL`; `Q5_K`, 126 GiB, in the others), an n-gram memory read from the
-SSD a few rows per token, so it takes no model memory
-([ROCm notes](../internal/models/deepseek-v4.1-flash/ROCM.md#engram)).
 
 ## Run
 
@@ -116,5 +117,3 @@ pass; **warm** is after its expert cache has filled.
 
 DSpark ran over HTTP on varied prompts, which miss the 92 GiB cache more than
 the benchmark prompt. Warm, at temperature 1, it decodes 20.07, 31.85 and 30.06.
-
-[Full benchmarks](../internal/models/deepseek-v4.1-flash/BENCHMARKS.md): depth, users, loading.
