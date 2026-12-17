@@ -388,7 +388,8 @@ int ds41_v41_hc_mix(const float* fn, const float* h, const float* scale,
 /* x[t, i] = sum_c pre[t, c] * h[t, c, i]; out[t] = weight * RMSNorm(x[t]). */
 int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
                               const float* weight, float* out, uint32_t hc,
-                              uint32_t dim, float eps, uint32_t n);
+                              uint32_t dim, float eps, uint32_t n,
+                              hipStream_t stream = nullptr);
 /* Batched hc_mixes and hc_collapse_norm over one read of the state: with y,
  * the state is first ds41_v41_hc_expand_sum(x, y, rows, h, post, comb) and
  * stored to h_out, otherwise it is h. mixes come from fn, xn from pre and

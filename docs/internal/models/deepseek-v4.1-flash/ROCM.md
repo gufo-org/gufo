@@ -66,8 +66,12 @@ sets its policy:
   keeps its single-launch arithmetic, so outputs are bit-identical.
 - **Prefetch.** During a layer's reads the decoder runs the next layer's router
   on this layer's FFN input and reads its predicted misses in the background.
-  Single tokens and verification batches predict only after a read stall;
-  prefill batches of 1,024 tokens or more predict every layer.
+  Prefill batches of 1,024 tokens or more predict every layer. Single tokens
+  and verification batches predict only in a layer that missed, where the GPU
+  waits anyway, on that layer's state with the next layer's pre-mix and norm.
+  They read at most two experts, 24 reads at a time, after the layer's own
+  reads are taken. The next layer keeps what it routes, even reads in flight,
+  and drops the rest without waiting.
 
 `MODEL.gguf.expert-tails`, written by
 `tools/models/deepseek41flash/pack_expert_tails.py` on a second NVMe, splits

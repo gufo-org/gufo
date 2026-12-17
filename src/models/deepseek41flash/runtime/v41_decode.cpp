@@ -69,9 +69,9 @@ constexpr uint32_t kPromptDecodeRows = 6;
 /* Batches of at least this many tokens send a wide (prompt-scale) prediction
  * of the next layer's routed experts, which the store's adoption gate
  * mirrors; other prompt batches send ordinary ones. Decode and verification
- * batches (at most DS41_DECODER_MAX_JOINT rows) predict nothing: a prefetch
- * of their next layer's predicted experts used 21% of its reads and delayed
- * the demand reads behind it (DSpark 14.6 -> 18.0 tok/s without it). */
+ * batches (at most DS41_DECODER_MAX_JOINT rows) predict with predict_decode:
+ * ordinary prefetches used 21% of their reads and held back the demand reads
+ * behind them (DSpark 14.6 -> 18.0 tok/s without them). */
 constexpr uint32_t kPrefillPredictTokens = 1024;
 /* A prompt batch predicts its next layer only once a layer read at least
  * 1/kPredictMissShare of its route rows. */
@@ -888,12 +888,15 @@ struct ds41_decoder : Activations {
   /* The state's pre-mix this layer's FFN input was collapsed with (block). */
   const float* ffn_pre = nullptr;
   /* next_ffn_input's rows and mixes, for DS41_DECODER_MAX_JOINT rows. */
-  float *next_x = nullptr, *next_mix = nullptr;
+  float *next_x = nullptr, *next_mix = nullptr, *next_router = nullptr;
+  /* Signals once predict_decode has read the state (h2); null for none. */
+  hipEvent_t state_read = nullptr;
   /* Recorded after the router so the store reads the routes while the
    * shared expert runs; without it the store's copy waits for the stream. */
   hipEvent_t routes_ready = nullptr;
   /* A streamed decode batch's router runs here, beside the shared expert:
-   * both read only the FFN input, recorded ready in router_start. */
+   * both read only the FFN input, recorded ready in router_start. The next
+   * layer's prediction (predict_decode) follows it. */
   hipStream_t router_stream = nullptr;
   hipEvent_t router_start = nullptr;
   /* Orders a resident decode layer's router, route plan and routed gate/up,
@@ -2180,14 +2183,12 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
  * stale) and records the prediction; the store's thread turns the landed
  * ids into a background read the next layer's prepare adopts, skipping the
  * experts the batch does not route. Called from the read overlap, where the
- * extra matvec hides in the read stall. Single tokens and verification or
- * joint batches predict only when this layer waited on reads: misses
- * cluster in neighbouring layers, and a prediction without a stall to hide
- * it costs more than the read it saves. Larger batches predict once any
+ * extra matvec hides in the read stall. Prompt batches predict once any
  * layer of the same evaluation has waited on reads, including the prompt's
  * decoder replay: their layers then keep missing, and a stale prediction's
- * extra reads still arrive before they are needed. A model whose experts
- * stay cached never pays for the extra router pass. */
+ * extra reads still arrive before they are needed. Decode and verification
+ * batches use predict_decode. A model whose experts stay cached never pays
+ * for the extra router pass. */
 /* Router logits of layer il (the narrowed BF16 copy when there is one). */
 bool router_logits(ds41_decoder* d, uint32_t il, uint32_t n,
                    const float* x = nullptr) {
@@ -2206,7 +2207,8 @@ bool router_logits(ds41_decoder* d, uint32_t il, uint32_t n,
  * attention, normed with that FFN's norm. With `mix` the state is collapsed
  * with the pre-mix the next layer computes from it (that layer's FFN uses its
  * attention's pre-mix), otherwise with this layer's. */
-bool next_ffn_input(ds41_decoder* d, uint32_t il, uint32_t n, bool mix) {
+bool next_ffn_input(ds41_decoder* d, uint32_t il, uint32_t n, bool mix,
+                    hipStream_t stream = nullptr) {
   const ds41_layer_weights* nl = &d->engine->weights->layer[il + 1];
   const float* pre = d->ffn_pre;
   if (mix) {
@@ -2218,12 +2220,12 @@ bool next_ffn_input(ds41_decoder* d, uint32_t il, uint32_t n, bool mix) {
                         f32(d, nl->hc_attn_scale), f32(d, nl->hc_attn_base),
                         mixes, out, post, post + rows * kHc, kHc, kDim,
                         DS41_RMS_EPS, DS41_N_HC_SINKHORN_ITER, DS41_HC_EPS, n,
-                        nullptr))
+                        stream, 0))
       return false;
     pre = out;
   }
   return ds41_v41_hc_collapse_norm(d->h2, pre, f32(d, nl->ffn_norm), d->next_x,
-                                   kHc, kDim, DS41_RMS_EPS, n) == 0;
+                                   kHc, kDim, DS41_RMS_EPS, n, stream) == 0;
 }
 
 /* Trace mode: route the next kTraceLeads layers on this layer's FFN input
@@ -2271,6 +2273,50 @@ bool trace_predict(ds41_decoder* d, uint32_t il, uint32_t n,
     d->trace_rows[tl][lead - 1] = n;
   }
   return true;
+}
+
+/* Routes a decode batch's next layer on next_ffn_input's estimate and hands
+ * the routes to the store, while this layer's missed experts are read and the
+ * GPU has little else to run: on every layer the pass costs 4.5% of decode,
+ * more than its reads save. It runs on router_stream behind this layer's
+ * router, which has waited for the state it reads (moe's side_router); the
+ * null stream waits for it before that state is overwritten
+ * (join_prediction). */
+void predict_decode(ds41_decoder* d, uint32_t il, uint32_t n) {
+  const ds41_weights* w = d->engine->weights;
+  const uint32_t target = il + 1;
+  if (!d->engine->expert_store || !d->next_x || d->tracing || !d->pred_ok ||
+      !d->router_stream || !w->router_bf16 || d->engine->tp ||
+      target >= d->pass_end || n > DS41_DECODER_MAX_JOINT || n > d->decode_rows)
+    return;
+  const uint32_t used = DS41_N_EXPERT_USED;
+  int32_t* ids = d->pred_pinned + (size_t)target * d->capacity * used;
+  if (next_ffn_input(d, il, n, true, d->router_stream) &&
+      ds41_v41_router_bf16_route(
+          w->router_bf16 + (uint64_t)target * n_expert(d) * DS41_N_EMBD,
+          d->next_x, d->next_router, f32(d, w->layer[target].ffn_exp_probs_b),
+          d->pred_ids, d->pred_w, n_expert(d), DS41_N_EMBD, used,
+          DS41_EXPERT_WEIGHT_SCALE, n, d->router_stream, nullptr, 0) == 0 &&
+      hipMemcpyAsync(ids, d->pred_ids, (size_t)n * used * sizeof(int32_t),
+                     hipMemcpyDeviceToHost, d->router_stream) == hipSuccess &&
+      hipEventRecord(d->pred_events[target], d->router_stream) ==
+          hipSuccess) {
+    d->state_read = d->pred_events[target];
+    (void)ds41_expert_store_predict(d->engine->expert_store, target,
+                                    d->pred_events[target], ids, n * used,
+                                    false, true);
+  } else {
+    d->pred_ok = false;
+    // Whatever launched may still read the state.
+    (void)hipStreamSynchronize(d->router_stream);
+  }
+}
+
+/* Makes the null stream's next launches, which overwrite the state, wait for
+ * predict_decode's, if any. */
+bool join_prediction(ds41_decoder* d) {
+  const hipEvent_t read = std::exchange(d->state_read, nullptr);
+  return !read || hipStreamWaitEvent(nullptr, read, 0) == hipSuccess;
 }
 
 /* Routes layer `target` on xn and records the prediction with the store. */
@@ -2488,6 +2534,7 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     bool gate_up_done = false;
     bool down_done = false;
     bool shared_done = false;
+    bool side_router = false;
     ds41_expert_overlap info{};
   };
   StreamWork work{d,
@@ -2505,11 +2552,14 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                   f16_gate ? reinterpret_cast<uint16_t*>(d->u6) : nullptr,
                   down_type};
   work.shared_done = beside_router;
+  work.side_router = side_router;
   const auto streamed_overlap = [](void* context,
                                    const ds41_expert_overlap* info) {
     StreamWork& w = *static_cast<StreamWork*>(context);
     if (!w.shared_done && !shared_moe(w.d, w.layer, w.n, w.x16))
       return false;
+    if (w.side_router && info && info->miss_rows)
+      predict_decode(w.d, w.il, w.n);
     /* A layer that read only a few of its rows (a cache holding nearly
      * every expert) predicts nothing worth a router pass: the prediction's
      * reads of experts the next layer does not route cost more than the
@@ -3137,7 +3187,7 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
    * attention. */
   if (!hc_mix(d, l->hc_ffn_fn, l->hc_ffn_scale, l->hc_ffn_base, d->h2,
               d->pre[prev], d->ffn_post, d->ffn_comb, n) ||
-      !moe(d, il, n) || !start_mix(d))
+      !moe(d, il, n) || !start_mix(d) || !join_prediction(d))
     return false;
   if (then && mixed) {
     if (ds41_v41_hc_expand_sum_collapse_norm(
@@ -3570,16 +3620,21 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
     // Without it, the store sees the routed experts alone (route_width 0).
     d->ranked_routes =
         alloc<int32_t>(d->allocations, (uint64_t)kRankedRows * kRankedWidth);
-    if (ok && ds41_expert_store_tracing(engine->expert_store)) {
-      const uint64_t span = (uint64_t)kTraceSlots * kTraceRows * kTraceK;
+    if (ok) {
       const uint64_t joint = DS41_DECODER_MAX_JOINT;
-      d->next_x = alloc<float>(d->allocations, joint * kDim);
       d->next_mix =
           alloc<float>(d->allocations, joint * (kMixes + 2 * kHc + kHc * kHc));
+      d->next_router = alloc<float>(d->allocations, joint * DS41_MAX_EXPERT);
+      // Last: its presence enables the decode predictions.
+      if (d->next_mix && d->next_router)
+        d->next_x = alloc<float>(d->allocations, joint * kDim);
+    }
+    if (ok && ds41_expert_store_tracing(engine->expert_store)) {
+      const uint64_t span = (uint64_t)kTraceSlots * kTraceRows * kTraceK;
       d->trace_ids = alloc<int32_t>(d->allocations, span);
       d->trace_w = alloc<float>(d->allocations, span);
       d->tracing =
-          d->trace_ids && d->trace_w && d->next_x && d->next_mix &&
+          d->trace_ids && d->trace_w && d->next_x &&
           hipHostMalloc(&d->trace_pinned, (size_t)DS41_N_LAYER * span *
                                               sizeof(int32_t)) == hipSuccess;
     }

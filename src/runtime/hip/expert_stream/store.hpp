@@ -105,6 +105,11 @@ struct Policy {
   uint32_t sweep_tokens = 1024;
   uint32_t demand_stage_rows = 64;    // expert rows the demand stage holds
   uint32_t prefetch_stage_rows = 96;  // rows of the two prefetch halves
+  /* A decode prediction (Store::Predict) reads at most this many uncached
+   * experts, best rank first, with at most this many 512 KiB reads in flight.
+   * Few of them are routed, so the rest must stay cheap to abandon. */
+  uint32_t decode_prefetch_experts = 2;
+  uint32_t decode_prefetch_tasks = 24;
   /* A binary routing trace (see Store::Tracing) when nonempty. */
   std::string trace_path;
   /* Prefix of log lines and errors. */
@@ -259,9 +264,13 @@ public:
 
   /* Records a router prediction whose ids `done` signals in caller-owned
    * pinned memory; a store thread submits the prefetch when the event lands.
-   * False when the record was refused (best effort by design). */
+   * `decode` marks a decode batch's prediction, rows of top_k ids in rank
+   * order: its reads run beside and after the demand reads but never hold
+   * them back, and the layer's Prepare keeps what it routes, landed or not,
+   * and cancels the rest (Policy::decode_prefetch_experts). False when the
+   * record was refused (best effort by design). */
   bool Predict(uint32_t layer, hipEvent_t done, const int32_t* ids,
-               uint32_t count, bool wide);
+               uint32_t count, bool wide, bool decode = false);
 
   /* Reopens the prediction window at `layer`, the next Prepare's target, when
    * an evaluation starts somewhere other than after the last prepared layer.

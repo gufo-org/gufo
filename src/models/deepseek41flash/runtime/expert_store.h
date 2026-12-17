@@ -84,7 +84,7 @@ bool ds41_expert_store_prefetch(ds41_expert_store* store, uint32_t layer,
  * Returns false when the record was refused (best effort by design). */
 bool ds41_expert_store_predict(ds41_expert_store* store, uint32_t layer,
                                hipEvent_t done, const int32_t* ids,
-                               uint32_t count, bool wide);
+                               uint32_t count, bool wide, bool decode = false);
 
 /* Reopens the prediction window at `layer`, the next prepare's target, when
  * an evaluation starts somewhere other than after the last prepared layer

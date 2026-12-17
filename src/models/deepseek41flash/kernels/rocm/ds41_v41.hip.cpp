@@ -4529,13 +4529,13 @@ extern "C" int ds41_v41_hc_state_pass_summed(const float* y, const float* post,
 extern "C" int ds41_v41_hc_collapse_norm(const float* h, const float* pre,
                                          const float* weight, float* out,
                                          uint32_t hc, uint32_t dim, float eps,
-                                         uint32_t n) {
+                                         uint32_t n, hipStream_t stream) {
   if (hc != 4 || dim > kCollapseThreads * kCollapsePer)
     return 1;
   if (n == 0)
     return 0;
   hc_collapse_norm_kernel<4>
-      <<<n, kCollapseThreads>>>(h, pre, weight, out, dim, eps);
+      <<<n, kCollapseThreads, 0, stream>>>(h, pre, weight, out, dim, eps);
   return launch_ok("hc collapse norm");
 }
 

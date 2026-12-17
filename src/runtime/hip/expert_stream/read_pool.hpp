@@ -14,6 +14,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -26,6 +27,29 @@
 #include "src/runtime/mem/remap_barrier.hpp"
 
 namespace gufo::expert_stream {
+
+constexpr uint32_t kNoLayer = std::numeric_limits<uint32_t>::max();
+
+/* A prediction window: the layer the next prepare handles (low 32 bits) and
+ * the count of windows opened before it (high 32 bits). Its parity picks the
+ * prefetch half its jobs write, so consecutive windows use different halves
+ * whatever the layer count: where an odd number of layers wraps to layer 0,
+ * layer parity would give the last layer and the first the same half. */
+constexpr uint64_t window_of(uint64_t sequence, uint32_t layer) {
+  return sequence << 32 | layer;
+}
+constexpr uint32_t window_layer(uint64_t window) {
+  return static_cast<uint32_t>(window);
+}
+constexpr uint32_t window_half(uint64_t window) {
+  return static_cast<uint32_t>(window >> 32) & 1;
+}
+/* The window after `window`, for `layer`. */
+constexpr uint64_t window_next(uint64_t window, uint32_t layer) {
+  return window_of((window >> 32) + 1, layer);
+}
+/* Matches no job: jobs target layers below kNoLayer. */
+constexpr uint64_t kNoWindow = ~0ull;
 
 inline constexpr uint32_t kReadWorkers = 32;
 
@@ -60,6 +84,20 @@ struct PrefetchJob {
    * decode step never inherits a whole-prompt expert set. */
   bool wide = false;
   size_t taken = 0;  // tasks already handed to workers
+
+  /* A decode batch's prediction (Policy::decode_prefetch_experts): most of it
+   * is wrong and its layer follows within a few milliseconds, so it must
+   * never hold back a demand read. Its tasks also run beside a demand phase
+   * whose own tasks are all taken, at most `limit` in flight; the layer's
+   * prepare settles it without waiting: routed experts join the phase,
+   * wherever their reads are, and the others' queued tasks never run. The
+   * pool's mutex guards the fields below. */
+  bool coordinated = false;
+  uint32_t limit = 0;
+  std::vector<uint32_t> expert_of;  // expert per task
+  std::vector<uint8_t> landed;      // per task
+  std::vector<uint8_t> needed;      // per expert, once settled
+  bool settled = false;
 };
 
 /* The queue is sorted before dispatch. Workers read independent ranges into
@@ -115,6 +153,7 @@ public:
    * when nothing may be adopted), `next` the one its prepare opened. */
   std::shared_ptr<PrefetchJob> Resolve(uint64_t window, uint64_t next,
                                        bool adopt_wide,
+                                       const std::vector<uint8_t>& needed,
                                        uint64_t* dropped_bytes) {
     std::unique_lock lock(mutex_);
     // One thread stops the background job at a time: a submission that is
@@ -126,6 +165,14 @@ public:
     if (!pf_run_)
       return nullptr;
     std::shared_ptr<PrefetchJob> job;
+    if (pf_->coordinated) {
+      if (pf_->window == next)
+        return nullptr;
+      job = pf_;
+      const bool adopt = job->window == window && !job->failed.load();
+      Settle(adopt ? &needed : nullptr);
+      return adopt ? job : nullptr;
+    }
     pf_stop_ = true;
     resolving_ = true;
     pf_idle_.wait(lock, [this] { return pf_inflight_ == 0; });
@@ -143,6 +190,18 @@ public:
     pf_.reset();
     pf_next_ = 0;
     return job;
+  }
+
+  /* Drops a coordinated job the prepare of a layer without misses overtook;
+   * false when other background work needs a Resolve and a phase. */
+  bool DropCoordinated(uint64_t next) {
+    std::lock_guard lock(mutex_);
+    if (resolving_ || pending_ || parked_ || pf_inflight_ ||
+        (pf_run_ && !pf_->coordinated && pf_next_ < pf_->tasks.size()))
+      return false;
+    if (pf_run_ && pf_->coordinated && pf_->window != next)
+      Settle(nullptr);
+    return true;
   }
 
   bool RunPhase(uint64_t next, const std::vector<ReadTask>& tasks,
@@ -185,6 +244,8 @@ public:
       pending_.reset();
       parked_.reset();
       if (resume) {
+        if (pf_run_ && pf_->coordinated)
+          Settle(nullptr);
         pf_ = std::move(resume);
         pf_next_ = pf_->taken;  // a parked job resumes where it stopped
         pf_run_ = true;
@@ -199,9 +260,10 @@ public:
   }
 
   /* Under mutex_ during a phase: its tasks finished, and no prefetch task
-   * runs. */
+   * runs, except a coordinated job's that the phase does not need. */
   bool PhaseDone() const {
-    return demand_done_ == demand_->size() && pf_inflight_ == 0;
+    return demand_done_ == demand_->size() && pf_inflight_ == 0 &&
+           adopted_inflight_ == 0;
   }
 
   /* Time the last phase blocked on its reads after the overlapped work. */
@@ -218,6 +280,23 @@ public:
     // prediction is best effort, and adopting half-resolved state is unsound.
     if (stopping_ || resolving_ || !job || job->tasks.empty() ||
         job->window != expected.load(std::memory_order_acquire))
+      return false;
+    // Dropped reads may still write rows of the job's half.
+    if (abandoned_[window_half(job->window)])
+      return false;
+    if (pf_run_ && pf_->coordinated)
+      Settle(nullptr);
+    if (job->coordinated && !pf_run_) {
+      const size_t wake = std::min<size_t>(job->limit, job->tasks.size());
+      pf_ = std::move(job);
+      pf_next_ = 0;
+      pf_run_ = true;
+      ++wake_;
+      for (size_t i = 0; i < wake; ++i)
+        start_.notify_one();
+      return true;
+    }
+    if (job->coordinated)
       return false;
     if (demand_) {
       // Submitted mid-phase: run right after it, replacing any queued job
@@ -249,6 +328,8 @@ public:
   void Cancel() {
     std::unique_lock lock(mutex_);
     pf_idle_.wait(lock, [this] { return !resolving_; });
+    if (pf_run_ && pf_->coordinated)
+      Settle(nullptr);
     if (pf_run_) {
       pf_stop_ = true;
       resolving_ = true;
@@ -265,6 +346,7 @@ public:
     parked_.reset();
     pf_next_ = 0;
     pf_idle_.notify_all();
+    pf_idle_.wait(lock, [this] { return coordinated_inflight_ == 0; });
   }
 
   /* Bytes of jobs displaced before any phase consumed them; the store folds
@@ -277,6 +359,7 @@ public:
   bool Idle() {
     std::lock_guard lock(mutex_);
     return !demand_ && !pending_ && pf_inflight_ == 0 &&
+           coordinated_inflight_ == 0 &&
            (!pf_run_ || pf_next_ >= pf_->tasks.size());
   }
 
@@ -284,6 +367,46 @@ public:
   uint64_t buffered_reads() const { return buffered_reads_.load(); }
 
 private:
+  /* Under mutex_: ends the running coordinated job without waiting for its
+   * reads. Tasks in flight for experts in `needed` hold the coming phase;
+   * the rest are abandoned, and their half takes no job until they land. */
+  void Settle(const std::vector<uint8_t>* needed) {
+    PrefetchJob& job = *pf_;
+    job.settled = true;
+    if (needed)
+      job.needed = *needed;
+    else
+      job.needed.assign(job.task_count.size(), 0);
+    job.taken = pf_next_;
+    for (size_t i = 0; i < job.taken; ++i) {
+      const bool need = job.needed[job.expert_of[i]];
+      if (!job.landed[i])
+        ++(need ? adopted_inflight_ : abandoned_[window_half(job.window)]);
+      else
+        (need ? job.bytes : orphaned_).fetch_add(job.tasks[i].bytes);
+    }
+    pf_.reset();
+    pf_next_ = 0;
+    pf_run_ = false;
+  }
+
+  /* Under mutex_: a coordinated job's task `i` ended. */
+  void Land(PrefetchJob& job, size_t i, bool ok) {
+    --coordinated_inflight_;
+    job.landed[i] = 1;
+    const bool need = !job.settled || job.needed[job.expert_of[i]];
+    if (!ok && need)
+      job.failed.store(true);
+    if (job.settled) {
+      --(need ? adopted_inflight_ : abandoned_[window_half(job.window)]);
+      (need ? job.bytes : orphaned_).fetch_add(job.tasks[i].bytes);
+      if (demand_ && PhaseDone())
+        done_.notify_one();
+    }
+    if (coordinated_inflight_ == 0)
+      pf_idle_.notify_all();
+  }
+
   void ReleaseResources() {
     for (uint32_t i = 0; i < kReadWorkers; ++i) {
       if (events_[i])
@@ -349,22 +472,30 @@ private:
       for (;;) {
         const ReadTask* task = nullptr;
         bool demand = false;
+        std::shared_ptr<PrefetchJob> coordinated;
+        size_t coordinated_task = 0;
         {
           std::lock_guard lock(mutex_);
           if (stopping_)
             return;
-          if (demand_) {
-            if (demand_next_ < demand_->size()) {
-              task = &(*demand_)[demand_next_++];
-              demand = true;
-            } else {
-              /* Leave the phase once: a worker that joined it from a
-               * prefetch task still holds an older wake count and would
-               * otherwise wake for this phase again. */
-              seen = wake_;
-              break;
-            }
-          } else if (pf_run_ && !pf_stop_ && pf_next_ < pf_->tasks.size()) {
+          if (demand_ && demand_next_ < demand_->size()) {
+            task = &(*demand_)[demand_next_++];
+            demand = true;
+          } else if (pf_run_ && pf_->coordinated &&
+                     pf_next_ < pf_->tasks.size() &&
+                     coordinated_inflight_ < pf_->limit) {
+            coordinated = pf_;
+            coordinated_task = pf_next_++;
+            task = &coordinated->tasks[coordinated_task];
+            ++coordinated_inflight_;
+          } else if (demand_) {
+            /* Leave the phase once: a worker that joined it from a
+             * prefetch task still holds an older wake count and would
+             * otherwise wake for this phase again. */
+            seen = wake_;
+            break;
+          } else if (pf_run_ && !pf_->coordinated && !pf_stop_ &&
+                     pf_next_ < pf_->tasks.size()) {
             task = &pf_->tasks[pf_next_++];
             demand = false;
             ++pf_inflight_;
@@ -382,6 +513,8 @@ private:
           ++demand_done_;
           if (PhaseDone())
             done_.notify_one();
+        } else if (coordinated) {
+          Land(*coordinated, coordinated_task, ok);
         } else {
           --pf_inflight_;
           if (!ok && task->job_failed)
@@ -410,6 +543,10 @@ private:
   bool pf_run_ = false, pf_stop_ = false, resolving_ = false;
   size_t pf_next_ = 0;
   uint32_t pf_inflight_ = 0;
+  /* Coordinated tasks in flight: all of them, those the current phase needs,
+   * and the abandoned ones of each prefetch half. */
+  uint32_t coordinated_inflight_ = 0, adopted_inflight_ = 0;
+  std::array<uint32_t, 2> abandoned_{};
   uint64_t last_wait_ns_ = 0;
   uint64_t wake_ = 0;
   bool stopping_ = false;

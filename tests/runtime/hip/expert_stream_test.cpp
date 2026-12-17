@@ -920,6 +920,57 @@ void PrefetchWindowWraps(int32_t* routes) {
         "prefetch-wrap first layer adopts");
 }
 
+// A decode batch's prediction: the store reads its best ranks only, the next
+// Prepare adopts what it routes whether or not the reads landed, and wrong
+// guesses never reach a table or hold a half that later guesses reuse.
+void DecodePrefetch(int32_t* routes) {
+  Model m(16, 2, {{300000, 500000}, {300000, 500000}, {300000, 500000}});
+  Check(m.ok, "decode-prefetch fixture");
+  if (!m.ok)
+    return;
+  Policy policy;
+  policy.log_tag = "expert_stream_test";
+  auto store = Store::Create(m.layout, policy);
+  hipEvent_t done = nullptr;
+  Check(store && hipEventCreate(&done) == hipSuccess &&
+            hipEventRecord(done, nullptr) == hipSuccess,
+        "decode-prefetch create");
+  if (!store || !done)
+    return;
+  Runner run{m, *store, routes};
+  Check(run.Run(0, {0, 1}), "decode-prefetch first layer");
+  // Rows {4, 6} and {5, 7}: rank 0 is 4 and 5, which fill the limit of two.
+  const int32_t ranked[] = {4, 6, 5, 7};
+  Check(store->Predict(1, done, ranked, 4, false, true),
+        "decode-prefetch predict");
+  store->PredictFlush();
+  Check(WaitForPrefetch(*store), "decode-prefetch lands");
+  const auto before = store->GetStats();
+  Check(run.Run(1, {4, 6, 5, 7}) && store->GetStats().prefetch_bytes ==
+                                        before.prefetch_bytes + 2 * 800000,
+        "decode-prefetch adopts the best ranks");
+  // Right, half right and wrong guesses, settled at whatever point their
+  // reads have reached.
+  bool read = true;
+  for (int i = 0; i < 300 && read; ++i) {
+    const uint32_t layer = (2 + i) % 3;
+    const int32_t a = (i * 5) % 16, b = (a + 3) % 16;
+    const int32_t guess[] = {i % 3 == 2 ? (a + 7) % 16 : a,
+                             i % 3 == 0 ? b : (b + 7) % 16};
+    (void)store->Predict(layer, done, guess, 2, false, true);
+    if (i % 2)
+      store->PredictFlush();
+    if (i % 5 == 0)
+      std::this_thread::sleep_for(std::chrono::microseconds(50 * (i % 7)));
+    read = run.Run(layer, {a, b});
+  }
+  Check(read, "decode-prefetch reads back under any timing");
+  store->PredictFlush();
+  Check(WaitForPrefetch(*store), "decode-prefetch settles");
+  store.reset();
+  (void)hipEventDestroy(done);
+}
+
 void InvalidLayouts() {
   Policy policy;
   policy.log_tag = "expert_stream_test";
@@ -1159,6 +1210,7 @@ int main() {
   CallerStream(routes);
   FailedPrepareCachesNothing(routes);
   PrefetchWindowWraps(routes);
+  DecodePrefetch(routes);
   TeardownSettlesReleasedRanges();
   NewRangeSettlesFirst();
   FailedRegrowthBacksOff(routes);
