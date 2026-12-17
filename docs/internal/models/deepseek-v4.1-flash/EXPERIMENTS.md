@@ -51,6 +51,7 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Prompt lookup | Up to 15 copied tokens verified in one 16-row batch | Repeated-source rename 58.5 → 67.6 tok/s (E15) |
 | Concurrency | One joint verification and one drafter pass for concurrent sessions | Mixed text C8 44.7 → 57.8 tok/s (E27, E42) |
 | Sampling | Device draws for verification, top-p totals and grammar-masked selections | E12, E88, E131 |
+| DSpark | The 2-32-token router (a verification's rows) loads each lane's 20 row words before its first product, keeping the product order, and routes each token in its own `route_kernel` block: the fused kernel's last block routed the tokens one after another | Router alone, 40 distinct 384 × 5120 matrices, µs per layer at 2 / 4 / 8 / 32 tokens: 62.3 / 89.2 / 144.5 / 208.9 → 36.3 / 36.6 / 43.6 / 154.1, bit-identical logits, ids and weights (1 token stays on its own kernel, 24.4 µs). One host, DSpark, 12 prompts alternated: 15.12 / 15.17 → 15.17 / 15.15 tok/s, identical hashes; that host waits on streamed experts |
 
 ## Streaming
 
@@ -137,7 +138,11 @@ Rejected or not taken:
   without gathers of 256 rows or more: 1,642-1,726 / 2,110-2,123 /
   1,923-1,930 tok/s against 1,585-1,609 / 1,905-1,960 / 1,920-1,924 with
   them. The ~28.5K prompt is compute-bound on rank 0, whose host runs the
-  same kernels ~8% slower than rank 1's under sustained load (profiled:
+  same kernels ~8% slower than rank 1's under sustained load: its firmware
+  holds the package near 86 W (rank 1's: 109 W median) under 36 s of
+  `gfx1151_peak`, so FP16 WMMA falls from 55.1 to 52.8-53.5 TFLOPS after
+  ~10 s and FP32 VALU runs 22.5-24.7 TFLOPS against 25.8-26.9, at 72 °C
+  against 87 °C. Burst rates and DRAM reads (241 GB/s) match (profiled:
   rank 0 14.7 s of kernels and 2.6 s of waits, rank 1 13.8 s and 3.9 s).
 - **More overlap in prefill, all exact, none faster than the noise**
   (alternated, ~7.9K / ~28.5K tokens): three or four row parts per gather

@@ -477,7 +477,7 @@ int ds41_v41_attention_qrope(
 int ds41_v41_route(const float* logits, const float* bias, int32_t* ids,
                    float* weights, uint32_t n_experts, uint32_t k,
                    float route_scale, uint32_t n);
-/* Fused decode BF16 router matvec + top-k route for n <= 32 tokens and
+/* Decode BF16 router matvec + top-k route for n <= 32 tokens and
  * n_experts <= 512. Writes logits as matmul_bf16_vec8 and selects ids/weights
  * bit-identically to ds41_v41_route. Runs on `stream`. */
 #define DS41_V41_ROUTER_FUSED_MAX_TOKENS 32

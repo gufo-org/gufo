@@ -281,7 +281,7 @@ int main() {
   for (uint32_t n : {1u, 4u, 8u})
     for (int rows : {0, 6})
       ok = ExpandCollapseCase(n, rows, rng) && ok;
-  for (uint32_t n : {1u, 4u, 8u, 16u})
+  for (uint32_t n : {1u, 2u, 3u, 4u, 5u, 8u, 13u, 16u, 32u})
     ok = RouterFusedCase(n, rng) && ok;
   return ok ? 0 : 1;
 }

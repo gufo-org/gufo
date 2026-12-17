@@ -86,7 +86,11 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   exactly, and the head logits agree to cosine 0.9995-0.9998.
 - **Kernels.** `deepseek41flash.attention` checks the attention kernels
   against FP64 (≤ 7e-7 relative); `hc_state_pass` and `mmq_typed` check the
-  fused HC, router and `Q8_0` kernels bit for bit against their unfused forms.
+  fused HC, router and `Q8_0` kernels bit for bit against their unfused forms;
+  the router at 1, 2, 3, 4, 5, 8, 13, 16 and 32 tokens. With the preloaded
+  multi-token router, one host's greedy DSpark set (12 prompts) and its
+  sampled set (seeded, logprobs, 8K and 20K histories, 15 requests) keep the
+  previous build's hashes.
 
 ## TP2 exactness
 

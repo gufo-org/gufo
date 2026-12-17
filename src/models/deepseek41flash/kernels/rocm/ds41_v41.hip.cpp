@@ -4830,7 +4830,7 @@ __global__ void __launch_bounds__(kCollapseThreads)
   }
 }
 
-__device__ uint32_t g_router_done[DS41_V41_ROUTER_FUSED_MAX_TOKENS];
+__device__ uint32_t g_router_done[1];
 
 /* Single-token BF16 router matvec + top-k route: 128 threads (4 waves/block)
  * launches 96 blocks across all 40 CUs (instead of 32 blocks at 384 threads),
@@ -4995,17 +4995,19 @@ __global__ void __launch_bounds__(128)
   }
 }
 
-/* Fused decode BF16 router matvec + top-k route: each wave reads one expert's
- * BF16 row once and computes up to kBatch tokens (preserving
- * matmul_bf16_vec8_kernel's exact dot order); the last block of each token
- * chunk runs route_kernel's exact top-k over every completed logits row. */
+/* The DS41 embedding width, whose router rows the matvec preloads. */
+constexpr uint32_t kRouterDim = 5120;
+
+/* Decode BF16 router matvec for up to kBatch tokens: each wave reads one
+ * expert's BF16 row once and computes every token (preserving
+ * matmul_bf16_vec8_kernel's exact dot order); route_kernel then routes each
+ * token in its own block. A fused top-k in the last block routed the tokens
+ * one after another, 2-2.5x the matvec's time at 4-8 tokens. */
 template<uint32_t kBatch>
 __global__ void __launch_bounds__(kRouteMaxExperts)
-    router_bf16_route_kernel(const uint16_t* w, const float* x,
-                             float* all_logits, const float* bias,
-                             int32_t* all_ids, float* all_weights,
-                             uint32_t n_experts, uint32_t dim, uint32_t k,
-                             float route_scale, uint32_t n_tokens) {
+    router_bf16_logits_kernel(const uint16_t* w, const float* x,
+                              float* all_logits, uint32_t n_experts,
+                              uint32_t dim, uint32_t n_tokens) {
   const uint32_t t0 = blockIdx.y * kBatch;
   const uint32_t nt = min(kBatch, n_tokens - t0);
   const uint32_t waves = blockDim.x / warpSize;
@@ -5013,7 +5015,8 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
   const uint32_t lane = threadIdx.x % warpSize;
   const uint32_t row = blockIdx.x * waves + wave;
   if (row < n_experts) {
-    const uint4* r = reinterpret_cast<const uint4*>(w + (uint64_t)row * dim);
+    typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
+    const u32x4* r = reinterpret_cast<const u32x4*>(w + (uint64_t)row * dim);
     const float4* xt[kBatch];
     float acc[kBatch];
 #pragma unroll
@@ -5022,10 +5025,20 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       xt[bt] = reinterpret_cast<const float4*>(x + (uint64_t)t * dim);
       acc[bt] = 0.0f;
     }
+    /* DS41 rows are 5120 wide: every lane's 20 weight words load before the
+     * first product, which keep their order (1.7x faster at 4 tokens). */
+    constexpr uint32_t kIters = kRouterDim / 8 / 32;
+    u32x4 pre[kIters];
+    const bool whole = dim == kRouterDim;
+    if (whole) {
+#pragma unroll
+      for (uint32_t j = 0; j < kIters; j++)
+        pre[j] = __builtin_nontemporal_load(r + lane + j * warpSize);
+    }
 #pragma unroll 4
     for (uint32_t i = lane; i < dim / 8; i += warpSize) {
-      const uint4 packed = r[i];
-      const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
+      const u32x4 packed = whole ? pre[(i - lane) / warpSize] : r[i];
+      const uint32_t words[4] = {packed[0], packed[1], packed[2], packed[3]};
       float wv[8];
 #pragma unroll
       for (uint32_t e = 0; e < 4; e++) {
@@ -5048,120 +5061,6 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
           all_logits[(uint64_t)(t0 + bt) * n_experts + row] = v;
       }
     }
-  }
-  __syncthreads();
-  __shared__ bool last;
-  if (threadIdx.x == 0) {
-    __threadfence();
-    last = atomicAdd(&g_router_done[blockIdx.y], 1u) == gridDim.x - 1u;
-  }
-  __syncthreads();
-  if (!last)
-    return;
-  __threadfence();
-  if (threadIdx.x == 0)
-    g_router_done[blockIdx.y] = 0u;
-
-  __shared__ float cand_v[kRouteWaves][kRouteMaxK];
-  __shared__ float cand_s[kRouteWaves][kRouteMaxK];
-  __shared__ uint32_t cand_i[kRouteWaves][kRouteMaxK];
-  const uint32_t e = threadIdx.x;
-  for (uint32_t bt = 0; bt < nt; bt++) {
-    const uint32_t t = t0 + bt;
-    float* logits = all_logits + (uint64_t)t * n_experts;
-    int32_t* ids = all_ids + (uint64_t)t * k;
-    float* weights = all_weights + (uint64_t)t * k;
-    float score = 0.0f, choice = -INFINITY;
-    uint32_t idx = 0xffffffffu;
-    if (e < n_experts) {
-      const float lx = __hip_atomic_load(&logits[e], __ATOMIC_RELAXED,
-                                         __HIP_MEMORY_SCOPE_AGENT);
-      const float softplus = lx > 20.0f ? lx : log1pf(expf(lx));
-      score = sqrtf(softplus);
-      choice = score + bias[e];
-      idx = e;
-    }
-    for (uint32_t s = 0; s < k; s++) {
-      float v = choice;
-      uint32_t at = idx;
-      for (int o = warpSize / 2; o > 0; o >>= 1) {
-        const float ov = __shfl_xor(v, o);
-        const uint32_t oa = __shfl_xor(at, o);
-        if (route_better(ov, oa, v, at)) {
-          v = ov;
-          at = oa;
-        }
-      }
-      const float sc = __shfl(score, at % warpSize);
-      if (lane == 0) {
-        cand_v[wave][s] = v;
-        cand_i[wave][s] = at;
-        cand_s[wave][s] = sc;
-      }
-      if (idx == at) {
-        choice = -INFINITY;
-        idx = 0xffffffffu;
-      }
-    }
-    __syncthreads();
-    if (wave == 0) {
-      constexpr uint32_t kPer = kRouteWaves * kRouteMaxK / 32;
-      const uint32_t n_cand = waves * k;
-      float cv[kPer], cs[kPer];
-      uint32_t ci[kPer];
-#pragma unroll
-      for (uint32_t j = 0; j < kPer; j++) {
-        const uint32_t q = lane + 32 * j;
-        cv[j] = -INFINITY;
-        ci[j] = 0xffffffffu;
-        cs[j] = 0.0f;
-        if (q < n_cand) {
-          cv[j] = cand_v[q / k][q % k];
-          ci[j] = cand_i[q / k][q % k];
-          cs[j] = cand_s[q / k][q % k];
-        }
-      }
-      float picked[kRouteMaxK];
-      for (uint32_t s = 0; s < k; s++) {
-        float v = -INFINITY, sc = 0.0f;
-        uint32_t at = 0xffffffffu;
-#pragma unroll
-        for (uint32_t j = 0; j < kPer; j++)
-          if (route_better(cv[j], ci[j], v, at)) {
-            v = cv[j];
-            at = ci[j];
-            sc = cs[j];
-          }
-        for (int o = warpSize / 2; o > 0; o >>= 1) {
-          const float ov = __shfl_xor(v, o);
-          const uint32_t oa = __shfl_xor(at, o);
-          const float os = __shfl_xor(sc, o);
-          if (route_better(ov, oa, v, at)) {
-            v = ov;
-            at = oa;
-            sc = os;
-          }
-        }
-#pragma unroll
-        for (uint32_t j = 0; j < kPer; j++)
-          if (ci[j] == at) {
-            cv[j] = -INFINITY;
-            ci[j] = 0xffffffffu;
-          }
-        picked[s] = sc;
-        if (lane == 0)
-          ids[s] = (int32_t)at;
-      }
-      if (lane == 0) {
-        float sum = 0.0f;
-        for (uint32_t s = 0; s < k; s++)
-          sum += picked[s];
-        for (uint32_t s = 0; s < k; s++)
-          weights[s] = picked[s] / (sum + 1.0e-20f) * route_scale;
-      }
-    }
-    if (bt + 1 < nt)
-      __syncthreads();
   }
 }
 
@@ -5221,12 +5120,13 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
   const uint32_t waves = threads / 32u;
   const uint32_t gx = (n_experts + waves - 1u) / waves;
   if (n <= 4)
-    router_bf16_route_kernel<4><<<dim3(gx, 1), threads, 0, stream>>>(
-        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale, n);
+    router_bf16_logits_kernel<4>
+        <<<dim3(gx, 1), threads, 0, stream>>>(w, x, logits, n_experts, dim, n);
   else
-    router_bf16_route_kernel<8>
-        <<<dim3(gx, (n + 7u) / 8u), threads, 0, stream>>>(
-            w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale,
-            n);
+    router_bf16_logits_kernel<8>
+        <<<dim3(gx, (n + 7u) / 8u), threads, 0, stream>>>(w, x, logits,
+                                                          n_experts, dim, n);
+  route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights, n_experts,
+                                          k, route_scale);
   return launch_ok("router bf16 route");
 }

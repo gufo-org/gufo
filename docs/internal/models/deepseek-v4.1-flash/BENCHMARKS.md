@@ -127,9 +127,9 @@ percent below prefill after idle: the first ~7.9K request of a server reached
 pair that had just served the 12 decode replies prefilled 3.6-4.8% lower than
 a fresh one; on December 17, plain decode right after the prefill set gave
 20.8-20.9 tok/s on two of four replies against 26.1 on a fresh pair. Rank 0's host runs the same kernels ~8% slower than rank 1's
-under sustained load (same 240 GB/s burst DRAM read on both; the rank 1 host
-runs the AMD PMF `performance` platform profile, the rank 0 host exposes no
-platform profile), so rank 0 sets the pace. Raw results are in
+under sustained load, so rank 0 sets the pace: its firmware holds the package
+near 86 W where rank 1's (AMD PMF `performance` platform profile) draws
+109 W, and it runs cooler ([EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair)). Raw results are in
 `artifacts/tp2/`: the pair's decode, DSpark, prefill and long-prompt runs
 (`tp2-opt-*` for December 17), and one host's prefill, DSpark and the
 alternated `main` / branch runs ([exactness](QUALITY.md#tp2-exactness)).
