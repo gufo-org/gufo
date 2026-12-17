@@ -64,18 +64,11 @@ Function Next(const char* name) {
 
 extern "C" int hipMemcpyAsync(void* dst, const void* src, std::size_t bytes,
                               int kind, void* stream) {
-  // Input/sampling uploads are generation work. Snapshot copies are optional
-  // best-effort work whose failures may be swallowed before the scheduler;
-  // racing their worker must not consume this single injected model error.
+  // The device probe copies the first word of its buffer into the second.
   constexpr int kHostToDevice = 1;
-  if (kind == kHostToDevice && Inject())
-    return kLaunchFailure;
-  return Next<int (*)(void*, const void*, std::size_t, int, void*)>(
-      "hipMemcpyAsync")(dst, src, bytes, kind, stream);
-}
-extern "C" int hipMemsetAsync(void* dst, int value, std::size_t bytes,
-                              void* stream) {
-  if (bytes == sizeof(std::uint32_t)) {
+  constexpr int kDeviceToDevice = 3;
+  if (kind == kDeviceToDevice && bytes == sizeof(std::uint32_t) &&
+      dst == static_cast<const char*>(src) + bytes) {
     probe_stream = stream;
     Mark("probe_submitted");
     if (Exists("armed") && (failed.load() || Exists("probe_only"))) {
@@ -87,9 +80,19 @@ extern "C" int hipMemsetAsync(void* dst, int value, std::size_t bytes,
       if (Loss())
         return kLaunchFailure;
     }
-  } else {
-    Cleanup();
+  } else if (kind == kHostToDevice && Inject()) {
+    // Input/sampling uploads are generation work. Snapshot copies are
+    // optional best-effort work whose failures may be swallowed before the
+    // scheduler; racing their worker must not consume this single injected
+    // model error.
+    return kLaunchFailure;
   }
+  return Next<int (*)(void*, const void*, std::size_t, int, void*)>(
+      "hipMemcpyAsync")(dst, src, bytes, kind, stream);
+}
+extern "C" int hipMemsetAsync(void* dst, int value, std::size_t bytes,
+                              void* stream) {
+  Cleanup();
   return Next<int (*)(void*, int, std::size_t, void*)>("hipMemsetAsync")(
       dst, value, bytes, stream);
 }
