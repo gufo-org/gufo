@@ -52,6 +52,19 @@ if(NOT GUFO_EXTENSION_FIXTURE)
     add_test(NAME qwen_family_public_link_test COMMAND qwen_family_public_link_test)
     set_tests_properties(qwen_family_public_link_test PROPERTIES LABELS "cpu;extensions")
   endif()
+  if(TARGET gufo_qwen4_35b_a3b)
+    add_executable(qwen4_35b_a3b_public_test qwen4_35b_a3b_public_test.cpp)
+    set_property(TARGET qwen4_35b_a3b_public_test PROPERTY INCLUDE_DIRECTORIES "")
+    target_link_libraries(qwen4_35b_a3b_public_test PRIVATE gufo_ext_runtime
+      gufo::qwen_family gufo::qwen4_35b_a3b)
+    if(TARGET gufo_qwen4_35b_a3b_hip)
+      target_link_libraries(qwen4_35b_a3b_public_test PRIVATE
+        gufo::qwen4_35b_a3b_hip gufo_ext_hip)
+    endif()
+    add_test(NAME qwen4_35b_a3b_public_test COMMAND qwen4_35b_a3b_public_test)
+    set_tests_properties(qwen4_35b_a3b_public_test PROPERTIES
+      LABELS "cpu;extensions;qwen4_35b_a3b")
+  endif()
   # The experimental Flash-Next model headers over the in-tree extension.
   if(TARGET gufo_qwen38_flash_next_hip)
     # One translation unit per public header, so each compiles on its own.
