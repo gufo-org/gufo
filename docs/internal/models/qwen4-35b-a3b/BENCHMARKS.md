@@ -324,3 +324,20 @@ way, so it runs with layers 32 to 39's routed experts on the CPU.
 | --- | ---: | ---: | ---: |
 | Gufo | 40.3 | 43.1 / 47.9 | 769 / 749 |
 | llama.cpp, experts of layers 32 to 39 on the CPU | 17 | 17.2 / 15.9 | 293 / 302 |
+
+### Swift IQ2_XXS
+
+ukisai's Swift-Qwen4-35B-A3B IQ2_XXS (UD-IQ2_XXS's layout; its second file is
+the same engram file as Unsloth's), same session, power-saver. Gufo loads it at
+RSS 14.9 GB with `--served-model-name Qwen4-35B-A3B`, because the file names
+its model "Src". llama.cpp holds it on the GPU. Idle APU power was 4.7 W.
+
+| Engine | Decode tok/s (400 out) | Net J/token | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K | Net J, 8K request |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gufo | 37.7 | 0.96 | 39.2 / 50.6 | 835 / 791 | 570 |
+| llama.cpp | 42.4 | 0.84 | 34.0 / 38.7 | 394 / 411 | 951 |
+
+Draft acceptance on the 400-token answer: Gufo 220 of 420, llama.cpp 242 of
+313, which is why llama.cpp decodes this short answer faster. On AC with a
+full battery, the APU drew 40 to 51 W under load even in power-saver, so
+these energy numbers do not compare with the table above.
