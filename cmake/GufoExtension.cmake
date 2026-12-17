@@ -912,9 +912,16 @@ function(_gufo_extension_scope_begin)
   get_cmake_property(_gufo_scope_names VARIABLES)
   _gufo_scope_filter(_gufo_scope_names)
   set_property(DIRECTORY PROPERTY GUFO_EXT_SCOPE_NAMES "${_gufo_scope_names}")
+  # CMake 4.4 warns on indirect reads of its legacy deprecation variables.
+  # Keep them in the comparison and scope the policy to the snapshot only.
+  cmake_policy(PUSH)
+  if(POLICY CMP0218)
+    cmake_policy(SET CMP0218 NEW)
+  endif()
   foreach(_gufo_scope_name IN LISTS _gufo_scope_names)
     set_property(DIRECTORY PROPERTY "GUFO_EXT_SCOPE_${_gufo_scope_name}" "${${_gufo_scope_name}}")
   endforeach()
+  cmake_policy(POP)
 endfunction()
 
 # SHA-256 of every file below `directory`: relative path, then content or
@@ -986,9 +993,15 @@ function(gufo_extension_vendor)
   # names are listed before any local exists, so all are the caller's.
   get_cmake_property(_gufo_vendor_names VARIABLES)
   _gufo_scope_filter(_gufo_vendor_names)
+  # Match the policy of _gufo_extension_scope_begin for this snapshot.
+  cmake_policy(PUSH)
+  if(POLICY CMP0218)
+    cmake_policy(SET CMP0218 NEW)
+  endif()
   foreach(_gufo_vendor_variable IN LISTS _gufo_vendor_names)
     set("_gufo_vendor_value_${_gufo_vendor_variable}" "${${_gufo_vendor_variable}}")
   endforeach()
+  cmake_policy(POP)
   cmake_parse_arguments(_gufo_vendor "" "NAME;SOURCE_DIR" "" ${ARGN})
   set(_gufo_vendor_label "${_gufo_vendor_NAME}")
   if("${_gufo_vendor_label}" STREQUAL "" OR "${_gufo_vendor_SOURCE_DIR}" STREQUAL ""
