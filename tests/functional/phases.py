@@ -380,18 +380,24 @@ def evaluate(arms):
 
 
 def check_workload(arms, mode):
-    """Every request does its token work; every speculative arm executes drafts.
+    """Every request does its token work; every speculative binary executes drafts.
 
-    Drafts are counted per arm: a gated drafter (DeepSeek V4.1 DSpark) may
-    correctly propose none for one of the word-list prompts.
+    Drafts are counted per binary, over all of its arms: a gated drafter
+    (DeepSeek V4.1 DSpark) may correctly propose none for one of the word-list
+    prompts, or for a whole arm whose first request waited twice as long as
+    usual on streamed experts.
     """
+    drafts = {}
     for arm in arms:
         requests = arm['requests'].values()
         for request in requests:
             if request['completion_tokens'] != GENERATED_TOKENS or request['prompt_tokens'] <= 0:
                 raise ValueError('phase workload did not perform the expected token work')
-        if mode != 'off' and sum(request['draft_tokens'] for request in requests) <= 0:
-            raise ValueError('phase workload did not execute actual drafts')
+        revision = arm.get('revision')
+        drafts[revision] = drafts.get(revision, 0) + sum(
+            request['draft_tokens'] for request in requests)
+    if mode != 'off' and any(count <= 0 for count in drafts.values()):
+        raise ValueError('phase workload did not execute actual drafts')
 
 
 def main():
