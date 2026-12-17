@@ -166,7 +166,13 @@ call every message up to 1 MiB at the longest such length the call has sent
 (`ScopeLengths` in `src/runtime/distributed/tp_exchange_protocol.hpp`).
 The pairing and control connections run over TCP on another network. Measured
 with `distributed_tp_exchange_bench`: a 10 KiB exchange takes 21 µs at p50,
-and bulk copies reach 6.8 GB/s per direction device to device.
+and bulk copies reach 6.8-8.0 GB/s per direction device to device. The
+driver's tuning parameters stay at their defaults (`dmabuf_poll_us` 0,
+`dmabuf_status_retry_us` 100, `dmabuf_busy_retry_us` 1000); no other value
+changed decode by more than 1%. When the communicator opens its device it
+moves the rank's process off the CPUs that take the verbs devices'
+interrupts and their SMT siblings (`platform::rdma::InterruptCpus`), so no
+Gufo thread delays the driver's completion work.
 
 **Rank roles.** Rank 0 serves HTTP, runs the scheduler and the prompt cache,
 and sends each model call to rank 1, which runs it on its own rows. Both ranks
@@ -179,9 +185,12 @@ head 64,768 and 64,512 of the vocabulary. The rest (embeddings, `q_a`, KV,
 router, HC mix, Engram) is replicated. After each split product the ranks
 exchange their column blocks (`GatherColumns`), so both hold the full result
 with the same arithmetic as one host. A decode layer has four exchanges (oa,
-attention output, shared and routed mid in one region, sd): 161 per token at
-about 53 µs each, about 8.5 ms of a 41 ms token. Prefill runs 8,192-row
-passes and overlaps each gather with the other half of its rows.
+attention output, shared and routed mid in one region, sd): 161 per token, about
+5 ms of a 38 ms token (an exchange-free build decodes 30-31 tok/s). Prefill runs 8,192-row passes (the RAM cache's grid
+checkpoints keep to their ends and halves) and overlaps each gather with the
+other half of its rows; the routed mid gather goes in parts of the
+expert-sorted rows, each part's gate/up and down running beside the other
+parts' transfers.
 
 **Memory per rank.** Each rank uploads about 93 GiB at load (43 s from a warm
 page cache) and has about 106-108 GiB of device memory in use after loading.
