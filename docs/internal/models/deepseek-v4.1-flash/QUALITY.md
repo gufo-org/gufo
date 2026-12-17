@@ -133,7 +133,7 @@ alike. A failure on the drafting rank travels in the outcome with its
 message; a constraint's runtime failure is raised as such on both ranks.
 Greedy blocks keep their 24-byte share and send no outcome.
 
-Measured December 16, 2026 (`artifacts/tp2/tp2-sampled-dspark.json`): nine
+Measured December 16, 2026: nine
 seeded sampled requests (four prompts × temperatures 0.6-1.0 with top-p 0.95
 or top-k 40, one prompt with two more seeds, one with logprobs), two seeded
 long prompts (8,192 and 20,000 tokens, top-p 0.95) and four greedy prompts
