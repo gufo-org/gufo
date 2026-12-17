@@ -173,9 +173,11 @@ struct Binder {
     // the same normalized streams.
     if (with_inject &&
         reader.FindTensor(prefix + "_down_inject.weight") != nullptr) {
+      // The inject slice is widened to F32 at upload, which has no Q4_K
+      // path; the low-bit files store this weight in Q8_0.
       const TensorRef fused =
           Get(prefix + "_down_inject.weight", hc_dim,
-              std::uint64_t{c.hc_low_rank} + c.hc_count, 1, mixer_types);
+              std::uint64_t{c.hc_low_rank} + c.hc_count, 1, mtp_mixer_types);
       m.down = Slice(fused, 0, c.hc_low_rank);
       m.inject = Slice(fused, c.hc_low_rank, c.hc_count);
     } else {
@@ -208,15 +210,18 @@ struct Binder {
         GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
     const auto dense = mtp_block ? mtp_dense : trunk_dense;
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
-    // re-encoded as Q8_0 at upload, in any layer.
-    // IQ2_XXS..IQ3_XXS, and the IQ3_S / IQ4_XS down projections of the
-    // Q2_K_XL mixes: low-bit files (routed decode and prefill kernels in
-    // qwen4exp_mmq).
-    const auto experts = {
+    // re-encoded as Q8_0 at upload, in any layer. The IQ formats of the
+    // low-bit trunks (UD-IQ2_XXS, UD-IQ3_XXS, UD-Q2_K_XL) run as stored;
+    // the draft block keeps the sidecar's formats.
+    const std::initializer_list<GgmlType> trunk_experts = {
         GgmlType::kQ4_K,    GgmlType::kQ5_K,   GgmlType::kQ6_K,
         GgmlType::kQ5_1,    GgmlType::kQ8_0,   GgmlType::kBF16,
         GgmlType::kIQ2_XXS, GgmlType::kIQ2_XS, GgmlType::kIQ2_S,
         GgmlType::kIQ3_XXS, GgmlType::kIQ3_S,  GgmlType::kIQ4_XS};
+    const std::initializer_list<GgmlType> mtp_experts = {
+        GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
+        GgmlType::kQ5_1, GgmlType::kQ8_0, GgmlType::kBF16};
+    const auto experts = mtp_block ? mtp_experts : trunk_experts;
 
     l.hc_attn = Mixer(p + "hc_attn", c, true);
     l.hc_ffn = Mixer(p + "hc_ffn", c, true);
