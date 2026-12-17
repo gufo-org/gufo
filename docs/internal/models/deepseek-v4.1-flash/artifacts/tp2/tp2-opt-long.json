@@ -1,0 +1,198 @@
+[
+ {
+  "size": 6000,
+  "prompt_n": 5475,
+  "sha": "51781aeb4997adb6",
+  "text": "We need answer summarize text in one paragraph. Need capture whole text? User pasted documentation rules repeated twice plus Gufo docs index, benchmarks, cache. Need summarize in one paragraph. Need concise but comprehensive. We should mention documentation standards\u0000",
+  "timings": {
+   "prompt_n": 5475,
+   "prompt_ms": 3373.768055,
+   "prompt_per_token_ms": 0.6162133433789955,
+   "prompt_per_second": 1622.814583203468,
+   "predicted_n": 48,
+   "predicted_ms": 1913.5055350000005,
+   "predicted_per_token_ms": 39.86469864583334,
+   "predicted_per_second": 25.084850355554362,
+   "cache_n": 0,
+   "cache_restore_ms": 0,
+   "cache_snapshot_ms": 3.268069,
+   "cache_disk_enqueue_ms": 0.0013800000000000002,
+   "draft_rounds": 0,
+   "draft_n": 0,
+   "draft_n_accepted": 0,
+   "component_cache": {
+    "schema": "component-cache-v1",
+    "reuse": "none",
+    "selection_reason": 6,
+    "deepest_live_tokens": 0,
+    "deepest_ram_tokens": 0,
+    "deepest_disk_tokens": 0,
+    "selected_tokens": 0,
+    "restored_bytes": 0,
+    "remapped_bytes": 0,
+    "prefilled_tokens": 5475,
+    "captures": 2,
+    "captured_capacity_bytes": 34471936,
+    "borrowed_capacity_bytes": 3932160,
+    "copied_payload_bytes": 25748244,
+    "shared_payload_bytes": 0,
+    "captured_checkpoint_ids": [
+     2,
+     47
+    ],
+    "global_spill": {
+     "idle_bytes": 0,
+     "foreground_bytes": 0,
+     "idle_copy_ms": 0,
+     "foreground_copy_ms": 0,
+     "stream_wait_ms": 0,
+     "residual_wait_ms": 1.521217,
+     "reassignments": 1,
+     "idle_failures": 0
+    },
+    "global_ledger_bytes": 2288937914,
+    "global_ram_bytes": 2288937914,
+    "global_peak_ledger_bytes": 2288948644,
+    "global_peak_ram_bytes": 2288948644,
+    "global_persistence_pinned_bytes": 0,
+    "global_peak_persistence_pinned_bytes": 0,
+    "global_categories": {
+     "backing_free": {
+      "bytes": 2194866176,
+      "reserved_bytes": 0,
+      "peak_bytes": 2229338112
+     },
+     "backing_assigned": {
+      "bytes": 3932160,
+      "reserved_bytes": 3932160,
+      "peak_bytes": 5505024
+     },
+     "backing_materialized": {
+      "bytes": 1572864,
+      "reserved_bytes": 0,
+      "peak_bytes": 1572864
+     },
+     "private_state": {
+      "bytes": 22937600,
+      "reserved_bytes": 0,
+      "peak_bytes": 22937600
+     },
+     "private_tail": {
+      "bytes": 6029312,
+      "reserved_bytes": 0,
+      "peak_bytes": 6029312
+     },
+     "metadata": {
+      "bytes": 59599802,
+      "reserved_bytes": 0,
+      "peak_bytes": 59610532
+     },
+     "transfer_staging": {
+      "bytes": 0,
+      "reserved_bytes": 0,
+      "peak_bytes": 0
+     }
+    }
+   }
+  }
+ },
+ {
+  "size": 12000,
+  "prompt_n": 12024,
+  "sha": "6d1aad1e485c9362",
+  "text": "We need answer summarize text in one paragraph. Need capture broad content. Text is documentation covering command line, extension API, extensions, install. Need one paragraph concise but comprehensive. Mention Gufo CLI commands/options, serving modalities, text\u0000",
+  "timings": {
+   "prompt_n": 12024,
+   "prompt_ms": 6830.778223000001,
+   "prompt_per_token_ms": 0.5680953279274785,
+   "prompt_per_second": 1760.2679530004114,
+   "predicted_n": 48,
+   "predicted_ms": 1906.4110279999998,
+   "predicted_per_token_ms": 39.716896416666664,
+   "predicted_per_second": 25.17820097293311,
+   "cache_n": 0,
+   "cache_restore_ms": 0,
+   "cache_snapshot_ms": 6.04027,
+   "cache_disk_enqueue_ms": 0.0039900000000000005,
+   "draft_rounds": 0,
+   "draft_n": 0,
+   "draft_n_accepted": 0,
+   "component_cache": {
+    "schema": "component-cache-v1",
+    "reuse": "none",
+    "selection_reason": 6,
+    "deepest_live_tokens": 0,
+    "deepest_ram_tokens": 0,
+    "deepest_disk_tokens": 0,
+    "selected_tokens": 0,
+    "restored_bytes": 0,
+    "remapped_bytes": 0,
+    "prefilled_tokens": 12024,
+    "captures": 4,
+    "captured_capacity_bytes": 66584576,
+    "borrowed_capacity_bytes": 8650752,
+    "copied_payload_bytes": 52169300,
+    "shared_payload_bytes": 0,
+    "captured_checkpoint_ids": [
+     50,
+     95,
+     140,
+     151
+    ],
+    "global_spill": {
+     "idle_bytes": 3645440,
+     "foreground_bytes": 0,
+     "idle_copy_ms": 0.379919,
+     "foreground_copy_ms": 0,
+     "stream_wait_ms": 0.003029,
+     "residual_wait_ms": 2.054612,
+     "reassignments": 2,
+     "idle_failures": 0
+    },
+    "global_ledger_bytes": 2420443116,
+    "global_ram_bytes": 2420443116,
+    "global_peak_ledger_bytes": 2420456006,
+    "global_peak_ram_bytes": 2420456006,
+    "global_persistence_pinned_bytes": 0,
+    "global_peak_persistence_pinned_bytes": 0,
+    "global_categories": {
+     "backing_free": {
+      "bytes": 2244935680,
+      "reserved_bytes": 0,
+      "peak_bytes": 2277572608
+     },
+     "backing_assigned": {
+      "bytes": 8650752,
+      "reserved_bytes": 8650752,
+      "peak_bytes": 9437184
+     },
+     "backing_materialized": {
+      "bytes": 9043968,
+      "reserved_bytes": 0,
+      "peak_bytes": 9043968
+     },
+     "private_state": {
+      "bytes": 80281600,
+      "reserved_bytes": 0,
+      "peak_bytes": 80281600
+     },
+     "private_tail": {
+      "bytes": 17563648,
+      "reserved_bytes": 0,
+      "peak_bytes": 17563648
+     },
+     "metadata": {
+      "bytes": 59967468,
+      "reserved_bytes": 0,
+      "peak_bytes": 59980358
+     },
+     "transfer_staging": {
+      "bytes": 0,
+      "reserved_bytes": 0,
+      "peak_bytes": 0
+     }
+    }
+   }
+  }
+ }
+]

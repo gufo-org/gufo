@@ -124,12 +124,48 @@ setup is in [ROCM.md](ROCM.md#tp2-pair).
 | Prefill | Routed FP16 tiles of 128 slots when the experts average 64 or more slots each (also on one host) | Kernel, `IQ2_XS`, 64 → 128 slots: 2,816 rows 39.2 → 40.3 ms, 4,096 55.3 → 51.6, 6,144 79.0 → 69.5, 8,192 101.7 → 93.6; pair 1,323 / 1,555 / 1,788 → 1,358 / 1,548 / 1,831 tok/s; one host unchanged within 1.9% |
 | DSpark | The drafter runs on the rank with more memory left and shares each block over the link; both ranks verify the same rows | 12 prompts 26.0-39.4, median 32.1 tok/s against plain TP ~24 |
 | Link | Within one model call, every message up to 1 MiB travels at the longest padded length the call has sent so far: a verification's 2+ rows push the shared and routed mid exchange past 32 KiB, and its length alternating with the 32 KiB exchanges twice per layer lost the driver's receive credit 80 times per forward | Verification by draft width (1-5) 55.2 / 74.0 / 79.6 / 86.5 / 94.1 → 51.9 / 59.4 / 65.7 / 72.6 / 79.2 ms. Alternated base / fix / base / fix: DSpark median 32.1 / 39.4 / 32.3 / 39.4 tok/s, per prompt +3.8 to +27.3%; plain decode and prefill within 3.3% (plain decode never exceeds 32 KiB) |
+| Prefill | The pair's RAM cache plans grid checkpoints only at pass ends and halves of 8,192-row passes (`grid_on_pass_ends`, as for Loom): the pair cannot capture inside a pass, so a grid checkpoint every ~2,048 tokens cut each 8,192-row pass in four and repeated its routed expert reads | December 17, three requests per size, alternated: 1,296-1,402 / 1,603-1,621 / 1,864-1,868 → 1,496-1,549 / 1,857-1,859 / 1,863-1,871 tok/s; with the cache off the old build already reached 1,553-1,600 / 1,872-1,925 |
+| Prefill | The routed mid gather in parts of the expert-sorted rows: `ds41_v41_routed_f16_range` runs the tiles holding a range of the plan's rows and stores the gate/up rows in plan order, so each part's gather leaves while the next part's gate/up runs, and the down projection runs per part as its rows arrive. Same tiles and products as one launch, so results are unchanged. The ranged, sorted kernel is its own template build: a first version that shared one build with the full-range launch prefilled the 12,024-token prompt 4-5% slower on one host (642-646 against 668-680 tok/s); with separate builds one host gave 663-688 against 666-669, alternated | 1,540 / 1,858 / 1,867 → 1,584-1,594 / 1,915-1,924 / 1,921-1,927 tok/s; rank 1's exchange waits at ~30K tokens 3.8 → 2.85 s |
+| Link | Each rank moves its process, at communicator setup, off the CPUs that take its verbs devices' interrupts (`effective_affinity_list` of the PCI function's `msi_irqs`) and their SMT siblings: a Gufo thread on such a CPU delayed the driver's completion work by a scheduler slice, a 1-3 ms stall | AR median 24.12 → 26.27, DSpark 39.24 → 41.43 tok/s (12 prompts each, identical hashes), prefill unchanged in 4 alternated servers; sends over 1 ms 1.4 → 0.5 per token, `tx_wr` p99 2.05 → 0.48 ms. The worker thread alone: 24.41, no gain. An outside `taskset` to the same CPUs: 25.13 |
 
 Rejected or not taken:
 
 - **Exchange-free floors** (exchanges skipped, output wrong, timing only):
   decode 30.2-30.9 tok/s, prefill 1,606 / 1,708 / 1,758 tok/s. With every
   wait and copy removed, a 3K prompt still takes ~1,650 tok/s of compute.
+  With the December 17 build (unsplit passes, pipelined mid gathers), prefill
+  without gathers of 256 rows or more: 1,642-1,726 / 2,110-2,123 /
+  1,923-1,930 tok/s against 1,585-1,609 / 1,905-1,960 / 1,920-1,924 with
+  them. The ~28.5K prompt is compute-bound on rank 0, whose host runs the
+  same kernels ~8% slower than rank 1's under sustained load (profiled:
+  rank 0 14.7 s of kernels and 2.6 s of waits, rank 1 13.8 s and 3.9 s).
+- **More overlap in prefill, all exact, none faster than the noise**
+  (alternated, ~7.9K / ~28.5K tokens): three or four row parts per gather
+  site instead of two (4 parts 1,903-1,919 against 1,913-1,981; 3 parts
+  1,920-1,998); the next layer's `q_a`/KV/norm/`q_b` for the first half's
+  rows while the second half's sd is in flight (1,896-1,943 / 1,929-1,936
+  against 1,903-1,956 / 1,916-1,930); the attention split by query rows
+  inside the output halves, so the second half's attention runs while the
+  first half's oa is in flight (1,909-1,925 / 1,883-1,908). The
+  attention-output section is link-bound (151 MB per 8,192 rows against
+  ~8 ms of `o_a` and `o_b`), and rank 0 is the critical path.
+- **Driver parameters** (`dmabuf_poll_us/status_retry_us/busy_retry_us`, both
+  hosts): 0/100/1000 (default), 25/20/100, 10/10/50 and 100/20/100 gave plain
+  decode within 2% before the CPU placement fix (24.3-24.8 tok/s) and within
+  1% after it (26.1-26.5). `tbv_perf` showed no retry-sleep tail. The
+  defaults stay.
+- **The per-token logits gather in 32 KiB chunks.** It is the only decode
+  exchange over 32 KiB, so each token released the driver's receive credit
+  twice (`credit_release` 1,600 → 0 per 800 tokens, control round trips
+  1.3 → 0.08 s), but plain decode did not move and DSpark lost 1-4% per
+  prompt: a verification's m logits rows became 8m exchanges.
+- **DSpark widths for sampled requests.** A sampled block's draws depend on
+  its width, so any width policy change alters seeded sampled output against
+  one host; not done.
+- **An uneven row split** to offset the slower rank 0 host: splits must stay
+  at kernel row granularity (256 rows for the shared expert and vocabulary,
+  whole heads), coarser than the ~8% difference, and tied to one pair's
+  power settings.
 - **K-split of `o_b` and the down projections** (each rank sums its K half,
   one reduce instead of the oa and mid gathers): skipping those two gathers
   measured 25.6-26.2 against 23.7-24.5 tok/s, so ~25.5 at best. It changes

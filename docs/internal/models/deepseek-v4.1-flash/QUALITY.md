@@ -134,6 +134,22 @@ one host and on the pair, on every run: three pair runs with the drafter on
 rank 0 and one with it on rank 1, where rank 0 adopts and serves the tokens.
 Greedy hashes equal `main` on the pair and on one host.
 
+**Prefill and link changes, December 17, 2026.** The grid checkpoints kept to
+pass ends, the routed mid gather in parts of the expert-sorted rows and the
+rank processes kept off the link's interrupt CPUs change no arithmetic: the
+ranged routed launches run the same tiles with the same products as one
+launch, and one host calls the unranged entry point. On the pair with all
+three, the 12 greedy prompts (plain and DSpark) give the one-host hashes
+`d2d57e22`, `f15c5e48`, `c01e052b`, `e86c6721`, ... `530ddcb4`, the 5,475- and
+12,024-token long prompts give `51781aeb4997adb6` and `6d1aad1e485c9362`, and
+the 15-request sampled DSpark set above gives one host's hashes (`92d23bb6`
+... `91f9e23c`) on every run. Each intermediate build gave the same long
+hashes. `mmq_typed` checks the routed kernel's full launch against its
+reference, and that the ranged, sorted launches in three parts (pair and
+single projection) equal the full launch bit for bit. One host, alternated
+with `main` (four legs of both long prompts and the 12 greedy prompts, then
+six legs of the long prompts): identical hashes on every leg.
+
 Before this, a sampled DSpark request on the pair verified greedy blocks, so
 its tokens followed the drafter's learned widths and changed from run to run
 with the same seed; and every such request failed at its end (HTTP 500, *TP

@@ -12,6 +12,7 @@
 #include <thread>
 #include <utility>
 
+#include "src/platform/os/cpu_topology.hpp"
 #include "src/platform/os/rdma.hpp"
 #include "src/runtime/distributed/rdma_gid.hpp"
 #include "src/runtime/distributed/tp_exchange_kernels.hpp"
@@ -105,6 +106,25 @@ struct ReadyMessage {
 void SetError(std::string* error, std::string message) {
   if (error != nullptr) {
     *error = std::move(message);
+  }
+}
+
+// Moves the process off the CPUs that take the RDMA devices' interrupts
+// (and their SMT siblings): a busy thread there delays the driver's
+// completion work by a scheduler slice, a 1-3 ms stall of an exchange.
+// Keeps the affinity when that would leave fewer than two CPUs.
+void KeepOffInterruptCpus() noexcept {
+  try {
+    const auto busy = platform::rdma::InterruptCpus();
+    if (busy.empty())
+      return;
+    std::vector<int> cpus;
+    for (const int cpu : platform::AllowedCpus())
+      if (!std::binary_search(busy.begin(), busy.end(), cpu))
+        cpus.push_back(cpu);
+    if (cpus.size() >= 2)
+      (void)platform::PinProcess(cpus);
+  } catch (...) {
   }
 }
 
@@ -669,6 +689,7 @@ private:
     if (!device_) {
       return false;
     }
+    KeepOffInterruptCpus();
     cq_ = rdma::CompletionQueue::Create(*device_, 64, error);
     qp_ = cq_ ? rdma::QueuePair::Create(*device_, *cq_, *cq_, 16, 16, error)
               : nullptr;
