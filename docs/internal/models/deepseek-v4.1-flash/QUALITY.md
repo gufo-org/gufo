@@ -92,6 +92,9 @@ Measured on ISTA-DASLab's `IQ1_M` build during development.
   sampled set (seeded, logprobs, 8K and 20K histories, 15 requests) keep the
   previous build's hashes, as they do with prefill attention at six waves per
   SIMD and the indexer scores at ten.
+  On the TP2 pair the three changes together keep the 12 AR and DSpark
+  replies and all 15 sampled hashes, equal to one host's, in each of two
+  servers per build.
 
 ## TP2 exactness
 
