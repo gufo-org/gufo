@@ -63,6 +63,11 @@ the replay tools start from the last one and skip the prepares before it.
 | target layer, lead (layers ahead), tokens, k | 4 × `u32` |
 | predicted experts | tokens × k × `i32` |
 
+DeepSeek V4.1 Flash traces leads of 1 and up from a layer's own FFN input. Its
+leads 101 and 102 are also one layer ahead, for decode batches: the next router
+on this layer's state with the next layer's FFN norm (101), and with that
+layer's hyper-connection pre-mix as well (102).
+
 Version 1 (deepseek41 traces before the store moved here) has no header; its
 `S` starts with a `u32` version 1 and records neither pieces, margin, chunk
 size, policy nor clocks, and each layer holds `u32 class, u64 expert bytes`.
