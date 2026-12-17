@@ -98,6 +98,20 @@ def provenance():
     }
 
 
+def debug_log_options(command, selected):
+    """Server options that make the cache suite's debug-level events visible.
+
+    disk-spacing counts `persistence_refused reason=min_step`, which the
+    server logs only at debug level.
+    """
+    if "cache" not in selected or {"-v", "--verbose"} & set(command):
+        return []
+    level = option(command, "--log-level")
+    if level not in (None, "debug"):
+        raise ValueError("cache needs --log-level debug, or no --log-level, in the server command")
+    return [] if level else ["--log-level", "debug"]
+
+
 def option(command, name, default=None):
     values = []
     for index, arg in enumerate(command):
@@ -350,6 +364,7 @@ def main():
                 raise ValueError("--through-case requires a selected SDK suite and case name")
             selected = selected[:selected.index(through_suite) + 1]
             selected = [suite for suite in selected if suite != "cache"]
+        log_options = debug_log_options(command, selected)
         if args.baseline and not (args.baseline / "report.json").is_file():
             raise ValueError("--baseline must contain report.json")
         args.output.mkdir(parents=True, exist_ok=False)
@@ -366,6 +381,7 @@ def main():
                           ("--max-pending-per-client", str(max(4, sessions)))):
         if option(command, flag) is None:
             command += [flag, default]
+    command += log_options
     if disk_enabled:
         command += ["--cache-disk", str(output / "disk"),
                     "--cache-disk-bytes", str(args.cache_disk_bytes),
