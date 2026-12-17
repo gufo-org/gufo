@@ -18,6 +18,13 @@ namespace gufo::server {
 /// chunk rounding at either end, not a wrong time.
 inline constexpr double kTranscriptionBoundSlackSeconds = 1.0;
 
+// Select rows only after validating the full result, so filtering cannot
+// conceal broken timestamps or change the completion status.
+struct TranscriptionFields {
+  bool segments = true;
+  bool words = true;
+};
+
 /// Adds typed results to HTTP verbose_json or CLI JSON. Text modes and live
 /// callbacks do not use it. A row Gufo cannot report as given (a non-finite,
 /// reversed or out-of-range bound, an empty speaker, or rows without a
@@ -26,7 +33,7 @@ inline constexpr double kTranscriptionBoundSlackSeconds = 1.0;
 /// Fails, leaving the body unchanged, only for a result without a sample rate.
 inline bool AppendTranscriptionTimestamps(
     const ext::TranscriptionResult& result, json::Value* body,
-    std::string* error) {
+    std::string* error, TranscriptionFields fields = {}) {
   if (result.sample_rate == 0) {
     if (error != nullptr)
       *error = "transcription sample rate must be positive";
@@ -110,18 +117,16 @@ inline bool AppendTranscriptionTimestamps(
     (*body)["generated_tokens"] = *result.generated_token_count;
   if (result.report_raw_model_text && !result.decoded.empty())
     (*body)["raw_model_text"] = core::Utf8Decoder{}.Push(result.decoded, true);
-  if (!timed) {
-    (*body)["segments"] = json::Value::array();
-  } else {
-    (*body)["segments"] = std::move(segments);
-    if (!result.segments.empty())
+  if (fields.segments) {
+    (*body)["segments"] = timed ? std::move(segments) : json::Value::array();
+    if (timed && !result.segments.empty())
       (*body)["segment_timestamp_source"] =
           source_name(*result.segment_timestamp_source);
-    if (!result.words.empty()) {
-      (*body)["words"] = std::move(words);
-      (*body)["word_timestamp_source"] =
-          source_name(*result.word_timestamp_source);
-    }
+  }
+  if (fields.words && timed && !result.words.empty()) {
+    (*body)["words"] = std::move(words);
+    (*body)["word_timestamp_source"] =
+        source_name(*result.word_timestamp_source);
   }
   if (!timed || result.incomplete || result.unaligned_words != 0)
     (*body)["incomplete"] = true;
