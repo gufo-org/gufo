@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <exception>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <type_traits>
 #include <unordered_map>
@@ -205,6 +207,74 @@ std::optional<std::uint64_t> LockedMemoryLimit() noexcept {
 
 bool Available(std::string* error) {
   return LoadVerbs(error) != nullptr;
+}
+
+namespace {
+
+// The CPUs of a sysfs or procfs CPU list such as "0-7,16-23".
+std::vector<int> ReadCpuList(const std::filesystem::path& path) {
+  std::vector<int> out;
+  std::ifstream in(path);
+  std::string text;
+  if (!std::getline(in, text))
+    return out;
+  std::size_t at = 0;
+  while (at < text.size()) {
+    char* end = nullptr;
+    const long first = std::strtol(text.c_str() + at, &end, 10);
+    if (end == text.c_str() + at)
+      break;
+    long last = first;
+    at = static_cast<std::size_t>(end - text.c_str());
+    if (at < text.size() && text[at] == '-') {
+      last = std::strtol(text.c_str() + at + 1, &end, 10);
+      at = static_cast<std::size_t>(end - text.c_str());
+    }
+    for (long c = std::max(first, 0L); c <= last && c < 4096; ++c)
+      out.push_back(static_cast<int>(c));
+    if (at >= text.size() || text[at] != ',')
+      break;
+    ++at;
+  }
+  return out;
+}
+
+}  // namespace
+
+std::vector<int> InterruptCpus() {
+  namespace fs = std::filesystem;
+  std::vector<int> cpus;
+  std::error_code ec;
+  for (const auto& entry :
+       fs::directory_iterator("/sys/class/infiniband", ec)) {
+    // The nearest ancestor of the device with MSI interrupts: its PCI
+    // function.
+    fs::path at = fs::canonical(entry.path() / "device", ec);
+    while (!ec && !at.empty() && at != at.root_path() &&
+           !fs::exists(at / "msi_irqs", ec))
+      at = at.parent_path();
+    if (ec || at.empty() || at == at.root_path())
+      continue;
+    for (const auto& irq : fs::directory_iterator(at / "msi_irqs", ec)) {
+      const auto list =
+          ReadCpuList(fs::path("/proc/irq") / irq.path().filename() /
+                      "effective_affinity_list");
+      // A wide list is no placement.
+      if (list.size() <= 2)
+        cpus.insert(cpus.end(), list.begin(), list.end());
+    }
+  }
+  std::vector<int> siblings;
+  for (const int cpu : cpus) {
+    const auto list =
+        ReadCpuList("/sys/devices/system/cpu/cpu" + std::to_string(cpu) +
+                    "/topology/thread_siblings_list");
+    siblings.insert(siblings.end(), list.begin(), list.end());
+  }
+  cpus.insert(cpus.end(), siblings.begin(), siblings.end());
+  std::sort(cpus.begin(), cpus.end());
+  cpus.erase(std::unique(cpus.begin(), cpus.end()), cpus.end());
+  return cpus;
 }
 
 bool ListDevices(std::vector<DeviceInfo>* devices, std::string* error) {

@@ -839,16 +839,21 @@ class TimingTest(unittest.TestCase):
         self.assertEqual(self.confirm(lambda done: 'slower', checked=False)[:2], (2, []))
         self.assertEqual(self.confirm(lambda done: 'faster')[:2], (2, []))
 
-    def test_drafts_are_required_per_arm_not_per_request(self):
-        # A gated DSpark proposed no drafts for one prompt in one arm (PR #1747).
-        def arm(*drafts):
-            return {'requests': {label: {'completion_tokens': phases.GENERATED_TOKENS,
+    def test_drafts_are_required_per_binary_not_per_arm(self):
+        # A gated DSpark proposed no drafts for one prompt in one arm (PR #1747),
+        # and for a whole arm whose first request stalled on streamed experts.
+        def arm(*drafts, revision='head'):
+            return {'revision': revision,
+                    'requests': {label: {'completion_tokens': phases.GENERATED_TOKENS,
                                          'prompt_tokens': 10, 'draft_tokens': count}
                                  for (label, *_), count in zip(phases.REQUESTS, drafts)}}
         phases.check_workload([arm(4, 0, 5), arm(4, 3, 8)], 'dspark')
+        phases.check_workload([arm(4, 3, 8, revision='base'), arm(0, 0, 0),
+                               arm(4, 0, 5)], 'dspark')
         phases.check_workload([arm(0, 0, 0)], 'off')
         with self.assertRaisesRegex(ValueError, 'actual drafts'):
-            phases.check_workload([arm(4, 3, 8), arm(0, 0, 0)], 'mtp')
+            phases.check_workload([arm(4, 3, 8, revision='base'), arm(0, 0, 0),
+                                   arm(0, 0, 0)], 'mtp')
         short = arm(4, 3, 8)
         short['requests']['long']['completion_tokens'] -= 1
         with self.assertRaisesRegex(ValueError, 'token work'):

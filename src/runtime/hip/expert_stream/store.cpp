@@ -353,6 +353,7 @@ struct Prediction {
 };
 
 void PredictWork(Store::Impl* store);
+void WarmWork(Store::Impl* store);
 
 /* A background read job submitted between demand phases. Workers run its
  * tasks whenever no demand phase is active; the next prepare of the same
@@ -835,6 +836,18 @@ struct Store::Impl {
    * job when the event lands, so reads start during the layer the caller
    * is still computing instead of when its phase would. */
   std::thread predictor;
+  /* An idle SSD leaves its active power state: a 4 KiB direct read took
+   * 0.15 ms up to 24 ms after the previous one and 0.95 ms from 33 ms on
+   * (Flash-Next's n-gram table). A decode step is longer than that, so a
+   * missed expert paid the wake-up. While decode-sized prepare calls keep
+   * arriving, this thread reads one page every kWarmInterval, until
+   * kWarmWindow after the last one. */
+  std::thread warmer;
+  std::mutex warm_mutex;
+  std::condition_variable warm_cv;
+  bool warm_armed = false;
+  bool warm_stopping = false;
+  std::chrono::steady_clock::time_point warm_until{};
   std::mutex pred_mutex;
   std::condition_variable pred_cv, pred_done;
   std::vector<Prediction> pred_queue;
@@ -961,6 +974,13 @@ struct Store::Impl {
     pred_cv.notify_all();
     if (predictor.joinable())
       predictor.join();
+    {
+      std::lock_guard lock(warm_mutex);
+      warm_stopping = true;
+    }
+    warm_cv.notify_all();
+    if (warmer.joinable())
+      warmer.join();
     readers.reset();
     if (trace)
       (void)std::fclose(trace);
@@ -1617,6 +1637,7 @@ std::unique_ptr<Store> Store::Create(const Layout& layout,
   }
   try {
     store->predictor = std::thread(PredictWork, store);
+    store->warmer = std::thread(WarmWork, store);
   } catch (const std::exception&) {
     return nullptr;
   }
@@ -2137,6 +2158,52 @@ std::shared_ptr<PrefetchJob> build_prefetch_job(
   return job;
 }
 
+constexpr auto kWarmInterval = std::chrono::milliseconds(10);
+constexpr auto kWarmWindow = std::chrono::milliseconds(250);
+
+void WarmWork(Store::Impl* store) {
+  /* The first expert piece with a direct handle: a buffered read of a
+   * cached page would not reach the drive. */
+  platform::PlatformFile file = platform::kInvalidFile;
+  uint64_t offset = 0;
+  for (const auto& layer : store->source) {
+    for (const Source& src : layer)
+      if (platform::FileValid(src.direct)) {
+        file = src.direct;
+        offset = src.offset / kDirectAlign * kDirectAlign;
+        break;
+      }
+    if (platform::FileValid(file))
+      break;
+  }
+  if (!platform::FileValid(file))
+    return;
+  std::vector<uint8_t> buffer(2 * kDirectAlign);
+  uint8_t* page = buffer.data() +
+                  (kDirectAlign -
+                   reinterpret_cast<uintptr_t>(buffer.data()) % kDirectAlign) %
+                      kDirectAlign;
+  std::unique_lock lock(store->warm_mutex);
+  for (;;) {
+    store->warm_cv.wait(
+        lock, [&] { return store->warm_stopping || store->warm_armed; });
+    while (!store->warm_stopping && store->warm_armed) {
+      if (store->warm_cv.wait_for(lock, kWarmInterval,
+                                  [&] { return store->warm_stopping; }))
+        break;
+      if (std::chrono::steady_clock::now() >= store->warm_until) {
+        store->warm_armed = false;
+        break;
+      }
+      lock.unlock();
+      (void)read_at(file, page, kDirectAlign, offset);
+      lock.lock();
+    }
+    if (store->warm_stopping)
+      return;
+  }
+}
+
 void PredictWork(Store::Impl* store) {
   for (;;) {
     Prediction prediction{};
@@ -2242,6 +2309,14 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
     store->trace_started = true;
   }
   const size_t n_routes = static_cast<size_t>(n_tokens) * top_k;
+  if (n_tokens <= policy.recent_rows) {
+    std::lock_guard lock(store->warm_mutex);
+    store->warm_until = start + kWarmWindow;
+    if (!store->warm_armed) {
+      store->warm_armed = true;
+      store->warm_cv.notify_one();
+    }
+  }
   std::vector<int32_t> ids(n_routes);
   if (routes_ready) {
     if (!store->routes_stream &&

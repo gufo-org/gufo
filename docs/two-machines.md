@@ -12,15 +12,15 @@ Flash the machines swap whole rows, so they use one machine's arithmetic and
 replies are identical to one machine's. With Qwen3.8-Flash-Next they add their
 partial sums, so a reply can differ slightly from one machine's.
 
-As of December 16, 2026, with DeepSeek V4.1 Flash `UD-Q2_K_XL` (186 GiB),
-greedy, one user:
+As of December 17, 2026, with DeepSeek V4.1 Flash `UD-Q2_K_XL` (186 GiB),
+greedy, one user, both machines at the same power limits:
 
 | Workload | One machine | Pair |
 | --- | ---: | ---: |
-| Decode, AR | 11.4 tokens/s | 24.6 tokens/s |
-| Decode, DSpark | 12.5 tokens/s | 39.4 tokens/s |
-| Prefill, 2,817 tokens | 206 tokens/s | 1,318 tokens/s |
-| Prefill, 28,499 tokens | 566 tokens/s | 1,837 tokens/s |
+| Decode, AR | 11.4 tokens/s | 27.0 tokens/s |
+| Decode, DSpark | 12.5 tokens/s | 44.4 tokens/s |
+| Prefill, 2,820 tokens | 206 tokens/s | 1,745 tokens/s |
+| Prefill, 28,501 tokens | 566 tokens/s | 2,130 tokens/s |
 
 One machine streams most of this model's experts from its SSD. The pair keeps
 all of them in memory. Qwen3.8-Flash-Next fits one machine; on a pair, as of the same date, one user
@@ -45,6 +45,17 @@ Other models refuse `--tp-world-size 2` when they load.
 - A kernel driver that exposes the USB4 link as an RDMA (RoCE v2) device, and
   its `libibverbs` provider. Gufo loads `libibverbs` at run time.
 - An ordinary network between the machines for pairing and control messages.
+
+The slower machine sets the pace. Machines of different makes can ship
+different sustained power limits: one measured pair's firmware held one
+machine near 86 W against 109 W for the other, and the pair prefilled up to 9%
+slower than with both at the higher limits.
+
+Leave the USB4 RDMA driver's tuning parameters (`dmabuf_poll_us`,
+`dmabuf_status_retry_us`, `dmabuf_busy_retry_us`) at their defaults, 0, 100
+and 1000: as of December 17, 2026, other values gave the pair the same decode
+speed within 1%. Each rank keeps its own threads off the CPUs that take the
+link's interrupts, so don't pin a rank to those CPUs.
 
 Check each machine with:
 
@@ -104,22 +115,22 @@ loading. The Engram table stays on disk on both. Qwen3.8-Flash-Next uses about
 
 **Drafter.** With `--speculative dspark`, the ranks compare their free memory
 when they load, and the drafter (about 5.4 GiB) loads on the machine with
-more. The log names the choice (`tp_drafter_placement`). That machine drafts,
-and the other one receives the drafts over the link; the pair fails to start
-when the drafter fits neither.
+more. The log names the choice (`tp_drafter_placement`). That machine drafts
+and verifies sampled drafts, and the other one receives the drafts and the
+verified tokens over the link, so a seeded request gives the same tokens as on
+one machine. The pair fails to start when the drafter fits neither.
 
 **Prompt cache.** Rank 1 keeps its half of every checkpoint rank 0 caches, so
 rank 1 must fit rank 0's cache size. Rank 0 sizes its cache from its own free
 memory, which can be more than rank 1 has left: set `--cache-ram-bytes` on
-both (4 GiB fits DeepSeek V4.1 Flash). A disk tier needs `--cache-disk` with
-the same `--cache-disk-bytes` on both, or on neither.
+both (4 GiB fits DeepSeek V4.1 Flash, 2 GiB when rank 1 holds the drafter). A
+disk tier needs `--cache-disk` with the same `--cache-disk-bytes` on both, or
+on neither.
 
 ## Limits
 
 - Image input is refused: don't pass `--mmproj` to a pair.
 - LoRA adapters are refused.
-- A sampled DeepSeek request drafts greedy blocks under DSpark, which accepts
-  fewer drafts than on one machine. Greedy requests are unaffected.
 - If either machine exits or loses the link, rank 0 fails its open requests
   and exits. Run both under a supervisor that restarts them together; a
   restarted rank pairs again.

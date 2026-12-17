@@ -17,6 +17,15 @@
 extern "C" {
 #endif
 
+/* After a launch that streams at least DS41_V41_BRIDGE_BYTES (about 60 us
+ * of DRAM reads), an empty kernel launched on the null stream without its
+ * barrier: the next ordered kernel then starts about 4 us sooner after the
+ * long one ends (the command processor resolves the barrier of the packet
+ * right behind a long kernel late). Smaller launches skip it, where the
+ * extra packet costs more than it saves. Changes no ordering or results. */
+#define DS41_V41_BRIDGE_BYTES (14ull << 20)
+void ds41_v41_bridge(uint64_t bytes);
+
 /* out[t, r] = sum_k W[r, k] * x[t, k]; W is row-major BF16 or F32. */
 int ds41_v41_matmul_bf16(const uint16_t* w, const float* x, float* out,
                          uint32_t rows, uint32_t k, uint32_t n);
@@ -188,6 +197,19 @@ int ds41_v41_routed_f16(int type, const void* w, const void* w_up,
                         uint32_t m, uint32_t k,
                         const void* const* w_table = nullptr,
                         const void* const* w_up_table = nullptr);
+/* ds41_v41_routed_f16 for the slots at positions [lo, hi) of `rows` (the
+ * tiles holding them run; only those rows are stored). With `sorted`, a
+ * gate/up pair stores the row of position p at y row p, and a single
+ * projection reads position p's activations from x row p (the sorted pair's
+ * output); results are the unranged call's. A gate/up pair needs FP16
+ * output (y_half) for a ranged or sorted call. */
+int ds41_v41_routed_f16_range(
+    int type, const void* w, const void* w_up, uint64_t expert_bytes,
+    const uint16_t* x, uint32_t x_div, const int32_t* rows,
+    const int32_t* bounds, const int32_t* tiles, uint32_t n_tiles,
+    uint32_t tile_slots, const float* route_w, float limit, void* y, int y_half,
+    uint32_t m, uint32_t k, const void* const* w_table,
+    const void* const* w_up_table, int32_t lo, int32_t hi, int sorted);
 /* y[0:n] = x[0:n] rounded to FP16 (bits). */
 int ds41_v41_to_half(const float* x, uint16_t* y, uint64_t n);
 /* Host side: rows[slots], bounds[n_experts + 1] and tiles (at most
@@ -455,14 +477,15 @@ int ds41_v41_attention_qrope(
 int ds41_v41_route(const float* logits, const float* bias, int32_t* ids,
                    float* weights, uint32_t n_experts, uint32_t k,
                    float route_scale, uint32_t n);
-/* Fused decode BF16 router matvec + top-k route for n <= 32 tokens and
+/* Decode BF16 router matvec + top-k route for n <= 32 tokens and
  * n_experts <= 512. Writes logits as matmul_bf16_vec8 and selects ids/weights
- * bit-identically to ds41_v41_route. */
+ * bit-identically to ds41_v41_route. Runs on `stream`. */
 #define DS41_V41_ROUTER_FUSED_MAX_TOKENS 32
 int ds41_v41_router_bf16_route(const uint16_t* w, const float* x, float* logits,
                                const float* bias, int32_t* ids, float* weights,
                                uint32_t n_experts, uint32_t dim, uint32_t k,
-                               float route_scale, uint32_t n);
+                               float route_scale, uint32_t n,
+                               hipStream_t stream);
 
 /* out[s, i] = weight[s] * silu(min(gate, limit)) * clamp(up, -limit, limit);
  * weight may be NULL. */

@@ -1505,18 +1505,14 @@ std::optional<std::uint32_t> FitVerifierRows(
     return widest;
   const auto state =
       *ordinary.per_request_state_bytes + *ordinary.temporary_scratch_bytes;
-  std::optional<std::uint32_t> shared;
-  for (auto rows = widest; rows >= hip::kSsmReplayCapacity; rows /= 2) {
-    const auto fit =
-        mem::FitSessions(sessions, state + ExtraReplayBytes(config, rows),
-                         ordinary.demand_mapped_state_bytes.value_or(0),
-                         *ordinary.state_capacity_bytes);
-    if (fit.kind == mem::SessionFit::Kind::kFits)
-      return rows;
-    if (!shared && fit.kind == mem::SessionFit::Kind::kShared)
-      shared = rows;
-  }
-  return shared;
+  return SelectVerifierRows(
+      widest, static_cast<std::uint32_t>(hip::kSsmReplayCapacity),
+      [&](std::uint32_t rows) {
+        return FitVerifierRowWidth(
+            sessions, state + ExtraReplayBytes(config, rows),
+            ordinary.demand_mapped_state_bytes.value_or(0),
+            *ordinary.state_capacity_bytes);
+      });
 }
 
 std::shared_ptr<ext::TextModelRunner> CreateQwenTextRunner(

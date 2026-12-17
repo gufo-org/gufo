@@ -189,6 +189,10 @@ int RunDeepSeekBenchmarkImpl(
                                std::string* error_msg) -> int {
     if (!session.EvaluatePending(error_msg))
       return -1;
+    if (const int drawn = session.DeviceSample(sampler); drawn >= 0) {
+      sampler.Accept(static_cast<sampling::TokenId>(drawn));
+      return drawn;
+    }
     const auto logits = session.CopyLogits(error_msg);
     if (logits.empty())
       return -1;

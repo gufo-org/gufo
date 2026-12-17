@@ -150,6 +150,17 @@ struct ds41_dspark_sampler {
   double (*uniform)(void* ctx) = nullptr;
   uint64_t (*rng)(void* ctx) = nullptr;
   void (*set_rng)(void* ctx, uint64_t state) = nullptr;
+  // A TP2 rank without the drafter adopts its peer's verification of a
+  // sampled block. `adopt` records a token the peer drew from target row
+  // `logits` (the same row on both ranks) as `sample` would have; null when
+  // the request keeps no logprobs, and `accept` records it instead.
+  void (*adopt)(void* ctx, const float* logits, uint32_t vocabulary_size,
+                int token) = nullptr;
+  // Inside a handler for an exception a callback threw: 2 for a constraint's
+  // runtime failure, which both ranks meet and which fails the request only,
+  // else 1. `raise` throws the failure of kind 2 with the peer's message.
+  int (*failure)(void* ctx) = nullptr;
+  void (*raise)(void* ctx, const char* message) = nullptr;
   // A greedy request that only observes logprobs keeps the greedy step:
   // prompt lookup indexes generated tokens as without a sampler.
   bool unmodified_argmax = false;
@@ -236,6 +247,13 @@ int ds41_session_argmax(const ds41_session* session);
 int ds41_session_sample(const ds41_session* session, float temperature,
                         int top_k, float top_p, float min_p,
                         uint64_t* rng_state);
+/* Draws the frontier token on the device with plain softmax sampling at
+ * `temperature` (ds41_v41_sample_row: the host sampler's linear draw, from
+ * the same uniforms u, then u2). Nonzero when the logits are no longer on the
+ * device or the row has no finite logit; the caller then samples the host
+ * copy. *uniforms receives how many of u, u2 the draw consumed. */
+int ds41_session_device_sample(ds41_session* session, float temperature,
+                               double u, double u2, int* token, int* uniforms);
 int ds41_session_eval(ds41_session* session, int token, char* error,
                       size_t error_capacity);
 int ds41_sessions_eval_batch(const ds41_session_batch_item* items,

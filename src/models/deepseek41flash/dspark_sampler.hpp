@@ -50,6 +50,9 @@ public:
             .uniform = &DrawUniform,
             .rng = &Rng,
             .set_rng = &SetRng,
+            .adopt = sampler.config().logprobs ? &Adopt : nullptr,
+            .failure = &Failure,
+            .raise = &Raise,
             .unmodified_argmax = sampler.config().can_use_unmodified_argmax()} {
   }
 
@@ -267,6 +270,28 @@ private:
 
   static void SetRng(void* ctx, std::uint64_t state) {
     static_cast<DsparkSamplerBridge*>(ctx)->working_.SetRngState(state);
+  }
+
+  // A token the peer rank drew from `logits`: what Sample records.
+  static void Adopt(void* ctx, const float* logits,
+                    std::uint32_t vocabulary_size, int token) {
+    auto& self = *static_cast<DsparkSamplerBridge*>(ctx);
+    self.Observe(logits, vocabulary_size, token);
+    self.working_.Accept(static_cast<sampling::TokenId>(token));
+  }
+
+  static int Failure(void*) {
+    try {
+      throw;
+    } catch (const sampling::ConstraintRuntimeError&) {
+      return 2;
+    } catch (...) {
+      return 1;
+    }
+  }
+
+  [[noreturn]] static void Raise(void*, const char* message) {
+    throw sampling::ConstraintRuntimeError(message);
   }
 
   static bool TryAcceptArgmax(void* ctx, int token) {

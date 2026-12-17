@@ -69,6 +69,9 @@ constexpr uint32_t kPromptDecodeRows = 6;
  * of their next layer's predicted experts used 21% of its reads and delayed
  * the demand reads behind it (DSpark 14.6 -> 18.0 tok/s without it). */
 constexpr uint32_t kPrefillPredictTokens = 1024;
+/* A prompt batch predicts its next layer only once a layer read at least
+ * 1/kPredictMissShare of its route rows. */
+constexpr uint32_t kPredictMissShare = 64;
 constexpr uint32_t kTraceK = 12;
 /* Trace mode records router predictions up to kTraceLeads layers ahead for
  * batches of up to kTraceRows rows (decode, verification, short turns and
@@ -843,6 +846,10 @@ struct ds41_decoder : Activations {
   /* Recorded after the router so the store reads the routes while the
    * shared expert runs; without it the store's copy waits for the stream. */
   hipEvent_t routes_ready = nullptr;
+  /* A decode batch's router runs here, beside the shared expert's gate/up:
+   * both read only the FFN input, recorded ready in router_start. */
+  hipStream_t router_stream = nullptr;
+  hipEvent_t router_start = nullptr;
   /* hc_mix's side stream: mixes overlap the projections of their half. */
   hipStream_t mix_stream = nullptr;
   hipEvent_t mix_start = nullptr, mix_done = nullptr;
@@ -2126,16 +2133,67 @@ bool predict_first_layer(ds41_decoder* d, uint32_t n) {
   return true;
 }
 
-bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
+/* input_ready, when given, is an event recorded on the null stream after
+ * the FFN input and before anything else moe would wait behind; a side
+ * router waits on it instead of recording its own. */
+bool moe(ds41_decoder* d, uint32_t il, uint32_t n,
+         hipEvent_t input_ready = nullptr) {
   const ds41_weights* w = d->engine->weights;
   const ds41_layer_weights* l = &w->layer[il];
   const int used = (int)DS41_N_EXPERT_USED;
-  if (w->router_bf16 && n <= d->decode_rows &&
-      n <= DS41_V41_ROUTER_FUSED_MAX_TOKENS && d->image_runs.empty()) {
+  const int gate_type = (int)l->ffn_gate_exps->type;
+  const int up_type = (int)l->ffn_up_exps->type;
+  const int down_type = (int)l->ffn_down_exps->type;
+  const int rows = (int)n * used;
+  /* A TP2 rank computes its rows of every expert: ff of the intermediate
+   * rows (gate, up) and dim_out of the output rows (down). Its SwiGLU rows
+   * land packed in its scratch (mid, or mid16_own as FP16) and the pair
+   * gathers the full rows into mid6 or mid16 before the down projection. */
+  ds41_tp* tp = d->engine->tp;
+  const uint32_t ff = (uint32_t)l->ffn_gate_exps->dim[1];
+  const uint32_t dim_out = (uint32_t)l->ffn_down_exps->dim[1];
+  /* The shared expert's SwiGLU rows lead the scratch; the routed rows
+   * follow, so one exchange gathers both. */
+  const uint64_t mid_offset =
+      tp ? gufo::distributed::GatherBlockBytes(
+               n, ds41_tp_split::kSharedRows,
+               DS41_N_FF_EXP - ds41_tp_split::kSharedRows, sizeof(float))
+         : 0;
+  float* mid =
+      tp ? reinterpret_cast<float*>(static_cast<char*>(tp_own(d)) + mid_offset)
+         : d->mid6;
+  /* Small batches take gate, up and SwiGLU in one pass when gate and up share
+   * a type (the IQ2 types too: the pair runs as fast as two mmvq launches;
+   * MXFP4's is 5% slower, but the streamed store's read overlap needs it). */
+  const bool fused_pair = gate_type == up_type && routed_f16_type(gate_type);
+  const bool grouped =
+      n > 1 && n <= d->decode_rows && expert_block_bytes(gate_type) &&
+      expert_block_bytes(up_type) && expert_block_bytes(down_type);
+  const bool small = n == 1 || grouped;
+  const bool fused_router = w->router_bf16 && n <= d->decode_rows &&
+                            n <= DS41_V41_ROUTER_FUSED_MAX_TOKENS &&
+                            d->image_runs.empty();
+  /* A decode batch over the expert store routes on router_stream, beside
+   * the shared expert (queued below), and hands the store routes_ready from
+   * there. Nothing on the null stream reads the routes before the host has
+   * seen them land, except the last layer's dropped rows and the trace. */
+  const bool side_router = fused_router && d->router_stream &&
+                           d->routes_ready && d->engine->expert_store &&
+                           small && !tp && !d->tracing &&
+                           !(il + 1 == DS41_N_LAYER && d->last_ffn_rows < n);
+  if (fused_router) {
+    hipStream_t stream = side_router ? d->router_stream : nullptr;
+    hipEvent_t start = input_ready ? input_ready : d->router_start;
+    if (side_router &&
+        ((!input_ready && hipEventRecord(start, nullptr) != hipSuccess) ||
+         hipStreamWaitEvent(stream, start, 0) != hipSuccess))
+      return false;
     if (ds41_v41_router_bf16_route(
             w->router_bf16 + (uint64_t)il * n_expert(d) * DS41_N_EMBD, d->xn,
             d->router, f32(d, l->ffn_exp_probs_b), d->route_ids, d->route_w,
-            n_expert(d), DS41_N_EMBD, used, DS41_EXPERT_WEIGHT_SCALE, n))
+            n_expert(d), DS41_N_EMBD, used, DS41_EXPERT_WEIGHT_SCALE, n,
+            stream) ||
+        (side_router && hipEventRecord(d->routes_ready, stream) != hipSuccess))
       return false;
   } else {
     if (!router_logits(d, il, n) ||
@@ -2172,35 +2230,6 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
       !trace_predict(d, il, d->trace_tail,
                      d->xn + (uint64_t)(n - d->trace_tail) * kDim))
     return false;
-  const int gate_type = (int)l->ffn_gate_exps->type;
-  const int up_type = (int)l->ffn_up_exps->type;
-  const int down_type = (int)l->ffn_down_exps->type;
-  const int rows = (int)n * used;
-  /* A TP2 rank computes its rows of every expert: ff of the intermediate
-   * rows (gate, up) and dim_out of the output rows (down). Its SwiGLU rows
-   * land packed in its scratch (mid, or mid16_own as FP16) and the pair
-   * gathers the full rows into mid6 or mid16 before the down projection. */
-  ds41_tp* tp = d->engine->tp;
-  const uint32_t ff = (uint32_t)l->ffn_gate_exps->dim[1];
-  const uint32_t dim_out = (uint32_t)l->ffn_down_exps->dim[1];
-  /* The shared expert's SwiGLU rows lead the scratch; the routed rows
-   * follow, so one exchange gathers both. */
-  const uint64_t mid_offset =
-      tp ? gufo::distributed::GatherBlockBytes(
-               n, ds41_tp_split::kSharedRows,
-               DS41_N_FF_EXP - ds41_tp_split::kSharedRows, sizeof(float))
-         : 0;
-  float* mid =
-      tp ? reinterpret_cast<float*>(static_cast<char*>(tp_own(d)) + mid_offset)
-         : d->mid6;
-  /* Small batches take gate, up and SwiGLU in one pass when gate and up share
-   * a type (the IQ2 types too: the pair runs as fast as two mmvq launches;
-   * MXFP4's is 5% slower, but the streamed store's read overlap needs it). */
-  const bool fused_pair = gate_type == up_type && routed_f16_type(gate_type);
-  const bool grouped =
-      n > 1 && n <= d->decode_rows && expert_block_bytes(gate_type) &&
-      expert_block_bytes(up_type) && expert_block_bytes(down_type);
-  const bool small = n == 1 || grouped;
   const bool f16_gate =
       !small && gate_type == up_type && routed_f16_type(gate_type);
   const bool f16_down = !small && routed_f16_down_type(down_type);
@@ -2261,7 +2290,12 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     StreamWork& w = *static_cast<StreamWork*>(context);
     if (!w.shared_done && !shared_moe(w.d, w.layer, w.n, w.x16))
       return false;
-    predict_next_layer(w.d, w.il, w.n);
+    /* A layer that read only a few of its rows (a cache holding nearly
+     * every expert) predicts nothing worth a router pass: the prediction's
+     * reads of experts the next layer does not route cost more than the
+     * rare misses it would hide. */
+    if (!info || (uint64_t)info->miss_rows * kPredictMissShare >= info->rows)
+      predict_next_layer(w.d, w.il, w.n);
     /* A TP2 rank's down projection needs the gathered SwiGLU rows, and both
      * ranks must gather in one order whatever their caches hold: the routed
      * rows all run after the reads. */
@@ -2352,7 +2386,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     /* A TP2 rank always runs it here, so both ranks gather its rows at the
      * same point. */
     if ((small || tp) && d->routes_ready) {
-      if (hipEventRecord(d->routes_ready, nullptr) != hipSuccess ||
+      if ((!side_router &&
+           hipEventRecord(d->routes_ready, nullptr) != hipSuccess) ||
           !shared_moe(d, l, n, shared_x16, tp != nullptr))
         return false;
       work.shared_done = true;
@@ -2510,6 +2545,8 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                                                  (int)n, n_expert(d), used, 0);
     if (status)
       return false;
+  } else if (f16_gate && overlap) {
+    mid_half = true;  // the overlapped gathers below run the projections
   } else if (f16_gate) {
     const uint64_t expert_bytes =
         (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type);
@@ -2532,19 +2569,47 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
   /* A TP2 rank gathers the shared and routed SwiGLU rows, in one exchange
    * when they fit one, and runs the shared expert's down projection. */
   if (overlap) {
-    /* The routed rows in chunks that fit one exchange; the shared rows'
-     * gather finishes, and its down projection runs, while the first chunk
-     * is in flight. At most two gathers are started and unfinished. */
+    /* The routed rows in parts that fit one exchange, in the plan's expert
+     * order (sorted): each part's gate/up runs while the previous part is in
+     * flight, and each part's down projection while the later ones are. The
+     * shared rows' gather finishes, and the shared down projection runs,
+     * after the first part. At most two gathers are started and unfinished.
+     * Every row's products are the unsplit call's (the kernel's tiles do not
+     * change), so results are unchanged. */
     const uint64_t row_bytes =
         std::max<uint64_t>(ds41_tp_split::kRoutedRows,
                            DS41_N_FF_EXP - ds41_tp_split::kRoutedRows) *
         sizeof(uint16_t);
     const uint64_t per = std::max<uint64_t>(
         1, (tp->communicator->MaxPartialBytes() - 16) / row_bytes);
-    gufo::distributed::StartedGather chunk[2];
-    uint32_t started = 0;
-    for (uint64_t r = 0; r < (uint64_t)rows; r += per, started++) {
-      const uint64_t m = std::min<uint64_t>(per, rows - r);
+    constexpr uint32_t kMaxParts = 16;
+    const uint32_t parts = (uint32_t)std::clamp<uint64_t>(
+        ((uint64_t)rows + per - 1) / per, 2, kMaxParts);
+    if ((uint64_t)rows > per * kMaxParts) {
+      tp->error = "TP2 routed rows exceed the overlapped gather parts";
+      return false;
+    }
+    uint32_t bound[kMaxParts + 1];
+    for (uint32_t i = 0; i <= parts; i++)
+      bound[i] = (uint32_t)((uint64_t)rows * i / parts);
+    const uint64_t gu_bytes =
+        (uint64_t)ff * kDim / 256 * expert_block_bytes(gate_type);
+    const uint64_t down_bytes =
+        (uint64_t)dim_out * DS41_N_FF_EXP / 256 * expert_block_bytes(down_type);
+    gufo::distributed::StartedGather chunk[kMaxParts];
+    bool finished[kMaxParts] = {};
+    for (uint32_t i = 0; i < parts; i++) {
+      if (ds41_v41_routed_f16_range(
+              gate_type, gate, up, gu_bytes, x16, (uint32_t)used, plan_rows,
+              plan_bounds, plan_tiles, n_tiles, tile_slots, d->route_w,
+              kSwigluLimit, mid16_own, 1, ff, kDim, nullptr, nullptr,
+              (int32_t)bound[i], (int32_t)bound[i + 1], 1))
+        return false;
+      if (i >= 2) {
+        gufo::distributed::FinishGather(chunk[i - 2], nullptr);
+        finished[i - 2] = true;
+      }
+      const uint64_t r = bound[i], m = bound[i + 1] - bound[i];
       if (!gufo::distributed::StartGather(
               *tp->communicator, mid16_own + r * ds41_tp_split::kRoutedRows,
               {.offset = 0,
@@ -2553,19 +2618,24 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
                .cols0 = ds41_tp_split::kRoutedRows,
                .cols1 = DS41_N_FF_EXP - ds41_tp_split::kRoutedRows,
                .element_bytes = sizeof(uint16_t)},
-              nullptr, &chunk[started % 2], &tp->error))
+              nullptr, &chunk[i], &tp->error))
         return false;
-      if (started == 0) {
+      if (i == 0) {
         gufo::distributed::FinishGather(sm_gather, nullptr);
         if (!linear(d, l->ffn_down_shexp, d->sm, d->sd, n))
           return false;
-      } else {
-        gufo::distributed::FinishGather(chunk[(started - 1) % 2], nullptr);
       }
     }
-    if (started == 0)
-      return false;
-    gufo::distributed::FinishGather(chunk[(started - 1) % 2], nullptr);
+    for (uint32_t i = 0; i < parts; i++) {
+      if (!finished[i])
+        gufo::distributed::FinishGather(chunk[i], nullptr);
+      if (ds41_v41_routed_f16_range(
+              down_type, down, nullptr, down_bytes, mid16, 1, plan_rows,
+              plan_bounds, plan_tiles, n_tiles, tile_slots, nullptr, 0.0f,
+              d->down6, 0, dim_out, DS41_N_FF_EXP, nullptr, nullptr,
+              (int32_t)bound[i], (int32_t)bound[i + 1], 1))
+        return false;
+    }
   } else if (tp) {
     const size_t mid_bytes = mid_half ? sizeof(uint16_t) : sizeof(float);
     void* mid_out = mid_half ? (void*)mid16 : (void*)d->mid6;
@@ -2596,8 +2666,10 @@ bool moe(ds41_decoder* d, uint32_t il, uint32_t n) {
     if (!gathered || !linear(d, l->ffn_down_shexp, d->sm, d->sd, n))
       return false;
   }
-  /* Each (token, slot) row multiplies its own expert's down projection. */
-  if (grouped) {
+  /* Each (token, slot) row multiplies its own expert's down projection
+   * (the overlapped gathers already ran it). */
+  if (overlap) {
+  } else if (grouped) {
     if (!grouped_gemv(down_type, down, nullptr, d->mid6, DS41_N_FF_EXP, 1,
                       d->down6, dim_out, DS41_N_FF_EXP, down_table, nullptr,
                       work.down_done ? small_plan : d->expert_plan,
@@ -2788,9 +2860,11 @@ bool block(ds41_decoder* d, uint32_t il, int prev, int next, uint32_t n,
     return false;
   /* The FFN uses this layer's attention pre-mix; its own pre-mix feeds the next
    * attention. */
+  /* A side-stream mix recorded mix_start right after the FFN input. */
+  const bool side_mix = d->mix_stream && n <= kMixStreamTokens;
   if (!hc_mix(d, l->hc_ffn_fn, l->hc_ffn_scale, l->hc_ffn_base, d->h2,
               d->pre[prev], d->ffn_post, d->ffn_comb, n) ||
-      !moe(d, il, n) || !join_mix(d, n))
+      !moe(d, il, n, side_mix ? d->mix_start : nullptr) || !join_mix(d, n))
     return false;
   if (then && mixed) {
     if (ds41_v41_hc_expand_sum_collapse_norm(
@@ -3217,6 +3291,11 @@ ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context) {
       hipStreamCreateWithFlags(&d->mix_stream, hipStreamNonBlocking) !=
           hipSuccess)
     d->mix_stream = nullptr;
+  if (hipEventCreateWithFlags(&d->router_start, hipEventDisableTiming) !=
+          hipSuccess ||
+      hipStreamCreateWithFlags(&d->router_stream, hipStreamNonBlocking) !=
+          hipSuccess)
+    d->router_stream = nullptr;
   d->host_h.resize((uint64_t)kHc * kDim);
   d->host_ids.resize(DS41_N_EXPERT_USED);
   return d;
@@ -3238,7 +3317,11 @@ void ds41_decoder_destroy(ds41_decoder* d) {
     (void)hipStreamSynchronize(d->mix_stream);
     (void)hipStreamDestroy(d->mix_stream);
   }
-  for (hipEvent_t event : {d->mix_start, d->mix_done})
+  if (d->router_stream) {
+    (void)hipStreamSynchronize(d->router_stream);
+    (void)hipStreamDestroy(d->router_stream);
+  }
+  for (hipEvent_t event : {d->mix_start, d->mix_done, d->router_start})
     if (event)
       (void)hipEventDestroy(event);
   if (d->pred_pinned)

@@ -15,6 +15,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <limits>
 #include <span>
 #include <string>
@@ -25,6 +26,7 @@
 #include "native_internal.h"
 #include "prompt_lookup.hpp"
 #include "tp.h"
+#include "tp_dspark.h"
 #include "v41_dspark.h"
 
 int ds41_sample_argmax(const float* logits, uint32_t vocabulary_size);
@@ -514,6 +516,20 @@ int ds41_session_sample(const ds41_session* s, float temperature, int top_k,
                                  top_p, min_p, rng_state);
 }
 
+int ds41_session_device_sample(ds41_session* s, float temperature, double u,
+                               double u2, int* token, int* uniforms) {
+  if (!s || !s->valid || !s->logits_dirty || !token || !uniforms)
+    return 1;
+  ds41_v41_sample_result r{};
+  if (!ds41_decoder_sample(s->decoder, s->logits_row, nullptr, nullptr, 0,
+                           temperature, u, u2, &r) ||
+      r.degenerate || r.token < 0 || r.token >= (int)vocab(s))
+    return 1;
+  *token = r.token;
+  *uniforms = r.uniforms;
+  return 0;
+}
+
 int ds41_session_eval(ds41_session* s, int token, char* error,
                       size_t capacity) {
   if (s)
@@ -527,7 +543,9 @@ int ds41_session_eval(ds41_session* s, int token, char* error,
               "a speculative step's last token is not evaluated yet");
     return 1;
   }
-  return eval(s, &token, 1, error, capacity) ? 0 : 1;
+  /* The logits stay on the device until read: a device draw
+   * (ds41_session_device_sample) never downloads them. */
+  return eval(s, &token, 1, error, capacity, 0, nullptr, true) ? 0 : 1;
 }
 
 int ds41_sessions_eval_batch(const ds41_session_batch_item* items, size_t count,
@@ -719,6 +737,10 @@ struct Cycle {
   float gain = 0.0f;
   float top[DS41_DSPARK_BLOCK] = {}, confidence[DS41_DSPARK_BLOCK] = {};
   std::chrono::steady_clock::time_point t0, t1;
+  /* The verification's outcome (finish), which a TP2 drafting rank sends
+   * its peer for a sampled block. */
+  uint32_t accepted = 0, positional = 0;
+  int next = -1;
 };
 
 float ms(std::chrono::steady_clock::time_point a,
@@ -747,11 +769,11 @@ int prepare(Cycle& c, char* error, size_t capacity) {
     return 1;
   }
   const uint32_t n_vocab = vocab(s);
-  // Device-drawn proposals retain q for exact p/q verification.
-  /* A TP2 pair drafts greedy blocks: the rank without the drafter has no
-   * proposal distributions to verify sampled drafts against. */
-  c.stochastic = !s->engine->tp && sampler && sampler->verify &&
-                 sampler->draws && sampler->retain;
+  // Device-drawn proposals retain q for exact p/q verification. On a TP2
+  // pair the drafting rank verifies a sampled block and its peer adopts the
+  // outcome (finish).
+  c.stochastic =
+      sampler && sampler->verify && sampler->draws && sampler->retain;
   int* out = item.emitted;
   const auto emit = [&](int token) { out[(*item.n_emitted)++] = token; };
   c.done = true;
@@ -905,22 +927,37 @@ void finish_draft(Cycle& c, bool drafted) {
   c.m = c.tail + 1;
 }
 
+static_assert(DS41_TP_BLOCK_DRAFTS == DS41_DSPARK_BLOCK);
+
+/* The rank's TransferBulk between collectives, host buffers. */
+auto tp_transfer(ds41_tp* tp) {
+  return [tp](const void* send, size_t send_bytes, void* receive,
+              size_t receive_bytes, std::string* error) {
+    return tp->communicator->TransferBulk(send, send_bytes, false, receive,
+                                          receive_bytes, false, nullptr, error);
+  };
+}
+
 /* A TP2 cycle without a prompt copy: the drafting rank's block (its draft
  * width, possibly none, and drafts) replaces the other rank's plain step, so
- * both verify the same rows. The ranks agree on everything before the draft:
- * the anchor, the copy and the room come from the state both hold. */
+ * both verify the same rows (ds41_tp_block). The ranks agree on everything
+ * before the draft: the anchor, the copy and the room come from the state
+ * both hold. */
 bool share_tp_block(Cycle& c, char* error, size_t capacity) {
   ds41_session* s = c.item->session;
   ds41_tp* tp = s->engine->tp;
   if (!tp || c.done || c.copied != 0 || (!s->dspark && !s->tp_dspark))
     return true;
-  int32_t own[1 + DS41_DSPARK_BLOCK] = {}, peer[1 + DS41_DSPARK_BLOCK] = {};
-  own[0] = (int32_t)c.tail;
+  const ds41_dspark_sampler* sampler = c.item->sampler;
+  ds41_tp_block own, peer;
+  own.tail = (int32_t)c.tail;
   for (uint32_t i = 0; i < c.tail && i < DS41_DSPARK_BLOCK; i++)
-    own[1 + i] = c.block[1 + i];
+    own.drafts[i] = c.block[1 + i];
+  if (c.stochastic)
+    own.rng = sampler->rng(sampler->ctx);
   std::string transfer_error;
-  if (!tp->communicator->TransferBulk(own, sizeof own, false, peer, sizeof peer,
-                                      false, nullptr, &transfer_error)) {
+  if (!ds41_tp_share_block(tp_transfer(tp), c.stochastic, own, &peer,
+                           &transfer_error)) {
     set_error(error, capacity,
               ("DSpark TP block transfer failed: " + transfer_error).c_str());
     s->valid = false;
@@ -928,8 +965,9 @@ bool share_tp_block(Cycle& c, char* error, size_t capacity) {
   }
   if (s->dspark)
     return true;
-  const uint32_t tail = (uint32_t)peer[0];
-  if (tail > DS41_DSPARK_BLOCK || tail > c.cap ||
+  /* Sampled blocks keep their own width (prepare). */
+  const uint32_t tail = (uint32_t)peer.tail;
+  if (tail > DS41_DSPARK_BLOCK || (!c.stochastic && tail > c.cap) ||
       (int)(c.first + tail + 2) > s->context) {
     set_error(error, capacity, "DSpark TP block is out of range");
     s->valid = false;
@@ -937,8 +975,10 @@ bool share_tp_block(Cycle& c, char* error, size_t capacity) {
   }
   c.tail = tail;
   for (uint32_t i = 0; i < tail; i++)
-    c.block[1 + i] = peer[1 + i];
+    c.block[1 + i] = peer.drafts[i];
   c.m = tail + 1;
+  if (c.stochastic)
+    sampler->set_rng(sampler->ctx, peer.rng);
   return true;
 }
 
@@ -1031,8 +1071,60 @@ int evaluate_joint(Cycle* const* cycles, uint32_t count, char* error,
   return rc;
 }
 
-int finish(Cycle& c, char* error, size_t capacity,
-           ds41_dspark_inject_item* defer_inject = nullptr) {
+/* A sampled block on a TP2 pair: the drafting rank verifies it and its
+ * peer adopts the outcome (ds41_tp_outcome). */
+bool tp_sampled_block(const Cycle& c) {
+  const ds41_session* s = c.item->session;
+  return s->engine->tp && c.stochastic && c.copied == 0 && c.m > 1 &&
+         (s->dspark || s->tp_dspark);
+}
+
+bool send_tp_outcome(const Cycle& c, int32_t status, const char* message) {
+  const ds41_dspark_sampler* sampler = c.item->sampler;
+  ds41_tp_outcome o;
+  o.status = status;
+  if (status == ds41_tp_outcome::kOk) {
+    o.accepted = (int32_t)c.accepted;
+    o.next = c.next;
+    o.positional = (int32_t)c.positional;
+    o.rng = sampler->rng(sampler->ctx);
+  }
+  std::string transfer_error;
+  return ds41_tp_send_outcome(tp_transfer(c.item->session->engine->tp), o,
+                              message, &transfer_error);
+}
+
+/* The drafting rank's outcome for this cycle's sampled block, on its peer:
+ * false (error set) for a failed transfer, an invalid outcome or the
+ * drafting rank's failure; a constraint's failure throws as the drafting
+ * rank's sampler did. */
+bool receive_tp_outcome(const Cycle& c, ds41_tp_outcome* o, char* error,
+                        size_t capacity) {
+  ds41_session* s = c.item->session;
+  const ds41_dspark_sampler* sampler = c.item->sampler;
+  std::string message, transfer_error;
+  if (!ds41_tp_receive_outcome(tp_transfer(s->engine->tp), c.m, vocab(s), o,
+                               &message, &transfer_error)) {
+    set_error(error, capacity,
+              ("DSpark TP outcome transfer failed: " + transfer_error).c_str());
+    s->valid = false;
+    return false;
+  }
+  if (o->status == ds41_tp_outcome::kConstraint && sampler->raise)
+    sampler->raise(sampler->ctx, message.c_str());
+  if (o->status != ds41_tp_outcome::kOk) {
+    set_error(error, capacity,
+              ("DSpark verification failed on the drafting rank" +
+               (message.empty() ? std::string() : ": " + message))
+                  .c_str());
+    s->valid = false;
+    return false;
+  }
+  return true;
+}
+
+int finish_cycle(Cycle& c, char* error, size_t capacity,
+                 ds41_dspark_inject_item* defer_inject) {
   const ds41_session_dspark_batch_item& item = *c.item;
   ds41_session* s = item.session;
   const ds41_dspark_sampler* sampler = item.sampler;
@@ -1065,7 +1157,33 @@ int finish(Cycle& c, char* error, size_t capacity,
       c.stochastic && c.copied == 0 && s->dspark
           ? ds41_dspark_proposals(s->dspark)
           : nullptr;
-  for (uint32_t i = 1; i < m; i++) {
+  /* Without the drafter, a TP2 rank adopts the drafting rank's draws of a
+   * sampled block, recording each token from the row it was drawn from. */
+  const bool adopted = tp_sampled_block(c) && !s->dspark;
+  if (adopted) {
+    ds41_tp_outcome o;
+    if (!receive_tp_outcome(c, &o, error, capacity))
+      return 1;
+    accepted = (uint32_t)o.accepted;
+    next = o.next;
+    positional = (uint32_t)o.positional;
+    for (uint32_t i = 1; i <= accepted; i++) {
+      const int token = i < accepted ? block[i] : next;
+      if (sampler->adopt) {
+        const float* row = row_host(i - 1);
+        if (!row) {
+          set_error(error, capacity, "ROCm logits download failed");
+          s->valid = false;
+          return 1;
+        }
+        sampler->adopt(sampler->ctx, row, n_vocab, token);
+      } else {
+        sampler->accept(sampler->ctx, token);
+      }
+    }
+    sampler->set_rng(sampler->ctx, o.rng);
+  }
+  for (uint32_t i = 1; i < m && !adopted; i++) {
     const int32_t top = c.argmax[i - 1];
     if (next >= 0) {
       positional += top == block[i];
@@ -1153,6 +1271,9 @@ int finish(Cycle& c, char* error, size_t capacity,
     s->valid = false;
     return 1;
   }
+  c.accepted = accepted;
+  c.next = next;
+  c.positional = positional;
   for (uint32_t i = 1; i < accepted; i++)
     emit(block[i]);
   emit(next);
@@ -1234,6 +1355,38 @@ int finish(Cycle& c, char* error, size_t capacity,
             "verify=%.1fms\n",
             c.first, c.tail, accepted - 1, ms(c.t0, c.t1), ms(c.t1, t2));
   return 0;
+}
+
+/* Finishes a cycle; a TP2 drafting rank then sends its peer the outcome of a
+ * sampled block, or its failure. */
+int finish(Cycle& c, char* error, size_t capacity,
+           ds41_dspark_inject_item* defer_inject = nullptr) {
+  if (!tp_sampled_block(c) || !c.item->session->dspark)
+    return finish_cycle(c, error, capacity, defer_inject);
+  const ds41_dspark_sampler* sampler = c.item->sampler;
+  int rc = 1;
+  try {
+    rc = finish_cycle(c, error, capacity, defer_inject);
+  } catch (const std::exception& failure) {
+    const int kind = sampler->failure ? sampler->failure(sampler->ctx) : 1;
+    (void)send_tp_outcome(
+        c, kind == 2 ? ds41_tp_outcome::kConstraint : ds41_tp_outcome::kFailed,
+        failure.what());
+    throw;
+  } catch (...) {
+    (void)send_tp_outcome(c, ds41_tp_outcome::kFailed, nullptr);
+    throw;
+  }
+  if (!send_tp_outcome(
+          c, rc == 0 ? ds41_tp_outcome::kOk : ds41_tp_outcome::kFailed,
+          rc == 0 ? nullptr : error)) {
+    if (rc == 0) {
+      set_error(error, capacity, "DSpark TP outcome transfer failed");
+      c.item->session->valid = false;
+    }
+    return 1;
+  }
+  return rc;
 }
 
 }  // namespace

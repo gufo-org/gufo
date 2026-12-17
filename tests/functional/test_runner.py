@@ -1955,6 +1955,16 @@ p.with_suffix(".requests.json").write_text(json.dumps({"version": 1, "requests":
             report = json.loads((root / "out" / "report.json").read_text())
             self.assertEqual(list(report["suites"]), ["tools", "tool-native-schemas"])
 
+    def test_cache_suite_logs_debug_level_spacing_refusals(self):
+        serve = ["gufo", "serve", "llm", "--model", "fixture.gguf"]
+        self.assertEqual(functional.debug_log_options(serve, ["cache"]),
+                         ["--log-level", "debug"])
+        self.assertEqual(functional.debug_log_options(serve, ["responses"]), [])
+        for chosen in (["--log-level", "debug"], ["--log-level=debug"], ["-v"], ["--verbose"]):
+            self.assertEqual(functional.debug_log_options(serve + chosen, ["cache"]), [])
+        with self.assertRaisesRegex(ValueError, "cache needs --log-level debug"):
+            functional.debug_log_options(serve + ["--log-level", "info"], ["cache"])
+
     def test_runner_sizes_the_default_context_for_the_selected_suites(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
