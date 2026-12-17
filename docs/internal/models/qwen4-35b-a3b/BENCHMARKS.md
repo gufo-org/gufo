@@ -309,3 +309,18 @@ Draft acceptance on the 400-token answer: Gufo 269 of 452, llama.cpp 237 of
 323. Decode is memory-bound and moves little between modes; prefill doubles
 llama.cpp's in both, so an 8K request costs Gufo about a third less energy.
 Short answers after a prompt vary with draft acceptance, request by request.
+
+### Swift Q2_K_XL
+
+The same day, ukisai's Swift-Qwen4-35B-A3B Q2_K_XL (a fine-tune with
+UD-Q2_K_XL's layout: IQ3_XXS gate and up, IQ3_S and IQ4_XS down experts;
+16.2 GB first file), power-saver. Gufo needs `--cache-ram-bytes off` on this
+32 GB machine (RSS 17.6 GB). llama.cpp cannot hold the file in the 15.7 GB GPU
+window: with every layer on the GPU it fails to load (`ErrorDeviceLost`),
+and with layers 36 to 39's experts on the CPU the 8K request fails the same
+way, so it runs with layers 32 to 39's routed experts on the CPU.
+
+| Engine | Decode tok/s (400 out) | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K |
+| --- | ---: | ---: | ---: |
+| Gufo | 40.3 | 43.1 / 47.9 | 769 / 749 |
+| llama.cpp, experts of layers 32 to 39 on the CPU | 17 | 17.2 / 15.9 | 293 / 302 |

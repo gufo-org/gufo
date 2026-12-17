@@ -66,14 +66,14 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   mixers too; those are re-encoded as Q8_0 at upload.
 - **UD-IQ2_XXS** (Unsloth's 2-bit file) stores routed experts in IQ2_XXS,
   IQ2_XS, IQ2_S and IQ3_XXS, chosen per layer; **UD-Q2_K_XL** stores IQ3_XXS
-  gate and up with IQ3_S and IQ4_XS down projections. They run as stored: decode on
-  `qwen4exp_mmq_moe_vec` and `qwen4exp_mmq_moe_gated_vec`, prefill on the
-  tiled `qwen4exp_mmq_iq_moe_raw`. The WMMA, fused-down and paired Q4_K
+  gate and up with IQ3_S and IQ4_XS down projections. They run as stored:
+  decode on `qwen4exp_mmq_moe_vec` and `qwen4exp_mmq_moe_gated_vec`, prefill
+  on the tiled `qwen4exp_mmq_iq_moe_raw`. The WMMA, fused-down and paired Q4_K
   expert routes do not take IQ types, so a layer with IQ experts runs gate,
   up and down as separate routed launches. The trunk's Q4_K `attn_qkv_gate`
   and HC `up` mixers are re-encoded as Q8_0 at upload, like Q5_K and Q6_K,
   and so is the Q5_K output head (the Q6_K head of the other files is kept as
-  stored). The file's MTP block is Q4_K, which the draft path does not run:
+  stored). Both files' MTP blocks are Q4_K, which the draft path does not run:
   MTP needs `--mtp-model` with the Q8_0 MTP sidecar.
 - The Q6_K output head is kept as stored: every head row runs
   `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
