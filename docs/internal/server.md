@@ -685,8 +685,11 @@ default 16 kHz the provider gets `pcm16k`. At any other rate, from 8 to 192 kHz,
 it gets a mono float32 WAV in `wav`. A 48 kHz upload sent to a 24 kHz provider
 thus keeps its 8–12 kHz band, which a 16 kHz step would remove. A `file`
 that cannot be decoded returns 400 `invalid_audio_input` before the provider
-runs; a provider that rejects its audio does too (an `invalid_audio_input`
-error event when streaming). Other failures return 500 `transcription_failed`.
+runs. A provider can report the same error with `invalid_audio`. If it
+rejects a prompt, language or other request field with `invalid_request`,
+the server returns 400 `invalid_transcription_request`. An open stream sends
+the corresponding code in an error event. Other provider failures return
+500 `transcription_failed`.
 A longer `MaximumAudioSeconds()` doesn't raise the request body limit or the
 CLI's 256 MiB file limit.
 
@@ -2260,7 +2263,8 @@ in `AsrService::Transcribe` and where the service creates realtime sessions, so
 the HTTP and WebSocket paths and extension callers count alike. A `Transcribe`
 call counts once. It ends `ok`, `cancelled` when it fails and the caller's
 cancellation check is true afterwards, `invalid` when it fails with
-`result.invalid_audio` set and was not cancelled, or `error` otherwise,
+`result.invalid_audio` or `result.invalid_request` set without cancellation,
+or `error` otherwise,
 including a service that is not ready. The counters cover calls that reach the
 service. The readiness gate (503) in `HttpServer` and the handlers' 400
 rejections of a malformed request run before the service, so those answers

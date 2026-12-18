@@ -134,7 +134,7 @@ public:
                        static_cast<double>(result->sample_rate);
   }
   void Cancelled() { outcome_ = metrics_.cancelled; }
-  void InvalidAudio() { outcome_ = metrics_.invalid; }
+  void InvalidInput() { outcome_ = metrics_.invalid; }
 
 private:
   AsrMetrics& metrics_;

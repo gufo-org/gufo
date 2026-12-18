@@ -21,7 +21,7 @@ using gufo::server::VoiceConversation;
 using gufo::server::testing::Expect;
 using gufo::server::testing::Sample;
 
-enum class Mode { kOk, kError, kBlock, kThrow, kInvalid };
+enum class Mode { kOk, kError, kBlock, kThrow, kInvalid, kInvalidRequest };
 
 class FakeLive final : public LiveTranscription {
 public:
@@ -78,6 +78,11 @@ public:
                   if (mode.load() == Mode::kInvalid) {
                     result->invalid_audio = true;
                     *error = "undecodable";
+                    return false;
+                  }
+                  if (mode.load() == Mode::kInvalidRequest) {
+                    result->invalid_request = true;
+                    *error = "unsupported language";
                     return false;
                   }
                   if (mode.load() == Mode::kError || is_cancelled()) {
@@ -193,6 +198,8 @@ int main() {
 
   server.mode = Mode::kInvalid;
   assert(!server.Transcribe());
+  server.mode = Mode::kInvalidRequest;
+  assert(!server.Transcribe());
   server.mode = Mode::kThrow;
   bool threw = false;
   try {
@@ -202,10 +209,10 @@ int main() {
   }
   assert(threw);
   body = server.Scrape();
-  Expect(body, "gufo_asr_requests_total{status=\"invalid\"}", "1");
+  Expect(body, "gufo_asr_requests_total{status=\"invalid\"}", "2");
   Expect(body, "gufo_asr_requests_total{status=\"error\"}", "2");
   Expect(body, "gufo_asr_requests_in_flight", "0");
-  Expect(body, "gufo_asr_request_seconds_count", "6");
+  Expect(body, "gufo_asr_request_seconds_count", "7");
   Expect(body, "gufo_asr_real_time_factor_count", "2");
 
   server.mode = Mode::kBlock;

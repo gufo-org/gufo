@@ -402,6 +402,52 @@ void TestProviderTokenBudget() {
   assert(budget_received == 128);
 }
 
+void TestProviderRequestError() {
+  gufo::server::AsrService service(
+      {.validate_model = false,
+       .model_id = "asr-result-test",
+       .runner = [](const gufo::ext::TranscriptionRequest& request,
+                    const gufo::ext::CancellationCheck&,
+                    TranscriptionResult* out, std::string* error) {
+         if (request.context.empty() && !request.language) {
+           out->text = "ok";
+           return true;
+         }
+         // The same diagnostic can describe a bad request or a broken model.
+         *error = "unsupported token";
+         out->invalid_request =
+             request.context == "reserved" || request.language.has_value();
+         return false;
+       }});
+  auto rejected = PostTranscription(service, {{"prompt", "reserved"}});
+  assert(rejected.status == 400);
+  const auto body = gufo::json::parse(rejected.body);
+  const auto* error = body.find("error");
+  assert(error && error->member_str("type") == "invalid_request_error");
+  assert(error->member_str("code") == "invalid_transcription_request");
+  assert(error->member_str("message") == "unsupported token");
+
+  auto stream =
+      PostTranscription(service, {{"language", "bad"}, {"stream", "true"}});
+  assert(stream.status == 200 && stream.streaming_body);
+  std::string events;
+  stream.streaming_body([&](std::string_view bytes) {
+    events += bytes;
+    return true;
+  });
+  assert(stream.stream_log->error_event_sent);
+  assert(stream.stream_log->error_code == "invalid_transcription_request");
+  assert(events.find(R"("code":"invalid_transcription_request")") !=
+         std::string::npos);
+  assert(events.find("transcript.text.done") == std::string::npos);
+
+  auto failed = PostTranscription(service, {{"prompt", "ordinary"}});
+  assert(failed.status == 500);
+  assert(gufo::json::parse(failed.body).find("error")->member_str("code") ==
+         "transcription_failed");
+  assert(PostTranscription(service, {}).status == 200);
+}
+
 void TestTimestampGranularities() {
   int calls = 0;
   auto result = TimedResult();
@@ -746,6 +792,7 @@ int main() {
   TestIncompleteAlignment();
   TestProviderCapabilities();
   TestProviderTokenBudget();
+  TestProviderRequestError();
   TestTimestampGranularities();
   TestDiarizedJson();
   TestExecutionProvenance();
