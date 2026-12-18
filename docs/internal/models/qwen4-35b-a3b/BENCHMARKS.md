@@ -341,3 +341,43 @@ Draft acceptance on the 400-token answer: Gufo 220 of 420, llama.cpp 242 of
 313, which is why llama.cpp decodes this short answer faster. On AC with a
 full battery, the APU drew 40 to 51 W under load even in power-saver, so
 these energy numbers do not compare with the table above.
+
+## Long prompts and a coding session on Strix Point, December 18, 2026
+
+Same machine, with the GPU memory window (TTM `pages_limit`) raised from
+15.3 to 26 GiB. Same server settings as above, MTP on both engines, thinking
+off, greedy.
+
+A 152,735-token prompt (160K context), power-saver, mostly on battery
+(about 17 W):
+
+| File | Engine | Prefill tok/s | Prefill time | tok/s after | Net kJ |
+| --- | --- | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | Gufo | 592 | 4.3 min | 34.8 | 5.7 |
+| UD-IQ2_XXS | llama.cpp | 181 | 14.1 min | 27.0 | 11.2 |
+| Swift IQ2_XXS | Gufo | 491 | 5.2 min | 34.8 | 4.1 |
+| Swift IQ2_XXS | llama.cpp | 169 | 15.1 min | 21.5 | 11.7 |
+| Swift Q2_K_XL | Gufo | 489 | 5.3 min | 31.8 | 4.1 |
+| Swift Q2_K_XL | llama.cpp | 160 | 15.9 min | 26.5 | 12.0 |
+
+The Gufo UD-IQ2_XXS run was on AC. Under the performance profile Gufo
+prefills the same prompt at 646 to 665 tok/s, llama.cpp at 231 to 236 tok/s.
+
+A coding session at 64K context, on AC in power-saver, where the firmware held
+the APU at 17 to 20 W: write an LRU cache with tests (108-token prompt, 800
+tokens out), review 51.5K tokens of this repository's C++ (512 out), then two
+follow-up turns that resend the conversation (512 out each). Gufo runs with
+`--cache-ram-bytes off`, llama.cpp with `-np 1`.
+
+| File | Engine | Write tok/s | Review prefill | Review tok/s | Follow-up TTFT | Session | Peak GTT |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | Gufo | 47.0 | 601 tok/s, 86 s | 47.3 | 0.3 s | 138 s | 18.1 GiB |
+| UD-IQ2_XXS | llama.cpp | 43.9 | 252 tok/s, 204 s | 33.0 | 0.6 to 0.8 s | 270 s | 14.7 GiB |
+| Swift IQ2_XXS | Gufo | 44.9 | 569 tok/s, 91 s | 37.6 | 0.3 s | 145 s | 18.4 GiB |
+| Swift IQ2_XXS | llama.cpp | 39.9 | 240 tok/s, 215 s | 32.2 | 0.6 to 0.7 s | 282 s | 14.7 GiB |
+| Swift Q2_K_XL | Gufo | 45.7 | 597 tok/s, 86 s | 36.7 | 0.3 s | 143 s | 22.1 GiB |
+| Swift Q2_K_XL | llama.cpp | 37.4 | 234 tok/s, 220 s | 28.1 | 0.6 to 0.7 s | 293 s | 18.6 GiB |
+
+Peak GTT includes about 1.2 GiB used by the desktop. Gufo's resident set is
+about 1.0 GiB, llama.cpp's 2.8 GiB. Draft acceptance on the code turns is 67
+to 74% for Gufo (up to 7 drafts) and 80 to 88% for llama.cpp (2 drafts).
