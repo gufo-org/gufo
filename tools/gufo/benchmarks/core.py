@@ -1098,7 +1098,8 @@ def suite_modes(suite: dict[str, Any]) -> set[str]:
     fixed = suite.get("fixed") if isinstance(suite.get("fixed"), dict) else {}
     modes = {fixed["mode"]} if isinstance(fixed.get("mode"), str) else set()
     if isinstance(suite.get("axes"), list) and "mode" in suite["axes"]:
-        modes |= {r["params"]["mode"] for r in suite.get("results") or []
+        results = suite.get("results") if isinstance(suite.get("results"), list) else []
+        modes |= {r["params"]["mode"] for r in results
                   if isinstance(r, dict) and isinstance(r.get("params"), dict)
                   and isinstance(r["params"].get("mode"), str)}
     return modes
@@ -1107,7 +1108,7 @@ def suite_modes(suite: dict[str, Any]) -> set[str]:
 def _upgrade_suite(suite: dict[str, Any], model_id: Any) -> None:
     suite_id = suite.get("id")
     renamed = TECHNOLOGY_SUITES.get(suite_id) if isinstance(suite_id, str) else None
-    if renamed and renamed[1] in (suite.get("axes") or []):
+    if renamed and isinstance(suite.get("axes"), list) and renamed[1] in suite["axes"]:
         suite["id"] = renamed[0]
     drafters = sorted(m for m in suite_modes(suite) if m not in ("ar", DRAFTER_MODE))
     if len(drafters) != 1 or not isinstance(suite.get("fixed"), dict):
@@ -1117,7 +1118,7 @@ def _upgrade_suite(suite: dict[str, Any], model_id: Any) -> None:
     if fixed.get("mode") == drafter:
         fixed["mode"] = DRAFTER_MODE
     fixed["drafter"] = drafter
-    for result in suite.get("results") or []:
+    for result in suite.get("results") if isinstance(suite.get("results"), list) else []:
         params = result.get("params") if isinstance(result, dict) else None
         if isinstance(params, dict) and params.get("mode") == drafter:
             params["mode"] = DRAFTER_MODE
@@ -1147,9 +1148,10 @@ def upgrade(document: Any) -> Any:
     model = document.get("model")
     if isinstance(model, dict):
         model.pop("highlights", None)
-    for suite in document.get("suites") or []:
+    model_id = model.get("id") if isinstance(model, dict) and isinstance(model.get("id"), str) else None
+    for suite in document.get("suites") if isinstance(document.get("suites"), list) else []:
         if isinstance(suite, dict):
-            _upgrade_suite(suite, model.get("id") if isinstance(model, dict) else None)
+            _upgrade_suite(suite, model_id)
     return document
 
 

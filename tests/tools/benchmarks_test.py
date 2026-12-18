@@ -872,6 +872,18 @@ class ComparisonTest(unittest.TestCase):
                                    "results": [{"engine": "gufo", "params": {"device": "NPU"}, "status": "todo"}]})
         return document
 
+    def test_malformed_files_are_problems_not_crashes(self):
+        # The extension registry validates files it did not write.
+        for mutate in (lambda d: d.update(suites=5), lambda d: d["suites"].append({"id": "npu", "axes": 5}),
+                       lambda d: d["suites"][1].update(results=5), lambda d: d["model"].update(id=["x"])):
+            document = self.legacy()
+            mutate(document)
+            self.assertTrue(bench.validate(document, REGISTRY, require_sources=False))
+        document = bench.upgrade(self.legacy())
+        suite = next(s for s in document["suites"] if s["id"] == "multi-drafter-q4")
+        suite["results"] = 1.5
+        self.assertTrue(bench.validate(document, REGISTRY, require_sources=False))
+
     def test_upgrade_renames_drafter_suites_losslessly(self):
         legacy = self.legacy()
         upgraded = bench.upgrade(legacy)
