@@ -38,6 +38,53 @@ bool Accepts(const JsonConstraint& grammar, std::string_view text) {
   return grammar.Complete(state);
 }
 
+// Mistral's calls have no close literal: the JSON object ends the call.
+void TestToolSyntaxWithoutClose() {
+  JsonConstraint::ToolSyntax syntax{.open = "<[TOOL_CALLS]>",
+                                    .name_suffix = "<[ARGS]>",
+                                    .name_delimiters = "<"};
+  const auto schema = parse(R"({"type":"object","properties":{
+    "part":{"type":"string"}},"required":["part"],"additionalProperties":false})");
+  const auto tools = [&] {
+    std::vector<JsonConstraint::Tool> list;
+    list.emplace_back("lookup_bin",
+                      JsonConstraint::ToolParameters(schema, false, syntax));
+    return list;
+  };
+  const std::string call =
+      R"(<[TOOL_CALLS]>lookup_bin<[ARGS]>{"part": "XK-71"})";
+  const auto required =
+      JsonConstraint::WithTools(nullptr, tools(), true, false, syntax);
+  assert(Accepts(*required, call));
+  assert(!Accepts(*required,
+                  R"(<[TOOL_CALLS]>lookup_bin<[ARGS]>{"part": "XK-71")"));
+  assert(!Accepts(*required, R"(<[TOOL_CALLS]>lookup_bin<[ARGS]>{})"));
+  assert(!Accepts(*required,
+                  R"(<[TOOL_CALLS]>find_bin<[ARGS]>{"part": "XK-71"})"));
+  const auto parallel =
+      JsonConstraint::WithTools(nullptr, tools(), true, true, syntax);
+  assert(Accepts(*parallel, call + call));
+  const auto automatic =
+      JsonConstraint::WithTools(nullptr, tools(), false, false, syntax);
+  assert(Accepts(*automatic, "The bin is A3."));
+  assert(Accepts(*automatic, call));
+  // Without a name suffix, or with keyword arguments, nothing ends the call.
+  const auto refused = [&](JsonConstraint::ToolSyntax broken) {
+    try {
+      (void)JsonConstraint::WithTools(nullptr, tools(), true, false, broken);
+    } catch (const std::invalid_argument&) {
+      return true;
+    }
+    return false;
+  };
+  auto unnamed = syntax;
+  unnamed.name_suffix.clear();
+  assert(refused(unnamed));
+  auto keywords = syntax;
+  keywords.values.keyword_root = true;
+  assert(refused(keywords));
+}
+
 // A required tagged call may follow a short gap, not unbounded whitespace.
 void TestRequiredTaggedCallLeadingSpace() {
   using Format = JsonConstraint::ToolFormat;
@@ -4041,6 +4088,7 @@ int main(int argc, char** argv) {
   TestNativeRequestMaskReuse();
   TestReasoningConstraint();
   TestAutomaticTools();
+  TestToolSyntaxWithoutClose();
   TestRequiredTaggedCallLeadingSpace();
   TestNativeToolRequiredAlternatives();
   TestRootAnyOfObjects();
