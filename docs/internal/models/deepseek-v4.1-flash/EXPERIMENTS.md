@@ -340,6 +340,16 @@ Rejected or not taken:
   Belady's optimum misses 1.05%. Of the 80.5K missed experts only 5.3K had
   never been seeded or routed, so a calibrated seed ranking (altas's
   largest gain) has little to recover here.
+- A screened greedy head after altas's exact 6-bit head: a Q4_K copy of
+  the Q6_K output head (372 MB) bounds each row's logit by Cauchy-Schwarz
+  (`|q6 . x - q4 . x| <= |q6 - q4| |x|` plus summation error), and only the
+  4-row workgroups that may reach the largest lower bound run the head's row
+  code, the rest -inf: bit-identical (same greedy hash, tested on ties and
+  nonfinite inputs), but the bound kept 0.1-20% of the workgroups on real
+  text and about a third in `gufo bench`, so screen and rescore took 1514 +
+  748 us against the head's 2239 (tg256 20.29/20.23 against 20.18/19.81,
+  within noise). Against a 6.56-bit head a 4-bit screen leaves too little;
+  altas screens a BF16 head.
 - Prefetching decode misses from the router alone: the next layer's
   predicted top 6, one layer ahead, named 23% of the experts that then
   missed, and 20% of what it named was needed.
