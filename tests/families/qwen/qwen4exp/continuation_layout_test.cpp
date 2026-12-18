@@ -53,9 +53,12 @@ void Check(bool mtp) {
   const qfn::ContinuationLayout layout(c, mtp, 100000, 8);
   Require(layout.Components().size() == (mtp ? 130 : 124),
           "state inventory omitted a component");
-  Require(layout.PrivateBytes() == (mtp ? 133032096 : 131614880),
+  // Raw indexer keys: at most one incomplete four-token block per attention
+  // layer (3 x 128 f32), since every pass pools the blocks it completes.
+  Require(layout.PrivateBytes() == (mtp ? 119420576 : 119050400),
           "private byte claim differs from independent geometry");
-  Require(layout.RawCapacity() == 2048, "raw ring reserve is not bounded");
+  Require(layout.RawCapacity() == 3,
+          "raw ring reserve exceeds one incomplete block");
   for (const auto target : {32768U, 100000U}) {
     const auto draft = mtp ? target - 1 : 0;
     const auto positions =
@@ -83,10 +86,14 @@ void Check(bool mtp) {
                 "predictor pools are counted in tokens");
     }
   }
-  // Before sparse attention starts, every raw row is private. Afterwards a
-  // checkpoint can hold an unfinished pool and a lagging predictor together.
-  (void)layout.Positions(2048, mtp ? 2047 : 0, 0, 0);
+  // Pools are complete before the budget too: an unpooled backlog is not a
+  // valid frontier. A checkpoint can hold an unfinished pool and a lagging
+  // predictor together.
+  (void)layout.Positions(2048, mtp ? 2047 : 0, 512, mtp ? 511 : 0);
+  (void)layout.Positions(1027, mtp ? 1026 : 0, 256, mtp ? 256 : 0);
   (void)layout.Positions(2051, mtp ? 2049 : 0, 512, mtp ? 512 : 0);
+  Reject([&] { (void)layout.Positions(2048, mtp ? 2047 : 0, 0, 0); });
+  Reject([&] { (void)layout.Positions(8, 0, 1, 0); });
   Reject([&] { (void)layout.Positions(2049, 0, 0, 0); });
   Reject([&] { (void)layout.Positions(100001, 0, 25000, 0); });
   Reject([&] { (void)layout.Positions(10, 11, 2, 2); });
@@ -95,8 +102,11 @@ void Check(bool mtp) {
   if (!mtp)
     Reject([&] { (void)layout.Positions(10, 1, 2, 0); });
   const qfn::ContinuationLayout short_layout(c, mtp, 1000, 8);
-  Require(short_layout.RawCapacity() == 1000,
+  Require(short_layout.RawCapacity() == 3,
           "short contexts reserve an unreachable raw frontier");
+  const qfn::ContinuationLayout tiny_layout(c, mtp, 2, 8);
+  Require(tiny_layout.RawCapacity() == 2,
+          "tiny contexts reserve an unreachable raw frontier");
   auto no_ple = c;
   no_ple.ple_layer = -1;
   const qfn::ContinuationLayout no_ple_layout(no_ple, mtp, 100000, 8);
@@ -117,7 +127,7 @@ void CheckExtendedContext(bool mtp) {
             "continuation scaling rewrote the native context");
     Require(layout.Components().size() == (mtp ? 130 : 124),
             "extended context changed the state inventory");
-    Require(layout.RawCapacity() == 2048,
+    Require(layout.RawCapacity() == 3,
             "extended context inflated the bounded raw ring");
     for (const auto target : {262145U, context}) {
       const auto draft = mtp ? target - 1 : 0;

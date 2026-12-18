@@ -1621,8 +1621,9 @@ bool Executor::DefaultAttention(
       (void)hipStreamSynchronize(side_stream_);
     return false;
   }
-  // Raw keys survive only until pooling. The ring holds the initial
-  // pre-budget backlog and a batch, independently for trunk and predictor.
+  // Raw keys survive only until pooling: every pass pools the blocks it
+  // completes, so between passes the ring holds at most one incomplete block
+  // (and, after a snapshot written before eager pooling, its backlog).
   if (s.index_k != nullptr && !indexed) {
     if (!(projections_ready
               ? DenseBatch(l.indexer_k, x, s_.ik, n_tokens, error_msg)
@@ -1631,6 +1632,13 @@ bool Executor::DefaultAttention(
     }
     StoreRows(s_.ik, s.index_k, n_tokens, c.indexer_head_dim, pos,
               index_capacity, stream_);
+    // Before the budget nothing reads the pooled keys yet; pooling them now
+    // gives the arithmetic of the deferred pool (same rows, same kernel).
+    if (!sparse)
+      PoolIndexerBlocks(s.index_k, l.indexer_k_norm.f32(), s.block_k,
+                        first_block, pos, n_tokens, pool_grid, c.compress_ratio,
+                        c.indexer_head_dim, c.rotary_dim, c.rope_theta,
+                        c.rms_eps, index_capacity, stream_, s.rope, yarn_);
   }
   const std::uint32_t* mask = nullptr;
   if (sparse) {
@@ -1882,9 +1890,12 @@ void Executor::BatchAttention(const DeviceLayer& l, std::uint32_t il,
                            base.mixed, base.ik, rows, l.indexer_k.rows,
                            l.indexer_k.cols, stream_);
   StoreRowsBatch(base.ik, rows, c.indexer_head_dim, capacity, table, stream_);
-  // Before the token budget DefaultAttention keeps the raw keys only: no
-  // indexer query, pooling or selection, and a dense sweep.
+  // Before the token budget DefaultAttention pools the completed blocks but
+  // runs no indexer query or selection, and sweeps densely.
   if (!sparse) {
+    PoolIndexerBlocksBatch(l.indexer_k_norm.f32(), sessions, pool_grid,
+                           c.compress_ratio, c.indexer_head_dim, c.rotary_dim,
+                           c.rope_theta, c.rms_eps, capacity, table, stream_);
     AttentionBatch(base.q, nullptr, mask_words_, base.ctx, attn_batch_partials_,
                    kAttnSplits, rows, heads.attn, heads.attn_kv, heads.attn_dim,
                    c.compress_ratio, nullptr, nullptr, 0, c.indexer_top_k,
