@@ -363,8 +363,8 @@ A 152,735-token prompt (160K context), power-saver, mostly on battery
 The Gufo UD-IQ2_XXS run was on AC. Under the performance profile Gufo
 prefills the same prompt at 646 to 665 tok/s, llama.cpp at 231 to 236 tok/s.
 
-A coding session at 64K context, on AC in power-saver, where the firmware held
-the APU at 17 to 20 W: write an LRU cache with tests (108-token prompt, 800
+A coding session at 64K context, with the machine otherwise idle, on AC in
+power-saver, where the firmware held the APU at 17 to 20 W (idle 4.5 to 5.0 W): write an LRU cache with tests (108-token prompt, 800
 tokens out), review 51.5K tokens of this repository's C++ (512 out), then two
 follow-up turns that resend the conversation (512 out each). Gufo runs with
 `--cache-ram-bytes off`, llama.cpp with `-np 1`.
