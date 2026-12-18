@@ -23,9 +23,44 @@ to run the model and what speed to expect.
 <!-- END GENERATED MODEL TABLE -->
 
 Install a model's weights with `gufo model install <id>`, as each page shows;
-see [model files](../install.md#model-files).
+see [model files](#model-files).
 Every speed on these pages was measured on Strix Halo with 128 GB of memory,
 on the date given next to it.
 
 Community extensions add other models and variants; see
 [extensions](../extensions.md).
+
+## Model files
+
+Extensions can pin weights by Hugging Face revision, file size and SHA-256.
+`gufo model` downloads those weights and checks each file:
+
+```sh
+gufo model list                   # every model and the extension that offers it
+gufo model install qwen3-asr      # download it
+gufo model install loom-fun/<name>   # an extension resolves the repository
+gufo transcribe --model qwen3-asr --audio speech.wav
+gufo model update                 # move to the files extensions pin now
+gufo model remove qwen3-asr
+gufo model clean                  # list what no installed model needs
+```
+
+`gufo model list --registry` adds the models of [registry](../extensions.md)
+extensions you have not installed, read with Git from each reviewed commit
+without building it. A model without a size pins no download; pass its weights'
+path to `--model`. `--json` reports `extensionStatus` and `downloadable`.
+
+Pass an installed model's ID to `--model`; a path still works for weights you
+download yourself. `install` also fetches a model's default companions, such as
+an image projector or a draft model, and prints their paths. `--component ROLE`
+adds an optional one.
+
+Downloads run over 16 parallel connections (`--connections`), resume after an
+interruption and reuse files already in the Hugging Face cache. Models live in
+`$GUFO_MODELS_DIR`, else `$XDG_DATA_HOME/gufo/models`; models that share a file
+store it once.
+
+A Hugging Face token is optional. Set `HF_TOKEN`, or run `hf auth login`, for
+gated models and higher rate limits; Gufo sends it only to Hugging Face, never
+to the download servers it redirects to. `HF_ENDPOINT` selects a mirror; see
+[proxies and certificates](../cli.md#proxies-and-certificates).

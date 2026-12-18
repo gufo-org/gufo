@@ -70,6 +70,58 @@ The `rdma` check must pass and list the link's device as `active` with RoCE v2
 GIDs. Note the device name and the GID index of the link's address; the pair
 needs both.
 
+## Set up the link on NixOS
+
+Gufo's flake has a NixOS module for the USB4 link. It builds the driver for
+your kernel, creates the dummy network device whose address fills the RoCE
+GIDs, and installs three tools. On other systems, follow the
+[manual setup](internal/server.md#link).
+
+```nix
+{
+  imports = [ gufo.nixosModules.usb4-rdma ];
+  hardware.gufo-usb4-rdma = {
+    enable = true;
+    address = "192.168.240.1/24"; # 192.168.240.2/24 on the other machine
+    tools.groups = [ "wheel" ]; # may run gufo-usb4-tune and gufo-usb4-reset
+    firewall.interfaces = [ "eth0" ];
+    firewall.ports = [ 29600 29601 29602 ]; # rank 0's --tp-bind port and the next two
+  };
+}
+```
+
+By default (`ringfix.enable = true`) the module applies fixes for the kernel's
+thunderbolt driver as kernel patches. Your kernel then differs from the one in
+the NixOS binary cache, so the first switch builds it locally; reboot after
+it. `ringfix.enable = false` keeps the cached kernel, without the fixes for
+ring stalls of about 75 ms, an XDomain use-after-free and stale XDomains after
+the thunderbolt driver unloads with a peer connected. Driver parameters set in the module also apply at the next
+boot. The driver comes from Gufo's `donnerkeule` flake input.
+
+- `gufo-usb4-status` shows each cable's partner, speed and lanes, without
+  touching the link.
+- `gufo-usb4-reset` reloads the RDMA driver on this machine.
+- `gufo-usb4-tune show` lists the driver's run-time parameters;
+  `gufo-usb4-tune` sets them.
+
+Set `linkKick = true` on one machine, not both: it resets that machine's USB4
+router when a cable stays down for minutes after both rebooted together.
+
+`h2h.enable = true` applies AMD's **USB4 H2H Enhancement** at each boot, which
+lifts a cap of about 10 Gb/s per USB4 DMA path; the pair results above were
+measured with it. It runs only on the board and BIOS versions listed in
+`h2h.verifiedBoards` (by default a Framework Desktop and a GMKtec EVO-X2, each
+at one BIOS version) and skips H2H elsewhere.
+
+> **Warning:** H2H writes to the SMU through the BIOS mailbox, and a wrong
+> message can hang the machine until its watchdog resets it. The next boot
+> then skips H2H. To retry, delete the file at `h2h.markerPath` and reboot. If
+> a boot still hangs, add `systemd.mask=gufo-usb4-h2h.service` to the kernel
+> command line.
+
+The [server reference](internal/server.md#nixos-module) describes each part
+of the module.
+
 ## Start a pair
 
 Create a shared secret once, and copy it to both machines, readable by the
@@ -146,10 +198,17 @@ pairing timeouts, shutdown and the disk tier in detail.
 - **The pair stops with `Work Request Flushed Error`, and new pairs fail
   with `Transport endpoint is not connected` while the ports still show
   `active`.** The driver stopped the link after a failed transfer. Stop
-  both ranks, then reload the driver on both machines with
+  both ranks, then run `gufo-usb4-reset` on both machines. Without the NixOS
+  module, reload the driver by hand:
   `sudo rmmod thunderbolt_ibverbs && sudo modprobe thunderbolt_ibverbs roce_netdev=tbv0`.
   If `gufo diagnose --section rdma` doesn't list the devices as `active`
   again, reboot both machines.
+- **A cable is missing or slow in `gufo-usb4-status`.** `STALE XDomain`
+  needs a reboot of that machine. `10.0 Gb/s x2` instead of `20.0 Gb/s x2`
+  needs that cable unplugged and plugged back in. A cable with no entry comes
+  back through `linkKick`; otherwise reboot either machine or replug it. Don't
+  unload or unbind the thunderbolt driver by hand: on Linux 7.3 that leaves
+  the cable down until a reboot.
 - **The pair fails to connect after a driver reload.** The same cable can
   get a different device name on each machine. Match the devices by their
   node GUID (`/sys/class/infiniband/<device>/node_guid`) and pass each

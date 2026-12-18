@@ -263,7 +263,7 @@ diagnostics::DiagnosticReport CollectDiagnostics(
     report.AddCheck(std::move(check));
 
     // The GTT pool caps how much system memory the GPU can map. The amdgpu
-    // default is half of RAM; docs/install.md recommends RAM less 4 GiB.
+    // default is half of RAM; docs/install/host.md recommends RAM less 4 GiB.
     if (inventory.gpu.gtt && inventory.memory.total_bytes != 0) {
       diagnostics::DiagnosticCheck gtt_check;
       gtt_check.name = "gtt";
@@ -289,7 +289,7 @@ diagnostics::DiagnosticReport CollectDiagnostics(
             " GiB of RAM and a GTT limit of " + FormatGib(gtt.total_bytes) +
             " GiB; set the UMA frame buffer to its 512 MiB minimum, then "
             "rerun gufo diagnose for the amdgpu.gttsize to boot with (see "
-            "docs/install.md)";
+            "docs/install/host.md)";
       } else if (diagnostics::GttBelowRecommended(
                      gtt.total_bytes, inventory.memory.total_bytes)) {
         const auto recommended_mib = recommended >> 20;
@@ -300,7 +300,7 @@ diagnostics::DiagnosticReport CollectDiagnostics(
             " GiB); boot with amdgpu.gttsize=" +
             std::to_string(recommended_mib) +
             " ttm.pages_limit=" + std::to_string(recommended_mib * 256) +
-            " (see docs/install.md)";
+            " (see docs/install/host.md)";
       } else {
         gtt_check.status = diagnostics::DiagnosticStatus::kPass;
         gtt_check.message = "GTT limit " + FormatGib(gtt.total_bytes) +

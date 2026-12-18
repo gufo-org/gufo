@@ -1694,9 +1694,12 @@ it. The driver's run-time parameters stay at their defaults
 1000): as of December 2026, other values left pair decode within 1-2%.
 
 > **Warning:** the H2H tool writes to the SMU through the BIOS mailbox. A
-> wrong message can hang the machine until a watchdog resets it. It needs an
-IPv4 address on a network device (a dummy one will do), and `thunderbolt_net`
-unloaded, since that driver takes the same rings:
+> wrong message can hang the machine until a watchdog resets it.
+
+On NixOS, `gufo.nixosModules.usb4-rdma` does the whole setup; see
+[NixOS module](#nixos-module) below. Elsewhere, set it up by hand. The driver
+needs an IPv4 address on a network device (a dummy one will do), and
+`thunderbolt_net` unloaded, since that driver takes the same rings:
 
 ```sh
 sudo modprobe -r thunderbolt_net
@@ -1724,6 +1727,81 @@ a decode step's partial sum (10 KiB) in 24.5 µs and 16 MiB at 7.2 GB/s each
 way (median, `qwen4exp_tp_exchange_bench --rdma`). Decode and prefill rates
 over this link are in the model's
 [benchmarks](models/qwen3.8-flash-next/BENCHMARKS.md#two-hosts-over-rdma).
+
+#### NixOS module
+
+`gufo.nixosModules.usb4-rdma` (`.devops/nix/usb4-rdma/`) imports the
+donnerkeule NixOS module from Gufo's `donnerkeule` flake input and sets
+`hardware.gufo-usb4-rdma`. [Two machines](../two-machines.md#set-up-the-link-on-nixos)
+shows the user-facing setup; the option descriptions in `module.nix` are the
+reference. What it configures, and why:
+
+- **Driver.** thunderbolt_ibverbs built for the host kernel and signed with
+  kmodigest (the upstream package installs the `.ko` by hand, so nixpkgs's
+  module certificate aggregation would miss it). `thunderbolt_net` is
+  blacklisted, so the driver gets all four rails. `moduleOptions` go to
+  modprobe.d and apply at the next boot: the module is never reloaded on a
+  switch. `profiling` and `devParams` select the build with the `tbv_perf_wire`
+  tracepoints or the development parameters. The boot check
+  (`thunderbolt-ibverbs-check`) waits up to 90 s for four ready rails; it cannot
+  see a wedged data path whose rails still report ready.
+- **Kernel patches.** `ringfix.enable` (default on) applies donnerkeule's
+  thunderbolt fixes for AMD NHIs: ring stalls of about 75 ms, an XDomain
+  use-after-free, and stale XDomains after a domain removal. They force a local
+  kernel build. Turn them off once the kernel contains them; the kernel build
+  then fails on them.
+- **RoCE netdev.** A dummy `tbv0` with `address`, through NetworkManager,
+  systemd-networkd or a oneshot unit, whichever the host uses
+  (`netdev.backend`). The address only fills the GID table: it must differ per
+  host and is never dialled.
+- **H2H** (`h2h.enable`). `gufo-usb4-h2h.service` runs before
+  systemd-modules-load and the udev coldplug, with thunderbolt blacklisted for
+  udev and on the kernel command line, so it sends the SMU message and resets
+  both routers before the driver owns them: no XDomain, ring or rail exists
+  yet, and the peer only sees its cable drop as during a reboot. The unit
+  loads thunderbolt when it is done. It runs once per boot and only while the
+  system is booting; a later start, a deploy or a switch never resets a
+  router. It only runs on the `board_name|bios_version` pairs in
+  `h2h.verifiedBoards`, so a BIOS update turns H2H off until the new version is
+  checked and added. It writes `h2h.markerPath` before the SMU message and
+  removes it afterwards; a boot that finds it skips H2H, so one power cycle
+  after a hang gives a clean boot. Keep the marker on storage that survives a
+  reboot and is mounted in the initrd. The module loads `sp5100_tco` in the
+  initrd and defaults `RuntimeWatchdogSec` to 30 s, so a hang resets the board.
+  Upstream's `usb4-h2h.sh` is not installed: it reloads thunderbolt with peers
+  connected.
+- **Link kick** (`linkKick`, one host of the pair). When both hosts reset
+  their routers at nearly the same time, a cable can stay down. Five minutes
+  after boot, once a cable has had no XDomain for 4 min, the timer resets that
+  router alone, up to three times per boot. It never touches a cable that is up,
+  slow or stale, or a domain with any XDomain entry or `usb4_rdma` device: an
+  unbind while the XDomain is being torn down can block with the NHI device
+  lock held.
+- **Tools.** `gufo-usb4-status` is read-only: partners, lane speed and lanes,
+  stale XDomains, port link state and this boot's H2H and link-kick lines.
+  `gufo-usb4-tune` sets the three run-time DMA-BUF parameters (range-checked)
+  and the `tbv_perf` event. `gufo-usb4-reset` refuses while a process holds an
+  RDMA device, then reloads thunderbolt_ibverbs from the current system with
+  its modprobe.d options and waits for an `ACTIVE` device. `tools.users` and
+  `tools.groups` may run the last two without a password, through doas, sudo
+  or sudo-rs (`tools.elevation`, the enabled one by default).
+- **Metrics** (`metrics.enable`). Link, lane, stale-XDomain and rail gauges
+  every 30 s, plus the H2H outcome, for node_exporter's textfile collector.
+  They read only thunderbolt-core sysfs attributes and directory listings,
+  never thunderbolt_ibverbs, whose readers hang in the kernel when it is
+  wedged. For the same reason the module always disables node_exporter's
+  `infiniband` collector.
+- **Firewall.** Unchanged unless `firewall.interfaces` is set; then
+  `firewall.ports` (default TCP 18515, perftest's QP exchange) open on those
+  interfaces. For a pair, add rank 0's `--tp-bind` port and the two after it.
+  perftest's exchange is not authenticated: open the ports to the peer only.
+- **Runtime PM.** A udev rule keeps the Strix Halo NHIs (1022:158d/158e) and
+  host routers out of runtime suspend, or a link may never train.
+
+Never unbind, reset or unload the thunderbolt stack by hand on Linux 7.3:
+unbinding an NHI with a peer connected leaves its XDomain registered, and the
+cable stays down until that host reboots (`gufo-usb4-status` shows
+`STALE XDomain`). `gufo-usb4-reset` only reloads thunderbolt_ibverbs.
 
 ### Pairing and shutdown
 

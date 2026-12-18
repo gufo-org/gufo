@@ -28,6 +28,7 @@ REQUIRED_DOC_FILES = [
     "docs/internal/development.md",
     "docs/internal/releasing.md",
     "docs/models/README.md",
+    "docs/install/README.md",
     "docs/server.md",
     "docs/internal/testing.md",
     "docs/internal/benchmarks.md",
@@ -242,10 +243,11 @@ def check_links_and_anchors(repo_root: Path, md_files: List[Path]) -> Tuple[int,
     return total_links_checked, errors
 
 
-# Public pages: docs/*.md and docs/models/*.md; docs/AGENTS.md and
-# docs/internal/ are not published. See docs/AGENTS.md.
+# Public pages: docs/*.md and docs/<section>/*.md, where a section is a
+# directory with a README.md index (docs/models/, docs/install/); docs/AGENTS.md,
+# docs/internal/ and docs/figures/ are not published. See docs/AGENTS.md.
 DOCS_INDEX = "docs/README.md"
-MODELS_INDEX = "docs/models/README.md"
+UNPUBLISHED_DIRS = {"internal", "figures"}
 PAGE_BUDGET = 250
 MODEL_PAGE_BUDGET = 120
 FILLER_REGEX = re.compile(
@@ -258,10 +260,30 @@ FIGURE_MAX_BYTES = 30 * 1024
 FIGURE_FORBIDDEN = ("<script", "<foreignObject", "<image", "@import", "url(http", "@font-face")
 
 
+def section_dirs(repo_root: Path) -> List[Path]:
+    """Published sections: docs/<dir>/ with a README.md index."""
+    docs = repo_root / "docs"
+    return sorted(d for d in docs.iterdir()
+                  if d.is_dir() and d.name not in UNPUBLISHED_DIRS and (d / "README.md").exists())
+
+
 def public_pages(repo_root: Path) -> List[Path]:
-    """Published pages: docs/*.md and docs/models/*.md, without agent files."""
-    pages = sorted((repo_root / "docs").glob("*.md")) + sorted((repo_root / "docs/models").glob("*.md"))
+    """Published pages: docs/*.md and each section's *.md, without agent files."""
+    pages = sorted((repo_root / "docs").glob("*.md"))
+    for section in section_dirs(repo_root):
+        pages += sorted(section.glob("*.md"))
     return [p for p in pages if p.name not in {"AGENTS.md", "CLAUDE.md"}]
+
+
+def index_links(index: Path) -> Set[Path]:
+    """Local pages an index links to, resolved."""
+    links: Set[Path] = set()
+    if index.exists():
+        for match in MD_LINK_REGEX.finditer(strip_fenced_blocks(index.read_text(encoding="utf-8"))):
+            target = match.group("target").split("#", 1)[0]
+            if target and "://" not in target:
+                links.add((index.parent / target).resolve())
+    return links
 
 
 def prose_lines(content: str) -> List[str]:
@@ -277,14 +299,10 @@ def prose_lines(content: str) -> List[str]:
 def check_public_pages(repo_root: Path) -> List[str]:
     """Apply the docs/AGENTS.md rules to every published page."""
     errors: List[str] = []
-    index_links: Set[Path] = set()
-    for index in (DOCS_INDEX, MODELS_INDEX):
-        path = repo_root / index
-        if path.exists():
-            for match in MD_LINK_REGEX.finditer(strip_fenced_blocks(path.read_text(encoding="utf-8"))):
-                target = match.group("target").split("#", 1)[0]
-                if target and "://" not in target:
-                    index_links.add((path.parent / target).resolve())
+    docs_index = repo_root / DOCS_INDEX
+    linked = {docs_index.resolve(): index_links(docs_index)}
+    for section in section_dirs(repo_root):
+        linked[(section / "README.md").resolve()] = index_links(section / "README.md")
     for page in public_pages(repo_root):
         rel = page.relative_to(repo_root).as_posix()
         content = page.read_text(encoding="utf-8")
@@ -293,8 +311,12 @@ def check_public_pages(repo_root: Path) -> List[str]:
             errors.append(f"{rel}:1: Public page must start with a '# Title' line")
         elif len(lines) < 3 or lines[1] != "" or not lines[2].strip() or lines[2].startswith(("#", "|", "- ", "* ", "```", "~~~", "!", ">")):
             errors.append(f"{rel}:3: Title must be followed by a blank line and a summary paragraph")
-        if rel not in (DOCS_INDEX, MODELS_INDEX) and page.resolve() not in index_links:
-            errors.append(f"{rel}: Public page is not linked from {DOCS_INDEX} or {MODELS_INDEX}")
+        # A section page is listed by its section's README.md; a top-level page and
+        # each section README.md by docs/README.md.
+        in_section = page.parent != repo_root / "docs"
+        index = (page.parent / "README.md") if in_section and page.name != "README.md" else docs_index
+        if page.resolve() != docs_index.resolve() and page.resolve() not in linked[index.resolve()]:
+            errors.append(f"{rel}: Public page is not linked from {index.relative_to(repo_root).as_posix()}")
         budget = MODEL_PAGE_BUDGET if page.parent.name == "models" and page.name != "README.md" else PAGE_BUDGET
         if len(lines) > budget:
             errors.append(f"{rel}: {len(lines)} lines exceed the {budget}-line budget; split it or move detail to docs/internal/")

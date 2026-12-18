@@ -4,7 +4,7 @@ How the repository is laid out, how to build and test it, and the conventions
 for adding code. Production targets Linux x86-64 on an AMD RDNA 3.5 integrated
 GPU (`gfx1151` Strix Halo or `gfx1150` Strix Point); CMake owns compiler flags, dependencies and installation, and Nix
 supplies the pinned toolchain. Dependencies and versions are in
-[install](../install.md#build-from-source); repository rules for agents and
+[install](../install/source.md); repository rules for agents and
 contributors are in [AGENTS.md](../../AGENTS.md).
 
 ## Repository layout

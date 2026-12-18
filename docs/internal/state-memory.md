@@ -164,7 +164,7 @@ heap (on Linux, the `amdgpu.gttsize` limit) and pinned host pages are not.
 With a 100 GiB limit on a 128 GiB host, borrowing took 2 GiB at load and grew
 the cache until Flash-Next's graph instantiation ran out of heap (18 MB free);
 the same host on main kept 14 GB free. Install's
-[memory settings](../install.md#memory-settings) set the limit to cover RAM.
+[memory settings](../install/host.md#memory-settings) set the limit to cover RAM.
 
 ## Shared pages
 
