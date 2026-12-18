@@ -198,7 +198,7 @@ def render_charts(config: BenchConfig, document: str, only: set[str] | None = No
     """Draw charts for rendered tables and place an image line after each table."""
     from .tp2 import Q8_LABEL, TABLES as RDMA_TABLES, chart_q8, chart_rdma
 
-    known = {t.id: t for t in config.tables()}
+    known = {t.id: t for t in config.tables() if not t.generic}
     written: list[str] = []
     chart_dir = config.model_dir / CHART_DIR
     tables = {m.group("id"): parse_table(m.group("body")) for m in MARKER_RE.finditer(document)}

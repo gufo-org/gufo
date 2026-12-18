@@ -1,0 +1,220 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/gufo-org/gufo/schemas/benchmarks.schema.json",
+  "title": "Gufo model benchmarks",
+  "description": "docs/internal/models/<model>/benchmarks.json. Metric, parameter and profile ids come from benchmark-metrics.json; tools/gufo/benchmarks checks the references this schema cannot: ids resolve, result params equal the suite axes, measured results carry every suite metric, and each id the category profile requires is met by a suite with that id or by `<id>-<variant>` suites whose `variant` is set. Readers ignore unknown fields.",
+  "type": "object",
+  "required": ["schema", "model", "hosts", "engines", "runs", "suites"],
+  "properties": {
+    "schema": {"const": "gufo-benchmarks/1"},
+    "model": {"$ref": "#/$defs/model"},
+    "hosts": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/key"},
+      "additionalProperties": {"$ref": "#/$defs/host"}
+    },
+    "engines": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": {"$ref": "#/$defs/key"},
+      "additionalProperties": {"$ref": "#/$defs/engine"}
+    },
+    "runs": {
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/key"},
+      "additionalProperties": {"$ref": "#/$defs/run"}
+    },
+    "suites": {"type": "array", "items": {"$ref": "#/$defs/suite"}}
+  },
+  "$defs": {
+    "key": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$"},
+    "date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
+    "text": {"type": "string", "minLength": 1},
+    "scalar": {"type": ["string", "number", "boolean"]},
+    "model": {
+      "type": "object",
+      "required": ["id", "name", "category", "summary"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$"},
+        "name": {"$ref": "#/$defs/text"},
+        "short": {"$ref": "#/$defs/text"},
+        "category": {"$ref": "#/$defs/key"},
+        "summary": {"$ref": "#/$defs/text"},
+        "format": {"$ref": "#/$defs/text"},
+        "platform": {
+          "description": "The platform tables and highlights show by default (Strix Halo when absent).",
+          "$ref": "#/$defs/text"
+        },
+        "notes": {"type": "array", "items": {"type": "string"}},
+        "sources": {"type": "array", "items": {"$ref": "#/$defs/text"}, "uniqueItems": true},
+        "variants": {
+          "type": "object",
+          "propertyNames": {"$ref": "#/$defs/key"},
+          "additionalProperties": {
+            "type": "object",
+            "required": ["label"],
+            "properties": {
+              "label": {"$ref": "#/$defs/text"},
+              "description": {"type": "string"}
+            }
+          }
+        },
+        "highlights": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["suite", "params", "metric", "label"],
+            "properties": {
+              "suite": {"$ref": "#/$defs/key"},
+              "params": {"type": "object", "additionalProperties": {"$ref": "#/$defs/scalar"}},
+              "metric": {"$ref": "#/$defs/key"},
+              "engine": {"$ref": "#/$defs/key"},
+              "platform": {"description": "The platform of the result; the model's default when absent.", "$ref": "#/$defs/text"},
+              "label": {"$ref": "#/$defs/text"}
+            }
+          }
+        }
+      }
+    },
+    "host": {
+      "type": "object",
+      "required": ["gpuArchitecture"],
+      "properties": {
+        "gpuArchitecture": {"$ref": "#/$defs/text"},
+        "gpuName": {"type": "string"},
+        "cpuModel": {"type": "string"},
+        "memoryTotalBytes": {"type": "integer", "minimum": 0},
+        "kernelRelease": {"type": "string"},
+        "rocmVersion": {"type": "string"},
+        "osName": {"type": "string"},
+        "platform": {
+          "description": "Hardware platform (Strix Halo, Gorgon Halo, Strix Point, ...), derived from the fingerprint; required in this repository. Results are compared only within one platform.",
+          "$ref": "#/$defs/text"
+        }
+      }
+    },
+    "engine": {
+      "type": "object",
+      "required": ["name", "role"],
+      "properties": {
+        "name": {"$ref": "#/$defs/text"},
+        "role": {"enum": ["subject", "reference"]},
+        "homepage": {"type": "string", "pattern": "^https://"}
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["engine", "version", "date", "host"],
+      "properties": {
+        "engine": {"$ref": "#/$defs/key"},
+        "version": {"$ref": "#/$defs/text"},
+        "dirty": {"type": "boolean"},
+        "patch_id": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+        "build": {"$ref": "#/$defs/text"},
+        "date": {"$ref": "#/$defs/date"},
+        "host": {"$ref": "#/$defs/key"},
+        "command": {"type": "array", "items": {"type": "string"}},
+        "extension": {
+          "type": "object",
+          "required": ["name", "version", "revision"],
+          "properties": {
+            "name": {"$ref": "#/$defs/text"},
+            "version": {"$ref": "#/$defs/text"},
+            "revision": {"$ref": "#/$defs/text"}
+          }
+        },
+        "notes": {"type": "array", "items": {"type": "string"}},
+        "evidence": {
+          "description": "Raw per-sample data, never rendered. Optional for readers and extension files; in-tree files keep it in artifacts/evidence/<run-id>.json (gufo-benchmark-evidence/1).",
+          "type": "object"
+        }
+      }
+    },
+    "suite": {
+      "type": "object",
+      "required": ["id", "title", "fixed", "axes", "metrics", "results"],
+      "properties": {
+        "id": {"$ref": "#/$defs/key"},
+        "title": {"$ref": "#/$defs/text"},
+        "description": {"type": "string"},
+        "variant": {"$ref": "#/$defs/key"},
+        "fixed": {"type": "object", "additionalProperties": {"$ref": "#/$defs/scalar"}},
+        "axes": {"type": "array", "items": {"$ref": "#/$defs/key"}, "uniqueItems": true},
+        "metrics": {"type": "array", "items": {"$ref": "#/$defs/key"}, "minItems": 1, "uniqueItems": true},
+        "compare": {"$ref": "#/$defs/key"},
+        "display": {"$ref": "#/$defs/display"},
+        "results": {"type": "array", "items": {"$ref": "#/$defs/result"}}
+      }
+    },
+    "display": {
+      "description": "Markdown presentation only: an axis shown as column groups, a speed ratio between two of its values, header labels for axes, and units to show metrics in.",
+      "type": "object",
+      "properties": {
+        "columns": {"$ref": "#/$defs/key"},
+        "ratio": {
+          "type": "object",
+          "required": ["label", "of", "to"],
+          "properties": {
+            "label": {"$ref": "#/$defs/text"},
+            "of": {"$ref": "#/$defs/scalar"},
+            "to": {"$ref": "#/$defs/scalar"},
+            "style": {"enum": ["percent", "times"]},
+            "digits": {"type": "integer", "minimum": 0}
+          }
+        },
+        "labels": {"type": "object", "additionalProperties": {"$ref": "#/$defs/text"}},
+        "units": {"type": "object", "additionalProperties": {"enum": ["s", "ms", "us", "B", "KiB", "MiB", "GiB", "tok/s", "ktok/s"]}}
+      }
+    },
+    "result": {
+      "type": "object",
+      "required": ["engine", "params", "status"],
+      "properties": {
+        "engine": {"$ref": "#/$defs/key"},
+        "params": {"type": "object", "additionalProperties": {"$ref": "#/$defs/scalar"}},
+        "status": {"enum": ["measured", "todo", "unsupported", "inconclusive"]},
+        "run": {"$ref": "#/$defs/key"},
+        "reason": {"type": "string"},
+        "metrics": {
+          "type": "object",
+          "additionalProperties": {"$ref": "#/$defs/value"}
+        },
+        "declared": {
+          "description": "An unsupported cell declared by hand (`model-bench declare`), not found by a run.",
+          "const": true
+        },
+        "evidence": {
+          "description": "Raw per-sample data, never rendered. Optional for readers and extension files; in-tree files keep it in artifacts/evidence/<run-id>.json under the result's suite and params.",
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {"properties": {"status": {"enum": ["measured", "inconclusive"]}}},
+          "then": {"required": ["run"]}
+        },
+        {
+          "if": {"properties": {"status": {"const": "todo"}}},
+          "then": {"not": {"required": ["run"]}}
+        },
+        {
+          "if": {"required": ["declared"]},
+          "then": {"properties": {"status": {"const": "unsupported"}}, "not": {"required": ["run"]}}
+        }
+      ]
+    },
+    "value": {
+      "type": "object",
+      "required": ["value"],
+      "properties": {
+        "value": {"type": ["number", "null"]},
+        "sd": {"type": ["number", "null"], "minimum": 0},
+        "n": {"type": "integer", "minimum": 1},
+        "digits": {"type": "integer", "minimum": 0, "description": "Decimals the value was reported with; rendering only."},
+        "status": {"enum": ["unsupported"]}
+      },
+      "if": {"properties": {"value": {"type": "null"}}},
+      "then": {"required": ["status"]}
+    }
+  }
+}

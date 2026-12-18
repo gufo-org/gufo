@@ -10,11 +10,13 @@ predictor T 0.8 / top-k 30 / top-p 0.9.
 
 2026-09-21, one cold-file-cache launch to HTTP readiness at context 4096:
 
-| Variant | Ready |
+<!-- bench:loading -->
+| Variant | Ready (s) |
 | --- | ---: |
-| CustomVoice | 1.59 s |
-| VoiceDesign | 1.48 s |
-| Base ICL | 1.84 s |
+| CustomVoice | 1.59 |
+| VoiceDesign | 1.48 |
+| Base ICL | 1.84 |
+<!-- /bench -->
 
 Short seed-42 control, “Hello from Gufo.”: warm complete WAV latency is
 **0.57 / 0.51 / 0.74 s** respectively. Base uses that same 1.36-second speech
@@ -32,11 +34,23 @@ loaded speaker encoder.
 requests after one warmup; PCM streaming is one separate check.
 RTF = request time / generated audio duration, lower is better.
 
-| Variant | Buffered WAV | RTF | First PCM audio | Complete PCM |
-| --- | ---: | ---: | ---: | ---: |
-| CustomVoice | 2.018 s | 0.394 | 0.201 s | 2.059 s |
-| VoiceDesign | 2.024 s | 0.395 | 0.201 s | 2.065 s |
-| Base ICL | 2.234 s | 0.436 | 0.345 s | 2.247 s |
+<!-- bench:single-request -->
+| Variant | Total (s) | Real-time factor (x) |
+| --- | ---: | ---: |
+| CustomVoice | 2.018 | 0.394 |
+| VoiceDesign | 2.024 | 0.395 |
+| Base ICL | 2.234 | 0.436 |
+<!-- /bench -->
+
+Streamed PCM, first audio and the complete request:
+
+<!-- bench:streaming -->
+| Variant | First audio (s) | Total (s) |
+| --- | ---: | ---: |
+| CustomVoice | 0.201 | 2.059 |
+| VoiceDesign | 0.201 | 2.065 |
+| Base ICL | 0.345 | 2.247 |
+<!-- /bench -->
 
 All three variants return identical buffered/streamed PCM and repeat their
 seeded waveforms exactly. Base uses a cached 15.05-second reference clip with
@@ -53,20 +67,37 @@ Natural-EOS duration and intelligibility are reported in
 
 One warmed loopback check per transport; WebSocket uses TCP_NODELAY:
 
-| Transport | First audio | Complete request |
+<!-- bench:transports -->
+| Transport | First audio (s) | Total (s) |
 | --- | ---: | ---: |
-| PCM HTTP | 0.199 s | 2.053 s |
-| SSE | 0.201 s | 2.051 s |
-| WebSocket | 0.199 s | 2.048 s |
+| PCM HTTP | 0.199 | 2.053 |
+| SSE | 0.201 | 2.051 |
+| WebSocket | 0.199 | 2.048 |
+<!-- /bench -->
 
 WAV, PCM, SSE and WebSocket return identical PCM bytes.
 
-| C | CustomVoice wall (64 frames) | CustomVoice aggregate speed | Base ICL wall (64 frames) | Base ICL aggregate speed | Extra GTT peak / idle (`--context 4096`) |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1.968 s | 2.60x RT | 2.069 s (2.138 s at ctx 4096) | 2.48x RT | +0 MiB / +0 MiB |
-| 2 | 2.337 s | 4.38x RT | 2.570 s | 3.99x RT | +56 MiB / +0 MiB |
-| 4 | 2.978 s | 6.88x RT | 3.372 s (3.467 s at ctx 4096) | 6.07x RT | +168 MiB / +0 MiB |
-| 8 | 4.553 s | 9.00x RT | 5.274 s (5.379 s at ctx 4096) | 7.77x RT | +392 MiB / +0 MiB |
+<!-- bench:multi-request -->
+| Concurrent requests | CustomVoice Total (s) | CustomVoice Real-time speed (x) | Base ICL Total (s) | Base ICL Real-time speed (x) |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1.968 | 2.60 | 2.069 | 2.48 |
+| 2 | 2.337 | 4.38 | 2.570 | 3.99 |
+| 4 | 2.978 | 6.88 | 3.372 | 6.07 |
+| 8 | 4.553 | 9.00 | 5.274 | 7.77 |
+<!-- /bench -->
+
+Wall time is per 64-frame request; speed is the group's summed real-time speed.
+With `--context 4096`, Base ICL takes 2.138 s at C = 1, 3.467 s at C = 4 and
+5.379 s at C = 8. Extra GTT at `--context 4096`:
+
+<!-- bench:gtt -->
+| Concurrent requests | Extra GTT peak (MiB) | Extra GTT idle (MiB) |
+| ---: | ---: | ---: |
+| 1 | 0 | 0 |
+| 2 | 56 | 0 |
+| 4 | 168 | 0 |
+| 8 | 392 | 0 |
+<!-- /bench -->
 
 GPU execution uses frame-level continuous batching across up to 8 concurrent
 slots (talker + code predictor share one BF16 weight pass per step while keeping
@@ -109,9 +140,11 @@ Qwen3-ASR transcribes the NPU audio for CustomVoice and VoiceDesign word for
 word as it does the GPU audio; `tests/functional/model_services.py tts --npu`
 passes for every variant.
 
-| Variant | GPU RTF | NPU RTF | NPU speed / GPU |
+<!-- bench:npu -->
+| Variant | GPU Real-time factor (x) | NPU Real-time factor (x) | NPU speed / GPU |
 | --- | ---: | ---: | ---: |
 | CustomVoice | 0.396 | 0.72 | 55% |
+<!-- /bench -->
 
 The talker decodes on the fused Qwen3 decoder (about 31 ms per 80 ms frame),
 the code predictor on four CPU threads (`CpuPredictor`, about 10 ms), and the

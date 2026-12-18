@@ -140,7 +140,7 @@ The pinned `.#llama-cpp-reference` (b11069) predates Inkling. No llama.cpp
 build loads the DSpark drafter (`joint_proj.weight` is 5,120 × 768 in the
 file, 2,816 × 768 in llama.cpp's DSpark loader; the Inkling drafter's support,
 llama.cpp #32218, is not merged). Its DSpark and loading cells are N/A
-([`artifacts/unavailable.json`](artifacts/unavailable.json)).
+(declared `unsupported` in [`benchmarks.json`](benchmarks.json)).
 
 ```sh
 FILES="--gguf Inkling-2-Mini-UD-Q4_K_XL.gguf --dspark dspark-Inkling-2-Mini-Q8_0.gguf"

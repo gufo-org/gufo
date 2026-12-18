@@ -234,6 +234,18 @@
             ];
           };
 
+          benchmarksSource = mkFilteredSource {
+            directories = [
+              "docs/internal/models"
+              "schemas"
+              "tools/gufo"
+            ];
+            files = [
+              "tests/tools/benchmarks_test.py"
+              "tools/ci/check-benchmarks.py"
+            ];
+          };
+
           h3ManifestSource = mkFilteredSource {
             directories = [
               "tools/gufo"
@@ -454,6 +466,17 @@
             echo "PASS: Documentation check clean" > $out/result.txt
           '';
 
+          benchmarksCheck = pkgsSys.runCommand "check-benchmarks" {
+            nativeBuildInputs = [ pkgsSys.python3 pkgsSys.git ];
+            src = benchmarksSource;
+          } ''
+            cd "$src"
+            mkdir -p $out
+            python3 tools/ci/check-benchmarks.py --root "$src"
+            HOME=$TMPDIR python3 -B tests/tools/benchmarks_test.py
+            echo "PASS: Benchmark results valid and rendered" > $out/result.txt
+          '';
+
           h3ManifestCheck = pkgsSys.runCommand "check-h3-manifest" {
             nativeBuildInputs = [ pkgsSys.python3 ];
             src = h3ManifestSource;
@@ -558,8 +581,11 @@
           '' + pkgsSys.lib.optionalString (!compileOnly) ''
             test_jobs="$NIX_BUILD_CORES"
             if [[ "$test_jobs" -eq 0 || "$test_jobs" -gt 4 ]]; then test_jobs=4; fi
+            # benchmarks_test reads every model's results under docs/, which
+            # this source leaves out so that doc edits do not rebuild the tests;
+            # checks.benchmarks runs it on those files.
             ctest --output-on-failure --parallel "$test_jobs" --timeout 120 \
-              --label-exclude h3-qualification --exclude-regex '^serving_bench_test$'
+              --label-exclude h3-qualification --exclude-regex '^(serving_bench_test|benchmarks_test)$'
 
             # Build the real CPU lock-mode executable, using the same source
             # and toolchain. This does not replace shipped HIP qualification.
@@ -747,6 +773,7 @@
           static-analysis = staticAnalysisCheck;
           dependency-inventory = dependencyInventoryCheck;
           docs = docsCheck;
+          benchmarks = benchmarksCheck;
           h3-manifest = h3ManifestCheck;
           h3-quality = h3QualityCheck;
           h3-ml-quality = h3MlQualityCheck;

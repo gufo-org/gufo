@@ -1,0 +1,80 @@
+{
+  "schema": "gufo-benchmark-evidence/1",
+  "run": "llama.cpp-2026-09-23-unknown-loading",
+  "evidence": {
+    "source": {
+      "buildMode": "nix-release",
+      "dirty": true,
+      "revision": "628ed18ee92a973d5026b33644d9cb906116ff9d"
+    },
+    "artifactType": "model-bench-table",
+    "mode": null,
+    "model": {
+      "id": "Qwen3.8-27B",
+      "variant": null
+    },
+    "referenceName": "llama.cpp",
+    "schemaVersion": 1,
+    "table": "loading",
+    "target": "reference"
+  },
+  "results": [
+    {
+      "suite": "loading",
+      "params": {
+        "model_variant": "q4"
+      },
+      "evidence": {
+        "command": "llama-server -m Qwen3.8-27B-UD-Q4_K_XL.gguf -c 262144 -np 1 --port 52693 --host 127.0.0.1 --alias bench -ngl 999 -fa on --cache-reuse 0 --jinja --reasoning off --cache-ram 0 --spec-type draft-dflash --spec-draft-model Qwen3.8-27B-DFlash2-Q4_K_M.gguf --spec-draft-ngl 999",
+        "fileCacheAudit": [
+          {
+            "afterBytes": 0,
+            "at": "2026-09-23T19:42:02.991255+02:00",
+            "beforeBytes": 0,
+            "file": "Qwen3.8-27B-UD-Q4_K_XL.gguf"
+          },
+          {
+            "afterBytes": 0,
+            "at": "2026-09-23T19:42:05.918852+02:00",
+            "beforeBytes": 31457992704,
+            "file": "Qwen3.8-27B-UD-Q8_K_XL.gguf"
+          },
+          {
+            "afterBytes": 0,
+            "at": "2026-09-23T19:42:06.011423+02:00",
+            "beforeBytes": 1143009280,
+            "file": "Qwen3.8-27B-DFlash2-Q4_K_M.gguf"
+          }
+        ]
+      }
+    },
+    {
+      "suite": "loading",
+      "params": {
+        "model_variant": "q8"
+      },
+      "evidence": {
+        "fileCacheAudit": [
+          {
+            "afterBytes": 0,
+            "at": "2026-09-23T19:42:33.303143+02:00",
+            "beforeBytes": 17215016960,
+            "file": "Qwen3.8-27B-UD-Q4_K_XL.gguf"
+          },
+          {
+            "afterBytes": 0,
+            "at": "2026-09-23T19:42:34.449949+02:00",
+            "beforeBytes": 0,
+            "file": "Qwen3.8-27B-UD-Q8_K_XL.gguf"
+          },
+          {
+            "afterBytes": 0,
+            "at": "2026-09-23T19:42:34.549736+02:00",
+            "beforeBytes": 1143009280,
+            "file": "Qwen3.8-27B-DFlash2-Q4_K_M.gguf"
+          }
+        ]
+      }
+    }
+  ]
+}

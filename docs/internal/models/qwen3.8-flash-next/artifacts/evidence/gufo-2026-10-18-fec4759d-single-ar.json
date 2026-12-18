@@ -1,0 +1,170 @@
+{
+  "schema": "gufo-benchmark-evidence/1",
+  "run": "gufo-2026-10-18-fec4759d-single-ar",
+  "evidence": {
+    "artifactType": "model-bench-table",
+    "mode": null,
+    "model": {
+      "id": "Qwen3.8-Flash-Next",
+      "variant": null
+    },
+    "referenceName": "llama.cpp",
+    "schemaVersion": 1,
+    "table": "single-ar",
+    "target": "gufo"
+  },
+  "results": [
+    {
+      "suite": "single-ar",
+      "params": {
+        "depth": 0
+      },
+      "evidence": {
+        "counts": [
+          {
+            "cache_n": 0,
+            "completion_sha256": "b7df29a4a061aef9f0eb72057935f0523ab707463a2ad1f9767d77922f866839",
+            "draft_n": 0,
+            "draft_n_accepted": 0,
+            "predicted_n": 128,
+            "prompt_n": 2040
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-ar",
+      "params": {
+        "depth": 4096
+      },
+      "evidence": {
+        "counts": [
+          {
+            "cache_n": 4095,
+            "completion_sha256": "eb200472459cc84364f98335fb0a5d9d870a490c380ed12187ec7ee255926bb4",
+            "draft_n": 0,
+            "draft_n_accepted": 0,
+            "predicted_n": 128,
+            "prompt_n": 2043
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-ar",
+      "params": {
+        "depth": 8192
+      },
+      "evidence": {
+        "counts": [
+          {
+            "cache_n": 8184,
+            "completion_sha256": "1159e496bf955d2431d563e9ce17e9c068c17aeb2ba36246ea4c5503578d4a45",
+            "draft_n": 0,
+            "draft_n_accepted": 0,
+            "predicted_n": 128,
+            "prompt_n": 2048
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-ar",
+      "params": {
+        "depth": 12288
+      },
+      "evidence": {
+        "counts": [
+          {
+            "cache_n": 12249,
+            "completion_sha256": "aee5460f9b1e76e10f3862a3b7f1a778deeb1587327bd8f78472eb32faeac08f",
+            "draft_n": 0,
+            "draft_n_accepted": 0,
+            "predicted_n": 128,
+            "prompt_n": 2047
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-ar",
+      "params": {
+        "depth": 16384
+      },
+      "evidence": {
+        "counts": [
+          {
+            "cache_n": 16324,
+            "completion_sha256": "3fea49a4076c86669cbf3eb1029c1347dcb5d2894da74efb33dbc728a330fd9a",
+            "draft_n": 0,
+            "draft_n_accepted": 0,
+            "predicted_n": 128,
+            "prompt_n": 2047
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-ar",
+      "params": {
+        "depth": 32768
+      },
+      "evidence": {
+        "counts": [
+          {
+            "cache_n": 32718,
+            "completion_sha256": "dd75440f01c4ae6baa82078076db815d0d62b81265814bd7eb65218795c045cd",
+            "draft_n": 0,
+            "draft_n_accepted": 0,
+            "predicted_n": 128,
+            "prompt_n": 2029
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-ar",
+      "params": {
+        "depth": 65536
+      },
+      "evidence": {
+        "counts": [
+          {
+            "cache_n": 65447,
+            "completion_sha256": "093392ac53f6123a788069ba0d60cde4e6983639196a8703adcbc1cb42d214c3",
+            "draft_n": 0,
+            "draft_n_accepted": 0,
+            "predicted_n": 128,
+            "prompt_n": 2058
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-ar",
+      "params": {
+        "depth": 131072
+      },
+      "evidence": {
+        "counts": [
+          {
+            "cache_n": 130932,
+            "completion_sha256": "1ea9ca664c0b22e298138b2c634b3bdf1b8c34ecb56006a0e9a274b167bacdb5",
+            "draft_n": 0,
+            "draft_n_accepted": 0,
+            "predicted_n": 128,
+            "prompt_n": 2047
+          }
+        ],
+        "workload": "prose"
+      }
+    }
+  ]
+}

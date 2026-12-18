@@ -1,0 +1,20 @@
+{
+  "note": "Kernel paths for tools/ci/check-benchmarks-fresh.py: a feat pull request that changes a matching file must re-measure the models it touches. Globs: ** spans directories, * and ? stay within one. Host runtimes under hip/ and rocm/ directories are not listed. tests/tools/check_benchmarks_fresh_test.py checks that every HIP source (*.hip, *.hip.*) and every file defining a __global__ kernel under src/ matches, and that every literal directory exists.",
+  "paths": [
+    "src/**/*.hip",
+    "src/**/*.hip.*",
+    "src/**/kernels/**",
+    "src/**/kernels.*",
+    "src/**/*_kernels/**",
+    "src/**/*_kernels.*",
+    "src/**/*_device.hpp",
+    "src/families/*/*_mmq/**",
+    "src/families/*/hip_common/**",
+    "src/models/qwen3_reranker/hip/rr_*.hpp",
+    "include/gufo/ext/families/*/kernels/**"
+  ],
+  "exclude": [
+    "**/tests/**",
+    "**/*.md"
+  ]
+}

@@ -1,0 +1,171 @@
+{
+  "schema": "gufo-benchmark-evidence/1",
+  "run": "gufo-2026-12-16-e8a2407b-single-mtp-tp2",
+  "evidence": {
+    "artifactType": "model-bench-table",
+    "mode": "mtp",
+    "model": {
+      "id": "Qwen3.8-Flash-Next",
+      "variant": null
+    },
+    "referenceName": "llama.cpp",
+    "schemaVersion": 1,
+    "table": "single-mtp",
+    "target": "gufo-tp2",
+    "topology": {
+      "tpWorldSize": 2
+    }
+  },
+  "results": [
+    {
+      "suite": "single-mtp-tp2",
+      "params": {
+        "depth": 0,
+        "workload": "mixed",
+        "tp_ranks": 2
+      },
+      "evidence": {
+        "acceptance": 53.62,
+        "acceptance_sd": null,
+        "accepted_per_step": 1.37,
+        "accepted_per_step_sd": null,
+        "counts": [
+          {
+            "cache_n": 0,
+            "completion_sha256": "e2d9973d4a9502f1ca473e67356810e5aa8066fb4aecd9756d1677bbfb9aa949",
+            "draft_n": 138,
+            "draft_n_accepted": 74,
+            "predicted_n": 128,
+            "prompt_n": 2040
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-mtp-tp2",
+      "params": {
+        "depth": 4096,
+        "workload": "mixed",
+        "tp_ranks": 2
+      },
+      "evidence": {
+        "acceptance": 49.32,
+        "acceptance_sd": null,
+        "accepted_per_step": 1.29,
+        "accepted_per_step_sd": null,
+        "counts": [
+          {
+            "cache_n": 4096,
+            "completion_sha256": "bc18d6e77fc7be3246ed0b2852a01c2b4b865891695439f2216c0fd7e26f0252",
+            "draft_n": 146,
+            "draft_n_accepted": 72,
+            "predicted_n": 128,
+            "prompt_n": 2042
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-mtp-tp2",
+      "params": {
+        "depth": 32768,
+        "workload": "mixed",
+        "tp_ranks": 2
+      },
+      "evidence": {
+        "acceptance": 58.68,
+        "acceptance_sd": null,
+        "accepted_per_step": 1.25,
+        "accepted_per_step_sd": null,
+        "counts": [
+          {
+            "cache_n": 32765,
+            "completion_sha256": "4cf3c3c82e918236782145f0234fdd589bdee561a33eb8b5ed0f965d8589a765",
+            "draft_n": 121,
+            "draft_n_accepted": 71,
+            "predicted_n": 128,
+            "prompt_n": 2059
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-mtp-tp2",
+      "params": {
+        "depth": 65536,
+        "workload": "mixed",
+        "tp_ranks": 2
+      },
+      "evidence": {
+        "acceptance": 54.84,
+        "acceptance_sd": null,
+        "accepted_per_step": 1.13,
+        "accepted_per_step_sd": null,
+        "counts": [
+          {
+            "cache_n": 65539,
+            "completion_sha256": "ecab57fc6c51c41ded5fb144364d584a203116751a813f4b4a7ebef149d914fe",
+            "draft_n": 124,
+            "draft_n_accepted": 68,
+            "predicted_n": 128,
+            "prompt_n": 2060
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-mtp-tp2",
+      "params": {
+        "depth": 131072,
+        "workload": "mixed",
+        "tp_ranks": 2
+      },
+      "evidence": {
+        "acceptance": 55.0,
+        "acceptance_sd": null,
+        "accepted_per_step": 1.51,
+        "accepted_per_step_sd": null,
+        "counts": [
+          {
+            "cache_n": 131124,
+            "completion_sha256": "fbca93bbb8a97a37db0626cac0fae056c8815b1e142d9b077510bf9f33c05c10",
+            "draft_n": 140,
+            "draft_n_accepted": 77,
+            "predicted_n": 128,
+            "prompt_n": 2048
+          }
+        ],
+        "workload": "prose"
+      }
+    },
+    {
+      "suite": "single-mtp-tp2",
+      "params": {
+        "depth": 258048,
+        "workload": "mixed",
+        "tp_ranks": 2
+      },
+      "evidence": {
+        "acceptance": 57.38,
+        "acceptance_sd": null,
+        "accepted_per_step": 1.21,
+        "accepted_per_step_sd": null,
+        "counts": [
+          {
+            "cache_n": 258009,
+            "completion_sha256": "9a80a8d049f35e70386dbbbbf0c044a7a3da9aa7a53f34eb0ec8eb7aa6a1d556",
+            "draft_n": 122,
+            "draft_n_accepted": 70,
+            "predicted_n": 128,
+            "prompt_n": 2038
+          }
+        ],
+        "workload": "prose"
+      }
+    }
+  ]
+}

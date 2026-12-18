@@ -14,13 +14,11 @@ removal: **TODO**. The decoder excludes the audio tower's weights, saving
 reference. Timings include audio decoding, features, encoder and text generation;
 model loading is excluded.
 
-| Metric | Result |
-| --- | ---: |
-| Median request | 985.67 ms |
-| RTF | 0.0655 |
-| Audio seconds per wall second | 15.27 |
-| Audio encoder | 33.25 ms |
-| Text prefill and generation | 944.25 ms |
+<!-- bench:single-request -->
+| Audio length (s) | Median request (ms) | Real-time factor (x) | Real-time speed (x) | Audio encoder (ms) | Text prefill and generation (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 15.05 | 985.67 | 0.0655 | 15.27 | 33.25 | 944.25 |
+<!-- /bench -->
 
 Stage medians are measured separately; do not sum them into another headline.
 Native convolutions remove MIOpen and improve the encoder by 8.2% in the matched
@@ -38,14 +36,18 @@ and PR #1812 after review, one toolchain. `gufo serve asr` at its defaults
 bursts per C, two alternating legs per binary; medians, both legs agreed within
 1%. GTT is the device's `mem_info_gtt_used` over the warm server.
 
-| C | main | PR | Speedup | Extra GTT peak / idle |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 589 ms | 590 ms | 1.00x | +0 / +0 MiB |
-| 2 | 1,172 ms | 696 ms | 1.68x | +58 / +2 MiB |
-| 4 | 2,331 ms | 896 ms | 2.60x | +174 / +2 MiB |
-| 8 | 4,651 ms | 1,558 ms | 2.98x | +400 / +2 MiB |
+<!-- bench:multi-request -->
+| Concurrent requests | Median request (ms) | Extra GTT peak (MiB) | Extra GTT idle (MiB) |
+| ---: | ---: | ---: | ---: |
+| 1 | 590 | 0 | 0 |
+| 2 | 696 | 58 | 2 |
+| 4 | 896 | 174 | 2 |
+| 8 | 1,558 | 400 | 2 |
+<!-- /bench -->
 
-Every transcript equals main's. Up to eight pieces decode together in batched
+Main `3f661654` took 589, 1,172, 2,331 and 4,651 ms at C = 1, 2, 4 and 8: the
+PR is 1.00x, 1.68x, 2.60x and 2.98x as fast. Every transcript equals main's.
+Up to eight pieces decode together in batched
 GEMV steps; each admitted piece is prefilled alone, because a shared prefill
 changes the GEMM shapes and with them the rounding (see
 [experiments](EXPERIMENTS.md)). Extra slots grow their FP32 KV cache with the
@@ -92,10 +94,12 @@ Measured on November 13, 2026 with `gufo transcribe --npu`
 of `tests/functional/fixtures/audio/clear-english-voice.wav` (10 s) and of a
 40 s clip made of four copies match the GPU exactly.
 
-| Case | GPU | NPU | NPU / GPU |
+<!-- bench:npu -->
+| Workload | GPU Total (ms) | NPU Total (ms) | NPU / GPU |
 | --- | ---: | ---: | ---: |
-| 10 s clip, total | 586 ms | 1,270 ms | 46% |
-| 40 s clip, total | 2,447 ms | 4,748 ms | 52% |
+| 10 s clip, total | 586 | 1,270 | 46% |
+| 40 s clip, total | 2,447 | 4,748 | 52% |
+<!-- /bench -->
 
 On the 10 s clip the audio encoder takes 77 ms (matrix products on
 `BfpGemm`), the 145-token prefill 165 ms and decoding 36.4 ms per token on the

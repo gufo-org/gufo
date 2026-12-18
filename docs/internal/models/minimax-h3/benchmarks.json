@@ -1,0 +1,184 @@
+{
+  "schema": "gufo-benchmarks/1",
+  "model": {
+    "id": "minimax-h3",
+    "name": "MiniMax H3",
+    "short": "MiniMax H3",
+    "category": "video",
+    "summary": "MiniMax H3 text-to-video with audio (FL2VA); the qualified end-to-end timing matrix is TODO, only loading is measured.",
+    "format": "BF16 safetensors",
+    "sources": [
+      "src/models/minimax_h3/**"
+    ],
+    "variants": {
+      "default": {
+        "label": "BF16"
+      }
+    }
+  },
+  "hosts": {
+    "gfx1151-linux": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Linux",
+      "platform": "Strix Halo"
+    }
+  },
+  "engines": {
+    "gufo": {
+      "name": "Gufo",
+      "role": "subject"
+    }
+  },
+  "runs": {
+    "gufo-2026-09-21-loading": {
+      "engine": "gufo",
+      "version": "unrecorded (Nix release)",
+      "build": "nix-release",
+      "date": "2026-09-21",
+      "host": "gfx1151-linux",
+      "command": [
+        "gufo",
+        "serve"
+      ],
+      "notes": [
+        "The doc records no Gufo commit for this run; `version` is what the doc says.",
+        "Loading control: metadata-only HTTP readiness."
+      ]
+    }
+  },
+  "suites": [
+    {
+      "id": "single-request",
+      "title": "Presets",
+      "fixed": {},
+      "axes": [
+        "preset"
+      ],
+      "metrics": [
+        "wall_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "exact, 512x512"
+          },
+          "status": "todo",
+          "reason": "Complete-generation timing is not qualified yet."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "exact-1344x768"
+          },
+          "status": "todo",
+          "reason": "Complete-generation timing is not qualified yet."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "fast"
+          },
+          "status": "todo",
+          "reason": "Complete-generation timing is not qualified yet."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "aggressive"
+          },
+          "status": "todo",
+          "reason": "Complete-generation timing is not qualified yet."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "dev, selected frames"
+          },
+          "status": "todo",
+          "reason": "Complete-generation timing is not qualified yet."
+        }
+      ]
+    },
+    {
+      "id": "loading",
+      "title": "Loading time",
+      "description": "Metadata-only HTTP readiness.",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "measured",
+          "run": "gufo-2026-09-21-loading",
+          "metrics": {
+            "load_ready_s": {
+              "value": 0.17
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "Peak resident memory",
+      "fixed": {},
+      "axes": [
+        "preset"
+      ],
+      "metrics": [
+        "peak_resident_bytes"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "exact, 512x512"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "exact-1344x768"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "fast"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "aggressive"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "preset": "dev, selected frames"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    }
+  ]
+}

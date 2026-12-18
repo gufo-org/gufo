@@ -7,7 +7,9 @@ measure your own.
 ## What is measured
 
 Every number comes from a release-mode build on an AMD Strix Halo with 128 GB
-of memory, and each one carries the date it was measured.
+of memory, and each one carries the date it was measured. Every model keeps
+its results in one file, and the tables on its benchmark page are generated
+from that file.
 
 - **Prefill** (pp) is how fast Gufo reads the prompt, in tokens per second.
   Text models use a 2,048-token prompt.

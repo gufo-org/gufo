@@ -1,15 +1,18 @@
 ---
 name: benchmark-model
-description: Measure every retained number in a Gufo model's BENCHMARKS.md on RDNA 3.5 hardware (gfx1151 Strix Halo, gfx1150 Strix Point) over HTTP, run the same workload against the reference project's OpenAI-compatible server (llama.cpp, audio.cpp, ...), and report the gain per cell.
+description: Measure every retained number in a Gufo model's BENCHMARKS.md on RDNA 3.5 hardware (gfx1151 Strix Halo, gfx1150 Strix Point) over HTTP, run the same workload against the reference project's OpenAI-compatible server (llama.cpp, audio.cpp, ...), record every result in the model's benchmarks.json for any model category (LLM, embedding, reranker, ASR, TTS, music, image, video, 3D), and report the gain per cell.
 metadata:
   origin: gufo
 ---
 
 # Benchmark a model
 
-Fill or refresh `docs/internal/models/<model>/BENCHMARKS.md` for one model. Which
-tables exist and which external project is the comparison baseline depend on
-the model category below. Read the model's `README.md`, `BENCHMARKS.md` and
+Fill or refresh `docs/internal/models/<model>/BENCHMARKS.md` and its
+`benchmarks.json` for one model. Which suites are required, how they are
+measured and which external project is the comparison baseline depend on the
+model category (`model.category`, a profile of
+`schemas/benchmark-metrics.json`): LLMs use the model-bench driver below, the
+other categories their own tools and `model-bench record`. Read the model's `README.md`, `BENCHMARKS.md` and
 `QUALITY.md` first, then [docs/internal/benchmarks.md](../../../docs/internal/benchmarks.md)
 for methodology. Follow the user's machine, time and Git instructions.
 
@@ -48,47 +51,63 @@ Never silently compare it with whole-request HTTP wall time.
 The driver is `tools/bench/model-bench.py`. `docs/internal/models/<model>/artifacts/bench.json`
 declares the category, variant ids, sweep grid, workloads and reference server
 flags; model file paths are passed on the command line. The driver launches
-the right server itself on a private port, runs one target at a time, writes
-one JSON per table (and per mode for concurrency tables) into
-`docs/internal/models/<model>/artifacts/`, and renders the Markdown tables between
-`<!-- bench:<table> -->` markers in `BENCHMARKS.md`:
+the right server itself on a private port, runs one target at a time, records
+every measured row as a result of the model's single results file,
+`docs/internal/models/<model>/benchmarks.json` (schema `gufo-benchmarks/1`,
+see [docs/internal/benchmarks.md](../../../docs/internal/benchmarks.md#results-file)),
+and renders the Markdown tables between `<!-- bench:<table> -->` markers in
+`BENCHMARKS.md` from it:
 
 ```sh
 nix build   # production Gufo binary at result/bin/gufo
 FILES="--gguf q4=/path/to/target-q4.gguf --draft q4=/path/to/draft-q4.gguf"
-nix develop -c python3 tools/bench/model-bench.py --model <model> tables            # ids and existing artifacts
+nix develop -c python3 tools/bench/model-bench.py --model <model> tables            # ids and stored results
 nix develop -c python3 tools/bench/model-bench.py --model <model> $FILES run --target gufo --table single-ar-q4,single-dflash2-q4
 nix develop -c nix shell .#llama-cpp-reference -c python3 tools/bench/model-bench.py --model <model> $FILES run --target reference --table single-ar-q4,single-dflash2-q4
 nix develop -c python3 tools/bench/model-bench.py --model <model> render           # or render --check
+python3 tools/ci/check-benchmarks.py --model <model>                                 # the hosted check
 ```
+
+Each `run` adds a run (engine build, date, host fingerprint, server command,
+notes and, for Gufo, the `patch_id` of the measured code against
+`origin/main`) and replaces only the results it measured; raw per-sample data
+(counts, completion hashes, cohort reports) goes into the run's evidence file,
+`artifacts/evidence/<run-id>.json`, not `benchmarks.json`. Commit
+`benchmarks.json`, the new evidence files and the rendered `BENCHMARKS.md`
+together: a `perf` pull request, or a `feat` one touching kernels, must add a
+fresh Gufo run for every model whose `model.sources` it changes, with results
+at every `model.highlights` suite and params (without highlights, in one of the
+profile's required suites).
 
 `run` flags: `--table <id>[,<id>]` selects tables (without it every table
 runs in `bench.json` order; loading and image-encoder are skipped with a
 message when they cannot run); `--todo` measures only rows that have a
 `TODO` in a cell owned by the target (row-granular: a missing tg cell
-re-measures that workload's pp and tg too); `--fresh` discards the rows of
-an existing artifact instead of merging into them — use it for a full
+re-measures that workload's pp and tg too); `--fresh` discards the table's stored
+results for that target instead of merging into them — use it for a full
 refresh so an interrupted run cannot leave mixed-date rows; `--repetitions N`
 overrides every table's repetition count (mean ± sd above 1);
 When a reference server is killed mid-table (SIGKILL is the kernel OOM
 killer on this host), the driver marks that row and every deeper depth or
-larger concurrency `unavailable` in the artifact and `render` shows `N/A`
+larger concurrency `unsupported` with the reason and `render` shows `N/A`
 for them, since they are a host limit rather than missing work.
 `--depths 0,4096` restricts single-user tables to those depths and
 `--mode ar` / `--mode <spec>` restricts to one mode (use it to skip a
 reference speculative mode the reference cannot load);
 `--drop-caches "<command>"` supplies a checked cache-reset command before
-each loading launch; `--config` and `--artifacts-dir` point at an
-alternative `bench.json` and output directory for experiments. A depth that
-fails is reported, left as it was, and listed in the artifact notes; the
+each loading launch; `--config` points at an alternative `bench.json` and
+`--artifacts-dir` at a directory whose `benchmarks.json` is read and written
+instead of the model's, for experiments (copy the model's file there first to
+start from its results). A depth that
+fails is reported, left as it was, and listed in the run notes; the
 other depths are still stored. A partial
 re-run under changed flags updates only the rows it measured; every row
 records the exact server command it ran under. Server logs go to the
 ignored `artifacts/model-bench/`. `render` keeps hand-entered Gufo cells that
-no artifact covers and prints which rows those are; when a table was skipped
+no stored result covers and prints which rows those are; when a table was skipped
 in a refresh, blank those cells to `TODO` by hand rather than leave an old
 number next to a fresh reference. Reference cells always come from
-artifacts. It draws one SVG chart per
+`benchmarks.json`. It draws one SVG chart per
 table with data into
 `docs/internal/models/<model>/artifacts/charts/` (matplotlib, deterministic output),
 placed as an image line right after the table. Tables stay the source of
@@ -99,16 +118,44 @@ Starting a new model: copy `assets/llm-bench-template.json` to
 `assets/llm-benchmarks-template.md` to the card, replace the placeholders,
 delete the tables the model does not have (and the `speculative` block for a
 model without a speculative mode; its loading table then loads AR), and render.
+The first `run` creates `benchmarks.json`; fill in its `model.name`,
+`summary`, `format`, `sources` (the `src/models/<dir>/**` and
+`src/families/<family>/<component>/**` globs the model runs on) and
+`highlights` by hand.
+
+Starting a non-LLM model: copy `assets/record-template.json`, fill in
+`model`, the suites and the first results, and `record` it (see
+[Other categories](#other-categories-measure-then-record)); then put
+`<!-- bench:<suite-id> -->` / `<!-- /bench -->` marker pairs in
+`BENCHMARKS.md` and `render`.
+
+Extension models use the same driver from the extension's repository:
+`--bench-dir <dir>` names the directory holding `BENCHMARKS.md`, `bench.json`
+(directly or under `artifacts/`) and `benchmarks.json`, and
+`--extension NAME=VERSION@REVISION` records the release on every Gufo run and
+drops `model.sources`. The extension registry is designed to read the file at
+the release revision; that reader is added separately.
 The template mirrors
 the Qwen3.8-Flash-Next card, including which prose belongs next to each
 table.
+
+Measure on a Strix Halo host for the published tables (the default
+platform), and run the reference on the same platform as the Gufo build it is
+compared with: hosts on other platforms (Gorgon Halo, Strix Point) record
+their own results, which render only in `<!-- bench:<suite>@<platform-slug> -->`
+tables and never share a cell or gain with Strix Halo numbers. `run` and
+`record` take the platform from the host fingerprint and stop on hardware
+`PLATFORM_RULES` does not name (see
+[platforms](../../../docs/internal/benchmarks.md#platforms)).
 
 `bench.json` (`schema: gufo-model-bench/1`) holds: `category`; `model.id`;
 `files` (the file roles the CLI must supply, with a description each);
 `variants` (id, label, required roles; single-variant models use `default`
 and unsuffixed table ids); `sampling`; `speculative` (mode, label, Gufo
 arguments with `{role}` placeholders, and which reference mode it is compared
-against); `tables` keyed by table id with that table's workload, and
+against); `tables` keyed by table id with that table's workload (and
+`"layout": "generic"` to keep a published generic table instead of the
+model-bench layout), and
 `gufo.serve` / `reference.server` + `args` for the two servers. Readiness is
 `GET /ready` on Gufo and `GET /health` on llama-server.
 
@@ -132,7 +179,7 @@ and the table says so.
 1. Production binary: `nix build`, `./result/bin/gufo`. The driver records
    the Git revision, machine fingerprint, reference tool version, measurement
    date and every server command line (file paths reduced to basenames) in
-   each artifact. You record by hand, in `artifacts/model-identities.json`
+   each run of `benchmarks.json`. You record by hand, in `artifacts/model-identities.json`
    or the card's prose: the Gufo binary SHA-256 prefix, the model files'
    repository/revision/quantization/hashes, and the reference backend
    (ROCm/Vulkan). Hosts, prompts, generated text and private paths never
@@ -168,17 +215,21 @@ and the table says so.
 5. A supported cell without a current qualified measurement is `TODO`, never a
    stale number; an unsupported comparison is `N/A`. Keep measurement dates;
    do not sum stage medians into a headline.
-6. Retained JSON goes to `docs/internal/models/<model>/artifacts/`; raw samples,
-   traces, audio, images and videos stay in the ignored top-level `artifacts/`.
+6. Results go to `docs/internal/models/<model>/benchmarks.json`; other retained
+   evidence JSON to `docs/internal/models/<model>/artifacts/`; traces, audio,
+   images and videos stay in the ignored top-level `artifacts/`.
 
 ## Results-card format
 
-Use six sections in this order: single-user AR, single-user speculative,
-multiple-user AR, multiple-user speculative, loading time, memory occupation.
+LLM cards use six sections in this order: single-user AR, single-user
+speculative, multiple-user AR, multiple-user speculative, loading time, memory
+occupation. Other categories follow their profile's required suites, then
+their extra suites, with loading immediately before memory.
 Keep only interpretation-critical notes beside the numbers. Exclude thinking
 sweeps and image-plus-text prefill from the default text-model card. Keep
 `QUALITY.md` concise: key quality metrics/limits, essential reproduction
-commands and measurement provenance; link detailed evidence under `artifacts/`.
+commands and measurement provenance; link detailed evidence in `benchmarks.json`
+and under `artifacts/`.
 Identify the actual implementation and precision behind each quality comparison.
 State measured scope beside each guarantee: greedy speculative versus AR,
 seeded replay within a fixed configuration, and independent upstream agreement
@@ -191,12 +242,12 @@ Keep the results card numerical and concise. Put model, quantization and mode
 in the first column header as well as the row dimension (depth/users/workload).
 Throughput headers must say `tok/s`; loading and memory retain seconds and GiB.
 Add `---` between each Q4 table/figure and its Q8 counterpart.
-Keep acceptance statistics in artifacts, not Markdown columns or charts. Group
+Keep acceptance statistics in result evidence, not Markdown columns or charts. Group
 mixed/repetitive speculative results into one table and figure per quantization
 for single-user depth sweeps and for concurrency. Single-user tables share pp
 columns and show separate tg/gain columns per text type; choose the highest
 measured pp per engine/depth across the workloads and state this beside the table.
-Retain independent workload artifacts and TODO cells. Place **Loading time**
+Retain independent workload results and TODO cells. Place **Loading time**
 immediately before **Memory occupation**. Put commands and detailed methodology in
 `QUALITY.md`; keep only interpretation-critical notes beside the tables.
 
@@ -218,11 +269,12 @@ Every headline table carries the reference project next to Gufo:
 - A reference cell the host cannot produce for hardware reasons — the
   reference is OOM-killed at the required context, the model does not fit —
   is `N/A`. Missing reference features that prevent a close comparison are also
-  `N/A`, with a concise reason. `TODO` means a supported measurement is pending. Declare `N/A` cells in `docs/internal/models/<model>/artifacts/unavailable.json`
-  (`{"<table id>": {"<row label>" | "*": "<reason>"}}`; the suffix
-  `-speculative` on a concurrency table id targets only its speculative
-  reference column) and state the reason under the table. `render` prints
-  `N/A` there and in the matching Gain cell.
+  `N/A`, with a concise reason. `TODO` means a supported measurement is pending. Declare `N/A` cells with
+  `model-bench.py --model <model> declare --table <table or workload id> [--row <label>]... --reason "<why>"`,
+  which stores `unsupported` reference results (every row without `--row`;
+  declaring again replaces earlier declarations, never a measured result),
+  and state the reason under the table. `render` prints `N/A` there and in
+  the matching Gain cell.
 - Keep AR comparisons in the dedicated AR table. If the reference lacks a
   speculative mode, mark that mode's cells N/A; do not launch another AR
   sweep for each speculative workload. Existing combined-mode cards label
@@ -231,7 +283,9 @@ Every headline table carries the reference project next to Gufo:
   quantizations into one cell.
 
 The driver package is `tools/gufo/model_bench/` (`cli.py`, `llm.py`,
-`render.py`, `charts.py`); `tools/bench/model-bench.py` is a shim.
+`store.py`, `render.py`, `charts.py`); `tools/bench/model-bench.py` is a shim.
+`store.py` maps each table, target and mode to its suite in `benchmarks.json`;
+the generic schema, validator and renderer are in `tools/gufo/benchmarks/`.
 
 Rendered tables sit between `<!-- bench:<table-id> -->` and
 `<!-- /bench -->` markers so `render` can replace them in place; the prose
@@ -283,7 +337,7 @@ place loading immediately before memory in the rendered card:
 2. **Single user, speculative** (`single-<spec>`,
    DFlash2 / DSpark / MTP as the model supports).
    Same depth grid. Retain accepted draft tokens per step in the
-   artifacts, without displaying them in the results card. Two workloads, because speculative decoding depends on the
+   result evidence, without displaying them in the results card. Two workloads, because speculative decoding depends on the
    output: the mixed workload asks for a detailed summary
    and a story (generic prose, `workload: prose`); the repetitive workload
    asks the model to copy the passage word for word (`workload: repetition`).
@@ -294,8 +348,9 @@ place loading immediately before memory in the rendered card:
    carry no `gufo` usage block; their prefill follows from the token counts.
    The AR depth table uses the prose task; keep one AR workload for each
    fixed depth and batch configuration instead of repeating it by text category.
-   The table's `workloads` map retains `single-<spec>` and
-   `single-<spec>-repetition` artifact identities. The runner measures each
+   The table's `workloads` map names the `single-<spec>` and
+   `single-<spec>-repetition` workloads, stored as the suite's `workload` axis
+   values `mixed` and `repetitive`. The runner measures each
    workload separately; `--todo` selects its missing tg cells or missing shared
    pp. The renderer selects the highest pp per engine/depth, preserving that
    measurement's standard deviation, and recalculates pp gain from the maxima.
@@ -311,7 +366,7 @@ place loading immediately before memory in the rendered card:
    speculative reference comes from that branch. Without such a build,
    record the error once and mark its speculative cells `N/A`.
    `Model / depth | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive`.
-   Retain proposed/accepted draft counts in artifacts, never in card columns
+   Retain proposed/accepted draft counts in result evidence, never in card columns
    or figures. Do not replace a missing speculative reference with another AR
    sweep; mark its cells `N/A` and explain the missing support.
 3. **Multiple users, autoregressive**, followed by **4. Multiple users,
@@ -348,8 +403,8 @@ place loading immediately before memory in the rendered card:
    speculative workloads into one table and figure per quantization; no extra
    AR performance columns or sweeps. Keep useful controller statistics in JSON.
 
-   Save Gufo C1 AR completion hashes once per workload in
-   `<table>-gufo-ar.json`: the mixed reference can come from the dedicated AR
+   Save Gufo C1 AR completion hashes once per workload: they are the
+   `mode: ar` C1 results of the speculative concurrency suite. The mixed reference can come from the dedicated AR
    C1 measurement; repetitive needs only one AR quality request. Refresh these
    references when prompts, arithmetic, weights, tokenizer or settings change.
    To generate a missing reference, use a temporary `--config` containing that
@@ -373,106 +428,197 @@ place loading immediately before memory in the rendered card:
    stored per row. llama-server preallocates its KV cache, so its footprint
    does not grow with the prefix; say so under the table.
    `Workload | Gufo GiB | llama.cpp GiB | Gain`.
-Concurrency performance artifacts are `gufo-serving-bench` corpus reports:
-`multi-ar[-<quant>]-gufo-ar.json` and `multi-ar[-<quant>]-reference.json` for AR;
-`<table>-gufo-<spec>.json` and `<table>-reference-<spec>.json` for speculative runs.
-Speculative tables also retain `<table>-gufo-ar.json` as a C1 quality reference;
-   the other tables use the compact `model-bench-table` schema with one entry per
-row and the actual `cache_n`/`prompt_n` counts.
+Concurrency results keep each level's `gufo-serving-bench` cohort report as
+evidence, with the summed decode rate as the metric; speculative suites carry
+a `mode` axis, so their Gufo `mode: ar` C1 results are the quality reference.
+Single-user, loading and memory results keep each row's actual
+`cache_n`/`prompt_n` counts, completion hashes and server command as evidence.
+TP=2 pair runs land in the `<table>-tp2` suites with a `tp_ranks` axis.
 
-## ASR (audio to text)
+## Other categories: measure, then `record`
 
-Model: `qwen3-asr`. Reference: **audio.cpp** server (`qwen3_asr` model spec,
-ROCm), `/v1/audio/transcriptions`, same WAV, greedy. Both transcripts are
-compared against the official reference transcript.
+`model-bench run` measures LLMs only. Every other category measures with the
+model's own tools over HTTP on the release binary (Gufo-only stage times from
+`usage.gufo`), then records the numbers and renders them:
 
-1. **Loading.** Cold-file-cache readiness; first-request and warm latency for
-   a short clip.
-2. **Single request.** The documented fixed recording (15.05 s English), one
-   warmup, three timed requests, median. Rows: request time, RTF (request /
-   input duration, lower is better), audio seconds per wall second; Gufo-only
-   rows for audio-encoder time and text prefill+generation from `usage.gufo`.
-   Columns: `Metric | Gufo | audio.cpp | Gain`.
-3. **Concurrent HTTP.** C = 1,2,4,6,8, same recording: per-request latency
-   median / p95 and aggregate audio seconds per wall second, both servers.
-4. **Long-form.** One recording over ten minutes: wall time, RTF, transcript
-   diff between the two implementations and against the reference.
-5. **Profile** (Gufo only). Dispatches, GPU work, GPU-busy share, projection
-   share from `tools/prof/prof.py --stages qwen-asr`, run separately.
+```sh
+nix develop -c python3 tools/bench/model-bench.py --model <model> record --input results.json   # --dry-run checks only
+nix develop -c python3 tools/bench/model-bench.py --model <model> render                        # generic tables
+python3 tools/ci/check-benchmarks.py --model <model>
+```
 
-## TTS (text and reference audio to speech)
+The input (`gufo-benchmark-record/1`; copy `assets/record-template.json`)
+names one engine, the run's date, command and notes, any suites the file
+lacks, and the results. A Gufo run takes its commit, `dirty` and code
+`patch_id` (against `--base`, default `origin/main`) from the checkout and its
+host from `gufo diagnose --fingerprint --json`, run through `--gufo` or read
+from `--fingerprint FILE`. Record a reference run as a separate input with
+`"engine": "<reference>"` and its `run.version`. A result replaces the stored
+one with the same engine and params; nothing is written unless the whole file
+validates. `model` and `engines` are needed only for a new file. Keep raw
+samples, hashes and transcript digests in each result's `evidence`.
 
-Model: `qwen3-tts`. Reference: **audio.cpp** server (`qwen3_tts` model spec,
-ROCm), `/v1/audio/speech`, same text, seed, sampling and variant
-(CustomVoice / VoiceDesign / Base ICL); variants audio.cpp does not expose
-are `N/A`.
+Shape each required suite from `profiles.<category>.suites` in
+`schemas/benchmark-metrics.json`, and add suites for the model's other
+current-state tables (streaming, transports, image inputs, NPU) with registry
+ids; add a metric or parameter to the registry only when none fits, named
+generically. `display` changes only the Markdown: `columns` turns an axis into
+column groups (GPU/NPU side by side, one group per variant), `ratio` adds a
+speed ratio between two of its values (`percent` or `times`), `labels`
+renames an axis header (`Package` for Loom), `units` shows a metric in
+another unit than its `display_unit` (ms, ktok/s). Give a value `digits` when it was
+measured with other than two decimals. Tables that compare Gufo builds (main
+against a PR, before/after per change, paired adapter costs), profiles, kernel
+microbenchmarks, component inventories and quality results stay hand-written
+Markdown outside the markers. A required suite never measured holds `todo`
+results with a `reason`; never a guessed number.
 
-1. **Loading.** Cold-file-cache readiness per variant; first-request and warm
-   latency for a short sentence.
-2. **Single request.** The documented 37-word paragraph, 64 codec frames
-   (5.12 s), one warmup, three timed, median. Per variant:
-   `Variant | Gufo WAV | audio.cpp WAV | Gain | Gufo RTF | audio.cpp RTF | Gain | First PCM | Complete PCM`.
-   RTF = request time / generated audio duration. Gufo streamed and buffered
-   PCM must be identical; seeded runs must repeat exactly. First-audio latency
-   is measured on the streaming endpoint of each server when it has one.
-3. **Transports** (Gufo only). PCM HTTP, SSE, WebSocket first-audio and
-   complete times; byte-identical PCM across transports.
-4. **Concurrency.** C = 1,2,4,6,8 completion times on both servers;
-   execution is serialized, report the queue effect honestly.
-5. **Profile** (Gufo only). Dispatches, GPU work, GPU busy, projection share
-   per variant from `tools/prof/prof.py --stages qwen-tts`.
+| Category | Models | Required suites | Reference |
+| --- | --- | --- | --- |
+| `embedding` | `embeddinggemma-2` | `requests`, `loading`, `memory` | llama.cpp (TODO) |
+| `reranker` | `qwen3-reranker-0.6b` | `requests`, `loading`, `memory` | llama.cpp `--reranking` |
+| `asr` | `qwen3-asr` | `single-request`, `multi-request`, `loading`, `memory` | audio.cpp |
+| `tts` | `qwen3-tts` | `single-request`, `multi-request`, `loading`, `memory` | audio.cpp |
+| `music` | `yue2` | `single-request`, `loading`, `memory` | none yet |
+| `image` | `qwen-image-2.1` | `single-request`, `loading`, `memory` | stable-diffusion.cpp or Diffusers |
+| `video` | `minimax-h3` | `single-request`, `loading`, `memory` | audio.cpp or Diffusers |
+| `3d` | none yet | `single-request`, `loading`, `memory` | the upstream pipeline |
 
-Natural-EOS duration and intelligibility belong to `QUALITY.md`.
+`llm` models without a `bench.json` (`loom`, `qwen4-35b-a3b`, measured with
+the package bench or `gufo bench`) also use `record`; prefer adding a
+`bench.json` and `run` for their next refresh.
 
-## Image generation and editing
+For every category, **loading** is cold model files to the first successful
+readiness probe (`load_ready_s`, axis `model_variant`; say when it is
+metadata-only readiness); **memory** is the peak during the suite's workload,
+the metric the profile requires: `peak_device_memory_bytes` for one resident
+server process (LLM, embedding, reranker, ASR, TTS), `peak_resident_bytes`
+for generators that load components per phase (music, image, video, 3D).
+Record values in base units (seconds, bytes) with the decimals they were
+reported with as `digits`; the registry's `display_unit` (or a suite's
+`display.units`) shows them as ms, MiB or GiB. Measure one warmup and three timed requests per point (median)
+unless the workload says otherwise, with a fresh server per concurrency point.
 
-Model: `qwen-image-2.1`. Reference: **stable-diffusion.cpp** server on ROCm
+### Embedding
+
+`requests`: axes `concurrency`, `inputs`, `input_words`, `input_tokens`;
+metrics `request_median_s`, `request_p95_s`, `input_tok_s`, from
+`tools/models/embedding_gemma2/http_bench.py` (60 requests per row, two
+passes, mean of the medians). Image, audio and video inputs are separate
+suites (`image-requests`, `audio-requests`) with a `workload` axis. The
+reference is a llama.cpp build with the model and the matching GGUF, same
+texts, ratio per row.
+
+### Reranker
+
+`requests`: axes `documents`, `concurrency`; metrics `wall_s` (HTTP round
+trip of the whole request), `input_tok_s` (shown as ktok/s), optionally
+`documents_per_s`. One query and the documented 40-document payload, one
+warm-up, three timed requests. Reference: llama.cpp `--reranking` on the same
+payload with a ubatch that holds a whole pair; Q8_0 weights are stated in the
+prose.
+
+### ASR (audio to text)
+
+Reference: **audio.cpp** server (`qwen3_asr` model spec, ROCm),
+`/v1/audio/transcriptions`, same WAV, greedy; both transcripts are compared
+with the official reference transcript in `QUALITY.md`.
+
+1. `single-request`: axis `audio_s` (the 15.05 s recording); metrics
+   `request_median_s`, `rtf`, `realtime_speed_x`, `audio_encode_s`,
+   `text_generation_s` (stage times Gufo-only, never summed into a headline).
+2. `multi-request`: axis `concurrency` (1, 2, 4, 8) on the 10 s clip; metrics
+   `request_median_s`, `gtt_peak_extra_bytes`, `gtt_idle_extra_bytes`
+   (`mem_info_gtt_used` over the warm server).
+3. `npu`: axes `workload`, `device` with `display.columns: device` and a
+   `NPU / GPU` ratio; transcripts must match the GPU.
+4. Long-form (over ten minutes) wall time and RTF, and the profile from
+   `tools/prof/prof.py --stages qwen-asr`, stay prose until they have suites.
+
+### TTS (text and reference audio to speech)
+
+Reference: **audio.cpp** server (`qwen3_tts` model spec, ROCm),
+`/v1/audio/speech`, same text, seed, sampling and variant (CustomVoice /
+VoiceDesign / Base ICL); variants audio.cpp does not expose are `N/A`.
+
+1. `loading`: per variant, at the serving context.
+2. `single-request`: the documented 37-word paragraph, 64 codec frames
+   (5.12 s), buffered WAV; axis `model_variant`, metrics `wall_s`, `rtf`.
+3. `streaming`: the same request over PCM HTTP; `first_audio_s`, `wall_s`.
+   Streamed and buffered PCM must be identical; seeded runs repeat exactly.
+4. `transports`: axis `transport` (PCM HTTP, SSE, WebSocket); byte-identical
+   PCM across transports.
+5. `multi-request`: axes `concurrency`, `model_variant` (`display.columns:
+   model_variant`); `wall_s` per request and the group's `realtime_speed_x`; extra
+   GTT in `gtt`. Requests batch frame by frame up to eight slots; report
+   queueing beyond them honestly.
+6. `npu`: axes `model_variant`, `device`, metric `rtf`, ratio `NPU speed / GPU`.
+
+Natural-EOS duration and intelligibility belong to `QUALITY.md`; profiles
+(`tools/prof/prof.py --stages qwen-tts`) stay prose.
+
+### Music generation
+
+`single-request`: one fixed song (`examples/song.json` with
+`examples/score.abc`, seed 831001), axis `workload`; metrics `plan_s` (when
+planning runs), `semantic_s`, `acoustic_s`, `audio_decode_s`, `wall_s`, from
+`gufo serve audio-generation` stage timings. Record each stage as the median
+of three runs; a before/after change table stays Markdown. The audio bytes of
+a seeded song must repeat exactly; say when a kernel change alters sampling.
+
+### Image generation and editing
+
+Reference: **stable-diffusion.cpp** server on ROCm
 (`/v1/images/generations`) with the same checkpoint when it supports the
 model; otherwise an OpenAI-compatible wrapper around the official Diffusers
-pipeline on ROCm, labelled `Diffusers (ROCm)`. Same prompt, seed, size,
-steps, scheduler and guidance.
+pipeline on ROCm, labelled `Diffusers (ROCm)`. Same prompt, seed, size, steps,
+scheduler and guidance.
 
-1. **Loading.** Metadata readiness, first generation including component
-   loading, and the same request warm.
-2. **Generation and edit, C1.** 1024×1024, the default 40 steps, seed 42.
-   Rows: generation; edit with one reference image (edit only where the
-   reference supports it). Columns:
-   `Mode | Steps | Prompt (s) | Denoising (s) | VAE (s) | Gufo total | <ref> total | Gain`;
-   stage columns are Gufo `usage.gufo` values. Add 512×512 / 20 steps as a
-   second control when the reference is slow.
-3. **GPU split** (Gufo only). Native projections, fused feed-forward, fused
-   attention, convolution and idle share from a separate request-only profile.
-4. **Concurrency.** Requests are queued; report C2 completion times and state
-   that no batching is implemented.
+`single-request` (per variant: `single-request-<variant>`): axes `task`,
+`width`, `height`, `steps`; metrics `prompt_encode_s`, `denoise_s`, `vae_s`,
+`wall_s`; 1024×1024 at the default steps, seed 42, generation and edit with
+one reference, C1 (requests are queued, not batched). A two-step control is a
+separate suite for kernel iteration, never the headline. GPU splits come from
+a separate request-only profile and stay prose. Image quality is measured in
+`QUALITY.md`.
 
-A two-step smoke check is a development control, never the headline. Image
-quality is measured in `QUALITY.md`.
+### Video and 3D generation
 
-## Video / audiovisual generation
+Reference for video: **audio.cpp** server (`minimax_h3` model spec) if it
+executes on ROCm; verify first and fall back to a labelled wrapper around the
+official Diffusers pipeline. Full generation requires the user's explicit
+approval and `--allow-full-generation`.
 
-Model: `minimax-h3`. Reference: **audio.cpp** server (`minimax_h3` model
-spec) if it executes on ROCm; verify first and fall back to a wrapper around
-the official Diffusers pipeline, labelled. Full generation requires the user's
-explicit approval and `--allow-full-generation`.
+`single-request`: axis `preset` (plus `width`, `height`, `frames` when a
+preset does not fix them); metrics `wall_s`, and `prompt_encode_s`,
+`denoise_s`, `vae_s` from `tools/gufo/h3_profile.py` phase telemetry.
+`memory`: `peak_resident_bytes` per preset. Component inventories (tensor
+bytes, never summed as resident together) and one-worker queue behaviour stay
+prose. 3D uses the same shape with axis `preset`.
 
-1. **Loading.** Metadata readiness; first prompt-encoder layers time; peak
-   retained device memory.
-2. **Presets.** Per preset (`exact 512x512`, `exact-1344x768`, `fast`,
-   `aggressive`): single-request wall, `first_preview_ms`, peak resident
-   memory, delivery-quality note. Columns:
-   `Preset | Gufo wall | <ref> wall | Gain | Gufo peak GiB | <ref> peak GiB | Gain`.
-3. **Phase split** (Gufo only). Prompt encoding, AdaLN precompute, denoising,
-   VisualVAE, AudioVAE, mux, from `tools/gufo/h3_profile.py`.
-4. **Component inventory.** Tensor bytes per component; never summed as if
-   resident together.
-5. **Queue.** One worker; report C2 queue latency and say there is no
-   parallel execution.
+## When to re-measure
+
+A `perf` pull request, or a `feat` one whose diff touches kernel paths
+(`*.hip`, kernel directories), must update the `benchmarks.json` of every
+model whose `model.sources` it changes, with a Gufo run of the pull request's
+code: its `patch_id` equals the code patch-id of the branch, or its `version`
+is a commit of the branch with no later code change. Its fresh runs must hold
+a result at the suite and params of every `model.highlights` entry; a model
+without highlights needs one in a required suite of its profile. Re-measure
+the other suites the change can affect too; the rest keep their runs. Models reached only through includes are listed for
+the author, not required. When a change cannot affect any model's
+performance, the maintainer adds the `benchmarks-not-affected` label and the
+reason goes in the pull request body. The `PR title` workflow enforces this
+rule and the label with `tools/ci/check-benchmarks-fresh.py`; its summary lists
+the required models and the command to fix each. Re-measure also on a new
+reference build and when a stored result is contradicted by a newer
+measurement.
 
 ## Finish
 
-Render the tables, check that every Gufo/reference pair used the same
+Render the tables, run `python3 tools/ci/check-benchmarks.py --model <model>` (it reports required suites that are still TODO), check that every Gufo/reference pair used the same
 workload identity, and keep only concise interpretation notes beside them. Put dates, method,
-server flags, artifact provenance and reproduction commands in `QUALITY.md`.
+server flags, result provenance and reproduction commands in `QUALITY.md`.
 Remove statements the new numbers contradict. Explain any remaining `TODO`
 measurements and `N/A` comparisons separately. Update `EXPERIMENTS.md` only when a measurement changes a
 retained decision. Summarize per table: Gufo, reference, best and worst gain,

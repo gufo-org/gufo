@@ -24,6 +24,7 @@ from gufo.model_bench.artifacts import public_command
 from gufo.model_bench.llm import Pair, Session, _measure_depth, run_loading, run_multi, run_single, run_table
 from gufo.model_bench.render import _serving_rate, layout_for, parse_table, render_table
 from gufo.model_bench.servers import HipMemory, PairServer, Server
+from gufo.model_bench import store
 
 
 def check(condition, message):
@@ -1004,6 +1005,31 @@ try:
 finally:
     suite_path.unlink()
 
+HOST = {"fingerprintId": "f" * 64, "canonical": {"gpuArchitecture": "gfx1151", "schemaVersion": "1.0.0"},
+        "schemaVersion": "1.0.0"}
+
+
+def seed_report(config, table, target, mode, cohorts):
+    """Store a serving report's levels in the config's benchmarks.json, as a run would."""
+    document = store.document_for_write(config)
+    slot = store.slot(config, table, target, mode)
+    suite = store.suite_for_write(config, document, slot)
+    report = {"artifactType": "servingBenchmark", "source": {"revision": "a" * 40, "dirty": False},
+              "fingerprintId": HOST["fingerprintId"], "canonical": HOST["canonical"], "notes": [],
+              "modelBench": {"measuredOn": "2026-01-01", "table": table.id, "target": target, "mode": mode},
+              "workload": {}, "results": cohorts}
+    for result in store.report_results(config, document, slot, report):
+        store.upsert(suite, result)
+    store.save(config, document)
+
+
+def seed_rows(config, table, target, rows):
+    """Store a per-table artifact's rows in the config's benchmarks.json."""
+    store.save_table(config, table, target, {
+        "measuredOn": "2026-01-01", "source": {"revision": "a" * 40, "dirty": False},
+        "fingerprint": HOST, "server": {"command": ["gufo"]}, "notes": [], "rows": rows})
+
+
 rate_report = {"results": {"c2": {
     "rounds": [{"sampleCount": 2}, {"sampleCount": 2}],
     "samples": [{"decode_tokens_per_second": value} for value in (10, 20, 30, 40)],
@@ -1072,10 +1098,10 @@ with tempfile.TemporaryDirectory() as directory:
               "every throughput column states its unit")
         for workload in workloads:
             check(workload.spec["modes"] == ["dflash2"], "speculative tables never schedule AR")
-            path = config.artifacts_dir / f"{workload.id}-gufo-ar.json"
-            path.write_text(json.dumps({"results": {"c1": {"cases": {
-                case: {"completionHashes": ["a" * 64]} for case in workload.spec["cases"]
-            }}}}))
+            with redirect_stdout(io.StringIO()):
+                seed_report(config, workload, "gufo", "ar", {"c1": {"cases": {
+                    case: {"completionHashes": ["a" * 64]} for case in workload.spec["cases"]
+                }}})
         # Only Gufo repetitive C4 and reference mixed C6 need new measurements.
         body = "| " + " | ".join(c.label for c in layout.columns) + " |\n"
         body += "| " + " | ".join(c.align for c in layout.columns) + " |\n"
@@ -1094,7 +1120,7 @@ with tempfile.TemporaryDirectory() as directory:
             session.reference_version = lambda mode: None
             with patch("gufo.model_bench.llm.run_corpus_benchmark") as bench, \
                     patch("gufo.model_bench.llm.wait_process_exit"), \
-                    patch("gufo.model_bench.llm.save_artifact"), \
+                    patch("gufo.model_bench.llm.store.save_report"), \
                     patch("sys.stdout", new=io.StringIO()):
                 bench.side_effect = lambda **kw: {
                     "artifactType": "servingBenchmark",
@@ -1120,7 +1146,7 @@ with tempfile.TemporaryDirectory() as directory:
                       "merged TODO columns select the correct workload and concurrency")
             session.todo_only = False
             session.server.reset_mock()
-            with patch("gufo.model_bench.llm.load_reference_report", return_value={"hashes": {}}):
+            with patch("gufo.model_bench.llm.reference_report", return_value={"hashes": {}}):
                 try:
                     run_multi(session, table)
                 except RuntimeError as exception:
@@ -1137,7 +1163,7 @@ with tempfile.TemporaryDirectory() as directory:
             control.server = MagicMock(return_value=MagicMock())
             with patch("gufo.model_bench.llm.run_corpus_benchmark") as bench, \
                     patch("gufo.model_bench.llm.wait_process_exit"), \
-                    patch("gufo.model_bench.llm.save_artifact") as saved, \
+                    patch("gufo.model_bench.llm.store.save_report") as saved, \
                     patch("sys.stdout", new=io.StringIO()):
                 bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
                                                   "results": {"c1": {}}}
@@ -1145,19 +1171,19 @@ with tempfile.TemporaryDirectory() as directory:
             check(bench.call_count == len(table.workload_tables())
                   and all(call.kwargs["mode"] == "ar" and call.kwargs["sessions"] == 1
                           for call in control.server.call_args_list)
-                  and all(call.args[0].name.endswith("-gufo-onehost-ar.json") for call in saved.call_args_list),
+                  and all(call.args[2:4] == ("gufo-onehost", "ar") for call in saved.call_args_list),
                   "--mode ar measures each workload's C1 AR control under the target")
             session.server.assert_not_called()
             both = Session(
                 config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
                 source={"revision": "a" * 40, "dirty": False}, fingerprint={},
                 log_dir=Path(directory), document=document, todo_only=False, fresh=True,
-                modes=["ar", config.speculative["mode"]], artifact_target="gufo-onehost-both",
+                modes=["ar", config.speculative["mode"]], artifact_target="gufo-tp2",
             )
             both.server = MagicMock(return_value=MagicMock())
             with patch("gufo.model_bench.llm.run_corpus_benchmark") as bench, \
                     patch("gufo.model_bench.llm.wait_process_exit"), \
-                    patch("gufo.model_bench.llm.save_artifact"), \
+                    patch("gufo.model_bench.llm.store.save_report"), \
                     patch("sys.stdout", new=io.StringIO()):
                 bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
                                                   "results": {"c1": {}}}
@@ -1171,11 +1197,11 @@ with tempfile.TemporaryDirectory() as directory:
                           "--mode ar with the speculative mode measures the control, then the speculative run")
                 else:
                     raise AssertionError("the speculative run after the AR control was dropped")
-        with patch("gufo.model_bench.render.load_artifact", return_value=None) as load:
+        with patch("gufo.model_bench.render.store.legacy_artifact", return_value=None) as load:
             rendered = render_table(config, table, None)
             check("Gufo AR" not in rendered and "llama.cpp AR" not in rendered,
                   "merged rendering cannot reintroduce AR performance columns")
-            check(all(call.args[0].name.endswith("-dflash2.json") for call in load.call_args_list),
+            check(all(call.args[3] == "dflash2" for call in load.call_args_list),
                   "performance rendering reads only the configured mode")
         single = render_table(config, config.table(f"single-dflash2-{quant}"), None)
         check("accepted/step" not in single and "tok/s" in single,
@@ -1193,8 +1219,8 @@ with tempfile.TemporaryDirectory() as directory:
         ]
         for index, row in enumerate(data):
             target = ("gufo", "reference")[index % 2]
-            path = config.artifacts_dir / f"{workloads[index // 2].id}-{target}.json"
-            path.write_text(json.dumps({"rows": {"0": row}}))
+            with redirect_stdout(io.StringIO()):
+                seed_rows(config, workloads[index // 2], target, {"0": row})
         rendered = render_table(config, single_table, None)
         row = parse_table(rendered)["0"]
         check((row["Gufo pp"], row["llama.cpp pp"], row["Gain pp"]) ==
@@ -1203,13 +1229,16 @@ with tempfile.TemporaryDirectory() as directory:
         check((row["Gufo tg mixed"], row["Gain mixed"], row["Gufo tg repetitive"],
                row["Gain repetitive"]) == ("10.00", "+25.0%", "30.00", "+50.0%"),
               "generation and gains stay independent by text type")
-        exclusions = config.artifacts_dir / "unavailable.json"
-        exclusions.write_text(json.dumps({workloads[1].id: {"0": "unqualified comparison"}}))
+        reference_slot = store.slot(config, workloads[1], "reference")
+        kept = store.slot_results(store.load(config), reference_slot)
+        store.clear(config, workloads[1], "reference")
+        store.declare_unavailable(config, store.load(config), workloads[1], {"0": "unqualified comparison"})
         excluded = parse_table(render_table(config, single_table, None))["0"]
         check(excluded["llama.cpp tg repetitive"] == excluded["Gain repetitive"] == "N/A"
               and excluded["llama.cpp pp"] == "80.00 ± 1.00",
               "explicit exclusions override retained rates and cannot supply the shared pp maximum")
-        exclusions.unlink()
+        store.clear(config, workloads[1], "reference")
+        store.find_suite(store.load(config), reference_slot.suite)["results"].extend(kept)
         for target, metric, expected in [
             ("gufo", "Gufo tg repetitive", workloads[1]),
             ("reference", "llama.cpp tg mixed", workloads[0]),
@@ -1248,8 +1277,8 @@ with tempfile.TemporaryDirectory() as directory:
                   "single-user TODO refresh measures only the missing workload")
             check(session.server.call_count == 1 and session.server.call_args.args[0].id == expected.id,
                   "single-user grouping starts no redundant server")
-            check(session.store.call_args.args[0].name == f"{expected.id}-{target}.json",
-                  "single-user refresh writes the original workload artifact")
+            check(session.store.call_args.args[0].id == expected.id,
+                  "single-user refresh stores the measured workload's rows")
 
 # Loading provenance must identify the actual speculative reference binary.
 with tempfile.TemporaryDirectory() as directory:
@@ -1353,7 +1382,7 @@ with tempfile.TemporaryDirectory() as directory:
         with patch("gufo.model_bench.llm.Tokenizer", return_value=tokenizer), \
                 patch("gufo.model_bench.llm.run_corpus_benchmark", return_value=report) as bench, \
                 patch("gufo.model_bench.llm.wait_process_exit"), \
-                patch("gufo.model_bench.llm.save_artifact") as save, \
+                patch("gufo.model_bench.llm.store.save_report") as save, \
                 patch("sys.stdout", new=io.StringIO()):
             run_multi(session, table)
             check(bench.call_args.kwargs["cases"][0].text == single_prompt,
@@ -1372,10 +1401,10 @@ with tempfile.TemporaryDirectory() as directory:
                 raise AssertionError("incomplete benchmark output must fail")
             check(not save.called, "invalid measurements are not published")
             table.spec["modes"] = ["mtp"]
-            ar_reference = Path(directory) / "multi-ar-gufo-ar.json"
-            ar_reference.write_text(json.dumps({"results": {"c1": {"cases": {
-                f"synthetic_{task}_pp2048": {"completionHashes": ["a" * 64]}
-            }}}}))
+            with redirect_stdout(io.StringIO()):
+                seed_report(config, table, "gufo", "ar", {"c1": {"cases": {
+                    f"synthetic_{task}_pp2048": {"completionHashes": ["a" * 64]}
+                }}})
             report["results"]["c1"]["samples"][0]["completion_tokens"] = 128
             report["results"]["c1"]["completionExactness"] = {"exactRate": 0.0}
             try:
@@ -1386,7 +1415,7 @@ with tempfile.TemporaryDirectory() as directory:
             else:
                 raise AssertionError("wrong speculative output must fail")
             check(not save.called, "quality failures cannot become speed results")
-            ar_reference.unlink()
+            store.clear(config, table, "gufo", "ar")
             table.spec["modes"] = ["ar"]
 
 # A reference without qualified stage timings fails before loading the model.

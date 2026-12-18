@@ -21,12 +21,14 @@ dedicated to the run.
 
 ## Served request
 
-| Engine | Weights | Request (s) | Tokens/s | Gain |
-| --- | --- | ---: | ---: | ---: |
-| Gufo | BF16 | 1.24 | 34.4k | |
-| llama.cpp HIP (`.#llama-cpp-reference`) | Q8_0 | N/A | N/A | N/A |
+<!-- bench:requests -->
+| Documents per request | Concurrent requests | Gufo Total (s) | llama.cpp Total (s) | Gain | Gufo Input throughput (ktok/s) | llama.cpp Input throughput (ktok/s) | Gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 40 | 1 | 1.24 | N/A | N/A | 34.4 | N/A | N/A |
+<!-- /bench -->
 
-The reference is to run with the same payload and
+Gufo runs the BF16 weights, llama.cpp Q8_0. The reference is to run with the
+same payload and
 `--reranking -c 73728 -np 8 -b 8192 -ub 8192` (the reranking path needs a
 whole pair in one ubatch, and an 8,192-token pair needs more than 8,192 tokens
 of slot context). It is N/A because `.#llama-cpp-reference` did not build at

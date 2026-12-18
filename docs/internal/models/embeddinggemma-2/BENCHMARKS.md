@@ -12,17 +12,19 @@ Model load takes **2.2 s**, against 0.53 s for the baseline build.  The baseline
 
 These rows time `gufo serve embedding` on loopback with [`http_bench.py`](../../../../tools/models/embedding_gemma2/http_bench.py).  Each input is a run of distinct `word<N>` words.
 
-| Concurrency × inputs × words | Tokens/request | Median | p95 | Tokens/s |
-| --- | ---: | ---: | ---: | ---: |
-| 1 × 1 × 16 | 40 | 6.69 ms | 7.54 ms | 5,805 |
-| 1 × 1 × 128 | 404 | 20.45 ms | 21.49 ms | 19,507 |
-| 1 × 1 × 512 | 1,940 | 147.96 ms | 151.34 ms | 13,101 |
-| 1 × 8 × 128 | 3,495 | 149.16 ms | 150.31 ms | 23,371 |
-| 1 × 32 × 128 | 15,670 | 708.58 ms | 711.57 ms | 22,088 |
-| 4 × 1 × 128 | 404 | 78.93 ms | 80.81 ms | 20,337 |
-| 16 × 1 × 128 | 404 | 313.23 ms | 317.89 ms | 20,462 |
-| 4 × 8 × 128 | 3,495 | 584.30 ms | 588.65 ms | 23,896 |
-| 16 × 8 × 128 | 3,495 | 2,342.86 ms | 2,346.70 ms | 23,840 |
+<!-- bench:requests -->
+| Concurrent requests | Inputs per request | Words per input | Tokens per request | Median request (ms) | p95 request (ms) | Input throughput (tok/s) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 16 | 40 | 6.69 | 7.54 | 5,805 |
+| 1 | 1 | 128 | 404 | 20.45 | 21.49 | 19,507 |
+| 1 | 1 | 512 | 1,940 | 147.96 | 151.34 | 13,101 |
+| 1 | 8 | 128 | 3,495 | 149.16 | 150.31 | 23,371 |
+| 1 | 32 | 128 | 15,670 | 708.58 | 711.57 | 22,088 |
+| 4 | 1 | 128 | 404 | 78.93 | 80.81 | 20,337 |
+| 16 | 1 | 128 | 404 | 313.23 | 317.89 | 20,462 |
+| 4 | 8 | 128 | 3,495 | 584.30 | 588.65 | 23,896 |
+| 16 | 8 | 128 | 3,495 | 2,342.86 | 2,346.70 | 23,840 |
+<!-- /bench -->
 
 Against #700, this build is 1.5 to 2.3 times faster at the median on every row of this table, and the record lists each speedup.  Concurrent requests share one device and take turns one batch at a time, so concurrency adds queueing time but not throughput.  A long request yields the device after each batch, so a short request queued behind it waits for one batch instead of the whole request.  The record keeps each pass's median.
 
@@ -112,9 +114,11 @@ the typed `content` format: 264 image soft tokens and **269 total tokens**.
 One resident warm-up precedes 60 sequential HTTP requests. Timing includes
 PNG reading, preprocessing, vision/text inference and response transport.
 
-| Input | Requests | Median | p95 | Requests/s |
-| --- | ---: | ---: | ---: | ---: |
-| One 320×180 PNG + newline | 60 | **545.31 ms** | **548.47 ms** | **1.84** |
+<!-- bench:image-requests -->
+| Workload | Median request (ms) | p95 request (ms) | Requests (req/s) |
+| --- | ---: | ---: | ---: |
+| One 320×180 PNG + newline | 545.31 | 548.47 | 1.84 |
+<!-- /bench -->
 
 This is a new workload with no supported main image path to compare. The first
 image request additionally loads **335.5 MB** of vision/projector weights; text
@@ -147,12 +151,14 @@ Loopback HTTP C1 server durations below keep each request separately. The first
 audio request includes lazy tower/projector loading; subsequent requests reuse
 weights and bounded scratch. Text and vision were already resident.
 
-| Input | First request (ms) | Second (ms) | Third (ms) |
+<!-- bench:audio-requests -->
+| Workload | Request 1 Server time (ms) | Request 2 Server time (ms) | Request 3 Server time (ms) |
 | --- | ---: | ---: | ---: |
 | Generated one-second tone, 29 expanded tokens | 146.9 | 28.3 | 27.8 |
 | Ten-second English speech, 254 tokens | 99.8 | 99.7 | 100.4 |
 | Two clips with text, 35 tokens | 46.8 | 47.2 | 47.1 |
 | Audio/image/text, 288 tokens | 511.4 | 498.6 | 498.1 |
+<!-- /bench -->
 
 An isolated native test measured **1,410,707,456 bytes (1.31 GiB)** less free
 device memory after constructing the audio runtime, including widened float32
