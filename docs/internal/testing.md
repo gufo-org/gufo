@@ -612,12 +612,18 @@ measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
 - **Advisory models**: models whose own sources lie in a changed component are
   listed; models that only include one (the include graph of
   `tools/ci/review-risk.py`) are counted.
-- **Fresh**: the model's `benchmarks.json` gains a `gufo` run (a new id, or an
-  existing id with a new version or patch-id) whose `patch_id` is the pull
-  request's code patch-id, or whose clean `version` is a commit of the pull
-  request with no later commit changing measured code. A merge of main counts
-  only where a file differs from every parent, so merging main keeps the run
-  fresh; a run measured at a merge counts.
+- **Fresh run**: a `gufo` run new to the model's `benchmarks.json` (a new id,
+  or an existing id with a new version or patch-id) whose `patch_id` is the
+  pull request's code patch-id, or whose clean `version` is a commit of the
+  pull request with no later commit changing measured code. A merge of main
+  counts only where a file differs from every parent, so merging main keeps
+  the run fresh; a run measured at a merge counts.
+- **Fresh model**: its fresh runs, together, hold a result at the suite and
+  params of every `model.highlights` entry (the headline numbers the website
+  shows). A model without highlights needs a result of a fresh run in one of
+  its profile's required suites (`R` or `R-<variant>`). A fresh run of an
+  unrelated suite, such as `loading` alone, does not make the model fresh; the
+  summary lists the points still missing.
 
 The **code patch-id** hashes the diff from the merge base to the measured code
 with pinned diff options, so user Git config does not change it. model-bench

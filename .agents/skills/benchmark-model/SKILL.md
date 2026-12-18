@@ -74,7 +74,9 @@ notes and, for Gufo, the `patch_id` of the measured code against
 (counts, completion hashes, cohort reports) goes into each result's
 `evidence`. Commit `benchmarks.json` and the rendered `BENCHMARKS.md`
 together: a `perf` pull request, or a `feat` one touching kernels, must add a
-fresh Gufo run for every model whose `model.sources` it changes.
+fresh Gufo run for every model whose `model.sources` it changes, with results
+at every `model.highlights` suite and params (without highlights, in one of the
+profile's required suites).
 
 `run` flags: `--table <id>[,<id>]` selects tables (without it every table
 runs in `bench.json` order; loading and image-encoder are skipped with a
@@ -590,9 +592,10 @@ A `perf` pull request, or a `feat` one whose diff touches kernel paths
 (`*.hip`, kernel directories), must update the `benchmarks.json` of every
 model whose `model.sources` it changes, with a Gufo run of the pull request's
 code: its `patch_id` equals the code patch-id of the branch, or its `version`
-is a commit of the branch with no later code change. Re-measure the suites the
-change can affect, at least the profile's required ones it touches; the
-others keep their runs. Models reached only through includes are listed for
+is a commit of the branch with no later code change. Its fresh runs must hold
+a result at the suite and params of every `model.highlights` entry; a model
+without highlights needs one in a required suite of its profile. Re-measure
+the other suites the change can affect too; the rest keep their runs. Models reached only through includes are listed for
 the author, not required. When a change cannot affect any model's
 performance, the maintainer adds the `benchmarks-not-affected` label and the
 reason goes in the pull request body. The `PR title` workflow enforces this

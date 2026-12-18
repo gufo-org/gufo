@@ -135,7 +135,9 @@ measure with `model-bench.py --model <model> declare --table <id> --reason
 The re-measure rule: a `perf` pull request, or a `feat` one touching kernel
 paths, updates the `benchmarks.json` of each model whose `model.sources` it
 changes with a Gufo run of its code (matching `patch_id`, or a `version` on
-the branch with no later code change); models reached only through includes
+the branch with no later code change) that re-measures its `model.highlights`
+points (without highlights, one of the profile's required suites); models
+reached only through includes
 are listed, not required. The `benchmarks-not-affected` label, with the reason
 in the pull request body, waives it. The
 [freshness gate](testing.md#benchmark-freshness-gate)

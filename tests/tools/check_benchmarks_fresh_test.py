@@ -25,11 +25,16 @@ ISOLATED = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.invalid"}
 
 
-def bench(model, runs=None, category="llm", extra=()):
-    return json.dumps({"schema": "gufo-benchmarks/1",
-                       "model": {"id": model, "category": category,
-                                 "sources": [f"src/models/{model}/**", *extra]},
-                       "runs": runs or {}, "suites": []}, indent=2) + "\n"
+def bench(model, runs=None, category="llm", extra=(), suites=None, highlights=None):
+    info = {"id": model, "category": category, "sources": [f"src/models/{model}/**", *extra]}
+    if highlights is not None:
+        info["highlights"] = highlights
+    return json.dumps({"schema": "gufo-benchmarks/1", "model": info,
+                       "runs": runs or {}, "suites": suites or []}, indent=2) + "\n"
+
+
+def result(run, **params):
+    return {"engine": "gufo", "params": params, "status": "measured", "run": run}
 
 
 class Repo:
@@ -92,12 +97,26 @@ class GateTest(unittest.TestCase):
     def code(self, value):
         return self.repo.commit({"src/models/foo/foo.cpp": f"int foo() {{ return {value}; }}\n"})
 
-    def add_run(self, rid, **run):
+    def add_run(self, rid, points=(("loading", {"model_variant": "default"}),), **run):
+        """Commit a new gufo run of foo with a result at each (suite, params) point."""
         path = self.repo.path / "docs/internal/models/foo/benchmarks.json"
-        runs = json.loads(path.read_text())["runs"]
-        runs[rid] = {"engine": "gufo", "date": "2026-12-18", **run}
-        return self.repo.commit({"docs/internal/models/foo/benchmarks.json": bench("foo", runs)},
+        doc = json.loads(path.read_text())
+        doc["runs"][rid] = {"engine": "gufo", "date": "2026-12-18", **run}
+        suites = {s["id"]: s for s in doc["suites"]}
+        for suite, params in points:
+            target = suites.setdefault(suite, {"id": suite, "results": []})
+            target["results"] = [r for r in target["results"] if r["params"] != params]
+            target["results"].append(result(rid, **params))
+        doc["suites"] = list(suites.values())
+        return self.repo.commit({"docs/internal/models/foo/benchmarks.json": json.dumps(doc, indent=2) + "\n"},
                                 "docs: measure")
+
+    def set_highlights(self, *points):
+        path = self.repo.path / "docs/internal/models/foo/benchmarks.json"
+        doc = json.loads(path.read_text())
+        doc["model"]["highlights"] = [{"suite": s, "params": p, "metric": "m", "label": "l"} for s, p in points]
+        self.repo.commit({"docs/internal/models/foo/benchmarks.json": json.dumps(doc, indent=2) + "\n"},
+                         "docs: highlights")
 
     def test_titles_and_kernel_paths_select_the_gate(self):
         self.code(2)
@@ -158,6 +177,46 @@ class GateTest(unittest.TestCase):
         result = self.run_gate()
         self.assertFalse(result["ok"])
         self.assertIn("stale", result["direct"][0]["detail"])
+
+    def test_fresh_runs_must_cover_the_highlights(self):
+        code = self.code(2)
+        depth0, c8 = ("single-ar", {"depth": 0}), ("multi-ar", {"concurrency": 8})
+        self.set_highlights(depth0, depth0, c8)
+        # A fresh run of an unrelated suite does not re-measure the headline numbers.
+        self.add_run("gufo-load", version=code)
+        result = self.run_gate()
+        self.assertFalse(result["ok"])
+        detail = result["direct"][0]["detail"]
+        self.assertIn("no fresh result covers `single-ar[depth=0]`, `multi-ar[concurrency=8]`", detail)
+        self.assertIn("covering every suite and params of its `model.highlights`", GATE.markdown(result))
+        self.add_run("gufo-single", points=[depth0], version=code)
+        self.assertIn("covers `multi-ar[concurrency=8]` (needs 2", self.run_gate()["direct"][0]["detail"])
+        # Fresh runs together cover the highlights.
+        self.add_run("gufo-multi", points=[c8], version=code)
+        result = self.run_gate()
+        self.assertTrue(result["ok"])
+        self.assertIn("re-measures `single-ar[depth=0]`, `multi-ar[concurrency=8]`", result["direct"][0]["detail"])
+        # A result left from main's run does not count.
+        self.code(3)
+        self.add_run("gufo-new", points=[depth0], patch_id=GATE.bench.code_patch_id(self.repo.path, "HEAD", "main"))
+        self.assertFalse(self.run_gate()["ok"])
+
+    def test_without_highlights_one_required_suite_is_enough(self):
+        code = self.code(2)
+        self.add_run("gufo-other", points=[("profile", {"depth": 0})], version=code)
+        result = self.run_gate()
+        self.assertFalse(result["ok"])
+        self.assertIn("no fresh result covers `one of single-ar, multi-ar, loading, memory`",
+                      result["direct"][0]["detail"])
+        self.add_run("gufo-ar", points=[("single-ar-q4", {"depth": 0})], version=code)
+        path = self.repo.path / "docs/internal/models/foo/benchmarks.json"
+        doc = json.loads(path.read_text())
+        for suite in doc["suites"]:
+            suite["variant"] = "q4" if suite["id"] == "single-ar-q4" else suite.get("variant")
+        self.repo.commit({"docs/internal/models/foo/benchmarks.json": json.dumps(doc, indent=2) + "\n"})
+        result = self.run_gate()
+        self.assertTrue(result["ok"])
+        self.assertIn("re-measures `one of single-ar-q4`", result["direct"][0]["detail"])
 
     def test_overwritten_run_id_counts_as_new(self):
         code = self.code(2)
