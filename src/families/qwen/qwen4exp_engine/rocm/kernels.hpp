@@ -469,8 +469,9 @@ bool RoutedGatedF16Gemm(const void* gate, const void* up, WeightType type,
 /// held in LDS, and the K extent accumulates in F32.
 /// RoutedIqGatedGemm pairs gate and up rows of one type (IQ2_XXS, IQ2_XS,
 /// IQ2_S or IQ3_XXS) and writes silu(gate) * up; RoutedIqGemm is the down
-/// projection (those four, IQ3_S or IQ4_XS). Both need k % 256 == 0 and
-/// 4-byte aligned weights; anything else returns false.
+/// projection (those four, IQ3_S or IQ4_XS). Both need k % 256 == 0, 4-byte
+/// aligned weights and 16-byte aligned activation rows; anything else
+/// returns false.
 bool RoutedIqGatedGemm(const void* gate, const void* up, WeightType type,
                        const __half* x, const std::int32_t* tiles,
                        std::uint32_t n_tiles, const std::int32_t* pad_bounds,

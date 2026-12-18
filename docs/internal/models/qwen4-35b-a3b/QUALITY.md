@@ -306,8 +306,10 @@ F16 token rows, where the int8 route quantized them to Q8_1:
 double-precision product for every format, at the files' block scales (IQ4_XS
 with either sign), row counts that are not whole tiles and buckets of several
 tiles (measured: 0.03 to 0.07%), and a pass split at any token to the bits of
-the whole pass. `qwen4exp.wide_verification` runs a one-layer model with
-IQ2_XXS over IQ2_XS experts and one with IQ3_XXS over IQ4_XS: the last eight
-rows of a 220-token prompt are within 0.5% of the logit range of the same
-tokens decoded one at a time, as they were on the int8 route, and a prompt
-resumed at token 137 gives the bits of the one-pass rows.
+the whole pass. `qwen4exp.wide_verification` runs one-layer models with
+IQ2_XXS over IQ2_XS experts, IQ3_XXS over IQ4_XS, IQ3_XXS over Q6_K and Q4_K
+over IQ2_S, whose routed experts carry 18 to 20% of the logit range. The last
+eight rows of a 220-token prompt are within 1% of that range of the same
+tokens decoded one at a time (measured: 0.53 to 0.55%; a 10% error in the
+down projection gives 1.7%), and a prompt resumed at token 137 gives the bits
+of the one-pass rows.
