@@ -26,6 +26,9 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 | 32,768 | 975.88 ± 43.10 | N/A | N/A | 19.29 ± 0.22 | N/A | N/A |
 | 65,536 | 934.37 ± 49.75 | N/A | N/A | 18.33 ± 0.45 | N/A | N/A |
 | 131,072 | 898.97 ± 23.46 | N/A | N/A | 18.75 ± 0.08 | N/A | N/A |
+| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, autoregressive](artifacts/charts/single-ar.svg)
@@ -37,7 +40,7 @@ pp2048 / tg128 as above. Mixed text asks for a summary and a story; at
 Repetitive text asks the model to repeat the passage; prompt lookup proposes
 most of its tokens. Greedy DSpark output equals AR at every depth.
 
-<!-- bench:single-dspark -->
+<!-- bench:single-drafter -->
 | DS4.1 Flash UD-IQ2_XXS DSpark<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | 1079.36 ± 30.66 | N/A | N/A | 26.04 ± 1.21 | N/A | N/A | 64.57 ± 7.07 | N/A | N/A |
@@ -48,9 +51,12 @@ most of its tokens. Greedy DSpark output equals AR at every depth.
 | 32,768 | 992.37 ± 61.22 | N/A | N/A | 27.68 ± 2.73 | N/A | N/A | 64.10 ± 1.30 | N/A | N/A |
 | 65,536 | 938.07 ± 23.55 | N/A | N/A | 21.51 ± 1.18 | N/A | N/A | 63.03 ± 2.08 | N/A | N/A |
 | 131,072 | 923.89 ± 25.50 | N/A | N/A | 25.83 ± 0.34 | N/A | N/A | 61.24 ± 3.06 | N/A | N/A |
+| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
-![Single user, DSpark](artifacts/charts/single-dspark.svg)
+![Single user, DSpark](artifacts/charts/single-drafter.svg)
 
 ## Multiple users, autoregressive
 
@@ -74,7 +80,7 @@ Same prompts as single-user d0, tg128, context 4096 per user. All sessions
 prefill before timed decoding; rates sum the requests' decode rates. Every
 completion equals its isolated single-user AR run.
 
-<!-- bench:multi-dspark -->
+<!-- bench:multi-drafter -->
 | DS4.1 Flash UD-IQ2_XXS DSpark<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 24.93 | N/A | N/A | 52.96 | N/A | N/A |
@@ -84,7 +90,7 @@ completion equals its isolated single-user AR run.
 | 8 | 85.85 | N/A | N/A | 105.75 | N/A | N/A |
 <!-- /bench -->
 
-![Multiple users, DSpark](artifacts/charts/multi-dspark.svg)
+![Multiple users, DSpark](artifacts/charts/multi-drafter.svg)
 
 ## TP2 pair
 

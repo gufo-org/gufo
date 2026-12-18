@@ -23,12 +23,25 @@ from .render import TODO, _depth_label, _fmt, _fmt_stat, _number, _serving_rate,
 TP2 = TP2_TARGET
 TP2_Q8 = "gufo-tp2-q8"
 ONE_HOST = "gufo-onehost"
-TABLES = ("single-ar-tp2", "single-mtp-tp2", "multi-ar-tp2", "multi-mtp-tp2", "tp2-q8",
-          "tp2-q8-multi")
+Q8_TABLES = ("tp2-q8", "tp2-q8-multi")
 # Readers know the link, not the parallelism scheme: tables and charts say RDMA.
 RDMA = "Gufo RDMA"
 Q8_LABEL = "Flash-Next Q8 RDMA"
 NONE = "—"
+
+
+def drafter_table(config: BenchConfig, kind: str) -> str:
+    """bench.json's drafter table of `kind` (single, multi): `<kind>-drafter`, or `<kind>-drafter-mtp`
+    when it measures a drafter other than the served one."""
+    return next((key for key in config.data.get("tables", {})
+                 if key == f"{kind}-drafter" or key.startswith(f"{kind}-drafter-")), f"{kind}-drafter")
+
+
+def tables(config: BenchConfig) -> dict[str, str | None]:
+    """The TP=2 table ids of a model and the one-host table each compares (None: the Q8 tables)."""
+    single, multi = drafter_table(config, "single"), drafter_table(config, "multi")
+    return {"single-ar-tp2": "single-ar", f"{single}-tp2": single, "multi-ar-tp2": "multi-ar",
+            f"{multi}-tp2": multi, **dict.fromkeys(Q8_TABLES)}
 
 
 def depths(table: TableSpec) -> list[int]:
@@ -36,8 +49,10 @@ def depths(table: TableSpec) -> list[int]:
     return [int(d) for d in table.spec.get("tp2_depths", table.spec["depths"])]
 
 
-def _one_host_depth(table: TableSpec, depth: int) -> bool:
-    return depth in table.spec["depths"]
+def _one_host_depth(table: TableSpec, depth: int, *reports: dict[str, Any] | None) -> bool:
+    """Whether one host measures `depth`: a depth of its table that no one-host report marks unavailable."""
+    return depth in table.spec["depths"] and not any(
+        "unavailable" in ((report or {}).get("rows", {}).get(str(depth)) or {}) for report in reports)
 
 
 def _one_host(config: BenchConfig, table: TableSpec, mode: str | None = None) -> dict[str, Any] | None:
@@ -72,18 +87,19 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
 
 
 def render_table(config: BenchConfig, table_id: str) -> str:
+    single, multi = drafter_table(config, "single"), drafter_table(config, "multi")
     if table_id == "single-ar-tp2":
         base = config.table("single-ar")
         one, two = _one_host(config, base), store.legacy_artifact(config, base, TP2)
         header = [f"{model_label(config, base)}<br>Depth (tokens)",
                   "Gufo pp (tok/s)", f"{RDMA} pp (tok/s)", "Gain",
                   "Gufo tg (tok/s)", f"{RDMA} tg (tok/s)", "Gain"]
-        rows = [[_depth_label(d), *_pair(_stat(one, d, "pp"), _stat(two, d, "pp"), _one_host_depth(base, d)),
-                 *_pair(_stat(one, d, "tg"), _stat(two, d, "tg"), _one_host_depth(base, d))]
+        rows = [[_depth_label(d), *_pair(_stat(one, d, "pp"), _stat(two, d, "pp"), _one_host_depth(base, d, one)),
+                 *_pair(_stat(one, d, "tg"), _stat(two, d, "tg"), _one_host_depth(base, d, one))]
                 for d in depths(base)]
         return _table(header, rows)
-    if table_id == "single-mtp-tp2":
-        base = config.table("single-mtp")
+    if table_id == f"{single}-tp2":
+        base = config.table(single)
         workloads = base.workload_tables()
         reports = [(_one_host(config, w), store.legacy_artifact(config, w, TP2))
                    for w in workloads]
@@ -94,7 +110,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
             header += [f"Gufo tg {label} (tok/s)", f"{RDMA} tg {label} (tok/s)", f"Gain {label}"]
         rows = []
         for depth in depths(base):
-            one_host = _one_host_depth(base, depth)
+            one_host = _one_host_depth(base, depth, *(one for one, _ in reports))
             row = [_depth_label(depth),
                    *_pair(_best([_stat(one, depth, "pp") for one, _ in reports]),
                           _best([_stat(two, depth, "pp") for _, two in reports]), one_host)]
@@ -109,8 +125,8 @@ def render_table(config: BenchConfig, table_id: str) -> str:
                   "Gufo AR (tok/s)", f"{RDMA} AR (tok/s)", "Gain"]
         rows = [[str(c), *_pair(_rate(one, c), _rate(two, c))] for c in base.spec["concurrency"]]
         return _table(header, rows)
-    if table_id == "multi-mtp-tp2":
-        base = config.table("multi-mtp")
+    if table_id == f"{multi}-tp2":
+        base = config.table(multi)
         mode = config.speculative["mode"]
         workloads = base.workload_tables()
         reports = [(_one_host(config, w, mode), store.legacy_artifact(config, w, TP2, mode))
@@ -128,7 +144,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
         return _table(header, rows)
     if table_id == "tp2-q8":
         ar = config.table("single-ar")
-        workloads = config.table("single-mtp").workload_tables()
+        workloads = config.table(single).workload_tables()
         ar_report = store.legacy_artifact(config, ar, TP2_Q8)
         mtp_reports = [store.legacy_artifact(config, w, TP2_Q8) for w in workloads]
         spec = config.speculative["label"]
@@ -142,7 +158,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
         return _table(header, rows)
     if table_id == "tp2-q8-multi":
         ar = config.table("multi-ar")
-        workloads = config.table("multi-mtp").workload_tables()
+        workloads = config.table(multi).workload_tables()
         mode = config.speculative["mode"]
         reports = [store.legacy_artifact(config, ar, TP2_Q8, "ar")]
         reports += [store.legacy_artifact(config, w, TP2_Q8, mode) for w in workloads]
@@ -156,8 +172,6 @@ def render_table(config: BenchConfig, table_id: str) -> str:
 
 
 ONE_HOST_LABEL = "Gufo (1 host)"
-BASE_TABLES = {"single-ar-tp2": "single-ar", "single-mtp-tp2": "single-mtp",
-               "multi-ar-tp2": "multi-ar", "multi-mtp-tp2": "multi-mtp"}
 
 
 def chart_rdma(config: BenchConfig, table_id: str, rows: dict[str, dict[str, str]], path: Path) -> str | None:
@@ -170,7 +184,7 @@ def chart_rdma(config: BenchConfig, table_id: str, rows: dict[str, dict[str, str
         return f"{Q8_LABEL}, multiple users" if chart_q8_multi(rows, path) else None
     from .charts import COLORS, TEXT, _bars, _depth_ticks, _has_data, _lines, _plt, _series
 
-    base = config.table(BASE_TABLES[table_id])
+    base = config.table(tables(config)[table_id])
     labels = list(rows)
     headers = next(iter(rows.values()), {})
     metrics = [h[len(RDMA) + 1:] for h in headers if h.startswith(f"{RDMA} ")]
@@ -210,7 +224,7 @@ def chart_q8(config: BenchConfig, rows: dict[str, dict[str, str]], path: Path) -
 
     labels = [_depth_label(d) for d in depths(config.table("single-ar"))]
     spec = config.speculative["label"]
-    workloads = config.table("single-mtp").workload_tables()
+    workloads = config.table(drafter_table(config, "single")).workload_tables()
     pp = _series(rows, labels, "pp")
     generation = [("tg AR", _series(rows, labels, "tg AR"), COLORS["gufo"])]
     shades = [COLORS["spec"], COLORS["ref_spec"]]

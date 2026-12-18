@@ -23,10 +23,14 @@ new run id, or an existing id with a new version or patch-id) that either
   only when a measured file differs from every parent.
 
 A model is fresh when its fresh runs re-measure its headline numbers: a result
-of a fresh run at each `model.highlights` entry's suite and params, or, for a
-model without highlights, a result of a fresh run in one of its category
-profile's required suites (`R` or `R-<variant>`). A fresh run on any platform
-(the host's `platform`) counts; the summary names it.
+of a fresh run at every point of its highlights (derived from the category
+profile, `gufo.benchmarks.highlights`: each point a curve such as prefill over
+the canonical depths shows, or a single cell) that the head holds measured, at
+depths up to GATE_MAX_DEPTH (131,072; deeper canonical depths, up to the
+model's max context, are measured in campaigns and releases, not per pull
+request), or, for a model with none measured, a result of a fresh run in one of its
+category profile's required suites (`R` or `R-<variant>`). A fresh run on any
+platform (the host's `platform`) counts; the summary names it.
 
 The label `benchmarks-not-affected` skips the freshness requirement (give the
 reason in the pull request body); unreadable benchmarks.json files still fail.
@@ -53,6 +57,8 @@ ESCAPE_LABEL = "benchmarks-not-affected"
 MODELS_DIR = "docs/internal/models"
 TRIGGER_TYPE = re.compile(r"([a-z]+)(?:\([^)]*\))?!?: ")
 MODEL_BENCH = "python3 tools/bench/model-bench.py"
+# The deepest highlight point a pull request re-measures; deeper ones belong to campaigns and releases.
+GATE_MAX_DEPTH = 131072
 
 
 def _load(name, filename):
@@ -245,8 +251,9 @@ def _point(suite, params):
 def coverage(doc, fresh, registry):
     """(needed, missing): what fresh runs must re-measure, and what they do not.
 
-    `fresh` is the set of fresh run ids. With `model.highlights`, every
-    highlight's suite and params needs a result of a fresh run; without them,
+    `fresh` is the set of fresh run ids. Every measured point of the
+    model's derived highlights at a depth up to GATE_MAX_DEPTH needs a result
+    of a fresh run; without any,
     one result of a fresh run in a required suite of the model's profile is
     enough.
     """
@@ -254,14 +261,22 @@ def coverage(doc, fresh, registry):
     by_id = {s.get("id"): s for s in suites}
 
     def results(suite):
-        return [r for r in (suite or {}).get("results") or [] if isinstance(r, dict) and r.get("run") in fresh]
+        # A fresh TODO or unsupported cell re-measures nothing: the published number stays stale.
+        return [r for r in (suite or {}).get("results") or [] if isinstance(r, dict) and r.get("run") in fresh
+                and r.get("status") in ("measured", "inconclusive")]
 
-    highlights = [h for h in (doc.get("model") or {}).get("highlights") or [] if isinstance(h, dict)]
-    if highlights:
-        needed = list(dict.fromkeys(_point(h.get("suite"), h.get("params") or {}) for h in highlights))
-        covered = {_point(h.get("suite"), h.get("params") or {}) for h in highlights
-                   if any(r.get("params") == h.get("params") for r in results(by_id.get(h.get("suite"))))}
-        return needed, [n for n in needed if n not in covered]
+    try:
+        shown = bench.highlights(doc, registry)
+    except (KeyError, TypeError, AttributeError, ValueError):
+        shown = []
+    points = {_point(h["suite"], p["params"]): (h["suite"], p["params"])
+              for h in shown for p in h["points"] if p["result"] is not None
+              and not (isinstance(p["params"].get("depth"), int) and p["params"]["depth"] > GATE_MAX_DEPTH)}
+    if points:
+        covered = {key for key, (suite, params) in points.items()
+                   if any(all((r.get("params") or {}).get(k) == v for k, v in params.items())
+                          for r in results(by_id.get(suite)))}
+        return list(points), [n for n in points if n not in covered]
     try:
         matches = bench.required_suites(doc, registry)
     except (KeyError, TypeError, AttributeError):
@@ -424,8 +439,8 @@ def markdown(result):
     if stale:
         lines += ["### How to fix", "",
                   "Re-measure each required model on the pull request's final code, covering every "
-                  "suite and params of its `model.highlights` (without highlights: one of its "
-                  "profile's required suites), then commit the updated "
+                  "measured point of its highlights (the category profile's headline curves and cells; "
+                  "without any: one of its profile's required suites), then commit the updated "
                   "`docs/internal/models/<model>/benchmarks.json`:", "", "```sh"]
         lines += [fix_command(d) for d in stale]
         lines += ["```", "",

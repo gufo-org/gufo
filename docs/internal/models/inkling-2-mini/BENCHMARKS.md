@@ -1,7 +1,8 @@
 # Inkling 2 Mini benchmarks
 
 AMD Strix Halo `gfx1151`, 128 GB unified memory, ROCm 10.1. Unsloth
-`UD-Q4_K_XL` (revision `8078d149`) with its Q8_0 DSpark drafter. HTTP, greedy,
+`UD-Q4_K_XL` (revision `8078d149`); the retired DSpark tables used its Q8_0
+DSpark drafter. HTTP, greedy,
 thinking off (Inkling may still think briefly). Gufo `1d61903a` (November 26,
 2026); llama.cpp `4c92c5bfb` ROCm (November 24, 2026). Positive gain favors
 Gufo. **TODO** means unmeasured.
@@ -38,12 +39,54 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 | 32,768 | 2187.15 | 129.53 | +1588.5% | 39.70 | 15.88 | +150.0% |
 | 65,536 | 1781.18 | 78.20 | +2177.7% | 33.35 | 12.11 | +175.4% |
 | 131,072 | 1255.34 | 42.46 | +2856.5% | 25.24 | 7.74 | +226.1% |
+| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, autoregressive](artifacts/charts/single-ar.svg)
 
-## Single user, DSpark
+## Single user, DFlash2
 
+DFlash2 is the drafter `gufo model install` fetches
+(`Inkling-2-Mini-DFlash2-Q4_K_M.gguf`); these rows are not measured yet.
+bench.json names no llama.cpp DFlash2 setup for Inkling, so its column is AR.
+
+<!-- bench:single-drafter -->
+| Inkling 2 Mini UD-Q4_K_XL DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | Gufo tg mixed (tok/s) | llama.cpp AR tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp AR tg repetitive (tok/s) | Gain repetitive |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | TODO | TODO | 21.95 | TODO | TODO | 21.95 | TODO |
+| 4,096 | TODO | TODO | 21.11 | TODO | TODO | 21.11 | TODO |
+| 8,192 | TODO | TODO | 20.26 | TODO | TODO | 20.26 | TODO |
+| 12,288 | TODO | TODO | 19.61 | TODO | TODO | 19.61 | TODO |
+| 16,384 | TODO | TODO | 18.76 | TODO | TODO | 18.76 | TODO |
+| 32,768 | TODO | TODO | 15.88 | TODO | TODO | 15.88 | TODO |
+| 65,536 | TODO | TODO | 12.11 | TODO | TODO | 12.11 | TODO |
+| 131,072 | TODO | TODO | 7.74 | TODO | TODO | 7.74 | TODO |
+| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+<!-- /bench -->
+
+## Multiple users, DFlash2
+
+Same pp2048 mixed/repetitive prompts as single-user d0, tg128; not measured
+yet.
+
+<!-- bench:multi-drafter -->
+| Inkling 2 Mini UD-Q4_K_XL DFlash2<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 2 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 4 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 6 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 8 | TODO | TODO | TODO | TODO | TODO | TODO |
+<!-- /bench -->
+
+## Single user, DSpark (retired)
+
+Retired: Gufo removed the DSpark drafter for Inkling on December 2, 2026
+(#1573), so these November 26 rows are history, outside the comparison.
 Shared pp, separate mixed/repetitive tg and gains. pp is the highest measured
 rate per engine and depth across both text types. With thinking off Inkling
 still thinks first, so the 128 timed tokens are its thought and the repetitive
@@ -51,16 +94,26 @@ task does not reach the copy. Output equals AR at every depth (reasoning
 included). llama.cpp cannot load the DSpark drafter: N/A.
 
 <!-- bench:single-dspark -->
-| Inkling 2 Mini UD-Q4_K_XL DSpark<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 2298.49 | N/A | N/A | 59.35 | N/A | N/A | 63.63 | N/A | N/A |
-| 4,096 | 2158.32 | N/A | N/A | 57.55 | N/A | N/A | 56.05 | N/A | N/A |
-| 8,192 | 2101.51 | N/A | N/A | 59.46 | N/A | N/A | 59.03 | N/A | N/A |
-| 12,288 | 2045.97 | N/A | N/A | 63.26 | N/A | N/A | 57.14 | N/A | N/A |
-| 16,384 | 1985.45 | N/A | N/A | 52.87 | N/A | N/A | 57.94 | N/A | N/A |
-| 32,768 | 1812.56 | N/A | N/A | 54.10 | N/A | N/A | 50.10 | N/A | N/A |
-| 65,536 | 1541.95 | N/A | N/A | 44.71 | N/A | N/A | 40.98 | N/A | N/A |
-| 131,072 | 1181.88 | N/A | N/A | 35.96 | N/A | N/A | 31.51 | N/A | N/A |
+_Retired: Gufo removed the DSpark drafter for Inkling 2 Mini on 2026-12-02 (#1573); DFlash2 is its only drafter. Kept as history, outside the comparison._
+
+| Depth (tokens) | Workload | Gufo Prefill (tok/s) | llama.cpp Prefill (tok/s) | Gain | Gufo Decode (tok/s) | llama.cpp Decode (tok/s) | Gain |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | mixed | 2,297.69 | N/A | N/A | 59.35 | N/A | N/A |
+| 0 | repetitive | 2,298.49 | N/A | N/A | 63.63 | N/A | N/A |
+| 4,096 | mixed | 2,144.82 | N/A | N/A | 57.55 | N/A | N/A |
+| 4,096 | repetitive | 2,158.32 | N/A | N/A | 56.05 | N/A | N/A |
+| 8,192 | mixed | 2,092.95 | N/A | N/A | 59.46 | N/A | N/A |
+| 8,192 | repetitive | 2,101.51 | N/A | N/A | 59.03 | N/A | N/A |
+| 12,288 | mixed | 2,039.25 | N/A | N/A | 63.26 | N/A | N/A |
+| 12,288 | repetitive | 2,045.97 | N/A | N/A | 57.14 | N/A | N/A |
+| 16,384 | mixed | 1,985.45 | N/A | N/A | 52.87 | N/A | N/A |
+| 16,384 | repetitive | 1,975.67 | N/A | N/A | 57.94 | N/A | N/A |
+| 32,768 | mixed | 1,812.56 | N/A | N/A | 54.10 | N/A | N/A |
+| 32,768 | repetitive | 1,747.51 | N/A | N/A | 50.10 | N/A | N/A |
+| 65,536 | mixed | 1,541.95 | N/A | N/A | 44.71 | N/A | N/A |
+| 65,536 | repetitive | 1,478.01 | N/A | N/A | 40.98 | N/A | N/A |
+| 131,072 | mixed | 1,181.88 | N/A | N/A | 35.96 | N/A | N/A |
+| 131,072 | repetitive | 1,128.95 | N/A | N/A | 31.51 | N/A | N/A |
 <!-- /bench -->
 
 ![Single user, DSpark](artifacts/charts/single-dspark.svg)
@@ -82,21 +135,30 @@ Prefill every session before timed decoding; sum individual request decode rates
 
 ![Multiple users, autoregressive](artifacts/charts/multi-ar.svg)
 
-## Multiple users, DSpark
+## Multiple users, DSpark (retired)
 
-Same pp2048 mixed/repetitive prompts as single-user d0, tg128. C1 directly
+Retired with the single-user DSpark table. Same pp2048 mixed/repetitive prompts as single-user d0, tg128. C1 directly
 cross-checks that row. Prefill every session before timed decoding. Output
 equals the isolated AR reference at every concurrency. llama.cpp: N/A, as
 above.
 
 <!-- bench:multi-dspark -->
-| Inkling 2 Mini UD-Q4_K_XL DSpark<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 57.80 | N/A | N/A | 63.13 | N/A | N/A |
-| 2 | 103.04 | N/A | N/A | 100.40 | N/A | N/A |
-| 4 | 144.92 | N/A | N/A | 154.28 | N/A | N/A |
-| 6 | 157.05 | N/A | N/A | 167.81 | N/A | N/A |
-| 8 | 196.54 | N/A | N/A | 194.71 | N/A | N/A |
+_Retired: Gufo removed the DSpark drafter for Inkling 2 Mini on 2026-12-02 (#1573); DFlash2 is its only drafter. Kept as history, outside the comparison._
+
+| Concurrent requests | Workload | Decoding mode | Gufo Aggregate decode (tok/s) | llama.cpp Aggregate decode (tok/s) | Gain |
+| ---: | --- | --- | ---: | ---: | ---: |
+| 1 | mixed | ar | 47.43 | TODO | TODO |
+| 1 | mixed | dspark | 57.80 | N/A | N/A |
+| 1 | repetitive | ar | 47.45 | TODO | TODO |
+| 1 | repetitive | dspark | 63.13 | N/A | N/A |
+| 2 | mixed | dspark | 103.04 | N/A | N/A |
+| 2 | repetitive | dspark | 100.40 | N/A | N/A |
+| 4 | mixed | dspark | 144.92 | N/A | N/A |
+| 4 | repetitive | dspark | 154.28 | N/A | N/A |
+| 6 | mixed | dspark | 157.05 | N/A | N/A |
+| 6 | repetitive | dspark | 167.81 | N/A | N/A |
+| 8 | mixed | dspark | 196.54 | N/A | N/A |
+| 8 | repetitive | dspark | 194.71 | N/A | N/A |
 <!-- /bench -->
 
 ![Multiple users, DSpark](artifacts/charts/multi-dspark.svg)
@@ -335,6 +397,9 @@ agree within 0.1 GiB.
 | 32,768 | 2181.63 | TODO | TODO | 40.94 | TODO | TODO |
 | 65,536 | 1820.51 | TODO | TODO | 34.48 | TODO | TODO |
 | 131,072 | 1342.55 | TODO | TODO | 26.14 | TODO | TODO |
+| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ### Multiple users, autoregressive

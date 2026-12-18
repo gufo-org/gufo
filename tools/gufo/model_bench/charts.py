@@ -196,7 +196,9 @@ def chart_for(config: BenchConfig, table: TableSpec, rows: dict[str, dict[str, s
 
 def render_charts(config: BenchConfig, document: str, only: set[str] | None = None) -> tuple[str, list[str]]:
     """Draw charts for rendered tables and place an image line after each table."""
-    from .tp2 import Q8_LABEL, TABLES as RDMA_TABLES, chart_q8, chart_rdma
+    from .tp2 import Q8_LABEL, chart_q8, chart_rdma, tables as rdma_tables
+
+    RDMA_TABLES = list(rdma_tables(config))
 
     known = {t.id: t for t in config.tables() if not t.generic}
     written: list[str] = []

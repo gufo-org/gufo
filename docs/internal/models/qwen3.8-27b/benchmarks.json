@@ -1,5 +1,5 @@
 {
-  "schema": "gufo-benchmarks/1",
+  "schema": "gufo-benchmarks/2",
   "model": {
     "id": "qwen3.8-27b",
     "name": "Qwen3.8 27B",
@@ -7,6 +7,8 @@
     "category": "llm",
     "summary": "The dense Qwen3.8 27B served by Gufo with its DFlash2 drafter, at Q4 and Q8, against llama.cpp on the same targets and draft.",
     "format": "Unsloth UD-Q4_K_XL and UD-Q8_K_XL GGUF, Q4_K_M DFlash2 draft",
+    "max_context": 262144,
+    "drafter": "dflash2",
     "sources": [
       "src/models/qwen/**",
       "src/families/qwen/hip_common/**",
@@ -21,59 +23,7 @@
         "label": "Q8",
         "description": "UD-Q8_K_XL target"
       }
-    },
-    "highlights": [
-      {
-        "suite": "single-ar-q4",
-        "params": {
-          "depth": 0
-        },
-        "metric": "prefill_tok_s",
-        "label": "Q4 prefill, depth 0"
-      },
-      {
-        "suite": "single-ar-q4",
-        "params": {
-          "depth": 0
-        },
-        "metric": "decode_tok_s",
-        "label": "Q4 decode, depth 0"
-      },
-      {
-        "suite": "single-dflash2-q4",
-        "params": {
-          "depth": 0,
-          "workload": "mixed"
-        },
-        "metric": "decode_tok_s",
-        "label": "Q4 DFlash2 decode, mixed"
-      },
-      {
-        "suite": "single-dflash2-q4",
-        "params": {
-          "depth": 0,
-          "workload": "repetitive"
-        },
-        "metric": "decode_tok_s",
-        "label": "Q4 DFlash2 decode, repetitive"
-      },
-      {
-        "suite": "multi-ar-q4",
-        "params": {
-          "concurrency": 8
-        },
-        "metric": "aggregate_decode_tok_s",
-        "label": "Q4 decode, 8 users"
-      },
-      {
-        "suite": "loading",
-        "params": {
-          "model_variant": "q4"
-        },
-        "metric": "load_ready_s",
-        "label": "Q4 ready"
-      }
-    ]
+    }
   },
   "hosts": {
     "fe5929d418cfe1f7e3aa4a09199012c1fa064859f1fc762a8cbcda970358f158": {
@@ -2440,14 +2390,15 @@
       ]
     },
     {
-      "id": "single-dflash2-q4",
+      "id": "single-drafter-q4",
       "title": "Single user, DFlash2",
       "variant": "q4",
       "fixed": {
         "prompt_tokens": 2048,
         "output_tokens": 128,
         "concurrency": 1,
-        "mode": "dflash2"
+        "mode": "drafter",
+        "drafter": "dflash2"
       },
       "axes": [
         "depth",
@@ -3470,14 +3421,15 @@
       ]
     },
     {
-      "id": "single-dflash2-q8",
+      "id": "single-drafter-q8",
       "title": "Single user, DFlash2",
       "variant": "q8",
       "fixed": {
         "prompt_tokens": 2048,
         "output_tokens": 128,
         "concurrency": 1,
-        "mode": "dflash2"
+        "mode": "drafter",
+        "drafter": "dflash2"
       },
       "axes": [
         "depth",
@@ -4552,12 +4504,13 @@
       ]
     },
     {
-      "id": "multi-dflash2-q4",
+      "id": "multi-drafter-q4",
       "title": "Multiple users, DFlash2",
       "variant": "q4",
       "fixed": {
         "output_tokens": 128,
-        "context": 4096
+        "context": 4096,
+        "drafter": "dflash2"
       },
       "axes": [
         "concurrency",
@@ -4590,7 +4543,7 @@
           "params": {
             "concurrency": 1,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-mixed-q4-dflash2",
@@ -4622,7 +4575,7 @@
           "params": {
             "concurrency": 1,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-repetition-q4-dflash2",
@@ -4638,7 +4591,7 @@
           "params": {
             "concurrency": 2,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-mixed-q4-dflash2-2",
@@ -4654,7 +4607,7 @@
           "params": {
             "concurrency": 2,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-repetition-q4-dflash2-2",
@@ -4670,7 +4623,7 @@
           "params": {
             "concurrency": 4,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-mixed-q4-dflash2-3",
@@ -4686,7 +4639,7 @@
           "params": {
             "concurrency": 4,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-repetition-q4-dflash2-3",
@@ -4702,7 +4655,7 @@
           "params": {
             "concurrency": 6,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-mixed-q4-dflash2-4",
@@ -4718,7 +4671,7 @@
           "params": {
             "concurrency": 6,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-repetition-q4-dflash2-4",
@@ -4734,7 +4687,7 @@
           "params": {
             "concurrency": 8,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-mixed-q4-dflash2-5",
@@ -4750,7 +4703,7 @@
           "params": {
             "concurrency": 8,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-multi-repetition-q4-dflash2-5",
@@ -4766,7 +4719,7 @@
           "params": {
             "concurrency": 1,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q4-dflash2",
@@ -4782,7 +4735,7 @@
           "params": {
             "concurrency": 1,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q4-dflash2",
@@ -4798,7 +4751,7 @@
           "params": {
             "concurrency": 2,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q4-dflash2",
@@ -4814,7 +4767,7 @@
           "params": {
             "concurrency": 2,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q4-dflash2",
@@ -4830,7 +4783,7 @@
           "params": {
             "concurrency": 4,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q4-dflash2",
@@ -4846,7 +4799,7 @@
           "params": {
             "concurrency": 4,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q4-dflash2",
@@ -4862,7 +4815,7 @@
           "params": {
             "concurrency": 6,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q4-dflash2",
@@ -4878,7 +4831,7 @@
           "params": {
             "concurrency": 6,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q4-dflash2",
@@ -4894,7 +4847,7 @@
           "params": {
             "concurrency": 8,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q4-dflash2",
@@ -4910,7 +4863,7 @@
           "params": {
             "concurrency": 8,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q4-dflash2",
@@ -4942,7 +4895,7 @@
           "params": {
             "concurrency": 1,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-mixed-q4-dflash2",
@@ -4974,7 +4927,7 @@
           "params": {
             "concurrency": 1,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-repetition-q4-dflash2",
@@ -4990,7 +4943,7 @@
           "params": {
             "concurrency": 2,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-mixed-q4-dflash2-2",
@@ -5006,7 +4959,7 @@
           "params": {
             "concurrency": 2,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-repetition-q4-dflash2-2",
@@ -5022,7 +4975,7 @@
           "params": {
             "concurrency": 4,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-mixed-q4-dflash2-3",
@@ -5038,7 +4991,7 @@
           "params": {
             "concurrency": 4,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-repetition-q4-dflash2-3",
@@ -5054,7 +5007,7 @@
           "params": {
             "concurrency": 6,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-mixed-q4-dflash2-4",
@@ -5070,7 +5023,7 @@
           "params": {
             "concurrency": 6,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-repetition-q4-dflash2-4",
@@ -5086,7 +5039,7 @@
           "params": {
             "concurrency": 8,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-mixed-q4-dflash2-5",
@@ -5102,7 +5055,7 @@
           "params": {
             "concurrency": 8,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-multi-repetition-q4-dflash2-5",
@@ -5116,12 +5069,13 @@
       ]
     },
     {
-      "id": "multi-dflash2-q8",
+      "id": "multi-drafter-q8",
       "title": "Multiple users, DFlash2",
       "variant": "q8",
       "fixed": {
         "output_tokens": 128,
-        "context": 4096
+        "context": 4096,
+        "drafter": "dflash2"
       },
       "axes": [
         "concurrency",
@@ -5154,7 +5108,7 @@
           "params": {
             "concurrency": 1,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-mixed-q8-dflash2",
@@ -5186,7 +5140,7 @@
           "params": {
             "concurrency": 1,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-repetition-q8-dflash2",
@@ -5202,7 +5156,7 @@
           "params": {
             "concurrency": 2,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-mixed-q8-dflash2",
@@ -5218,7 +5172,7 @@
           "params": {
             "concurrency": 2,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-repetition-q8-dflash2",
@@ -5234,7 +5188,7 @@
           "params": {
             "concurrency": 4,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-mixed-q8-dflash2",
@@ -5250,7 +5204,7 @@
           "params": {
             "concurrency": 4,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-repetition-q8-dflash2",
@@ -5266,7 +5220,7 @@
           "params": {
             "concurrency": 6,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-mixed-q8-dflash2",
@@ -5282,7 +5236,7 @@
           "params": {
             "concurrency": 6,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-repetition-q8-dflash2",
@@ -5298,7 +5252,7 @@
           "params": {
             "concurrency": 8,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-mixed-q8-dflash2",
@@ -5314,7 +5268,7 @@
           "params": {
             "concurrency": 8,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-10-19-11813e51-multi-repetition-q8-dflash2",
@@ -5330,7 +5284,7 @@
           "params": {
             "concurrency": 1,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q8-dflash2",
@@ -5346,7 +5300,7 @@
           "params": {
             "concurrency": 1,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q8-dflash2",
@@ -5362,7 +5316,7 @@
           "params": {
             "concurrency": 2,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q8-dflash2",
@@ -5378,7 +5332,7 @@
           "params": {
             "concurrency": 2,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q8-dflash2",
@@ -5394,7 +5348,7 @@
           "params": {
             "concurrency": 4,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q8-dflash2",
@@ -5410,7 +5364,7 @@
           "params": {
             "concurrency": 4,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q8-dflash2",
@@ -5426,7 +5380,7 @@
           "params": {
             "concurrency": 6,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q8-dflash2",
@@ -5442,7 +5396,7 @@
           "params": {
             "concurrency": 6,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q8-dflash2",
@@ -5458,7 +5412,7 @@
           "params": {
             "concurrency": 8,
             "workload": "mixed",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-mixed-q8-dflash2",
@@ -5474,7 +5428,7 @@
           "params": {
             "concurrency": 8,
             "workload": "repetitive",
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "llama.cpp-2026-09-23-68d9053a-multi-repetition-q8-dflash2",
@@ -5756,7 +5710,8 @@
         "prompt_tokens": 2048,
         "output_tokens": 128,
         "concurrency": 1,
-        "depth": 0
+        "depth": 0,
+        "drafter": "dflash2"
       },
       "axes": [
         "mode"
@@ -5806,7 +5761,7 @@
         {
           "engine": "gufo",
           "params": {
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-12-10-pr682",
@@ -5824,7 +5779,7 @@
         {
           "engine": "llama.cpp",
           "params": {
-            "mode": "dflash2"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "run": "llama.cpp-2026-12-10-b11069",

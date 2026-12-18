@@ -158,6 +158,9 @@
             {
               directories ? [ ],
               files ? [ ],
+              # Regular expressions over relative paths; a pattern names its
+              # parent directories too.
+              patterns ? [ ],
             }:
             pkgsSys.lib.cleanSourceWith {
               src = ./.;
@@ -177,7 +180,8 @@
                   relativePath == directory
                   || pkgsSys.lib.hasPrefix "${directory}/" relativePath
                   || pkgsSys.lib.hasPrefix "${relativePath}/" directory
-                ) directories;
+                ) directories
+                || builtins.any (pattern: builtins.match pattern relativePath != null) patterns;
             };
 
           formatSource = mkFilteredSource {
@@ -244,6 +248,8 @@
               "tests/tools/benchmarks_test.py"
               "tools/ci/check-benchmarks.py"
             ];
+            # The extension manifests name each model's published drafter.
+            patterns = [ "src(/models(/[^/]+(/extension\\.json)?)?)?" ];
           };
 
           h3ManifestSource = mkFilteredSource {

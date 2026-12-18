@@ -1,5 +1,5 @@
 {
-  "schema": "gufo-benchmarks/1",
+  "schema": "gufo-benchmarks/2",
   "model": {
     "id": "qwen3-tts",
     "name": "Qwen3-TTS",
@@ -27,34 +27,7 @@
       "base": {
         "label": "Base ICL"
       }
-    },
-    "highlights": [
-      {
-        "suite": "single-request",
-        "params": {
-          "model_variant": "customvoice"
-        },
-        "metric": "rtf",
-        "label": "Real-time factor, CustomVoice"
-      },
-      {
-        "suite": "streaming",
-        "params": {
-          "model_variant": "customvoice"
-        },
-        "metric": "first_audio_s",
-        "label": "First audio, CustomVoice"
-      },
-      {
-        "suite": "multi-request",
-        "params": {
-          "concurrency": 8,
-          "model_variant": "customvoice"
-        },
-        "metric": "realtime_speed_x",
-        "label": "8 users, CustomVoice"
-      }
-    ]
+    }
   },
   "hosts": {
     "gfx1151-linux": {
@@ -665,7 +638,7 @@
       ]
     },
     {
-      "id": "npu",
+      "id": "devices",
       "title": "GPU and NPU",
       "fixed": {},
       "axes": [

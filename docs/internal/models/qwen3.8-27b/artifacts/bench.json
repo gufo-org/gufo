@@ -62,7 +62,8 @@
         16384,
         32768,
         65536,
-        131072
+        131072,
+        258048
       ],
       "context": 133760,
       "depth_tolerance": 0.005,
@@ -72,9 +73,10 @@
       },
       "repetitions": 1,
       "metric": "tok/s",
-      "better": "higher"
+      "better": "higher",
+      "long_context": 262144
     },
-    "single-dflash2": {
+    "single-drafter": {
       "title": "Single user, DFlash2",
       "per_variant": true,
       "speculative": true,
@@ -88,7 +90,8 @@
         16384,
         32768,
         65536,
-        131072
+        131072,
+        258048
       ],
       "context": 133760,
       "depth_tolerance": 0.005,
@@ -100,15 +103,16 @@
       "metric": "tok/s",
       "better": "higher",
       "workloads": {
-        "single-dflash2": {
+        "single-drafter": {
           "label": "mixed",
           "workload": "prose"
         },
-        "single-dflash2-repetition": {
+        "single-drafter-repetition": {
           "label": "repetitive",
           "workload": "repetition"
         }
-      }
+      },
+      "long_context": 262144
     },
     "multi-ar": {
       "title": "Multiple users, autoregressive",
@@ -136,7 +140,7 @@
       "metric": "tok/s",
       "better": "higher"
     },
-    "multi-dflash2": {
+    "multi-drafter": {
       "per_variant": true,
       "modes": [
         "dflash2"

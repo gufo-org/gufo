@@ -30,6 +30,8 @@ from gufo.serving_bench import (
     run_request,
 )
 
+from gufo import benchmarks as bench
+
 from . import store
 from .artifacts import TP2_TARGET, new_artifact, public_command
 from .config import BenchConfig, TableSpec
@@ -309,7 +311,7 @@ class Tokenizer:
 
 
 def _tolerance(target: int, fraction: float) -> int:
-    return max(32, int(target * fraction))
+    return bench.depth_tolerance(target, fraction)
 
 
 def _mean_sd(values: list[float]) -> tuple[float, float | None]:
@@ -381,44 +383,31 @@ def run_loading(session: Session, table: TableSpec) -> None:
     session.store(table, artifact)
 
 
-def run_single(session: Session, table: TableSpec, display_table: TableSpec | None = None) -> None:
-    workloads = table.workload_tables()
-    if workloads:
-        for workload in workloads:
-            run_single(session, workload, display_table=table)
-        return
-    cfg = session.config
-    spec = table.spec
-    if session.modes and ("ar" if not table.speculative else cfg.speculative["mode"]) not in session.modes:
-        print(f"{table.id}: skipped by --mode")
-        return
-    if table.speculative and session.target != "gufo" and cfg.reference_speculative is None:
-        print(f"{table.id}: {cfg.reference_name} has no {cfg.speculative['label']} mode; the table compares against its AR column")
-        return
-    cfg.require_files(table.variant)
-    depths = [int(d) for d in session.spec_value(spec, "depths")]
-    if session.depths:
-        depths = [d for d in depths if d in session.depths]
-    keys = _selected_rows(session, table, {d: f"{d:,}" for d in depths}, display_table)
-    if not keys:
-        print(f"{table.id}: nothing to do")
-        return
-    prompt_tokens = int(spec["prompt_tokens"])
-    output_tokens = int(spec["output_tokens"])
-    fraction = float(spec.get("depth_tolerance", 0.005))
-    repetitions = session.reps(spec)
-    base_seed = int(spec.get("prefix", {}).get("seed", 1))
-    mode = cfg.speculative["mode"] if table.speculative else "ar"
+# Room a single-user server keeps beyond the deepest depth, prompt and output it serves.
+CONTEXT_SLACK = 512
 
-    context = session.context or int(session.spec_value(spec, "context"))
-    server = session.server(table, mode=mode, context=context, sessions=1, tag="single")
-    rows: dict[str, Any] = {}
+
+def context_groups(depths: list[int], context: int, long_context: int | None,
+                   turn: int) -> list[tuple[int, list[int]]]:
+    """(server context, depths) pairs: depths that fit `context`, then the deeper ones at `long_context`."""
+    fits = [d for d in depths if d + turn + CONTEXT_SLACK <= context or not long_context]
+    deep = [d for d in depths if d not in fits]
+    if deep and max(deep) + turn > long_context:
+        raise SystemExit(f"depth {max(deep)} does not fit long_context {long_context}")
+    return [(c, g) for c, g in ((context, fits), (long_context, deep)) if g]
+
+
+def _run_single_group(session: Session, table: TableSpec, server: Any, group: list[int], context: int,
+                      rows: dict[str, Any], failures: list[str], *, prompt_tokens: int, output_tokens: int,
+                      fraction: float, seed: int, repetitions: int) -> tuple["Tokenizer", str | None]:
+    """Measure `group` on one server: (its tokenizer, why the server died or None)."""
+    spec = table.spec
+    killed: str | None = None
     with server:
         tokenizer = Tokenizer(session, server.base_url, table.variant)
         # Warm kernels and allocations with an untimed full-size request.
         session.request(server.base_url, synthetic_text(8888, tokenizer.words_for(prompt_tokens)), 16)
-        failures: list[str] = []
-        for depth in keys:
+        for depth in group:
             pps: list[float] = []
             tgs: list[float] = []
             accepts: list[float] = []
@@ -428,7 +417,7 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
                 observations = [
                     _measure_depth(session, server.base_url, tokenizer, depth=depth,
                                    prompt_tokens=prompt_tokens, output_tokens=output_tokens,
-                                   fraction=fraction, seed=base_seed, repetition=repetition,
+                                   fraction=fraction, seed=seed, repetition=repetition,
                                    task=task)
                     for repetition in range(repetitions)
                 ]
@@ -439,10 +428,11 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
                     # this depth and every deeper one are unmeasurable here, not TODO.
                     reason = (f"server exited with {exit_code} while measuring d{depth} "
                               f"(context {context}); {'OOM-killed' if exit_code == -9 else 'crashed'}")
-                    for remaining in keys[keys.index(depth):]:
+                    for remaining in group[group.index(depth):]:
                         rows[str(remaining)] = {"unavailable": reason}
                         print(f"{table.id} d{remaining}: n/a, {reason}")
                     failures.append(reason)
+                    killed = reason
                     break
                 print(f"{table.id} d{depth}: FAILED, row left as is: {failure}")
                 failures.append(f"d{depth}: {failure}")
@@ -476,7 +466,77 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
             rows[str(depth)] = row
             print(f"{table.id} d{depth}: pp {row.get('pp')} tg {row.get('tg')} accepted/step {row.get('accepted_per_step')}")
     wait_process_exit(server)
-    artifact = session.artifact(table, mode=(mode if table.speculative else None), command=server.command, notes=[
+    return tokenizer, killed
+
+
+def run_single(session: Session, table: TableSpec, display_table: TableSpec | None = None) -> None:
+    workloads = table.workload_tables()
+    if workloads:
+        for workload in workloads:
+            run_single(session, workload, display_table=table)
+        return
+    cfg = session.config
+    spec = table.spec
+    if session.modes and ("ar" if not table.speculative else cfg.speculative["mode"]) not in session.modes:
+        print(f"{table.id}: skipped by --mode")
+        return
+    if table.speculative and session.target != "gufo" and cfg.reference_speculative is None:
+        print(f"{table.id}: {cfg.reference_name} has no {cfg.speculative['label']} mode; the table compares against its AR column")
+        return
+    cfg.require_files(table.variant)
+    depths = [int(d) for d in session.spec_value(spec, "depths")]
+    if session.depths:
+        depths = [d for d in depths if d in session.depths]
+    keys = _selected_rows(session, table, {d: f"{d:,}" for d in depths}, display_table)
+    if not keys:
+        print(f"{table.id}: nothing to do")
+        return
+    prompt_tokens = int(spec["prompt_tokens"])
+    output_tokens = int(spec["output_tokens"])
+    fraction = float(spec.get("depth_tolerance", bench.DEPTH_TOLERANCE))
+    repetitions = session.reps(spec)
+    base_seed = int(spec.get("prefix", {}).get("seed", 1))
+    mode = cfg.speculative["mode"] if table.speculative else "ar"
+
+    base_context = session.context or int(session.spec_value(spec, "context"))
+    # Depths beyond `context` run on a second server with `long_context` (up to the model's max).
+    long_context = None if session.context or session.pair else spec.get("long_context")
+    if session.context:
+        # --context caps every server (a reference that must fit in RAM): a deeper depth would
+        # only fail on it, and a long_context server is what the cap rules out.
+        deep = [d for d in keys if d + prompt_tokens + output_tokens + CONTEXT_SLACK > session.context]
+        if deep:
+            raise SystemExit(f"{table.id}: --context {session.context} cannot hold depth(s) "
+                             f"{', '.join(map(str, deep))} with the pp{prompt_tokens}/tg{output_tokens} turn; "
+                             "leave them out with --depths, or drop --context to run them on the table's "
+                             "long_context server")
+    rows: dict[str, Any] = {}
+    failures: list[str] = []
+    command: list[str] | None = None  # the first server's: it serves most depths
+    killed: str | None = None
+    for context, group in context_groups(keys, base_context, long_context, prompt_tokens + output_tokens):
+        if killed:
+            # A server died (the OOM killer, usually): deeper depths on a larger server are no more measurable.
+            for remaining in group:
+                rows[str(remaining)] = {"unavailable": killed}
+                print(f"{table.id} d{remaining}: n/a, {killed}")
+            continue
+        server = session.server(table, mode=mode, context=context, sessions=1, tag="single")
+        try:
+            group_rows = _run_single_group(session, table, server, group, context, rows, failures,
+                                           prompt_tokens=prompt_tokens, output_tokens=output_tokens,
+                                           fraction=fraction, seed=base_seed, repetitions=repetitions)
+        except (RuntimeError, OSError) as failure:
+            if not rows:
+                raise  # nothing measured yet: fail as before
+            # A later (long-context) server failed to start or calibrate: keep the rows measured so far.
+            wait_process_exit(server)
+            print(f"{table.id}: server with context {context} failed, {len(group)} depth(s) left as is: {failure}")
+            failures.append(f"context {context} server: {failure}")
+            continue
+        command = command or server.command
+        tokenizer, killed = group_rows
+    artifact = session.artifact(table, mode=(mode if table.speculative else None), command=command, notes=[
         f"pp{prompt_tokens}/tg{output_tokens}; depth is a cached conversation prefix of synthetic text "
         f"({PREFIX_REPLY_TOKENS}-token reply); measured turn task is recorded per row; "
         f"tolerance max(32, {fraction:.3%}) on cache_n and prompt_n; actual counts per sample in rows",

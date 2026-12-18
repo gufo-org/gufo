@@ -69,7 +69,7 @@ first shard).
 
 Gufo with the built-in MTP head:
 
-<!-- bench:single-mtp-q8 -->
+<!-- bench:single-drafter-mtp-q8 -->
 | Depth (tokens) | Decode (tok/s) |
 | ---: | ---: |
 | 0 | 42.7 |

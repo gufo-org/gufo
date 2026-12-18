@@ -75,12 +75,16 @@ def build_parser() -> argparse.ArgumentParser:
 
     declare = sub.add_parser("declare", help="declare reference cells N/A: the reference cannot measure them")
     declare.add_argument("--table", required=True,
-                         help="table or workload id, e.g. single-dspark-repetition or multi-mixed")
+                         help="table or workload id, e.g. single-drafter-repetition or multi-mixed")
     declare.add_argument("--row", action="append", default=[], metavar="LABEL",
                          help="row label as rendered (0, 4,096, Q4, ...); default every row")
     declare.add_argument("--reason", required=True, help="one sentence on why, shown to readers")
 
     sub.add_parser("tables", help="list table ids and their stored results")
+
+    migrate = sub.add_parser("migrate", help="upgrade an older benchmarks.json (gufo-benchmarks/1), its "
+                                             "bench.json, markers and charts to the current schema")
+    migrate.add_argument("--check", action="store_true", help="change nothing; exit 1 when a migration is due")
 
     record = sub.add_parser("record", help="add a run and its results measured with another tool "
                                            "(categories without a model-bench runner)")
@@ -328,11 +332,29 @@ def cmd_render_generic(model_dir: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_migrate(args: argparse.Namespace) -> int:
+    """`migrate`: tools/gufo/benchmarks/migrate.py on the model's directory (or --bench-dir)."""
+    from gufo import benchmarks as bench
+    from gufo.benchmarks.migrate import migrate_dir
+
+    directory = args.bench_dir.resolve() if args.bench_dir else _root() / "docs" / "internal" / "models" / args.model
+    changed = migrate_dir(directory, bench.load_registry(), check=args.check)
+    for item in changed:
+        print(("needs migrating: " if args.check else "migrated: ") + item)
+    if not changed:
+        print(f"{directory}: already {bench.SCHEMA}")
+    elif not args.check:
+        print(f"now render: python3 tools/bench/model-bench.py --model {args.model} render")
+    return int(args.check and bool(changed))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "record":
         return cmd_record(args)
+    if args.command == "migrate":
+        return cmd_migrate(args)
     generic = _generic_dir(args)
     if generic is not None and args.command == "render":
         return cmd_render_generic(generic, args)

@@ -1,5 +1,5 @@
 {
-  "schema": "gufo-benchmarks/1",
+  "schema": "gufo-benchmarks/2",
   "model": {
     "id": "qwen-image-2.1",
     "name": "Qwen-Image-2.1",
@@ -18,31 +18,7 @@
       "turbo": {
         "label": "Qwen-Image-2.1-Turbo"
       }
-    },
-    "highlights": [
-      {
-        "suite": "single-request",
-        "params": {
-          "task": "Generation",
-          "width": 1024,
-          "height": 1024,
-          "steps": 40
-        },
-        "metric": "wall_s",
-        "label": "1024×1024, 40 steps"
-      },
-      {
-        "suite": "single-request-turbo",
-        "params": {
-          "task": "Generation",
-          "width": 1024,
-          "height": 1024,
-          "steps": 8
-        },
-        "metric": "wall_s",
-        "label": "Turbo 1024×1024, 8 steps"
-      }
-    ]
+    }
   },
   "hosts": {
     "gfx1151-linux-rocm10.1": {

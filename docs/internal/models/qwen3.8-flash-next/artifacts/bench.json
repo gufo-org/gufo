@@ -57,7 +57,8 @@
         16384,
         32768,
         65536,
-        131072
+        131072,
+        258048
       ],
       "context": 133760,
       "tp2_depths": [
@@ -76,9 +77,10 @@
       },
       "repetitions": 1,
       "metric": "tok/s",
-      "better": "higher"
+      "better": "higher",
+      "long_context": 262144
     },
-    "single-mtp": {
+    "single-drafter-mtp": {
       "title": "Single user, MTP",
       "per_variant": false,
       "speculative": true,
@@ -92,7 +94,8 @@
         16384,
         32768,
         65536,
-        131072
+        131072,
+        258048
       ],
       "context": 133760,
       "tp2_depths": [
@@ -113,15 +116,16 @@
       "metric": "tok/s",
       "better": "higher",
       "workloads": {
-        "single-mtp": {
+        "single-drafter-mtp": {
           "label": "mixed",
           "workload": "prose"
         },
-        "single-mtp-repetition": {
+        "single-drafter-mtp-repetition": {
           "label": "repetitive",
           "workload": "repetition"
         }
-      }
+      },
+      "long_context": 262144
     },
     "multi-ar": {
       "title": "Multiple users, autoregressive",
@@ -148,7 +152,7 @@
       "workload": "prose",
       "prefill_first": true
     },
-    "multi-mtp": {
+    "multi-drafter-mtp": {
       "title": "Multiple users, MTP",
       "per_variant": false,
       "modes": [
