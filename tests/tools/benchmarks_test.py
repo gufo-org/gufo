@@ -665,6 +665,13 @@ class PlatformTest(unittest.TestCase):
             bench.platform_for({"gpuArchitecture": "gfx1151"})  # gfx1151 alone is ambiguous
         self.assertEqual(bench.platform_slug("Gorgon Halo"), "gorgon-halo")
 
+    def test_strix_point_covers_ryzen_ai_300_and_400(self):
+        for cpu in ("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", "AMD Ryzen AI 9 365 w/ Radeon 880M",
+                    "AMD Ryzen AI 9 HX 470 w/ Radeon 890M", "AMD Ryzen AI 9 465"):
+            self.assertEqual(bench.platform_for({"cpuModel": cpu}), "Strix Point", cpu)
+        with self.assertRaises(bench.PlatformError):
+            bench.platform_for({"cpuModel": "AMD Ryzen AI 7 350"})
+
     def gorgon(self, document: dict) -> dict:
         """`document` plus a Gorgon Halo run of the first suite's Gufo cell."""
         document["hosts"]["g" * 64] = {"gpuArchitecture": "gfx1151", "cpuModel": GORGON, "platform": "Gorgon Halo"}

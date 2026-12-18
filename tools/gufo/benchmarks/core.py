@@ -331,7 +331,7 @@ DEFAULT_PLATFORM = "Strix Halo"
 PLATFORM_RULES: tuple[tuple[str, str, str], ...] = (
     ("cpuModel", r"\bRyzen AI Max\+? (?:PRO )?3\d\d\b", "Strix Halo"),
     ("cpuModel", r"\bRyzen AI Max\+? (?:PRO )?4\d\d\b", "Gorgon Halo"),
-    ("cpuModel", r"\bRyzen AI 9 (?:HX )?3[67]\d\b", "Strix Point"),
+    ("cpuModel", r"\bRyzen AI 9 (?:HX )?[34][67]\d\b", "Strix Point"),
     ("gpuName", r"\bRadeon 80[56]0S\b", "Strix Halo"),
     ("gpuName", r"\bRadeon 8065S\b", "Gorgon Halo"),
     ("gpuName", r"\bRadeon 8[89]0M\b", "Strix Point"),
