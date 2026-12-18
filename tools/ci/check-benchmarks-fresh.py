@@ -256,7 +256,9 @@ def coverage(doc, fresh, registry):
     by_id = {s.get("id"): s for s in suites}
 
     def results(suite):
-        return [r for r in (suite or {}).get("results") or [] if isinstance(r, dict) and r.get("run") in fresh]
+        # A fresh TODO or unsupported cell re-measures nothing: the published number stays stale.
+        return [r for r in (suite or {}).get("results") or [] if isinstance(r, dict) and r.get("run") in fresh
+                and r.get("status") in ("measured", "inconclusive")]
 
     try:
         shown = bench.highlights(doc, registry)

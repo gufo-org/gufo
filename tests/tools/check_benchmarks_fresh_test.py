@@ -255,6 +255,18 @@ class GateTest(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertIn("run `gufo-titan` (Gorgon Halo) measured", result["direct"][0]["detail"])
 
+    def test_an_unmeasured_fresh_cell_does_not_count(self):
+        self.set_headline(("single-ar", {"depth": 0}))
+        code = self.code(2)
+        path = self.repo.path / "docs/internal/models/foo/benchmarks.json"
+        doc = json.loads(path.read_text())
+        doc["hosts"] = {"titan": {"gpuArchitecture": "gfx1151", "platform": "Gorgon Halo"}}
+        doc["runs"]["gufo-titan"] = {"engine": "gufo", "date": "2026-12-18", "version": code, "host": "titan"}
+        # Another platform could not run the cell: the default platform's number stays stale.
+        doc["suites"][0]["results"].append(dict(result("gufo-titan", depth=0), status="unsupported"))
+        self.repo.commit({"docs/internal/models/foo/benchmarks.json": json.dumps(doc, indent=2) + "\n"})
+        self.assertFalse(self.run_gate()["ok"])
+
     def test_overwritten_run_id_counts_as_new(self):
         code = self.code(2)
         self.add_run("gufo-old", version=code)
