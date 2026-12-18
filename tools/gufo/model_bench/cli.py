@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -24,7 +25,8 @@ def build_parser() -> argparse.ArgumentParser:
     for role in FILE_ROLES:
         parser.add_argument(f"--{role}", action="append", default=[], metavar="[VARIANT=]PATH")
     parser.add_argument("--log-dir", type=Path, default=Path("artifacts/model-bench"),
-                        help="server logs (ignored directory)")
+                        help="server logs and, under evidence/<model>/, each run's raw evidence "
+                             "(ignored directory; evidence is never committed)")
     parser.add_argument("--config", type=Path, default=None, help="bench.json override (experiments)")
     parser.add_argument("--artifacts-dir", type=Path, default=None,
                         help="read and write benchmarks.json in this directory instead of the model's "
@@ -98,6 +100,24 @@ def _table_ids(values: list[str]) -> set[str]:
 
 def _root() -> Path:
     return Path(__file__).resolve().parents[3]
+
+
+def _log_dir(args: argparse.Namespace) -> Path:
+    return args.log_dir if args.log_dir.is_absolute() else _root() / args.log_dir
+
+
+def _evidence_dir(args: argparse.Namespace) -> Path:
+    """Where the runs' raw evidence is kept: beside the server logs, never in the repository.
+
+    An --artifacts-dir experiment keeps its own directory, keyed by that
+    directory, so its files never share run ids with, or merge into, the
+    model's own benchmarks.json.
+    """
+    directory = _log_dir(args) / "evidence" / args.model
+    if args.artifacts_dir is None:
+        return directory
+    key = hashlib.sha256(str(args.artifacts_dir.resolve()).encode()).hexdigest()[:16]
+    return directory / "artifacts-dir" / key
 
 
 def cmd_tables(config: BenchConfig) -> int:
@@ -208,7 +228,7 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
     session = llm.Session(
         config, args.target, gufo_binary=gufo_binary, reference_binary=reference_binary,
         source={"revision": revision, "dirty": dirty, "buildMode": "windows-release" if sys.platform == "win32" else "nix-release"},
-        fingerprint=fingerprint, log_dir=(args.log_dir if args.log_dir.is_absolute() else root / args.log_dir),
+        fingerprint=fingerprint, log_dir=_log_dir(args),
         document=document, todo_only=args.todo, drop_caches=args.drop_caches,
         repetitions=args.repetitions, fresh=args.fresh,
         depths=[int(d) for d in args.depths.split(",")] if args.depths else None,
@@ -254,7 +274,8 @@ def cmd_record(args: argparse.Namespace) -> int:
     model_dir = args.bench_dir.resolve() if args.bench_dir else root / "docs" / "internal" / "models" / args.model
     results_path = (args.artifacts_dir.resolve() if args.artifacts_dir else model_dir) / "benchmarks.json"
     record = json.loads(args.input.read_text(encoding="utf-8"))
-    document = bench.read(results_path) if results_path.exists() else None
+    evidence_dir = _evidence_dir(args)
+    document = bench.read(results_path, evidence_dir) if results_path.exists() else None
     engine = record.get("engine")
     engines = {**(document or {}).get("engines", {}), **(record.get("engines") or {})}
     subject = engines.get(engine, {}).get("role") == "subject"
@@ -281,8 +302,8 @@ def cmd_record(args: argparse.Namespace) -> int:
     print(f"run {run_id or '(none: no measured result)'}: {len(record['results'])} results")
     if args.dry_run:
         return 0
-    bench.write(results_path, document)
-    print(f"benchmarks: {results_path}; render with "
+    bench.write(results_path, document, evidence_dir)
+    print(f"benchmarks: {results_path}; evidence: {evidence_dir}; render with "
           f"`python3 tools/bench/model-bench.py --model {args.model} render`")
     return 0
 
@@ -324,6 +345,7 @@ def main(argv: list[str] | None = None) -> int:
         config.__dict__["extension"] = parse_extension(args.extension)
     if args.artifacts_dir is not None:
         config.artifacts_override = args.artifacts_dir.resolve()
+    config.evidence_dir = _evidence_dir(args)
     parse_file_args(config, {role: getattr(args, role) for role in FILE_ROLES})
     if args.command == "tables":
         return cmd_tables(config)

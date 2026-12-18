@@ -19,8 +19,8 @@ match its `fixed`, `axes` and `metrics`. Each result replaces the stored result
 of the same engine and params in place (new ones are appended), and runs and
 hosts no result references any more are dropped; a result measured on another
 platform (the host's `platform`, derived from the fingerprint) is kept beside it. The run's and results'
-`evidence` is written to artifacts/evidence/<run-id>.json, not benchmarks.json. The run's command is stored
-as `public_command` publishes it. A Gufo run takes its identity from the checkout
+`evidence` never enters benchmarks.json: `model-bench record` keeps it locally under its --log-dir. The
+run's command is stored as `public_command` publishes it. A Gufo run takes its identity from the checkout
 (commit, dirty, code patch-id against the base) and the host fingerprint; a
 reference run names its `version`. Nothing is written unless the whole
 document validates.

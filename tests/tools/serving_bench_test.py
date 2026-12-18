@@ -1005,7 +1005,8 @@ try:
 finally:
     suite_path.unlink()
 
-HOST = {"fingerprintId": "f" * 64, "canonical": {"gpuArchitecture": "gfx1151", "schemaVersion": "1.0.0"},
+HOST = {"fingerprintId": "f" * 64, "canonical": {"cpuModel": "AMD Ryzen AI Max+ 395 w/ Radeon 8060S",
+                                                "gpuArchitecture": "gfx1151", "schemaVersion": "1.0.0"},
         "schemaVersion": "1.0.0"}
 
 
@@ -1019,7 +1020,7 @@ def seed_report(config, table, target, mode, cohorts):
               "modelBench": {"measuredOn": "2026-01-01", "table": table.id, "target": target, "mode": mode},
               "workload": {}, "results": cohorts}
     for result in store.report_results(config, document, slot, report):
-        store.upsert(suite, result)
+        store.upsert(document, suite, result)
     store.save(config, document)
 
 
@@ -1154,6 +1155,33 @@ with tempfile.TemporaryDirectory() as directory:
                           "missing quality references fail explicitly")
                 else:
                     raise AssertionError("speculative runs require AR quality references")
+            # A fresh checkout: the AR results are in benchmarks.json, their
+            # completions only in another machine's local evidence.
+            no_evidence = ValueError("reference report has no C=1 corpus case summaries")
+            with patch("gufo.model_bench.llm.reference_report", side_effect=no_evidence):
+                try:
+                    run_multi(session, table)
+                except RuntimeError as exception:
+                    check("qualify C1 AR once on this machine" in str(exception),
+                          "AR references without local evidence fail explicitly")
+                else:
+                    raise AssertionError("speculative runs require local AR completion hashes")
+                requalify = Session(
+                    config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
+                    source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+                    log_dir=Path(directory), document=document, todo_only=False, modes=["ar"],
+                )
+                requalify.server = MagicMock(return_value=MagicMock())
+                with patch("gufo.model_bench.llm.run_corpus_benchmark") as bench, \
+                        patch("gufo.model_bench.llm.wait_process_exit"), \
+                        patch("gufo.model_bench.llm.store.save_report"), \
+                        patch("sys.stdout", new=io.StringIO()):
+                    bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
+                                                      "results": {"c1": {}}}
+                    run_multi(requalify, table)
+                check(bench.call_count == len(table.workload_tables())
+                      and all(call.kwargs["reference"] is None for call in bench.call_args_list),
+                      "the C1 AR control re-qualifies on a checkout without local evidence")
             control = Session(
                 config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
                 source={"revision": "a" * 40, "dirty": False}, fingerprint={},

@@ -3,15 +3,16 @@
 Standard library only: the hosted checks have no jsonschema package. The
 hand-written validator agrees with `schemas/benchmarks.schema.json`, and the
 references the JSON Schema cannot express (registry ids, runs, hosts, engines,
-variants, profiles) are checked here too. Raw per-sample evidence lives in one
-side file per run (`artifacts/evidence/<run-id>.json`); `read` and `write`
-join and split it.
+variants, profiles) are checked here too. Raw per-sample evidence never enters
+an in-tree file: `write` keeps it in a local directory the caller names, one
+file per run, and `read` merges it back.
 """
 
 from .core import (
     CODE_PATHSPEC,
     DEFAULT_PLATFORM,
     EVIDENCE_SCHEMA,
+    IN_TREE_EVIDENCE_DIR,
     METRICS_SCHEMA,
     PLATFORMS,
     PLATFORM_RULES,
@@ -23,10 +24,10 @@ from .core import (
     code_patch_id,
     default_platform,
     dump,
-    evidence_dir,
     fingerprint_of,
     host_entry,
     host_platform,
+    in_tree_evidence,
     inline_evidence,
     is_measured,
     load,
@@ -59,6 +60,7 @@ __all__ = [
     "CODE_PATHSPEC",
     "DEFAULT_PLATFORM",
     "EVIDENCE_SCHEMA",
+    "IN_TREE_EVIDENCE_DIR",
     "METRICS_SCHEMA",
     "PLATFORMS",
     "PLATFORM_RULES",
@@ -70,11 +72,11 @@ __all__ = [
     "code_patch_id",
     "default_platform",
     "dump",
-    "evidence_dir",
     "fingerprint_of",
     "gain",
     "host_entry",
     "host_platform",
+    "in_tree_evidence",
     "inline_evidence",
     "is_measured",
     "load",

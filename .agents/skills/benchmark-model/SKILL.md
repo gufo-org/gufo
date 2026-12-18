@@ -24,6 +24,15 @@ paths remain valid. Prefer one warmed sample per point, run only the requested
 sweeps, and repeat only to investigate a concrete discrepancy. Prefix setup at
 64K/128K dominates runtime; avoid rebuilding it for unrelated checks.
 
+**Never push evidence files.** Raw evidence (per-sample counts, completion
+hashes, cohort reports, transcript digests) stays local, next to the run logs
+under model-bench's `--log-dir` (`evidence/<model>/<run-id>.json`), and is
+never committed, pushed or attached to a pull request. A pull request carries
+only `benchmarks.json` and the rendered Markdown; the check rejects inline
+`evidence` and any `artifacts/evidence/` directory. This holds for extensions
+too: when model-bench writes an extension's `benchmarks.json`, it moves inline
+`evidence` to the same local directory.
+
 Record the power profile and starting CPU/GPU temperatures. Paired runs need
 the same profile and comparable thermal/warmup conditions. On this host,
 check `/sys/firmware/acpi/platform_profile`: Balanced and Performance can
@@ -101,9 +110,12 @@ python3 tools/ci/check-benchmarks.py --model <model>                            
 Each `run` adds a run (engine build, date, host fingerprint, server command,
 notes and, for Gufo, the `patch_id` of the measured code against
 `origin/main`) and replaces only the results it measured; raw per-sample data
-(counts, completion hashes, cohort reports) goes into the run's evidence file,
-`artifacts/evidence/<run-id>.json`, not `benchmarks.json`. Commit
-`benchmarks.json`, the new evidence files and the rendered `BENCHMARKS.md`
+(counts, completion hashes, cohort reports) goes into the run's local evidence
+file, `<--log-dir>/evidence/<model>/<run-id>.json` (default `--log-dir`
+`artifacts/model-bench`, ignored by Git), never into `benchmarks.json`.
+model-bench reads it back, so speculative serving runs find the AR C1
+completion hashes measured on the same machine; on a fresh checkout, measure
+C1 AR first. Commit only `benchmarks.json` and the rendered `BENCHMARKS.md`,
 together: a `perf` pull request, or a `feat` one touching kernels, must add a
 fresh Gufo run for every model whose `model.sources` it changes, with results
 at every `model.highlights` suite and params (without highlights, in one of the
@@ -128,7 +140,10 @@ reference speculative mode the reference cannot load);
 each loading launch; `--config` points at an alternative `bench.json` and
 `--artifacts-dir` at a directory whose `benchmarks.json` is read and written
 instead of the model's, for experiments (copy the model's file there first to
-start from its results). A depth that
+start from its results). An experiment's evidence goes to its own
+`<--log-dir>/evidence/<model>/artifacts-dir/<key>/`, keyed by the experiment
+directory, never into the model's evidence; measure C1 AR there before a
+speculative run. A depth that
 fails is reported, left as it was, and listed in the run notes; the
 other depths are still stored. A partial
 re-run under changed flags updates only the rows it measured; every row
@@ -245,8 +260,8 @@ and the table says so.
 5. A supported cell without a current qualified measurement is `TODO`, never a
    stale number; an unsupported comparison is `N/A`. Keep measurement dates;
    do not sum stage medians into a headline.
-6. Results go to `docs/internal/models/<model>/benchmarks.json`; other retained
-   evidence JSON to `docs/internal/models/<model>/artifacts/`; traces, audio,
+6. Results go to `docs/internal/models/<model>/benchmarks.json`. Raw evidence
+   stays local beside the run logs and is never committed; traces, audio,
    images and videos stay in the ignored top-level `artifacts/`.
 
 ## Results-card format
@@ -258,8 +273,7 @@ their extra suites, with loading immediately before memory.
 Keep only interpretation-critical notes beside the numbers. Exclude thinking
 sweeps and image-plus-text prefill from the default text-model card. Keep
 `QUALITY.md` concise: key quality metrics/limits, essential reproduction
-commands and measurement provenance; link detailed evidence in `benchmarks.json`
-and under `artifacts/`.
+commands and measurement provenance; link the results in `benchmarks.json`.
 Identify the actual implementation and precision behind each quality comparison.
 State measured scope beside each guarantee: greedy speculative versus AR,
 seeded replay within a fixed configuration, and independent upstream agreement
@@ -485,8 +499,9 @@ host from `gufo diagnose --fingerprint --json`, run through `--gufo` or read
 from `--fingerprint FILE`. Record a reference run as a separate input with
 `"engine": "<reference>"` and its `run.version`. A result replaces the stored
 one with the same engine and params; nothing is written unless the whole file
-validates. `model` and `engines` are needed only for a new file. Keep raw
-samples, hashes and transcript digests in each result's `evidence`.
+validates. `model` and `engines` are needed only for a new file. Put raw
+samples, hashes and transcript digests in each result's `evidence`: `record`
+keeps it locally under `--log-dir`, never in the repository.
 
 Shape each required suite from `profiles.<category>.suites` in
 `schemas/benchmark-metrics.json`, and add suites for the model's other

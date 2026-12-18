@@ -125,7 +125,7 @@
         },
         "notes": {"type": "array", "items": {"type": "string"}},
         "evidence": {
-          "description": "Raw per-sample data, never rendered. Optional for readers and extension files; in-tree files keep it in artifacts/evidence/<run-id>.json (gufo-benchmark-evidence/1).",
+          "description": "Raw per-sample data, never rendered. Optional for readers and extension files; in-tree files carry none: model-bench keeps it locally under its --log-dir, never in the repository.",
           "type": "object"
         }
       }
@@ -184,7 +184,7 @@
           "const": true
         },
         "evidence": {
-          "description": "Raw per-sample data, never rendered. Optional for readers and extension files; in-tree files keep it in artifacts/evidence/<run-id>.json under the result's suite and params.",
+          "description": "Raw per-sample data, never rendered. Optional for readers and extension files; in-tree files carry none: model-bench keeps it locally under its --log-dir, never in the repository.",
           "type": "object"
         }
       },
