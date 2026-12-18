@@ -207,7 +207,7 @@ def validate_registry(registry: Any) -> list[str]:
         return problems
     for key, metric in registry["metrics"].items():
         where = f"registry metrics.{key}"
-        if not KEY_RE.match(key) or not isinstance(metric, dict):
+        if not KEY_RE.fullmatch(key) or not isinstance(metric, dict):
             problems.append(f"{where}: invalid id or entry")
             continue
         for field in ("label", "unit"):
@@ -221,7 +221,7 @@ def validate_registry(registry: Any) -> list[str]:
                             f"({', '.join(UNIT_SCALES)})")
     for key, parameter in registry["parameters"].items():
         where = f"registry parameters.{key}"
-        if not KEY_RE.match(key) or not isinstance(parameter, dict):
+        if not KEY_RE.fullmatch(key) or not isinstance(parameter, dict):
             problems.append(f"{where}: invalid id or entry")
             continue
         if not _text(parameter.get("label")):
@@ -275,7 +275,7 @@ def _number(value: Any) -> bool:
 
 
 def _date(value: Any) -> bool:
-    if not isinstance(value, str) or not DATE_RE.match(value):
+    if not isinstance(value, str) or not DATE_RE.fullmatch(value):
         return False
     try:
         dt.date.fromisoformat(value)
@@ -310,7 +310,7 @@ def _keyed(section: Any, name: str, problems: list[str]) -> dict[str, Any]:
         problems.append(f"{name}: must be an object")
         return {}
     for key, value in section.items():
-        if not KEY_RE.match(key):
+        if not KEY_RE.fullmatch(key):
             problems.append(f"{name}: invalid key {key!r}")
         if not isinstance(value, dict):
             problems.append(f"{name}.{key}: must be an object")
@@ -381,7 +381,7 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
     if "notes" in model and (not isinstance(model["notes"], list)
                              or not all(isinstance(n, str) for n in model["notes"])):
         problems.append("model.notes: must be a list of Markdown strings")
-    if not isinstance(model.get("id"), str) or not MODEL_ID_RE.match(model["id"]):
+    if not isinstance(model.get("id"), str) or not MODEL_ID_RE.fullmatch(model["id"]):
         problems.append("model.id: required, lower-case letters, digits, '.', '_' and '-'")
     elif model_dir is not None and model["id"] != model_dir:
         problems.append(f"model.id: {model['id']!r} must equal its directory {model_dir!r}")
@@ -440,7 +440,7 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
             problems.append(f"{where}.host: unknown host {run.get('host')!r}")
         if "dirty" in run and not isinstance(run["dirty"], bool):
             problems.append(f"{where}.dirty: must be a boolean")
-        if "patch_id" in run and not (isinstance(run["patch_id"], str) and PATCH_ID_RE.match(run["patch_id"])):
+        if "patch_id" in run and not (isinstance(run["patch_id"], str) and PATCH_ID_RE.fullmatch(run["patch_id"])):
             problems.append(f"{where}.patch_id: must be a 40-digit lower-case hex string")
         if "build" in run and not _text(run["build"]):
             problems.append(f"{where}.build: must be a non-empty string")
@@ -466,7 +466,7 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
             continue
         suite_id = suite.get("id")
         where = f"suites[{suite_id if isinstance(suite_id, str) else index}]"
-        if not isinstance(suite_id, str) or not KEY_RE.match(suite_id):
+        if not isinstance(suite_id, str) or not KEY_RE.fullmatch(suite_id):
             problems.append(f"{where}.id: required key")
         elif suite_id in seen_suites:
             problems.append(f"{where}: duplicate suite id")

@@ -155,6 +155,17 @@ class ValidateTest(unittest.TestCase):
         self.assertTrue(any(p.startswith("model.sources") for p in problems), problems)
         self.assertTrue(any(p.startswith("model.summary") for p in problems), problems)
 
+    def test_patterns_reject_a_trailing_newline(self):
+        # `$` also matches before a final newline; the website's validator does not accept one.
+        def model_id(d): d["model"]["id"] = "demo\n"
+        def patch_id(d): d["runs"]["r1"]["patch_id"] = "a" * 40 + "\n"
+        def suite_id(d): d["suites"][0]["id"] = "single-ar\n"
+        for mutate, fragment in ((model_id, "model.id"), (patch_id, "patch_id"), (suite_id, "suites")):
+            with self.subTest(fragment=fragment):
+                self.assert_rejected(mutate, fragment, schema_too=False)
+        self.assertTrue(bench.validate_registry({**REGISTRY, "metrics": {
+            **REGISTRY["metrics"], "x\n": next(iter(REGISTRY["metrics"].values()))}}))
+
     def test_unsupported_result_may_name_its_run(self):
         document = minimal()
         document["runs"]["r2"] = dict(document["runs"]["r1"], engine="llama.cpp", version="b1")
