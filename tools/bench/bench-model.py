@@ -118,14 +118,14 @@ def gpu_sample(h):
 
 def wait_cool(h, max_c, limit_s, fh):
     """Wait until the GPU edge is <= max_c, or has stopped falling (idle plateau:
-    < 1 C drop over 2 min), or limit_s passes."""
+    < 1 C drop over 60 s), or limit_s passes."""
     t0 = time.time(); history = []
     while True:
         temp = gpu_sample(h)[1] if h else None
         if temp is None or temp <= max_c:
             log(f"cool: edge {temp} C after {time.time() - t0:.0f} s", fh); return temp
         history.append((time.time(), temp))
-        old = [t for ts, t in history if ts <= time.time() - 120]
+        old = [t for ts, t in history if ts <= time.time() - 60]
         if old and old[-1] - temp < 1:
             log(f"cool: edge plateau {temp} C (> {max_c} C) after {time.time() - t0:.0f} s", fh); return temp
         if time.time() - t0 > limit_s:
@@ -220,7 +220,7 @@ def power_summary(csv, since):
             "temp_max_c": max(t, default=None), "sclk_median_mhz": statistics.median(s) if s else None}
 
 
-def run_table(args, proxy, out, table, flags, evict_cmd, h):
+def run_table(args, proxy, out, table, flags, evict_cmd, h, modes):
     logs = out / "logs"; logs.mkdir(parents=True, exist_ok=True)
     result = {"table": table, "status": "failed", "attempts": 0}
     for attempt in (1, 2, 3):
@@ -229,12 +229,20 @@ def run_table(args, proxy, out, table, flags, evict_cmd, h):
         log(f"=== {table} attempt {attempt}", fh)
         if not make_idle(proxy, fh):
             result["status"] = "not idle"; fh.close(); return result
-        result["start_temp"] = wait_cool(h, args.cool, args.cool_wait, fh)
+        if table.startswith(("loading", "memory")):
+            # seconds and GiB, not throughput: no cooldown
+            result["start_temp"] = gpu_sample(h)[1] if h else None
+        else:
+            result["start_temp"] = wait_cool(h, args.cool, args.cool_wait, fh)
         log(f"MemAvailable {mem_avail_gib():.1f} GiB (floor {args.min_avail})", fh)
-        cmd = [sys.executable, "tools/bench/model-bench.py", "--model", args.model, "--gufo", str(args.gufo),
-               "--bench-dir", str(out / "bench"), "--log-dir", str(out / "model-bench"), *flags,
-               "run", "--target", "gufo", "--table", table, "--fresh", "--drop-caches", evict_cmd, *args.extra]
-        log("cmd: " + shlex.join(cmd), fh)
+        base = [sys.executable, "tools/bench/model-bench.py", "--model", args.model, "--gufo", str(args.gufo),
+                "--bench-dir", str(out / "bench"), "--log-dir", str(out / "model-bench"), *flags,
+                "run", "--target", "gufo", "--table", table, "--fresh", "--drop-caches", evict_cmd, *args.extra]
+        # A multi-user drafter table checks its outputs against its isolated C1 AR run:
+        # measure that first (--mode ar), then the drafter (a fresh run has no AR hashes).
+        steps = [base + ["--mode", m] for m in ["ar", *modes]] if modes else [base]
+        cmd = ["sh", "-c", " && ".join(shlex.join(step) for step in steps)]
+        log("cmd: " + cmd[-1], fh)
         unit = f"bench-{args.model}-{table}-{os.getpid()}".replace(".", "-")
         proc = subprocess.Popen(["systemd-run", "--user", "--scope", "--quiet", f"--unit={unit}",
                                  "-p", "TasksMax=4096", "--", *cmd], cwd=ROOT, stdout=fh, stderr=subprocess.STDOUT)
@@ -358,6 +366,19 @@ def main():
             sys.exit(f"unknown tables {sorted(unknown)}; have {tables}")
         tables = wanted
 
+    # one variant's tables together, loading last (it evicts the page cache the others reuse)
+    order = {t: i for i, t in enumerate(tables)}
+    variant_of = lambda t: next((v for v in present if t.endswith("-" + v)), "")
+    tables.sort(key=lambda t: (t.startswith("loading"), present.index(variant_of(t)) if variant_of(t) else -1, order[t]))
+    # multi-user tables whose modes are speculative only: their drafter modes
+    table_modes = {}
+    for t in tables:
+        key = max((k for k in config.get("tables", {}) if t == k or t.startswith(k + "-")), key=len, default=None)
+        spec = config["tables"].get(key, {}) if key else {}
+        modes = spec.get("modes") if isinstance(spec, dict) else None
+        if t.startswith("multi") and modes and "ar" not in modes:
+            table_modes[t] = modes
+
     meta = {"model": args.model, "rev": rev, "host": socket.gethostname(), "binary": str(binary), "sha256": sha,
             "variants": present, "flags": flags, "tables": tables, "started": time.strftime("%FT%T")}
     (out / "run.json").write_text(json.dumps(meta, indent=2))
@@ -365,7 +386,7 @@ def main():
 
     proxy, h, results = Proxy(args.llama_swap), hwmon(), []
     for table in tables:
-        results.append(run_table(args, proxy, out, table, flags, evict_cmd, h))
+        results.append(run_table(args, proxy, out, table, flags, evict_cmd, h, table_modes.get(table, [])))
         write_summary(out, meta, results)
     meta["finished"] = time.strftime("%FT%T")
     (out / "run.json").write_text(json.dumps(meta, indent=2))

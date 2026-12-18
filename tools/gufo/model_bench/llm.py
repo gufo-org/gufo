@@ -354,6 +354,34 @@ class Tokenizer:
     def words_for(self, tokens: int) -> int:
         return max(1, round(tokens / self.ratio))
 
+    def count(self, text: str) -> int | None:
+        """Exact token count of `text` from the server's `/tokenize`, or None when it has none."""
+        if getattr(self, "_no_tokenize", False):
+            return None
+        request = urllib.request.Request(self.base_url + "/tokenize", data=json.dumps({"content": text}).encode(),
+                                         headers={"Content-Type": "application/json"})
+        try:
+            with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+                return len(json.loads(response.read())["tokens"])
+        except (OSError, ValueError, KeyError):
+            self._no_tokenize = True
+            return None
+
+    def fit_words(self, seed: int, target: int, ratio: float, slack: int) -> int:
+        """Words of `prefix_text(seed, ...)` whose exact token count is within `slack` of `target`.
+
+        Uses the server's tokenizer, so a depth lands on its target at the first
+        attempt instead of after a discarded, timed-shape turn; falls back to the
+        ratio estimate when the server has no `/tokenize`.
+        """
+        words = max(1, round(target / ratio))
+        for _ in range(6):
+            tokens = self.count(prefix_text(seed, words))
+            if tokens is None or abs(tokens - target) <= slack:
+                break
+            words = max(1, words + round((target - tokens) / ratio))
+        return words
+
 
 def _tolerance(target: int, fraction: float) -> int:
     return bench.depth_tolerance(target, fraction)
@@ -715,7 +743,8 @@ def _measure_depth(session: Session, base_url: str, tokenizer: Tokenizer, *, dep
         messages: list[dict[str, str]] = []
         if observation is None and depth > 0:
             prefix_target = depth - tokenizer.overhead - PREFIX_REPLY_TOKENS
-            prefix = prefix_text(prefix_seed, max(1, round(prefix_target / ratio)))
+            prefix = prefix_text(prefix_seed, tokenizer.fit_words(prefix_seed, prefix_target, ratio,
+                                                                   _tolerance(depth, fraction) // 2))
             reply = session.chat_text(base_url, [{"role": "user", "content": prefix}], PREFIX_REPLY_TOKENS,
                                       extra_body=extra)
             messages = [{"role": "user", "content": prefix}, {"role": "assistant", "content": reply}]
