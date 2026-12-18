@@ -2944,8 +2944,8 @@ constexpr uint32_t kAttnPartial = 512 + 4;
 __global__ __launch_bounds__(512) void attention_split_kernel(
     const float* q, const float* ring, const float* chunk, uint32_t window,
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
-    uint32_t ratio, float* partial, uint32_t pos0, uint32_t heads,
-    float scale) {
+    uint32_t ratio, float* partial, uint32_t pos0, uint32_t heads, float scale,
+    const float* inv_freq) {
   typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
   constexpr uint32_t DIM = 512, STAGE = 16;
   const uint32_t token = blockIdx.z;
@@ -2973,8 +2973,26 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
 
   const float4* q4 = reinterpret_cast<const float4*>(
       q + ((uint64_t)token * heads + head) * DIM);
-  const float4 q0 = q4[lane], q1 = q4[lane + 32], q2 = q4[lane + 64],
-               q3 = q4[lane + 96];
+  const float4 q0 = q4[lane], q1 = q4[lane + 32], q2 = q4[lane + 64];
+  float4 q3 = q4[lane + 96];
+  /* With inv_freq, rope_tail's rotation of the last kAttnRope dimensions
+   * (lanes 16-31 of q3), its expressions and contraction; the empty asm
+   * keeps the score sums from reassociating with it. */
+  if (inv_freq && lane >= 16) {
+    const uint32_t pair0 = 2 * lane - 32;
+    float* v = &q3.x;
+#pragma unroll
+    for (uint32_t k = 0; k < 2; k++) {
+      const float angle = (float)p * inv_freq[pair0 + k];
+      const float c = cosf(angle);
+      const float sn = sinf(angle);
+      const float re = v[2 * k];
+      const float im = v[2 * k + 1];
+      v[2 * k] = __builtin_fmaf(re, c, -(im * sn));
+      v[2 * k + 1] = __builtin_fmaf(im, c, re * sn);
+    }
+  }
+  __asm__ volatile("" : "+v"(q3.x), "+v"(q3.y), "+v"(q3.z), "+v"(q3.w));
   float m = -INFINITY, l = 0.0f;
   float4 o0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), o1 = o0, o2 = o0, o3 = o0;
   auto dot4 = [](const float4& a, const float4& b) {
@@ -3093,12 +3111,33 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
  * and applies rope_fp8_block's inverse rotation and FP8 rounding (block maximum
  * over 8 lanes) to the values ds41_v41_rope_fp8 would read back. 128 threads.
  */
+/* Row t of chunk into slot (pos0 + t) % window of ring: the window ring's
+ * newest rows, stored once the attention has read the ring. */
+__device__ __forceinline__ void store_ring_row(float* ring, const float* chunk,
+                                               uint32_t window, uint32_t pos0,
+                                               uint32_t t) {
+  const float4* src =
+      reinterpret_cast<const float4*>(chunk + (uint64_t)t * 512);
+  float4* dst =
+      reinterpret_cast<float4*>(ring + (uint64_t)((pos0 + t) % window) * 512);
+  for (uint32_t i = threadIdx.x; i < 128; i += blockDim.x)
+    dst[i] = src[i];
+}
+
+__global__ void store_ring_kernel(float* ring, const float* chunk,
+                                  uint32_t window, uint32_t pos0) {
+  store_ring_row(ring, chunk, window, pos0, blockIdx.x);
+}
+
 __global__ void attention_combine_kernel(const float* partial,
                                          const float* sinks, float* out,
                                          uint32_t heads, const float* inv_freq,
-                                         uint32_t pos0) {
+                                         uint32_t pos0, float* ring_store,
+                                         const float* chunk, uint32_t window) {
   const uint32_t head = blockIdx.x;
   const uint32_t token = blockIdx.y;
+  if (ring_store && head == 0)
+    store_ring_row(ring_store, chunk, window, pos0, token);
   const float* part =
       partial + ((uint64_t)token * heads + head) * kAttnSplits * kAttnPartial;
   float m = sinks[head];
@@ -4584,11 +4623,20 @@ extern "C" int ds41_v41_attention(
     uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
     float* partial, uint32_t pos0, uint32_t n, uint32_t heads,
     uint32_t head_dim, float scale, const float* inv_freq, uint32_t rope_dim,
-    float* rope_scratch) {
+    float* rope_scratch, float* ring_store) {
   static_assert(DS41_V41_ATTN_PARTIAL_PER_HEAD == kAttnSplits * kAttnPartial,
                 "partial layout");
   if (inv_freq && (rope_dim % 32 != 0 || rope_dim > head_dim))
     return 1;
+  if (ring_store && (head_dim != 512 || n > window))
+    return 1;
+  /* The other forms store the ring rows after their attention. */
+  const auto store = [&]() {
+    if (!ring_store)
+      return 0;
+    store_ring_kernel<<<n, 128>>>(ring_store, chunk, window, pos0);
+    return launch_ok("store ring");
+  };
   /* The split form gives each row its own blocks, so every row keeps the
    * arithmetic of a single-row launch. */
   const bool split = partial && n <= DS41_V41_ATTN_SPLIT_MAX_TOKENS &&
@@ -4610,26 +4658,26 @@ extern "C" int ds41_v41_attention(
     attention_f16_kernel<false><<<dim3(n, heads / 32), 256>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out,
         reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope);
-    return launch_ok("attention");
+    return launch_ok("attention") || store();
   }
   if (out_half)
     return 1;
   if (split) {
-    /* The combine applies the output rotation and FP8 rounding itself. (A
-     * rotation of q in the split kernel's registers reassociated its score
-     * sums: q keeps its own pass.) */
+    /* The split kernel rotates q in its registers, and the combine applies
+     * the output rotation and FP8 rounding itself. */
     const float* freq = inv_freq && rope_dim == kAttnRope ? inv_freq : nullptr;
-    if (inv_freq && ds41_v41_rope_tail(q, n * heads, head_dim, rope_dim,
-                                       inv_freq, pos0, heads, 1, 0))
+    if (inv_freq && !freq &&
+        ds41_v41_rope_tail(q, n * heads, head_dim, rope_dim, inv_freq, pos0,
+                           heads, 1, 0))
       return 1;
     attention_split_kernel<<<dim3(heads / kAttnSplitHeads, kAttnSplits, n),
                              32 * kAttnSplitHeads>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, partial, pos0,
-        heads, scale);
+        heads, scale, freq);
     if (launch_ok("attention split"))
       return 1;
-    attention_combine_kernel<<<dim3(heads, n), 128>>>(partial, sinks, out,
-                                                      heads, freq, pos0);
+    attention_combine_kernel<<<dim3(heads, n), 128>>>(
+        partial, sinks, out, heads, freq, pos0, ring_store, chunk, window);
     if (launch_ok("attention combine"))
       return 1;
     if (freq)
@@ -4644,7 +4692,7 @@ extern "C" int ds41_v41_attention(
     attention_kernel<<<dim3(heads, n), kThreads, shared>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out, pos0,
         heads, head_dim, scale);
-    if (launch_ok("attention"))
+    if (launch_ok("attention") || store())
       return 1;
   }
   return inv_freq ? ds41_v41_rope_fp8(out, n * heads, head_dim, rope_dim,

@@ -1832,6 +1832,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         float* partial = m < DS41_V41_ATTN_SPLIT_TOKENS || m <= e->decode_rows
                              ? e->attn_partial
                              : nullptr;
+        /* The attention stores its rows in the ring itself. */
+        const bool ring_store = !q_rope && !e->spec_eval && m <= DS41_N_SWA;
         /* q_rope holds a single batch: m is n, so partial is null. */
         const int attn_rc =
             q_rope ? ds41_v41_attention_qrope(
@@ -1845,13 +1847,15 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                          e->topk, DS41_N_INDEXER_TOP_K, ratio, sinks, e->o,
                          o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
                          partial, e->pos, m, heads, kHeadDim,
-                         1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope);
+                         1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope,
+                         ring_store ? s.window : nullptr);
         return attn_rc == 0 &&
                (e->spec_eval
                     ? (windows.add(spec_rows(e, e->spec_window, il, 0), e->kvn,
                                    (uint64_t)m * kHeadDim),
                        true)
-                    : (queue_window(windows, s, e->kvn, e->pos, m), true));
+                    : (ring_store ||
+                       (queue_window(windows, s, e->kvn, e->pos, m), true)));
       }) ||
       !windows.flush())
     return false;
