@@ -453,7 +453,7 @@
       ]
     },
     {
-      "id": "multi-ar",
+      "id": "multi-ar-q4",
       "title": "Multiple users, autoregressive",
       "variant": "q4",
       "fixed": {
@@ -508,8 +508,9 @@
       ]
     },
     {
-      "id": "memory",
+      "id": "memory-q4",
       "title": "Memory occupation",
+      "variant": "q4",
       "fixed": {},
       "axes": [
         "workload"
@@ -521,7 +522,7 @@
         {
           "engine": "gufo",
           "params": {
-            "workload": "pp2048+tg128"
+            "workload": "pp2048 + tg128"
           },
           "status": "todo",
           "reason": "Not measured yet."

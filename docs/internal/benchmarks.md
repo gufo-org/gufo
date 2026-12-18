@@ -121,7 +121,10 @@ new suites and results. `record` takes a Gufo run's commit, `dirty` and code
 `patch_id` from the checkout and the host from `gufo diagnose --fingerprint
 --json`, and writes nothing unless the whole file validates. `render` then
 fills every marker whose suite has no model-bench layout with the generic
-table: axis columns, then each metric per engine with a gain column. Tables
+table: axis columns, then each metric per engine with a gain column. A
+`bench.json` table with `"layout": "generic"` keeps its suites in the generic
+table as well, so `run` writes into tables published before the model had a
+workload spec (Qwen4-35B-A3B) without changing their layout. Tables
 that compare Gufo builds (a PR against main, before and after each change),
 profiles, kernel microbenchmarks and quality results stay hand-written
 outside the markers. A new metric, parameter or category is an entry in the

@@ -453,7 +453,7 @@ def render_table(config: BenchConfig, table: TableSpec, existing: dict[str, dict
 
 def render_document(config: BenchConfig, document: str, only: set[str] | None = None) -> tuple[str, list[str]]:
     existing = existing_tables(document)
-    known = {t.id: t for t in config.tables()}
+    known = {t.id: t for t in config.tables() if not t.generic}
     rendered: list[str] = []
 
     from .tp2 import TABLES as TP2_TABLES, render_table as render_tp2
@@ -525,7 +525,7 @@ def hand_cells(config: BenchConfig, document: str) -> dict[str, list[str]]:
     tables = existing_tables(document)
     result: dict[str, list[str]] = {}
     for table in config.tables():
-        if table.id not in tables:
+        if table.id not in tables or table.generic:
             continue
         layout = layout_for(config, table)
         owned = [c.header for c in layout.columns[1:] if c.owner == "gufo"]
@@ -543,9 +543,9 @@ def hand_cells(config: BenchConfig, document: str) -> dict[str, list[str]]:
 
 def todo_rows(config: BenchConfig, document: str, table: TableSpec, target: str,
               workload: str | None = None) -> set[str] | None:
-    """Row labels whose target-owned cells are TODO; None when the table is absent."""
+    """Row labels whose target-owned cells are TODO; None (every row) when the table is absent or generic."""
     tables = existing_tables(document)
-    if table.id not in tables:
+    if table.id not in tables or table.generic:
         return None
     layout = layout_for(config, table)
     owned = [c.header for c in layout.columns[1:]

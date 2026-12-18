@@ -8,6 +8,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -470,6 +471,35 @@ class StoreTest(unittest.TestCase):
             results[0].update(status="measured")
             with self.assertRaises(SystemExit):
                 store.declare_unavailable(config, document, table, {"*": "third"})
+
+    def test_qwen4_runs_write_its_published_suites(self):
+        config = load_config(ROOT, "qwen4-35b-a3b")
+        source = ROOT / "docs" / "internal" / "models" / "qwen4-35b-a3b"
+        markdown = (source / "BENCHMARKS.md").read_text(encoding="utf-8")
+        slots = {store.slot(config, table, "gufo").suite for table in config.tables()}
+        self.assertLessEqual({s["id"] for s in bench.load(source / "benchmarks.json")["suites"]}, slots)
+        with tempfile.TemporaryDirectory() as directory:
+            config.artifacts_override = Path(directory)
+            shutil.copy(source / "benchmarks.json", Path(directory) / "benchmarks.json")
+            table = config.table("single-ar-q4")
+            artifact = {"measuredOn": "2026-12-18",
+                        "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
+                        "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "schemaVersion": "1.0.0"},
+                                        "fingerprintId": HOST, "schemaVersion": "1.0.0"},
+                        "server": {"command": ["gufo", "serve"]}, "notes": [],
+                        "rows": {"0": {"pp": 4000.0, "tg": 61.0, "samples": 1}}}
+            with redirect_stdout(io.StringIO()):
+                store.save_table(config, table, "gufo", artifact)
+            document = store.load(config)
+            self.assertEqual(bench.validate(document, REGISTRY, model_dir="qwen4-35b-a3b", in_tree=True), [])
+            results = store.find_suite(document, "single-ar-q4")["results"]
+            self.assertEqual(len(results), 6)  # depth 0 replaced in place
+            # "layout": "generic" keeps the published table in the generic layout.
+            from gufo.model_bench.render import render_document
+
+            rendered = render_document(config, markdown)[0]
+            self.assertTrue("| 0 | 4,000.00 | 1,282 | +212.0% | 61.00 | 42.5 |" in rendered)
+            self.assertFalse("<br>Depth" in rendered)
 
     def test_latest_run_is_the_most_recent(self):
         run = {"engine": "gufo", "version": "a", "host": HOST}

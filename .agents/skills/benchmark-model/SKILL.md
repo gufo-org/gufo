@@ -141,7 +141,9 @@ table.
 `variants` (id, label, required roles; single-variant models use `default`
 and unsuffixed table ids); `sampling`; `speculative` (mode, label, Gufo
 arguments with `{role}` placeholders, and which reference mode it is compared
-against); `tables` keyed by table id with that table's workload, and
+against); `tables` keyed by table id with that table's workload (and
+`"layout": "generic"` to keep a published generic table instead of the
+model-bench layout), and
 `gufo.serve` / `reference.server` + `args` for the two servers. Readiness is
 `GET /ready` on Gufo and `GET /health` on llama-server.
 

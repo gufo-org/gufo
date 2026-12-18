@@ -30,6 +30,11 @@ class TableSpec:
     def speculative(self) -> bool:
         return bool(self.spec.get("speculative"))
 
+    @property
+    def generic(self) -> bool:
+        """`"layout": "generic"`: BENCHMARKS.md shows the suite in the generic table, not this layout."""
+        return self.spec.get("layout") == "generic"
+
     def workload_tables(self) -> list[TableSpec]:
         """Keep each workload's measurements under its existing artifact identity."""
         if self.kind not in ("single", "multi"):
