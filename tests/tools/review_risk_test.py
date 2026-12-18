@@ -36,7 +36,7 @@ class ReviewRiskTest(unittest.TestCase):
         self.assertFalse(RISK.is_code("CMakeLists.txt"))
         self.assertFalse(RISK.is_code("tests/runtime/cache/store_test.cpp"))
         self.assertFalse(RISK.is_code("src/models/inkling2/tests/cache/cache_test.cpp"))
-        self.assertFalse(RISK.is_code("docs/install.md"))
+        self.assertFalse(RISK.is_code("docs/install/README.md"))
 
     def test_auc(self):
         self.assertEqual(RISK.auc([3, 2, 1], [True, False, False]), 1.0)

@@ -8,7 +8,7 @@ build target for development. The part is chosen at configure time with
 `-DCMAKE_HIP_ARCHITECTURES`; the default is `gfx1151`, and the Nix package
 builds both. CMake owns
 compiler flags, dependencies and installation; Nix supplies the pinned toolchain.
-Linux source-build prerequisites are in [docs/install.md](docs/install.md#build-from-source).
+Linux source-build prerequisites are in [docs/install/source.md](docs/install/source.md).
 
 ```sh
 nix build                              # development package, all discovered extensions

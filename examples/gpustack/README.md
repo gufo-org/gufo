@@ -8,7 +8,7 @@ mapped series through the existing Prometheus datasource.
 ## Deploy a Gufo text model
 
 1. Use an image containing a Gufo build with the metrics in this example.
-   See the [container and source build instructions](../../docs/install.md).
+   See the [container and source build instructions](../../docs/install/README.md).
    Pin the image to the tested build. For an isolated worker, preload that
    image and make the model and any required extensions available locally.
 2. In GPUStack, add a named custom inference backend under **Model Service →

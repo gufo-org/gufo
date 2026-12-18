@@ -45,7 +45,7 @@ struct GttInfo {
   std::uint64_t vram_total_bytes{0};
 };
 
-/// The GTT size docs/install.md recommends: RAM less 4 GiB.
+/// The GTT size docs/install/host.md recommends: RAM less 4 GiB.
 [[nodiscard]] constexpr std::uint64_t RecommendedGttBytes(
     std::uint64_t ram_bytes) noexcept {
   constexpr std::uint64_t kSystemShare = 4ull << 30;
@@ -60,8 +60,8 @@ struct GttInfo {
 }
 
 /// True when the BIOS reserves more than 1 GiB above the 512 MiB minimum
-/// docs/install.md recommends. The reserve is missing from MemTotal, so GTT
-/// advice derived from MemTotal is wrong until it is lowered.
+/// docs/install/host.md recommends. The reserve is missing from MemTotal, so
+/// GTT advice derived from MemTotal is wrong until it is lowered.
 [[nodiscard]] constexpr bool CarveOutAboveMinimum(
     std::uint64_t vram_bytes) noexcept {
   return vram_bytes > (512ull << 20) + (1ull << 30);

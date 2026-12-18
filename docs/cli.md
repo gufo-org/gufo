@@ -19,7 +19,7 @@ you'll reach for most; `gufo <command> --help` lists every option.
 | `gufo eval` | Grades a running server on a fixed set of questions. |
 | `gufo diagnose` | Checks drivers, permissions and memory; see [troubleshooting](troubleshooting.md). |
 | `gufo extension` | Builds and manages [extension modules](extensions.md#modules). |
-| `gufo model` | Downloads and manages the [model weights](install.md#model-files) extensions offer. |
+| `gufo model` | Downloads and manages the [model weights](models/README.md#model-files) extensions offer. |
 
 Every command accepts `--help` and `--version`. Unknown options and invalid
 combinations are errors, never silently ignored.
@@ -201,7 +201,7 @@ other commands do.
 
 ## Cleaning model files
 
-`gufo model clean` lists what in the [model directory](install.md#model-files)
+`gufo model clean` lists what in the [model directory](models/README.md#model-files)
 no installed model needs: unused files, partial downloads and leftovers of
 interrupted installs. It deletes nothing until you add `--delete`, and even then
 it leaves to you any entry `gufo model` did not write, such as weights you
@@ -218,7 +218,7 @@ each model. An ID that is neither makes the command fail without deleting
 anything.
 
 > **Warning:** `--delete` with `--keep` removes every installed model you did
-> not name. The [scheduled NixOS sync](install.md#scheduled-models-on-nixos)
+> not name. The [scheduled NixOS sync](install/nix.md#scheduled-models-on-nixos)
 > does the same with `clean = true;`. Give it its own model directory if people
 > or other tools install models there.
 

@@ -107,14 +107,14 @@ Any OpenAI client works with the base URL `http://localhost:8080/v1`: Open
 WebUI, the OpenAI SDKs, Codex and other agents. If the GPU isn't found, see
 [troubleshooting](docs/troubleshooting.md#the-gpu-isnt-found). For the Debian
 or Arch Linux package, Nix, a source build or Windows, see
-[install](docs/install.md).
+[install](docs/install/README.md).
 
 ## Documentation
 
 The documentation is on [gufo.blog/docs](https://gufo.blog/docs), one version
 per release, and in [`docs/`](docs/README.md) for the development version.
 
-- **Get started:** [install](docs/install.md), [models](docs/models/README.md),
+- **Get started:** [install](docs/install/README.md), [models](docs/models/README.md),
   [command line](docs/cli.md), [server API](docs/server.md).
 - **Run it well:** [cache](docs/cache.md),
   [troubleshooting](docs/troubleshooting.md), [benchmarks](docs/benchmarks.md),
