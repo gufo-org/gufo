@@ -135,15 +135,21 @@ def wait_cool(h, max_c, limit_s, fh):
         time.sleep(10)
 
 
-def make_idle(proxy, fh):
-    if proxy.running():
-        log(f"proxy running {proxy.running()}: unloading", fh)
-        proxy.unload(); time.sleep(3)
-    for _ in range(20):
+def make_idle(proxy, fh, wait_s=600):
+    """Unload the proxy until nothing is loaded and no other server holds the GPU.
+
+    A client of the proxy may load a model again right away: keep unloading
+    every few seconds for up to `wait_s`.
+    """
+    t0 = time.time()
+    while time.time() - t0 < wait_s:
+        if running := proxy.running():
+            log(f"proxy running {running}: unloading", fh)
+            proxy.unload()
+        time.sleep(3)
         if not proxy.running() and not gpu_holders():
             return True
-        time.sleep(3)
-    log(f"NOT IDLE: proxy {proxy.running()} holders {gpu_holders()}", fh)
+    log(f"NOT IDLE after {wait_s} s: proxy {proxy.running()} holders {gpu_holders()}", fh)
     return False
 
 
@@ -217,7 +223,7 @@ def power_summary(csv, since):
 def run_table(args, proxy, out, table, flags, evict_cmd, h):
     logs = out / "logs"; logs.mkdir(parents=True, exist_ok=True)
     result = {"table": table, "status": "failed", "attempts": 0}
-    for attempt in (1, 2):
+    for attempt in (1, 2, 3):
         result["attempts"] = attempt
         fh = open(logs / f"{table}.log", "a")
         log(f"=== {table} attempt {attempt}", fh)
@@ -292,7 +298,11 @@ def main():
     ap.add_argument("--min-avail", type=float, default=0, help="abort a table below this MemAvailable GiB")
     ap.add_argument("--min-depth", type=int, default=4096, help="skip single-user depths below this")
     ap.add_argument("--cool", type=float, default=38, help="GPU edge C to wait for before each table")
-    ap.add_argument("--cool-wait", type=int, default=1200, help="max s to wait for the GPU to cool")
+    ap.add_argument("--cool-wait", type=int, default=180,
+                    help="max s to wait for the GPU to cool (each table warms up before timing)")
+    ap.add_argument("--all-drafters", action="store_true",
+                    help="also measure the model-specific `*-drafter-<tech>` tables of a second drafter; "
+                         "by default only the canonical tables (AR and the served drafter) run")
     ap.add_argument("--table-timeout", type=int, default=4 * 3600)
     ap.add_argument("extra", nargs="*", help="after --: extra `model-bench run` options, e.g. -- --depths 4096,8192")
     args = ap.parse_args()
@@ -335,6 +345,13 @@ def main():
                               "--bench-dir", str(out / "bench"), *flags, "tables"],
                              cwd=ROOT, capture_output=True, text=True, check=True).stdout
     tables = [l.split()[0] for l in listing.splitlines() if l.strip()]
+    # `single-drafter-mtp`, `multi-drafter-mtp`: a second drafter, outside the comparison
+    extra_drafters = [k for k in config.get("tables", {}) if k.startswith(("single-drafter-", "multi-drafter-"))]
+    if not args.all_drafters and not args.tables:
+        skipped = [t for t in tables if any(t == k or t.startswith(k + "-") for k in extra_drafters)]
+        tables = [t for t in tables if t not in skipped]
+        if skipped:
+            log(f"skipping model-specific drafter tables {skipped} (--all-drafters runs them)")
     if args.tables:
         wanted = args.tables.split(",")
         if unknown := set(wanted) - set(tables):
