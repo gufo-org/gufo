@@ -234,6 +234,18 @@
             ];
           };
 
+          benchmarksSource = mkFilteredSource {
+            directories = [
+              "docs/internal/models"
+              "schemas"
+              "tools/gufo"
+            ];
+            files = [
+              "tests/tools/benchmarks_test.py"
+              "tools/ci/check-benchmarks.py"
+            ];
+          };
+
           h3ManifestSource = mkFilteredSource {
             directories = [
               "tools/gufo"
@@ -452,6 +464,17 @@
             mkdir -p $out
             python3 tools/ci/check-docs.py --root "$src"
             echo "PASS: Documentation check clean" > $out/result.txt
+          '';
+
+          benchmarksCheck = pkgsSys.runCommand "check-benchmarks" {
+            nativeBuildInputs = [ pkgsSys.python3 pkgsSys.git ];
+            src = benchmarksSource;
+          } ''
+            cd "$src"
+            mkdir -p $out
+            python3 tools/ci/check-benchmarks.py --root "$src"
+            HOME=$TMPDIR python3 -B tests/tools/benchmarks_test.py
+            echo "PASS: Benchmark results valid and rendered" > $out/result.txt
           '';
 
           h3ManifestCheck = pkgsSys.runCommand "check-h3-manifest" {
@@ -747,6 +770,7 @@
           static-analysis = staticAnalysisCheck;
           dependency-inventory = dependencyInventoryCheck;
           docs = docsCheck;
+          benchmarks = benchmarksCheck;
           h3-manifest = h3ManifestCheck;
           h3-quality = h3QualityCheck;
           h3-ml-quality = h3MlQualityCheck;
