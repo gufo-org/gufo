@@ -1,0 +1,356 @@
+// NemoChonk forward pass on one gfx1151 GPU: the device copy of the weights
+// (lossless repacks of the GGUF), per-session state declared to the core
+// (mem::StateDeclaration / mem::SessionState) and the layer loop.
+#pragma once
+
+#include <hip/hip_fp16.h>
+#include <hip/hip_runtime.h>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <gufo/ext/experimental/state_memory.hpp>
+#include <gufo/ext/state.hpp>
+#include <memory>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
+#include "src/models/nemochonk_nano/nemochonk_config.hpp"
+
+namespace gufo::core {
+class GgufReader;
+}
+
+namespace gufo::models::nemochonk {
+
+/// Device views of one block's weights.
+struct DeviceBlock {
+  BlockKind kind;
+  const float* attn_norm{};
+  const float* hc_attn_read{};
+  const float* hc_attn_write{};
+  const float* hc_attn_mix{};
+  // GDP: one fused projection [q | k | v | gate | alpha | beta].
+  hipk::Q8Matrix gdp_proj{};
+  hipk::Q8Matrix gdp_out{};
+  const float* gdp_conv{};
+  const float* gdp_a{};
+  const float* gdp_dt_bias{};
+  const float* gdp_norm{};
+  // MQA: one fused projection [q | k | v | indexer k].
+  hipk::Q8Matrix mqa_proj{};
+  hipk::Q8Matrix mqa_out{};
+  hipk::Q8Matrix idx_q_b{};
+  const float* idx_k_norm{};
+  const float* idx_k_norm_b{};
+  const float* idx_q_norm{};
+  const float* idx_q_norm_b{};
+  hipk::DenseMatrix idx_proj{};
+  // FFN.
+  const float* ffn_norm{};
+  const float* hc_ffn_read{};
+  const float* hc_ffn_write{};
+  const float* hc_ffn_mix{};
+  const float* hc_moe_read{};
+  const float* pre_exp_norm{};
+  hipk::Q8Matrix dense_up{}, dense_down{};
+  hipk::DenseMatrix router{};
+  const float* router_bias{};
+  hipk::Q8Matrix latent_down{}, latent_up{};
+  const float* routed_norm{};
+  hipk::Mxfp4Experts up_exps{}, down_exps{};
+  /// The expert scales keep the folded F16 weights exact (per matrix).
+  bool fold_up{false}, fold_down{false};
+  hipk::Q8Matrix up_shexp{}, down_shexp{};
+};
+
+/// Offsets inside the fused projections.
+struct Fused {
+  static constexpr int kGdpGate = Config::kGdpChannels;           // 16896
+  static constexpr int kGdpAlpha = kGdpGate + Config::kGdpInner;  // 18432
+  static constexpr int kGdpBeta = kGdpAlpha + Config::kGdpHeads;  // 18456
+  static constexpr int kGdpRows = kGdpBeta + Config::kGdpBeta;    // 18528
+  static constexpr int kMqaK = Config::kQ;                        // 4096
+  static constexpr int kMqaV = kMqaK + Config::kHeadDim;          // 4352
+  static constexpr int kMqaIdxK = kMqaV + Config::kHeadDim;       // 4608
+  static constexpr int kMqaRows = kMqaIdxK + Config::kIdxDim;     // 4736
+};
+
+/// Prefill yield: the host's layered-prefill callback, called between layer
+/// groups of a pass (TextRunnerState::YieldPrefill).
+struct PrefillYield {
+  int groups{1};
+  std::function<void()> yield;
+};
+
+class Session {
+public:
+  [[nodiscard]] std::size_t position() const { return pos_; }
+  void set_position(std::size_t p) { pos_ = p; }
+  [[nodiscard]] std::shared_ptr<mem::StateAccount> account() const;
+  [[nodiscard]] std::size_t allocated_bytes() const { return bytes_; }
+  /// Device logits of the last row that asked for them.
+  [[nodiscard]] float* logits() const { return logits_; }
+
+  struct Mqa {
+    __half* k{};
+    __half* v{};
+    __half* idx{};
+  };
+  struct Gdp {
+    float* state{};  // [24][64][128]
+    float* conv{};   // [3][16896]
+  };
+  std::vector<Mqa> mqa;  // per trunk block (empty for GDP blocks)
+  std::vector<Gdp> gdp;  // per trunk block (empty for MQA blocks)
+  /// MTP head context (engine with a drafter): rows [0, mtp_rows()) are
+  /// exact; MTP row p reads the trunk hidden of position p and the token at
+  /// p + 1, so a session at position n > 0 holds n - 1 of them and the trunk
+  /// hidden of position n - 1 (h_last), unless a draft already ran row n - 1.
+  Mqa mtp;
+  [[nodiscard]] std::size_t mtp_rows() const { return mtp_rows_; }
+  void set_mtp_rows(std::size_t rows) { mtp_rows_ = rows; }
+  /// Device trunk hidden of position position() - 1 [3072].
+  [[nodiscard]] float* h_last() const { return h_last_; }
+  /// The MTP rows' regions (K, V, indexer key), empty without MTP.
+  [[nodiscard]] const std::vector<std::shared_ptr<mem::Region>>& mtp_regions()
+      const {
+    return mtp_regions_;
+  }
+
+private:
+  friend class Engine;
+  friend class SessionStateAccess;  // the cache's row/state copies
+  /// Backs K/V/indexer rows [first, end) before they are written.
+  void BackRows(std::size_t first, std::size_t end);
+  /// Same for the MTP head's rows.
+  void BackMtpRows(std::size_t first, std::size_t end);
+
+  std::unique_ptr<mem::SessionState> state_;
+  std::vector<std::shared_ptr<mem::Region>> regions_;
+  std::vector<std::shared_ptr<mem::Region>> mtp_regions_;
+  std::size_t mtp_rows_{0};
+  float* h_last_{};
+  std::size_t bytes_{0};
+  std::size_t pos_{0};
+  float* logits_{};
+};
+
+class Engine {
+public:
+  /// Most rows one prefill pass runs; longer prompts take several passes.
+  static constexpr int kPassRows = 4096;
+  /// Most rows one Verify runs (the token plus its drafts).
+  static constexpr int kMaxVerifyRows = 4;
+  /// Draft head rows: the 131072 most frequent tokens (merge-rank order).
+  /// Measured at depth 2: the same acceptance as the full head on wikitext
+  /// and code (64.1% / 63.4%) for half its 855 MB read; 65536 already loses
+  /// acceptance. Verification always uses the full head.
+  static constexpr int kDraftVocab = 131072;
+  /// Greedy MTP policy: up to kDraftDepth drafts, a further draft only after
+  /// one the MTP head gives at least kDraftGate probability. Measured (600
+  /// prompt tokens, 256 generated, wikitext / code): depth 2 54.0 / 51.2
+  /// tok/s, depth 3 ungated 51.8 / -, gated 0.5 54.3 / 51.6, 0.7 55.6 /
+  /// 52.8, 0.85 55.4 / 52.2.
+  static constexpr int kDraftDepth = 3;
+  static constexpr float kDraftGate = 0.7f;
+  /// Most boundaries one PrefillThrough captures inside its pass.
+  static constexpr int kMaxPassCheckpoints = hipk::RowCaptures::kMax;
+
+  /// The private state a pass ending at `position` would leave, captured
+  /// inside a longer pass (device buffers, valid during the consumer call).
+  /// The rows below `position` (and MTP rows below position - 1) are the
+  /// session's own.
+  struct PrefillCheckpoint {
+    std::size_t position{0};
+    const float* logits{};     // [kVocab]: of row position - 1
+    const float* h_last{};     // [3072], null without MTP
+    const float* gdp_state{};  // [GDP blocks][24][64][128], by GDP ordinal
+    const float* gdp_conv{};   // [GDP blocks][3][16896]
+  };
+  using PrefillCheckpointConsumer =
+      std::function<void(std::size_t index, const PrefillCheckpoint&)>;
+
+  ~Engine();
+  /// Opens the trunk GGUF (first shard), uploads and repacks its weights;
+  /// with `mtp_model`, also the MTP head of that sidecar GGUF (its
+  /// token_embd and output are byte-identical to the trunk's and are not
+  /// loaded twice).
+  [[nodiscard]] static std::unique_ptr<Engine> Load(
+      const std::string& model, std::size_t max_context, std::string* error,
+      const std::string& mtp_model = {});
+
+  [[nodiscard]] const Config& config() const { return config_; }
+  [[nodiscard]] std::size_t max_context() const { return max_context_; }
+  [[nodiscard]] std::size_t weight_bytes() const { return weight_bytes_; }
+  [[nodiscard]] hipStream_t stream() const { return stream_; }
+  [[nodiscard]] const core::GgufReader& reader() const { return *reader_; }
+  [[nodiscard]] bool has_mtp() const { return mtp_loaded_; }
+  [[nodiscard]] const core::GgufReader* mtp_reader() const {
+    return mtp_reader_.get();
+  }
+  [[nodiscard]] std::size_t mtp_weight_bytes() const { return mtp_bytes_; }
+
+  /// The state one session holds, as declared to the core.
+  [[nodiscard]] std::size_t session_bytes() const;
+  [[nodiscard]] std::size_t demand_mapped_bytes() const;
+  [[nodiscard]] std::unique_ptr<Session> NewSession();
+
+  /// Runs `tokens` at the session's position and advances it. The logits of
+  /// the last row go to the session's logits buffer when `logits` is set.
+  /// Splits into passes of at most kPassRows; with `yield`, calls it between
+  /// layer groups of each pass.
+  void Prefill(Session& s, std::span<const std::int32_t> tokens, bool logits,
+               const PrefillYield* yield = nullptr);
+  /// Whether one PrefillThrough of `consumed` tokens from `offset` can
+  /// capture `boundary`: a single pass that covers it and ends beyond it.
+  [[nodiscard]] bool CanCaptureInPass(std::size_t offset, std::size_t consumed,
+                                      std::size_t boundary) const;
+  /// Device bytes one in-pass checkpoint holds (preallocated for
+  /// kMaxPassCheckpoints).
+  [[nodiscard]] std::size_t PrefillCheckpointScratchBytes() const;
+  /// Prefill of one pass (at most kPassRows tokens) that also captures the
+  /// ascending `boundaries` inside it (CanCaptureInPass each, at most
+  /// kMaxPassCheckpoints): after the pass, `consume(i, checkpoint)` runs for
+  /// each, synchronously. Each checkpoint equals the state a pass ending at
+  /// its boundary leaves, logits included.
+  void PrefillThrough(Session& s, std::span<const std::int32_t> tokens,
+                      bool logits, std::span<const std::size_t> boundaries,
+                      const PrefillCheckpointConsumer& consume,
+                      const PrefillYield* yield = nullptr);
+  /// The index of trunk block `block` among the GDP blocks (-1 for MQA).
+  [[nodiscard]] int gdp_ordinal(std::size_t block) const {
+    return gdp_ordinal_.at(block);
+  }
+  /// One token per row for a decode/verification batch of `rows` rows of the
+  /// same session: logits of every row to `logits_out` [rows][vocab]
+  /// (device).
+  void Decode(Session& s, std::span<const std::int32_t> tokens,
+              float* logits_out);
+  /// One MTP draft step (not synchronized). Step 0 runs MTP row
+  /// position() - 1 from h_last and `token`, the next token the session
+  /// will run; that row is exact and stays. Step i > 0 runs row
+  /// position() - 1 + i from step i - 1's MTP hidden and `token`, step i -
+  /// 1's draft; it is scratch until Accept recomputes it. Returns the
+  /// step's device logits, valid until the next step i: of the first
+  /// `vocab` tokens only (the output head's rows are in merge-rank order, so
+  /// a prefix is the most frequent tokens; verification always uses all).
+  [[nodiscard]] const float* MtpDraft(Session& s, std::int32_t token, int step,
+                                      int vocab = Config::kVocab);
+  /// Runs `tokens` (at most kMaxVerifyRows) like Decode, recording the
+  /// recurrent state after each row so that Accept can keep any prefix.
+  /// Logits of every row go to `logits_out` [rows][vocab]. Accept must
+  /// follow before any other call on this engine.
+  void Verify(Session& s, std::span<const std::int32_t> tokens,
+              float* logits_out);
+  /// Keeps the first `keep` (1..rows) rows of the last Verify: the session
+  /// stands after them, as if Decode had run just those tokens.
+  void Accept(Session& s, int keep);
+
+  /// One pass of up to kPassRows tokens with the logits of every row in
+  /// `logits_dev` [rows][vocab] (the oracle's teacher forcing).
+  void PrefillRows(Session& s, std::span<const std::int32_t> tokens,
+                   float* logits_dev);
+  /// Argmax of each logits row (device ids).
+  void Argmax(const float* logits, int rows, std::int32_t* ids_dev);
+  /// Argmax of each of `rows` logits rows to the host (synchronizes).
+  void ArgmaxHost(const float* logits, int rows, std::int32_t* ids);
+
+  /// A greedy draft step: MtpDraft, then its argmax among the first `vocab`
+  /// tokens and that token's probability under the draft (synchronizes).
+  struct DraftPick {
+    std::int32_t token;
+    float prob;
+  };
+  [[nodiscard]] DraftPick MtpDraftGreedy(Session& s, std::int32_t token,
+                                         int step, int vocab = kDraftVocab);
+
+private:
+  struct Scratch;
+  Engine() = default;
+  struct StateLayout {
+    mem::StateDeclaration state;
+    std::vector<mem::StateBufferId> k, v, idx, gdp, conv;
+    mem::StateBufferId logits{};
+    mem::StateBufferId mtp_k{}, mtp_v{}, mtp_idx{}, h_last{};
+  };
+  [[nodiscard]] StateLayout DeclareState() const;
+  /// One pass of `rows` tokens at `pos0`: the layer loop. Writes logits for
+  /// the rows [rows - logit_rows, rows) to `logits_out`.
+  /// With `follow`, the MTP rows catch up with the pass (MtpFollow).
+  void Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host, int rows,
+            int logit_rows, float* logits_out, const PrefillYield* yield,
+            bool follow);
+  void Block(Session& s, Scratch& sc, int il, int rows, std::size_t pos0);
+  /// The K, V and indexer-key rows of an MQA block for `xa` (sc.proj holds
+  /// them after; with `with_q`, the queries too).
+  void MqaStoreKv(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
+                  std::size_t pos0, const float* xa, bool with_q);
+  /// Sets b.fold_up / b.fold_down from the expert scale ranges (load time).
+  void CheckMoeFold(DeviceBlock& b) const;
+  /// y = W x: the prefill GEMM in prompt passes, else the decode GEMV.
+  void Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
+          float* y, int ldy, int rows, hipk::Epilogue ep);
+  /// Attention mixer of an MQA block on `xa` into sc.upd.
+  void MqaMixer(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
+                std::size_t pos0, const float* xa);
+  /// Routed + shared experts into sc.upd (shared on `xf`, routed on `xs`).
+  void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
+              const float* xs);
+  /// MTP head over `rows` rows from MTP row `mpos0`: tokens (device), trunk
+  /// or MTP hidden `h` [rows][3072]. The last row's MTP hidden and logits go
+  /// to `hidden_out` / `logits_out` when non-null.
+  void MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
+               const float* h, int rows, std::size_t mpos0, float* hidden_out,
+               float* logits_out, int vocab = Config::kVocab,
+               bool kv_only = false);
+  /// After a pass of sc rows at `pos0` that keeps `keep` rows: runs the MTP
+  /// rows up to position pos0 + keep - 2 and saves h_last.
+  void MtpFollow(Session& s, Scratch& sc, std::size_t pos0, int keep);
+
+  Config config_;
+  std::size_t max_context_{0};
+  std::unique_ptr<core::GgufReader> reader_;
+  std::vector<DeviceBlock> blocks_;
+  hipk::Q8Matrix token_embd_{}, output_{};
+  const float* output_norm_{};
+  const float* hc_head_read_{};
+  void* arena_{nullptr};
+  std::size_t weight_bytes_{0};
+  hipStream_t stream_{};
+  std::unique_ptr<Scratch> prefill_scratch_;
+  std::unique_ptr<Scratch> decode_scratch_;
+
+  // MTP head (sidecar).
+  bool mtp_loaded_{false};
+  std::unique_ptr<core::GgufReader> mtp_reader_;
+  DeviceBlock mtp_block_{};
+  hipk::Q8Matrix mtp_eh_proj_{};
+  const float* mtp_enorm_{};
+  const float* mtp_hnorm_{};
+  const float* mtp_head_norm_{};
+  void* mtp_arena_{nullptr};
+  std::size_t mtp_bytes_{0};
+  float* mtp_logits_{};       // [kMaxVerifyRows][vocab]
+  float* mtp_hidden_{};       // [kMaxVerifyRows][3072]
+  std::int32_t* pick_ids_{};  // [kMaxVerifyRows] device argmax results
+  float* pick_prob_{};        // [kMaxVerifyRows]
+  // Verification: recurrent state after each of the first rows - 1 rows,
+  // per GDP block ordinal.
+  std::vector<int> gdp_ordinal_;  // per block, -1 for MQA
+  int gdp_blocks_{0};
+  // In-pass checkpoints [kMaxPassCheckpoints][...].
+  float* cp_state_{};   // [GDP blocks][state]
+  float* cp_conv_{};    // [GDP blocks][conv]
+  float* cp_logits_{};  // [kVocab]
+  float* cp_h_last_{};  // [3072]: the boundaries' head rows (h_last with MTP)
+  float* snap_{};
+  std::size_t verify_pos0_{0};
+  int verify_rows_{0};
+  const Session* verify_session_{nullptr};
+};
+
+}  // namespace gufo::models::nemochonk

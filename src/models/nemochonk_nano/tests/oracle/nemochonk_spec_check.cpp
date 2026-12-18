@@ -1,0 +1,230 @@
+// MTP speculative decoding check for the NemoChonk engine.
+//
+//   nemochonk_nano_spec_check --model GGUF --mtp MTP_GGUF --ids IDS
+//                             [--prompt N] [--gen G] [--depth D]
+//                             [--chunk C] [--draft-vocab V] [--gate P]
+//                             [--fast 1]
+//
+// Prefills the first N ids, then generates G greedy tokens twice: one Decode
+// per token, and MTP drafts of depth D verified in one Verify call each. The
+// two must emit the same tokens with bit-identical logits at every position
+// (verification rows equal one-token decodes). A third run prefills in
+// chunks of C tokens and must draft exactly as the second (the MTP rows do
+// not depend on how the prompt was split). Prints acceptance and speed.
+#include <hip/hip_runtime.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "src/models/nemochonk_nano/nemochonk_engine.hpp"
+
+namespace {
+
+using namespace gufo::models::nemochonk;
+constexpr std::size_t kV = Config::kVocab;
+
+std::uint64_t Hash(const float* p, std::size_t n) {
+  std::uint64_t h = 1469598103934665603ull;
+  const auto* b = reinterpret_cast<const unsigned char*>(p);
+  for (std::size_t i = 0; i < n * 4; ++i)
+    h = (h ^ b[i]) * 1099511628211ull;
+  return h;
+}
+
+struct Run {
+  std::vector<std::int32_t> tokens;   // emitted
+  std::vector<std::uint64_t> hashes;  // logits that chose each token
+  std::vector<std::int32_t> drafts;   // every draft proposed
+  std::size_t steps = 0, drafted = 0, accepted = 0;
+  double seconds = 0;
+};
+
+void Prefill(Engine& e, Session& s, std::span<const std::int32_t> p,
+             std::size_t chunk) {
+  for (std::size_t i = 0; i < p.size(); i += chunk)
+    e.Prefill(s, p.subspan(i, std::min(chunk, p.size() - i)),
+              i + chunk >= p.size());
+}
+
+bool g_hash = true;  // --fast: compare tokens only, no logits copies
+
+Run Ar(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen) {
+  Run r;
+  auto s = e.NewSession();
+  const auto p0 = std::chrono::steady_clock::now();
+  Prefill(e, *s, prompt, Engine::kPassRows);
+  const double ps =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - p0)
+          .count();
+  std::printf("prefill %zu tokens %.3f s = %.1f tok/s\n", prompt.size(), ps,
+              prompt.size() / ps);
+  std::vector<float> host(kV);
+  const auto t0 = std::chrono::steady_clock::now();
+  while (r.tokens.size() < gen) {
+    std::int32_t t = 0;
+    e.ArgmaxHost(s->logits(), 1, &t);
+    r.tokens.push_back(t);
+    if (g_hash) {
+      (void)hipMemcpy(host.data(), s->logits(), kV * 4, hipMemcpyDeviceToHost);
+      r.hashes.push_back(Hash(host.data(), kV));
+    }
+    const std::int32_t one[1] = {t};
+    e.Decode(*s, one, nullptr);
+  }
+  (void)hipStreamSynchronize(e.stream());
+  r.seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  return r;
+}
+
+Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
+         int depth, std::size_t chunk, float* verify_logits, int vocab,
+         float gate) {
+  Run r;
+  auto s = e.NewSession();
+  Prefill(e, *s, prompt, chunk);
+  std::vector<float> host(kV * Engine::kMaxVerifyRows);
+  const float* frontier = s->logits();
+  std::int32_t t = 0;
+  e.ArgmaxHost(frontier, 1, &t);
+  std::uint64_t ht = 0;
+  if (g_hash) {
+    (void)hipMemcpy(host.data(), frontier, kV * 4, hipMemcpyDeviceToHost);
+    ht = Hash(host.data(), kV);
+  }
+  const auto t0 = std::chrono::steady_clock::now();
+  while (r.tokens.size() < gen) {
+    std::vector<std::int32_t> rows{t};
+    for (int d = 0; d < depth; ++d) {
+      const auto pick = e.MtpDraftGreedy(*s, rows.back(), d, vocab);
+      rows.push_back(pick.token);
+      r.drafts.push_back(pick.token);
+      if (pick.prob < gate)
+        break;
+    }
+    e.Verify(*s, rows, verify_logits);
+    std::int32_t best[Engine::kMaxVerifyRows];
+    e.ArgmaxHost(verify_logits, static_cast<int>(rows.size()), best);
+    int keep = 1;
+    while (keep < static_cast<int>(rows.size()) && best[keep - 1] == rows[keep])
+      ++keep;
+    e.Accept(*s, keep);
+    ++r.steps;
+    r.drafted += rows.size() - 1;
+    r.accepted += keep - 1;
+    if (g_hash)
+      (void)hipMemcpy(host.data(), verify_logits, rows.size() * kV * 4,
+                      hipMemcpyDeviceToHost);
+    r.tokens.push_back(t);
+    r.hashes.push_back(ht);
+    for (int i = 1; i < keep; ++i) {
+      r.tokens.push_back(rows[i]);
+      r.hashes.push_back(g_hash ? Hash(host.data() + (i - 1) * kV, kV) : 0);
+    }
+    t = best[keep - 1];
+    ht = g_hash ? Hash(host.data() + (keep - 1) * kV, kV) : 0;
+  }
+  r.seconds =
+      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
+          .count();
+  r.tokens.resize(gen);
+  r.hashes.resize(gen);
+  return r;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  std::string model, mtp, ids_path;
+  std::size_t prompt = 512, gen = 128, chunk = 77;
+  int depth = 2, vocab = Engine::kDraftVocab;
+  float gate = 0.0f;
+  for (int i = 1; i + 1 < argc; i += 2) {
+    const std::string a = argv[i], v = argv[i + 1];
+    if (a == "--model")
+      model = v;
+    else if (a == "--mtp")
+      mtp = v;
+    else if (a == "--ids")
+      ids_path = v;
+    else if (a == "--prompt")
+      prompt = std::strtoull(v.c_str(), nullptr, 10);
+    else if (a == "--gen")
+      gen = std::strtoull(v.c_str(), nullptr, 10);
+    else if (a == "--depth")
+      depth = std::atoi(v.c_str());
+    else if (a == "--chunk")
+      chunk = std::strtoull(v.c_str(), nullptr, 10);
+    else if (a == "--draft-vocab")
+      vocab = std::atoi(v.c_str());
+    else if (a == "--gate")
+      gate = std::strtof(v.c_str(), nullptr);
+    else if (a == "--fast")
+      g_hash = v == "0";
+    else {
+      std::fprintf(stderr, "unknown option %s\n", a.c_str());
+      return 2;
+    }
+  }
+  if (depth < 1 || depth >= Engine::kMaxVerifyRows) {
+    std::fprintf(stderr, "--depth must be 1..%d\n", Engine::kMaxVerifyRows - 1);
+    return 2;
+  }
+  std::vector<std::int32_t> ids;
+  {
+    std::ifstream g(ids_path, std::ios::binary);
+    g.seekg(0, std::ios::end);
+    ids.resize(static_cast<std::size_t>(g.tellg()) / 4);
+    g.seekg(0);
+    g.read(reinterpret_cast<char*>(ids.data()), ids.size() * 4);
+  }
+  prompt = std::min(prompt, ids.size());
+  const std::span<const std::int32_t> p(ids.data(), prompt);
+  std::string err;
+  auto e = Engine::Load(model, prompt + gen + 16, &err, mtp);
+  if (!e) {
+    std::fprintf(stderr, "load: %s\n", err.c_str());
+    return 1;
+  }
+  float* vl = nullptr;
+  if (hipMalloc(&vl, kV * 4 * Engine::kMaxVerifyRows) != hipSuccess)
+    return 1;
+  const Run ar = Ar(*e, p, gen);
+  const Run sp = Spec(*e, p, gen, depth, Engine::kPassRows, vl, vocab, gate);
+  const Run sc = Spec(*e, p, gen, depth, chunk, vl, vocab, gate);
+  int bad = 0;
+  for (std::size_t i = 0; i < gen; ++i)
+    if (ar.tokens[i] != sp.tokens[i] ||
+        (g_hash && ar.hashes[i] != sp.hashes[i])) {
+      std::fprintf(stderr, "MISMATCH at %zu: AR %d spec %d (logits %s)\n", i,
+                   ar.tokens[i], sp.tokens[i],
+                   !g_hash || ar.hashes[i] == sp.hashes[i] ? "same" : "differ");
+      if (++bad > 5)
+        break;
+    }
+  const bool same_drafts = sp.drafts == sc.drafts && sp.tokens == sc.tokens &&
+                           sp.hashes == sc.hashes;
+  std::printf("drafts per step %.2f\n",
+              static_cast<double>(sp.drafted) / sp.steps);
+  std::printf("AR   %zu tokens %.2f s = %.1f tok/s\n", gen, ar.seconds,
+              gen / ar.seconds);
+  std::printf(
+      "MTP%d %zu tokens %.2f s = %.1f tok/s, %zu steps, accepted "
+      "%.1f%% of drafts, %.2f tokens/step\n",
+      depth, gen, sp.seconds, gen / sp.seconds, sp.steps,
+      100.0 * sp.accepted / (sp.steps * depth),
+      static_cast<double>(gen) / sp.steps);
+  std::printf("spec == AR: %s; chunk %zu drafts == chunk 512: %s\n",
+              bad == 0 ? "yes" : "NO", chunk, same_drafts ? "yes" : "NO");
+  (void)hipFree(vl);
+  return bad == 0 && same_drafts ? 0 : 1;
+}

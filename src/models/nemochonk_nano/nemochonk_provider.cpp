@@ -1,0 +1,26 @@
+#include <gufo/ext/generated/nemochonk_nano_constants.hpp>
+#include <gufo/ext/registry.hpp>
+#include <gufo/ext/text.hpp>
+
+#include "src/models/nemochonk_nano/nemochonk_probe.hpp"
+#include "src/models/nemochonk_nano/nemochonk_runner.hpp"
+
+void nemochonk_nano_provider_register(gufo::ext::Registry& registry) {
+  registry.AddProvider(
+      gufo::ext::generated::extension_nemochonk_nano::kProvider_nemochonk_nano);
+#if defined(ENGINE_ENABLE_HIP)
+  registry.AddTextProvider({
+      .id = "nemochonk-nano",
+      .probe = &gufo::models::nemochonk::ProbeNemoChonk,
+      .probe_gguf = &gufo::models::nemochonk::ProbeNemoChonkGguf,
+      .create = &gufo::models::nemochonk::CreateNemoChonkTextRunner,
+      // The MTP layer was trained for three steps; two drafts per round is
+      // the measured default (see docs/internal/models/nemochonk-nano).
+      .speculative_defaults = {{.backend = "mtp",
+                                .max_draft_tokens = 2,
+                                .min_draft_tokens = 1,
+                                .draft_policy = {},
+                                .draft_policies = {}}},
+  });
+#endif
+}
