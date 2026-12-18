@@ -1005,7 +1005,8 @@ try:
 finally:
     suite_path.unlink()
 
-HOST = {"fingerprintId": "f" * 64, "canonical": {"gpuArchitecture": "gfx1151", "schemaVersion": "1.0.0"},
+HOST = {"fingerprintId": "f" * 64, "canonical": {"cpuModel": "AMD Ryzen AI Max+ 395 w/ Radeon 8060S",
+                                                "gpuArchitecture": "gfx1151", "schemaVersion": "1.0.0"},
         "schemaVersion": "1.0.0"}
 
 
@@ -1019,7 +1020,7 @@ def seed_report(config, table, target, mode, cohorts):
               "modelBench": {"measuredOn": "2026-01-01", "table": table.id, "target": target, "mode": mode},
               "workload": {}, "results": cohorts}
     for result in store.report_results(config, document, slot, report):
-        store.upsert(suite, result)
+        store.upsert(document, suite, result)
     store.save(config, document)
 
 
