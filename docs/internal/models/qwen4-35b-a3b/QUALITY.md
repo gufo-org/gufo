@@ -270,12 +270,14 @@ which now reads the trunk's Q4_K, Q5_K and Q6_K projections as stored:
 
 | Path | Trunk projections | Mean KL | Same top | NLL |
 | --- | --- | ---: | ---: | ---: |
-| Prefill | Q8_0 re-encoding | 0.0205 | 92.53% | 2.4574 |
-| Decode | Q8_0 re-encoding | 0.0197 | 92.48% | 2.4570 |
-| Decode | stored rows | 0.0195 | 92.70% | 2.4572 |
+| Prefill | Q8_0 re-encoding | 0.0202 | 92.50% | 2.4583 |
+| Decode | Q8_0 re-encoding | 0.0197 | 92.66% | 2.4584 |
+| Decode | stored rows | 0.0194 | 92.92% | 2.4591 |
 
 The Q8_0 decode row is the same build with `StoredRows()` returning false.
-Prefill gives the same three numbers either way.
+The prefill row reproduces December 17's, and prefill gives one result with
+and without stored rows (0.0205 from both builds with Unsloth's own second
+shard in place of the Q8_0 n-gram copy the base was made with).
 
 Greedy text is the same with and without MTP drafts for five prompts of 256
 tokens, a three-turn conversation and four Swift IQ2_XXS prompts, and two
