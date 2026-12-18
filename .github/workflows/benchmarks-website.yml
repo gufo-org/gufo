@@ -1,0 +1,44 @@
+name: Website benchmarks
+
+# Ask the website to refresh its benchmark pages from main whenever a model's
+# results or the benchmark schema change.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'docs/internal/models/*/benchmarks.json'
+      - 'schemas/benchmark*.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: benchmarks-website
+  cancel-in-progress: true
+
+jobs:
+  dispatch:
+    name: Request website benchmarks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create website token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: website
+          permission-contents: write
+
+      - name: Send the pushed revision
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REVISION: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          jq -n --arg ref "$REVISION" \
+            '{event_type: "gufo-benchmarks", client_payload: {ref: $ref}}' \
+            | gh api --method POST repos/gufo-org/website/dispatches --input -
