@@ -255,6 +255,19 @@ public:
                            std::span<const TokenId> tail, std::size_t minimum,
                            AcceptSource accept_source,
                            bool require_resume = false) const {
+    return FindIn(committed, committed, tail, minimum, accept_source,
+                  require_resume);
+  }
+
+  /// Find with the indexed tokens in `source` instead of the context's own
+  /// committed history: a view of the context, such as its numbered lines
+  /// without their numbers (StripNumberedLines).
+  template<std::predicate<std::size_t> AcceptSource>
+  [[nodiscard]] Match FindIn(std::span<const TokenId> source,
+                             std::span<const TokenId> committed,
+                             std::span<const TokenId> tail, std::size_t minimum,
+                             AcceptSource accept_source,
+                             bool require_resume = false) const {
     const std::size_t context = committed.size() + tail.size();
     const std::size_t available =
         request_start_ == kNoResume
@@ -279,7 +292,7 @@ public:
       // itself matched; extend backwards against the context.
       std::size_t length = kKeyTokens;
       while (length < max_match && end > length &&
-             committed[end - length - 1] == at(context - length - 1)) {
+             source[end - length - 1] == at(context - length - 1)) {
         ++length;
       }
       const bool resumes = resume_ != kNoResume &&
