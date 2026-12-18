@@ -629,10 +629,14 @@ public:
                 .max_in_pass_checkpoints = DS41_DECODER_MAX_CAPTURES,
             },
         .sampling_defaults = SamplingDefaults(),
-        // Prompts beside decoders take one prefill batch per pass: larger
-        // passes only queue more batches, smaller ones repeat each pass's
-        // expert reads. Passes run unsplit.
-        .scheduling = {.pass_tokens = model_->PrefillBatch(),
+        // Prompts beside decoders, or beside sessions an arrival could take,
+        // take DS41_SHARED_PREFILL_BATCH rows per pass on one GPU: an arrival
+        // waits for one such pass. A TP2 pair keeps its own (widest) passes.
+        // Passes run unsplit.
+        .scheduling = {.pass_tokens = tp()
+                                          ? model_->PrefillBatch()
+                                          : std::min(model_->PrefillBatch(),
+                                                     DS41_SHARED_PREFILL_BATCH),
                        .max_layer_groups = 1u,
                        .max_yield_decode_width = tp() ? 1u : 8u},
     };
