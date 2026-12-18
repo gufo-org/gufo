@@ -402,6 +402,28 @@ Exact options not taken:
   chain's 357) and the profiled token stayed at 50.26 ms. The chain holds
   both formats' registers (199-222 VGPRs against 144), and `IQ2_S`/`IQ2_XS`
   gate/up lost even standalone.
+- The HC expand + collapse-norm after the attention as the `o_a`/`o_b`
+  chain's third stage (bit-identical: its 256-thread workgroups expand
+  256-column chunks once every `o_b` tile is stored, and the last one rebuilds
+  the 1024-thread kernel's sums of squares, reciprocal and products in their
+  emitted order): the chain took 351 against 341 us and the gap after it
+  stayed at 9 us, with the mix joined before it (+4 us): 360 against 360 us
+  for chain, gap and kernel.
+- The gap after the `o_a`/`o_b` chain (8.3 us, 2.4 after the shared expert's,
+  whose 208 VGPRs leave 8 of its 48 workgroups waiting): 60 KB of LDS per
+  workgroup gave 4.7 us but a 344 us chain (339); 48 extra workgroups that
+  sleep until every `o_b` tile is claimed gave 4.7 us and 342 us (Q8_0) and
+  left Q6_K's gap at 9.4 us. Either way the chain's end moves, not the token.
+- `IQ2_S` gate/up loading 4 blocks ahead in the model: 220 → 199 GB/s.
+- The q/kv norm in one token's `q_a`/`kv` pair launch (bit-identical: the
+  last two workgroups to store their rows norm kv and q as the norm kernel's
+  blocks do): the pair took 49.7 us and the profiled token 48.97 against
+  48.93 ms, because the norming workgroups wait for every row.
+- The HC mix inline instead of on its side stream: 49.30 against 48.93 ms per
+  profiled token.
+- Host time at a decode token's start: 3.6 us from the argmax's return to the
+  next evaluation, 24 us to the engram hashes and 47 us to `init_hc`; the rest
+  of the 80 us gap is the device copy and launch.
 - Reading the next projection's first 2-24 MB on a side stream while the small
   kernels before it run (after q_b for `o_a`, after `o_b` for the shared
   expert, after the experts for the next q_a/kv), started by an event behind
