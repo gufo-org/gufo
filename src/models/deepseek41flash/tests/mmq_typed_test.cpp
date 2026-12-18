@@ -1052,9 +1052,12 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
     (void)hipFree(y);
   }
   /* One launch over the first m1 rows and the rest as a second matrix
-   * gives each part's rows of the single launch bit for bit. */
-  if (same && groups == 1 && M >= 512) {
-    const int m1 = M - 256, m2 = 256;
+   * gives each part's rows of the single launch bit for bit, also when
+   * both parts end in a 128-row block (a TP2 rank's shared expert). */
+  for (const int tail : {256, 384}) {
+    if (!same || groups != 1 || M < 512)
+      break;
+    const int m1 = M - tail, m2 = tail;
     float *y1 = nullptr, *y2 = nullptr;
     (void)Alloc(&y1, sizeof(float) * N * m1);
     (void)Alloc(&y2, sizeof(float) * N * m2);
