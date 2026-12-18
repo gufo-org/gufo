@@ -116,6 +116,13 @@
       "better": "higher",
       "description": "Seconds of audio per wall second, summed over concurrent requests."
     },
+    "server_request_s": {
+      "label": "Server time",
+      "unit": "s",
+      "better": "lower",
+      "description": "Server-side duration of one request, from the server's own timing.",
+      "display_unit": "ms"
+    },
     "first_audio_s": {
       "label": "First audio",
       "unit": "s",
@@ -273,7 +280,8 @@
       "label": "Audio length",
       "unit": "s",
       "type": "number",
-      "description": "Input or generated audio length."
+      "description": "Input or generated audio length.",
+      "digits": 2
     },
     "frames": {
       "label": "Frames",
@@ -283,12 +291,22 @@
     "transport": {
       "label": "Transport",
       "type": "string",
-      "description": "Response transport: wav, pcm-http, sse or websocket."
+      "description": "Response transport: WAV, PCM HTTP, SSE or WebSocket."
     },
     "device": {
       "label": "Device",
       "type": "string",
-      "description": "Where the measured stage runs: gpu, npu or cpu."
+      "description": "Where the measured stage runs: GPU, NPU or CPU."
+    },
+    "os": {
+      "label": "Operating system",
+      "type": "string",
+      "description": "Operating system of the measured host, such as Linux or Windows."
+    },
+    "request": {
+      "label": "Request",
+      "type": "integer",
+      "description": "Ordinal of the request since the server started; 1 includes any lazy loading."
     },
     "task": {
       "label": "Task",
@@ -371,7 +389,9 @@
       "required": ["single-request", "multi-request", "loading", "memory"],
       "description": "Tracks per-variant loading, buffered and streamed request time, real-time factor and first audio per transport, concurrent wall time and aggregate real-time speed with extra GTT, and peak memory. Re-measure when the talker, code predictor, codec decoder, streaming or batching change. Measured over HTTP on release binaries. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
       "suites": {
-        "single-request": {"axes": ["model_variant", "transport"], "metrics": ["wall_s", "rtf", "first_audio_s"]},
+        "single-request": {"axes": ["model_variant"], "metrics": ["wall_s", "rtf"]},
+        "streaming": {"axes": ["model_variant"], "metrics": ["first_audio_s", "wall_s"]},
+        "transports": {"axes": ["transport"], "metrics": ["first_audio_s", "wall_s"]},
         "multi-request": {"axes": ["model_variant", "concurrency"], "metrics": ["wall_s", "realtime_speed_x", "gtt_peak_extra_bytes", "gtt_idle_extra_bytes"]},
         "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
         "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"]}

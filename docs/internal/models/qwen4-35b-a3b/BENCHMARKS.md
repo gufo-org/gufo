@@ -5,11 +5,13 @@ As of December 7, 2026 (Gufo columns; llama.cpp as of December 4).
 `gufo bench -p 2048 -n 128 -r 2` (release build, PR #1712 on `9dd5a068`) against
 `llama-bench -fa 1` at llama.cpp `59b71652`, ROCm 10.1, Strix Halo 128 GB.
 
-| Depth | Gufo pp | llama.cpp pp | Gufo tg | llama.cpp tg |
-| ---: | ---: | ---: | ---: | ---: |
-| 0 | 3638 | 1282 | 60.3 | 42.5 |
-| 8,192 | 3510 | 1119 | 57.8 | 40.0 |
-| 32,768 | 3302 | 752 | 57.5 | 35.4 |
+<!-- bench:single-ar-q4 -->
+| Depth (tokens) | Gufo Prefill (tok/s) | llama.cpp Prefill (tok/s) | Gain | Gufo Decode (tok/s) | llama.cpp Decode (tok/s) | Gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 3,638 | 1,282 | +183.8% | 60.3 | 42.5 | +41.9% |
+| 8,192 | 3,510 | 1,119 | +213.7% | 57.8 | 40.0 | +44.5% |
+| 32,768 | 3,302 | 752 | +339.1% | 57.5 | 35.4 | +62.4% |
+<!-- /bench -->
 
 An AR decode step reads about 3.14 GB of weights, 189 GB/s at 60.3 tok/s.
 
@@ -57,11 +59,23 @@ As of December 6, 2026: `gufo bench -p 2048 -n 128 -d 0,8192,32768 -r 2`
 same file. MTP uses the model file's own head (`--mtp-model` set to the
 first shard).
 
-| Depth | Gufo pp | llama.cpp pp | Gufo tg | llama.cpp tg | Gufo MTP tg |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | 2806 | 1135 | 34.7 | 27.4 | 42.7 |
-| 8,192 | 2816 | 1013 | 34.0 | 26.4 | 120.1 |
-| 32,768 | 2689 | 705 | 33.9 | 24.3 | 125.9 |
+<!-- bench:single-ar-q8 -->
+| Depth (tokens) | Gufo Prefill (tok/s) | llama.cpp Prefill (tok/s) | Gain | Gufo Decode (tok/s) | llama.cpp Decode (tok/s) | Gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | 2,806 | 1,135 | +147.2% | 34.7 | 27.4 | +26.6% |
+| 8,192 | 2,816 | 1,013 | +178.0% | 34.0 | 26.4 | +28.8% |
+| 32,768 | 2,689 | 705 | +281.4% | 33.9 | 24.3 | +39.5% |
+<!-- /bench -->
+
+Gufo with the built-in MTP head:
+
+<!-- bench:single-mtp-q8 -->
+| Depth (tokens) | Decode (tok/s) |
+| ---: | ---: |
+| 0 | 42.7 |
+| 8,192 | 120.1 |
+| 32,768 | 125.9 |
+<!-- /bench -->
 
 `main` at `b06368af` on the same file: pp 1543 / 1554 / 1514, tg 29.6 /
 29.1 / 29.1; it cannot load the BF16 MTP block. With MTP the prompt runs

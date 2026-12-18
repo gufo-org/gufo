@@ -1,0 +1,532 @@
+{
+  "schema": "gufo-benchmarks/1",
+  "model": {
+    "id": "qwen4-35b-a3b",
+    "name": "Qwen4 35B-A3B",
+    "short": "Qwen4 35B-A3B",
+    "category": "llm",
+    "summary": "Qwen4 35B-A3B (UD-Q4_K_XL and UD-Q8_K_XL) with its built-in MTP head, measured with `gufo bench` against `llama-bench`.",
+    "format": "Unsloth UD-Q4_K_XL / UD-Q8_K_XL GGUF",
+    "sources": [
+      "src/models/qwen4_35b_a3b/**",
+      "src/families/qwen/qwen4exp_*/**"
+    ],
+    "variants": {
+      "q4": {
+        "label": "UD-Q4_K_XL"
+      },
+      "q8": {
+        "label": "UD-Q8_K_XL"
+      }
+    },
+    "highlights": [
+      {
+        "suite": "single-ar-q4",
+        "params": {
+          "depth": 0
+        },
+        "metric": "prefill_tok_s",
+        "label": "Prefill, depth 0"
+      },
+      {
+        "suite": "single-ar-q4",
+        "params": {
+          "depth": 0
+        },
+        "metric": "decode_tok_s",
+        "label": "Decode, depth 0"
+      }
+    ]
+  },
+  "hosts": {
+    "gfx1151-linux-rocm10.1": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Linux",
+      "rocmVersion": "10.1"
+    }
+  },
+  "engines": {
+    "gufo": {
+      "name": "Gufo",
+      "role": "subject"
+    },
+    "llama.cpp": {
+      "name": "llama.cpp",
+      "role": "reference",
+      "homepage": "https://github.com/ggml-org/llama.cpp"
+    }
+  },
+  "runs": {
+    "gufo-2026-12-07-pr1712": {
+      "engine": "gufo",
+      "version": "PR #1712 on 9dd5a068",
+      "build": "release",
+      "date": "2026-12-07",
+      "host": "gfx1151-linux-rocm10.1",
+      "command": [
+        "gufo",
+        "bench",
+        "-p",
+        "2048",
+        "-n",
+        "128",
+        "-r",
+        "2"
+      ],
+      "notes": [
+        "The doc records no Gufo commit for this run; `version` is what the doc says.",
+        "Strix Halo 128 GB."
+      ]
+    },
+    "llama.cpp-2026-12-04-59b71652": {
+      "engine": "llama.cpp",
+      "version": "59b71652",
+      "date": "2026-12-04",
+      "host": "gfx1151-linux-rocm10.1",
+      "command": [
+        "llama-bench",
+        "-fa",
+        "1"
+      ],
+      "notes": [
+        "ROCm 10.1."
+      ]
+    },
+    "gufo-2026-12-06-q8": {
+      "engine": "gufo",
+      "version": "unrecorded (release build)",
+      "build": "release",
+      "date": "2026-12-06",
+      "host": "gfx1151-linux-rocm10.1",
+      "command": [
+        "gufo",
+        "bench",
+        "-p",
+        "2048",
+        "-n",
+        "128",
+        "-d",
+        "0,8192,32768",
+        "-r",
+        "2"
+      ],
+      "notes": [
+        "The doc records no Gufo commit for this run; `version` is what the doc says.",
+        "MTP uses the model file's own head (--mtp-model set to the first shard)."
+      ]
+    },
+    "llama.cpp-2026-12-06-59b71652": {
+      "engine": "llama.cpp",
+      "version": "59b71652",
+      "date": "2026-12-06",
+      "host": "gfx1151-linux-rocm10.1",
+      "command": [
+        "llama-bench",
+        "-fa",
+        "1"
+      ],
+      "notes": [
+        "Same UD-Q8_K_XL file."
+      ]
+    }
+  },
+  "suites": [
+    {
+      "id": "single-ar-q4",
+      "title": "Single user, autoregressive, UD-Q4_K_XL",
+      "description": "`gufo bench` against `llama-bench -fa 1`, native timings on both sides.",
+      "variant": "q4",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "ar"
+      },
+      "axes": [
+        "depth"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-07-pr1712",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 3638,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 60.3,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-07-pr1712",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 3510,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 57.8,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-07-pr1712",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 3302,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 57.5,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 0
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-12-04-59b71652",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1282,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 42.5,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 8192
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-12-04-59b71652",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1119,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 40.0,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 32768
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-12-04-59b71652",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 752,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 35.4,
+              "digits": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-ar-q8",
+      "title": "Single user, autoregressive, UD-Q8_K_XL",
+      "description": "`gufo bench` against `llama-bench -fa 1`, native timings on both sides.",
+      "variant": "q8",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "ar"
+      },
+      "axes": [
+        "depth"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-06-q8",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2806,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 34.7,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-06-q8",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2816,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 34.0,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-06-q8",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 2689,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 33.9,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 0
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-12-06-59b71652",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1135,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 27.4,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 8192
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-12-06-59b71652",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1013,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 26.4,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 32768
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-12-06-59b71652",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 705,
+              "digits": 0
+            },
+            "decode_tok_s": {
+              "value": 24.3,
+              "digits": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-mtp-q8",
+      "title": "Single user, built-in MTP head, UD-Q8_K_XL",
+      "variant": "q8",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "mtp"
+      },
+      "axes": [
+        "depth"
+      ],
+      "metrics": [
+        "decode_tok_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-06-q8",
+          "metrics": {
+            "decode_tok_s": {
+              "value": 42.7,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-06-q8",
+          "metrics": {
+            "decode_tok_s": {
+              "value": 120.1,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-06-q8",
+          "metrics": {
+            "decode_tok_s": {
+              "value": 125.9,
+              "digits": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "multi-ar",
+      "title": "Multiple users, autoregressive",
+      "variant": "q4",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "mode": "ar"
+      },
+      "axes": [
+        "concurrency"
+      ],
+      "metrics": [
+        "aggregate_decode_tok_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "todo",
+          "reason": "Not measured with model-bench yet; the batched-decode series is a main/series A/B kept in BENCHMARKS.md."
+        }
+      ]
+    },
+    {
+      "id": "loading",
+      "title": "Loading time",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "q4"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "q8"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "Memory occupation",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "pp2048+tg128"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,99 @@
+{
+  "schema": "gufo-benchmarks/1",
+  "model": {
+    "id": "yue2",
+    "name": "YuE2",
+    "short": "YuE2",
+    "category": "music",
+    "summary": "YuE2 song generation (semantic codec tokens, acoustic flow, audio decode) from style, lyrics and a score; the measurements so far are before/after pairs kept in BENCHMARKS.md.",
+    "format": "BF16 safetensors",
+    "sources": [
+      "src/models/yue2/**",
+      "src/families/qwen/eager/**",
+      "src/families/qwen/kernels/prefill_embed.hip",
+      "src/families/qwen/kernels/prefill_gemm.hip",
+      "src/families/qwen/kernels/hipblas_gemm.hip"
+    ],
+    "variants": {
+      "default": {
+        "label": "BF16"
+      }
+    }
+  },
+  "hosts": {},
+  "engines": {
+    "gufo": {
+      "name": "Gufo",
+      "role": "subject"
+    }
+  },
+  "runs": {},
+  "suites": [
+    {
+      "id": "single-request",
+      "title": "One fixed song",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "semantic_s",
+        "acoustic_s",
+        "audio_decode_s",
+        "wall_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "examples/song.json with examples/score.abc"
+          },
+          "status": "todo",
+          "reason": "Measured only as the 2026-12-12 before/after merge pair, whose cells are ranges over two runs; see BENCHMARKS.md."
+        }
+      ]
+    },
+    {
+      "id": "loading",
+      "title": "Loading time",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "Peak resident memory",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_resident_bytes"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "examples/song.json with examples/score.abc"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    }
+  ]
+}

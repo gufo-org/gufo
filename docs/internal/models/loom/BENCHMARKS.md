@@ -20,11 +20,14 @@ Strix Halo (Ryzen AI Max+ 395, gfx1151), Windows 11 Pro 10.0.26300, 96 GB
 Variable Graphics Memory; Gufo `feat/loom-in-core` built with TheRock 10.0.0
 clang-cl, the Loom runtime from hrx-system v0.2.0; `gufo serve llm --sessions 4`
 with the package and its GGUF downloaded separately (`--loom-checkpoint`);
-2026-11-21.
+2026-11-21. Prefill is the 10,594-token document; the Linux columns are the
+QUALITY.md figures.
 
-| Package | Decode tok/s | Prefill tok/s (10,594 tokens) | 4 streams tok/s | Linux (QUALITY.md) |
-| --- | --- | --- | --- | --- |
-| `loom-fun/unsloth-Qwen3-0.6B-loom` | 305.9 | 7,462 | 1,010.3 | 344.4 / 8,674 / 1,141.2 |
+<!-- bench:packages -->
+| Package | Windows Decode (tok/s) | Windows Prefill (tok/s) | Windows Aggregate decode (tok/s) | Linux Decode (tok/s) | Linux Prefill (tok/s) | Linux Aggregate decode (tok/s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| `loom-fun/unsloth-Qwen3-0.6B-loom` | 305.9 | 7,462 | 1,010.3 | 344.4 | 8,674 | 1,141.2 |
+<!-- /bench -->
 
 `gufo bench -p 2048 -n 128 -r 3` on the same build: pp2048 18,386 tok/s,
 tg128 215.9 tok/s.
