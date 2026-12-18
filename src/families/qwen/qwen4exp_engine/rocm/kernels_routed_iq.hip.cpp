@@ -94,9 +94,10 @@ using IqHalf2 = __attribute__((ext_vector_type(2))) _Float16;
 using IqWords4 = __attribute__((ext_vector_type(4))) std::uint32_t;
 using IqWords8 = __attribute__((ext_vector_type(8))) std::uint32_t;
 /// Four words at a word boundary (a block starts on two bytes).
-using IqWords4At4 = IqWords4 __attribute__((aligned(4)));
+using IqWords4At4 __attribute__((aligned(4))) = IqWords4;
 /// Eight F16 outputs wherever a row puts them.
-using IqWords4At2 = IqWords4 __attribute__((aligned(2)));
+using IqWords4At2 __attribute__((aligned(2))) = IqWords4;
+static_assert(alignof(IqWords4At4) == 4 && alignof(IqWords4At2) == 2);
 
 /// The words of one block from the aligned word at or below it: kWords
 /// words, enough for a 2-byte aligned block, the last of which never crosses
