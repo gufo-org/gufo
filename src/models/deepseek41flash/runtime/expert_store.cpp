@@ -128,6 +128,10 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
   }
   gufo::expert_stream::Policy policy;
   policy.cache_limit_bytes = cache_limit_bytes;
+  /* The default prompt passes feed the narrow counters wide prefill
+   * measures by, and scale prefill admission. */
+  if (prefill_batch)
+    policy.narrow_rows = prefill_batch;
   owner->headroom = kReserve;
   if (prefill_batch > kReserveBatch)
     owner->headroom += (prefill_batch - kReserveBatch) * kReservePerToken;

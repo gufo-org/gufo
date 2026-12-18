@@ -329,6 +329,11 @@ typedef void (*ds41_decoder_layer_fn)(void* ctx, uint32_t layer,
 ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context);
 void ds41_decoder_destroy(ds41_decoder* decoder);
 uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
+/* Rows of a prompt's next batch at the decoder's position: the batch
+ * capacity, or DS41_FIRST_PREFILL_BATCH when no batch before it read its
+ * Engram rows ahead and its routed experts are mostly cached (a streamed
+ * engine that reads many per row would read them again in one more pass). */
+uint32_t ds41_decoder_first_batch(const ds41_decoder* decoder);
 /* Wide prefill rows. A streamed engine at the default batch reserves its
  * batch scratch for DS41_MAX_PREFILL_BATCH rows and backs the rows past the
  * default batch, and their pinned Engram and embedding rows, only between
