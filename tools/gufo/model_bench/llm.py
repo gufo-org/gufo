@@ -502,7 +502,7 @@ def _run_single_group(session: Session, jobs: list[dict[str, Any]], server: Any,
                         _measure_depth(session, server.base_url, tokenizer, depth=depth,
                                        prompt_tokens=prompt_tokens, output_tokens=output_tokens,
                                        fraction=fraction, seed=seed, repetition=WARMUP_REPETITION - index,
-                                       task=task)
+                                       task=task, warmup=True)
                     observations = [
                         _measure_depth(session, server.base_url, tokenizer, depth=depth,
                                        prompt_tokens=prompt_tokens, output_tokens=output_tokens,
@@ -706,7 +706,7 @@ def turn_prompt(new_target: int, ratio: float, *, task: str, depth: int = 0,
 
 def _measure_depth(session: Session, base_url: str, tokenizer: Tokenizer, *, depth: int, prompt_tokens: int,
                    output_tokens: int, fraction: float, seed: int, repetition: int,
-                   task: str = "prose") -> RequestObservation:
+                   task: str = "prose", warmup: bool = False) -> RequestObservation:
     """Time pp/tg after a cached conversation prefix of about `depth` tokens.
 
     Both servers reuse a prior turn's state: the prefix is sent as its own turn
@@ -756,6 +756,13 @@ def _measure_depth(session: Session, base_url: str, tokenizer: Tokenizer, *, dep
             observation = session.request(base_url, new_text, output_tokens, index=attempt, messages=messages,
                                           extra_body=extra)
             expected_words = sum(len(m["content"].split()) for m in messages if m["role"] == "user")
+        if warmup:
+            # A discarded warm-up takes what it got: retrying one that stopped at EOS or
+            # missed the tolerance would prefill another prefix (minutes at deep depths).
+            if observation.cached_prompt_tokens + observation.prefill_tokens and expected_words:
+                tokenizer.ratio = ((observation.prefill_tokens + observation.cached_prompt_tokens - overhead)
+                                   / expected_words)
+            return observation
         if observation.completion_tokens < output_tokens:
             # Greedy decoding can still stop at EOS before the requested length: the next
             # attempt uses another prefix and turn text of the same size (this depth then
