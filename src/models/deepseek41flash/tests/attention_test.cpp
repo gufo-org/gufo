@@ -180,7 +180,7 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
   int rc = ds41_v41_attention(
       dq, dring, dchunk, kWindow, floor, dcomp, didx, kTopK, ratio, dsinks,
       dout, nullptr, matrix ? nullptr : dpartial, pos0, n, kHeads, kDim, scale,
-      rope ? dfreq : nullptr, kRope, dtable);
+      rope ? dfreq : nullptr, kRope, dtable, nullptr);
   std::vector<float> out((std::size_t)n * kHeads * kDim);
   (void)hipDeviceSynchronize();
   (void)hipMemcpy(out.data(), dout, out.size() * sizeof(float),
@@ -196,7 +196,8 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
                             kHeads, 1, 0) ||
          ds41_v41_attention(dq_rot, dring, dchunk, kWindow, floor, dcomp, didx,
                             kTopK, ratio, dsinks, dsep, nullptr, dpartial, pos0,
-                            n, kHeads, kDim, scale, nullptr, kRope, dtable) ||
+                            n, kHeads, kDim, scale, nullptr, kRope, dtable,
+                            nullptr) ||
          ds41_v41_rope_fp8(dsep, n * kHeads, kDim, kRope, dfreq, pos0, kHeads,
                            1, 1);
     std::vector<float> sep(out.size());
@@ -211,6 +212,36 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
     (void)hipFree(dq_rot);
     (void)hipFree(dsep);
   }
+  /* Storing the chunk's rows in the ring (ring_store) leaves the output's
+   * bits and puts row t at slot (pos0 + t) % window. */
+  if (rc == 0 && n <= kWindow && kDim == 512) {
+    float* dq2 = Device(q);
+    float* dring2 = Device(ring);
+    float* dout2 = nullptr;
+    (void)hipMalloc(&dout2, sizeof(float) * out.size());
+    rc = ds41_v41_attention(
+        dq2, dring2, dchunk, kWindow, floor, dcomp, didx, kTopK, ratio, dsinks,
+        dout2, nullptr, matrix ? nullptr : dpartial, pos0, n, kHeads, kDim,
+        scale, rope ? dfreq : nullptr, kRope, dtable, dring2);
+    std::vector<float> got(out.size()), got_ring(ring.size());
+    (void)hipDeviceSynchronize();
+    (void)hipMemcpy(got.data(), dout2, got.size() * sizeof(float),
+                    hipMemcpyDeviceToHost);
+    (void)hipMemcpy(got_ring.data(), dring2, got_ring.size() * sizeof(float),
+                    hipMemcpyDeviceToHost);
+    std::vector<float> want_ring = ring;
+    for (uint32_t t = 0; t < n; t++)
+      std::memcpy(&want_ring[(std::size_t)((pos0 + t) % kWindow) * kDim],
+                  &chunk[(std::size_t)t * kDim], kDim * sizeof(float));
+    if (rc == 0 &&
+        (std::memcmp(got.data(), out.data(), out.size() * sizeof(float)) != 0 ||
+         got_ring != want_ring)) {
+      std::printf("attention n=%u: ring store differs\n", n);
+      rc = 1;
+    }
+    for (float* p : {dq2, dring2, dout2})
+      (void)hipFree(p);
+  }
   /* The matrix-core form's FP16 output is its FP32 output rounded. */
   if (rc == 0 && matrix) {
     uint16_t* dhalf = nullptr;
@@ -218,7 +249,7 @@ double Case(uint32_t pos0, uint32_t n, uint32_t ratio, uint32_t comp_rows,
     rc = ds41_v41_attention(dq, dring, dchunk, kWindow, floor, dcomp, didx,
                             kTopK, ratio, dsinks, nullptr, dhalf, nullptr, pos0,
                             n, kHeads, kDim, scale, rope ? dfreq : nullptr,
-                            kRope, dtable);
+                            kRope, dtable, nullptr);
     std::vector<uint16_t> half(out.size());
     (void)hipMemcpy(half.data(), dhalf, half.size() * sizeof(uint16_t),
                     hipMemcpyDeviceToHost);
@@ -594,7 +625,7 @@ double Bench(uint32_t pos0, uint32_t n, uint32_t ratio, bool rope,
     return ds41_v41_attention(dq, dring, dchunk, kWindow, 0, {dcodes, dscales},
                               didx, kTopK, ratio, dsinks, dout, nullptr,
                               nullptr, pos0, n, kHeads, kDim, scale,
-                              rope ? dfreq : nullptr, 64, dtable);
+                              rope ? dfreq : nullptr, 64, dtable, nullptr);
   };
   double ms = INFINITY;
   if (run() == 0 && hipDeviceSynchronize() == hipSuccess) {
