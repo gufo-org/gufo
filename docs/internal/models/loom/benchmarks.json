@@ -1,0 +1,267 @@
+{
+  "schema": "gufo-benchmarks/1",
+  "model": {
+    "id": "loom",
+    "name": "Loom packages",
+    "short": "Loom",
+    "category": "llm",
+    "summary": "AMD Loom's compiled text-model packages (loom-fun) served through Gufo's text runner, measured with the package validation bench on Linux and Windows.",
+    "format": "Loom package (compiled chat program, tokenizer and kernels) with its GGUF",
+    "sources": [
+      "src/models/loom/**"
+    ],
+    "variants": {
+      "qwen3-0.6b": {
+        "label": "`loom-fun/unsloth-Qwen3-0.6B-loom`"
+      }
+    },
+    "highlights": [
+      {
+        "suite": "packages",
+        "params": {
+          "model_variant": "qwen3-0.6b",
+          "os": "Linux"
+        },
+        "metric": "decode_tok_s",
+        "label": "Decode, Linux"
+      },
+      {
+        "suite": "packages",
+        "params": {
+          "model_variant": "qwen3-0.6b",
+          "os": "Linux"
+        },
+        "metric": "aggregate_decode_tok_s",
+        "label": "4 streams, Linux"
+      }
+    ]
+  },
+  "hosts": {
+    "gfx1151-linux-7.0": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Linux",
+      "kernelRelease": "7.0",
+      "platform": "Strix Halo"
+    },
+    "gfx1151-windows-11": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Windows 11 Pro 10.0.26300",
+      "rocmVersion": "10.0.0",
+      "platform": "Strix Halo"
+    }
+  },
+  "engines": {
+    "gufo": {
+      "name": "Gufo",
+      "role": "subject"
+    }
+  },
+  "runs": {
+    "gufo-2026-11-20-ec6d3d07-linux": {
+      "engine": "gufo",
+      "version": "ec6d3d07",
+      "build": "nix",
+      "date": "2026-11-20",
+      "host": "gfx1151-linux-7.0",
+      "command": [
+        "gufo",
+        "serve",
+        "llm",
+        "--model",
+        "loom-fun/<name>",
+        "--sessions",
+        "4"
+      ],
+      "notes": [
+        "Short commit as QUALITY.md gives it; from the extension's release 0.3.6 with Loom 0.2.0, in Docker, BIOS performance mode.",
+        "src/models/loom/tools/validation/bench.py: greedy, thinking off, two repetitions."
+      ]
+    },
+    "gufo-2026-11-21-loom-in-core-windows": {
+      "engine": "gufo",
+      "version": "feat/loom-in-core",
+      "build": "TheRock 10.0.0 clang-cl",
+      "date": "2026-11-21",
+      "host": "gfx1151-windows-11",
+      "command": [
+        "gufo",
+        "serve",
+        "llm",
+        "--sessions",
+        "4",
+        "--loom-checkpoint",
+        "<package>"
+      ],
+      "notes": [
+        "The doc names the branch feat/loom-in-core, not a commit.",
+        "Ryzen AI Max+ 395, 96 GB Variable Graphics Memory; Loom runtime from hrx-system v0.2.0.",
+        "src/models/loom/tools/validation/bench.py: greedy, thinking off, two repetitions."
+      ]
+    }
+  },
+  "suites": [
+    {
+      "id": "packages",
+      "title": "Loom package throughput",
+      "description": "Decode is one stream after a short prompt, prefill the time to first token of a 10,594-token document, aggregate decode four streams.",
+      "fixed": {},
+      "axes": [
+        "model_variant",
+        "os"
+      ],
+      "metrics": [
+        "decode_tok_s",
+        "prefill_tok_s",
+        "aggregate_decode_tok_s"
+      ],
+      "display": {
+        "columns": "os",
+        "labels": {
+          "model_variant": "Package"
+        }
+      },
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "qwen3-0.6b",
+            "os": "Windows"
+          },
+          "status": "measured",
+          "run": "gufo-2026-11-21-loom-in-core-windows",
+          "metrics": {
+            "decode_tok_s": {
+              "value": 305.9,
+              "digits": 1
+            },
+            "prefill_tok_s": {
+              "value": 7462,
+              "digits": 0
+            },
+            "aggregate_decode_tok_s": {
+              "value": 1010.3,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "qwen3-0.6b",
+            "os": "Linux"
+          },
+          "status": "measured",
+          "run": "gufo-2026-11-20-ec6d3d07-linux",
+          "metrics": {
+            "decode_tok_s": {
+              "value": 344.4,
+              "digits": 1
+            },
+            "prefill_tok_s": {
+              "value": 8674,
+              "digits": 0
+            },
+            "aggregate_decode_tok_s": {
+              "value": 1141.2,
+              "digits": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-ar",
+      "title": "Single user, autoregressive",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "ar"
+      },
+      "axes": [
+        "depth"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0
+          },
+          "status": "todo",
+          "reason": "Not measured with model-bench yet; only the package bench exists."
+        }
+      ]
+    },
+    {
+      "id": "multi-ar",
+      "title": "Multiple users, autoregressive",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "mode": "ar"
+      },
+      "axes": [
+        "concurrency"
+      ],
+      "metrics": [
+        "aggregate_decode_tok_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "todo",
+          "reason": "Not measured with model-bench yet."
+        }
+      ]
+    },
+    {
+      "id": "loading",
+      "title": "Loading time",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "qwen3-0.6b"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "Memory occupation",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "pp2048+tg128"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    }
+  ]
+}

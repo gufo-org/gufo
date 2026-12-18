@@ -18,6 +18,7 @@
 #include "src/runtime/mem/account.hpp"
 #include "src/runtime/mem/ledger.hpp"
 #include "src/serving/text/component_text_cache.hpp"
+#include "src/serving/text/generation_metrics.hpp"
 #if defined(ENGINE_ENABLE_HIP)
 #include "src/runtime/hip/expert_stream/store.hpp"
 #endif
@@ -1618,8 +1619,9 @@ void TextRunnerPool::Request::Advance() {
   }
   impl_->CapturePromptSnapshot();
   impl_->state_reusable = false;
-  impl_->runner->Advance(dynamic_cast<TextRunnerState&>(impl_->lease->state()),
-                         impl_->pending_selection->token);
+  auto& state = dynamic_cast<TextRunnerState&>(impl_->lease->state());
+  Metrics().decode_submission_rows.Observe(1);
+  impl_->runner->Advance(state, impl_->pending_selection->token);
   impl_->pending_selection.reset();
   impl_->state_reusable = true;
 }
@@ -1651,9 +1653,9 @@ TextDecodeStep TextRunnerPool::Request::DecodeStep(std::size_t max_tokens) {
 
   impl_->CapturePromptSnapshot();
   impl_->state_reusable = false;
-  auto step = impl_->runner->DecodeStep(
-      dynamic_cast<TextRunnerState&>(impl_->lease->state()), max_tokens,
-      impl_->sampler);
+  auto& state = dynamic_cast<TextRunnerState&>(impl_->lease->state());
+  Metrics().decode_submission_rows.Observe(1);
+  auto step = impl_->runner->DecodeStep(state, max_tokens, impl_->sampler);
   if (step.selections.size() > max_tokens ||
       (step.selections.empty() && !step.stop)) {
     throw std::runtime_error("text runner returned an invalid decode step");
@@ -1963,6 +1965,8 @@ std::vector<std::exception_ptr> TextRunnerPool::AdvanceBatch(
     request->CapturePromptSnapshot();
     request->impl_->state_reusable = false;
   }
+  Metrics().decode_submission_rows.Observe(
+      static_cast<double>(advances.size()));
   impl_->validated.runner->AdvanceBatch(advances);
   for (std::size_t i = 0; i < requests.size(); ++i) {
     if (!failures[i]) {
@@ -2015,6 +2019,7 @@ std::vector<TextDecodeStep> TextRunnerPool::DecodeBatch(
     request->CapturePromptSnapshot();
     request->impl_->state_reusable = false;
   }
+  Metrics().decode_submission_rows.Observe(static_cast<double>(decodes.size()));
   auto steps = impl_->validated.runner->DecodeBatch(decodes);
   if (steps.size() != requests.size()) {
     throw std::runtime_error(

@@ -1,12 +1,13 @@
 # The shared qwen4exp engine. Built only when a model extension links it.
 
 # HIP-free parts: continuation layout and disk-cache identity, bench YaRN,
-# the TP=2 weight partition and the image prompt context a TP=2 peer
-# receives. The RDMA transport is src/runtime/distributed.
+# DFlash2 metadata, the TP=2 weight partition and the image prompt context
+# a TP=2 peer receives. The RDMA transport is src/runtime/distributed.
 add_library(gufo_qwen_qwen4exp_engine_host STATIC EXCLUDE_FROM_ALL
   bench_yarn.cpp
   continuation_identity.cpp
   continuation_layout.cpp
+  dflash2_metadata.cpp
   distributed/tp_partition.cpp
   image_context.cpp
   weight_source.cpp)
@@ -44,6 +45,7 @@ add_library(gufo_qwen_qwen4exp_engine STATIC EXCLUDE_FROM_ALL
   engine_batch.cpp
   engine_lora.cpp
   engine_plan.cpp
+  engine_text.cpp
   rocm/batch.cpp
   rocm/blaslt.cpp
   rocm/device_model.cpp
@@ -77,6 +79,7 @@ target_include_directories(gufo_qwen_qwen4exp_engine SYSTEM PUBLIC
 target_include_directories(gufo_qwen_qwen4exp_engine PUBLIC
   ${PROJECT_SOURCE_DIR})
 target_link_libraries(gufo_qwen_qwen4exp_engine PUBLIC
+  gufo_logging
   gufo_platform
   gufo_distributed_hip
   gufo_qwen_qwen4exp_engine_host

@@ -44,7 +44,7 @@ jobs:
 
       - name: Update release PR or publish merged release
         id: release-please
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           token: ${{ steps.app-token.outputs.token }}
           config-file: release-please-config.json
@@ -195,7 +195,7 @@ jobs:
           ${{ steps.release-please.outputs.prs_created == 'true' &&
               steps.release-please.outputs.release_created != 'true' }}
         id: publish-release
-        uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
         with:
           token: ${{ steps.release-token.outputs.token }}
           config-file: release-please-config.json

@@ -8,6 +8,8 @@
 #include <string>
 #include <string_view>
 
+#include "src/cli/diagnose/diagnose.h"
+#include "src/cli/extension_diagnostics.hpp"
 #include "src/platform/os/os_info.hpp"
 #include "src/runtime/diagnostics/system_inventory.hpp"
 
@@ -26,6 +28,12 @@ void Write(const std::filesystem::path& path, std::string_view content) {
 }
 
 }  // namespace
+
+// diagnose.cpp's `gufo diagnose` output lists the extensions; this test only
+// runs its checks (CollectDiagnostics), so it does not link the extensions.
+std::string gufo::cli::ExtensionDiagnostics(bool) {
+  return {};
+}
 
 int main() {
   const auto root =
@@ -78,6 +86,55 @@ int main() {
     card_gtt |= gpu.card_name == "card1" && gpu.gtt &&
                 gpu.gtt->total_bytes == 67147419648ull;
   Expect(card_gtt, "the DRM card carries its GTT counters");
+  Expect(gtt->vram_total_bytes == 0, "a card without VRAM counters reports 0");
+  // The 96 GiB BIOS reserve of #2105.
+  Write(card / "mem_info_vram_total", "103079215104\n");
+  Expect(sysfs.QueryGtt()->vram_total_bytes == 103079215104ull,
+         "QueryGtt reads the VRAM size beside GTT");
+
+  // gufo diagnose on #2105's machine: 30 GiB of RAM left beside the reserve,
+  // and the amdgpu default GTT of half of it.
+  const auto gtt_check = [&] {
+    const auto report = gufo::cli::CollectDiagnostics(sysfs, "gpu");
+    for (const auto& check : report.Checks())
+      if (check.name == "gtt")
+        return check;
+    return gufo::diagnostics::DiagnosticCheck{};
+  };
+  Write(root / "proc" / "meminfo",
+        "MemTotal:       31457280 kB\nMemAvailable:   30408704 kB\n");
+  Write(card / "mem_info_gtt_total", "16106127360\n");
+  auto check = gtt_check();
+  Expect(check.name == "gtt" &&
+             check.status == gufo::diagnostics::DiagnosticStatus::kWarn,
+         "a 96 GiB reserve warns");
+  Expect(check.message.find("BIOS reserves 96.0 GiB") != std::string::npos &&
+             check.message.find("30.0 GiB of RAM") != std::string::npos &&
+             check.message.find("gttsize=") == std::string::npos,
+         "it names the reserve, not a gttsize from the reduced RAM: " +
+             check.message);
+  Expect(check.details["vramBytes"] == "103079215104", "vramBytes detail");
+  // At the 512 MiB minimum the GTT advice comes back.
+  Write(card / "mem_info_vram_total", "536870912\n");
+  check = gtt_check();
+  Expect(check.status == gufo::diagnostics::DiagnosticStatus::kWarn &&
+             check.message.find("amdgpu.gttsize=26624 ") != std::string::npos,
+         "the minimum reserve gets the GTT advice: " + check.message);
+  // A discrete card's VRAM is not a reserve: its GTT advice is unchanged.
+  const auto simpledrm = sys / "class" / "drm" / "card0";
+  std::filesystem::remove_all(simpledrm);
+  Write(card / "uevent",
+        "DRIVER=amdgpu\nPCI_ID=1002:744c\nPCI_SLOT_NAME=0000:c5:00.0\n");
+  Write(card / "mem_info_vram_total", "25753026560\n");
+  check = gtt_check();
+  Expect(check.name == "gtt" &&
+             check.message.find("BIOS") == std::string::npos &&
+             check.message.find("amdgpu.gttsize=26624 ") != std::string::npos,
+         "a discrete GPU keeps the GTT advice: " + check.message);
+  Write(simpledrm / "device" / "uevent", "DRIVER=simpledrm\n");
+  Write(card / "uevent",
+        "DRIVER=amdgpu\nPCI_ID=1002:1586\nPCI_SLOT_NAME=0000:c5:00.0\n");
+  Write(card / "mem_info_gtt_total", "67147419648\n");
   Write(card / "mem_info_gtt_used", "not-a-number\n");
   Expect(!sysfs.QueryGtt(), "unparsable GTT counters report no GTT");
 
@@ -91,6 +148,11 @@ int main() {
   static_assert(!gufo::diagnostics::GttBelowRecommended(
       123977 * kMiB - 1000 * kMiB, ram));
   static_assert(gufo::diagnostics::RecommendedGttBytes(1ull << 30) == 0);
+  static_assert(!gufo::diagnostics::CarveOutAboveMinimum(0));
+  static_assert(!gufo::diagnostics::CarveOutAboveMinimum(512 * kMiB));
+  static_assert(!gufo::diagnostics::CarveOutAboveMinimum(1536 * kMiB));
+  static_assert(gufo::diagnostics::CarveOutAboveMinimum(2048 * kMiB));
+  static_assert(gufo::diagnostics::CarveOutAboveMinimum(96ull << 30));
 
   // A laptop that also carries a discrete AMD GPU (an eGPU dock, or a Strix
   // Point gaming laptop): the discrete card is enumerated first, so the

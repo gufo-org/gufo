@@ -8,12 +8,12 @@ namespace gufo::ext {
 
 enum class DeviceProbeStatus { kUsable, kPending, kLost };
 
-/// Default execution-device probe for a runner: owns a four-byte device buffer
-/// and a private stream from construction, so probing a lost context needs no
-/// allocation. Device context loss is sticky: after a reset even this memset
-/// fails with a hard error. Only such an error marks the device lost; a memset
-/// still pending at the deadline may be queued behind long kernels on the
-/// shared hardware queues, so it counts as usable.
+/// Default execution-device probe for a runner: owns an eight-byte device
+/// buffer and a private stream from construction, so probing a lost context
+/// needs no allocation. Device context loss is sticky: after a reset even this
+/// four-byte device-to-device copy fails with a hard error. Only such an error
+/// marks the device lost; a copy still pending at the deadline may be queued
+/// behind long kernels on the shared hardware queues, so it counts as usable.
 ///
 /// The class is HIP-free in the header; builds without HIP report a usable
 /// device and allocate nothing.

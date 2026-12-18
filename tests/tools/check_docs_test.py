@@ -138,21 +138,30 @@ class CheckDocsTest(unittest.TestCase):
             return [error.split(": ", 1)[1] for error in check(root)]
 
     def test_public_pages_follow_the_docs_rules(self):
-        index = "# Docs\n\nIndex.\n\n- [Cache](cache.md)\n- [Models](models/README.md)\n"
+        index = ("# Docs\n\nIndex.\n\n- [Cache](cache.md)\n- [Models](models/README.md)\n"
+                 "- [Install](install/README.md)\n")
         models = "# Models\n\nAll models.\n\n[One](one.md)\n"
+        install = "# Install\n\nPick a method.\n\n[Nix](nix.md)\n"
         good = "# Cache\n\nHow reuse works.\n\nUse `just` in code and [step 12](#12-step).\n"
         files = {"docs/README.md": index, "docs/models/README.md": models,
                  "docs/models/one.md": good, "docs/cache.md": good,
-                 "docs/AGENTS.md": "rules", "docs/internal/x.md": "Simply #12."}
+                 "docs/install/README.md": install, "docs/install/nix.md": good,
+                 "docs/AGENTS.md": "rules", "docs/internal/x.md": "Simply #12.",
+                 "docs/figures/x.md": "Simply #12."}
         self.assertEqual(self.tree(files, DOCS.check_public_pages), [])
         files["docs/cache.md"] = "# Cache\n\nIt simply works since #123.\n"
         files["docs/orphan.md"] = "Orphan\n"
         files["docs/models/one.md"] = good + "x\n" * DOCS.MODEL_PAGE_BUDGET
+        # A section page must be listed by its own section's README.md.
+        files["docs/install/arch.md"] = good
+        files["docs/README.md"] = index + "- [Arch](install/arch.md)\n"
         errors = self.tree(files, DOCS.check_public_pages)
         self.assertIn("Filler word 'simply'; see docs/AGENTS.md", errors)
         self.assertIn("Issue or pull request reference '#123' on a public page", errors)
         self.assertIn("Public page must start with a '# Title' line", errors)
-        self.assertIn("Public page is not linked from docs/README.md or docs/models/README.md", errors)
+        self.assertIn("Public page is not linked from docs/README.md", errors)
+        self.assertIn("Public page is not linked from docs/install/README.md", errors)
+        self.assertEqual(sum("budget" in error for error in errors), 1, errors)
         self.assertTrue(any("exceed the 120-line budget" in error for error in errors), errors)
 
     def test_figures_embed_the_canonical_style(self):

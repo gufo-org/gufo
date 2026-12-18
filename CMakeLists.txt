@@ -1598,10 +1598,22 @@ endfunction()
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_docs_test.py)
   set_tests_properties(check_docs_test PROPERTIES LABELS "cpu;docs" TIMEOUT 30)
 
+  add_test(NAME benchmarks_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/benchmarks_test.py)
+  set_tests_properties(benchmarks_test PROPERTIES LABELS "cpu;docs" TIMEOUT 120)
+
   add_test(NAME check_pr_title_test
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_pr_title_test.py)
   set_tests_properties(check_pr_title_test PROPERTIES LABELS "cpu;docs" TIMEOUT 30)
+
+  # Benchmark freshness gate of perf pull requests (tools/ci/check-benchmarks-fresh.py).
+  add_test(NAME check_benchmarks_fresh_test
+    COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_benchmarks_fresh_test.py)
+  set_tests_properties(check_benchmarks_fresh_test PROPERTIES
+    LABELS "cpu;repository" TIMEOUT 120)
 
   add_test(NAME cache_growth_test
     COMMAND ${Python3_EXECUTABLE}

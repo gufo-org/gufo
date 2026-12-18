@@ -2,8 +2,12 @@
 
 #include <cstdint>
 #include <iostream>
+#include <span>
 #include <stdexcept>
+#include <string>
 #include <vector>
+
+#include "src/runtime/speculative/numbered_lines.hpp"
 
 using Lookup = gufo::speculative::PromptLookup<>;
 
@@ -554,6 +558,59 @@ void CheckSpliceLongLine() {
           "a line longer than kSpliceMaxField before the run was spliced");
 }
 
+// FindIn matches the context against another source (a view of it): the
+// context's own history is not searched, and the proposal indexes the view.
+void CheckFindInView() {
+  const auto view = Range(1000, 40);
+  auto committed = Range(5000, 30);  // a prompt that does not hold the view
+  committed.insert(committed.end(), view.begin() + 5, view.begin() + 15);
+  Lookup lookup;
+  lookup.Extend(view);
+  const std::vector<std::int32_t> tail = {1015, 1016};
+  const auto match =
+      lookup.FindIn(std::span<const std::int32_t>(view), committed, tail,
+                    Lookup::kMinMatch, [](std::size_t) { return true; });
+  Require(match.length == 12 && match.start == 17,
+          "the view match does not continue the view");
+  Lookup own;
+  own.Extend(committed);
+  Require(own.Find(committed, tail).length == 0,
+          "the context's own history matched the view's passage");
+}
+
+// Numbered tool output loses its line numbers; text that is not a run of
+// consecutively numbered lines is not a block.
+void CheckNumberedLines() {
+  using gufo::speculative::StripNumberedLines;
+  const auto cat = StripNumberedLines(
+      "Tool result:\n     7\tint a;\n     8\t  int b;\n     9\t\n"
+      "    10\t}\nDone.");
+  Require(cat.size() == 1 && cat[0] == "int a;\n  int b;\n\n}",
+          "cat -n lines were not stripped");
+  const auto arrow = StripNumberedLines(
+      "1\xE2\x86\x92"
+      "a\n2\xE2\x86\x92"
+      " b\n3\xE2\x86\x92"
+      "c");
+  Require(arrow.size() == 1 && arrow[0] == "a\n b\nc",
+          "arrow-numbered lines were not stripped");
+  const auto padded = StripNumberedLines("00001| x\n00002| y\n00003| z");
+  Require(padded.size() == 1 && padded[0] == "x\ny\nz",
+          "pipe-numbered lines were not stripped");
+  const auto colon = StripNumberedLines("  9: a\n 10:  b\n 11: c\n");
+  Require(colon.size() == 1 && colon[0] == "a\n b\nc",
+          "colon-numbered lines were not stripped");
+  Require(StripNumberedLines("1: a\n2: b\n").empty(),
+          "two numbered lines formed a block");
+  Require(StripNumberedLines("1: a\n3: b\n4: c\n").empty(),
+          "non-consecutive numbers formed a block");
+  Require(StripNumberedLines("1 a\n2 b\n3 c\nplain text").empty(),
+          "lines without a separator formed a block");
+  const auto two = StripNumberedLines("1:a\n2:b\n3:c\n\n1:d\n2:e\n3:f");
+  Require(two.size() == 2 && two[0] == "a\nb\nc" && two[1] == "d\ne\nf",
+          "separate numbered blocks were not kept apart");
+}
+
 int main() {
   try {
     CheckCopy();
@@ -571,6 +628,8 @@ int main() {
     CheckNoMatch();
     CheckSplice();
     CheckSpliceLongLine();
+    CheckFindInView();
+    CheckNumberedLines();
   } catch (const std::exception& e) {
     std::cerr << "prompt_lookup_test: " << e.what() << "\n";
     return 1;

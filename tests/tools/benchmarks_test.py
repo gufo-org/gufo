@@ -1,0 +1,937 @@
+#!/usr/bin/env python3
+"""benchmarks.json: registry, validator (against the JSON Schema when jsonschema exists), render, store."""
+
+from __future__ import annotations
+
+import copy
+import importlib.util
+import io
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+
+from gufo import benchmarks as bench  # noqa: E402
+from gufo.benchmarks.record import RecordError  # noqa: E402
+from gufo.model_bench import store  # noqa: E402
+from gufo.model_bench.config import load_config  # noqa: E402
+
+try:
+    import jsonschema
+except ImportError:  # hosted checks have no jsonschema
+    jsonschema = None
+
+REGISTRY = bench.load_registry()
+SCHEMA = json.loads(bench.schema_path().read_text(encoding="utf-8"))
+MODELS = sorted((ROOT / "docs" / "internal" / "models").glob("*/benchmarks.json"))
+HOST = "f" * 64
+CPU = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
+
+
+def minimal() -> dict:
+    """A valid one-suite document of the llm profile."""
+    run = {"engine": "gufo", "version": "a" * 40, "date": "2026-12-01", "host": HOST}
+    suites = []
+    for suite_id, axis, value, metric in (("single-ar", "depth", 0, "decode_tok_s"),
+                                          ("multi-ar", "concurrency", 1, "aggregate_decode_tok_s"),
+                                          ("loading", "model_variant", "default", "load_ready_s"),
+                                          ("memory", "workload", "pp2048", "peak_device_memory_bytes")):
+        suites.append({"id": suite_id, "title": suite_id, "fixed": {}, "axes": [axis], "metrics": [metric],
+                       "compare": "llama.cpp", "results": [
+                           {"engine": "gufo", "params": {axis: value}, "status": "measured", "run": "r1",
+                            "metrics": {metric: {"value": 10.0, "sd": None, "n": 1}}},
+                           {"engine": "llama.cpp", "params": {axis: value}, "status": "todo"}]})
+    return {
+        "schema": "gufo-benchmarks/1",
+        "model": {"id": "demo", "name": "Demo", "category": "llm", "summary": "A demo.",
+                  "sources": ["src/models/demo/**"], "variants": {"default": {"label": "Q4"}},
+                  "highlights": [{"suite": "single-ar", "params": {"depth": 0}, "metric": "decode_tok_s",
+                                  "label": "Decode"}]},
+        "hosts": {HOST: {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "platform": "Strix Halo"}},
+        "engines": {"gufo": {"name": "Gufo", "role": "subject"},
+                    "llama.cpp": {"name": "llama.cpp", "role": "reference"}},
+        "runs": {"r1": run},
+        "suites": suites,
+    }
+
+
+def schema_errors(document: dict) -> list[str]:
+    validator = jsonschema.Draft202012Validator(SCHEMA)
+    return [error.message for error in validator.iter_errors(document)]
+
+
+class RegistryTest(unittest.TestCase):
+    def test_registry_is_valid(self):
+        self.assertEqual(bench.validate_registry(REGISTRY), [])
+
+    def test_every_category_has_a_profile(self):
+        self.assertEqual(set(REGISTRY["profiles"]),
+                         {"llm", "embedding", "reranker", "asr", "tts", "music", "image", "video", "3d"})
+
+    def test_profile_hints_name_required_suites(self):
+        for key, profile in REGISTRY["profiles"].items():
+            self.assertTrue(set(profile["required"]) <= set(profile.get("suites", {})), key)
+
+
+class ValidateTest(unittest.TestCase):
+    def test_model_files_are_valid(self):
+        self.assertTrue(MODELS)
+        for path in MODELS:
+            document = bench.load(path)
+            with self.subTest(model=path.parent.name):
+                self.assertEqual(bench.validate(document, REGISTRY, model_dir=path.parent.name, in_tree=True), [])
+                if jsonschema is not None:
+                    self.assertEqual(schema_errors(document), [])
+
+    def test_minimal_document_is_valid(self):
+        document = minimal()
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        if jsonschema is not None:
+            self.assertEqual(schema_errors(document), [])
+
+    def assert_rejected(self, mutate, fragment: str, schema_too: bool = True):
+        document = minimal()
+        mutate(document)
+        problems = bench.validate(document, REGISTRY)
+        self.assertTrue(any(fragment in p for p in problems), problems)
+        if schema_too and jsonschema is not None:
+            self.assertTrue(schema_errors(document), "the JSON Schema accepted what the validator rejects")
+
+    def test_schema_level_rules_agree(self):
+        result = lambda d: d["suites"][0]["results"][0]  # noqa: E731
+        cases = [
+            (lambda d: d.update(schema="gufo-benchmarks/2"), "schema"),
+            (lambda d: result(d).pop("run"), "need a known run"),
+            (lambda d: d["suites"][0]["results"][1].update(run="r1"), "carry no run"),
+            (lambda d: result(d)["metrics"]["decode_tok_s"].update(value=None), "null value"),
+            (lambda d: result(d).update(status="done"), "status"),
+            (lambda d: d["runs"]["r1"].update(date="2026-12"), "ISO date"),
+            (lambda d: d["runs"]["r1"].update(patch_id="xyz"), "patch_id"),
+            (lambda d: d["model"].pop("summary"), "model.summary"),
+            (lambda d: d["engines"]["gufo"].update(role="owner"), "role"),
+            (lambda d: d["suites"][0].update(metrics=[]), "metrics"),
+            (lambda d: d["model"].update(notes="text"), "model.notes"),
+            (lambda d: d["model"].update(highlights=None), "model.highlights"),
+        ]
+        for mutate, fragment in cases:
+            with self.subTest(fragment=fragment):
+                self.assert_rejected(mutate, fragment)
+
+    def test_reference_rules(self):
+        result = lambda d: d["suites"][0]["results"][0]  # noqa: E731
+        cases = [
+            (lambda d: d["suites"][0].update(metrics=["decode_tok_s", "no_such_metric"]), "unknown metric"),
+            (lambda d: d["suites"][0].update(axes=["depth", "concurrency"]), "must equal the suite axes"),
+            (lambda d: d["suites"][0]["results"].append(copy.deepcopy(result(d))), "duplicate result"),
+            (lambda d: result(d).update(run="r9"), "known run"),
+            (lambda d: d["runs"]["r1"].update(host="0" * 64), "unknown host"),
+            (lambda d: d["suites"][0].update(compare="vllm"), "unknown engine"),
+            (lambda d: d["suites"][0].update(variant="q8"), "unknown variant"),
+            (lambda d: d["suites"].pop(), "requires suite 'memory'"),
+            (lambda d: d["model"].update(category="speech"), "unknown profile"),
+            (lambda d: result(d).update(params={"depth": "0"}), "must be a integer"),
+            (lambda d: d["suites"][0].update(fixed={"concurrency": 1.5}), "must be a integer"),
+            (lambda d: result(d)["metrics"].pop("decode_tok_s"), "need every suite metric"),
+            (lambda d: d["model"]["highlights"][0].update(params={"depth": 4096}), "no result"),
+            (lambda d: d["model"].pop("sources"), "model.sources"),
+            (lambda d: d["runs"].update(r2=dict(d["runs"]["r1"])), "runs.r2: no result references it"),
+            (lambda d: d["hosts"].update({"0" * 64: {"gpuArchitecture": "gfx1150"}}), "no run references it"),
+        ]
+        for mutate, fragment in cases:
+            with self.subTest(fragment=fragment):
+                self.assert_rejected(mutate, fragment, schema_too=False)
+
+    def test_in_tree_rules(self):
+        document = minimal()
+        document["model"].update(sources=[], summary="TODO: what this model is")
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        problems = bench.validate(document, REGISTRY, in_tree=True)
+        self.assertTrue(any(p.startswith("model.sources") for p in problems), problems)
+        self.assertTrue(any(p.startswith("model.summary") for p in problems), problems)
+
+    def test_patterns_reject_a_trailing_newline(self):
+        # `$` also matches before a final newline; the website's validator does not accept one.
+        def model_id(d): d["model"]["id"] = "demo\n"
+        def patch_id(d): d["runs"]["r1"]["patch_id"] = "a" * 40 + "\n"
+        def suite_id(d): d["suites"][0]["id"] = "single-ar\n"
+        for mutate, fragment in ((model_id, "model.id"), (patch_id, "patch_id"), (suite_id, "suites")):
+            with self.subTest(fragment=fragment):
+                self.assert_rejected(mutate, fragment, schema_too=False)
+        self.assertTrue(bench.validate_registry({**REGISTRY, "metrics": {
+            **REGISTRY["metrics"], "x\n": next(iter(REGISTRY["metrics"].values()))}}))
+
+    def test_unsupported_result_may_name_its_run(self):
+        document = minimal()
+        document["runs"]["r2"] = dict(document["runs"]["r1"], engine="llama.cpp", version="b1")
+        document["suites"][0]["results"][1] = {"engine": "llama.cpp", "params": {"depth": 0},
+                                               "status": "unsupported", "reason": "cannot load", "run": "r2"}
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        if jsonschema is not None:
+            self.assertEqual(schema_errors(document), [])
+        bench.prune(document)
+        self.assertIn("r2", document["runs"])
+
+    def test_malformed_documents_are_reported_not_raised(self):
+        """Every type mutation of every node of a real file yields problems, never an exception."""
+        path = min(MODELS, key=lambda p: p.stat().st_size)
+        source = bench.load(path)
+        for suite in source["suites"]:  # a few results per suite keep the test fast
+            suite["results"] = [{k: v for k, v in r.items() if k != "evidence"} for r in suite["results"][:2]]
+        bench.prune(source)
+        replacements = (None, 1, "x", [], {}, [1], {"a": 1})
+
+        def paths(node, prefix=()):
+            yield prefix
+            if isinstance(node, dict):
+                for key, value in node.items():
+                    yield from paths(value, prefix + (key,))
+            elif isinstance(node, list):
+                for index, value in enumerate(node[:2]):
+                    yield from paths(value, prefix + (index,))
+
+        checked = 0
+        for node in paths(source):
+            if not node:
+                continue
+            for replacement in replacements:
+                document = copy.deepcopy(source)
+                parent = document
+                for key in node[:-1]:
+                    parent = parent[key]
+                parent[node[-1]] = copy.deepcopy(replacement)
+                try:
+                    bench.validate(document, REGISTRY, model_dir=path.parent.name, in_tree=True)
+                except Exception as error:  # noqa: BLE001
+                    self.fail(f"{'.'.join(map(str, node))} = {replacement!r}: {type(error).__name__}: {error}")
+                checked += 1
+        self.assertGreater(checked, 100)
+
+    def test_extension_files_carry_no_sources(self):
+        document = minimal()
+        document["model"].pop("sources")
+        self.assertEqual(bench.validate(document, REGISTRY, require_sources=False), [])
+
+    def test_unsupported_metric_may_be_null(self):
+        document = minimal()
+        document["suites"][0]["results"][0]["metrics"]["decode_tok_s"] = {"value": None, "status": "unsupported"}
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+
+    def test_variant_suites_meet_a_requirement(self):
+        document = minimal()
+        document["model"]["variants"]["q8"] = {"label": "Q8"}
+        memory = document["suites"][3]
+        memory.update(id="memory-q8", variant="q8")
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        memory.pop("variant")
+        self.assertTrue(any("requires suite 'memory'" in p for p in bench.validate(document, REGISTRY)))
+
+    def test_todo_required_suites_are_reported(self):
+        document = minimal()
+        document["suites"][1]["results"] = [document["suites"][1]["results"][1]]
+        self.assertEqual(bench.todo_required_suites(document, REGISTRY), ["multi-ar"])
+
+
+class RenderTest(unittest.TestCase):
+    def test_generic_table(self):
+        document = minimal()
+        suite = document["suites"][2]
+        suite["results"][1] = {"engine": "llama.cpp", "params": {"model_variant": "default"}, "status": "measured",
+                               "run": "r2", "metrics": {"load_ready_s": {"value": 20.0}}}
+        document["runs"]["r2"] = dict(document["runs"]["r1"], engine="llama.cpp", version="b1")
+        self.assertEqual(bench.render_suite(document, REGISTRY, suite),
+                         "| Variant | Gufo Ready (s) | llama.cpp Ready (s) | Gain |\n"
+                         "| --- | ---: | ---: | ---: |\n"
+                         "| Q4 | 10.00 | 20.00 | +100.0% |\n")
+
+    def test_unsupported_and_todo_cells(self):
+        document = minimal()
+        suite = document["suites"][0]
+        text = bench.render_suite(document, REGISTRY, suite)
+        self.assertIn("| 0 | 10.00 | TODO | TODO |", text)
+        suite["results"][1] = {"engine": "llama.cpp", "params": {"depth": 0}, "status": "unsupported",
+                               "reason": "cannot load"}
+        self.assertIn("| 0 | 10.00 | N/A | N/A |", bench.render_suite(document, REGISTRY, suite))
+
+    def test_document_markers(self):
+        document = minimal()
+        markdown = "x\n<!-- bench:single-ar -->\nold\n<!-- /bench -->\n<!-- bench:other -->\nkeep\n<!-- /bench -->\n"
+        updated, rendered = bench.render_document(document, REGISTRY, markdown)
+        self.assertEqual(rendered, ["single-ar"])
+        self.assertIn("keep", updated)
+        self.assertNotIn("old", updated)
+        self.assertEqual(bench.render_document(document, REGISTRY, updated)[0], updated)
+
+
+    def test_display_columns_ratio_units_and_digits(self):
+        document = minimal()
+        suite = {"id": "npu", "title": "GPU and NPU", "fixed": {}, "axes": ["workload", "device"],
+                 "metrics": ["wall_s"], "display": {"columns": "device", "units": {"wall_s": "ms"},
+                                                    "ratio": {"label": "NPU / GPU", "of": "NPU", "to": "GPU"}},
+                 "results": [{"engine": "gufo", "params": {"workload": "10 s", "device": device}, "status": "measured",
+                              "run": "r1", "metrics": {"wall_s": {"value": value, "digits": 0}}}
+                             for device, value in (("GPU", 0.586), ("NPU", 1.27))]}
+        document["suites"].append(suite)
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        self.assertEqual(bench.render_suite(document, REGISTRY, suite),
+                         "| Workload | GPU Total (ms) | NPU Total (ms) | NPU / GPU |\n"
+                         "| --- | ---: | ---: | ---: |\n"
+                         "| 10 s | 586 | 1,270 | 46% |\n")
+        suite["display"]["ratio"]["style"] = "times"
+        self.assertIn("| 10 s | 586 | 1,270 | 0.46x |", bench.render_suite(document, REGISTRY, suite))
+        suite["display"] = {"columns": "depth", "units": {"wall_s": "MiB"}, "ratio": {"label": "x"}}
+        problems = bench.validate(document, REGISTRY)
+        self.assertTrue(any("columns: 'depth' is not an axis" in p for p in problems))
+        self.assertTrue(any("cannot show s as 'MiB'" in p for p in problems))
+        self.assertTrue(any("ratio: needs label, of and to" in p for p in problems))
+        for display, fragment in (({"columns": None}, "columns"), ({"units": {"wall_s": "x"}}, "units.wall_s")):
+            with self.subTest(display=display):
+                suite["display"] = display
+                problems = bench.validate(document, REGISTRY)
+                self.assertTrue(any(fragment in p for p in problems), problems)
+                if jsonschema is not None:
+                    self.assertTrue(schema_errors(document))
+
+    def test_axis_labels_and_parameter_digits(self):
+        document = minimal()
+        suite = document["suites"][2]
+        suite["display"] = {"labels": {"model_variant": "Package"}}
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        self.assertTrue(bench.render_suite(document, REGISTRY, suite).startswith("| Package | Gufo Ready (s) |"))
+        suite["display"] = {"labels": {"depth": "Depth"}}
+        self.assertTrue(any("labels.depth" in p for p in bench.validate(document, REGISTRY)))
+        registry = copy.deepcopy(REGISTRY)
+        registry["parameters"]["audio_s"]["digits"] = 2
+        suite = {"id": "asr", "title": "ASR", "fixed": {}, "axes": ["audio_s"], "metrics": ["rtf"],
+                 "results": [{"engine": "gufo", "params": {"audio_s": 15.05125}, "status": "measured",
+                              "run": "r1", "metrics": {"rtf": {"value": 0.0655, "digits": 4}}}]}
+        self.assertIn("| 15.05 | 0.0655 |", bench.render_suite(document, registry, suite))
+
+    def test_display_units_match_the_schema(self):
+        schema_units = SCHEMA["$defs"]["display"]["properties"]["units"]["additionalProperties"]["enum"]
+        self.assertEqual(schema_units, list(bench.UNIT_SCALES))
+
+    def test_numeric_column_groups_carry_the_parameter_label(self):
+        document = minimal()
+        suite = {"id": "audio", "title": "Audio", "fixed": {}, "axes": ["workload", "concurrency"],
+                 "metrics": ["request_median_s"], "display": {"columns": "concurrency"},
+                 "results": [{"engine": "gufo", "params": {"workload": "tone", "concurrency": n},
+                              "status": "measured", "run": "r1",
+                              "metrics": {"request_median_s": {"value": v, "digits": 1}}}
+                             for n, v in ((1, 0.1469), (2, 1.0283))]}
+        self.assertEqual(bench.render_suite(document, REGISTRY, suite).splitlines()[::2],
+                         ["| Workload | Concurrent requests 1 Median request (ms) "
+                          "| Concurrent requests 2 Median request (ms) |",
+                          "| tone | 146.9 | 1,028.3 |"])
+
+
+class RecordTest(unittest.TestCase):
+    FINGERPRINT = {"fingerprintId": HOST, "canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU}}
+    SOURCE = {"revision": "b" * 40, "dirty": False}
+
+    def record(self, **changes) -> dict:
+        record = {"schema": "gufo-benchmark-record/1", "engine": "gufo",
+                  "run": {"date": "2026-12-18", "command": ["gufo", "serve", "tts"]},
+                  "suites": [{"id": "streaming", "title": "Streaming", "fixed": {}, "axes": ["model_variant"],
+                              "metrics": ["first_audio_s"]}],
+                  "results": [{"suite": "streaming", "params": {"model_variant": "default"}, "status": "measured",
+                               "metrics": {"first_audio_s": {"value": 0.2, "digits": 3}}},
+                              {"suite": "single-ar", "params": {"depth": 0}, "status": "measured",
+                               "metrics": {"decode_tok_s": {"value": 12.5}}}]}
+        record.update(changes)
+        return record
+
+    def apply(self, document, record, **kwargs):
+        from gufo.benchmarks.record import apply_record
+
+        return apply_record(document, record, REGISTRY, model_id="demo", source=self.SOURCE,
+                            fingerprint=self.FINGERPRINT, patch_id="c" * 40, **kwargs)
+
+    def test_record_adds_a_run_and_replaces_results(self):
+        original = minimal()
+        document, run_id = self.apply(original, self.record())
+        self.assertEqual(run_id, "gufo-2026-12-18-bbbbbbbb-streaming")
+        run = document["runs"][run_id]
+        self.assertEqual((run["version"], run["dirty"], run["patch_id"], run["host"]),
+                         ("b" * 40, False, "c" * 40, HOST))
+        single = next(s for s in document["suites"] if s["id"] == "single-ar")
+        gufo = [r for r in single["results"] if r["engine"] == "gufo"]
+        self.assertEqual([(r["run"], r["metrics"]["decode_tok_s"]["value"]) for r in gufo], [(run_id, 12.5)])
+        self.assertEqual(original["suites"][0]["results"][0]["run"], "r1")  # the input is not modified
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+
+    def test_record_rejects_what_does_not_validate(self):
+
+        bad = self.record()
+        bad["results"][0]["metrics"] = {"first_audio_s": {"value": None}}
+        with self.assertRaisesRegex(RecordError, "null value needs"):
+            self.apply(minimal(), bad)
+        with self.assertRaisesRegex(RecordError, "takes its version from the checkout"):
+            self.apply(minimal(), self.record(run={"version": "x"}))
+        changed = self.record()
+        changed["suites"][0]["id"] = "single-ar"
+        with self.assertRaisesRegex(RecordError, "differs from the stored suite"):
+            self.apply(minimal(), changed)
+        reference = self.record(engine="llama.cpp", run={"date": "2026-12-18"})
+        with self.assertRaisesRegex(RecordError, "name the reference build"):
+            self.apply(minimal(), reference)
+
+    def test_record_publishes_the_command(self):
+        command = ["/nix/store/x/bin/gufo", "serve", "--model", "/home/x/model.gguf", "--tp-token-file",
+                   "/home/x/token", "--tp-peer=10.0.0.2:7000", "--mmproj=/home/x/proj.gguf"]
+        document, run_id = self.apply(minimal(), self.record(run={"date": "2026-12-18", "command": command}))
+        self.assertEqual(document["runs"][run_id]["command"],
+                         ["gufo", "serve", "--model", "model.gguf", "--tp-token-file", "<private>",
+                          "--tp-peer=<private>", "--mmproj=proj.gguf"])
+
+    def test_re_record_replaces_in_place_and_prunes(self):
+        document, first = self.apply(minimal(), self.record())
+        streaming = [s["id"] for s in document["suites"]]
+        order = [(s["id"], [(r["engine"], r["params"]) for r in s["results"]]) for s in document["suites"]]
+        again, second = self.apply(document, self.record(run={"date": "2026-12-19"}))
+        self.assertNotEqual(first, second)
+        self.assertEqual([s["id"] for s in again["suites"]], streaming)
+        self.assertEqual([(s["id"], [(r["engine"], r["params"]) for r in s["results"]]) for s in again["suites"]],
+                         order)
+        self.assertNotIn(first, again["runs"])  # no result references it any more
+        self.assertEqual(bench.validate(again, REGISTRY), [])
+
+    def test_todo_only_record_stores_no_run(self):
+        record = self.record(results=[{"suite": "single-ar", "params": {"depth": 4096}, "status": "todo"}])
+        document, run_id = self.apply(minimal(), record)
+        self.assertIsNone(run_id)
+        self.assertEqual(list(document["runs"]), ["r1"])
+        record["results"][0]["evidence"] = {"why": "no run to keep it with"}
+        with self.assertRaises(RecordError):
+            self.apply(minimal(), record)
+
+
+class ExperimentEvidenceTest(unittest.TestCase):
+    def test_artifacts_dir_evidence_stays_apart_from_the_models(self):
+        from gufo.model_bench import cli
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parser = cli.build_parser()
+
+            def evidence_dir(*extra: str) -> Path:
+                return cli._evidence_dir(parser.parse_args(["--model", "demo", "--log-dir", str(root / "logs"),
+                                                            *extra, "tables"]))
+
+            own = evidence_dir()
+            first = evidence_dir("--artifacts-dir", str(root / "a"))
+            self.assertEqual(own, root / "logs" / "evidence" / "demo")
+            self.assertEqual(evidence_dir("--config", str(root / "bench.json")), own)  # same benchmarks.json
+            self.assertEqual(evidence_dir("--artifacts-dir", str(root / "a")), first)
+            self.assertEqual(len({own, first, evidence_dir("--artifacts-dir", str(root / "b"))}), 3)
+            # Same run ids, yet the experiment's evidence never merges into the model's.
+            path = root / "benchmarks.json"
+            document = EvidenceTest().document()
+            bench.write(path, document, first)
+            self.assertEqual(bench.read(path, own), bench.split_evidence(document)[0])
+            self.assertEqual(bench.read(path, first), document)
+
+
+class StoreTest(unittest.TestCase):
+    def test_table_rows_round_trip(self):
+        config = load_config(ROOT, "qwen3.8-27b")
+        with tempfile.TemporaryDirectory() as directory:
+            config.artifacts_override = Path(directory)
+            config.evidence_dir = Path(directory) / "logs" / "evidence" / config.model
+            table = config.table("single-dflash2-q4").workload_tables()[1]
+            artifact = {"artifactType": "model-bench-table", "schemaVersion": 1, "table": table.id,
+                        "target": "gufo", "mode": "dflash2", "measuredOn": "2026-12-01",
+                        "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
+                        "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "schemaVersion": "1.0.0"},
+                                        "fingerprintId": HOST, "schemaVersion": "1.0.0"},
+                        "server": {"command": ["gufo", "serve"]}, "notes": ["n"],
+                        "rows": {"0": {"pp": 1.5, "pp_sd": None, "tg": 2.5, "tg_sd": 0.1, "samples": 3,
+                                       "counts": [{"cache_n": 0}], "workload": "repetition"}}}
+            with redirect_stdout(io.StringIO()):
+                store.save_table(config, table, "gufo", copy.deepcopy(artifact), patch_id="c" * 40)
+            self.assertTrue(store.same_json(store.legacy_artifact(config, table, "gufo"), artifact))
+            path = Path(directory) / "benchmarks.json"
+            self.assertEqual(bench.inline_evidence(bench.load(path)), [])  # evidence stays local
+            self.assertEqual(bench.in_tree_evidence(path), [])
+            document = bench.read(path, config.evidence_dir)
+            result = store.find_suite(document, "single-dflash2-q4")["results"][0]
+            self.assertEqual(sorted(p.name for p in config.evidence_dir.iterdir()), [f"{result['run']}.json"])
+            self.assertEqual(result["params"], {"depth": 0, "workload": "repetitive"})
+            self.assertEqual(result["metrics"]["decode_tok_s"], {"value": 2.5, "sd": 0.1, "n": 3})
+            self.assertEqual(result["evidence"]["counts"], [{"cache_n": 0}])
+            run = document["runs"][result["run"]]
+            self.assertEqual((run["version"], run["patch_id"], run["build"]), ("b" * 40, "c" * 40, "nix-release"))
+
+    def memory_artifact(self, row: dict) -> dict:
+        return {"artifactType": "model-bench-table", "schemaVersion": 1, "table": "memory-q4", "target": "gufo",
+                "mode": None, "measuredOn": "2026-12-01",
+                "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
+                "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "schemaVersion": "1.0.0"},
+                                "fingerprintId": HOST, "schemaVersion": "1.0.0"},
+                "server": {"command": ["gufo", "serve"]}, "notes": [], "rows": {"pp2048 + tg128": row}}
+
+    def test_memory_rows_store_bytes(self):
+        config = load_config(ROOT, "qwen3.8-27b")
+        with tempfile.TemporaryDirectory() as directory:
+            config.artifacts_override = Path(directory)
+            table = config.table("memory-q4")
+            artifact = self.memory_artifact({"gib": 23.45, "samples": 1, "command": "gufo serve"})
+            with redirect_stdout(io.StringIO()):
+                store.save_table(config, table, "gufo", copy.deepcopy(artifact))
+            result = store.find_suite(store.load(config), "memory-q4")["results"][0]
+            self.assertEqual(result["metrics"]["peak_device_memory_bytes"]["value"], 23.45 * 2 ** 30)
+            self.assertNotIn("evidence", result)  # the row's command is the run's: not repeated
+            rebuilt = store.legacy_artifact(config, table, "gufo")
+            self.assertEqual(rebuilt["rows"]["pp2048 + tg128"], {"gib": 23.45, "samples": 1})
+
+    def test_declarations_repeat_and_refuse_measured(self):
+        config = load_config(ROOT, "qwen3.8-27b")
+        with tempfile.TemporaryDirectory() as directory:
+            config.artifacts_override = Path(directory)
+            table = config.table("memory-q4")
+            with redirect_stdout(io.StringIO()):
+                document = store.document_for_write(config)
+            store.declare_unavailable(config, document, table, {"*": "first"})
+            store.declare_unavailable(config, document, table, {"*": "second"})
+            results = store.find_suite(document, "memory-q4")["results"]
+            self.assertEqual([r["reason"] for r in results], ["second", "second"])
+            results[0].update(status="measured")
+            with self.assertRaises(SystemExit):
+                store.declare_unavailable(config, document, table, {"*": "third"})
+
+    def test_qwen4_runs_write_its_published_suites(self):
+        config = load_config(ROOT, "qwen4-35b-a3b")
+        source = ROOT / "docs" / "internal" / "models" / "qwen4-35b-a3b"
+        markdown = (source / "BENCHMARKS.md").read_text(encoding="utf-8")
+        slots = {store.slot(config, table, "gufo").suite for table in config.tables()}
+        self.assertLessEqual({s["id"] for s in bench.load(source / "benchmarks.json")["suites"]}, slots)
+        with tempfile.TemporaryDirectory() as directory:
+            config.artifacts_override = Path(directory)
+            shutil.copy(source / "benchmarks.json", Path(directory) / "benchmarks.json")
+            table = config.table("single-ar-q4")
+            artifact = {"measuredOn": "2026-12-18",
+                        "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
+                        "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "schemaVersion": "1.0.0"},
+                                        "fingerprintId": HOST, "schemaVersion": "1.0.0"},
+                        "server": {"command": ["gufo", "serve"]}, "notes": [],
+                        "rows": {"0": {"pp": 4000.0, "tg": 61.0, "samples": 1}}}
+            with redirect_stdout(io.StringIO()):
+                store.save_table(config, table, "gufo", artifact)
+            document = store.load(config)
+            self.assertEqual(bench.validate(document, REGISTRY, model_dir="qwen4-35b-a3b", in_tree=True), [])
+            results = store.find_suite(document, "single-ar-q4")["results"]
+            self.assertEqual(len(results), 6)  # depth 0 replaced in place
+            # "layout": "generic" keeps the published table in the generic layout.
+            from gufo.model_bench.render import render_document
+
+            rendered = render_document(config, markdown)[0]
+            self.assertTrue("| 0 | 4,000.00 | 1,282 | +212.0% | 61.00 | 42.5 |" in rendered)
+            self.assertFalse("<br>Depth" in rendered)
+
+    def test_declared_cells_carry_a_flag_not_evidence(self):
+        config = load_config(ROOT, "qwen3.8-27b")
+        with tempfile.TemporaryDirectory() as directory:
+            config.artifacts_override = Path(directory)
+            table = config.table("memory-q4")
+            with redirect_stdout(io.StringIO()):
+                document = store.document_for_write(config)
+                store.declare_unavailable(config, document, table, {"*": "no reference"})
+                store.save(config, document)
+            stored = bench.load(Path(directory) / "benchmarks.json")
+            result = store.find_suite(stored, "memory-q4")["results"][0]
+            self.assertEqual((result["declared"], "evidence" in result), (True, False))
+            self.assertFalse((Path(directory) / bench.IN_TREE_EVIDENCE_DIR).exists())
+
+    def test_latest_run_is_the_most_recent(self):
+        run = {"engine": "gufo", "version": "a", "host": HOST}
+        document = {"runs": {"old": dict(run, date="2026-12-01"), "new": dict(run, date="2026-12-01"),
+                             "older": dict(run, date="2026-11-01")}}
+        results = [{"run": "new"}, {"run": "old"}, {"run": "older"}]
+        self.assertEqual(store._latest_run(document, results)[0], "new")
+        self.assertEqual(store._latest_run(document, list(reversed(results)))[0], "new")
+        document["runs"]["older"]["date"] = "2026-12-02"
+        self.assertEqual(store._latest_run(document, results)[0], "older")
+
+    def test_markers_without_results_fail(self):
+        spec = importlib.util.spec_from_file_location("check_benchmarks", ROOT / "tools/ci/check-benchmarks.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "schemas").mkdir()
+            (root / "schemas" / "benchmark-metrics.json").write_text(json.dumps(REGISTRY))
+            (root / "tools").symlink_to(ROOT / "tools")
+            model = root / "docs" / "internal" / "models" / "demo"
+            model.mkdir(parents=True)
+            (model / "BENCHMARKS.md").write_text("<!-- bench:single-ar -->\n<!-- /bench -->\n")
+            output = io.StringIO()
+            with redirect_stdout(output):
+                self.assertEqual(module.main(["--root", str(root)]), 1)
+            self.assertIn("no benchmarks.json", output.getvalue())
+
+    def test_migrated_render_matches_tables(self):
+        spec = importlib.util.spec_from_file_location("check_benchmarks", ROOT / "tools/ci/check-benchmarks.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(module.main(["--root", str(ROOT)]), 0)
+
+
+class EvidenceTest(unittest.TestCase):
+    def document(self) -> dict:
+        document = minimal()
+        document["runs"]["r1"]["evidence"] = {"report": {"rounds": [1.5, 2.5]}}
+        document["suites"][0]["results"][0]["evidence"] = {"samples": [10.0, 10.0], "hash": "ab"}
+        return document
+
+    def test_split_and_merge_round_trip(self):
+        document = self.document()
+        stripped, sides = bench.split_evidence(document)
+        self.assertEqual(bench.inline_evidence(stripped), [])
+        self.assertEqual(list(sides), ["r1"])
+        self.assertEqual(sides["r1"]["results"], [{"suite": "single-ar", "params": {"depth": 0},
+                                                   "evidence": {"samples": [10.0, 10.0], "hash": "ab"}}])
+        self.assertEqual(bench.validate_evidence(stripped, sides), [])
+        self.assertEqual(bench.merge_evidence(stripped, sides), document)
+        self.assertTrue(bench.inline_evidence(document))
+
+    def test_write_keeps_evidence_in_the_given_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "benchmarks.json"
+            local = Path(directory) / "logs" / "evidence" / "demo"
+            document = self.document()
+            bench.write(path, document, local)
+            self.assertNotIn("evidence", path.read_text())
+            self.assertEqual(bench.in_tree_evidence(path), [])
+            self.assertEqual(bench.read(path, local), document)
+            self.assertEqual(bench.inline_evidence(bench.read(path)), [])  # nothing without the directory
+            # Another run takes over every result: r1 is pruned, its file stays
+            # (it may belong to another copy) but no longer merges.
+            document["runs"]["r2"] = dict(document["runs"]["r1"], evidence={"other": 1})
+            for suite in document["suites"]:
+                for result in suite["results"]:
+                    if result.get("run") == "r1":
+                        result["run"] = "r2"
+            bench.prune(document)
+            bench.write(path, document, local)
+            self.assertEqual(sorted(p.name for p in local.iterdir()), ["r1.json", "r2.json"])
+            self.assertEqual(bench.read(path, local), document)
+            self.assertEqual(bench.validate(bench.read(path, local), REGISTRY), [])
+            # A run without evidence in memory drops the stale file of its id.
+            bench.write(path, bench.split_evidence(document)[0], local)
+            self.assertEqual(sorted(p.name for p in local.iterdir()), ["r1.json"])
+            bench.write(path, self.document())  # no directory: the evidence is dropped
+            self.assertEqual(bench.inline_evidence(bench.load(path)), [])
+
+    def test_a_result_another_copy_replaced_keeps_the_rest_of_the_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "benchmarks.json"
+            local = Path(directory) / "logs" / "evidence" / "demo"
+            document = self.document()
+            document["suites"][1]["results"][0]["evidence"] = {"cases": {"a": {"completionHashes": ["cd"]}}}
+            bench.write(path, document, local)
+            # Another branch (or a pulled main) re-measured multi-ar C1 elsewhere:
+            # r1 keeps its other results, and their evidence still merges.
+            other = bench.load(path)
+            other["runs"]["r2"] = dict(other["runs"]["r1"], date="2026-12-02")
+            other["suites"][1]["results"][0]["run"] = "r2"
+            bench.dump(path, other)
+            merged = bench.read(path, local)
+            self.assertEqual(merged["runs"]["r1"]["evidence"], document["runs"]["r1"]["evidence"])
+            self.assertEqual(merged["suites"][0]["results"][0]["evidence"],
+                             document["suites"][0]["results"][0]["evidence"])
+            self.assertNotIn("evidence", merged["suites"][1]["results"][0])
+            # Saving there keeps the evidence of the result it does not hold.
+            bench.write(path, merged, local)
+            bench.dump(path, bench.split_evidence(document)[0])  # back on the first branch
+            self.assertEqual(bench.read(path, local), document)
+            # A result the document holds without evidence drops its entry.
+            stripped = copy.deepcopy(document)
+            del stripped["suites"][1]["results"][0]["evidence"]
+            bench.write(path, stripped, local)
+            self.assertEqual(bench.read(path, local), stripped)
+
+    def test_evidence_files_must_match_runs_and_results(self):
+        stripped, sides = bench.split_evidence(self.document())
+        cases = [
+            ({"r9": dict(sides["r1"], run="r9")}, "not in benchmarks.json"),
+            ({"r1": dict(sides["r1"], run="r2")}, "must equal the file name"),
+            ({"r1": dict(sides["r1"], schema="x")}, "schema"),
+            ({"r1": dict(sides["r1"], results=[{"suite": "single-ar", "params": {"depth": 4096},
+                                                  "evidence": {}}])}, "no result of 'single-ar'"),
+            ({"r1": dict(sides["r1"], results=sides["r1"]["results"] * 2)}, "duplicate"),
+            ({"r1": dict(sides["r1"], extra=1)}, "unknown fields"),
+        ]
+        for broken, fragment in cases:
+            with self.subTest(fragment=fragment):
+                problems = bench.validate_evidence(stripped, broken)
+                self.assertTrue(any(fragment in p for p in problems), problems)
+                merged = bench.merge_evidence(stripped, broken)
+                if fragment.startswith("no result"):  # only the stale entry is skipped
+                    self.assertEqual(merged["runs"]["r1"]["evidence"], sides["r1"]["evidence"])
+                    merged["runs"]["r1"].pop("evidence")
+                self.assertEqual(merged, stripped)  # a stale file is skipped
+
+    def test_evidence_needs_a_run(self):
+        document = minimal()
+        document["suites"][0]["results"][1]["evidence"] = {"x": 1}  # a todo result
+        with self.assertRaises(ValueError):
+            bench.split_evidence(document)
+
+    def test_declared_flag_rules(self):
+        document = minimal()
+        todo = document["suites"][0]["results"][1]
+        todo.update(status="unsupported", reason="r", declared=True)
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        todo["run"] = "r1"
+        self.assertTrue(any("declared" in p for p in bench.validate(document, REGISTRY)))
+        if jsonschema is not None:
+            self.assertTrue(schema_errors(document))
+
+    def test_in_tree_files_keep_no_evidence(self):
+        spec = importlib.util.spec_from_file_location("check_benchmarks", ROOT / "tools/ci/check-benchmarks.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / "demo"
+            path = model / "benchmarks.json"
+            document = EvidenceTest().document()
+            bench.dump(path, document)  # evidence inline
+            self.assertEqual(bench.validate(document, REGISTRY, require_sources=False), [])  # extensions may
+            errors, _ = module.check_model(Path(directory), model, REGISTRY, bench, module.render_model)
+            self.assertTrue(any("raw evidence stays out of the repository" in e for e in errors), errors)
+            bench.write(path, document, model / bench.IN_TREE_EVIDENCE_DIR)  # split into the model directory
+            errors, _ = module.check_model(Path(directory), model, REGISTRY, bench, module.render_model)
+            self.assertTrue(any("artifacts/evidence/: raw evidence stays out" in e for e in errors), errors)
+
+
+GORGON = "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S"
+
+
+class PlatformTest(unittest.TestCase):
+    def test_platform_follows_the_fingerprint(self):
+        self.assertEqual(bench.platform_for({"cpuModel": CPU, "gpuArchitecture": "gfx1151"}), "Strix Halo")
+        self.assertEqual(bench.platform_for({"cpuModel": GORGON, "gpuArchitecture": "gfx1151"}), "Gorgon Halo")
+        self.assertEqual(bench.platform_for({"gpuName": "AMD Radeon 8065S Graphics"}), "Gorgon Halo")
+        self.assertEqual(bench.platform_for({"gpuArchitecture": "gfx1150"}), "Strix Point")
+        with self.assertRaisesRegex(bench.PlatformError, "add a rule to PLATFORM_RULES"):
+            bench.platform_for({"gpuArchitecture": "gfx1151"})  # gfx1151 alone is ambiguous
+        self.assertEqual(bench.platform_slug("Gorgon Halo"), "gorgon-halo")
+
+    def test_strix_point_covers_ryzen_ai_300_and_400(self):
+        for cpu in ("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", "AMD Ryzen AI 9 365 w/ Radeon 880M",
+                    "AMD Ryzen AI 9 HX 470 w/ Radeon 890M", "AMD Ryzen AI 9 465"):
+            self.assertEqual(bench.platform_for({"cpuModel": cpu}), "Strix Point", cpu)
+        with self.assertRaises(bench.PlatformError):
+            bench.platform_for({"cpuModel": "AMD Ryzen AI 7 350"})
+
+    def gorgon(self, document: dict) -> dict:
+        """`document` plus a Gorgon Halo run of the first suite's Gufo cell."""
+        document["hosts"]["g" * 64] = {"gpuArchitecture": "gfx1151", "cpuModel": GORGON, "platform": "Gorgon Halo"}
+        document["runs"]["r2"] = {"engine": "gufo", "version": "b" * 40, "date": "2026-12-19", "host": "g" * 64}
+        first = document["suites"][0]["results"][0]
+        document["suites"][0]["results"].insert(1, dict(copy.deepcopy(first), run="r2"))
+        document["suites"][0]["results"][1]["metrics"]["decode_tok_s"]["value"] = 12.0
+        return document
+
+    def test_hosts_name_their_platform(self):
+        document = minimal()
+        self.assertEqual(bench.validate(document, REGISTRY, in_tree=True, model_dir="demo"), [])
+        document["hosts"][HOST]["platform"] = "Gorgon Halo"
+        self.assertTrue(any("but the fingerprint is 'Strix Halo'" in p for p in bench.validate(document, REGISTRY)))
+        del document["hosts"][HOST]["platform"]
+        self.assertEqual(bench.validate(document, REGISTRY), [])  # extensions may leave it out
+        self.assertTrue(any("platform: required" in p for p in
+                            bench.validate(document, REGISTRY, in_tree=True, model_dir="demo")))
+
+    def test_platforms_keep_separate_cells(self):
+        document = self.gorgon(minimal())
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        document["suites"][0]["results"][1]["run"] = "r1"
+        self.assertTrue(any("duplicate result" in p for p in bench.validate(document, REGISTRY)))
+
+    def test_comparisons_stay_within_a_platform(self):
+        document = minimal()
+        document["hosts"]["g" * 64] = {"gpuArchitecture": "gfx1151", "cpuModel": GORGON, "platform": "Gorgon Halo"}
+        document["runs"]["r2"] = {"engine": "llama.cpp", "version": "b1", "date": "2026-12-19", "host": "g" * 64}
+        reference = document["suites"][0]["results"][1]
+        reference.update(status="measured", run="r2", metrics={"decode_tok_s": {"value": 9.0}})
+        problems = bench.validate(document, REGISTRY)
+        self.assertTrue(any("compare within one platform" in p for p in problems), problems)
+
+    def test_highlights_name_one_platform(self):
+        document = self.gorgon(minimal())
+        highlight = document["model"]["highlights"][0]
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        highlight["platform"] = "Strix Point"
+        self.assertTrue(any("on Strix Point" in p for p in bench.validate(document, REGISTRY)))
+        highlight["platform"] = "Gorgon Halo"
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        document["model"]["platform"] = "Gorgon Halo"
+        del highlight["platform"]
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+
+    def test_each_table_shows_one_platform(self):
+        document = minimal()
+        markdown = "<!-- bench:single-ar -->\n<!-- /bench -->\n"
+        before = bench.render_document(document, REGISTRY, markdown)[0]
+        document = self.gorgon(document)
+        self.assertEqual(bench.render_document(document, REGISTRY, markdown)[0], before)
+        self.assertEqual(bench.missing_platform_markers(document, markdown), ["single-ar@gorgon-halo"])
+        both = markdown + "<!-- bench:single-ar@gorgon-halo -->\n<!-- /bench -->\n"
+        self.assertEqual(bench.missing_platform_markers(document, both), [])
+        updated, rendered = bench.render_document(document, REGISTRY, both)
+        self.assertEqual(rendered, ["single-ar", "single-ar@gorgon-halo"])
+        default, other = updated.split("<!-- bench:single-ar@gorgon-halo -->")
+        self.assertIn("| 0 | 10.00 |", default)
+        self.assertIn("| 0 | 12.00 |", other)
+        self.assertNotIn("10.00", other)
+
+    def test_record_keeps_other_platforms(self):
+        from gufo.benchmarks.record import apply_record
+
+        record = {"schema": "gufo-benchmark-record/1", "engine": "gufo", "run": {"date": "2026-12-19"},
+                  "results": [{"suite": "single-ar", "params": {"depth": 0}, "status": "measured",
+                               "metrics": {"decode_tok_s": {"value": 12.0}}}]}
+        document, run_id = apply_record(
+            minimal(), record, REGISTRY, model_id="demo", source={"revision": "c" * 40},
+            fingerprint={"fingerprintId": "g" * 64, "canonical": {"gpuArchitecture": "gfx1151", "cpuModel": GORGON}})
+        self.assertEqual(document["hosts"]["g" * 64]["platform"], "Gorgon Halo")
+        cells = [(r.get("run"), bench.result_platform(document, r)) for r in document["suites"][0]["results"]
+                 if r["engine"] == "gufo"]
+        self.assertEqual(cells, [("r1", "Strix Halo"), (run_id, "Gorgon Halo")])
+
+    def test_model_bench_reads_and_writes_one_platform(self):
+        from gufo.model_bench.render import render_document
+
+        config = load_config(ROOT, "qwen4-35b-a3b")
+        source = ROOT / "docs" / "internal" / "models" / "qwen4-35b-a3b"
+        markdown = (source / "BENCHMARKS.md").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            config.artifacts_override = Path(directory)
+            shutil.copy(source / "benchmarks.json", Path(directory) / "benchmarks.json")
+            config.__dict__["platform"] = "Gorgon Halo"  # what `run` derives from the fingerprint
+            artifact = {"measuredOn": "2026-12-19",
+                        "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
+                        "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "cpuModel": GORGON},
+                                        "fingerprintId": "g" * 64},
+                        "notes": [], "rows": {"0": {"pp": 4000.0, "tg": 61.0, "samples": 1}}}
+            with redirect_stdout(io.StringIO()):
+                store.save_table(config, config.table("single-ar-q4"), "gufo", artifact)
+            self.assertEqual(store.legacy_artifact(config, config.table("single-ar-q4"), "gufo")["rows"]["0"]["tg"],
+                             61.0)
+            del config.__dict__["platform"]
+            document = store.load(config)
+            self.assertEqual(len(store.find_suite(document, "single-ar-q4")["results"]), 7)  # Strix Halo kept
+            self.assertEqual(render_document(config, markdown)[0], markdown)
+            extra = markdown.replace("<!-- bench:single-ar-q8 -->",
+                                     "<!-- bench:single-ar-q4@gorgon-halo -->\n<!-- /bench -->\n\n"
+                                     "<!-- bench:single-ar-q8 -->")
+            gorgon = render_document(config, extra)[0].split("<!-- bench:single-ar-q4@gorgon-halo -->")[1]
+            self.assertTrue(gorgon.split("<!-- /bench -->")[0].endswith("| 0 | 4,000.00 | TODO | TODO | 61.00 | TODO | TODO |\n"))
+
+
+class PatchIdTest(unittest.TestCase):
+    def git(self, root: Path, *args: str) -> str:
+        return subprocess.run(["git", *args], cwd=root, check=True, capture_output=True, text=True).stdout
+
+    def test_code_patch_id_ignores_docs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.git(root, "init", "-q", "-b", "main")
+            self.git(root, "config", "user.email", "t@example.com")
+            self.git(root, "config", "user.name", "t")
+            self.git(root, "config", "commit.gpgsign", "false")
+            (root / "docs").mkdir()
+            (root / "src.cpp").write_text("int a;\n")
+            (root / "docs" / "x.md").write_text("a\n")
+            self.git(root, "add", ".")
+            self.git(root, "commit", "-qm", "base")
+            base = self.git(root, "rev-parse", "HEAD").strip()
+            (root / "docs" / "x.md").write_text("b\n")
+            self.git(root, "commit", "-qam", "docs")
+            self.assertIsNone(bench.code_patch_id(root, "HEAD", base))
+            (root / "src.cpp").write_text("int b;\n")
+            self.git(root, "commit", "-qam", "code")
+            diff = subprocess.run(["git", "diff", f"{base}...HEAD", "--", ".", ":(exclude)docs"], cwd=root,
+                                  check=True, capture_output=True).stdout
+            expected = subprocess.run(["git", "patch-id", "--stable"], cwd=root, input=diff, check=True,
+                                      capture_output=True).stdout.decode().split()[0]
+            self.assertEqual(bench.code_patch_id(root, "HEAD", base), expected)
+
+
+    def _repo(self, directory: str) -> tuple[Path, str]:
+        root = Path(directory)
+        self.git(root, "init", "-q", "-b", "main")
+        for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            self.git(root, "config", key, value)
+        (root / "src").mkdir()
+        (root / "src" / "a.cpp").write_text("".join(f"int a{i};\n" for i in range(20)))
+        self.git(root, "add", ".")
+        self.git(root, "commit", "-qm", "base")
+        return root, self.git(root, "rev-parse", "HEAD").strip()
+
+    def test_working_copy_and_commit_give_the_same_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, base = self._repo(directory)
+            (root / "src" / "a.cpp").write_text("".join(f"int a{i};\n" for i in range(20) if i != 7))
+            (root / "src" / "new.cpp").write_text("int n;\n")  # untracked, as in a jj working copy
+            (root / "tests").mkdir()
+            (root / "tests" / "t.cpp").write_text("int t;\n")
+            working = bench.code_patch_id(root, base=base)
+            self.assertIsNotNone(working)
+            self.git(root, "add", "src")
+            self.git(root, "commit", "-qm", "code")
+            self.assertEqual(bench.code_patch_id(root, "HEAD", base), working)
+            self.assertEqual(self.git(root, "status", "--porcelain"), "?? tests/\n")
+
+    def test_user_config_does_not_change_the_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, base = self._repo(directory)
+            (root / "src" / "a.cpp").write_text("".join(f"int a{i};\n" for i in range(20) if i not in (3, 12)))
+            self.git(root, "commit", "-qam", "code")
+            expected = bench.code_patch_id(root, "HEAD", base)
+            for key, value in (("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"),
+                               ("diff.context", "5"), ("diff.interHunkContext", "9"),
+                               ("color.diff", "always"), ("color.ui", "always"),
+                               ("diff.external", "false"), ("diff.algorithm", "patience"),
+                               ("diff.renames", "copies"), ("diff.relative", "true")):
+                self.git(root, "config", key, value)
+            with mock.patch.dict(os.environ, {"GIT_DIFF_OPTS": "--unified=7", "GIT_EXTERNAL_DIFF": "false"}):
+                self.assertEqual(bench.code_patch_id(root, "HEAD", base), expected)
+                self.assertEqual(bench.code_patch_id(root, base=base), expected)
+
+    def test_git_failure_raises(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, _ = self._repo(directory)
+            with self.assertRaises(bench.PatchIdError):
+                bench.code_patch_id(root, base="no-such-base")
+
+    def test_unmeasured_paths_match_the_pathspec(self):
+        paths = ["src/a.cpp", "docs/x.json", "tests/t.py", "src/m/tests/t.cpp", "src/README.md",
+                 ".github/workflows/x.yml", "tools/ci/x.py", "tools/bench/x.py", "testsuite/x.cpp",
+                 "src/models/m/functional/f.json", "src/models/m/reference/r.py", "src/models/m/tools/p.cpp",
+                 "src/models/m/text/tools/t.py", "src/models/m/tools.cpp", "src/models/tools/x.cpp",
+                 "src/families/f/reference/r.cpp"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.git(root, "init", "-q")
+            for path in paths:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text("x\n")
+            self.git(root, "add", ".")
+            listed = set(self.git(root, "ls-files", "--", *bench.CODE_PATHSPEC).split())
+        self.assertEqual(listed, {p for p in paths if bench.is_measured(p)})
+        self.assertEqual(listed, {"src/a.cpp", "tools/bench/x.py", "testsuite/x.cpp", "src/models/m/tools.cpp",
+                                  "src/models/tools/x.cpp", "src/families/f/reference/r.cpp"})
+
+if __name__ == "__main__":
+    unittest.main()

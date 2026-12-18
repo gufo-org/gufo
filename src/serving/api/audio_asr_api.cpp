@@ -15,6 +15,7 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -63,6 +64,14 @@ HttpResponse Error(int status, std::string reason, std::string message,
   };
 }
 
+const char* InvalidInputCode(const ext::TranscriptionResult& result) {
+  if (result.invalid_audio)
+    return "invalid_audio_input";
+  if (result.invalid_request)
+    return "invalid_transcription_request";
+  return nullptr;
+}
+
 const MultipartPart* Find(const Multipart& parts, std::string_view name) {
   const auto iterator = parts.find(std::string(name));
   return iterator == parts.end() ? nullptr : &iterator->second;
@@ -90,14 +99,90 @@ std::string ServerTiming(const ext::TranscriptionTimings& timings) {
   return value.str();
 }
 
+// Use only validated, clamped times. Some providers report speaker activity
+// separately from the words. In that case each labelled word is one exact
+// interval. Joining neighbouring words could invent speech across a gap.
+void Diarize(json::Value* body) {
+  const auto* rows = body->find("segments");
+  std::string_view key = "text";
+  if (body->contains("words") &&
+      std::ranges::none_of(rows->items(), [](const auto& row) {
+        return !row.member_str("text").empty();
+      })) {
+    rows = body->find("words");
+    key = "word";
+  }
+  auto segments = json::Value::array();
+  std::unordered_set<std::string> speakers;
+  // Forced alignment can omit words entirely. Every remaining word may
+  // have a speaker even though only part of the transcript was attributed.
+  bool missing = key == "word" && body->contains("unaligned_words");
+  for (const auto& row : rows->items()) {
+    const auto text = row.member_str(std::string(key));
+    if (text.empty())
+      continue;
+    if (!row.contains("speaker")) {
+      missing = true;
+      continue;
+    }
+    auto segment = json::Value::object();
+    segment["type"] = "transcript.text.segment";
+    segment["id"] = "seg_" + std::to_string(segments.size());
+    const auto speaker = row.member_str("speaker");
+    speakers.insert(speaker);
+    segment["speaker"] = speaker;
+    segment["text"] = text;
+    segment["start"] = row.member_double("start");
+    segment["end"] = row.member_double("end");
+    segments.push_back(std::move(segment));
+  }
+  auto usage = json::Value::object();
+  usage["type"] = "duration";
+  usage["seconds"] = std::round(body->member_double("duration"));
+  auto output = json::Value::object();
+  for (const auto* field :
+       {"task", "type", "text", "duration", "incomplete",
+        "timestamp_failure_reason", "alignment_status", "unaligned_words"}) {
+    if (const auto* value = body->find(field))
+      output[field] = *value;
+  }
+  output["speaker_count"] = speakers.size();
+  if (segments.empty() && (!body->member_str("text").empty() || missing))
+    output["diarization_status"] = "unavailable";
+  else if (missing)
+    output["diarization_status"] = "partial";
+  else if (!segments.empty())
+    output["diarization_status"] = "complete";
+  output["segments"] = std::move(segments);
+  output["usage"] = std::move(usage);
+  *body = std::move(output);
+}
+
 HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   Multipart parts;
+  TranscriptionFields requested{.segments = false, .words = false};
+  bool invalid_granularity = false;
+  std::optional<std::string> duplicate;
   MultipartResult form = ParseMultipart(
       request.header("content-type"), request.body,
-      {.max_fields = kMaximumFields, .unique_names = true},
-      [&parts](const MultipartField& field) {
-        parts.emplace(std::string(field.name),
-                      MultipartPart{.body = std::string(field.content)});
+      {.max_fields = kMaximumFields, .unique_names = false},
+      [&](const MultipartField& field) {
+        if (field.name == "timestamp_granularities[]") {
+          if (field.content == "segment")
+            requested.segments = true;
+          else if (field.content == "word")
+            requested.words = true;
+          else
+            invalid_granularity = true;
+          return true;
+        }
+        // Only the array can repeat. Stop before copying a second file.
+        auto [it, inserted] = parts.try_emplace(std::string(field.name));
+        if (!inserted) {
+          duplicate = it->first;
+          return false;
+        }
+        it->second.body = field.content;
         return true;
       });
   if (form.status == MultipartStatus::kNotFormData ||
@@ -108,8 +193,8 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   }
   if (form.status == MultipartStatus::kTooManyFields) {
     form.detail = "multipart request contains too many fields";
-  } else if (form.status == MultipartStatus::kDuplicateField) {
-    form.detail = "multipart field is duplicated: " + form.detail;
+  } else if (duplicate) {
+    form.detail = "multipart field is duplicated: " + *duplicate;
   }
   if (form.status != MultipartStatus::kComplete) {
     return Error(400, "Bad Request", std::move(form.detail),
@@ -139,10 +224,13 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   const MultipartPart* response_format = Find(parts, "response_format");
   const std::string format =
       response_format == nullptr ? "json" : response_format->body;
-  if (format != "json" && format != "text" && format != "verbose_json") {
-    return Error(400, "Bad Request",
-                 "response_format must be json, text, or verbose_json",
-                 "invalid_response_format");
+  const bool diarized = format == "diarized_json";
+  if (format != "json" && format != "text" && format != "verbose_json" &&
+      !diarized) {
+    return Error(
+        400, "Bad Request",
+        "response_format must be json, text, verbose_json, or diarized_json",
+        "invalid_response_format");
   }
   if (const MultipartPart* temperature = Find(parts, "temperature");
       temperature != nullptr) {
@@ -154,13 +242,20 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
         parsed.ptr != temperature->body.data() + temperature->body.size() ||
         !std::isfinite(value) || value != 0.0) {
       return Error(400, "Bad Request",
-                   "native Qwen3-ASR supports temperature 0 only",
+                   "transcription supports temperature 0 only",
                    "invalid_temperature");
     }
   }
-  if (Find(parts, "timestamp_granularities[]") != nullptr) {
+  if (invalid_granularity) {
     return Error(400, "Bad Request",
-                 "timestamp granularities are not supported",
+                 "timestamp_granularities[] must be segment or word",
+                 "invalid_timestamp_granularity");
+  }
+  if (!requested.segments && !requested.words) {
+    requested = {};
+  } else if (format != "verbose_json") {
+    return Error(400, "Bad Request",
+                 "timestamp_granularities[] requires verbose_json",
                  "unsupported_option");
   }
   // `include[]` only requests logprobs, which this server cannot return.
@@ -176,8 +271,9 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
     }
     stream = value->body == "true";
   }
-  if (stream && format != "json") {
-    return Error(400, "Bad Request", "streaming transcription requires json",
+  if (stream && format != "json" && !diarized) {
+    return Error(400, "Bad Request",
+                 "streaming transcription requires json or diarized_json",
                  "invalid_response_format");
   }
   std::size_t maximum_tokens = service.default_new_tokens();
@@ -239,7 +335,7 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
          language = language == nullptr || language->body.empty()
                         ? std::optional<std::string>{}
                         : std::optional<std::string>{language->body},
-         maximum_tokens, cancelled = request.is_cancelled,
+         maximum_tokens, diarized, cancelled = request.is_cancelled,
          log = response.stream_log](const HttpResponse::BodyWriter& write) {
           bool connected = true;
           auto send = [&](json::Value event) {
@@ -278,16 +374,17 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
             return !connected || (cancelled && cancelled());
           };
           if (!service.Transcribe(input, stop, &result, &error)) {
-            log->error_code = stop()                 ? "cancelled"
-                              : result.invalid_audio ? "invalid_audio_input"
-                                                     : "transcription_failed";
-            if (!stop()) {
-              auto event = json::Value::object();
-              event["type"] = "error";
-              event["code"] = log->error_code;
-              event["message"] = error;
-              log->error_event_sent = send(std::move(event));
+            if (stop()) {
+              log->error_code = "cancelled";
+              return;
             }
+            const auto* code = InvalidInputCode(result);
+            log->error_code = code ? code : "transcription_failed";
+            auto event = json::Value::object();
+            event["type"] = "error";
+            event["code"] = log->error_code;
+            event["message"] = error;
+            log->error_event_sent = send(std::move(event));
             return;
           }
           auto done = json::Value::object();
@@ -313,6 +410,15 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
             event["message"] = failure.what();
             log->error_event_sent = send(std::move(event));
             return;
+          }
+          if (diarized) {
+            Diarize(&done);
+            for (const auto& segment : done.find("segments")->items()) {
+              if (!send(segment)) {
+                log->error_code = "cancelled";
+                return;
+              }
+            }
           }
           send(std::move(done));
           log->details = "model=" + service.model_id() +
@@ -340,9 +446,8 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
       return Error(499, "Client Closed Request", "transcription cancelled",
                    "cancelled");
     }
-    if (result.invalid_audio) {
-      return Error(400, "Bad Request", std::move(error), "invalid_audio_input");
-    }
+    if (const auto* code = InvalidInputCode(result))
+      return Error(400, "Bad Request", std::move(error), code);
     return Error(500, "Internal Server Error", std::move(error),
                  "transcription_failed");
   }
@@ -357,14 +462,16 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
   } else {
     json::Value body = json::Value::object();
     body["text"] = core::Utf8Decoder{}.Push(result.text, true);
-    if (format == "verbose_json") {
+    if (format == "verbose_json" || diarized) {
       body["task"] = "transcribe";
       body["language"] = Lower(result.language);
-      if (!AppendTranscriptionTimestamps(result, &body, &error)) {
+      if (!AppendTranscriptionTimestamps(result, &body, &error, requested)) {
         return Error(500, "Internal Server Error", std::move(error),
                      "invalid_transcription_result");
       }
     }
+    if (diarized)
+      Diarize(&body);
     response.body = body.dump();
   }
   response.headers.emplace_back("X-Gufo-Schema",

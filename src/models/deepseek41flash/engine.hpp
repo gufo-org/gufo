@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <gufo/ext/sampling.hpp>
 #include <gufo/ext/session_mode.hpp>
 #include <gufo/ext/text.hpp>
 #include <memory>
@@ -174,6 +175,10 @@ public:
   [[nodiscard]] int SelectNext(float temperature, std::uint64_t* rng_state,
                                int top_k = 0, float top_p = 1.0F,
                                float min_p = 0.0F) const;
+  /// The next token drawn on the device, when `sampler` selects by plain
+  /// softmax sampling without logprobs: the token its host draw would give,
+  /// from the same RNG state. -1 leaves the sampler unchanged for a host draw.
+  [[nodiscard]] int DeviceSample(sampling::SamplerState& sampler) const;
   [[nodiscard]] bool Evaluate(int token, std::string* error_msg = nullptr);
   /// True when this session has a DSpark drafter attached.
   [[nodiscard]] bool DsparkEnabled() const;

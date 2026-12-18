@@ -344,7 +344,12 @@ std::size_t ContinuationAdapter::FullContextBackingBytes(std::uint32_t context,
   return kBackingReserve + (plan + 8) / 9 * 10;
 }
 cache::Capabilities ContinuationAdapter::GetCapabilities() const {
-  return {.continuation = true, .persistent_encoding = true};
+  // A TP2 pair cannot capture inside its wide passes, so a grid capture
+  // there splits the pass and repeats its routed expert reads: grid
+  // captures keep to pass ends and halves.
+  return {.continuation = true,
+          .persistent_encoding = true,
+          .grid_on_pass_ends = model_->TpCommunicator() != nullptr};
 }
 std::span<const cache::ComponentDescriptor> ContinuationAdapter::Components()
     const {

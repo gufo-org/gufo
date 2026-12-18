@@ -30,6 +30,11 @@ class TableSpec:
     def speculative(self) -> bool:
         return bool(self.spec.get("speculative"))
 
+    @property
+    def generic(self) -> bool:
+        """`"layout": "generic"`: BENCHMARKS.md shows the suite in the generic table, not this layout."""
+        return self.spec.get("layout") == "generic"
+
     def workload_tables(self) -> list[TableSpec]:
         """Keep each workload's measurements under its existing artifact identity."""
         if self.kind not in ("single", "multi"):
@@ -49,10 +54,16 @@ class BenchConfig:
     data: dict[str, Any]
     files: dict[str, dict[str, Path]] = field(default_factory=dict)
     artifacts_override: Path | None = None
+    # An extension's model directory outside this repository (--bench-dir).
+    model_dir_override: Path | None = None
+    # Raw evidence of the runs, one file per run: local, never in the repository
+    # (`<--log-dir>/evidence/<model>/`, an --artifacts-dir experiment under
+    # `artifacts-dir/<key>/` there). None keeps no evidence.
+    evidence_dir: Path | None = None
 
     @property
     def model_dir(self) -> Path:
-        return self.root / "docs" / "internal" / "models" / self.model
+        return self.model_dir_override or (self.root / "docs" / "internal" / "models" / self.model)
 
     @property
     def artifacts_dir(self) -> Path:
@@ -134,14 +145,23 @@ class BenchConfig:
             self.file(role, variant)
 
 
-def load_config(root: Path, model: str, path: Path | None = None) -> BenchConfig:
-    path = path or root / "docs" / "internal" / "models" / model / "artifacts" / "bench.json"
+def load_config(root: Path, model: str, path: Path | None = None, bench_dir: Path | None = None) -> BenchConfig:
+    """bench.json of a model in docs/internal/models, or in an extension's `bench_dir`.
+
+    `bench_dir` holds BENCHMARKS.md, benchmarks.json and bench.json (directly or
+    under artifacts/); prompt suites resolve against its artifacts/ directory.
+    """
+    model_dir = bench_dir or root / "docs" / "internal" / "models" / model
+    if path is None:
+        path = model_dir / "artifacts" / "bench.json"
+        if bench_dir is not None and (bench_dir / "bench.json").exists():
+            path = bench_dir / "bench.json"
     if not path.exists():
         raise SystemExit(f"no bench.json for {model}: {path}")
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("schema") != SCHEMA:
         raise SystemExit(f"{path}: expected schema {SCHEMA}")
-    return BenchConfig(model=model, root=root, data=data)
+    return BenchConfig(model=model, root=root, data=data, model_dir_override=bench_dir)
 
 
 def parse_file_args(config: BenchConfig, values: dict[str, list[str]]) -> None:

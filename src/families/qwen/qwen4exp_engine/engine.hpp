@@ -459,7 +459,7 @@ public:
   [[nodiscard]] NgramTotals NgramRowTotals() const noexcept;
 
   /// Compatibility version; bump on payload or inference arithmetic changes.
-  static constexpr std::uint32_t kSnapshotPayloadVersion = 20;
+  static constexpr std::uint32_t kSnapshotPayloadVersion = 21;
   /// Bytes a snapshot of the current context occupies.
   [[nodiscard]] std::uint64_t SnapshotBytes() const;
   [[nodiscard]] std::uint64_t PrefillCheckpointBytes(
@@ -557,6 +557,9 @@ private:
   bool AppendLookup(PendingDecode& pending, bool stop_at_eos,
                     std::size_t minimum = 1, bool require_resume = false,
                     bool long_match = false);
+  /// A copy from view_tokens_ (ExtendLineView) starting at `start`.
+  bool AppendViewLookup(PendingDecode& pending, std::size_t start,
+                        bool stop_at_eos, std::size_t minimum);
   /// A greedy drafterless step: verifies the grammar's forced tokens after
   /// the anchor, at most `cap` rows in all.
   void AppendForcedSpan(PendingDecode& pending,
@@ -596,6 +599,17 @@ private:
   MtpLengthController draft_length_;
   /// Index of tokens_ for prompt lookup (single-session MTP drafts).
   speculative::PromptLookup<> lookup_;
+  /// The prompt's numbered lines (tool output such as `cat -n`) as an answer
+  /// copying them writes them: without their line numbers, retokenized
+  /// (speculative::StripNumberedLines). Greedy copies also look here; a
+  /// negative token separates blocks. Rebuilt from tokens_ when needed, so
+  /// snapshots carry no state for it.
+  speculative::PromptLookup<> view_lookup_;
+  std::vector<std::int32_t> view_tokens_;
+  std::size_t view_scanned_{0};
+  std::int32_t view_last_{-1};
+  void ClearLineView();
+  void ExtendLineView();
   /// Cached position of the first `</think>` committed in the current request
   /// (at or after `lookup_`'s `request_start`), recomputed lazily from
   /// `tokens_` so snapshots need no extra state.

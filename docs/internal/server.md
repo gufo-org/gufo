@@ -663,15 +663,19 @@ Qwen3-ASR serving uses its own model process:
 `POST /v1/audio/transcriptions` accepts OpenAI-compatible multipart fields
 `file`, `model`, `language`, `prompt`, `response_format`, `temperature`, and
 `max_tokens`, and `stream`. The native route is deterministic (`temperature=0`)
-and supports `json`, `text`, and `verbose_json`. `stream=true` with JSON emits
+and supports `json`, `text`, `verbose_json` and `diarized_json`. `stream=true` with JSON emits
 OpenAI transcript delta/done events. Long uploads are split within model
 capacity; `max_tokens` applies per chunk. A request without `max_tokens`
 (OpenAI clients omit it) gets the provider's `DefaultNewTokens()`, 256 by
 default, as do realtime transcription turns; `max_tokens` is bounded by the provider's `MaximumNewTokens()`, 512 by
 default. A provider whose default is zero or above its maximum fails to load.
-Timestamp
-(`timestamp_granularities[]`) and logprobs (`include[]`) requests are rejected;
-unknown fields are ignored.
+With `response_format=verbose_json`, pass `timestamp_granularities[]=word` or
+`timestamp_granularities[]=segment` to select one kind of timing. Repeat the
+field to request both. Omitting it keeps all available timings. The server
+only returns rows the provider supplies. It still checks all timestamps
+and reports incomplete alignment even when you select just one kind.
+Other response formats reject this option. Logprobs (`include[]`) are
+unsupported. Gufo ignores unknown fields.
 Serve decodes the `file` (WAV, FLAC, MP3, Ogg Vorbis or Opus, WebM Vorbis or
 Opus, M4A/MP4 AAC, ALAC or Opus, raw AAC; up to 8 channels, 192 kHz and the
 provider's `MaximumAudioSeconds()`, 30 minutes by default) and passes every provider
@@ -681,20 +685,40 @@ default 16 kHz the provider gets `pcm16k`. At any other rate, from 8 to 192 kHz,
 it gets a mono float32 WAV in `wav`. A 48 kHz upload sent to a 24 kHz provider
 thus keeps its 8–12 kHz band, which a 16 kHz step would remove. A `file`
 that cannot be decoded returns 400 `invalid_audio_input` before the provider
-runs; a provider that rejects its audio does too (an `invalid_audio_input`
-error event when streaming). Other failures return 500 `transcription_failed`.
+runs. A provider can report the same error with `invalid_audio`. If it
+rejects a prompt, language or other request field with `invalid_request`,
+the server returns 400 `invalid_transcription_request`. An open stream sends
+the corresponding code in an error event. Other provider failures return
+500 `transcription_failed`.
 A longer `MaximumAudioSeconds()` doesn't raise the request body limit or the
 CLI's 256 MiB file limit.
 
-The default request body limit, 8 MiB, holds about 4 minutes of 16 kHz mono
-PCM16 WAV; a larger upload gets 413 `payload_too_large` before it is decoded.
-An hour of that WAV is about 115 MB and an hour of 128 kbit/s MP3 about 58 MB,
-so raise the limit with `--max-request-bytes` to serve long recordings, here to
-256 MiB:
+The default 128 MiB request body limit covers an hour of 16 kHz mono
+PCM16 WAV (about 115 MB) or 128 kbit/s MP3 (about 58 MB). An hour of
+24 kHz mono PCM16 WAV takes about 173 MB. Allow space for the multipart
+fields as well as the recording. Larger requests get 413
+`payload_too_large` before decoding. To raise the limit to 256 MiB, pass
+the server option before the modality.
 
 ```sh
-./result/bin/gufo serve asr --model <model-dir> --max-request-bytes 268435456
+./result/bin/gufo serve --max-request-bytes 268435456 asr --model <model-dir>
 ```
+
+Use `response_format=diarized_json` for speaker-labelled segments. Each
+`transcript.text.segment` has a string `id`, a `speaker`, `text` and `start`
+and `end` times in seconds. Overlaps are preserved. When the provider gives
+speaker activity separately from aligned words, each labelled word gets its
+own segment. Unlabelled speech stays in the full transcript. The response
+reports `speaker_count`, the distinct labels on the returned segments.
+This counts attributed speakers only. The `diarization_status` is `complete`
+when all reported speech rows have labels, `partial` for missing labels or
+unaligned words in the word fallback, and `unavailable` when no transcript
+text could be attributed. Silence with no rows has no status. A complete
+set of labels can still accompany an incomplete decoding. Provider
+`alignment_status` and `unaligned_words` are preserved when present.
+Usage measures audio duration in seconds.
+With `stream=true`, the server sends text deltas, then the validated segment
+events after decoding and finally `transcript.text.done` with the full result.
 
 `verbose_json`, the streamed `transcript.text.done` event and
 `gufo transcribe --format json` (schema `gufo.transcription.v1`, whatever the
@@ -1637,6 +1661,153 @@ gufo serve llm --model flash-next-q4 --speculative mtp --mtp-model "$MTP" \
 | `--tp-transport tcp\|rdma` | How the control and cache connections carry frames after pairing (default `tcp`). |
 | `--tp-rdma-device NAME`, `--tp-rdma-port N`, `--tp-gid-index N` | The RDMA device of the tensor exchanges (required), its port and GID; `gufo diagnose --section rdma` lists them. |
 
+### Link
+
+Each host needs an RDMA device on a link the two hosts share; check it as
+[two machines](../two-machines.md#hardware) shows.
+
+- **InfiniBand** cards with a direct cable need no further options.
+- **RoCE v2** needs the GID index of the address the hosts reach each other
+  on, usually its IPv4-mapped GID: pass it as `--tp-gid-index`.
+
+**USB4** cables between two Strix Halo hosts work without network cards
+through the out-of-tree thunderbolt-ibverbs driver, which exposes each
+cable's DMA rings as RoCE v2 devices. Use the
+[gufo-org/donnerkeule](https://github.com/gufo-org/donnerkeule) fork of
+[neuhaus/donnerkeule](https://github.com/neuhaus/donnerkeule). On top of it, the
+fork carries:
+
+- **Memory:** a credit filler that sends from one zeroed page. Before, each
+  filler needed up to 1 MiB of contiguous memory, and when that failed on a
+  host with nearly full memory, the driver stopped every rail until it was
+  reloaded.
+- **Tuning:** `dmabuf_poll_us`, `dmabuf_status_retry_us` and
+  `dmabuf_busy_retry_us`, writable at run time.
+- **Diagnostics:** each device's cable identity in `node_desc`, and the
+  `tbv_perf` tracepoint.
+
+The pair results in the model docs were measured with AMD's **USB4 H2H
+Enhancement** applied at boot, before the thunderbolt driver loads (the fork's
+[`tools/usb4-h2h`](https://github.com/gufo-org/donnerkeule/tree/main/tools/usb4-h2h)).
+It lifts a cap of about 10 Gb/s per DMA path. With two cables at Gen3, one
+way rises from about 39 to 61-66 Gb/s; Gufo's bulk exchanges reach the
+7.0-7.2 GB/s per direction quoted below. Pairs weren't measured without
+it. The driver's run-time parameters stay at their defaults
+(`dmabuf_poll_us` 0, `dmabuf_status_retry_us` 100, `dmabuf_busy_retry_us`
+1000): as of December 2026, other values left pair decode within 1-2%.
+
+> **Warning:** the H2H tool writes to the SMU through the BIOS mailbox. A
+> wrong message can hang the machine until a watchdog resets it.
+
+On NixOS, `gufo.nixosModules.usb4-rdma` does the whole setup; see
+[NixOS module](#nixos-module) below. Elsewhere, set it up by hand. The driver
+needs an IPv4 address on a network device (a dummy one will do), and
+`thunderbolt_net` unloaded, since that driver takes the same rings:
+
+```sh
+sudo modprobe -r thunderbolt_net
+sudo ip link add tbv0 type dummy
+sudo ip addr add 10.77.0.1/24 dev tbv0 && sudo ip link set tbv0 up  # .2 on rank 1
+sudo modprobe thunderbolt_ibverbs roce_netdev=tbv0
+gufo diagnose --section rdma   # usb4_rdma0, ...; GID 1 is the IPv4-mapped one
+```
+
+Then pass `--tp-rdma-device usb4_rdma0 --tp-gid-index 1`. To keep the setup
+across reboots, put `blacklist thunderbolt_net` and the driver's options in
+`/etc/modprobe.d/`. Check `rx_speed` and `rx_lanes` under
+`/sys/bus/thunderbolt/devices/*/`: Strix Halo links often train at Gen2
+(2 × 10 Gb/s) from boot and at Gen3 (2 × 20 Gb/s) after a replug. Reload the
+driver on both hosts after a replug. An `rdma-persistent-naming` udev rule
+that renames the devices breaks their verbs nodes, so exclude `usb4_rdma*`
+from it.
+
+Registering memory pins it, so run each rank with an unlimited locked-memory
+limit: `--ulimit memlock=-1` in a container, `LimitMEMLOCK=infinity` in a
+systemd unit.
+
+As of December 2026, two Strix Halo hosts with two USB4 cables at Gen3 exchange
+a decode step's partial sum (10 KiB) in 24.5 µs and 16 MiB at 7.2 GB/s each
+way (median, `qwen4exp_tp_exchange_bench --rdma`). Decode and prefill rates
+over this link are in the model's
+[benchmarks](models/qwen3.8-flash-next/BENCHMARKS.md#two-hosts-over-rdma).
+
+#### NixOS module
+
+`gufo.nixosModules.usb4-rdma` (`.devops/nix/usb4-rdma/`) imports the
+donnerkeule NixOS module from Gufo's `donnerkeule` flake input and sets
+`hardware.gufo-usb4-rdma`. [Two machines](../two-machines.md#set-up-the-link-on-nixos)
+shows the user-facing setup; the option descriptions in `module.nix` are the
+reference. What it configures, and why:
+
+- **Driver.** thunderbolt_ibverbs built for the host kernel and signed with
+  kmodigest (the upstream package installs the `.ko` by hand, so nixpkgs's
+  module certificate aggregation would miss it). `thunderbolt_net` is
+  blacklisted, so the driver gets all four rails. `moduleOptions` go to
+  modprobe.d and apply at the next boot: the module is never reloaded on a
+  switch. `profiling` and `devParams` select the build with the `tbv_perf_wire`
+  tracepoints or the development parameters. The boot check
+  (`thunderbolt-ibverbs-check`) waits up to 90 s for four ready rails; it cannot
+  see a wedged data path whose rails still report ready.
+- **Kernel patches.** `ringfix.enable` (default on) applies donnerkeule's
+  thunderbolt fixes for AMD NHIs: ring stalls of about 75 ms, an XDomain
+  use-after-free, and stale XDomains after a domain removal. They force a local
+  kernel build. Turn them off once the kernel contains them; the kernel build
+  then fails on them.
+- **RoCE netdev.** A dummy `tbv0` with `address`, through NetworkManager,
+  systemd-networkd or a oneshot unit, whichever the host uses
+  (`netdev.backend`). The address only fills the GID table: it must differ per
+  host and is never dialled.
+- **H2H** (`h2h.enable`). `gufo-usb4-h2h.service` runs before
+  systemd-modules-load and the udev coldplug, with thunderbolt blacklisted for
+  udev and on the kernel command line, so it sends the SMU message and resets
+  both routers before the driver owns them: no XDomain, ring or rail exists
+  yet, and the peer only sees its cable drop as during a reboot. The unit
+  loads thunderbolt when it is done. It runs once per boot and only while the
+  system is booting; a later start, a deploy or a switch never resets a
+  router. It only runs on the `board_name|bios_version` pairs in
+  `h2h.verifiedBoards`, so a BIOS update turns H2H off until the new version is
+  checked and added. It writes `h2h.markerPath` before the SMU message and
+  removes it afterwards; a boot that finds it skips H2H, so one power cycle
+  after a hang gives a clean boot. Keep the marker on storage that survives a
+  reboot and is mounted in the initrd. The module loads `sp5100_tco` in the
+  initrd and defaults `RuntimeWatchdogSec` to 30 s, so a hang resets the board.
+  Upstream's `usb4-h2h.sh` is not installed: it reloads thunderbolt with peers
+  connected.
+- **Link kick** (`linkKick`, one host of the pair). When both hosts reset
+  their routers at nearly the same time, a cable can stay down. Five minutes
+  after boot, once a cable has had no XDomain for 4 min, the timer resets that
+  router alone, up to three times per boot. It never touches a cable that is up,
+  slow or stale, or a domain with any XDomain entry or `usb4_rdma` device: an
+  unbind while the XDomain is being torn down can block with the NHI device
+  lock held.
+- **Tools.** `gufo-usb4-status` is read-only: partners, lane speed and lanes,
+  stale XDomains, port link state and this boot's H2H and link-kick lines.
+  `gufo-usb4-tune` sets the three run-time DMA-BUF parameters (range-checked)
+  and the `tbv_perf` event. `gufo-usb4-reset` refuses while a process holds an
+  RDMA device, then reloads thunderbolt_ibverbs from the current system with
+  its modprobe.d options and waits for an `ACTIVE` device. `tools.users` and
+  `tools.groups` may run the last two without a password, through doas, sudo
+  or sudo-rs (`tools.elevation`, the enabled one by default).
+- **Metrics** (`metrics.enable`). Link, lane, stale-XDomain and rail gauges
+  every 30 s, plus the H2H outcome, for node_exporter's textfile collector.
+  They read only thunderbolt-core sysfs attributes and directory listings,
+  never thunderbolt_ibverbs, whose readers hang in the kernel when it is
+  wedged. For the same reason the module always disables node_exporter's
+  `infiniband` collector.
+- **Firewall.** Unchanged unless `firewall.interfaces` is set; then
+  `firewall.ports` (default TCP 18515, perftest's QP exchange) open on those
+  interfaces. For a pair, add rank 0's `--tp-bind` port and the two after it.
+  perftest's exchange is not authenticated: open the ports to the peer only.
+- **Runtime PM.** A udev rule keeps the Strix Halo NHIs (1022:158d/158e) and
+  host routers out of runtime suspend, or a link may never train.
+
+Never unbind, reset or unload the thunderbolt stack by hand on Linux 7.3:
+unbinding an NHI with a peer connected leaves its XDomain registered, and the
+cable stays down until that host reboots (`gufo-usb4-status` shows
+`STALE XDomain`). `gufo-usb4-reset` only reloads thunderbolt_ibverbs.
+
+### Pairing and shutdown
+
 The ranks pair before either loads, then compare in a handshake after loading:
 context length, prefill chunk, MTP, draft length, sessions, vision, YaRN, the
 disk tier's capacity, and a digest of the model files each loaded (weights,
@@ -1930,7 +2101,11 @@ runner's `gufo.phase`, `gufo.completed` and `gufo.total`, its result metadata
 `/score` the score of a music job; both answer 409 `job_not_ready` until the
 job completes. Range requests are not supported. `DELETE {route}/{id}` cancels
 a queued or running job through the runner's cancellation check and removes
-its files; a running FFmpeg step finishes before they go. `Prefer: wait` (24
+its files; a running FFmpeg step finishes before they go. The `POST` header
+`X-Gufo-Job-ID`, 24 lowercase hex digits, chooses the digits of the job's ID
+(`audio_<digits>` on an audio route; 409 `job_exists` while the server holds
+that ID), so a client can follow or cancel a job whose `POST` it holds. Draw
+new digits for each job. `Prefer: wait` (24
 hours) or `wait=N` (seconds, at most 24 hours) holds the `POST` until the job
 ends and returns the content with `Preference-Applied: wait`, 400 when the job
 found its input invalid (`invalid_input`: an unreadable or oversized video, a
@@ -2088,7 +2263,8 @@ in `AsrService::Transcribe` and where the service creates realtime sessions, so
 the HTTP and WebSocket paths and extension callers count alike. A `Transcribe`
 call counts once. It ends `ok`, `cancelled` when it fails and the caller's
 cancellation check is true afterwards, `invalid` when it fails with
-`result.invalid_audio` set and was not cancelled, or `error` otherwise,
+`result.invalid_audio` or `result.invalid_request` set without cancellation,
+or `error` otherwise,
 including a service that is not ready. The counters cover calls that reach the
 service. The readiness gate (503) in `HttpServer` and the handlers' 400
 rejections of a malformed request run before the service, so those answers
@@ -2141,6 +2317,16 @@ observes queue time once at admission by a session, including cache preparation
 (state wait and cache restore), which is the `queue_ms` value in the request
 log, and time to first token at the first generated token. Requests that end
 before admission or before a token are not observed.
+
+`gufo_decode_submission_rows` measures how full decode calls are. The runner
+pool records one row for each single-request call (`Advance`, including serial
+fallback, or a multi-token `DecodeStep`) and the number of submitted rows for
+each `AdvanceBatch` or `DecodeBatch` call. A multi-token row can accept several
+tokens. The histogram includes calls that fail. It excludes requests cancelled
+before submission and prefill. A plan may allow more rows, and the runner may
+split a batch internally. Divide the increase in `_sum` by
+the increase in `_count` over the same interval to get mean rows per call.
+
 When the scheduler finishes or cancels a request, whether or not the client
 reads the result, it adds the request's cached prompt tokens
 (`llamacpp:prompt_tokens_cached_total`), prefill and decode seconds

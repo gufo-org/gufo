@@ -1,0 +1,160 @@
+{
+  "schema": "gufo-benchmarks/1",
+  "model": {
+    "id": "qwen3-reranker-0.6b",
+    "name": "Qwen3-Reranker-0.6B",
+    "short": "Reranker 0.6B",
+    "category": "reranker",
+    "summary": "Qwen3-Reranker-0.6B scoring one query against 40 documents through `gufo serve rerank`; the llama.cpp comparison is N/A until the pinned reference builds.",
+    "format": "Official BF16 safetensors (revision e61197ed)",
+    "sources": [
+      "src/models/qwen3_reranker/**"
+    ],
+    "variants": {
+      "default": {
+        "label": "BF16"
+      }
+    },
+    "highlights": [
+      {
+        "suite": "requests",
+        "params": {
+          "documents": 40,
+          "concurrency": 1
+        },
+        "metric": "wall_s",
+        "label": "40-document request"
+      }
+    ]
+  },
+  "hosts": {
+    "gfx1151-linux-rocm10.1": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Linux",
+      "rocmVersion": "10.1",
+      "platform": "Strix Halo"
+    }
+  },
+  "engines": {
+    "gufo": {
+      "name": "Gufo",
+      "role": "subject"
+    },
+    "llama.cpp": {
+      "name": "llama.cpp",
+      "role": "reference",
+      "homepage": "https://github.com/ggml-org/llama.cpp"
+    }
+  },
+  "runs": {
+    "gufo-2026-12-01-9ed257a7": {
+      "engine": "gufo",
+      "version": "9ed257a7",
+      "build": "cmake-release",
+      "date": "2026-12-01",
+      "host": "gfx1151-linux-rocm10.1",
+      "command": [
+        "gufo",
+        "serve",
+        "rerank"
+      ],
+      "notes": [
+        "Short commit as the doc gives it; `cmake --preset release` (BUILD_TESTING=OFF) in the Nix dev shell.",
+        "One 4-document warm-up, then 3 timed 40-document requests; the median of the two warm ones. Time is the HTTP round trip of the whole request."
+      ]
+    }
+  },
+  "suites": [
+    {
+      "id": "requests",
+      "title": "Served request",
+      "description": "One query and 40 documents of 600 words, 42,765 prompt tokens. Gufo runs BF16; the reference is to run Q8_0.",
+      "fixed": {},
+      "axes": [
+        "documents",
+        "concurrency"
+      ],
+      "metrics": [
+        "wall_s",
+        "input_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "display": {
+        "units": {
+          "input_tok_s": "ktok/s"
+        }
+      },
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "documents": 40,
+            "concurrency": 1
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-01-9ed257a7",
+          "metrics": {
+            "wall_s": {
+              "value": 1.24
+            },
+            "input_tok_s": {
+              "value": 34400.0,
+              "digits": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "documents": 40,
+            "concurrency": 1
+          },
+          "status": "unsupported",
+          "reason": "`.#llama-cpp-reference` did not build at 9ed257a7 on this host: its hipblaslt-10.1 dependency stops in postPatch."
+        }
+      ]
+    },
+    {
+      "id": "loading",
+      "title": "Loading time",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "Memory occupation",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "40 documents"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    }
+  ]
+}

@@ -10,7 +10,8 @@ add_custom_target(qwen4exp_tests)
 
 add_executable(qwen4exp_runner_options_test runner_options_test.cpp)
 target_include_directories(qwen4exp_runner_options_test PRIVATE ${PROJECT_SOURCE_DIR})
-target_link_libraries(qwen4exp_runner_options_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+target_link_libraries(qwen4exp_runner_options_test PRIVATE
+  gufo_qwen_qwen4exp_engine_host gufo_mem)
 add_test(NAME qwen4exp.runner_options COMMAND qwen4exp_runner_options_test)
 set_tests_properties(qwen4exp.runner_options PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
@@ -71,6 +72,14 @@ add_test(NAME qwen4exp.script_extension COMMAND qwen4exp_script_extension_test)
 set_tests_properties(qwen4exp.script_extension PROPERTIES
   LABELS "qwen4exp;families;qwen;cpu")
 add_dependencies(qwen4exp_tests qwen4exp_script_extension_test)
+
+add_executable(qwen4exp_dflash2_metadata_test dflash2_metadata_test.cpp)
+target_include_directories(qwen4exp_dflash2_metadata_test PRIVATE ${PROJECT_SOURCE_DIR})
+target_link_libraries(qwen4exp_dflash2_metadata_test PRIVATE gufo_qwen_qwen4exp_engine_host)
+add_test(NAME qwen4exp.dflash2_metadata COMMAND qwen4exp_dflash2_metadata_test)
+set_tests_properties(qwen4exp.dflash2_metadata PROPERTIES
+  LABELS "qwen4exp;families;qwen;cpu")
+add_dependencies(qwen4exp_tests qwen4exp_dflash2_metadata_test)
 
 add_executable(qwen4exp_dflash2_policy_test dflash2_policy_test.cpp)
 target_include_directories(qwen4exp_dflash2_policy_test PRIVATE ${PROJECT_SOURCE_DIR})

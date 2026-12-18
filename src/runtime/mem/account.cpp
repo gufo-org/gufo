@@ -44,12 +44,13 @@ SessionFit FitSessions(std::size_t sessions, std::size_t session_bytes,
   if (demand_bytes == 0 || fit.full_sessions == 0 ||
       (fixed != 0 && sessions > capacity / fixed))
     return fit;
-  const std::size_t held = fit.full_sessions * session_bytes;
   const std::size_t fixed_all = sessions * fixed;
-  if (held < fixed_all || held - fixed_all < demand_bytes)
+  if (capacity - fixed_all < demand_bytes)
     return fit;
+  const std::size_t held = fit.full_sessions * session_bytes;
+  const std::size_t from_held = held > fixed_all ? held - fixed_all : 0;
   fit.kind = SessionFit::Kind::kShared;
-  fit.cap_bytes = held - fixed_all;
+  fit.cap_bytes = std::max(from_held, demand_bytes);
   return fit;
 }
 

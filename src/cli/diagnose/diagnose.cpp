@@ -263,7 +263,7 @@ diagnostics::DiagnosticReport CollectDiagnostics(
     report.AddCheck(std::move(check));
 
     // The GTT pool caps how much system memory the GPU can map. The amdgpu
-    // default is half of RAM; docs/install.md recommends RAM less 4 GiB.
+    // default is half of RAM; docs/install/host.md recommends RAM less 4 GiB.
     if (inventory.gpu.gtt && inventory.memory.total_bytes != 0) {
       diagnostics::DiagnosticCheck gtt_check;
       gtt_check.name = "gtt";
@@ -273,8 +273,25 @@ diagnostics::DiagnosticReport CollectDiagnostics(
       gtt_check.details["totalBytes"] = std::to_string(gtt.total_bytes);
       gtt_check.details["usedBytes"] = std::to_string(gtt.used_bytes);
       gtt_check.details["recommendedBytes"] = std::to_string(recommended);
-      if (diagnostics::GttBelowRecommended(gtt.total_bytes,
-                                           inventory.memory.total_bytes)) {
+      if (gtt.vram_total_bytes != 0)
+        gtt_check.details["vramBytes"] = std::to_string(gtt.vram_total_bytes);
+      // A BIOS reserve is missing from RAM, so a GTT derived from RAM would
+      // stay small: the reserve is the setting to change first (#2105). Only
+      // an RDNA 3.5 APU's VRAM is such a reserve; a discrete card's is its
+      // own memory.
+      if (gufo::hip::IsRdna35(inventory.gpu.architecture) &&
+          diagnostics::CarveOutAboveMinimum(gtt.vram_total_bytes)) {
+        gtt_check.status = diagnostics::DiagnosticStatus::kWarn;
+        gtt_check.message =
+            "The BIOS reserves " + FormatGib(gtt.vram_total_bytes) +
+            " GiB as GPU memory, leaving " +
+            FormatGib(inventory.memory.total_bytes) +
+            " GiB of RAM and a GTT limit of " + FormatGib(gtt.total_bytes) +
+            " GiB; set the UMA frame buffer to its 512 MiB minimum, then "
+            "rerun gufo diagnose for the amdgpu.gttsize to boot with (see "
+            "docs/install/host.md)";
+      } else if (diagnostics::GttBelowRecommended(
+                     gtt.total_bytes, inventory.memory.total_bytes)) {
         const auto recommended_mib = recommended >> 20;
         gtt_check.status = diagnostics::DiagnosticStatus::kWarn;
         gtt_check.message =
@@ -283,7 +300,7 @@ diagnostics::DiagnosticReport CollectDiagnostics(
             " GiB); boot with amdgpu.gttsize=" +
             std::to_string(recommended_mib) +
             " ttm.pages_limit=" + std::to_string(recommended_mib * 256) +
-            " (see docs/install.md)";
+            " (see docs/install/host.md)";
       } else {
         gtt_check.status = diagnostics::DiagnosticStatus::kPass;
         gtt_check.message = "GTT limit " + FormatGib(gtt.total_bytes) +

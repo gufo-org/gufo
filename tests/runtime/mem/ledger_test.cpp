@@ -4,6 +4,7 @@
 #include <cassert>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 #include "src/runtime/mem/account.hpp"
@@ -148,7 +149,8 @@ void Fit() {
   using gufo::mem::FitSessions;
   using Kind = gufo::mem::SessionFit::Kind;
   // 4 sessions of 10 (8 demand-mapped) in 25: 2 fit at full context;
-  // the 4 share 2 * 10 - 4 * 2 = 12, at least one full session's 8.
+  // the 4 share 2 * 10 - 4 * 2 = 12, at least one full session's 8, leaving
+  // the 5-byte remainder untouched.
   auto fit = FitSessions(4, 10, 8, 25);
   assert(fit.kind == Kind::kShared && fit.full_sessions == 2 &&
          fit.cap_bytes == 12);
@@ -156,9 +158,77 @@ void Fit() {
   // Nothing demand-mapped, or no session at full context: refused.
   assert(FitSessions(4, 10, 0, 25).kind == Kind::kRefused);
   assert(FitSessions(4, 10, 8, 9).kind == Kind::kRefused);
-  // Fixed state of 9 sessions (18) leaves 2 of 20 held: less than one
-  // full session's demand-mapped state.
+  // Fixed state of 9 sessions (18) leaves 7 of 25: less than one
+  // full session's demand-mapped state (8).
   assert(FitSessions(9, 10, 8, 25).kind == Kind::kRefused);
+
+  // Two sessions with nonzero fixed state and one full-context session (#2057):
+  // held - fixed_all = 10 - 4 = 6 < 8, so share one full context (8) once
+  // capacity holds both sessions' fixed state plus demand_bytes (12), without
+  // consuming the remaining headroom above 12.
+  assert(FitSessions(2, 10, 8, 10).kind == Kind::kRefused &&
+         FitSessions(2, 10, 8, 10).full_sessions == 1);
+  assert(FitSessions(2, 10, 8, 11).kind == Kind::kRefused);
+  fit = FitSessions(2, 10, 8, 12);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 1 &&
+         fit.cap_bytes == 8);
+  fit = FitSessions(2, 10, 8, 19);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 1 &&
+         fit.cap_bytes == 8);
+  assert(FitSessions(2, 10, 8, 20).kind == Kind::kFits &&
+         FitSessions(2, 10, 8, 20).full_sessions == 2);
+
+  // Realistic #2057 Inkling-2-Mini 1M-context proportions (32 GiB demand +
+  // ~2.66 GiB fixed per session, ~62.69 GiB free capacity): shares one 32 GiB
+  // demand-mapped pool instead of refusing at 69.32 GiB.
+  constexpr std::size_t kInklingDemand = std::size_t{32} << 30;
+  constexpr std::size_t kInklingSession = 37216641000ULL;
+  constexpr std::size_t kInklingCapacity = 67312874946ULL;
+  fit = FitSessions(2, kInklingSession, kInklingDemand, kInklingCapacity);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 1 &&
+         fit.cap_bytes == kInklingDemand);
+
+  // 100% demand-mapped (and demand_bytes > session_bytes clamping) keeps the
+  // existing full_sessions * demand_bytes cap and leaves remainder untouched.
+  fit = FitSessions(2, 10, 10, 15);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 1 &&
+         fit.cap_bytes == 10);
+  fit = FitSessions(2, 10, 12, 15);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 1 &&
+         fit.cap_bytes == 10);
+
+  // Single-session configurations never enter kShared.
+  assert(FitSessions(1, 10, 8, 9).kind == Kind::kRefused);
+  assert(FitSessions(1, 10, 8, 10).kind == Kind::kFits);
+
+  // Fallback with full_sessions >= 2 when held - fixed_all < demand_bytes.
+  fit = FitSessions(8, 10, 8, 25);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 2 &&
+         fit.cap_bytes == 8);
+  fit = FitSessions(3, 10, 4, 24);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 2 &&
+         fit.cap_bytes == 4);
+
+  // Fallback when fixed_all > held (must not underflow held - fixed_all).
+  fit = FitSessions(2, 10, 4, 17);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 1 &&
+         fit.cap_bytes == 4);
+  fit = FitSessions(6, 10, 3, 49);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 4 &&
+         fit.cap_bytes == 3);
+
+  // Overflow guards near SIZE_MAX: neither sessions * fixed nor
+  // fixed_all + demand_bytes may wrap around.
+  constexpr std::size_t kMax = std::numeric_limits<std::size_t>::max();
+  assert(FitSessions(kMax, 10, 8, 25).kind == Kind::kRefused);
+  constexpr std::size_t kThird = kMax / 3;
+  // fixed = kThird + 1, fixed_all = 2*kThird + 2, fixed_all + demand wraps
+  // past kMax, while capacity - fixed_all = kThird - 2 < demand.
+  assert(FitSessions(2, 2 * kThird + 1, kThird, kMax).kind == Kind::kRefused);
+  constexpr std::size_t kHalf = kMax / 2;
+  fit = FitSessions(2, kHalf + 1, kHalf, kMax);
+  assert(fit.kind == Kind::kShared && fit.full_sessions == 1 &&
+         fit.cap_bytes == kHalf);
 }
 
 void CapAndAccounts() {

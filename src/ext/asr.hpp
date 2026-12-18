@@ -120,6 +120,9 @@ struct TranscriptionResult {
   /// Reports a non-empty `decoded` as `raw_model_text` in JSON results. Off by
   /// default: decoder output can hold internal markup clients should not see.
   bool report_raw_model_text{false};
+  /// Set on failure when the provider rejects a request field such as the
+  /// prompt or language. Use invalid_audio for audio decoding failures.
+  bool invalid_request{false};
 };
 
 using CancellationCheck = std::function<bool()>;

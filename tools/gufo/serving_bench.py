@@ -869,7 +869,11 @@ def reference_hashes_from_report(report: dict[str, Any]) -> dict[str, str]:
 
 
 def load_reference_report(path: Path) -> dict[str, Any]:
-    report = json.loads(path.read_text(encoding="utf-8"))
+    return reference_report(json.loads(path.read_text(encoding="utf-8")))
+
+
+def reference_report(report: dict[str, Any]) -> dict[str, Any]:
+    """The C=1 completion hashes and identity of a corpus report, as a comparison reference."""
     workload = report.get("workload", {}) if isinstance(report, dict) else {}
     return {
         "source": "report",

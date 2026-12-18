@@ -20,9 +20,10 @@ struct ds41_tp_split {
   static constexpr uint64_t kDimRows = 2560;
   /* Routed experts' gate and up: intermediate rows of each expert. */
   static constexpr uint64_t kRoutedRows = 1152;
-  /* The shared expert's gate and up (2304 rows): 1280 + 1024, both 256-row
-   * aligned for the dense FP16 kernel. */
-  static constexpr uint64_t kSharedRows = 1280;
+  /* The shared expert's gate and up (2304 rows): 1152 + 1152, so both ranks'
+   * decode GEMVs take the same time (the dense FP16 kernel runs a 128-row
+   * last block for them in prefill). */
+  static constexpr uint64_t kSharedRows = 1152;
   /* The output head: 129280 = 64768 + 64512 vocabulary rows, 256-aligned. */
   static constexpr uint64_t kVocabRows = 64768;
 };

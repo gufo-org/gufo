@@ -85,7 +85,7 @@ inference needs:
 - **Files:** read-only models, binary and extension store. Only `/tmp` and a
   [`--cache-disk`](../cache.md#disk) directory need to be writable.
 - **Privileges:** no capabilities and no new privileges; an unlimited
-  `memlock` limit, as in [install](../install.md#container).
+  `memlock` limit, as in [install](../install/container.md).
 
 Install or build the extension in a separate step, with network access but no
 devices or models, and pin an exact commit. Gufo has no authentication, so
@@ -140,7 +140,7 @@ lists no `host_extensions` and says why, so `install` refuses before building.
 
 ## Linux source and CMake recipe
 
-From a Gufo checkout with the [build dependencies](../install.md#build-from-source)
+From a Gufo checkout with the [build dependencies](../install/source.md)
 or inside `nix develop`:
 
 ```sh

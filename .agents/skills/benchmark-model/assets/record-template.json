@@ -1,0 +1,58 @@
+{
+  "schema": "gufo-benchmark-record/1",
+  "model": {
+    "name": "<Model name>",
+    "short": "<Tab label>",
+    "category": "<embedding | reranker | asr | tts | music | image | video | 3d>",
+    "summary": "<What the model is and which build is measured, in one or two sentences.>",
+    "format": "<Weights format, e.g. BF16 safetensors>",
+    "sources": ["src/models/<dir>/**", "src/families/<family>/<component>/**"],
+    "variants": {"default": {"label": "<Weights label>"}}
+  },
+  "engines": {
+    "gufo": {"name": "Gufo", "role": "subject"},
+    "<reference>": {"name": "<Reference project>", "role": "reference", "homepage": "https://<project>"}
+  },
+  "engine": "gufo",
+  "label": "<short run label, e.g. single-request>",
+  "run": {
+    "date": "<YYYY-MM-DD, default today>",
+    "build": "nix-release",
+    "command": ["gufo", "serve", "<command>", "<public flags only>"],
+    "notes": ["<Warm-up, repetitions, statistic (median of N), cache state; one fact per note.>"]
+  },
+  "suites": [
+    {
+      "id": "single-request",
+      "title": "Single request",
+      "fixed": {"concurrency": 1},
+      "axes": ["<axes from profiles.<category>.suites.single-request>"],
+      "metrics": ["<metrics from profiles.<category>.suites.single-request>"],
+      "compare": "<reference>",
+      "results": []
+    },
+    {
+      "id": "loading",
+      "title": "Loading time",
+      "fixed": {},
+      "axes": ["model_variant"],
+      "metrics": ["load_ready_s"],
+      "results": []
+    }
+  ],
+  "results": [
+    {
+      "suite": "single-request",
+      "params": {"<axis>": "<value>"},
+      "status": "measured",
+      "metrics": {"<metric>": {"value": 0.0, "sd": null, "n": 3}},
+      "evidence": {"<raw per-sample data, hashes, counts>": []}
+    },
+    {
+      "suite": "loading",
+      "params": {"model_variant": "default"},
+      "status": "todo",
+      "reason": "<Why it is not measured yet>"
+    }
+  ]
+}

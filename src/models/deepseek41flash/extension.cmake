@@ -179,6 +179,8 @@ _deepseek41flash_test(text_contract "cpu;tools"
   LINK_LIBRARIES gufo_deepseek41flash)
 _deepseek41flash_test(tp_plan "cpu;tp"
   LINK_LIBRARIES gufo_deepseek41flash)
+_deepseek41flash_test(tp_dspark "cpu;tp"
+  LINK_LIBRARIES gufo_deepseek41flash)
 
 # The GPU tests and probes need HIP, and the ones whose fixtures use POSIX file
 # calls need Linux: extension.json declares both, so these calls build nothing

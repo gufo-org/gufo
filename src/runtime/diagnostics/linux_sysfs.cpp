@@ -379,7 +379,10 @@ std::optional<GttInfo> LinuxSysfs::ReadGtt(
   if (!total_bytes || !used_bytes || *total_bytes == 0) {
     return std::nullopt;
   }
-  return GttInfo{*total_bytes, *used_bytes};
+  std::uint64_t vram_bytes = 0;
+  if (const auto vram = ReadFile(device_dir / "mem_info_vram_total"))
+    vram_bytes = ParseUint64(*vram).value_or(0);
+  return GttInfo{*total_bytes, *used_bytes, vram_bytes};
 }
 
 std::optional<GttInfo> LinuxSysfs::QueryGtt() const {

@@ -1,20 +1,19 @@
-"""Render BENCHMARKS.md tables from artifacts, keeping hand-entered cells."""
+"""Render BENCHMARKS.md tables from benchmarks.json, keeping hand-entered cells."""
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from dataclasses import dataclass
 from typing import Any
 
-from .artifacts import artifact_path, load_artifact
+from . import store
 from .config import BenchConfig, TableSpec
 
 TODO = "TODO"
-NA = "N/A"  # unavailable comparison (see artifacts/unavailable.json)
+NA = "N/A"  # unavailable comparison (unsupported reference results)
 MARKER_RE = re.compile(
-    r"<!-- bench:(?P<id>[\w-]+) -->\n(?P<body>.*?)<!-- /bench -->", re.DOTALL
+    r"<!-- bench:(?P<id>[\w-]+(?:@[\w-]+)?) -->\n(?P<body>.*?)<!-- /bench -->", re.DOTALL
 )
 NUMBER_RE = re.compile(r"[-+]?\d[\d,]*\.?\d*")
 
@@ -230,8 +229,8 @@ def _row_values(config: BenchConfig, table: TableSpec) -> dict[str, dict[str, st
         modes = table.spec.get("modes", ["ar"])
         if len(modes) == 1:
             mode = modes[0]
-            gufo = load_artifact(artifact_path(config, table, "gufo", mode))
-            reference = load_artifact(artifact_path(config, table, "reference", None if mode == "ar" else mode))
+            gufo = store.legacy_artifact(config, table, "gufo", mode)
+            reference = store.legacy_artifact(config, table, "reference", None if mode == "ar" else mode)
             for users in table.spec["concurrency"]:
                 g, r = _serving_rate(gufo, users), _serving_rate(reference, users)
                 values[str(users)] = {
@@ -241,10 +240,10 @@ def _row_values(config: BenchConfig, table: TableSpec) -> dict[str, dict[str, st
                 }
             return values
         mode = config.speculative["mode"]
-        gufo_ar = load_artifact(artifact_path(config, table, "gufo", "ar"))
-        gufo_spec = load_artifact(artifact_path(config, table, "gufo", mode))
-        reference = load_artifact(artifact_path(config, table, "reference"))
-        ref_spec = load_artifact(artifact_path(config, table, "reference", mode))
+        gufo_ar = store.legacy_artifact(config, table, "gufo", "ar")
+        gufo_spec = store.legacy_artifact(config, table, "gufo", mode)
+        reference = store.legacy_artifact(config, table, "reference")
+        ref_spec = store.legacy_artifact(config, table, "reference", mode)
         def rate(report: dict[str, Any] | None, users: int) -> str | None:
             value = _serving_rate(report, users)
             return None if value is None else _fmt(value)
@@ -261,12 +260,12 @@ def _row_values(config: BenchConfig, table: TableSpec) -> dict[str, dict[str, st
             }
         return values
 
-    gufo = load_artifact(artifact_path(config, table, "gufo"))
+    gufo = store.legacy_artifact(config, table, "gufo")
     if kind == "single" and table.speculative and not config.reference_speculative:
         ar_table = config.table("single-ar" + (f"-{table.variant}" if table.variant else ""))
-        reference = load_artifact(artifact_path(config, ar_table, "reference"))
+        reference = store.legacy_artifact(config, ar_table, "reference")
     else:
-        reference = load_artifact(artifact_path(config, table, "reference"))
+        reference = store.legacy_artifact(config, table, "reference")
     g_rows = (gufo or {}).get("rows", {})
     r_rows = (reference or {}).get("rows", {})
 
@@ -301,6 +300,9 @@ def _serving_rate(report: dict[str, Any] | None, users: int) -> float | None:
     """Mean of the summed individual decode rates in each measured cohort."""
     if report is None:
         return None
+    stored = report.get(store.VALUES_KEY)
+    if stored is not None:
+        return stored.get(f"c{users}")
     result = report.get("results", {}).get(f"c{users}")
     if result is None or "unavailable" in result:
         return None
@@ -361,15 +363,8 @@ def _ref(fresh: str | None, unavailable: bool = False) -> str:
 
 
 def unavailable_rows(config: BenchConfig, table: TableSpec) -> set[str] | None:
-    """Row labels whose reference cells are declared unmeasurable; None for none, {'*'} for all."""
-    path = config.artifacts_dir / "unavailable.json"
-    if not path.exists():
-        return None
-    data = json.loads(path.read_text(encoding="utf-8"))
-    entry = data.get(table.id) or data.get(table.base)
-    if not entry:
-        return None
-    return set(entry)
+    """Row labels whose reference cells are declared unmeasurable; None for none."""
+    return store.declared_unavailable(config, table)
 
 
 def render_table(config: BenchConfig, table: TableSpec, existing: dict[str, dict[str, str]] | None) -> str:
@@ -458,18 +453,42 @@ def render_table(config: BenchConfig, table: TableSpec, existing: dict[str, dict
 
 def render_document(config: BenchConfig, document: str, only: set[str] | None = None) -> tuple[str, list[str]]:
     existing = existing_tables(document)
-    known = {t.id: t for t in config.tables()}
+    known = {t.id: t for t in config.tables() if not t.generic}
     rendered: list[str] = []
 
-    def replace(match: re.Match[str]) -> str:
-        table_id = match.group("id")
-        if table_id not in known or (only and table_id not in only):
-            return match.group(0)
-        body = render_table(config, known[table_id], existing.get(table_id))
-        rendered.append(table_id)
-        return f"<!-- bench:{table_id} -->\n{body}<!-- /bench -->"
+    from gufo import benchmarks as bench
 
-    return MARKER_RE.sub(replace, document), rendered
+    from .tp2 import TABLES as TP2_TABLES, render_table as render_tp2
+
+    stored = store.load(config)
+
+    def replace(match: re.Match[str]) -> str:
+        marker = match.group("id")
+        table_id, platform = bench.marker_platform(stored or {}, marker)
+        if (table_id not in known and table_id not in TP2_TABLES) or (only and table_id not in only) \
+                or platform is None:
+            return match.group(0)
+        # One platform per table: `<id>` shows the default platform, `<id>@<platform-slug>` another.
+        previous = config.__dict__.get("platform")
+        config.__dict__["platform"] = platform
+        try:
+            if table_id in TP2_TABLES:
+                body = render_tp2(config, table_id)
+            else:
+                body = render_table(config, known[table_id], existing.get(marker))
+        finally:
+            config.__dict__["platform"] = previous
+        rendered.append(marker)
+        return f"<!-- bench:{marker} -->\n{body}<!-- /bench -->"
+
+    updated = MARKER_RE.sub(replace, document)
+    # Suites without a model-bench layout (added by hand or another tool) use the generic table.
+    others = {suite["id"] for suite in (stored or {}).get("suites", [])} - set(known) - set(TP2_TABLES)
+    if stored and others and (only is None or others & only):
+        updated, generic = bench.render_document(stored, bench.load_registry(), updated,
+                                                 only=others & only if only else others)
+        rendered += generic
+    return updated, rendered
 
 
 def _serving_output_tokens(result: dict[str, Any]) -> int | None:
@@ -489,7 +508,7 @@ def multi_summary(config: BenchConfig) -> list[str]:
         pairs = [(target, None if target == "reference" and mode == "ar" else mode)
                  for target in ("gufo", "reference") for mode in table.spec.get("modes", ["ar"])]
         for target, suffix in pairs:
-            report = load_artifact(artifact_path(config, table, target, suffix))
+            report = store.legacy_artifact(config, table, target, suffix)
             if report is None:
                 continue
             measured = [int(k[1:]) for k, v in report.get("results", {}).items() if "unavailable" not in v]
@@ -515,7 +534,7 @@ def hand_cells(config: BenchConfig, document: str) -> dict[str, list[str]]:
     tables = existing_tables(document)
     result: dict[str, list[str]] = {}
     for table in config.tables():
-        if table.id not in tables:
+        if table.id not in tables or table.generic:
             continue
         layout = layout_for(config, table)
         owned = [c.header for c in layout.columns[1:] if c.owner == "gufo"]
@@ -533,9 +552,9 @@ def hand_cells(config: BenchConfig, document: str) -> dict[str, list[str]]:
 
 def todo_rows(config: BenchConfig, document: str, table: TableSpec, target: str,
               workload: str | None = None) -> set[str] | None:
-    """Row labels whose target-owned cells are TODO; None when the table is absent."""
+    """Row labels whose target-owned cells are TODO; None (every row) when the table is absent or generic."""
     tables = existing_tables(document)
-    if table.id not in tables:
+    if table.id not in tables or table.generic:
         return None
     layout = layout_for(config, table)
     owned = [c.header for c in layout.columns[1:]

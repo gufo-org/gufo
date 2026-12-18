@@ -704,7 +704,8 @@ void {name}_register(gufo::ext::Registry&) {{}}
         # one configure. A different copy fails, naming what differs, and so
         # does a link to the copy from an extension that doesn't vendor it.
         aext, bext = self.vendoring("aext"), self.vendoring("bext")
-        self.configure(f"-DGUFO_EXTENSION_DIRS={aext.as_posix()};{bext.as_posix()}")
+        output = self.configure(f"-DGUFO_EXTENSION_DIRS={aext.as_posix()};{bext.as_posix()}")
+        self.assertNotIn("CMP0218", output)
         built = [e["name"] for e in self.run_fixture()["builtExtensions"]]
         self.assertIn("aext", built)
         self.assertIn("bext", built)

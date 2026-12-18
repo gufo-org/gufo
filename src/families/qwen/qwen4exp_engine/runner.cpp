@@ -1028,26 +1028,20 @@ public:
       return;
     sessions = std::max<std::size_t>(sessions, 1);
     const auto mode = gufo::core::SessionMode::kSpeculative;
-    const auto fit = [&](std::uint32_t rows) {
+    const auto fit = [&](std::uint32_t rows) -> CopyRowFit {
       model_->LimitCopyRows(rows);
       const std::size_t deferred = model_->DeferredScratchBytes();
       if (free_bytes <= deferred)
-        return mem::SessionFit::Kind::kRefused;
-      return mem::FitSessions(sessions,
-                              model_->SessionBytes(mode, max_context_),
-                              model_->DemandMappedBytes(mode, max_context_),
-                              free_bytes - deferred)
-          .kind;
+        return {.fit = {.kind = mem::SessionFit::Kind::kRefused}};
+      return FitCopyRowWidth(sessions, model_->SessionBytes(mode, max_context_),
+                             model_->DemandMappedBytes(mode, max_context_),
+                             free_bytes - deferred);
     };
-    std::uint32_t rows = rocm::Executor::kWideRows;
-    while (rows > 8 && fit(rows) != mem::SessionFit::Kind::kFits)
-      rows -= 8;
-    // When no width fits every session at full context, the sessions share
-    // their K/V (mem::FitSessions): keep the widest width that allows it.
-    if (fit(rows) != mem::SessionFit::Kind::kFits)
-      for (rows = rocm::Executor::kWideRows;
-           rows > 8 && fit(rows) == mem::SessionFit::Kind::kRefused;)
-        rows -= 8;
+    // Prefer the widest width that fits every session at full context; when
+    // sessions share demand-mapped K/V, keep the widest width that shares from
+    // `full_sessions` alone before falling back to one that dips into the
+    // remainder for a single full context.
+    const std::uint32_t rows = SelectCopyRows(rocm::Executor::kWideRows, fit);
     model_->LimitCopyRows(rows);
   }
 

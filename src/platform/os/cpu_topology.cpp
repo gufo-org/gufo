@@ -4,6 +4,7 @@
 #include <string>
 
 #if defined(__linux__)
+#include <dirent.h>
 #include <sched.h>
 
 #include <cstdio>
@@ -114,6 +115,27 @@ bool PinCurrentThread(const std::vector<int>& cpus) noexcept {
   return CPU_COUNT(&set) > 0 && sched_setaffinity(0, sizeof(set), &set) == 0;
 }
 
+bool PinProcess(const std::vector<int>& cpus) noexcept {
+  cpu_set_t set;
+  CPU_ZERO(&set);
+  for (const int c : cpus)
+    if (c >= 0 && c < CPU_SETSIZE)
+      CPU_SET(c, &set);
+  if (CPU_COUNT(&set) == 0)
+    return false;
+  DIR* tasks = opendir("/proc/self/task");
+  if (tasks == nullptr)
+    return false;
+  bool ok = true;
+  while (const dirent* entry = readdir(tasks)) {
+    const int tid = std::atoi(entry->d_name);
+    if (tid > 0)
+      ok = sched_setaffinity(tid, sizeof(set), &set) == 0 && ok;
+  }
+  closedir(tasks);
+  return ok;
+}
+
 #else
 
 std::vector<int> AllowedCpus() {
@@ -130,6 +152,10 @@ std::vector<std::vector<int>> LastLevelCacheGroups(const std::vector<int>&,
 }
 
 bool PinCurrentThread(const std::vector<int>&) noexcept {
+  return false;
+}
+
+bool PinProcess(const std::vector<int>&) noexcept {
   return false;
 }
 

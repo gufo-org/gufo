@@ -361,11 +361,21 @@ void TestProviderTokenBudget() {
         gufo::server::AsrServiceOptions{.validate_model = false,
                                         .model_id = "asr-budget-test"});
   };
+  const gufo::server::AsrService invalid(
+      {.validate_model = true, .model_id = "asr-budget-test"});
+  assert(!invalid.ready());
+  assert(invalid.initialization_error().find("asr-budget-test") !=
+         std::string::npos);
   // A request without max_tokens gets the provider's default, not 256.
   auto long_recording = service(20000, 65536);
   assert(long_recording->ready());
   assert(long_recording->default_new_tokens() == 20000);
   budget_received = 0;
+  auto hot = PostTranscription(*long_recording, {{"temperature", "1"}});
+  assert(hot.status == 400 &&
+         hot.body.find("invalid_temperature") != std::string::npos);
+  assert(hot.body.find("Qwen3-ASR") == std::string::npos);
+  assert(budget_received == 0);
   assert(PostTranscription(*long_recording, {}).status == 200);
   assert(budget_received == 20000);
   assert(PostTranscription(*long_recording, {{"max_tokens", "65536"}}).status ==
@@ -390,6 +400,188 @@ void TestProviderTokenBudget() {
   assert(equal->ready());
   assert(PostTranscription(*equal, {}).status == 200);
   assert(budget_received == 128);
+}
+
+void TestProviderRequestError() {
+  gufo::server::AsrService service(
+      {.validate_model = false,
+       .model_id = "asr-result-test",
+       .runner = [](const gufo::ext::TranscriptionRequest& request,
+                    const gufo::ext::CancellationCheck&,
+                    TranscriptionResult* out, std::string* error) {
+         if (request.context.empty() && !request.language) {
+           out->text = "ok";
+           return true;
+         }
+         // The same diagnostic can describe a bad request or a broken model.
+         *error = "unsupported token";
+         out->invalid_request =
+             request.context == "reserved" || request.language.has_value();
+         return false;
+       }});
+  auto rejected = PostTranscription(service, {{"prompt", "reserved"}});
+  assert(rejected.status == 400);
+  const auto body = gufo::json::parse(rejected.body);
+  const auto* error = body.find("error");
+  assert(error && error->member_str("type") == "invalid_request_error");
+  assert(error->member_str("code") == "invalid_transcription_request");
+  assert(error->member_str("message") == "unsupported token");
+
+  auto stream =
+      PostTranscription(service, {{"language", "bad"}, {"stream", "true"}});
+  assert(stream.status == 200 && stream.streaming_body);
+  std::string events;
+  stream.streaming_body([&](std::string_view bytes) {
+    events += bytes;
+    return true;
+  });
+  assert(stream.stream_log->error_event_sent);
+  assert(stream.stream_log->error_code == "invalid_transcription_request");
+  assert(events.find(R"("code":"invalid_transcription_request")") !=
+         std::string::npos);
+  assert(events.find("transcript.text.done") == std::string::npos);
+
+  auto failed = PostTranscription(service, {{"prompt", "ordinary"}});
+  assert(failed.status == 500);
+  assert(gufo::json::parse(failed.body).find("error")->member_str("code") ==
+         "transcription_failed");
+  assert(PostTranscription(service, {}).status == 200);
+}
+
+void TestTimestampGranularities() {
+  int calls = 0;
+  auto result = TimedResult();
+  result.text = "Hello Yes";
+  gufo::server::AsrService service(
+      {.validate_model = false,
+       .model_id = "asr-result-test",
+       .runner = [&](const gufo::ext::TranscriptionRequest&,
+                     const gufo::ext::CancellationCheck&,
+                     TranscriptionResult* out, std::string*) {
+         ++calls;
+         *out = result;
+         return true;
+       }});
+  using Field = std::pair<std::string, std::string>;
+  const Field verbose{"response_format", "verbose_json"};
+  const Field word{"timestamp_granularities[]", "word"};
+  const Field segment{"timestamp_granularities[]", "segment"};
+  const auto post = [&](std::vector<Field> fields) {
+    auto response = PostTranscription(service, fields);
+    assert(response.status == 200);
+    return gufo::json::parse(response.body);
+  };
+  auto all = post({verbose});
+  assert(all.contains("segments") && all.contains("words"));
+  assert(post({word, verbose, segment}).dump() == all.dump());
+  auto words = post({verbose, word, word});
+  assert(words.find("words")->items().size() == 2);
+  assert(words.contains("word_timestamp_source"));
+  assert(!words.contains("segments") &&
+         !words.contains("segment_timestamp_source"));
+  auto segments = post({segment, verbose});
+  assert(segments.find("segments")->items().size() == 2);
+  assert(segments.contains("segment_timestamp_source"));
+  assert(!segments.contains("words") &&
+         !segments.contains("word_timestamp_source"));
+  assert(PostTranscription(service, {word}).status == 400);
+  assert(PostTranscription(
+             service, {verbose, word, {"timestamp_granularities[]", "bad"}})
+             .status == 400);
+  for (const Field& field :
+       {verbose, Field{"file", "other"}, Field{"unknown", "x"}}) {
+    auto duplicate = PostTranscription(service, {field, field});
+    assert(duplicate.status == 400);
+    assert(duplicate.body.find("invalid_multipart") != std::string::npos);
+  }
+  assert(calls == 4);
+  result.words.front().end = 10.0;
+  auto invalid = post({verbose, segment});
+  assert(invalid.contains("incomplete") && invalid.find("segments")->empty());
+  result = {};
+  result.text = "untimed";
+  auto untimed = post({verbose, word});
+  assert(untimed.member_str("text") == "untimed" && !untimed.contains("words"));
+}
+
+void TestDiarizedJson() {
+  auto result = TimedResult();
+  result.text = "Hello Yes";
+  gufo::server::AsrService service(
+      {.validate_model = false,
+       .model_id = "asr-result-test",
+       .runner = [&](const gufo::ext::TranscriptionRequest&,
+                     const gufo::ext::CancellationCheck&,
+                     TranscriptionResult* out, std::string*) {
+         *out = result;
+         return true;
+       }});
+  const std::pair<std::string, std::string> format{"response_format",
+                                                   "diarized_json"};
+  const auto post = [&] {
+    auto response = PostTranscription(service, {format});
+    assert(response.status == 200);
+    return gufo::json::parse(response.body);
+  };
+  auto body = post();
+  assert(body.member_str("task") == "transcribe");
+  assert(body.find("usage")->member_size("seconds") == 2);
+  assert(!body.contains("words"));
+  assert(body.member_size("speaker_count") == 2);
+  assert(body.member_str("diarization_status") == "complete");
+  const auto& segments = body.find("segments")->items();
+  assert(segments.size() == 2);
+  assert(segments[0].member_str("id") != segments[1].member_str("id"));
+  assert(segments[0].member_str("type") == "transcript.text.segment");
+  assert(segments[0].member_double("end") > segments[1].member_double("start"));
+  assert(segments[1].member_str("speaker") == "speaker-1");
+  auto stream = PostTranscription(service, {format, {"stream", "true"}});
+  assert(stream.status == 200 && stream.streaming_body);
+  std::vector<std::string> events;
+  stream.streaming_body([&](std::string_view data) {
+    events.emplace_back(data);
+    return true;
+  });
+  assert(events.size() == 4);
+  for (std::size_t i = 0; i < 2; ++i)
+    assert(events[i + 1] == "event: transcript.text.segment\ndata: " +
+                                segments[i].dump() + "\n\n");
+  assert(events.back().starts_with("event: transcript.text.done"));
+  auto close = PostTranscription(service, {format, {"stream", "true"}});
+  int writes = 0;
+  close.streaming_body([&](std::string_view) { return ++writes < 2; });
+  assert(writes == 2 && close.stream_log->error_code == "cancelled");
+
+  result.segments[0].speaker = "speaker-1";
+  auto single = post();
+  assert(single.member_size("speaker_count") == 1);
+  assert(single.member_str("diarization_status") == "complete");
+  result.segments[0].speaker.reset();
+  auto partial = post();
+  assert(partial.member_str("text") == result.text);
+  assert(partial.member_str("diarization_status") == "partial");
+  assert(partial.find("segments")->size() == 1);
+  for (auto& row : result.segments)
+    row.text.clear();
+  auto words = post();
+  assert(words.find("segments")->items()[0].member_str("text") == "Hello");
+  assert(words.find("segments")->items()[0].member_double("start") == 0.1);
+  result.unaligned_words = 1;
+  result.alignment_status = "partial";
+  auto unaligned = post();
+  assert(unaligned.member_str("diarization_status") == "partial");
+  assert(unaligned.member_size("unaligned_words") == 1);
+  assert(unaligned.member_str("alignment_status") == "partial");
+  assert(unaligned.member_size("speaker_count") == 2);
+  assert(unaligned.member_str("text") == result.text);
+  result.words[0].end = 10.0;
+  auto invalid = post();
+  assert(invalid.contains("speaker_count") &&
+         invalid.member_size("speaker_count") == 0);
+  assert(invalid.member_str("text") == result.text &&
+         invalid.contains("incomplete"));
+  assert(invalid.find("segments")->empty());
+  assert(invalid.member_str("diarization_status") == "unavailable");
 }
 
 enum class SseMode {
@@ -600,6 +792,9 @@ int main() {
   TestIncompleteAlignment();
   TestProviderCapabilities();
   TestProviderTokenBudget();
+  TestProviderRequestError();
+  TestTimestampGranularities();
+  TestDiarizedJson();
   TestExecutionProvenance();
   for (const auto mode :
        {SseMode::kComplete, SseMode::kPartial, SseMode::kInvalidBounds,

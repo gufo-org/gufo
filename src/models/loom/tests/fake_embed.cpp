@@ -456,7 +456,9 @@ int loom_text_embed_row_restore(loom_text_embed_t*, uint32_t,
   return 1;
 }
 void loom_text_embed_checkpoint_release(loom_text_embed_t*,
-                                        loom_text_embed_checkpoint_t*) {}
+                                        loom_text_embed_checkpoint_t* c) {
+  fake::state().released.push_back(c);
+}
 void loom_text_embed_image_layout(loom_text_embed_t*,
                                   loom_text_embed_image_layout_t* l) {
   std::memset(l, 0, sizeof(*l));

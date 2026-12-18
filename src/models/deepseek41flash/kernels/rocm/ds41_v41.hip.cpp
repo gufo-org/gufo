@@ -1,6 +1,7 @@
 /* DeepSeek V4.1 Flash decode and prefill kernels; see ds41_v41.h. */
 #include "ds41_v41.h"
 
+#include <hip/hip_ext.h>
 #include <hip/hip_fp16.h>
 #include <hip/hip_runtime.h>
 
@@ -1367,6 +1368,8 @@ __global__ void __launch_bounds__(kMixSmallThreads)
  * issued up front instead of one per loop iteration. */
 constexpr uint32_t kCollapseThreads = 1024;
 constexpr uint32_t kCollapsePer = 8;
+/* The routed rows a decode MoE sum adds (the model's top-k). */
+constexpr uint32_t kCollapseRows = 6;
 
 template<uint32_t kHcN>
 __global__ void __launch_bounds__(kCollapseThreads)
@@ -1926,16 +1929,18 @@ __global__ __launch_bounds__(256) void indexer_score_small_kernel(
  * binary16 [token][dim] (double buffered), and the relu-weighted head sum
  * stays in fp32. Rows were 128 per block, each block converting every head's
  * queries again: twice the rows halve that traffic. head_dim 128; grid
- * (ceil(len / kScoreWmmaRows), ceil(n / 16)). */
+ * (ceil(len / kScoreWmmaRows), ceil(n / 16)). Ten waves per SIMD (144
+ * VGPRs, was 224) fit two 16-wave blocks per WGP: 8,192 tokens over a 20K
+ * history 22.4 -> 15.2 ms, the same scores. */
 constexpr uint32_t kScoreWmmaWaves = 16, kScoreWmmaRows = 16 * kScoreWmmaWaves,
                    kScoreWmmaTokens = 32;
 template<bool kMasked>
-__global__
-__launch_bounds__(32 * kScoreWmmaWaves) void indexer_score_wmma_kernel(
-    const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
-    float* score, uint64_t score_stride, const uint32_t* mask,
-    uint64_t mask_stride, uint32_t pos0, uint32_t n, uint32_t ratio,
-    uint32_t heads) {
+__global__ __launch_bounds__(32 * kScoreWmmaWaves)
+    __attribute__((amdgpu_waves_per_eu(10))) void indexer_score_wmma_kernel(
+        const float* q, ds41_fp4_rows keys, const float* w, float w_scale,
+        float* score, uint64_t score_stride, const uint32_t* mask,
+        uint64_t mask_stride, uint32_t pos0, uint32_t n, uint32_t ratio,
+        uint32_t heads) {
   using v16h = __attribute__((__vector_size__(16 * sizeof(_Float16)))) _Float16;
   using v8f = __attribute__((__vector_size__(8 * sizeof(float)))) float;
   union Frag {
@@ -2528,12 +2533,6 @@ __device__ __forceinline__ float max16(float v) {
   v = fmaxf(v, dpp_f32<0x141>(v));
   return fmaxf(v, dpp_f32<0x140>(v));
 }
-__device__ __forceinline__ float sum16(float v) {
-  v += dpp_f32<0xb1>(v);
-  v += dpp_f32<0x4e>(v);
-  v += dpp_f32<0x141>(v);
-  return v + dpp_f32<0x140>(v);
-}
 
 constexpr uint32_t kAttnRope = 64;  // the fused rotations' rope_dim
 constexpr uint32_t kAttnRows = 16;
@@ -2590,13 +2589,17 @@ __device__ __forceinline__ void lds_barrier() {
  * q holds DS41_V41_DENSE_OUT_QROPE heads: the FP16 dimensions are the values
  * the FP32 rows round to, and the rope dimensions the same floats. The
  * kernel's code is kept within the instruction cache (a rolled epilogue,
- * DPP reductions, table decoding); larger code ran several times slower. */
+ * DPP reductions, table decoding); larger code ran several times slower.
+ * Six waves per SIMD (235 VGPRs instead of 253) let two blocks share a
+ * compute unit, which hides each block's barrier phases: 8,192 rows of 32
+ * heads 18.0 -> 14.6 ms. */
 template<bool kQRope>
-__global__ __launch_bounds__(256) void attention_f16_kernel(
-    const void* q, const float* ring, const float* chunk, uint32_t window,
-    uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
-    uint32_t ratio, const float* sinks, float* out, _Float16* out16,
-    uint32_t pos0, uint32_t heads, float scale, const float2* rope) {
+__global__ __launch_bounds__(256)
+    __attribute__((amdgpu_waves_per_eu(6))) void attention_f16_kernel(
+        const void* q, const float* ring, const float* chunk, uint32_t window,
+        uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
+        uint32_t ratio, const float* sinks, float* out, _Float16* out16,
+        uint32_t pos0, uint32_t heads, float scale, const float2* rope) {
   constexpr uint32_t DIM = 512, HEADS = 32, ROWS = kAttnRows, ROPE = kAttnRope,
                      TAIL = DIM - ROPE;
   const uint32_t token = blockIdx.x;
@@ -2807,9 +2810,19 @@ __global__ __launch_bounds__(256) void attention_f16_kernel(
                                : -INFINITY;
       const float m_new = fmaxf(soft_max[jj], max16(s));
       const float e = l16 < nr ? expf(s - m_new) : 0.0f;
-      const float sum = sum16(e);
+      /* The sum's last exchange enters the denominator's FMA, with the
+       * other partial added after it: fast math left this order to the
+       * compiler, whose choice changed with the register budget. */
+      float part_sum = e;
+      part_sum += dpp_f32<0xb1>(part_sum);
+      part_sum += dpp_f32<0x4e>(part_sum);
+      part_sum += dpp_f32<0x141>(part_sum);
+      const float last = dpp_f32<0x140>(part_sum);
       const float factor = expf(soft_max[jj] - m_new);
-      soft_den[jj] = soft_den[jj] * factor + sum;
+      {
+#pragma clang fp reassociate(off) contract(off)
+        soft_den[jj] = __builtin_fmaf(soft_den[jj], factor, last) + part_sum;
+      }
       soft_max[jj] = m_new;
       if (l16 == 0)
         softmax_rescale[head] = factor;
@@ -3950,6 +3963,19 @@ uint32_t max_comp_len(uint32_t pos0, uint32_t n, uint32_t ratio) {
 
 }  // namespace
 
+__global__ void bridge_kernel() {}
+
+extern "C" void ds41_v41_bridge(uint64_t bytes) {
+  if (bytes < DS41_V41_BRIDGE_BYTES)
+    return;
+  /* A failed launch only loses the head start: clear its error so the next
+   * launch check does not report it. */
+  if (hipExtLaunchKernel(reinterpret_cast<const void*>(bridge_kernel), dim3(1),
+                         dim3(32), nullptr, 0, nullptr, nullptr, nullptr,
+                         hipExtAnyOrderLaunch) != hipSuccess)
+    (void)hipGetLastError();
+}
+
 extern "C" int ds41_v41_matmul_bf16(const uint16_t* w, const float* x,
                                     float* out, uint32_t rows, uint32_t k,
                                     uint32_t n) {
@@ -4737,7 +4763,7 @@ namespace {
  * Computes the exact same per-stream expanded values as hc_expand_kernel /
  * hc_expand_sum_kernel, stores them to `out`, and immediately folds them into
  * the RMSNorm collapse without reading `out` back from memory. */
-template<bool kSum>
+template<bool kSum, uint32_t kRows = 0>
 __global__ void __launch_bounds__(kCollapseThreads)
     hc_expand_collapse_norm_kernel(const float* x, const float* extra,
                                    uint32_t rows, const float* residual,
@@ -4768,8 +4794,19 @@ __global__ void __launch_bounds__(kCollapseThreads)
       float yt;
       if constexpr (kSum) {
         yt = extra ? extra[t * dim + i] : 0.0f;
-        for (uint32_t r = 0; r < rows; r++)
-          yt += x[(t * rows + r) * dim + i];
+        if constexpr (kRows > 0) {
+          /* All rows load before the first add, which keep their order. */
+          float xr[kRows];
+#pragma unroll
+          for (uint32_t r = 0; r < kRows; r++)
+            xr[r] = x[(t * kRows + r) * dim + i];
+#pragma unroll
+          for (uint32_t r = 0; r < kRows; r++)
+            yt += xr[r];
+        } else {
+          for (uint32_t r = 0; r < rows; r++)
+            yt += x[(t * rows + r) * dim + i];
+        }
       } else {
         yt = x[t * dim + i];
       }
@@ -4803,7 +4840,7 @@ __global__ void __launch_bounds__(kCollapseThreads)
   }
 }
 
-__device__ uint32_t g_router_done[DS41_V41_ROUTER_FUSED_MAX_TOKENS];
+__device__ uint32_t g_router_done[1];
 
 /* Single-token BF16 router matvec + top-k route: 128 threads (4 waves/block)
  * launches 96 blocks across all 40 CUs (instead of 32 blocks at 384 threads),
@@ -4968,17 +5005,19 @@ __global__ void __launch_bounds__(128)
   }
 }
 
-/* Fused decode BF16 router matvec + top-k route: each wave reads one expert's
- * BF16 row once and computes up to kBatch tokens (preserving
- * matmul_bf16_vec8_kernel's exact dot order); the last block of each token
- * chunk runs route_kernel's exact top-k over every completed logits row. */
+/* The DS41 embedding width, whose router rows the matvec preloads. */
+constexpr uint32_t kRouterDim = 5120;
+
+/* Decode BF16 router matvec for up to kBatch tokens: each wave reads one
+ * expert's BF16 row once and computes every token (preserving
+ * matmul_bf16_vec8_kernel's exact dot order); route_kernel then routes each
+ * token in its own block. A fused top-k in the last block routed the tokens
+ * one after another, 2-2.5x the matvec's time at 4-8 tokens. */
 template<uint32_t kBatch>
 __global__ void __launch_bounds__(kRouteMaxExperts)
-    router_bf16_route_kernel(const uint16_t* w, const float* x,
-                             float* all_logits, const float* bias,
-                             int32_t* all_ids, float* all_weights,
-                             uint32_t n_experts, uint32_t dim, uint32_t k,
-                             float route_scale, uint32_t n_tokens) {
+    router_bf16_logits_kernel(const uint16_t* w, const float* x,
+                              float* all_logits, uint32_t n_experts,
+                              uint32_t dim, uint32_t n_tokens) {
   const uint32_t t0 = blockIdx.y * kBatch;
   const uint32_t nt = min(kBatch, n_tokens - t0);
   const uint32_t waves = blockDim.x / warpSize;
@@ -4986,7 +5025,8 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
   const uint32_t lane = threadIdx.x % warpSize;
   const uint32_t row = blockIdx.x * waves + wave;
   if (row < n_experts) {
-    const uint4* r = reinterpret_cast<const uint4*>(w + (uint64_t)row * dim);
+    typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
+    const u32x4* r = reinterpret_cast<const u32x4*>(w + (uint64_t)row * dim);
     const float4* xt[kBatch];
     float acc[kBatch];
 #pragma unroll
@@ -4995,10 +5035,20 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
       xt[bt] = reinterpret_cast<const float4*>(x + (uint64_t)t * dim);
       acc[bt] = 0.0f;
     }
+    /* DS41 rows are 5120 wide: every lane's 20 weight words load before the
+     * first product, which keep their order (1.7x faster at 4 tokens). */
+    constexpr uint32_t kIters = kRouterDim / 8 / 32;
+    u32x4 pre[kIters];
+    const bool whole = dim == kRouterDim;
+    if (whole) {
+#pragma unroll
+      for (uint32_t j = 0; j < kIters; j++)
+        pre[j] = __builtin_nontemporal_load(r + lane + j * warpSize);
+    }
 #pragma unroll 4
     for (uint32_t i = lane; i < dim / 8; i += warpSize) {
-      const uint4 packed = r[i];
-      const uint32_t words[4] = {packed.x, packed.y, packed.z, packed.w};
+      const u32x4 packed = whole ? pre[(i - lane) / warpSize] : r[i];
+      const uint32_t words[4] = {packed[0], packed[1], packed[2], packed[3]};
       float wv[8];
 #pragma unroll
       for (uint32_t e = 0; e < 4; e++) {
@@ -5021,120 +5071,6 @@ __global__ void __launch_bounds__(kRouteMaxExperts)
           all_logits[(uint64_t)(t0 + bt) * n_experts + row] = v;
       }
     }
-  }
-  __syncthreads();
-  __shared__ bool last;
-  if (threadIdx.x == 0) {
-    __threadfence();
-    last = atomicAdd(&g_router_done[blockIdx.y], 1u) == gridDim.x - 1u;
-  }
-  __syncthreads();
-  if (!last)
-    return;
-  __threadfence();
-  if (threadIdx.x == 0)
-    g_router_done[blockIdx.y] = 0u;
-
-  __shared__ float cand_v[kRouteWaves][kRouteMaxK];
-  __shared__ float cand_s[kRouteWaves][kRouteMaxK];
-  __shared__ uint32_t cand_i[kRouteWaves][kRouteMaxK];
-  const uint32_t e = threadIdx.x;
-  for (uint32_t bt = 0; bt < nt; bt++) {
-    const uint32_t t = t0 + bt;
-    float* logits = all_logits + (uint64_t)t * n_experts;
-    int32_t* ids = all_ids + (uint64_t)t * k;
-    float* weights = all_weights + (uint64_t)t * k;
-    float score = 0.0f, choice = -INFINITY;
-    uint32_t idx = 0xffffffffu;
-    if (e < n_experts) {
-      const float lx = __hip_atomic_load(&logits[e], __ATOMIC_RELAXED,
-                                         __HIP_MEMORY_SCOPE_AGENT);
-      const float softplus = lx > 20.0f ? lx : log1pf(expf(lx));
-      score = sqrtf(softplus);
-      choice = score + bias[e];
-      idx = e;
-    }
-    for (uint32_t s = 0; s < k; s++) {
-      float v = choice;
-      uint32_t at = idx;
-      for (int o = warpSize / 2; o > 0; o >>= 1) {
-        const float ov = __shfl_xor(v, o);
-        const uint32_t oa = __shfl_xor(at, o);
-        if (route_better(ov, oa, v, at)) {
-          v = ov;
-          at = oa;
-        }
-      }
-      const float sc = __shfl(score, at % warpSize);
-      if (lane == 0) {
-        cand_v[wave][s] = v;
-        cand_i[wave][s] = at;
-        cand_s[wave][s] = sc;
-      }
-      if (idx == at) {
-        choice = -INFINITY;
-        idx = 0xffffffffu;
-      }
-    }
-    __syncthreads();
-    if (wave == 0) {
-      constexpr uint32_t kPer = kRouteWaves * kRouteMaxK / 32;
-      const uint32_t n_cand = waves * k;
-      float cv[kPer], cs[kPer];
-      uint32_t ci[kPer];
-#pragma unroll
-      for (uint32_t j = 0; j < kPer; j++) {
-        const uint32_t q = lane + 32 * j;
-        cv[j] = -INFINITY;
-        ci[j] = 0xffffffffu;
-        cs[j] = 0.0f;
-        if (q < n_cand) {
-          cv[j] = cand_v[q / k][q % k];
-          ci[j] = cand_i[q / k][q % k];
-          cs[j] = cand_s[q / k][q % k];
-        }
-      }
-      float picked[kRouteMaxK];
-      for (uint32_t s = 0; s < k; s++) {
-        float v = -INFINITY, sc = 0.0f;
-        uint32_t at = 0xffffffffu;
-#pragma unroll
-        for (uint32_t j = 0; j < kPer; j++)
-          if (route_better(cv[j], ci[j], v, at)) {
-            v = cv[j];
-            at = ci[j];
-            sc = cs[j];
-          }
-        for (int o = warpSize / 2; o > 0; o >>= 1) {
-          const float ov = __shfl_xor(v, o);
-          const uint32_t oa = __shfl_xor(at, o);
-          const float os = __shfl_xor(sc, o);
-          if (route_better(ov, oa, v, at)) {
-            v = ov;
-            at = oa;
-            sc = os;
-          }
-        }
-#pragma unroll
-        for (uint32_t j = 0; j < kPer; j++)
-          if (ci[j] == at) {
-            cv[j] = -INFINITY;
-            ci[j] = 0xffffffffu;
-          }
-        picked[s] = sc;
-        if (lane == 0)
-          ids[s] = (int32_t)at;
-      }
-      if (lane == 0) {
-        float sum = 0.0f;
-        for (uint32_t s = 0; s < k; s++)
-          sum += picked[s];
-        for (uint32_t s = 0; s < k; s++)
-          weights[s] = picked[s] / (sum + 1.0e-20f) * route_scale;
-      }
-    }
-    if (bt + 1 < nt)
-      __syncthreads();
   }
 }
 
@@ -5162,8 +5098,13 @@ extern "C" int ds41_v41_hc_expand_sum_collapse_norm(
     return 1;
   if (n == 0)
     return 0;
-  hc_expand_collapse_norm_kernel<true><<<n, kCollapseThreads>>>(
-      x, extra, rows, residual, post, comb, out, pre, norm_w, xn, dim, eps);
+  if (rows == kCollapseRows)
+    hc_expand_collapse_norm_kernel<true, kCollapseRows>
+        <<<n, kCollapseThreads>>>(x, extra, rows, residual, post, comb, out,
+                                  pre, norm_w, xn, dim, eps);
+  else
+    hc_expand_collapse_norm_kernel<true><<<n, kCollapseThreads>>>(
+        x, extra, rows, residual, post, comb, out, pre, norm_w, xn, dim, eps);
   return launch_ok("hc expand sum collapse norm");
 }
 
@@ -5172,7 +5113,7 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
                                           int32_t* ids, float* weights,
                                           uint32_t n_experts, uint32_t dim,
                                           uint32_t k, float route_scale,
-                                          uint32_t n) {
+                                          uint32_t n, hipStream_t stream) {
   if (n == 0)
     return 0;
   if (n > DS41_V41_ROUTER_FUSED_MAX_TOKENS || n_experts == 0 ||
@@ -5181,7 +5122,7 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
     return 1;
   if (n == 1) {
     const uint32_t gx = (n_experts + 3u) / 4u;
-    router_bf16_route_single_kernel<<<gx, 128>>>(
+    router_bf16_route_single_kernel<<<gx, 128, 0, stream>>>(
         w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale);
     return launch_ok("router bf16 route");
   }
@@ -5189,10 +5130,13 @@ extern "C" int ds41_v41_router_bf16_route(const uint16_t* w, const float* x,
   const uint32_t waves = threads / 32u;
   const uint32_t gx = (n_experts + waves - 1u) / waves;
   if (n <= 4)
-    router_bf16_route_kernel<4><<<dim3(gx, 1), threads>>>(
-        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale, n);
+    router_bf16_logits_kernel<4>
+        <<<dim3(gx, 1), threads, 0, stream>>>(w, x, logits, n_experts, dim, n);
   else
-    router_bf16_route_kernel<8><<<dim3(gx, (n + 7u) / 8u), threads>>>(
-        w, x, logits, bias, ids, weights, n_experts, dim, k, route_scale, n);
+    router_bf16_logits_kernel<8>
+        <<<dim3(gx, (n + 7u) / 8u), threads, 0, stream>>>(w, x, logits,
+                                                          n_experts, dim, n);
+  route_kernel<<<n, threads, 0, stream>>>(logits, bias, ids, weights, n_experts,
+                                          k, route_scale);
   return launch_ok("router bf16 route");
 }

@@ -34,5 +34,3 @@ real model named by `GUFO_DS41_MODEL`.
 `artifacts/oracle/` holds the token ids of the 3K and 18.5K teacher-forced
 texts and the oracle's scores on them for `UD-IQ2_XXS` with each Engram table.
 `artifacts/bench.json` holds the benchmark card's measurements.
-`artifacts/tp2/` holds the [TP2 pair](ROCM.md#tp2-pair) benchmark runs and
-the one-host runs beside them.

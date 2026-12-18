@@ -912,6 +912,64 @@ bool SwigluCase(const TypeCase& t, int M, int K, std::mt19937& rng) {
 
 /* The FP16 matrix-core dense kernel against the FP32-activation GEMV per
  * token, over `groups` matrices with their own input columns. */
+// A chained launch against the two launches it replaces: o_a into o_b
+// (grouped inputs) and gate/up SwiGLU into down, bit for bit. Three rounds
+// cover both of the chain's alternating states.
+bool ChainCase(const TypeCase& t, int MA, int KA, int rows_per_x, int MB,
+               bool swiglu, int slices_b, std::mt19937& rng) {
+  constexpr float kLimit = 7.0f;
+  const std::size_t groups = rows_per_x ? MA / rows_per_x : 1;
+  const auto wa =
+      RandomBlocks(t, static_cast<std::size_t>(MA) * KA / t.block_values, rng);
+  const auto wu =
+      RandomBlocks(t, static_cast<std::size_t>(MA) * KA / t.block_values, rng);
+  const auto wb =
+      RandomBlocks(t, static_cast<std::size_t>(MB) * MA / t.block_values, rng);
+  std::normal_distribution<float> normal;
+  auto* da = Device(wa);
+  auto* du = Device(wu);
+  auto* db = Device(wb);
+  float *y1 = nullptr, *y2 = nullptr, *c1 = nullptr, *c2 = nullptr;
+  (void)Alloc(&y1, sizeof(float) * MA);
+  (void)Alloc(&y2, sizeof(float) * MB);
+  (void)Alloc(&c1, sizeof(float) * MA);
+  (void)Alloc(&c2, sizeof(float) * MB);
+  bool ok = true;
+  for (int round = 0; round < 3 && ok; ++round) {
+    std::vector<float> x(groups * KA);
+    for (auto& v : x)
+      v = normal(rng);
+    auto* dx = Device(x);
+    const int first =
+        swiglu
+            ? ds41_v41_gemv_swiglu(t.type, da, du, dx, y1, MA, KA, kLimit, 8, 1)
+            : ds41_v41_gemv(t.type, da, dx, y1, MA, KA, rows_per_x, 8, 1,
+                            static_cast<uint32_t>(groups * KA), MA);
+    ok = first == 0 &&
+         ds41_v41_gemv(t.type, db, y1, y2, MB, MA, 0, slices_b, 1, MA, MB) ==
+             0 &&
+         ds41_v41_gemv_chain(t.type, da, swiglu ? du : nullptr, kLimit, dx, c1,
+                             MA, KA, rows_per_x, 8, db, c2, MB, slices_b) == 0;
+    if (ok) {
+      const auto want1 = Host(y1, MA), want2 = Host(y2, MB);
+      const auto got1 = Host(c1, MA), got2 = Host(c2, MB);
+      ok = std::memcmp(want1.data(), got1.data(), sizeof(float) * MA) == 0 &&
+           std::memcmp(want2.data(), got2.data(), sizeof(float) * MB) == 0 &&
+           std::isfinite(got2[0]);
+    }
+    (void)hipFree(dx);
+  }
+  std::printf("chain %-8s %s MA=%d KA=%d MB=%d %s\n", t.name,
+              swiglu ? "swiglu" : "plain", MA, KA, MB,
+              ok ? "identical" : "DIFFERENT");
+  for (void* p :
+       {static_cast<void*>(da), static_cast<void*>(du), static_cast<void*>(db),
+        static_cast<void*>(y1), static_cast<void*>(y2), static_cast<void*>(c1),
+        static_cast<void*>(c2)})
+    (void)hipFree(p);
+  return ok;
+}
+
 bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
                   std::mt19937& rng) {
   const auto w = RandomBlocks(
@@ -994,9 +1052,12 @@ bool DenseF16Case(const TypeCase& t, int M, int N, int K, int groups,
     (void)hipFree(y);
   }
   /* One launch over the first m1 rows and the rest as a second matrix
-   * gives each part's rows of the single launch bit for bit. */
-  if (same && groups == 1 && M >= 512) {
-    const int m1 = M - 256, m2 = 256;
+   * gives each part's rows of the single launch bit for bit, also when
+   * both parts end in a 128-row block (a TP2 rank's shared expert). */
+  for (const int tail : {256, 384}) {
+    if (!same || groups != 1 || M < 512)
+      break;
+    const int m1 = M - tail, m2 = tail;
     float *y1 = nullptr, *y2 = nullptr;
     (void)Alloc(&y1, sizeof(float) * N * m1);
     (void)Alloc(&y2, sizeof(float) * N * m2);
@@ -1175,6 +1236,65 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
          ds41_v41_routed_f16(t.type, dg, nullptr, expert_bytes, x16, 1, dplan,
                              dbounds, dbounds + n_experts + 1, n_tiles,
                              tile_slots, nullptr, 0.0f, y, 0, M, K) == 0;
+  /* The same launch in three row ranges of the plan, with the sorted layout
+   * the TP2 prefill pipelines: a gate/up pair stores plan position p at row
+   * p, and a single projection reads position p's activations from row p.
+   * Both must equal the unranged launch bit for bit. */
+  bool ranged = ok;
+  if (ok) {
+    std::vector<int32_t> order(rows);
+    (void)hipDeviceSynchronize();
+    (void)hipMemcpy(order.data(), dplan, rows * sizeof(int32_t),
+                    hipMemcpyDeviceToHost);
+    const int32_t cut[] = {0, rows / 3, 2 * rows / 3, rows};
+    if (pair) {
+      uint16_t* ys = nullptr;
+      ranged = Alloc(&ys, sizeof(uint16_t) * n_out) == hipSuccess;
+      for (int i = 0; ranged && i < 3; ++i)
+        ranged =
+            ds41_v41_routed_f16_range(
+                t.type, dg, du, expert_bytes, x16, used, dplan, dbounds,
+                dbounds + n_experts + 1, n_tiles, tile_slots, droute, kLimit,
+                ys, 1, M, K, nullptr, nullptr, cut[i], cut[i + 1], 1) == 0;
+      if (ranged) {
+        std::vector<uint16_t> full(n_out), sorted(n_out);
+        (void)hipDeviceSynchronize();
+        (void)hipMemcpy(full.data(), y16, n_out * sizeof(uint16_t),
+                        hipMemcpyDeviceToHost);
+        (void)hipMemcpy(sorted.data(), ys, n_out * sizeof(uint16_t),
+                        hipMemcpyDeviceToHost);
+        for (int pos = 0; ranged && pos < rows; ++pos)
+          ranged = order[pos] >= 0 &&
+                   std::memcmp(&sorted[static_cast<std::size_t>(pos) * M],
+                               &full[static_cast<std::size_t>(order[pos]) * M],
+                               M * sizeof(uint16_t)) == 0;
+      }
+      (void)hipFree(ys);
+    } else {
+      std::vector<float> xo(static_cast<std::size_t>(rows) * K);
+      for (int pos = 0; pos < rows; ++pos)
+        std::memcpy(&xo[static_cast<std::size_t>(pos) * K],
+                    &x[static_cast<std::size_t>(order[pos]) * K],
+                    K * sizeof(float));
+      auto* dxo = Device(xo);
+      uint16_t* xo16 = nullptr;
+      float* ys = nullptr;
+      ranged = dxo &&
+               Alloc(&xo16, sizeof(uint16_t) * xo.size()) == hipSuccess &&
+               Alloc(&ys, sizeof(float) * n_out) == hipSuccess &&
+               ds41_v41_to_half(dxo, xo16, xo.size()) == 0;
+      for (int i = 0; ranged && i < 3; ++i)
+        ranged =
+            ds41_v41_routed_f16_range(
+                t.type, dg, nullptr, expert_bytes, xo16, 1, dplan, dbounds,
+                dbounds + n_experts + 1, n_tiles, tile_slots, nullptr, 0.0f, ys,
+                0, M, K, nullptr, nullptr, cut[i], cut[i + 1], 1) == 0;
+      ranged = ranged && Host(ys, n_out) == Host(y, n_out);
+      for (void* q : {static_cast<void*>(dxo), static_cast<void*>(xo16),
+                      static_cast<void*>(ys)})
+        (void)hipFree(q);
+    }
+  }
   double e = INFINITY, e16 = 0.0;
   if (ok) {
     const auto hg = Host(g, n_out);
@@ -1199,8 +1319,9 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
   }
   std::printf(
       "routed f16 %-8s M=%d K=%d tokens=%d experts=%d pair=%d tiles=%u "
-      "rel_err=%.2e half_out_err=%.2e\n",
-      t.name, M, K, n_tokens, n_experts, pair, n_tiles, e, e16);
+      "rel_err=%.2e half_out_err=%.2e ranged=%s\n",
+      t.name, M, K, n_tokens, n_experts, pair, n_tiles, e, e16,
+      ranged ? "same" : "DIFFERENT");
   for (void* p :
        {static_cast<void*>(dg), static_cast<void*>(du), static_cast<void*>(dx),
         static_cast<void*>(dxs), static_cast<void*>(dids),
@@ -1208,7 +1329,7 @@ bool RoutedF16Case(const TypeCase& t, int M, int K, int n_tokens, int n_experts,
         static_cast<void*>(g), static_cast<void*>(u), static_cast<void*>(y),
         static_cast<void*>(y16), static_cast<void*>(x16)})
     (void)hipFree(p);
-  return e < 2e-3 && e16 < 2e-3;
+  return e < 2e-3 && e16 < 2e-3 && ranged;
 }
 
 /* Every Q2_S64 token width against its single-token columns, bit for bit:
@@ -1408,6 +1529,13 @@ int main(int argc, char** argv) {
     ds41_mmq_cleanup();
     std::printf("%s\n", ok ? "PASS" : "FAIL");
     return ok ? 0 : 1;
+  }
+  for (const auto& t : kTypes) {
+    if (t.type != 8 && t.type != 14)
+      continue;
+    ok = ChainCase(t, 8192, 4096, 1024, 5120, false, 8, rng) && ok;
+    ok =
+        ChainCase(t, 2304, 5120, 0, 5120, true, t.type == 8 ? 4 : 2, rng) && ok;
   }
   ok = GemvCase(kQ4K, 300, 1280, 0, rng) && ok;
   ok = GemvCase(kQ4K, 256, 5120, 0, rng) && ok;

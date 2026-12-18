@@ -190,6 +190,14 @@ int DenseBench(int type, int m, int k, int groups, int reps, int kTokens,
   const float t = ms[ms.size() / 2];
   std::printf("dense type %d m %d k %d groups %d f16: %.3f ms (%.1f TOPS)\n",
               type, m, k, groups, t, 2.0 * kTokens * m * k * groups / t / 1e9);
+  {
+    std::vector<uint8_t> h(static_cast<std::size_t>(kTokens) * groups * m * 4);
+    (void)hipMemcpy(h.data(), out, h.size(), hipMemcpyDeviceToHost);
+    uint64_t f = 1469598103934665603ull;
+    for (uint8_t c : h)
+      f = (f ^ c) * 1099511628211ull;
+    std::printf("hash dense %016llx\n", (unsigned long long)f);
+  }
   return 0;
 }
 
@@ -367,6 +375,20 @@ int main(int argc, char** argv) {
       "down %.2f ms (%.1f TOPS)\n",
       type, down_type, tokens, rows, most, gu, 2 * flops / gu / 1e9, dn,
       flops / dn / 1e9);
+  {
+    /* Output bytes, for comparing kernel builds. */
+    std::vector<uint8_t> hm16(rows * kFf * 2), hout(rows * kDim * 4);
+    (void)hipMemcpy(hm16.data(), mid16, hm16.size(), hipMemcpyDeviceToHost);
+    (void)hipMemcpy(hout.data(), out, hout.size(), hipMemcpyDeviceToHost);
+    const auto fnv = [](const std::vector<uint8_t>& v) {
+      uint64_t h = 1469598103934665603ull;
+      for (uint8_t c : v)
+        h = (h ^ c) * 1099511628211ull;
+      return h;
+    };
+    std::printf("hash mid %016llx down %016llx\n",
+                (unsigned long long)fnv(hm16), (unsigned long long)fnv(hout));
+  }
   {
     /* Reference on the first slots: FP32-activation GEMV of each slot. */
     constexpr uint32_t kCheck = 384;

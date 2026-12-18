@@ -19,7 +19,8 @@ namespace gufo::ext {
 struct DeviceProbe::Impl {
 #if defined(ENGINE_ENABLE_HIP)
   hipStream_t probe_stream_{};
-  void* probe_buffer_{};
+  // Two words: the probe copies the first into the second.
+  std::uint32_t* probe_buffer_{};
   mutable bool probe_pending_{false};
 #endif
 };
@@ -29,7 +30,7 @@ DeviceProbe::DeviceProbe() : impl_(std::make_unique<Impl>()) {
   HIP_CHECK(
       hipStreamCreateWithFlags(&impl_->probe_stream_, hipStreamNonBlocking));
   if (const auto error =
-          hipMalloc(&impl_->probe_buffer_, sizeof(std::uint32_t));
+          hipMalloc(&impl_->probe_buffer_, 2 * sizeof(std::uint32_t));
       error != hipSuccess) {
     hip::LogCleanupError(hipStreamDestroy(impl_->probe_stream_));
     throw std::runtime_error(std::string("device probe allocation: ") +
@@ -52,7 +53,12 @@ DeviceProbeStatus DeviceProbe::Poll() const {
   if (!impl_->probe_pending_) {
     // Clear the failed work unit's thread-local error before probing.
     (void)hipGetLastError();
-    if (hipMemsetAsync(impl_->probe_buffer_, 0, sizeof(std::uint32_t),
+    // A device-to-device copy, not a memset: on Windows, HIP stages every
+    // memset pattern through a CPU map of a transfer buffer and writes through
+    // the result unchecked, so a failed map (e.g. after a GPU reset or resume)
+    // crashes the process instead of returning an error (#2130).
+    if (hipMemcpyAsync(impl_->probe_buffer_ + 1, impl_->probe_buffer_,
+                       sizeof(std::uint32_t), hipMemcpyDeviceToDevice,
                        impl_->probe_stream_) != hipSuccess ||
         hipGetLastError() != hipSuccess)
       return DeviceProbeStatus::kLost;

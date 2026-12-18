@@ -11,9 +11,10 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
-#include <variant>
 
+#include "src/families/qwen/qwen4exp_engine/dflash2_metadata.hpp"
 #include "src/families/qwen/qwen4exp_engine/rocm/dflash2_kernels.hpp"
+#include "src/runtime/logging/logging.hpp"
 
 namespace gufo::models::qwen4exp {
 namespace {
@@ -190,93 +191,19 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
   try {
     auto ip = std::make_unique<Impl>();
     Impl& D = *ip;
-    // The drafter's hyperparameters.
-    struct Spec {
-      int layers = 0, block = 0, conv_kernel = 0, conv_group = 0, rank = 0,
-          top_k = 0, window = 0;
-      std::vector<std::int64_t> target_layers;
-      Feature feature = Feature::kStreamMean;
-      int mask = -1;
-    } spec;
-    {
-      std::string err;
-      D.reader = GgufReader::OpenFile(path, &err);
-      if (!D.reader)
-        throw std::runtime_error(err);
-      const GgufReader& r = *D.reader;
-      if (r.GetMetadataString("general.architecture").value_or("") != "dflash")
-        throw std::runtime_error("not a DFlash GGUF");
-      if (r.FindTensor("selector_hidden.weight") == nullptr)
-        throw std::runtime_error("not a DFlash2 GGUF (no candidate selector)");
-      auto dim = [&](const char* k) {
-        return static_cast<int>(r.GetMetadataUint32(k).value_or(0));
-      };
-      D.sh = {.embd = dim("dflash.embedding_length"),
-              .heads = dim("dflash.attention.head_count"),
-              .kv_heads = dim("dflash.attention.head_count_kv"),
-              .ff = dim("dflash.feed_forward_length")};
-      spec.layers = dim("dflash.block_count");
-      spec.block = dim("dflash.block_size");
-      spec.conv_kernel = dim("dflash.conv_kernel_size");
-      spec.conv_group = dim("dflash.conv_group_size");
-      spec.rank = dim("dflash.selector_rank");
-      spec.top_k = dim("dflash.selector_top_k");
-      spec.window = dim("dflash.attention.sliding_window");
-      // llama.cpp's convention: the target layers whose inputs follow the
-      // checkpoint's target layers (incoai's completed layers 5..45,
-      // RadixArk's 19..35, plus one)
-      if (const auto* m = r.FindMetadata("dflash.target_layers")) {
-        if (const auto* v = std::get_if<std::vector<std::uint64_t>>(&m->value))
-          spec.target_layers.assign(v->begin(), v->end());
-        else if (const auto* vi =
-                     std::get_if<std::vector<std::int64_t>>(&m->value))
-          spec.target_layers = *vi;
-      }
-      const std::string_view f =
-          r.GetMetadataString("dflash.target_feature").value_or("");
-      if (f == "hc_mixed")
-        spec.feature = Feature::kMixedRead;
-      else if (!f.empty() && f != "stream_mean")
-        throw std::runtime_error("unsupported DFlash2 target feature " +
-                                 std::string(f));
-      D.theta = r.GetMetadataFloat32("dflash.rope.freq_base").value_or(1e4f);
-      D.eps = r.GetMetadataFloat32("dflash.attention.layer_norm_rms_epsilon")
-                  .value_or(1e-6f);
-      D.softcap =
-          r.GetMetadataFloat32("dflash.final_logit_softcapping").value_or(0.f);
-      D.causal = r.GetMetadataBool("dflash.attention.causal").value_or(false);
-      if (const auto mask = r.GetMetadataUint32("tokenizer.ggml.mask_token_id"))
-        spec.mask = static_cast<int>(*mask);
-    }
+    std::string err;
+    D.reader = GgufReader::OpenFile(path, &err);
+    if (!D.reader)
+      throw std::runtime_error(err);
+    const auto spec = ResolveDflash2Metadata(*D.reader, target);
+    D.sh = spec.shape;
+    D.theta = spec.theta;
+    D.eps = spec.eps;
+    D.softcap = spec.softcap;
+    D.causal = spec.causal;
+    D.mask_id = spec.mask_id;
     const d2::Shape& sh = D.sh;
     const int E = sh.embd;
-    if (spec.layers != kLayers || !d2::KnownShape(sh) || spec.block != B ||
-        spec.conv_kernel != 2 || spec.conv_group != 16 ||
-        spec.rank != d2::kRank || spec.top_k != d2::kTopK ||
-        spec.window != static_cast<int>(kWindow))
-      throw std::runtime_error("unsupported DFlash2 hyperparameters");
-    if (E != target.width)
-      throw std::runtime_error("DFlash2 width " + std::to_string(E) +
-                               " is not the target's hidden size " +
-                               std::to_string(target.width));
-    std::array<std::uint32_t, 5> layers{};
-    {
-      const auto& ids = spec.target_layers;
-      bool ok = ids.size() == layers.size();
-      for (std::size_t i = 0; ok && i < ids.size(); ++i) {
-        ok = ids[i] >= 1 && ids[i] < target.layers &&
-             (i == 0 || ids[i] > ids[i - 1]);
-        layers[i] = ok ? static_cast<std::uint32_t>(ids[i]) : 0;
-      }
-      if (!ok)
-        throw std::runtime_error("unsupported DFlash2 target layers");
-    }
-    const Feature feature = spec.feature;
-    if (spec.mask < 0 || spec.mask >= target.vocab)
-      throw std::runtime_error("DFlash2 mask token outside the vocabulary");
-    D.mask_id = spec.mask;
-    if (target.vocab % 16 != 0)
-      throw std::runtime_error("target vocabulary not a multiple of 16");
     D.target = target;
     D.head_rows = target.vocab;
     std::size_t total = 0;
@@ -407,8 +334,10 @@ std::unique_ptr<Dflash2> Dflash2::Open(const std::string& path,
     std::unique_ptr<Dflash2> out(new Dflash2(std::move(ip)));
     out->weight_bytes_ = total;
     out->width_ = static_cast<std::size_t>(E);
-    out->feature_ = feature;
-    out->target_layers_ = layers;
+    out->feature_ = spec.feature;
+    out->target_layers_ = spec.target_layers;
+    if (server::Logger::Enabled(server::LogLevel::kInfo))
+      server::Logger::Info("gufo.dflash2", spec.Info());
     return out;
   } catch (const std::exception& e) {
     if (error)

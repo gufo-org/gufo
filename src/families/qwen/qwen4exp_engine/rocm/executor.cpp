@@ -445,13 +445,12 @@ std::unique_ptr<PrefillCheckpoint> Executor::MakePrefillCheckpoint(
   view.mtp_enabled_ = source.mtp_enabled_;
   view.attention_ = source.attention_;
   view.linear_.resize(source.linear_.size());
-  view.blocks_ = c.compress_ratio > 0 && view.position_ > c.indexer_top_k
-                     ? view.position_ / c.compress_ratio
-                     : source.blocks_;
+  view.blocks_ =
+      c.compress_ratio > 0 ? view.position_ / c.compress_ratio : source.blocks_;
   view.mtp_ = source.mtp_;
   if (source.mtp_enabled_) {
     view.mtp_.position = view.position_ - 1;
-    view.mtp_.blocks = view.mtp_.position > c.indexer_top_k
+    view.mtp_.blocks = c.compress_ratio > 0
                            ? view.mtp_.position / c.compress_ratio
                            : source.mtp_.blocks;
     if (prefix > 1)
@@ -1431,8 +1430,9 @@ std::unique_ptr<Session> Executor::CreateSession(core::SessionMode mode,
     return nullptr;
   }
   s->max_context_ = max_context;
-  // Before sparse attention starts, pooling can lag by indexer_top_k
-  // rows. Afterwards only an incomplete block precedes the current batch.
+  // Every pass pools the blocks it completes, so only an incomplete block
+  // precedes the current batch. The ring keeps room for the pre-budget
+  // backlog of snapshots written before that, which restoring pools at once.
   // Completed block keys remain in block_k; their raw rows are dead.
   s->index_capacity_ = IndexerCapacity(c, options_.max_batch, max_context);
   s->linear_.resize(c.num_layers);
@@ -1936,10 +1936,10 @@ Executor::SessionStateLayout Executor::DeclareSessionState(
   const std::size_t index_bytes =
       std::size_t{IndexerCapacity(c, options_.max_batch, max_context)} *
       c.indexer_head_dim * sizeof(float);
-  // Before sparse attention starts, pooling can lag by indexer_top_k rows
-  // (the raw ring, index_k). Afterwards only an incomplete block precedes
-  // the current batch; completed block keys stay in block_k, one row per
-  // compressed block.
+  // Every pass pools the blocks it completes, so only an incomplete block
+  // precedes the current batch in the raw ring (index_k); completed block
+  // keys stay in block_k, one row per compressed block. The ring keeps room
+  // for an older snapshot's pre-budget backlog (Executor::PoolBacklog).
   const gufo::mem::RegionShape pooled{
       .row_bytes = c.indexer_head_dim * sizeof(__half),
       .rows = std::size_t{max_context} / c.compress_ratio + 1};

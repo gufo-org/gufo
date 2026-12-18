@@ -1,0 +1,399 @@
+{
+  "schema": "gufo-benchmarks/1",
+  "model": {
+    "id": "qwen3-asr",
+    "name": "Qwen3-ASR",
+    "short": "Qwen3-ASR",
+    "category": "asr",
+    "summary": "Qwen3-ASR 1.7B speech recognition: one fixed English recording, concurrent HTTP requests with batched decoding, and the NPU path.",
+    "format": "BF16 safetensors",
+    "sources": [
+      "src/models/qwen3_asr/**",
+      "src/families/qwen/npu/**"
+    ],
+    "variants": {
+      "default": {
+        "label": "1.7B BF16"
+      }
+    },
+    "highlights": [
+      {
+        "suite": "single-request",
+        "params": {
+          "audio_s": 15.05125
+        },
+        "metric": "rtf",
+        "label": "Real-time factor, 15 s clip"
+      },
+      {
+        "suite": "multi-request",
+        "params": {
+          "concurrency": 8
+        },
+        "metric": "request_median_s",
+        "label": "8 concurrent requests"
+      }
+    ]
+  },
+  "hosts": {
+    "gfx1151-linux-rocm7.2.3": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Linux",
+      "rocmVersion": "7.2.3",
+      "platform": "Strix Halo"
+    },
+    "gfx1151-linux-rocm10.1": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Linux",
+      "rocmVersion": "10.1",
+      "platform": "Strix Halo"
+    },
+    "gfx1151-linux": {
+      "gpuArchitecture": "gfx1151",
+      "osName": "Linux",
+      "platform": "Strix Halo"
+    }
+  },
+  "engines": {
+    "gufo": {
+      "name": "Gufo",
+      "role": "subject"
+    }
+  },
+  "runs": {
+    "gufo-2026-09-21-ce73ab91": {
+      "engine": "gufo",
+      "version": "sha256:ce73ab914d06e7d493467dbed1d31ef9d52037159eda32fbd8d43c80220a4c6b",
+      "build": "nix-release",
+      "date": "2026-09-21",
+      "host": "gfx1151-linux-rocm7.2.3",
+      "command": [
+        "benchmark.py",
+        "--warmup",
+        "1",
+        "--repeat",
+        "3"
+      ],
+      "notes": [
+        "The doc records no Gufo commit for this run; `version` is what the doc says.",
+        "The doc names the production binary by SHA-256 prefix ce73ab914d06; the full hash and ROCm 7.2.3 come from artifacts/native-convolution.json.",
+        "Resident model, one warmup and three timed requests, median; model loading excluded."
+      ]
+    },
+    "gufo-2026-12-08-pr1812": {
+      "engine": "gufo",
+      "version": "PR #1812 after review, on main 3f661654",
+      "build": "release",
+      "date": "2026-12-08",
+      "host": "gfx1151-linux-rocm10.1",
+      "command": [
+        "gufo",
+        "serve",
+        "asr"
+      ],
+      "notes": [
+        "The doc records no Gufo commit for this run; `version` is what the doc says.",
+        "Defaults (--context 1024, 256 tokens per piece), the 10 s clear-english-voice.wav, C identical requests per burst; one warmup, three bursts per C, two alternating legs per binary, medians."
+      ]
+    },
+    "gufo-2026-11-13-npu": {
+      "engine": "gufo",
+      "version": "unrecorded",
+      "date": "2026-11-13",
+      "host": "gfx1151-linux",
+      "command": [
+        "gufo",
+        "transcribe",
+        "--npu"
+      ],
+      "notes": [
+        "The doc records no Gufo commit for this run; `version` is what the doc says.",
+        "GPU and NPU on the same build; the NPU rows with HIP_VISIBLE_DEVICES=-1."
+      ]
+    }
+  },
+  "suites": [
+    {
+      "id": "single-request",
+      "title": "Single request",
+      "description": "15.05125 s English recording, 49 greedy output tokens; timings include audio decoding, features, encoder and text generation.",
+      "fixed": {
+        "output_tokens": 49,
+        "concurrency": 1
+      },
+      "axes": [
+        "audio_s"
+      ],
+      "metrics": [
+        "request_median_s",
+        "rtf",
+        "realtime_speed_x",
+        "audio_encode_s",
+        "text_generation_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "audio_s": 15.05125
+          },
+          "status": "measured",
+          "run": "gufo-2026-09-21-ce73ab91",
+          "metrics": {
+            "request_median_s": {
+              "value": 0.98567
+            },
+            "rtf": {
+              "value": 0.0655,
+              "digits": 4
+            },
+            "realtime_speed_x": {
+              "value": 15.27
+            },
+            "audio_encode_s": {
+              "value": 0.03325
+            },
+            "text_generation_s": {
+              "value": 0.94425
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "multi-request",
+      "title": "Concurrent HTTP",
+      "description": "C identical requests of the 10 s clip per burst; GTT is `mem_info_gtt_used` over the warm server.",
+      "fixed": {
+        "audio_s": 10.0,
+        "context": 1024
+      },
+      "axes": [
+        "concurrency"
+      ],
+      "metrics": [
+        "request_median_s",
+        "gtt_peak_extra_bytes",
+        "gtt_idle_extra_bytes"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-08-pr1812",
+          "metrics": {
+            "request_median_s": {
+              "value": 0.59,
+              "digits": 0
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 0,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 0,
+              "digits": 0
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-08-pr1812",
+          "metrics": {
+            "request_median_s": {
+              "value": 0.696,
+              "digits": 0
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 60817408,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 2097152,
+              "digits": 0
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-08-pr1812",
+          "metrics": {
+            "request_median_s": {
+              "value": 0.896,
+              "digits": 0
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 182452224,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 2097152,
+              "digits": 0
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-08-pr1812",
+          "metrics": {
+            "request_median_s": {
+              "value": 1.558,
+              "digits": 0
+            },
+            "gtt_peak_extra_bytes": {
+              "value": 419430400,
+              "digits": 0
+            },
+            "gtt_idle_extra_bytes": {
+              "value": 2097152,
+              "digits": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "npu",
+      "title": "GPU and NPU",
+      "fixed": {},
+      "axes": [
+        "workload",
+        "device"
+      ],
+      "metrics": [
+        "wall_s"
+      ],
+      "display": {
+        "columns": "device",
+        "units": {
+          "wall_s": "ms"
+        },
+        "ratio": {
+          "label": "NPU / GPU",
+          "of": "NPU",
+          "to": "GPU",
+          "style": "percent"
+        }
+      },
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "10 s clip, total",
+            "device": "GPU"
+          },
+          "status": "measured",
+          "run": "gufo-2026-11-13-npu",
+          "metrics": {
+            "wall_s": {
+              "value": 0.586,
+              "digits": 0
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "10 s clip, total",
+            "device": "NPU"
+          },
+          "status": "measured",
+          "run": "gufo-2026-11-13-npu",
+          "metrics": {
+            "wall_s": {
+              "value": 1.27,
+              "digits": 0
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "40 s clip, total",
+            "device": "GPU"
+          },
+          "status": "measured",
+          "run": "gufo-2026-11-13-npu",
+          "metrics": {
+            "wall_s": {
+              "value": 2.447,
+              "digits": 0
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "40 s clip, total",
+            "device": "NPU"
+          },
+          "status": "measured",
+          "run": "gufo-2026-11-13-npu",
+          "metrics": {
+            "wall_s": {
+              "value": 4.748,
+              "digits": 0
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "loading",
+      "title": "Loading time",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "todo",
+          "reason": "Cold HTTP readiness after dependency removal is TODO."
+        }
+      ]
+    },
+    {
+      "id": "memory",
+      "title": "Memory occupation",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "15 s clip"
+          },
+          "status": "todo",
+          "reason": "Not measured yet."
+        }
+      ]
+    }
+  ]
+}

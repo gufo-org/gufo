@@ -164,7 +164,7 @@ heap (on Linux, the `amdgpu.gttsize` limit) and pinned host pages are not.
 With a 100 GiB limit on a 128 GiB host, borrowing took 2 GiB at load and grew
 the cache until Flash-Next's graph instantiation ran out of heap (18 MB free);
 the same host on main kept 14 GB free. Install's
-[memory settings](../install.md#memory-settings) set the limit to cover RAM.
+[memory settings](../install/host.md#memory-settings) set the limit to cover RAM.
 
 ## Shared pages
 
@@ -415,14 +415,22 @@ of a session (`TextRunnerResourceClaim::demand_mapped_state_bytes`), and
 `mem::FitSessions` decides at load:
 
 - every session fits at full context: nothing changes;
-- the fixed state of every session fits, with room for one session at full
-  context: the sessions **share** `full_sessions × session_bytes −
-  sessions × fixed_bytes` of demand-mapped state (the **shared state**);
+- the fixed state of every session plus one full context's demand-mapped
+  state fits (`sessions × fixed_bytes + demand_bytes ≤ capacity`): the
+  sessions **share** `max(full_sessions × session_bytes − sessions ×
+  fixed_bytes, demand_bytes)` of demand-mapped state (the **shared state**),
+  leaving the fractional headroom beyond `full_sessions` untouched whenever
+  `full_sessions × session_bytes − sessions × fixed_bytes` already covers one
+  full context, and dipping into it only enough to grant one full context
+  otherwise;
 - otherwise the load is refused, as before.
 
 The ledger's **promise cap** is set to the shared state, so every other
-budget (the RAM cache grant, snapshots, scratch, copy widths) sees what it
-would see with only the sessions that fit at full context.
+budget (the RAM cache grant, snapshots, scratch, copy widths) sees the
+remaining headroom (the same memory as with `full_sessions` full-context
+sessions whenever that less every session's fixed state already covers one
+full context, or `capacity` less all fixed state and one full context
+otherwise).
 
 Each session has a **state account** (`mem::StateAccount`) that groups its
 regions and charges their pages to the shared state: the larger of its

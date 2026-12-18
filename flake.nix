@@ -16,6 +16,12 @@
       url = "github:0xShug0/audio.cpp";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # thunderbolt-ibverbs, the USB4 RDMA driver of a two-machine pair, with
+    # its H2H tool and thunderbolt patches; used by nixosModules.usb4-rdma.
+    donnerkeule = {
+      url = "github:gufo-org/donnerkeule";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   # Prebuilt outputs that cache.nixos.org lacks (patched ROCr, gufo, the
@@ -28,7 +34,7 @@
   };
 
   outputs =
-    { self, nixpkgs, nixpkgs-rocm10, audio-cpp, rust-overlay }:
+    { self, nixpkgs, nixpkgs-rocm10, audio-cpp, rust-overlay, donnerkeule }:
     let
       # Strix Halo is a Linux x86-64-only target (see README non-goals).
       forAllSystems = nixpkgs.lib.genAttrs [ "x86_64-linux" ];
@@ -225,6 +231,18 @@
               "docs/models/README.md"
               "tools/prof/prof.py"
               "tools/bench/speculative-corpus.py"
+            ];
+          };
+
+          benchmarksSource = mkFilteredSource {
+            directories = [
+              "docs/internal/models"
+              "schemas"
+              "tools/gufo"
+            ];
+            files = [
+              "tests/tools/benchmarks_test.py"
+              "tools/ci/check-benchmarks.py"
             ];
           };
 
@@ -448,6 +466,17 @@
             echo "PASS: Documentation check clean" > $out/result.txt
           '';
 
+          benchmarksCheck = pkgsSys.runCommand "check-benchmarks" {
+            nativeBuildInputs = [ pkgsSys.python3 pkgsSys.git ];
+            src = benchmarksSource;
+          } ''
+            cd "$src"
+            mkdir -p $out
+            python3 tools/ci/check-benchmarks.py --root "$src"
+            HOME=$TMPDIR python3 -B tests/tools/benchmarks_test.py
+            echo "PASS: Benchmark results valid and rendered" > $out/result.txt
+          '';
+
           h3ManifestCheck = pkgsSys.runCommand "check-h3-manifest" {
             nativeBuildInputs = [ pkgsSys.python3 ];
             src = h3ManifestSource;
@@ -552,8 +581,11 @@
           '' + pkgsSys.lib.optionalString (!compileOnly) ''
             test_jobs="$NIX_BUILD_CORES"
             if [[ "$test_jobs" -eq 0 || "$test_jobs" -gt 4 ]]; then test_jobs=4; fi
+            # benchmarks_test reads every model's results under docs/, which
+            # this source leaves out so that doc edits do not rebuild the tests;
+            # checks.benchmarks runs it on those files.
             ctest --output-on-failure --parallel "$test_jobs" --timeout 120 \
-              --label-exclude h3-qualification --exclude-regex '^serving_bench_test$'
+              --label-exclude h3-qualification --exclude-regex '^(serving_bench_test|benchmarks_test)$'
 
             # Build the real CPU lock-mode executable, using the same source
             # and toolchain. This does not replace shipped HIP qualification.
@@ -741,6 +773,7 @@
           static-analysis = staticAnalysisCheck;
           dependency-inventory = dependencyInventoryCheck;
           docs = docsCheck;
+          benchmarks = benchmarksCheck;
           h3-manifest = h3ManifestCheck;
           h3-quality = h3QualityCheck;
           h3-ml-quality = h3MlQualityCheck;
@@ -761,11 +794,24 @@
             '';
           mk-serve = mkServeCheck;
           mk-serve-nixos = mkServeNixosCheck;
+          # Evaluates hosts importing the module and builds its scripts
+          # (shellcheck); no kernel is built.
+          usb4-rdma =
+            let
+              scripts = import ./.devops/nix/usb4-rdma/tests.nix {
+                pkgs = pkgsSys;
+                module = self.nixosModules.usb4-rdma;
+              };
+            in
+            pkgsSys.runCommand "check-usb4-rdma" { } ''
+              printf '%s\n' ${pkgsSys.lib.escapeShellArgs scripts} > $out
+            '';
         }
       );
     in
     {
       nixosModules.model-sync = import ./.devops/nix/model-sync-module.nix { inherit self; };
+      nixosModules.usb4-rdma = import ./.devops/nix/usb4-rdma/module.nix { inherit donnerkeule; };
       lib = {
         inherit releaseVersion revision;
         mkModelSync =
