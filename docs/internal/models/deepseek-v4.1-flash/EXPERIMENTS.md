@@ -327,6 +327,19 @@ Rejected or not taken:
   5.2K-prompt code chat (current rule 104 MiB read per decode row, Belady's
   optimum 57): a TinyLFU admission filter, decayed LFU and hyperbolic
   ordering all read as much or more.
+- Altas's expert cache (gaetan-puleo/altas `unhit_decay`), replayed with
+  `evict_sim.py 'altas:...'` on a `UD-Q4_K_XL` trace of 36 mixed chat
+  requests over three sessions (92.85% route hits, 49.9 MiB read per token;
+  the replay reproduces 96.3% of the recorded hits). Against the store's rule
+  (`classlru`: 2.14% decode misses, 625 GiB decode and 781 GiB prefill
+  reads, 588 s modelled stall): `freq * exp(-age / tau)` with never-hit seeds
+  evicted first and the previous prepare's experts protected misses 1.99% at
+  tau 128 tokens but reads 848 GiB in prefill (598 s), 2.40% at 256 and
+  3.83% at 2048; its two-hit ghost admission for batches raised decode
+  misses to 2.35%, and a 512-expert prompt admission budget to 2.10%.
+  Belady's optimum misses 1.05%. Of the 80.5K missed experts only 5.3K had
+  never been seeded or routed, so a calibrated seed ranking (altas's
+  largest gain) has little to recover here.
 - Prefetching decode misses from the router alone: the next layer's
   predicted top 6, one layer ahead, named 23% of the experts that then
   missed, and 20% of what it named was needed.
