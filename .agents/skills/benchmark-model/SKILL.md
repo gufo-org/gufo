@@ -107,6 +107,17 @@ nix develop -c python3 tools/bench/model-bench.py --model <model> render        
 python3 tools/ci/check-benchmarks.py --model <model>                                 # the hosted check
 ```
 
+To measure every Gufo table of a model on one host in one command, use
+`tools/bench/bench-model.py <model>`. It builds Gufo, finds the weights under
+`GUFO_MODELS_DIR`, and applies the rules above to each table: it unloads and
+watches a proxy (`--llama-swap URL`), waits for the GPU to cool, runs each
+table in a systemd scope with a deadline, retries a table the proxy
+interrupted, and records GPU power, temperature and clock. Single-user depths
+start at 4096, because depth 0 is not reliable. Results go to
+`artifacts/bench-model/<model>/<run>/bench/benchmarks.json`, and the run's
+`SUMMARY.md` lists every table's outcome. Copy the results into the model
+directory, then render and check them as above.
+
 Each `run` adds a run (engine build, date, host fingerprint, server command,
 notes and, for Gufo, the `patch_id` of the measured code against
 `origin/main`) and replaces only the results it measured; raw per-sample data
