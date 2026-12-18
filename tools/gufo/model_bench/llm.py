@@ -649,7 +649,7 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
                 raise RuntimeError(
                     f"{table.id}: missing isolated AR completion hashes for {', '.join(sorted(missing))}; "
                     f"qualify C1 AR once (run --table {table.base or table.id} --mode ar) "
-                    f"so benchmarks.json holds its C1 completions"
+                    f"so its local evidence (--log-dir) holds the C1 completions"
                 )
         if session.fresh:
             store.clear(cfg, table, target, mode)

@@ -419,6 +419,7 @@ class StoreTest(unittest.TestCase):
         config = load_config(ROOT, "qwen3.8-27b")
         with tempfile.TemporaryDirectory() as directory:
             config.artifacts_override = Path(directory)
+            config.evidence_dir = Path(directory) / "logs" / "evidence" / config.model
             table = config.table("single-dflash2-q4").workload_tables()[1]
             artifact = {"artifactType": "model-bench-table", "schemaVersion": 1, "table": table.id,
                         "target": "gufo", "mode": "dflash2", "measuredOn": "2026-12-01",
@@ -432,10 +433,11 @@ class StoreTest(unittest.TestCase):
                 store.save_table(config, table, "gufo", copy.deepcopy(artifact), patch_id="c" * 40)
             self.assertTrue(store.same_json(store.legacy_artifact(config, table, "gufo"), artifact))
             path = Path(directory) / "benchmarks.json"
-            self.assertEqual(bench.inline_evidence(bench.load(path)), [])  # evidence is in its run's file
-            document = bench.read(path)
+            self.assertEqual(bench.inline_evidence(bench.load(path)), [])  # evidence stays local
+            self.assertEqual(bench.in_tree_evidence(path), [])
+            document = bench.read(path, config.evidence_dir)
             result = store.find_suite(document, "single-dflash2-q4")["results"][0]
-            self.assertEqual(sorted(p.name for p in bench.evidence_dir(path).iterdir()), [f"{result['run']}.json"])
+            self.assertEqual(sorted(p.name for p in config.evidence_dir.iterdir()), [f"{result['run']}.json"])
             self.assertEqual(result["params"], {"depth": 0, "workload": "repetitive"})
             self.assertEqual(result["metrics"]["decode_tok_s"], {"value": 2.5, "sd": 0.1, "n": 3})
             self.assertEqual(result["evidence"]["counts"], [{"cache_n": 0}])
@@ -520,7 +522,7 @@ class StoreTest(unittest.TestCase):
             stored = bench.load(Path(directory) / "benchmarks.json")
             result = store.find_suite(stored, "memory-q4")["results"][0]
             self.assertEqual((result["declared"], "evidence" in result), (True, False))
-            self.assertFalse(bench.evidence_dir(Path(directory) / "benchmarks.json").exists())
+            self.assertFalse((Path(directory) / bench.IN_TREE_EVIDENCE_DIR).exists())
 
     def test_latest_run_is_the_most_recent(self):
         run = {"engine": "gufo", "version": "a", "host": HOST}
@@ -575,28 +577,35 @@ class EvidenceTest(unittest.TestCase):
         self.assertEqual(bench.merge_evidence(stripped, sides), document)
         self.assertTrue(bench.inline_evidence(document))
 
-    def test_write_keeps_one_file_per_run_and_drops_pruned_runs(self):
+    def test_write_keeps_evidence_in_the_given_directory(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "benchmarks.json"
+            local = Path(directory) / "logs" / "evidence" / "demo"
             document = self.document()
-            bench.write(path, document)
-            self.assertEqual(bench.read(path), document)
+            bench.write(path, document, local)
             self.assertNotIn("evidence", path.read_text())
-            side = bench.evidence_dir(path) / "r1.json"
-            self.assertTrue(side.exists())
-            # Another run takes over every result: r1 is pruned, and so is its file.
+            self.assertEqual(bench.in_tree_evidence(path), [])
+            self.assertEqual(bench.read(path, local), document)
+            self.assertEqual(bench.inline_evidence(bench.read(path)), [])  # nothing without the directory
+            # Another run takes over every result: r1 is pruned, its file stays
+            # (it may belong to another copy) but no longer merges.
             document["runs"]["r2"] = dict(document["runs"]["r1"], evidence={"other": 1})
             for suite in document["suites"]:
                 for result in suite["results"]:
                     if result.get("run") == "r1":
                         result["run"] = "r2"
             bench.prune(document)
-            bench.write(path, document)
-            self.assertFalse(side.exists())
-            self.assertEqual(sorted(p.name for p in bench.evidence_dir(path).iterdir()), ["r2.json"])
-            self.assertEqual(bench.validate(bench.read(path), REGISTRY), [])
+            bench.write(path, document, local)
+            self.assertEqual(sorted(p.name for p in local.iterdir()), ["r1.json", "r2.json"])
+            self.assertEqual(bench.read(path, local), document)
+            self.assertEqual(bench.validate(bench.read(path, local), REGISTRY), [])
+            # A run without evidence in memory drops the stale file of its id.
+            bench.write(path, bench.split_evidence(document)[0], local)
+            self.assertEqual(sorted(p.name for p in local.iterdir()), ["r1.json"])
+            bench.write(path, self.document())  # no directory: the evidence is dropped
+            self.assertEqual(bench.inline_evidence(bench.load(path)), [])
 
-    def test_side_files_must_match_runs_and_results(self):
+    def test_evidence_files_must_match_runs_and_results(self):
         stripped, sides = bench.split_evidence(self.document())
         cases = [
             ({"r9": dict(sides["r1"], run="r9")}, "not in benchmarks.json"),
@@ -611,8 +620,7 @@ class EvidenceTest(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 problems = bench.validate_evidence(stripped, broken)
                 self.assertTrue(any(fragment in p for p in problems), problems)
-                with self.assertRaises(bench.ValidationError):
-                    bench.merge_evidence(stripped, broken)
+                self.assertEqual(bench.merge_evidence(stripped, broken), stripped)  # a stale file is skipped
 
     def test_evidence_needs_a_run(self):
         document = minimal()
@@ -630,26 +638,21 @@ class EvidenceTest(unittest.TestCase):
         if jsonschema is not None:
             self.assertTrue(schema_errors(document))
 
-    def test_in_tree_files_keep_no_inline_evidence(self):
+    def test_in_tree_files_keep_no_evidence(self):
         spec = importlib.util.spec_from_file_location("check_benchmarks", ROOT / "tools/ci/check-benchmarks.py")
         module = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(module)
-        source = ROOT / "docs" / "internal" / "models" / "qwen3.8-27b"
         with tempfile.TemporaryDirectory() as directory:
-            model = Path(directory) / "qwen3.8-27b"
-            for item in source.rglob("*"):  # file contents only: the Nix store copy is read-only
-                if item.is_file() and "charts" not in item.parts:
-                    (model / item.relative_to(source)).parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copyfile(item, model / item.relative_to(source))
+            model = Path(directory) / "demo"
             path = model / "benchmarks.json"
-            bench.dump(path, bench.read(path))  # evidence back inline
+            document = EvidenceTest().document()
+            bench.dump(path, document)  # evidence inline
+            self.assertEqual(bench.validate(document, REGISTRY, require_sources=False), [])  # extensions may
             errors, _ = module.check_model(Path(directory), model, REGISTRY, bench, module.render_model)
-            self.assertTrue(any("move it to artifacts/evidence" in e for e in errors))
-            stale = model / "artifacts" / "evidence" / "gone.json"
-            bench.write(path, bench.load(path))  # split out again
-            stale.write_text(json.dumps({"schema": bench.EVIDENCE_SCHEMA, "run": "gone"}))
+            self.assertTrue(any("raw evidence stays out of the repository" in e for e in errors), errors)
+            bench.write(path, document, model / bench.IN_TREE_EVIDENCE_DIR)  # split into the model directory
             errors, _ = module.check_model(Path(directory), model, REGISTRY, bench, module.render_model)
-            self.assertTrue(any("gone.json: run 'gone' is not in benchmarks.json" in e for e in errors), errors)
+            self.assertTrue(any("artifacts/evidence/: raw evidence stays out" in e for e in errors), errors)
 
 
 GORGON = "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S"

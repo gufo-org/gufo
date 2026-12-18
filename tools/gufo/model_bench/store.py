@@ -7,8 +7,9 @@ narrowed by fixed parameter values (a workload label, a mode, a host count).
 the results back through `legacy_artifact`, which rebuilds the per-table
 artifact the layouts were written against, so the published tables keep
 their exact text. Raw per-sample data is each run's and result's `evidence`
-in memory; `save` writes it to artifacts/evidence/<run-id>.json beside
-benchmarks.json, one file per run, and `load` reads it back.
+in memory; `save` keeps it out of benchmarks.json, in one local file per run
+under `config.evidence_dir` (`<--log-dir>/evidence/<model>/`), and `load`
+reads it back. It is never committed.
 """
 
 from __future__ import annotations
@@ -75,7 +76,7 @@ def load(config: BenchConfig) -> dict[str, Any] | None:
     cache = config.__dict__.setdefault("_benchmarks", {})
     target = path(config)
     if target not in cache:
-        cache[target] = bench.read(target) if target.exists() else None
+        cache[target] = bench.read(target, config.evidence_dir) if target.exists() else None
     return cache[target]
 
 
@@ -93,9 +94,9 @@ def save(config: BenchConfig, document: dict[str, Any]) -> None:
     bench.prune(document)
     sort_results(document)
     target = path(config)
-    bench.write(target, document)
+    bench.write(target, document, config.evidence_dir)
     config.__dict__.setdefault("_benchmarks", {})[target] = document
-    print(f"benchmarks: {target}")
+    print(f"benchmarks: {target}" + (f"; evidence: {config.evidence_dir}" if config.evidence_dir else ""))
 
 
 def new_document(config: BenchConfig) -> dict[str, Any]:
@@ -548,7 +549,7 @@ def report_results(config: BenchConfig, document: dict[str, Any], slot_: Slot, r
             if run_id is not None:
                 result["run"] = run_id
                 result["evidence"] = evidence
-            elif evidence:  # evidence lives in its run's file; a result without a run has none
+            elif evidence:  # evidence is kept per run; a result without a run has none
                 raise SystemExit(f"{slot_.suite} C{users}: unavailable cohort data without a run")
             results.append(result)
             continue

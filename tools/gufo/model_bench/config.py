@@ -56,6 +56,9 @@ class BenchConfig:
     artifacts_override: Path | None = None
     # An extension's model directory outside this repository (--bench-dir).
     model_dir_override: Path | None = None
+    # Raw evidence of the runs, one file per run: local, never in the repository
+    # (`<--log-dir>/evidence/<model>/`). None keeps no evidence.
+    evidence_dir: Path | None = None
 
     @property
     def model_dir(self) -> Path:

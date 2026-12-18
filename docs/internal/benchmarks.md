@@ -101,18 +101,20 @@ pages from that revision. It holds:
   dimension.
 
 Raw per-sample data that is never rendered (counts, completion hashes, cohort
-reports) is `evidence`, kept out of `benchmarks.json` in one file per run:
-`docs/internal/models/<model>/artifacts/evidence/<run-id>.json`
-(`"schema": "gufo-benchmark-evidence/1"`) holds the run's own `evidence` and a
-`results` list of `{suite, params, evidence}` for the results naming that run.
-Two pull requests measuring the same model add different files, and the
-results file stays small enough to review. model-bench `run`, `record` and
-`declare` write these files and delete the file of a run they prune;
-`gufo.benchmarks.read` returns a document with the evidence back in place.
-The check rejects inline `evidence` in an in-tree file and an evidence file
-whose run or results are not in it. The schema keeps `evidence` optional on
-runs and results (additive within `gufo-benchmarks/1`), so readers and
-extension files may still carry it inline.
+reports) is `evidence`. It stays local, next to the run logs, and is never
+committed or attached to a pull request: an in-tree `benchmarks.json` carries
+none, and no model directory has an `artifacts/evidence/` directory.
+model-bench `run`, `record` and `declare` write it under their `--log-dir`
+(default `artifacts/model-bench/`, ignored by Git) as
+`evidence/<model>/<run-id>.json` (`"schema": "gufo-benchmark-evidence/1"`):
+the run's own `evidence` and a `results` list of `{suite, params, evidence}`
+for the results naming that run. They read it back, so a speculative serving
+run finds the isolated AR completion hashes measured earlier on the same
+machine; on a fresh checkout, measure C1 AR first. The check rejects inline
+`evidence` in an in-tree file and an `artifacts/evidence/` directory beside
+it. The schema keeps `evidence` optional on runs and results (additive within
+`gufo-benchmarks/1`), so readers and extension files may still carry it
+inline.
 
 ### Platforms
 
