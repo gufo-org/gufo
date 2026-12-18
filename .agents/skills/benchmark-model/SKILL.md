@@ -467,7 +467,9 @@ place loading immediately before memory in the rendered card:
    passage-copying task under the same labels.** Legacy short-prompt tables
    require a complete workload refresh, not relabeling old measurements.
 
-   Start a fresh server per concurrency. Set `prefill_first: true` and
+   Gufo AR levels share one server with a session per user of the largest
+   level (measured identical to a fresh server per level); speculative levels
+   and the reference get a fresh server per concurrency. Set `prefill_first: true` and
    `cache_prompt: true`: prepare **every session** with the exact prompt and
    one output token, wait for all preparations, then release the identical
    prompts together for one measured tg128 cohort. Pin llama.cpp requests to

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import copy
 import datetime as dt
 import functools
@@ -857,95 +858,118 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
         if session.fresh:
             store.clear(cfg, table, target, mode)
         combined = store.legacy_artifact(cfg, table, target, mode)
-        for users in keys:
-            if own_ar and reference is None and combined is not None and "c1" in combined.get("results", {}):
-                # Gufo AR C2+ compares against this same slot's C1 completions.
-                reference = _stored_reference(combined)
-                if reference is None and users != 1:
-                    raise RuntimeError(f"{table.id}: C{users} has no C1 completion hashes in the local "
-                                       f"evidence to compare against; {missing_hint}")
-            context = int(spec["context"])
-            server = session.server(table, mode=mode, context=context if session.target == "gufo" else context * users,
-                                    sessions=users, tag=f"{mode or 'ref'}-c{users}")
-            try:
-                with server:
-                    if matched_prompt:
-                        tokenizer = Tokenizer(session, server.base_url, table.variant)
-                        prompt = turn_prompt(int(matched_prompt) - tokenizer.overhead,
-                                             tokenizer.ratio, task=task)
-                        cases = [PromptCase(next(iter(case_ids)), task, prompt)]
-                        suite_bytes = json.dumps(
-                            {"recipe": "single-user-d0", "task": task, "prompt": prompt},
-                            sort_keys=True).encode()
-                    report = run_corpus_benchmark(
-                        base_url=server.base_url, model=session.request_model, cases=cases,
-                        workload_id=f"{cfg.model}-{table.id}-{session.target}-{mode}",
-                        max_tokens=int(spec["output_tokens"]),
-                        temperature=float(cfg.data["sampling"]["temperature"]),
-                        concurrency_levels=[users], warmup_rounds=warmup,
-                        repetitions=session.reps(spec), timeout_seconds=REQUEST_TIMEOUT,
-                        fingerprint=session.fingerprint or {}, source_revision=session.source["revision"],
-                        source_dirty=session.source["dirty"], suite_bytes=suite_bytes,
-                        corpus_layout=spec.get("corpus_layout", "distinct"), endpoint_profile=session.profile,
-                        cache_prompt=(True if prefill_first else
-                                      (False if not spec.get("cache_prompt", False) else None)),
-                        prefill_first=prefill_first,
-                        pin_slots=prefill_first and session.target == "reference",
-                        preparation_tokens=1,
-                        reference=reference,
-                        notes=[note for note in (
-                            session.reference_version(mode), " ".join(public_command(server.command)),
-                            "fresh server per concurrency level",
-                            f"warm-up: {warmup} discarded round(s) of C{users} on this server before timing"
-                            + (", each prepared like the timed cohort" if prefill_first and warmup else ""))
-                            if note],
-                    )
-            except (RuntimeError, OSError):
-                exit_code = server.failure_exit_code
-                wait_process_exit(server)
-                if exit_code is None:
-                    raise
-                # Killed mid-cohort (SIGKILL = the kernel OOM killer): this level and the
-                # larger ones are unmeasurable on this host.
-                reason = f"server exited with {exit_code} at C{users}; {'OOM-killed' if exit_code == -9 else 'crashed'}"
-                unavailable: dict[str, Any] = {"artifactType": "model-bench-unavailable", "results": {}}
-                for remaining in keys[keys.index(users):]:
-                    unavailable["results"][f"c{remaining}"] = {"unavailable": reason}
-                    print(f"{table.id} {session.target} {mode} C{remaining}: n/a, {reason}")
-                unavailable["modelBench"] = {"table": table.id, "target": session.target, "mode": mode,
-                                             "measuredOn": dt.datetime.now(dt.timezone.utc).date().isoformat()}
-                store.save_report(cfg, table, target, mode, unavailable)
-                break
-            wait_process_exit(server)
-            if matched_prompt:
-                result = report["results"][f"c{users}"]
-                for sample in result["samples"]:
-                    actual = sample["prompt_tokens"] if prefill_first else sample["prefill_tokens"]
-                    if abs(actual - int(matched_prompt)) > _tolerance(int(matched_prompt), 0.005):
-                        raise RuntimeError(
-                            f"{table.id}: expected pp{matched_prompt}, got {actual}; recalibrate the prompt")
-                    if sample["completion_tokens"] != int(spec["output_tokens"]):
-                        raise RuntimeError(f"{table.id}: incomplete generated output at C{users}")
-                if session.target == "gufo" and reference and result["completionExactness"]["exactRate"] != 1.0:
-                    raise RuntimeError(f"{table.id}: C{users} output differs from its isolated AR reference")
-                report["workload"]["promptGenerator"] = {
-                    "recipe": "single-user-d0", "task": task,
-                    "requestedTokens": int(matched_prompt),
-                    "templateOverhead": tokenizer.overhead,
-                    "tokensPerWord": tokenizer.ratio,
-                    "promptSha256": hashlib.sha256(prompt.encode()).hexdigest(),
-                }
-                result["promptPreparation"] = "concurrent preparation" if prefill_first else "cold prompts"
-            report["modelBench"] = {"table": table.id, "target": session.target, "mode": mode,
-                                    "measuredOn": dt.datetime.now(dt.timezone.utc).date().isoformat()}
-            store.save_report(cfg, table, target, mode, report, patch_id=session.patch_id)
-            combined = store.legacy_artifact(cfg, table, target, mode)
-            from .render import _serving_rate
+        # AR levels share one Gufo server (measured identical to a fresh server per level, within
+        # 0.3% at C1-C8); speculative levels do not: drafter state carried across levels cost
+        # 2-7% at C2-C8 with DFlash2.
+        shared = session.target == "gufo" and mode == "ar"
+        shared_server = None
+        try:
+            for users in keys:
+                if own_ar and reference is None and combined is not None and "c1" in combined.get("results", {}):
+                    # Gufo AR C2+ compares against this same slot's C1 completions.
+                    reference = _stored_reference(combined)
+                    if reference is None and users != 1:
+                        raise RuntimeError(f"{table.id}: C{users} has no C1 completion hashes in the local "
+                                           f"evidence to compare against; {missing_hint}")
+                context = int(spec["context"])
+                if shared:
+                    # One Gufo server with a session per user of the largest level serves every AR level.
+                    if shared_server is None:
+                        shared_server = session.server(table, mode=mode, context=context, sessions=max(keys),
+                                                       tag=f"{mode or 'ref'}-shared")
+                        shared_server.__enter__()
+                    server = shared_server
+                else:
+                    server = session.server(table, mode=mode, context=context if session.target == "gufo" else context * users,
+                                            sessions=users, tag=f"{mode or 'ref'}-c{users}")
+                try:
+                    with (contextlib.nullcontext(server) if shared else server):
+                        if matched_prompt:
+                            tokenizer = Tokenizer(session, server.base_url, table.variant)
+                            prompt = turn_prompt(int(matched_prompt) - tokenizer.overhead,
+                                                 tokenizer.ratio, task=task)
+                            cases = [PromptCase(next(iter(case_ids)), task, prompt)]
+                            suite_bytes = json.dumps(
+                                {"recipe": "single-user-d0", "task": task, "prompt": prompt},
+                                sort_keys=True).encode()
+                        report = run_corpus_benchmark(
+                            base_url=server.base_url, model=session.request_model, cases=cases,
+                            workload_id=f"{cfg.model}-{table.id}-{session.target}-{mode}",
+                            max_tokens=int(spec["output_tokens"]),
+                            temperature=float(cfg.data["sampling"]["temperature"]),
+                            concurrency_levels=[users], warmup_rounds=warmup,
+                            repetitions=session.reps(spec), timeout_seconds=REQUEST_TIMEOUT,
+                            fingerprint=session.fingerprint or {}, source_revision=session.source["revision"],
+                            source_dirty=session.source["dirty"], suite_bytes=suite_bytes,
+                            corpus_layout=spec.get("corpus_layout", "distinct"), endpoint_profile=session.profile,
+                            cache_prompt=(True if prefill_first else
+                                          (False if not spec.get("cache_prompt", False) else None)),
+                            prefill_first=prefill_first,
+                            pin_slots=prefill_first and session.target == "reference",
+                            preparation_tokens=1,
+                            reference=reference,
+                            notes=[note for note in (
+                                session.reference_version(mode), " ".join(public_command(server.command)),
+                                ("one server for every concurrency level" if shared
+                                 else "fresh server per concurrency level"),
+                                f"warm-up: {warmup} discarded round(s) of C{users} on this server before timing"
+                                + (", each prepared like the timed cohort" if prefill_first and warmup else ""))
+                                if note],
+                        )
+                except (RuntimeError, OSError):
+                    exit_code = server.failure_exit_code
+                    if shared:
+                        shared_server.__exit__(None, None, None)
+                        shared_server = None
+                    wait_process_exit(server)
+                    if exit_code is None:
+                        raise
+                    # Killed mid-cohort (SIGKILL = the kernel OOM killer): this level and the
+                    # larger ones are unmeasurable on this host.
+                    reason = f"server exited with {exit_code} at C{users}; {'OOM-killed' if exit_code == -9 else 'crashed'}"
+                    unavailable: dict[str, Any] = {"artifactType": "model-bench-unavailable", "results": {}}
+                    for remaining in keys[keys.index(users):]:
+                        unavailable["results"][f"c{remaining}"] = {"unavailable": reason}
+                        print(f"{table.id} {session.target} {mode} C{remaining}: n/a, {reason}")
+                    unavailable["modelBench"] = {"table": table.id, "target": session.target, "mode": mode,
+                                                 "measuredOn": dt.datetime.now(dt.timezone.utc).date().isoformat()}
+                    store.save_report(cfg, table, target, mode, unavailable)
+                    break
+                if not shared:
+                    wait_process_exit(server)
+                if matched_prompt:
+                    result = report["results"][f"c{users}"]
+                    for sample in result["samples"]:
+                        actual = sample["prompt_tokens"] if prefill_first else sample["prefill_tokens"]
+                        if abs(actual - int(matched_prompt)) > _tolerance(int(matched_prompt), 0.005):
+                            raise RuntimeError(
+                                f"{table.id}: expected pp{matched_prompt}, got {actual}; recalibrate the prompt")
+                        if sample["completion_tokens"] != int(spec["output_tokens"]):
+                            raise RuntimeError(f"{table.id}: incomplete generated output at C{users}")
+                    if session.target == "gufo" and reference and result["completionExactness"]["exactRate"] != 1.0:
+                        raise RuntimeError(f"{table.id}: C{users} output differs from its isolated AR reference")
+                    report["workload"]["promptGenerator"] = {
+                        "recipe": "single-user-d0", "task": task,
+                        "requestedTokens": int(matched_prompt),
+                        "templateOverhead": tokenizer.overhead,
+                        "tokensPerWord": tokenizer.ratio,
+                        "promptSha256": hashlib.sha256(prompt.encode()).hexdigest(),
+                    }
+                    result["promptPreparation"] = "concurrent preparation" if prefill_first else "cold prompts"
+                report["modelBench"] = {"table": table.id, "target": session.target, "mode": mode,
+                                        "measuredOn": dt.datetime.now(dt.timezone.utc).date().isoformat()}
+                store.save_report(cfg, table, target, mode, report, patch_id=session.patch_id)
+                combined = store.legacy_artifact(cfg, table, target, mode)
+                from .render import _serving_rate
 
-            rate = _serving_rate(report, users)
-            formatted = f"{rate:.2f}" if rate is not None else "unavailable"
-            print(f"{table.id} {session.target} {mode} C{users}: {formatted} decode tok/s -> benchmarks.json")
+                rate = _serving_rate(report, users)
+                formatted = f"{rate:.2f}" if rate is not None else "unavailable"
+                print(f"{table.id} {session.target} {mode} C{users}: {formatted} decode tok/s -> benchmarks.json")
 
+        finally:
+            if shared_server is not None:
+                shared_server.__exit__(None, None, None)
+                wait_process_exit(shared_server)
 
 class MemoryPoller:
     """Samples device-global HIP memory use on a thread and keeps the peak."""
