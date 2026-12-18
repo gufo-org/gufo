@@ -16,6 +16,12 @@
       url = "github:0xShug0/audio.cpp";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    # thunderbolt-ibverbs, the USB4 RDMA driver of a two-machine pair, with
+    # its H2H tool and thunderbolt patches; used by nixosModules.usb4-rdma.
+    donnerkeule = {
+      url = "github:gufo-org/donnerkeule";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   # Prebuilt outputs that cache.nixos.org lacks (patched ROCr, gufo, the
@@ -28,7 +34,7 @@
   };
 
   outputs =
-    { self, nixpkgs, nixpkgs-rocm10, audio-cpp, rust-overlay }:
+    { self, nixpkgs, nixpkgs-rocm10, audio-cpp, rust-overlay, donnerkeule }:
     let
       # Strix Halo is a Linux x86-64-only target (see README non-goals).
       forAllSystems = nixpkgs.lib.genAttrs [ "x86_64-linux" ];
@@ -761,11 +767,24 @@
             '';
           mk-serve = mkServeCheck;
           mk-serve-nixos = mkServeNixosCheck;
+          # Evaluates hosts importing the module and builds its scripts
+          # (shellcheck); no kernel is built.
+          usb4-rdma =
+            let
+              scripts = import ./.devops/nix/usb4-rdma/tests.nix {
+                pkgs = pkgsSys;
+                module = self.nixosModules.usb4-rdma;
+              };
+            in
+            pkgsSys.runCommand "check-usb4-rdma" { } ''
+              printf '%s\n' ${pkgsSys.lib.escapeShellArgs scripts} > $out
+            '';
         }
       );
     in
     {
       nixosModules.model-sync = import ./.devops/nix/model-sync-module.nix { inherit self; };
+      nixosModules.usb4-rdma = import ./.devops/nix/usb4-rdma/module.nix { inherit donnerkeule; };
       lib = {
         inherit releaseVersion revision;
         mkModelSync =
