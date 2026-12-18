@@ -1,5 +1,5 @@
 {
-  "schema": "gufo-benchmarks/1",
+  "schema": "gufo-benchmarks/2",
   "model": {
     "id": "qwen3-reranker-0.6b",
     "name": "Qwen3-Reranker-0.6B",
@@ -14,18 +14,7 @@
       "default": {
         "label": "BF16"
       }
-    },
-    "highlights": [
-      {
-        "suite": "requests",
-        "params": {
-          "documents": 40,
-          "concurrency": 1
-        },
-        "metric": "wall_s",
-        "label": "40-document request"
-      }
-    ]
+    }
   },
   "hosts": {
     "gfx1151-linux-rocm10.1": {

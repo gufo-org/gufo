@@ -68,7 +68,7 @@
       "metric": "tok/s",
       "better": "higher"
     },
-    "single-<spec>": {
+    "single-drafter": {
       "title": "Single user, <SPEC>",
       "per_variant": false,
       "speculative": true,
@@ -94,11 +94,11 @@
       "metric": "tok/s",
       "better": "higher",
       "workloads": {
-        "single-<spec>": {
+        "single-drafter": {
           "label": "mixed",
           "workload": "prose"
         },
-        "single-<spec>-repetition": {
+        "single-drafter-repetition": {
           "label": "repetitive",
           "workload": "repetition"
         }
@@ -129,7 +129,7 @@
       "workload": "prose",
       "prefill_first": true
     },
-    "multi-<spec>": {
+    "multi-drafter": {
       "per_variant": false,
       "modes": [
         "<spec>"

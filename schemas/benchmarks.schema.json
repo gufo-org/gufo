@@ -2,11 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/gufo-org/gufo/schemas/benchmarks.schema.json",
   "title": "Gufo model benchmarks",
-  "description": "docs/internal/models/<model>/benchmarks.json. Metric, parameter and profile ids come from benchmark-metrics.json; tools/gufo/benchmarks checks the references this schema cannot: ids resolve, result params equal the suite axes, measured results carry every suite metric, and each id the category profile requires is met by a suite with that id or by `<id>-<variant>` suites whose `variant` is set. Readers ignore unknown fields.",
+  "description": "docs/internal/models/<model>/benchmarks.json, gufo-benchmarks/2. Metric, parameter and profile ids come from benchmark-metrics.json; tools/gufo/benchmarks checks the references this schema cannot: ids resolve, result params equal the suite axes, measured results carry every suite metric, each id the category profile requires (and its drafter suites when `model.drafter` is set) is met by a live suite with that id or by `<id>-<variant>` suites whose `variant` is set, and a suite with mode `drafter` names its drafter in `fixed.drafter`. Highlights and the canonical cells models of one category share derive from the profile. Readers ignore unknown fields; a gufo-benchmarks/1 file is read through tools/gufo/benchmarks/core.py `upgrade`.",
   "type": "object",
   "required": ["schema", "model", "hosts", "engines", "runs", "suites"],
   "properties": {
-    "schema": {"const": "gufo-benchmarks/1"},
+    "schema": {"const": "gufo-benchmarks/2"},
     "model": {"$ref": "#/$defs/model"},
     "hosts": {
       "type": "object",
@@ -59,22 +59,16 @@
             }
           }
         },
-        "highlights": {
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["suite", "params", "metric", "label"],
-            "properties": {
-              "suite": {"$ref": "#/$defs/key"},
-              "params": {"type": "object", "additionalProperties": {"$ref": "#/$defs/scalar"}},
-              "metric": {"$ref": "#/$defs/key"},
-              "engine": {"$ref": "#/$defs/key"},
-              "platform": {"description": "The platform of the result; the model's default when absent.", "$ref": "#/$defs/text"},
-              "label": {"$ref": "#/$defs/text"}
-            }
-          }
+        "max_context": {
+          "description": "The model's native context in tokens (its GGUF context length): the LLM profile's canonical depths stop where a turn no longer fits it.",
+          "type": "integer", "minimum": 1
+        },
+        "drafter": {
+          "description": "The drafter the published serving command runs (mtp, dflash2, dspark, ...); the profile's drafter suites are then required.",
+          "$ref": "#/$defs/key"
         }
-      }
+      },
+      "not": {"required": ["highlights"]}
     },
     "host": {
       "type": "object",
@@ -142,6 +136,11 @@
         "axes": {"type": "array", "items": {"$ref": "#/$defs/key"}, "uniqueItems": true},
         "metrics": {"type": "array", "items": {"$ref": "#/$defs/key"}, "minItems": 1, "uniqueItems": true},
         "compare": {"$ref": "#/$defs/key"},
+        "retired": {
+          "description": "A suite kept as history, outside the comparison: what it measured is no longer supported.",
+          "type": "object", "required": ["reason"],
+          "properties": {"reason": {"$ref": "#/$defs/text"}}
+        },
         "display": {"$ref": "#/$defs/display"},
         "results": {"type": "array", "items": {"$ref": "#/$defs/result"}}
       }

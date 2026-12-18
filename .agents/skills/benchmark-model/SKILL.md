@@ -92,7 +92,7 @@ declares the category, variant ids, sweep grid, workloads and reference server
 flags; model file paths are passed on the command line. The driver launches
 the right server itself on a private port, runs one target at a time, records
 every measured row as a result of the model's single results file,
-`docs/internal/models/<model>/benchmarks.json` (schema `gufo-benchmarks/1`,
+`docs/internal/models/<model>/benchmarks.json` (schema `gufo-benchmarks/2`,
 see [docs/internal/benchmarks.md](../../../docs/internal/benchmarks.md#results-file)),
 and renders the Markdown tables between `<!-- bench:<table> -->` markers in
 `BENCHMARKS.md` from it:
@@ -101,8 +101,8 @@ and renders the Markdown tables between `<!-- bench:<table> -->` markers in
 nix build   # production Gufo binary at result/bin/gufo
 FILES="--gguf q4=/path/to/target-q4.gguf --draft q4=/path/to/draft-q4.gguf"
 nix develop -c python3 tools/bench/model-bench.py --model <model> tables            # ids and stored results
-nix develop -c python3 tools/bench/model-bench.py --model <model> $FILES run --target gufo --table single-ar-q4,single-dflash2-q4
-nix develop -c nix shell .#llama-cpp-reference -c python3 tools/bench/model-bench.py --model <model> $FILES run --target reference --table single-ar-q4,single-dflash2-q4
+nix develop -c python3 tools/bench/model-bench.py --model <model> $FILES run --target gufo --table single-ar-q4,single-drafter-q4
+nix develop -c nix shell .#llama-cpp-reference -c python3 tools/bench/model-bench.py --model <model> $FILES run --target reference --table single-ar-q4,single-drafter-q4
 nix develop -c python3 tools/bench/model-bench.py --model <model> render           # or render --check
 python3 tools/ci/check-benchmarks.py --model <model>                                 # the hosted check
 ```
@@ -118,8 +118,13 @@ completion hashes measured on the same machine; on a fresh checkout, measure
 C1 AR first. Commit only `benchmarks.json` and the rendered `BENCHMARKS.md`,
 together: a `perf` pull request, or a `feat` one touching kernels, must add a
 fresh Gufo run for every model whose `model.sources` it changes, with results
-at every `model.highlights` suite and params (without highlights, in one of the
-profile's required suites).
+at every measured point of its highlights, which derive from the category
+profile (without any, in one of the profile's required suites). Speculative
+tables are `single-drafter`/`multi-drafter` whatever the drafter; the drafter
+is `fixed.drafter`. Single-user tables list every canonical depth up to
+`model.max_context` (see
+[Comparable categories](../../../docs/internal/benchmarks.md#comparable-categories));
+missing canonical cells are notices.
 
 `run` flags: `--table <id>[,<id>]` selects tables (without it every table
 runs in `bench.json` order; loading and image-encoder are skipped with a
@@ -165,8 +170,9 @@ delete the tables the model does not have (and the `speculative` block for a
 model without a speculative mode; its loading table then loads AR), and render.
 The first `run` creates `benchmarks.json`; fill in its `model.name`,
 `summary`, `format`, `sources` (the `src/models/<dir>/**` and
-`src/families/<family>/<component>/**` globs the model runs on) and
-`highlights` by hand.
+`src/families/<family>/<component>/**` globs the model runs on),
+`max_context` and, when it serves one by default, `drafter` by hand.
+Highlights derive from the category profile.
 
 Starting a non-LLM model: copy `assets/record-template.json`, fill in
 `model`, the suites and the first results, and `record` it (see
@@ -378,9 +384,12 @@ place loading immediately before memory in the rendered card:
    shipped configurations). d0 starts fresh; deeper points reuse a prefix.
    Check actual cache/prefill counts before accepting a measurement.
    `Depth | Gufo pp | llama.cpp pp | Gain | Gufo tg | llama.cpp tg | Gain`.
-2. **Single user, speculative** (`single-<spec>`,
-   DFlash2 / DSpark / MTP as the model supports).
-   Same depth grid. Retain accepted draft tokens per step in the
+2. **Single user, speculative** (`single-drafter`, whichever drafter the
+   published serving command runs: DFlash2 / DSpark / MTP; the suite keeps it
+   in `fixed.drafter`). Same depth grid: every canonical depth (0, 4,096 ...
+   1,048,576) whose turn fits `model.max_context`, plus the deepest
+   4,096-aligned depth that fits; `long_context` in `bench.json` starts a
+   second server for the depths beyond `context`. Retain accepted draft tokens per step in the
    result evidence, without displaying them in the results card. Two workloads, because speculative decoding depends on the
    output: the mixed workload asks for a detailed summary
    and a story (generic prose, `workload: prose`); the repetitive workload
@@ -392,8 +401,8 @@ place loading immediately before memory in the rendered card:
    carry no `gufo` usage block; their prefill follows from the token counts.
    The AR depth table uses the prose task; keep one AR workload for each
    fixed depth and batch configuration instead of repeating it by text category.
-   The table's `workloads` map names the `single-<spec>` and
-   `single-<spec>-repetition` workloads, stored as the suite's `workload` axis
+   The table's `workloads` map names the `single-drafter` and
+   `single-drafter-repetition` workloads, stored as the suite's `workload` axis
    values `mixed` and `repetitive`. The runner measures each
    workload separately; `--todo` selects its missing tg cells or missing shared
    pp. The renderer selects the highest pp per engine/depth, preserving that
@@ -417,7 +426,7 @@ place loading immediately before memory in the rendered card:
    speculative**. Use the **same pp2048 prompts as single-user d0**,
    tg128 and `C = 1,2,4,6,8`; context capacity 4096 per user is sufficient.
    `multi-ar` uses `prompt_tokens: 2048`, `workload: prose`, `modes: ["ar"]`.
-   `multi-<spec>` inherits `prompt_tokens: 2048` and speculative-only `modes`;
+   `multi-drafter` inherits `prompt_tokens: 2048` and speculative-only `modes`;
    its mixed/repetitive workloads use `workload: prose` / `repetition` and
    `corpus_layout: homogeneous`. Every user receives the matching d0 prompt.
    The driver shares `turn_prompt` with the depth sweep, records its hash and
@@ -648,8 +657,8 @@ A `perf` pull request, or a `feat` one whose diff touches kernel paths
 model whose `model.sources` it changes, with a Gufo run of the pull request's
 code: its `patch_id` equals the code patch-id of the branch, or its `version`
 is a commit of the branch with no later code change. Its fresh runs must hold
-a result at the suite and params of every `model.highlights` entry; a model
-without highlights needs one in a required suite of its profile. Re-measure
+a result at every measured point of its derived highlights; a model with none
+measured needs one in a required suite of its profile. Re-measure
 the other suites the change can affect too; the rest keep their runs. Models reached only through includes are listed for
 the author, not required. When a change cannot affect any model's
 performance, the maintainer adds the `benchmarks-not-affected` label and the

@@ -43,7 +43,7 @@ For example, enter the development shell and add only the needed baseline:
 nix develop
 nix shell .#llama-cpp-reference .#llama-cpp-mtp-reference
 python3 tools/bench/model-bench.py --model qwen3.8-flash-next --gguf "$MODEL" \
-  --mtp "$MTP" run --target reference --table single-mtp
+  --mtp "$MTP" run --target reference --table single-drafter
 ```
 
 New or refreshed text-model cards use the same pp2048 prose/copying prompts
@@ -63,7 +63,7 @@ active decode time. Preserve a separate fresh AR completion-hash control.
 ## Results file
 
 Each model's results live in one file,
-`docs/internal/models/<model>/benchmarks.json` (`"schema": "gufo-benchmarks/1"`,
+`docs/internal/models/<model>/benchmarks.json` (`"schema": "gufo-benchmarks/2"`,
 [JSON Schema](../../schemas/benchmarks.schema.json)). It is the source
 gufo.blog/benchmarks publishes from `main`: a push to `main` that changes a
 results file or the benchmark schemas sends the `gufo-benchmarks` dispatch
@@ -71,8 +71,12 @@ results file or the benchmark schemas sends the `gufo-benchmarks` dispatch
 pages from that revision. It holds:
 
 - `model`: id (the directory name), name, category, summary, optional
-  `short`, `format`, `notes`, `variants` and `highlights` (the website's
-  cards), and `sources`, the path globs of the code the model runs on.
+  `short`, `format`, `notes` and `variants`, `sources`, the path globs of the
+  code the model runs on, and for an LLM `max_context`, its native context in
+  tokens (the GGUF context length), and `drafter`, the drafter its published
+  serving command runs (`mtp`, `dflash2`, `dspark`). Highlights are not in
+  the file: they derive from the category profile (see
+  [Comparable categories](#comparable-categories)).
 - `hosts`: machine fingerprints by `fingerprintId`, each with its `platform`
   (see [Platforms](#platforms)). Results migrated from
   older cards keep only the fields their card states (`gpuArchitecture`,
@@ -120,9 +124,8 @@ extension's `benchmarks.json` (`--bench-dir`) to the local directory when it
 writes that file: benchmarking never pushes evidence, in gufo or in an
 extension. The check rejects inline
 `evidence` in an in-tree file and an `artifacts/evidence/` directory beside
-it. The schema keeps `evidence` optional on runs and results (additive within
-`gufo-benchmarks/1`), so readers and extension files may still carry it
-inline.
+it. The schema keeps `evidence` optional on runs and results, so readers and
+extension files may still carry it inline.
 
 ### Platforms
 
@@ -137,8 +140,8 @@ run's host's; results without a run belong to the model's default
 `model.platform` (Strix Halo when absent). One engine can hold a result at the
 same params on each platform, and a new run replaces only the result on its
 own platform. The check rejects a subject result and its `compare` reference
-at the same params that share no platform. A highlight shows one platform:
-its `platform`, else the model's default.
+at the same params that share no platform. Highlights show the model's
+default platform.
 
 Each table shows one platform. `<!-- bench:<suite> -->` renders the default
 platform; results on another platform render only in
@@ -196,19 +199,80 @@ keep a table by hand: its results go in the same file under a
 The re-measure rule: a `perf` pull request, or a `feat` one touching kernel
 paths, updates the `benchmarks.json` of each model whose `model.sources` it
 changes with a Gufo run of its code (matching `patch_id`, or a `version` on
-the branch with no later code change) that re-measures its `model.highlights`
-points (without highlights, one of the profile's required suites); models
+the branch with no later code change) that re-measures every measured point
+of its derived highlights (without any, one of the profile's required
+suites); models
 reached only through includes
 are listed, not required. The `benchmarks-not-affected` label, with the reason
 in the pull request body, waives it. The
 [freshness gate](testing.md#benchmark-freshness-gate)
 (`tools/ci/check-benchmarks-fresh.py`) enforces the rule and the label.
 
-Additive fields keep `gufo-benchmarks/1`, and readers ignore unknown fields.
-Removing or renaming a field, or changing its meaning, moves to
-`gufo-benchmarks/2` with a migration script under `tools/gufo/benchmarks/`;
-readers such as the website sync are meant to accept the current and
-previous major.
+### Comparable categories
+
+Each category profile in `benchmark-metrics.json` defines the canonical
+suites every model of that category is measured on: per suite its `axes`,
+`metrics`, `fixed` settings and its parameter `grid` (crossed; `"$variants"`
+stands for the model's variants) or explicit `points`. Results at the
+canonical cells compare across models; other cells are allowed (an extra
+depth such as 12,288) but stay outside the comparison. The check reports, as
+notices and never as errors, each canonical cell without a measured result,
+each suite whose `fixed` settings or metrics differ from the profile's, and a
+measured drafter other than `model.drafter`.
+
+The LLM depth grid is 0, 4,096, 8,192, 16,384, 32,768, 65,536, 131,072,
+262,144, 524,288 and 1,048,576 tokens. Its `context_fit` keeps the depths
+where a whole turn (depth, prompt and output) fits `model.max_context`, then
+adds the deepest 4,096-aligned depth that still fits: 258,048 for a
+262,144-token model, 1,044,480 for a 1,048,576-token one. A `bench.json`
+single-user table lists every canonical depth; depths beyond its `context`
+run on a second server started with `long_context` tokens.
+
+Speculative decoding is one suite family whatever the drafter:
+`single-drafter` and `multi-drafter` (or their `-<variant>` suites), with the
+drafter technology in `fixed.drafter` and `mode` = `ar` | `drafter` in multi
+tables. A suite named after its drafter (`single-mtp`) is rejected. When
+`model.drafter` is set, the profile's `drafter` suites are required; the
+check also reads the model's `src/models/*/extension.json` and fails when a
+default-installed component that the provider names in
+`serving.draft_options` has no matching `model.drafter`. A device comparison
+is likewise `devices`, with the device an axis value. A suite whose drafter
+or setup Gufo no longer supports keeps its results with `retired: {reason}`:
+it renders with the reason and stays out of the required set and the
+comparison (Inkling 2 Mini's DSpark suites, #1573).
+
+Highlights derive from the profile's `highlights`: suite, metric, optional
+`over` axis (a curve over the canonical cells) and params. A required id `R`
+resolves to the suite `R`, else to the first variant's `R-<variant>`. For an
+LLM they are the prefill and decode curves over the canonical depths,
+aggregate decode at 8 users and the drafter decode curve. Extensions derive
+them the same way: a hand-picked list cannot be compared with another model's.
+`gufo.benchmarks.highlights` returns each with its points and results.
+
+### Schema versions
+
+Additive fields keep the current major, and readers ignore unknown fields.
+Removing or renaming a field, or changing its meaning, moves to the next
+major. `gufo-benchmarks/2` renamed drafter-named suites, made highlights
+derived and added `max_context`, `drafter` and `retired`.
+`tools/gufo/benchmarks/core.py` `upgrade` reads a `gufo-benchmarks/1` file as
+/2 in memory, so `validate` accepts an extension's /1 file; an in-tree /1
+file is an error. Upgrade a model directory with
+
+```sh
+python3 tools/bench/model-bench.py --model <model> migrate   # or: --bench-dir <dir> migrate
+python3 tools/gufo/benchmarks/migrate.py [--check] <model-dir>...
+```
+
+It upgrades `benchmarks.json` (renamed suites and `mode` values, drafter in
+`fixed`, `max_context` and `drafter` for in-tree models, TODO drafter suites
+when they are missing), rewrites `BENCHMARKS.md` markers and chart links,
+renames `artifacts/charts/` files, and in `bench.json` renames drafter-named
+tables and workloads, merges the canonical depths and sets `long_context`.
+Runs, hosts and result values are kept unchanged. A `bench.json` that still
+measures a retired drafter is left alone with a warning: take that model's
+`bench.json` and `BENCHMARKS.md` from `main`. Then `render`. Readers such as
+the website sync accept the current and previous major.
 
 Extensions publish the same file. Run the driver from the extension's
 repository with `--bench-dir <dir>` (its `BENCHMARKS.md`, `bench.json` and

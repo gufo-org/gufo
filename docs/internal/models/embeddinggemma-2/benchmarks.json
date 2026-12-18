@@ -1,5 +1,5 @@
 {
-  "schema": "gufo-benchmarks/1",
+  "schema": "gufo-benchmarks/2",
   "model": {
     "id": "embeddinggemma-2",
     "name": "EmbeddingGemma 2",
@@ -14,31 +14,7 @@
       "default": {
         "label": "BF16"
       }
-    },
-    "highlights": [
-      {
-        "suite": "requests",
-        "params": {
-          "concurrency": 1,
-          "inputs": 1,
-          "input_words": 128,
-          "input_tokens": 404
-        },
-        "metric": "request_median_s",
-        "label": "One 128-word input"
-      },
-      {
-        "suite": "requests",
-        "params": {
-          "concurrency": 1,
-          "inputs": 32,
-          "input_words": 128,
-          "input_tokens": 15670
-        },
-        "metric": "input_tok_s",
-        "label": "32 inputs per request"
-      }
-    ]
+    }
   },
   "hosts": {
     "gfx1151-linux": {

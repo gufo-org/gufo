@@ -1088,7 +1088,7 @@ with tempfile.TemporaryDirectory() as directory:
         check(ar.spec["modes"] == ["ar"], "one dedicated AR concurrency sweep")
         check([c.header for c in layout_for(config, ar).columns[1:]] ==
               ["Gufo AR", "llama.cpp AR", "Gain"], "AR table has only AR columns")
-        table = config.table(f"multi-dflash2-{quant}")
+        table = config.table(f"multi-drafter-{quant}")
         workloads = table.workload_tables()
         check([w.id for w in workloads] == [f"multi-mixed-{quant}", f"multi-repetition-{quant}"],
               "merged presentation retains the existing artifact identities")
@@ -1231,13 +1231,13 @@ with tempfile.TemporaryDirectory() as directory:
                   "merged rendering cannot reintroduce AR performance columns")
             check(all(call.args[3] == "dflash2" for call in load.call_args_list),
                   "performance rendering reads only the configured mode")
-        single = render_table(config, config.table(f"single-dflash2-{quant}"), None)
+        single = render_table(config, config.table(f"single-drafter-{quant}"), None)
         check("accepted/step" not in single and "tok/s" in single,
               "single-user tables show throughput units without acceptance columns")
-        single_table = config.table(f"single-dflash2-{quant}")
+        single_table = config.table(f"single-drafter-{quant}")
         workloads = single_table.workload_tables()
         check([w.id for w in workloads] ==
-              [f"single-dflash2-{quant}", f"single-dflash2-repetition-{quant}"],
+              [f"single-drafter-{quant}", f"single-drafter-repetition-{quant}"],
               "single-user grouping preserves workload artifact identities")
         data = [
             {"pp": 100, "pp_sd": 2, "tg": 10},

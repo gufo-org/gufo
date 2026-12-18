@@ -127,6 +127,7 @@ Approximately pp2048 / tg128; depth is the cached prefix in tokens.
 | 32,768 | 491.70 | 246.97 | +99.1% | 11.07 | 10.89 | +1.7% |
 | 65,536 | 367.53 | 193.61 | +89.8% | 10.08 | 9.93 | +1.5% |
 | 131,072 | 276.23 | 135.95 | +103.2% | 8.51 | 8.46 | +0.6% |
+| 258,048 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, autoregressive](artifacts/charts/single-ar-q4.svg)
@@ -144,6 +145,7 @@ Approximately pp2048 / tg128; depth is the cached prefix in tokens.
 | 32,768 | 363.22 | 236.32 | +53.7% | 6.76 | 6.76 | +0.0% |
 | 65,536 | 293.26 | 186.67 | +57.1% | 6.37 | 6.38 | -0.2% |
 | 131,072 | 228.10 | 133.34 | +71.1% | 5.72 | 5.74 | -0.3% |
+| 258,048 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, autoregressive](artifacts/charts/single-ar-q8.svg)
@@ -154,7 +156,7 @@ pp is the highest measured rate per engine and depth across mixed/repetitive
 text. Output-consistency controls and their dated scope are recorded in
 the [quality details](QUALITY.md#meaning-of-exact).
 
-<!-- bench:single-dflash2-q4 -->
+<!-- bench:single-drafter-q4 -->
 | Qwen27B Q4 DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | 586.03 | 347.51 | +68.6% | 26.47 | 23.40 | +13.1% | 88.16 | 35.86 | +145.8% |
@@ -165,13 +167,14 @@ the [quality details](QUALITY.md#meaning-of-exact).
 | 32,768 | 436.27 | 239.21 | +82.4% | 25.26 | 18.88 | +33.8% | 81.04 | 31.75 | +155.2% |
 | 65,536 | 359.88 | 190.92 | +88.5% | 24.77 | 18.53 | +33.7% | 69.50 | 26.33 | +164.0% |
 | 131,072 | 262.05 | 133.37 | +96.5% | 17.48 | 14.58 | +19.9% | 63.02 | 22.93 | +174.8% |
+| 258,048 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
-![Single user, DFlash2](artifacts/charts/single-dflash2-q4.svg)
+![Single user, DFlash2](artifacts/charts/single-drafter-q4.svg)
 
 ---
 
-<!-- bench:single-dflash2-q8 -->
+<!-- bench:single-drafter-q8 -->
 | Qwen27B Q8 DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | 445.02 | 333.85 | +33.3% | 16.44 | 15.00 | +9.6% | 47.69 | 23.83 | +100.1% |
@@ -182,9 +185,10 @@ the [quality details](QUALITY.md#meaning-of-exact).
 | 32,768 | 332.88 | 231.89 | +43.6% | 15.17 | 14.44 | +5.1% | 37.88 | 21.16 | +79.0% |
 | 65,536 | 283.99 | 185.73 | +52.9% | 12.38 | 12.62 | -1.9% | 27.70 | 19.03 | +45.6% |
 | 131,072 | 216.84 | 131.80 | +64.5% | 10.06 | 11.62 | -13.4% | 26.80 | 17.23 | +55.5% |
+| 258,048 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
-![Single user, DFlash2](artifacts/charts/single-dflash2-q8.svg)
+![Single user, DFlash2](artifacts/charts/single-drafter-q8.svg)
 
 ## Multiple users, autoregressive
 
@@ -222,7 +226,7 @@ excluding prefill and scheduling. One AR workload per concurrency.
 Mixed prompts and repetitive output, context 4096 per user, up to 128 output
 tokens. Rates sum individual request decode rates. No prompt-cache hits.
 
-<!-- bench:multi-dflash2-q4 -->
+<!-- bench:multi-drafter-q4 -->
 | Qwen27B Q4 DFlash2<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 37.98 | 27.15 | +39.9% | 94.45 | 37.56 | +151.5% |
@@ -232,11 +236,11 @@ tokens. Rates sum individual request decode rates. No prompt-cache hits.
 | 8 | 91.79 | 71.71 | +28.0% | 159.10 | 113.56 | +40.1% |
 <!-- /bench -->
 
-![Multiple users, DFlash2](artifacts/charts/multi-dflash2-q4.svg)
+![Multiple users, DFlash2](artifacts/charts/multi-drafter-q4.svg)
 
 ---
 
-<!-- bench:multi-dflash2-q8 -->
+<!-- bench:multi-drafter-q8 -->
 | Qwen27B Q8 DFlash2<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 25.04 | 17.54 | +42.8% | 51.69 | 24.09 | +114.6% |
@@ -246,7 +250,7 @@ tokens. Rates sum individual request decode rates. No prompt-cache hits.
 | 8 | 66.63 | 60.64 | +9.9% | 123.47 | 86.25 | +43.2% |
 <!-- /bench -->
 
-![Multiple users, DFlash2](artifacts/charts/multi-dflash2-q8.svg)
+![Multiple users, DFlash2](artifacts/charts/multi-drafter-q8.svg)
 
 ## Loading time
 
@@ -329,11 +333,12 @@ correctness suite passed 8/8 on this host before measuring.
 | 32,768 | 489.83 | TODO | TODO | 10.82 | TODO | TODO |
 | 65,536 | 374.25 | TODO | TODO | 9.89 | TODO | TODO |
 | 131,072 | 286.81 | TODO | TODO | 8.44 | TODO | TODO |
+| 258,048 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ### Single user, DFlash2
 
-<!-- bench:single-dflash2-q4@gorgon-halo -->
+<!-- bench:single-drafter-q4@gorgon-halo -->
 | Qwen27B Q4 DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | 616.86 | TODO | TODO | 25.98 | TODO | TODO | 89.38 | TODO | TODO |
@@ -344,6 +349,7 @@ correctness suite passed 8/8 on this host before measuring.
 | 32,768 | 450.58 | TODO | TODO | 25.66 | TODO | TODO | 81.93 | TODO | TODO |
 | 65,536 | 371.90 | TODO | TODO | 24.94 | TODO | TODO | 70.51 | TODO | TODO |
 | 131,072 | 272.03 | TODO | TODO | 17.36 | TODO | TODO | 63.89 | TODO | TODO |
+| 258,048 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ### Multiple users, autoregressive
@@ -360,7 +366,7 @@ correctness suite passed 8/8 on this host before measuring.
 
 ### Multiple users, DFlash2
 
-<!-- bench:multi-dflash2-q4@gorgon-halo -->
+<!-- bench:multi-drafter-q4@gorgon-halo -->
 | Qwen27B Q4 DFlash2<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | 36.73 | TODO | TODO | 93.31 | TODO | TODO |

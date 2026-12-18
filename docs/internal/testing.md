@@ -619,9 +619,10 @@ are never measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
   pull request with no later commit changing measured code. A merge of main
   counts only where a file differs from every parent, so merging main keeps
   the run fresh; a run measured at a merge counts.
-- **Fresh model**: its fresh runs, together, hold a result at the suite and
-  params of every `model.highlights` entry (the headline numbers the website
-  shows). A model without highlights needs a result of a fresh run in one of
+- **Fresh model**: its fresh runs, together, hold a result at every measured
+  point of its highlights (the headline curves and cells the category profile
+  derives, which the website shows). A model with none measured needs a result
+  of a fresh run in one of
   its profile's required suites (`R` or `R-<variant>`). A fresh run of an
   unrelated suite, such as `loading` alone, does not make the model fresh; the
   summary lists the points still missing. A fresh run on any platform (Strix

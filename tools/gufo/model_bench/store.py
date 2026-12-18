@@ -166,17 +166,31 @@ def slot(config: BenchConfig, table: TableSpec, target: str, mode: str | None = 
             raise SystemExit(f"{table.id}: the Q8 pair measures single-user and concurrency tables only")
         suite = TP2_Q8_SINGLE if kind == "single" else TP2_Q8_MULTI
         speculative = table.speculative if kind == "single" else (mode or "ar") != "ar"
-        params["mode"] = config.speculative["mode"] if speculative else "ar"
+        params["mode"] = bench.DRAFTER_MODE if speculative else "ar"
         params["workload"] = workload or Q8_AR_WORKLOAD
         return Slot(suite, engine, tuple(params.items()), kind, parent, table, target, mode)
     suite = parent.id + ("-tp2" if hosts else "")
     if workload is not None:
         params["workload"] = workload
     if kind == "multi" and _multi_modes(parent) != ["ar"]:
-        params["mode"] = mode or "ar"
+        params["mode"] = mode_param(mode)
     if hosts:
         params["tp_ranks"] = hosts
     return Slot(suite, engine, tuple(params.items()), kind, parent, table, target, mode)
+
+
+def mode_param(mode: str | None) -> str:
+    """A run's mode (`ar`, or the drafter: mtp, dflash2, ...) as the suite's `mode` value: `ar` or `drafter`."""
+    return "ar" if mode in (None, "ar") else bench.DRAFTER_MODE
+
+
+def drafting(config: BenchConfig, slot_: Slot) -> bool:
+    """Whether a slot's suite measures the model's drafter (its `fixed.drafter`)."""
+    if slot_.suite in (TP2_Q8_SINGLE, TP2_Q8_MULTI):
+        return bool(config.speculative.get("mode"))
+    if slot_.kind == "single":
+        return slot_.parent.speculative
+    return slot_.kind == "multi" and _multi_modes(slot_.parent) != ["ar"]
 
 
 def row_axis(kind: str) -> str:
@@ -243,7 +257,7 @@ def suite_skeleton(config: BenchConfig, slot_: Slot) -> dict[str, Any]:
         fixed.update(prompt_tokens=int(spec["prompt_tokens"]), output_tokens=int(spec["output_tokens"]),
                      concurrency=1)
         if "mode" not in axes:
-            fixed["mode"] = speculative if parent.speculative else "ar"
+            fixed["mode"] = bench.DRAFTER_MODE if parent.speculative else "ar"
         metrics = [metric for _, metric, _ in METRICS["single"]]
     elif kind == "multi":
         if spec.get("prompt_tokens"):
@@ -261,6 +275,8 @@ def suite_skeleton(config: BenchConfig, slot_: Slot) -> dict[str, Any]:
         metrics = [metric for _, metric, _ in METRICS["memory"]]
     else:
         metrics = [metric for _, metric, _ in METRICS["image-encoder"]]
+    if speculative and drafting(config, slot_):
+        fixed["drafter"] = speculative
     suite: dict[str, Any] = {"id": slot_.suite, "title": title}
     if parent.variant and slot_.suite not in (TP2_Q8_SINGLE, TP2_Q8_MULTI):
         suite["variant"] = parent.variant

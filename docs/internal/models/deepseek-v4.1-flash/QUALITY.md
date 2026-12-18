@@ -255,13 +255,13 @@ page cache for a 154 GiB backbone.
 FILES="--gguf DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf \
   --dspark DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
 python3 tools/bench/model-bench.py --model deepseek-v4.1-flash --gufo result/bin/gufo $FILES \
-  run --target gufo --fresh --repetitions 3 --table single-ar,single-dspark
+  run --target gufo --fresh --repetitions 3 --table single-ar,single-drafter
 python3 tools/bench/model-bench.py --model deepseek-v4.1-flash --gufo result/bin/gufo $FILES \
-  run --target gufo --fresh --table multi-ar,multi-dspark,loading,memory \
+  run --target gufo --fresh --table multi-ar,multi-drafter,loading,memory \
   --drop-caches "sync; echo 3 > /proc/sys/vm/drop_caches"
 python3 tools/bench/model-bench.py --model deepseek-v4.1-flash render
 ```
 
-`multi-dspark` compares each completion with an isolated AR run; measure that
-reference first with a `--config` copy of `bench.json` whose `multi-dspark`
+`multi-drafter` compares each completion with an isolated AR run; measure that
+reference first with a `--config` copy of `bench.json` whose `multi-drafter`
 has `"modes": ["ar"]` and `"concurrency": [1]`.

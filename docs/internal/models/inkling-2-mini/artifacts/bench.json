@@ -8,7 +8,7 @@
   },
   "files": {
     "gguf": "Inkling-2-Mini-UD-Q4_K_XL.gguf",
-    "dspark": "dspark-Inkling-2-Mini-Q8_0.gguf"
+    "draft": "Inkling-2-Mini-DFlash2-Q4_K_M.gguf (gufo-org/Inkling-2-Mini-DFlash2-GGUF)"
   },
   "variants": {
     "default": {
@@ -23,24 +23,14 @@
     "seed": 1
   },
   "speculative": {
-    "mode": "dspark",
-    "label": "DSpark",
+    "mode": "dflash2",
+    "label": "DFlash2",
     "gufo_args": [
       "--speculative",
-      "dspark",
-      "--dspark-model",
-      "{dspark}"
-    ],
-    "reference": {
-      "args": [
-        "--spec-type",
-        "draft-dspark",
-        "--spec-draft-model",
-        "{dspark}",
-        "--spec-draft-ngl",
-        "999"
-      ]
-    }
+      "dflash2",
+      "--dflash-model",
+      "{draft}"
+    ]
   },
   "tables": {
     "single-ar": {
@@ -56,7 +46,10 @@
         16384,
         32768,
         65536,
-        131072
+        131072,
+        262144,
+        524288,
+        1044480
       ],
       "context": 134400,
       "depth_tolerance": 0.005,
@@ -66,9 +59,10 @@
       },
       "repetitions": 1,
       "metric": "tok/s",
-      "better": "higher"
+      "better": "higher",
+      "long_context": 1048576
     },
-    "single-dspark": {
+    "single-drafter": {
       "title": "Single user, DSpark",
       "per_variant": false,
       "speculative": true,
@@ -82,7 +76,10 @@
         16384,
         32768,
         65536,
-        131072
+        131072,
+        262144,
+        524288,
+        1044480
       ],
       "context": 134400,
       "depth_tolerance": 0.005,
@@ -94,15 +91,16 @@
       "metric": "tok/s",
       "better": "higher",
       "workloads": {
-        "single-dspark": {
+        "single-drafter": {
           "label": "mixed",
           "workload": "prose"
         },
-        "single-dspark-repetition": {
+        "single-drafter-repetition": {
           "label": "repetitive",
           "workload": "repetition"
         }
-      }
+      },
+      "long_context": 1048576
     },
     "multi-ar": {
       "title": "Multiple users, autoregressive",
@@ -129,10 +127,10 @@
       "workload": "prose",
       "prefill_first": true
     },
-    "multi-dspark": {
+    "multi-drafter": {
       "per_variant": false,
       "modes": [
-        "dspark"
+        "dflash2"
       ],
       "concurrency": [
         1,

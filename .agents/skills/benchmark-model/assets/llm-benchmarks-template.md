@@ -16,7 +16,7 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 One table per quantization: shared pp, separate mixed/repetitive tg and gains.
 pp is the highest measured rate per engine and depth across both text types.
 
-<!-- bench:single-<spec> -->
+<!-- bench:single-drafter -->
 <!-- /bench -->
 
 ## Multiple users, autoregressive
@@ -33,7 +33,7 @@ Same pp2048 mixed/repetitive prompts as single-user d0, tg128. C1 directly
 cross-checks that row. Prefill every session before timed decoding.
 One table and figure per quantization.
 
-<!-- bench:multi-<spec> -->
+<!-- bench:multi-drafter -->
 <!-- /bench -->
 
 ## Loading time

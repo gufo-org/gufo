@@ -51,11 +51,9 @@ def minimal() -> dict:
                             "metrics": {metric: {"value": 10.0, "sd": None, "n": 1}}},
                            {"engine": "llama.cpp", "params": {axis: value}, "status": "todo"}]})
     return {
-        "schema": "gufo-benchmarks/1",
-        "model": {"id": "demo", "name": "Demo", "category": "llm", "summary": "A demo.",
-                  "sources": ["src/models/demo/**"], "variants": {"default": {"label": "Q4"}},
-                  "highlights": [{"suite": "single-ar", "params": {"depth": 0}, "metric": "decode_tok_s",
-                                  "label": "Decode"}]},
+        "schema": "gufo-benchmarks/2",
+        "model": {"id": "demo", "name": "Demo", "category": "llm", "summary": "A demo.", "max_context": 40960,
+                  "sources": ["src/models/demo/**"], "variants": {"default": {"label": "Q4"}}},
         "hosts": {HOST: {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "platform": "Strix Halo"}},
         "engines": {"gufo": {"name": "Gufo", "role": "subject"},
                     "llama.cpp": {"name": "llama.cpp", "role": "reference"}},
@@ -109,7 +107,7 @@ class ValidateTest(unittest.TestCase):
     def test_schema_level_rules_agree(self):
         result = lambda d: d["suites"][0]["results"][0]  # noqa: E731
         cases = [
-            (lambda d: d.update(schema="gufo-benchmarks/2"), "schema"),
+            (lambda d: d.update(schema="gufo-benchmarks/3"), "schema"),
             (lambda d: result(d).pop("run"), "need a known run"),
             (lambda d: d["suites"][0]["results"][1].update(run="r1"), "carry no run"),
             (lambda d: result(d)["metrics"]["decode_tok_s"].update(value=None), "null value"),
@@ -120,7 +118,9 @@ class ValidateTest(unittest.TestCase):
             (lambda d: d["engines"]["gufo"].update(role="owner"), "role"),
             (lambda d: d["suites"][0].update(metrics=[]), "metrics"),
             (lambda d: d["model"].update(notes="text"), "model.notes"),
-            (lambda d: d["model"].update(highlights=None), "model.highlights"),
+            (lambda d: d["model"].update(highlights=[]), "model.highlights"),
+            (lambda d: d["model"].update(max_context=0), "model.max_context"),
+            (lambda d: d["suites"][0].update(retired={}), "retired"),
         ]
         for mutate, fragment in cases:
             with self.subTest(fragment=fragment):
@@ -141,7 +141,8 @@ class ValidateTest(unittest.TestCase):
             (lambda d: result(d).update(params={"depth": "0"}), "must be a integer"),
             (lambda d: d["suites"][0].update(fixed={"concurrency": 1.5}), "must be a integer"),
             (lambda d: result(d)["metrics"].pop("decode_tok_s"), "need every suite metric"),
-            (lambda d: d["model"]["highlights"][0].update(params={"depth": 4096}), "no result"),
+            (lambda d: d["suites"][0]["fixed"].update(mode="mtp"), "is not one of ar, drafter"),
+            (lambda d: d["model"].update(drafter="dflash2"), "requires suite 'single-drafter'"),
             (lambda d: d["model"].pop("sources"), "model.sources"),
             (lambda d: d["runs"].update(r2=dict(d["runs"]["r1"])), "runs.r2: no result references it"),
             (lambda d: d["hosts"].update({"0" * 64: {"gpuArchitecture": "gfx1150"}}), "no run references it"),
@@ -446,7 +447,7 @@ class StoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             config.artifacts_override = Path(directory)
             config.evidence_dir = Path(directory) / "logs" / "evidence" / config.model
-            table = config.table("single-dflash2-q4").workload_tables()[1]
+            table = config.table("single-drafter-q4").workload_tables()[1]
             artifact = {"artifactType": "model-bench-table", "schemaVersion": 1, "table": table.id,
                         "target": "gufo", "mode": "dflash2", "measuredOn": "2026-12-01",
                         "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
@@ -462,9 +463,11 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(bench.inline_evidence(bench.load(path)), [])  # evidence stays local
             self.assertEqual(bench.in_tree_evidence(path), [])
             document = bench.read(path, config.evidence_dir)
-            result = store.find_suite(document, "single-dflash2-q4")["results"][0]
+            result = store.find_suite(document, "single-drafter-q4")["results"][0]
             self.assertEqual(sorted(p.name for p in config.evidence_dir.iterdir()), [f"{result['run']}.json"])
             self.assertEqual(result["params"], {"depth": 0, "workload": "repetitive"})
+            suite = store.find_suite(document, "single-drafter-q4")
+            self.assertEqual((suite["fixed"]["mode"], suite["fixed"]["drafter"]), ("drafter", "dflash2"))
             self.assertEqual(result["metrics"]["decode_tok_s"], {"value": 2.5, "sd": 0.1, "n": 3})
             self.assertEqual(result["evidence"]["counts"], [{"cache_n": 0}])
             run = document["runs"][result["run"]]
@@ -767,17 +770,13 @@ class PlatformTest(unittest.TestCase):
         problems = bench.validate(document, REGISTRY)
         self.assertTrue(any("compare within one platform" in p for p in problems), problems)
 
-    def test_highlights_name_one_platform(self):
+    def test_highlights_show_the_default_platform(self):
         document = self.gorgon(minimal())
-        highlight = document["model"]["highlights"][0]
-        self.assertEqual(bench.validate(document, REGISTRY), [])
-        highlight["platform"] = "Strix Point"
-        self.assertTrue(any("on Strix Point" in p for p in bench.validate(document, REGISTRY)))
-        highlight["platform"] = "Gorgon Halo"
-        self.assertEqual(bench.validate(document, REGISTRY), [])
+        decode = next(h for h in bench.highlights(document, REGISTRY) if h["label"] == "Decode")
+        self.assertEqual(decode["points"][0]["result"]["metrics"]["decode_tok_s"]["value"], 10.0)
         document["model"]["platform"] = "Gorgon Halo"
-        del highlight["platform"]
-        self.assertEqual(bench.validate(document, REGISTRY), [])
+        decode = next(h for h in bench.highlights(document, REGISTRY) if h["label"] == "Decode")
+        self.assertEqual(decode["points"][0]["result"]["metrics"]["decode_tok_s"]["value"], 12.0)
 
     def test_each_table_shows_one_platform(self):
         document = minimal()
@@ -837,6 +836,156 @@ class PlatformTest(unittest.TestCase):
                                      "<!-- bench:single-ar-q8 -->")
             gorgon = render_document(config, extra)[0].split("<!-- bench:single-ar-q4@gorgon-halo -->")[1]
             self.assertTrue(gorgon.split("<!-- /bench -->")[0].endswith("| 0 | 4,000.00 | TODO | TODO | 61.00 | TODO | TODO |\n"))
+
+
+class ComparisonTest(unittest.TestCase):
+    """gufo-benchmarks/2: the /1 upgrade, canonical cells, derived highlights and drafter suites."""
+
+    def legacy(self) -> dict:
+        """A /1 document with a drafter-named suite, an AR control mode and highlights."""
+        document = minimal()
+        document["schema"] = "gufo-benchmarks/1"
+        del document["model"]["max_context"]
+        document["model"]["highlights"] = [{"suite": "single-ar", "params": {"depth": 0},
+                                            "metric": "decode_tok_s", "label": "Decode"}]
+        document["suites"].append({
+            "id": "multi-mtp-q4", "title": "MTP", "variant": "default", "fixed": {"context": 4096},
+            "axes": ["concurrency", "mode"], "metrics": ["aggregate_decode_tok_s"], "results": [
+                {"engine": "gufo", "params": {"concurrency": 1, "mode": mode}, "status": "measured", "run": "r1",
+                 "metrics": {"aggregate_decode_tok_s": {"value": value}}} for mode, value in (("ar", 1.0), ("mtp", 2.0))]})
+        document["suites"].append({"id": "npu", "title": "NPU", "fixed": {}, "axes": ["device"], "metrics": ["wall_s"],
+                                   "results": [{"engine": "gufo", "params": {"device": "NPU"}, "status": "todo"}]})
+        return document
+
+    def test_upgrade_renames_drafter_suites_losslessly(self):
+        legacy = self.legacy()
+        upgraded = bench.upgrade(legacy)
+        self.assertEqual(upgraded["schema"], bench.SCHEMA)
+        self.assertNotIn("highlights", upgraded["model"])
+        self.assertEqual(bench.suite_renames(legacy, upgraded), {"multi-mtp-q4": "multi-drafter-q4", "npu": "devices"})
+        suite = upgraded["suites"][-2]
+        self.assertEqual(suite["fixed"], {"context": 4096, "drafter": "mtp"})
+        self.assertEqual([(r["params"]["mode"], r["metrics"]) for r in suite["results"]],
+                         [("ar", {"aggregate_decode_tok_s": {"value": 1.0}}),
+                          ("drafter", {"aggregate_decode_tok_s": {"value": 2.0}})])
+        self.assertEqual(upgraded["runs"], legacy["runs"])
+        self.assertIs(bench.upgrade(upgraded), upgraded)  # /2 comes back as it is
+        self.assertEqual(bench.validate(legacy, REGISTRY), [])  # readers accept /1 through the upgrade
+        self.assertTrue(any("previous major" in p for p in bench.validate(legacy, REGISTRY, in_tree=True)))
+
+    def test_retired_drafters_keep_their_suite(self):
+        legacy = self.legacy()
+        legacy["model"]["id"] = "inkling-2-mini"
+        legacy["suites"][-2]["id"] = "multi-dspark"
+        for result in legacy["suites"][-2]["results"]:
+            result["params"]["mode"] = result["params"]["mode"].replace("mtp", "dspark")
+        upgraded = bench.upgrade(legacy)
+        suite = next(s for s in upgraded["suites"] if s["id"] == "multi-dspark")
+        self.assertIn("#1573", suite["retired"]["reason"])
+        self.assertEqual(bench.matching_suites(upgraded, "multi-drafter"), [])
+        rendered = bench.render_suite(upgraded, REGISTRY, suite)
+        self.assertTrue(rendered.startswith("_Retired: "))
+        self.assertIn("| 1 | dspark | 2.00 |", rendered)  # the drafter, not "drafter"
+
+    def test_suites_are_named_for_drafting(self):
+        document = minimal()
+        document["suites"][0]["fixed"].update(mode="drafter")
+        self.assertTrue(any("fixed.drafter" in p for p in bench.validate(document, REGISTRY)))
+        document["suites"][0].update(id="single-mtp")
+        document["suites"][0]["fixed"]["drafter"] = "mtp"
+        self.assertTrue(any("name it single-drafter" in p for p in bench.validate(document, REGISTRY)))
+
+    def test_canonical_depths_fit_the_context(self):
+        spec = REGISTRY["profiles"]["llm"]["suites"]["single-ar"]
+        for limit, deepest in ((40960, [32768, 36864]), (262144, [131072, 258048]),
+                               (1048576, [524288, 1044480])):
+            with self.subTest(limit=limit):
+                cells = bench.canonical_cells({"model": {"max_context": limit}}, spec)
+                self.assertEqual([c["depth"] for c in cells][-2:], deepest)
+                self.assertEqual(cells[0], {"depth": 0})
+        self.assertIsNone(bench.canonical_cells({"model": {}}, spec))
+        loading = REGISTRY["profiles"]["llm"]["suites"]["loading"]
+        self.assertEqual(bench.canonical_cells({"model": {"variants": {"q4": {}, "q8": {}}}}, loading),
+                         [{"model_variant": "q4"}, {"model_variant": "q8"}])
+
+    def test_missing_canonical_cells_are_notices(self):
+        document = minimal()
+        notices = bench.notices(document, REGISTRY)
+        self.assertIn("single-ar: fixed prompt_tokens is None, the profile's is 2048; outside the comparison "
+                      "until re-measured", notices)
+        todo = next(n for n in notices if n.startswith("single-ar:") and "TODO" in n)
+        self.assertIn("5 of 6 canonical cells not measured (TODO): depth 4096;", todo)
+        self.assertTrue(any(n.startswith("memory:") and "pp2048 + tg128" in n for n in notices), notices)
+        # An extra depth is kept but stays outside the comparison.
+        extra = copy.deepcopy(document["suites"][0]["results"][0])
+        extra["params"] = {"depth": 12288}
+        document["suites"][0]["results"].append(extra)
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        self.assertIn(todo, bench.notices(document, REGISTRY))
+
+    def test_highlights_derive_from_the_profile(self):
+        document = minimal()
+        shown = bench.highlights(document, REGISTRY)
+        self.assertEqual([h["label"] for h in shown], ["Prefill", "Decode", "Decode, 8 users"])
+        decode = shown[1]
+        self.assertEqual((decode["suite"], decode["over"]), ("single-ar", "depth"))
+        self.assertEqual([p["params"]["depth"] for p in decode["points"]], [0, 4096, 8192, 16384, 32768, 36864])
+        self.assertIsNotNone(decode["points"][0]["result"])
+        self.assertIsNone(decode["points"][1]["result"])
+        self.assertEqual(shown[2]["points"], [{"params": {"concurrency": 8}, "result": None}])
+
+    def test_a_served_drafter_needs_drafter_suites(self):
+        document = minimal()
+        document["model"]["drafter"] = "dflash2"
+        problems = bench.validate(document, REGISTRY)
+        self.assertTrue(any("serves drafter 'dflash2'" in p and "'single-drafter'" in p for p in problems), problems)
+        from gufo.benchmarks.migrate import migrate_document
+
+        migrated, _ = migrate_document(document, REGISTRY)
+        self.assertEqual(bench.validate(migrated, REGISTRY), [])
+        self.assertIn("required suite 'single-drafter' has no measured result (TODO)", bench.notices(migrated, REGISTRY))
+        single = bench.matching_suites(migrated, "single-drafter")[0]
+        self.assertEqual(single["fixed"]["drafter"], "dflash2")
+        self.assertEqual(len(single["results"]), 12)  # six depths, two workloads, all TODO
+
+    def test_migrate_a_model_directory(self):
+        from gufo.benchmarks.migrate import migrate_dir
+
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / "demo"
+            (model / "artifacts" / "charts").mkdir(parents=True)
+            legacy = self.legacy()
+            legacy["model"]["id"] = "demo"
+            (model / "benchmarks.json").write_text(json.dumps(legacy), encoding="utf-8")
+            (model / "BENCHMARKS.md").write_text("<!-- bench:multi-mtp-q4 -->\n<!-- /bench -->\n\n"
+                                                 "![MTP](artifacts/charts/multi-mtp-q4.svg)\n", encoding="utf-8")
+            (model / "artifacts" / "charts" / "multi-mtp-q4.svg").write_text("<svg/>", encoding="utf-8")
+            config = {"schema": "gufo-model-bench/1", "speculative": {"mode": "mtp"}, "tables": {
+                "single-ar": {"prompt_tokens": 2048, "output_tokens": 128, "depths": [0, 12288], "context": 15000},
+                "single-mtp": {"speculative": True, "prompt_tokens": 2048, "output_tokens": 128, "depths": [0],
+                               "context": 4096, "workloads": {"single-mtp": {}, "single-mtp-repetition": {}}}}}
+            (model / "artifacts" / "bench.json").write_text(json.dumps(config), encoding="utf-8")
+            with mock.patch.dict("gufo.benchmarks.migrate.MODEL_FIELDS", {"demo": {"max_context": 40960}}):
+                self.assertTrue(migrate_dir(model, REGISTRY, check=True))
+                self.assertTrue(migrate_dir(model, REGISTRY))
+                self.assertEqual(migrate_dir(model, REGISTRY, check=True), [])  # idempotent
+            self.assertIn("<!-- bench:multi-drafter-q4 -->", (model / "BENCHMARKS.md").read_text(encoding="utf-8"))
+            self.assertTrue((model / "artifacts" / "charts" / "multi-drafter-q4.svg").exists())
+            tables = json.loads((model / "artifacts" / "bench.json").read_text(encoding="utf-8"))["tables"]
+            self.assertEqual(list(tables), ["single-ar", "single-drafter"])
+            self.assertEqual(list(tables["single-drafter"]["workloads"]), ["single-drafter", "single-drafter-repetition"])
+            self.assertEqual(tables["single-ar"]["depths"], [0, 4096, 8192, 12288, 16384, 32768, 36864])
+            self.assertEqual(tables["single-ar"]["long_context"], 40960)
+            document = bench.load(model / "benchmarks.json")
+            self.assertEqual(document["model"]["max_context"], 40960)
+            self.assertEqual(bench.validate(document, REGISTRY), [])
+
+    def test_deep_depths_get_a_long_context_server(self):
+        from gufo.model_bench.llm import context_groups
+
+        self.assertEqual(context_groups([0, 131072, 258048], 133760, 262144, 2176),
+                         [(133760, [0, 131072]), (262144, [258048])])
+        self.assertEqual(context_groups([0, 131072], 133760, None, 2176), [(133760, [0, 131072])])
 
 
 class PatchIdTest(unittest.TestCase):

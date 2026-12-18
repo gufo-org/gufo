@@ -140,7 +140,7 @@ Qwen3-ASR transcribes the NPU audio for CustomVoice and VoiceDesign word for
 word as it does the GPU audio; `tests/functional/model_services.py tts --npu`
 passes for every variant.
 
-<!-- bench:npu -->
+<!-- bench:devices -->
 | Variant | GPU Real-time factor (x) | NPU Real-time factor (x) | NPU speed / GPU |
 | --- | ---: | ---: | ---: |
 | CustomVoice | 0.396 | 0.72 | 55% |

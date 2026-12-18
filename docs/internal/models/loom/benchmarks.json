@@ -1,5 +1,5 @@
 {
-  "schema": "gufo-benchmarks/1",
+  "schema": "gufo-benchmarks/2",
   "model": {
     "id": "loom",
     "name": "Loom packages",
@@ -7,6 +7,7 @@
     "category": "llm",
     "summary": "AMD Loom's compiled text-model packages (loom-fun) served through Gufo's text runner, measured with the package validation bench on Linux and Windows.",
     "format": "Loom package (compiled chat program, tokenizer and kernels) with its GGUF",
+    "max_context": 40960,
     "sources": [
       "src/models/loom/**"
     ],
@@ -14,27 +15,7 @@
       "qwen3-0.6b": {
         "label": "`loom-fun/unsloth-Qwen3-0.6B-loom`"
       }
-    },
-    "highlights": [
-      {
-        "suite": "packages",
-        "params": {
-          "model_variant": "qwen3-0.6b",
-          "os": "Linux"
-        },
-        "metric": "decode_tok_s",
-        "label": "Decode, Linux"
-      },
-      {
-        "suite": "packages",
-        "params": {
-          "model_variant": "qwen3-0.6b",
-          "os": "Linux"
-        },
-        "metric": "aggregate_decode_tok_s",
-        "label": "4 streams, Linux"
-      }
-    ]
+    }
   },
   "hosts": {
     "gfx1151-linux-7.0": {
@@ -256,7 +237,7 @@
         {
           "engine": "gufo",
           "params": {
-            "workload": "pp2048+tg128"
+            "workload": "pp2048 + tg128"
           },
           "status": "todo",
           "reason": "Not measured yet."

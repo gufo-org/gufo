@@ -1,5 +1,5 @@
 {
-  "schema": "gufo-benchmarks/1",
+  "schema": "gufo-benchmarks/2",
   "model": {
     "id": "inkling-2-mini",
     "name": "Inkling 2 Mini",
@@ -7,6 +7,8 @@
     "category": "llm",
     "summary": "Inkling 2 Mini served by Gufo with its DSpark drafter, against llama.cpp on the same weights; llama.cpp cannot load the drafter, so speculative comparisons are N/A.",
     "format": "Unsloth UD-Q4_K_XL GGUF, Q8_0 DSpark drafter",
+    "max_context": 1048576,
+    "drafter": "dflash2",
     "sources": [
       "src/models/inkling2/**"
     ],
@@ -14,33 +16,7 @@
       "default": {
         "label": "UD-Q4_K_XL"
       }
-    },
-    "highlights": [
-      {
-        "suite": "single-ar",
-        "params": {
-          "depth": 0
-        },
-        "metric": "prefill_tok_s",
-        "label": "Prefill, depth 0"
-      },
-      {
-        "suite": "single-ar",
-        "params": {
-          "depth": 0
-        },
-        "metric": "decode_tok_s",
-        "label": "Decode, depth 0"
-      },
-      {
-        "suite": "multi-ar",
-        "params": {
-          "concurrency": 8
-        },
-        "metric": "aggregate_decode_tok_s",
-        "label": "Decode, 8 users"
-      }
-    ]
+    }
   },
   "hosts": {
     "3fcf92f8dd18973504c217987816f8b05b87a86f30533006c31337b79a56978b": {
@@ -1104,7 +1080,8 @@
         "prompt_tokens": 2048,
         "output_tokens": 128,
         "concurrency": 1,
-        "mode": "dspark"
+        "mode": "drafter",
+        "drafter": "dspark"
       },
       "axes": [
         "depth",
@@ -1612,6 +1589,191 @@
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
           "declared": true
         }
+      ],
+      "retired": {
+        "reason": "Gufo removed the DSpark drafter for Inkling 2 Mini on 2026-12-02 (#1573); DFlash2 is its only drafter. Kept as history, outside the comparison."
+      }
+    },
+    {
+      "id": "single-drafter",
+      "title": "Single user, DFlash2",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "drafter",
+        "drafter": "dflash2"
+      },
+      "axes": [
+        "depth",
+        "workload"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1044480,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1044480,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        }
       ]
     },
     {
@@ -1849,7 +2011,8 @@
       "fixed": {
         "prompt_tokens": 2048,
         "output_tokens": 128,
-        "context": 4096
+        "context": 4096,
+        "drafter": "dspark"
       },
       "axes": [
         "concurrency",
@@ -1882,7 +2045,7 @@
           "params": {
             "concurrency": 1,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-mixed-dspark",
@@ -1914,7 +2077,7 @@
           "params": {
             "concurrency": 1,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-repetition-dspark",
@@ -1930,7 +2093,7 @@
           "params": {
             "concurrency": 2,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-mixed-dspark",
@@ -1946,7 +2109,7 @@
           "params": {
             "concurrency": 2,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-repetition-dspark",
@@ -1962,7 +2125,7 @@
           "params": {
             "concurrency": 4,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-mixed-dspark",
@@ -1978,7 +2141,7 @@
           "params": {
             "concurrency": 4,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-repetition-dspark",
@@ -1994,7 +2157,7 @@
           "params": {
             "concurrency": 6,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-mixed-dspark",
@@ -2010,7 +2173,7 @@
           "params": {
             "concurrency": 6,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-repetition-dspark",
@@ -2026,7 +2189,7 @@
           "params": {
             "concurrency": 8,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-mixed-dspark",
@@ -2042,7 +2205,7 @@
           "params": {
             "concurrency": 8,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "measured",
           "run": "gufo-2026-11-26-1d61903a-multi-repetition-dspark",
@@ -2058,7 +2221,7 @@
           "params": {
             "concurrency": 1,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
@@ -2069,7 +2232,7 @@
           "params": {
             "concurrency": 1,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
@@ -2080,7 +2243,7 @@
           "params": {
             "concurrency": 2,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
@@ -2091,7 +2254,7 @@
           "params": {
             "concurrency": 2,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
@@ -2102,7 +2265,7 @@
           "params": {
             "concurrency": 4,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
@@ -2113,7 +2276,7 @@
           "params": {
             "concurrency": 4,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
@@ -2124,7 +2287,7 @@
           "params": {
             "concurrency": 6,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
@@ -2135,7 +2298,7 @@
           "params": {
             "concurrency": 6,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
@@ -2146,7 +2309,7 @@
           "params": {
             "concurrency": 8,
             "workload": "mixed",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
@@ -2157,11 +2320,215 @@
           "params": {
             "concurrency": 8,
             "workload": "repetitive",
-            "mode": "dspark"
+            "mode": "drafter"
           },
           "status": "unsupported",
           "reason": "llama.cpp 4c92c5bfb cannot load the DSpark drafter (joint_proj.weight 5120x768 vs 2816x768 expected; Inkling DSpark support, llama.cpp #32218, is unmerged).",
           "declared": true
+        }
+      ],
+      "retired": {
+        "reason": "Gufo removed the DSpark drafter for Inkling 2 Mini on 2026-12-02 (#1573); DFlash2 is its only drafter. Kept as history, outside the comparison."
+      }
+    },
+    {
+      "id": "multi-drafter",
+      "title": "Multiple users, DFlash2",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "context": 4096,
+        "drafter": "dflash2"
+      },
+      "axes": [
+        "concurrency",
+        "workload",
+        "mode"
+      ],
+      "metrics": [
+        "aggregate_decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
         }
       ]
     },

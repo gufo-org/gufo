@@ -94,7 +94,7 @@ Measured on November 13, 2026 with `gufo transcribe --npu`
 of `tests/functional/fixtures/audio/clear-english-voice.wav` (10 s) and of a
 40 s clip made of four copies match the GPU exactly.
 
-<!-- bench:npu -->
+<!-- bench:devices -->
 | Workload | GPU Total (ms) | NPU Total (ms) | NPU / GPU |
 | --- | ---: | ---: | ---: |
 | 10 s clip, total | 586 | 1,270 | 46% |

@@ -381,6 +381,20 @@ def run_loading(session: Session, table: TableSpec) -> None:
     session.store(table, artifact)
 
 
+# Room a single-user server keeps beyond the deepest depth, prompt and output it serves.
+CONTEXT_SLACK = 512
+
+
+def context_groups(depths: list[int], context: int, long_context: int | None,
+                   turn: int) -> list[tuple[int, list[int]]]:
+    """(server context, depths) pairs: depths that fit `context`, then the deeper ones at `long_context`."""
+    fits = [d for d in depths if d + turn + CONTEXT_SLACK <= context or not long_context]
+    deep = [d for d in depths if d not in fits]
+    if deep and max(deep) + turn > long_context:
+        raise SystemExit(f"depth {max(deep)} does not fit long_context {long_context}")
+    return [(c, g) for c, g in ((context, fits), (long_context, deep)) if g]
+
+
 def run_single(session: Session, table: TableSpec, display_table: TableSpec | None = None) -> None:
     workloads = table.workload_tables()
     if workloads:
@@ -410,72 +424,75 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
     base_seed = int(spec.get("prefix", {}).get("seed", 1))
     mode = cfg.speculative["mode"] if table.speculative else "ar"
 
-    context = session.context or int(session.spec_value(spec, "context"))
-    server = session.server(table, mode=mode, context=context, sessions=1, tag="single")
+    base_context = session.context or int(session.spec_value(spec, "context"))
+    # Depths beyond `context` run on a second server with `long_context` (up to the model's max).
+    long_context = None if session.context or session.pair else spec.get("long_context")
     rows: dict[str, Any] = {}
-    with server:
-        tokenizer = Tokenizer(session, server.base_url, table.variant)
-        # Warm kernels and allocations with an untimed full-size request.
-        session.request(server.base_url, synthetic_text(8888, tokenizer.words_for(prompt_tokens)), 16)
-        failures: list[str] = []
-        for depth in keys:
-            pps: list[float] = []
-            tgs: list[float] = []
-            accepts: list[float] = []
-            counts: list[dict[str, Any]] = []
-            task = spec.get("depth_workloads", {}).get(str(depth), spec.get("workload", "prose"))
-            try:
-                observations = [
-                    _measure_depth(session, server.base_url, tokenizer, depth=depth,
-                                   prompt_tokens=prompt_tokens, output_tokens=output_tokens,
-                                   fraction=fraction, seed=base_seed, repetition=repetition,
-                                   task=task)
-                    for repetition in range(repetitions)
-                ]
-            except (RuntimeError, OSError) as failure:  # OSError: server died mid-request
-                exit_code = server.process.poll() if server.process else None
-                if exit_code is not None:
-                    # The server was killed (SIGKILL = the kernel OOM killer on this host):
-                    # this depth and every deeper one are unmeasurable here, not TODO.
-                    reason = (f"server exited with {exit_code} while measuring d{depth} "
-                              f"(context {context}); {'OOM-killed' if exit_code == -9 else 'crashed'}")
-                    for remaining in keys[keys.index(depth):]:
-                        rows[str(remaining)] = {"unavailable": reason}
-                        print(f"{table.id} d{remaining}: n/a, {reason}")
-                    failures.append(reason)
-                    break
-                print(f"{table.id} d{depth}: FAILED, row left as is: {failure}")
-                failures.append(f"d{depth}: {failure}")
-                continue
-            per_step: list[float] = []
-            for observation in observations:
-                if observation.prefill_tokens_per_second is not None:
-                    pps.append(observation.prefill_tokens_per_second)
-                if observation.decode_tokens_per_second is not None:
-                    tgs.append(observation.decode_tokens_per_second)
-                if observation.draft_acceptance is not None:
-                    accepts.append(observation.draft_acceptance * 100.0)
-                accepted = observation.draft_accepted_tokens
-                # Every verification step yields the accepted draft tokens plus one
-                # target token, so steps = completion - accepted.
-                if observation.draft_tokens > 0 and observation.completion_tokens > accepted:
-                    per_step.append(accepted / (observation.completion_tokens - accepted))
-                counts.append({"cache_n": observation.cached_prompt_tokens,
-                               "prompt_n": observation.prefill_tokens,
-                               "predicted_n": observation.completion_tokens,
-                               "draft_n": observation.draft_tokens,
-                               "draft_n_accepted": accepted,
-                               "completion_sha256": observation.completion_sha256})
-            row: dict[str, Any] = {"counts": counts, "samples": repetitions, "workload": task,
-                                   "command": " ".join(public_command(server.command))}
-            for name, values in (("pp", pps), ("tg", tgs), ("acceptance", accepts), ("accepted_per_step", per_step)):
-                if values:
-                    mean, sd = _mean_sd(values)
-                    row[name] = round(mean, 2)
-                    row[f"{name}_sd"] = None if sd is None else round(sd, 2)
-            rows[str(depth)] = row
-            print(f"{table.id} d{depth}: pp {row.get('pp')} tg {row.get('tg')} accepted/step {row.get('accepted_per_step')}")
-    wait_process_exit(server)
+    failures: list[str] = []
+    for context, group in context_groups(keys, base_context, long_context, prompt_tokens + output_tokens):
+        server = session.server(table, mode=mode, context=context, sessions=1, tag="single")
+        with server:
+            tokenizer = Tokenizer(session, server.base_url, table.variant)
+            # Warm kernels and allocations with an untimed full-size request.
+            session.request(server.base_url, synthetic_text(8888, tokenizer.words_for(prompt_tokens)), 16)
+            for depth in group:
+                pps: list[float] = []
+                tgs: list[float] = []
+                accepts: list[float] = []
+                counts: list[dict[str, Any]] = []
+                task = spec.get("depth_workloads", {}).get(str(depth), spec.get("workload", "prose"))
+                try:
+                    observations = [
+                        _measure_depth(session, server.base_url, tokenizer, depth=depth,
+                                       prompt_tokens=prompt_tokens, output_tokens=output_tokens,
+                                       fraction=fraction, seed=base_seed, repetition=repetition,
+                                       task=task)
+                        for repetition in range(repetitions)
+                    ]
+                except (RuntimeError, OSError) as failure:  # OSError: server died mid-request
+                    exit_code = server.process.poll() if server.process else None
+                    if exit_code is not None:
+                        # The server was killed (SIGKILL = the kernel OOM killer on this host):
+                        # this depth and every deeper one are unmeasurable here, not TODO.
+                        reason = (f"server exited with {exit_code} while measuring d{depth} "
+                                  f"(context {context}); {'OOM-killed' if exit_code == -9 else 'crashed'}")
+                        for remaining in group[group.index(depth):]:
+                            rows[str(remaining)] = {"unavailable": reason}
+                            print(f"{table.id} d{remaining}: n/a, {reason}")
+                        failures.append(reason)
+                        break
+                    print(f"{table.id} d{depth}: FAILED, row left as is: {failure}")
+                    failures.append(f"d{depth}: {failure}")
+                    continue
+                per_step: list[float] = []
+                for observation in observations:
+                    if observation.prefill_tokens_per_second is not None:
+                        pps.append(observation.prefill_tokens_per_second)
+                    if observation.decode_tokens_per_second is not None:
+                        tgs.append(observation.decode_tokens_per_second)
+                    if observation.draft_acceptance is not None:
+                        accepts.append(observation.draft_acceptance * 100.0)
+                    accepted = observation.draft_accepted_tokens
+                    # Every verification step yields the accepted draft tokens plus one
+                    # target token, so steps = completion - accepted.
+                    if observation.draft_tokens > 0 and observation.completion_tokens > accepted:
+                        per_step.append(accepted / (observation.completion_tokens - accepted))
+                    counts.append({"cache_n": observation.cached_prompt_tokens,
+                                   "prompt_n": observation.prefill_tokens,
+                                   "predicted_n": observation.completion_tokens,
+                                   "draft_n": observation.draft_tokens,
+                                   "draft_n_accepted": accepted,
+                                   "completion_sha256": observation.completion_sha256})
+                row: dict[str, Any] = {"counts": counts, "samples": repetitions, "workload": task,
+                                       "command": " ".join(public_command(server.command))}
+                for name, values in (("pp", pps), ("tg", tgs), ("acceptance", accepts), ("accepted_per_step", per_step)):
+                    if values:
+                        mean, sd = _mean_sd(values)
+                        row[name] = round(mean, 2)
+                        row[f"{name}_sd"] = None if sd is None else round(sd, 2)
+                rows[str(depth)] = row
+                print(f"{table.id} d{depth}: pp {row.get('pp')} tg {row.get('tg')} accepted/step {row.get('accepted_per_step')}")
+        wait_process_exit(server)
     artifact = session.artifact(table, mode=(mode if table.speculative else None), command=server.command, notes=[
         f"pp{prompt_tokens}/tg{output_tokens}; depth is a cached conversation prefix of synthetic text "
         f"({PREFIX_REPLY_TOKENS}-token reply); measured turn task is recorded per row; "

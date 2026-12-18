@@ -127,9 +127,13 @@ def render_suite(document: dict[str, Any], registry: dict[str, Any], suite: dict
     def axis_label(axis: str) -> str:
         return labels.get(axis, parameters[axis]["label"])
 
+    drafter = (suite.get("fixed") or {}).get("drafter")
+
     def label(axis: str, value: Any) -> str:
         if axis == "model_variant" and value in variants:
             return variants[value]["label"]
+        if axis == "mode" and value == "drafter" and drafter:
+            return str(drafter)  # the suite's drafter (mtp, dflash2, ...)
         return _param_text(value, parameters[axis].get("digits"))
 
     def group_label(value: Any) -> str:
@@ -190,7 +194,9 @@ def render_suite(document: dict[str, Any], registry: dict[str, Any], suite: dict
                                          metrics[metric]["better"], ratio.get("style", "percent"),
                                          ratio.get("digits")))
         lines.append("| " + " | ".join(cells) + " |")
-    return "\n".join(lines) + "\n"
+    retired = suite.get("retired")
+    note = f"_Retired: {retired['reason']}_\n\n" if isinstance(retired, dict) and retired.get("reason") else ""
+    return note + "\n".join(lines) + "\n"
 
 
 Renderer = Callable[[dict[str, Any]], "str | None"]
