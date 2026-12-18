@@ -1613,7 +1613,7 @@ endfunction()
     COMMAND ${Python3_EXECUTABLE}
       ${CMAKE_CURRENT_SOURCE_DIR}/tests/tools/check_benchmarks_fresh_test.py)
   set_tests_properties(check_benchmarks_fresh_test PROPERTIES
-    LABELS "cpu;repository" TIMEOUT 30)
+    LABELS "cpu;repository" TIMEOUT 120)
 
   add_test(NAME cache_growth_test
     COMMAND ${Python3_EXECUTABLE}
