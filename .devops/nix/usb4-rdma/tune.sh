@@ -14,8 +14,10 @@ case "${1:-}" in
     ;;
   poll | status | busy)
     v=${2:?value}
-    [[ $v =~ ^[0-9]+$ ]] || {
-      echo "not a number" >&2
+    # Decimal without leading zeros: the kernel would read 010 as octal 8, past
+    # the range check, and a long number would overflow the shell's test.
+    [[ $v =~ ^(0|[1-9][0-9]{0,5})$ ]] || {
+      echo "not a number (0..999999, no leading zeros)" >&2
       exit 2
     }
     case $1 in
@@ -45,7 +47,14 @@ case "${1:-}" in
     ;;
   trace-on) echo 1 >"$t" ;;
   trace-off) echo 0 >"$t" ;;
-  trace-read) timeout "${2:-30}" cat /sys/kernel/tracing/trace_pipe || [ $? -eq 124 ] ;;
+  trace-read)
+    secs=${2:-30}
+    [[ $secs =~ ^[1-9][0-9]{0,3}$ ]] || {
+      echo "trace-read: 1..9999 seconds" >&2
+      exit 2
+    }
+    timeout "$secs" cat /sys/kernel/tracing/trace_pipe || [ $? -eq 124 ]
+    ;;
   *)
     echo "usage: gufo-usb4-tune show|poll N|status N|busy N|trace-on|trace-off|trace-read [secs]" >&2
     exit 2
