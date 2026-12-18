@@ -115,7 +115,7 @@ def bench_config_problems(model_dir: Path, document: dict, registry: dict, bench
     problems = []
     for key, spec in tables.items():
         base = "single-drafter" if spec.get("speculative") else "single-ar"
-        if not key.startswith("single-") or base not in canonical or "depths" not in spec:
+        if key != base or base not in canonical or "depths" not in spec:  # other tables stay outside the grid
             continue
         cells = bench.canonical_cells(document, canonical[base]) or []
         missing = sorted({c["depth"] for c in cells} - {int(d) for d in spec["depths"]})

@@ -935,6 +935,19 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(bench.canonical_cells({"model": {"variants": {"q4": {}, "q8": {}}}}, loading),
                          [{"model_variant": "q4"}, {"model_variant": "q8"}])
 
+    def test_bench_json_lists_the_canonical_depths_of_canonical_tables_only(self):
+        spec = importlib.util.spec_from_file_location("check_benchmarks", ROOT / "tools/ci/check-benchmarks.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory)
+            (model / "artifacts").mkdir()
+            table = {"prompt_tokens": 2048, "output_tokens": 128, "depths": [0], "context": 4096}
+            (model / "artifacts" / "bench.json").write_text(json.dumps(
+                {"tables": {"single-ar": table, "single-ar-extra": table}}), encoding="utf-8")
+            problems = module.bench_config_problems(model, minimal(), REGISTRY, bench)
+        self.assertEqual([p.split(".depths")[0] for p in problems if "lacks" in p], ["bench.json tables.single-ar"])
+
     def test_another_drafter_is_a_notice_whatever_the_axes(self):
         # Qwen4's single-drafter-q8 measures MTP without a workload axis; it serves DFlash2.
         document = bench.load(ROOT / "docs" / "internal" / "models" / "qwen4-35b-a3b" / "benchmarks.json")
