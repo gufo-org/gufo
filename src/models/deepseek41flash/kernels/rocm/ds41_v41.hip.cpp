@@ -3580,6 +3580,86 @@ __global__ void __launch_bounds__(1024)
     tokens[index] = id_map && best_i[0] >= 0 ? id_map[best_i[0]] : best_i[0];
 }
 
+/* argmax_bias_kernel's selection (bias-free) over a row in kArgmaxBlocks
+ * blocks: block b of row r leaves its best finite (value, lowest index) in
+ * g_argmax_v/i[r][b], and the row's last block merges them by the same
+ * order, so the token is the one block's. */
+constexpr uint32_t kArgmaxBlocks = 64, kArgmaxRows = 64;
+__device__ float g_argmax_v[kArgmaxRows][kArgmaxBlocks];
+__device__ int32_t g_argmax_i[kArgmaxRows][kArgmaxBlocks];
+__device__ uint32_t g_argmax_done[kArgmaxRows];
+
+__device__ __forceinline__ bool argmax_better(float ov, int32_t oi, float v,
+                                              int32_t i) {
+  return oi >= 0 && (i < 0 || ov > v || (ov == v && oi < i));
+}
+
+__global__ void __launch_bounds__(256)
+    argmax_wide_kernel(const float* x, uint32_t n, int32_t* tokens) {
+  const uint32_t row = blockIdx.y;
+  x += (uint64_t)row * n;
+  __shared__ float best_v[256];
+  __shared__ int32_t best_i[256];
+  __shared__ bool last;
+  const uint32_t stride = gridDim.x * blockDim.x;
+  float v = -INFINITY;
+  int32_t at = -1;
+  for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+    const float s = x[i];
+    if (isfinite(s) && (at < 0 || s > v)) {
+      v = s;
+      at = (int32_t)i;
+    }
+  }
+  best_v[threadIdx.x] = v;
+  best_i[threadIdx.x] = at;
+  __syncthreads();
+  for (uint32_t step = blockDim.x / 2; step > 0; step >>= 1) {
+    if (threadIdx.x < step &&
+        argmax_better(best_v[threadIdx.x + step], best_i[threadIdx.x + step],
+                      best_v[threadIdx.x], best_i[threadIdx.x])) {
+      best_v[threadIdx.x] = best_v[threadIdx.x + step];
+      best_i[threadIdx.x] = best_i[threadIdx.x + step];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) {
+    g_argmax_v[row][blockIdx.x] = best_v[0];
+    g_argmax_i[row][blockIdx.x] = best_i[0];
+    __threadfence();
+    last = atomicAdd(&g_argmax_done[row], 1u) == gridDim.x - 1;
+  }
+  __syncthreads();
+  if (!last || threadIdx.x >= 32)
+    return;
+  __threadfence();
+  /* One warp merges the blocks: lane l takes blocks l and l + 32. */
+  float bv = -INFINITY;
+  int32_t bi = -1;
+  for (uint32_t b = threadIdx.x; b < gridDim.x; b += 32) {
+    const float ov = __hip_atomic_load(&g_argmax_v[row][b], __ATOMIC_RELAXED,
+                                       __HIP_MEMORY_SCOPE_AGENT);
+    const int32_t oi = __hip_atomic_load(&g_argmax_i[row][b], __ATOMIC_RELAXED,
+                                         __HIP_MEMORY_SCOPE_AGENT);
+    if (argmax_better(ov, oi, bv, bi)) {
+      bv = ov;
+      bi = oi;
+    }
+  }
+  for (uint32_t off = 16; off > 0; off >>= 1) {
+    const float ov = __shfl_xor(bv, off, 32);
+    const int32_t oi = __shfl_xor(bi, off, 32);
+    if (argmax_better(ov, oi, bv, bi)) {
+      bv = ov;
+      bi = oi;
+    }
+  }
+  if (threadIdx.x == 0) {
+    tokens[row] = bi;
+    g_argmax_done[row] = 0;
+  }
+}
+
 /* Markov rows fused with their selection: block b owns tokens
  * [b * span, (b + 1) * span) and emits its kSel best finite values of
  * logits[t] + W2[t] . x (W2 FP16 rows of 256), descending and then lowest
@@ -4746,7 +4826,10 @@ extern "C" int ds41_v41_argmax_rows(const float* x, uint32_t n, uint32_t rows,
                                     int32_t* tokens) {
   if (rows == 0)
     return 0;
-  argmax_bias_kernel<<<rows, 1024>>>(x, nullptr, n, tokens, 0);
+  if (rows <= kArgmaxRows)
+    argmax_wide_kernel<<<dim3(kArgmaxBlocks, rows), 256>>>(x, n, tokens);
+  else
+    argmax_bias_kernel<<<rows, 1024>>>(x, nullptr, n, tokens, 0);
   return launch_ok("argmax rows");
 }
 

@@ -47,6 +47,7 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode | The GEMV body adds its slice partials in a written order (`fp reassociate(off)`): fast math reordered the sum when the body was inlined into the chained kernel, which changed outputs by an ulp | All 276 kernel variants hash as before |
 | Engram | Pool workers claim one row of a decode step's 24 instead of four: a row the page cache lacks is one drive read, and four in a row on one worker outlasted the layer they hide behind | Layer 1 wait per token 390-540 → 35-75 us (85% → 15-30% of tokens waited); submitting costs 26 us more |
 | Decode | A step asks the OS for its tokens' embedding rows (`WILLNEED`) before dequantizing them: a row that left the page cache then arrives as one read instead of a fault per page with the GPU idle | Token start 240-480 → 58-250 us, depending on the page cache's state |
+| Decode | A greedy session's next single-token evaluation finds its argmax on the device (64 blocks, then the last block merges them) before the evaluation's one sync, and the selection reads that token instead of downloading the 0.5 MB logits row and scanning it on the host | Token identical to the host scan (`attention_test` ties, NaN/inf, none finite; greedy hash `126bbc77`). `UD-Q2_K_XL` head end to next token's first kernel 200 → 80 us; tg256 19.90/19.91 → 20.34/20.32 tok/s |
 | Decode | Up to 16 tokens' HC expand + collapse-norm (after the attention and after the routed sum) run in five 1024-thread workgroups per token instead of one: each expands a fifth of the columns, and the token's last workgroup rebuilds every thread's sum of squares in its column order before the block sum | Bit-identical (`hc_state_pass` at 1-17 tokens, greedy hash `126bbc77`). `UD-Q2_K_XL` per call 6.35 → 5.70 us (attention) and 6.54 → 5.25 us (routed sum); profiled token 49.42 → 49.29 ms; tg256 19.82/20.22 → 20.24/20.26 tok/s, within noise |
 
 With all four on `UD-Q2_K_XL` (192 GiB host, December 2026): six chat requests
@@ -346,6 +347,14 @@ Rejected or not taken:
   chain's 357) and the profiled token stayed at 50.26 ms. The chain holds
   both formats' registers (199-222 VGPRs against 144), and `IQ2_S`/`IQ2_XS`
   gate/up lost even standalone.
+- Reading the next projection's first 2-24 MB on a side stream while the small
+  kernels before it run (after q_b for `o_a`, after `o_b` for the shared
+  expert, after the experts for the next q_a/kv), started by an event behind
+  the previous projection: the projections then read 15-17 us faster from the
+  last level cache, but the small kernels beside the prefetch slow by more
+  (`attention_split` 8 → 11 us at 40 workgroups, 32 us at 640), and each
+  event adds about 3 us to the main stream's gap. Token 49.29 → 49.38 ms at
+  40 workgroups, 50.45 at 640.
 - One launch for one token's q_a/kv pair, both norms and q_b, chained as
   `o_a`/`o_b` are (bit-identical, Q8_0 and Q6_K): 250 against 238 us for the
   three launches at the chain's 48 workgroups. q_b's 1280-wide rows make

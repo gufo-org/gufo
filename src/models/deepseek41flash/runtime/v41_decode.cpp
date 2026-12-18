@@ -4469,6 +4469,17 @@ bool ds41_decoder_softmax_totals(ds41_decoder* d, uint32_t row,
                                  d->sample_scratch, maximum, sum) == 0;
 }
 
+bool ds41_decoder_argmax(ds41_decoder* d, uint32_t row, int32_t* token) {
+  if (!d || !token || row >= d->resident_logits ||
+      d->logits_gen != d->shared->logits_gen || !ensure_row_argmax(d))
+    return false;
+  const float* logits =
+      d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
+  return ds41_v41_argmax_rows(logits, DS41_N_VOCAB, 1, d->row_argmax) == 0 &&
+         hipMemcpy(token, d->row_argmax, sizeof(int32_t),
+                   hipMemcpyDeviceToHost) == hipSuccess;
+}
+
 bool ds41_decoder_copy_logits(ds41_decoder* d, uint32_t row, float* out) {
   if (!d || !out || row >= d->resident_logits ||
       d->logits_gen != d->shared->logits_gen)
