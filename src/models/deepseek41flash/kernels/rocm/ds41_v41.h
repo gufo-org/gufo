@@ -47,6 +47,18 @@ int ds41_v41_matmul_f32(const float* w, const float* x, float* out,
 int ds41_v41_gemv(int type, const void* w, const float* x, float* y, uint32_t m,
                   uint32_t k, uint32_t rows_per_x, int slices, uint32_t n,
                   uint64_t x_stride, uint32_t y_stride);
+/* One token's y1 = A x (ma x ka, read as ds41_v41_gemv reads it with
+ * rows_per_x; with wa_up, ds41_v41_gemv_swiglu's rows of wa and wa_up under
+ * `limit`) followed by y2 = B y1 (mb x ma) in one launch on the null stream.
+ * Covers two Q8_0 or two Q6_K matrices of 8 slices each, and their SwiGLU
+ * pair of 8 slices before a matrix of 4 (Q8_0) or 2 (Q6_K) slices; every row
+ * sums as in the separate launches. Returns 0, 1 when the launch failed, or
+ * -1 without launching for other types, slices or shapes: the caller then
+ * takes the two launches. */
+int ds41_v41_gemv_chain(int type, const void* wa, const void* wa_up,
+                        float limit, const float* x, float* y1, uint32_t ma,
+                        uint32_t ka, uint32_t rows_per_x, int slices_a,
+                        const void* wb, float* y2, uint32_t mb, int slices_b);
 /* Two matrices of one type and width k over the same x in one launch:
  * y1 = W1 x (m1 rows), y2 = W2 x (m2 rows), for n tokens of k floats (y1, y2
  * rows m1, m2 floats). */
