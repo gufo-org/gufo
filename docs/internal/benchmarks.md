@@ -239,15 +239,16 @@ each suite whose `fixed` settings or metrics differ from the profile's, and a
 `bench.json` that measures a drafter other than `model.drafter`.
 
 The LLM depth grid is 0, 4,096, 8,192, 16,384, 32,768, 65,536, 131,072,
-262,144, 524,288 and 1,048,576 tokens. Its `context_fit` keeps the depths
+262,144, 524,288 and 1,000,000 tokens. Its `context_fit` keeps the depths
 where a whole turn (depth, prompt and output) fits `model.max_context`, then
 adds the deepest 4,096-aligned depth that still fits. Each depth fits with its
 depth tolerance free (`gufo.benchmarks.DEPTH_TOLERANCE`, 0.5% and at least 32
 tokens, model-bench's default `depth_tolerance`): a prefix estimated from a
 short tokenizer probe can come out that much longer, and the server cannot
-exceed the model's context. That gives 258,048 for a 262,144-token model and
-1,040,384 for a 1,048,576-token one (1,044,480 plus its 5,222-token tolerance
-and the turn would overflow it). A `bench.json` single-user table lists every
+exceed the model's context. That gives 258,048 for a 262,144-token model. The
+grid stops at 1,000,000, below the 1,040,384 that would fit a 1,048,576-token
+model: at that depth greedy decoding can end before its 128 tokens, so a
+1,048,576-token model's deepest depth is 1,000,000. A `bench.json` single-user table lists every
 canonical depth, each fitting its `context` or `long_context` with the
 tolerance free; depths beyond `context` run on a second server started with
 `long_context` tokens. `run --context N` caps every server, so a depth that

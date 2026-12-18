@@ -970,7 +970,7 @@ class ComparisonTest(unittest.TestCase):
     def test_canonical_depths_fit_the_context(self):
         spec = REGISTRY["profiles"]["llm"]["suites"]["single-ar"]
         for limit, deepest in ((40960, [32768, 36864]), (262144, [131072, 258048]),
-                               (1048576, [524288, 1040384]), (2097152, [524288, 1048576])):
+                               (1048576, [524288, 1000000]), (2097152, [524288, 1000000])):
             with self.subTest(limit=limit):
                 cells = bench.canonical_cells({"model": {"max_context": limit}}, spec)
                 self.assertEqual([c["depth"] for c in cells][-2:], deepest)
@@ -1253,7 +1253,7 @@ class ComparisonTest(unittest.TestCase):
         document = minimal()
         document["model"]["max_context"] = 1048576
         depths = [c["depth"] for c in bench.canonical_cells(document, REGISTRY["profiles"]["llm"]["suites"]["single-ar"])]
-        self.assertEqual(depths[-1], 1040384)  # 1,044,480 + its 0.5% tolerance + the turn overflows 1,048,576
+        self.assertEqual(depths[-1], 1000000)  # the grid ends at 1,000,000, below the 1,040,384 ceiling
         with tempfile.TemporaryDirectory() as directory:
             model = Path(directory)
             (model / "artifacts").mkdir()

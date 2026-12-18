@@ -1307,7 +1307,7 @@ def canonical_cells(document: dict[str, Any], spec: dict[str, Any]) -> list[dict
         # Grid values whose turn fits the context, then the deepest aligned value that still fits
         # (never past the grid: a 2M-token model's canonical ceiling is the grid's last depth). A
         # depth fits with its tolerance free: a prefix that tokenizes that much longer than estimated
-        # still fits a server at the model's maximum (1,040,384, not 1,044,480, for 1,048,576).
+        # still fits a server at the model's maximum (258,048, not 262,144, for 262,144).
         def fits(value: int) -> bool:
             return value + depth_tolerance(value) + used <= limit
 
