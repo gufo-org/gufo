@@ -273,8 +273,11 @@ def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None):
     changed = set(files)
     for model, hits in sorted(direct.items()):
         fresh, detail = freshness(repo, base, head, model, docs[model], patch_id, changed)
+        runner = git(repo, "cat-file", "-e", f"{head}:{MODELS_DIR}/{model}/artifacts/bench.json",
+                     check=False) is not None
         result["direct"].append({"model": model, "files": hits, "fresh": fresh, "detail": detail,
-                                 "category": (docs[model].get("model") or {}).get("category")})
+                                 "category": (docs[model].get("model") or {}).get("category"),
+                                 "runner": runner})
     for comp, hits in sorted(unclaimed.items()):
         result["direct"].append({"model": comp, "files": hits, "fresh": False, "category": None,
                                  "detail": "no benchmarks.json claims these sources; the model "
@@ -298,10 +301,10 @@ def fix_command(entry):
     if model.startswith("src/"):
         return (f"# {model}: add {MODELS_DIR}/<model>/benchmarks.json with "
                 f"model.sources [\"{model}/**\"], then measure it")
-    if entry["category"] == "llm":
+    if entry.get("runner"):
         return f"{MODEL_BENCH} --model {model} --gufo result/bin/gufo run --target gufo"
     return (f"{MODEL_BENCH} --model {model} record --input <gufo-benchmark-record/1 results>.json"
-            f"  # {entry['category'] or 'non-LLM'}: measure with its own tool")
+            f"  # {entry['category'] or 'unknown category'}, no bench.json: measure with its own tool")
 
 
 def markdown(result):

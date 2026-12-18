@@ -75,6 +75,7 @@ class GateTest(unittest.TestCase):
             "src/runtime/core/tts_hook.cpp": "int hook();\n",
             "docs/internal/models/foo/benchmarks.json": bench(
                 "foo", {"gufo-old": {"engine": "gufo", "version": "0" * 40}}),
+            "docs/internal/models/foo/artifacts/bench.json": "{}\n",
             "docs/internal/models/bar/benchmarks.json": bench("bar"),
             "docs/internal/models/tts/benchmarks.json": bench(
                 "tts", category="tts", extra=["src/runtime/core/tts_hook.cpp"]),
@@ -125,6 +126,12 @@ class GateTest(unittest.TestCase):
         result = self.run_gate()
         self.assertIn("no Gufo measurement yet", result["direct"][0]["detail"])
         self.assertIn("--model tts record --input", GATE.markdown(result))
+
+    def test_llm_without_bench_json_records(self):
+        self.repo.commit({"src/models/bar/bar.cpp": "int bar();\n"})
+        text = GATE.markdown(self.run_gate())
+        self.assertIn("--model bar record --input", text)
+        self.assertNotIn("--model bar --gufo result/bin/gufo run", text)
 
     def test_label_does_not_hide_unreadable_results(self):
         self.code(2)
