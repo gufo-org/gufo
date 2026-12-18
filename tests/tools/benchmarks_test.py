@@ -849,7 +849,10 @@ class PatchIdTest(unittest.TestCase):
 
     def test_unmeasured_paths_match_the_pathspec(self):
         paths = ["src/a.cpp", "docs/x.json", "tests/t.py", "src/m/tests/t.cpp", "src/README.md",
-                 ".github/workflows/x.yml", "tools/ci/x.py", "tools/bench/x.py", "testsuite/x.cpp"]
+                 ".github/workflows/x.yml", "tools/ci/x.py", "tools/bench/x.py", "testsuite/x.cpp",
+                 "src/models/m/functional/f.json", "src/models/m/reference/r.py", "src/models/m/tools/p.cpp",
+                 "src/models/m/text/tools/t.py", "src/models/m/tools.cpp", "src/models/tools/x.cpp",
+                 "src/families/f/reference/r.cpp"]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.git(root, "init", "-q")
@@ -859,7 +862,8 @@ class PatchIdTest(unittest.TestCase):
             self.git(root, "add", ".")
             listed = set(self.git(root, "ls-files", "--", *bench.CODE_PATHSPEC).split())
         self.assertEqual(listed, {p for p in paths if bench.is_measured(p)})
-        self.assertEqual(listed, {"src/a.cpp", "tools/bench/x.py", "testsuite/x.cpp"})
+        self.assertEqual(listed, {"src/a.cpp", "tools/bench/x.py", "testsuite/x.cpp", "src/models/m/tools.cpp",
+                                  "src/models/tools/x.cpp", "src/families/f/reference/r.cpp"})
 
 if __name__ == "__main__":
     unittest.main()

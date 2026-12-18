@@ -293,6 +293,9 @@ class GateTest(unittest.TestCase):
     def test_unmeasured_paths_do_not_count(self):
         self.repo.commit({"src/models/foo/tests/foo_test.cpp": "int main() { return 0; }\n",
                           "src/models/foo/README.md": "notes\n",
+                          "src/models/foo/functional/suite.json": "{}\n",
+                          "src/models/foo/reference/oracle.py": "pass\n",
+                          "src/models/foo/tools/probe.cpp": "int main() { return 0; }\n",
                           "tools/ci/check.py": "pass\n"})
         result = self.run_gate()
         self.assertTrue(result["ok"])

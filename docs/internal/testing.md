@@ -602,8 +602,9 @@ The `PR title` workflow runs
 on pull requests titled `perf`, and on `feat` pull requests that change a
 kernel file from
 [`tools/ci/benchmark-kernel-paths.json`](../../tools/ci/benchmark-kernel-paths.json).
-Changes to `docs/`, `.github/`, `tools/ci/`, tests and Markdown are never
-measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
+Changes to `docs/`, `.github/`, `tools/ci/`, tests, Markdown and a model's
+`functional/`, `reference/` and `tools/` directories under `src/models/<model>/`
+are never measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
 
 - **Direct models**: a changed file matches the model's `model.sources` in
   `docs/internal/models/<model>/benchmarks.json`. They must be fresh. A changed
