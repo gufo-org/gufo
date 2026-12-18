@@ -554,10 +554,50 @@ class StoreTest(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 document = store.document_for_write(config)
             store.suite_for_write(config, document, store.slot(config, table, "gufo"))  # same drafter: refreshed
-            config.data["speculative"] = {**config.speculative, "mode": "dflash2"}
+            config.data["drafters"]["mtp"] = {**config.data["drafters"]["mtp"], "mode": "dflash2"}
             with self.assertRaises(SystemExit):
                 store.suite_for_write(config, document, store.slot(config, table, "gufo"))
             self.assertEqual(store.find_suite(document, "single-drafter-mtp")["fixed"]["drafter"], "mtp")
+
+    def test_tables_of_another_drafter_run_its_block(self):
+        from gufo.model_bench.llm import Session
+        from gufo.model_bench.render import model_label
+        from gufo.model_bench.tp2 import drafter_table
+
+        config = load_config(ROOT, "qwen3.8-flash-next")  # serves DFlash2, keeps MTP tables
+        config.files = {role: {"default": Path(f"{role}.gguf")} for role in ("gguf", "mtp", "draft")}
+        for kind in ("single", "multi"):
+            served, other = config.table(f"{kind}-drafter"), config.table(f"{kind}-drafter-mtp")
+            for table, drafter in ((served, "dflash2"), (other, "mtp")):
+                self.assertEqual(config.for_table(table).speculative["mode"], drafter)
+                self.assertTrue(model_label(config, table).endswith("MTP" if drafter == "mtp" else "DFlash2"))
+                for workload in table.workload_tables():
+                    slot_ = store.slot(config, workload, "gufo", None if kind == "single" else drafter)
+                    self.assertEqual(store.suite_skeleton(config, slot_)["fixed"]["drafter"], drafter)
+        self.assertIs(config.for_table(config.table("single-ar")), config)
+        gufo = Session(config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server", source={},
+                       fingerprint={}, log_dir=Path("."), document="", todo_only=False)
+        reference = Session(config, "reference", gufo_binary=Path("gufo"), reference_binary="llama-server",
+                            source={}, fingerprint={}, log_dir=Path("."), document="", todo_only=False)
+        for table_id, mode, option, binary in (("single-drafter", "dflash2", "--dflash-model", "llama-server"),
+                                               ("single-drafter-mtp", "mtp", "--mtp-model", "llama-server-mtp")):
+            table = config.table(table_id)
+            command = gufo.for_table(table).gufo_command(table, mode=mode, context=4096, sessions=1, port=1)
+            self.assertIn(option, command)
+            self.assertEqual(reference.for_table(table).reference_binary_for(mode), binary)
+        self.assertEqual(gufo.config.speculative["mode"], "dflash2")  # the views leave the session alone
+        # A TP=2 pair refuses DFlash2: its tables compare the MTP ones.
+        self.assertEqual((drafter_table(config, "single"), drafter_table(config, "multi")),
+                         ("single-drafter-mtp", "multi-drafter-mtp"))
+        # The Q8 pair suites hold AR and MTP rows: whichever table writes them, they record the pair's drafter.
+        mtp_multi = config.table("multi-drafter-mtp").workload_tables()[0]
+        for table, mode in ((config.table("single-ar"), None), (config.table("single-drafter-mtp"), None),
+                            (config.table("multi-ar"), "ar"), (mtp_multi, "mtp")):
+            slot_ = store.slot(config, table, "gufo-tp2-q8", mode)
+            self.assertEqual(store.suite_skeleton(config, slot_)["fixed"]["drafter"], "mtp", table.id)
+        config.data["tables"]["single-drafter-mtp"]["drafter"] = "dspark"
+        with self.assertRaises(SystemExit):
+            config.for_table(config.table("single-drafter-mtp"))
 
     def test_declared_cells_carry_a_flag_not_evidence(self):
         config = load_config(ROOT, "qwen3.8-27b")
@@ -1080,6 +1120,33 @@ class ComparisonTest(unittest.TestCase):
             document["model"]["sources"] = ["src/models/other/**"]
             errors, _ = module.drafter_problems(root, model, document)
             self.assertIn("match no src/models/*/extension.json", errors[0])
+
+    def test_bench_json_tables_of_another_drafter_are_named_for_it(self):
+        module = self.check_benchmarks()
+        document = minimal()
+        document["model"]["drafter"] = "dflash2"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manifest = root / "src" / "models" / "demo" / "extension.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text(json.dumps({"providers": [{"serving": {"draft_options": {"dflash2": "--dflash-model"}}}],
+                                            "models": [{"components": [{"option": "--dflash-model",
+                                                                        "install": "default"}]}]}), encoding="utf-8")
+            model = root / "docs" / "demo"
+            (model / "artifacts").mkdir(parents=True)
+            config = {"speculative": {"mode": "dflash2"}, "drafters": {"mtp": {"mode": "mtp"}},
+                      "tables": {"single-drafter": {"speculative": True},
+                                 "single-drafter-mtp": {"speculative": True, "drafter": "mtp"},
+                                 "multi-drafter-mtp": {"modes": ["mtp"], "drafter": "mtp"}}}
+            (model / "artifacts" / "bench.json").write_text(json.dumps(config), encoding="utf-8")
+            self.assertEqual(module.drafter_problems(root, model, document), ([], []))
+            config["tables"]["multi-extra"] = {"modes": ["mtp"], "drafter": "mtp"}
+            config["tables"]["single-drafter-dspark"] = {"speculative": True, "drafter": "dspark"}
+            (model / "artifacts" / "bench.json").write_text(json.dumps(config), encoding="utf-8")
+            errors, _ = module.drafter_problems(root, model, document)
+            self.assertEqual(len(errors), 2)
+            self.assertIn("name it multi-drafter-mtp", errors[0])
+            self.assertIn("no `drafters.dspark` block", errors[1])
 
     def check_benchmarks(self):
         spec = importlib.util.spec_from_file_location("check_benchmarks", ROOT / "tools/ci/check-benchmarks.py")

@@ -63,7 +63,7 @@
       "long_context": 1048576
     },
     "single-drafter": {
-      "title": "Single user, DSpark",
+      "title": "Single user, DFlash2",
       "per_variant": false,
       "speculative": true,
       "prompt_tokens": 2048,
@@ -146,7 +146,7 @@
       "repetitions": 1,
       "metric": "tok/s",
       "better": "higher",
-      "title": "Multiple users, DSpark",
+      "title": "Multiple users, DFlash2",
       "workloads": {
         "multi-mixed": {
           "label": "mixed",

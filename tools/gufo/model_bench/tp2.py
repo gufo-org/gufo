@@ -31,10 +31,21 @@ NONE = "—"
 
 
 def drafter_table(config: BenchConfig, kind: str) -> str:
-    """bench.json's drafter table of `kind` (single, multi): `<kind>-drafter`, or `<kind>-drafter-mtp`
-    when it measures a drafter other than the served one."""
-    return next((key for key in config.data.get("tables", {})
+    """bench.json's drafter table of `kind` (single, multi) that a pair runs: `<kind>-drafter-<d>` for
+    `tp2_drafter` d (a pair refuses DFlash2, so Flash-Next pairs run MTP), else the first drafter table."""
+    tables = config.data.get("tables", {})
+    pair = config.data.get("tp2_drafter")
+    if pair and f"{kind}-drafter-{pair}" in tables:
+        return f"{kind}-drafter-{pair}"
+    return next((key for key in tables
                  if key == f"{kind}-drafter" or key.startswith(f"{kind}-drafter-")), f"{kind}-drafter")
+
+
+def _drafter_config(config: BenchConfig) -> BenchConfig:
+    """The config as the pair's drafter tables measure it (their `drafters` block)."""
+    key = drafter_table(config, "single")
+    spec = config.data.get("tables", {}).get(key)
+    return config if spec is None else config.for_table(TableSpec(key, key, None, spec))
 
 
 def tables(config: BenchConfig) -> dict[str, str | None]:
@@ -87,6 +98,7 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
 
 
 def render_table(config: BenchConfig, table_id: str) -> str:
+    config = _drafter_config(config)
     single, multi = drafter_table(config, "single"), drafter_table(config, "multi")
     if table_id == "single-ar-tp2":
         base = config.table("single-ar")
@@ -222,6 +234,7 @@ def chart_q8(config: BenchConfig, rows: dict[str, dict[str, str]], path: Path) -
     """Prefill on the left axis and generation on the right, over depth."""
     from .charts import COLORS, SURFACE, TEXT, TEXT_SECONDARY, _depth_ticks, _has_data, _plt, _series
 
+    config = _drafter_config(config)
     labels = [_depth_label(d) for d in depths(config.table("single-ar"))]
     spec = config.speculative["label"]
     workloads = config.table(drafter_table(config, "single")).workload_tables()

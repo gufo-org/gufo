@@ -85,6 +85,7 @@ def _merged_tokens(size: int) -> int:
 
 
 def model_label(config: BenchConfig, table: TableSpec) -> str:
+    config = config.for_table(table)
     model = config.data.get("model", {})
     parts = [model.get("label", model.get("id", config.model))]
     if table.variant:
@@ -112,6 +113,7 @@ def layout_for(config: BenchConfig, table: TableSpec) -> Layout:
 
 
 def _layout_for(config: BenchConfig, table: TableSpec) -> Layout:
+    config = config.for_table(table)
     ref = config.reference_name
     spec_label = config.speculative.get("label", "")
     kind = table.kind
@@ -212,6 +214,7 @@ def existing_tables(document: str) -> dict[str, dict[str, dict[str, str]]]:
 
 def _row_values(config: BenchConfig, table: TableSpec) -> dict[str, dict[str, str | None]]:
     """Fresh cell text per row label from artifacts; None means no artifact value."""
+    config = config.for_table(table)
     values: dict[str, dict[str, str | None]] = {}
     kind = table.kind
     workloads = table.workload_tables()
@@ -368,6 +371,7 @@ def unavailable_rows(config: BenchConfig, table: TableSpec) -> set[str] | None:
 
 
 def render_table(config: BenchConfig, table: TableSpec, existing: dict[str, dict[str, str]] | None) -> str:
+    config = config.for_table(table)
     layout = layout_for(config, table)
     values = _row_values(config, table)
     better = table.spec.get("better", "higher")

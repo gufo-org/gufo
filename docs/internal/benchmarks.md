@@ -60,6 +60,20 @@ pins llama.cpp slots and rejects replay exceeding four prompt tokens. This keeps
 peers' long prefills outside llama.cpp's elapsed generation timer; Gufo reports
 active decode time. Preserve a separate fresh AR completion-hash control.
 
+Nothing timed is a server's first request of its shape. Before the timed
+repetitions of each single-user depth, the driver sends one discarded request
+at that depth: the same prefix and a pp2048 turn of its own text, with the
+table's output length. Each concurrency level's own server runs the table's
+`warmup` rounds (default 1) of that cohort before timing: a prepared cohort
+warms up prepared, then decodes 16 tokens. Without them, the first request at
+a new depth ran up to 30% slow on DeepSeek V4.1, which streams experts from
+disk, and the first decode after loading measured 15-23% low. They replace the
+per-server startup request, which warmed only d0's shape. `run --warmup N`
+sets both counts; 0 times cold starts, for experiments only. Each run's notes
+record the count. Cells stay the mean (± sd above one repetition): once the
+cold sample is excluded the repetitions are warm, and at the default single
+repetition mean and median are the same sample.
+
 ## Results file
 
 Each model's results live in one file,
@@ -253,8 +267,12 @@ supports go in model-specific suites `single-drafter-<drafter>` and
 `multi-drafter-<drafter>` (then `-<variant>`, `-tp2`: `single-drafter-mtp-q8`),
 which are published but stay outside the comparison and the highlights; a
 canonical suite of another drafter, or a `-<drafter>` suite of the served one,
-is an error. Qwen3.8 Flash-Next and Qwen4 35B-A3B serve DFlash2 and keep
-their MTP results this way, with TODO DFlash2 canonical suites. When
+is an error. In `bench.json`, `speculative` is the served drafter and the
+canonical tables measure it; a table of another drafter sets `"drafter": "mtp"`,
+is named `<kind>-drafter-mtp`, and runs the `drafters.mtp` block (Gufo
+options, reference options and build). Qwen3.8 Flash-Next and Qwen4 35B-A3B
+serve DFlash2 and keep their MTP tables this way; `tp2_drafter` names the
+drafter their TP=2 tables run, because a pair refuses DFlash2. When
 `model.drafter` is set, the profile's `drafter` suites are required; the
 check also reads the model's `src/models/*/extension.json` and fails when a
 default-installed component that the provider names in

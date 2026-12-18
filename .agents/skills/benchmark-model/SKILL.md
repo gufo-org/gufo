@@ -140,6 +140,8 @@ re-measures that workload's pp and tg too); `--fresh` discards the table's store
 results for that target instead of merging into them — use it for a full
 refresh so an interrupted run cannot leave mixed-date rows; `--repetitions N`
 overrides every table's repetition count (mean ± sd above 1);
+`--warmup N` overrides the discarded warm-up requests per depth and rounds
+per concurrency level (default the table's `warmup`, else 1);
 When a reference server is killed mid-table (SIGKILL is the kernel OOM
 killer on this host), the driver marks that row and every deeper depth or
 larger concurrency `unsupported` with the reason and `render` shows `N/A`
@@ -208,9 +210,11 @@ tables and never share a cell or gain with Strix Halo numbers. `run` and
 `bench.json` (`schema: gufo-model-bench/1`) holds: `category`; `model.id`;
 `files` (the file roles the CLI must supply, with a description each);
 `variants` (id, label, required roles; single-variant models use `default`
-and unsuffixed table ids); `sampling`; `speculative` (mode, label, Gufo
+and unsuffixed table ids); `sampling`; `speculative` (the served drafter: mode, label, Gufo
 arguments with `{role}` placeholders, and which reference mode it is compared
-against); `tables` keyed by table id with that table's workload (and
+against); `drafters` (other drafters the model supports, same fields; a
+table with `"drafter": "mtp"`, named `<kind>-drafter-mtp`, runs
+`drafters.mtp`) and `tp2_drafter` (the drafter a TP=2 pair's tables run); `tables` keyed by table id with that table's workload (and
 `"layout": "generic"` to keep a published generic table instead of the
 model-bench layout), and
 `gufo.serve` / `reference.server` + `args` for the two servers. Readiness is
@@ -247,13 +251,19 @@ and the table says so.
    server per depth sweep or concurrency point; allow only the prefix reuse
    declared by the workload. If a missing reference feature prevents a close
    match, mark those reference cells `N/A` and explain why.
-3. Warm once, then time. Prepared decode cohorts use one output token to
-   finish all prompts before timing tg128. Other corpus warmups use only the
-   first concurrent group, capped at 16 output tokens. Single-user
+3. Warm up every point, then time. The driver sends one discarded request
+   at each single-user depth before its timed repetitions (same prefix, a
+   pp2048 turn of its own text), and runs the table's `warmup` rounds
+   (default 1) of each concurrency level's cohort on that level's own server,
+   prepared cohorts included: preparation, then a 16-token decode. Prepared
+   decode cohorts use one output token to finish all prompts before timing
+   tg128. `--warmup N` overrides both counts (0 only for cold-start
+   experiments); the run notes record it. Single-user
    runs share tokenizer calibration across modes of the same target variant.
    One warmed sample per point is acceptable for a
    sweep; add repetitions when two runs differ by more than about 2% or a
-   regression is suspected, and report mean ± sd. A sample whose generated
+   regression is suspected, and report mean ± sd (the warm-up keeps cold
+   first requests out of the mean, so no median is needed). A sample whose generated
    token count is below the requested output length (context overflow, early
    stop) is not a result; the driver rejects it and names the table's
    `context` to raise. Run model jobs sequentially; nothing else on the GPU.
@@ -372,9 +382,9 @@ the three models so the documents stay comparable.
 Tables (append `-<quant>` for several quantizations, e.g. `single-ar-q4`);
 place loading immediately before memory in the rendered card:
 
-1. **Single user, autoregressive** (`single-ar`). pp2048 / tg128, C1, depth
-   `0,4096,8192,12288,16384,32768`; add `65536,131072` when the model's
-   context allows. Depth `d` is a cached conversation prefix: the driver sends
+1. **Single user, autoregressive** (`single-ar`). pp2048 / tg128, C1, the
+   canonical depth grid of table 2 (and the extra 12,288), `long_context`
+   serving the depths beyond `context`. Depth `d` is a cached conversation prefix: the driver sends
    a user turn of about `d` tokens answered with an 8-token generated reply,
    then the measured request continues that conversation with a new user
    turn of about 2048 tokens that ends with a request for a long continuation

@@ -33,24 +33,17 @@ DFlash2 is the drafter `gufo serve` runs by default, so these are the
 comparable drafter tables; they stay TODO until the DFlash2 re-measurement.
 
 <!-- bench:single-drafter -->
-| Depth (tokens) | Workload | Gufo Prefill (tok/s) | llama.cpp Prefill (tok/s) | Gain | Gufo Decode (tok/s) | llama.cpp Decode (tok/s) | Gain |
-| ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 0 | mixed | TODO | TODO | TODO | TODO | TODO | TODO |
-| 0 | repetitive | TODO | TODO | TODO | TODO | TODO | TODO |
-| 4,096 | mixed | TODO | TODO | TODO | TODO | TODO | TODO |
-| 4,096 | repetitive | TODO | TODO | TODO | TODO | TODO | TODO |
-| 8,192 | mixed | TODO | TODO | TODO | TODO | TODO | TODO |
-| 8,192 | repetitive | TODO | TODO | TODO | TODO | TODO | TODO |
-| 16,384 | mixed | TODO | TODO | TODO | TODO | TODO | TODO |
-| 16,384 | repetitive | TODO | TODO | TODO | TODO | TODO | TODO |
-| 32,768 | mixed | TODO | TODO | TODO | TODO | TODO | TODO |
-| 32,768 | repetitive | TODO | TODO | TODO | TODO | TODO | TODO |
-| 65,536 | mixed | TODO | TODO | TODO | TODO | TODO | TODO |
-| 65,536 | repetitive | TODO | TODO | TODO | TODO | TODO | TODO |
-| 131,072 | mixed | TODO | TODO | TODO | TODO | TODO | TODO |
-| 131,072 | repetitive | TODO | TODO | TODO | TODO | TODO | TODO |
-| 258,048 | mixed | TODO | TODO | TODO | TODO | TODO | TODO |
-| 258,048 | repetitive | TODO | TODO | TODO | TODO | TODO | TODO |
+| Flash-Next Q4 DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 4,096 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 8,192 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 12,288 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 16,384 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 32,768 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 65,536 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 131,072 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 258,048 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ## Single user, MTP
@@ -96,28 +89,13 @@ llama.cpp re-evaluates its four-token checkpoint tail.
 ## Multiple users, DFlash2
 
 <!-- bench:multi-drafter -->
-| Concurrent requests | Workload | Decoding mode | Gufo Aggregate decode (tok/s) | llama.cpp Aggregate decode (tok/s) | Gain |
-| ---: | --- | --- | ---: | ---: | ---: |
-| 1 | mixed | ar | TODO | TODO | TODO |
-| 1 | mixed | dflash2 | TODO | TODO | TODO |
-| 1 | repetitive | ar | TODO | TODO | TODO |
-| 1 | repetitive | dflash2 | TODO | TODO | TODO |
-| 2 | mixed | ar | TODO | TODO | TODO |
-| 2 | mixed | dflash2 | TODO | TODO | TODO |
-| 2 | repetitive | ar | TODO | TODO | TODO |
-| 2 | repetitive | dflash2 | TODO | TODO | TODO |
-| 4 | mixed | ar | TODO | TODO | TODO |
-| 4 | mixed | dflash2 | TODO | TODO | TODO |
-| 4 | repetitive | ar | TODO | TODO | TODO |
-| 4 | repetitive | dflash2 | TODO | TODO | TODO |
-| 6 | mixed | ar | TODO | TODO | TODO |
-| 6 | mixed | dflash2 | TODO | TODO | TODO |
-| 6 | repetitive | ar | TODO | TODO | TODO |
-| 6 | repetitive | dflash2 | TODO | TODO | TODO |
-| 8 | mixed | ar | TODO | TODO | TODO |
-| 8 | mixed | dflash2 | TODO | TODO | TODO |
-| 8 | repetitive | ar | TODO | TODO | TODO |
-| 8 | repetitive | dflash2 | TODO | TODO | TODO |
+| Flash-Next Q4 DFlash2<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 2 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 4 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 6 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 8 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ## Multiple users, MTP

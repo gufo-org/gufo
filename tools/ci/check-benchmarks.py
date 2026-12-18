@@ -72,8 +72,8 @@ def drafter_problems(root: Path, model_dir: Path, document: dict) -> tuple[list[
         if measured and not drafter:
             problems.append(f"bench.json measures drafter {measured!r} but model.drafter is unset")
         elif measured and measured != drafter:
-            # TODO(DFlash2 re-measurement campaign): make this an error once every model's bench.json
-            # measures its served drafter (Qwen3.8 Flash-Next and Qwen4 35B-A3B still measure MTP).
+            # TODO(DFlash2 re-measurement campaign): make this an error once the campaign has
+            # measured every model's served drafter (every in-tree bench.json now configures it).
             notices.append(f"bench.json measures drafter {measured!r}, but the model serves {drafter!r}: its "
                            f"canonical drafter suites stay TODO until bench.json measures {drafter!r} "
                            "(an error after the DFlash2 re-measurement campaign)")
@@ -83,6 +83,18 @@ def drafter_problems(root: Path, model_dir: Path, document: dict) -> tuple[list[
                 problems.append(f"bench.json tables {', '.join(canonical)} would store drafter {measured!r} in the "
                                 f"canonical suites of {drafter!r}; name them <kind>-drafter-{measured} "
                                 "(`python3 tools/gufo/benchmarks/migrate.py` does)")
+        drafters = data.get("drafters") or {}
+        for key, spec in (data.get("tables") or {}).items():
+            other = spec.get("drafter")
+            if not other or other == measured:
+                continue
+            kind = key.split("-", 1)[0]
+            if key != f"{kind}-drafter-{other}":
+                problems.append(f"bench.json tables.{key} measures drafter {other!r}; name it "
+                                f"{kind}-drafter-{other} so it stays outside the canonical suites")
+            if (drafters.get(other) or {}).get("mode") != other:
+                problems.append(f"bench.json tables.{key} measures drafter {other!r}, which has no "
+                                f"`drafters.{other}` block with mode {other!r}")
     return problems, notices
 
 

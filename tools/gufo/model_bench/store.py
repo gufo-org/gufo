@@ -184,8 +184,20 @@ def mode_param(mode: str | None) -> str:
     return "ar" if mode in (None, "ar") else bench.DRAFTER_MODE
 
 
+def measured_config(config: BenchConfig, slot_: Slot) -> BenchConfig:
+    """The config a slot's suite measures: its table's drafter, or the pair's for the Q8 suites.
+
+    The Q8 suites hold AR and drafter rows of every table, so their drafter
+    cannot follow the table that happens to write them.
+    """
+    if slot_.suite in (TP2_Q8_SINGLE, TP2_Q8_MULTI):
+        return config.for_pair()
+    return config.for_table(slot_.parent)
+
+
 def drafting(config: BenchConfig, slot_: Slot) -> bool:
     """Whether a slot's suite measures the model's drafter (its `fixed.drafter`)."""
+    config = measured_config(config, slot_)
     if slot_.suite in (TP2_Q8_SINGLE, TP2_Q8_MULTI):
         return bool(config.speculative.get("mode"))
     if slot_.kind == "single":
@@ -239,6 +251,7 @@ def row_values(config: BenchConfig, table: TableSpec, slot_: Slot) -> list[Any]:
 
 def suite_skeleton(config: BenchConfig, slot_: Slot) -> dict[str, Any]:
     """A suite's static fields, derived from bench.json."""
+    config = measured_config(config, slot_)
     parent, kind = slot_.parent, slot_.kind
     spec = parent.spec
     speculative = config.speculative.get("mode")
@@ -604,6 +617,7 @@ def save_report(config: BenchConfig, table: TableSpec, target: str, mode: str | 
 def declare_unavailable(config: BenchConfig, document: dict[str, Any], table: TableSpec,
                         rows: dict[str, str]) -> None:
     """Reference rows that cannot be measured: `{label or '*': reason}`, as unsupported results."""
+    config = config.for_table(table)
     slot_ = slot(config, table, "reference", config.speculative.get("mode")
                  if table.kind == "multi" and _multi_modes(parent_of(config, table)[0]) != ["ar"] else None)
     suite = suite_for_write(config, document, slot_)
@@ -737,6 +751,7 @@ def strip_values(report: dict[str, Any] | None) -> dict[str, Any] | None:
 
 def declared_unavailable(config: BenchConfig, table: TableSpec) -> set[str] | None:
     """Row labels whose reference cells are declared unmeasurable; None when none are."""
+    config = config.for_table(table)
     if table.base.endswith("-speculative"):
         return None
     document = load(config)

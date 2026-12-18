@@ -1199,6 +1199,27 @@ def run_benchmark(
     }
 
 
+# Output tokens of an untimed warm-up round.
+WARMUP_MAX_TOKENS = 16
+
+
+def _prepare_round(*, base_url: str, model: str, cases: list[PromptCase], preparation_tokens: int,
+                   temperature: float, timeout_seconds: float, concurrency: int, repetition: int,
+                   endpoint_profile: str, pin_slots: bool, group_index: int = 0) -> RoundObservation:
+    """Finish every prompt of a cohort (zero or one output token) before its decode round."""
+    prepared = _run_corpus_round(
+        base_url=base_url, model=model, cases=cases,
+        max_tokens=preparation_tokens, temperature=temperature,
+        timeout_seconds=timeout_seconds, concurrency=concurrency,
+        repetition=repetition, group_index=group_index,
+        endpoint_profile=endpoint_profile, cache_prompt=True,
+        pin_slots=pin_slots,
+    )
+    if any(sample.completion_tokens != preparation_tokens for sample in prepared.samples):
+        raise RuntimeError("prompt preparation did not complete")
+    return prepared
+
+
 def run_corpus_benchmark(
     *,
     base_url: str,
@@ -1261,12 +1282,23 @@ def run_corpus_benchmark(
                 scheduled[index : index + concurrency]
                 for index in range(0, padded_count, concurrency)
             ]
-        for warmup in range(0 if prefill_first else warmup_rounds):
+        for warmup in range(warmup_rounds):
+            # Untimed: the first decode after load runs cold. A prepared cohort
+            # warms the way it is timed, preparation first, so the timed round
+            # is never the server's first decode.
+            if prefill_first:
+                _prepare_round(
+                    base_url=base_url, model=model, cases=groups[0],
+                    preparation_tokens=preparation_tokens, temperature=temperature,
+                    timeout_seconds=timeout_seconds, concurrency=concurrency,
+                    repetition=-(warmup + 1), endpoint_profile=endpoint_profile,
+                    pin_slots=pin_slots,
+                )
             _run_corpus_round(
                 base_url=base_url,
                 model=model,
                 cases=groups[0],
-                max_tokens=min(max_tokens, 16),
+                max_tokens=min(max_tokens, WARMUP_MAX_TOKENS),
                 temperature=temperature,
                 timeout_seconds=timeout_seconds,
                 concurrency=concurrency,
@@ -1286,16 +1318,13 @@ def run_corpus_benchmark(
                     # Antirez accepts zero-token prefill; one generated token
                     # would advance its state beyond the reusable frontier.
                     # Gufo/llama.cpp retain a prompt checkpoint after one token.
-                    prepared = _run_corpus_round(
+                    prepared = _prepare_round(
                         base_url=base_url, model=model, cases=group,
-                        max_tokens=preparation_tokens, temperature=temperature,
+                        preparation_tokens=preparation_tokens, temperature=temperature,
                         timeout_seconds=timeout_seconds, concurrency=concurrency,
                         repetition=-(repetition + 1), group_index=group_index,
-                        endpoint_profile=endpoint_profile, cache_prompt=True,
-                        pin_slots=pin_slots,
+                        endpoint_profile=endpoint_profile, pin_slots=pin_slots,
                     )
-                    if any(sample.completion_tokens != preparation_tokens for sample in prepared.samples):
-                        raise RuntimeError("prompt preparation did not complete")
                     preparations.append({
                         "repetition": repetition, "group": group_index,
                         "samples": [{
@@ -1391,8 +1420,9 @@ def run_corpus_benchmark(
                 if corpus_layout == "homogeneous"
                 else "cycle-from-start"
             ),
-            "warmupPolicy": "prepare-every-session" if prefill_first else "first-cohort",
-            "warmupMaxOutputTokens": preparation_tokens if prefill_first else min(max_tokens, 16),
+            "warmupPolicy": "prepared-first-cohort" if prefill_first else "first-cohort",
+            "warmupMaxOutputTokens": min(max_tokens, WARMUP_MAX_TOKENS),
+            "preparationMaxOutputTokens": preparation_tokens if prefill_first else None,
             "maxOutputTokens": max_tokens,
             "temperature": temperature,
             "warmupRounds": warmup_rounds,

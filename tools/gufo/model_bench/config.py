@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -92,6 +93,30 @@ class BenchConfig:
     @property
     def speculative(self) -> dict[str, Any]:
         return self.data.get("speculative") or {}
+
+    def for_table(self, table: TableSpec) -> BenchConfig:
+        """This config as `table` measures it.
+
+        `speculative` is the drafter the model serves. A table of another
+        drafter the model supports (`"drafter": "mtp"`, named
+        `<kind>-drafter-mtp`) runs the `drafters.mtp` block instead, so one
+        bench.json measures both.
+        """
+        return self._with_drafter(table.spec.get("drafter"), table.id)
+
+    def for_pair(self) -> BenchConfig:
+        """This config as the Q8 pair suites measure it: the `tp2_drafter` block, since a pair refuses DFlash2."""
+        return self._with_drafter(self.data.get("tp2_drafter"), "tp2_drafter")
+
+    def _with_drafter(self, name: str | None, owner: str) -> BenchConfig:
+        if not name or self.speculative.get("mode") == name:
+            return self
+        block = (self.data.get("drafters") or {}).get(name)
+        if block is None:
+            raise SystemExit(f"{owner}: drafter {name!r} has no `drafters.{name}` block in bench.json")
+        view = copy.copy(self)
+        view.data = {**self.data, "speculative": block}
+        return view
 
     @property
     def reference_speculative(self) -> list[str] | None:

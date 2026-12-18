@@ -90,6 +90,7 @@ def _bars(ax: Any, labels: list[str], series: list[tuple[str, list[float], str]]
 
 def chart_for(config: BenchConfig, table: TableSpec, rows: dict[str, dict[str, str]], path: Path) -> bool:
     """Write one SVG for a rendered table; return False when there is nothing to draw."""
+    config = config.for_table(table)
     layout = layout_for(config, table)
     labels = layout.rows
     ref = config.reference_name
