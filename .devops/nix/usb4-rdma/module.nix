@@ -562,11 +562,13 @@ in
           description = "Dummy netdev for USB4 RDMA RoCE GIDs";
           wantedBy = [ "multi-user.target" ];
           after = [ "network-pre.target" ];
+          # No ExecStop: a switch restarts the unit whenever the script's store path
+          # changes, and deleting the netdev under a loaded thunderbolt_ibverbs drops
+          # its RoCE GIDs until a reload. The script is idempotent.
           serviceConfig = {
             Type = "oneshot";
             RemainAfterExit = true;
             ExecStart = lib.getExe scripts.netdev;
-            ExecStop = "${pkgs.iproute2}/bin/ip link delete ${netdevName}";
           };
         };
       })
