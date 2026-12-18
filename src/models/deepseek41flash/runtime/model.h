@@ -68,7 +68,11 @@ struct ds41_engine_options {
 };
 
 inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
-inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 2048;
+/* Wider passes cut the routed experts' cost per row (pp8192 +7% at 4,096
+ * rows), but a prompt's first pass waits for its Engram rows from the drive,
+ * so it keeps DS41_FIRST_PREFILL_BATCH rows. */
+inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 4096;
+inline constexpr uint32_t DS41_FIRST_PREFILL_BATCH = 2048;
 inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
 /* Rows of a streamed engine's wide prefill passes (ds41_decoder_map_wide).
  * Every pass reads each uncached expert its rows route to, so fewer, wider
