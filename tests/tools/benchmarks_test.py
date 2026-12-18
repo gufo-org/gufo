@@ -539,6 +539,21 @@ class StoreTest(unittest.TestCase):
             self.assertTrue("| 0 | 4,000.00 | 1,282 | +212.0% | 61.00 | 42.5 |" in rendered)
             self.assertFalse("<br>Depth" in rendered)
 
+    def test_a_new_drafter_does_not_relabel_measured_results(self):
+        config = load_config(ROOT, "qwen3.8-flash-next")  # single-drafter holds measured MTP results
+        source = ROOT / "docs" / "internal" / "models" / "qwen3.8-flash-next" / "benchmarks.json"
+        with tempfile.TemporaryDirectory() as directory:
+            config.artifacts_override = Path(directory)
+            shutil.copy(source, Path(directory) / "benchmarks.json")
+            table = config.table("single-drafter").workload_tables()[0]
+            with redirect_stdout(io.StringIO()):
+                document = store.document_for_write(config)
+            store.suite_for_write(config, document, store.slot(config, table, "gufo"))  # same drafter: refreshed
+            config.data["speculative"] = {**config.speculative, "mode": "dflash2"}
+            with self.assertRaises(SystemExit):
+                store.suite_for_write(config, document, store.slot(config, table, "gufo"))
+            self.assertEqual(store.find_suite(document, "single-drafter")["fixed"]["drafter"], "mtp")
+
     def test_declared_cells_carry_a_flag_not_evidence(self):
         config = load_config(ROOT, "qwen3.8-27b")
         with tempfile.TemporaryDirectory() as directory:

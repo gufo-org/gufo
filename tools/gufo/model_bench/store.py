@@ -303,6 +303,12 @@ def suite_for_write(config: BenchConfig, document: dict[str, Any], slot_: Slot) 
         order = suite_order(config)
         document["suites"].sort(key=lambda s: order.get(s["id"], len(order)))
         return skeleton
+    before, after = (suite.get("fixed") or {}).get("drafter"), skeleton["fixed"].get("drafter")
+    if before and before != after and any(r.get("status") != "todo" for r in suite.get("results", [])):
+        # Refreshing `fixed` would relabel the old drafter's results as the new one's.
+        raise SystemExit(f"{slot_.suite}: holds results of drafter {before!r}, but bench.json now measures "
+                         f"{after!r}; first keep them as history (rename the suite to one named for "
+                         f"{before!r} and add `retired: {{reason}}`) or delete them")
     for key in ("title", "fixed", "axes", "metrics"):
         suite[key] = skeleton[key]
     return suite
