@@ -45,10 +45,52 @@ struct DeviceTensor {
   /// allow it.
   void* c12{nullptr};
   void* c12_side{nullptr};
+  /// The stored Q4_K, Q5_K or Q6_K rows of a projection whose `data` is
+  /// their Q8_0 re-encoding (the trunk projections and head of low-bit
+  /// files), for decode rows: a decode GEMV is bound by the bytes it reads,
+  /// and the stored rows are 0.53 to 0.77 of the Q8_0 ones.
+  void* stored{nullptr};
+  core::GgmlType stored_type{core::GgmlType::kF32};
 
   [[nodiscard]] bool empty() const noexcept { return data == nullptr; }
   [[nodiscard]] const float* f32() const noexcept {
     return static_cast<const float*>(data);
+  }
+  /// Rows [first, first + count) of `data` and of the stored rows, without
+  /// copying them or changing their arithmetic. The 12.25-bit copy packs its
+  /// rows from the first, so the slice has none.
+  [[nodiscard]] DeviceTensor Slice(std::uint32_t first,
+                                   std::uint32_t count) const noexcept {
+    const auto at = [&](void* rows, core::GgmlType encoding) {
+      return static_cast<std::uint8_t*>(rows) +
+             std::size_t{first} *
+                 TensorRef{.type = encoding, .cols = cols}.RowBytes();
+    };
+    DeviceTensor slice = *this;
+    slice.data = at(data, type);
+    if (stored != nullptr)
+      slice.stored = at(stored, stored_type);
+    slice.rows = count;
+    slice.c12 = nullptr;
+    slice.c12_side = nullptr;
+    return slice;
+  }
+  /// Bytes of the stored rows.
+  [[nodiscard]] std::size_t StoredBytes() const noexcept {
+    return std::size_t{rows} *
+           TensorRef{.type = stored_type, .cols = cols}.RowBytes();
+  }
+  /// `count` other rows of this encoding at `table` (gathered rows): the
+  /// copies that mirror `data` (12.25-bit, stored) do not hold them.
+  [[nodiscard]] DeviceTensor Table(void* table,
+                                   std::uint32_t count) const noexcept {
+    DeviceTensor other = *this;
+    other.data = table;
+    other.rows = count;
+    other.c12 = nullptr;
+    other.c12_side = nullptr;
+    other.stored = nullptr;
+    return other;
   }
 };
 

@@ -225,7 +225,8 @@ struct Uploader {
     // The dense kernels decode neither Q6_K nor Q5_K (the model file's MTP
     // block) nor Q4_K (UD-IQ2_XXS's trunk projections), and the routed ones
     // do not decode BF16 (UD-Q8_K_XL's MTP block); re-encode those as Q8_0.
-    // Routed experts keep Q4_K, Q5_K and Q6_K.
+    // Routed experts keep Q4_K, Q5_K and Q6_K, and decode rows read the
+    // trunk's wide projections as stored beside the re-encoding (KeepStored).
     if (t.type == core::GgmlType::kBF16 && t.experts > 1) {
       if (t.cols % 32 != 0) {
         Fail(std::string(t.name) + ": BF16 experts need whole 32-wide blocks");
@@ -282,6 +283,36 @@ struct Uploader {
     }
     d.c12 = ptr;
     d.c12_side = side_ptr;
+  }
+
+  /// False while the draft block uploads: it keeps the re-encoding alone,
+  /// because its catch-up runs a prompt's rows through its projections (stock
+  /// files store them as Q5_K and Q6_K).
+  bool keep_stored{true};
+
+  /// Whether decode rows read a single-expert trunk projection of this format
+  /// as the file stores it (DeviceTensor::stored) rather than re-encoded as
+  /// Q8_0. `rows`: its own, or those of the stack it is part of (the stored
+  /// rows' GEMV takes 16 to a block).
+  bool StoredRows(const TensorRef& t, std::uint64_t rows) const {
+    return keep_stored &&
+           (t.type == core::GgmlType::kQ4_K ||
+            t.type == core::GgmlType::kQ5_K ||
+            t.type == core::GgmlType::kQ6_K) &&
+           t.format_state == nullptr && t.experts == 1 && t.cols % 256 == 0 &&
+           rows % 16 == 0;
+  }
+
+  /// DeviceTensor::stored of `d`, the Q8_0 re-encoding of `t`.
+  void KeepStored(const TensorRef& t, DeviceTensor& d) {
+    if (!ok || t.empty() || !StoredRows(t, t.rows)) {
+      return;
+    }
+    const DeviceTensor stored = Copy(t);
+    if (!stored.empty() && d.type == core::GgmlType::kQ8_0) {
+      d.stored = stored.data;
+      d.stored_type = t.type;
+    }
   }
 
   DeviceTensor Copy(const TensorRef& t) {
@@ -768,15 +799,42 @@ struct Uploader {
       Fail("stacked tensor allocation failed");
       return d;
     }
+    // Decode rows read a K-quant stack as stored (DeviceTensor::stored).
+    std::size_t stored_size = 0;
+    void* stored = nullptr;
+    if (k_stack && StoredRows(**parts.begin(), rows)) {
+      for (const TensorRef* t : parts)
+        stored_size += t->SizeBytes();
+      if (Allocate(&stored, stored_size + kTailMargin) != hipSuccess) {
+        if (!Measuring())
+          allocations.push_back(ptr);
+        Fail("stacked tensor allocation failed");
+        return d;
+      }
+    }
     if (!Measuring()) {
       allocations.push_back(ptr);
       bytes += size + kTailMargin;
+      if (stored != nullptr) {
+        allocations.push_back(stored);
+        bytes += stored_size + kTailMargin;
+        (void)hipMemset(static_cast<std::uint8_t*>(stored) + stored_size, 0,
+                        kTailMargin);
+      }
       std::size_t offset = 0;
+      std::size_t stored_offset = 0;
       for (const TensorRef* t : parts) {
         if (k_stack) {
           std::vector<std::uint8_t> host(t->rows * (t->cols / 32) * 34);
           EncodeRowsAsQ8(*t, host.data());
           ReleaseTensorPages(*t);
+          if (stored != nullptr &&
+              !Source(*t, t->SizeBytes(),
+                      static_cast<std::uint8_t*>(stored) + stored_offset)) {
+            Fail("upload failed for " + std::string(t->name));
+            return d;
+          }
+          stored_offset += t->SizeBytes();
           if (hipMemcpy(static_cast<std::uint8_t*>(ptr) + offset, host.data(),
                         host.size(), hipMemcpyHostToDevice) != hipSuccess) {
             Fail("upload failed for " + std::string(t->name));
@@ -808,9 +866,14 @@ struct Uploader {
         offset += t->SizeBytes();
       }
     }
-    return FinishStack(ptr, size, type,
-                       (type == core::GgmlType::kQ8_0 && !expand_q8) || k_stack,
-                       (*parts.begin())->cols, rows);
+    d = FinishStack(ptr, size, type,
+                    (type == core::GgmlType::kQ8_0 && !expand_q8) || k_stack,
+                    (*parts.begin())->cols, rows);
+    if (!d.empty() && stored != nullptr) {
+      d.stored = stored;
+      d.stored_type = type;
+    }
+    return d;
   }
 
   /// The tail of a stack whose `rows` rows of `cols` were copied to `ptr`
@@ -1341,6 +1404,7 @@ struct Uploader {
       d.ssm_a = Copy(l.ssm_a);
       d.ssm_norm = Copy(l.ssm_norm);
       d.ssm_out = DenseProjection(l.ssm_out);
+      KeepStored(l.ssm_out, d.ssm_out);
       if (!l.linear && stackable({&l.attn_q, &l.attn_k, &l.attn_v})) {
         d.attn_qkv = Stack({&l.attn_q, &l.attn_k, &l.attn_v});
       } else if (!l.linear && Halvable({&l.attn_q, &l.attn_k, &l.attn_v})) {
@@ -1351,6 +1415,7 @@ struct Uploader {
         d.attn_v = Projection(l.attn_v);
       }
       d.attn_out = DenseProjection(l.attn_out);
+      KeepStored(l.attn_out, d.attn_out);
     }
     d.attn_q_norm = Copy(l.attn_q_norm);
     d.attn_k_norm = Copy(l.attn_k_norm);
@@ -1408,6 +1473,8 @@ struct Uploader {
     if (!tied && w.output.format_state == nullptr &&
         w.output.type == core::GgmlType::kQ6_K) {
       u.output_q6k = Copy(w.output);
+    } else if (!tied) {
+      KeepStored(w.output, u.output);
     }
     u.hc_head = Mixer(w.hc_head);
     u.layers.reserve(w.layers.size());
@@ -1419,7 +1486,9 @@ struct Uploader {
     }
     if (mtp != nullptr) {
       shard_base = trunk_shards;
+      keep_stored = false;
       u.mtp = Layer(mtp->block, MixerHeads::All(w.config));
+      keep_stored = true;
     }
     return u;
   }
@@ -1601,6 +1670,7 @@ bool DeviceModel::SetDraftVocab(
       return fail("Q4_K draft head quantization failed");
     draft_output_.data = q4k;
     draft_output_.type = core::GgmlType::kQ4_K;
+    draft_output_.stored = nullptr;
     // Greedy drafts find their argmax candidates in a two-bit sketch of
     // these rows and rescore only those (Executor::DraftLogits).
     if (head.cols <= 3072) {

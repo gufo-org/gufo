@@ -259,3 +259,30 @@ size of the Q4 file's (0.016) and 0.0017 above llama.cpp's GPU path. Stacking
 the Q4_K linear-attention projections leaves every row bit-identical. This
 measures the implementation, not the quantization: Unsloth's file loses more
 against BF16 than Q4 does.
+
+## Stored K-quant decode rows, December 18, 2026
+
+UD-IQ2_XXS on gfx1150 against the same llama.cpp CPU base as
+[above](#ud-iq2_xxs-december-17-2026) (10,230 rows).
+`qwen4_35b_a3b_gpu_probe --kld-base … --kld-decode` prefills each window's
+first half and feeds the scored tokens one at a time through the decode path,
+which now reads the trunk's Q4_K, Q5_K and Q6_K projections as stored:
+
+| Path | Trunk projections | Mean KL | Same top | NLL |
+| --- | --- | ---: | ---: | ---: |
+| Prefill | Q8_0 re-encoding | 0.0205 | 92.53% | 2.4574 |
+| Decode | Q8_0 re-encoding | 0.0197 | 92.48% | 2.4570 |
+| Decode | stored rows | 0.0195 | 92.70% | 2.4572 |
+
+The Q8_0 decode row is the same build with `StoredRows()` returning false.
+Prefill gives the same three numbers either way.
+
+Greedy text is the same with and without MTP drafts for five prompts of 256
+tokens, a three-turn conversation and four Swift IQ2_XXS prompts, and two
+sessions decoding at once give the text of sequential requests, with and
+without drafts. `qwen4exp.wide_verification` holds a four-row verification
+and a two-session batch over a stored Q6_K trunk to the bits of one-row
+decodes, and checks that zeroing the stored rows changes a decode row and
+leaves a prefill row alone. `qwen4exp.dflash2_ops` holds Q5_K and the
+Q8_1-row input (40 rows, three activation tiles) within 2% of the double
+product (measured: 0.3 to 0.6%) and every split of a pass to the same bits.

@@ -381,3 +381,45 @@ follow-up turns that resend the conversation (512 out each). Gufo runs with
 Peak GTT includes about 1.2 GiB used by the desktop. Gufo's resident set is
 about 1.0 GiB, llama.cpp's 2.8 GiB. Draft acceptance on the code turns is 67
 to 74% for Gufo (up to 7 drafts) and 80 to 88% for llama.cpp (2 drafts).
+
+## Stored K-quant decode rows on Strix Point, December 18, 2026
+
+Same machine, performance profile, on AC. Paired runs of the branch at
+`4c7d17a` and of the same tree with decode reading the trunk's K-quant
+projections [as stored](EXPERIMENTS.md). MTP uses the Q8_0 sidecar; thinking
+off, greedy. The tables above predate the change.
+
+Decode without drafts, `gufo bench -p 2048 -n 256` (prefill is 826 to 910
+tok/s in both):
+
+| File | Before, tok/s | After, tok/s |
+| --- | ---: | ---: |
+| UD-IQ2_XXS | 25.8 | 31.3 |
+| Swift IQ2_XXS | 25.8 | 31.3 |
+| Swift Q2_K_XL | 26.1 | 28.1 |
+
+Served chat requests at 64K context. The bench's MTP figure follows the text
+its synthetic prompt continues with, which any numeric change moves, so MTP is
+compared on served prompts:
+
+| File and load | Before, tok/s | After, tok/s | Drafts kept, before and after |
+| --- | ---: | ---: | --- |
+| UD-IQ2_XXS, MTP, 8 prompts × 384 tokens | 49.6, 50.8 | 56.5 | 1,895 of 2,741; 1,913 of 2,842 |
+| Swift IQ2_XXS, MTP, 4 prompts × 256 tokens | 49.0 | 57.6 | 703 of 1,111; 710 of 1,037 |
+| UD-IQ2_XXS, two sessions at once, no drafts | 42.2 | 49.7 | |
+| UD-IQ2_XXS, two sessions at once, MTP | 54.0 | 65.9 | 278 of 353; 306 of 386 |
+
+The two-session rows are the total over both requests (256 tokens each). The
+device holds 1,234 MiB more: 18,225 → 19,459 MiB of GTT with two sessions,
+19,844 → 21,079 with the MTP sidecar, the desktop's 1,185 MiB included.
+
+One launch on rotating cold weights (`qwen4exp_dense_gemm_bench 1 8 kdec`),
+µs. Q8_0 is the vector kernel at 1 and 8 rows; the stored rows are the int8
+WMMA GEMV at 1, 8 and 16 rows:
+
+| Projection | Q8_0 | Q4_K | Q5_K | Q6_K |
+| --- | ---: | ---: | ---: | ---: |
+| 12,288 × 2,048 | 287 / 321 | 189 / 192 / 211 | 212 / 222 / 260 | 250 / 257 / 274 |
+| 9,216 × 2,048 | 224 / 243 | 144 / 147 / 134 | 143 / 168 / 193 | 194 / 206 / 211 |
+| 2,048 × 4,096 | 110 / 117 | 80 / 83 / 79 | 85 / 89 / 111 | 102 / 103 / 104 |
+| 248,320 × 2,048 (head) | 5,500 / 5,849 | 3,037 / 3,159 / 3,346 | 4,247 / 3,960 / 4,103 | 4,377 / 4,596 / 4,791 |
