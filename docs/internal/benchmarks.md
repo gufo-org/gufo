@@ -7,6 +7,7 @@ is [benchmarks](../benchmarks.md). Measure release binaries (`nix build`, then
 - [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash/BENCHMARKS.md)
 - [EmbeddingGemma 2](models/embeddinggemma-2/BENCHMARKS.md)
 - [Inkling 2 Mini](models/inkling-2-mini/BENCHMARKS.md)
+- [Loom packages](models/loom/BENCHMARKS.md)
 - [MiniMax H3](models/minimax-h3/BENCHMARKS.md)
 - [Qwen-Image-2.1](models/qwen-image-2.1/BENCHMARKS.md)
 - [Qwen3.8 27B](models/qwen3.8-27b/BENCHMARKS.md)
@@ -14,6 +15,8 @@ is [benchmarks](../benchmarks.md). Measure release binaries (`nix build`, then
 - [Qwen3-ASR](models/qwen3-asr/BENCHMARKS.md)
 - [Qwen3-Reranker-0.6B](models/qwen3-reranker-0.6b/BENCHMARKS.md)
 - [Qwen3-TTS](models/qwen3-tts/BENCHMARKS.md)
+- [Qwen4 35B-A3B](models/qwen4-35b-a3b/BENCHMARKS.md)
+- [YuE2](models/yue2/BENCHMARKS.md)
 
 ## Model benchmark driver
 
@@ -68,7 +71,10 @@ separately from the file. It holds:
 - `model`: id (the directory name), name, category, summary, optional
   `short`, `format`, `notes`, `variants` and `highlights` (the website's
   cards), and `sources`, the path globs of the code the model runs on.
-- `hosts`: machine fingerprints by `fingerprintId`.
+- `hosts`: machine fingerprints by `fingerprintId`. Results migrated from
+  older cards keep only the fields their card states (`gpuArchitecture`,
+  `osName`, `rocmVersion`) under a descriptive key, and their run notes say
+  which provenance the card lacked.
 - `engines`: Gufo (`subject`) and each reference project (`reference`).
 - `runs`: one measurement session of one engine build: `version` (Gufo commit
   or reference build), date, host, server command, notes, and for Gufo
@@ -80,8 +86,13 @@ separately from the file. It holds:
   `status` (`measured`, `todo`, `unsupported` with a `reason`, or
   `inconclusive`), its `run` (required when measured or inconclusive; an
   unsupported result may name the run that found it unmeasurable), metric
-  values (`value`, `sd`, `n`) and raw per-sample `evidence` that is never
-  rendered. Every run is referenced by a result and every host by a run.
+  values (`value`, `sd`, `n`, and `digits`, the decimals it was reported with
+  when not 2) and raw per-sample `evidence` that is never rendered. Every run
+  is referenced by a result and every host by a run. A suite's optional
+  `display` changes only the Markdown: `columns` shows an axis as column
+  groups, `ratio` adds a speed ratio between two of its values, `labels`
+  renames an axis header, `units` shows a metric in another unit of the same
+  dimension.
 
 Metric, parameter and category ids, labels and units are defined once in
 [`schemas/benchmark-metrics.json`](../../schemas/benchmark-metrics.json).
@@ -100,19 +111,37 @@ suites with only `TODO` results are reported, and a `BENCHMARKS.md` with
 library behind it and the driver is `tools/gufo/benchmarks/` (standard
 library only).
 
-To add a model, run the driver once to create the file, then fill in
-`model`. Categories without a model-bench runner (ASR, TTS, image, ...)
-write their suites with the profile's metrics and their own tooling;
-`BENCHMARKS.md` markers whose suite has no model-bench layout get the generic
-table: axis columns, then each metric per engine with a gain column. A new
-metric, parameter or category is an entry in the registry, not a schema
-change. Declare a reference cell the reference cannot measure with
-`model-bench.py --model <model> declare --table <id> --reason "<why>"`.
+To add an LLM, run the driver once to create the file, then fill in
+`model`. Categories without a model-bench runner (embedding, reranker, ASR,
+TTS, music, image, video, 3D) measure with their own tooling and add each run
+with `model-bench.py --model <model> record --input <file>`: a
+`gufo-benchmark-record/1` file naming the engine, run date, command and notes,
+new suites and results. `record` takes a Gufo run's commit, `dirty` and code
+`patch_id` from the checkout and the host from `gufo diagnose --fingerprint
+--json`, and writes nothing unless the whole file validates. `render` then
+fills every marker whose suite has no model-bench layout with the generic
+table: axis columns, then each metric per engine with a gain column. Tables
+that compare Gufo builds (a PR against main, before and after each change),
+profiles, kernel microbenchmarks and quality results stay hand-written
+outside the markers. A new metric, parameter or category is an entry in the
+registry, not a schema change. Declare a reference cell the reference cannot
+measure with `model-bench.py --model <model> declare --table <id> --reason
+"<why>"`.
+
+The re-measure rule: a `perf` pull request, or a `feat` one touching kernel
+paths, updates the `benchmarks.json` of each model whose `model.sources` it
+changes with a Gufo run of its code (matching `patch_id`, or a `version` on
+the branch with no later code change); models reached only through includes
+are listed, not required. The `benchmarks-not-affected` label, with the reason
+in the pull request body, waives it. A CI gate
+(`tools/ci/check-benchmarks-fresh.py`) is planned to enforce the rule and the
+label; it lands separately, and until then reviewers apply the rule.
 
 Additive fields keep `gufo-benchmarks/1`, and readers ignore unknown fields.
 Removing or renaming a field, or changing its meaning, moves to
 `gufo-benchmarks/2` with a migration script under `tools/gufo/benchmarks/`;
-the website reads the current and previous major.
+readers such as the website sync are meant to accept the current and
+previous major.
 
 Extensions publish the same file. Run the driver from the extension's
 repository with `--bench-dir <dir>` (its `BENCHMARKS.md`, `bench.json` and
