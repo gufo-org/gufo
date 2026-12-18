@@ -1161,6 +1161,27 @@ void TestSnapshotCeilingBudgetsStateWhereCharged() {
   Expect(SnapshotCeilingBytes(roomy) == 140 * gib - reserve - 6 * gib,
          "without GTT figures the cgroup and host terms decide");
 
+  // A Kubernetes pod (#2159): memory.max = 93 GiB, /proc/meminfo the host's,
+  // 20 GiB of GTT with 15.6 GiB used by session state. The caches are host
+  // memory the GTT figures do not count, so free GTT does not bound them.
+  HostMemorySample pod{.available = 102 * gib,
+                       .total = 128 * gib,
+                       .cgroup_limit = 93 * gib,
+                       .gtt_total = 20 * gib,
+                       .gtt_used = 15613 * mib,
+                       .gtt_charged = false};
+  pod.cgroup_available = 92 * gib;
+  const auto pod_terms = SnapshotCeilingTerms(pod, reserve);
+  Expect(pod_terms.gtt == unbounded,
+         "with the host's /proc/meminfo free GTT does not bound host memory");
+  Expect(SnapshotCeilingBytes(pod) == 92 * gib - reserve &&
+             PinnableBytes(pod) == 92 * gib,
+         "the pod's caches get its cgroup room");
+  pod.gtt_charged = std::nullopt;
+  pod.outstanding = 4 * gib;
+  Expect(SnapshotCeilingBytes(pod) == 92 * gib - reserve - 4 * gib,
+         "until the charge is measured, state comes off the cgroup room");
+
   // A 96 GiB carve-out holds session state in VRAM: GTT headroom bounds the
   // ceiling but takes no state, and the host term stays.
   HostMemorySample carve = uncharged;

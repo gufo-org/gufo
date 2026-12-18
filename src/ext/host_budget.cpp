@@ -503,10 +503,13 @@ HostCeilingTerms SnapshotCeilingTerms(const HostMemorySample& sample,
     terms.cgroup = SaturatingSubtract(sample.cgroup_available, reserve);
     if (!state_outside_cgroup)
       terms.cgroup = SaturatingSubtract(terms.cgroup, sample.outstanding);
-    // The container cannot see memory the host gave others, GTT included,
-    // but the GTT figures are global: they keep the budget within what the
-    // GPU can still map (#2030).
-    if (sample.gtt_total != 0)
+    // Where /proc/meminfo is the cgroup's own view (LXCFS), the container
+    // cannot see memory the host gave others, GTT included, but the GTT
+    // figures are global: they keep the budget within what the host still
+    // has (#2030). Elsewhere the host term sees the host. The budgets are
+    // host memory (pinned pages, the expert cache), which the GTT figures
+    // do not count, so free GTT does not bound them there (#2159).
+    if (sample.gtt_total != 0 && sample.meminfo_is_cgroup_view)
       terms.gtt = SaturatingSubtract(
           SaturatingSubtract(
               SaturatingSubtract(sample.gtt_total, sample.gtt_used), reserve),

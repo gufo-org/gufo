@@ -539,7 +539,7 @@ against what it is charged to, and is the smallest of three terms:
 | --- | --- | --- |
 | `host_term_bytes` | MemAvailable less the larger of CMA pages (`CmaFree` and the page cache in the rest of the CMA area, logged as `cma_area_bytes` and `cma_page_cache_bytes`) and the reserve, less outstanding state | Always, except when /proc/meminfo is the cgroup's own view (LXCFS is mounted over it and MemTotal equals a `memory.max` on the path), GTT is not charged to the cgroup and the GTT term counts the state |
 | `cgroup_term_bytes` | Room under the tightest `memory.max` (`memory.current` less reclaimable inactive file pages) less the reserve; less outstanding state too unless GTT is known not to be charged | Under a limit |
-| `gtt_term_bytes` | `mem_info_gtt_total` less `mem_info_gtt_used` (all processes), less the reserve, and less outstanding state unless VRAM is the larger pool (a carve-out holds the state) | Under a limit, when amdgpu reports GTT |
+| `gtt_term_bytes` | `mem_info_gtt_total` less `mem_info_gtt_used` (all processes), less the reserve, and less outstanding state unless VRAM is the larger pool (a carve-out holds the state) | Under a limit whose /proc/meminfo is the cgroup's own view, when amdgpu reports GTT |
 
 Session state is GTT, unless a VRAM carve-out larger than GTT holds it. Kernels without memcg accounting for GPU memory do not
 charge it to the cgroup: on kernel 7.3.7 a 10 GiB `hipMalloc` succeeds under
@@ -552,9 +552,13 @@ model starts loading is the baseline, and once the process's own GTT
 by 2 GiB, GTT counts as charged if the cgroup's `memory.current` less
 anonymous and file pages grew by at least half as much. The answer is kept for
 the process (`gtt_charged=yes|no`, `unknown` until then). While it is unknown
-or yes, outstanding state comes off the cgroup room too. The GTT term also guards the other direction: a
-container whose limit exceeds what the host has left still sees the GTT that
-other processes hold.
+or yes, outstanding state comes off the cgroup room too. The GTT term also guards the other direction: an
+LXCFS container whose limit exceeds what the host has left still sees the GTT
+that other processes hold. Where /proc/meminfo is the host's, as in a systemd
+scope or a Kubernetes pod, the host term already sees that memory, and free
+GTT does not bound the RAM and expert caches: they are pinned host pages,
+which the GTT figures do not count. A 20 GiB GTT with 16 GiB used then
+leaves a 150 GiB pod's expert cache its cgroup room, not 2.5 GB.
 
 `event=ram_admission` itemizes the sample behind the runner's
 `host_ceiling_bytes`: `host_available_bytes`, `cma_free_bytes`, under a limit
