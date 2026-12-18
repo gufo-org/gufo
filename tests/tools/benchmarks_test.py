@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
 
@@ -994,6 +994,28 @@ class ComparisonTest(unittest.TestCase):
             document = bench.load(model / "benchmarks.json")
             self.assertEqual(document["model"]["max_context"], 40960)
             self.assertEqual(bench.validate(document, REGISTRY), [])
+
+    def test_migrate_never_plans_a_retired_drafter(self):
+        from gufo.benchmarks.migrate import migrate_dir
+
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / "inkling-2-mini"
+            model.joinpath("artifacts").mkdir(parents=True)
+            legacy = self.legacy()
+            legacy["model"]["id"] = "inkling-2-mini"
+            legacy["suites"] = [s for s in legacy["suites"] if s["id"] != "multi-mtp-q4"]
+            (model / "benchmarks.json").write_text(json.dumps(legacy), encoding="utf-8")
+            config = {"schema": "gufo-model-bench/1", "speculative": {"mode": "dspark", "label": "DSpark"},
+                      "tables": {"single-dspark": {"speculative": True, "prompt_tokens": 2048, "output_tokens": 128,
+                                                   "depths": [0], "context": 4096}}}
+            (model / "artifacts" / "bench.json").write_text(json.dumps(config), encoding="utf-8")
+            fields = {"inkling-2-mini": {"max_context": 40960, "drafter": "dflash2"}}
+            with mock.patch.dict("gufo.benchmarks.migrate.MODEL_FIELDS", fields), redirect_stderr(io.StringIO()):
+                migrate_dir(model, REGISTRY)
+                self.assertTrue(migrate_dir(model, REGISTRY, check=True))  # bench.json still needs a hand
+            document = bench.load(model / "benchmarks.json")
+            planned = {s["id"]: s["fixed"]["drafter"] for s in document["suites"] if s["id"] in bench.DRAFTER_SUITES}
+            self.assertEqual(planned, {"single-drafter": "dflash2", "multi-drafter": "dflash2"})
 
     def test_deep_depths_get_a_long_context_server(self):
         from gufo.model_bench.llm import context_groups

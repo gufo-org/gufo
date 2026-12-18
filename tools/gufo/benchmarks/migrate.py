@@ -86,21 +86,24 @@ def add_drafter_suites(document: dict[str, Any], registry: dict[str, Any],
     subject = next(iter(core._subject_engines(document)), "gufo")
     variants = list((document.get("model") or {}).get("variants") or {}) or ["default"]
     tables = (bench_config or {}).get("tables") or {}
+    speculative = (bench_config or {}).get("speculative") or {}
+    if (document["model"].get("id"), speculative.get("mode")) in core.RETIRED_DRAFTERS:
+        speculative = {}  # bench.json still measures a retired drafter: the TODO suites name the served one
     for suite_id in spec.get("drafter", []):
         if core.matching_suites(document, suite_id):
             continue
         hint = spec["suites"][suite_id]
-        mode = ((bench_config or {}).get("speculative") or {}).get("mode")
+        mode = speculative.get("mode")
         per_variant = any(spec.get("per_variant") for key, spec in tables.items()
                           if key == suite_id or ((m := _drafter_table(key, mode))
                                                  and f"{m['kind']}-{core.DRAFTER_MODE}{m['rest']}" == suite_id))
         reference = next((k for k, e in document.get("engines", {}).items() if e.get("role") == "reference"), None)
         for variant in (variants if per_variant else [None]):
             # What model-bench will measure: bench.json's drafter, else the served one.
-            measured = ((bench_config or {}).get("speculative") or {}).get("mode") or drafter
+            measured = speculative.get("mode") or drafter
             fixed = {**hint.get("fixed", {}), "drafter": measured}
             cells = core.canonical_cells(document, hint) or []
-            label = (bench_config or {}).get("speculative", {}).get("label", drafter)
+            label = speculative.get("label", drafter)
             suite: dict[str, Any] = {
                 "id": f"{suite_id}-{variant}" if variant else suite_id,
                 "title": f"{'Single user' if suite_id.startswith('single') else 'Multiple users'}, {label}",
@@ -205,6 +208,8 @@ def migrate_dir(directory: Path, registry: dict[str, Any], check: bool = False) 
     moves = [(charts / f"{old}.svg", charts / f"{new}.svg") for old, new in renames.items()
              if (charts / f"{old}.svg").exists() and not (charts / f"{new}.svg").exists()]
     changed = [str(p) for p in writes] + [f"{a} -> {b}" for a, b in moves]
+    if check and config_path and config is not None and migrated_config is None:
+        changed.append(f"{config_path} (by hand: it measures a retired drafter)")
     if check:
         return changed
     for target, text in writes.items():
