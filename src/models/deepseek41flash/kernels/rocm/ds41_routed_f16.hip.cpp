@@ -37,7 +37,24 @@ typedef float float8 __attribute__((ext_vector_type(8)));
 
 constexpr int kStageK = 64;             // activation values per LDS stage
 constexpr int kStages = 256 / kStageK;  // stages per weight block
-constexpr int kActPitch = kStageK + 8;  // halves; rows land on distinct banks
+/* LDS activation rows in halves: padded by 16 bytes, or unpadded with
+ * permuted chunks. */
+template<bool kSwizzle>
+constexpr int kActPitch = kSwizzle ? kStageK : kStageK + 8;
+/* The LDS place of activation (row, col), col a multiple of 8. Swizzled, a
+ * row's 16-byte chunks are permuted by the row's low bits, so the two halves
+ * of a wave reading one tile's 16 rows at columns c and c + 8 land on distinct
+ * banks; the padded rows conflict there, but the formats that read only one
+ * column per lane (kShareActivations) keep them, as they ran slower swizzled
+ * (IQ3_XXS +4%). */
+template<bool kSwizzle>
+__device__ __forceinline__ int act_at(int row, int col) {
+  static_assert(kStageK / 8 == 8, "eight 16-byte chunks per row");
+  if constexpr (kSwizzle)
+    return row * kActPitch<kSwizzle> + (((col >> 3) ^ (row & 7)) << 3);
+  else
+    return row * kActPitch<kSwizzle> + col;
+}
 
 typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
 typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
@@ -663,7 +680,9 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
   constexpr int kParts = 256 / kSlots;        // threads staging one slot
   constexpr int kVec = kStageK / kParts / 8;  // 16-byte words per thread
   __shared__ typename F::Tables tables;
-  __shared__ __attribute__((aligned(16))) _Float16 act[2][kSlots * kActPitch];
+  constexpr bool kSwizzle = !F::kShareActivations;
+  __shared__ __attribute__((
+      aligned(16))) _Float16 act[2][kSlots * kActPitch<kSwizzle>];
   __shared__ int32_t slot_of[kSlots];
   const int tile = tiles[blockIdx.y];
   if (tile < 0)
@@ -722,12 +741,12 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
                             : (int64_t)(s_slot / (int)x_div);
   const uint16_t* xs =
       s_slot >= 0 ? x + (uint64_t)x_row * k + kStageK / kParts * sq : nullptr;
-  const int as = st * kActPitch + kStageK / kParts * sq;
+  const int as = kStageK / kParts * sq;  // column of the first word
   u32x4 next[kVec];
   if (xs) {
 #pragma unroll
     for (int c = 0; c < kVec; ++c)
-      reinterpret_cast<u32x4*>(act[0] + as)[c] =
+      *reinterpret_cast<u32x4*>(act[0] + act_at<kSwizzle>(st, as + 8 * c)) =
           reinterpret_cast<const u32x4*>(xs)[c];
   }
   __syncthreads();
@@ -787,14 +806,16 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
 #pragma unroll
           for (int t = 0; t < kTiles; ++t) {
             if (t < live) {
-              const _Float16* ar = cur + (t * 16 + lane % 16) * kActPitch + kk;
-              const u32x4 a0 = *reinterpret_cast<const u32x4*>(ar + 8 * h);
+              const int ar = t * 16 + lane % 16;
+              const u32x4 a0 = *reinterpret_cast<const u32x4*>(
+                  cur + act_at<kSwizzle>(ar, kk + 8 * h));
               u32x4 a1;
               if constexpr (F::kShareActivations)
                 a1 = u32x4{other_half(a0.x), other_half(a0.y), other_half(a0.z),
                            other_half(a0.w)};
               else
-                a1 = *reinterpret_cast<const u32x4*>(ar + 8 - 8 * h);
+                a1 = *reinterpret_cast<const u32x4*>(
+                    cur + act_at<kSwizzle>(ar, kk + 8 - 8 * h));
               const u32x8 a =
                   __builtin_shufflevector(a0, a1, 0, 1, 2, 3, 4, 5, 6, 7);
 #pragma unroll
@@ -807,7 +828,8 @@ __global__ __launch_bounds__(256) void routed_f16_kernel(
       if (more) {
 #pragma unroll
         for (int c = 0; c < kVec; ++c)
-          reinterpret_cast<u32x4*>(act[1 - stage % 2] + as)[c] = next[c];
+          *reinterpret_cast<u32x4*>(act[1 - stage % 2] +
+                                    act_at<kSwizzle>(st, as + 8 * c)) = next[c];
       }
       lds_barrier();
     }

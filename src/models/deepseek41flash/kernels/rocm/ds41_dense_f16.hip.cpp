@@ -44,9 +44,15 @@ typedef uint32_t u32x4 __attribute__((ext_vector_type(4)));
 constexpr int kRows = 256;  // weight rows per workgroup, 16 per wave
 constexpr int kTile = 128;  // tokens per workgroup
 constexpr int kThreads = kRows * 2;
-constexpr int kStageK = 64;  // activation values per LDS stage
-constexpr int kPitch =
-    kStageK + 8;  // halves; token rows land on distinct banks
+constexpr int kStageK = 64;      // activation values per LDS stage
+constexpr int kPitch = kStageK;  // halves per token row in LDS
+/* The LDS place of activation (row, col), col a multiple of 8: a row's 16-byte
+ * chunks are permuted by the row's low bits, so the 16 token rows a half-wave
+ * reads at one column land on distinct banks without padding. */
+__device__ __forceinline__ int act_at(int row, int col) {
+  static_assert(kStageK / 8 == 8, "eight 16-byte chunks per row");
+  return row * kPitch + (((col >> 3) ^ (row & 7)) << 3);
+}
 constexpr uint32_t kHalfMagic = 0x64646464u;
 
 /* The bytes of one Q5_K block a half-wave decodes: the header (d, dmin and
@@ -470,8 +476,8 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
   const X* xs = kFull || t0 + st < n
                     ? x + (t0 + st) * x_stride + (uint64_t)z * k + kPer * sh
                     : nullptr;
-  _Float16* as0 = act[0] + st * kPitch + kPer * sh;
-  _Float16* as1 = act[1] + st * kPitch + kPer * sh;
+  _Float16* as0 = act[0];
+  _Float16* as1 = act[1];
   u32x4 ring[kAhead][kVec];
   const auto fetch = [&](u32x4(&slot)[kVec], uint32_t k0) {
     if (kFull || xs) {
@@ -489,11 +495,12 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
 #pragma unroll
       for (int c = 0; c < kPer / 8; ++c) {
         if constexpr (sizeof(X) == 2) {
-          *reinterpret_cast<u32x4*>(as + 8 * c) = slot[c];
+          *reinterpret_cast<u32x4*>(as + act_at(st, kPer * sh + 8 * c)) =
+              slot[c];
         } else {
           const float4 a = __builtin_bit_cast(float4, slot[2 * c]),
                        b = __builtin_bit_cast(float4, slot[2 * c + 1]);
-          *reinterpret_cast<half8*>(as + 8 * c) =
+          *reinterpret_cast<half8*>(as + act_at(st, kPer * sh + 8 * c)) =
               half8{(_Float16)a.x, (_Float16)a.y, (_Float16)a.z, (_Float16)a.w,
                     (_Float16)b.x, (_Float16)b.y, (_Float16)b.z, (_Float16)b.w};
         }
@@ -551,7 +558,7 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
            * the other eight from the opposite half. */
           const auto frag = [&](int t) {
             const uint4 own = *reinterpret_cast<const uint4*>(
-                act[g & 1] + (t * 16 + lane % 16) * kPitch + kk + 8 * h);
+                act[g & 1] + act_at(t * 16 + lane % 16, kk + 8 * h));
             uint32_t v[8] = {own.x, own.y, own.z, own.w};
 #pragma unroll
             for (int i = 0; i < 4; ++i)
