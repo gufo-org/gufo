@@ -1,0 +1,560 @@
+"""Load, validate and write `benchmarks.json`; read the metric registry."""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import re
+import subprocess
+from pathlib import Path
+from typing import Any, Iterable
+
+SCHEMA = "gufo-benchmarks/1"
+METRICS_SCHEMA = "gufo-benchmark-metrics/1"
+STATUSES = ("measured", "todo", "unsupported", "inconclusive")
+ROLES = ("subject", "reference")
+BETTER = ("higher", "lower")
+PARAMETER_TYPES = ("integer", "number", "string", "boolean")
+
+KEY_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")
+MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
+DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
+PATCH_ID_RE = re.compile(r"^[0-9a-f]{40}$")
+
+# Pathspec of the code a benchmark run measures: everything outside docs/.
+CODE_PATHSPEC = (".", ":(exclude)docs")
+
+
+class ValidationError(ValueError):
+    """One or more problems in a benchmarks file; `problems` lists them all."""
+
+    def __init__(self, problems: list[str]):
+        super().__init__("\n".join(problems))
+        self.problems = problems
+
+
+def repository_root() -> Path:
+    return Path(__file__).resolve().parents[3]
+
+
+def registry_path(root: Path | None = None) -> Path:
+    return (root or repository_root()) / "schemas" / "benchmark-metrics.json"
+
+
+def schema_path(root: Path | None = None) -> Path:
+    return (root or repository_root()) / "schemas" / "benchmarks.schema.json"
+
+
+def model_path(root: Path, model: str) -> Path:
+    return root / "docs" / "internal" / "models" / model / "benchmarks.json"
+
+
+def load_registry(path: Path | None = None) -> dict[str, Any]:
+    return json.loads((path or registry_path()).read_text(encoding="utf-8"))
+
+
+def load(path: Path) -> dict[str, Any]:
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def dumps(document: dict[str, Any]) -> str:
+    return json.dumps(document, indent=2, ensure_ascii=False, allow_nan=False) + "\n"
+
+
+def dump(path: Path, document: dict[str, Any]) -> None:
+    """Write atomically, so an interrupted run never leaves a truncated file."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(dumps(document), encoding="utf-8")
+    temporary.replace(path)
+
+
+def code_patch_id(root: Path, head: str = "HEAD", base: str = "origin/main") -> str | None:
+    """`git diff <base>...<head> -- . ':(exclude)docs' | git patch-id --stable`, first field.
+
+    The PR gate's rebase-stable identity of the measured code. None when the
+    code equals the merge base (nothing to identify) or git is unavailable.
+    """
+    try:
+        diff = subprocess.run(["git", "diff", f"{base}...{head}", "--", *CODE_PATHSPEC], cwd=root,
+                              check=True, capture_output=True)
+        if not diff.stdout:
+            return None
+        patch = subprocess.run(["git", "patch-id", "--stable"], cwd=root, input=diff.stdout,
+                               check=True, capture_output=True)
+    except (OSError, subprocess.CalledProcessError):
+        return None
+    fields = patch.stdout.decode().split()
+    return fields[0] if fields else None
+
+
+# ----- registry ----------------------------------------------------------------
+
+# Units a metric can be shown in instead of its registry (base) unit: (dimension, size in the base unit).
+# The registry's `display_unit` and a suite's `display.units` name one of these.
+UNIT_SCALES: dict[str, tuple[str, float]] = {
+    "s": ("time", 1.0), "ms": ("time", 1e-3), "us": ("time", 1e-6),
+    "B": ("bytes", 1.0), "KiB": ("bytes", 2.0 ** 10), "MiB": ("bytes", 2.0 ** 20), "GiB": ("bytes", 2.0 ** 30),
+    "tok/s": ("token rate", 1.0), "ktok/s": ("token rate", 1e3),
+}
+
+
+def unit_factor(source: str, target: str) -> float | None:
+    """Multiplier from `source` to `target` units, or None when they do not convert."""
+    if source == target:
+        return 1.0
+    a = UNIT_SCALES.get(source) if isinstance(source, str) else None
+    b = UNIT_SCALES.get(target) if isinstance(target, str) else None
+    if a is None or b is None or a[0] != b[0]:
+        return None
+    return a[1] / b[1]
+
+
+def display_unit(spec: dict[str, Any]) -> str:
+    """The unit a metric is shown in: its `display_unit`, else its unit."""
+    return spec.get("display_unit", spec["unit"])
+
+
+
+def validate_registry(registry: Any) -> list[str]:
+    problems: list[str] = []
+    if not isinstance(registry, dict) or registry.get("schema") != METRICS_SCHEMA:
+        return [f"registry: schema must be {METRICS_SCHEMA!r}"]
+    for section in ("metrics", "parameters", "profiles"):
+        if not isinstance(registry.get(section), dict) or not registry[section]:
+            problems.append(f"registry: {section} must be a non-empty object")
+    if problems:
+        return problems
+    for key, metric in registry["metrics"].items():
+        where = f"registry metrics.{key}"
+        if not KEY_RE.match(key) or not isinstance(metric, dict):
+            problems.append(f"{where}: invalid id or entry")
+            continue
+        for field in ("label", "unit"):
+            if not _text(metric.get(field)):
+                problems.append(f"{where}: {field} must be a non-empty string")
+        if metric.get("better") not in BETTER:
+            problems.append(f"{where}: better must be one of {', '.join(BETTER)}")
+        if "display_unit" in metric and (not _in(metric["display_unit"], UNIT_SCALES)
+                                         or unit_factor(metric.get("unit"), metric["display_unit"]) is None):
+            problems.append(f"{where}: display_unit must be a unit {metric.get('unit')!r} converts to "
+                            f"({', '.join(UNIT_SCALES)})")
+    for key, parameter in registry["parameters"].items():
+        where = f"registry parameters.{key}"
+        if not KEY_RE.match(key) or not isinstance(parameter, dict):
+            problems.append(f"{where}: invalid id or entry")
+            continue
+        if not _text(parameter.get("label")):
+            problems.append(f"{where}: label must be a non-empty string")
+        if parameter.get("type") not in PARAMETER_TYPES:
+            problems.append(f"{where}: type must be one of {', '.join(PARAMETER_TYPES)}")
+    for key, profile in registry["profiles"].items():
+        where = f"registry profiles.{key}"
+        if not isinstance(profile, dict):
+            problems.append(f"{where}: must be an object")
+            continue
+        for field in ("label", "description"):
+            if not _text(profile.get(field)):
+                problems.append(f"{where}: {field} must be a non-empty string")
+        required = profile.get("required")
+        if not isinstance(required, list) or not all(_text(r) for r in required):
+            problems.append(f"{where}: required must be a list of suite ids")
+        for suite_id, hint in (profile.get("suites") or {}).items():
+            for axis in hint.get("axes", []):
+                if axis not in registry["parameters"]:
+                    problems.append(f"{where}.suites.{suite_id}: unknown parameter {axis!r}")
+            for metric in hint.get("metrics", []):
+                if metric not in registry["metrics"]:
+                    problems.append(f"{where}.suites.{suite_id}: unknown metric {metric!r}")
+    return problems
+
+
+# ----- benchmarks.json -----------------------------------------------------------
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value)
+
+
+def _in(value: Any, mapping: Any) -> bool:
+    """`value` is a key of `mapping`; False for values that cannot be keys (lists, objects)."""
+    return isinstance(value, str) and value in mapping
+
+
+def _scalar(value: Any) -> bool:
+    if isinstance(value, bool) or isinstance(value, str):
+        return True
+    return isinstance(value, (int, float)) and math.isfinite(value)
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _date(value: Any) -> bool:
+    if not isinstance(value, str) or not DATE_RE.match(value):
+        return False
+    try:
+        dt.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _typed(value: Any, kind: str) -> bool:
+    if kind == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if kind == "number":
+        return _number(value)
+    if kind == "string":
+        return isinstance(value, str)
+    return isinstance(value, bool)
+
+
+def _check_finite(value: Any, where: str, problems: list[str]) -> None:
+    if isinstance(value, float) and not math.isfinite(value):
+        problems.append(f"{where}: non-finite number")
+    elif isinstance(value, dict):
+        for key, item in value.items():
+            _check_finite(item, f"{where}.{key}", problems)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _check_finite(item, f"{where}[{index}]", problems)
+
+
+def _keyed(section: Any, name: str, problems: list[str]) -> dict[str, Any]:
+    if not isinstance(section, dict):
+        problems.append(f"{name}: must be an object")
+        return {}
+    for key, value in section.items():
+        if not KEY_RE.match(key):
+            problems.append(f"{name}: invalid key {key!r}")
+        if not isinstance(value, dict):
+            problems.append(f"{name}.{key}: must be an object")
+    return {k: v for k, v in section.items() if isinstance(v, dict)}
+
+
+def required_suites(document: dict[str, Any], registry: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+    """Suites satisfying each of the profile's required ids.
+
+    A required id `R` is met by the suite `R`, or by per-variant suites
+    `R-<variant>` whose `variant` is that variant.
+    """
+    category = document["model"]["category"]
+    profile = registry["profiles"].get(category, {}) if _in(category, registry["profiles"]) else {}
+    suites = document.get("suites")
+    suites = [s for s in suites if isinstance(s, dict)] if isinstance(suites, list) else []
+    matches: dict[str, list[dict[str, Any]]] = {}
+    for required in profile.get("required", []):
+        matches[required] = [
+            suite for suite in suites
+            if suite.get("id") == required
+            or (suite.get("variant") and suite.get("id") == f"{required}-{suite['variant']}")
+        ]
+    return matches
+
+
+def todo_required_suites(document: dict[str, Any], registry: dict[str, Any]) -> list[str]:
+    """Required suites that exist but hold no measured result yet."""
+    return [suite["id"] for suites in required_suites(document, registry).values() for suite in suites
+            if not any(isinstance(r, dict) and r.get("status") == "measured"
+                       for r in (suite.get("results") if isinstance(suite.get("results"), list) else []))]
+
+
+def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None = None,
+             require_sources: bool = True, in_tree: bool = False) -> list[str]:
+    """Every problem in a benchmarks document; empty when valid.
+
+    `model_dir` is the docs/internal/models directory name the file sits in;
+    `require_sources` is false for files an extension publishes. `in_tree`
+    (the repository check) also rejects an empty `model.sources` and a summary
+    still starting with the "TODO" placeholder a new file gets.
+    """
+    problems: list[str] = []
+    if not isinstance(document, dict):
+        return ["benchmarks: must be an object"]
+    if document.get("schema") != SCHEMA:
+        problems.append(f"schema: must be {SCHEMA!r}")
+    for field in ("model", "hosts", "engines", "runs", "suites"):
+        if field not in document:
+            problems.append(f"{field}: required")
+    if problems:
+        return problems
+    _check_finite(document, "benchmarks", problems)
+    metrics_registry = registry["metrics"]
+    parameters = registry["parameters"]
+
+    model = document["model"]
+    if not isinstance(model, dict):
+        return problems + ["model: must be an object"]
+    for field in ("name", "summary"):
+        if not _text(model.get(field)):
+            problems.append(f"model.{field}: required non-empty string")
+    if in_tree and _text(model.get("summary")) and model["summary"].lstrip().upper().startswith("TODO"):
+        problems.append("model.summary: still the TODO placeholder; describe the model and the measured build")
+    for field in ("short", "format"):
+        if field in model and not _text(model[field]):
+            problems.append(f"model.{field}: must be a non-empty string")
+    if "notes" in model and (not isinstance(model["notes"], list)
+                             or not all(isinstance(n, str) for n in model["notes"])):
+        problems.append("model.notes: must be a list of Markdown strings")
+    if not isinstance(model.get("id"), str) or not MODEL_ID_RE.match(model["id"]):
+        problems.append("model.id: required, lower-case letters, digits, '.', '_' and '-'")
+    elif model_dir is not None and model["id"] != model_dir:
+        problems.append(f"model.id: {model['id']!r} must equal its directory {model_dir!r}")
+    if not _in(model.get("category"), registry["profiles"]):
+        problems.append(f"model.category: unknown profile {model.get('category')!r}")
+    sources = model.get("sources")
+    if sources is None:
+        if require_sources:
+            problems.append("model.sources: required for models in this repository")
+    elif (not isinstance(sources, list) or not all(_text(s) for s in sources)
+          or len(set(sources)) != len(sources)):
+        problems.append("model.sources: must be a list of unique path globs")
+    elif in_tree and not sources:
+        problems.append("model.sources: list the path globs of the code the model runs on")
+    variants = _keyed(model.get("variants", {}), "model.variants", problems)
+    for key, variant in variants.items():
+        if not _text(variant.get("label")):
+            problems.append(f"model.variants.{key}.label: required non-empty string")
+        if "description" in variant and not isinstance(variant["description"], str):
+            problems.append(f"model.variants.{key}.description: must be a string")
+
+    hosts = _keyed(document["hosts"], "hosts", problems)
+    for key, host in hosts.items():
+        if not _text(host.get("gpuArchitecture")):
+            problems.append(f"hosts.{key}.gpuArchitecture: required non-empty string")
+        if "memoryTotalBytes" in host and (not isinstance(host["memoryTotalBytes"], int)
+                                           or isinstance(host["memoryTotalBytes"], bool)
+                                           or host["memoryTotalBytes"] < 0):
+            problems.append(f"hosts.{key}.memoryTotalBytes: must be a non-negative integer")
+        for field in ("gpuName", "cpuModel", "kernelRelease", "rocmVersion"):
+            if field in host and not isinstance(host[field], str):
+                problems.append(f"hosts.{key}.{field}: must be a string")
+
+    engines = _keyed(document["engines"], "engines", problems)
+    if not engines:
+        problems.append("engines: at least one engine")
+    for key, engine in engines.items():
+        if not _text(engine.get("name")):
+            problems.append(f"engines.{key}.name: required non-empty string")
+        if engine.get("role") not in ROLES:
+            problems.append(f"engines.{key}.role: must be one of {', '.join(ROLES)}")
+        if "homepage" in engine and not (isinstance(engine["homepage"], str)
+                                         and engine["homepage"].startswith("https://")):
+            problems.append(f"engines.{key}.homepage: must be an https URL")
+
+    runs = _keyed(document["runs"], "runs", problems)
+    for key, run in runs.items():
+        where = f"runs.{key}"
+        if not _in(run.get("engine"), engines):
+            problems.append(f"{where}.engine: unknown engine {run.get('engine')!r}")
+        if not _text(run.get("version")):
+            problems.append(f"{where}.version: required non-empty string")
+        if not _date(run.get("date")):
+            problems.append(f"{where}.date: required ISO date YYYY-MM-DD")
+        if not _in(run.get("host"), hosts):
+            problems.append(f"{where}.host: unknown host {run.get('host')!r}")
+        if "dirty" in run and not isinstance(run["dirty"], bool):
+            problems.append(f"{where}.dirty: must be a boolean")
+        if "patch_id" in run and not (isinstance(run["patch_id"], str) and PATCH_ID_RE.match(run["patch_id"])):
+            problems.append(f"{where}.patch_id: must be a 40-digit lower-case hex string")
+        if "build" in run and not _text(run["build"]):
+            problems.append(f"{where}.build: must be a non-empty string")
+        for field in ("command", "notes"):
+            if field in run and (not isinstance(run[field], list)
+                                 or not all(isinstance(p, str) for p in run[field])):
+                problems.append(f"{where}.{field}: must be a list of strings")
+        if "extension" in run:
+            extension = run["extension"]
+            if not isinstance(extension, dict) or not all(_text(extension.get(f))
+                                                          for f in ("name", "version", "revision")):
+                problems.append(f"{where}.extension: needs name, version and revision")
+        if "evidence" in run and not isinstance(run["evidence"], dict):
+            problems.append(f"{where}.evidence: must be an object")
+
+    suites = document["suites"]
+    if not isinstance(suites, list):
+        return problems + ["suites: must be a list"]
+    seen_suites: set[str] = set()
+    for index, suite in enumerate(suites):
+        if not isinstance(suite, dict):
+            problems.append(f"suites[{index}]: must be an object")
+            continue
+        suite_id = suite.get("id")
+        where = f"suites[{suite_id if isinstance(suite_id, str) else index}]"
+        if not isinstance(suite_id, str) or not KEY_RE.match(suite_id):
+            problems.append(f"{where}.id: required key")
+        elif suite_id in seen_suites:
+            problems.append(f"{where}: duplicate suite id")
+        else:
+            seen_suites.add(suite_id)
+        problems.extend(_validate_suite(suite, where, metrics_registry, parameters, engines, runs, variants))
+
+    if "highlights" in model:
+        problems.extend(_validate_highlights(model["highlights"], suites))
+    referenced = {r.get("run") for s in suites if isinstance(s, dict) and isinstance(s.get("results"), list)
+                  for r in s["results"] if isinstance(r, dict) and isinstance(r.get("run"), str)}
+    for key in runs:
+        if key not in referenced:
+            problems.append(f"runs.{key}: no result references it")
+    used_hosts = {run.get("host") for run in runs.values() if isinstance(run.get("host"), str)}
+    for key in hosts:
+        if key not in used_hosts:
+            problems.append(f"hosts.{key}: no run references it")
+    if _in(model.get("category"), registry["profiles"]):
+        for required, matches in required_suites(document, registry).items():
+            if not matches:
+                problems.append(f"suites: profile {model['category']!r} requires suite {required!r}")
+    return problems
+
+
+def _validate_suite(suite: dict[str, Any], where: str, metrics_registry: dict[str, Any],
+                    parameters: dict[str, Any], engines: dict[str, Any], runs: dict[str, Any],
+                    variants: dict[str, Any]) -> list[str]:
+    problems: list[str] = []
+    if not _text(suite.get("title")):
+        problems.append(f"{where}.title: required non-empty string")
+    if "description" in suite and not isinstance(suite["description"], str):
+        problems.append(f"{where}.description: must be a string")
+    if "variant" in suite and not _in(suite["variant"], variants):
+        problems.append(f"{where}.variant: unknown variant {suite['variant']!r}")
+    if "compare" in suite and not _in(suite["compare"], engines):
+        problems.append(f"{where}.compare: unknown engine {suite['compare']!r}")
+    fixed = suite.get("fixed")
+    if not isinstance(fixed, dict):
+        problems.append(f"{where}.fixed: required object")
+        fixed = {}
+    for key, value in fixed.items():
+        if key not in parameters:
+            problems.append(f"{where}.fixed.{key}: unknown parameter")
+        elif not _scalar(value) or not _typed(value, parameters[key]["type"]):
+            problems.append(f"{where}.fixed.{key}: must be a {parameters[key]['type']}")
+    axes = suite.get("axes")
+    if not isinstance(axes, list) or not all(isinstance(a, str) for a in axes) or len(set(axes)) != len(axes):
+        problems.append(f"{where}.axes: required list of unique parameter ids")
+        axes = []
+    for axis in axes:
+        if axis not in parameters:
+            problems.append(f"{where}.axes: unknown parameter {axis!r}")
+        if axis in fixed:
+            problems.append(f"{where}.axes: {axis!r} is also fixed")
+    metrics = suite.get("metrics")
+    if (not isinstance(metrics, list) or not metrics or not all(isinstance(m, str) for m in metrics)
+            or len(set(metrics)) != len(metrics)):
+        problems.append(f"{where}.metrics: required non-empty list of unique metric ids")
+        metrics = []
+    for metric in metrics:
+        if metric not in metrics_registry:
+            problems.append(f"{where}.metrics: unknown metric {metric!r}")
+    results = suite.get("results")
+    if not isinstance(results, list):
+        return problems + [f"{where}.results: required list"]
+    seen: set[str] = set()
+    for index, result in enumerate(results):
+        at = f"{where}.results[{index}]"
+        if not isinstance(result, dict):
+            problems.append(f"{at}: must be an object")
+            continue
+        engine = result.get("engine")
+        if not _in(engine, engines):
+            problems.append(f"{at}.engine: unknown engine {engine!r}")
+        params = result.get("params")
+        if not isinstance(params, dict):
+            problems.append(f"{at}.params: required object")
+            params = {}
+        if set(params) != set(axes):
+            problems.append(f"{at}.params: keys {sorted(params)} must equal the suite axes {sorted(axes)}")
+        for key, value in params.items():
+            if key in parameters and (not _scalar(value) or not _typed(value, parameters[key]["type"])):
+                problems.append(f"{at}.params.{key}: must be a {parameters[key]['type']}")
+        identity = json.dumps([engine, sorted(params.items())], default=str)
+        if identity in seen:
+            problems.append(f"{at}: duplicate result for engine {engine!r} and params {params}")
+        seen.add(identity)
+        status = result.get("status")
+        if status not in STATUSES:
+            problems.append(f"{at}.status: must be one of {', '.join(STATUSES)}")
+        run = result.get("run")
+        if status in ("measured", "inconclusive") or (status == "unsupported" and "run" in result):
+            # An unsupported result may name the run that found it unmeasurable.
+            if not _in(run, runs):
+                problems.append(f"{at}.run: {status} results need a known run, got {run!r}")
+            elif runs[run].get("engine") != engine:
+                problems.append(f"{at}.run: run {run!r} measured engine {runs[run].get('engine')!r}")
+        elif "run" in result:
+            problems.append(f"{at}.run: {status} results carry no run")
+        if "reason" in result and not isinstance(result["reason"], str):
+            problems.append(f"{at}.reason: must be a string")
+        if "evidence" in result and not isinstance(result["evidence"], dict):
+            problems.append(f"{at}.evidence: must be an object")
+        values = result.get("metrics", {})
+        if not isinstance(values, dict):
+            problems.append(f"{at}.metrics: must be an object")
+            continue
+        for metric, value in values.items():
+            if metric not in metrics:
+                problems.append(f"{at}.metrics.{metric}: not a metric of the suite")
+            problems.extend(_validate_value(value, f"{at}.metrics.{metric}"))
+        if status == "measured":
+            for metric in metrics:
+                value = values.get(metric)
+                if not isinstance(value, dict) or "value" not in value:
+                    problems.append(f"{at}.metrics.{metric}: measured results need every suite metric")
+    return problems
+
+
+def _validate_value(value: Any, where: str) -> list[str]:
+    if not isinstance(value, dict) or "value" not in value:
+        return [f"{where}: must be an object with a value"]
+    problems = []
+    number = value["value"]
+    if number is None:
+        if value.get("status") != "unsupported":
+            problems.append(f"{where}: a null value needs \"status\": \"unsupported\"")
+    elif not _number(number):
+        problems.append(f"{where}.value: must be a finite number or null")
+    if "status" in value and value["status"] != "unsupported":
+        problems.append(f"{where}.status: only \"unsupported\" is allowed")
+    sd = value.get("sd")
+    if sd is not None and (not _number(sd) or sd < 0):
+        problems.append(f"{where}.sd: must be a non-negative number or null")
+    if "n" in value and (not isinstance(value["n"], int) or isinstance(value["n"], bool) or value["n"] < 1):
+        problems.append(f"{where}.n: must be a positive integer")
+    return problems
+
+
+def _validate_highlights(highlights: Any, suites: Iterable[Any]) -> list[str]:
+    if not isinstance(highlights, list):
+        return ["model.highlights: must be a list"]
+    by_id = {s["id"]: s for s in suites if isinstance(s, dict) and isinstance(s.get("id"), str)}
+    problems = []
+    for index, highlight in enumerate(highlights):
+        where = f"model.highlights[{index}]"
+        if not isinstance(highlight, dict) or not _text(highlight.get("label")):
+            problems.append(f"{where}: needs suite, params, metric and label")
+            continue
+        suite = by_id.get(highlight["suite"]) if _in(highlight.get("suite"), by_id) else None
+        if suite is None:
+            problems.append(f"{where}.suite: unknown suite {highlight.get('suite')!r}")
+            continue
+        metrics = suite.get("metrics") if isinstance(suite.get("metrics"), list) else []
+        if highlight.get("metric") not in metrics:
+            problems.append(f"{where}.metric: {highlight.get('metric')!r} is not a metric of {suite['id']!r}")
+        params = highlight.get("params")
+        engine = highlight.get("engine")
+        results = suite.get("results") if isinstance(suite.get("results"), list) else []
+        if not isinstance(params, dict) or not any(
+                isinstance(r, dict) and r.get("params") == params and (engine is None or r.get("engine") == engine)
+                for r in results):
+            problems.append(f"{where}.params: no result of {suite['id']!r} has params {params}")
+    return problems
+
+
+def prune(document: dict[str, Any]) -> None:
+    """Drop runs no result references, then hosts no run references (the validator rejects both)."""
+    used = {r["run"] for s in document["suites"] for r in s["results"] if "run" in r}
+    document["runs"] = {k: v for k, v in document["runs"].items() if k in used}
+    hosts = {run.get("host") for run in document["runs"].values()}
+    document["hosts"] = {k: v for k, v in document["hosts"].items() if k in hosts}

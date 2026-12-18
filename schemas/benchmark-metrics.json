@@ -1,0 +1,421 @@
+{
+  "schema": "gufo-benchmark-metrics/1",
+  "metrics": {
+    "prefill_tok_s": {
+      "label": "Prefill",
+      "unit": "tok/s",
+      "better": "higher",
+      "description": "New prompt tokens processed per second of server prefill time, for one request."
+    },
+    "decode_tok_s": {
+      "label": "Decode",
+      "unit": "tok/s",
+      "better": "higher",
+      "description": "Generated tokens per second of server decode time, for one request."
+    },
+    "aggregate_decode_tok_s": {
+      "label": "Aggregate decode",
+      "unit": "tok/s",
+      "better": "higher",
+      "description": "Sum of the individual request decode rates of one concurrent group, averaged across measured groups."
+    },
+    "ttft_s": {
+      "label": "Time to first token",
+      "unit": "s",
+      "better": "lower",
+      "description": "Request start to the first generated token, client side."
+    },
+    "load_ready_s": {
+      "label": "Ready",
+      "unit": "s",
+      "better": "lower",
+      "description": "Server launch to the first successful readiness probe, with the model files evicted from the page cache."
+    },
+    "peak_device_memory_bytes": {
+      "label": "Peak device memory",
+      "unit": "B",
+      "better": "lower",
+      "description": "Peak device-global used memory (hipMemGetInfo total minus free) sampled every 250 ms during the workload.",
+      "display_unit": "GiB"
+    },
+    "peak_resident_bytes": {
+      "label": "Peak memory",
+      "unit": "B",
+      "better": "lower",
+      "description": "Peak resident memory of the server process, host and device.",
+      "display_unit": "GiB"
+    },
+    "gtt_peak_extra_bytes": {
+      "label": "Extra GTT peak",
+      "unit": "B",
+      "better": "lower",
+      "description": "GTT peak above the idle server during the workload.",
+      "display_unit": "MiB"
+    },
+    "gtt_idle_extra_bytes": {
+      "label": "Extra GTT idle",
+      "unit": "B",
+      "better": "lower",
+      "description": "GTT still held above the idle server after the workload.",
+      "display_unit": "MiB"
+    },
+    "image_prefill_s": {
+      "label": "Image prefill",
+      "unit": "s",
+      "better": "lower",
+      "description": "Prompt time of a request carrying one image: projector encode plus the prefill of the image and text tokens.",
+      "display_unit": "ms"
+    },
+    "wall_s": {
+      "label": "Total",
+      "unit": "s",
+      "better": "lower",
+      "description": "Wall time of one complete request, client side."
+    },
+    "request_median_s": {
+      "label": "Median request",
+      "unit": "s",
+      "better": "lower",
+      "description": "Median client wall time per request.",
+      "display_unit": "ms"
+    },
+    "request_p95_s": {
+      "label": "p95 request",
+      "unit": "s",
+      "better": "lower",
+      "description": "95th percentile client wall time per request.",
+      "display_unit": "ms"
+    },
+    "input_tok_s": {
+      "label": "Input throughput",
+      "unit": "tok/s",
+      "better": "higher",
+      "description": "Input tokens processed per wall second, summed over concurrent requests."
+    },
+    "requests_per_s": {
+      "label": "Requests",
+      "unit": "req/s",
+      "better": "higher",
+      "description": "Completed requests per wall second, summed over concurrent requests."
+    },
+    "documents_per_s": {
+      "label": "Documents",
+      "unit": "docs/s",
+      "better": "higher",
+      "description": "Scored documents per wall second, summed over concurrent requests."
+    },
+    "rtf": {
+      "label": "Real-time factor",
+      "unit": "x",
+      "better": "lower",
+      "description": "Wall seconds per second of audio, for one request."
+    },
+    "realtime_speed_x": {
+      "label": "Real-time speed",
+      "unit": "x",
+      "better": "higher",
+      "description": "Seconds of audio per wall second, summed over concurrent requests."
+    },
+    "first_audio_s": {
+      "label": "First audio",
+      "unit": "s",
+      "better": "lower",
+      "description": "Request start to the first audio sample received, client side."
+    },
+    "audio_encode_s": {
+      "label": "Audio encoder",
+      "unit": "s",
+      "better": "lower",
+      "description": "Audio encoder stage of one request.",
+      "display_unit": "ms"
+    },
+    "text_generation_s": {
+      "label": "Text prefill and generation",
+      "unit": "s",
+      "better": "lower",
+      "description": "Text prefill and decode stage of one request.",
+      "display_unit": "ms"
+    },
+    "plan_s": {
+      "label": "Plan",
+      "unit": "s",
+      "better": "lower",
+      "description": "Planning stage of one generation, such as music score tokens."
+    },
+    "semantic_s": {
+      "label": "Semantic",
+      "unit": "s",
+      "better": "lower",
+      "description": "Semantic (codec token) stage of one generation."
+    },
+    "acoustic_s": {
+      "label": "Acoustic",
+      "unit": "s",
+      "better": "lower",
+      "description": "Acoustic stage of one generation."
+    },
+    "audio_decode_s": {
+      "label": "Audio decode",
+      "unit": "s",
+      "better": "lower",
+      "description": "Codec or VAE decode of the generated audio."
+    },
+    "prompt_encode_s": {
+      "label": "Prompt",
+      "unit": "s",
+      "better": "lower",
+      "description": "Prompt and reference encoding stage of one generation."
+    },
+    "denoise_s": {
+      "label": "Denoising",
+      "unit": "s",
+      "better": "lower",
+      "description": "All denoising steps of one generation."
+    },
+    "denoise_step_s": {
+      "label": "Denoising step",
+      "unit": "s",
+      "better": "lower",
+      "description": "Mean time of one denoising step."
+    },
+    "vae_s": {
+      "label": "VAE",
+      "unit": "s",
+      "better": "lower",
+      "description": "VAE decode of the generated latents."
+    },
+    "adapter_switch_s": {
+      "label": "Adapter switch",
+      "unit": "s",
+      "better": "lower",
+      "description": "Time to apply a changed LoRA adapter selection.",
+      "display_unit": "ms"
+    }
+  },
+  "parameters": {
+    "depth": {
+      "label": "Depth",
+      "unit": "tokens",
+      "type": "integer",
+      "description": "Cached conversation context before the measured turn."
+    },
+    "prompt_tokens": {
+      "label": "Prompt tokens",
+      "unit": "tokens",
+      "type": "integer",
+      "description": "New prompt tokens of the measured turn."
+    },
+    "output_tokens": {
+      "label": "Output tokens",
+      "unit": "tokens",
+      "type": "integer",
+      "description": "Generated tokens per request."
+    },
+    "context": {
+      "label": "Context capacity",
+      "unit": "tokens",
+      "type": "integer",
+      "description": "Context the server is started with."
+    },
+    "concurrency": {
+      "label": "Concurrent requests",
+      "type": "integer",
+      "description": "Requests in flight at once."
+    },
+    "mode": {
+      "label": "Decoding mode",
+      "type": "string",
+      "description": "ar, or the speculative mode (mtp, dflash2, dspark)."
+    },
+    "workload": {
+      "label": "Workload",
+      "type": "string",
+      "description": "Named input or output shape, such as mixed or repetitive text."
+    },
+    "model_variant": {
+      "label": "Variant",
+      "type": "string",
+      "description": "A key of model.variants, for suites whose rows compare variants (a suite measuring one variant sets the suite's `variant` field instead)."
+    },
+    "tp_ranks": {
+      "label": "Tensor-parallel ranks",
+      "type": "integer",
+      "description": "Ranks (hosts) serving one model with tensor parallelism."
+    },
+    "image_px": {
+      "label": "Image side",
+      "unit": "px",
+      "type": "integer",
+      "description": "Side of a square input image."
+    },
+    "inputs": {
+      "label": "Inputs per request",
+      "type": "integer",
+      "description": "Texts or images embedded by one request."
+    },
+    "input_words": {
+      "label": "Words per input",
+      "type": "integer",
+      "description": "Words of each text input."
+    },
+    "input_tokens": {
+      "label": "Tokens per request",
+      "unit": "tokens",
+      "type": "integer",
+      "description": "Input tokens of one request after tokenization."
+    },
+    "documents": {
+      "label": "Documents per request",
+      "type": "integer",
+      "description": "Documents scored by one rerank request."
+    },
+    "audio_s": {
+      "label": "Audio length",
+      "unit": "s",
+      "type": "number",
+      "description": "Input or generated audio length."
+    },
+    "frames": {
+      "label": "Frames",
+      "type": "integer",
+      "description": "Generated audio codec frames or video frames."
+    },
+    "transport": {
+      "label": "Transport",
+      "type": "string",
+      "description": "Response transport: wav, pcm-http, sse or websocket."
+    },
+    "device": {
+      "label": "Device",
+      "type": "string",
+      "description": "Where the measured stage runs: gpu, npu or cpu."
+    },
+    "task": {
+      "label": "Task",
+      "type": "string",
+      "description": "Request kind, such as generation, edit or masked edit."
+    },
+    "width": {
+      "label": "Width",
+      "unit": "px",
+      "type": "integer",
+      "description": "Output width."
+    },
+    "height": {
+      "label": "Height",
+      "unit": "px",
+      "type": "integer",
+      "description": "Output height."
+    },
+    "steps": {
+      "label": "Steps",
+      "type": "integer",
+      "description": "Denoising steps."
+    },
+    "references": {
+      "label": "Reference images",
+      "type": "integer",
+      "description": "Reference images supplied to an edit."
+    },
+    "preset": {
+      "label": "Preset",
+      "type": "string",
+      "description": "Named quality or speed preset of a generator."
+    }
+  },
+  "profiles": {
+    "llm": {
+      "label": "Text generation",
+      "required": ["single-ar", "multi-ar", "loading", "memory"],
+      "description": "Tracks single-user prefill and decode over context depth (pp2048/tg128), summed decode of 1 to 8 concurrent users, cold loading time and peak device memory, for AR and the model's speculative mode, against llama.cpp. Re-measure when the model's kernels, scheduling or serving path change, and on a new reference build. Measured over HTTP on release binaries with tools/bench/model-bench.py. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
+      "suites": {
+        "single-ar": {"axes": ["depth"], "metrics": ["prefill_tok_s", "decode_tok_s"]},
+        "multi-ar": {"axes": ["concurrency"], "metrics": ["aggregate_decode_tok_s"]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
+        "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"]}
+      }
+    },
+    "embedding": {
+      "label": "Embeddings",
+      "required": ["requests", "loading", "memory"],
+      "description": "Tracks request latency and input token throughput over concurrency, inputs per request and input length, plus image inputs where supported, loading time and peak memory. Re-measure when the encoder kernels, batching or the embeddings route change. Measured over HTTP on release binaries with fresh servers. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
+      "suites": {
+        "requests": {"axes": ["concurrency", "inputs", "input_words"], "metrics": ["request_median_s", "request_p95_s", "input_tok_s"]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
+        "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"]}
+      }
+    },
+    "reranker": {
+      "label": "Reranking",
+      "required": ["requests", "loading", "memory"],
+      "description": "Tracks the wall time and input token throughput of served rerank requests over documents per request and concurrency, against llama.cpp, plus loading time and peak memory. Re-measure when the scoring path, its kernels or batching change. Measured over HTTP on release binaries. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
+      "suites": {
+        "requests": {"axes": ["documents", "concurrency"], "metrics": ["wall_s", "input_tok_s", "documents_per_s"]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
+        "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"]}
+      }
+    },
+    "asr": {
+      "label": "Speech recognition",
+      "required": ["single-request", "multi-request", "loading", "memory"],
+      "description": "Tracks single-request wall time, real-time factor and encoder/text stage times for fixed clips, concurrent request latency with extra GTT, loading time and peak memory, on GPU and NPU where supported. Re-measure when the encoder, decoder, audio decode or batching change. Measured over HTTP on release binaries. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
+      "suites": {
+        "single-request": {"axes": ["audio_s"], "metrics": ["request_median_s", "rtf", "realtime_speed_x", "audio_encode_s", "text_generation_s"]},
+        "multi-request": {"axes": ["concurrency"], "metrics": ["request_median_s", "gtt_peak_extra_bytes", "gtt_idle_extra_bytes"]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
+        "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"]}
+      }
+    },
+    "tts": {
+      "label": "Speech synthesis",
+      "required": ["single-request", "multi-request", "loading", "memory"],
+      "description": "Tracks per-variant loading, buffered and streamed request time, real-time factor and first audio per transport, concurrent wall time and aggregate real-time speed with extra GTT, and peak memory. Re-measure when the talker, code predictor, codec decoder, streaming or batching change. Measured over HTTP on release binaries. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
+      "suites": {
+        "single-request": {"axes": ["model_variant", "transport"], "metrics": ["wall_s", "rtf", "first_audio_s"]},
+        "multi-request": {"axes": ["model_variant", "concurrency"], "metrics": ["wall_s", "realtime_speed_x", "gtt_peak_extra_bytes", "gtt_idle_extra_bytes"]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
+        "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"]}
+      }
+    },
+    "music": {
+      "label": "Music generation",
+      "required": ["single-request", "loading", "memory"],
+      "description": "Tracks per-stage times (plan, semantic, acoustic, audio decode) and total wall time of one fixed song, loading time and peak memory. Re-measure when any stage's kernels or the sampler change. Measured on release binaries with a fixed seed and score. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
+      "suites": {
+        "single-request": {"axes": ["workload"], "metrics": ["plan_s", "semantic_s", "acoustic_s", "audio_decode_s", "wall_s"]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
+        "memory": {"axes": ["workload"], "metrics": ["peak_resident_bytes"]}
+      }
+    },
+    "image": {
+      "label": "Image generation",
+      "required": ["single-request", "loading", "memory"],
+      "description": "Tracks prompt, denoising, VAE and total time of single generation and edit requests over output size and steps, loading time and peak memory. Re-measure when the DiT, text encoder, VAE kernels or scheduling change. Measured over HTTP on release binaries with a fixed seed. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
+      "suites": {
+        "single-request": {"axes": ["task", "width", "height", "steps"], "metrics": ["prompt_encode_s", "denoise_s", "vae_s", "wall_s"]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
+        "memory": {"axes": ["workload"], "metrics": ["peak_resident_bytes"]}
+      }
+    },
+    "video": {
+      "label": "Video generation",
+      "required": ["single-request", "loading", "memory"],
+      "description": "Tracks single-request wall time and per-stage times per preset and output size, loading time and peak resident memory. Re-measure when the DiT, encoders, VAEs or scheduling change. Measured on release binaries with a fixed seed. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
+      "suites": {
+        "single-request": {"axes": ["preset", "width", "height", "frames"], "metrics": ["prompt_encode_s", "denoise_s", "vae_s", "wall_s"]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
+        "memory": {"axes": ["preset"], "metrics": ["peak_resident_bytes"]}
+      }
+    },
+    "3d": {
+      "label": "3D generation",
+      "required": ["single-request", "loading", "memory"],
+      "description": "Tracks single-request wall time and per-stage times per preset, loading time and peak resident memory. Re-measure when the generator's kernels or scheduling change. Measured on release binaries with a fixed seed. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
+      "suites": {
+        "single-request": {"axes": ["preset"], "metrics": ["prompt_encode_s", "denoise_s", "wall_s"]},
+        "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"]},
+        "memory": {"axes": ["preset"], "metrics": ["peak_resident_bytes"]}
+      }
+    }
+  }
+}
