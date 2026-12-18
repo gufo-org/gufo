@@ -4774,6 +4774,87 @@ namespace {
  * Computes the exact same per-stream expanded values as hc_expand_kernel /
  * hc_expand_sum_kernel, stores them to `out`, and immediately folds them into
  * the RMSNorm collapse without reading `out` back from memory. */
+/* One column i of token t: the expand of the attention or summed FFN rows
+ * into the four HC streams (stored to ot) and their collapse with pre, which
+ * it returns. */
+template<bool kSum, uint32_t kRows>
+__device__ __forceinline__ float hc_expand_column(
+    const float* x, const float* extra, uint32_t rows, const float* rt,
+    const float (&post_t)[4], const float (&comb_t)[16],
+    const float (&pre_t)[4], float* ot, uint64_t t, uint32_t dim, uint32_t i) {
+  float yt;
+  if constexpr (kSum) {
+    yt = extra ? extra[t * dim + i] : 0.0f;
+    if constexpr (kRows > 0) {
+      /* All rows load before the first add, which keep their order. */
+      float xr[kRows];
+#pragma unroll
+      for (uint32_t r = 0; r < kRows; r++)
+        xr[r] = x[(t * kRows + r) * dim + i];
+#pragma unroll
+      for (uint32_t r = 0; r < kRows; r++)
+        yt += xr[r];
+    } else {
+      for (uint32_t r = 0; r < rows; r++)
+        yt += x[(t * rows + r) * dim + i];
+    }
+  } else {
+    yt = x[t * dim + i];
+  }
+  float r0 = rt[i];
+  float r1 = rt[(uint64_t)dim + i];
+  float r2 = rt[(uint64_t)2 * dim + i];
+  float r3 = rt[(uint64_t)3 * dim + i];
+  float cacc = 0.0f;
+  {
+#pragma clang fp reassociate(off)
+#pragma unroll
+    for (uint32_t b = 0; b < 4; b++) {
+      float acc = post_t[b] * yt;
+      acc = __builtin_fmaf(comb_t[0 * 4 + b], r0, acc);
+      acc = __builtin_fmaf(comb_t[1 * 4 + b], r1, acc);
+      acc = __builtin_fmaf(comb_t[2 * 4 + b], r2, acc);
+      acc = __builtin_fmaf(comb_t[3 * 4 + b], r3, acc);
+      ot[(uint64_t)b * dim + i] = acc;
+      cacc = __builtin_fmaf(pre_t[b], acc, cacc);
+    }
+  }
+  return cacc;
+}
+
+/* Token t's post, pre and comb coefficients. */
+__device__ __forceinline__ void hc_coefficients(
+    const float* post, const float* pre, const float* comb, uint64_t t,
+    float (&post_t)[4], float (&pre_t)[4], float (&comb_t)[16]) {
+#pragma unroll
+  for (uint32_t b = 0; b < 4; b++) {
+    post_t[b] = post[t * 4 + b];
+    pre_t[b] = pre[t * 4 + b];
+  }
+#pragma unroll
+  for (uint32_t k = 0; k < 16; k++)
+    comb_t[k] = comb[t * 16 + k];
+}
+
+/* The collapsed row's norm: thread tid's sum of squares over its columns
+ * tid + j * kCollapseThreads in j order, the block sum, and the stores of
+ * xn. */
+__device__ __forceinline__ void hc_collapse_store(
+    const float (&v)[kCollapsePer], const float* norm_w, float* xn, uint64_t t,
+    uint32_t dim, float eps) {
+  float ss = 0.0f;
+#pragma unroll
+  for (uint32_t j = 0; j < kCollapsePer; j++)
+    ss += v[j] * v[j];
+  const float scale = rsqrtf(block_sum(ss) / (float)dim + eps);
+#pragma unroll
+  for (uint32_t j = 0; j < kCollapsePer; j++) {
+    const uint32_t i = threadIdx.x + j * kCollapseThreads;
+    if (i < dim)
+      xn[t * dim + i] = norm_w[i] * (v[j] * scale);
+  }
+}
+
 template<bool kSum, uint32_t kRows = 0>
 __global__ void __launch_bounds__(kCollapseThreads)
     hc_expand_collapse_norm_kernel(const float* x, const float* extra,
@@ -4783,72 +4864,67 @@ __global__ void __launch_bounds__(kCollapseThreads)
                                    const float* norm_w, float* xn, uint32_t dim,
                                    float eps) {
   const uint64_t t = blockIdx.x;
-  const float* rt = residual + t * 4 * dim;
-  const float* ct = comb + t * 16;
-  float* ot = out + t * 4 * dim;
   float post_t[4], pre_t[4], comb_t[16];
-#pragma unroll
-  for (uint32_t b = 0; b < 4; b++) {
-    post_t[b] = post[t * 4 + b];
-    pre_t[b] = pre[t * 4 + b];
-  }
-#pragma unroll
-  for (uint32_t k = 0; k < 16; k++)
-    comb_t[k] = ct[k];
+  hc_coefficients(post, pre, comb, t, post_t, pre_t, comb_t);
   float v[kCollapsePer];
-  float ss = 0.0f;
 #pragma unroll
   for (uint32_t j = 0; j < kCollapsePer; j++) {
     const uint32_t i = threadIdx.x + j * kCollapseThreads;
-    float cacc = 0.0f;
-    if (i < dim) {
-      float yt;
-      if constexpr (kSum) {
-        yt = extra ? extra[t * dim + i] : 0.0f;
-        if constexpr (kRows > 0) {
-          /* All rows load before the first add, which keep their order. */
-          float xr[kRows];
-#pragma unroll
-          for (uint32_t r = 0; r < kRows; r++)
-            xr[r] = x[(t * kRows + r) * dim + i];
-#pragma unroll
-          for (uint32_t r = 0; r < kRows; r++)
-            yt += xr[r];
-        } else {
-          for (uint32_t r = 0; r < rows; r++)
-            yt += x[(t * rows + r) * dim + i];
-        }
-      } else {
-        yt = x[t * dim + i];
-      }
-      float r0 = rt[i];
-      float r1 = rt[(uint64_t)dim + i];
-      float r2 = rt[(uint64_t)2 * dim + i];
-      float r3 = rt[(uint64_t)3 * dim + i];
-      {
-#pragma clang fp reassociate(off)
-#pragma unroll
-        for (uint32_t b = 0; b < 4; b++) {
-          float acc = post_t[b] * yt;
-          acc = __builtin_fmaf(comb_t[0 * 4 + b], r0, acc);
-          acc = __builtin_fmaf(comb_t[1 * 4 + b], r1, acc);
-          acc = __builtin_fmaf(comb_t[2 * 4 + b], r2, acc);
-          acc = __builtin_fmaf(comb_t[3 * 4 + b], r3, acc);
-          ot[(uint64_t)b * dim + i] = acc;
-          cacc = __builtin_fmaf(pre_t[b], acc, cacc);
-        }
-      }
-    }
-    v[j] = cacc;
-    ss += cacc * cacc;
+    v[j] = i < dim ? hc_expand_column<kSum, kRows>(
+                         x, extra, rows, residual + t * 4 * dim, post_t, comb_t,
+                         pre_t, out + t * 4 * dim, t, dim, i)
+                   : 0.0f;
   }
-  const float scale = rsqrtf(block_sum(ss) / (float)dim + eps);
-#pragma unroll
-  for (uint32_t j = 0; j < kCollapsePer; j++) {
-    const uint32_t i = threadIdx.x + j * kCollapseThreads;
-    if (i < dim)
-      xn[t * dim + i] = norm_w[i] * (v[j] * scale);
+  hc_collapse_store(v, norm_w, xn, t, dim, eps);
+}
+
+/* Small batches: workgroup (j, t) expands token t's columns
+ * j * kCollapseThreads + tid and leaves their collapse in g_collapse_v; the
+ * token's last workgroup (g_collapse_done, which it resets) runs
+ * hc_collapse_store over them, so every value matches the kernel above. */
+constexpr uint32_t kCollapseSplitTokens = 16;
+constexpr uint32_t kCollapseSplitDim = kCollapseThreads * kCollapsePer;
+__device__ uint32_t g_collapse_done[kCollapseSplitTokens];
+__device__ float g_collapse_v[kCollapseSplitTokens][kCollapseSplitDim];
+
+template<bool kSum, uint32_t kRows = 0>
+__global__ void __launch_bounds__(kCollapseThreads)
+    hc_expand_collapse_norm_split_kernel(const float* x, const float* extra,
+                                         uint32_t rows, const float* residual,
+                                         const float* post, const float* comb,
+                                         float* out, const float* pre,
+                                         const float* norm_w, float* xn,
+                                         uint32_t dim, float eps) {
+  const uint64_t t = blockIdx.y;
+  const uint32_t j = blockIdx.x;
+  float post_t[4], pre_t[4], comb_t[16];
+  hc_coefficients(post, pre, comb, t, post_t, pre_t, comb_t);
+  const uint32_t i = threadIdx.x + j * kCollapseThreads;
+  if (i < dim)
+    g_collapse_v[t][i] = hc_expand_column<kSum, kRows>(
+        x, extra, rows, residual + t * 4 * dim, post_t, comb_t, pre_t,
+        out + t * 4 * dim, t, dim, i);
+  __shared__ bool last;
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    __threadfence();
+    last = atomicAdd(&g_collapse_done[t], 1u) == gridDim.x - 1;
   }
+  __syncthreads();
+  if (!last)
+    return;
+  __threadfence();
+  float v[kCollapsePer];
+#pragma unroll
+  for (uint32_t c = 0; c < kCollapsePer; c++) {
+    const uint32_t k = threadIdx.x + c * kCollapseThreads;
+    v[c] = k < dim ? __hip_atomic_load(&g_collapse_v[t][k], __ATOMIC_RELAXED,
+                                       __HIP_MEMORY_SCOPE_AGENT)
+                   : 0.0f;
+  }
+  if (threadIdx.x == 0)
+    g_collapse_done[t] = 0;
+  hc_collapse_store(v, norm_w, xn, t, dim, eps);
 }
 
 __device__ uint32_t g_router_done[1];
@@ -5100,8 +5176,14 @@ extern "C" int ds41_v41_hc_expand_collapse_norm(
     return 1;
   if (n == 0)
     return 0;
-  hc_expand_collapse_norm_kernel<false><<<n, kCollapseThreads>>>(
-      y, nullptr, 0, residual, post, comb, out, pre, norm_w, xn, dim, eps);
+  if (n <= kCollapseSplitTokens)
+    hc_expand_collapse_norm_split_kernel<false>
+        <<<dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
+           kCollapseThreads>>>(y, nullptr, 0, residual, post, comb, out, pre,
+                               norm_w, xn, dim, eps);
+  else
+    hc_expand_collapse_norm_kernel<false><<<n, kCollapseThreads>>>(
+        y, nullptr, 0, residual, post, comb, out, pre, norm_w, xn, dim, eps);
   return launch_ok("hc expand collapse norm");
 }
 
@@ -5114,7 +5196,12 @@ extern "C" int ds41_v41_hc_expand_sum_collapse_norm(
     return 1;
   if (n == 0)
     return 0;
-  if (rows == kCollapseRows)
+  if (rows == kCollapseRows && n <= kCollapseSplitTokens)
+    hc_expand_collapse_norm_split_kernel<true, kCollapseRows>
+        <<<dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
+           kCollapseThreads>>>(x, extra, rows, residual, post, comb, out, pre,
+                               norm_w, xn, dim, eps);
+  else if (rows == kCollapseRows)
     hc_expand_collapse_norm_kernel<true, kCollapseRows>
         <<<n, kCollapseThreads>>>(x, extra, rows, residual, post, comb, out,
                                   pre, norm_w, xn, dim, eps);

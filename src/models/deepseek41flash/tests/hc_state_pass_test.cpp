@@ -351,7 +351,8 @@ int main() {
       ok = Case(n, rows, rng) && ok;
   for (uint32_t n : {2u, 5u, 6u, 9u, 16u})
     ok = MixCase(n, rng) && ok;
-  for (uint32_t n : {1u, 4u, 8u})
+  /* Up to 16 tokens take the split kernels, more the one-block form. */
+  for (uint32_t n : {1u, 4u, 8u, 16u, 17u})
     for (int rows : {0, 6})
       ok = ExpandCollapseCase(n, rows, rng) && ok;
   for (uint32_t n : {1u, 2u, 3u, 4u, 5u, 8u, 13u, 16u, 32u})

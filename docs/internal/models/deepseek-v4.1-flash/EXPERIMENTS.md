@@ -47,6 +47,7 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode | The GEMV body adds its slice partials in a written order (`fp reassociate(off)`): fast math reordered the sum when the body was inlined into the chained kernel, which changed outputs by an ulp | All 276 kernel variants hash as before |
 | Engram | Pool workers claim one row of a decode step's 24 instead of four: a row the page cache lacks is one drive read, and four in a row on one worker outlasted the layer they hide behind | Layer 1 wait per token 390-540 → 35-75 us (85% → 15-30% of tokens waited); submitting costs 26 us more |
 | Decode | A step asks the OS for its tokens' embedding rows (`WILLNEED`) before dequantizing them: a row that left the page cache then arrives as one read instead of a fault per page with the GPU idle | Token start 240-480 → 58-250 us, depending on the page cache's state |
+| Decode | Up to 16 tokens' HC expand + collapse-norm (after the attention and after the routed sum) run in five 1024-thread workgroups per token instead of one: each expands a fifth of the columns, and the token's last workgroup rebuilds every thread's sum of squares in its column order before the block sum | Bit-identical (`hc_state_pass` at 1-17 tokens, greedy hash `126bbc77`). `UD-Q2_K_XL` per call 6.35 → 5.70 us (attention) and 6.54 → 5.25 us (routed sum); profiled token 49.42 → 49.29 ms; tg256 19.82/20.22 → 20.24/20.26 tok/s, within noise |
 
 With all four on `UD-Q2_K_XL` (192 GiB host, December 2026): six chat requests
 of 256 tokens over HTTP 19.07 → 19.65 tok/s on an alternated pair with a
@@ -399,6 +400,22 @@ Exact options not taken:
   chain's 357) and the profiled token stayed at 50.26 ms. The chain holds
   both formats' registers (199-222 VGPRs against 144), and `IQ2_S`/`IQ2_XS`
   gate/up lost even standalone.
+- One launch for one token's q_a/kv pair, both norms and q_b, chained as
+  `o_a`/`o_b` are (bit-identical, Q8_0 and Q6_K): 250 against 238 us for the
+  three launches at the chain's 48 workgroups. q_b's 1280-wide rows make
+  4,096 short tiles, and a resident workgroup claiming them one at a time
+  reads slower than a 4,096-block grid. The best of 48-640 workgroups and
+  1-8 tiles per claim (96, 8) took 234.6 against 237.3 us standalone on Q8_0
+  and nothing on Q6_K; in the model 243 + 2 against 247 us (Q8_0) and 197 + 2
+  against 197 us (Q6_K). A launch boundary here costs about 2 us, so chaining
+  short GEMVs gains no more than that.
+- The kernel after a chained launch starts 6.6 us after it ends, against
+  1.9-2.0 us after a grid GEMV, and a bridge behind the chain does not help:
+  with fewer workgroups than the device holds, the anyorder bridge runs as the
+  chain starts instead of at its tail. Launching more workgroups than fit (96
+  at 192 VGPRs) brings the gap to 1.9 us, but slows `o_a`/`o_b` themselves
+  (Q8_0 339.6 → 346.6 us, Q6_K 262 → 282) more than it saves. The shared
+  expert's chain (208 VGPRs, 40 resident of 48) already has the short gap.
 - Other decode attempts on `UD-Q2_K_XL`, none faster: holding the routed down
   projection behind the next layer (DSpark 29.75 → 29.42 tok/s); a host
   cache of dequantized embedding rows (the page cache already serves repeats;
