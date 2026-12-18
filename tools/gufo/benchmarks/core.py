@@ -200,26 +200,43 @@ def in_tree_evidence(path: Path) -> list[str]:
             "(`model-bench` keeps evidence under its --log-dir)"]
 
 
+def _result_keys(document: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The results naming a run, by (run, suite, params)."""
+    return {_entry_key(result["run"], suite.get("id"), result.get("params")): result
+            for suite in document.get("suites") or [] if isinstance(suite, dict)
+            for result in suite.get("results") or [] if isinstance(result, dict) and "run" in result}
+
+
+def _entry_key(run_id: str, suite: Any, params: Any) -> str:
+    return json.dumps([run_id, suite, params], sort_keys=True, default=str)
+
+
+def _held_entries(side: dict[str, Any], held: dict[str, Any], keep: bool) -> list[Any]:
+    """The result entries of an evidence file whose result the document holds (`keep` False: does not)."""
+    entries = side.get("results") if isinstance(side.get("results"), list) else []
+    return [entry for entry in entries if isinstance(entry, dict) and {"suite", "params"} <= set(entry)
+            and (_entry_key(side.get("run"), entry["suite"], entry["params"]) in held) == keep]
+
+
 def merge_evidence(document: dict[str, Any], sides: dict[str, Any]) -> dict[str, Any]:
     """The document with the evidence of each matching file back on its run and results.
 
-    A file whose run or results the document no longer has (a local file left
-    by an older run) is skipped whole.
+    A file whose run the document does not have (a local file left by an
+    older run) is skipped, and so is each entry whose result the document
+    does not hold, for example one another branch re-measured; the rest of
+    the run's evidence still merges.
     """
     document = json.loads(json.dumps(document))
-    results = {}
-    for suite in document.get("suites", []):
-        for result in suite.get("results", []):
-            if "run" in result:
-                results[json.dumps([result["run"], suite["id"], result["params"]], sort_keys=True)] = result
+    results = _result_keys(document)
     for run_id, side in sides.items():
+        if isinstance(side, dict):
+            side = {**side, "results": _held_entries(side, results, keep=True)}
         if validate_evidence(document, {run_id: side}):
             continue
         if "evidence" in side:
             document["runs"][run_id]["evidence"] = side["evidence"]
-        for entry in side.get("results", []):
-            key = json.dumps([run_id, entry["suite"], entry["params"]], sort_keys=True)
-            results[key]["evidence"] = entry["evidence"]
+        for entry in side["results"]:
+            results[_entry_key(run_id, entry["suite"], entry["params"])]["evidence"] = entry["evidence"]
     return document
 
 
@@ -231,20 +248,32 @@ def read(path: Path, evidence_dir: Path | None = None) -> dict[str, Any]:
 def write(path: Path, document: dict[str, Any], evidence_dir: Path | None = None) -> None:
     """Write the results file without evidence, and one evidence file per run into `evidence_dir`.
 
-    Without `evidence_dir` the evidence is dropped. A file of a run the
-    document has but that carries no evidence is deleted, so a stale file of
-    a reused run id is not merged back; files of other runs stay.
+    Without `evidence_dir` the evidence is dropped. For each run the document
+    has, the document decides the run's evidence and that of every result it
+    holds; entries of results it does not hold (another branch's) stay in the
+    file while its run evidence matches. A run left without any evidence
+    loses its file, so a stale file of a reused run id is not merged back.
+    Files of other runs stay.
     """
     stripped, sides = split_evidence(document)
     if evidence_dir is not None:
-        for run_id, side in sides.items():
+        held = _result_keys(stripped)
+        for run_id in dict.fromkeys([*stripped.get("runs", {}), *sides]):
             target = evidence_dir / f"{run_id}.json"
-            if not target.exists() or target.read_text(encoding="utf-8") != dumps(side):
+            side = sides.get(run_id, {"schema": EVIDENCE_SCHEMA, "run": run_id})
+            try:
+                old = load(target) if target.exists() else None
+            except ValueError:
+                old = None
+            if isinstance(old, dict) and old.get("evidence") == side.get("evidence"):
+                kept = _held_entries(old, held, keep=False)
+                if kept:
+                    side = {**side, "results": [*side.get("results", []), *kept]}
+            if set(side) <= {"schema", "run"}:
+                if target.exists():
+                    target.unlink()
+            elif not target.exists() or target.read_text(encoding="utf-8") != dumps(side):
                 dump(target, side)
-        for run_id in stripped.get("runs", {}):
-            stale = evidence_dir / f"{run_id}.json"
-            if run_id not in sides and stale.exists():
-                stale.unlink()
     dump(path, stripped)
 
 

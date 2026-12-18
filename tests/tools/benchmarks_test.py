@@ -605,6 +605,34 @@ class EvidenceTest(unittest.TestCase):
             bench.write(path, self.document())  # no directory: the evidence is dropped
             self.assertEqual(bench.inline_evidence(bench.load(path)), [])
 
+    def test_a_result_another_copy_replaced_keeps_the_rest_of_the_run(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "benchmarks.json"
+            local = Path(directory) / "logs" / "evidence" / "demo"
+            document = self.document()
+            document["suites"][1]["results"][0]["evidence"] = {"cases": {"a": {"completionHashes": ["cd"]}}}
+            bench.write(path, document, local)
+            # Another branch (or a pulled main) re-measured multi-ar C1 elsewhere:
+            # r1 keeps its other results, and their evidence still merges.
+            other = bench.load(path)
+            other["runs"]["r2"] = dict(other["runs"]["r1"], date="2026-12-02")
+            other["suites"][1]["results"][0]["run"] = "r2"
+            bench.dump(path, other)
+            merged = bench.read(path, local)
+            self.assertEqual(merged["runs"]["r1"]["evidence"], document["runs"]["r1"]["evidence"])
+            self.assertEqual(merged["suites"][0]["results"][0]["evidence"],
+                             document["suites"][0]["results"][0]["evidence"])
+            self.assertNotIn("evidence", merged["suites"][1]["results"][0])
+            # Saving there keeps the evidence of the result it does not hold.
+            bench.write(path, merged, local)
+            bench.dump(path, bench.split_evidence(document)[0])  # back on the first branch
+            self.assertEqual(bench.read(path, local), document)
+            # A result the document holds without evidence drops its entry.
+            stripped = copy.deepcopy(document)
+            del stripped["suites"][1]["results"][0]["evidence"]
+            bench.write(path, stripped, local)
+            self.assertEqual(bench.read(path, local), stripped)
+
     def test_evidence_files_must_match_runs_and_results(self):
         stripped, sides = bench.split_evidence(self.document())
         cases = [
@@ -620,7 +648,11 @@ class EvidenceTest(unittest.TestCase):
             with self.subTest(fragment=fragment):
                 problems = bench.validate_evidence(stripped, broken)
                 self.assertTrue(any(fragment in p for p in problems), problems)
-                self.assertEqual(bench.merge_evidence(stripped, broken), stripped)  # a stale file is skipped
+                merged = bench.merge_evidence(stripped, broken)
+                if fragment.startswith("no result"):  # only the stale entry is skipped
+                    self.assertEqual(merged["runs"]["r1"]["evidence"], sides["r1"]["evidence"])
+                    merged["runs"]["r1"].pop("evidence")
+                self.assertEqual(merged, stripped)  # a stale file is skipped
 
     def test_evidence_needs_a_run(self):
         document = minimal()
