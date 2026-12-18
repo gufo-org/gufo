@@ -184,9 +184,20 @@ def mode_param(mode: str | None) -> str:
     return "ar" if mode in (None, "ar") else bench.DRAFTER_MODE
 
 
+def measured_config(config: BenchConfig, slot_: Slot) -> BenchConfig:
+    """The config a slot's suite measures: its table's drafter, or the pair's for the Q8 suites.
+
+    The Q8 suites hold AR and drafter rows of every table, so their drafter
+    cannot follow the table that happens to write them.
+    """
+    if slot_.suite in (TP2_Q8_SINGLE, TP2_Q8_MULTI):
+        return config.for_pair()
+    return config.for_table(slot_.parent)
+
+
 def drafting(config: BenchConfig, slot_: Slot) -> bool:
     """Whether a slot's suite measures the model's drafter (its `fixed.drafter`)."""
-    config = config.for_table(slot_.parent)
+    config = measured_config(config, slot_)
     if slot_.suite in (TP2_Q8_SINGLE, TP2_Q8_MULTI):
         return bool(config.speculative.get("mode"))
     if slot_.kind == "single":
@@ -240,7 +251,7 @@ def row_values(config: BenchConfig, table: TableSpec, slot_: Slot) -> list[Any]:
 
 def suite_skeleton(config: BenchConfig, slot_: Slot) -> dict[str, Any]:
     """A suite's static fields, derived from bench.json."""
-    config = config.for_table(slot_.parent)
+    config = measured_config(config, slot_)
     parent, kind = slot_.parent, slot_.kind
     spec = parent.spec
     speculative = config.speculative.get("mode")

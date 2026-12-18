@@ -589,6 +589,12 @@ class StoreTest(unittest.TestCase):
         # A TP=2 pair refuses DFlash2: its tables compare the MTP ones.
         self.assertEqual((drafter_table(config, "single"), drafter_table(config, "multi")),
                          ("single-drafter-mtp", "multi-drafter-mtp"))
+        # The Q8 pair suites hold AR and MTP rows: whichever table writes them, they record the pair's drafter.
+        mtp_multi = config.table("multi-drafter-mtp").workload_tables()[0]
+        for table, mode in ((config.table("single-ar"), None), (config.table("single-drafter-mtp"), None),
+                            (config.table("multi-ar"), "ar"), (mtp_multi, "mtp")):
+            slot_ = store.slot(config, table, "gufo-tp2-q8", mode)
+            self.assertEqual(store.suite_skeleton(config, slot_)["fixed"]["drafter"], "mtp", table.id)
         config.data["tables"]["single-drafter-mtp"]["drafter"] = "dspark"
         with self.assertRaises(SystemExit):
             config.for_table(config.table("single-drafter-mtp"))
