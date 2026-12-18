@@ -593,9 +593,9 @@ change can affect, at least the profile's required ones it touches; the
 others keep their runs. Models reached only through includes are listed for
 the author, not required. When a change cannot affect any model's
 performance, the maintainer adds the `benchmarks-not-affected` label and the
-reason goes in the pull request body. A CI gate that enforces this rule and
-the label (`tools/ci/check-benchmarks-fresh.py`) is planned and lands
-separately; until it does, reviewers apply the rule. Re-measure also on a new
+reason goes in the pull request body. The `PR title` workflow enforces this
+rule and the label with `tools/ci/check-benchmarks-fresh.py`; its summary lists
+the required models and the command to fix each. Re-measure also on a new
 reference build and when a stored result is contradicted by a newer
 measurement.
 

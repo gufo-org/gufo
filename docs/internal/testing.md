@@ -594,3 +594,52 @@ throughput separately. Run baseline and candidate close together; add
 repetitions only when noise or a suspected regression requires them.
 Record hardware/software identities and the exact timed scope. Use
 [profiling tools](performance.md) to explain a gain before retaining it.
+
+## Benchmark freshness gate
+
+The `PR title` workflow runs
+[`tools/ci/check-benchmarks-fresh.py`](../../tools/ci/check-benchmarks-fresh.py)
+on pull requests titled `perf`, and on `feat` pull requests that change a
+kernel file from
+[`tools/ci/benchmark-kernel-paths.json`](../../tools/ci/benchmark-kernel-paths.json).
+Changes to `docs/`, `.github/`, `tools/ci/`, tests and Markdown are never
+measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
+
+- **Direct models**: a changed file matches the model's `model.sources` in
+  `docs/internal/models/<model>/benchmarks.json`. They must be fresh. A changed
+  file under `src/models/<dir>/` that no model claims fails until a
+  `benchmarks.json` covers it.
+- **Advisory models**: models whose own sources lie in a changed component are
+  listed; models that only include one (the include graph of
+  `tools/ci/review-risk.py`) are counted.
+- **Fresh**: the model's `benchmarks.json` gains a `gufo` run (a new id, or an
+  existing id with a new version or patch-id) whose `patch_id` is the pull
+  request's code patch-id, or whose clean `version` is a commit of the pull
+  request with no later commit changing measured code. A merge of main counts
+  only where a file differs from every parent, so merging main keeps the run
+  fresh; a run measured at a merge counts.
+
+The **code patch-id** hashes the diff from the merge base to the measured code
+with pinned diff options, so user Git config does not change it. model-bench
+records it for the working copy it measured, uncommitted and untracked
+unignored files included, so a dirty measurement still matches the commit that
+later holds the same content; the `version` rule rejects dirty runs. Committing
+only the results keeps the run fresh. A rebase keeps the id unless main changed
+lines within 3 lines of the pull request's hunks; then re-measure, or rely on
+the `version` rule.
+
+```sh
+# The id model-bench records (working copy) and the one the gate computes (HEAD)
+python3 tools/ci/check-benchmarks-fresh.py --print-patch-id --base origin/main
+python3 tools/ci/check-benchmarks-fresh.py --print-patch-id --base origin/main --head HEAD
+# The gate itself
+python3 tools/ci/check-benchmarks-fresh.py --base origin/main --head HEAD \
+  --title "perf(qwen38_flash_next): faster decode" --labels '[]'
+```
+
+LLM models re-measure with `model-bench.py --model <model> run --target gufo`;
+other categories record results from their own tool with
+`model-bench.py --model <model> record --input <file>`. When a change cannot
+move a direct model's numbers, add the label `benchmarks-not-affected` and give
+the reason in the pull request body. The label does not skip an unreadable
+`benchmarks.json` or one without `model.sources`.

@@ -33,3 +33,16 @@ jobs:
         env:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: python3 tools/ci/check-extension-api.py --base "$(git rev-parse HEAD^1)" --labels "$PR_LABELS"
+
+      # HEAD^2 is the pull request's head, so base...head is its own diff: the
+      # one a contributor measures locally. The job keeps its name for branch
+      # protection.
+      - name: Check that changed models were re-measured
+        if: ${{ !cancelled() }}
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: >-
+          python3 tools/ci/check-benchmarks-fresh.py
+          --base "$(git rev-parse HEAD^1)" --head "$(git rev-parse HEAD^2)"
+          --title "$PR_TITLE" --labels "$PR_LABELS"

@@ -79,7 +79,8 @@ separately from the file. It holds:
 - `runs`: one measurement session of one engine build: `version` (Gufo commit
   or reference build), date, host, server command, notes, and for Gufo
   `dirty`, `build` and `patch_id`, the rebase-stable identity of the measured
-  working copy against `--base` (`gufo.benchmarks.code_patch_id`).
+  working copy against `--base` (`gufo.benchmarks.code_patch_id`; see the
+  [freshness gate](testing.md#benchmark-freshness-gate)).
 - `suites`: one per rendered table, `id` = marker id. A suite names its
   `fixed` parameters, the `axes` that vary across its rows, its `metrics` and
   the `compare` engine. Each result is one engine at one axis point, with a
@@ -133,9 +134,9 @@ paths, updates the `benchmarks.json` of each model whose `model.sources` it
 changes with a Gufo run of its code (matching `patch_id`, or a `version` on
 the branch with no later code change); models reached only through includes
 are listed, not required. The `benchmarks-not-affected` label, with the reason
-in the pull request body, waives it. A CI gate
-(`tools/ci/check-benchmarks-fresh.py`) is planned to enforce the rule and the
-label; it lands separately, and until then reviewers apply the rule.
+in the pull request body, waives it. The
+[freshness gate](testing.md#benchmark-freshness-gate)
+(`tools/ci/check-benchmarks-fresh.py`) enforces the rule and the label.
 
 Additive fields keep `gufo-benchmarks/1`, and readers ignore unknown fields.
 Removing or renaming a field, or changing its meaning, moves to

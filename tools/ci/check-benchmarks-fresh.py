@@ -1,0 +1,398 @@
+#!/usr/bin/env python3
+"""Fail a performance pull request that does not re-measure the models it changes.
+
+The gate runs when the title's Conventional type is `perf`, or `feat` with a
+change to a kernel path from benchmark-kernel-paths.json. It then maps the
+changed measured files (gufo.benchmarks.is_measured) to models:
+
+- Direct: a changed file matches a model's `model.sources` globs in
+  docs/internal/models/<model>/benchmarks.json at the head, or lies under a
+  src/models/<dir>/ that no model claims. Direct models must be fresh.
+- Nearby: a model whose own sources lie in a changed component. Listed only.
+  Models that only include a changed component (the include graph of
+  tools/ci/review-risk.py) are counted.
+
+A model is fresh when its benchmarks.json gains a `gufo` run (a new run id, or
+an existing id with a new version or patch-id) that either
+
+- records `patch_id` equal to the code patch-id of merge-base(base, head)..head
+  (gufo.benchmarks.code_patch_id; model-bench records the same value for the
+  working copy it measured), or
+- has a clean `version` that is a commit of the pull request (head --not base)
+  with no later commit changing measured code. A merge counts as changing code
+  only when a measured file differs from every parent.
+
+The label `benchmarks-not-affected` skips the freshness requirement (give the
+reason in the pull request body); unreadable benchmarks.json files still fail.
+
+    check-benchmarks-fresh.py --base REV --head REV --title TITLE --labels JSON
+    check-benchmarks-fresh.py --print-patch-id [--base REV] [--head REV]
+"""
+
+import argparse
+import importlib.util
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path, PurePosixPath
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+from gufo import benchmarks as bench  # noqa: E402
+
+KERNEL_PATHS = Path(__file__).resolve().with_name("benchmark-kernel-paths.json")
+ESCAPE_LABEL = "benchmarks-not-affected"
+MODELS_DIR = "docs/internal/models"
+TRIGGER_TYPE = re.compile(r"([a-z]+)(?:\([^)]*\))?!?: ")
+MODEL_BENCH = "python3 tools/bench/model-bench.py"
+
+
+def _load(name, filename):
+    spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(filename))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+RISK = _load("review_risk", "review-risk.py")
+TITLE = _load("check_pr_title", "check-pr-title.py")
+
+
+def git(repo, *args, check=True):
+    """Raw stdout bytes of a git command, or None when it fails and check is False."""
+    result = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
+                            capture_output=True)
+    if result.returncode:
+        if check:
+            raise SystemExit(f"git {' '.join(args)} failed: "
+                             f"{result.stderr.decode('utf-8', 'surrogateescape').strip()}")
+        return None
+    return result.stdout
+
+
+def names(repo, *args):
+    """A NUL-separated path list from git (`-z` must be among `args`)."""
+    out = git(repo, *args)
+    return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
+
+
+def revs(repo, *args):
+    return git(repo, "rev-list", *args).decode().split()
+
+
+def glob_regex(pattern):
+    """Translate a path glob: `**` spans directories, `*` and `?` stay in one."""
+    out, i = "", 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out, i = out + "(?:.*/)?", i + 3
+        elif pattern.startswith("**", i):
+            out, i = out + ".*", i + 2
+        elif pattern[i] == "*":
+            out, i = out + "[^/]*", i + 1
+        elif pattern[i] == "?":
+            out, i = out + "[^/]", i + 1
+        else:
+            out, i = out + re.escape(pattern[i]), i + 1
+    return re.compile(out)
+
+
+def matcher(globs):
+    regexes = [glob_regex(g) for g in globs]
+    return lambda path: any(r.fullmatch(path) for r in regexes)
+
+
+def trigger(title, files, kernel=None):
+    """Why the gate runs for this title and change, or None."""
+    if TITLE.validate(title) is not None:
+        return None
+    kind = TRIGGER_TYPE.match(title)[1]
+    if kind == "perf":
+        return {"reason": "`perf` title", "kernel_files": []}
+    if kind != "feat":
+        return None
+    table = kernel or json.loads(KERNEL_PATHS.read_text())
+    included, excluded = matcher(table["paths"]), matcher(table.get("exclude", []))
+    hits = [p for p in files if included(p) and not excluded(p)]
+    if not hits:
+        return None
+    return {"reason": "`feat` title changing kernel paths", "kernel_files": hits}
+
+
+def read_json(repo, rev, path):
+    raw = git(repo, "show", f"{rev}:{path}", check=False)
+    if raw is None:
+        return None
+    try:
+        return json.loads(raw)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        return {"_error": f"{path} at {rev[:12]} is not JSON: {error}"}
+
+
+def load_models(repo, head):
+    """Model directories at the head: id -> benchmarks.json (or None)."""
+    out = git(repo, "ls-tree", "-z", f"{head}:{MODELS_DIR}", check=False) or b""
+    models = {}
+    for entry in out.split(b"\0"):
+        meta, _, name = entry.partition(b"\t")
+        if meta.split(b" ")[1:2] == [b"tree"]:
+            name = name.decode("utf-8", "surrogateescape")
+            models[name] = read_json(repo, head, f"{MODELS_DIR}/{name}/benchmarks.json")
+    return models
+
+
+def affected(files, models, tracked, graph):
+    """Direct, unclaimed, nearby and include-only models of a change.
+
+    `models` maps an id to its `model.sources` globs, `tracked` lists the files
+    at the head, and `graph` maps a component to the components including it.
+    """
+    owners = {m: matcher(globs) for m, globs in models.items()}
+    code = [p for p in files if bench.is_measured(p)]
+    direct = {m: [p for p in code if own(p)] for m, own in owners.items()}
+    direct = {m: hits for m, hits in direct.items() if hits}
+    unclaimed = {}
+    for path in code:
+        parts = PurePosixPath(path).parts
+        if len(parts) > 3 and parts[:2] == ("src", "models") and not any(
+                own(path) for own in owners.values()):
+            unclaimed.setdefault("/".join(parts[:3]), []).append(path)
+
+    changed = {c for p in code if (c := RISK.component(p))}
+    reached = set().union(*(graph.get(c, set()) for c in changed)) - changed
+    homes = {}
+    for path in tracked:
+        comp = RISK.component(path)
+        if comp in changed or comp in reached:
+            for m, own in owners.items():
+                if own(path):
+                    homes.setdefault(m, set()).add(comp)
+    nearby = {m: sorted(c & changed) for m, c in homes.items() if m not in direct and c & changed}
+    including = {m for m, c in homes.items() if m not in direct and m not in nearby}
+    including |= {c for c in reached if c.startswith("src/models/") and c not in unclaimed
+                  and not any(c in comps for comps in homes.values())}
+    return direct, unclaimed, nearby, len(including)
+
+
+def _commit(repo, version):
+    if not re.fullmatch(r"[0-9a-f]{7,40}", version):
+        return None
+    out = git(repo, "rev-parse", "--verify", "-q", f"{version}^{{commit}}", check=False)
+    return out.decode().strip() if out else None
+
+
+def later_code_commits(repo, version, head, base):
+    """Commits after `version` in the pull request that change measured code."""
+    later = revs(repo, "--full-history", "--no-merges", head, f"^{version}", "--not", base,
+                 "--", *bench.CODE_PATHSPEC)
+    for merge in revs(repo, "--merges", head, f"^{version}", "--not", base):
+        # -c lists only the paths that differ from every parent: a clean merge
+        # of main takes each file from one side and lists nothing.
+        if names(repo, "diff-tree", "-z", "-c", "-r", "--name-only", "--no-commit-id", merge,
+                 "--", *bench.CODE_PATHSPEC):
+            later.append(merge)
+    return later
+
+
+def new_gufo_runs(before, after):
+    old = (before or {}).get("runs") or {} if "_error" not in (before or {}) else {}
+    runs = {}
+    for rid, run in ((after or {}).get("runs") or {}).items():
+        if not isinstance(run, dict) or run.get("engine") != "gufo":
+            continue
+        previous = old.get(rid)
+        if not isinstance(previous, dict) or any(
+                previous.get(k) != run.get(k) for k in ("version", "patch_id", "dirty", "date")):
+            runs[rid] = run
+    return runs
+
+
+def freshness(repo, base, head, model, doc, patch_id, changed_files):
+    """(fresh, detail) for one model with a benchmarks.json."""
+    path = f"{MODELS_DIR}/{model}/benchmarks.json"
+    measured_before = any(isinstance(r, dict) and r.get("engine") == "gufo"
+                          for r in (doc.get("runs") or {}).values())
+    first = "" if measured_before else " (no Gufo measurement yet: this is its first)"
+    if path not in changed_files:
+        return False, "benchmarks.json unchanged" + first
+    merge_base = git(repo, "merge-base", base, head).decode().strip()
+    runs = new_gufo_runs(read_json(repo, merge_base, path), doc)
+    if not runs:
+        return False, "benchmarks.json changed but adds no new `gufo` run" + first
+    in_pr = set(revs(repo, head, "--not", base))
+    notes = []
+    for rid, run in sorted(runs.items()):
+        if patch_id and run.get("patch_id") == patch_id:
+            return True, f"run `{rid}` matches the code patch-id"
+        full = _commit(repo, str(run.get("version") or ""))
+        if full in in_pr and not run.get("dirty"):
+            later = later_code_commits(repo, full, head, base)
+            if not later:
+                return True, f"run `{rid}` measured `{full[:12]}`, the last code commit"
+            notes.append(f"`{rid}` measured `{full[:12]}`, {len(later)} later code commit(s)")
+        else:
+            reason = ("dirty working copy" if full in in_pr else
+                      "version not in this pull request" if run.get("version") else "no version")
+            notes.append(f"`{rid}`: patch-id `{str(run.get('patch_id'))[:12]}`, {reason}")
+    return False, "stale: " + "; ".join(notes)
+
+
+def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None):
+    """The gate's result as a dict; `root` is the source tree at the head."""
+    root = root or repo
+    files = names(repo, "diff", "-z", "--name-only", "--no-renames", "--no-relative", "--no-ext-diff",
+                  f"{base}...{head}")
+    why = trigger(title, files, kernel)
+    result = {"title": title, "trigger": why, "escaped": ESCAPE_LABEL in labels,
+              "files": len(files), "direct": [], "nearby": [], "including": 0, "pending": [],
+              "errors": []}
+    if why is None:
+        result["ok"] = True
+        return result
+    try:
+        patch_id = bench.code_patch_id(repo, head, base)
+    except bench.PatchIdError as error:
+        raise SystemExit(str(error)) from error
+    result["patch_id"] = patch_id
+    docs, sources = {}, {}
+    for model, data in sorted(load_models(repo, head).items()):
+        if data is None:
+            result["pending"].append(model)
+        elif "_error" in data:
+            result["errors"].append(data["_error"])
+        else:
+            globs = (data.get("model") or {}).get("sources") or []
+            if not globs:
+                result["errors"].append(f"{MODELS_DIR}/{model}/benchmarks.json has no model.sources")
+            docs[model], sources[model] = data, globs
+    tracked = names(repo, "ls-tree", "-z", "-r", "--name-only", head, "--", "src", "include")
+    direct, unclaimed, nearby, including = affected(files, sources, tracked,
+                                                    RISK.include_graph(root))
+    changed = set(files)
+    for model, hits in sorted(direct.items()):
+        fresh, detail = freshness(repo, base, head, model, docs[model], patch_id, changed)
+        result["direct"].append({"model": model, "files": hits, "fresh": fresh, "detail": detail,
+                                 "category": (docs[model].get("model") or {}).get("category")})
+    for comp, hits in sorted(unclaimed.items()):
+        result["direct"].append({"model": comp, "files": hits, "fresh": False, "category": None,
+                                 "detail": "no benchmarks.json claims these sources; the model "
+                                           "needs one whose `model.sources` covers them"})
+    for model, comps in sorted(nearby.items()):
+        fresh, detail = freshness(repo, base, head, model, docs[model], patch_id, changed)
+        result["nearby"].append({"model": model, "through": comps, "fresh": fresh, "detail": detail})
+    result["including"] = including
+    stale = any(not d["fresh"] for d in result["direct"])
+    result["ok"] = not result["errors"] and (result["escaped"] or not stale)
+    return result
+
+
+def _short(items, limit=3):
+    shown = ", ".join(f"`{i}`" for i in items[:limit])
+    return shown + (f" (+{len(items) - limit} more)" if len(items) > limit else "")
+
+
+def fix_command(entry):
+    model = entry["model"]
+    if model.startswith("src/"):
+        return (f"# {model}: add {MODELS_DIR}/<model>/benchmarks.json with "
+                f"model.sources [\"{model}/**\"], then measure it")
+    if entry["category"] == "llm":
+        return f"{MODEL_BENCH} --model {model} --gufo result/bin/gufo run --target gufo"
+    return (f"{MODEL_BENCH} --model {model} record --input <gufo-benchmark-record/1 results>.json"
+            f"  # {entry['category'] or 'non-LLM'}: measure with its own tool")
+
+
+def markdown(result):
+    lines = ["## Benchmark freshness", ""]
+    why = result["trigger"]
+    if why is None:
+        lines.append("Not triggered: the title is not `perf`, and not `feat` with a kernel change.")
+        return "\n".join(lines) + "\n"
+    reason = why["reason"]
+    if why["kernel_files"]:
+        reason += ": " + _short(why["kernel_files"])
+    lines += [f"Triggered by {reason}.", "",
+              f"Code patch-id: `{result.get('patch_id') or 'none (no measured code change)'}`", ""]
+    if result["direct"]:
+        lines += ["### Required: models whose sources changed", "",
+                  "| Model | Changed sources | Status |", "| --- | --- | --- |"]
+        for d in result["direct"]:
+            mark = "fresh" if d["fresh"] else "**not fresh**"
+            lines.append(f"| `{d['model']}` | {_short(d['files'])} | {mark}: {d['detail']} |")
+        lines.append("")
+    else:
+        lines += ["No model's `model.sources` match the changed files.", ""]
+    if result["nearby"]:
+        lines += ["### Advisory: models with sources in a changed component", "",
+                  "| Model | Component | Status |", "| --- | --- | --- |"]
+        for d in result["nearby"]:
+            mark = "fresh" if d["fresh"] else "not fresh"
+            lines.append(f"| `{d['model']}` | {_short(d['through'])} | {mark}: {d['detail']} |")
+        lines.append("")
+    if result["including"]:
+        lines += [f"Advisory: {result['including']} more model(s) include a changed component.", ""]
+    if result["pending"]:
+        lines += ["Models without `benchmarks.json` yet: " + _short(result["pending"], 20) + ".", ""]
+    for error in result["errors"]:
+        lines.append(f"- Error (the label does not skip it): {error}")
+    if result["errors"]:
+        lines.append("")
+    stale = [d for d in result["direct"] if not d["fresh"]]
+    if stale:
+        lines += ["### How to fix", "",
+                  "Re-measure each required model on the pull request's final code, then commit "
+                  "the updated `docs/internal/models/<model>/benchmarks.json`:", "", "```sh"]
+        lines += [fix_command(d) for d in stale]
+        lines += ["```", "",
+                  "model-bench records the code patch-id of the working copy it measures "
+                  "(`--base`, default `origin/main`); check it with "
+                  "`python3 tools/ci/check-benchmarks-fresh.py --print-patch-id`. Committing only "
+                  "the results keeps the run fresh.", "",
+                  f"If the change cannot affect these models' numbers, add the label "
+                  f"`{ESCAPE_LABEL}` and give the reason in the pull request body.", ""]
+    if result["escaped"] and stale and not result["errors"]:
+        lines += [f"PASS: skipped by the `{ESCAPE_LABEL}` label.", ""]
+    else:
+        lines += ["PASS" if result["ok"] else "FAIL", ""]
+    return "\n".join(lines)
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--base", default="origin/main", help="Base revision (default: origin/main)")
+    parser.add_argument("--head", default=None,
+                        help="Head revision (default: HEAD; the working copy with --print-patch-id)")
+    parser.add_argument("--title", help="pull request title")
+    parser.add_argument("--labels", default="[]", help="JSON list of label names")
+    parser.add_argument("--repo", type=Path, default=ROOT, help="Git repository")
+    parser.add_argument("--root", type=Path, help="Source tree at the head (default: --repo)")
+    parser.add_argument("--print-patch-id", action="store_true",
+                        help="print the code patch-id and exit")
+    parser.add_argument("--json", action="store_true")
+    args = parser.parse_args(argv)
+    if args.print_patch_id:
+        try:
+            print(bench.code_patch_id(args.repo, args.head, args.base) or "")
+        except bench.PatchIdError as error:
+            raise SystemExit(str(error)) from error
+        return 0
+    if args.title is None:
+        parser.error("--title is required")
+    labels = json.loads(args.labels)
+    if not isinstance(labels, list):
+        parser.error("--labels must be a JSON list")
+    result = evaluate(args.base, args.head or "HEAD", args.title, labels, args.repo, args.root)
+    text = json.dumps(result, indent=2) + "\n" if args.json else markdown(result)
+    sys.stdout.write(text)
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with open(summary, "a", encoding="utf-8") as handle:
+            handle.write(markdown(result))
+    return 0 if result["ok"] else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
