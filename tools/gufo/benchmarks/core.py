@@ -1284,14 +1284,14 @@ def comparison_notices(document: dict[str, Any], registry: dict[str, Any]) -> li
             missing_metrics = [m for m in hint.get("metrics", []) if m not in (suite.get("metrics") or [])]
             if missing_metrics:
                 notices.append(f"{where}: lacks canonical metrics {', '.join(missing_metrics)}")
+            if drafter and have.get("drafter") not in (None, drafter):
+                notices.append(f"{where}: measures drafter {have.get('drafter')!r}, but the model serves "
+                               f"{drafter!r}; re-measure with {drafter!r}")
             axes = suite.get("axes") if isinstance(suite.get("axes"), list) else []
             absent = sorted({k for cell in cells for k in cell if k not in axes and k not in have})
             if absent:
                 notices.append(f"{where}: lacks canonical axes {', '.join(absent)}")
                 continue
-            if drafter and have.get("drafter") not in (None, drafter):
-                notices.append(f"{where}: measures drafter {have.get('drafter')!r}, but the model serves "
-                               f"{drafter!r}; re-measure with {drafter!r}")
 
             def met(cell: dict[str, Any]) -> bool:
                 if any(k not in axes and have.get(k) != v for k, v in cell.items()):

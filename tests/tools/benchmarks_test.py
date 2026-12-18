@@ -923,6 +923,12 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(bench.canonical_cells({"model": {"variants": {"q4": {}, "q8": {}}}}, loading),
                          [{"model_variant": "q4"}, {"model_variant": "q8"}])
 
+    def test_another_drafter_is_a_notice_whatever_the_axes(self):
+        # Qwen4's single-drafter-q8 measures MTP without a workload axis; it serves DFlash2.
+        document = bench.load(ROOT / "docs" / "internal" / "models" / "qwen4-35b-a3b" / "benchmarks.json")
+        self.assertTrue(any(n.startswith("single-drafter-q8: measures drafter 'mtp'")
+                            for n in bench.comparison_notices(document, REGISTRY)))
+
     def test_missing_canonical_cells_are_notices(self):
         document = minimal()
         notices = bench.notices(document, REGISTRY)
