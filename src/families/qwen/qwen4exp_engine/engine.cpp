@@ -443,57 +443,6 @@ std::unique_ptr<Session> Model::CreateSession(core::SessionMode mode,
   return session;
 }
 
-std::vector<std::int32_t> Model::Tokenize(std::string_view text) const {
-  std::vector<std::int32_t> out;
-  for (auto id : tokenizer_->Encode(text)) {
-    out.push_back(static_cast<std::int32_t>(id));
-  }
-  return out;
-}
-
-std::string Model::Decode(std::span<const std::int32_t> tokens) const {
-  std::vector<tokenization::TokenId> ids(tokens.begin(), tokens.end());
-  return tokenizer_->Decode(ids);
-}
-
-std::string Model::TokenText(std::int32_t token) const {
-  return tokenizer_->DecodeTokenCopy(static_cast<tokenization::TokenId>(token));
-}
-
-std::int32_t Model::EosToken() const noexcept {
-  return static_cast<std::int32_t>(tokenizer_->GetEosTokenId());
-}
-
-std::uint8_t Model::TokenShape(std::int32_t token) const {
-  std::call_once(token_shapes_once_, [&] {
-    token_shapes_.resize(VocabSize());
-    for (std::size_t t = 0; t < token_shapes_.size(); ++t) {
-      const std::string text = TokenText(static_cast<std::int32_t>(t));
-      std::uint8_t shape = 0;
-      if (text.find('\n') != std::string::npos)
-        shape |= 1;
-      if (text.find_first_not_of(" \t") == std::string::npos)
-        shape |= 2;
-      token_shapes_[t] = shape;
-    }
-  });
-  return token >= 0 && static_cast<std::size_t>(token) < token_shapes_.size()
-             ? token_shapes_[static_cast<std::size_t>(token)]
-             : 0;
-}
-
-bool Model::IsLineBreakToken(std::int32_t token) const {
-  return (TokenShape(token) & 1) != 0;
-}
-
-bool Model::IsBlankToken(std::int32_t token) const {
-  return (TokenShape(token) & 2) != 0;
-}
-
-bool Model::IsStopToken(std::int32_t token) const noexcept {
-  return tokenizer_->IsStopToken(static_cast<tokenization::TokenId>(token));
-}
-
 std::uint32_t Model::VocabSize() const noexcept {
   return weights_->config.vocab_size;
 }
@@ -747,6 +696,7 @@ void Session::ResetDraftPolicy() {
   // A fully reused prompt can start decoding without SyncImpl. It still
   // starts a new request: do not inherit a copy cursor or widen its first step.
   lookup_.BeginRequest();
+  view_lookup_.BeginRequest();
   ResetThinkCloseCache();
   copy_rows_ = 0;
   copy_streak_ = 0;
@@ -775,6 +725,7 @@ void Session::ResetImpl(bool reuse_scratch) {
   tokens_.clear();
   ForgetDraftVocab();
   lookup_.Clear();
+  ClearLineView();
   ResetThinkCloseCache();
   hidden_base_ = 0;
   draft_length_.Reset();
@@ -1019,6 +970,7 @@ bool Session::RestoreSnapshotImpl(std::span<const std::uint8_t> payload,
   tokens_ = std::move(tokens);
   ForgetDraftVocab();
   lookup_.Restore(header.lookup);
+  ClearLineView();
   ResetThinkCloseCache();
   logits_ = std::move(logits);
   hidden_base_ = info.position - info.hidden_rows;
@@ -1409,6 +1361,7 @@ bool Session::SyncImpl(
     return false;
   }
   lookup_.BeginRequest();
+  view_lookup_.BeginRequest();
   ResetThinkCloseCache();
   copy_rows_ = 0;
   copy_streak_ = 0;
@@ -1496,8 +1449,10 @@ struct Session::PendingDecode {
   /// choice rather than a grammar literal.
   float d2_chain{1.0F};
   bool d2_free_last{false};
-  /// Committed index the copied tokens were taken from.
+  /// Committed index the copied tokens were taken from, or with lookup_view
+  /// the index in view_tokens_.
   std::size_t lookup_start{0};
+  bool lookup_view{false};
   /// Identical copy budget in isolated and batched execution; zero on the
   /// request's first speculative step.
   std::size_t lookup_cap{0};
@@ -1573,15 +1528,33 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
   if (stop_at_eos && model_->IsStopToken(pending.chain.back())) {
     return false;
   }
-  const auto match =
-      lookup_.Find(tokens_, pending.chain,
-                   pending.sampled || long_match
-                       ? speculative::PromptLookup<>::kSampledMinMatch
-                       : speculative::PromptLookup<>::kMinMatch,
-                   require_resume);
+  auto match = lookup_.Find(tokens_, pending.chain,
+                            pending.sampled || long_match
+                                ? speculative::PromptLookup<>::kSampledMinMatch
+                                : speculative::PromptLookup<>::kMinMatch,
+                            require_resume);
+  // A greedy copy of numbered prompt lines finds them without their numbers;
+  // the longer match wins. Before any neural draft (chain = anchor), a view
+  // copy only resumes one: a diff copying numbered lines marks each line,
+  // and a fresh view match there displaced better MTP drafts.
+  bool view = false;
+  if (!pending.sampled && !view_tokens_.empty()) {
+    const auto viewed = view_lookup_.FindIn(
+        std::span<const std::int32_t>(view_tokens_), tokens_, pending.chain,
+        long_match ? speculative::PromptLookup<>::kSampledMinMatch
+                   : speculative::PromptLookup<>::kMinMatch,
+        [](std::size_t) { return true; },
+        require_resume || pending.chain.size() == 1);
+    if (viewed.length > match.length) {
+      match = viewed;
+      view = true;
+    }
+  }
   if (match.length == 0) {
     return false;
   }
+  if (view)
+    return AppendViewLookup(pending, match.start, stop_at_eos, minimum);
   // A source that ends where the context does repeats it with period
   // context - match.start: past the committed history, the copy continues
   // from the chain and its own proposals. Within a repeated token or short
@@ -1633,8 +1606,33 @@ bool Session::AppendLookup(PendingDecode& pending, bool stop_at_eos,
   }
   pending.lookup = static_cast<std::uint32_t>(count);
   pending.lookup_start = match.start;
+  pending.lookup_view = false;
   pending.width = pending.chain.size();
   return count != 0;
+}
+
+bool Session::AppendViewLookup(PendingDecode& pending, std::size_t start,
+                               bool stop_at_eos, std::size_t minimum) {
+  // A copy ends with its block (at the separator) or the copy budget.
+  const std::size_t room = pending.lookup_cap - pending.chain.size();
+  std::size_t available = 0;
+  while (available < room && start + available < view_tokens_.size() &&
+         view_tokens_[start + available] >= 0)
+    ++available;
+  if (available < minimum || available == 0)
+    return false;
+  std::size_t count = 0;
+  while (count < available) {
+    const std::int32_t token = view_tokens_[start + count++];
+    pending.chain.push_back(token);
+    if (stop_at_eos && model_->IsStopToken(token))
+      break;
+  }
+  pending.lookup = static_cast<std::uint32_t>(count);
+  pending.lookup_start = start;
+  pending.lookup_view = true;
+  pending.width = pending.chain.size();
+  return true;
 }
 
 std::size_t Session::D2GrammarRows(PendingDecode& pending,
@@ -2175,6 +2173,7 @@ bool Session::PrepareDecode(const DecodeRequest& request,
   // A request's first speculative step copies nothing (see
   // speculative::PromptLookup<>).
   pending->lookup_cap = lookup_.Step(base) ? cap : 0;
+  (void)view_lookup_.Step(base);
   if (pending->lookup_cap != 0) {
     if (sampled) {
       // Sampled requests normally index only their starting prompt. Once the
@@ -2193,6 +2192,7 @@ bool Session::PrepareDecode(const DecodeRequest& request,
       }
     } else {
       lookup_.Extend(tokens_, false);
+      ExtendLineView();
     }
   }
   // A session decoding alone may verify a copy wider than the MTP
@@ -2553,8 +2553,8 @@ bool Session::FinishDecode(const DecodeRequest& request,
   stats_.lookup += pending.lookup;
   stats_.lookup_accepted += pending.lookup != 0 ? keep - 1 - mtp_accepted : 0;
   if (pending.lookup != 0) {
-    lookup_.Observe(pending.lookup_start, pending.lookup,
-                    keep - 1 - mtp_accepted);
+    (pending.lookup_view ? view_lookup_ : lookup_)
+        .Observe(pending.lookup_start, pending.lookup, keep - 1 - mtp_accepted);
     if (mtp_accepted == mtp_drafts)  // the copy was reached
       copy_trust_ = 0.7F * copy_trust_ +
                     0.3F * static_cast<float>(keep - 1 - mtp_accepted) /
