@@ -3408,6 +3408,26 @@ uint32_t ds41_decoder_batch_capacity(const ds41_decoder* d) {
   return d && d->shared ? d->shared->views.capacity : 0;
 }
 
+uint32_t ds41_decoder_first_batch(const ds41_decoder* d) {
+  const uint32_t cap = ds41_decoder_batch_capacity(d);
+  if (!d || !d->shared)
+    return cap;
+  const EngramAhead& ahead = d->shared->ahead;
+  if (ahead.tickets[0] != 0 && ahead.owner == d && ahead.pos == d->pos)
+    return cap;
+  /* As WidePrefill's measure: measured narrow passes reading at least this
+   * much per row. */
+  constexpr uint64_t kMinMeasuredRows = 256;
+  constexpr uint64_t kManyReadBytesPerRow = uint64_t{12} << 20;
+  if (d->engine && d->engine->expert_store) {
+    const auto stats = ds41_expert_store_get_stats(d->engine->expert_store);
+    if (stats.narrow_tokens >= kMinMeasuredRows &&
+        stats.narrow_bytes_read >= kManyReadBytesPerRow * stats.narrow_tokens)
+      return cap;
+  }
+  return std::min(cap, DS41_FIRST_PREFILL_BATCH);
+}
+
 uint64_t ds41_decoder_wide_bytes(const ds41_decoder* d, uint64_t rows) {
   return d && d->shared ? wide_extra_bytes(*d->shared, rows) : 0;
 }
