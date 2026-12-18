@@ -3,11 +3,14 @@
 Standard library only: the hosted checks have no jsonschema package. The
 hand-written validator agrees with `schemas/benchmarks.schema.json`, and the
 references the JSON Schema cannot express (registry ids, runs, hosts, engines,
-variants, profiles) are checked here too.
+variants, profiles) are checked here too. Raw per-sample evidence lives in one
+side file per run (`artifacts/evidence/<run-id>.json`); `read` and `write`
+join and split it.
 """
 
 from .core import (
     CODE_PATHSPEC,
+    EVIDENCE_SCHEMA,
     METRICS_SCHEMA,
     SCHEMA,
     UNIT_SCALES,
@@ -15,24 +18,33 @@ from .core import (
     ValidationError,
     code_patch_id,
     dump,
+    evidence_dir,
+    inline_evidence,
     is_measured,
     load,
+    load_evidence,
     load_registry,
+    merge_evidence,
     model_path,
     prune,
     public_command,
+    read,
     registry_path,
     required_suites,
     schema_path,
+    split_evidence,
     todo_required_suites,
     unit_factor,
     validate,
+    validate_evidence,
     validate_registry,
+    write,
 )
 from .render import gain, marker_ids, render_document, render_suite
 
 __all__ = [
     "CODE_PATHSPEC",
+    "EVIDENCE_SCHEMA",
     "METRICS_SCHEMA",
     "SCHEMA",
     "UNIT_SCALES",
@@ -40,21 +52,29 @@ __all__ = [
     "ValidationError",
     "code_patch_id",
     "dump",
+    "evidence_dir",
     "gain",
+    "inline_evidence",
     "is_measured",
     "load",
+    "load_evidence",
     "load_registry",
     "marker_ids",
+    "merge_evidence",
     "model_path",
     "prune",
     "public_command",
+    "read",
     "registry_path",
     "render_document",
     "render_suite",
     "required_suites",
     "schema_path",
+    "split_evidence",
     "todo_required_suites",
     "unit_factor",
     "validate",
+    "validate_evidence",
     "validate_registry",
+    "write",
 ]

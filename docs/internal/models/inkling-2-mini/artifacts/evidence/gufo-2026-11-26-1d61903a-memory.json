@@ -1,0 +1,36 @@
+{
+  "schema": "gufo-benchmark-evidence/1",
+  "run": "gufo-2026-11-26-1d61903a-memory",
+  "evidence": {
+    "artifactType": "model-bench-table",
+    "mode": null,
+    "model": {
+      "id": "Inkling-2-Mini",
+      "variant": null
+    },
+    "referenceName": "llama.cpp",
+    "schemaVersion": 1,
+    "table": "memory",
+    "target": "gufo"
+  },
+  "results": [
+    {
+      "suite": "memory",
+      "params": {
+        "workload": "16K prefix, pp4096 + tg128"
+      },
+      "evidence": {
+        "idle_gib": 2.38
+      }
+    },
+    {
+      "suite": "memory",
+      "params": {
+        "workload": "pp2048 + tg128"
+      },
+      "evidence": {
+        "idle_gib": 2.38
+      }
+    }
+  ]
+}

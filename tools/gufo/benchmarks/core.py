@@ -15,6 +15,7 @@ from typing import Any, Iterable
 
 SCHEMA = "gufo-benchmarks/1"
 METRICS_SCHEMA = "gufo-benchmark-metrics/1"
+EVIDENCE_SCHEMA = "gufo-benchmark-evidence/1"
 STATUSES = ("measured", "todo", "unsupported", "inconclusive")
 ROLES = ("subject", "reference")
 BETTER = ("higher", "lower")
@@ -80,6 +81,151 @@ def dump(path: Path, document: dict[str, Any]) -> None:
     temporary = path.with_name(f".{path.name}.tmp")
     temporary.write_text(dumps(document), encoding="utf-8")
     temporary.replace(path)
+
+
+# ----- evidence side files ----------------------------------------------------------
+#
+# Raw per-sample `evidence` of a run and of its results lives beside the
+# results file, one file per run: artifacts/evidence/<run-id>.json
+# (`gufo-benchmark-evidence/1`). Two pull requests measuring one model add
+# different files, and benchmarks.json keeps only the small fields. `read`
+# returns the document with the evidence back in place, `write` splits it out.
+
+
+def evidence_dir(path: Path) -> Path:
+    """The evidence directory of the results file `path`."""
+    return path.parent / "artifacts" / "evidence"
+
+
+def split_evidence(document: dict[str, Any]) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
+    """(the document without `evidence`, side files by run id).
+
+    A side file holds the run's own evidence and, keyed by suite and params,
+    the evidence of each result naming the run. Raises ValueError for evidence
+    on a result without a run: it has no file to go to.
+    """
+    document = json.loads(json.dumps(document))
+    sides: dict[str, dict[str, Any]] = {}
+
+    def side(run_id: str) -> dict[str, Any]:
+        return sides.setdefault(run_id, {"schema": EVIDENCE_SCHEMA, "run": run_id})
+
+    for run_id, run in document.get("runs", {}).items():
+        if "evidence" in run:
+            side(run_id)["evidence"] = run.pop("evidence")
+    for suite in document.get("suites", []):
+        for result in suite.get("results", []):
+            if "evidence" not in result:
+                continue
+            if not isinstance(result.get("run"), str):
+                raise ValueError(f"suites[{suite.get('id')}]: a result without a run cannot carry evidence "
+                                 f"(params {result.get('params')})")
+            side(result["run"]).setdefault("results", []).append(
+                {"suite": suite.get("id"), "params": result.get("params"), "evidence": result.pop("evidence")})
+    return document, sides
+
+
+def load_evidence(path: Path) -> dict[str, Any]:
+    """The side files of the results file `path`, by file stem (the run id they claim)."""
+    directory = evidence_dir(path)
+    if not directory.is_dir():
+        return {}
+    return {item.stem: load(item) for item in sorted(directory.glob("*.json"))}
+
+
+def validate_evidence(document: dict[str, Any], sides: dict[str, Any]) -> list[str]:
+    """Problems of evidence side files against the evidence-free `document`."""
+    problems: list[str] = []
+    runs = document.get("runs") if isinstance(document.get("runs"), dict) else {}
+    suites = {s.get("id"): s for s in document.get("suites") or [] if isinstance(s, dict)}
+    for stem, side in sides.items():
+        where = f"artifacts/evidence/{stem}.json"
+        if not isinstance(side, dict) or side.get("schema") != EVIDENCE_SCHEMA:
+            problems.append(f"{where}: schema must be {EVIDENCE_SCHEMA!r}")
+            continue
+        _check_finite(side, where, problems)
+        if side.get("run") != stem:
+            problems.append(f"{where}: run {side.get('run')!r} must equal the file name {stem!r}")
+        if stem not in runs:
+            problems.append(f"{where}: run {stem!r} is not in benchmarks.json")
+            continue
+        unknown = set(side) - {"schema", "run", "evidence", "results"}
+        if unknown:
+            problems.append(f"{where}: unknown fields {sorted(unknown)}")
+        if "evidence" in side and not isinstance(side["evidence"], dict):
+            problems.append(f"{where}.evidence: must be an object")
+        entries = side.get("results", [])
+        if not isinstance(entries, list):
+            problems.append(f"{where}.results: must be a list")
+            continue
+        seen: set[str] = set()
+        for index, entry in enumerate(entries):
+            at = f"{where}.results[{index}]"
+            if not isinstance(entry, dict) or set(entry) != {"suite", "params", "evidence"} \
+                    or not isinstance(entry["evidence"], dict):
+                problems.append(f"{at}: needs exactly suite, params and an evidence object")
+                continue
+            key = json.dumps([entry["suite"], entry["params"]], sort_keys=True, default=str)
+            if key in seen:
+                problems.append(f"{at}: duplicate suite and params")
+            seen.add(key)
+            suite = suites.get(entry["suite"]) if isinstance(entry["suite"], str) else None
+            if not any(isinstance(r, dict) and r.get("run") == stem and r.get("params") == entry["params"]
+                       for r in (suite or {}).get("results") or []):
+                problems.append(f"{at}: no result of {entry['suite']!r} with params {entry['params']} "
+                                f"names run {stem!r}")
+    return problems
+
+
+def inline_evidence(document: dict[str, Any]) -> list[str]:
+    """`evidence` kept inside a results file, which in-tree files move to side files."""
+    where = [f"runs.{key}" for key, run in (document.get("runs") or {}).items()
+             if isinstance(run, dict) and "evidence" in run]
+    where += [f"suites[{suite.get('id')}].results[{index}]" for suite in document.get("suites") or []
+              if isinstance(suite, dict) and isinstance(suite.get("results"), list)
+              for index, result in enumerate(suite["results"]) if isinstance(result, dict) and "evidence" in result]
+    return [f"{w}.evidence: move it to artifacts/evidence/<run>.json (`model-bench` writes it there)"
+            for w in where]
+
+
+def merge_evidence(document: dict[str, Any], sides: dict[str, Any]) -> dict[str, Any]:
+    """The document with each side file's evidence back on its run and results."""
+    problems = validate_evidence(document, sides)
+    if problems:
+        raise ValidationError(problems)
+    document = json.loads(json.dumps(document))
+    results = {}
+    for suite in document.get("suites", []):
+        for result in suite.get("results", []):
+            if "run" in result:
+                results[json.dumps([result["run"], suite["id"], result["params"]], sort_keys=True)] = result
+    for run_id, side in sides.items():
+        if "evidence" in side:
+            document["runs"][run_id]["evidence"] = side["evidence"]
+        for entry in side.get("results", []):
+            key = json.dumps([run_id, entry["suite"], entry["params"]], sort_keys=True)
+            results[key]["evidence"] = entry["evidence"]
+    return document
+
+
+def read(path: Path) -> dict[str, Any]:
+    """A results file with the evidence of its side files in place (what `write` split out)."""
+    return merge_evidence(load(path), load_evidence(path))
+
+
+def write(path: Path, document: dict[str, Any]) -> None:
+    """Write the results file and one evidence file per run; drop the files of runs it no longer has."""
+    stripped, sides = split_evidence(document)
+    directory = evidence_dir(path)
+    for run_id, side in sides.items():
+        target = directory / f"{run_id}.json"
+        if not target.exists() or target.read_text(encoding="utf-8") != dumps(side):
+            dump(target, side)
+    if directory.is_dir():
+        for stale in directory.glob("*.json"):
+            if stale.stem not in sides:
+                stale.unlink()
+    dump(path, stripped)
 
 
 class PatchIdError(RuntimeError):
@@ -571,6 +717,9 @@ def _validate_suite(suite: dict[str, Any], where: str, metrics_registry: dict[st
             problems.append(f"{at}.run: {status} results carry no run")
         if "reason" in result and not isinstance(result["reason"], str):
             problems.append(f"{at}.reason: must be a string")
+        if "declared" in result and (result["declared"] is not True or status != "unsupported"
+                                     or "run" in result):
+            problems.append(f"{at}.declared: only true, on an unsupported result without a run")
         if "evidence" in result and not isinstance(result["evidence"], dict):
             problems.append(f"{at}.evidence: must be an object")
         values = result.get("metrics", {})
@@ -684,7 +833,10 @@ def _validate_highlights(highlights: Any, suites: Iterable[Any]) -> list[str]:
 
 
 def prune(document: dict[str, Any]) -> None:
-    """Drop runs no result references, then hosts no run references (the validator rejects both)."""
+    """Drop runs no result references, then hosts no run references (the validator rejects both).
+
+    `write` then deletes the evidence files of the dropped runs.
+    """
     used = {r["run"] for s in document["suites"] for r in s["results"] if "run" in r}
     document["runs"] = {k: v for k, v in document["runs"].items() if k in used}
     hosts = {run.get("host") for run in document["runs"].values()}

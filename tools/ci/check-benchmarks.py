@@ -2,9 +2,11 @@
 """Validate every docs/internal/models/*/benchmarks.json and check that BENCHMARKS.md is rendered from it.
 
 Checks the metric registry (schemas/benchmark-metrics.json), each model's
-results against it and the contract rules, that every `<!-- bench:<id> -->`
-table of a model with results names a suite and matches its rendering, and
-reports required suites that hold only TODO results. A BENCHMARKS.md with
+results against it and the contract rules, that raw evidence sits in
+artifacts/evidence/<run-id>.json files whose runs and results exist rather than
+inline, that every `<!-- bench:<id> -->` table of a model with results names a
+suite and matches its rendering, and reports required suites that hold only
+TODO results. A BENCHMARKS.md with
 `<!-- bench:... -->` markers but no benchmarks.json beside it fails. Standard library only;
 charts are not checked (they need matplotlib).
 
@@ -24,9 +26,11 @@ def check_model(root: Path, model_dir: Path, registry: dict, bench, render_model
     rel = path.relative_to(root)
     try:
         document = bench.load(path)
+        sides = bench.load_evidence(path)
     except ValueError as error:
         return [f"{rel}: not JSON: {error}"], []
     problems = bench.validate(document, registry, model_dir=model_dir.name, in_tree=True)
+    problems += bench.inline_evidence(document) + bench.validate_evidence(document, sides)
     if problems:
         return [f"{rel}: {problem}" for problem in problems], []
     notices = [f"{rel}: required suite {suite!r} has no measured result (TODO)"

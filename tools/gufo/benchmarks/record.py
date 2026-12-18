@@ -17,7 +17,8 @@ small JSON file (`"schema": "gufo-benchmark-record/1"`):
 `suites` declares suites the file does not have yet; an existing suite must
 match its `fixed`, `axes` and `metrics`. Each result replaces the stored result
 of the same engine and params in place (new ones are appended), and runs and
-hosts no result references any more are dropped. The run's command is stored
+hosts no result references any more are dropped. The run's and results'
+`evidence` is written to artifacts/evidence/<run-id>.json, not benchmarks.json. The run's command is stored
 as `public_command` publishes it. A Gufo run takes its identity from the checkout
 (commit, dirty, code patch-id against the base) and the host fingerprint; a
 reference run names its `version`. Nothing is written unless the whole
@@ -145,6 +146,9 @@ def apply_record(document: dict[str, Any] | None, record: dict[str, Any], regist
         if result.get("status") in ("measured", "inconclusive") or (
                 result.get("status") == "unsupported" and run_id is not None):
             result["run"] = run_id  # an unsupported result names the run that found it unmeasurable
+        if "evidence" in result and "run" not in result:
+            raise RecordError(f"record.results[{index}].evidence: evidence is stored with its run; "
+                              "a result without a run carries none")
         stored = suite["results"]
         position = next((i for i, r in enumerate(stored)
                          if r.get("engine") == engine and r.get("params") == result.get("params")), None)

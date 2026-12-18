@@ -6,7 +6,9 @@ narrowed by fixed parameter values (a workload label, a mode, a host count).
 `run` writes each measured row as a result with its own run; `render` reads
 the results back through `legacy_artifact`, which rebuilds the per-table
 artifact the layouts were written against, so the published tables keep
-their exact text. Raw per-sample data stays in each result's `evidence`.
+their exact text. Raw per-sample data is each run's and result's `evidence`
+in memory; `save` writes it to artifacts/evidence/<run-id>.json beside
+benchmarks.json, one file per run, and `load` reads it back.
 """
 
 from __future__ import annotations
@@ -73,7 +75,7 @@ def load(config: BenchConfig) -> dict[str, Any] | None:
     cache = config.__dict__.setdefault("_benchmarks", {})
     target = path(config)
     if target not in cache:
-        cache[target] = bench.load(target) if target.exists() else None
+        cache[target] = bench.read(target) if target.exists() else None
     return cache[target]
 
 
@@ -91,7 +93,7 @@ def save(config: BenchConfig, document: dict[str, Any]) -> None:
     bench.prune(document)
     sort_results(document)
     target = path(config)
-    bench.dump(target, document)
+    bench.write(target, document)
     config.__dict__.setdefault("_benchmarks", {})[target] = document
     print(f"benchmarks: {target}")
 
@@ -526,11 +528,12 @@ def report_results(config: BenchConfig, document: dict[str, Any], slot_: Slot, r
             evidence = {k: v for k, v in cohort.items() if k != "unavailable"}
             result = {"engine": slot_.engine, "params": params, "status": "unsupported",
                       "reason": cohort["unavailable"]}
-            if run_id is None:
-                evidence["modelBench"] = report.get("modelBench")
-            else:
+            if run_id is not None:
                 result["run"] = run_id
-            results.append({**result, "evidence": evidence})
+                result["evidence"] = evidence
+            elif evidence:  # evidence lives in its run's file; a result without a run has none
+                raise SystemExit(f"{slot_.suite} C{users}: unavailable cohort data without a run")
+            results.append(result)
             continue
         rate = serving_rate(report, users)
         result: dict[str, Any] = {"engine": slot_.engine, "params": params,
@@ -576,7 +579,7 @@ def declare_unavailable(config: BenchConfig, document: dict[str, Any], table: Ta
             raise SystemExit(f"{table.id} {label}: declared unavailable but already measured")
         # A repeated declaration replaces the earlier one (or an unsupported row) in place.
         upsert(suite, {"engine": slot_.engine, "params": params, "status": "unsupported",
-                       "reason": reason, "evidence": {"declared": True}})
+                       "reason": reason, "declared": True})
 
 
 # ----- reading -----------------------------------------------------------------------
@@ -618,7 +621,7 @@ def legacy_artifact(config: BenchConfig, table: TableSpec, target: str,
     if document is None or target not in TARGETS:
         return None
     slot_ = slot(config, table, target, mode)
-    results = [r for r in slot_results(document, slot_) if not r.get("evidence", {}).get("declared")]
+    results = [r for r in slot_results(document, slot_) if not r.get("declared")]
     if not results:
         return None
     run_id, run = _latest_run(document, results)
@@ -672,10 +675,6 @@ def _legacy_report(document: dict[str, Any], results: list[dict[str, Any]], run:
         key = f"c{result['params'][axis]}"
         evidence = copy.deepcopy(result.get("evidence", {}))
         if result["status"] == "unsupported":
-            model_bench = evidence.pop("modelBench", None)
-            if model_bench and "modelBench" not in report:
-                report["modelBench"] = model_bench
-                report.setdefault("artifactType", "model-bench-unavailable")
             cohorts[key] = {"unavailable": result.get("reason", ""), **evidence}
             continue
         cohorts[key] = evidence
@@ -711,7 +710,7 @@ def declared_unavailable(config: BenchConfig, table: TableSpec) -> set[str] | No
     slot_ = slot(config, table, "reference", mode)
     axis = row_axis(slot_.kind)
     labels = {row_label(config, slot_.kind, r["params"][axis]) for r in slot_results(document, slot_)
-              if r.get("evidence", {}).get("declared")}
+              if r.get("declared")}
     return labels or None
 
 

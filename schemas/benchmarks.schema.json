@@ -115,7 +115,10 @@
           }
         },
         "notes": {"type": "array", "items": {"type": "string"}},
-        "evidence": {"type": "object"}
+        "evidence": {
+          "description": "Raw per-sample data, never rendered. Optional for readers and extension files; in-tree files keep it in artifacts/evidence/<run-id>.json (gufo-benchmark-evidence/1).",
+          "type": "object"
+        }
       }
     },
     "suite": {
@@ -167,7 +170,14 @@
           "type": "object",
           "additionalProperties": {"$ref": "#/$defs/value"}
         },
-        "evidence": {"type": "object"}
+        "declared": {
+          "description": "An unsupported cell declared by hand (`model-bench declare`), not found by a run.",
+          "const": true
+        },
+        "evidence": {
+          "description": "Raw per-sample data, never rendered. Optional for readers and extension files; in-tree files keep it in artifacts/evidence/<run-id>.json under the result's suite and params.",
+          "type": "object"
+        }
       },
       "allOf": [
         {
@@ -177,6 +187,10 @@
         {
           "if": {"properties": {"status": {"const": "todo"}}},
           "then": {"not": {"required": ["run"]}}
+        },
+        {
+          "if": {"required": ["declared"]},
+          "then": {"properties": {"status": {"const": "unsupported"}}, "not": {"required": ["run"]}}
         }
       ]
     },

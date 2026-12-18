@@ -246,7 +246,7 @@ def cmd_record(args: argparse.Namespace) -> int:
     model_dir = args.bench_dir.resolve() if args.bench_dir else root / "docs" / "internal" / "models" / args.model
     results_path = (args.artifacts_dir.resolve() if args.artifacts_dir else model_dir) / "benchmarks.json"
     record = json.loads(args.input.read_text(encoding="utf-8"))
-    document = bench.load(results_path) if results_path.exists() else None
+    document = bench.read(results_path) if results_path.exists() else None
     engine = record.get("engine")
     engines = {**(document or {}).get("engines", {}), **(record.get("engines") or {})}
     subject = engines.get(engine, {}).get("role") == "subject"
@@ -273,7 +273,7 @@ def cmd_record(args: argparse.Namespace) -> int:
     print(f"run {run_id or '(none: no measured result)'}: {len(record['results'])} results")
     if args.dry_run:
         return 0
-    bench.dump(results_path, document)
+    bench.write(results_path, document)
     print(f"benchmarks: {results_path}; render with "
           f"`python3 tools/bench/model-bench.py --model {args.model} render`")
     return 0

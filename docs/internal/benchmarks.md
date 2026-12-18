@@ -88,12 +88,27 @@ separately from the file. It holds:
   `inconclusive`), its `run` (required when measured or inconclusive; an
   unsupported result may name the run that found it unmeasurable), metric
   values (`value`, `sd`, `n`, and `digits`, the decimals it was reported with
-  when not 2) and raw per-sample `evidence` that is never rendered. Every run
-  is referenced by a result and every host by a run. A suite's optional
+  when not 2). A reference cell declared unmeasurable by hand is `unsupported`
+  with `"declared": true` and no run. Every run is referenced by a result and
+  every host by a run. A suite's optional
   `display` changes only the Markdown: `columns` shows an axis as column
   groups, `ratio` adds a speed ratio between two of its values, `labels`
   renames an axis header, `units` shows a metric in another unit of the same
   dimension.
+
+Raw per-sample data that is never rendered (counts, completion hashes, cohort
+reports) is `evidence`, kept out of `benchmarks.json` in one file per run:
+`docs/internal/models/<model>/artifacts/evidence/<run-id>.json`
+(`"schema": "gufo-benchmark-evidence/1"`) holds the run's own `evidence` and a
+`results` list of `{suite, params, evidence}` for the results naming that run.
+Two pull requests measuring the same model add different files, and the
+results file stays small enough to review. model-bench `run`, `record` and
+`declare` write these files and delete the file of a run they prune;
+`gufo.benchmarks.read` returns a document with the evidence back in place.
+The check rejects inline `evidence` in an in-tree file and an evidence file
+whose run or results are not in it. The schema keeps `evidence` optional on
+runs and results (additive within `gufo-benchmarks/1`), so readers and
+extension files may still carry it inline.
 
 Metric, parameter and category ids, labels and units are defined once in
 [`schemas/benchmark-metrics.json`](../../schemas/benchmark-metrics.json).

@@ -71,8 +71,9 @@ python3 tools/ci/check-benchmarks.py --model <model>                            
 Each `run` adds a run (engine build, date, host fingerprint, server command,
 notes and, for Gufo, the `patch_id` of the measured code against
 `origin/main`) and replaces only the results it measured; raw per-sample data
-(counts, completion hashes, cohort reports) goes into each result's
-`evidence`. Commit `benchmarks.json` and the rendered `BENCHMARKS.md`
+(counts, completion hashes, cohort reports) goes into the run's evidence file,
+`artifacts/evidence/<run-id>.json`, not `benchmarks.json`. Commit
+`benchmarks.json`, the new evidence files and the rendered `BENCHMARKS.md`
 together: a `perf` pull request, or a `feat` one touching kernels, must add a
 fresh Gufo run for every model whose `model.sources` it changes, with results
 at every `model.highlights` suite and params (without highlights, in one of the
