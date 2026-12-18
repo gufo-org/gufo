@@ -437,3 +437,47 @@ WMMA GEMV at 1, 8 and 16 rows:
 | 9,216 × 2,048 | 224 / 243 | 144 / 147 / 134 | 143 / 168 / 193 | 194 / 206 / 211 |
 | 2,048 × 4,096 | 110 / 117 | 80 / 83 / 79 | 85 / 89 / 111 | 102 / 103 / 104 |
 | 248,320 × 2,048 (head) | 5,500 / 5,849 | 3,037 / 3,159 / 3,346 | 4,247 / 3,960 / 4,103 | 4,377 / 4,596 / 4,791 |
+
+## IQ experts on the F16 matrix cores on Strix Point, December 18, 2026
+
+Development runs on the same machine under the power-saver profile on AC
+(about 18 W), with a video playing on the desktop: the branch at `57214ea`
+(before) against the same tree with prefill taking the IQ routed experts on
+the [F16 matrix cores](EXPERIMENTS.md) (after), the two builds alternating.
+The tables above predate the change.
+
+Prefill, `gufo bench -p 2048 -n 16` without drafts, tok/s of each run:
+
+| File | Before | After |
+| --- | ---: | ---: |
+| UD-IQ2_XXS | 719, 638, 597 | 964, 928, 809 |
+| Swift IQ2_XXS | 597, 608 | 826, 819 |
+| Swift Q2_K_XL | 634, 618 | 781, 785 |
+
+The UD-IQ2_XXS runs came first, in the order before, after, after, before,
+before, after, while the firmware's power boost was still decaying. Decode is
+25 to 27 tok/s in both builds.
+
+Shorter prompts on UD-IQ2_XXS, `gufo bench -p <tokens> -n 8`, tok/s of two
+runs each:
+
+| Prompt tokens | Before | After |
+| ---: | ---: | ---: |
+| 16 | 98, 99 | 119, 116 |
+| 64 | 235, 229 | 300, 302 |
+| 256 | 418, 430 | 610, 595 |
+| 512 | 498, 477 | 726, 715 |
+
+One layer's routed experts at 2,048 tokens, hot
+(`qwen4exp_routed_gemm_bench 10 2048 <gate> <down> qwen4`: 256 experts, top
+8, synthetic skewed routing), ms:
+
+| Rows | Gate and up pair | Down |
+| --- | ---: | ---: |
+| Q4_K and Q5_1, the Q4 file's route | 7.2 to 7.6 | 5.4 to 5.7 |
+| IQ2_XXS | 6.7 to 7.0 | 5.9 |
+| IQ2_XS | 7.2 | 5.4 |
+| IQ2_S | 9.1 | 7.7 |
+| IQ3_XXS | 7.9 to 8.2 | 6.6 |
+| IQ3_S | | 8.9 |
+| IQ4_XS | | 9.5 |

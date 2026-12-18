@@ -288,3 +288,26 @@ decodes, and checks that zeroing the stored rows changes a decode row and
 leaves a prefill row alone. `qwen4exp.dflash2_ops` holds Q5_K and the
 Q8_1-row input (40 rows, three activation tiles) within 2% of the double
 product (measured: 0.3 to 0.6%) and every split of a pass to the same bits.
+
+## IQ experts on the F16 matrix cores, December 18, 2026
+
+UD-IQ2_XXS on gfx1150 against the same llama.cpp CPU base as
+[above](#ud-iq2_xxs-december-17-2026) (10,230 rows,
+`qwen4_35b_a3b_gpu_probe --kld-base`). Prefill now takes the IQ routed
+experts on the F16 matrix cores (`RoutedIqGatedGemm`, `RoutedIqGemm`) with
+F16 token rows, where the int8 route quantized them to Q8_1:
+
+| Prefill experts | Mean KL | Same top | NLL |
+| --- | ---: | ---: | ---: |
+| int8 route, `57214ea` | 0.0202 | 92.50% | 2.4583 |
+| F16 matrix cores | 0.0204 | 92.70% | 2.4582 |
+
+`qwen4exp.routed_iq_ops` holds both kernels within 0.2% of the largest
+double-precision product for every format, at the files' block scales (IQ4_XS
+with either sign), row counts that are not whole tiles and buckets of several
+tiles (measured: 0.03 to 0.07%), and a pass split at any token to the bits of
+the whole pass. `qwen4exp.wide_verification` runs a one-layer model with
+IQ2_XXS over IQ2_XS experts and one with IQ3_XXS over IQ4_XS: the last eight
+rows of a 220-token prompt are within 0.5% of the logit range of the same
+tokens decoded one at a time, as they were on the int8 route, and a prompt
+resumed at token 137 gives the bits of the one-pass rows.
