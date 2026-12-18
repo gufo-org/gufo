@@ -1,17 +1,17 @@
 {
   "schema": "gufo-benchmark-evidence/1",
-  "run": "gufo-2026-10-19-11813e51-memory-q4",
+  "run": "gufo-2026-12-18-04e41f8a-memory-q4",
   "evidence": {
     "artifactType": "model-bench-table",
+    "schemaVersion": 1,
+    "table": "memory-q4",
+    "target": "gufo",
     "mode": null,
+    "referenceName": "llama.cpp",
     "model": {
       "id": "Qwen3.8-27B",
       "variant": "q4"
-    },
-    "referenceName": "llama.cpp",
-    "schemaVersion": 1,
-    "table": "memory-q4",
-    "target": "gufo"
+    }
   },
   "results": [
     {

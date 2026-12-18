@@ -1,17 +1,17 @@
 {
   "schema": "gufo-benchmark-evidence/1",
-  "run": "gufo-2026-10-19-11813e51-single-ar-q4",
+  "run": "gufo-2026-12-18-04e41f8a-single-ar-q4",
   "evidence": {
     "artifactType": "model-bench-table",
+    "schemaVersion": 1,
+    "table": "single-ar-q4",
+    "target": "gufo",
     "mode": null,
+    "referenceName": "llama.cpp",
     "model": {
       "id": "Qwen3.8-27B",
       "variant": "q4"
-    },
-    "referenceName": "llama.cpp",
-    "schemaVersion": 1,
-    "table": "single-ar-q4",
-    "target": "gufo"
+    }
   },
   "results": [
     {
@@ -23,11 +23,11 @@
         "counts": [
           {
             "cache_n": 0,
-            "completion_sha256": "345b3854407a0cfb26722b892de7b7b3148b753ea915a06a9431d6d37f917d05",
+            "prompt_n": 2040,
+            "predicted_n": 128,
             "draft_n": 0,
             "draft_n_accepted": 0,
-            "predicted_n": 128,
-            "prompt_n": 2040
+            "completion_sha256": "b887e9b7a0ac7f2144912ac805b98881b22dd19accdad43b855eee35d6107d63"
           }
         ],
         "workload": "prose"
@@ -42,11 +42,11 @@
         "counts": [
           {
             "cache_n": 4096,
-            "completion_sha256": "51e58b937a62cdd6aca23f640e41343795dce391d48bb9065e52b04a84ac8776",
+            "prompt_n": 2042,
+            "predicted_n": 128,
             "draft_n": 0,
             "draft_n_accepted": 0,
-            "predicted_n": 128,
-            "prompt_n": 2042
+            "completion_sha256": "4c5a18a5e589b2034bb71e15c618895132c894a62923edad5ffd98d399c21113"
           }
         ],
         "workload": "prose"
@@ -61,11 +61,11 @@
         "counts": [
           {
             "cache_n": 8185,
-            "completion_sha256": "f0f5794cfda816c2895a38db473e36e7c8139cd308111fd3dd23523878d21f5c",
+            "prompt_n": 2047,
+            "predicted_n": 128,
             "draft_n": 0,
             "draft_n_accepted": 0,
-            "predicted_n": 128,
-            "prompt_n": 2047
+            "completion_sha256": "450d9c8eafddcd67367ec22fa89fab47fd063eaa671a392b9f04c064e3c51c53"
           }
         ],
         "workload": "prose"
@@ -80,11 +80,11 @@
         "counts": [
           {
             "cache_n": 12250,
-            "completion_sha256": "e33fa406cee33d879f6d21ca8c2c48979e291b8ef0d9e38904f61de3d9ba98a4",
+            "prompt_n": 2046,
+            "predicted_n": 128,
             "draft_n": 0,
             "draft_n_accepted": 0,
-            "predicted_n": 128,
-            "prompt_n": 2046
+            "completion_sha256": "a3d385b00ca4aabe2c05e1aca06fc899caf45ba383d845c35cd537cb0e3ed5a7"
           }
         ],
         "workload": "prose"
@@ -99,11 +99,11 @@
         "counts": [
           {
             "cache_n": 16325,
-            "completion_sha256": "901c29def907359a404f8a02f79a489fa0a44b8519f5aa129431dec0e01d7fbd",
+            "prompt_n": 2046,
+            "predicted_n": 128,
             "draft_n": 0,
             "draft_n_accepted": 0,
-            "predicted_n": 128,
-            "prompt_n": 2046
+            "completion_sha256": "55f5885afcd5646fb06695eab7ef05613e66809d5c7ffc687f105cbce0d723d5"
           }
         ],
         "workload": "prose"
@@ -118,11 +118,11 @@
         "counts": [
           {
             "cache_n": 32719,
-            "completion_sha256": "97fe54ed4e53a0316bd44eef7d4fda30176204159efbf12feddaa42dbbdcaf21",
+            "prompt_n": 2028,
+            "predicted_n": 128,
             "draft_n": 0,
             "draft_n_accepted": 0,
-            "predicted_n": 128,
-            "prompt_n": 2028
+            "completion_sha256": "7d97080ad8f8153f22b94b0b1d5e5b8d80adbe7c09a228379d2ff1b328200db8"
           }
         ],
         "workload": "prose"
@@ -137,11 +137,11 @@
         "counts": [
           {
             "cache_n": 65448,
-            "completion_sha256": "aa868443fb96bbdf398441bdafd755b91a7387950ce100de6eb6b7e1b6bdf2b1",
+            "prompt_n": 2057,
+            "predicted_n": 128,
             "draft_n": 0,
             "draft_n_accepted": 0,
-            "predicted_n": 128,
-            "prompt_n": 2057
+            "completion_sha256": "8568434ac5bb8aa572f0c86b2de14d768f6777814a334f7939c4fbe67bb070d6"
           }
         ],
         "workload": "prose"
@@ -156,11 +156,11 @@
         "counts": [
           {
             "cache_n": 130933,
-            "completion_sha256": "ca7cb4d2572f29e16ace694f10a33553841a34f0de5ab28f5b7314626a28517a",
+            "prompt_n": 2046,
+            "predicted_n": 128,
             "draft_n": 0,
             "draft_n_accepted": 0,
-            "predicted_n": 128,
-            "prompt_n": 2046
+            "completion_sha256": "c96ca84e1912f90249826915ddab80fd4a69587e79700e1822fbe42f8267f0c3"
           }
         ],
         "workload": "prose"

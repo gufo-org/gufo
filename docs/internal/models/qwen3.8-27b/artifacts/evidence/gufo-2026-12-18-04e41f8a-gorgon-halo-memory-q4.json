@@ -1,0 +1,36 @@
+{
+  "schema": "gufo-benchmark-evidence/1",
+  "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-memory-q4",
+  "evidence": {
+    "artifactType": "model-bench-table",
+    "schemaVersion": 1,
+    "table": "memory-q4",
+    "target": "gufo",
+    "mode": null,
+    "referenceName": "llama.cpp",
+    "model": {
+      "id": "Qwen3.8-27B",
+      "variant": "q4"
+    }
+  },
+  "results": [
+    {
+      "suite": "memory-q4",
+      "params": {
+        "workload": "16K prefix, pp4096 + tg128"
+      },
+      "evidence": {
+        "idle_gib": 0.0
+      }
+    },
+    {
+      "suite": "memory-q4",
+      "params": {
+        "workload": "pp2048 + tg128"
+      },
+      "evidence": {
+        "idle_gib": 0.0
+      }
+    }
+  ]
+}

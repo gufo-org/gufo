@@ -1,0 +1,356 @@
+{
+  "schema": "gufo-benchmark-evidence/1",
+  "run": "gufo-2026-12-18-04e41f8a-multi-ar-q4-ar-2",
+  "evidence": {
+    "schemaVersion": "1.0.0",
+    "artifactType": "servingBenchmark",
+    "benchmarkSchema": "gufo.serving-benchmark.v1",
+    "model": {
+      "id": "bench"
+    },
+    "workload": {
+      "id": "qwen3.8-27b-multi-ar-q4-gufo-ar",
+      "mode": "corpus",
+      "transport": "openai-chat-completions-sse",
+      "suiteSha256": "b88da26d719c0fa810935f91ea03109e4019c4da6ae35fa339776446dfc049e7",
+      "promptCount": 1,
+      "caseIds": [
+        "repetition_word"
+      ],
+      "categories": [
+        "repetitive"
+      ],
+      "corpusLayout": "homogeneous",
+      "paddingPolicy": "repeat-each-case",
+      "warmupPolicy": "first-cohort",
+      "warmupMaxOutputTokens": 16,
+      "maxOutputTokens": 128,
+      "temperature": 0.0,
+      "warmupRounds": 1,
+      "repetitions": 1,
+      "concurrency": [
+        2
+      ],
+      "endpointProfile": "gufo",
+      "cachePrompt": false,
+      "prefillFirst": false,
+      "pinnedReferenceSlots": false
+    },
+    "reference": {
+      "source": "report",
+      "workloadId": "qwen3.8-27b-multi-ar-q4-gufo-ar",
+      "suiteSha256": "b88da26d719c0fa810935f91ea03109e4019c4da6ae35fa339776446dfc049e7",
+      "modelId": "bench"
+    },
+    "metricDefinitions": {
+      "prefill_tokens_per_second": "actual server prefill tokens divided by server prefill time",
+      "decode_tokens_per_second": "completion tokens divided by server decode time",
+      "aggregate_output_tokens_per_second": "overall: completion tokens divided by the sum of measured round spans (end-to-end, includes prefill and queueing)",
+      "matchedRoundOutputTokensPerSecond": "aggregate output tokens per second over rounds whose completions all matched the reference hashes",
+      "draft_acceptance": "accepted support-model tokens divided by drafted support-model tokens",
+      "aggregate_total_tokens_per_second": "overall: actual prefill plus completion tokens divided by the sum of measured round spans; other statistics describe individual rounds",
+      "completion_sha256": "SHA-256 of generated text (and of the reasoning, when the model streamed any) for cross-concurrency exactness checks; generated text itself is omitted"
+    },
+    "warnings": [],
+    "modelBench": {
+      "table": "multi-ar-q4",
+      "target": "gufo",
+      "mode": "ar",
+      "measuredOn": "2026-12-18"
+    }
+  },
+  "results": [
+    {
+      "suite": "multi-ar-q4",
+      "params": {
+        "concurrency": 2
+      },
+      "evidence": {
+        "requestCount": 2,
+        "roundCount": 1,
+        "measuredSpanMs": 11483.026482999776,
+        "stage": {
+          "prefill_tokens_per_second": {
+            "median": 124.21151469500514,
+            "p95": 124.23363855466785,
+            "p99": 124.2356051199712,
+            "minimum": 124.18693262871324,
+            "maximum": 124.23609676129703
+          },
+          "decode_tokens_per_second": {
+            "median": 11.870785253417118,
+            "p95": 11.871302456502296,
+            "p99": 11.871348430109867,
+            "minimum": 11.870210583322478,
+            "maximum": 11.87135992351176
+          },
+          "whole_request_tokens_per_second": {
+            "median": 14.456421296354739,
+            "p95": 14.456514168281945,
+            "p99": 14.456522423564365,
+            "minimum": 14.456318105324508,
+            "maximum": 14.45652448738497
+          }
+        },
+        "latency": {
+          "request_ms": {
+            "median": 11482.786548999911,
+            "p95": 11482.860317500059,
+            "p99": 11482.866874700072,
+            "minimum": 11482.704583999748,
+            "maximum": 11482.868514000074
+          },
+          "client_ttft_ms": {
+            "median": 553.2340595002552,
+            "p95": 609.0318351503583,
+            "p99": 613.9916374303675,
+            "minimum": 491.23653100014053,
+            "maximum": 615.2315880003698
+          },
+          "server_ttft_ms": {
+            "median": 552.541659,
+            "p95": 608.4498758999999,
+            "p99": 613.41949518,
+            "minimum": 490.421418,
+            "maximum": 614.6619
+          },
+          "server_inter_token_ms": {
+            "median": 85.37455743700787,
+            "p95": 85.81477457519685,
+            "p99": 85.8539049874803,
+            "minimum": 84.88542728346457,
+            "maximum": 85.86368759055118
+          },
+          "server_max_inter_token_ms": {
+            "median": 226.915165,
+            "p95": 282.8214298,
+            "p99": 287.79087555999996,
+            "minimum": 164.797093,
+            "maximum": 289.033237
+          },
+          "client_event_inter_token_ms": {
+            "median": 85.37425816535244,
+            "p95": 85.81389334724159,
+            "p99": 85.85297203007617,
+            "minimum": 84.88577462992005,
+            "maximum": 85.86274170078482
+          },
+          "queue_ms": {
+            "median": 2.193776,
+            "p95": 2.6633131999999997,
+            "p99": 2.70504984,
+            "minimum": 1.672068,
+            "maximum": 2.715484
+          }
+        },
+        "aggregate": {
+          "prefill_tokens_per_second": {
+            "median": 6.618464227398184,
+            "p95": 6.618464227398184,
+            "p99": 6.618464227398184,
+            "minimum": 6.618464227398184,
+            "maximum": 6.618464227398184,
+            "overall": 6.618464227398184
+          },
+          "output_tokens_per_second": {
+            "median": 22.29377423965704,
+            "p95": 22.29377423965704,
+            "p99": 22.29377423965704,
+            "minimum": 22.29377423965704,
+            "maximum": 22.29377423965704,
+            "overall": 22.29377423965704
+          },
+          "total_tokens_per_second": {
+            "median": 28.912238467055225,
+            "p95": 28.912238467055225,
+            "p99": 28.912238467055225,
+            "minimum": 28.912238467055225,
+            "maximum": 28.912238467055225,
+            "overall": 28.912238467055225
+          }
+        },
+        "executionPlans": [
+          "batched-w2"
+        ],
+        "logicalConcurrency": [
+          2
+        ],
+        "physicalExecutionWidths": [
+          2
+        ],
+        "metricsSources": [
+          "gufo"
+        ],
+        "rounds": [
+          {
+            "repetition": 0,
+            "sampleCount": 2,
+            "span_ms": 11483.026482999776,
+            "prefill_tokens_per_second": 6.618464227398184,
+            "output_tokens_per_second": 22.29377423965704,
+            "total_tokens_per_second": 28.912238467055225
+          }
+        ],
+        "samples": [
+          {
+            "concurrency": 2,
+            "repetition": 0,
+            "request_index": 0,
+            "prompt_tokens": 38,
+            "cached_prompt_tokens": 0,
+            "completion_tokens": 128,
+            "prefill_tokens": 38,
+            "wall_ms": 11482.704583999748,
+            "client_ttft_ms": 491.23653100014053,
+            "client_event_inter_token_ms": 85.86274170078482,
+            "queue_ms": 2.715484,
+            "prefill_ms": 305.990326,
+            "decode_ms": 10782.252482,
+            "server_ttft_ms": 490.421418,
+            "server_inter_token_ms": 85.86368759055118,
+            "server_max_inter_token_ms": 289.033237,
+            "requested_logical_concurrency": 2,
+            "physical_execution_width": 2,
+            "execution_plan": "batched-w2",
+            "metrics_source": "gufo",
+            "cache_hit": false,
+            "draft_tokens": 0,
+            "draft_accepted_tokens": 0,
+            "draft_acceptance": null,
+            "case_id": "repetition_word",
+            "category": "repetitive",
+            "completion_sha256": "24d4b2ba40bd0f337229c9a0a75682732b31e562ebd2fd6882a9f72a5b319675",
+            "prefill_tokens_per_second": 124.18693262871324,
+            "decode_tokens_per_second": 11.87135992351176,
+            "whole_request_tokens_per_second": 14.45652448738497,
+            "finish_reason": "length"
+          },
+          {
+            "concurrency": 2,
+            "repetition": 0,
+            "request_index": 1,
+            "prompt_tokens": 38,
+            "cached_prompt_tokens": 0,
+            "completion_tokens": 128,
+            "prefill_tokens": 38,
+            "wall_ms": 11482.868514000074,
+            "client_ttft_ms": 615.2315880003698,
+            "client_event_inter_token_ms": 84.88577462992005,
+            "queue_ms": 1.672068,
+            "prefill_ms": 305.869236,
+            "decode_ms": 10783.296479999997,
+            "server_ttft_ms": 614.6619,
+            "server_inter_token_ms": 84.88542728346457,
+            "server_max_inter_token_ms": 164.797093,
+            "requested_logical_concurrency": 2,
+            "physical_execution_width": 2,
+            "execution_plan": "batched-w2",
+            "metrics_source": "gufo",
+            "cache_hit": false,
+            "draft_tokens": 0,
+            "draft_accepted_tokens": 0,
+            "draft_acceptance": null,
+            "case_id": "repetition_word",
+            "category": "repetitive",
+            "completion_sha256": "24d4b2ba40bd0f337229c9a0a75682732b31e562ebd2fd6882a9f72a5b319675",
+            "prefill_tokens_per_second": 124.23609676129703,
+            "decode_tokens_per_second": 11.870210583322478,
+            "whole_request_tokens_per_second": 14.456318105324508,
+            "finish_reason": "length"
+          }
+        ],
+        "speculative": {
+          "draftedTokens": 0,
+          "acceptedTokens": 0,
+          "acceptance": null,
+          "draftedPerOutputToken": 0.0,
+          "acceptedPerOutputToken": 0.0,
+          "requestAcceptance": {
+            "median": null,
+            "p95": null,
+            "p99": null,
+            "minimum": null,
+            "maximum": null
+          },
+          "requestsWithDrafts": 0,
+          "cacheHits": 0
+        },
+        "categories": {
+          "repetitive": {
+            "draftedTokens": 0,
+            "acceptedTokens": 0,
+            "acceptance": null,
+            "draftedPerOutputToken": 0.0,
+            "acceptedPerOutputToken": 0.0,
+            "requestAcceptance": {
+              "median": null,
+              "p95": null,
+              "p99": null,
+              "minimum": null,
+              "maximum": null
+            },
+            "requestsWithDrafts": 0,
+            "cacheHits": 0,
+            "decode_tokens_per_second": {
+              "median": 11.870785253417118,
+              "p95": 11.871302456502296,
+              "p99": 11.871348430109867,
+              "minimum": 11.870210583322478,
+              "maximum": 11.87135992351176
+            },
+            "completionHashes": [
+              "24d4b2ba40bd0f337229c9a0a75682732b31e562ebd2fd6882a9f72a5b319675"
+            ],
+            "completionHashCounts": {
+              "24d4b2ba40bd0f337229c9a0a75682732b31e562ebd2fd6882a9f72a5b319675": 2
+            }
+          }
+        },
+        "cases": {
+          "repetition_word": {
+            "draftedTokens": 0,
+            "acceptedTokens": 0,
+            "acceptance": null,
+            "draftedPerOutputToken": 0.0,
+            "acceptedPerOutputToken": 0.0,
+            "requestAcceptance": {
+              "median": null,
+              "p95": null,
+              "p99": null,
+              "minimum": null,
+              "maximum": null
+            },
+            "requestsWithDrafts": 0,
+            "cacheHits": 0,
+            "decode_tokens_per_second": {
+              "median": 11.870785253417118,
+              "p95": 11.871302456502296,
+              "p99": 11.871348430109867,
+              "minimum": 11.870210583322478,
+              "maximum": 11.87135992351176
+            },
+            "completionHashes": [
+              "24d4b2ba40bd0f337229c9a0a75682732b31e562ebd2fd6882a9f72a5b319675"
+            ],
+            "completionHashCounts": {
+              "24d4b2ba40bd0f337229c9a0a75682732b31e562ebd2fd6882a9f72a5b319675": 2
+            },
+            "matchesReference": true,
+            "matchesC1": true
+          }
+        },
+        "corpusPromptCount": 1,
+        "scheduledPromptCount": 2,
+        "completionExactness": {
+          "comparedRequests": 2,
+          "exactRequests": 2,
+          "exactRate": 1.0,
+          "comparedCases": 1,
+          "matchedCases": 1,
+          "matchedRounds": 1,
+          "matchedRoundOutputTokensPerSecond": 22.29377423965704
+        }
+      }
+    }
+  ]
+}

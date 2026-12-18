@@ -1,0 +1,16 @@
+{
+  "schema": "gufo-benchmark-evidence/1",
+  "run": "gufo-2026-12-18-04e41f8a-gorgon-halo-loading",
+  "evidence": {
+    "artifactType": "model-bench-table",
+    "schemaVersion": 1,
+    "table": "loading",
+    "target": "gufo",
+    "mode": "dflash2",
+    "referenceName": "llama.cpp",
+    "model": {
+      "id": "Qwen3.8-27B",
+      "variant": null
+    }
+  }
+}
