@@ -18,6 +18,9 @@ mkdir -p "$metrics_dir"
     [ -e "$p/rx_speed" ] || continue
     port=$(basename "$p")
     partner=$(cat "$p/device_name" 2>/dev/null || echo unknown)
+    # The peer names itself: escape it, or one quote breaks the whole file.
+    partner=${partner//\\/\\\\}
+    partner=${partner//\"/\\\"}
     # The XDomain can go away between the reads (peer unplugging): skip it then.
     echo "usb4_link_up{port=\"$port\",partner=\"$partner\"} 1"
     for dir in rx tx; do
