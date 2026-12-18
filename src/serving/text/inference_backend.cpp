@@ -730,7 +730,16 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
           .world_size = pair->world_size,
           .max_context = desc.max_context,
           .max_draft_tokens = impl_->tp_max_draft_tokens,
-          .use_mtp = desc.capabilities.multi_token_decode,
+          // "use_mtp" here means a speculative backend is active, not the
+          // model's (session-)batching capability. Deriving it from the
+          // capability made the TP=2 control handshake impossible for
+          // batch-capable engines (e.g. inkling2) when no speculative
+          // backend is configured: the capability flag is true whenever the
+          // engine batch-decodes sessions, while tp_max_draft_tokens is
+          // zero without --speculative, so the validator always rejected
+          // the pair. Derive it from the configured draft width instead —
+          // non-zero exactly when a speculative backend is active.
+          .use_mtp = impl_->tp_max_draft_tokens != 0,
           .prefill_chunk_tokens =
               static_cast<std::uint32_t>(desc.scheduling.pass_tokens),
           .sessions = static_cast<std::uint32_t>(session_count),
