@@ -73,6 +73,10 @@ inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
  * so it keeps DS41_FIRST_PREFILL_BATCH rows. */
 inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 4096;
 inline constexpr uint32_t DS41_FIRST_PREFILL_BATCH = 2048;
+/* Rows of a pass beside other sessions (the scheduling profile's pass): the
+ * wider default passes held a short arrival's first token behind 2.6 s of
+ * prefill instead of 1.4 s (prefill-scheduling). */
+inline constexpr uint32_t DS41_SHARED_PREFILL_BATCH = 2048;
 inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
 /* Rows of a streamed engine's wide prefill passes (ds41_decoder_map_wide).
  * Every pass reads each uncached expert its rows route to, so fewer, wider
