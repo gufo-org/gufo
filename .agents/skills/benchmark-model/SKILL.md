@@ -414,9 +414,9 @@ place loading immediately before memory in the rendered card:
 2. **Single user, speculative** (`single-drafter`, whichever drafter the
    published serving command runs: DFlash2 / DSpark / MTP; the suite keeps it
    in `fixed.drafter`). Same depth grid: every canonical depth (0, 4,096 ...
-   1,048,576) whose turn fits `model.max_context` with its depth tolerance
-   free, plus the deepest 4,096-aligned depth that fits (258,048 for 262,144,
-   1,040,384 for 1,048,576); `long_context` in `bench.json` starts a second
+   1,000,000) whose turn fits `model.max_context` with its depth tolerance
+   free, plus the deepest 4,096-aligned depth that fits, up to the grid's
+   1,000,000 (258,048 for 262,144; 1,000,000 for 1,048,576); `long_context` in `bench.json` starts a second
    server for the depths beyond `context`. `--context` caps every server and
    rejects depths it cannot hold. Retain accepted draft tokens per step in the
    result evidence, without displaying them in the results card. Two workloads, because speculative decoding depends on the

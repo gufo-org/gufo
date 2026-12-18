@@ -41,7 +41,7 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 | 131,072 | 1255.34 | 42.46 | +2856.5% | 25.24 | 7.74 | +226.1% |
 | 262,144 | TODO | TODO | TODO | TODO | TODO | TODO |
 | 524,288 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, autoregressive](artifacts/charts/single-ar.svg)
@@ -65,8 +65,10 @@ bench.json names no llama.cpp DFlash2 setup for Inkling, so its column is AR.
 | 131,072 | TODO | TODO | 7.74 | TODO | TODO | 7.74 | TODO |
 | 262,144 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 | 524,288 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
-| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
+
+![Single user, DFlash2](artifacts/charts/single-drafter.svg)
 
 ## Multiple users, DFlash2
 
@@ -399,7 +401,7 @@ agree within 0.1 GiB.
 | 131,072 | 1342.55 | TODO | TODO | 26.14 | TODO | TODO |
 | 262,144 | TODO | TODO | TODO | TODO | TODO | TODO |
 | 524,288 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ### Multiple users, autoregressive
