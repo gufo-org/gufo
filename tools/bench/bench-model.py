@@ -37,6 +37,10 @@ WEIGHTS = {
     "deepseek-v4.1-flash": {"default": {
         "gguf": "deepseek41/UD-IQ2_XXS/*-00001-of-*.gguf",
         "dspark": "deepseek41/*DSpark-draft*.gguf"}},
+    # --weights q2-k-xl: the TP=2 pair's model (one host streams its experts)
+    "deepseek-v4.1-flash@q2-k-xl": {"default": {
+        "gguf": "deepseek41-q2/UD-Q2_K_XL/*-00001-of-*.gguf",
+        "dspark": "deepseek41-q2/*DSpark-draft*.gguf"}},
     "inkling-2-mini": {"default": {
         "gguf": "inkling-2-mini/Inkling-2-Mini-UD-Q4_K_XL.gguf",
         "draft": "inkling-2-mini/*DFlash2*.gguf"}},
@@ -50,6 +54,8 @@ WEIGHTS = {
     "qwen3.8-27b": {
         "q4": {"gguf": "qwen27-q4/Qwen3.8-27B-UD-Q4_K_XL.gguf", "draft": "qwen27-q4/*DFlash2*.gguf"},
         "q8": {"gguf": "qwen27-q8/*Q8*.gguf", "draft": "qwen27-q8/*DFlash2*.gguf"}},
+    # extension models (--model-dir): keyed by their bench.json `model.docs`
+    "lfm3": {"default": {"gguf": "lfm3-1.7b/LFM3-1.7B-Q8_0.gguf"}},
 }
 
 COLD_PROBE_BLOCK = 128 << 10
@@ -312,11 +318,18 @@ def main():
                     help="also measure the model-specific `*-drafter-<tech>` tables of a second drafter; "
                          "by default only the canonical tables (AR and the served drafter) run")
     ap.add_argument("--table-timeout", type=int, default=4 * 3600)
+    ap.add_argument("--weights", metavar="SET",
+                    help="another weight set of MODEL from WEIGHTS (MODEL@SET), e.g. q2-k-xl")
+    ap.add_argument("--model-dir", type=Path,
+                    help="an extension model's docs directory (holding artifacts/bench.json); "
+                         "default docs/internal/models/MODEL")
+    ap.add_argument("--extension", metavar="NAME=VERSION@REVISION",
+                    help="the extension release an extension model runs (recorded on every run)")
     ap.add_argument("extra", nargs="*", help="after --: extra `model-bench run` options, e.g. -- --depths 4096,8192")
     args = ap.parse_args()
 
     rev = subprocess.run(["git", "-C", ROOT, "rev-parse", "--short=8", "HEAD"], capture_output=True, text=True).stdout.strip()
-    model_dir = ROOT / "docs/internal/models" / args.model
+    model_dir = (args.model_dir or ROOT / "docs/internal/models" / args.model).resolve()
     if not (model_dir / "artifacts/bench.json").exists():
         sys.exit(f"{args.model}: no artifacts/bench.json; model-bench has no runner for it")
     out = (args.out or ROOT / "artifacts/bench-model" / args.model / f"{time.strftime('%Y%m%d-%H%M')}-{rev}").resolve()
@@ -338,13 +351,16 @@ def main():
 
     config = json.loads((model_dir / "artifacts/bench.json").read_text())
     only = [v for v in args.variants.split(",") if v]
-    flags, present, files = resolve_weights(args.model, config, only)
+    flags, present, files = resolve_weights(f"{args.model}@{args.weights}" if args.weights else args.model,
+                                            config, only)
     if not present:
         sys.exit(f"{args.model}: no weights under {STORE} (set GUFO_MODELS_DIR)")
     if set(present) != set(config.get("variants", {"default": 0})):
         config["variants"] = {v: config["variants"][v] for v in present}
         override = out / "bench.json"; override.write_text(json.dumps(config, indent=2))
         flags += ["--config", str(override)]
+    if args.extension:
+        flags += ["--extension", args.extension]
     evict_cmd = shlex.join([sys.executable, str(Path(__file__).resolve()), "evict", *files])
     depths = sorted({int(d) for t in config.get("tables", {}).values() if isinstance(t, dict)
                      for key in ("depths", "tp2_depths") for d in t.get(key, []) if int(d) >= args.min_depth})

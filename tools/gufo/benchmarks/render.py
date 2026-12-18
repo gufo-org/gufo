@@ -1,6 +1,7 @@
 """Generic Markdown tables for any suite, between `<!-- bench:<suite-id> -->` markers.
 
-Rows are the suite's axis values in result order; columns are metric x engine
+Rows are the suite's axis values in result order (ascending when every row
+axis is numeric, such as depth or users); columns are metric x engine
 (the subject first, then the `compare` engine, then any other), with a gain
 column after each compared pair. Engine names appear in the headers only when
 the suite holds more than one engine. A suite's optional `display` object
@@ -167,8 +168,13 @@ def render_suite(document: dict[str, Any], registry: dict[str, Any], suite: dict
         key = repr([result["params"].get(a) for a in row_axes])
         row = rows.setdefault(key, {"params": result["params"], "cells": {}})
         row["cells"][(result["params"].get(pivot) if pivot else None, result["engine"])] = result
+    ordered = list(rows.values())
+    numeric = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool)
+    if row_axes and all(numeric(row["params"].get(a)) for row in ordered for a in row_axes):
+        # numeric axes (depth, users) read in ascending order whatever the results' order
+        ordered.sort(key=lambda row: [row["params"][a] for a in row_axes])
     lines = ["| " + " | ".join(header) + " |", "| " + " | ".join(align) + " |"]
-    for row in rows.values():
+    for row in ordered:
         cells = [label(a, row["params"][a]) for a in row_axes] or [suite["title"]]
         numbers: dict[tuple[Any, str, str], float | None] = {}
         for group in groups:
