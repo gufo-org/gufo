@@ -368,7 +368,7 @@ class RepositoryTest(unittest.TestCase):
                                            and re.search(rb"__global__", (ROOT / p).read_bytes())))]
         self.assertTrue(kernels)
         self.assertEqual([p for p in kernels if not kernel(p)], [])
-        dirs = {str(Path(p).parent) for p in tracked}
+        dirs = {Path(p).parent.as_posix() for p in tracked}
         for glob in table["paths"]:
             literal = glob.split("*", 1)[0].rsplit("/", 1)[0]
             with self.subTest(glob=glob):
