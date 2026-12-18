@@ -10,7 +10,9 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <csignal>
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -171,6 +173,22 @@ void Settle(TpPeerStore& store) {
     count += item.path().extension() == ".tps";
   }
   return count;
+}
+
+/// Gives key's half on disk a write time `order` seconds after a fixed past
+/// time. A restart orders halves by write time, and halves written within one
+/// file system clock tick tie, so tests that depend on that order set it.
+void SetWriteOrder(const std::filesystem::path& root, std::uint64_t key,
+                   int order) {
+  std::array<char, 17> name{};
+  std::snprintf(name.data(), name.size(), "%016llx",
+                static_cast<unsigned long long>(key));
+  const auto path = root / "tp2-peer" / (std::string(name.data()) + ".tps");
+  if (std::filesystem::exists(path)) {
+    std::filesystem::last_write_time(
+        path, std::filesystem::file_time_type::clock::now() -
+                  std::chrono::hours(1) + std::chrono::seconds(order));
+  }
 }
 
 void TestRamOnly() {
@@ -671,6 +689,7 @@ void TestDiskBound() {
       Stash(store, key, 4);
       Publish(store, static_cast<std::uint8_t>(key), {key});
       Settle(store);
+      SetWriteOrder(root, key, static_cast<int>(key));
     }
     Require(Halves(root) == 2 && store.Snapshot().disk_full >= 1 &&
                 store.Snapshot().disk_bytes == 64,
