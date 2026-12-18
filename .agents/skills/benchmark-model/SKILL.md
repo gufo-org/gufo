@@ -30,6 +30,36 @@ check `/sys/firmware/acpi/platform_profile`: Balanced and Performance can
 differ materially with identical binaries. Monitor the profile throughout
 long sweeps and retain their warmup/cache history.
 
+Prepare each measuring host the same way, and record what you did in the run
+notes:
+
+- **Nothing else resident.** If the host runs resident model services (a
+  llama-swap proxy, other servers), unload them; never measure beside a
+  loaded model. Unload rather than stop a service you do not own: llama-swap
+  answers `GET http://<host>:<port>/unload` (POST is 405) and lists loaded
+  models at `GET /running`. Check that `/running` is empty and no other
+  `gufo` or `llama-server` process holds the GPU before and after every table;
+  if something loaded meanwhile, unload it and re-measure that table.
+- **One model process per host.** Gufo or the reference, never both. Before
+  each launch check for running model servers and free memory; stop a process
+  by its PID, never by a name pattern.
+- **Contained.** Run the driver, and any other launch, inside
+  `systemd-run --user --scope -p MemoryMax=<what the model needs> -p
+  TasksMax=4096 -- ...`, so an overrun fails that scope instead of the host.
+  A model needing most of the host's memory runs alone.
+- **Thermal idle, not fixed sleeps.** Measure the idle GPU edge temperature
+  (amdgpu hwmon `edge`) once per host after unloading. Before each table, and
+  between the Gufo and reference legs, poll until it is back near that
+  baseline (within about 5 °C). Record the platform profile and CPU/GPU
+  temperatures at the start and end of every table.
+- **No other heavy work.** Build Gufo and the reference before measuring; no
+  builds, development shells or large copies on the host while a table runs.
+- **Hosts by platform.** Compare only within one platform, and run a Gufo
+  table and its reference on the same host. Strix Halo is the default
+  published platform; Gorgon Halo and Strix Point results are separate
+  platforms in their own `@<platform-slug>` tables. Hosts of one platform use
+  the same power profile; if one differs, stop and report it.
+
 Start long runs in the background with output redirected to a log. Inspect
 progress and process status at short intervals while continuing independent
 work; do not leave a run unreviewed. Before starting, establish
