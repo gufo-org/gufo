@@ -38,7 +38,9 @@ bool Accepts(const JsonConstraint& grammar, std::string_view text) {
   return grammar.Complete(state);
 }
 
-// Mistral's calls have no close literal: the JSON object ends the call.
+// Mistral's calls have no close literal: [TOOL_CALLS]NAME[ARGS]{...} ends with
+// its JSON object. A syntax may omit close only when JSON arguments follow a
+// name suffix; tagged and keyword arguments have no such end.
 void TestToolSyntaxWithoutClose() {
   JsonConstraint::ToolSyntax syntax{.open = "<[TOOL_CALLS]>",
                                     .name_suffix = "<[ARGS]>",

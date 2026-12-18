@@ -121,12 +121,6 @@ public:
     // A complete call header (`open` + `name_prefix`) written inside the
     // reasoning phase ends it, as for the Qwen grammar.
     bool reasoning_header{false};
-    // Whether a call may end without `close`: JSON arguments after a
-    // name_suffix end with their object's last brace (Mistral's
-    // [TOOL_CALLS]NAME[ARGS]{...}). Tagged and keyword arguments do not.
-    bool EndsItself() const {
-      return !name_suffix.empty() && !tagged && !values.keyword_root;
-    }
     auto operator<=>(const ToolSyntax&) const = default;
   };
   // The descriptor of a built-in native format; kJson has none
