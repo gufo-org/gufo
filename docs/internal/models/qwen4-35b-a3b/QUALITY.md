@@ -313,3 +313,17 @@ eight rows of a 220-token prompt are within 1% of that range of the same
 tokens decoded one at a time (measured: 0.53 to 0.55%; a 10% error in the
 down projection gives 1.7%), and a prompt resumed at token 137 gives the bits
 of the one-pass rows.
+
+On the file itself the rows do not depend on the pass width either: for a
+51,476-token prompt of this repository's C++ (UD-IQ2_XXS, `dc3c2c8`), the 64
+logit rows before token 14,208 and the 64 before token 28,416 are bit-equal
+between 14,208-row passes, the widest a served prompt takes, and 1,776-row
+passes (`qwen4_35b_a3b_gpu_probe --batch <rows> --logit-rows 64 --dump`).
+
+Not measured: KL against the int8 route on windows longer than 2,048 tokens.
+On one 152,735-token filler prompt (greedy, up to 128 tokens out) the two
+routes' answers differ in wording for all three 2-bit files. For two of them
+the F16 route's answer was the poorer one: UD-IQ2_XXS repeated the first
+filler line where the int8 route summarized, and Swift IQ2_XXS described the
+request. Swift Q2_K_XL summarized on both. On a 51,535-token code review each
+of the six answers named a bug. This is one prompt per file.

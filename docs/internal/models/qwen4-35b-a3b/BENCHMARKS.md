@@ -524,3 +524,23 @@ performance, tok/s of two runs each:
 | UD-IQ2_XXS | 1,285, 1,286 | 1,298, 1,330 |
 | Swift IQ2_XXS | 1,275, 1,294 | 1,309, 1,327 |
 | Swift Q2_K_XL | 1,242, 1,241 | 1,257, 1,260 |
+
+Long prompts, served with MTP drafts, thinking off, greedy: `dc3c2c8` (the
+packed stores included) against `57214ea`, performance profile, on AC, idle
+APU power 5.0 to 5.8 W, one request per cell, the two builds alternating per
+file. The 51,535-token prompt is a review of this repository's C++ at a
+65,536-token context (512 tokens out). The 152,735-token prompt is filler
+lines with a one-sentence summary request at a 163,840-token context (up to
+128 out). Prefill tok/s, with the time to the first token:
+
+| File | 51,535 tokens, before | After | 152,735 tokens, before | After |
+| --- | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | 763 (67.5 s) | 1,039 (49.6 s) | 714 (214 s) | 943 (162 s) |
+| Swift IQ2_XXS | 757 (68.1 s) | 1,025 (50.3 s) | 700 (218 s) | 924 (165 s) |
+| Swift Q2_K_XL | 734 (70.2 s) | 979 (52.6 s) | 662 (231 s) | 853 (179 s) |
+
+The 152,735-token request costs 6.5, 5.9 and 6.2 kJ of APU energy above idle
+against 8.8, 8.0 and 8.0 kJ (39 to 46 W in both builds, 89 to 100 °C at the
+hottest sample). Device memory is the same in both builds: 21.1 to 21.3 GB of
+GTT at the 163,840-token context (24.3 GB for Swift Q2_K_XL) and 19.1 to
+19.5 GB at 65,536 (22.3 GB).
