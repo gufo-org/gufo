@@ -496,7 +496,12 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt,
       set_error(error, capacity, "prefill cancelled");
       return DS41_SESSION_SYNC_INTERRUPTED;
     }
-    const uint32_t count = (uint32_t)std::min(batch, n - i);
+    /* The first batch waits for its own Engram rows (nothing ran to read
+     * them ahead), so it stays at DS41_FIRST_PREFILL_BATCH rows; the later
+     * ones are read during the batch before them and take the full width. */
+    const size_t width =
+        i == start ? std::min<size_t>(batch, DS41_FIRST_PREFILL_BATCH) : batch;
+    const uint32_t count = (uint32_t)std::min(width, n - i);
     const size_t next = i + count;
     const bool last = next == n;
     ds41_decoder_set_lookahead(

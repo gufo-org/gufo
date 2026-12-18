@@ -268,8 +268,8 @@ struct LayerState {
   float* pool_score = nullptr;
 };
 
-/* Batch capacity: up to the engine's prefill batch (2048 tokens by default,
- * where the routed expert tiles average 32 rows per expert), fewer when the
+/* Batch capacity: up to the engine's prefill batch (4096 tokens by default,
+ * where the routed expert tiles average 64 rows per expert), fewer when the
  * activations (about 0.6 MiB per token) would leave less than kDeviceReserve
  * of device memory free. On gfx1151 the
  * reported free memory runs about 1 GiB below MemAvailable, so this keeps
