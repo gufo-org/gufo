@@ -597,6 +597,18 @@ def _measure_depth(session: Session, base_url: str, tokenizer: Tokenizer, *, dep
     raise RuntimeError(f"depth {depth}: cached prefix outside tolerance after 4 attempts")
 
 
+def _stored_reference(report: dict[str, Any]) -> dict[str, Any] | None:
+    """The C1 completion hashes of a stored report; None when they are not in the local evidence.
+
+    Evidence is never committed, so a report measured on another machine or
+    before a fresh checkout carries no per-case completions.
+    """
+    try:
+        return reference_report(report)
+    except ValueError:
+        return None
+
+
 def run_multi(session: Session, table: TableSpec, display_table: TableSpec | None = None) -> None:
     workloads = table.workload_tables()
     if workloads:
@@ -641,15 +653,19 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
         ar_target = target if session.target == "gufo" else "gufo"
         own_ar = (target, mode) == (ar_target, "ar")
         ar_report = store.legacy_artifact(cfg, table, ar_target, "ar")
+        missing_hint = (f"qualify C1 AR once on this machine (run --table {table.base or table.id} --mode ar) "
+                        f"so its local evidence (--log-dir) holds the C1 completions")
         if not own_ar and ar_report is not None:
-            reference = reference_report(ar_report)
+            reference = _stored_reference(ar_report)
+            if reference is None:
+                raise RuntimeError(f"{table.id}: no isolated AR completion hashes in the local evidence; "
+                                   f"{missing_hint}")
         if mode != "ar":
             missing = case_ids - set((reference or {}).get("hashes", {}))
             if missing:
                 raise RuntimeError(
                     f"{table.id}: missing isolated AR completion hashes for {', '.join(sorted(missing))}; "
-                    f"qualify C1 AR once (run --table {table.base or table.id} --mode ar) "
-                    f"so its local evidence (--log-dir) holds the C1 completions"
+                    f"{missing_hint}"
                 )
         if session.fresh:
             store.clear(cfg, table, target, mode)
@@ -657,7 +673,10 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
         for users in keys:
             if own_ar and reference is None and combined is not None and "c1" in combined.get("results", {}):
                 # Gufo AR C2+ compares against this same slot's C1 completions.
-                reference = reference_report(combined)
+                reference = _stored_reference(combined)
+                if reference is None and users != 1:
+                    raise RuntimeError(f"{table.id}: C{users} has no C1 completion hashes in the local "
+                                       f"evidence to compare against; {missing_hint}")
             context = int(spec["context"])
             server = session.server(table, mode=mode, context=context if session.target == "gufo" else context * users,
                                     sessions=users, tag=f"{mode or 'ref'}-c{users}")
