@@ -34,15 +34,28 @@ jobs:
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: python3 tools/ci/check-extension-api.py --base "$(git rev-parse HEAD^1)" --labels "$PR_LABELS"
 
-      # HEAD^2 is the pull request's head, so base...head is its own diff: the
-      # one a contributor measures locally. The job keeps its name for branch
-      # protection.
+      # HEAD^2 is the pull request's head. An ordinary pull request reports
+      # freshness over its own diff (base...head, the one a contributor
+      # measures locally) without failing. The release pull request
+      # (release-please's branch) must pass it over everything since the
+      # previous release tag, whatever its title. The job keeps its name for
+      # branch protection and the release workflow's required checks.
       - name: Check that changed models were re-measured
         if: ${{ !cancelled() }}
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
-        run: >-
-          python3 tools/ci/check-benchmarks-fresh.py
-          --base "$(git rev-parse HEAD^1)" --head "$(git rev-parse HEAD^2)"
-          --title "$PR_TITLE" --labels "$PR_LABELS"
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          head=$(git rev-parse HEAD^2)
+          if [[ "$HEAD_REF" == release-please--* ]]; then
+            base=$(git describe --tags --abbrev=0 --match 'v[0-9]*' HEAD^1)
+            mode=--release
+          else
+            base=$(git rev-parse HEAD^1)
+            mode=--advisory
+          fi
+          python3 tools/ci/check-benchmarks-fresh.py "$mode" \
+            --base "$base" --head "$head" --title "$PR_TITLE" --labels "$PR_LABELS"

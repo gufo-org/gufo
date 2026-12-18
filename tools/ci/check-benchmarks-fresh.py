@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
-"""Fail a performance pull request that does not re-measure the models it changes.
+"""Fail a release that does not re-measure the models its changes touch.
 
-The gate runs when the title's Conventional type is `perf`, or `feat` with a
-change to a kernel path from benchmark-kernel-paths.json. It then maps the
+The release pull request runs the gate with `--release` over everything since
+the previous release tag, whatever its title. Ordinary pull requests run it
+with `--advisory`: the summary is written, the exit status is always 0. Either
+way the gate applies when `--release` is given or when the title's
+Conventional type is `perf`, or `feat` with a change to a kernel path from
+benchmark-kernel-paths.json. It then maps the
 changed measured files (gufo.benchmarks.is_measured) to models:
 
 - Direct: a changed file matches a model's `model.sources` globs in
@@ -35,7 +39,7 @@ platform (the host's `platform`) counts; the summary names it.
 The label `benchmarks-not-affected` skips the freshness requirement (give the
 reason in the pull request body); unreadable benchmarks.json files still fail.
 
-    check-benchmarks-fresh.py --base REV --head REV --title TITLE --labels JSON
+    check-benchmarks-fresh.py --base REV --head REV --title TITLE --labels JSON [--release | --advisory]
     check-benchmarks-fresh.py --print-patch-id [--base REV] [--head REV]
 """
 
@@ -116,8 +120,10 @@ def matcher(globs):
     return lambda path: any(r.fullmatch(path) for r in regexes)
 
 
-def trigger(title, files, kernel=None):
+def trigger(title, files, kernel=None, release=False):
     """Why the gate runs for this title and change, or None."""
+    if release:
+        return {"reason": "the release pull request", "kernel_files": []}
     if TITLE.validate(title) is not None:
         return None
     kind = TRIGGER_TYPE.match(title)[1]
@@ -331,13 +337,15 @@ def freshness(repo, base, head, model, doc, patch_id, changed_files, registry=No
     return True, f"{which}; re-measures {_short(needed, 4)}"
 
 
-def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None):
-    """The gate's result as a dict; `root` is the source tree at the head."""
+def evaluate(base, head, title, labels, repo=ROOT, root=None, kernel=None, release=False,
+             advisory=False):
+    """The gate's result as a dict; `root` is the source tree at the head. An advisory result
+    reports what a release would require; its `ok` still says whether that holds."""
     root = root or repo
     files = names(repo, "diff", "-z", "--name-only", "--no-renames", "--no-relative", "--no-ext-diff",
                   f"{base}...{head}")
-    why = trigger(title, files, kernel)
-    result = {"title": title, "trigger": why, "escaped": ESCAPE_LABEL in labels,
+    why = trigger(title, files, kernel, release)
+    result = {"title": title, "trigger": why, "advisory": advisory, "escaped": ESCAPE_LABEL in labels,
               "files": len(files), "direct": [], "nearby": [], "including": 0, "pending": [],
               "errors": []}
     if why is None:
@@ -402,6 +410,9 @@ def fix_command(entry):
 
 def markdown(result):
     lines = ["## Benchmark freshness", ""]
+    if result.get("advisory"):
+        lines += ["Advisory: only the release pull request must pass this check; it re-measures "
+                  "every model changed since the previous release.", ""]
     why = result["trigger"]
     if why is None:
         lines.append("Not triggered: the title is not `perf`, and not `feat` with a kernel change.")
@@ -453,7 +464,9 @@ def markdown(result):
     if result["escaped"] and stale and not result["errors"]:
         lines += [f"PASS: skipped by the `{ESCAPE_LABEL}` label.", ""]
     else:
-        lines += ["PASS" if result["ok"] else "FAIL", ""]
+        lines += ["PASS" if result["ok"] else
+                  "NOT FRESH (advisory; the release requires it)" if result.get("advisory") else
+                  "FAIL", ""]
     return "\n".join(lines)
 
 
@@ -470,6 +483,11 @@ def main(argv=None):
     parser.add_argument("--print-patch-id", action="store_true",
                         help="print the code patch-id and exit")
     parser.add_argument("--json", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--release", action="store_true",
+                      help="apply the gate whatever the title (the release pull request)")
+    mode.add_argument("--advisory", action="store_true",
+                      help="report only: exit 0 even when a model is not fresh")
     args = parser.parse_args(argv)
     if args.print_patch_id:
         try:
@@ -482,14 +500,15 @@ def main(argv=None):
     labels = json.loads(args.labels)
     if not isinstance(labels, list):
         parser.error("--labels must be a JSON list")
-    result = evaluate(args.base, args.head or "HEAD", args.title, labels, args.repo, args.root)
+    result = evaluate(args.base, args.head or "HEAD", args.title, labels, args.repo, args.root,
+                      release=args.release, advisory=args.advisory)
     text = json.dumps(result, indent=2) + "\n" if args.json else markdown(result)
     sys.stdout.write(text)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(markdown(result))
-    return 0 if result["ok"] else 1
+    return 0 if result["ok"] or args.advisory else 1
 
 
 if __name__ == "__main__":

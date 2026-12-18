@@ -212,10 +212,11 @@ kernel microbenchmarks and quality results. Another platform is no reason to
 keep a table by hand: its results go in the same file under a
 `@<platform-slug>` marker, as the Qwen3.8 27B Strix Point table does.
 
-The re-measure rule: a `perf` pull request, or a `feat` one touching kernel
-paths, updates the `benchmarks.json` of each model whose `model.sources` it
-changes with a Gufo run of its code (matching `patch_id`, or a `version` on
-the branch with no later code change) that re-measures every measured point
+The re-measure rule: before a release, the `benchmarks.json` of each model
+whose `model.sources` changed since the previous release holds a Gufo run of
+the release's code (matching `patch_id`, or a `version` on
+the branch with no later code change; for a single `perf` pull request, or a
+`feat` one touching kernel paths, the same rule is advisory) that re-measures every measured point
 of its derived highlights at depths up to 131,072 (without any, one of the
 profile's required suites); deeper canonical depths, up to `max_context`, are
 measured in campaigns and releases, not per pull request. Models

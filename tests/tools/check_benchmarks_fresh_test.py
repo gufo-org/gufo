@@ -369,6 +369,27 @@ class GateTest(unittest.TestCase):
         self.assertEqual(out.getvalue().strip(),
                          GATE.bench.code_patch_id(self.repo.path, "HEAD", "main"))
 
+    def test_release_applies_whatever_the_title(self):
+        self.code(2)
+        self.assertIsNone(self.run_gate("chore(main): release 1.2.3")["trigger"])
+        result = GATE.evaluate("main", "HEAD", "chore(main): release 1.2.3", [], self.repo.path,
+                               release=True)
+        self.assertEqual(result["trigger"]["reason"], "the release pull request")
+        self.assertFalse(result["ok"])
+        self.assertTrue(GATE.evaluate("main", "HEAD", "chore(main): release 1.2.3",
+                                      [GATE.ESCAPE_LABEL], self.repo.path, release=True)["ok"])
+
+    def test_advisory_reports_but_passes(self):
+        self.code(2)
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"GITHUB_STEP_SUMMARY": ""}), contextlib.redirect_stdout(out):
+            code = GATE.main(["--repo", str(self.repo.path), "--base", "main", "--head", "HEAD",
+                              "--title", "perf(foo): faster", "--labels", "[]", "--advisory"])
+        self.assertEqual(code, 0)
+        self.assertIn("Advisory: only the release pull request", out.getvalue())
+        self.assertIn("NOT FRESH (advisory", out.getvalue())
+        self.assertIn("model-bench.py --model foo", out.getvalue())
+
 
 class GlobTest(unittest.TestCase):
     def test_glob_semantics(self):
