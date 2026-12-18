@@ -27,7 +27,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="server logs (ignored directory)")
     parser.add_argument("--config", type=Path, default=None, help="bench.json override (experiments)")
     parser.add_argument("--artifacts-dir", type=Path, default=None,
-                        help="write/read artifacts here instead of docs/internal/models/<model>/artifacts")
+                        help="read and write benchmarks.json in this directory instead of the model's "
+                             "(experiments; BENCHMARKS.md is still the model's)")
+    parser.add_argument("--bench-dir", type=Path, default=None,
+                        help="model directory outside docs/internal/models, e.g. an extension's: holds "
+                             "BENCHMARKS.md, benchmarks.json and bench.json (directly or under artifacts/)")
+    parser.add_argument("--extension", default=None, metavar="NAME=VERSION@REVISION",
+                        help="the measured model comes from this extension release: Gufo runs record it "
+                             "as run.extension and benchmarks.json carries no model.sources")
     sub = parser.add_subparsers(dest="command", required=True)
 
     run = sub.add_parser("run", help="measure tables for one target")
@@ -40,7 +47,7 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--repetitions", type=int, default=None,
                      help="override each table's repetitions (mean ± sd is reported above 1)")
     run.add_argument("--fresh", action="store_true",
-                     help="discard rows of an existing artifact instead of merging into them")
+                     help="discard the table's stored results for this target instead of merging into them")
     run.add_argument("--depths", default=None, help="comma-separated depths to measure in single-user tables")
     run.add_argument("--mode", action="append", default=[], help="restrict to a mode: ar or the speculative mode")
     run.add_argument("--tp-peer-host", default=None,
@@ -52,17 +59,25 @@ def build_parser() -> argparse.ArgumentParser:
                      help="option both ranks get, e.g. --tp-arg=--tp-token-file=/etc/gufo/tp.token "
                           "--tp-arg=--tp-rdma-device=rdma0 (repeatable)")
     run.add_argument("--artifact-target", default=None,
-                     help="store results under this target name instead, e.g. gufo-onehost for the "
-                          "one-host run of the build a pair measures")
+                     choices=("gufo-onehost", "gufo-tp2", "gufo-tp2-q8"),
+                     help="store Gufo results as this topology instead: gufo-onehost for the one-host "
+                          "run of the build a pair measures, gufo-tp2-q8 for the Q8 model on a pair")
     run.add_argument("--context", type=int, default=None,
                      help="override the single-user tables' context capacity (e.g. to fit a reference server in RAM)")
 
-    render = sub.add_parser("render", help="rewrite marked tables in BENCHMARKS.md from artifacts")
+    render = sub.add_parser("render", help="rewrite marked tables in BENCHMARKS.md from benchmarks.json")
     render.add_argument("--table", action="append", default=[])
     render.add_argument("--check", action="store_true", help="exit 1 when the document would change")
     render.add_argument("--no-charts", action="store_true", help="skip SVG charts under artifacts/charts")
 
-    sub.add_parser("tables", help="list table ids and their artifacts")
+    declare = sub.add_parser("declare", help="declare reference cells N/A: the reference cannot measure them")
+    declare.add_argument("--table", required=True,
+                         help="table or workload id, e.g. single-dspark-repetition or multi-mixed")
+    declare.add_argument("--row", action="append", default=[], metavar="LABEL",
+                         help="row label as rendered (0, 4,096, Q4, ...); default every row")
+    declare.add_argument("--reason", required=True, help="one sentence on why, shown to readers")
+
+    sub.add_parser("tables", help="list table ids and their stored results")
     return parser
 
 
@@ -75,18 +90,30 @@ def _root() -> Path:
 
 
 def cmd_tables(config: BenchConfig) -> int:
-    from .artifacts import artifact_path
+    from . import store
 
     for table in config.tables():
         sources = table.workload_tables() or [table]
-        paths = [artifact_path(config, source, target) for source in sources for target in TARGETS]
-        if table.kind == "multi":
-            modes = table.spec.get("modes", ["ar"])
-            paths = [artifact_path(config, source, "gufo", m) for source in sources for m in modes]
-            paths += [artifact_path(config, source, "reference", None if m == "ar" else m)
-                      for source in sources for m in modes]
-        present = [p.name for p in paths if p.exists()]
-        print(f"{table.id:28} {table.kind:14} {', '.join(present) or '-'}")
+        modes = table.spec.get("modes", ["ar"]) if table.kind == "multi" else [None]
+        if table.kind == "multi" and modes != ["ar"]:
+            modes = ["ar", *modes]  # the isolated AR control
+        present = [summary for source in sources for target in store.TARGETS for mode in modes
+                   if (summary := store.slot_summary(config, source, target, mode))]
+        print(f"{table.id:28} {table.kind:14} {', '.join(dict.fromkeys(present)) or '-'}")
+    return 0
+
+
+def cmd_declare(config: BenchConfig, args: argparse.Namespace) -> int:
+    from . import store
+
+    candidates = [w for parent in config.tables() for w in parent.workload_tables()]
+    candidates += [t for t in config.tables() if not t.workload_tables()]
+    table = next((t for t in candidates if t.id == args.table), None)
+    if table is None:
+        raise SystemExit(f"--table {args.table}: name a table without workloads, or one of its workloads")
+    document = store.document_for_write(config)
+    store.declare_unavailable(config, document, table, {row: args.reason for row in (args.row or ["*"])})
+    store.save(config, document)
     return 0
 
 
@@ -144,6 +171,9 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
         raise SystemExit(f"Gufo binary not found: {gufo_binary} (run `nix build`, or on Windows build the windows-release preset)")
     reference_binary = args.reference_binary or config.data["reference"]["server"]
     revision, dirty = source_identity(root)
+    from gufo.benchmarks import code_patch_id
+
+    patch_id = code_patch_id(root, revision) if args.target == "gufo" else None
     fingerprint = load_fingerprint(None, gufo_binary)
     document = config.benchmarks_path.read_text(encoding="utf-8") if config.benchmarks_path.exists() else ""
     session = llm.Session(
@@ -154,7 +184,7 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
         repetitions=args.repetitions, fresh=args.fresh,
         depths=[int(d) for d in args.depths.split(",")] if args.depths else None,
         modes=args.mode or None, context=args.context,
-        pair=_pair(args), artifact_target=args.artifact_target,
+        pair=_pair(args), artifact_target=args.artifact_target, patch_id=patch_id,
     )
     wanted = _table_ids(args.table)
     tables = [t for t in config.tables() if not wanted or t.id in wanted]
@@ -167,10 +197,22 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
     return 0
 
 
+def parse_extension(value: str) -> dict[str, str]:
+    """`NAME=VERSION@REVISION` as run.extension."""
+    name, _, rest = value.partition("=")
+    version, _, revision = rest.partition("@")
+    if not (name and version and revision):
+        raise SystemExit(f"--extension {value!r}: expected NAME=VERSION@REVISION")
+    return {"name": name, "version": version, "revision": revision}
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    config = load_config(_root(), args.model, args.config)
+    config = load_config(_root(), args.model, args.config,
+                         args.bench_dir.resolve() if args.bench_dir else None)
+    if args.extension:
+        config.__dict__["extension"] = parse_extension(args.extension)
     if args.artifacts_dir is not None:
         config.artifacts_override = args.artifacts_dir.resolve()
     parse_file_args(config, {role: getattr(args, role) for role in FILE_ROLES})
@@ -178,4 +220,6 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_tables(config)
     if args.command == "render":
         return cmd_render(config, args)
+    if args.command == "declare":
+        return cmd_declare(config, args)
     return cmd_run(config, args)

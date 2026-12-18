@@ -240,7 +240,7 @@ same files), four alternated runs at 16,384-131,072 tokens differ by +0.1 to
 
 llama.cpp `59b716523` (ROCm, `gfx1151`), the only other engine that loads
 this build, cannot fill the reference columns
-([`artifacts/unavailable.json`](artifacts/unavailable.json)). It runs with
+(declared `unsupported` in [`benchmarks.json`](benchmarks.json)). It runs with
 `-ngl 999 -cmoe -lm mmap --moe-cache-mib 92160`: experts stay in the mapped
 files and a 90 GiB cache serves decode. Without `-lm mmap` it pins the experts
 and runs out of memory while loading. On the benchmark's 7,800-word tokenizer

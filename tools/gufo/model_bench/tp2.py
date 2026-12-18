@@ -1,7 +1,7 @@
 """Gufo on one host against Gufo on two hosts over RDMA (TP=2).
 
 A pair's runs of the published tables (`run --tp-peer-host`) store their
-artifacts beside the one-host ones, under the target `gufo-tp2`, or
+results in the `<table>-tp2` suites of benchmarks.json, as the target `gufo-tp2`, or
 `gufo-tp2-q8` for the Q8 model (`--artifact-target`). These tables compare
 them only with a one-host run of the same build (`--artifact-target
 gufo-onehost`): the published one-host rows come from another build and date.
@@ -15,7 +15,8 @@ import math
 from pathlib import Path
 from typing import Any
 
-from .artifacts import TP2_TARGET, artifact_path, load_artifact
+from . import store
+from .artifacts import TP2_TARGET
 from .config import BenchConfig, TableSpec
 from .render import TODO, _depth_label, _fmt, _fmt_stat, _number, _serving_rate, gain, model_label
 
@@ -41,7 +42,7 @@ def _one_host_depth(table: TableSpec, depth: int) -> bool:
 
 def _one_host(config: BenchConfig, table: TableSpec, mode: str | None = None) -> dict[str, Any] | None:
     """The same build on one host."""
-    return load_artifact(artifact_path(config, table, ONE_HOST, mode))
+    return store.legacy_artifact(config, table, ONE_HOST, mode)
 
 
 def _stat(report: dict[str, Any] | None, depth: int, key: str) -> str | None:
@@ -73,7 +74,7 @@ def _table(header: list[str], rows: list[list[str]]) -> str:
 def render_table(config: BenchConfig, table_id: str) -> str:
     if table_id == "single-ar-tp2":
         base = config.table("single-ar")
-        one, two = _one_host(config, base), load_artifact(artifact_path(config, base, TP2))
+        one, two = _one_host(config, base), store.legacy_artifact(config, base, TP2)
         header = [f"{model_label(config, base)}<br>Depth (tokens)",
                   "Gufo pp (tok/s)", f"{RDMA} pp (tok/s)", "Gain",
                   "Gufo tg (tok/s)", f"{RDMA} tg (tok/s)", "Gain"]
@@ -84,7 +85,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
     if table_id == "single-mtp-tp2":
         base = config.table("single-mtp")
         workloads = base.workload_tables()
-        reports = [(_one_host(config, w), load_artifact(artifact_path(config, w, TP2)))
+        reports = [(_one_host(config, w), store.legacy_artifact(config, w, TP2))
                    for w in workloads]
         header = [f"{model_label(config, base)}<br>Depth (tokens)",
                   "Gufo pp (tok/s)", f"{RDMA} pp (tok/s)", "Gain pp"]
@@ -103,7 +104,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
         return _table(header, rows)
     if table_id == "multi-ar-tp2":
         base = config.table("multi-ar")
-        one, two = _one_host(config, base, "ar"), load_artifact(artifact_path(config, base, TP2, "ar"))
+        one, two = _one_host(config, base, "ar"), store.legacy_artifact(config, base, TP2, "ar")
         header = [f"{model_label(config, base)}<br>Users",
                   "Gufo AR (tok/s)", f"{RDMA} AR (tok/s)", "Gain"]
         rows = [[str(c), *_pair(_rate(one, c), _rate(two, c))] for c in base.spec["concurrency"]]
@@ -112,7 +113,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
         base = config.table("multi-mtp")
         mode = config.speculative["mode"]
         workloads = base.workload_tables()
-        reports = [(_one_host(config, w, mode), load_artifact(artifact_path(config, w, TP2, mode)))
+        reports = [(_one_host(config, w, mode), store.legacy_artifact(config, w, TP2, mode))
                    for w in workloads]
         header = [f"{model_label(config, base)}<br>Users"]
         for workload in workloads:
@@ -128,8 +129,8 @@ def render_table(config: BenchConfig, table_id: str) -> str:
     if table_id == "tp2-q8":
         ar = config.table("single-ar")
         workloads = config.table("single-mtp").workload_tables()
-        ar_report = load_artifact(artifact_path(config, ar, TP2_Q8))
-        mtp_reports = [load_artifact(artifact_path(config, w, TP2_Q8)) for w in workloads]
+        ar_report = store.legacy_artifact(config, ar, TP2_Q8)
+        mtp_reports = [store.legacy_artifact(config, w, TP2_Q8) for w in workloads]
         spec = config.speculative["label"]
         header = [f"{Q8_LABEL}<br>Depth (tokens)", "pp (tok/s)", "tg AR (tok/s)"]
         header += [f"tg {spec} {w.spec['label']} (tok/s)" for w in workloads]
@@ -143,8 +144,8 @@ def render_table(config: BenchConfig, table_id: str) -> str:
         ar = config.table("multi-ar")
         workloads = config.table("multi-mtp").workload_tables()
         mode = config.speculative["mode"]
-        reports = [load_artifact(artifact_path(config, ar, TP2_Q8, "ar"))]
-        reports += [load_artifact(artifact_path(config, w, TP2_Q8, mode)) for w in workloads]
+        reports = [store.legacy_artifact(config, ar, TP2_Q8, "ar")]
+        reports += [store.legacy_artifact(config, w, TP2_Q8, mode) for w in workloads]
         spec = config.speculative["label"]
         header = [f"{Q8_LABEL}<br>Users", "AR (tok/s)"]
         header += [f"{spec} {w.spec['label']} (tok/s)" for w in workloads]

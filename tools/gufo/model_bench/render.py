@@ -1,18 +1,17 @@
-"""Render BENCHMARKS.md tables from artifacts, keeping hand-entered cells."""
+"""Render BENCHMARKS.md tables from benchmarks.json, keeping hand-entered cells."""
 
 from __future__ import annotations
 
-import json
 import math
 import re
 from dataclasses import dataclass
 from typing import Any
 
-from .artifacts import artifact_path, load_artifact
+from . import store
 from .config import BenchConfig, TableSpec
 
 TODO = "TODO"
-NA = "N/A"  # unavailable comparison (see artifacts/unavailable.json)
+NA = "N/A"  # unavailable comparison (unsupported reference results)
 MARKER_RE = re.compile(
     r"<!-- bench:(?P<id>[\w-]+) -->\n(?P<body>.*?)<!-- /bench -->", re.DOTALL
 )
@@ -230,8 +229,8 @@ def _row_values(config: BenchConfig, table: TableSpec) -> dict[str, dict[str, st
         modes = table.spec.get("modes", ["ar"])
         if len(modes) == 1:
             mode = modes[0]
-            gufo = load_artifact(artifact_path(config, table, "gufo", mode))
-            reference = load_artifact(artifact_path(config, table, "reference", None if mode == "ar" else mode))
+            gufo = store.legacy_artifact(config, table, "gufo", mode)
+            reference = store.legacy_artifact(config, table, "reference", None if mode == "ar" else mode)
             for users in table.spec["concurrency"]:
                 g, r = _serving_rate(gufo, users), _serving_rate(reference, users)
                 values[str(users)] = {
@@ -241,10 +240,10 @@ def _row_values(config: BenchConfig, table: TableSpec) -> dict[str, dict[str, st
                 }
             return values
         mode = config.speculative["mode"]
-        gufo_ar = load_artifact(artifact_path(config, table, "gufo", "ar"))
-        gufo_spec = load_artifact(artifact_path(config, table, "gufo", mode))
-        reference = load_artifact(artifact_path(config, table, "reference"))
-        ref_spec = load_artifact(artifact_path(config, table, "reference", mode))
+        gufo_ar = store.legacy_artifact(config, table, "gufo", "ar")
+        gufo_spec = store.legacy_artifact(config, table, "gufo", mode)
+        reference = store.legacy_artifact(config, table, "reference")
+        ref_spec = store.legacy_artifact(config, table, "reference", mode)
         def rate(report: dict[str, Any] | None, users: int) -> str | None:
             value = _serving_rate(report, users)
             return None if value is None else _fmt(value)
@@ -261,12 +260,12 @@ def _row_values(config: BenchConfig, table: TableSpec) -> dict[str, dict[str, st
             }
         return values
 
-    gufo = load_artifact(artifact_path(config, table, "gufo"))
+    gufo = store.legacy_artifact(config, table, "gufo")
     if kind == "single" and table.speculative and not config.reference_speculative:
         ar_table = config.table("single-ar" + (f"-{table.variant}" if table.variant else ""))
-        reference = load_artifact(artifact_path(config, ar_table, "reference"))
+        reference = store.legacy_artifact(config, ar_table, "reference")
     else:
-        reference = load_artifact(artifact_path(config, table, "reference"))
+        reference = store.legacy_artifact(config, table, "reference")
     g_rows = (gufo or {}).get("rows", {})
     r_rows = (reference or {}).get("rows", {})
 
@@ -301,6 +300,9 @@ def _serving_rate(report: dict[str, Any] | None, users: int) -> float | None:
     """Mean of the summed individual decode rates in each measured cohort."""
     if report is None:
         return None
+    stored = report.get(store.VALUES_KEY)
+    if stored is not None:
+        return stored.get(f"c{users}")
     result = report.get("results", {}).get(f"c{users}")
     if result is None or "unavailable" in result:
         return None
@@ -361,15 +363,8 @@ def _ref(fresh: str | None, unavailable: bool = False) -> str:
 
 
 def unavailable_rows(config: BenchConfig, table: TableSpec) -> set[str] | None:
-    """Row labels whose reference cells are declared unmeasurable; None for none, {'*'} for all."""
-    path = config.artifacts_dir / "unavailable.json"
-    if not path.exists():
-        return None
-    data = json.loads(path.read_text(encoding="utf-8"))
-    entry = data.get(table.id) or data.get(table.base)
-    if not entry:
-        return None
-    return set(entry)
+    """Row labels whose reference cells are declared unmeasurable; None for none."""
+    return store.declared_unavailable(config, table)
 
 
 def render_table(config: BenchConfig, table: TableSpec, existing: dict[str, dict[str, str]] | None) -> str:
@@ -474,7 +469,17 @@ def render_document(config: BenchConfig, document: str, only: set[str] | None = 
         rendered.append(table_id)
         return f"<!-- bench:{table_id} -->\n{body}<!-- /bench -->"
 
-    return MARKER_RE.sub(replace, document), rendered
+    updated = MARKER_RE.sub(replace, document)
+    # Suites without a model-bench layout (added by hand or another tool) use the generic table.
+    stored = store.load(config)
+    others = {suite["id"] for suite in (stored or {}).get("suites", [])} - set(known) - set(TP2_TABLES)
+    if stored and others and (only is None or others & only):
+        from gufo import benchmarks as bench
+
+        updated, generic = bench.render_document(stored, bench.load_registry(), updated,
+                                                 only=others & only if only else others)
+        rendered += generic
+    return updated, rendered
 
 
 def _serving_output_tokens(result: dict[str, Any]) -> int | None:
@@ -494,7 +499,7 @@ def multi_summary(config: BenchConfig) -> list[str]:
         pairs = [(target, None if target == "reference" and mode == "ar" else mode)
                  for target in ("gufo", "reference") for mode in table.spec.get("modes", ["ar"])]
         for target, suffix in pairs:
-            report = load_artifact(artifact_path(config, table, target, suffix))
+            report = store.legacy_artifact(config, table, target, suffix)
             if report is None:
                 continue
             measured = [int(k[1:]) for k, v in report.get("results", {}).items() if "unavailable" not in v]

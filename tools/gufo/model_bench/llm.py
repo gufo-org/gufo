@@ -25,14 +25,13 @@ from gufo.serving_bench import (
     RequestObservation,
     benchmark_sampling,
     load_prompt_suite,
-    load_reference_report,
+    reference_report,
     run_corpus_benchmark,
     run_request,
 )
 
-from .artifacts import (
-    TP2_TARGET, artifact_path, load_artifact, merge_rows, new_artifact, public_command, save_artifact,
-)
+from . import store
+from .artifacts import TP2_TARGET, new_artifact, public_command
 from .config import BenchConfig, TableSpec
 from .servers import HipMemory, PairServer, Server, drop_file_cache, wait_process_exit
 
@@ -94,6 +93,7 @@ class Session:
         context: int | None = None,
         pair: Pair | None = None,
         artifact_target: str | None = None,
+        patch_id: str | None = None,
     ):
         self.config = config
         self.target = target
@@ -114,6 +114,7 @@ class Session:
         self.depths = depths
         self.modes = modes
         self.context = context
+        self.patch_id = patch_id if target == "gufo" else None
         self.tokenizer_calibration: dict[str | None, tuple[int, float]] = {}
 
     def reps(self, spec: dict[str, Any], default: int = 1) -> int:
@@ -230,10 +231,10 @@ class Session:
             artifact["topology"] = {"tpWorldSize": 2}
         return artifact
 
-    def store(self, path: Path, artifact: dict[str, Any]) -> None:
-        existing = None if self.fresh else load_artifact(path)
-        save_artifact(path, merge_rows(existing, artifact))
-        print(f"artifact: {path}")
+    def store(self, table: TableSpec, artifact: dict[str, Any]) -> None:
+        """File the table's rows into benchmarks.json; rows this run did not measure keep theirs."""
+        store.save_table(self.config, table, self.artifact_target, artifact, fresh=self.fresh,
+                         patch_id=self.patch_id)
 
     def request(self, base_url: str, prompt: str, max_tokens: int, *, index: int = 0,
                 messages: list[dict[str, Any]] | None = None,
@@ -377,7 +378,7 @@ def run_loading(session: Session, table: TableSpec) -> None:
                                         "`echo 3 > /proc/sys/vm/drop_caches`"),
                                        f"readiness = HTTP 200 on {cfg.data['gufo' if session.target == 'gufo' else 'reference']['readiness']}"])
     artifact["rows"] = rows
-    session.store(artifact_path(cfg, table, session.artifact_target), artifact)
+    session.store(table, artifact)
 
 
 def run_single(session: Session, table: TableSpec, display_table: TableSpec | None = None) -> None:
@@ -484,7 +485,7 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
     ])
     artifact["rows"] = rows
     if rows:
-        session.store(artifact_path(cfg, table, session.artifact_target), artifact)
+        session.store(table, artifact)
     if failures:
         raise SystemExit(f"{table.id}: {len(failures)} depth(s) failed; see the artifact notes")
 
@@ -634,27 +635,29 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
         # completions against, for a new build or topology.
         runs = [("ar", [1]), *runs]
     for mode, keys in runs:
-        # Reference AR keeps the unsuffixed name; its speculative run is suffixed like Gufo's.
-        path = artifact_path(cfg, table, session.artifact_target,
-                             None if (session.target != "gufo" and mode == "ar") else mode)
+        target = session.artifact_target
         reference = None
         # Gufo's speculative modes check against the same topology's AR.
-        ar_path = artifact_path(cfg, table, session.artifact_target if session.target == "gufo" else "gufo", "ar")
-        if path != ar_path and ar_path.exists():
-            reference = load_reference_report(ar_path)
+        ar_target = target if session.target == "gufo" else "gufo"
+        own_ar = (target, mode) == (ar_target, "ar")
+        ar_report = store.legacy_artifact(cfg, table, ar_target, "ar")
+        if not own_ar and ar_report is not None:
+            reference = reference_report(ar_report)
         if mode != "ar":
             missing = case_ids - set((reference or {}).get("hashes", {}))
             if missing:
                 raise RuntimeError(
                     f"{table.id}: missing isolated AR completion hashes for {', '.join(sorted(missing))}; "
                     f"qualify C1 AR once (run --table {table.base or table.id} --mode ar) "
-                    f"and save its report to {ar_path}"
+                    f"so benchmarks.json holds its C1 completions"
                 )
-        combined = None if session.fresh else load_artifact(path)
+        if session.fresh:
+            store.clear(cfg, table, target, mode)
+        combined = store.legacy_artifact(cfg, table, target, mode)
         for users in keys:
-            if path == ar_path and reference is None and combined is not None and "c1" in combined.get("results", {}):
-                # Gufo AR C2+ compares against this same artifact's C1 completions.
-                reference = load_reference_report(ar_path) if ar_path.exists() else None
+            if own_ar and reference is None and combined is not None and "c1" in combined.get("results", {}):
+                # Gufo AR C2+ compares against this same slot's C1 completions.
+                reference = reference_report(combined)
             context = int(spec["context"])
             server = session.server(table, mode=mode, context=context if session.target == "gufo" else context * users,
                                     sessions=users, tag=f"{mode or 'ref'}-c{users}")
@@ -696,13 +699,13 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
                 # Killed mid-cohort (SIGKILL = the kernel OOM killer): this level and the
                 # larger ones are unmeasurable on this host.
                 reason = f"server exited with {exit_code} at C{users}; {'OOM-killed' if exit_code == -9 else 'crashed'}"
-                combined = combined or {"artifactType": "model-bench-unavailable", "results": {}}
+                unavailable: dict[str, Any] = {"artifactType": "model-bench-unavailable", "results": {}}
                 for remaining in keys[keys.index(users):]:
-                    combined.setdefault("results", {})[f"c{remaining}"] = {"unavailable": reason}
+                    unavailable["results"][f"c{remaining}"] = {"unavailable": reason}
                     print(f"{table.id} {session.target} {mode} C{remaining}: n/a, {reason}")
-                combined["modelBench"] = {"table": table.id, "target": session.target, "mode": mode,
-                                          "measuredOn": dt.datetime.now(dt.timezone.utc).date().isoformat()}
-                save_artifact(path, combined)
+                unavailable["modelBench"] = {"table": table.id, "target": session.target, "mode": mode,
+                                             "measuredOn": dt.datetime.now(dt.timezone.utc).date().isoformat()}
+                store.save_report(cfg, table, target, mode, unavailable)
                 break
             wait_process_exit(server)
             if matched_prompt:
@@ -724,21 +727,15 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
                     "promptSha256": hashlib.sha256(prompt.encode()).hexdigest(),
                 }
                 result["promptPreparation"] = "concurrent preparation" if prefill_first else "cold prompts"
-            if combined is None or combined.get("artifactType") != report.get("artifactType"):
-                combined = report
-            else:
-                combined["results"].update(report["results"])
-                combined["notes"] = report.get("notes", combined.get("notes"))
-            combined["workload"]["concurrency"] = [
-                int(key[1:]) for key in combined["results"] if key.startswith("c")]
-            combined["modelBench"] = {"table": table.id, "target": session.target, "mode": mode,
-                                      "measuredOn": dt.datetime.now(dt.timezone.utc).date().isoformat()}
-            save_artifact(path, combined)
+            report["modelBench"] = {"table": table.id, "target": session.target, "mode": mode,
+                                    "measuredOn": dt.datetime.now(dt.timezone.utc).date().isoformat()}
+            store.save_report(cfg, table, target, mode, report, patch_id=session.patch_id)
+            combined = store.legacy_artifact(cfg, table, target, mode)
             from .render import _serving_rate
 
             rate = _serving_rate(report, users)
             formatted = f"{rate:.2f}" if rate is not None else "unavailable"
-            print(f"{table.id} {session.target} {mode} C{users}: {formatted} decode tok/s -> {path}")
+            print(f"{table.id} {session.target} {mode} C{users}: {formatted} decode tok/s -> benchmarks.json")
 
 
 class MemoryPoller:
@@ -802,7 +799,7 @@ def run_memory(session: Session, table: TableSpec) -> None:
                                        "during the request; idle_gib is the same counter before the server started",
                                        f"server mode: {mode}"])
     artifact["rows"] = rows
-    session.store(artifact_path(cfg, table, session.artifact_target), artifact)
+    session.store(table, artifact)
 
 
 def _png(size: int, seed: int) -> bytes:
@@ -863,7 +860,7 @@ def run_image_encoder(session: Session, table: TableSpec) -> None:
         f"{warmup} warm-up then {repetitions} timed samples per size; includes the projector encode and the "
         "prefill of the image and text tokens on both servers"])
     artifact["rows"] = rows
-    session.store(artifact_path(cfg, table, session.artifact_target), artifact)
+    session.store(table, artifact)
 
 
 RUNNERS = {
