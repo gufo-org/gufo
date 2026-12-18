@@ -70,5 +70,7 @@ models = [ "qwen27-q4" ]; }` returns the same executable without a service or ti
 }
 ```
 
-[Set up the link on NixOS](../two-machines.md#set-up-the-link-on-nixos) covers
-the options, the tools and H2H.
+By default the module patches the kernel, so the first switch builds it
+locally. [Set up the link on NixOS](../two-machines.md#set-up-the-link-on-nixos)
+covers the options, including `ringfix.enable` to skip that build, the tools and
+H2H.

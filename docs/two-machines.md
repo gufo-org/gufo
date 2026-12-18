@@ -90,9 +90,13 @@ GIDs, and installs three tools. On other systems, follow the
 }
 ```
 
-The module patches the kernel's thunderbolt driver, so the first switch builds
-a kernel; reboot after it. Driver parameters set in the module also apply at
-the next boot. The driver comes from Gufo's `donnerkeule` flake input.
+By default (`ringfix.enable = true`) the module applies fixes for the kernel's
+thunderbolt driver as kernel patches. Your kernel then differs from the one in
+the NixOS binary cache, so the first switch builds it locally; reboot after
+it. `ringfix.enable = false` keeps the cached kernel, without the fixes for
+ring stalls of about 75 ms, an XDomain use-after-free and stale XDomains after
+the thunderbolt driver unloads with a peer connected. Driver parameters set in the module also apply at the next
+boot. The driver comes from Gufo's `donnerkeule` flake input.
 
 - `gufo-usb4-status` shows each cable's partner, speed and lanes, without
   touching the link.
