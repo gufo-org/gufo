@@ -5,7 +5,7 @@
     "name": "Qwen4 35B-A3B",
     "short": "Qwen4 35B-A3B",
     "category": "llm",
-    "summary": "Qwen4 35B-A3B (UD-Q4_K_XL and UD-Q8_K_XL) with its built-in MTP head, measured with `gufo bench` against `llama-bench`.",
+    "summary": "Qwen4 35B-A3B (UD-Q4_K_XL and UD-Q8_K_XL), served with its DFlash2 drafter by default (the built-in MTP head optional), measured with `gufo bench` against `llama-bench`; the measured drafter table is MTP, and DFlash2 is TODO.",
     "format": "Unsloth UD-Q4_K_XL / UD-Q8_K_XL GGUF",
     "max_context": 1048576,
     "drafter": "dflash2",
@@ -377,7 +377,373 @@
       ]
     },
     {
+      "id": "single-drafter-q4",
+      "title": "Single user, DFlash2",
+      "variant": "q4",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "drafter",
+        "drafter": "dflash2"
+      },
+      "axes": [
+        "depth",
+        "workload"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1040384,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1040384,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        }
+      ]
+    },
+    {
       "id": "single-drafter-q8",
+      "title": "Single user, DFlash2",
+      "variant": "q8",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "drafter",
+        "drafter": "dflash2"
+      },
+      "axes": [
+        "depth",
+        "workload"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1040384,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1040384,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        }
+      ]
+    },
+    {
+      "id": "single-drafter-mtp-q8",
       "title": "Single user, built-in MTP head, UD-Q8_K_XL",
       "variant": "q8",
       "fixed": {
@@ -466,6 +832,410 @@
     },
     {
       "id": "multi-drafter-q4",
+      "title": "Multiple users, DFlash2",
+      "variant": "q4",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "context": 4096,
+        "drafter": "dflash2"
+      },
+      "axes": [
+        "concurrency",
+        "workload",
+        "mode"
+      ],
+      "metrics": [
+        "aggregate_decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        }
+      ]
+    },
+    {
+      "id": "multi-drafter-q8",
+      "title": "Multiple users, DFlash2",
+      "variant": "q8",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "context": 4096,
+        "drafter": "dflash2"
+      },
+      "axes": [
+        "concurrency",
+        "workload",
+        "mode"
+      ],
+      "metrics": [
+        "aggregate_decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        }
+      ]
+    },
+    {
+      "id": "multi-drafter-mtp-q4",
       "title": "Multiple users, MTP",
       "variant": "q4",
       "fixed": {
@@ -667,7 +1437,7 @@
       ]
     },
     {
-      "id": "multi-drafter-q8",
+      "id": "multi-drafter-mtp-q8",
       "title": "Multiple users, MTP",
       "variant": "q8",
       "fixed": {

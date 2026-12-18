@@ -226,6 +226,18 @@ class GateTest(unittest.TestCase):
         self.add_run("gufo-new", points=[depth0], patch_id=GATE.bench.code_patch_id(self.repo.path, "HEAD", "main"))
         self.assertFalse(self.run_gate()["ok"])
 
+    def test_deep_highlight_points_are_left_to_campaigns(self):
+        path = self.repo.path / "docs/internal/models/foo/benchmarks.json"
+        doc = json.loads(path.read_text())
+        doc["model"]["max_context"] = 1048576
+        doc["suites"] = [{"id": "single-ar", "results": [result("gufo-old", depth=d) for d in (0, 131072, 262144)]}]
+        self.repo.commit({"docs/internal/models/foo/benchmarks.json": json.dumps(doc, indent=2) + "\n"})
+        code = self.code(2)
+        self.add_run("gufo-pr", points=[("single-ar", {"depth": 0}), ("single-ar", {"depth": 131072})], version=code)
+        gate = self.run_gate()
+        self.assertTrue(gate["ok"], gate["direct"][0]["detail"])
+        self.assertNotIn("262144", gate["direct"][0]["detail"])
+
     def test_without_measured_highlights_one_required_suite_is_enough(self):
         code = self.code(2)
         self.add_run("gufo-other", points=[("profile", {"depth": 0})], version=code)
@@ -236,12 +248,13 @@ class GateTest(unittest.TestCase):
         self.add_run("gufo-ar", points=[("single-ar-q4", {"depth": 0})], version=code)
         path = self.repo.path / "docs/internal/models/foo/benchmarks.json"
         doc = json.loads(path.read_text())
+        doc["model"]["variants"] = {"q4": {"label": "Q4"}}
         for suite in doc["suites"]:
             suite["variant"] = "q4" if suite["id"] == "single-ar-q4" else suite.get("variant")
         self.repo.commit({"docs/internal/models/foo/benchmarks.json": json.dumps(doc, indent=2) + "\n"})
         result = self.run_gate()
         self.assertTrue(result["ok"])
-        # Its measured point is now a highlight (the first variant's suite stands for single-ar).
+        # Its measured point is now a highlight (the default variant's suite stands for single-ar).
         self.assertIn("re-measures `single-ar-q4[depth=0]`", result["direct"][0]["detail"])
 
     def test_a_fresh_run_on_any_platform_counts_and_is_named(self):

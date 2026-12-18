@@ -80,7 +80,7 @@
       "better": "higher",
       "long_context": 262144
     },
-    "single-drafter": {
+    "single-drafter-mtp": {
       "title": "Single user, MTP",
       "per_variant": false,
       "speculative": true,
@@ -116,11 +116,11 @@
       "metric": "tok/s",
       "better": "higher",
       "workloads": {
-        "single-drafter": {
+        "single-drafter-mtp": {
           "label": "mixed",
           "workload": "prose"
         },
-        "single-drafter-repetition": {
+        "single-drafter-mtp-repetition": {
           "label": "repetitive",
           "workload": "repetition"
         }
@@ -152,7 +152,7 @@
       "workload": "prose",
       "prefill_first": true
     },
-    "multi-drafter": {
+    "multi-drafter-mtp": {
       "title": "Multiple users, MTP",
       "per_variant": false,
       "modes": [

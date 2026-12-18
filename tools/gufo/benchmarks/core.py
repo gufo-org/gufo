@@ -674,7 +674,8 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
     problems: list[str] = []
     if not isinstance(document, dict):
         return ["benchmarks: must be an object"]
-    if document.get("schema") in LEGACY_SCHEMAS:
+    legacy = document.get("schema") in LEGACY_SCHEMAS
+    if legacy:
         if in_tree:
             return [f"schema: {document['schema']!r} is the previous major; upgrade the file to {SCHEMA!r} "
                     "with `python3 tools/gufo/benchmarks/migrate.py`"]
@@ -716,7 +717,8 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
         problems.append("model.drafter: must be a drafter id, such as dflash2")
     fits = any(isinstance(h, dict) and h.get("context_fit") for h in (profile(document, registry).get("suites")
                                                                       or {}).values())
-    if in_tree and fits and "max_context" not in model:
+    # A /1 file (an extension's, read through `upgrade`) predates the field; every /2 file names it.
+    if fits and "max_context" not in model and not legacy:
         problems.append("model.max_context: required for this category (the model's native context, tokens)")
     if not isinstance(model.get("id"), str) or not MODEL_ID_RE.fullmatch(model["id"]):
         problems.append("model.id: required, lower-case letters, digits, '.', '_' and '-'")
@@ -739,6 +741,8 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
             problems.append(f"model.variants.{key}.label: required non-empty string")
         if "description" in variant and not isinstance(variant["description"], str):
             problems.append(f"model.variants.{key}.description: must be a string")
+    if "default_variant" in model and not _in(model["default_variant"], variants):
+        problems.append(f"model.default_variant: {model['default_variant']!r} is not one of model.variants")
 
     hosts = _keyed(document["hosts"], "hosts", problems)
     for key, host in hosts.items():
@@ -833,6 +837,7 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
     for key in hosts:
         if key not in used_hosts:
             problems.append(f"hosts.{key}: no run references it")
+    problems.extend(_validate_drafter_family(document))
     if _in(model.get("category"), registry["profiles"]):
         drafter_suites = profile(document, registry).get("drafter", [])
         for required, matches in required_suites(document, registry).items():
@@ -1063,6 +1068,25 @@ def _validate_drafter(suite: dict[str, Any], where: str, fixed: dict[str, Any]) 
     return problems
 
 
+def _validate_drafter_family(document: dict[str, Any]) -> list[str]:
+    """The canonical drafter suites hold `model.drafter`; another drafter's are `<kind>-drafter-<drafter>...`."""
+    served = model_drafter(document)
+    if not served:
+        return []
+    problems = []
+    for suite, match in _family_suites(document):
+        drafter, rest = suite["fixed"]["drafter"], match["rest"]
+        if drafter != served and not _named_for(rest, drafter):
+            problems.append(f"suites[{suite['id']}]: measures drafter {drafter!r}, but the model serves {served!r} "
+                            f"(model.drafter), and the canonical drafter suites hold the served drafter only; "
+                            f"name it {match['kind']}-{DRAFTER_MODE}-{drafter}{rest} "
+                            "(`python3 tools/gufo/benchmarks/migrate.py` does)")
+        elif drafter == served and _named_for(rest, drafter):
+            problems.append(f"suites[{suite['id']}]: the served drafter's results go in "
+                            f"{match['kind']}-{DRAFTER_MODE}{rest[len(drafter) + 1:]}, the canonical suite")
+    return problems
+
+
 def prune(document: dict[str, Any]) -> None:
     """Drop runs no result references, then hosts no run references (the validator rejects both)."""
     used = {r["run"] for s in document["suites"] for r in s["results"] if "run" in r}
@@ -1076,14 +1100,20 @@ def prune(document: dict[str, Any]) -> None:
 # /2 makes models of one category comparable cell for cell: highlights derive
 # from the category profile (no `model.highlights`), a speculative suite is
 # `single-drafter`/`multi-drafter` whatever its drafter (`fixed.drafter` names
-# it; `mode` is `ar` or `drafter`), and suites are named for what they measure,
-# not for a technology (`devices`, not `npu`). `upgrade` rewrites a /1 file
+# it; `mode` is `ar` or `drafter`) for the drafter the model serves, and
+# `<kind>-drafter-<drafter>` for another one, and suites are named for what they
+# measure, not for a technology (`devices`, not `npu`). `upgrade` rewrites a /1 file
 # losslessly: values, runs and results stay as they are. core.py stays a
 # single standard-library file: the extension registry loads it alone.
 
 DRAFTER_MODE = "drafter"
 DRAFTER_SUITES = ("single-drafter", "multi-drafter")
 _DRAFTER_NAMED = re.compile(r"^(?P<kind>single|multi)-(?P<name>[A-Za-z0-9]+)(?P<rest>(?:-[A-Za-z0-9._+-]+)?)$")
+# The drafter suite family: `single-drafter`/`multi-drafter`, then `-<variant>`, `-tp2`, ... The
+# canonical suites hold the drafter the model serves (`model.drafter`); another drafter the model
+# also supports is `<kind>-drafter-<drafter>[-<rest>]` (`single-drafter-mtp-q8`), outside the
+# comparison and the highlights.
+_DRAFTER_FAMILY = re.compile(r"^(?P<kind>single|multi)-drafter(?P<rest>(?:-[A-Za-z0-9._+-]+)?)$")
 # Drafters a model no longer runs: their /1 suites keep their id, retired, as history.
 RETIRED_DRAFTERS = {
     ("inkling-2-mini", "dspark"): "Gufo removed the DSpark drafter for Inkling 2 Mini on 2026-12-02 (#1573); "
@@ -1131,7 +1161,7 @@ def _upgrade_suite(suite: dict[str, Any], model_id: Any) -> None:
         suite["id"] = f"{match['kind']}-{DRAFTER_MODE}{match['rest']}"
 
 
-def upgrade(document: Any) -> Any:
+def upgrade(document: Any, drafter: str | None = None) -> Any:
     """A gufo-benchmarks/1 document as /2 (a copy); anything else comes back as it is.
 
     Drops `model.highlights` (derived from the category profile in /2),
@@ -1139,7 +1169,10 @@ def upgrade(document: Any) -> Any:
     or `-tp2` companions) to `single-drafter`/`multi-drafter`, names its drafter
     in `fixed.drafter` and writes its `mode` values as `drafter`; a drafter of
     RETIRED_DRAFTERS keeps its suite id and gains `retired`. `npu` becomes
-    `devices`. Every value, run and result is kept.
+    `devices`. Then `split_drafters`: only the served drafter (`drafter`, else
+    `model.drafter`, else the one drafter the file measures) keeps the
+    canonical ids; another drafter's suites become `<kind>-drafter-<drafter>...`.
+    Every value, run and result is kept.
     """
     if not isinstance(document, dict) or document.get("schema") not in LEGACY_SCHEMAS:
         return document
@@ -1152,7 +1185,47 @@ def upgrade(document: Any) -> Any:
     for suite in document.get("suites") if isinstance(document.get("suites"), list) else []:
         if isinstance(suite, dict):
             _upgrade_suite(suite, model_id)
+    split_drafters(document, drafter or model_drafter(document))
     return document
+
+
+def _family_suites(document: dict[str, Any]) -> list[tuple[dict[str, Any], re.Match[str]]]:
+    """Live suites of the drafter family that name their drafter, with their id match."""
+    suites = document.get("suites") if isinstance(document.get("suites"), list) else []
+    found = []
+    for suite in suites:
+        if not isinstance(suite, dict) or suite.get("retired") or not isinstance(suite.get("fixed"), dict):
+            continue
+        match = _DRAFTER_FAMILY.fullmatch(suite["id"]) if isinstance(suite.get("id"), str) else None
+        if match and _text(suite["fixed"].get("drafter")):
+            found.append((suite, match))
+    return found
+
+
+def _named_for(rest: str, drafter: str) -> bool:
+    """Whether a drafter-family id's `rest` starts with the drafter (`-mtp`, `-mtp-q8`)."""
+    return rest == f"-{drafter}" or rest.startswith(f"-{drafter}-")
+
+
+def split_drafters(document: dict[str, Any], served: str | None) -> dict[str, str]:
+    """Rename, in place, drafter-family suites of a drafter other than `served`; returns old -> new.
+
+    `single-drafter[-rest]` measuring `mtp` while the model serves `dflash2`
+    becomes `single-drafter-mtp[-rest]`. Without a served drafter, a file that
+    measures one drafter keeps it canonical; one measuring several names them all.
+    """
+    family = _family_suites(document)
+    if served is None:
+        measured = {s["fixed"]["drafter"] for s, _ in family}
+        served = next(iter(measured)) if len(measured) == 1 else None
+    renames = {}
+    for suite, match in family:
+        drafter = suite["fixed"]["drafter"]
+        if drafter != served and not _named_for(match["rest"], drafter):
+            new = f"{match['kind']}-{DRAFTER_MODE}-{drafter}{match['rest']}"
+            renames[suite["id"]] = new
+            suite["id"] = new
+    return renames
 
 
 def suite_renames(before: dict[str, Any], after: dict[str, Any]) -> dict[str, str]:
@@ -1207,6 +1280,16 @@ def _grid_values(values: Any, document: dict[str, Any]) -> list[Any]:
     return list(values) if isinstance(values, list) else []
 
 
+# How far a measured depth may be from its target (model-bench's default `depth_tolerance`): a prefix
+# estimated from a short probe can tokenize this much longer, so canonical depths keep it free.
+DEPTH_TOLERANCE = 0.005
+
+
+def depth_tolerance(depth: int, fraction: float = DEPTH_TOLERANCE) -> int:
+    """Tokens a measured depth (cached prefix) may differ from `depth`: max(32, fraction of it)."""
+    return max(32, int(depth * fraction))
+
+
 def canonical_cells(document: dict[str, Any], spec: dict[str, Any]) -> list[dict[str, Any]] | None:
     """The canonical cells of a profile suite for this model; None when `model.max_context` is needed but unset."""
     if isinstance(spec.get("points"), list):
@@ -1222,9 +1305,17 @@ def canonical_cells(document: dict[str, Any], spec: dict[str, Any]) -> list[dict
         used = sum(int(fixed.get(k, 0)) for k in ("prompt_tokens", "output_tokens"))
         axis, align = fit["axis"], max(1, int(fit.get("align", 1)))
         # Grid values whose turn fits the context, then the deepest aligned value that still fits
-        # (never past the grid: a 2M-token model's canonical ceiling is the grid's last depth).
-        values = [v for v in grid[axis] if v + used <= limit]
-        ceiling = min((limit - used) // align * align, max(grid[axis], default=0))
+        # (never past the grid: a 2M-token model's canonical ceiling is the grid's last depth). A
+        # depth fits with its tolerance free: a prefix that tokenizes that much longer than estimated
+        # still fits a server at the model's maximum (1,040,384, not 1,044,480, for 1,048,576).
+        def fits(value: int) -> bool:
+            return value + depth_tolerance(value) + used <= limit
+
+        values = [v for v in grid[axis] if fits(v)]
+        ceiling = (limit - used) // align * align
+        while ceiling > 0 and not fits(ceiling):
+            ceiling -= align
+        ceiling = min(ceiling, max(grid[axis], default=0))
         grid[axis] = values + ([ceiling] if ceiling >= 0 and ceiling not in values else [])
     if not grid:
         return []
@@ -1287,9 +1378,7 @@ def comparison_notices(document: dict[str, Any], registry: dict[str, Any]) -> li
             missing_metrics = [m for m in hint.get("metrics", []) if m not in (suite.get("metrics") or [])]
             if missing_metrics:
                 notices.append(f"{where}: lacks canonical metrics {', '.join(missing_metrics)}")
-            if drafter and have.get("drafter") not in (None, drafter):
-                notices.append(f"{where}: measures drafter {have.get('drafter')!r}, but the model serves "
-                               f"{drafter!r}; re-measure with {drafter!r}")
+            # (A canonical drafter suite of another drafter than model.drafter is a `validate` error.)
             axes = suite.get("axes") if isinstance(suite.get("axes"), list) else []
             absent = sorted({k for cell in cells for k in cell if k not in axes and k not in have})
             if absent:
@@ -1315,15 +1404,29 @@ def notices(document: dict[str, Any], registry: dict[str, Any]) -> list[str]:
     return found + comparison_notices(document, registry)
 
 
-def _highlight_suite(document: dict[str, Any], suite_id: str) -> dict[str, Any] | None:
-    """`suite_id`, else its suite for the first variant (model.variants order) that has one."""
+def default_variant(document: dict[str, Any]) -> str | None:
+    """The variant a model's highlights show: `model.default_variant`, else the first listed; None without variants."""
+    model = document.get("model") if isinstance(document.get("model"), dict) else {}
+    variants = list(model.get("variants") or {}) if isinstance(model.get("variants"), dict) else []
+    if _in(model.get("default_variant"), variants):
+        return model["default_variant"]
+    return variants[0] if variants else None
+
+
+def _highlight_suite(document: dict[str, Any], suite_id: str, variant: str | None) -> tuple[str, dict[str, Any] | None]:
+    """(the suite id a highlight shows, the suite or None): `suite_id`, else its `variant` suite.
+
+    Every highlight of a model shows one variant: a per-variant suite of
+    another variant never stands in (Q4 prefill beside Q8 drafter decode).
+    """
     suites = matching_suites(document, suite_id)
     exact = [s for s in suites if s.get("id") == suite_id]
     if exact:
-        return exact[0]
-    order = list((document.get("model") or {}).get("variants") or {})
-    suites.sort(key=lambda s: order.index(s["variant"]) if s.get("variant") in order else len(order))
-    return suites[0] if suites else None
+        return suite_id, exact[0]
+    if not suites or variant is None:
+        return suite_id, None
+    wanted = f"{suite_id}-{variant}"
+    return wanted, next((s for s in suites if s.get("id") == wanted), None)
 
 
 def highlights(document: dict[str, Any], registry: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1332,27 +1435,43 @@ def highlights(document: dict[str, Any], registry: dict[str, Any]) -> list[dict[
     Each is {suite, metric, label, params, platform, points}: `points` are the
     cells shown (one, or one per canonical value of the highlight's `over`
     axis, a curve), each {params, result} with the subject's measured result or
-    None. A highlight whose suite the model lacks is left out. "$variant" in a
-    profile's params stands for the model's first variant.
+    None (not measured yet). All highlights show the default variant
+    (`default_variant`), whose id "$variant" in a profile's params stands for. A
+    highlight of a suite the model neither has nor requires is left out; a
+    required one, or one it has for other variants only, shows no results. The drafter
+    highlight shows the served drafter (`model.drafter`) only, never another
+    drafter's numbers. Without `model.max_context` (an extension's /1 file), a
+    curve runs over the grid values the suite measured.
     """
     spec = profile(document, registry)
     canonical = spec.get("suites") if isinstance(spec.get("suites"), dict) else {}
-    variants = list((document.get("model") or {}).get("variants") or {}) or ["default"]
+    variant = default_variant(document)
+    required = required_ids(document, registry)
+    served = model_drafter(document)
     shown = []
     for item in spec.get("highlights", []):
-        suite = _highlight_suite(document, item["suite"])
-        if suite is None:
+        suite_id, suite = _highlight_suite(document, item["suite"], variant)
+        if not matching_suites(document, item["suite"]) and item["suite"] not in required:
             continue
-        params = {k: (variants[0] if v == "$variant" else v) for k, v in (item.get("params") or {}).items()}
+        if (suite is not None and served and item["suite"] in spec.get("drafter", [])
+                and (suite.get("fixed") or {}).get("drafter") != served):
+            suite = None  # another drafter's numbers never stand for the served one
+        params = {k: ((variant or "default") if v == "$variant" else v) for k, v in (item.get("params") or {}).items()}
         cells = [params]
         over = item.get("over")
         if over:
-            all_cells = canonical_cells(document, canonical.get(item["suite"], {})) or []
+            hint = canonical.get(item["suite"], {})
+            all_cells = canonical_cells(document, hint)
+            if all_cells is None:  # no model.max_context: the grid values the suite measured
+                grid = hint.get("grid") if isinstance(hint.get("grid"), dict) else {}
+                all_cells = [{**params, over: value} for value in _grid_values(grid.get(over), document)
+                             if suite is not None and _cell_result(document, suite, {**params, over: value})]
             values = list(dict.fromkeys(c[over] for c in all_cells if over in c
                                         and all(c.get(k, v) == v for k, v in params.items())))
             cells = [{**params, over: value} for value in values]
-        shown.append({"suite": suite["id"], "metric": item["metric"], "label": item["label"],
+        shown.append({"suite": suite_id, "metric": item["metric"], "label": item["label"],
                       "params": params, **({"over": over} if over else {}),
                       "platform": default_platform(document),
-                      "points": [{"params": cell, "result": _cell_result(document, suite, cell)} for cell in cells]})
+                      "points": [{"params": cell, "result": suite and _cell_result(document, suite, cell)}
+                                 for cell in cells]})
     return shown

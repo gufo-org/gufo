@@ -118,10 +118,16 @@ completion hashes measured on the same machine; on a fresh checkout, measure
 C1 AR first. Commit only `benchmarks.json` and the rendered `BENCHMARKS.md`,
 together: a `perf` pull request, or a `feat` one touching kernels, must add a
 fresh Gufo run for every model whose `model.sources` it changes, with results
-at every measured point of its highlights, which derive from the category
-profile (without any, in one of the profile's required suites). Speculative
-tables are `single-drafter`/`multi-drafter` whatever the drafter; the drafter
-is `fixed.drafter`. Single-user tables list every canonical depth up to
+at every measured point of its highlights at depths up to 131,072, which
+derive from the category profile (without any, in one of the profile's
+required suites). Deeper canonical depths, up to `model.max_context`, are
+measured in campaigns and releases, not per pull request. Speculative tables
+are `single-drafter`/`multi-drafter` whatever the drafter; the drafter is
+`fixed.drafter`, and it is always the one the model serves by default
+(`model.drafter`). Another drafter the model supports goes in
+`single-drafter-<drafter>`/`multi-drafter-<drafter>` tables and suites
+(`single-drafter-mtp`), published but outside the comparison and the
+highlights. Single-user tables list every canonical depth up to
 `model.max_context` (see
 [Comparable categories](../../../docs/internal/benchmarks.md#comparable-categories));
 missing canonical cells are notices.
@@ -387,9 +393,11 @@ place loading immediately before memory in the rendered card:
 2. **Single user, speculative** (`single-drafter`, whichever drafter the
    published serving command runs: DFlash2 / DSpark / MTP; the suite keeps it
    in `fixed.drafter`). Same depth grid: every canonical depth (0, 4,096 ...
-   1,048,576) whose turn fits `model.max_context`, plus the deepest
-   4,096-aligned depth that fits; `long_context` in `bench.json` starts a
-   second server for the depths beyond `context`. Retain accepted draft tokens per step in the
+   1,048,576) whose turn fits `model.max_context` with its depth tolerance
+   free, plus the deepest 4,096-aligned depth that fits (258,048 for 262,144,
+   1,040,384 for 1,048,576); `long_context` in `bench.json` starts a second
+   server for the depths beyond `context`. `--context` caps every server and
+   rejects depths it cannot hold. Retain accepted draft tokens per step in the
    result evidence, without displaying them in the results card. Two workloads, because speculative decoding depends on the
    output: the mixed workload asks for a detailed summary
    and a story (generic prose, `workload: prose`); the repetitive workload
@@ -657,8 +665,10 @@ A `perf` pull request, or a `feat` one whose diff touches kernel paths
 model whose `model.sources` it changes, with a Gufo run of the pull request's
 code: its `patch_id` equals the code patch-id of the branch, or its `version`
 is a commit of the branch with no later code change. Its fresh runs must hold
-a result at every measured point of its derived highlights; a model with none
-measured needs one in a required suite of its profile. Re-measure
+a result at every measured point of its derived highlights at depths up to
+131,072; a model with none measured needs one in a required suite of its
+profile. Deeper canonical depths, up to `max_context`, are measured in
+campaigns and releases. Re-measure
 the other suites the change can affect too; the rest keep their runs. Models reached only through includes are listed for
 the author, not required. When a change cannot affect any model's
 performance, the maintainer adds the `benchmarks-not-affected` label and the

@@ -621,7 +621,10 @@ are never measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
   the run fresh; a run measured at a merge counts.
 - **Fresh model**: its fresh runs, together, hold a result at every measured
   point of its highlights (the headline curves and cells the category profile
-  derives, which the website shows). A model with none measured needs a result
+  derives, which the website shows) at depths up to 131,072
+  (`GATE_MAX_DEPTH`). Deeper canonical depths, up to the model's
+  `max_context`, are measured in campaigns and releases, not per pull request.
+  A model with none measured needs a result
   of a fresh run in one of
   its profile's required suites (`R` or `R-<variant>`). A fresh run of an
   unrelated suite, such as `loading` alone, does not make the model fresh; the

@@ -64,7 +64,11 @@
           "type": "integer", "minimum": 1
         },
         "drafter": {
-          "description": "The drafter the published serving command runs (mtp, dflash2, dspark, ...); the profile's drafter suites are then required.",
+          "description": "The drafter the published serving command runs (mtp, dflash2, dspark, ...); the profile's drafter suites are then required and hold this drafter only. Another drafter's suites are <kind>-drafter-<drafter>..., outside the comparison.",
+          "$ref": "#/$defs/key"
+        },
+        "default_variant": {
+          "description": "The variant every highlight shows (a key of variants); the first listed when absent.",
           "$ref": "#/$defs/key"
         }
       },

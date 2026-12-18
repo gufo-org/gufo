@@ -28,7 +28,7 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 | 131,072 | 898.97 ± 23.46 | N/A | N/A | 18.75 ± 0.08 | N/A | N/A |
 | 262,144 | TODO | TODO | TODO | TODO | TODO | TODO |
 | 524,288 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 1,044,480 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, autoregressive](artifacts/charts/single-ar.svg)
@@ -53,7 +53,7 @@ most of its tokens. Greedy DSpark output equals AR at every depth.
 | 131,072 | 923.89 ± 25.50 | N/A | N/A | 25.83 ± 0.34 | N/A | N/A | 61.24 ± 3.06 | N/A | N/A |
 | 262,144 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 | 524,288 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
-| 1,044,480 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,040,384 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ![Single user, DSpark](artifacts/charts/single-drafter.svg)

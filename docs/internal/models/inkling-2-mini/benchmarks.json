@@ -5,7 +5,7 @@
     "name": "Inkling 2 Mini",
     "short": "Inkling 2 Mini",
     "category": "llm",
-    "summary": "Inkling 2 Mini served by Gufo with its DSpark drafter, against llama.cpp on the same weights; llama.cpp cannot load the drafter, so speculative comparisons are N/A.",
+    "summary": "Inkling 2 Mini served by Gufo with its DFlash2 drafter, against llama.cpp on the same weights; llama.cpp cannot load the drafter, so speculative comparisons are N/A. The DSpark results are retired history.",
     "format": "Unsloth UD-Q4_K_XL GGUF, Q8_0 DSpark drafter",
     "max_context": 1048576,
     "drafter": "dflash2",
@@ -1761,7 +1761,7 @@
         {
           "engine": "gufo",
           "params": {
-            "depth": 1044480,
+            "depth": 1040384,
             "workload": "mixed"
           },
           "status": "todo"
@@ -1769,7 +1769,7 @@
         {
           "engine": "gufo",
           "params": {
-            "depth": 1044480,
+            "depth": 1040384,
             "workload": "repetitive"
           },
           "status": "todo"

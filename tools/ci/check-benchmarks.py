@@ -6,10 +6,13 @@ results against it and the contract rules, that no raw evidence is in the
 repository (inline in benchmarks.json or under artifacts/evidence/), that
 every `<!-- bench:<id> -->` table of a model with results names a suite and
 matches its rendering, and that `model.drafter` is the drafter the model's
-extension installs by default (the published serving command) and the one its
-bench.json measures. It reports, as notices, required suites that hold only
-TODO results and the canonical cells of the category profile a model has not
-measured, so main stays green until they are. A BENCHMARKS.md with
+extension installs by default (the published serving command; sources that
+match no extension.json are an error) and that bench.json never stores another
+drafter in the canonical drafter suites. It reports, as notices, a bench.json
+that measures a drafter other than `model.drafter` (an error after the DFlash2
+re-measurement campaign), required suites that hold only TODO results and the
+canonical cells of the category profile a model has not measured, so main
+stays green until they are. A BENCHMARKS.md with
 `<!-- bench:... -->` markers but no benchmarks.json beside it fails. Standard
 library only; charts are not checked (they need matplotlib).
 
@@ -49,22 +52,38 @@ def published_drafters(root: Path, document: dict) -> set[str] | None:
     return found
 
 
-def drafter_problems(root: Path, model_dir: Path, document: dict) -> list[str]:
-    """`model.drafter` against the extension's default drafter and bench.json's measured one."""
-    problems = []
+def drafter_problems(root: Path, model_dir: Path, document: dict) -> tuple[list[str], list[str]]:
+    """(errors, notices): `model.drafter` against the extension's default drafter and bench.json's."""
+    problems, notices = [], []
     drafter = (document.get("model") or {}).get("drafter")
     published = published_drafters(root, document)
-    if published is not None and published and drafter not in published:
+    if published is None:
+        problems.append("model.sources match no src/models/*/extension.json, so model.drafter cannot be checked "
+                        "against the published serving command; add the model's extension directory to sources")
+    elif published and drafter not in published:
         problems.append(f"model.drafter is {drafter!r}, but the published serving command installs "
                         f"{' or '.join(sorted(published))}; set model.drafter and measure its drafter suites")
-    elif published is not None and not published and drafter:
+    elif not published and drafter:
         problems.append(f"model.drafter is {drafter!r}, but the model's extension installs no drafter")
     config = model_dir / "artifacts" / "bench.json"
     if config.exists():
-        measured = (json.loads(config.read_text(encoding="utf-8")).get("speculative") or {}).get("mode")
+        data = json.loads(config.read_text(encoding="utf-8"))
+        measured = (data.get("speculative") or {}).get("mode")
         if measured and not drafter:
             problems.append(f"bench.json measures drafter {measured!r} but model.drafter is unset")
-    return problems
+        elif measured and measured != drafter:
+            # TODO(DFlash2 re-measurement campaign): make this an error once every model's bench.json
+            # measures its served drafter (Qwen3.8 Flash-Next and Qwen4 35B-A3B still measure MTP).
+            notices.append(f"bench.json measures drafter {measured!r}, but the model serves {drafter!r}: its "
+                           f"canonical drafter suites stay TODO until bench.json measures {drafter!r} "
+                           "(an error after the DFlash2 re-measurement campaign)")
+            canonical = [key for key in data.get("tables") or {}
+                         if key in ("single-drafter", "multi-drafter")]
+            if canonical:
+                problems.append(f"bench.json tables {', '.join(canonical)} would store drafter {measured!r} in the "
+                                f"canonical suites of {drafter!r}; name them <kind>-drafter-{measured} "
+                                "(`python3 tools/gufo/benchmarks/migrate.py` does)")
+    return problems, notices
 
 
 def check_model(root: Path, model_dir: Path, registry: dict, bench, render_model) -> tuple[list[str], list[str]]:
@@ -79,10 +98,11 @@ def check_model(root: Path, model_dir: Path, registry: dict, bench, render_model
     problems += bench.inline_evidence(document) + bench.in_tree_evidence(path)
     if problems:
         return [f"{rel}: {problem}" for problem in problems], []
-    problems = drafter_problems(root, model_dir, document) + bench_config_problems(model_dir, document, registry, bench)
+    problems, drafter_notices = drafter_problems(root, model_dir, document)
+    problems += bench_config_problems(model_dir, document, registry, bench)
     if problems:
         return [f"{rel}: {problem}" for problem in problems], []
-    notices = [f"{rel}: {notice}" for notice in bench.notices(document, registry)]
+    notices = [f"{rel}: {notice}" for notice in drafter_notices + bench.notices(document, registry)]
     markdown_path = model_dir / "BENCHMARKS.md"
     if not markdown_path.exists():
         return [f"{rel}: no BENCHMARKS.md beside it"], notices
@@ -124,8 +144,12 @@ def bench_config_problems(model_dir: Path, document: dict, registry: dict, bench
                             "`python3 tools/gufo/benchmarks/migrate.py` on the model directory")
         turn = int(spec.get("prompt_tokens", 0)) + int(spec.get("output_tokens", 0))
         capacity = max(int(spec.get("context", 0)), int(spec.get("long_context", 0)))
-        if spec["depths"] and max(int(d) for d in spec["depths"]) + turn > capacity:
-            problems.append(f"bench.json tables.{key}: its deepest depth does not fit context or long_context")
+        fraction = float(spec.get("depth_tolerance", bench.DEPTH_TOLERANCE))
+        # A prefix may tokenize up to its depth tolerance longer than estimated: keep that room free.
+        tight = [int(d) for d in spec["depths"] if int(d) + bench.depth_tolerance(int(d), fraction) + turn > capacity]
+        if tight:
+            problems.append(f"bench.json tables.{key}: depths {tight} do not fit context or long_context with "
+                            "their depth tolerance free")
     return problems
 
 

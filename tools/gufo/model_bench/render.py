@@ -458,7 +458,9 @@ def render_document(config: BenchConfig, document: str, only: set[str] | None = 
 
     from gufo import benchmarks as bench
 
-    from .tp2 import TABLES as TP2_TABLES, render_table as render_tp2
+    from .tp2 import render_table as render_tp2, tables as tp2_tables
+
+    TP2_TABLES = tp2_tables(config)
 
     stored = store.load(config)
 

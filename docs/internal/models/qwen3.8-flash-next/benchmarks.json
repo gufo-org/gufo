@@ -5,7 +5,7 @@
     "name": "Qwen3.8 Flash-Next",
     "short": "Flash-Next",
     "category": "llm",
-    "summary": "Qwen3.8 Flash-Next, a hybrid DeltaNet/attention mixture of experts, served by Gufo with its multi-token-prediction (MTP) drafter, against llama.cpp on the same weights.",
+    "summary": "Qwen3.8 Flash-Next, a hybrid DeltaNet/attention mixture of experts, served by Gufo with its DFlash2 drafter by default (MTP optional), against llama.cpp on the same weights; the measured drafter tables are MTP, and DFlash2 is TODO.",
     "format": "Unsloth UD-Q4_K_XL GGUF, shared-Q8_0 MTP sidecar",
     "max_context": 262144,
     "drafter": "dflash2",
@@ -1277,6 +1277,156 @@
     },
     {
       "id": "single-drafter",
+      "title": "Single user, DFlash2",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "drafter",
+        "drafter": "dflash2"
+      },
+      "axes": [
+        "depth",
+        "workload"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 0,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 258048,
+            "workload": "mixed"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 258048,
+            "workload": "repetitive"
+          },
+          "status": "todo"
+        }
+      ]
+    },
+    {
+      "id": "single-drafter-mtp",
       "title": "Single user, MTP",
       "fixed": {
         "prompt_tokens": 2048,
@@ -2130,6 +2280,207 @@
     },
     {
       "id": "multi-drafter",
+      "title": "Multiple users, DFlash2",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "context": 4096,
+        "drafter": "dflash2"
+      },
+      "axes": [
+        "concurrency",
+        "workload",
+        "mode"
+      ],
+      "metrics": [
+        "aggregate_decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "todo"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "todo"
+        }
+      ]
+    },
+    {
+      "id": "multi-drafter-mtp",
       "title": "Multiple users, MTP",
       "fixed": {
         "prompt_tokens": 2048,
@@ -2913,6 +3264,15 @@
           "engine": "gufo",
           "params": {
             "depth": 258048,
+            "tp_ranks": 1
+          },
+          "status": "unsupported",
+          "reason": "One host cannot hold a 262,144-token context; with twice the memory, only the pair reaches this depth."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 258048,
             "tp_ranks": 2
           },
           "status": "measured",
@@ -2933,7 +3293,7 @@
       ]
     },
     {
-      "id": "single-drafter-tp2",
+      "id": "single-drafter-mtp-tp2",
       "title": "Single user, MTP, one host and RDMA",
       "fixed": {
         "prompt_tokens": 2048,
@@ -3529,6 +3889,16 @@
           "params": {
             "depth": 258048,
             "workload": "mixed",
+            "tp_ranks": 1
+          },
+          "status": "unsupported",
+          "reason": "One host cannot hold a 262,144-token context; with twice the memory, only the pair reaches this depth."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 258048,
+            "workload": "mixed",
             "tp_ranks": 2
           },
           "status": "measured",
@@ -3545,6 +3915,16 @@
               "n": 1
             }
           }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 258048,
+            "workload": "repetitive",
+            "tp_ranks": 1
+          },
+          "status": "unsupported",
+          "reason": "One host cannot hold a 262,144-token context; with twice the memory, only the pair reaches this depth."
         },
         {
           "engine": "gufo",
@@ -3740,7 +4120,7 @@
       ]
     },
     {
-      "id": "multi-drafter-tp2",
+      "id": "multi-drafter-mtp-tp2",
       "title": "Multiple users, MTP, one host and RDMA",
       "fixed": {
         "prompt_tokens": 2048,

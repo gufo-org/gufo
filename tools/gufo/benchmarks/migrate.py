@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Upgrade a model directory's benchmark results from gufo-benchmarks/1 to /2.
+"""Upgrade a model directory's benchmark results from gufo-benchmarks/1 (or an earlier /2) to /2.
 
     python3 tools/gufo/benchmarks/migrate.py [--check] DIR...
 
@@ -13,11 +13,15 @@ result:
   `model.highlights` dropped, retired drafters marked), then the in-tree
   model fields of MODEL_FIELDS where the file lacks them (`max_context`, the
   native context; `drafter`, the drafter the published serving command
-  installs). A model whose drafter has no drafter suite gets TODO ones.
+  installs). Only the served drafter keeps the canonical drafter suites:
+  another drafter's, also in a /2 file of an earlier migration, move to
+  `<kind>-drafter-<drafter>...` (`core.split_drafters`). A model whose served
+  drafter has no drafter suite gets TODO ones.
 - BENCHMARKS.md: `<!-- bench:<id> -->` markers and chart links of renamed
   suites; chart files are renamed with them.
 - bench.json: `single-<drafter>`/`multi-<drafter>` tables and their workload
-  ids become `single-drafter`/`multi-drafter`; single-user depth lists gain
+  ids become `single-drafter`/`multi-drafter` for the served drafter and
+  `<kind>-drafter-<drafter>` for another one; single-user depth lists gain
   the canonical depths up to `model.max_context`, with `long_context` for
   those beyond `context`.
 
@@ -60,12 +64,24 @@ MODEL_KEYS = ("id", "name", "short", "category", "summary", "format", "platform"
               "notes", "sources", "variants")
 
 
+def served_drafter(document: dict[str, Any]) -> str | None:
+    """The drafter an in-tree model serves: its `model.drafter`, else MODEL_FIELDS'."""
+    model = document.get("model") if isinstance(document.get("model"), dict) else {}
+    return core.model_drafter(document) or MODEL_FIELDS.get(model.get("id"), {}).get("drafter")
+
+
 def migrate_document(document: dict[str, Any], registry: dict[str, Any],
                      bench_config: dict[str, Any] | None = None) -> tuple[dict[str, Any], dict[str, str]]:
-    """(the /2 document, suite renames old -> new)."""
-    upgraded = core.upgrade(document)
-    renames = core.suite_renames(document, upgraded) if upgraded is not document else {}
-    upgraded = json.loads(json.dumps(upgraded))
+    """(the /2 document, suite renames old -> new).
+
+    Only the served drafter keeps the canonical drafter suites: another
+    drafter's results, in a /1 file or a /2 file of an earlier migration,
+    move to `<kind>-drafter-<drafter>...` (`core.split_drafters`).
+    """
+    served = served_drafter(document)
+    upgraded = json.loads(json.dumps(core.upgrade(document, served)))
+    core.split_drafters(upgraded, served)
+    renames = core.suite_renames(document, upgraded)
     model = upgraded.get("model")
     if isinstance(model, dict):
         for key, value in MODEL_FIELDS.get(model.get("id"), {}).items():
@@ -76,9 +92,17 @@ def migrate_document(document: dict[str, Any], registry: dict[str, Any],
     return upgraded, renames
 
 
+# Table titles of the drafters a TODO suite can name.
+DRAFTER_LABELS = {"mtp": "MTP", "dflash2": "DFlash2", "dspark": "DSpark"}
+
+
 def add_drafter_suites(document: dict[str, Any], registry: dict[str, Any],
                        bench_config: dict[str, Any] | None) -> None:
-    """TODO suites for each drafter suite the profile requires of a model with `model.drafter` but lacks."""
+    """TODO suites for each drafter suite the profile requires of a model with `model.drafter` but lacks.
+
+    They name the served drafter whatever bench.json measures: the canonical
+    drafter suites hold `model.drafter` only.
+    """
     drafter = core.model_drafter(document)
     spec = core.profile(document, registry)
     if not drafter:
@@ -86,24 +110,20 @@ def add_drafter_suites(document: dict[str, Any], registry: dict[str, Any],
     subject = next(iter(core._subject_engines(document)), "gufo")
     variants = list((document.get("model") or {}).get("variants") or {}) or ["default"]
     tables = (bench_config or {}).get("tables") or {}
-    speculative = (bench_config or {}).get("speculative") or {}
-    if (document["model"].get("id"), speculative.get("mode")) in core.RETIRED_DRAFTERS:
-        speculative = {}  # bench.json still measures a retired drafter: the TODO suites name the served one
+    mode = ((bench_config or {}).get("speculative") or {}).get("mode")
     for suite_id in spec.get("drafter", []):
         if core.matching_suites(document, suite_id):
             continue
         hint = spec["suites"][suite_id]
-        mode = speculative.get("mode")
-        per_variant = any(spec.get("per_variant") for key, spec in tables.items()
-                          if key == suite_id or ((m := _drafter_table(key, mode))
-                                                 and f"{m['kind']}-{core.DRAFTER_MODE}{m['rest']}" == suite_id))
+        kind = suite_id.split("-")[0]
+        # bench.json's table of this suite, whichever drafter it measures and however it is named.
+        names = {suite_id, f"{suite_id}-{mode}", f"{kind}-{mode}"} if mode else {suite_id}
+        per_variant = any(table.get("per_variant") for key, table in tables.items() if key in names)
         reference = next((k for k, e in document.get("engines", {}).items() if e.get("role") == "reference"), None)
         for variant in (variants if per_variant else [None]):
-            # What model-bench will measure: bench.json's drafter, else the served one.
-            measured = speculative.get("mode") or drafter
-            fixed = {**hint.get("fixed", {}), "drafter": measured}
+            fixed = {**hint.get("fixed", {}), "drafter": drafter}
             cells = core.canonical_cells(document, hint) or []
-            label = speculative.get("label", drafter)
+            label = DRAFTER_LABELS.get(drafter, drafter)
             suite: dict[str, Any] = {
                 "id": f"{suite_id}-{variant}" if variant else suite_id,
                 "title": f"{'Single user' if suite_id.startswith('single') else 'Multiple users'}, {label}",
@@ -113,9 +133,13 @@ def add_drafter_suites(document: dict[str, Any], registry: dict[str, Any],
                 "results": [{"engine": subject, "params": dict(cell), "status": "todo"} for cell in cells],
             }
             suites = document["suites"]
-            after = max((i for i, s in enumerate(suites) if str(s.get("id", "")).startswith(suite_id.split("-")[0])),
-                        default=len(suites) - 1)
-            suites.insert(after + 1, suite)
+            # Before another drafter's suites of the family, else after the kind's last one-host suite.
+            planned = {s["id"] for s in core.matching_suites(document, suite_id)}
+            family = [i for i, s in enumerate(suites) if str(s.get("id", "")).startswith(f"{suite_id}-")
+                      and s.get("id") not in planned]
+            after = max((i for i, s in enumerate(suites) if str(s.get("id", "")).startswith(kind)
+                         and not str(s.get("id", "")).endswith("-tp2")), default=len(suites) - 1)
+            suites.insert(family[0] if family else after + 1, suite)
 
 
 def migrate_markdown(text: str, renames: dict[str, str]) -> str:
@@ -129,6 +153,28 @@ def migrate_markdown(text: str, renames: dict[str, str]) -> str:
 def _drafter_table(key: str, mode: str | None) -> re.Match[str] | None:
     match = core._DRAFTER_NAMED.fullmatch(key)
     return match if match and mode and match["name"] == mode else None
+
+
+def drafter_table_id(key: str, mode: str | None, served: str | None) -> str:
+    """bench.json's id for table `key` measuring drafter `mode` of a model serving `served`.
+
+    The served drafter's tables are `single-drafter`/`multi-drafter` (and
+    `-<rest>`); another drafter's are `<kind>-drafter-<mode>[-<rest>]`, like
+    their suites. A /1 `single-<mode>` table is renamed either way.
+    """
+    if not mode:
+        return key
+    named = _drafter_table(key, mode)
+    if named:
+        kind, rest = named["kind"], named["rest"]
+    else:
+        family = core._DRAFTER_FAMILY.fullmatch(key)
+        if not family or core._named_for(family["rest"], mode):
+            return key
+        kind, rest = family["kind"], family["rest"]
+    if served is None or mode == served:
+        return f"{kind}-{core.DRAFTER_MODE}{rest}"
+    return f"{kind}-{core.DRAFTER_MODE}-{mode}{rest}"
 
 
 def canonical_depths(document: dict[str, Any], registry: dict[str, Any], suite_id: str) -> list[int]:
@@ -148,11 +194,11 @@ def migrate_bench_config(data: dict[str, Any], document: dict[str, Any],
     mode = (data.get("speculative") or {}).get("mode")
     if (document.get("model", {}).get("id"), mode) in core.RETIRED_DRAFTERS:
         return None
+    served = core.model_drafter(document)
     tables: dict[str, Any] = {}
     for key, spec in data.get("tables", {}).items():
-        match = _drafter_table(key, mode)
-        new = f"{match['kind']}-{core.DRAFTER_MODE}{match['rest']}" if match else key
-        if match and isinstance(spec.get("workloads"), dict):
+        new = drafter_table_id(key, mode, served)
+        if new != key and isinstance(spec.get("workloads"), dict):
             spec["workloads"] = {(new + w[len(key):] if w.startswith(key) else w): v
                                  for w, v in spec["workloads"].items()}
         tables[new] = spec
@@ -213,7 +259,7 @@ def migrate_dir(directory: Path, registry: dict[str, Any], check: bool = False) 
     if check:
         return changed
     for target, text in writes.items():
-        target.write_text(text, encoding="utf-8")
+        target.write_text(text, encoding="utf-8", newline="\n")  # LF on Windows too, like the tree
     for old, new in moves:
         old.rename(new)
     return changed

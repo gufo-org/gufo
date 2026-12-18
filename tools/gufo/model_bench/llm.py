@@ -30,6 +30,8 @@ from gufo.serving_bench import (
     run_request,
 )
 
+from gufo import benchmarks as bench
+
 from . import store
 from .artifacts import TP2_TARGET, new_artifact, public_command
 from .config import BenchConfig, TableSpec
@@ -309,7 +311,7 @@ class Tokenizer:
 
 
 def _tolerance(target: int, fraction: float) -> int:
-    return max(32, int(target * fraction))
+    return bench.depth_tolerance(target, fraction)
 
 
 def _mean_sd(values: list[float]) -> tuple[float, float | None]:
@@ -491,7 +493,7 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
         return
     prompt_tokens = int(spec["prompt_tokens"])
     output_tokens = int(spec["output_tokens"])
-    fraction = float(spec.get("depth_tolerance", 0.005))
+    fraction = float(spec.get("depth_tolerance", bench.DEPTH_TOLERANCE))
     repetitions = session.reps(spec)
     base_seed = int(spec.get("prefix", {}).get("seed", 1))
     mode = cfg.speculative["mode"] if table.speculative else "ar"
@@ -499,6 +501,15 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
     base_context = session.context or int(session.spec_value(spec, "context"))
     # Depths beyond `context` run on a second server with `long_context` (up to the model's max).
     long_context = None if session.context or session.pair else spec.get("long_context")
+    if session.context:
+        # --context caps every server (a reference that must fit in RAM): a deeper depth would
+        # only fail on it, and a long_context server is what the cap rules out.
+        deep = [d for d in keys if d + prompt_tokens + output_tokens + CONTEXT_SLACK > session.context]
+        if deep:
+            raise SystemExit(f"{table.id}: --context {session.context} cannot hold depth(s) "
+                             f"{', '.join(map(str, deep))} with the pp{prompt_tokens}/tg{output_tokens} turn; "
+                             "leave them out with --depths, or drop --context to run them on the table's "
+                             "long_context server")
     rows: dict[str, Any] = {}
     failures: list[str] = []
     command: list[str] | None = None  # the first server's: it serves most depths
