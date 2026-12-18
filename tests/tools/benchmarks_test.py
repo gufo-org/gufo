@@ -1030,6 +1030,56 @@ class ComparisonTest(unittest.TestCase):
                          [(133760, [0, 131072]), (262144, [258048])])
         self.assertEqual(context_groups([0, 131072], 133760, None, 2176), [(133760, [0, 131072])])
 
+    def run_single_q4(self, *, start_fails: bool = False, killed_at: int | None = None) -> tuple[list, dict | None]:
+        """run_single on qwen3.8-27b single-ar-q4 with fake servers: (server contexts, stored rows)."""
+        from gufo.model_bench.llm import Session, run_single
+
+        with tempfile.TemporaryDirectory() as directory:
+            config = load_config(ROOT, "qwen3.8-27b")
+            config.artifacts_override = Path(directory)
+            config.files = {"gguf": {k: Path(__file__) for k in ("default", "q4", "q8")}}
+            session = Session(config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server", source={},
+                              fingerprint={}, log_dir=Path(directory), document="", todo_only=False)
+            contexts = []
+
+            def server(table, **options):
+                contexts.append(options["context"])
+                fake = mock.MagicMock(command=["gufo", "serve", "--context", str(options["context"])])
+                fake.process.poll.return_value = -9 if killed_at is not None else None
+                if start_fails and options["context"] > 200000:
+                    fake.__enter__.side_effect = RuntimeError("server exited with 1 before readiness")
+                return fake
+
+            def measure(*args, **kwargs):
+                if kwargs["depth"] == killed_at:
+                    raise OSError("connection reset")
+                return mock.MagicMock(prefill_tokens_per_second=1.0, decode_tokens_per_second=1.0,
+                                      draft_acceptance=None, draft_tokens=0, draft_accepted_tokens=0,
+                                      completion_tokens=128, cached_prompt_tokens=0, prefill_tokens=2048)
+
+            session.server, session.request, session.store = server, mock.MagicMock(), mock.MagicMock()
+            session.artifact = mock.MagicMock(side_effect=lambda table, **kwargs: {})
+            tokenizer = mock.MagicMock(ratio=1.0, overhead=0)
+            tokenizer.words_for.return_value = 1
+            with (mock.patch("gufo.model_bench.llm.Tokenizer", return_value=tokenizer),
+                  mock.patch("gufo.model_bench.llm.wait_process_exit"),
+                  mock.patch("gufo.model_bench.llm._measure_depth", side_effect=measure),
+                  redirect_stdout(io.StringIO()), self.assertRaises(SystemExit)):
+                run_single(session, config.table("single-ar-q4"))
+            stored = session.store.call_args.args[1]["rows"] if session.store.call_args else None
+            return contexts, stored
+
+    def test_a_failed_long_context_server_keeps_the_measured_rows(self):
+        contexts, rows = self.run_single_q4(start_fails=True)
+        self.assertEqual(contexts, [133760, 262144])
+        self.assertIn("131072", rows)
+        self.assertNotIn("258048", rows)  # left as is (TODO), not n/a
+
+    def test_an_oom_kill_skips_the_long_context_server(self):
+        contexts, rows = self.run_single_q4(killed_at=65536)
+        self.assertEqual(contexts, [133760])
+        self.assertEqual([d for d, row in rows.items() if "unavailable" in row], ["65536", "131072", "258048"])
+
 
 class PatchIdTest(unittest.TestCase):
     def git(self, root: Path, *args: str) -> str:
