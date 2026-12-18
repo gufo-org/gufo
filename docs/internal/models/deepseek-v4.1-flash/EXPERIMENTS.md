@@ -403,7 +403,23 @@ Exact options not taken:
   text and about a third in `gufo bench`, so screen and rescore took 1514 +
   748 us against the head's 2239 (tg256 20.29/20.23 against 20.18/19.81,
   within noise). Against a 6.56-bit head a 4-bit screen leaves too little;
-  altas screens a BF16 head.
+  altas screens a BF16 head. Offline, on 384 real normed rows of four
+  greedy prompts, tighter bounds help little: per 32-value group
+  (`sum_g |dw_g| |x_g|`) the searched Q4_K copy keeps a median of 738 rows
+  (p90 11,184), and the head's own top 4 of 6 bits, which a split-plane
+  layout could screen without a copy, 630 (p90 10,069, max 76,522); 3 bits
+  keep nearly every row. Screening 4.56 bits per weight costs 1.56 ms, so
+  even a free rescore saves at most 0.6 ms of a 49 ms greedy token.
+- More row tiles per expert workgroup (`kTiles` 2-4 for every format's
+  gate/up and down, amortizing the IQ grid's staging and the tail): within
+  noise of 1 for IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/MXFP4 single tokens.
+- IQ2_XXS grid points as floats and its 128 sign patterns as 8 masks in LDS
+  (12 KB), so a weight is one xor and one FMA instead of a byte conversion,
+  a shift and an and-or: bit-identical, but four random 16-byte LDS reads
+  per 8 weights cut the gate/up pass from 212 to 72 GB/s.
+- The model drive's random-read ceiling under `fio` (io_uring, direct):
+  1.30 GB/s at 1 MiB queue depth 8, 1.03 at depth 32, 1.99 at 512 KiB with
+  two jobs, 1.87 at 4 MiB with two (encrypted root, AES-XTS).
 - Prefetching decode misses from the router alone: the next layer's
   predicted top 6, one layer ahead, named 23% of the experts that then
   missed, and 20% of what it named was needed.
