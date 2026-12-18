@@ -136,7 +136,7 @@ bool Executor::ForwardPair(Session& session,
     const std::uint32_t end = lane.start_pos + lane.rows;
     lane.sparse = c.compress_ratio > 0 && end > c.indexer_top_k;
     lane.blocks = blocks;
-    lane.complete = lane.sparse ? end / c.compress_ratio : blocks;
+    lane.complete = c.compress_ratio > 0 ? end / c.compress_ratio : blocks;
     lane.pool_grid = lane.complete - lane.blocks;
     blocks = lane.complete;
     lane.control = i == 0 ? session.control_ : pair_.control;

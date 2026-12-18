@@ -17,7 +17,7 @@ stable for an adapter lifetime. Target and draft frontiers are independent.
 | Tokens | append rows, int32 | 4/target token |
 | Target attention K and V | separate f16 append components per attention layer | 1,024/row/component; 24,576/target token total |
 | Target pooled indexer | f16 append rows per completed compression block | 256/block/layer; 768/target token at ratio 4 |
-| Raw indexer ring | private chronological pending rows, zero padded to 2,048 rows | 1,048,576/attention layer |
+| Raw indexer ring | private chronological rows of the incomplete block, zero padded to 3 rows | 1,536/attention layer |
 | Convolution history | private f32, per linear layer | 122,880/layer |
 | GDN recurrent matrix | private f32, per linear layer | 3,145,728/layer |
 | PLE convolution history | private f32 | 368,640 |
@@ -25,7 +25,7 @@ stable for an adapter lifetime. Target and draft frontiers are independent.
 | Execution metadata | private, fixed ABI | 160 |
 | MTP K and V | separate f16 append components at draft frontier | 2,048/draft token |
 | MTP pooled indexer | f16 append rows at draft completed-block frontier | 256/draft block |
-| MTP raw indexer ring | private, same canonical format as target | 1,048,576 |
+| MTP raw indexer ring | private, same canonical format as target | 1,536 |
 | MTP residual | private f32, zero when invalid | 40,960 |
 | Kept target hidden rows | private f32, up to eight rows | 327,680 |
 
@@ -37,13 +37,14 @@ future writes wrap and partial compression blocks remain mutable. The cursor is
 reconstructed from the saved frontier and completed-block count. Completed
 pooled rows are shareable.
 
-At context >= 2,048, private state is 131,614,880 bytes (125.5177 MiB) in AR
-and 133,032,096 bytes (126.8693 MiB) in MTP. The slope is 25,348 bytes per
+At context >= 4, private state is 119,050,400 bytes (113.5353 MiB) in AR
+and 119,420,576 bytes (113.8883 MiB) in MTP. The slope is 25,348 bytes per
 target token, plus 2,048 bytes per draft token and 256 bytes per completed draft
 block. Fully caught-up MTP has a 27,460-byte/token slope. This includes token
-IDs. The fixed private representation reserves the largest pending raw window,
-which explains its additional space compared with the RFC's roughly 113.8 MiB
-legacy deep-context payload. Unused private bytes are serialized as zeros.
+IDs. Every pass pools the indexer blocks it completes, before the token budget
+too, so the private raw ring holds at most the three rows of an incomplete
+block; until December 2026 it reserved the 2,048-row pre-budget backlog
+(12.0 MiB more per AR checkpoint). Unused private bytes are serialized as zeros.
 
 Metadata includes PLE n-gram history, the per-session acceptance length
 controller, hidden frontier, residual validity and image input identity. The

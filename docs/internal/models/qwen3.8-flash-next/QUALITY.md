@@ -338,7 +338,7 @@ needing a pass of its own. `Session::Feed` aligns its own passes the same
 way. An unaligned prefill frontier is not kept as a live continuation;
 decoded frontiers are. `TextRunnerPool::Request::Prefill` asserts that every
 step after a request's first starts aligned. The snapshot payload version
-is 19.
+is 21.
 
 - `component_text_cache_test` checks the planning with a fake runner of
   alignment 4: pass ends 8/16/24/32/41 for a 41-token prompt at budget 10,

@@ -411,12 +411,13 @@ ContinuationAdapter::PrefillCheckpointPositions(const cache::Slot& slot,
       mode_ == core::SessionMode::kSpeculative && model_->HasMtp()
           ? boundary - 1
           : 0;
+  // Every pass pools the blocks it completes (Executor::Forward).
   return layout_.Positions(
       boundary, draft,
-      boundary > config.indexer_top_k ? boundary / config.compress_ratio
-                                      : native.blocks_,
-      draft > config.indexer_top_k ? draft / config.compress_ratio
-                                   : native.mtp_.blocks);
+      config.compress_ratio > 0 ? boundary / config.compress_ratio
+                                : native.blocks_,
+      config.compress_ratio > 0 ? draft / config.compress_ratio
+                                : native.mtp_.blocks);
 }
 const ContinuationComponent& ContinuationAdapter::Component(
     cache::ComponentId id) const {
