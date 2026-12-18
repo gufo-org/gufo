@@ -48,6 +48,9 @@ def build_parser() -> argparse.ArgumentParser:
                      help="shell command that evicts model file pages before each loading launch")
     run.add_argument("--repetitions", type=int, default=None,
                      help="override each table's repetitions (mean ± sd is reported above 1)")
+    run.add_argument("--warmup", type=int, default=None, metavar="N",
+                     help="discarded warm-up requests per single-user depth and rounds per concurrency "
+                          "level (default: the table's `warmup`, else 1; 0 times cold, for experiments)")
     run.add_argument("--fresh", action="store_true",
                      help="discard the table's stored results for this target instead of merging into them")
     run.add_argument("--depths", default=None, help="comma-separated depths to measure in single-user tables")
@@ -234,7 +237,7 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
         source={"revision": revision, "dirty": dirty, "buildMode": "windows-release" if sys.platform == "win32" else "nix-release"},
         fingerprint=fingerprint, log_dir=_log_dir(args),
         document=document, todo_only=args.todo, drop_caches=args.drop_caches,
-        repetitions=args.repetitions, fresh=args.fresh,
+        repetitions=args.repetitions, warmup=args.warmup, fresh=args.fresh,
         depths=[int(d) for d in args.depths.split(",")] if args.depths else None,
         modes=args.mode or None, context=args.context,
         pair=_pair(args), artifact_target=args.artifact_target, patch_id=patch_id,

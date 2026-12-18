@@ -8,7 +8,8 @@
   },
   "files": {
     "gguf": "first shard of the sharded UD-Q4_K_XL GGUF",
-    "mtp": "mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf"
+    "mtp": "mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf",
+    "draft": "Qwen3.8-Flash-Next-DFlash2-Q4_K_M.gguf (incoai/Qwen3.8-Flash-Next-DFlash2-GGUF)"
   },
   "variants": {
     "default": {
@@ -23,25 +24,77 @@
     "seed": 1
   },
   "speculative": {
-    "mode": "mtp",
-    "label": "MTP",
+    "mode": "dflash2",
+    "label": "DFlash2",
     "gufo_args": [
       "--speculative",
-      "mtp",
-      "--mtp-model",
-      "{mtp}"
+      "dflash2",
+      "--dflash-model",
+      "{draft}"
     ],
     "reference": {
       "args": [
         "--spec-type",
-        "draft-mtp",
+        "draft-dflash",
         "--spec-draft-model",
-        "{mtp}",
+        "{draft}",
         "--spec-draft-ngl",
         "999"
-      ],
-      "server": "llama-server-mtp"
+      ]
     }
+  },
+  "drafters": {
+    "mtp": {
+      "mode": "mtp",
+      "label": "MTP",
+      "gufo_args": [
+        "--speculative",
+        "mtp",
+        "--mtp-model",
+        "{mtp}"
+      ],
+      "reference": {
+        "args": [
+          "--spec-type",
+          "draft-mtp",
+          "--spec-draft-model",
+          "{mtp}",
+          "--spec-draft-ngl",
+          "999"
+        ],
+        "server": "llama-server-mtp"
+      }
+    }
+  },
+  "tp2_drafter": "mtp",
+  "gufo": {
+    "serve": [],
+    "llm": [
+      "--think",
+      "off",
+      "--max-pending-per-client",
+      "8"
+    ],
+    "readiness": "/ready"
+  },
+  "reference": {
+    "name": "llama.cpp",
+    "server": "llama-server",
+    "args": [
+      "-ngl",
+      "999",
+      "-fa",
+      "on",
+      "--cache-reuse",
+      "0",
+      "--jinja",
+      "--reasoning",
+      "off",
+      "--cache-ram",
+      "0"
+    ],
+    "endpoint_profile": "openai",
+    "readiness": "/health"
   },
   "tables": {
     "single-ar": {
@@ -79,6 +132,44 @@
       "metric": "tok/s",
       "better": "higher",
       "long_context": 262144
+    },
+    "single-drafter": {
+      "title": "Single user, DFlash2",
+      "per_variant": false,
+      "speculative": true,
+      "prompt_tokens": 2048,
+      "output_tokens": 128,
+      "depths": [
+        0,
+        4096,
+        8192,
+        12288,
+        16384,
+        32768,
+        65536,
+        131072,
+        258048
+      ],
+      "context": 133760,
+      "depth_tolerance": 0.005,
+      "prefix": {
+        "generator": "synthetic-paragraphs",
+        "seed": 1
+      },
+      "repetitions": 1,
+      "metric": "tok/s",
+      "better": "higher",
+      "long_context": 262144,
+      "workloads": {
+        "single-drafter": {
+          "label": "mixed",
+          "workload": "prose"
+        },
+        "single-drafter-repetition": {
+          "label": "repetitive",
+          "workload": "repetition"
+        }
+      }
     },
     "single-drafter-mtp": {
       "title": "Single user, MTP",
@@ -125,7 +216,8 @@
           "workload": "repetition"
         }
       },
-      "long_context": 262144
+      "long_context": 262144,
+      "drafter": "mtp"
     },
     "multi-ar": {
       "title": "Multiple users, autoregressive",
@@ -152,11 +244,11 @@
       "workload": "prose",
       "prefill_first": true
     },
-    "multi-drafter-mtp": {
-      "title": "Multiple users, MTP",
+    "multi-drafter": {
+      "title": "Multiple users, DFlash2",
       "per_variant": false,
       "modes": [
-        "mtp"
+        "dflash2"
       ],
       "concurrency": [
         1,
@@ -186,6 +278,42 @@
       },
       "prompt_tokens": 2048,
       "prefill_first": true
+    },
+    "multi-drafter-mtp": {
+      "title": "Multiple users, MTP",
+      "per_variant": false,
+      "modes": [
+        "mtp"
+      ],
+      "concurrency": [
+        1,
+        2,
+        4,
+        6,
+        8
+      ],
+      "context": 4096,
+      "output_tokens": 128,
+      "cache_prompt": true,
+      "warmup": 1,
+      "repetitions": 1,
+      "metric": "tok/s",
+      "better": "higher",
+      "workloads": {
+        "multi-mixed-mtp": {
+          "label": "mixed",
+          "corpus_layout": "homogeneous",
+          "workload": "prose"
+        },
+        "multi-repetition-mtp": {
+          "label": "repetitive",
+          "corpus_layout": "homogeneous",
+          "workload": "repetition"
+        }
+      },
+      "prompt_tokens": 2048,
+      "prefill_first": true,
+      "drafter": "mtp"
     },
     "loading": {
       "title": "Loading time",
@@ -219,34 +347,5 @@
       "better": "lower",
       "mode": "ar"
     }
-  },
-  "gufo": {
-    "serve": [],
-    "llm": [
-      "--think",
-      "off",
-      "--max-pending-per-client",
-      "8"
-    ],
-    "readiness": "/ready"
-  },
-  "reference": {
-    "name": "llama.cpp",
-    "server": "llama-server",
-    "args": [
-      "-ngl",
-      "999",
-      "-fa",
-      "on",
-      "--cache-reuse",
-      "0",
-      "--jinja",
-      "--reasoning",
-      "off",
-      "--cache-ram",
-      "0"
-    ],
-    "endpoint_profile": "openai",
-    "readiness": "/health"
   }
 }

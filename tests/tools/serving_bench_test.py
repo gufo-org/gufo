@@ -774,8 +774,27 @@ with patch.object(serving_bench.urllib.request, "urlopen", prepared_response):
 check(all(s["completion_tokens"] == 0
           for s in zero_prepared["results"]["c2"]["preparations"][0]["samples"]),
       "zero-token preparation retains the prompt frontier without generating a token")
-check(zero_prepared["workload"]["warmupMaxOutputTokens"] == 0,
+check(zero_prepared["workload"]["preparationMaxOutputTokens"] == 0,
       "the actual preparation policy is recorded")
+
+# Prepared cohorts still get their warm-up rounds: each is prepared and decoded
+# like the timed cohort, so the timed round is never the first decode after load.
+for rounds in (1, 0):
+    phases = []
+
+    def recorded(request, timeout, phases=phases):
+        with preparation_lock:
+            phases.append("prepare" if json.loads(request.data)["max_tokens"] in (0, 1) else "decode")
+        return prepared_response(request, timeout)
+
+    prepared_slots.clear()
+    with patch.object(serving_bench.urllib.request, "urlopen", recorded):
+        warmed = serving_bench.run_corpus_benchmark(**{**prepared_args, "warmup_rounds": rounds})
+    cohorts = [phase for index, phase in enumerate(phases) if index == 0 or phases[index - 1] != phase]
+    check(cohorts == ["prepare", "decode"] * (rounds + 1) and len(phases) == 4 * (rounds + 1),
+          f"{rounds} prepared warm-up round(s) run before the timed cohort")
+    check(len(warmed["results"]["c2"]["samples"]) == 2 and warmed["workload"]["warmupRounds"] == rounds,
+          "warm-up rounds stay out of the timed samples and are recorded")
 with patch.object(serving_bench.urllib.request, "urlopen",
                   lambda request, timeout: FakeResponse(
                       usage={**OPENAI_USAGE,
@@ -1079,6 +1098,11 @@ with patch("gufo.model_bench.charts.chart_for", return_value=True) as draw:
           "partial rendering does not redraw unrelated charts")
 
 # Grouped comparisons retain separate workloads and never rerun AR performance.
+# Concurrency sends the single-user d0 prompt: its tokenizer probe is faked.
+synthetic_tokenizer = patch("gufo.model_bench.llm.Tokenizer", return_value=MagicMock(overhead=12, ratio=1.3))
+synthetic_tokenizer.start()
+# A matched-prompt cohort result with no samples to validate.
+MATCHED_RESULT = {"samples": [], "completionExactness": {"exactRate": 1.0}}
 with tempfile.TemporaryDirectory() as directory:
     config = load_config(ROOT, "qwen3.8-27b")
     config.artifacts_override = Path(directory)
@@ -1100,8 +1124,9 @@ with tempfile.TemporaryDirectory() as directory:
         for workload in workloads:
             check(workload.spec["modes"] == ["dflash2"], "speculative tables never schedule AR")
             with redirect_stdout(io.StringIO()):
+                case = f"synthetic_{workload.spec['workload']}_pp{workload.spec['prompt_tokens']}"
                 seed_report(config, workload, "gufo", "ar", {"c1": {"cases": {
-                    case: {"completionHashes": ["a" * 64]} for case in workload.spec["cases"]
+                    case: {"completionHashes": ["a" * 64]}
                 }}})
         # Only Gufo repetitive C4 and reference mixed C6 need new measurements.
         body = "| " + " | ".join(c.label for c in layout.columns) + " |\n"
@@ -1126,7 +1151,7 @@ with tempfile.TemporaryDirectory() as directory:
                 bench.side_effect = lambda **kw: {
                     "artifactType": "servingBenchmark",
                     "workload": {},
-                    "results": {f"c{kw['concurrency_levels'][0]}": {}},
+                    "results": {f"c{kw['concurrency_levels'][0]}": MATCHED_RESULT},
                 }
                 run_multi(session, table)
                 check(bench.call_count == 2 * len(table.spec["concurrency"]),
@@ -1177,7 +1202,7 @@ with tempfile.TemporaryDirectory() as directory:
                         patch("gufo.model_bench.llm.store.save_report"), \
                         patch("sys.stdout", new=io.StringIO()):
                     bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
-                                                      "results": {"c1": {}}}
+                                                      "results": {"c1": MATCHED_RESULT}}
                     run_multi(requalify, table)
                 check(bench.call_count == len(table.workload_tables())
                       and all(call.kwargs["reference"] is None for call in bench.call_args_list),
@@ -1194,7 +1219,7 @@ with tempfile.TemporaryDirectory() as directory:
                     patch("gufo.model_bench.llm.store.save_report") as saved, \
                     patch("sys.stdout", new=io.StringIO()):
                 bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
-                                                  "results": {"c1": {}}}
+                                                  "results": {"c1": MATCHED_RESULT}}
                 run_multi(control, table)
             check(bench.call_count == len(table.workload_tables())
                   and all(call.kwargs["mode"] == "ar" and call.kwargs["sessions"] == 1
@@ -1214,7 +1239,7 @@ with tempfile.TemporaryDirectory() as directory:
                     patch("gufo.model_bench.llm.store.save_report"), \
                     patch("sys.stdout", new=io.StringIO()):
                 bench.side_effect = lambda **kw: {"artifactType": "servingBenchmark", "workload": {},
-                                                  "results": {"c1": {}}}
+                                                  "results": {"c1": MATCHED_RESULT}}
                 try:
                     run_multi(both, table)
                 except RuntimeError as exception:
@@ -1301,16 +1326,104 @@ with tempfile.TemporaryDirectory() as directory:
                 tokenizer.return_value.ratio = 1.0
                 tokenizer.return_value.overhead = 0
                 run_single(session, single_table)
-            check(measure.call_count == 1 and measure.call_args.kwargs["task"] == expected.spec["workload"],
-                  "single-user TODO refresh measures only the missing workload")
+            check(measure.call_count == 2 and measure.call_args.kwargs["task"] == expected.spec["workload"]
+                  and [c.kwargs["repetition"] for c in measure.call_args_list] == [-1, 0],
+                  "single-user TODO refresh warms up and measures only the missing workload")
             check(session.server.call_count == 1 and session.server.call_args.args[0].id == expected.id,
                   "single-user grouping starts no redundant server")
             check(session.store.call_args.args[0].id == expected.id,
                   "single-user refresh stores the measured workload's rows")
 
-# Loading provenance must identify the actual speculative reference binary.
+synthetic_tokenizer.stop()
+
+# Every depth gets its discarded warm-up request(s) at that depth before its
+# timed repetitions; the count is in the run notes, and 0 times cold.
 with tempfile.TemporaryDirectory() as directory:
     config = load_config(ROOT, "qwen3.8-flash-next")
+    config.artifacts_override = Path(directory)
+    config.files = {"gguf": {"default": Path(__file__)}}
+    for warmup, repetitions in ((None, 2), (2, 1), (0, 1)):
+        session = Session(
+            config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
+            source={}, fingerprint={}, log_dir=Path(directory), document="", todo_only=False,
+            depths=[0, 4096], repetitions=repetitions, warmup=warmup,
+        )
+        session.server = MagicMock(return_value=MagicMock())
+        session.request = MagicMock()
+        session.artifact = MagicMock(return_value={})
+        session.store = MagicMock()
+        observation = MagicMock(
+            prefill_tokens_per_second=100.0, decode_tokens_per_second=30.0,
+            draft_acceptance=None, draft_tokens=0, draft_accepted_tokens=0,
+            completion_tokens=128, cached_prompt_tokens=0, prefill_tokens=2048,
+        )
+        with patch("gufo.model_bench.llm.Tokenizer") as tokenizer, \
+                patch("gufo.model_bench.llm._measure_depth", return_value=observation) as measure, \
+                patch("gufo.model_bench.llm.wait_process_exit"), \
+                patch("sys.stdout", new=io.StringIO()):
+            tokenizer.return_value.ratio = 1.0
+            tokenizer.return_value.overhead = 0
+            run_single(session, config.table("single-ar"))
+        warmups = 1 if warmup is None else warmup
+        calls = [(c.kwargs["depth"], c.kwargs["repetition"] < 0) for c in measure.call_args_list]
+        check(calls == [(d, True) for d in (0,) for _ in range(warmups)] + [(0, False)] * repetitions
+              + [(4096, True)] * warmups + [(4096, False)] * repetitions,
+              f"warm-up {warmups}: discarded requests at each depth precede its timed repetitions")
+        check(len({c.kwargs["repetition"] for c in measure.call_args_list if c.kwargs["repetition"] < 0})
+              == warmups, "each warm-up request has its own turn text")
+        row = session.store.call_args.args[1]["rows"]["4096"]
+        check(row["samples"] == repetitions and len(row["counts"]) == repetitions,
+              "warm-up requests are not samples")
+        notes = session.artifact.call_args.kwargs["notes"]
+        check(any(note.startswith(f"warm-up: {warmups} discarded") for note in notes),
+              "the run notes record the warm-up count")
+        check(not session.request.called, "no separate startup warm-up request")
+try:
+    Session(config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server", source={},
+            fingerprint={}, log_dir=Path("/tmp"), document="", todo_only=False, warmup=-1)
+except ValueError:
+    pass
+else:
+    raise AssertionError("a negative warm-up count must be refused")
+
+# Concurrency honours the table's warm-up (or --warmup) on every level's own
+# server, prepared cohorts included, and records it in the run notes.
+with tempfile.TemporaryDirectory() as directory:
+    config = load_config(ROOT, "qwen3.8-flash-next")
+    config.artifacts_override = Path(directory)
+    config.files = {"gguf": {"default": Path(__file__)}}
+    table = config.table("multi-ar")
+    for warmup, expected in ((None, table.spec["warmup"]), (3, 3), (0, 0)):
+        session = Session(
+            config, "gufo", gufo_binary=Path("gufo"), reference_binary="llama-server",
+            source={"revision": "a" * 40, "dirty": False}, fingerprint={},
+            log_dir=Path(directory), document="", todo_only=False, fresh=True, warmup=warmup,
+        )
+        session.server = MagicMock(return_value=MagicMock())
+        session.reference_version = lambda mode: None
+        with patch("gufo.model_bench.llm.Tokenizer", return_value=MagicMock(overhead=12, ratio=1.3)), \
+                patch("gufo.model_bench.llm.run_corpus_benchmark") as bench, \
+                patch("gufo.model_bench.llm.wait_process_exit"), \
+                patch("gufo.model_bench.llm.store.save_report"), \
+                patch("gufo.model_bench.llm.store.legacy_artifact", return_value=None), \
+                patch("sys.stdout", new=io.StringIO()):
+            bench.side_effect = lambda **kw: {
+                "artifactType": "servingBenchmark", "workload": {},
+                "results": {f"c{kw['concurrency_levels'][0]}": {"samples": [],
+                                                                "completionExactness": {"exactRate": 1.0}}}}
+            run_multi(session, table)
+        check(session.server.call_count == len(table.spec["concurrency"])
+              and all(len(c.kwargs["concurrency_levels"]) == 1 and c.kwargs["warmup_rounds"] == expected
+                      and c.kwargs["prefill_first"] for c in bench.call_args_list),
+              f"every concurrency level warms up {expected} round(s) on its own server")
+        check(all(any(note.startswith(f"warm-up: {expected} discarded round") for note in c.kwargs["notes"])
+                  for c in bench.call_args_list), "the run notes record the warm-up rounds")
+
+# Loading provenance must identify the actual speculative reference binary
+# (here MTP's own llama.cpp build, as a model serving MTP would load).
+with tempfile.TemporaryDirectory() as directory:
+    config = load_config(ROOT, "qwen3.8-flash-next")
+    config.data["speculative"] = config.data["drafters"]["mtp"]
     config.artifacts_override = Path(directory)
     config.files = {"gguf": {"default": Path(__file__)}}
     session = Session(

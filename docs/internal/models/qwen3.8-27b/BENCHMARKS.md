@@ -193,7 +193,11 @@ the [quality details](QUALITY.md#meaning-of-exact).
 ## Multiple users, autoregressive
 
 Context 4096 per user, tg128. Throughput sums individual request decode rates,
-excluding prefill and scheduling. One AR workload per concurrency.
+excluding prefill and scheduling. One AR workload per concurrency. These rows
+predate the profile's pp2048 workload: they ran the short prompts of
+`artifacts/speculative-corpus.json` cold. `bench.json` now sends the
+single-user d0 prompts to prepared sessions, and the next re-measurement
+replaces them.
 
 <!-- bench:multi-ar-q4 -->
 | Qwen27B Q4 AR<br>Users | Gufo AR (tok/s) | llama.cpp AR (tok/s) | Gain |
@@ -224,7 +228,9 @@ excluding prefill and scheduling. One AR workload per concurrency.
 ## Multiple users, DFlash2
 
 Mixed prompts and repetitive output, context 4096 per user, up to 128 output
-tokens. Rates sum individual request decode rates. No prompt-cache hits.
+tokens. Rates sum individual request decode rates. No prompt-cache hits. Like
+the AR table, these rows come from the earlier short-prompt corpus until the
+pp2048 re-measurement.
 
 <!-- bench:multi-drafter-q4 -->
 | Qwen27B Q4 DFlash2<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import copy
 import datetime as dt
 import functools
 import hashlib
@@ -40,6 +41,12 @@ from .servers import HipMemory, PairServer, Server, drop_file_cache, wait_proces
 print = functools.partial(print, flush=True)  # progress must reach redirected logs immediately
 
 MODEL_ALIAS = "bench"
+# Discarded warm-up requests per depth (single user) and rounds per concurrency level (multi):
+# the first request at a new depth, or the first decode after load, runs cold (DeepSeek V4.1
+# streams experts from disk: up to 30% slow at a new depth, 15-23% on the first decode).
+DEFAULT_WARMUP = 1
+# Warm-up requests use their own turn text, so they never prefill a timed turn.
+WARMUP_REPETITION = -1
 CLIENT_ID = "model-bench"
 REQUEST_TIMEOUT = 3600.0
 
@@ -89,6 +96,7 @@ class Session:
         todo_only: bool,
         drop_caches: str | None = None,
         repetitions: int | None = None,
+        warmup: int | None = None,
         fresh: bool = False,
         depths: list[int] | None = None,
         modes: list[str] | None = None,
@@ -112,6 +120,9 @@ class Session:
         self.todo_only = todo_only
         self.drop_caches = drop_caches
         self.repetitions = repetitions
+        if warmup is not None and warmup < 0:
+            raise ValueError("--warmup must be zero or more")
+        self.warmup = warmup
         self.fresh = fresh
         self.depths = depths
         self.modes = modes
@@ -121,6 +132,19 @@ class Session:
 
     def reps(self, spec: dict[str, Any], default: int = 1) -> int:
         return self.repetitions or int(spec.get("repetitions", default))
+
+    def warmups(self, spec: dict[str, Any]) -> int:
+        """Discarded warm-up requests (single user, per depth) or rounds (per concurrency level)."""
+        return self.warmup if self.warmup is not None else int(spec.get("warmup", DEFAULT_WARMUP))
+
+    def for_table(self, table: TableSpec) -> "Session":
+        """This session with the config `table` measures (its drafter's block)."""
+        config = self.config.for_table(table)
+        if config is self.config:
+            return self
+        view = copy.copy(self)
+        view.config = config
+        return view
 
     @property
     def profile(self) -> str:
@@ -399,14 +423,17 @@ def context_groups(depths: list[int], context: int, long_context: int | None,
 
 def _run_single_group(session: Session, table: TableSpec, server: Any, group: list[int], context: int,
                       rows: dict[str, Any], failures: list[str], *, prompt_tokens: int, output_tokens: int,
-                      fraction: float, seed: int, repetitions: int) -> tuple["Tokenizer", str | None]:
-    """Measure `group` on one server: (its tokenizer, why the server died or None)."""
+                      fraction: float, seed: int, repetitions: int,
+                      warmup: int = DEFAULT_WARMUP) -> tuple["Tokenizer", str | None]:
+    """Measure `group` on one server: (its tokenizer, why the server died or None).
+
+    Each depth first runs `warmup` discarded requests of the timed shape at that
+    depth, so the first timed sample is not the first one at a new depth.
+    """
     spec = table.spec
     killed: str | None = None
     with server:
         tokenizer = Tokenizer(session, server.base_url, table.variant)
-        # Warm kernels and allocations with an untimed full-size request.
-        session.request(server.base_url, synthetic_text(8888, tokenizer.words_for(prompt_tokens)), 16)
         for depth in group:
             pps: list[float] = []
             tgs: list[float] = []
@@ -414,6 +441,11 @@ def _run_single_group(session: Session, table: TableSpec, server: Any, group: li
             counts: list[dict[str, Any]] = []
             task = spec.get("depth_workloads", {}).get(str(depth), spec.get("workload", "prose"))
             try:
+                for index in range(warmup):
+                    _measure_depth(session, server.base_url, tokenizer, depth=depth,
+                                   prompt_tokens=prompt_tokens, output_tokens=output_tokens,
+                                   fraction=fraction, seed=seed, repetition=WARMUP_REPETITION - index,
+                                   task=task)
                 observations = [
                     _measure_depth(session, server.base_url, tokenizer, depth=depth,
                                    prompt_tokens=prompt_tokens, output_tokens=output_tokens,
@@ -495,6 +527,7 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
     output_tokens = int(spec["output_tokens"])
     fraction = float(spec.get("depth_tolerance", bench.DEPTH_TOLERANCE))
     repetitions = session.reps(spec)
+    warmup = session.warmups(spec)
     base_seed = int(spec.get("prefix", {}).get("seed", 1))
     mode = cfg.speculative["mode"] if table.speculative else "ar"
 
@@ -525,7 +558,8 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
         try:
             group_rows = _run_single_group(session, table, server, group, context, rows, failures,
                                            prompt_tokens=prompt_tokens, output_tokens=output_tokens,
-                                           fraction=fraction, seed=base_seed, repetitions=repetitions)
+                                           fraction=fraction, seed=base_seed, repetitions=repetitions,
+                                           warmup=warmup)
         except (RuntimeError, OSError) as failure:
             if not rows:
                 raise  # nothing measured yet: fail as before
@@ -541,6 +575,8 @@ def run_single(session: Session, table: TableSpec, display_table: TableSpec | No
         f"({PREFIX_REPLY_TOKENS}-token reply); measured turn task is recorded per row; "
         f"tolerance max(32, {fraction:.3%}) on cache_n and prompt_n; actual counts per sample in rows",
         f"synthetic text: {tokenizer.ratio:.3f} tokens/word, template overhead {tokenizer.overhead} tokens",
+        f"warm-up: {warmup} discarded request(s) of the timed shape at each depth before its "
+        f"{repetitions} timed repetition(s)",
         *[f"not measured, {failure}" for failure in failures],
     ])
     artifact["rows"] = rows
@@ -685,6 +721,7 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
         return
     matched_prompt = spec.get("prompt_tokens")
     prefill_first = bool(spec.get("prefill_first", False))
+    warmup = session.warmups(spec)
     if matched_prompt:
         task = spec["workload"]
         case_ids = {f"synthetic_{task}_pp{matched_prompt}"}
@@ -755,7 +792,7 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
                         workload_id=f"{cfg.model}-{table.id}-{session.target}-{mode}",
                         max_tokens=int(spec["output_tokens"]),
                         temperature=float(cfg.data["sampling"]["temperature"]),
-                        concurrency_levels=[users], warmup_rounds=int(spec.get("warmup", 1)),
+                        concurrency_levels=[users], warmup_rounds=warmup,
                         repetitions=session.reps(spec), timeout_seconds=REQUEST_TIMEOUT,
                         fingerprint=session.fingerprint or {}, source_revision=session.source["revision"],
                         source_dirty=session.source["dirty"], suite_bytes=suite_bytes,
@@ -768,7 +805,10 @@ def run_multi(session: Session, table: TableSpec, display_table: TableSpec | Non
                         reference=reference,
                         notes=[note for note in (
                             session.reference_version(mode), " ".join(public_command(server.command)),
-                            "fresh server per concurrency level") if note],
+                            "fresh server per concurrency level",
+                            f"warm-up: {warmup} discarded round(s) of C{users} on this server before timing"
+                            + (", each prepared like the timed cohort" if prefill_first and warmup else ""))
+                            if note],
                     )
             except (RuntimeError, OSError):
                 exit_code = server.failure_exit_code
@@ -964,4 +1004,4 @@ def run_table(session: Session, table: TableSpec) -> None:
             "qualify timing and prepared-session reuse before running its throughput/memory tables. "
             "Whole-request wall time cannot substitute for decode time."
         )
-    RUNNERS[table.kind](session, table)
+    RUNNERS[table.kind](session.for_table(table), table)
