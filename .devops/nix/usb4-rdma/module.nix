@@ -328,6 +328,29 @@ in
             message = "hardware.gufo-usb4-rdma.h2h.markerPath must be an absolute path";
           }
           {
+            assertion = builtins.stringLength netdevName <= 15;
+            message = "hardware.gufo-usb4-rdma.netdev.name must be at most 15 characters (IFNAMSIZ)";
+          }
+          {
+            assertion = backend != "networkmanager" || config.networking.networkmanager.enable;
+            message = "hardware.gufo-usb4-rdma.netdev.backend = \"networkmanager\" needs networking.networkmanager.enable";
+          }
+          {
+            assertion = backend != "networkd" || config.systemd.network.enable;
+            message = "hardware.gufo-usb4-rdma.netdev.backend = \"networkd\" needs systemd.network.enable";
+          }
+          {
+            assertion =
+              {
+                doas = config.security.doas.enable;
+                sudo = config.security.sudo.enable;
+                sudo-rs = config.security.sudo-rs.enable;
+                none = true;
+              }
+              .${cfg.tools.elevation};
+            message = "hardware.gufo-usb4-rdma.tools.elevation = \"${cfg.tools.elevation}\" needs security.${cfg.tools.elevation}.enable";
+          }
+          {
             assertion = !hasToolUsers || cfg.tools.elevation != "none";
             message = "hardware.gufo-usb4-rdma.tools.users/groups need doas, sudo or sudo-rs (tools.elevation)";
           }

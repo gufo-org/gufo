@@ -1,6 +1,7 @@
-# Evaluation-only checks of the USB4 RDMA NixOS module: three hosts covering
-# each netdev backend and elevation tool. Nothing here builds a kernel; the
-# returned scripts are built by the flake check, which runs shellcheck on them.
+# Evaluation-only checks of the USB4 RDMA NixOS module: hosts covering each
+# netdev backend and elevation tool, and the assertions. Nothing here builds a
+# kernel; the returned scripts are built by the flake check, which runs
+# shellcheck on them.
 {
   pkgs,
   module,
@@ -69,6 +70,18 @@ let
     };
   };
   disabled = evaluate { };
+  # An explicit backend or elevation tool the host does not enable, and an
+  # over-long netdev name: each must fail an assertion, not configure nothing.
+  mismatched = evaluate {
+    security.sudo.enable = false;
+    hardware.gufo-usb4-rdma = {
+      enable = true;
+      address = "10.77.0.2/24";
+      netdev.name = "usb4-rdma-netdev";
+      netdev.backend = "networkd";
+      tools.elevation = "doas";
+    };
+  };
 
   ringfixNames = c: lib.filter (lib.hasPrefix "000") (map (p: p.name) c.boot.kernelPatches);
   hasUnit = c: name: c.systemd.services ? ${name};
@@ -136,6 +149,13 @@ let
       scripted.hardware.gufo-usb4-rdma.netdev.backend == "script"
       && scripted.hardware.gufo-usb4-rdma.tools.elevation == "none"
       && hasUnit scripted "gufo-usb4-netdev";
+
+    "mismatched: backend, elevation and name assertions fail" =
+      lib.sort lib.lessThan (map (m: builtins.head (lib.splitString " " m)) (failed mismatched)) == [
+        "hardware.gufo-usb4-rdma.netdev.backend"
+        "hardware.gufo-usb4-rdma.netdev.name"
+        "hardware.gufo-usb4-rdma.tools.elevation"
+      ];
 
     "disabled: no driver, no units" =
       !disabled.hardware.thunderbolt-ibverbs.enable
