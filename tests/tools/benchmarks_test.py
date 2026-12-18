@@ -1397,20 +1397,14 @@ class ComparisonTest(unittest.TestCase):
             stored = session.store.call_args.args[1]["rows"] if session.store.call_args else None
             return contexts, stored
 
-    def test_a_failed_long_context_server_keeps_the_measured_rows(self):
-        contexts, rows = self.run_single_q4(start_fails=True)
-        self.assertEqual(contexts, [133760, 262144])
-        self.assertIn("131072", rows)
-        self.assertNotIn("258048", rows)  # left as is (TODO), not n/a
-
     def test_a_context_override_refuses_depths_it_cannot_hold(self):
         contexts, _ = self.run_single_q4(context=65536)
         self.assertEqual(contexts, [])  # fails before any server starts
         self.assertIn("--context 65536 cannot hold depth(s) 65536, 131072, 258048", self.exit_message)
 
-    def test_an_oom_kill_skips_the_long_context_server(self):
+    def test_an_oom_kill_marks_the_deeper_depths_unavailable(self):
         contexts, rows = self.run_single_q4(killed_at=65536)
-        self.assertEqual(contexts, [133760])
+        self.assertEqual(contexts, [262144])  # one Gufo server sized for the deepest depth serves them all
         self.assertEqual([d for d, row in rows.items() if "unavailable" in row], ["65536", "131072", "258048"])
 
 
