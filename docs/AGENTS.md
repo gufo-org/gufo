@@ -7,7 +7,7 @@ short, consistent and readable by people and agents alike.
 
 | Path | Audience | Published |
 | --- | --- | --- |
-| `docs/*.md`, `docs/models/*.md` | People using or extending Gufo | Website, one copy per release |
+| `docs/*.md`, `docs/<section>/*.md` (`models/`, `install/`) | People using or extending Gufo | Website, one copy per release |
 | `docs/figures/` | Figures for public pages | Website, with the pages |
 | `docs/internal/` | Contributors and agents working on Gufo | Repository only |
 | `docs/internal/models/<model>/` | Implementation notes (`README.md`), benchmarks, quality and experiment evidence | Repository only |
@@ -22,7 +22,9 @@ Every public page starts with a `# Title` line, a blank line and a one- or
 two-sentence summary; the website uses both for the page title and
 description. [`README.md`](README.md) is the documentation home: it lists every
 public page in reading order, and the website builds its navigation from it.
-Model pages are listed in [`models/README.md`](models/README.md) instead.
+A **section** is a directory under `docs/` with a `README.md` index, such as
+[`models/`](models/README.md) or [`install/`](install/README.md): the home
+lists the section's `README.md`, which lists each page of the section.
 
 ## Style
 
