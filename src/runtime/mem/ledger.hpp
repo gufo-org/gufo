@@ -275,8 +275,11 @@ inline void SetHostReserveBytes(std::optional<std::uint64_t> bytes) noexcept {
 /// every compaction pass that touches GPU-visible pages evicts all of the
 /// process's GPU queues: prefill ran 10-100x slower for seconds at a time
 /// with 3.3 GB free on a 125 GB host. One sixteenth of RAM, 4-8 GiB.
-[[nodiscard]] std::uint64_t BackgroundFloorBytes(
-    std::uint64_t total_bytes) noexcept;
+[[nodiscard]] inline std::uint64_t BackgroundFloorBytes(
+    std::uint64_t total_bytes) noexcept {
+  constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
+  return std::clamp<std::uint64_t>(total_bytes / 16, 4 * kGiB, 8 * kGiB);
+}
 
 /// BackgroundFloorBytes() of this host's physical memory.
 [[nodiscard]] std::uint64_t HostFloorBytes();
@@ -288,8 +291,12 @@ inline void SetHostReserveBytes(std::optional<std::uint64_t> bytes) noexcept {
 /// out first, and borrowed pages are pages graphs and scratch allocations
 /// cannot get (measured: 100 GiB heap on 128 GiB, Flash-Next graph
 /// instantiation out of memory with 18 MB of heap left).
-[[nodiscard]] bool HeapCoversHost(std::uint64_t heap_total_bytes,
-                                  std::uint64_t host_total_bytes) noexcept;
+[[nodiscard]] inline bool HeapCoversHost(
+    std::uint64_t heap_total_bytes, std::uint64_t host_total_bytes) noexcept {
+  return host_total_bytes != 0 &&
+         heap_total_bytes + BackgroundFloorBytes(host_total_bytes) >=
+             host_total_bytes;
+}
 
 }  // namespace gufo::mem
 
