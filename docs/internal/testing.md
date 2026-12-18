@@ -599,9 +599,15 @@ Record hardware/software identities and the exact timed scope. Use
 
 The `PR title` workflow runs
 [`tools/ci/check-benchmarks-fresh.py`](../../tools/ci/check-benchmarks-fresh.py)
-on pull requests titled `perf`, and on `feat` pull requests that change a
-kernel file from
-[`tools/ci/benchmark-kernel-paths.json`](../../tools/ci/benchmark-kernel-paths.json).
+on every pull request. Only the release pull request (release-please's
+`release-please--*` branch) must pass it: there it runs with `--release` over
+everything since the previous `v*` tag, whatever the title. On other pull
+requests it runs with `--advisory`: it writes the same summary for pull
+requests titled `perf`, and for `feat` pull requests that change a kernel file
+from
+[`tools/ci/benchmark-kernel-paths.json`](../../tools/ci/benchmark-kernel-paths.json),
+but never fails. A missing re-measurement then blocks the release instead of
+the change.
 Changes to `docs/`, `.github/`, `tools/ci/`, tests, Markdown and a model's
 `functional/`, `reference/` and `tools/` directories under `src/models/<model>/`
 are never measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
