@@ -325,7 +325,9 @@ def main():
         shutil.copytree(model_dir, out / "bench")  # working copy: the checkout stays clean
 
     if not args.gufo:
-        link = out / "gufo"
+        # one build per revision, shared by every model measured from this checkout
+        link = ROOT / "artifacts/bench-model" / f"gufo-{rev}"
+        link.parent.mkdir(parents=True, exist_ok=True)
         if not link.exists():
             log("building gufo")
             subprocess.run(["nix", "build", f"{ROOT}#", "--out-link", str(link)], check=True)
