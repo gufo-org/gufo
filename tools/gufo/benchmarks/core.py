@@ -1221,9 +1221,10 @@ def canonical_cells(document: dict[str, Any], spec: dict[str, Any]) -> list[dict
         fixed = spec.get("fixed") if isinstance(spec.get("fixed"), dict) else {}
         used = sum(int(fixed.get(k, 0)) for k in ("prompt_tokens", "output_tokens"))
         axis, align = fit["axis"], max(1, int(fit.get("align", 1)))
-        # Grid values whose turn fits the context, then the deepest aligned value that still fits.
+        # Grid values whose turn fits the context, then the deepest aligned value that still fits
+        # (never past the grid: a 2M-token model's canonical ceiling is the grid's last depth).
         values = [v for v in grid[axis] if v + used <= limit]
-        ceiling = (limit - used) // align * align
+        ceiling = min((limit - used) // align * align, max(grid[axis], default=0))
         grid[axis] = values + ([ceiling] if ceiling >= 0 and ceiling not in values else [])
     if not grid:
         return []

@@ -925,7 +925,7 @@ class ComparisonTest(unittest.TestCase):
     def test_canonical_depths_fit_the_context(self):
         spec = REGISTRY["profiles"]["llm"]["suites"]["single-ar"]
         for limit, deepest in ((40960, [32768, 36864]), (262144, [131072, 258048]),
-                               (1048576, [524288, 1044480])):
+                               (1048576, [524288, 1044480]), (2097152, [524288, 1048576])):
             with self.subTest(limit=limit):
                 cells = bench.canonical_cells({"model": {"max_context": limit}}, spec)
                 self.assertEqual([c["depth"] for c in cells][-2:], deepest)
