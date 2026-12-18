@@ -7,12 +7,14 @@ import copy
 import importlib.util
 import io
 import json
+import os
 import subprocess
 import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -521,6 +523,67 @@ class PatchIdTest(unittest.TestCase):
                                       capture_output=True).stdout.decode().split()[0]
             self.assertEqual(bench.code_patch_id(root, "HEAD", base), expected)
 
+
+    def _repo(self, directory: str) -> tuple[Path, str]:
+        root = Path(directory)
+        self.git(root, "init", "-q", "-b", "main")
+        for key, value in (("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false")):
+            self.git(root, "config", key, value)
+        (root / "src").mkdir()
+        (root / "src" / "a.cpp").write_text("".join(f"int a{i};\n" for i in range(20)))
+        self.git(root, "add", ".")
+        self.git(root, "commit", "-qm", "base")
+        return root, self.git(root, "rev-parse", "HEAD").strip()
+
+    def test_working_copy_and_commit_give_the_same_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, base = self._repo(directory)
+            (root / "src" / "a.cpp").write_text("".join(f"int a{i};\n" for i in range(20) if i != 7))
+            (root / "src" / "new.cpp").write_text("int n;\n")  # untracked, as in a jj working copy
+            (root / "tests").mkdir()
+            (root / "tests" / "t.cpp").write_text("int t;\n")
+            working = bench.code_patch_id(root, base=base)
+            self.assertIsNotNone(working)
+            self.git(root, "add", "src")
+            self.git(root, "commit", "-qm", "code")
+            self.assertEqual(bench.code_patch_id(root, "HEAD", base), working)
+            self.assertEqual(self.git(root, "status", "--porcelain"), "?? tests/\n")
+
+    def test_user_config_does_not_change_the_id(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, base = self._repo(directory)
+            (root / "src" / "a.cpp").write_text("".join(f"int a{i};\n" for i in range(20) if i not in (3, 12)))
+            self.git(root, "commit", "-qam", "code")
+            expected = bench.code_patch_id(root, "HEAD", base)
+            for key, value in (("diff.noprefix", "true"), ("diff.mnemonicPrefix", "true"),
+                               ("diff.context", "5"), ("diff.interHunkContext", "9"),
+                               ("color.diff", "always"), ("color.ui", "always"),
+                               ("diff.external", "false"), ("diff.algorithm", "patience"),
+                               ("diff.renames", "copies"), ("diff.relative", "true")):
+                self.git(root, "config", key, value)
+            with mock.patch.dict(os.environ, {"GIT_DIFF_OPTS": "--unified=7", "GIT_EXTERNAL_DIFF": "false"}):
+                self.assertEqual(bench.code_patch_id(root, "HEAD", base), expected)
+                self.assertEqual(bench.code_patch_id(root, base=base), expected)
+
+    def test_git_failure_raises(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, _ = self._repo(directory)
+            with self.assertRaises(bench.PatchIdError):
+                bench.code_patch_id(root, base="no-such-base")
+
+    def test_unmeasured_paths_match_the_pathspec(self):
+        paths = ["src/a.cpp", "docs/x.json", "tests/t.py", "src/m/tests/t.cpp", "src/README.md",
+                 ".github/workflows/x.yml", "tools/ci/x.py", "tools/bench/x.py", "testsuite/x.cpp"]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.git(root, "init", "-q")
+            for path in paths:
+                (root / path).parent.mkdir(parents=True, exist_ok=True)
+                (root / path).write_text("x\n")
+            self.git(root, "add", ".")
+            listed = set(self.git(root, "ls-files", "--", *bench.CODE_PATHSPEC).split())
+        self.assertEqual(listed, {p for p in paths if bench.is_measured(p)})
+        self.assertEqual(listed, {"src/a.cpp", "tools/bench/x.py", "testsuite/x.cpp"})
 
 if __name__ == "__main__":
     unittest.main()

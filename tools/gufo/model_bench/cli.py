@@ -62,6 +62,7 @@ def build_parser() -> argparse.ArgumentParser:
                      choices=("gufo-onehost", "gufo-tp2", "gufo-tp2-q8"),
                      help="store Gufo results as this topology instead: gufo-onehost for the one-host "
                           "run of the build a pair measures, gufo-tp2-q8 for the Q8 model on a pair")
+    run.add_argument("--base", default="origin/main", help="merge base of the Gufo run's code patch-id")
     run.add_argument("--context", type=int, default=None,
                      help="override the single-user tables' context capacity (e.g. to fit a reference server in RAM)")
 
@@ -170,6 +171,18 @@ def _pair(args: argparse.Namespace) -> Any:
     return Pair(peer_host=args.tp_peer_host, bind=args.tp_bind, extra=tuple(args.tp_arg))
 
 
+def _patch_id(root: Path, base: str) -> str | None:
+    """The code patch-id of the working copy, as the PR gate checks it; None with a warning on failure."""
+    from gufo.benchmarks import PatchIdError, code_patch_id
+
+    try:
+        return code_patch_id(root, base=base)
+    except PatchIdError as error:
+        print(f"warning: {error}; the run records no patch_id, so the PR gate can only match its "
+              "version (fetch the base or pass --base)", file=sys.stderr)
+        return None
+
+
 def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
     if config.category != "llm":
         raise SystemExit(f"category {config.category!r} is not implemented yet")
@@ -181,9 +194,7 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
         raise SystemExit(f"Gufo binary not found: {gufo_binary} (run `nix build`, or on Windows build the windows-release preset)")
     reference_binary = args.reference_binary or config.data["reference"]["server"]
     revision, dirty = source_identity(root)
-    from gufo.benchmarks import code_patch_id
-
-    patch_id = code_patch_id(root, revision) if args.target == "gufo" else None
+    patch_id = _patch_id(root, args.base) if args.target == "gufo" else None
     fingerprint = load_fingerprint(None, gufo_binary)
     document = config.benchmarks_path.read_text(encoding="utf-8") if config.benchmarks_path.exists() else ""
     session = llm.Session(
@@ -250,7 +261,7 @@ def cmd_record(args: argparse.Namespace) -> int:
     if subject:
         revision, dirty = source_identity(root)
         source = {"revision": revision, "dirty": dirty}
-        patch_id = bench.code_patch_id(root, revision, args.base)
+        patch_id = _patch_id(root, args.base)
     try:
         document, run_id = apply_record(
             document, record, bench.load_registry(bench.registry_path(root)), model_id=args.model,

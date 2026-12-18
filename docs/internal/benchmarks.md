@@ -79,7 +79,7 @@ separately from the file. It holds:
 - `runs`: one measurement session of one engine build: `version` (Gufo commit
   or reference build), date, host, server command, notes, and for Gufo
   `dirty`, `build` and `patch_id`, the rebase-stable identity of the measured
-  code: `git diff origin/main...HEAD -- . ':(exclude)docs' | git patch-id --stable`.
+  working copy against `--base` (`gufo.benchmarks.code_patch_id`).
 - `suites`: one per rendered table, `id` = marker id. A suite names its
   `fixed` parameters, the `axes` that vary across its rows, its `metrics` and
   the `compare` engine. Each result is one engine at one axis point, with a

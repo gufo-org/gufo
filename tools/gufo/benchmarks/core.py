@@ -5,8 +5,11 @@ from __future__ import annotations
 import datetime as dt
 import json
 import math
+import os
 import re
+import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 from typing import Any, Iterable
 
@@ -22,8 +25,17 @@ MODEL_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 PATCH_ID_RE = re.compile(r"^[0-9a-f]{40}$")
 
-# Pathspec of the code a benchmark run measures: everything outside docs/.
-CODE_PATHSPEC = (".", ":(exclude)docs")
+# Paths a benchmark run does not measure, defined once: the code patch-id
+# leaves them out and the PR gate ignores changes to them. Top-level
+# directories, then globs that apply at any depth.
+UNMEASURED_DIRS = ("docs", ".github", "tools/ci")
+UNMEASURED_GLOBS = ("**/tests/**", "**/*.md")
+CODE_PATHSPEC = (".", *(f":(exclude){d}" for d in UNMEASURED_DIRS),
+                 *(f":(exclude,glob){g}" for g in UNMEASURED_GLOBS))
+# Every option that user config could change in the hashed diff, pinned.
+PATCH_DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--inter-hunk-context=0",
+                      "--diff-algorithm=myers", "--indent-heuristic", "--src-prefix=a/",
+                      "--dst-prefix=b/", "--no-relative", "--no-renames", "--binary")
 
 
 class ValidationError(ValueError):
@@ -70,22 +82,66 @@ def dump(path: Path, document: dict[str, Any]) -> None:
     temporary.replace(path)
 
 
-def code_patch_id(root: Path, head: str = "HEAD", base: str = "origin/main") -> str | None:
-    """`git diff <base>...<head> -- . ':(exclude)docs' | git patch-id --stable`, first field.
+class PatchIdError(RuntimeError):
+    """Git could not compute the code patch-id (no repository, unknown base, ...)."""
 
-    The PR gate's rebase-stable identity of the measured code. None when the
-    code equals the merge base (nothing to identify) or git is unavailable.
+
+def is_measured(path: str) -> bool:
+    """Whether a change to the repository path `path` can change a measurement."""
+    parts = path.split("/")
+    return not (any(path == d or path.startswith(d + "/") for d in UNMEASURED_DIRS)
+                or "tests" in parts[:-1] or path.endswith(".md"))
+
+
+def _git(root: Path, *args: str, env: dict[str, str] | None = None, stdin: bytes | None = None) -> bytes:
+    clean = {k: v for k, v in (env or os.environ).items() if k not in ("GIT_DIFF_OPTS", "GIT_EXTERNAL_DIFF")}
+    pinned = ("-c", "core.quotePath=false", "-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false")
+    return subprocess.run(["git", "-C", str(root), *pinned, *args], input=stdin,
+                          env=clean, check=True, capture_output=True).stdout
+
+
+def _worktree_tree(root: Path) -> str:
+    """The tree of the working copy's measured paths, untracked unignored files included.
+
+    Staged in a scratch copy of the index, so the real index and refs stay as
+    they are; jj working copies (whose new files Git does not track) and
+    uncommitted edits hash the same as the commit that later holds them.
+    """
+    index = Path(_git(root, "rev-parse", "--path-format=absolute", "--git-path", "index").decode().strip())
+    with tempfile.TemporaryDirectory() as directory:
+        scratch = Path(directory) / "index"
+        env = {**os.environ, "GIT_INDEX_FILE": str(scratch)}
+        if index.exists():
+            shutil.copyfile(index, scratch)
+        else:
+            _git(root, "read-tree", "--empty", env=env)
+        _git(root, "add", "-A", "--", *CODE_PATHSPEC, env=env)
+        return _git(root, "write-tree", env=env).decode().strip()
+
+
+def code_patch_id(root: Path, head: str | None = None, base: str = "origin/main") -> str | None:
+    """The rebase-stable identity of the measured code, or None when it equals the merge base.
+
+    Raises PatchIdError when git fails.
+
+    The diff runs from merge-base(base, head) to `head`, or to the working copy
+    when `head` is None (what model-bench measures), over CODE_PATHSPEC with
+    PATCH_DIFF_OPTIONS, and `git patch-id --stable` hashes it. The same content
+    gives the same id in both modes and under any user Git config. Main changing
+    lines within 3 lines of the change's hunks changes the id.
     """
     try:
-        diff = subprocess.run(["git", "diff", f"{base}...{head}", "--", *CODE_PATHSPEC], cwd=root,
-                              check=True, capture_output=True)
-        if not diff.stdout:
+        merge_base = _git(root, "merge-base", base, head or "HEAD").decode().strip()
+        target = head if head is not None else _worktree_tree(root)
+        diff = _git(root, "diff", *PATCH_DIFF_OPTIONS, merge_base, target, "--", *CODE_PATHSPEC)
+        if not diff:
             return None
-        patch = subprocess.run(["git", "patch-id", "--stable"], cwd=root, input=diff.stdout,
-                               check=True, capture_output=True)
-    except (OSError, subprocess.CalledProcessError):
-        return None
-    fields = patch.stdout.decode().split()
+        patch = _git(root, "patch-id", "--stable", stdin=diff)
+    except (OSError, subprocess.CalledProcessError) as error:
+        detail = getattr(error, "stderr", None)
+        detail = detail.decode("utf-8", "replace").strip() if detail else str(error)
+        raise PatchIdError(f"cannot compute the code patch-id against {base}: {detail}") from error
+    fields = patch.decode("ascii", "strict").split()
     return fields[0] if fields else None
 
 

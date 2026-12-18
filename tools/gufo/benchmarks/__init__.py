@@ -7,12 +7,15 @@ variants, profiles) are checked here too.
 """
 
 from .core import (
+    CODE_PATHSPEC,
     METRICS_SCHEMA,
     SCHEMA,
     UNIT_SCALES,
+    PatchIdError,
     ValidationError,
     code_patch_id,
     dump,
+    is_measured,
     load,
     load_registry,
     model_path,
@@ -29,13 +32,16 @@ from .core import (
 from .render import gain, marker_ids, render_document, render_suite
 
 __all__ = [
+    "CODE_PATHSPEC",
     "METRICS_SCHEMA",
     "SCHEMA",
     "UNIT_SCALES",
+    "PatchIdError",
     "ValidationError",
     "code_patch_id",
     "dump",
     "gain",
+    "is_measured",
     "load",
     "load_registry",
     "marker_ids",
