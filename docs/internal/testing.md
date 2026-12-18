@@ -625,8 +625,9 @@ records it for the working copy it measured, uncommitted and untracked
 unignored files included, so a dirty measurement still matches the commit that
 later holds the same content; the `version` rule rejects dirty runs. Committing
 only the results keeps the run fresh. A rebase keeps the id unless main changed
-lines within 3 lines of the pull request's hunks; then re-measure, or rely on
-the `version` rule.
+lines within 3 lines of the pull request's hunks; then re-measure. A rebase
+also rewrites the measured commit, so the `version` rule no longer applies
+after it; merging main instead keeps a `version` run fresh.
 
 ```sh
 # The id model-bench records (working copy) and the one the gate computes (HEAD)
@@ -637,8 +638,9 @@ python3 tools/ci/check-benchmarks-fresh.py --base origin/main --head HEAD \
   --title "perf(qwen38_flash_next): faster decode" --labels '[]'
 ```
 
-LLM models re-measure with `model-bench.py --model <model> run --target gufo`;
-other categories record results from their own tool with
+Models with a workload spec (`artifacts/bench.json`) re-measure with
+`model-bench.py --model <model> run --target gufo`; the others, LLMs without
+one included, record results from their own tool with
 `model-bench.py --model <model> record --input <file>`. When a change cannot
 move a direct model's numbers, add the label `benchmarks-not-affected` and give
 the reason in the pull request body. The label does not skip an unreadable
