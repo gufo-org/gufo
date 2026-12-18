@@ -448,14 +448,18 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
       min(chunk_rows, row_blocks - row_chunk * chunk_rows);
   const uint32_t tile = tile_chunk * chunk_tiles + index / rows_here;
   uint32_t block = row_chunk * chunk_rows + index % rows_here;
+  /* A matrix's last block may hold 128 rows: its other waves compute a
+   * copy of the last row and store nothing. */
   if (block * kRows >= m) {
-    block -= m / kRows;
+    block -= (m + kRows - 1) / kRows;
     w = w2;
     out = out2;
     m = m2;
   }
   const uint32_t row = block * kRows + wave * 16 + lane % 16;
-  const uint8_t* wr = w + ((uint64_t)z * m + row) * row_bytes;
+  const bool row_live = block * kRows + wave * 16 < m;  // wave-uniform
+  const uint8_t* wr =
+      w + ((uint64_t)z * m + (row_live ? row : m - 1)) * row_bytes;
   const uint32_t t0 = (tile0 + tile) * kTile;
   /* Live 16-token tiles; a runtime count even for full tiles, since a
    * constant one makes the compiler hoist every fragment load and spill. */
@@ -585,7 +589,7 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
   const uint32_t row0 = row - lane % 16;
 #pragma unroll
   for (int t = 0; t < 8; ++t) {
-    if (t >= live)
+    if (t >= live || !row_live)
       continue;
     const uint32_t token = t0 + t * 16 + lane % 16;
     if (!kFull && token >= n)
@@ -664,7 +668,8 @@ int dense_launch(const DenseArgs& a, const DenseChunks* order) {
   const auto* xt = static_cast<const X*>(a.x);
   auto* yt = static_cast<Y*>(a.out);
   auto* y2 = static_cast<Y*>(a.out2);
-  const uint32_t full = a.n / kTile, blocks = (a.m + a.m2) / kRows;
+  const uint32_t full = a.n / kTile, blocks = (a.m + kRows - 1) / kRows +
+                                              (a.m2 + kRows - 1) / kRows;
   if (full) {
     const uint64_t row_bytes = (uint64_t)a.k / 256 * F::kBlockBytes;
     const DenseChunks c =
@@ -705,8 +710,8 @@ int dense_io(const DenseArgs& a, uint32_t io, const DenseChunks* order) {
 int dense_run(int type, const DenseArgs& a, uint32_t io,
               const DenseChunks* order = nullptr) {
   if ((type != 8 && type != 12 && type != 13 && type != 14) ||
-      a.m % kRows != 0 || a.m2 % kRows != 0 || a.k % 256 != 0 || a.n == 0 ||
-      a.groups == 0 || (a.m2 && a.groups != 1) ||
+      a.m % (kRows / 2) != 0 || a.m2 % (kRows / 2) != 0 || a.k % 256 != 0 ||
+      a.n == 0 || a.groups == 0 || (a.m2 && a.groups != 1) ||
       (io & ~(DS41_V41_DENSE_X_HALF | DS41_V41_DENSE_OUT_HALF |
               DS41_V41_DENSE_OUT_QROPE)) ||
       ((io & DS41_V41_DENSE_OUT_QROPE) &&

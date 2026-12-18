@@ -1031,20 +1031,22 @@ bool gemv_type(uint32_t type) {
 
 /* Batches of Q5_K, Q6_K and Q8_0 rows run on the FP16 matrix cores
  * (ds41_v41_dense_f16). */
-bool dense_f16(uint32_t type, uint32_t rows, uint32_t k, uint32_t n) {
+bool dense_f16(uint32_t type, uint32_t rows, uint32_t k, uint32_t n,
+               bool half_block = false) {
   return n > 8 &&
          (type == DS41_TENSOR_Q5_K || type == DS41_TENSOR_Q6_K ||
           type == DS41_TENSOR_Q8_0) &&
-         rows % 256 == 0 && k % 256 == 0;
+         rows % (half_block ? 128 : 256) == 0 && k % 256 == 0;
 }
 
 /* Whether out1 = W1 x and out2 = W2 x fit one ds41_v41_dense_f16_pair launch.
  */
-bool dense_f16_pair(const ds41_tensor* w1, const ds41_tensor* w2, uint32_t n) {
+bool dense_f16_pair(const ds41_tensor* w1, const ds41_tensor* w2, uint32_t n,
+                    bool half_block = false) {
   const uint32_t k = (uint32_t)w1->dim[0];
   return w1->type == w2->type && w2->dim[0] == k &&
-         dense_f16(w1->type, (uint32_t)(w1->elements / k), k, n) &&
-         dense_f16(w2->type, (uint32_t)(w2->elements / k), k, n);
+         dense_f16(w1->type, (uint32_t)(w1->elements / k), k, n, half_block) &&
+         dense_f16(w2->type, (uint32_t)(w2->elements / k), k, n, half_block);
 }
 
 bool run_dense_f16_pair(const ds41_decoder* d, const ds41_tensor* w1,
@@ -2053,7 +2055,8 @@ bool shared_moe(ds41_decoder* d, const ds41_layer_weights* l, uint32_t n,
   float* sm = tp ? static_cast<float*>(tp_own(d)) : d->sm;
   const uint32_t k = (uint32_t)sg->dim[0];
   const uint32_t m = (uint32_t)(sg->elements / k);
-  if (x16 && dense_f16_pair(sg, su, n)) {
+  /* A TP2 rank's 1152 rows end in a 128-row block. */
+  if (x16 && dense_f16_pair(sg, su, n, tp != nullptr)) {
     if (!run_dense_f16_pair(d, sg, d->sg, su, d->su, x16, n,
                             DS41_V41_DENSE_X_HALF) ||
         ds41_v41_swiglu(d->sg, d->su, nullptr, sm, n, m, kSwigluLimit))
