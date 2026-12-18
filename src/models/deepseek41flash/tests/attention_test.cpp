@@ -813,6 +813,58 @@ bool DsparkHelpers(std::mt19937& rng) {
   return ok && tokens[1] == 5000 && tokens[2] == -1 && tokens[0] == -2;
 }
 
+/* Device argmax rows against the host's first finite maximum
+ * (ds41_sample_argmax): ties at both ends of a row, non-finite values, a row
+ * with none finite, and enough rows to share one launch. */
+bool ArgmaxRows(std::mt19937& rng) {
+  constexpr uint32_t kN = 129280, kRows = 9;
+  std::normal_distribution<float> dist(0.0f, 1.0f);
+  std::vector<float> x((std::size_t)kRows * kN);
+  for (float& v : x)
+    v = dist(rng);
+  const auto row = [&](uint32_t r) { return x.data() + (std::size_t)r * kN; };
+  row(0)[3] = 9.0f;
+  row(0)[kN - 1] = 9.0f;
+  row(1)[kN - 1] = 50.0f;
+  row(1)[7] = INFINITY;
+  row(2)[0] = 30.0f;
+  row(2)[1] = NAN;
+  std::fill_n(row(3), kN, NAN);
+  row(4)[64 * 256] = 12.0f;
+  row(4)[64 * 256 - 1] = 12.0f;
+  for (uint32_t i = 0; i < kN; i++)
+    row(5)[i] = -1.0f - (float)(i % 1000) * 1e-3f;
+  row(6)[100] = -0.0f;
+  std::fill_n(row(6), kN, -INFINITY);
+  row(6)[100] = -0.0f;
+  row(6)[90] = 0.0f;
+  float* dx = Device(x);
+  int32_t* dt = Device(std::vector<int32_t>(kRows, -2));
+  std::vector<int32_t> got(kRows, -2);
+  bool ok = true;
+  for (uint32_t rows : {1u, kRows})
+    ok = ok && ds41_v41_argmax_rows(dx, kN, rows, dt) == 0 &&
+         hipMemcpy(got.data(), dt, rows * sizeof(int32_t),
+                   hipMemcpyDeviceToHost) == hipSuccess;
+  bool same = ok;
+  for (uint32_t r = 0; r < kRows; r++) {
+    int want = -1;
+    float best = -INFINITY;
+    for (uint32_t i = 0; i < kN; i++)
+      if (std::isfinite(row(r)[i]) && row(r)[i] > best) {
+        best = row(r)[i];
+        want = (int)i;
+      }
+    same = same && got[r] == want;
+    if (got[r] != want)
+      std::printf("argmax row %u: %d, host %d\n", r, got[r], want);
+  }
+  (void)hipFree(dx);
+  (void)hipFree(dt);
+  std::printf("argmax rows: %s\n", same ? "identical" : "MISMATCH");
+  return same;
+}
+
 /* F16 weights (the Markov tables) give the same sums as their exact F32
  * widening, and the F16 gather the same row. */
 bool F16Matmul(std::mt19937& rng) {
@@ -972,6 +1024,7 @@ int main(int argc, char** argv) {
     ok = e == 0.0 && ok;
   }
   ok = DsparkHelpers(rng) && ok;
+  ok = ArgmaxRows(rng) && ok;
   ok = F16Matmul(rng) && ok;
   std::printf("fp4 row format mismatches %d\n", g_format_errors);
   ok = g_format_errors == 0 && ok;

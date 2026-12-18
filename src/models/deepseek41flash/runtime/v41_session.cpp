@@ -45,6 +45,12 @@ struct ds41_session {
    * before another session overwrites the shared logits buffer. */
   mutable bool logits_dirty = false;
   mutable uint32_t logits_row = 0;
+  /* After a greedy selection, a single-token evaluation also takes its
+   * argmax on the device (argmax_token, set while argmax_ready), so the next
+   * greedy selection reads no logits. */
+  mutable bool greedy = false;
+  mutable bool argmax_ready = false;
+  int32_t argmax_token = -1;
   bool valid = false;
   /* The first position whose decoder-layer rows the windows hold, through
    * the frontier: rows before it skipped the decoder (bounded replay). */
@@ -262,6 +268,7 @@ bool flush_other_dirty_logits(ds41_engine* e, ds41_session* const* replacing,
 bool eval(ds41_session* s, const int* tokens, uint32_t n, char* error,
           size_t capacity, uint32_t prompt_end = 0, int32_t* argmax = nullptr,
           bool defer_logits = false) {
+  s->argmax_ready = false;
   ds41_decoder_clear_lora_nonfinite(s->decoder);
   if ((int)(s->tokens.size() + n) >= s->context) {
     set_error(error, capacity, "context is full");
@@ -503,13 +510,24 @@ int ds41_session_sync(ds41_session* s, const ds41_tokens* prompt,
 }
 
 int ds41_session_argmax(const ds41_session* s) {
-  if (!s || !s->valid || !materialize_logits(s))
+  if (!s || !s->valid)
+    return -1;
+  s->greedy = true;
+  if (s->argmax_ready && s->logits_dirty)
+    return s->argmax_token;
+  /* Resident logits stay there: only the token comes down. */
+  int32_t token = -1;
+  if (s->logits_dirty && ds41_decoder_argmax(s->decoder, s->logits_row, &token))
+    return token;
+  if (!materialize_logits(s))
     return -1;
   return ds41_sample_argmax(s->logits.data(), vocab(s));
 }
 
 int ds41_session_sample(const ds41_session* s, float temperature, int top_k,
                         float top_p, float min_p, uint64_t* rng_state) {
+  if (s)
+    s->greedy = false;
   if (!s || !s->valid || !rng_state || !materialize_logits(s))
     return -1;
   return ds41_sample_top_p_min_p(s->logits.data(), vocab(s), temperature, top_k,
@@ -518,6 +536,8 @@ int ds41_session_sample(const ds41_session* s, float temperature, int top_k,
 
 int ds41_session_device_sample(ds41_session* s, float temperature, double u,
                                double u2, int* token, int* uniforms) {
+  if (s)
+    s->greedy = false;
   if (!s || !s->valid || !s->logits_dirty || !token || !uniforms)
     return 1;
   ds41_v41_sample_result r{};
@@ -545,7 +565,13 @@ int ds41_session_eval(ds41_session* s, int token, char* error,
   }
   /* The logits stay on the device until read: a device draw
    * (ds41_session_device_sample) never downloads them. */
-  return eval(s, &token, 1, error, capacity, 0, nullptr, true) ? 0 : 1;
+  /* An adapter's nonfinite rows fail at selection, as without the hint. */
+  const bool greedy = s->greedy && !ds41_decoder_lora(s->decoder);
+  if (!eval(s, &token, 1, error, capacity, 0,
+            greedy ? &s->argmax_token : nullptr, true))
+    return 1;
+  s->argmax_ready = greedy;
+  return 0;
 }
 
 int ds41_sessions_eval_batch(const ds41_session_batch_item* items, size_t count,
