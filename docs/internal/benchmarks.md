@@ -108,9 +108,17 @@ model-bench `run`, `record` and `declare` write it under their `--log-dir`
 (default `artifacts/model-bench/`, ignored by Git) as
 `evidence/<model>/<run-id>.json` (`"schema": "gufo-benchmark-evidence/1"`):
 the run's own `evidence` and a `results` list of `{suite, params, evidence}`
-for the results naming that run. They read it back, so a speculative serving
-run finds the isolated AR completion hashes measured earlier on the same
-machine; on a fresh checkout, measure C1 AR first. The check rejects inline
+for the results naming that run. An `--artifacts-dir` experiment keeps its
+evidence apart, in `evidence/<model>/artifacts-dir/<key>/`, where `<key>` is
+derived from the experiment directory's path, so it never collides with or
+merges into the model's own evidence (`--config` alone still writes the
+model's `benchmarks.json`, and so its evidence directory). They read it back,
+so a speculative serving run finds the isolated AR completion hashes measured
+earlier on the same machine; on a fresh checkout, or in a new experiment
+directory, measure C1 AR first. model-bench also moves inline `evidence` of an
+extension's `benchmarks.json` (`--bench-dir`) to the local directory when it
+writes that file: benchmarking never pushes evidence, in gufo or in an
+extension. The check rejects inline
 `evidence` in an in-tree file and an `artifacts/evidence/` directory beside
 it. The schema keeps `evidence` optional on runs and results (additive within
 `gufo-benchmarks/1`), so readers and extension files may still carry it

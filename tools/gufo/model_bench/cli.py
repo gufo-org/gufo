@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 from typing import Any
@@ -106,8 +107,17 @@ def _log_dir(args: argparse.Namespace) -> Path:
 
 
 def _evidence_dir(args: argparse.Namespace) -> Path:
-    """Where the runs' raw evidence is kept: beside the server logs, never in the repository."""
-    return _log_dir(args) / "evidence" / args.model
+    """Where the runs' raw evidence is kept: beside the server logs, never in the repository.
+
+    An --artifacts-dir experiment keeps its own directory, keyed by that
+    directory, so its files never share run ids with, or merge into, the
+    model's own benchmarks.json.
+    """
+    directory = _log_dir(args) / "evidence" / args.model
+    if args.artifacts_dir is None:
+        return directory
+    key = hashlib.sha256(str(args.artifacts_dir.resolve()).encode()).hexdigest()[:16]
+    return directory / "artifacts-dir" / key
 
 
 def cmd_tables(config: BenchConfig) -> int:

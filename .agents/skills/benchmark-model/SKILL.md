@@ -29,7 +29,9 @@ hashes, cohort reports, transcript digests) stays local, next to the run logs
 under model-bench's `--log-dir` (`evidence/<model>/<run-id>.json`), and is
 never committed, pushed or attached to a pull request. A pull request carries
 only `benchmarks.json` and the rendered Markdown; the check rejects inline
-`evidence` and any `artifacts/evidence/` directory.
+`evidence` and any `artifacts/evidence/` directory. This holds for extensions
+too: when model-bench writes an extension's `benchmarks.json`, it moves inline
+`evidence` to the same local directory.
 
 Record the power profile and starting CPU/GPU temperatures. Paired runs need
 the same profile and comparable thermal/warmup conditions. On this host,
@@ -138,7 +140,10 @@ reference speculative mode the reference cannot load);
 each loading launch; `--config` points at an alternative `bench.json` and
 `--artifacts-dir` at a directory whose `benchmarks.json` is read and written
 instead of the model's, for experiments (copy the model's file there first to
-start from its results). A depth that
+start from its results). An experiment's evidence goes to its own
+`<--log-dir>/evidence/<model>/artifacts-dir/<key>/`, keyed by the experiment
+directory, never into the model's evidence; measure C1 AR there before a
+speculative run. A depth that
 fails is reported, left as it was, and listed in the run notes; the
 other depths are still stored. A partial
 re-run under changed flags updates only the rows it measured; every row

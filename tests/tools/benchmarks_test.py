@@ -414,6 +414,32 @@ class RecordTest(unittest.TestCase):
             self.apply(minimal(), record)
 
 
+class ExperimentEvidenceTest(unittest.TestCase):
+    def test_artifacts_dir_evidence_stays_apart_from_the_models(self):
+        from gufo.model_bench import cli
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            parser = cli.build_parser()
+
+            def evidence_dir(*extra: str) -> Path:
+                return cli._evidence_dir(parser.parse_args(["--model", "demo", "--log-dir", str(root / "logs"),
+                                                            *extra, "tables"]))
+
+            own = evidence_dir()
+            first = evidence_dir("--artifacts-dir", str(root / "a"))
+            self.assertEqual(own, root / "logs" / "evidence" / "demo")
+            self.assertEqual(evidence_dir("--config", str(root / "bench.json")), own)  # same benchmarks.json
+            self.assertEqual(evidence_dir("--artifacts-dir", str(root / "a")), first)
+            self.assertEqual(len({own, first, evidence_dir("--artifacts-dir", str(root / "b"))}), 3)
+            # Same run ids, yet the experiment's evidence never merges into the model's.
+            path = root / "benchmarks.json"
+            document = EvidenceTest().document()
+            bench.write(path, document, first)
+            self.assertEqual(bench.read(path, own), bench.split_evidence(document)[0])
+            self.assertEqual(bench.read(path, first), document)
+
+
 class StoreTest(unittest.TestCase):
     def test_table_rows_round_trip(self):
         config = load_config(ROOT, "qwen3.8-27b")
