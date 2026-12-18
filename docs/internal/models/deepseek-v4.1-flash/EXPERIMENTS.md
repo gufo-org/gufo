@@ -365,6 +365,14 @@ Rejected or not taken:
   BF16 matrix-core operands read whole from LDS instead of half and four
   `permlanex16`s (as the dense FP16 kernel now does): 52 → 72 ms per pp2048,
   as the padded 40-value rows make the second read conflict.
+- Dense FP16 waves of 32 weight rows (two B fragments per activation
+  fragment, halving LDS reads per product): bit-identical, but 128-token
+  tiles spill (256 VGPRs) and 64-token tiles ran 33-41 TOPS against 41-44.
+  Routed FP16 halves holding their own projection (gate in half 0, up in
+  half 1; each half computes its own output rows), dropping the half-select
+  of the shared sub-block words: 0.3-1.9% faster, and `MXFP4` changed bits.
+  64 Engram read workers instead of 32: drive read latency 0.55 → 1.15 ms
+  at the same throughput, fresh 2.5-3K-token prompts unchanged.
 - More row tiles per expert workgroup (`kTiles` 2-4 for every format's
   gate/up and down, amortizing the IQ grid's staging and the tail): within
   noise of 1 for IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/MXFP4 single tokens.
