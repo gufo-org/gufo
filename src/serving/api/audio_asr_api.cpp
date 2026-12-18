@@ -64,6 +64,14 @@ HttpResponse Error(int status, std::string reason, std::string message,
   };
 }
 
+const char* InvalidInputCode(const ext::TranscriptionResult& result) {
+  if (result.invalid_audio)
+    return "invalid_audio_input";
+  if (result.invalid_request)
+    return "invalid_transcription_request";
+  return nullptr;
+}
+
 const MultipartPart* Find(const Multipart& parts, std::string_view name) {
   const auto iterator = parts.find(std::string(name));
   return iterator == parts.end() ? nullptr : &iterator->second;
@@ -366,16 +374,17 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
             return !connected || (cancelled && cancelled());
           };
           if (!service.Transcribe(input, stop, &result, &error)) {
-            log->error_code = stop()                 ? "cancelled"
-                              : result.invalid_audio ? "invalid_audio_input"
-                                                     : "transcription_failed";
-            if (!stop()) {
-              auto event = json::Value::object();
-              event["type"] = "error";
-              event["code"] = log->error_code;
-              event["message"] = error;
-              log->error_event_sent = send(std::move(event));
+            if (stop()) {
+              log->error_code = "cancelled";
+              return;
             }
+            const auto* code = InvalidInputCode(result);
+            log->error_code = code ? code : "transcription_failed";
+            auto event = json::Value::object();
+            event["type"] = "error";
+            event["code"] = log->error_code;
+            event["message"] = error;
+            log->error_event_sent = send(std::move(event));
             return;
           }
           auto done = json::Value::object();
@@ -437,9 +446,8 @@ HttpResponse Transcribe(const HttpRequest& request, AsrService& service) {
       return Error(499, "Client Closed Request", "transcription cancelled",
                    "cancelled");
     }
-    if (result.invalid_audio) {
-      return Error(400, "Bad Request", std::move(error), "invalid_audio_input");
-    }
+    if (const auto* code = InvalidInputCode(result))
+      return Error(400, "Bad Request", std::move(error), code);
     return Error(500, "Internal Server Error", std::move(error),
                  "transcription_failed");
   }

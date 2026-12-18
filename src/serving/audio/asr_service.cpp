@@ -264,8 +264,9 @@ bool AsrService::Transcribe(const ext::TranscriptionRequest& request,
     scope.Succeeded(result);
   else if (is_cancelled && is_cancelled())
     scope.Cancelled();
-  else if (result != nullptr && result->invalid_audio)
-    scope.InvalidAudio();
+  else if (result != nullptr &&
+           (result->invalid_audio || result->invalid_request))
+    scope.InvalidInput();
   return ok;
 }
 
