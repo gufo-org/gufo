@@ -149,21 +149,9 @@ std::uint64_t HostAvailableBytes() {
   return platform::AvailableMemoryBytes();
 }
 
-std::uint64_t BackgroundFloorBytes(std::uint64_t total_bytes) noexcept {
-  constexpr std::uint64_t kGiB = std::uint64_t{1} << 30;
-  return std::clamp<std::uint64_t>(total_bytes / 16, 4 * kGiB, 8 * kGiB);
-}
-
 std::uint64_t HostFloorBytes() {
   const auto memory = platform::QueryHostMemory();
   return BackgroundFloorBytes(memory ? memory->total_bytes : 0);
-}
-
-bool HeapCoversHost(std::uint64_t heap_total_bytes,
-                    std::uint64_t host_total_bytes) noexcept {
-  return host_total_bytes != 0 &&
-         heap_total_bytes + BackgroundFloorBytes(host_total_bytes) >=
-             host_total_bytes;
 }
 
 }  // namespace gufo::mem
