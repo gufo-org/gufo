@@ -95,6 +95,8 @@ using IqWords4 = __attribute__((ext_vector_type(4))) std::uint32_t;
 using IqWords8 = __attribute__((ext_vector_type(8))) std::uint32_t;
 /// Four words at a word boundary (a block starts on two bytes).
 using IqWords4At4 = IqWords4 __attribute__((aligned(4)));
+/// Eight F16 outputs wherever a row puts them.
+using IqWords4At2 = IqWords4 __attribute__((aligned(2)));
 
 /// The words of one block from the aligned word at or below it: kWords
 /// words, enough for a 2-byte aligned block, the last of which never crosses
@@ -687,23 +689,59 @@ __launch_bounds__(256) __global__
   for (int t = 0; t < kTiles; ++t) {
     if (t >= live)
       continue;
+    // A down projection's half stores the 16 rows of group h whole: its own
+    // rows of that parity and the other half's, which arrive here before
+    // the lanes of padding tokens leave.
+    std::uint32_t even[4];
+    std::uint32_t odd[4];
+    if constexpr (!kPair) {
+#pragma unroll
+      for (int j = 0; j < 4; ++j) {
+        const std::uint32_t own =
+            IqPackHalf2(h ? acc[1][t][2 * j] : acc[0][t][2 * j],
+                        h ? acc[1][t][2 * j + 1] : acc[0][t][2 * j + 1]);
+        const std::uint32_t theirs = IqSwap(
+            IqPackHalf2(h ? acc[0][t][2 * j] : acc[1][t][2 * j],
+                        h ? acc[0][t][2 * j + 1] : acc[1][t][2 * j + 1]));
+        even[j] = h ? theirs : own;
+        odd[j] = h ? own : theirs;
+      }
+    }
     const std::int32_t dst = row_of[t * 16 + lane % 16];
     if (dst < 0)
       continue;
     _Float16* o = out + static_cast<std::uint64_t>(dst) * m;
+    if constexpr (kPair) {
 #pragma unroll
-    for (int e = 0; e < 8; ++e) {
-      const std::uint32_t r = r_wave + 2 * e + h;
-      if constexpr (kPair) {
+      for (int e = 0; e < 8; ++e) {
+        const std::uint32_t r = r_wave + 2 * e + h;
         if (r < m) {
           const float gate = acc[0][t][e];
           o[r] = static_cast<_Float16>(acc[1][t][e] * gate * IqSigmoid(gate));
         }
-      } else {
+      }
+    } else {
+      const std::uint32_t mine = r_wave + 16 * h;
+      if (mine + 16 <= m) {
+        auto* rows = reinterpret_cast<IqWords4At2*>(o + mine);
 #pragma unroll
-        for (int p = 0; p < 2; ++p)
-          if (r + 16 * p < m)
-            o[r + 16 * p] = static_cast<_Float16>(acc[p][t][e]);
+        for (int j = 0; j < 2; ++j)
+          rows[j] = IqWords4{
+              (even[2 * j] & 0xffffU) | (odd[2 * j] << 16),
+              (even[2 * j] >> 16) | (odd[2 * j] & 0xffff0000U),
+              (even[2 * j + 1] & 0xffffU) | (odd[2 * j + 1] << 16),
+              (even[2 * j + 1] >> 16) | (odd[2 * j + 1] & 0xffff0000U)};
+      }
+      // A ragged last group goes row by row from the lanes that hold it.
+#pragma unroll
+      for (int p = 0; p < 2; ++p) {
+        const std::uint32_t first = r_wave + 16 * p;
+        if (first + 16 <= m)
+          continue;
+#pragma unroll
+        for (int e = 0; e < 8; ++e)
+          if (first + 2 * e + h < m)
+            o[first + 2 * e + h] = static_cast<_Float16>(acc[p][t][e]);
       }
     }
   }

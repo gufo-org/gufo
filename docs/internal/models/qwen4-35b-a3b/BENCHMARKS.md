@@ -507,9 +507,20 @@ One layer's routed experts at 2,048 tokens, hot, under performance
 | Rows | Gate and up pair | Down |
 | --- | ---: | ---: |
 | Q4_K and Q5_1, the Q4 file's route | 7.5 to 7.6 | 4.8 to 5.3 |
-| IQ2_XXS | 5.8 to 6.0 | 5.0 |
-| IQ2_XS | 6.4 | 4.8 |
-| IQ2_S | 6.4 | 6.0 |
-| IQ3_XXS | 7.1 to 7.2 | 6.7 |
-| IQ3_S | | 7.2 |
-| IQ4_XS | | 7.2 |
+| IQ2_XXS | 5.8 to 6.0 | 3.8 to 4.3 |
+| IQ2_XS | 6.4 | 4.0 to 4.5 |
+| IQ2_S | 6.4 | 4.4 to 4.9 |
+| IQ3_XXS | 7.1 to 7.2 | 5.2 to 5.8 |
+| IQ3_S | | 5.9 to 6.5 |
+| IQ4_XS | | 6.1 to 6.5 |
+
+The IQ down column is with the packed stores of the
+[experiment log](EXPERIMENTS.md)'s first row, which came after the tables
+above. Against their "after" build, `gufo bench -p 2048 -n 64` under
+performance, tok/s of two runs each:
+
+| File | Row-by-row stores | Packed stores |
+| --- | ---: | ---: |
+| UD-IQ2_XXS | 1,285, 1,286 | 1,298, 1,330 |
+| Swift IQ2_XXS | 1,275, 1,294 | 1,309, 1,327 |
+| Swift Q2_K_XL | 1,242, 1,241 | 1,257, 1,260 |
