@@ -581,8 +581,11 @@
           '' + pkgsSys.lib.optionalString (!compileOnly) ''
             test_jobs="$NIX_BUILD_CORES"
             if [[ "$test_jobs" -eq 0 || "$test_jobs" -gt 4 ]]; then test_jobs=4; fi
+            # benchmarks_test reads every model's results under docs/, which
+            # this source leaves out so that doc edits do not rebuild the tests;
+            # checks.benchmarks runs it on those files.
             ctest --output-on-failure --parallel "$test_jobs" --timeout 120 \
-              --label-exclude h3-qualification --exclude-regex '^serving_bench_test$'
+              --label-exclude h3-qualification --exclude-regex '^(serving_bench_test|benchmarks_test)$'
 
             # Build the real CPU lock-mode executable, using the same source
             # and toolchain. This does not replace shipped HIP qualification.
