@@ -116,7 +116,13 @@ interrupted, and records GPU power, temperature and clock. Single-user depths
 start at 4096, because depth 0 is not reliable. Results go to
 `artifacts/bench-model/<model>/<run>/bench/benchmarks.json`, and the run's
 `SUMMARY.md` lists every table's outcome. Copy the results into the model
-directory, then render and check them as above.
+directory, then render and check them as above. An extension model runs the
+same way with `--model-dir <extension>/docs` and `--extension
+NAME=VERSION@REVISION`, after installing that revision with `gufo extension
+install` into `GUFO_EXTENSIONS_DIR`. `--weights SET` picks another weight set
+of the model (`deepseek-v4.1-flash --weights q2-k-xl`, the TP=2 pair's
+model); extra `model-bench run` options such as `--tp-peer-host` or
+`--artifact-target gufo-onehost` go after `--`.
 
 Each `run` adds a run (engine build, date, host fingerprint, server command,
 notes and, for Gufo, the `patch_id` of the measured code against

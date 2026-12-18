@@ -7,6 +7,7 @@ import copy
 import importlib.util
 import io
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -516,15 +517,15 @@ class StoreTest(unittest.TestCase):
         markdown = (source / "BENCHMARKS.md").read_text(encoding="utf-8")
         slots = {store.slot(config, table, "gufo").suite for table in config.tables()}
         document = bench.load(source / "benchmarks.json")
-        # bench.json still measures MTP: the canonical DFlash2 suites wait for it (all TODO).
+        # The canonical drafter suites may come from DFlash2 runs or wait as TODO rows.
         waiting = {s["id"] for suite_id in bench.DRAFTER_SUITES for s in bench.matching_suites(document, suite_id)}
-        self.assertTrue(all(r["status"] == "todo" for s in document["suites"] if s["id"] in waiting
-                            for r in s["results"]))
         self.assertLessEqual({s["id"] for s in document["suites"]} - waiting, slots)
         with tempfile.TemporaryDirectory() as directory:
             config.artifacts_override = Path(directory)
             shutil.copy(source / "benchmarks.json", Path(directory) / "benchmarks.json")
             table = config.table("single-ar-q4")
+            published = store.find_suite(bench.load(source / "benchmarks.json"), "single-ar-q4")["results"]
+            had_d0 = any(r["engine"] == "gufo" and r["params"].get("depth") == 0 for r in published)
             artifact = {"measuredOn": "2026-12-18",
                         "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
                         "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "schemaVersion": "1.0.0"},
@@ -536,7 +537,7 @@ class StoreTest(unittest.TestCase):
             document = store.load(config)
             self.assertEqual(bench.validate(document, REGISTRY, model_dir="qwen4-35b-a3b", in_tree=True), [])
             results = store.find_suite(document, "single-ar-q4")["results"]
-            self.assertEqual(len(results), 6)  # depth 0 replaced in place
+            self.assertEqual(len(results), len(published) + (0 if had_d0 else 1))  # depth 0 replaced in place
             # "layout": "generic" keeps the published table in the generic layout.
             from gufo.model_bench.render import render_document
 
@@ -873,10 +874,15 @@ class PlatformTest(unittest.TestCase):
 
         config = load_config(ROOT, "qwen4-35b-a3b")
         source = ROOT / "docs" / "internal" / "models" / "qwen4-35b-a3b"
-        markdown = (source / "BENCHMARKS.md").read_text(encoding="utf-8")
+        # the published page without its Gorgon Halo tables: this test adds one
+        markdown = re.sub(r"<!-- bench:[\w-]+@gorgon-halo -->\n.*?<!-- /bench -->\n\n?", "",
+                          (source / "BENCHMARKS.md").read_text(encoding="utf-8"), flags=re.S)
         with tempfile.TemporaryDirectory() as directory:
             config.artifacts_override = Path(directory)
             shutil.copy(source / "benchmarks.json", Path(directory) / "benchmarks.json")
+            before = bench.load(Path(directory) / "benchmarks.json")
+            strix = [r for r in store.find_suite(before, "single-ar-q4")["results"]
+                     if bench.result_platform(before, r) == "Strix Halo"]
             config.__dict__["platform"] = "Gorgon Halo"  # what `run` derives from the fingerprint
             artifact = {"measuredOn": "2026-12-19",
                         "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
@@ -889,13 +895,14 @@ class PlatformTest(unittest.TestCase):
                              61.0)
             del config.__dict__["platform"]
             document = store.load(config)
-            self.assertEqual(len(store.find_suite(document, "single-ar-q4")["results"]), 7)  # Strix Halo kept
+            self.assertEqual([r for r in store.find_suite(document, "single-ar-q4")["results"]
+                              if bench.result_platform(document, r) == "Strix Halo"].__len__(), len(strix))  # Strix Halo kept
             self.assertEqual(render_document(config, markdown)[0], markdown)
             extra = markdown.replace("<!-- bench:single-ar-q8 -->",
                                      "<!-- bench:single-ar-q4@gorgon-halo -->\n<!-- /bench -->\n\n"
                                      "<!-- bench:single-ar-q8 -->")
             gorgon = render_document(config, extra)[0].split("<!-- bench:single-ar-q4@gorgon-halo -->")[1]
-            self.assertTrue(gorgon.split("<!-- /bench -->")[0].endswith("| 0 | 4,000.00 | TODO | TODO | 61.00 | TODO | TODO |\n"))
+            self.assertIn("| 0 | 4,000.00 | TODO | TODO | 61.00 | TODO | TODO |\n", gorgon.split("<!-- /bench -->")[0])
 
 
 class ComparisonTest(unittest.TestCase):
