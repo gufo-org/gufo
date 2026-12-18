@@ -255,6 +255,147 @@ class RenderTest(unittest.TestCase):
         self.assertEqual(bench.render_document(document, REGISTRY, updated)[0], updated)
 
 
+    def test_display_columns_ratio_units_and_digits(self):
+        document = minimal()
+        suite = {"id": "npu", "title": "GPU and NPU", "fixed": {}, "axes": ["workload", "device"],
+                 "metrics": ["wall_s"], "display": {"columns": "device", "units": {"wall_s": "ms"},
+                                                    "ratio": {"label": "NPU / GPU", "of": "NPU", "to": "GPU"}},
+                 "results": [{"engine": "gufo", "params": {"workload": "10 s", "device": device}, "status": "measured",
+                              "run": "r1", "metrics": {"wall_s": {"value": value, "digits": 0}}}
+                             for device, value in (("GPU", 0.586), ("NPU", 1.27))]}
+        document["suites"].append(suite)
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        self.assertEqual(bench.render_suite(document, REGISTRY, suite),
+                         "| Workload | GPU Total (ms) | NPU Total (ms) | NPU / GPU |\n"
+                         "| --- | ---: | ---: | ---: |\n"
+                         "| 10 s | 586 | 1,270 | 46% |\n")
+        suite["display"]["ratio"]["style"] = "times"
+        self.assertIn("| 10 s | 586 | 1,270 | 0.46x |", bench.render_suite(document, REGISTRY, suite))
+        suite["display"] = {"columns": "depth", "units": {"wall_s": "MiB"}, "ratio": {"label": "x"}}
+        problems = bench.validate(document, REGISTRY)
+        self.assertTrue(any("columns: 'depth' is not an axis" in p for p in problems))
+        self.assertTrue(any("cannot show s as 'MiB'" in p for p in problems))
+        self.assertTrue(any("ratio: needs label, of and to" in p for p in problems))
+        for display, fragment in (({"columns": None}, "columns"), ({"units": {"wall_s": "x"}}, "units.wall_s")):
+            with self.subTest(display=display):
+                suite["display"] = display
+                problems = bench.validate(document, REGISTRY)
+                self.assertTrue(any(fragment in p for p in problems), problems)
+                if jsonschema is not None:
+                    self.assertTrue(schema_errors(document))
+
+    def test_axis_labels_and_parameter_digits(self):
+        document = minimal()
+        suite = document["suites"][2]
+        suite["display"] = {"labels": {"model_variant": "Package"}}
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        self.assertTrue(bench.render_suite(document, REGISTRY, suite).startswith("| Package | Gufo Ready (s) |"))
+        suite["display"] = {"labels": {"depth": "Depth"}}
+        self.assertTrue(any("labels.depth" in p for p in bench.validate(document, REGISTRY)))
+        registry = copy.deepcopy(REGISTRY)
+        registry["parameters"]["audio_s"]["digits"] = 2
+        suite = {"id": "asr", "title": "ASR", "fixed": {}, "axes": ["audio_s"], "metrics": ["rtf"],
+                 "results": [{"engine": "gufo", "params": {"audio_s": 15.05125}, "status": "measured",
+                              "run": "r1", "metrics": {"rtf": {"value": 0.0655, "digits": 4}}}]}
+        self.assertIn("| 15.05 | 0.0655 |", bench.render_suite(document, registry, suite))
+
+    def test_display_units_match_the_schema(self):
+        schema_units = SCHEMA["$defs"]["display"]["properties"]["units"]["additionalProperties"]["enum"]
+        self.assertEqual(schema_units, list(bench.UNIT_SCALES))
+
+    def test_numeric_column_groups_carry_the_parameter_label(self):
+        document = minimal()
+        suite = {"id": "audio", "title": "Audio", "fixed": {}, "axes": ["workload", "concurrency"],
+                 "metrics": ["request_median_s"], "display": {"columns": "concurrency"},
+                 "results": [{"engine": "gufo", "params": {"workload": "tone", "concurrency": n},
+                              "status": "measured", "run": "r1",
+                              "metrics": {"request_median_s": {"value": v, "digits": 1}}}
+                             for n, v in ((1, 0.1469), (2, 1.0283))]}
+        self.assertEqual(bench.render_suite(document, REGISTRY, suite).splitlines()[::2],
+                         ["| Workload | Concurrent requests 1 Median request (ms) "
+                          "| Concurrent requests 2 Median request (ms) |",
+                          "| tone | 146.9 | 1,028.3 |"])
+
+
+class RecordTest(unittest.TestCase):
+    FINGERPRINT = {"fingerprintId": HOST, "canonical": {"gpuArchitecture": "gfx1151"}}
+    SOURCE = {"revision": "b" * 40, "dirty": False}
+
+    def record(self, **changes) -> dict:
+        record = {"schema": "gufo-benchmark-record/1", "engine": "gufo",
+                  "run": {"date": "2026-12-18", "command": ["gufo", "serve", "tts"]},
+                  "suites": [{"id": "streaming", "title": "Streaming", "fixed": {}, "axes": ["model_variant"],
+                              "metrics": ["first_audio_s"]}],
+                  "results": [{"suite": "streaming", "params": {"model_variant": "default"}, "status": "measured",
+                               "metrics": {"first_audio_s": {"value": 0.2, "digits": 3}}},
+                              {"suite": "single-ar", "params": {"depth": 0}, "status": "measured",
+                               "metrics": {"decode_tok_s": {"value": 12.5}}}]}
+        record.update(changes)
+        return record
+
+    def apply(self, document, record, **kwargs):
+        from gufo.benchmarks.record import apply_record
+
+        return apply_record(document, record, REGISTRY, model_id="demo", source=self.SOURCE,
+                            fingerprint=self.FINGERPRINT, patch_id="c" * 40, **kwargs)
+
+    def test_record_adds_a_run_and_replaces_results(self):
+        original = minimal()
+        document, run_id = self.apply(original, self.record())
+        self.assertEqual(run_id, "gufo-2026-12-18-bbbbbbbb-streaming")
+        run = document["runs"][run_id]
+        self.assertEqual((run["version"], run["dirty"], run["patch_id"], run["host"]),
+                         ("b" * 40, False, "c" * 40, HOST))
+        single = next(s for s in document["suites"] if s["id"] == "single-ar")
+        gufo = [r for r in single["results"] if r["engine"] == "gufo"]
+        self.assertEqual([(r["run"], r["metrics"]["decode_tok_s"]["value"]) for r in gufo], [(run_id, 12.5)])
+        self.assertEqual(original["suites"][0]["results"][0]["run"], "r1")  # the input is not modified
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+
+    def test_record_rejects_what_does_not_validate(self):
+        from gufo.benchmarks.record import RecordError
+
+        bad = self.record()
+        bad["results"][0]["metrics"] = {"first_audio_s": {"value": None}}
+        with self.assertRaisesRegex(RecordError, "null value needs"):
+            self.apply(minimal(), bad)
+        with self.assertRaisesRegex(RecordError, "takes its version from the checkout"):
+            self.apply(minimal(), self.record(run={"version": "x"}))
+        changed = self.record()
+        changed["suites"][0]["id"] = "single-ar"
+        with self.assertRaisesRegex(RecordError, "differs from the stored suite"):
+            self.apply(minimal(), changed)
+        reference = self.record(engine="llama.cpp", run={"date": "2026-12-18"})
+        with self.assertRaisesRegex(RecordError, "name the reference build"):
+            self.apply(minimal(), reference)
+
+    def test_record_publishes_the_command(self):
+        command = ["/nix/store/x/bin/gufo", "serve", "--model", "/home/x/model.gguf", "--tp-token-file",
+                   "/home/x/token", "--tp-peer=10.0.0.2:7000", "--mmproj=/home/x/proj.gguf"]
+        document, run_id = self.apply(minimal(), self.record(run={"date": "2026-12-18", "command": command}))
+        self.assertEqual(document["runs"][run_id]["command"],
+                         ["gufo", "serve", "--model", "model.gguf", "--tp-token-file", "<private>",
+                          "--tp-peer=<private>", "--mmproj=proj.gguf"])
+
+    def test_re_record_replaces_in_place_and_prunes(self):
+        document, first = self.apply(minimal(), self.record())
+        streaming = [s["id"] for s in document["suites"]]
+        order = [(s["id"], [(r["engine"], r["params"]) for r in s["results"]]) for s in document["suites"]]
+        again, second = self.apply(document, self.record(run={"date": "2026-12-19"}))
+        self.assertNotEqual(first, second)
+        self.assertEqual([s["id"] for s in again["suites"]], streaming)
+        self.assertEqual([(s["id"], [(r["engine"], r["params"]) for r in s["results"]]) for s in again["suites"]],
+                         order)
+        self.assertNotIn(first, again["runs"])  # no result references it any more
+        self.assertEqual(bench.validate(again, REGISTRY), [])
+
+    def test_todo_only_record_stores_no_run(self):
+        record = self.record(results=[{"suite": "single-ar", "params": {"depth": 4096}, "status": "todo"}])
+        document, run_id = self.apply(minimal(), record)
+        self.assertIsNone(run_id)
+        self.assertEqual(list(document["runs"]), ["r1"])
+
+
 class StoreTest(unittest.TestCase):
     def test_table_rows_round_trip(self):
         config = load_config(ROOT, "qwen3.8-27b")

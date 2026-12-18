@@ -2,9 +2,24 @@
 
 Rows are the suite's axis values in result order; columns are metric x engine
 (the subject first, then the `compare` engine, then any other), with a gain
-column after each compared pair. Model categories with a hand-tuned layout
-(the LLM tables of tools/gufo/model_bench) pass their own renderer to
-`render_document`.
+column after each compared pair. Engine names appear in the headers only when
+the suite holds more than one engine. A suite's optional `display` object
+changes the presentation, never the data:
+
+- `columns`: an axis whose values become column groups instead of rows
+  (GPU and NPU side by side, one group per variant or per operating system);
+- `ratio`: a speed ratio between two of those values, e.g. NPU speed as a
+  share of GPU speed, oriented by each metric's `better`;
+- `labels`: a header label for an axis other than its registry label
+  (`Package` for the `model_variant` axis of a runtime that ships packages);
+- `units`: show a metric in another unit of the same dimension than its
+  registry `display_unit` (s as ms, tok/s as ktok/s; one of
+  `core.UNIT_SCALES`).
+
+A value's `digits` is the number of decimals it was reported with; without
+it the registry metric's `digits` applies, else 2. Model categories with a
+hand-tuned layout (the LLM tables of tools/gufo/model_bench) pass their own
+renderer to `render_document`.
 """
 
 from __future__ import annotations
@@ -18,6 +33,7 @@ TODO = "TODO"
 NA = "N/A"
 MARKER_RE = re.compile(r"<!-- bench:(?P<id>[\w-]+) -->\n(?P<body>.*?)<!-- /bench -->", re.DOTALL)
 
+RATIO_STYLES = ("percent", "times")
 
 
 def gain(subject: float | None, reference: float | None, better: str, unavailable: bool = False) -> str:
@@ -30,6 +46,16 @@ def gain(subject: float | None, reference: float | None, better: str, unavailabl
     return f"{(ratio - 1) * 100:+.1f}%"
 
 
+def speed_ratio(value: float | None, base: float | None, better: str, style: str, digits: int | None) -> str:
+    """How fast `value` is relative to `base` (1 = as fast), as a percentage or a multiple."""
+    if value is None or base is None or value <= 0 or base <= 0:
+        return TODO
+    ratio = value / base if better == "higher" else base / value
+    if style == "percent":
+        return f"{ratio * 100:.{0 if digits is None else digits}f}%"
+    return f"{ratio:.{2 if digits is None else digits}f}x"
+
+
 def _with_unit(label: str, unit: str | None) -> str:
     """`Label (unit)`, without the unit when the label already names it (`Tokens per request`)."""
     if not unit or re.search(rf"(?<!\w){re.escape(unit)}(?!\w)", label, re.IGNORECASE):
@@ -37,9 +63,12 @@ def _with_unit(label: str, unit: str | None) -> str:
     return f"{label} ({unit})"
 
 
-def _param_text(value: Any) -> str:
+def _param_text(value: Any, digits: int | None = None) -> str:
+    """A parameter value as a cell; `digits` (the registry parameter's) fixes a number's decimals."""
     if isinstance(value, bool):
         return "yes" if value else "no"
+    if isinstance(value, (int, float)) and digits is not None:
+        return f"{value:,.{digits}f}"
     if isinstance(value, int):
         return f"{value:,}"
     return str(value)
@@ -48,9 +77,10 @@ def _param_text(value: Any) -> str:
 def _value_text(value: dict[str, Any] | None, digits: int, factor: float = 1.0) -> str | None:
     if not value or value.get("value") is None:
         return None
-    text = f"{value['value'] * factor:.{digits}f}"
+    digits = int(value.get("digits", digits))
+    text = f"{value['value'] * factor:,.{digits}f}"
     if value.get("sd") is not None:
-        text += f" ± {value['sd'] * factor:.{digits}f}"
+        text += f" ± {value['sd'] * factor:,.{digits}f}"
     return text
 
 
@@ -63,57 +93,101 @@ def engine_order(document: dict[str, Any], suite: dict[str, Any]) -> list[str]:
     return list(dict.fromkeys(subjects + compare + others))
 
 
+def _cell(result: dict[str, Any] | None, metric: str, digits: int, factor: float) -> tuple[str, float | None]:
+    status = result.get("status") if result else "todo"
+    value = (result or {}).get("metrics", {}).get(metric)
+    number = value.get("value") if status == "measured" and value else None
+    if status == "unsupported" or (value or {}).get("status") == "unsupported":
+        return NA, None
+    if status == "measured":
+        return _value_text(value, digits, factor) or TODO, number
+    if status == "inconclusive":
+        return "inconclusive", None
+    return TODO, None
+
+
 def render_suite(document: dict[str, Any], registry: dict[str, Any], suite: dict[str, Any]) -> str:
     """The suite as a Markdown table (ending in a newline)."""
     parameters, metrics = registry["parameters"], registry["metrics"]
+    display = suite.get("display") or {}
+    pivot = display.get("columns")
+    ratio = display.get("ratio")
+    units = display.get("units") or {}
+    labels = display.get("labels") or {}
+    variants = document.get("model", {}).get("variants", {})
     engines = engine_order(document, suite)
     names = {key: engine.get("name", key) for key, engine in document.get("engines", {}).items()}
+    named = len(engines) > 1
     compare = suite.get("compare")
     subjects = [e for e in engines if document["engines"].get(e, {}).get("role") == "subject"]
-    header = [_with_unit(parameters[a]["label"], parameters[a].get("unit")) for a in suite["axes"]] or ["Result"]
-    align = ["---:" if parameters[a]["type"] in ("integer", "number") else "---" for a in suite["axes"]] or ["---"]
-    for metric in suite["metrics"]:
-        spec = metrics[metric]
-        for engine in engines:
-            header.append(_with_unit(f"{names.get(engine, engine)} {spec['label']}", display_unit(spec)))
-            align.append("---:")
-            if compare and engine == compare and subjects and compare not in subjects:
-                header.append("Gain")
-                align.append("---:")
-    rows: dict[str, dict[str, Any]] = {}
-    for result in suite.get("results", []):
-        key = repr([result["params"].get(a) for a in suite["axes"]])
-        rows.setdefault(key, {"params": result["params"], "by_engine": {}})["by_engine"][result["engine"]] = result
-    lines = ["| " + " | ".join(header) + " |", "| " + " | ".join(align) + " |"]
-    for row in rows.values():
-        variants = document.get("model", {}).get("variants", {})
-        cells = [variants[value]["label"] if a == "model_variant" and value in variants else _param_text(value)
-                 for a in suite["axes"] for value in [row["params"][a]]] or [suite["title"]]
+    paired = bool(compare and subjects and compare not in subjects)
+    row_axes = [a for a in suite["axes"] if a != pivot]
+
+    def axis_label(axis: str) -> str:
+        return labels.get(axis, parameters[axis]["label"])
+
+    def label(axis: str, value: Any) -> str:
+        if axis == "model_variant" and value in variants:
+            return variants[value]["label"]
+        return _param_text(value, parameters[axis].get("digits"))
+
+    def group_label(value: Any) -> str:
+        """A column group: string values as they are, numbers after the parameter label."""
+        if isinstance(value, str):
+            return label(pivot, value)
+        return f"{axis_label(pivot)} {_param_text(value, parameters[pivot].get('digits'))}"
+
+    groups = list(dict.fromkeys(r["params"].get(pivot) for r in suite.get("results", []))) if pivot else [None]
+    header = [_with_unit(axis_label(a), parameters[a].get("unit")) for a in row_axes] or ["Result"]
+    align = ["---:" if parameters[a]["type"] in ("integer", "number") else "---" for a in row_axes] or ["---"]
+    for group in groups:
         for metric in suite["metrics"]:
             spec = metrics[metric]
-            digits = int(spec.get("digits", 2))
-            factor = unit_factor(spec["unit"], display_unit(spec)) or 1.0
-            texts: dict[str, str] = {}
-            numbers: dict[str, float | None] = {}
             for engine in engines:
-                result = row["by_engine"].get(engine)
-                status = result.get("status") if result else "todo"
-                value = (result or {}).get("metrics", {}).get(metric)
-                numbers[engine] = value.get("value") if status == "measured" and value else None
-                if status == "unsupported" or (value or {}).get("status") == "unsupported":
-                    texts[engine] = NA
-                elif status == "measured":
-                    texts[engine] = _value_text(value, digits, factor) or TODO
-                elif status == "inconclusive":
-                    texts[engine] = "inconclusive"
-                else:
-                    texts[engine] = TODO
-            for engine in engines:
-                cells.append(texts[engine])
-                if compare and engine == compare and subjects and compare not in subjects:
-                    subject = subjects[0]
-                    cells.append(gain(numbers[subject], numbers[compare], spec["better"],
-                                      NA in (texts[subject], texts[compare])))
+                words = [group_label(group) if pivot else "", names.get(engine, engine) if named else "",
+                         spec["label"]]
+                header.append(_with_unit(" ".join(w for w in words if w), units.get(metric, display_unit(spec))))
+                align.append("---:")
+                if paired and engine == compare:
+                    header.append("Gain")
+                    align.append("---:")
+    if ratio:
+        for metric in suite["metrics"]:
+            header.append(ratio["label"] if len(suite["metrics"]) == 1
+                          else f"{ratio['label']} {metrics[metric]['label']}")
+            align.append("---:")
+
+    rows: dict[str, dict[str, Any]] = {}
+    for result in suite.get("results", []):
+        key = repr([result["params"].get(a) for a in row_axes])
+        row = rows.setdefault(key, {"params": result["params"], "cells": {}})
+        row["cells"][(result["params"].get(pivot) if pivot else None, result["engine"])] = result
+    lines = ["| " + " | ".join(header) + " |", "| " + " | ".join(align) + " |"]
+    for row in rows.values():
+        cells = [label(a, row["params"][a]) for a in row_axes] or [suite["title"]]
+        numbers: dict[tuple[Any, str, str], float | None] = {}
+        for group in groups:
+            for metric in suite["metrics"]:
+                spec = metrics[metric]
+                digits = int(spec.get("digits", 2))
+                factor = unit_factor(spec["unit"], units.get(metric, display_unit(spec))) or 1.0
+                texts: dict[str, str] = {}
+                for engine in engines:
+                    texts[engine], numbers[(group, engine, metric)] = _cell(
+                        row["cells"].get((group, engine)), metric, digits, factor)
+                for engine in engines:
+                    cells.append(texts[engine])
+                    if paired and engine == compare:
+                        subject = subjects[0]
+                        cells.append(gain(numbers[(group, subject, metric)], numbers[(group, compare, metric)],
+                                          spec["better"], NA in (texts[subject], texts[compare])))
+        if ratio:
+            engine = engines[0]
+            for metric in suite["metrics"]:
+                cells.append(speed_ratio(numbers.get((ratio["of"], engine, metric)),
+                                         numbers.get((ratio["to"], engine, metric)),
+                                         metrics[metric]["better"], ratio.get("style", "percent"),
+                                         ratio.get("digits")))
         lines.append("| " + " | ".join(cells) + " |")
     return "\n".join(lines) + "\n"
 

@@ -80,7 +80,8 @@
         "cpuModel": {"type": "string"},
         "memoryTotalBytes": {"type": "integer", "minimum": 0},
         "kernelRelease": {"type": "string"},
-        "rocmVersion": {"type": "string"}
+        "rocmVersion": {"type": "string"},
+        "osName": {"type": "string"}
       }
     },
     "engine": {
@@ -129,7 +130,28 @@
         "axes": {"type": "array", "items": {"$ref": "#/$defs/key"}, "uniqueItems": true},
         "metrics": {"type": "array", "items": {"$ref": "#/$defs/key"}, "minItems": 1, "uniqueItems": true},
         "compare": {"$ref": "#/$defs/key"},
+        "display": {"$ref": "#/$defs/display"},
         "results": {"type": "array", "items": {"$ref": "#/$defs/result"}}
+      }
+    },
+    "display": {
+      "description": "Markdown presentation only: an axis shown as column groups, a speed ratio between two of its values, header labels for axes, and units to show metrics in.",
+      "type": "object",
+      "properties": {
+        "columns": {"$ref": "#/$defs/key"},
+        "ratio": {
+          "type": "object",
+          "required": ["label", "of", "to"],
+          "properties": {
+            "label": {"$ref": "#/$defs/text"},
+            "of": {"$ref": "#/$defs/scalar"},
+            "to": {"$ref": "#/$defs/scalar"},
+            "style": {"enum": ["percent", "times"]},
+            "digits": {"type": "integer", "minimum": 0}
+          }
+        },
+        "labels": {"type": "object", "additionalProperties": {"$ref": "#/$defs/text"}},
+        "units": {"type": "object", "additionalProperties": {"enum": ["s", "ms", "us", "B", "KiB", "MiB", "GiB", "tok/s", "ktok/s"]}}
       }
     },
     "result": {
@@ -165,6 +187,7 @@
         "value": {"type": ["number", "null"]},
         "sd": {"type": ["number", "null"], "minimum": 0},
         "n": {"type": "integer", "minimum": 1},
+        "digits": {"type": "integer", "minimum": 0, "description": "Decimals the value was reported with; rendering only."},
         "status": {"enum": ["unsupported"]}
       },
       "if": {"properties": {"value": {"type": "null"}}},

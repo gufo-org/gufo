@@ -89,6 +89,29 @@ def code_patch_id(root: Path, head: str = "HEAD", base: str = "origin/main") -> 
     return fields[0] if fields else None
 
 
+# ----- runs ------------------------------------------------------------------------
+
+# Options whose values name a host's address or secret: never published.
+PRIVATE_OPTIONS = frozenset({"--tp-bind", "--tp-peer", "--tp-token-file"})
+
+
+def public_command(command: list[str]) -> list[str]:
+    """A run's command as published: file paths reduced to their basenames, private values hidden."""
+    public: list[str] = []
+    for index, part in enumerate(command):
+        option = part.split("=", 1)[0]
+        if index > 0 and command[index - 1] in PRIVATE_OPTIONS:
+            public.append("<private>")
+        elif option in PRIVATE_OPTIONS and option != part:
+            public.append(f"{option}=<private>")
+        elif "=" in part and part.startswith("-"):
+            value = part.split("=", 1)[1]
+            public.append(f"{option}={Path(value).name}" if "/" in value else part)
+        else:
+            public.append(Path(part).name if "/" in part else part)
+    return public
+
+
 # ----- registry ----------------------------------------------------------------
 
 # Units a metric can be shown in instead of its registry (base) unit: (dimension, size in the base unit).
@@ -149,6 +172,9 @@ def validate_registry(registry: Any) -> list[str]:
             problems.append(f"{where}: label must be a non-empty string")
         if parameter.get("type") not in PARAMETER_TYPES:
             problems.append(f"{where}: type must be one of {', '.join(PARAMETER_TYPES)}")
+        if "digits" in parameter and (not _count(parameter["digits"])
+                                      or parameter.get("type") not in ("integer", "number")):
+            problems.append(f"{where}: digits must be a non-negative integer, on a numeric parameter")
     for key, profile in registry["profiles"].items():
         where = f"registry profiles.{key}"
         if not isinstance(profile, dict):
@@ -329,7 +355,7 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
                                            or isinstance(host["memoryTotalBytes"], bool)
                                            or host["memoryTotalBytes"] < 0):
             problems.append(f"hosts.{key}.memoryTotalBytes: must be a non-negative integer")
-        for field in ("gpuName", "cpuModel", "kernelRelease", "rocmVersion"):
+        for field in ("gpuName", "cpuModel", "kernelRelease", "rocmVersion", "osName"):
             if field in host and not isinstance(host[field], str):
                 problems.append(f"hosts.{key}.{field}: must be a string")
 
@@ -448,6 +474,8 @@ def _validate_suite(suite: dict[str, Any], where: str, metrics_registry: dict[st
     for metric in metrics:
         if metric not in metrics_registry:
             problems.append(f"{where}.metrics: unknown metric {metric!r}")
+    if "display" in suite:
+        problems.extend(_validate_display(suite["display"], f"{where}.display", axes, metrics, metrics_registry))
     results = suite.get("results")
     if not isinstance(results, list):
         return problems + [f"{where}.results: required list"]
@@ -505,6 +533,51 @@ def _validate_suite(suite: dict[str, Any], where: str, metrics_registry: dict[st
     return problems
 
 
+def _validate_display(display: Any, where: str, axes: list[str], metrics: list[str],
+                      metrics_registry: dict[str, Any]) -> list[str]:
+    from .render import RATIO_STYLES
+
+    if not isinstance(display, dict):
+        return [f"{where}: must be an object"]
+    problems = []
+    pivot = display.get("columns")
+    if "columns" in display and not _in(pivot, axes):
+        problems.append(f"{where}.columns: {pivot!r} is not an axis of the suite")
+    ratio = display.get("ratio")
+    if "ratio" in display:
+        if pivot is None:
+            problems.append(f"{where}.ratio: needs columns")
+        if (not isinstance(ratio, dict) or not _text(ratio.get("label"))
+                or not _scalar(ratio.get("of")) or not _scalar(ratio.get("to"))):
+            problems.append(f"{where}.ratio: needs label, of and to")
+        elif ratio.get("style", "percent") not in RATIO_STYLES:
+            problems.append(f"{where}.ratio.style: must be one of {', '.join(RATIO_STYLES)}")
+        elif "digits" in ratio and not _count(ratio["digits"]):
+            problems.append(f"{where}.ratio.digits: must be a non-negative integer")
+    labels = display.get("labels", {})
+    if not isinstance(labels, dict):
+        problems.append(f"{where}.labels: must be an object")
+        labels = {}
+    for axis, text in labels.items():
+        if axis not in axes or not _text(text):
+            problems.append(f"{where}.labels.{axis}: must label an axis of the suite with a non-empty string")
+    units = display.get("units", {})
+    if not isinstance(units, dict):
+        problems.append(f"{where}.units: must be an object")
+        units = {}
+    for metric, unit in units.items():
+        if metric not in metrics:
+            problems.append(f"{where}.units.{metric}: not a metric of the suite")
+        elif metric in metrics_registry and (not _in(unit, UNIT_SCALES)
+                                             or unit_factor(metrics_registry[metric]["unit"], unit) is None):
+            problems.append(f"{where}.units.{metric}: cannot show {metrics_registry[metric]['unit']} as {unit!r}")
+    return problems
+
+
+def _count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def _validate_value(value: Any, where: str) -> list[str]:
     if not isinstance(value, dict) or "value" not in value:
         return [f"{where}: must be an object with a value"]
@@ -522,6 +595,8 @@ def _validate_value(value: Any, where: str) -> list[str]:
         problems.append(f"{where}.sd: must be a non-negative number or null")
     if "n" in value and (not isinstance(value["n"], int) or isinstance(value["n"], bool) or value["n"] < 1):
         problems.append(f"{where}.n: must be a positive integer")
+    if "digits" in value and not _count(value["digits"]):
+        problems.append(f"{where}.digits: must be a non-negative integer")
     return problems
 
 

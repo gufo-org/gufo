@@ -1,4 +1,4 @@
-"""Command line: run tables for one target, or render BENCHMARKS.md."""
+"""Command line: run tables for one target, record results measured elsewhere, or render BENCHMARKS.md."""
 
 from __future__ import annotations
 
@@ -78,6 +78,16 @@ def build_parser() -> argparse.ArgumentParser:
     declare.add_argument("--reason", required=True, help="one sentence on why, shown to readers")
 
     sub.add_parser("tables", help="list table ids and their stored results")
+
+    record = sub.add_parser("record", help="add a run and its results measured with another tool "
+                                           "(categories without a model-bench runner)")
+    record.add_argument("--input", type=Path, required=True,
+                        help="gufo-benchmark-record/1 JSON: engine, run, new suites and results")
+    record.add_argument("--fingerprint", type=Path, default=None,
+                        help="`gufo diagnose --fingerprint --json` output of the measured host "
+                             "(default: run it with --gufo)")
+    record.add_argument("--base", default="origin/main", help="merge base of the Gufo run's code patch-id")
+    record.add_argument("--dry-run", action="store_true", help="validate and print, write nothing")
     return parser
 
 
@@ -206,9 +216,89 @@ def parse_extension(value: str) -> dict[str, str]:
     return {"name": name, "version": version, "revision": revision}
 
 
+def _generic_dir(args: argparse.Namespace) -> Path | None:
+    """The model directory when it has no bench.json (no model-bench runner), else None."""
+    model_dir = args.bench_dir.resolve() if args.bench_dir else _root() / "docs" / "internal" / "models" / args.model
+    if args.config or (model_dir / "bench.json").exists() or (model_dir / "artifacts" / "bench.json").exists():
+        return None
+    return model_dir
+
+
+def cmd_record(args: argparse.Namespace) -> int:
+    import datetime as dt
+    import json
+
+    from gufo import benchmarks as bench
+    from gufo.benchmarks.record import RecordError, apply_record
+
+    root = _root()
+    model_dir = args.bench_dir.resolve() if args.bench_dir else root / "docs" / "internal" / "models" / args.model
+    results_path = (args.artifacts_dir.resolve() if args.artifacts_dir else model_dir) / "benchmarks.json"
+    record = json.loads(args.input.read_text(encoding="utf-8"))
+    document = bench.load(results_path) if results_path.exists() else None
+    engine = record.get("engine")
+    engines = {**(document or {}).get("engines", {}), **(record.get("engines") or {})}
+    subject = engines.get(engine, {}).get("role") == "subject"
+    if args.fingerprint is not None:
+        fingerprint = json.loads(args.fingerprint.read_text(encoding="utf-8"))
+    else:
+        gufo_binary = args.gufo if args.gufo.is_absolute() else root / args.gufo
+        if not gufo_binary.exists():
+            raise SystemExit(f"Gufo binary not found: {gufo_binary}; pass --gufo or --fingerprint")
+        fingerprint = load_fingerprint(None, gufo_binary)
+    source = patch_id = None
+    if subject:
+        revision, dirty = source_identity(root)
+        source = {"revision": revision, "dirty": dirty}
+        patch_id = bench.code_patch_id(root, revision, args.base)
+    try:
+        document, run_id = apply_record(
+            document, record, bench.load_registry(bench.registry_path(root)), model_id=args.model,
+            source=source, fingerprint=fingerprint, patch_id=patch_id,
+            extension=parse_extension(args.extension) if args.extension else None,
+            today=dt.date.today().isoformat(), check_dir=args.bench_dir is None)
+    except RecordError as error:
+        raise SystemExit(str(error))
+    print(f"run {run_id or '(none: no measured result)'}: {len(record['results'])} results")
+    if args.dry_run:
+        return 0
+    bench.dump(results_path, document)
+    print(f"benchmarks: {results_path}; render with "
+          f"`python3 tools/bench/model-bench.py --model {args.model} render`")
+    return 0
+
+
+def cmd_render_generic(model_dir: Path, args: argparse.Namespace) -> int:
+    """`render` for a model without bench.json: every marked table gets the generic layout."""
+    from gufo import benchmarks as bench
+
+    results_path = (args.artifacts_dir.resolve() if args.artifacts_dir else model_dir) / "benchmarks.json"
+    if not results_path.exists():
+        raise SystemExit(f"no benchmarks.json: {results_path}")
+    markdown_path = model_dir / "BENCHMARKS.md"
+    markdown = markdown_path.read_text(encoding="utf-8")
+    updated, rendered = bench.render_document(bench.load(results_path), bench.load_registry(), markdown,
+                                              only=_table_ids(args.table) or None)
+    if args.check:
+        print(f"{markdown_path}: tables out of date" if updated != markdown else "up to date")
+        return int(updated != markdown)
+    if updated != markdown:
+        markdown_path.write_text(updated, encoding="utf-8")
+    print(f"rendered {len(rendered)} tables in {markdown_path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    if args.command == "record":
+        return cmd_record(args)
+    generic = _generic_dir(args)
+    if generic is not None and args.command == "render":
+        return cmd_render_generic(generic, args)
+    if generic is not None:
+        raise SystemExit(f"{args.model} has no bench.json: model-bench has no runner for it; "
+                         "measure with the model's tools and use `record`, then `render`")
     config = load_config(_root(), args.model, args.config,
                          args.bench_dir.resolve() if args.bench_dir else None)
     if args.extension:
