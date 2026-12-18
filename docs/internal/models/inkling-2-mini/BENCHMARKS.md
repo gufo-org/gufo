@@ -8,7 +8,7 @@ Gufo. **TODO** means unmeasured.
 [Quality and measurement details](QUALITY.md#benchmark-method)
 
 The Gufo single-user AR, multi-user AR and memory rows were re-measured
-December 18, 2026 on `04e41f8a` (Nix release build; the host exposes no ACPI
+December 18, 2026 on `04e41f8a` (Nix build; the host exposes no ACPI
 platform profile, and the CPU governor and EPP were `performance`). Against
 the November 26 rows they replace, AR prefill is 5.6–24.8% faster (least at
 131,072 tokens), single-user AR decode is 3.8–5.0% faster, multi-user AR is
@@ -17,8 +17,9 @@ note). The December 18 rows ran with GCC 16.2, ROCm 10.1 and Linux 7.3.7; the
 November 26 Gufo rows and the llama.cpp rows ran with GCC 15.3, ROCm 10.1 and
 Linux 7.3.3. These changes and the AR gains over llama.cpp therefore include
 the compiler and Linux change as well as Gufo's code. The DSpark and loading
-rows keep their November 26 measurement on `1d61903a`: the DSpark drafter was
-not available for the refresh. All llama.cpp measurements are unchanged. A
+rows keep their November 26 measurement on `1d61903a`: Gufo removed the DSpark
+drafter on December 2, 2026 (`f7bd605e`; DFlash2 is the only drafter), and the
+loading row launches it. All llama.cpp measurements are unchanged. A
 Gorgon Halo host's results are in
 [their own section](#gorgon-halo-gfx1151-radeon-8065s).
 
@@ -284,7 +285,12 @@ device-global HIP counter, so it includes what was in use before the server
 started: 3.97 GiB for the December 18 Gufo rows against 2.38 GiB for the
 November 26 Gufo and llama.cpp rows. Without it, Gufo's peaks grow by 2.2 GiB
 (pp2048 + tg128) and 2.1 GiB (16K prefix) over the November 26 rows, and
-1.59 GiB of the narrower gain over llama.cpp is that idle difference.
+1.59 GiB of the narrower gain over llama.cpp is that idle difference. Most of
+the growth comes from the longer prefill passes of `223dd019` (December 3,
+2026): with up to 6,144 tokens a pass instead of 4,096, the window rings grow
+by about 0.34 GiB and the pass scratch, with its new F16 block copies, by
+about 1.24 GiB. These are estimates from the allocation sizes, not
+measurements; the remaining 0.6 GiB is not attributed.
 
 <!-- bench:memory -->
 | Inkling 2 Mini UD-Q4_K_XL AR<br>Workload | Gufo GiB | llama.cpp GiB | Gain |
@@ -301,8 +307,8 @@ These tables come from a Gorgon Halo host: Ryzen AI Max+ PRO 495, Radeon
 8065S, about 187 GiB of unified memory. They repeat the single-user AR,
 multi-user AR and memory workloads above with the same Gufo build
 (`04e41f8a`, December 18, 2026), Performance power profile, HTTP, greedy,
-thinking off. DSpark and loading are not measured: the DSpark drafter was not
-available on this host, and the loading row launches it. llama.cpp was not run
+thinking off. DSpark and loading are not measured: `04e41f8a` no longer has
+the DSpark drafter, and the loading row launches it. llama.cpp was not run
 on this platform, and no run is planned until its pinned reference build is
 updated. Its cells and the gain cells read `TODO` because a reference result
 can only be recorded from a run on this platform. The Strix Halo llama.cpp
