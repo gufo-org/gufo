@@ -139,6 +139,15 @@ The template mirrors
 the Qwen3.8-Flash-Next card, including which prose belongs next to each
 table.
 
+Measure on a Strix Halo host for the published tables (the default
+platform), and run the reference on the same platform as the Gufo build it is
+compared with: hosts on other platforms (Gorgon Halo, Strix Point) record
+their own results, which render only in `<!-- bench:<suite>@<platform-slug> -->`
+tables and never share a cell or gain with Strix Halo numbers. `run` and
+`record` take the platform from the host fingerprint and stop on hardware
+`PLATFORM_RULES` does not name (see
+[platforms](../../../docs/internal/benchmarks.md#platforms)).
+
 `bench.json` (`schema: gufo-model-bench/1`) holds: `category`; `model.id`;
 `files` (the file roles the CLI must supply, with a description each);
 `variants` (id, label, required roles; single-variant models use `default`

@@ -13,7 +13,7 @@ from .config import BenchConfig, TableSpec
 TODO = "TODO"
 NA = "N/A"  # unavailable comparison (unsupported reference results)
 MARKER_RE = re.compile(
-    r"<!-- bench:(?P<id>[\w-]+) -->\n(?P<body>.*?)<!-- /bench -->", re.DOTALL
+    r"<!-- bench:(?P<id>[\w-]+(?:@[\w-]+)?) -->\n(?P<body>.*?)<!-- /bench -->", re.DOTALL
 )
 NUMBER_RE = re.compile(r"[-+]?\d[\d,]*\.?\d*")
 
@@ -456,26 +456,35 @@ def render_document(config: BenchConfig, document: str, only: set[str] | None = 
     known = {t.id: t for t in config.tables() if not t.generic}
     rendered: list[str] = []
 
+    from gufo import benchmarks as bench
+
     from .tp2 import TABLES as TP2_TABLES, render_table as render_tp2
 
+    stored = store.load(config)
+
     def replace(match: re.Match[str]) -> str:
-        table_id = match.group("id")
-        if (table_id not in known and table_id not in TP2_TABLES) or (only and table_id not in only):
+        marker = match.group("id")
+        table_id, platform = bench.marker_platform(stored or {}, marker)
+        if (table_id not in known and table_id not in TP2_TABLES) or (only and table_id not in only) \
+                or platform is None:
             return match.group(0)
-        if table_id in TP2_TABLES:
-            body = render_tp2(config, table_id)
-        else:
-            body = render_table(config, known[table_id], existing.get(table_id))
-        rendered.append(table_id)
-        return f"<!-- bench:{table_id} -->\n{body}<!-- /bench -->"
+        # One platform per table: `<id>` shows the default platform, `<id>@<platform-slug>` another.
+        previous = config.__dict__.get("platform")
+        config.__dict__["platform"] = platform
+        try:
+            if table_id in TP2_TABLES:
+                body = render_tp2(config, table_id)
+            else:
+                body = render_table(config, known[table_id], existing.get(marker))
+        finally:
+            config.__dict__["platform"] = previous
+        rendered.append(marker)
+        return f"<!-- bench:{marker} -->\n{body}<!-- /bench -->"
 
     updated = MARKER_RE.sub(replace, document)
     # Suites without a model-bench layout (added by hand or another tool) use the generic table.
-    stored = store.load(config)
     others = {suite["id"] for suite in (stored or {}).get("suites", [])} - set(known) - set(TP2_TABLES)
     if stored and others and (only is None or others & only):
-        from gufo import benchmarks as bench
-
         updated, generic = bench.render_document(stored, bench.load_registry(), updated,
                                                  only=others & only if only else others)
         rendered += generic

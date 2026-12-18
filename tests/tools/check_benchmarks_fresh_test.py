@@ -218,6 +218,17 @@ class GateTest(unittest.TestCase):
         self.assertTrue(result["ok"])
         self.assertIn("re-measures `one of single-ar-q4`", result["direct"][0]["detail"])
 
+    def test_a_fresh_run_on_any_platform_counts_and_is_named(self):
+        code = self.code(2)
+        path = self.repo.path / "docs/internal/models/foo/benchmarks.json"
+        doc = json.loads(path.read_text())
+        doc["hosts"] = {"titan": {"gpuArchitecture": "gfx1151", "platform": "Gorgon Halo"}}
+        self.repo.commit({"docs/internal/models/foo/benchmarks.json": json.dumps(doc, indent=2) + "\n"})
+        self.add_run("gufo-titan", version=code, host="titan")
+        result = self.run_gate()
+        self.assertTrue(result["ok"])
+        self.assertIn("run `gufo-titan` (Gorgon Halo) measured", result["direct"][0]["detail"])
+
     def test_overwritten_run_id_counts_as_new(self):
         code = self.code(2)
         self.add_run("gufo-old", version=code)

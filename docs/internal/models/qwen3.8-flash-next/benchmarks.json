@@ -96,7 +96,8 @@
       "memoryTotalBytes": 134309875712,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "7.2.3",
-      "schemaVersion": "1.0.0"
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     },
     "46337fb568b92fb76472ec90a0af584eb7d7ae401f9878d8d18b09762e7c4caa": {
       "cppStandard": "C++20",
@@ -114,7 +115,8 @@
       "memoryTotalBytes": 134309883904,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "7.2.3",
-      "schemaVersion": "1.0.0"
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     },
     "34bee0c70b5847b76a43f2c6da016bafed74530bff113cc4ffc5f43f21fe2f96": {
       "cppStandard": "C++20",
@@ -132,7 +134,8 @@
       "memoryTotalBytes": 134309879808,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "7.2.3",
-      "schemaVersion": "1.0.0"
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     },
     "c8f98b2d4fe0c5fb9497010275294cf2daf3e1089ab6f28de2e735b1ca6698e3": {
       "cppStandard": "C++20",
@@ -150,7 +153,8 @@
       "memoryTotalBytes": 132566835200,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "10.1.0",
-      "schemaVersion": "1.0.0"
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     }
   },
   "engines": {

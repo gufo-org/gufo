@@ -48,11 +48,13 @@
     "gfx1151-linux-rocm10.1": {
       "gpuArchitecture": "gfx1151",
       "osName": "Linux",
-      "rocmVersion": "10.1"
+      "rocmVersion": "10.1",
+      "platform": "Strix Halo"
     },
     "gfx1151-linux": {
       "gpuArchitecture": "gfx1151",
-      "osName": "Linux"
+      "osName": "Linux",
+      "platform": "Strix Halo"
     }
   },
   "engines": {

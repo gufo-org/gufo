@@ -92,7 +92,8 @@
       "memoryTotalBytes": 134309875712,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "7.2.3",
-      "schemaVersion": "1.0.0"
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     },
     "46337fb568b92fb76472ec90a0af584eb7d7ae401f9878d8d18b09762e7c4caa": {
       "cppStandard": "C++20",
@@ -110,7 +111,8 @@
       "memoryTotalBytes": 134309883904,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "7.2.3",
-      "schemaVersion": "1.0.0"
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     }
   },
   "engines": {

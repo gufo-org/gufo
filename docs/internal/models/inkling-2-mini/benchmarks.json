@@ -59,7 +59,8 @@
       "memoryTotalBytes": 134308986880,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "10.1.0",
-      "schemaVersion": "1.0.0"
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     }
   },
   "engines": {

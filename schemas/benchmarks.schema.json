@@ -41,6 +41,10 @@
         "category": {"$ref": "#/$defs/key"},
         "summary": {"$ref": "#/$defs/text"},
         "format": {"$ref": "#/$defs/text"},
+        "platform": {
+          "description": "The platform tables and highlights show by default (Strix Halo when absent).",
+          "$ref": "#/$defs/text"
+        },
         "notes": {"type": "array", "items": {"type": "string"}},
         "sources": {"type": "array", "items": {"$ref": "#/$defs/text"}, "uniqueItems": true},
         "variants": {
@@ -65,6 +69,7 @@
               "params": {"type": "object", "additionalProperties": {"$ref": "#/$defs/scalar"}},
               "metric": {"$ref": "#/$defs/key"},
               "engine": {"$ref": "#/$defs/key"},
+              "platform": {"description": "The platform of the result; the model's default when absent.", "$ref": "#/$defs/text"},
               "label": {"$ref": "#/$defs/text"}
             }
           }
@@ -81,7 +86,11 @@
         "memoryTotalBytes": {"type": "integer", "minimum": 0},
         "kernelRelease": {"type": "string"},
         "rocmVersion": {"type": "string"},
-        "osName": {"type": "string"}
+        "osName": {"type": "string"},
+        "platform": {
+          "description": "Hardware platform (Strix Halo, Gorgon Halo, Strix Point, ...), derived from the fingerprint; required in this repository. Results are compared only within one platform.",
+          "$ref": "#/$defs/text"
+        }
       }
     },
     "engine": {

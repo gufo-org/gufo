@@ -25,7 +25,8 @@ new run id, or an existing id with a new version or patch-id) that either
 A model is fresh when its fresh runs re-measure its headline numbers: a result
 of a fresh run at each `model.highlights` entry's suite and params, or, for a
 model without highlights, a result of a fresh run in one of its category
-profile's required suites (`R` or `R-<variant>`).
+profile's required suites (`R` or `R-<variant>`). A fresh run on any platform
+(the host's `platform`) counts; the summary names it.
 
 The label `benchmarks-not-affected` skips the freshness requirement (give the
 reason in the pull request body); unreadable benchmarks.json files still fail.
@@ -265,15 +266,18 @@ def freshness(repo, base, head, model, doc, patch_id, changed_files, registry=No
         return False, "benchmarks.json changed but adds no new `gufo` run" + first
     in_pr = set(revs(repo, head, "--not", base))
     notes, fresh = [], {}
+    hosts = doc.get("hosts") if isinstance(doc.get("hosts"), dict) else {}
     for rid, run in sorted(runs.items()):
+        # Any platform re-measures the model; the summary names which one.
+        where = bench.host_platform(hosts.get(run.get("host"))) or "unknown platform"
         if patch_id and run.get("patch_id") == patch_id:
-            fresh[rid] = f"run `{rid}` matches the code patch-id"
+            fresh[rid] = f"run `{rid}` ({where}) matches the code patch-id"
             continue
         full = _commit(repo, str(run.get("version") or ""))
         if full in in_pr and not run.get("dirty"):
             later = later_code_commits(repo, full, head, base)
             if not later:
-                fresh[rid] = f"run `{rid}` measured `{full[:12]}`, the last code commit"
+                fresh[rid] = f"run `{rid}` ({where}) measured `{full[:12]}`, the last code commit"
                 continue
             notes.append(f"`{rid}` measured `{full[:12]}`, {len(later)} later code commit(s)")
         else:

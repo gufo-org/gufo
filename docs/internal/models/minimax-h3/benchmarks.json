@@ -19,7 +19,8 @@
   "hosts": {
     "gfx1151-linux": {
       "gpuArchitecture": "gfx1151",
-      "osName": "Linux"
+      "osName": "Linux",
+      "platform": "Strix Halo"
     }
   },
   "engines": {

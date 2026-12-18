@@ -196,6 +196,14 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
     revision, dirty = source_identity(root)
     patch_id = _patch_id(root, args.base) if args.target == "gufo" else None
     fingerprint = load_fingerprint(None, gufo_binary)
+    if fingerprint and fingerprint.get("canonical"):
+        from gufo import benchmarks as bench
+
+        try:  # read and replace only this platform's results; fail before loading a model
+            config.__dict__["platform"] = bench.platform_for(fingerprint["canonical"])
+        except bench.PlatformError as error:
+            raise SystemExit(str(error)) from error
+        print(f"platform: {config.__dict__['platform']}")
     document = config.benchmarks_path.read_text(encoding="utf-8") if config.benchmarks_path.exists() else ""
     session = llm.Session(
         config, args.target, gufo_binary=gufo_binary, reference_binary=reference_binary,

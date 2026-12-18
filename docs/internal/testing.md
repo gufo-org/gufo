@@ -623,7 +623,8 @@ measured; `gufo.benchmarks.CODE_PATHSPEC` defines that list once.
   shows). A model without highlights needs a result of a fresh run in one of
   its profile's required suites (`R` or `R-<variant>`). A fresh run of an
   unrelated suite, such as `loading` alone, does not make the model fresh; the
-  summary lists the points still missing.
+  summary lists the points still missing. A fresh run on any platform (Strix
+  Halo, Gorgon Halo, ...) counts, and the summary names the run's platform.
 
 The **code patch-id** hashes the diff from the merge base to the measured code
 with pinned diff options, so user Git config does not change it. model-bench

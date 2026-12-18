@@ -71,10 +71,12 @@ separately from the file. It holds:
 - `model`: id (the directory name), name, category, summary, optional
   `short`, `format`, `notes`, `variants` and `highlights` (the website's
   cards), and `sources`, the path globs of the code the model runs on.
-- `hosts`: machine fingerprints by `fingerprintId`. Results migrated from
+- `hosts`: machine fingerprints by `fingerprintId`, each with its `platform`
+  (see [Platforms](#platforms)). Results migrated from
   older cards keep only the fields their card states (`gpuArchitecture`,
   `osName`, `rocmVersion`) under a descriptive key, and their run notes say
-  which provenance the card lacked.
+  which provenance the card lacked; their `platform` is Strix Halo, the only
+  gfx1151 platform measured before the field existed.
 - `engines`: Gufo (`subject`) and each reference project (`reference`).
 - `runs`: one measurement session of one engine build: `version` (Gufo commit
   or reference build), date, host, server command, notes, and for Gufo
@@ -109,6 +111,30 @@ The check rejects inline `evidence` in an in-tree file and an evidence file
 whose run or results are not in it. The schema keeps `evidence` optional on
 runs and results (additive within `gufo-benchmarks/1`), so readers and
 extension files may still carry it inline.
+
+### Platforms
+
+A platform is one hardware product line: Strix Halo (Ryzen AI Max 3xx,
+Radeon 8060S/8050S), Gorgon Halo (Ryzen AI Max 4xx, Radeon 8065S) and Strix
+Point (gfx1150). Gorgon Halo is also gfx1151 but faster, so numbers are
+compared only within one platform. Every in-tree host records `platform`;
+model-bench `run` and `record` derive it from the fingerprint with
+`PLATFORM_RULES` in `tools/gufo/benchmarks/core.py` and stop on hardware no
+rule names, so new hardware adds a rule first. A result's platform is its
+run's host's; results without a run belong to the model's default
+`model.platform` (Strix Halo when absent). One engine can hold a result at the
+same params on each platform, and a new run replaces only the result on its
+own platform. The check rejects a subject result and its `compare` reference
+at the same params that share no platform. A highlight shows one platform:
+its `platform`, else the model's default.
+
+Each table shows one platform. `<!-- bench:<suite> -->` renders the default
+platform; results on another platform render only in
+`<!-- bench:<suite>@<platform-slug> -->` (for example
+`<!-- bench:single-ar@gorgon-halo -->`), and the check fails while a marked
+suite has results on a platform without its marker. Publish Strix Halo as
+the default; measure a reference on the same platform as the Gufo run it is
+compared with.
 
 Metric, parameter and category ids, labels and units are defined once in
 [`schemas/benchmark-metrics.json`](../../schemas/benchmark-metrics.json).

@@ -34,6 +34,7 @@ REGISTRY = bench.load_registry()
 SCHEMA = json.loads(bench.schema_path().read_text(encoding="utf-8"))
 MODELS = sorted((ROOT / "docs" / "internal" / "models").glob("*/benchmarks.json"))
 HOST = "f" * 64
+CPU = "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S"
 
 
 def minimal() -> dict:
@@ -55,7 +56,7 @@ def minimal() -> dict:
                   "sources": ["src/models/demo/**"], "variants": {"default": {"label": "Q4"}},
                   "highlights": [{"suite": "single-ar", "params": {"depth": 0}, "metric": "decode_tok_s",
                                   "label": "Decode"}]},
-        "hosts": {HOST: {"gpuArchitecture": "gfx1151"}},
+        "hosts": {HOST: {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "platform": "Strix Halo"}},
         "engines": {"gufo": {"name": "Gufo", "role": "subject"},
                     "llama.cpp": {"name": "llama.cpp", "role": "reference"}},
         "runs": {"r1": run},
@@ -333,7 +334,7 @@ class RenderTest(unittest.TestCase):
 
 
 class RecordTest(unittest.TestCase):
-    FINGERPRINT = {"fingerprintId": HOST, "canonical": {"gpuArchitecture": "gfx1151"}}
+    FINGERPRINT = {"fingerprintId": HOST, "canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU}}
     SOURCE = {"revision": "b" * 40, "dirty": False}
 
     def record(self, **changes) -> dict:
@@ -422,7 +423,7 @@ class StoreTest(unittest.TestCase):
             artifact = {"artifactType": "model-bench-table", "schemaVersion": 1, "table": table.id,
                         "target": "gufo", "mode": "dflash2", "measuredOn": "2026-12-01",
                         "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
-                        "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "schemaVersion": "1.0.0"},
+                        "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "schemaVersion": "1.0.0"},
                                         "fingerprintId": HOST, "schemaVersion": "1.0.0"},
                         "server": {"command": ["gufo", "serve"]}, "notes": ["n"],
                         "rows": {"0": {"pp": 1.5, "pp_sd": None, "tg": 2.5, "tg_sd": 0.1, "samples": 3,
@@ -445,7 +446,7 @@ class StoreTest(unittest.TestCase):
         return {"artifactType": "model-bench-table", "schemaVersion": 1, "table": "memory-q4", "target": "gufo",
                 "mode": None, "measuredOn": "2026-12-01",
                 "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
-                "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "schemaVersion": "1.0.0"},
+                "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "schemaVersion": "1.0.0"},
                                 "fingerprintId": HOST, "schemaVersion": "1.0.0"},
                 "server": {"command": ["gufo", "serve"]}, "notes": [], "rows": {"pp2048 + tg128": row}}
 
@@ -490,7 +491,7 @@ class StoreTest(unittest.TestCase):
             table = config.table("single-ar-q4")
             artifact = {"measuredOn": "2026-12-18",
                         "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
-                        "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "schemaVersion": "1.0.0"},
+                        "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "cpuModel": CPU, "schemaVersion": "1.0.0"},
                                         "fingerprintId": HOST, "schemaVersion": "1.0.0"},
                         "server": {"command": ["gufo", "serve"]}, "notes": [],
                         "rows": {"0": {"pp": 4000.0, "tg": 61.0, "samples": 1}}}
@@ -649,6 +650,125 @@ class EvidenceTest(unittest.TestCase):
             stale.write_text(json.dumps({"schema": bench.EVIDENCE_SCHEMA, "run": "gone"}))
             errors, _ = module.check_model(Path(directory), model, REGISTRY, bench, module.render_model)
             self.assertTrue(any("gone.json: run 'gone' is not in benchmarks.json" in e for e in errors), errors)
+
+
+GORGON = "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S"
+
+
+class PlatformTest(unittest.TestCase):
+    def test_platform_follows_the_fingerprint(self):
+        self.assertEqual(bench.platform_for({"cpuModel": CPU, "gpuArchitecture": "gfx1151"}), "Strix Halo")
+        self.assertEqual(bench.platform_for({"cpuModel": GORGON, "gpuArchitecture": "gfx1151"}), "Gorgon Halo")
+        self.assertEqual(bench.platform_for({"gpuName": "AMD Radeon 8065S Graphics"}), "Gorgon Halo")
+        self.assertEqual(bench.platform_for({"gpuArchitecture": "gfx1150"}), "Strix Point")
+        with self.assertRaisesRegex(bench.PlatformError, "add a rule to PLATFORM_RULES"):
+            bench.platform_for({"gpuArchitecture": "gfx1151"})  # gfx1151 alone is ambiguous
+        self.assertEqual(bench.platform_slug("Gorgon Halo"), "gorgon-halo")
+
+    def gorgon(self, document: dict) -> dict:
+        """`document` plus a Gorgon Halo run of the first suite's Gufo cell."""
+        document["hosts"]["g" * 64] = {"gpuArchitecture": "gfx1151", "cpuModel": GORGON, "platform": "Gorgon Halo"}
+        document["runs"]["r2"] = {"engine": "gufo", "version": "b" * 40, "date": "2026-12-19", "host": "g" * 64}
+        first = document["suites"][0]["results"][0]
+        document["suites"][0]["results"].insert(1, dict(copy.deepcopy(first), run="r2"))
+        document["suites"][0]["results"][1]["metrics"]["decode_tok_s"]["value"] = 12.0
+        return document
+
+    def test_hosts_name_their_platform(self):
+        document = minimal()
+        self.assertEqual(bench.validate(document, REGISTRY, in_tree=True, model_dir="demo"), [])
+        document["hosts"][HOST]["platform"] = "Gorgon Halo"
+        self.assertTrue(any("but the fingerprint is 'Strix Halo'" in p for p in bench.validate(document, REGISTRY)))
+        del document["hosts"][HOST]["platform"]
+        self.assertEqual(bench.validate(document, REGISTRY), [])  # extensions may leave it out
+        self.assertTrue(any("platform: required" in p for p in
+                            bench.validate(document, REGISTRY, in_tree=True, model_dir="demo")))
+
+    def test_platforms_keep_separate_cells(self):
+        document = self.gorgon(minimal())
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        document["suites"][0]["results"][1]["run"] = "r1"
+        self.assertTrue(any("duplicate result" in p for p in bench.validate(document, REGISTRY)))
+
+    def test_comparisons_stay_within_a_platform(self):
+        document = minimal()
+        document["hosts"]["g" * 64] = {"gpuArchitecture": "gfx1151", "cpuModel": GORGON, "platform": "Gorgon Halo"}
+        document["runs"]["r2"] = {"engine": "llama.cpp", "version": "b1", "date": "2026-12-19", "host": "g" * 64}
+        reference = document["suites"][0]["results"][1]
+        reference.update(status="measured", run="r2", metrics={"decode_tok_s": {"value": 9.0}})
+        problems = bench.validate(document, REGISTRY)
+        self.assertTrue(any("compare within one platform" in p for p in problems), problems)
+
+    def test_highlights_name_one_platform(self):
+        document = self.gorgon(minimal())
+        highlight = document["model"]["highlights"][0]
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        highlight["platform"] = "Strix Point"
+        self.assertTrue(any("on Strix Point" in p for p in bench.validate(document, REGISTRY)))
+        highlight["platform"] = "Gorgon Halo"
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+        document["model"]["platform"] = "Gorgon Halo"
+        del highlight["platform"]
+        self.assertEqual(bench.validate(document, REGISTRY), [])
+
+    def test_each_table_shows_one_platform(self):
+        document = minimal()
+        markdown = "<!-- bench:single-ar -->\n<!-- /bench -->\n"
+        before = bench.render_document(document, REGISTRY, markdown)[0]
+        document = self.gorgon(document)
+        self.assertEqual(bench.render_document(document, REGISTRY, markdown)[0], before)
+        self.assertEqual(bench.missing_platform_markers(document, markdown), ["single-ar@gorgon-halo"])
+        both = markdown + "<!-- bench:single-ar@gorgon-halo -->\n<!-- /bench -->\n"
+        self.assertEqual(bench.missing_platform_markers(document, both), [])
+        updated, rendered = bench.render_document(document, REGISTRY, both)
+        self.assertEqual(rendered, ["single-ar", "single-ar@gorgon-halo"])
+        default, other = updated.split("<!-- bench:single-ar@gorgon-halo -->")
+        self.assertIn("| 0 | 10.00 |", default)
+        self.assertIn("| 0 | 12.00 |", other)
+        self.assertNotIn("10.00", other)
+
+    def test_record_keeps_other_platforms(self):
+        from gufo.benchmarks.record import apply_record
+
+        record = {"schema": "gufo-benchmark-record/1", "engine": "gufo", "run": {"date": "2026-12-19"},
+                  "results": [{"suite": "single-ar", "params": {"depth": 0}, "status": "measured",
+                               "metrics": {"decode_tok_s": {"value": 12.0}}}]}
+        document, run_id = apply_record(
+            minimal(), record, REGISTRY, model_id="demo", source={"revision": "c" * 40},
+            fingerprint={"fingerprintId": "g" * 64, "canonical": {"gpuArchitecture": "gfx1151", "cpuModel": GORGON}})
+        self.assertEqual(document["hosts"]["g" * 64]["platform"], "Gorgon Halo")
+        cells = [(r.get("run"), bench.result_platform(document, r)) for r in document["suites"][0]["results"]
+                 if r["engine"] == "gufo"]
+        self.assertEqual(cells, [("r1", "Strix Halo"), (run_id, "Gorgon Halo")])
+
+    def test_model_bench_reads_and_writes_one_platform(self):
+        from gufo.model_bench.render import render_document
+
+        config = load_config(ROOT, "qwen4-35b-a3b")
+        source = ROOT / "docs" / "internal" / "models" / "qwen4-35b-a3b"
+        markdown = (source / "BENCHMARKS.md").read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as directory:
+            config.artifacts_override = Path(directory)
+            shutil.copy(source / "benchmarks.json", Path(directory) / "benchmarks.json")
+            config.__dict__["platform"] = "Gorgon Halo"  # what `run` derives from the fingerprint
+            artifact = {"measuredOn": "2026-12-19",
+                        "source": {"buildMode": "nix-release", "dirty": False, "revision": "b" * 40},
+                        "fingerprint": {"canonical": {"gpuArchitecture": "gfx1151", "cpuModel": GORGON},
+                                        "fingerprintId": "g" * 64},
+                        "notes": [], "rows": {"0": {"pp": 4000.0, "tg": 61.0, "samples": 1}}}
+            with redirect_stdout(io.StringIO()):
+                store.save_table(config, config.table("single-ar-q4"), "gufo", artifact)
+            self.assertEqual(store.legacy_artifact(config, config.table("single-ar-q4"), "gufo")["rows"]["0"]["tg"],
+                             61.0)
+            del config.__dict__["platform"]
+            document = store.load(config)
+            self.assertEqual(len(store.find_suite(document, "single-ar-q4")["results"]), 7)  # Strix Halo kept
+            self.assertEqual(render_document(config, markdown)[0], markdown)
+            extra = markdown.replace("<!-- bench:single-ar-q8 -->",
+                                     "<!-- bench:single-ar-q4@gorgon-halo -->\n<!-- /bench -->\n\n"
+                                     "<!-- bench:single-ar-q8 -->")
+            gorgon = render_document(config, extra)[0].split("<!-- bench:single-ar-q4@gorgon-halo -->")[1]
+            self.assertTrue(gorgon.split("<!-- /bench -->")[0].endswith("| 0 | 4,000.00 | TODO | TODO | 61.00 | TODO | TODO |\n"))
 
 
 class PatchIdTest(unittest.TestCase):

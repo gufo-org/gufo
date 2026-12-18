@@ -27,11 +27,12 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from .core import display_unit, unit_factor
+from .core import (PLATFORMS, default_platform, display_unit, platform_results, platform_slug, suite_platforms,
+                   unit_factor)
 
 TODO = "TODO"
 NA = "N/A"
-MARKER_RE = re.compile(r"<!-- bench:(?P<id>[\w-]+) -->\n(?P<body>.*?)<!-- /bench -->", re.DOTALL)
+MARKER_RE = re.compile(r"<!-- bench:(?P<id>[\w-]+(?:@[\w-]+)?) -->\n(?P<body>.*?)<!-- /bench -->", re.DOTALL)
 
 RATIO_STYLES = ("percent", "times")
 
@@ -205,17 +206,47 @@ def render_document(document: dict[str, Any], registry: dict[str, Any], markdown
     rendered: list[str] = []
 
     def replace(match: re.Match[str]) -> str:
-        suite = suites.get(match.group("id"))
-        if suite is None or (only and suite["id"] not in only):
+        marker = match.group("id")
+        suite_id, platform = marker_platform(document, marker)
+        suite = suites.get(suite_id)
+        if suite is None or platform is None or (only and suite_id not in only):
             return match.group(0)
+        # One platform per table: the default in `<suite>`, another in `<suite>@<platform-slug>`.
+        suite = {**suite, "results": platform_results(document, suite, platform)}
         body = renderer(suite) if renderer else None
         if body is None:
             body = render_suite(document, registry, suite)
-        rendered.append(suite["id"])
-        return f"<!-- bench:{suite['id']} -->\n{body}<!-- /bench -->"
+        rendered.append(marker)
+        return f"<!-- bench:{marker} -->\n{body}<!-- /bench -->"
 
     return MARKER_RE.sub(replace, markdown), rendered
 
 
 def marker_ids(markdown: str) -> list[str]:
     return [m.group("id") for m in MARKER_RE.finditer(markdown)]
+
+
+def marker_platform(document: dict[str, Any], marker: str) -> tuple[str, str | None]:
+    """(suite id, platform) of a marker id: `<suite>` is the default platform, `<suite>@<slug>` another.
+
+    The platform is None for a slug that names no known platform.
+    """
+    suite_id, _, slug = marker.partition("@")
+    if not slug:
+        return suite_id, default_platform(document)
+    names = {platform_slug(p): p for p in (*PLATFORMS, default_platform(document))}
+    return suite_id, names.get(slug)
+
+
+def missing_platform_markers(document: dict[str, Any], markdown: str) -> list[str]:
+    """`<suite>@<slug>` markers a marked suite needs for its results on other platforms."""
+    markers = set(marker_ids(markdown))
+    missing = []
+    for suite in document.get("suites", []):
+        if suite.get("id") not in markers:
+            continue
+        for platform in suite_platforms(document, suite):
+            marker = f"{suite['id']}@{platform_slug(platform)}"
+            if platform != default_platform(document) and marker not in markers:
+                missing.append(marker)
+    return missing

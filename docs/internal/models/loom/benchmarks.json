@@ -40,12 +40,14 @@
     "gfx1151-linux-7.0": {
       "gpuArchitecture": "gfx1151",
       "osName": "Linux",
-      "kernelRelease": "7.0"
+      "kernelRelease": "7.0",
+      "platform": "Strix Halo"
     },
     "gfx1151-windows-11": {
       "gpuArchitecture": "gfx1151",
       "osName": "Windows 11 Pro 10.0.26300",
-      "rocmVersion": "10.0.0"
+      "rocmVersion": "10.0.0",
+      "platform": "Strix Halo"
     }
   },
   "engines": {

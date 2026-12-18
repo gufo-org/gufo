@@ -17,7 +17,8 @@ small JSON file (`"schema": "gufo-benchmark-record/1"`):
 `suites` declares suites the file does not have yet; an existing suite must
 match its `fixed`, `axes` and `metrics`. Each result replaces the stored result
 of the same engine and params in place (new ones are appended), and runs and
-hosts no result references any more are dropped. The run's and results'
+hosts no result references any more are dropped; a result measured on another
+platform (the host's `platform`, derived from the fingerprint) is kept beside it. The run's and results'
 `evidence` is written to artifacts/evidence/<run-id>.json, not benchmarks.json. The run's command is stored
 as `public_command` publishes it. A Gufo run takes its identity from the checkout
 (commit, dirty, code patch-id against the base) and the host fingerprint; a
@@ -32,7 +33,7 @@ import datetime as dt
 import re
 from typing import Any
 
-from .core import SCHEMA, prune, public_command, validate
+from .core import SCHEMA, PlatformError, host_entry, prune, public_command, result_platform, validate
 
 RECORD_SCHEMA = "gufo-benchmark-record/1"
 RUN_FIELDS = ("date", "version", "build", "command", "notes", "evidence")
@@ -99,7 +100,11 @@ def apply_record(document: dict[str, Any] | None, record: dict[str, Any], regist
     run.setdefault("date", today or dt.date.today().isoformat())
     if not fingerprint or not fingerprint.get("fingerprintId") or not fingerprint.get("canonical"):
         raise RecordError("record: the run needs the host fingerprint (`gufo diagnose --fingerprint --json`)")
-    host_id, canonical = fingerprint["fingerprintId"], fingerprint["canonical"]
+    host_id = fingerprint["fingerprintId"]
+    try:
+        canonical = host_entry(fingerprint["canonical"])  # the fingerprint plus its platform
+    except PlatformError as error:
+        raise RecordError(str(error)) from error
     known = document["hosts"].get(host_id)
     if known is not None and known != canonical:
         raise RecordError(f"host {host_id}: fingerprint differs from the stored one")
@@ -150,8 +155,10 @@ def apply_record(document: dict[str, Any] | None, record: dict[str, Any], regist
             raise RecordError(f"record.results[{index}].evidence: evidence is stored with its run; "
                               "a result without a run carries none")
         stored = suite["results"]
+        platform = result_platform(document, result)  # results on another platform stay
         position = next((i for i, r in enumerate(stored)
-                         if r.get("engine") == engine and r.get("params") == result.get("params")), None)
+                         if r.get("engine") == engine and r.get("params") == result.get("params")
+                         and result_platform(document, r) == platform), None)
         if position is None:
             stored.append(result)
         else:

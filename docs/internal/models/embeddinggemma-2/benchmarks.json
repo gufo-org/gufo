@@ -44,7 +44,8 @@
     "gfx1151-linux": {
       "gpuArchitecture": "gfx1151",
       "osName": "Linux",
-      "gpuName": "AMD Radeon 8060S Graphics"
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "platform": "Strix Halo"
     }
   },
   "engines": {

@@ -298,13 +298,20 @@ def suite_order(config: BenchConfig) -> dict[str, int]:
     return {suite_id: index for index, suite_id in enumerate(ids)}
 
 
-def slot_results(document: dict[str, Any] | None, slot_: Slot) -> list[dict[str, Any]]:
+def platform(config: BenchConfig, document: dict[str, Any] | None) -> str:
+    """The platform model-bench reads and writes: the measured host's (`run`), else the model's default."""
+    return config.__dict__.get("platform") or bench.default_platform(document or {})
+
+
+def slot_results(document: dict[str, Any] | None, slot_: Slot, platform_: str | None = None) -> list[dict[str, Any]]:
+    """A slot's results; only those measured on `platform_` when given (tables never mix platforms)."""
     suite = find_suite(document, slot_.suite)
     if suite is None:
         return []
     fixed = slot_.fixed
     return [r for r in suite["results"] if r["engine"] == slot_.engine
-            and all(r["params"].get(k) == v for k, v in fixed.items())]
+            and all(r["params"].get(k) == v for k, v in fixed.items())
+            and (platform_ is None or bench.result_platform(document, r) == platform_)]
 
 
 def _params(slot_: Slot, value: Any) -> dict[str, Any]:
@@ -316,9 +323,15 @@ def _params(slot_: Slot, value: Any) -> dict[str, Any]:
     return params
 
 
-def upsert(suite: dict[str, Any], result: dict[str, Any]) -> None:
+def same_cell(document: dict[str, Any], left: dict[str, Any], right: dict[str, Any]) -> bool:
+    """One engine at the same params on the same platform: a result replaces the other."""
+    return (left["engine"] == right["engine"] and left["params"] == right["params"]
+            and bench.result_platform(document, left) == bench.result_platform(document, right))
+
+
+def upsert(document: dict[str, Any], suite: dict[str, Any], result: dict[str, Any]) -> None:
     for index, existing in enumerate(suite["results"]):
-        if existing["engine"] == result["engine"] and existing["params"] == result["params"]:
+        if same_cell(document, existing, result):
             suite["results"][index] = result
             return
     suite["results"].append(result)
@@ -331,7 +344,7 @@ def clear(config: BenchConfig, table: TableSpec, target: str, mode: str | None =
     suite = find_suite(document, slot_.suite)
     if suite is None:
         return
-    gone = {id(r) for r in slot_results(document, slot_)}
+    gone = {id(r) for r in slot_results(document, slot_, platform(config, document))}
     suite["results"] = [r for r in suite["results"] if id(r) not in gone]
 
 
@@ -386,10 +399,14 @@ def make_run(config: BenchConfig, document: dict[str, Any], *, engine: str, sour
     run["date"] = date
     if fingerprint_id is None or canonical is None:
         raise SystemExit("a run needs the host fingerprint (`gufo diagnose --fingerprint --json`)")
+    try:
+        entry = bench.host_entry(canonical)
+    except bench.PlatformError as error:
+        raise SystemExit(str(error)) from error
     known = document["hosts"].get(fingerprint_id)
-    if known is not None and known != canonical:
+    if known is not None and known != entry:
         raise SystemExit(f"host {fingerprint_id}: fingerprint differs from the stored one")
-    document["hosts"][fingerprint_id] = canonical
+    document["hosts"][fingerprint_id] = entry
     run["host"] = fingerprint_id
     if command is not None:
         run["command"] = list(command)
@@ -497,7 +514,7 @@ def save_table(config: BenchConfig, table: TableSpec, target: str, artifact: dic
     if fresh:
         clear(config, table, target, artifact.get("mode"))
     for result in table_results(config, document, slot_, artifact, patch_id=patch_id):
-        upsert(suite, result)
+        upsert(document, suite, result)
     save(config, document)
 
 
@@ -557,7 +574,7 @@ def save_report(config: BenchConfig, table: TableSpec, target: str, mode: str | 
     slot_ = slot(config, table, target, mode)
     suite = suite_for_write(config, document, slot_)
     for result in report_results(config, document, slot_, report, patch_id=patch_id):
-        upsert(suite, result)
+        upsert(document, suite, result)
     save(config, document)
 
 
@@ -573,13 +590,13 @@ def declare_unavailable(config: BenchConfig, document: dict[str, Any], table: Ta
         if reason is None:
             continue
         params = _params(slot_, value)
-        existing = next((r for r in suite["results"]
-                         if r["engine"] == slot_.engine and r["params"] == params), None)
+        declared = {"engine": slot_.engine, "params": params, "status": "unsupported",
+                    "reason": reason, "declared": True}
+        existing = next((r for r in suite["results"] if same_cell(document, r, declared)), None)
         if existing is not None and existing["status"] in ("measured", "inconclusive"):
             raise SystemExit(f"{table.id} {label}: declared unavailable but already measured")
         # A repeated declaration replaces the earlier one (or an unsupported row) in place.
-        upsert(suite, {"engine": slot_.engine, "params": params, "status": "unsupported",
-                       "reason": reason, "declared": True})
+        upsert(document, suite, declared)
 
 
 # ----- reading -----------------------------------------------------------------------
@@ -621,7 +638,7 @@ def legacy_artifact(config: BenchConfig, table: TableSpec, target: str,
     if document is None or target not in TARGETS:
         return None
     slot_ = slot(config, table, target, mode)
-    results = [r for r in slot_results(document, slot_) if not r.get("declared")]
+    results = [r for r in slot_results(document, slot_, platform(config, document)) if not r.get("declared")]
     if not results:
         return None
     run_id, run = _latest_run(document, results)
@@ -633,7 +650,7 @@ def legacy_artifact(config: BenchConfig, table: TableSpec, target: str,
         host = document["hosts"][run["host"]]
         artifact.update(
             measuredOn=run["date"], notes=list(run.get("notes", [])), source=_source(run),
-            fingerprint={"canonical": copy.deepcopy(host), "fingerprintId": run["host"],
+            fingerprint={"canonical": bench.fingerprint_of(host), "fingerprintId": run["host"],
                          "schemaVersion": host.get("schemaVersion")})
         if "command" in run:
             artifact["server"] = {"command": list(run["command"])}
@@ -668,7 +685,7 @@ def _legacy_report(document: dict[str, Any], results: list[dict[str, Any]], run:
     report: dict[str, Any] = _run_evidence(run) if run else {}
     if run:
         report.update(notes=list(run.get("notes", [])), source=_source(run), fingerprintId=run["host"],
-                      canonical=copy.deepcopy(document["hosts"][run["host"]]))
+                      canonical=bench.fingerprint_of(document["hosts"][run["host"]]))
     cohorts: dict[str, Any] = {}
     values: dict[str, float | None] = {}
     for result in results:
@@ -709,7 +726,8 @@ def declared_unavailable(config: BenchConfig, table: TableSpec) -> set[str] | No
         mode = config.speculative.get("mode")
     slot_ = slot(config, table, "reference", mode)
     axis = row_axis(slot_.kind)
-    labels = {row_label(config, slot_.kind, r["params"][axis]) for r in slot_results(document, slot_)
+    labels = {row_label(config, slot_.kind, r["params"][axis])
+              for r in slot_results(document, slot_, platform(config, document))
               if r.get("declared")}
     return labels or None
 
@@ -720,7 +738,8 @@ def slot_summary(config: BenchConfig, table: TableSpec, target: str, mode: str |
         slot_ = slot(config, table, target, mode)
     except SystemExit:  # a target this table has no results for
         return None
-    results = slot_results(load(config), slot_)
+    document = load(config)
+    results = slot_results(document, slot_, platform(config, document))
     if not results:
         return None
     fixed = ",".join(f"{k}={v}" for k, v in slot_.params)

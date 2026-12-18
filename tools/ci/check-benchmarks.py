@@ -40,8 +40,16 @@ def check_model(root: Path, model_dir: Path, registry: dict, bench, render_model
         return [f"{rel}: no BENCHMARKS.md beside it"], notices
     markdown = markdown_path.read_text(encoding="utf-8")
     suites = {suite["id"] for suite in document["suites"]}
-    errors = [f"{markdown_path.relative_to(root)}: table {marker!r} has no suite in benchmarks.json"
-              for marker in bench.marker_ids(markdown) if marker not in suites]
+    errors = []
+    for marker in bench.marker_ids(markdown):
+        suite, platform = bench.marker_platform(document, marker)
+        if suite not in suites:
+            errors.append(f"{markdown_path.relative_to(root)}: table {marker!r} has no suite in benchmarks.json")
+        elif platform is None:
+            errors.append(f"{markdown_path.relative_to(root)}: table {marker!r} names no known platform")
+    errors += [f"{markdown_path.relative_to(root)}: {marker.split('@')[0]!r} has results on another platform; "
+               f"add a `<!-- bench:{marker} -->` table for them (one platform per table)"
+               for marker in bench.missing_platform_markers(document, markdown)]
     rendered = render_model(root, model_dir, document, registry, markdown)
     if rendered != markdown:
         errors.append(f"{markdown_path.relative_to(root)}: tables out of date; run "
