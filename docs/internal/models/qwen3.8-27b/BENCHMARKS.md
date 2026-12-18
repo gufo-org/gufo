@@ -7,7 +7,11 @@ Gufo uses its adaptive controller. HTTP, greedy, thinking off.
 The Gufo Q4 rows were re-measured December 18, 2026 on `04e41f8a` (Nix
 release build, Performance profile). Against the October 19 rows they replace,
 AR prefill is 0.5–7.4% faster and AR decode is flat, DFlash2 repetitive
-decode is 35–118% faster, and peak memory is 14% and 25% lower. The Q8 rows
+decode is 35–118% faster, and peak memory is 14% and 25% lower. The
+December 18 rows ran with GCC 16.2, ROCm 10.1 and Linux 7.3.7; the October 19
+Gufo rows and the llama.cpp rows ran with GCC 15.3, ROCm 7.2.3 and Linux
+7.1.8. These changes and the Q4 gains over llama.cpp therefore include the
+toolchain change as well as Gufo's code. The Q8 rows
 keep their October 19 measurement on `11813e51` (wave64 verification
 attention, rebased on main `23fd87dc`): no Q8 weights were available for the
 refresh. All llama.cpp measurements are unchanged. A Gorgon Halo host's Q4
@@ -296,18 +300,21 @@ These tables come from a Gorgon Halo host: Ryzen AI Max+ PRO 495, Radeon
 8065S, about 187 GiB of unified memory. They repeat the Q4 Strix Halo
 workloads above with the same Gufo build (`04e41f8a`, December 18, 2026),
 Performance power profile, HTTP, greedy, thinking off. Q8 is not measured: no
-Q8 weights were available. No llama.cpp reference was run on this platform,
-so the reference and gain cells stay `TODO`; compare these numbers only with
-each other, not with the Strix Halo tables.
+Q8 weights were available, so the Q8 loading row is empty. llama.cpp was not
+run on this platform, and no run is planned until its pinned reference build
+is updated. Its cells and the gain cells read `TODO` because a reference
+result can only be recorded from a run on this platform. The Strix Halo
+llama.cpp numbers do not apply to this host.
 
 The platform is not uniformly faster for this model. Against the December 18
 Strix Halo rows, AR decode is about 1–3% slower (single user and concurrent),
-prefill is about the same to 5% faster, and peak memory is about 6–7% lower.
+AR prefill is within 1% at short depth and up to 4% faster at 131,072 tokens,
+DFlash2 prefill is 1–9% faster, and peak memory is about 6–7% lower.
 Single-user DFlash2 repetitive decode matches the Strix Halo rows within about
 2% at every depth, so the jump over the October numbers reproduces on a second
-host. Cold loading uses the same `POSIX_FADV_DONTNEED` method as the Strix
-Halo Q4 row. The fast model correctness suite passed 8/8 on this host before
-measuring.
+host. Cold loading takes 8.50 s against 7.92 s, with the same
+`POSIX_FADV_DONTNEED` method as the Strix Halo Q4 row. The fast model
+correctness suite passed 8/8 on this host before measuring.
 
 ### Single user, autoregressive
 
@@ -386,9 +393,9 @@ measuring.
 The tables before the Gorgon Halo section are Strix Halo (`gfx1151`, 40 CU,
 LPDDR5X 256-bit). This section records one Strix Point run for scale: Ryzen AI
 9 HX 470, Radeon 890M (`gfx1150`, 16 CU), DDR5-5600 dual channel, 128-bit bus.
-Same Q4_K_XL target
-and Q4_K_M DFlash2 draft, greedy, thinking off: direct (not HTTP) pp2048 and
-tg128 at depth 0 with `-r 1`, against llama.cpp `b11069` `llama-bench`.
+Same Q4_K_XL target and Q4_K_M DFlash2 draft, greedy, thinking off: direct
+(not HTTP) pp2048 and tg128 at depth 0 with `-r 1`, against llama.cpp `b11069`
+`llama-bench`.
 
 <!-- bench:direct-q4@strix-point -->
 | Decoding mode | Gufo Prefill (tok/s) | llama.cpp Prefill (tok/s) | Gain | Gufo Decode (tok/s) | llama.cpp Decode (tok/s) | Gain |
@@ -398,9 +405,9 @@ tg128 at depth 0 with `-r 1`, against llama.cpp `b11069` `llama-bench`.
 <!-- /bench -->
 
 DFlash2 gives 1.87× over autoregressive generation on this part (4.41 → 8.23
-tok/s), against +2.6% for AR on Strix Halo (October 19 rows). On a memory-bound host the draft
-verifies several tokens per weight read, so speculative decoding is the
-dominant lever; kernel-level tuning is not.
+tok/s), against +2.6% for AR on Strix Halo (October 19 rows). On a
+memory-bound host the draft verifies several tokens per weight read, so
+speculative decoding is the dominant lever; kernel-level tuning is not.
 
 The absolute numbers are a hardware ceiling, not a kernel defect. A HIP
 read-bandwidth probe on the same host measures 87.3 GB/s against a DDR5-5600
@@ -413,8 +420,9 @@ weight per token, so the ceiling is `bandwidth / model_size`:
 | Strix Halo `gfx1151` | ~240 GB/s | 13.67 tok/s | 12.37 | 2.80× |
 
 The Strix Halo tg128 is the October 19 row; the December 18 re-measure
-(12.31 tok/s) gives 2.79×. The 2.80× generation gap tracks the 2.75× bandwidth gap, not the 2.5× CU gap.
-Prefill is compute-bound as well, so its gap is wider (4.43×).
+(12.31 tok/s) gives 2.79×. The 2.80× generation gap tracks the 2.75× bandwidth
+gap, not the 2.5× CU gap. Prefill is compute-bound as well, so its gap is
+wider (4.43×).
 
 llama.cpp `llama-bench` has no speculative mode, so the DFlash2 rows have no
 reference counterpart. `Q4_0` does not load: gufo does not accept Q4_0 for
