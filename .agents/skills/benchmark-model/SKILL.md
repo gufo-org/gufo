@@ -48,47 +48,60 @@ Never silently compare it with whole-request HTTP wall time.
 The driver is `tools/bench/model-bench.py`. `docs/internal/models/<model>/artifacts/bench.json`
 declares the category, variant ids, sweep grid, workloads and reference server
 flags; model file paths are passed on the command line. The driver launches
-the right server itself on a private port, runs one target at a time, writes
-one JSON per table (and per mode for concurrency tables) into
-`docs/internal/models/<model>/artifacts/`, and renders the Markdown tables between
-`<!-- bench:<table> -->` markers in `BENCHMARKS.md`:
+the right server itself on a private port, runs one target at a time, records
+every measured row as a result of the model's single results file,
+`docs/internal/models/<model>/benchmarks.json` (schema `gufo-benchmarks/1`,
+see [docs/internal/benchmarks.md](../../../docs/internal/benchmarks.md#results-file)),
+and renders the Markdown tables between `<!-- bench:<table> -->` markers in
+`BENCHMARKS.md` from it:
 
 ```sh
 nix build   # production Gufo binary at result/bin/gufo
 FILES="--gguf q4=/path/to/target-q4.gguf --draft q4=/path/to/draft-q4.gguf"
-nix develop -c python3 tools/bench/model-bench.py --model <model> tables            # ids and existing artifacts
+nix develop -c python3 tools/bench/model-bench.py --model <model> tables            # ids and stored results
 nix develop -c python3 tools/bench/model-bench.py --model <model> $FILES run --target gufo --table single-ar-q4,single-dflash2-q4
 nix develop -c nix shell .#llama-cpp-reference -c python3 tools/bench/model-bench.py --model <model> $FILES run --target reference --table single-ar-q4,single-dflash2-q4
 nix develop -c python3 tools/bench/model-bench.py --model <model> render           # or render --check
+python3 tools/ci/check-benchmarks.py --model <model>                                 # the hosted check
 ```
+
+Each `run` adds a run (engine build, date, host fingerprint, server command,
+notes and, for Gufo, the `patch_id` of the measured code against
+`origin/main`) and replaces only the results it measured; raw per-sample data
+(counts, completion hashes, cohort reports) goes into each result's
+`evidence`. Commit `benchmarks.json` and the rendered `BENCHMARKS.md`
+together: a `perf` pull request, or a `feat` one touching kernels, must add a
+fresh Gufo run for every model whose `model.sources` it changes.
 
 `run` flags: `--table <id>[,<id>]` selects tables (without it every table
 runs in `bench.json` order; loading and image-encoder are skipped with a
 message when they cannot run); `--todo` measures only rows that have a
 `TODO` in a cell owned by the target (row-granular: a missing tg cell
-re-measures that workload's pp and tg too); `--fresh` discards the rows of
-an existing artifact instead of merging into them — use it for a full
+re-measures that workload's pp and tg too); `--fresh` discards the table's stored
+results for that target instead of merging into them — use it for a full
 refresh so an interrupted run cannot leave mixed-date rows; `--repetitions N`
 overrides every table's repetition count (mean ± sd above 1);
 When a reference server is killed mid-table (SIGKILL is the kernel OOM
 killer on this host), the driver marks that row and every deeper depth or
-larger concurrency `unavailable` in the artifact and `render` shows `N/A`
+larger concurrency `unsupported` with the reason and `render` shows `N/A`
 for them, since they are a host limit rather than missing work.
 `--depths 0,4096` restricts single-user tables to those depths and
 `--mode ar` / `--mode <spec>` restricts to one mode (use it to skip a
 reference speculative mode the reference cannot load);
 `--drop-caches "<command>"` supplies a checked cache-reset command before
-each loading launch; `--config` and `--artifacts-dir` point at an
-alternative `bench.json` and output directory for experiments. A depth that
-fails is reported, left as it was, and listed in the artifact notes; the
+each loading launch; `--config` points at an alternative `bench.json` and
+`--artifacts-dir` at a directory whose `benchmarks.json` is read and written
+instead of the model's, for experiments (copy the model's file there first to
+start from its results). A depth that
+fails is reported, left as it was, and listed in the run notes; the
 other depths are still stored. A partial
 re-run under changed flags updates only the rows it measured; every row
 records the exact server command it ran under. Server logs go to the
 ignored `artifacts/model-bench/`. `render` keeps hand-entered Gufo cells that
-no artifact covers and prints which rows those are; when a table was skipped
+no stored result covers and prints which rows those are; when a table was skipped
 in a refresh, blank those cells to `TODO` by hand rather than leave an old
 number next to a fresh reference. Reference cells always come from
-artifacts. It draws one SVG chart per
+`benchmarks.json`. It draws one SVG chart per
 table with data into
 `docs/internal/models/<model>/artifacts/charts/` (matplotlib, deterministic output),
 placed as an image line right after the table. Tables stay the source of
@@ -99,6 +112,17 @@ Starting a new model: copy `assets/llm-bench-template.json` to
 `assets/llm-benchmarks-template.md` to the card, replace the placeholders,
 delete the tables the model does not have (and the `speculative` block for a
 model without a speculative mode; its loading table then loads AR), and render.
+The first `run` creates `benchmarks.json`; fill in its `model.name`,
+`summary`, `format`, `sources` (the `src/models/<dir>/**` and
+`src/families/<family>/<component>/**` globs the model runs on) and
+`highlights` by hand.
+
+Extension models use the same driver from the extension's repository:
+`--bench-dir <dir>` names the directory holding `BENCHMARKS.md`, `bench.json`
+(directly or under `artifacts/`) and `benchmarks.json`, and
+`--extension NAME=VERSION@REVISION` records the release on every Gufo run and
+drops `model.sources`. The extension registry is designed to read the file at
+the release revision; that reader is added separately.
 The template mirrors
 the Qwen3.8-Flash-Next card, including which prose belongs next to each
 table.
@@ -132,7 +156,7 @@ and the table says so.
 1. Production binary: `nix build`, `./result/bin/gufo`. The driver records
    the Git revision, machine fingerprint, reference tool version, measurement
    date and every server command line (file paths reduced to basenames) in
-   each artifact. You record by hand, in `artifacts/model-identities.json`
+   each run of `benchmarks.json`. You record by hand, in `artifacts/model-identities.json`
    or the card's prose: the Gufo binary SHA-256 prefix, the model files'
    repository/revision/quantization/hashes, and the reference backend
    (ROCm/Vulkan). Hosts, prompts, generated text and private paths never
@@ -168,8 +192,9 @@ and the table says so.
 5. A supported cell without a current qualified measurement is `TODO`, never a
    stale number; an unsupported comparison is `N/A`. Keep measurement dates;
    do not sum stage medians into a headline.
-6. Retained JSON goes to `docs/internal/models/<model>/artifacts/`; raw samples,
-   traces, audio, images and videos stay in the ignored top-level `artifacts/`.
+6. Results go to `docs/internal/models/<model>/benchmarks.json`; other retained
+   evidence JSON to `docs/internal/models/<model>/artifacts/`; traces, audio,
+   images and videos stay in the ignored top-level `artifacts/`.
 
 ## Results-card format
 
@@ -178,7 +203,8 @@ multiple-user AR, multiple-user speculative, loading time, memory occupation.
 Keep only interpretation-critical notes beside the numbers. Exclude thinking
 sweeps and image-plus-text prefill from the default text-model card. Keep
 `QUALITY.md` concise: key quality metrics/limits, essential reproduction
-commands and measurement provenance; link detailed evidence under `artifacts/`.
+commands and measurement provenance; link detailed evidence in `benchmarks.json`
+and under `artifacts/`.
 Identify the actual implementation and precision behind each quality comparison.
 State measured scope beside each guarantee: greedy speculative versus AR,
 seeded replay within a fixed configuration, and independent upstream agreement
@@ -191,12 +217,12 @@ Keep the results card numerical and concise. Put model, quantization and mode
 in the first column header as well as the row dimension (depth/users/workload).
 Throughput headers must say `tok/s`; loading and memory retain seconds and GiB.
 Add `---` between each Q4 table/figure and its Q8 counterpart.
-Keep acceptance statistics in artifacts, not Markdown columns or charts. Group
+Keep acceptance statistics in result evidence, not Markdown columns or charts. Group
 mixed/repetitive speculative results into one table and figure per quantization
 for single-user depth sweeps and for concurrency. Single-user tables share pp
 columns and show separate tg/gain columns per text type; choose the highest
 measured pp per engine/depth across the workloads and state this beside the table.
-Retain independent workload artifacts and TODO cells. Place **Loading time**
+Retain independent workload results and TODO cells. Place **Loading time**
 immediately before **Memory occupation**. Put commands and detailed methodology in
 `QUALITY.md`; keep only interpretation-critical notes beside the tables.
 
@@ -218,11 +244,12 @@ Every headline table carries the reference project next to Gufo:
 - A reference cell the host cannot produce for hardware reasons — the
   reference is OOM-killed at the required context, the model does not fit —
   is `N/A`. Missing reference features that prevent a close comparison are also
-  `N/A`, with a concise reason. `TODO` means a supported measurement is pending. Declare `N/A` cells in `docs/internal/models/<model>/artifacts/unavailable.json`
-  (`{"<table id>": {"<row label>" | "*": "<reason>"}}`; the suffix
-  `-speculative` on a concurrency table id targets only its speculative
-  reference column) and state the reason under the table. `render` prints
-  `N/A` there and in the matching Gain cell.
+  `N/A`, with a concise reason. `TODO` means a supported measurement is pending. Declare `N/A` cells with
+  `model-bench.py --model <model> declare --table <table or workload id> [--row <label>]... --reason "<why>"`,
+  which stores `unsupported` reference results (every row without `--row`;
+  declaring again replaces earlier declarations, never a measured result),
+  and state the reason under the table. `render` prints `N/A` there and in
+  the matching Gain cell.
 - Keep AR comparisons in the dedicated AR table. If the reference lacks a
   speculative mode, mark that mode's cells N/A; do not launch another AR
   sweep for each speculative workload. Existing combined-mode cards label
@@ -231,7 +258,9 @@ Every headline table carries the reference project next to Gufo:
   quantizations into one cell.
 
 The driver package is `tools/gufo/model_bench/` (`cli.py`, `llm.py`,
-`render.py`, `charts.py`); `tools/bench/model-bench.py` is a shim.
+`store.py`, `render.py`, `charts.py`); `tools/bench/model-bench.py` is a shim.
+`store.py` maps each table, target and mode to its suite in `benchmarks.json`;
+the generic schema, validator and renderer are in `tools/gufo/benchmarks/`.
 
 Rendered tables sit between `<!-- bench:<table-id> -->` and
 `<!-- /bench -->` markers so `render` can replace them in place; the prose
@@ -283,7 +312,7 @@ place loading immediately before memory in the rendered card:
 2. **Single user, speculative** (`single-<spec>`,
    DFlash2 / DSpark / MTP as the model supports).
    Same depth grid. Retain accepted draft tokens per step in the
-   artifacts, without displaying them in the results card. Two workloads, because speculative decoding depends on the
+   result evidence, without displaying them in the results card. Two workloads, because speculative decoding depends on the
    output: the mixed workload asks for a detailed summary
    and a story (generic prose, `workload: prose`); the repetitive workload
    asks the model to copy the passage word for word (`workload: repetition`).
@@ -294,8 +323,9 @@ place loading immediately before memory in the rendered card:
    carry no `gufo` usage block; their prefill follows from the token counts.
    The AR depth table uses the prose task; keep one AR workload for each
    fixed depth and batch configuration instead of repeating it by text category.
-   The table's `workloads` map retains `single-<spec>` and
-   `single-<spec>-repetition` artifact identities. The runner measures each
+   The table's `workloads` map names the `single-<spec>` and
+   `single-<spec>-repetition` workloads, stored as the suite's `workload` axis
+   values `mixed` and `repetitive`. The runner measures each
    workload separately; `--todo` selects its missing tg cells or missing shared
    pp. The renderer selects the highest pp per engine/depth, preserving that
    measurement's standard deviation, and recalculates pp gain from the maxima.
@@ -311,7 +341,7 @@ place loading immediately before memory in the rendered card:
    speculative reference comes from that branch. Without such a build,
    record the error once and mark its speculative cells `N/A`.
    `Model / depth | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive`.
-   Retain proposed/accepted draft counts in artifacts, never in card columns
+   Retain proposed/accepted draft counts in result evidence, never in card columns
    or figures. Do not replace a missing speculative reference with another AR
    sweep; mark its cells `N/A` and explain the missing support.
 3. **Multiple users, autoregressive**, followed by **4. Multiple users,
@@ -348,8 +378,8 @@ place loading immediately before memory in the rendered card:
    speculative workloads into one table and figure per quantization; no extra
    AR performance columns or sweeps. Keep useful controller statistics in JSON.
 
-   Save Gufo C1 AR completion hashes once per workload in
-   `<table>-gufo-ar.json`: the mixed reference can come from the dedicated AR
+   Save Gufo C1 AR completion hashes once per workload: they are the
+   `mode: ar` C1 results of the speculative concurrency suite. The mixed reference can come from the dedicated AR
    C1 measurement; repetitive needs only one AR quality request. Refresh these
    references when prompts, arithmetic, weights, tokenizer or settings change.
    To generate a missing reference, use a temporary `--config` containing that
@@ -373,12 +403,12 @@ place loading immediately before memory in the rendered card:
    stored per row. llama-server preallocates its KV cache, so its footprint
    does not grow with the prefix; say so under the table.
    `Workload | Gufo GiB | llama.cpp GiB | Gain`.
-Concurrency performance artifacts are `gufo-serving-bench` corpus reports:
-`multi-ar[-<quant>]-gufo-ar.json` and `multi-ar[-<quant>]-reference.json` for AR;
-`<table>-gufo-<spec>.json` and `<table>-reference-<spec>.json` for speculative runs.
-Speculative tables also retain `<table>-gufo-ar.json` as a C1 quality reference;
-   the other tables use the compact `model-bench-table` schema with one entry per
-row and the actual `cache_n`/`prompt_n` counts.
+Concurrency results keep each level's `gufo-serving-bench` cohort report as
+evidence, with the summed decode rate as the metric; speculative suites carry
+a `mode` axis, so their Gufo `mode: ar` C1 results are the quality reference.
+Single-user, loading and memory results keep each row's actual
+`cache_n`/`prompt_n` counts, completion hashes and server command as evidence.
+TP=2 pair runs land in the `<table>-tp2` suites with a `tp_ranks` axis.
 
 ## ASR (audio to text)
 
@@ -470,9 +500,9 @@ explicit approval and `--allow-full-generation`.
 
 ## Finish
 
-Render the tables, check that every Gufo/reference pair used the same
+Render the tables, run `python3 tools/ci/check-benchmarks.py --model <model>`, check that every Gufo/reference pair used the same
 workload identity, and keep only concise interpretation notes beside them. Put dates, method,
-server flags, artifact provenance and reproduction commands in `QUALITY.md`.
+server flags, result provenance and reproduction commands in `QUALITY.md`.
 Remove statements the new numbers contradict. Explain any remaining `TODO`
 measurements and `N/A` comparisons separately. Update `EXPERIMENTS.md` only when a measurement changes a
 retained decision. Summarize per table: Gufo, reference, best and worst gain,

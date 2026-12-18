@@ -19,9 +19,10 @@ is [benchmarks](../benchmarks.md). Measure release binaries (`nix build`, then
 
 `tools/bench/model-bench.py` measures the tables of a model's `BENCHMARKS.md`
 over HTTP for Gufo and for the reference project of its category (llama.cpp
-for the LLMs), writes per-table artifacts, and renders the tables
-and SVG charts between the `<!-- bench:<id> -->` markers. Workloads and table
-layouts are declared in `docs/internal/models/<model>/artifacts/bench.json`; the
+for the LLMs), records the results in the model's
+[results file](#results-file), and renders the tables and SVG charts between
+the `<!-- bench:<id> -->` markers from it. Workloads and table layouts are
+declared in `docs/internal/models/<model>/artifacts/bench.json`; the
 `benchmark-model` skill in `.agents/skills` describes the procedure.
 
 Reference runtimes are explicitly selected Nix packages, excluded from Gufo,
@@ -55,6 +56,71 @@ preparations, then time identical tg128 requests with prefix reuse. The driver
 pins llama.cpp slots and rejects replay exceeding four prompt tokens. This keeps
 peers' long prefills outside llama.cpp's elapsed generation timer; Gufo reports
 active decode time. Preserve a separate fresh AR completion-hash control.
+
+## Results file
+
+Each model's results live in one file,
+`docs/internal/models/<model>/benchmarks.json` (`"schema": "gufo-benchmarks/1"`,
+[JSON Schema](../../schemas/benchmarks.schema.json)). It is the source
+gufo.blog/benchmarks is designed to publish from `main`; that sync is added
+separately from the file. It holds:
+
+- `model`: id (the directory name), name, category, summary, optional
+  `short`, `format`, `notes`, `variants` and `highlights` (the website's
+  cards), and `sources`, the path globs of the code the model runs on.
+- `hosts`: machine fingerprints by `fingerprintId`.
+- `engines`: Gufo (`subject`) and each reference project (`reference`).
+- `runs`: one measurement session of one engine build: `version` (Gufo commit
+  or reference build), date, host, server command, notes, and for Gufo
+  `dirty`, `build` and `patch_id`, the rebase-stable identity of the measured
+  code: `git diff origin/main...HEAD -- . ':(exclude)docs' | git patch-id --stable`.
+- `suites`: one per rendered table, `id` = marker id. A suite names its
+  `fixed` parameters, the `axes` that vary across its rows, its `metrics` and
+  the `compare` engine. Each result is one engine at one axis point, with a
+  `status` (`measured`, `todo`, `unsupported` with a `reason`, or
+  `inconclusive`), its `run` (required when measured or inconclusive; an
+  unsupported result may name the run that found it unmeasurable), metric
+  values (`value`, `sd`, `n`) and raw per-sample `evidence` that is never
+  rendered. Every run is referenced by a result and every host by a run.
+
+Metric, parameter and category ids, labels and units are defined once in
+[`schemas/benchmark-metrics.json`](../../schemas/benchmark-metrics.json).
+Metric ids name no unit and values are in base units (seconds, bytes, tok/s);
+a metric's `display_unit` says how tables show it. The `model_variant`
+parameter is a row axis over `model.variants`; a suite measuring one variant
+sets its `variant` field instead. Its
+profiles say, per category, what is tracked, when to re-measure, and which
+suites are required; a required id `R` is met by the suite `R` or by
+per-variant suites `R-<variant>`. `python3 tools/ci/check-benchmarks.py`
+(part of `nix flake check`) validates every results file against the registry
+and checks that each `BENCHMARKS.md` table is rendered from it; required
+suites with only `TODO` results are reported, and a `BENCHMARKS.md` with
+`bench` markers but no results file fails. In-tree files need non-empty
+`model.sources` and a summary that is no longer the `TODO` placeholder. The
+library behind it and the driver is `tools/gufo/benchmarks/` (standard
+library only).
+
+To add a model, run the driver once to create the file, then fill in
+`model`. Categories without a model-bench runner (ASR, TTS, image, ...)
+write their suites with the profile's metrics and their own tooling;
+`BENCHMARKS.md` markers whose suite has no model-bench layout get the generic
+table: axis columns, then each metric per engine with a gain column. A new
+metric, parameter or category is an entry in the registry, not a schema
+change. Declare a reference cell the reference cannot measure with
+`model-bench.py --model <model> declare --table <id> --reason "<why>"`.
+
+Additive fields keep `gufo-benchmarks/1`, and readers ignore unknown fields.
+Removing or renaming a field, or changing its meaning, moves to
+`gufo-benchmarks/2` with a migration script under `tools/gufo/benchmarks/`;
+the website reads the current and previous major.
+
+Extensions publish the same file. Run the driver from the extension's
+repository with `--bench-dir <dir>` (its `BENCHMARKS.md`, `bench.json` and
+`benchmarks.json`) and `--extension NAME=VERSION@REVISION`: every Gufo run
+then records `run.extension` and the file carries no `model.sources`. The
+extension registry is designed to read it at the release revision, or at an
+earlier commit that differs from it only in the results file and Markdown;
+that reader is added separately from the file.
 
 ## Direct and serving measurements
 
@@ -163,7 +229,7 @@ A numerical mismatch or device failure is not a passing result. Add repetitions
 when timing noise or a suspected regression requires them.
 
 Checked-in JSON retains fixtures, model provenance, controller calibration,
-and bounded result summaries. Serving summaries preserve aggregate metrics,
+bounded result summaries and each model's `benchmarks.json`. Serving summaries preserve aggregate metrics,
 per-case completion hashes, and the original report digest. Raw samples,
 profiler traces, generated tuning databases, and full-logit captures stay in
 ignored `artifacts/`, except for independent reference data needed by a
