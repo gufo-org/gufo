@@ -28,11 +28,15 @@ PATCH_ID_RE = re.compile(r"^[0-9a-f]{40}$")
 
 # Paths a benchmark run does not measure, defined once: the code patch-id
 # leaves them out and the PR gate ignores changes to them. Top-level
-# directories, then globs that apply at any depth.
+# directories, then globs that apply at any depth, then directories at any
+# depth inside a model directory (src/models/<model>/) that hold no engine
+# code: functional-test fixtures, reference oracles and developer tools.
 UNMEASURED_DIRS = ("docs", ".github", "tools/ci")
 UNMEASURED_GLOBS = ("**/tests/**", "**/*.md")
+UNMEASURED_MODEL_DIRS = ("functional", "reference", "tools")
 CODE_PATHSPEC = (".", *(f":(exclude){d}" for d in UNMEASURED_DIRS),
-                 *(f":(exclude,glob){g}" for g in UNMEASURED_GLOBS))
+                 *(f":(exclude,glob){g}" for g in UNMEASURED_GLOBS),
+                 *(f":(exclude,glob)src/models/*/**/{d}/**" for d in UNMEASURED_MODEL_DIRS))
 # Every option that user config could change in the hashed diff, pinned.
 PATCH_DIFF_OPTIONS = ("--no-color", "--no-ext-diff", "--no-textconv", "-U3", "--inter-hunk-context=0",
                       "--diff-algorithm=myers", "--indent-heuristic", "--src-prefix=a/",
@@ -236,7 +240,8 @@ def is_measured(path: str) -> bool:
     """Whether a change to the repository path `path` can change a measurement."""
     parts = path.split("/")
     return not (any(path == d or path.startswith(d + "/") for d in UNMEASURED_DIRS)
-                or "tests" in parts[:-1] or path.endswith(".md"))
+                or "tests" in parts[:-1] or path.endswith(".md")
+                or (parts[:2] == ["src", "models"] and any(d in parts[3:-1] for d in UNMEASURED_MODEL_DIRS)))
 
 
 def _git(root: Path, *args: str, env: dict[str, str] | None = None, stdin: bytes | None = None) -> bytes:
@@ -326,7 +331,7 @@ DEFAULT_PLATFORM = "Strix Halo"
 PLATFORM_RULES: tuple[tuple[str, str, str], ...] = (
     ("cpuModel", r"\bRyzen AI Max\+? (?:PRO )?3\d\d\b", "Strix Halo"),
     ("cpuModel", r"\bRyzen AI Max\+? (?:PRO )?4\d\d\b", "Gorgon Halo"),
-    ("cpuModel", r"\bRyzen AI 9 (?:HX )?3[67]\d\b", "Strix Point"),
+    ("cpuModel", r"\bRyzen AI 9 (?:HX )?[34][67]\d\b", "Strix Point"),
     ("gpuName", r"\bRadeon 80[56]0S\b", "Strix Halo"),
     ("gpuName", r"\bRadeon 8065S\b", "Gorgon Halo"),
     ("gpuName", r"\bRadeon 8[89]0M\b", "Strix Point"),

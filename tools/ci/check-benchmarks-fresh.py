@@ -66,10 +66,10 @@ RISK = _load("review_risk", "review-risk.py")
 TITLE = _load("check_pr_title", "check-pr-title.py")
 
 
-def git(repo, *args, check=True):
+def git(repo, *args, check=True, input=None):
     """Raw stdout bytes of a git command, or None when it fails and check is False."""
     result = subprocess.run(["git", "-C", str(repo), "-c", "core.quotePath=false", *args],
-                            capture_output=True)
+                            capture_output=True, input=input)
     if result.returncode:
         if check:
             raise SystemExit(f"git {' '.join(args)} failed: "
@@ -127,8 +127,7 @@ def trigger(title, files, kernel=None):
     return {"reason": "`feat` title changing kernel paths", "kernel_files": hits}
 
 
-def read_json(repo, rev, path):
-    raw = git(repo, "show", f"{rev}:{path}", check=False)
+def parse_json(raw, rev, path):
     if raw is None:
         return None
     try:
@@ -137,16 +136,39 @@ def read_json(repo, rev, path):
         return {"_error": f"{path} at {rev[:12]} is not JSON: {error}"}
 
 
+def read_json(repo, rev, path):
+    return parse_json(git(repo, "show", f"{rev}:{path}", check=False), rev, path)
+
+
+def read_blobs(repo, rev, paths):
+    """path -> blob bytes (None when absent) at `rev`, from one git process."""
+    out = git(repo, "cat-file", "--batch",
+              input="".join(f"{rev}:{p}\n" for p in paths).encode("utf-8", "surrogateescape"))
+    blobs, pos = {}, 0
+    for path in paths:
+        end = out.index(b"\n", pos)
+        header = out[pos:end]
+        pos = end + 1
+        if header.endswith((b" missing", b" ambiguous")):
+            blobs[path] = None
+            continue
+        _, kind, size = header.split(b" ")
+        blobs[path] = out[pos:pos + int(size)] if kind == b"blob" else None
+        pos += int(size) + 1
+    return blobs
+
+
 def load_models(repo, head):
     """Model directories at the head: id -> benchmarks.json (or None)."""
     out = git(repo, "ls-tree", "-z", f"{head}:{MODELS_DIR}", check=False) or b""
-    models = {}
+    paths = {}
     for entry in out.split(b"\0"):
         meta, _, name = entry.partition(b"\t")
         if meta.split(b" ")[1:2] == [b"tree"]:
             name = name.decode("utf-8", "surrogateescape")
-            models[name] = read_json(repo, head, f"{MODELS_DIR}/{name}/benchmarks.json")
-    return models
+            paths[name] = f"{MODELS_DIR}/{name}/benchmarks.json"
+    blobs = read_blobs(repo, head, list(paths.values())) if paths else {}
+    return {name: parse_json(blobs[path], head, path) for name, path in paths.items()}
 
 
 def affected(files, models, tracked, graph):

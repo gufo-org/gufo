@@ -665,6 +665,13 @@ class PlatformTest(unittest.TestCase):
             bench.platform_for({"gpuArchitecture": "gfx1151"})  # gfx1151 alone is ambiguous
         self.assertEqual(bench.platform_slug("Gorgon Halo"), "gorgon-halo")
 
+    def test_strix_point_covers_ryzen_ai_300_and_400(self):
+        for cpu in ("AMD Ryzen AI 9 HX 370 w/ Radeon 890M", "AMD Ryzen AI 9 365 w/ Radeon 880M",
+                    "AMD Ryzen AI 9 HX 470 w/ Radeon 890M", "AMD Ryzen AI 9 465"):
+            self.assertEqual(bench.platform_for({"cpuModel": cpu}), "Strix Point", cpu)
+        with self.assertRaises(bench.PlatformError):
+            bench.platform_for({"cpuModel": "AMD Ryzen AI 7 350"})
+
     def gorgon(self, document: dict) -> dict:
         """`document` plus a Gorgon Halo run of the first suite's Gufo cell."""
         document["hosts"]["g" * 64] = {"gpuArchitecture": "gfx1151", "cpuModel": GORGON, "platform": "Gorgon Halo"}
@@ -849,7 +856,10 @@ class PatchIdTest(unittest.TestCase):
 
     def test_unmeasured_paths_match_the_pathspec(self):
         paths = ["src/a.cpp", "docs/x.json", "tests/t.py", "src/m/tests/t.cpp", "src/README.md",
-                 ".github/workflows/x.yml", "tools/ci/x.py", "tools/bench/x.py", "testsuite/x.cpp"]
+                 ".github/workflows/x.yml", "tools/ci/x.py", "tools/bench/x.py", "testsuite/x.cpp",
+                 "src/models/m/functional/f.json", "src/models/m/reference/r.py", "src/models/m/tools/p.cpp",
+                 "src/models/m/text/tools/t.py", "src/models/m/tools.cpp", "src/models/tools/x.cpp",
+                 "src/families/f/reference/r.cpp"]
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             self.git(root, "init", "-q")
@@ -859,7 +869,8 @@ class PatchIdTest(unittest.TestCase):
             self.git(root, "add", ".")
             listed = set(self.git(root, "ls-files", "--", *bench.CODE_PATHSPEC).split())
         self.assertEqual(listed, {p for p in paths if bench.is_measured(p)})
-        self.assertEqual(listed, {"src/a.cpp", "tools/bench/x.py", "testsuite/x.cpp"})
+        self.assertEqual(listed, {"src/a.cpp", "tools/bench/x.py", "testsuite/x.cpp", "src/models/m/tools.cpp",
+                                  "src/models/tools/x.cpp", "src/families/f/reference/r.cpp"})
 
 if __name__ == "__main__":
     unittest.main()

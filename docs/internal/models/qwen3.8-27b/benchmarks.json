@@ -113,6 +113,12 @@
       "rocmVersion": "7.2.3",
       "schemaVersion": "1.0.0",
       "platform": "Strix Halo"
+    },
+    "gfx1150-radeon-890m": {
+      "gpuArchitecture": "gfx1150",
+      "gpuName": "Radeon 890M",
+      "cpuModel": "Ryzen AI 9 HX 470",
+      "platform": "Strix Point"
     }
   },
   "engines": {
@@ -973,6 +979,30 @@
         "llama.cpp: /nix/store/2kjf867i1dhvscdjn2mlfyizb2dxq042-llama-cpp-11069/bin/llama-server version: 0.4.1-dev (build 11069, commit 68d9053a)",
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text (8-token reply); measured turn task: repetition; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
         "synthetic text: 1.160 tokens/word, template overhead 12 tokens"
+      ]
+    },
+    "gufo-2026-12-10-pr682": {
+      "engine": "gufo",
+      "version": "PR #682 (gfx1150 support)",
+      "date": "2026-12-10",
+      "host": "gfx1150-radeon-890m",
+      "notes": [
+        "The card records no Gufo commit, build, command or measurement date: `version` names the pull request that added the table and `date` its merge.",
+        "Same UD-Q4_K_XL target and Q4_K_M DFlash2 draft as the Strix Halo tables, greedy, thinking off, `-r 1`; 16 CU, DDR5-5600 dual channel, 128-bit bus."
+      ]
+    },
+    "llama.cpp-2026-12-10-b11069": {
+      "engine": "llama.cpp",
+      "version": "b11069",
+      "date": "2026-12-10",
+      "host": "gfx1150-radeon-890m",
+      "command": [
+        "llama-bench",
+        "-r",
+        "1"
+      ],
+      "notes": [
+        "The card records no measurement date or backend: `date` is the merge of the pull request that added the table."
       ]
     }
   },
@@ -4325,6 +4355,91 @@
               "value": 52183852646.4
             }
           }
+        }
+      ]
+    },
+    {
+      "id": "direct-q4",
+      "title": "Single user at depth 0, direct benchmark",
+      "description": "Direct (not HTTP) pp2048 and tg128 at depth 0 with `-r 1`; the reference is llama.cpp `llama-bench`. Measured on Strix Point only.",
+      "variant": "q4",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "depth": 0
+      },
+      "axes": [
+        "mode"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "compare": "llama.cpp",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "mode": "ar"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-10-pr682",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 143.17,
+              "sd": 0.32
+            },
+            "decode_tok_s": {
+              "value": 4.41,
+              "sd": 0.08
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "mode": "ar"
+          },
+          "status": "measured",
+          "run": "llama.cpp-2026-12-10-b11069",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 106.7,
+              "sd": 1.19
+            },
+            "decode_tok_s": {
+              "value": 3.93,
+              "sd": 0.0
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "mode": "dflash2"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-10-pr682",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 133.11,
+              "sd": 0.17
+            },
+            "decode_tok_s": {
+              "value": 8.23,
+              "sd": 0.04
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "mode": "dflash2"
+          },
+          "status": "unsupported",
+          "run": "llama.cpp-2026-12-10-b11069",
+          "reason": "llama-bench has no speculative mode."
         }
       ]
     }

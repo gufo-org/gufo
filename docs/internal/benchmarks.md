@@ -65,8 +65,10 @@ active decode time. Preserve a separate fresh AR completion-hash control.
 Each model's results live in one file,
 `docs/internal/models/<model>/benchmarks.json` (`"schema": "gufo-benchmarks/1"`,
 [JSON Schema](../../schemas/benchmarks.schema.json)). It is the source
-gufo.blog/benchmarks is designed to publish from `main`; that sync is added
-separately from the file. It holds:
+gufo.blog/benchmarks publishes from `main`: a push to `main` that changes a
+results file or the benchmark schemas sends the `gufo-benchmarks` dispatch
+(`.github/workflows/benchmarks-website.yml`), and gufo-org/website syncs the
+pages from that revision. It holds:
 
 - `model`: id (the directory name), name, category, summary, optional
   `short`, `format`, `notes`, `variants` and `highlights` (the website's
@@ -165,13 +167,21 @@ fills every marker whose suite has no model-bench layout with the generic
 table: axis columns, then each metric per engine with a gain column. A
 `bench.json` table with `"layout": "generic"` keeps its suites in the generic
 table as well, so `run` writes into tables published before the model had a
-workload spec (Qwen4-35B-A3B) without changing their layout. Tables
-that compare Gufo builds (a PR against main, before and after each change),
-profiles, kernel microbenchmarks and quality results stay hand-written
-outside the markers. A new metric, parameter or category is an entry in the
-registry, not a schema change. Declare a reference cell the reference cannot
-measure with `model-bench.py --model <model> declare --table <id> --reason
-"<why>"`.
+workload spec (Qwen4-35B-A3B) without changing their layout. A new metric,
+parameter or category is an entry in the registry, not a schema change.
+Declare a reference cell the reference cannot measure with
+`model-bench.py --model <model> declare --table <id> --reason "<why>"`.
+
+A table goes in `benchmarks.json` when each of its cells is one engine
+build's value at one parameter point, so the renderer rebuilds it and derives
+the gains. Every other table stays hand-written outside the markers:
+comparisons of two Gufo builds (a pull request against main, before and after
+a change), paired changes against a stock request in the same process (the
+text LoRA overhead tables), fits derived from other suites' results (cache cost
+calibration), ratios across platforms or to a hardware ceiling, profiles,
+kernel microbenchmarks and quality results. Another platform is no reason to
+keep a table by hand: its results go in the same file under a
+`@<platform-slug>` marker, as the Qwen3.8 27B Strix Point table does.
 
 The re-measure rule: a `perf` pull request, or a `feat` one touching kernel
 paths, updates the `benchmarks.json` of each model whose `model.sources` it

@@ -38,9 +38,10 @@ def result(run, **params):
 
 
 class Repo:
-    def __init__(self, path):
+    def __init__(self, path, init=True):
         self.path = path
-        self.git("init", "-q", "-b", "main")
+        if init:
+            self.git("init", "-q", "-b", "main")
 
     def git(self, *args):
         return subprocess.run(["git", "-C", str(self.path), *args], check=True,
@@ -56,20 +57,32 @@ class Repo:
         self.write(files)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
-        return self.git("rev-parse", "HEAD")
+        return self.head()
+
+    def head(self):
+        """HEAD's commit, read from the loose ref: each git process is slow on Windows."""
+        dot = self.path / ".git"
+        ref = (dot / "HEAD").read_text().strip()
+        loose = dot / ref.removeprefix("ref: ") if ref.startswith("ref: ") else None
+        if loose is None:
+            return ref
+        return loose.read_text().strip() if loose.is_file() else self.git("rev-parse", "HEAD")
 
 
 @unittest.skipUnless(shutil.which("git"), "needs git")
 class GateTest(unittest.TestCase):
-    def setUp(self):
+    @classmethod
+    def setUpClass(cls):
+        # Build the base repository once; each test starts from a plain copy of it.
         patcher = mock.patch.dict(os.environ, ISOLATED)
         patcher.start()
-        self.addCleanup(patcher.stop)
-        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        cls.addClassCleanup(patcher.stop)
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.repo = Repo(Path(tmp.name))
-        self.base = self.repo.commit({
+        cls.addClassCleanup(tmp.cleanup)
+        cls.tmp = Path(tmp.name)
+        (cls.tmp / "template").mkdir()
+        template = Repo(cls.tmp / "template")
+        cls.base_commit = template.commit({
             "src/models/foo/foo.cpp": "int foo() { return 1; }\n",
             "src/models/foo/kernels/k.hip": "// kernel\n",
             "src/models/foo/tests/foo_test.cpp": "int main() {}\n",
@@ -86,7 +99,20 @@ class GateTest(unittest.TestCase):
                 "tts", category="tts", extra=["src/runtime/core/tts_hook.cpp"]),
             "docs/internal/models/baz/README.md": "# Baz\n",
         }, "base")
-        self.repo.git("checkout", "-q", "-b", "pr")
+        template.git("checkout", "-q", "-b", "pr")
+        cls.template = template.path
+
+    def setUp(self):
+        patcher = mock.patch.dict(os.environ, ISOLATED)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop("GITHUB_STEP_SUMMARY", None)
+        path = Path(tempfile.mkdtemp(dir=self.tmp))
+        shutil.rmtree(path)
+        shutil.copytree(self.template, path)
+        self.addCleanup(shutil.rmtree, path, ignore_errors=True)
+        self.repo = Repo(path, init=False)
+        self.base = self.base_commit
 
     def run_gate(self, title="perf(foo): faster", labels=(), base="main"):
         return GATE.evaluate(base, "HEAD", title, list(labels), self.repo.path)
@@ -293,6 +319,9 @@ class GateTest(unittest.TestCase):
     def test_unmeasured_paths_do_not_count(self):
         self.repo.commit({"src/models/foo/tests/foo_test.cpp": "int main() { return 0; }\n",
                           "src/models/foo/README.md": "notes\n",
+                          "src/models/foo/functional/suite.json": "{}\n",
+                          "src/models/foo/reference/oracle.py": "pass\n",
+                          "src/models/foo/tools/probe.cpp": "int main() { return 0; }\n",
                           "tools/ci/check.py": "pass\n"})
         result = self.run_gate()
         self.assertTrue(result["ok"])
@@ -339,7 +368,7 @@ class RepositoryTest(unittest.TestCase):
                                            and re.search(rb"__global__", (ROOT / p).read_bytes())))]
         self.assertTrue(kernels)
         self.assertEqual([p for p in kernels if not kernel(p)], [])
-        dirs = {str(Path(p).parent) for p in tracked}
+        dirs = {Path(p).parent.as_posix() for p in tracked}
         for glob in table["paths"]:
             literal = glob.split("*", 1)[0].rsplit("/", 1)[0]
             with self.subTest(glob=glob):

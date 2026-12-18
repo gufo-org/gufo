@@ -285,14 +285,15 @@ peaks at 39.14 GiB in both rows.
 The tables above are Strix Halo (`gfx1151`, 40 CU, LPDDR5X 256-bit). This
 section records one Strix Point run for scale: Ryzen AI 9 HX 470, Radeon 890M
 (`gfx1150`, 16 CU), DDR5-5600 dual channel, 128-bit bus. Same Q4_K_XL target
-and Q4_K_M DFlash2 draft, greedy, thinking off, `-r 1`.
+and Q4_K_M DFlash2 draft, greedy, thinking off: direct (not HTTP) pp2048 and
+tg128 at depth 0 with `-r 1`, against llama.cpp `b11069` `llama-bench`.
 
-| Qwen27B Q4, depth 0 | Gufo (tok/s) | llama.cpp `b11069` (tok/s) | Gain |
-| --- | ---: | ---: | ---: |
-| pp2048 | 143.17 ± 0.32 | 106.70 ± 1.19 | +34.2% |
-| tg128 AR | 4.41 ± 0.08 | 3.93 ± 0.00 | +12.2% |
-| pp2048 DFlash2 | 133.11 ± 0.17 | — | — |
-| tg128 DFlash2 | 8.23 ± 0.04 | — | — |
+<!-- bench:direct-q4@strix-point -->
+| Decoding mode | Gufo Prefill (tok/s) | llama.cpp Prefill (tok/s) | Gain | Gufo Decode (tok/s) | llama.cpp Decode (tok/s) | Gain |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ar | 143.17 ± 0.32 | 106.70 ± 1.19 | +34.2% | 4.41 ± 0.08 | 3.93 ± 0.00 | +12.2% |
+| dflash2 | 133.11 ± 0.17 | N/A | N/A | 8.23 ± 0.04 | N/A | N/A |
+<!-- /bench -->
 
 DFlash2 gives 1.87× over autoregressive generation on this part (4.41 → 8.23
 tok/s), against +2.6% for AR on Strix Halo. On a memory-bound host the draft
