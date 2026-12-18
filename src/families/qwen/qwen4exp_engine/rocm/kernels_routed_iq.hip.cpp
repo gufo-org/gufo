@@ -27,8 +27,41 @@
 // files' block scales are near the bottom of F16's normal range (IQ4_XS:
 // below it), and the folded sub-block scale would otherwise be subnormal.
 
+// LLVM 24 generates gfx11 code with real-true16 by default and moves F16
+// values through register halves. The attribute covers every function
+// defined from here on; helpers defined before it would not inline into
+// them, so this file keeps its own.
+#if defined(__HIP_DEVICE_COMPILE__)
+#pragma clang attribute push(__attribute__((target("no-real-true16"))), \
+                             apply_to = function)
+#endif
+
 namespace gufo::models::qwen4exp::rocm {
 namespace {
+
+__device__ __forceinline__ v8f IqWmma(v16h a, v16h b, v8f c) {
+  return __builtin_amdgcn_wmma_f32_16x16x16_f16_w32(a, b, c);
+}
+
+/// Lane i receives lane i ^ 16's value (SwapHalves).
+__device__ __forceinline__ std::uint32_t IqSwap(std::uint32_t v) {
+  std::uint32_t old;
+  asm("" : "=v"(old));
+  return static_cast<std::uint32_t>(
+      __builtin_amdgcn_permlanex16(static_cast<int>(old), static_cast<int>(v),
+                                   0x76543210, 0xfedcba98, false, false));
+}
+
+/// A barrier for LDS traffic alone (SyncLds).
+__device__ __forceinline__ __attribute__((convergent)) void IqSync() {
+  asm volatile("s_waitcnt lgkmcnt(0)" ::: "memory");
+  __builtin_amdgcn_s_barrier();
+  asm volatile("" ::: "memory");
+}
+
+__device__ __forceinline__ float IqSigmoid(float x) {
+  return 1.0F / (1.0F + __expf(-x));
+}
 
 /// Activation values per LDS stage, stages per 256-weight block and token
 /// rows per tile.
@@ -481,7 +514,7 @@ __device__ __forceinline__ void ShareIqSub(const Sub& mine, int h,
   Words w1;
 #pragma unroll
   for (int i = 0; i < kWords; ++i) {
-    const std::uint32_t o = SwapHalves(mw.w[i]);
+    const std::uint32_t o = IqSwap(mw.w[i]);
     w0.w[i] = h ? o : mw.w[i];
     w1.w[i] = h ? mw.w[i] : o;
   }
@@ -519,7 +552,8 @@ __launch_bounds__(256) __global__
   const std::int32_t tile = tiles[blockIdx.y];
   const int expert = tile & 0xffff;
   const int begin = pad_bounds[expert] + (tile >> 16) * kIqSlots;
-  const int count = std::min(kIqSlots, pad_bounds[expert + 1] - begin);
+  const int bucket = pad_bounds[expert + 1] - begin;
+  const int count = bucket < kIqSlots ? bucket : kIqSlots;
   const int live = (count + 15) / 16;
   const int tid = static_cast<int>(threadIdx.x);
   const int wave = tid / 32;
@@ -539,7 +573,7 @@ __launch_bounds__(256) __global__
   const std::uint8_t* own =
       (kPair && h ? w1 : w0) +
       (std::uint64_t{static_cast<std::uint32_t>(expert)} * m +
-       std::min(row, m - 1)) *
+       (row < m ? row : m - 1)) *
           row_bytes;
 
   v8f acc[2][kTiles];
@@ -567,7 +601,7 @@ __launch_bounds__(256) __global__
       *reinterpret_cast<IqWords4*>(act[0] + IqActAt<kSwizzle>(st, as + 8 * c)) =
           reinterpret_cast<const IqWords4*>(xs)[c];
   }
-  __syncthreads();
+  IqSync();
 
   // Weights: each lane loads its row's blocks one block ahead, realigns its
   // own block once, and swaps only the compact Sub across halves.
@@ -610,8 +644,8 @@ __launch_bounds__(256) __global__
             F::Decode(sub[p], e2, h, tables, words);
             weights[p] = __builtin_bit_cast(
                 v16h, IqWords8{words[0], words[1], words[2], words[3],
-                               SwapHalves(words[0]), SwapHalves(words[1]),
-                               SwapHalves(words[2]), SwapHalves(words[3])});
+                               IqSwap(words[0]), IqSwap(words[1]),
+                               IqSwap(words[2]), IqSwap(words[3])});
           }
           const int kk = jj * 32 + e2 * 16;
 #pragma unroll
@@ -622,8 +656,8 @@ __launch_bounds__(256) __global__
                   cur + IqActAt<kSwizzle>(ar, kk + 8 * h));
               IqWords4 a1;
               if constexpr (F::kShareActivations)
-                a1 = IqWords4{SwapHalves(a0.x), SwapHalves(a0.y),
-                              SwapHalves(a0.z), SwapHalves(a0.w)};
+                a1 = IqWords4{IqSwap(a0.x), IqSwap(a0.y), IqSwap(a0.z),
+                              IqSwap(a0.w)};
               else
                 a1 = *reinterpret_cast<const IqWords4*>(
                     cur + IqActAt<kSwizzle>(ar, kk + 8 - 8 * h));
@@ -632,7 +666,7 @@ __launch_bounds__(256) __global__
                   __builtin_shufflevector(a0, a1, 0, 1, 2, 3, 4, 5, 6, 7));
 #pragma unroll
               for (int p = 0; p < 2; ++p)
-                acc[p][t] = Wmma(weights[p], tokens, acc[p][t]);
+                acc[p][t] = IqWmma(weights[p], tokens, acc[p][t]);
             }
           }
         }
@@ -643,7 +677,7 @@ __launch_bounds__(256) __global__
           *reinterpret_cast<IqWords4*>(
               act[1 - stage % 2] + IqActAt<kSwizzle>(st, as + 8 * c)) = next[c];
       }
-      SyncLds();
+      IqSync();
     }
   }
 
@@ -663,7 +697,7 @@ __launch_bounds__(256) __global__
       if constexpr (kPair) {
         if (r < m) {
           const float gate = acc[0][t][e];
-          o[r] = static_cast<_Float16>(acc[1][t][e] * gate * SigmoidF(gate));
+          o[r] = static_cast<_Float16>(acc[1][t][e] * gate * IqSigmoid(gate));
         }
       } else {
 #pragma unroll
@@ -703,6 +737,10 @@ bool RoutedIqShape(const void* w, const __half* x, const __half* out,
 }
 
 }  // namespace
+
+#if defined(__HIP_DEVICE_COMPILE__)
+#pragma clang attribute pop
+#endif
 
 bool RoutedIqGatedGemm(const void* gate, const void* up, WeightType type,
                        const __half* x, const std::int32_t* tiles,

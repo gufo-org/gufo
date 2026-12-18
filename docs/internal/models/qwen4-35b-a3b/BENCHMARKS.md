@@ -440,44 +440,76 @@ WMMA GEMV at 1, 8 and 16 rows:
 
 ## IQ experts on the F16 matrix cores on Strix Point, December 18, 2026
 
-Development runs on the same machine under the power-saver profile on AC
-(about 18 W), with a video playing on the desktop: the branch at `57214ea`
-(before) against the same tree with prefill taking the IQ routed experts on
-the [F16 matrix cores](EXPERIMENTS.md) (after), the two builds alternating.
-The tables above predate the change.
+Same machine, idle, on AC: the branch at `57214ea` (before) against the tree
+with prefill taking the IQ routed experts on the
+[F16 matrix cores](EXPERIMENTS.md) (after). The two builds alternate (before,
+after, after, before) after one warm-up run. The tables above predate the
+change.
 
-Prefill, `gufo bench -p 2048 -n 16` without drafts, tok/s of each run:
+Prefill, `gufo bench -p 2048 -n 256` without drafts, tok/s of each run:
 
-| File | Before | After |
-| --- | ---: | ---: |
-| UD-IQ2_XXS | 719, 638, 597 | 964, 928, 809 |
-| Swift IQ2_XXS | 597, 608 | 826, 819 |
-| Swift Q2_K_XL | 634, 618 | 781, 785 |
+| File | Profile | Before | After |
+| --- | --- | ---: | ---: |
+| UD-IQ2_XXS | performance | 914, 906 | 1,310, 1,304 |
+| Swift IQ2_XXS | performance | 908, 908 | 1,314, 1,314 |
+| Swift Q2_K_XL | performance | 915, 912 | 1,246, 1,244 |
+| UD-IQ2_XXS | power-saver | 713, 653 | 1,012, 972 |
+| Swift IQ2_XXS | power-saver | 620, 618 | 881, 884 |
+| Swift Q2_K_XL | power-saver | 632, 634 | 854, 853 |
 
-The UD-IQ2_XXS runs came first, in the order before, after, after, before,
-before, after, while the firmware's power boost was still decaying. Decode is
-25 to 27 tok/s in both builds.
+Decode in the same runs is the same in both builds: 31.5 to 31.8 tok/s under
+performance (28.5 to 28.6 for Swift Q2_K_XL) and 26.6 to 30.1 under
+power-saver. The power-saver UD-IQ2_XXS runs came first, while the firmware's
+power boost was still decaying.
 
-Shorter prompts on UD-IQ2_XXS, `gufo bench -p <tokens> -n 8`, tok/s of two
+Other prompt sizes on UD-IQ2_XXS, `gufo bench -p <tokens> -n 8`, tok/s of two
 runs each:
 
-| Prompt tokens | Before | After |
-| ---: | ---: | ---: |
-| 16 | 98, 99 | 119, 116 |
-| 64 | 235, 229 | 300, 302 |
-| 256 | 418, 430 | 610, 595 |
-| 512 | 498, 477 | 726, 715 |
+| Prompt tokens | Profile | Before | After |
+| ---: | --- | ---: | ---: |
+| 16 | performance | 141, 142 | 169, 170 |
+| 64 | performance | 341, 343 | 453, 452 |
+| 256 | performance | 655, 654 | 1,006, 1,005 |
+| 512 | performance | 714, 707 | 1,183, 1,181 |
+| 8,192 | performance | 903, 892 | 1,212, 1,208 |
+| 512 | power-saver | 491, 490 | 772, 774 |
+| 8,192 | power-saver | 641, 640 | 853, 852 |
 
-One layer's routed experts at 2,048 tokens, hot
+Served requests, measured as the
+[December 17 tables](#ud-iq2_xxs-on-strix-point-december-17-2026): chat API,
+MTP drafts, thinking off, greedy, one request each: 400 tokens out after a
+45-token prompt, then 200 tokens out after a 2,133-token and an 8,664-token
+prompt. Idle APU power was 4.9 to 5.1 W under power-saver and 5.6 to 8.1 W
+under performance.
+
+| File | Profile | Build | Decode tok/s (400 out) | Net J/token | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K | Net J, 8K request |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | performance | before | 42.5 | 0.94 | 54.6 / 58.3 | 718 / 758 | 654 |
+| UD-IQ2_XXS | performance | after | 47.4 | 0.70 | 61.0 / 60.7 | 1,173 / 1,030 | 542 |
+| Swift IQ2_XXS | performance | after | 43.7 | 0.91 | 55.7 / 58.6 | 1,085 / 1,029 | 522 |
+| Swift Q2_K_XL | performance | after | 40.3 | 0.99 | 56.1 / 56.6 | 1,025 / 991 | 544 |
+| UD-IQ2_XXS | power-saver | before | 46.3 | 0.61 | 58.2 / 61.8 | 732 / 759 | 403 |
+| UD-IQ2_XXS | power-saver | after | 49.7 | 0.58 | 64.0 / 65.7 | 1,130 / 1,061 | 335 |
+| Swift IQ2_XXS | power-saver | after | 45.5 | 0.52 | 56.9 / 59.9 | 1,079 / 980 | 288 |
+| Swift Q2_K_XL | power-saver | after | 40.2 | 0.51 | 54.7 / 57.1 | 999 / 922 | 269 |
+
+The change does not touch decode: those columns move with the APU's
+temperature and with draft acceptance on the 400-token answer (UD-IQ2_XXS 231
+of 406 before and 248 of 408 after, Swift IQ2_XXS 238 of 428, Swift Q2_K_XL
+270 of 503). In requests this short the firmware gives power-saver 25 to 35 W,
+so its rows are close to performance's (37 to 52 W, 89 to 94 °C at the end of
+the 8K request); the sustained `gufo bench` runs above settle lower.
+
+One layer's routed experts at 2,048 tokens, hot, under performance
 (`qwen4exp_routed_gemm_bench 10 2048 <gate> <down> qwen4`: 256 experts, top
 8, synthetic skewed routing), ms:
 
 | Rows | Gate and up pair | Down |
 | --- | ---: | ---: |
-| Q4_K and Q5_1, the Q4 file's route | 7.2 to 7.6 | 5.4 to 5.7 |
-| IQ2_XXS | 6.7 to 7.0 | 5.9 |
-| IQ2_XS | 7.2 | 5.4 |
-| IQ2_S | 9.1 | 7.7 |
-| IQ3_XXS | 7.9 to 8.2 | 6.6 |
-| IQ3_S | | 8.9 |
-| IQ4_XS | | 9.5 |
+| Q4_K and Q5_1, the Q4 file's route | 7.5 to 7.6 | 4.8 to 5.3 |
+| IQ2_XXS | 5.8 to 6.0 | 5.0 |
+| IQ2_XS | 6.4 | 4.8 |
+| IQ2_S | 6.4 | 6.0 |
+| IQ3_XXS | 7.1 to 7.2 | 6.7 |
+| IQ3_S | | 7.2 |
+| IQ4_XS | | 7.2 |
