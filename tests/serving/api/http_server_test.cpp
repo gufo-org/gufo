@@ -29,6 +29,7 @@
 #include "src/runtime/logging/logging.hpp"
 #include "src/runtime/logging/trace.hpp"
 #include "src/serving/api/api_routes.hpp"
+#include "src/serving/api/websocket_upgrade.hpp"
 #include "src/serving/decision/decision_service.hpp"
 #include "src/serving/embed/embedding_service.hpp"
 #include "src/serving/embed/rerank_service.hpp"
@@ -438,6 +439,430 @@ void TestCorsPreflight() {
       "POST /v1/chat/completions HTTP/1.1\r\nOrigin: onlyoffice://plugin\r\n"
       "Content-Length: 1\r\n\r\n{");
   assert(HeaderField(chat, "Access-Control-Allow-Origin") == "*");
+}
+
+void TestCorsOriginPolicy() {
+  const std::string exact_max = "https://" + std::string(243, 'a') + ".test";
+  assert(exact_max.size() == 256);
+  for (const std::string_view valid :
+       {"*", "none", "http://localhost:3000", "https://app.example.com",
+        "http://[::1]:8080", "https://[::1]", "http://[::ffff:127.0.0.1]:8080",
+        "onlyoffice://plugin", "chrome-extension://abcdef",
+        exact_max.c_str()}) {
+    assert(gufo::server::IsValidCorsOrigin(valid));
+  }
+  const std::string too_long = "https://" + std::string(244, 'a') + ".test";
+  assert(too_long.size() == 257);
+  for (const std::string_view invalid : {"",
+                                         "NONE",
+                                         "null",
+                                         "HTTPS://a.test",
+                                         "https://A.test",
+                                         "http://a.test:80",
+                                         "https://a.test:443",
+                                         "http://[::1]:80",
+                                         "https://[::1]:443",
+                                         "http://:8080",
+                                         "http://a.test:",
+                                         "http://a.test:0",
+                                         "http://a.test:08080",
+                                         "http://a.test:65536",
+                                         "http://a.test:abc",
+                                         "http://[]",
+                                         "http://[:]",
+                                         "http://[:::]",
+                                         "http://[::1",
+                                         "http://[::1]extra",
+                                         "http://[1234]",
+                                         "http://[1:2:3:4:5:6:7:8:9]",
+                                         "http://[...:]/",
+                                         "http://[not-ipv6]",
+                                         "http://-",
+                                         "http://-a.test",
+                                         "http://a-.test",
+                                         "http://a.test.",
+                                         "http://a.test;b=1",
+                                         "http://<script>",
+                                         "http://.a.test",
+                                         "http://a..test",
+                                         "http://localhost:3000/",
+                                         "https://a.test/path",
+                                         "https://a.test?q=1",
+                                         "https://a.test#f",
+                                         "https://u@a.test",
+                                         "https://*.a.test",
+                                         "https://a.test,https://b.test",
+                                         "https://a.test\r\nX: 1",
+                                         "https://a.test ",
+                                         "1http://a.test",
+                                         "https://",
+                                         too_long.c_str()}) {
+    assert(!gufo::server::IsValidCorsOrigin(invalid));
+  }
+  {
+    HttpServer bad("127.0.0.1", 0, std::make_shared<FakeBackend>(), nullptr,
+                   nullptr, nullptr, {.cors_origin = "null"});
+    std::string error;
+    assert(!bad.start(&error));
+    assert(error.find("cors_origin") != std::string::npos);
+  }
+
+  const auto header_count = [](const std::string& response,
+                               std::string_view lower_name) {
+    std::string head = response.substr(0, response.find("\r\n\r\n"));
+    for (char& c : head)
+      c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    const std::string needle = "\r\n" + std::string(lower_name) + ":";
+    std::size_t count = 0;
+    for (auto at = head.find(needle); at != std::string::npos;
+         at = head.find(needle, at + 1)) {
+      ++count;
+    }
+    return count;
+  };
+  const auto ws_handshake =
+      [](std::string_view host,
+         std::initializer_list<std::string_view> origins) {
+        std::string req =
+            "GET /ws-cors HTTP/1.1\r\nHost: " + std::string(host) +
+            "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+            "Sec-WebSocket-Version: 13\r\n";
+        for (const auto origin : origins)
+          req += "Origin: " + std::string(origin) + "\r\n";
+        req += "\r\n";
+        return req;
+      };
+  struct ScopedSocket {
+    net::Socket fd{net::kInvalidSocket};
+    ScopedSocket(const ScopedSocket&) = delete;
+    ScopedSocket& operator=(const ScopedSocket&) = delete;
+    explicit ScopedSocket(net::Socket s) : fd(s) {}
+    ~ScopedSocket() {
+      if (fd != net::kInvalidSocket)
+        net::CloseSocket(fd);
+    }
+  };
+  // Hold the single lane of a max_connections=1 server with a partial body so
+  // `GET /health` takes the out-of-pipeline `WriteAnswerBytes` liveness path,
+  // releasing cleanly on scope exit without any semaphore deadlock risk.
+  const auto saturated_health = [&](std::string cors_origin, bool device_lost) {
+    RunningServer server({.max_connections = 1, .cors_origin = cors_origin});
+    server.backend->lost.store(device_lost);
+    ScopedSocket held{server.Connect()};
+    const std::string partial =
+        "POST /echo HTTP/1.1\r\nContent-Length: 4\r\n\r\n";
+    assert(net::SendNoSignal(held.fd, partial.data(), partial.size()) ==
+           static_cast<std::intptr_t>(partial.size()));
+    std::string reply;
+    for (int attempt = 0; attempt < 50; ++attempt) {
+      reply = server.Send("GET /health HTTP/1.1\r\n\r\n");
+      if (header_count(reply, "x-request-id") == 0)
+        break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    assert(header_count(reply, "x-request-id") == 0);
+    return reply;
+  };
+
+  // `--cors-origin none`: omit every `Access-Control-*` header across normal,
+  // streaming/SSE, preflight, error, oversized, and saturated health replies;
+  // reject cross-origin browser requests (including CORS-safelisted POSTs,
+  // WebSockets, empty/duplicate `Origin` headers, malformed/missing/duplicate
+  // `Host` headers, and DNS-rebound `Host` headers) with 403.
+  {
+    std::atomic<bool> ws_handler_called{false};
+    RunningServer server(
+        {.max_request_body_bytes = 256, .cors_origin = "none"});
+    server.server.add("GET", "/ws-cors", [&](const auto& req, auto&) {
+      ws_handler_called.store(true);
+      return gufo::server::UpgradeWebSocket(req,
+                                            [](gufo::server::WebSocket&) {});
+    });
+    const int port = server.server.port();
+    const std::string host = "127.0.0.1:" + std::to_string(port);
+
+    // Non-browser client (no Origin) succeeds without CORS headers, including
+    // on streaming SSE responses (`resp.streaming_body` header path).
+    const auto models = server.Send("GET /v1/models HTTP/1.1\r\n\r\n");
+    ExpectStatus(models, 200);
+    assert(header_count(models, "access-control-allow-origin") == 0);
+    assert(header_count(models, "access-control-allow-methods") == 0);
+    assert(header_count(models, "access-control-allow-headers") == 0);
+    assert(header_count(models, "vary") == 0);
+
+    const auto sse_none = server.Post("/sse-finish", "");
+    ExpectStatus(sse_none, 200);
+    assert(header_count(sse_none, "access-control-allow-origin") == 0);
+    assert(header_count(sse_none, "vary") == 0);
+
+    // Cross-origin browser GET and CORS-safelisted text/plain POST (CSRF) are
+    // rejected with 403 before handler dispatch.
+    const auto cross_get =
+        server.Send("GET /v1/models HTTP/1.1\r\nHost: " + host +
+                    "\r\nOrigin: https://evil.example\r\n\r\n");
+    ExpectStatus(cross_get, 403);
+    assert(cross_get.find("\"code\":\"forbidden_origin\"") !=
+           std::string::npos);
+    assert(header_count(cross_get, "access-control-allow-origin") == 0);
+
+    const std::string lora_body = R"([{"id":0,"scale":0.0}])";
+    const auto cross_post = server.Send(
+        "POST /lora-adapters HTTP/1.1\r\nHost: " + host +
+        "\r\nOrigin: https://evil.example\r\nContent-Type: text/plain\r\n"
+        "Content-Length: " +
+        std::to_string(lora_body.size()) + "\r\n\r\n" + lora_body);
+    ExpectStatus(cross_post, 403);
+    assert(cross_post.find("\"code\":\"forbidden_origin\"") !=
+           std::string::npos);
+
+    // DNS rebinding, malformed `Host` authorities, and missing/duplicate
+    // `Host` headers are rejected, while valid bracketed `[::1]` loopback
+    // same-origin requests succeed.
+    for (const std::string& bad_host_req :
+         {"GET /v1/models HTTP/1.1\r\nHost: evil.example:" +
+              std::to_string(port) + "\r\nOrigin: http://evil.example:" +
+              std::to_string(port) + "\r\n\r\n",
+          "GET /v1/models HTTP/1.1\r\nHost: [::1].evil.example:" +
+              std::to_string(port) + "\r\nOrigin: http://[::1].evil.example:" +
+              std::to_string(port) + "\r\n\r\n",
+          std::string("GET /v1/models HTTP/1.1\r\nHost: [::1\r\n"
+                      "Origin: http://[::1\r\n\r\n"),
+          std::string(
+              "GET /v1/models HTTP/1.1\r\nHost: localhost:foo@evil.example\r\n"
+              "Origin: http://localhost:foo@evil.example\r\n\r\n"),
+          std::string("GET /v1/models HTTP/1.1\r\nHost: :80\r\n"
+                      "Origin: http://\r\n\r\n"),
+          "GET /v1/models HTTP/1.1\r\nOrigin: http://" + host + "\r\n\r\n",
+          "GET /v1/models HTTP/1.1\r\nHost: " + host + "\r\nHost: " + host +
+              "\r\nOrigin: http://" + host + "\r\n\r\n"}) {
+      ExpectStatus(server.Send(bad_host_req), 403);
+    }
+    ExpectStatus(
+        server.Send(
+            "GET /v1/models HTTP/1.1\r\nHost: [::1]:" + std::to_string(port) +
+            "\r\nOrigin: http://[::1]:" + std::to_string(port) + "\r\n\r\n"),
+        200);
+
+    const auto preflight = server.Send(
+        "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: " + host +
+        "\r\nOrigin: https://evil.example\r\n"
+        "Access-Control-Request-Method: POST\r\n"
+        "Access-Control-Request-Headers: authorization, x-test\r\n\r\n");
+    ExpectStatus(preflight, 204);
+    assert(header_count(preflight, "access-control-allow-origin") == 0);
+    assert(header_count(preflight, "access-control-allow-methods") == 0);
+    assert(header_count(preflight, "access-control-allow-headers") == 0);
+    assert(header_count(preflight, "vary") == 0);
+
+    const auto too_large =
+        server.Post("/v1/chat/completions", std::string(512, 'a'));
+    ExpectStatus(too_large, 413);
+    assert(header_count(too_large, "access-control-allow-origin") == 0);
+
+    // WebSocket rejection runs before route handler dispatch, rejecting bad,
+    // null, explicitly empty, duplicate, and DNS-rebound Origin headers.
+    for (const auto& bad_ws :
+         {ws_handshake(host, {"https://evil.example"}),
+          ws_handshake(host, {"null"}), ws_handshake(host, {""}),
+          ws_handshake(host, {"   "}),
+          ws_handshake(host, {"http://" + host, "https://evil.example"}),
+          ws_handshake("evil.example:" + std::to_string(port),
+                       {"http://evil.example:" + std::to_string(port)})}) {
+      const auto rejected = server.Send(bad_ws);
+      ExpectStatus(rejected, 403);
+      assert(rejected.find("\"code\":\"forbidden_origin\"") !=
+             std::string::npos);
+      assert(header_count(rejected, "access-control-allow-origin") == 0);
+    }
+    assert(!ws_handler_called.load());
+
+    // Non-browser (no Origin) and same-origin loopback WebSockets upgrade
+    // cleanly without emitting CORS headers on 101 Switching Protocols.
+    const auto ws_no_origin = server.Send(ws_handshake(host, {}));
+    ExpectStatus(ws_no_origin, 101);
+    assert(header_count(ws_no_origin, "access-control-allow-origin") == 0);
+    const auto ws_same = server.Send(ws_handshake(host, {"http://" + host}));
+    ExpectStatus(ws_same, 101);
+    assert(ws_handler_called.load());
+  }
+
+  // Wildcard (`0.0.0.0`) and non-canonical IPv6 loopback (`0::1`) binds must
+  // also block DNS rebinding instead of trusting arbitrary `Host` names.
+  {
+    RunningServer wildcard({.cors_origin = "none"}, false, "0.0.0.0");
+    const std::string port = std::to_string(wildcard.server.port());
+    ExpectStatus(
+        wildcard.Send(
+            "GET /v1/models HTTP/1.1\r\nHost: rebind.evil.example:" + port +
+            "\r\nOrigin: http://rebind.evil.example:" + port + "\r\n\r\n"),
+        403);
+    ExpectStatus(
+        wildcard.Send("GET /v1/models HTTP/1.1\r\nHost: localhost:" + port +
+                      "\r\nOrigin: http://localhost:" + port + "\r\n\r\n"),
+        200);
+
+    RunningServer v6_loopback({.cors_origin = "none"}, false, "0::1");
+    const std::string v6_port = std::to_string(v6_loopback.server.port());
+    ExpectStatus(
+        v6_loopback.Send(
+            "GET /v1/models HTTP/1.1\r\nHost: rebind.evil.example:" + v6_port +
+                "\r\nOrigin: http://rebind.evil.example:" + v6_port +
+                "\r\n\r\n",
+            false, "::1"),
+        403);
+    ExpectStatus(
+        v6_loopback.Send("GET /v1/models HTTP/1.1\r\nHost: [::1]:" + v6_port +
+                             "\r\nOrigin: http://[::1]:" + v6_port + "\r\n\r\n",
+                         false, "::1"),
+        200);
+  }
+
+  // Saturated liveness replies (`WriteAnswerBytes`) obey `--cors-origin`
+  // including `none`, explicit origin, and a worst-case 256-byte origin on
+  // device-lost 503.
+  {
+    const auto none_health = saturated_health("none", false);
+    ExpectStatus(none_health, 200);
+    assert(header_count(none_health, "access-control-allow-origin") == 0);
+    assert(header_count(none_health, "vary") == 0);
+
+    const auto explicit_health =
+        saturated_health("https://app.example.com", false);
+    ExpectStatus(explicit_health, 200);
+    assert(HeaderField(explicit_health, "Access-Control-Allow-Origin") ==
+           "https://app.example.com");
+    assert(HeaderField(explicit_health, "Vary") == "Origin");
+
+    const auto max_lost = saturated_health(exact_max, true);
+    ExpectStatus(max_lost, 503);
+    assert(max_lost.find("\"code\":\"device_lost\"") != std::string::npos);
+    assert(max_lost.size() <= GUFO_HTTP_LIVENESS_REPLY_MAX);
+    assert(HeaderField(max_lost, "Access-Control-Allow-Origin") == exact_max);
+    assert(HeaderField(max_lost, "Vary") == "Origin");
+  }
+
+  // Explicit origin: emits exact origin + `Vary: Origin`, merges `Origin` into
+  // pre-existing `Vary` headers (handling `*`, empty, and multi-`Vary`),
+  // streams SSE with CORS headers, allows matching/same-origin/non-browser
+  // requests, prevents HTTPS-to-HTTP downgrade, and omits CORS on 101.
+  {
+    RunningServer server({.max_request_body_bytes = 256,
+                          .cors_origin = "https://app.example.com"});
+    server.server.add("GET", "/ws-cors", [](const auto& req, auto&) {
+      return gufo::server::UpgradeWebSocket(req,
+                                            [](gufo::server::WebSocket&) {});
+    });
+    server.server.add("GET", "/vary-test", [](const auto&, auto&) {
+      return gufo::server::HttpResponse{
+          .body = "{}", .headers = {{"Vary", "Accept-Encoding"}}};
+    });
+    server.server.add("GET", "/vary-star", [](const auto&, auto&) {
+      return gufo::server::HttpResponse{.body = "{}",
+                                        .headers = {{"Vary", "*"}}};
+    });
+    server.server.add("GET", "/vary-empty", [](const auto&, auto&) {
+      return gufo::server::HttpResponse{.body = "{}",
+                                        .headers = {{"Vary", "  "}}};
+    });
+    server.server.add("GET", "/vary-multi", [](const auto&, auto&) {
+      return gufo::server::HttpResponse{
+          .body = "{}",
+          .headers = {{"Vary", "Accept-Encoding"}, {"Vary", "Origin"}}};
+    });
+    const int port = server.server.port();
+    const std::string host = "127.0.0.1:" + std::to_string(port);
+
+    const auto models = server.Send(
+        "GET /v1/models HTTP/1.1\r\nOrigin: https://app.example.com\r\n\r\n");
+    ExpectStatus(models, 200);
+    assert(HeaderField(models, "Access-Control-Allow-Origin") ==
+           "https://app.example.com");
+    assert(HeaderField(models, "Vary") == "Origin");
+    assert(header_count(models, "vary") == 1);
+
+    const auto sse_explicit = server.Send(
+        "POST /sse-finish HTTP/1.1\r\nOrigin: https://app.example.com\r\n"
+        "Content-Length: 0\r\n\r\n");
+    ExpectStatus(sse_explicit, 200);
+    assert(HeaderField(sse_explicit, "Access-Control-Allow-Origin") ==
+           "https://app.example.com");
+    assert(HeaderField(sse_explicit, "Vary") == "Origin");
+
+    const auto merged_vary = server.Send(
+        "GET /vary-test HTTP/1.1\r\nOrigin: https://app.example.com\r\n\r\n");
+    ExpectStatus(merged_vary, 200);
+    assert(HeaderField(merged_vary, "Vary") == "Accept-Encoding, Origin");
+    assert(header_count(merged_vary, "vary") == 1);
+
+    const auto star_vary = server.Send(
+        "GET /vary-star HTTP/1.1\r\nOrigin: https://app.example.com\r\n\r\n");
+    ExpectStatus(star_vary, 200);
+    assert(HeaderField(star_vary, "Vary") == "*");
+
+    const auto empty_vary = server.Send(
+        "GET /vary-empty HTTP/1.1\r\nOrigin: https://app.example.com\r\n\r\n");
+    ExpectStatus(empty_vary, 200);
+    assert(HeaderField(empty_vary, "Vary") == "Origin");
+
+    const auto multi_vary = server.Send(
+        "GET /vary-multi HTTP/1.1\r\nOrigin: https://app.example.com\r\n\r\n");
+    ExpectStatus(multi_vary, 200);
+    assert(HeaderField(multi_vary, "Vary") == "Accept-Encoding");
+    assert(header_count(multi_vary, "vary") == 2);
+
+    const auto preflight = server.Send(
+        "OPTIONS /v1/chat/completions HTTP/1.1\r\nHost: " + host +
+        "\r\nOrigin: https://app.example.com\r\n"
+        "Access-Control-Request-Method: POST\r\n"
+        "Access-Control-Request-Headers: authorization, x-test\r\n\r\n");
+    ExpectStatus(preflight, 204);
+    assert(HeaderField(preflight, "Access-Control-Allow-Origin") ==
+           "https://app.example.com");
+    assert(HeaderField(preflight, "Access-Control-Allow-Headers") ==
+           "authorization, x-test");
+    assert(HeaderField(preflight, "Vary") ==
+           "Origin, Access-Control-Request-Headers");
+    assert(header_count(preflight, "vary") == 1);
+
+    const auto ws_match =
+        server.Send(ws_handshake(host, {"https://app.example.com"}));
+    ExpectStatus(ws_match, 101);
+    assert(header_count(ws_match, "access-control-allow-origin") == 0);
+    assert(header_count(ws_match, "vary") == 0);
+    ExpectStatus(server.Send(ws_handshake(host, {})), 101);
+    ExpectStatus(server.Send(ws_handshake(host, {"http://" + host})), 101);
+    ExpectStatus(
+        server.Send(ws_handshake("localhost:443", {"https://localhost"})), 101);
+    const auto rejected =
+        server.Send(ws_handshake(host, {"https://evil.example"}));
+    ExpectStatus(rejected, 403);
+    assert(rejected.find("\"code\":\"forbidden_origin\"") != std::string::npos);
+    assert(HeaderField(rejected, "Access-Control-Allow-Origin") ==
+           "https://app.example.com");
+  }
+
+  // Explicit `https://` origins must never downgrade the same host to `http://`
+  // regardless of port (default `:80`, explicit port, or non-default port).
+  {
+    RunningServer server({.cors_origin = "https://localhost:8443"});
+    const auto downgrade = server.Send(
+        "GET /v1/models HTTP/1.1\r\nHost: localhost\r\n"
+        "Origin: http://localhost\r\n\r\n");
+    ExpectStatus(downgrade, 403);
+    const auto downgrade_port80 = server.Send(
+        "GET /v1/models HTTP/1.1\r\nHost: localhost:80\r\n"
+        "Origin: http://localhost\r\n\r\n");
+    ExpectStatus(downgrade_port80, 403);
+    const auto downgrade_other_port = server.Send(
+        "GET /v1/models HTTP/1.1\r\nHost: localhost:8080\r\n"
+        "Origin: http://localhost:8080\r\n\r\n");
+    ExpectStatus(downgrade_other_port, 403);
+    const auto https_ok = server.Send(
+        "GET /v1/models HTTP/1.1\r\nHost: localhost:443\r\n"
+        "Origin: https://localhost\r\n\r\n");
+    ExpectStatus(https_ok, 200);
+  }
 }
 
 void TestFramingAndMetrics() {
@@ -4835,6 +5260,7 @@ int main() {
   TestLoadingResponder();
   TestQueryParameters();
   TestCorsPreflight();
+  TestCorsOriginPolicy();
   TestFramingAndMetrics();
   TestExpectContinue();
   TestImageBudgetFollowsBodyLimit();

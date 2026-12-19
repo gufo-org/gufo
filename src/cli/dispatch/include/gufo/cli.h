@@ -204,14 +204,15 @@ typedef struct GufoCliServePair {
 } GufoCliServePair;
 
 /* The options every modality shares (`ServeServerConfig`). Without `host`
-   or `port`, the host applies `HOST` and `PORT` as before. `log_level` is
-   already checked. */
+   or `port`, the host applies `HOST` and `PORT` as before. `cors_origin` and
+   `log_level` are already checked. */
 typedef struct GufoCliServeServer {
   GufoCliString host;
   GufoCliSigned port;
   GufoCliUnsigned session_count;
   GufoCliUnsigned max_connections;
   GufoCliUnsigned max_request_bytes;
+  GufoCliString cors_origin;
   bool verbose;
   GufoCliString log_level;
 } GufoCliServeServer;

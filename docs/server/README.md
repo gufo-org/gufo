@@ -133,7 +133,9 @@ models:
 > front.
 
 `--host` takes a numeric IPv4 or IPv6 address; `::` accepts both. Answers
-allow any CORS origin, so browser clients work.
+allow any CORS origin (`--cors-origin *`) by default so browser clients work;
+pass `--cors-origin none` or a single `scheme://host[:port]` origin to restrict
+browser access.
 
 Gufo never logs prompts or replies, and never runs tool calls, commands or
 generated code. Only the opt-in [`--trace`](../troubleshooting.md#content-trace)

@@ -1606,13 +1606,31 @@ Request bodies, prompts and generated text are not logged.
 Tool definitions and generated tool calls are treated as data. `gufo`
 never executes tools, shell commands, URLs, or generated code.
 
-The HTTP transport uses a wildcard CORS origin on the answers its request
-pipeline and its health path produce; the two immediate refusals - the
-connection-limit 503 and the loading responder's 503 - carry none, because
-they are written outside the shared header builder. Every `OPTIONS`
-preflight answers 204 and allows the headers its
-`Access-Control-Request-Headers` names when each is a valid token (browser
-OpenAI SDKs send `x-stainless-*`), with `Vary: Access-Control-Request-Headers`;
+The HTTP transport defaults to a wildcard CORS origin (`--cors-origin *`) on
+the answers its request pipeline and its health path produce; the two immediate
+refusals - the connection-limit 503 and the loading responder's 503 - carry
+none, because they are written outside the shared header builder, and `101
+Switching Protocols` replies omit `Access-Control-*` and `Vary: Origin` under
+every mode. Passing `--cors-origin none` omits `Access-Control-*` headers on
+every response and preflight; passing a single `<scheme>://<host>[:<port>]`
+origin sets `Access-Control-Allow-Origin` to that value with `Vary: Origin`.
+When `--cors-origin` is not `*`, non-`OPTIONS` browser requests carrying a
+disallowed `Origin` header (including cross-origin WebSocket upgrades and
+CORS-safelisted `POST` requests, as well as empty or duplicate `Origin`
+headers) are rejected with 403 `forbidden_origin` before route dispatch.
+Same-origin browser requests matching a validated `Host` header remain allowed
+only for loopback literals (`localhost`, `127.0.0.1`, `[::1]`) on loopback or
+wildcard (`0.0.0.0`, `::`) binds, or the canonical bound IP literal on specific
+IP binds (never arbitrary DNS hostnames, blocking DNS rebinding, and never
+downgrading an explicit `https://` origin for the same host to `http://`);
+non-browser requests without an `Origin` header remain allowed. Saturated
+out-of-pipeline liveness answers only read the request line without running
+`Origin` rejection, while still applying the `--cors-origin` response header
+policy. Every `OPTIONS` preflight answers 204 and, unless `--cors-origin none`
+is set, allows the headers its `Access-Control-Request-Headers` names when each
+is a valid token (browser OpenAI SDKs send `x-stainless-*`), with
+`Vary: Access-Control-Request-Headers` (or
+`Vary: Origin, Access-Control-Request-Headers` for an explicit origin);
 otherwise it allows `Content-Type, Authorization, Range`. One listener serves
 inference and metrics.
 
@@ -1936,8 +1954,9 @@ server answers a poller like an idle one. A poll is never admitted as a request
 and never waits for a lane. The four aliases `/`, `/health`, `/v1/health` and
 `/healthz` take that lane; `/ready` does not, because readiness reads service
 state only the handler can see. The out-of-pipeline answer carries the shared
-header set - `Content-Type` and the three `Access-Control-*` fields - plus
-`Content-Length` and `Connection: close`; `Date` and `X-Request-Id` are absent
+header set (`Content-Type`, plus `Access-Control-*` and `Vary: Origin` as
+configured by `--cors-origin`) plus `Content-Length` and `Connection: close`;
+`Date` and `X-Request-Id` are absent
 by design, because the pipeline composes both and the liveness answer is written
 beside the pipeline. Any other request at the limit keeps the byte-identical
 503 refusal, written once its request line has been read or after 500 ms.

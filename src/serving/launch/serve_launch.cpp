@@ -100,6 +100,11 @@ bool ServeLaunchContext::PrepareServerOptions(
     std::cerr << "Error: server limits must be positive\n";
     return false;
   }
+  if (!IsValidCorsOrigin(server_.cors_origin)) {
+    std::cerr << "Error: --cors-origin must be *, none, or an origin "
+                 "(scheme://host[:port])\n";
+    return false;
+  }
   // Arm verbosity here: this runs after every server option is parsed and
   // before the first loader, cache or HTTP line is written, so one call sets
   // the level for all modalities. `-v/--verbose` is shorthand for
@@ -141,6 +146,7 @@ bool ServeLaunchContext::PrepareServerOptions(
       " port=" + std::to_string(server_.port) +
       " max_connections=" + std::to_string(server_.max_connections) +
       " max_request_bytes=" + std::to_string(server_.max_request_body_bytes) +
+      " cors_origin=" + server_.cors_origin +
       " log_level=" + std::string(LogLevelName(resolved));
   Logger::Debug("server", options_line);
   return true;
@@ -155,6 +161,7 @@ ServeResult ServeLaunchContext::Serve() {
       HttpServerOptions{
           .max_request_body_bytes = server_.max_request_body_bytes,
           .max_connections = server_.max_connections,
+          .cors_origin = server_.cors_origin,
           .keep_alive = true,
           .on_device_lost =
               [&device_lost] {

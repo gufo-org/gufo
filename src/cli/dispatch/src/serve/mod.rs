@@ -130,6 +130,8 @@ pub struct GufoCliServeServer {
     pub session_count: GufoCliUnsigned,
     pub max_connections: GufoCliUnsigned,
     pub max_request_bytes: GufoCliUnsigned,
+    /// `--cors-origin`, already checked.
+    pub cors_origin: GufoCliString,
     pub verbose: bool,
     /// `--log-level`, already checked.
     pub log_level: GufoCliString,
@@ -153,6 +155,7 @@ pub(crate) struct Server {
     pub session_count: Option<u64>,
     pub max_connections: Option<u64>,
     pub max_request_bytes: Option<u64>,
+    pub cors_origin: Option<Vec<u8>>,
     pub verbose: bool,
     pub log_level: Option<Vec<u8>>,
 }
@@ -165,6 +168,7 @@ impl Server {
             session_count: unsigned(self.session_count),
             max_connections: unsigned(self.max_connections),
             max_request_bytes: unsigned(self.max_request_bytes),
+            cors_origin: string(&self.cors_origin),
             verbose: self.verbose,
             log_level: string(&self.log_level),
         }
@@ -196,8 +200,108 @@ pub(crate) struct Request {
 }
 
 /// Help text of the options shared with `gufo serve --help`.
+const CORS_ORIGIN_HELP: &[u8] =
+    b"CORS Access-Control-Allow-Origin: *, none, or scheme://host[:port] (default: *)";
 const LOG_LEVEL_HELP: &[u8] = b"Log verbosity: error, warn, info or debug (default: info)";
 const VERBOSE_HELP: &[u8] = b"Shorthand for --log-level=debug";
+
+/// Bounded so saturated liveness replies stay well within `LIVENESS_REPLY_MAX`.
+const MAX_CORS_ORIGIN_LEN: usize = 256;
+
+/// Valid `--cors-origin` value: `*`, `none`, or `<scheme>://<host>[:<port>]`
+/// with lowercase RFC 6454 scheme/host, valid port (1..=65535, omitting
+/// default `:80` for `http` and `:443` for `https`), and no path, query,
+/// fragment, userinfo, whitespace or control bytes.
+pub(crate) fn is_valid_cors_origin(value: &[u8]) -> bool {
+    if matches!(value, b"*" | b"none") {
+        return true;
+    }
+    if value.is_empty() || value.len() > MAX_CORS_ORIGIN_LEN {
+        return false;
+    }
+    let Some(sep) = value.windows(3).position(|w| w == b"://") else {
+        return false;
+    };
+    let scheme = &value[..sep];
+    let authority = &value[sep + 3..];
+    if scheme.is_empty() || !scheme[0].is_ascii_lowercase() {
+        return false;
+    }
+    if !scheme[1..]
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'+' | b'-' | b'.'))
+    {
+        return false;
+    }
+    if authority.is_empty() {
+        return false;
+    }
+    let port: Option<&[u8]> = if authority[0] == b'[' {
+        let Some(close) = authority.iter().position(|&b| b == b']') else {
+            return false;
+        };
+        let ipv6 = &authority[1..close];
+        if ipv6.is_empty()
+            || !ipv6.iter().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f' | b':' | b'.'))
+        {
+            return false;
+        }
+        let Ok(ipv6_text) = std::str::from_utf8(ipv6) else {
+            return false;
+        };
+        if ipv6_text.parse::<std::net::Ipv6Addr>().is_err() {
+            return false;
+        }
+        let rest = &authority[close + 1..];
+        if rest.is_empty() {
+            None
+        } else if rest[0] == b':' {
+            Some(&rest[1..])
+        } else {
+            return false;
+        }
+    } else {
+        let (host, port) = match authority.iter().position(|&b| b == b':') {
+            Some(colon) => (&authority[..colon], Some(&authority[colon + 1..])),
+            None => (authority, None),
+        };
+        if host.is_empty()
+            || !host.split(|&b| b == b'.').all(|label| {
+                !label.is_empty()
+                    && label[0] != b'-'
+                    && label[label.len() - 1] != b'-'
+                    && label
+                        .iter()
+                        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+            })
+        {
+            return false;
+        }
+        port
+    };
+    if let Some(port) = port {
+        if port.is_empty()
+            || port.len() > 5
+            || port[0] == b'0'
+            || !port.iter().all(u8::is_ascii_digit)
+        {
+            return false;
+        }
+        let Ok(text) = std::str::from_utf8(port) else {
+            return false;
+        };
+        let Ok(number) = text.parse::<u16>() else {
+            return false;
+        };
+        if number == 0
+            || (scheme == b"http" && number == 80)
+            || (scheme == b"https" && number == 443)
+        {
+            return false;
+        }
+    }
+    true
+}
 
 /// The modalities `gufo serve` takes as a subcommand.
 const MODALITIES: &[&[u8]] = &[
@@ -221,6 +325,7 @@ pub(crate) struct ServerOptions {
     session_count: Option<usize>,
     max_connections: usize,
     max_request_bytes: usize,
+    cors_origin: usize,
     log_level: usize,
     verbose: usize,
 }
@@ -255,6 +360,8 @@ pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerO
         b"Server",
         Kind::Unsigned,
     );
+    let cors_origin =
+        parser.add(b"", b"--cors-origin", b"ORIGIN", CORS_ORIGIN_HELP, b"Server", Kind::Custom);
     let log_level =
         parser.add(b"", b"--log-level", b"LEVEL", LOG_LEVEL_HELP, b"Logging", Kind::Custom);
     let verbose = parser.add(b"-v", b"--verbose", b"", VERBOSE_HELP, b"Logging", Kind::Flag);
@@ -264,6 +371,7 @@ pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerO
         session_count,
         max_connections,
         max_request_bytes,
+        cors_origin,
         log_level,
         verbose,
     }
@@ -277,6 +385,13 @@ impl ServerOptions {
         name: &[u8],
         value: &[u8],
     ) -> Option<Result<(), Vec<u8>>> {
+        if index == self.cors_origin {
+            return Some(if is_valid_cors_origin(value) {
+                Ok(())
+            } else {
+                Err([name, b" must be *, none, or an origin (scheme://host[:port])"].concat())
+            });
+        }
         if index != self.log_level {
             return None;
         }
@@ -294,6 +409,7 @@ impl ServerOptions {
             session_count: self.session_count.and_then(|index| parsed.unsigned(index)),
             max_connections: parsed.unsigned(self.max_connections),
             max_request_bytes: parsed.unsigned(self.max_request_bytes),
+            cors_origin: parsed.bytes(self.cors_origin),
             verbose: parsed.flag(self.verbose),
             log_level: parsed.bytes(self.log_level),
         }

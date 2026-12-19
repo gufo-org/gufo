@@ -156,12 +156,29 @@ def main():
     # emitted at the debug tier before the model file is opened, so these all
     # fail at the named file and differ only in what they logged.
     check(["serve", "--help"], 0, "--log-level")
+    check(["serve", "--help"], 0, "--cors-origin")
     load = ["serve", "llm", "--model", "missing.gguf"]
     assert "event=options" not in run(load).stderr
     for spelling in (["-v"], ["--verbose"], ["--log-level", "debug"]):
         result = run(load + spelling)
         assert "[DEBUG] [server] event=options" in result.stderr, spelling
+        assert "cors_origin=*" in result.stderr, spelling
         assert "log_level=debug" in result.stderr, spelling
+    for cors_args, expected in (
+        (["serve", "--cors-origin", "none", "llm", "--model", "missing.gguf",
+          "-v"], "cors_origin=none"),
+        (["serve", "llm", "--cors-origin=https://app.example.com", "--model",
+          "missing.gguf", "-v"], "cors_origin=https://app.example.com"),
+        (["serve", "--cors-origin", "none", "embedding", "--model", "/missing",
+          "-v"], "cors_origin=none"),
+    ):
+        result = run(cors_args)
+        assert result.returncode == 1, (cors_args, result.stderr)
+        assert expected in result.stderr, (cors_args, result.stderr)
+    for bad_origin in ("", "NONE", "null", "http://localhost:3000/"):
+        check(["serve", "llm", "--cors-origin", bad_origin, "--model",
+               "missing.gguf"], 2,
+              "--cors-origin must be *, none, or an origin")
     for level in ("info", "warn", "error"):
         assert "event=options" not in run(
             load + ["--log-level", level]).stderr, level

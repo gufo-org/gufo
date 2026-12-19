@@ -4,6 +4,7 @@
 #include <gufo/http_server.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <cerrno>
 #include <charconv>
@@ -196,32 +197,410 @@ std::optional<std::string> RequestedCorsHeaders(const HttpRequest& req) {
 
 // The reply to a CORS preflight: 204 for every path, so each route a browser
 // calls (models, chat, audio, images, ...) passes without a route list here.
-HttpResponse PreflightResponse(const HttpRequest& req) {
+// Under `--cors-origin none`, no `Access-Control-*` headers are emitted.
+HttpResponse PreflightResponse(const HttpRequest& req,
+                               std::string_view cors_origin) {
   HttpResponse resp{.status = 204, .reason = "No Content"};
+  if (cors_origin == "none") {
+    return resp;
+  }
   resp.headers.emplace_back("Access-Control-Allow-Headers",
                             RequestedCorsHeaders(req).value_or(
                                 std::string(kDefaultCorsAllowHeaders)));
-  // The allowed headers follow the request; the origin is always `*`.
-  resp.headers.emplace_back("Vary", "Access-Control-Request-Headers");
+  resp.headers.emplace_back(
+      "Vary", cors_origin == "*" ? "Access-Control-Request-Headers"
+                                 : "Origin, Access-Control-Request-Headers");
   return resp;
 }
 
+std::string_view TrimOws(std::string_view value) {
+  const auto first = value.find_first_not_of(" \t");
+  if (first == std::string_view::npos)
+    return {};
+  return value.substr(first, value.find_last_not_of(" \t") - first + 1);
+}
+
+struct ParsedIp {
+  bool is_v6 = false;
+  std::array<std::uint8_t, 4> v4{};
+  std::array<std::uint16_t, 8> v6{};
+  bool operator==(const ParsedIp&) const = default;
+};
+
+bool ParseIpv4(std::string_view text,
+               std::array<std::uint8_t, 4>& out) noexcept {
+  std::size_t pos = 0;
+  for (std::size_t octet = 0; octet < 4; ++octet) {
+    if (octet > 0) {
+      if (pos >= text.size() || text[pos] != '.')
+        return false;
+      ++pos;
+    }
+    const std::size_t start = pos;
+    unsigned value = 0;
+    while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
+      value = value * 10 + static_cast<unsigned>(text[pos] - '0');
+      if (value > 255)
+        return false;
+      ++pos;
+    }
+    const std::size_t digits = pos - start;
+    if (digits == 0 || digits > 3 || (digits > 1 && text[start] == '0'))
+      return false;
+    out[octet] = static_cast<std::uint8_t>(value);
+  }
+  return pos == text.size();
+}
+
+bool ParseIpv6(std::string_view text, std::array<std::uint16_t, 8>& out,
+               bool require_lower) noexcept {
+  out.fill(0);
+  if (text.empty())
+    return false;
+  std::array<std::uint16_t, 8> head{};
+  std::array<std::uint16_t, 8> tail{};
+  std::size_t head_len = 0;
+  std::size_t tail_len = 0;
+  bool seen_double_colon = false;
+  std::size_t pos = 0;
+  if (text.starts_with("::")) {
+    seen_double_colon = true;
+    pos = 2;
+    if (pos == text.size())
+      return true;
+  } else if (text.front() == ':') {
+    return false;
+  }
+  while (pos < text.size()) {
+    const std::size_t total = head_len + tail_len;
+    const auto next_colon = text.find(':', pos);
+    const std::string_view segment = next_colon == std::string_view::npos
+                                         ? text.substr(pos)
+                                         : text.substr(pos, next_colon - pos);
+    if (segment.find('.') != std::string_view::npos) {
+      if (next_colon != std::string_view::npos)
+        return false;
+      std::array<std::uint8_t, 4> v4{};
+      if (!ParseIpv4(segment, v4) || total + 2 > 8)
+        return false;
+      const auto hi = static_cast<std::uint16_t>(
+          (static_cast<unsigned>(v4[0]) << 8) | v4[1]);
+      const auto lo = static_cast<std::uint16_t>(
+          (static_cast<unsigned>(v4[2]) << 8) | v4[3]);
+      if (seen_double_colon) {
+        tail[tail_len++] = hi;
+        tail[tail_len++] = lo;
+      } else {
+        head[head_len++] = hi;
+        head[head_len++] = lo;
+      }
+      pos = text.size();
+      break;
+    }
+    if (total >= 8)
+      return false;
+    const std::size_t start = pos;
+    unsigned group = 0;
+    while (pos < text.size()) {
+      const char ch = text[pos];
+      unsigned digit = 0;
+      if (ch >= '0' && ch <= '9') {
+        digit = static_cast<unsigned>(ch - '0');
+      } else if (ch >= 'a' && ch <= 'f') {
+        digit = 10u + static_cast<unsigned>(ch - 'a');
+      } else if (!require_lower && ch >= 'A' && ch <= 'F') {
+        digit = 10u + static_cast<unsigned>(ch - 'A');
+      } else {
+        break;
+      }
+      group = (group << 4) | digit;
+      ++pos;
+      if (pos - start > 4)
+        return false;
+    }
+    if (pos == start)
+      return false;
+    if (seen_double_colon) {
+      tail[tail_len++] = static_cast<std::uint16_t>(group);
+    } else {
+      head[head_len++] = static_cast<std::uint16_t>(group);
+    }
+    if (pos == text.size())
+      break;
+    if (text[pos] != ':')
+      return false;
+    ++pos;
+    if (pos == text.size())
+      return false;
+    if (text[pos] == ':') {
+      if (seen_double_colon)
+        return false;
+      seen_double_colon = true;
+      ++pos;
+      if (pos == text.size())
+        break;
+    }
+  }
+  if (seen_double_colon) {
+    if (head_len + tail_len >= 8)
+      return false;
+    for (std::size_t i = 0; i < head_len; ++i)
+      out[i] = head[i];
+    const std::size_t offset = 8 - tail_len;
+    for (std::size_t i = 0; i < tail_len; ++i)
+      out[offset + i] = tail[i];
+    return true;
+  }
+  if (head_len != 8)
+    return false;
+  out = head;
+  return true;
+}
+
+std::optional<ParsedIp> ParseIpLiteral(std::string_view text,
+                                       bool allow_scope) noexcept {
+  if (allow_scope) {
+    if (const auto pct = text.find('%'); pct != std::string_view::npos)
+      text = text.substr(0, pct);
+  }
+  if (text.size() >= 2 && text.front() == '[' && text.back() == ']') {
+    ParsedIp ip{.is_v6 = true};
+    if (ParseIpv6(text.substr(1, text.size() - 2), ip.v6,
+                  /*require_lower=*/false)) {
+      return ip;
+    }
+    return std::nullopt;
+  }
+  ParsedIp ip{};
+  if (ParseIpv4(text, ip.v4))
+    return ip;
+  ip.is_v6 = true;
+  if (ParseIpv6(text, ip.v6, /*require_lower=*/false))
+    return ip;
+  return std::nullopt;
+}
+
+bool IsLoopbackIp(const ParsedIp& ip) noexcept {
+  if (!ip.is_v6)
+    return ip.v4[0] == 127;
+  if (ip.v6 == std::array<std::uint16_t, 8>{0, 0, 0, 0, 0, 0, 0, 1})
+    return true;
+  return ip.v6[0] == 0 && ip.v6[1] == 0 && ip.v6[2] == 0 && ip.v6[3] == 0 &&
+         ip.v6[4] == 0 && ip.v6[5] == 0xffff && (ip.v6[6] >> 8) == 127;
+}
+
+bool IsWildcardIp(const ParsedIp& ip) noexcept {
+  if (!ip.is_v6)
+    return ip.v4 == std::array<std::uint8_t, 4>{0, 0, 0, 0};
+  if (ip.v6 == std::array<std::uint16_t, 8>{0, 0, 0, 0, 0, 0, 0, 0})
+    return true;
+  return ip.v6[0] == 0 && ip.v6[1] == 0 && ip.v6[2] == 0 && ip.v6[3] == 0 &&
+         ip.v6[4] == 0 && ip.v6[5] == 0xffff && ip.v6[6] == 0 && ip.v6[7] == 0;
+}
+
+bool ParseOriginAuthority(std::string_view authority,
+                          std::string_view& host_only,
+                          std::optional<std::uint16_t>& port) noexcept {
+  port.reset();
+  if (authority.empty())
+    return false;
+  const auto is_lower = [](unsigned char c) { return c >= 'a' && c <= 'z'; };
+  const auto is_digit = [](unsigned char c) { return c >= '0' && c <= '9'; };
+  std::optional<std::string_view> port_str;
+  if (authority.front() == '[') {
+    const auto close = authority.find(']');
+    if (close == std::string_view::npos)
+      return false;
+    const std::string_view ipv6 = authority.substr(1, close - 1);
+    std::array<std::uint16_t, 8> parsed{};
+    if (!ParseIpv6(ipv6, parsed, /*require_lower=*/true))
+      return false;
+    host_only = authority.substr(0, close + 1);
+    const std::string_view rest = authority.substr(close + 1);
+    if (!rest.empty()) {
+      if (rest.front() != ':')
+        return false;
+      port_str = rest.substr(1);
+    }
+  } else {
+    const auto colon = authority.find(':');
+    const std::string_view host = colon == std::string_view::npos
+                                      ? authority
+                                      : authority.substr(0, colon);
+    if (colon != std::string_view::npos)
+      port_str = authority.substr(colon + 1);
+    if (host.empty())
+      return false;
+    std::size_t pos = 0;
+    while (true) {
+      const auto dot = host.find('.', pos);
+      const std::string_view label = dot == std::string_view::npos
+                                         ? host.substr(pos)
+                                         : host.substr(pos, dot - pos);
+      if (label.empty() || label.front() == '-' || label.back() == '-')
+        return false;
+      for (const char ch : label) {
+        const auto c = static_cast<unsigned char>(ch);
+        if (!is_lower(c) && !is_digit(c) && ch != '-')
+          return false;
+      }
+      if (dot == std::string_view::npos)
+        break;
+      pos = dot + 1;
+    }
+    host_only = host;
+  }
+  if (port_str.has_value()) {
+    if (port_str->empty() || port_str->size() > 5 || port_str->front() == '0')
+      return false;
+    unsigned number = 0;
+    for (const char ch : *port_str) {
+      const auto c = static_cast<unsigned char>(ch);
+      if (!is_digit(c))
+        return false;
+      number = number * 10 + static_cast<unsigned>(c - '0');
+    }
+    if (number == 0 || number > 65535)
+      return false;
+    port = static_cast<std::uint16_t>(number);
+  }
+  return true;
+}
+
+// Same-origin `Host` fallback never trusts arbitrary DNS hostnames, blocking
+// DNS rebinding across loopback, wildcard (`0.0.0.0`, `::`), and LAN binds.
+bool IsAllowedSameOriginHost(std::string_view host_only,
+                             std::string_view bind_host) {
+  const auto host_ip = ParseIpLiteral(host_only, /*allow_scope=*/false);
+  const auto is_loopback_host = [&] {
+    if (host_only == "localhost" || host_only == "127.0.0.1" ||
+        host_only == "[::1]") {
+      return true;
+    }
+    return host_ip.has_value() && host_ip->is_v6 &&
+           host_ip->v6 == std::array<std::uint16_t, 8>{0, 0, 0, 0, 0, 0, 0, 1};
+  };
+  const std::string lower_bind = ToLower(TrimOws(bind_host));
+  if (lower_bind == "localhost")
+    return is_loopback_host();
+  const auto bind_ip = ParseIpLiteral(lower_bind, /*allow_scope=*/true);
+  if (!bind_ip.has_value())
+    return false;
+  if (IsWildcardIp(*bind_ip))
+    return is_loopback_host();
+  if (IsLoopbackIp(*bind_ip))
+    return is_loopback_host() || (host_ip.has_value() && *host_ip == *bind_ip);
+  return host_ip.has_value() && *host_ip == *bind_ip;
+}
+
+bool IsAllowedRequestOrigin(const HttpRequest& req,
+                            std::string_view cors_origin,
+                            std::string_view bind_host) {
+  if (cors_origin == "*")
+    return true;
+  std::size_t origin_count = 0;
+  std::string_view origin_value;
+  std::size_t host_count = 0;
+  std::string_view host_value;
+  for (const auto& [name, value] : req.headers) {
+    const std::string lower = ToLower(name);
+    if (lower == "origin") {
+      ++origin_count;
+      origin_value = value;
+    } else if (lower == "host") {
+      ++host_count;
+      host_value = value;
+    }
+  }
+  if (origin_count == 0)
+    return true;
+  if (origin_count > 1)
+    return false;
+  const std::string_view origin = TrimOws(origin_value);
+  if (origin.empty())
+    return false;
+  if (cors_origin != "none" && origin == cors_origin)
+    return true;
+  if (host_count != 1)
+    return false;
+  const std::string lower_host = ToLower(TrimOws(host_value));
+  std::string_view host_only;
+  std::optional<std::uint16_t> host_port;
+  if (!ParseOriginAuthority(lower_host, host_only, host_port))
+    return false;
+  if (!IsAllowedSameOriginHost(host_only, bind_host))
+    return false;
+  const std::string_view http_host =
+      host_port == 80 ? host_only : std::string_view(lower_host);
+  const std::string_view https_host =
+      host_port == 443 ? host_only : std::string_view(lower_host);
+  if (origin == "https://" + std::string(https_host))
+    return true;
+  // Never downgrade an explicit https:// origin for the same host to http://,
+  // regardless of port.
+  if (cors_origin.starts_with("https://")) {
+    std::string_view cors_host;
+    std::optional<std::uint16_t> cors_port;
+    if (ParseOriginAuthority(cors_origin.substr(8), cors_host, cors_port)) {
+      if (cors_host == host_only)
+        return false;
+      const auto cors_ip = ParseIpLiteral(cors_host, /*allow_scope=*/false);
+      const auto req_ip = ParseIpLiteral(host_only, /*allow_scope=*/false);
+      if (cors_ip.has_value() && req_ip.has_value() && *cors_ip == *req_ip)
+        return false;
+    }
+  }
+  return origin == "http://" + std::string(http_host);
+}
+
 std::vector<std::pair<std::string, std::string>> BuildResponseHeaders(
-    const HttpResponse& resp) {
+    const HttpResponse& resp, std::string_view cors_origin) {
   std::vector<std::pair<std::string, std::string>> out;
-  out.reserve(resp.headers.size() + 4);
+  out.reserve(resp.headers.size() + 5);
   if (resp.status != 101 && !HasHeader(resp, "content-type")) {
     out.emplace_back("Content-Type", "application/json");
   }
-  out.emplace_back("Access-Control-Allow-Origin", "*");
-  out.emplace_back("Access-Control-Allow-Methods",
-                   "GET, POST, DELETE, OPTIONS");
-  if (!HasHeader(resp, "access-control-allow-headers")) {
-    out.emplace_back("Access-Control-Allow-Headers",
-                     std::string(kDefaultCorsAllowHeaders));
+  const bool emit_cors = resp.status != 101 && cors_origin != "none";
+  const bool need_vary_origin = emit_cors && cors_origin != "*";
+  if (emit_cors) {
+    out.emplace_back("Access-Control-Allow-Origin", std::string(cors_origin));
+    out.emplace_back("Access-Control-Allow-Methods",
+                     "GET, POST, DELETE, OPTIONS");
+    if (!HasHeader(resp, "access-control-allow-headers")) {
+      out.emplace_back("Access-Control-Allow-Headers",
+                       std::string(kDefaultCorsAllowHeaders));
+    }
   }
-  for (const auto& header : resp.headers) {
-    out.push_back(header);
+  bool vary_covered = false;
+  if (need_vary_origin) {
+    for (const auto& [name, value] : resp.headers) {
+      if (ToLower(name) != "vary")
+        continue;
+      for (const auto part : std::views::split(value, ',')) {
+        const std::string token =
+            ToLower(TrimOws(std::string_view(part.begin(), part.end())));
+        if (token == "origin" || token == "*") {
+          vary_covered = true;
+          break;
+        }
+      }
+      if (vary_covered)
+        break;
+    }
+  }
+  bool vary_emitted = vary_covered;
+  for (const auto& [name, value] : resp.headers) {
+    if (need_vary_origin && !vary_emitted && ToLower(name) == "vary") {
+      vary_emitted = true;
+      const std::string_view trimmed = TrimOws(value);
+      out.emplace_back(
+          name, trimmed.empty() ? std::string("Origin") : value + ", Origin");
+      continue;
+    }
+    out.emplace_back(name, value);
+  }
+  if (need_vary_origin && !vary_emitted) {
+    out.emplace_back("Vary", "Origin");
   }
   return out;
 }
@@ -250,11 +629,12 @@ std::vector<GufoHttpHeaderView> ToHeaderViews(
 // Connection itself - true of every answer framed here today, which are only
 // the health ones - because the transport adds both and a second copy would be
 // a duplicate header on the wire.
-std::size_t WriteAnswerBytes(const HttpResponse& resp, std::uint8_t* buf,
+std::size_t WriteAnswerBytes(const HttpResponse& resp,
+                             std::string_view cors_origin, std::uint8_t* buf,
                              std::size_t buf_len) {
   std::string head =
       "HTTP/1.1 " + std::to_string(resp.status) + " " + resp.reason + "\r\n";
-  for (const auto& [name, value] : BuildResponseHeaders(resp)) {
+  for (const auto& [name, value] : BuildResponseHeaders(resp, cors_origin)) {
     head += name;
     head += ": ";
     head += value;
@@ -1399,6 +1779,37 @@ bool IsListenAddress(const std::string& host) {
          0;
 }
 
+bool IsValidCorsOrigin(std::string_view origin) noexcept {
+  constexpr std::size_t kMaxCorsOriginLen = 256;
+  if (origin == "*" || origin == "none")
+    return true;
+  if (origin.empty() || origin.size() > kMaxCorsOriginLen)
+    return false;
+  const auto sep = origin.find("://");
+  if (sep == std::string_view::npos || sep == 0)
+    return false;
+  const std::string_view scheme = origin.substr(0, sep);
+  const std::string_view authority = origin.substr(sep + 3);
+  const auto is_lower = [](unsigned char c) { return c >= 'a' && c <= 'z'; };
+  const auto is_digit = [](unsigned char c) { return c >= '0' && c <= '9'; };
+  if (!is_lower(static_cast<unsigned char>(scheme[0])))
+    return false;
+  for (std::size_t i = 1; i < scheme.size(); ++i) {
+    const auto c = static_cast<unsigned char>(scheme[i]);
+    if (!is_lower(c) && !is_digit(c) && c != '+' && c != '-' && c != '.')
+      return false;
+  }
+  std::string_view host_only;
+  std::optional<std::uint16_t> port;
+  if (!ParseOriginAuthority(authority, host_only, port))
+    return false;
+  if (port.has_value() && ((scheme == "http" && *port == 80) ||
+                           (scheme == "https" && *port == 443))) {
+    return false;
+  }
+  return true;
+}
+
 // ---------------------------------------------------------------------------
 // HttpRequest
 // ---------------------------------------------------------------------------
@@ -1543,6 +1954,12 @@ bool HttpServer::start(std::string* error) {
     }
     return false;
   }
+  if (!IsValidCorsOrigin(options_.cors_origin)) {
+    if (error != nullptr) {
+      *error = "invalid cors_origin: must be *, none, or scheme://host[:port]";
+    }
+    return false;
+  }
   const auto on_request = [](void* context, const GufoHttpRequestView* view,
                              GufoHttpResponder* responder) noexcept {
     auto* self = static_cast<HttpServer*>(context);
@@ -1608,7 +2025,8 @@ bool HttpServer::start(std::string* error) {
     if (self == nullptr || buf == nullptr)
       return 0;
     try {
-      return WriteAnswerBytes(self->health_answer(), buf, buf_len);
+      return WriteAnswerBytes(self->health_answer(), self->options_.cors_origin,
+                              buf, buf_len);
     } catch (...) {
       Logger::Error("http", "event=liveness_reply_failed");
       return 0;
@@ -1952,7 +2370,7 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
   };
 
   const auto send_buffered = [&](const HttpResponse& resp) {
-    const auto headers = BuildResponseHeaders(resp);
+    const auto headers = BuildResponseHeaders(resp, options_.cors_origin);
     const auto header_views = ToHeaderViews(headers);
     return gufo_http_respond_buffered(
                responder, resp.status,
@@ -2020,7 +2438,10 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
       resp = Err(500, "Internal Server Error", "internal server error",
                  "internal_error", "server_exception");
     } else if (req.method == "OPTIONS") {
-      resp = PreflightResponse(req);
+      resp = PreflightResponse(req, options_.cors_origin);
+    } else if (!IsAllowedRequestOrigin(req, options_.cors_origin, host_)) {
+      resp = Err(403, "Forbidden", "cross-origin request rejected",
+                 "invalid_request_error", "forbidden_origin");
     } else {
       traced = Trace::Enabled() && IsTracedRoute(req);
       if (traced) {
@@ -2035,7 +2456,7 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
 
     if (resp.websocket) {
       response_started = true;
-      const auto headers = BuildResponseHeaders(resp);
+      const auto headers = BuildResponseHeaders(resp, options_.cors_origin);
       const auto header_views = ToHeaderViews(headers);
       // The session runs on this thread inside the call, within this
       // request's trace scope; the request is logged once it ends.
@@ -2060,7 +2481,7 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
       if (run.failure)
         std::rethrow_exception(run.failure);
     } else if (resp.streaming_body) {
-      const auto headers = BuildResponseHeaders(resp);
+      const auto headers = BuildResponseHeaders(resp, options_.cors_origin);
       const auto header_views = ToHeaderViews(headers);
       const bool is_sse = IsEventStream(resp);
       struct HeartbeatTraceCtx {

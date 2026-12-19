@@ -314,10 +314,10 @@ const LIVENESS_HEAD_LIMIT: usize = 1024;
 
 /// Bytes offered to the application for one health answer, mirroring
 /// `GUFO_HTTP_LIVENESS_REPLY_MAX` in `include/gufo/http_server.h` - the two
-/// numbers move together. Today's largest reply, the device-lost 503 with its
-/// CORS headers, is near 390 bytes, so "it did not fit" is unreachable in
-/// practice; were it ever to happen the poll is closed unanswered rather than
-/// sent a truncated answer.
+/// numbers move together. Today's largest reply, the device-lost 503 with a
+/// maximum-length 256-byte `--cors-origin` and `Vary: Origin`, is near 660
+/// bytes, so "it did not fit" is unreachable in practice; were it ever to
+/// happen the poll is closed unanswered rather than sent a truncated answer.
 const LIVENESS_REPLY_MAX: usize = 1024;
 
 /// How many connections the accept loop may hold outside the tracker while it
