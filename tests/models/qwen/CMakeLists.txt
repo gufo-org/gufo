@@ -22,6 +22,9 @@ target_compile_definitions(qwen_tokenizer_test PRIVATE
 add_qwen_cpu_test(qwen_chat_template_test
   tests/models/qwen/tokenization/chat_template_test.cpp
   "cpu;tokenization;chat_template")
+add_qwen_cpu_test(qwen_control_token_guard_test
+  tests/models/qwen/tokenization/control_token_guard_test.cpp
+  "cpu;tokenization;qwen")
 target_compile_definitions(qwen_chat_template_test PRIVATE
   GUFO_QWEN38_CHAT_TEMPLATE_REFERENCE="${PROJECT_SOURCE_DIR}/src/families/qwen/text/reference/chat_template.jinja"
   GUFO_QWEN38_GENERATION_CHAT_TEMPLATE_REFERENCE="${PROJECT_SOURCE_DIR}/src/families/qwen/text/reference/chat_template-37561816.jinja"

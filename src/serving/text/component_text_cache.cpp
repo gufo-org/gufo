@@ -3409,7 +3409,7 @@ bool ComponentTextCache::AlignToLiveFrontier(
       // A fragment that does not tokenize back to its own bytes (a split
       // UTF-8 sequence, say) cannot follow the frontier.
       try {
-        tail = impl_->runner->Tokenize(end->partial);
+        tail = impl_->runner->TokenizeControl(end->partial);
       } catch (const std::exception&) {
         return;
       }

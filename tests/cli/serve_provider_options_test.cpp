@@ -140,6 +140,14 @@ int main() {
   bool ok = true;
   std::string error;
 
+  // An unloaded backend reports no token identities, so the transport gates
+  // nothing rather than guessing a vocabulary.
+  {
+    gufo::server::InferenceBackend unloaded;
+    ok &= Expect(unloaded.SpecialTokenVocabulary().empty(),
+                 "an unloaded backend reports no special-token vocabulary");
+  }
+
   ok &= Expect(
       !Load(registry, model, {"--fixture-tokens=0"}, Flags(9), &error) &&
           created == 1 && error == "fixture runner" && received.size() == 1 &&

@@ -94,6 +94,9 @@ struct SessionTable {
 struct OutputPiece {
   std::string text;
   std::optional<DecodedLogprobs> logprobs;
+  /// The token id the runner emitted this piece under, so consumers that
+  /// distinguish real control tokens from spelled prose keep the provenance.
+  std::optional<std::uint32_t> token_id;
 };
 
 struct ScheduledRequest {

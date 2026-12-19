@@ -2,7 +2,7 @@
 //! (`ParseStructuredGeneration`). Markers in JSON strings are data; only the
 //! initial reasoning phase has markup semantics.
 
-use super::{Parsed, copy, rebase, set_text};
+use super::{Parsed, copy, rebase, set_text, spans_at};
 use crate::config::{Config, Error, Host, Initial, ToolChoice, Unsatisfied};
 use crate::events::Span;
 use crate::framing::content_before;
@@ -10,13 +10,17 @@ use crate::markers::{earliest, held_prefix, is_prefix, reasoning_tool};
 use crate::markup::qwen;
 use crate::quote::QuoteTracker;
 use crate::reasoning::{LEADING, after_separator};
-use crate::text::{NPOS, find, find_first_not_of, offset_in, substr, trim};
+use crate::text::{NPOS, find_delimiter, find_first_not_of, offset_in, substr, trim};
 
 #[allow(clippy::too_many_arguments)]
 pub fn parse(
     raw: &[u8],
     initial: Initial,
     config: &Config,
+    // Byte ranges of `raw` the runner emitted as single control tokens; a
+    // delimiter spelling is structural only inside one of them. None means
+    // the backend reports no token identities (legacy detection).
+    spans: Option<&[(usize, usize)]>,
     enforce_required: bool,
     tool_only: bool,
     quotes: &mut QuoteTracker,
@@ -42,6 +46,9 @@ pub fn parse(
         if !reasoning.open.is_empty()
             && leading != NPOS
             && raw[leading..].starts_with(&reasoning.open)
+            // Only an emitted opener token starts a reasoning phase; a
+            // spelled one assembled from ordinary pieces is prose.
+            && find_delimiter(raw, &reasoning.open, leading, spans) == leading
         {
             raw = &raw[leading..];
             initial = Initial::Reasoning;
@@ -51,7 +58,12 @@ pub fn parse(
         if raw.starts_with(&reasoning.open) {
             raw = &raw[reasoning.open.len()..];
         }
-        let end = find(raw, &reasoning.close, 0);
+        // The recorded spans address the whole response, so they move with
+        // the bytes consumed above. A close ends reasoning only where the
+        // model emitted the token; a spelled close is prose.
+        let recorded = spans_at(spans, offset_in(source, raw));
+        let spans = recorded.as_deref();
+        let end = find_delimiter(raw, &reasoning.close, 0, spans);
         quotes.reset(raw, 0);
         let call = if config.recognize_tools() {
             reasoning_tool(raw, &markup.reasoning_markers, quotes, 0)
@@ -89,6 +101,8 @@ pub fn parse(
             content,
             Initial::Content,
             config,
+            // Content-initial parses run no delimiter detection.
+            None,
             enforce_required,
             quotes,
             partial,
