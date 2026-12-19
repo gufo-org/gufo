@@ -140,7 +140,9 @@ on neither.
 
 ## Limits
 
-- Image input is refused: don't pass `--mmproj` to a pair.
+- For image input, pass the same `--mmproj` to both machines. Each one
+  encodes a request's images itself, which takes about 1 GiB more memory on
+  each and leaves rank 1 less room for its half of the prompt cache.
 - LoRA adapters are refused.
 - If either machine exits or loses the link, rank 0 fails its open requests
   and exits. Run both under a supervisor that restarts them together; a
