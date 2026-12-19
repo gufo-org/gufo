@@ -19,24 +19,43 @@
     }
   },
   "hosts": {
-    "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab": {
+    "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9": {
       "cppStandard": "C++20",
       "cpuArchitecture": "x86_64",
       "cpuLogicalCores": 32,
       "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
       "cpuPhysicalCores": 16,
-      "cxxCompiler": "GCC 15.3.0",
+      "cxxCompiler": "GCC 16.2.0",
       "gpuArchitecture": "gfx1151",
       "gpuComputeUnits": 40,
       "gpuDriver": "amdgpu",
       "gpuName": "AMD Radeon 8060S Graphics",
       "gpuPciId": "1002:1586",
-      "kernelRelease": "7.3.6-200.fc44.x86_64",
-      "memoryTotalBytes": 133614067712,
+      "kernelRelease": "7.3.7",
+      "memoryTotalBytes": 132566822912,
       "memoryType": "LPDDR5X (Unified)",
       "rocmVersion": "10.1.0",
       "schemaVersion": "1.0.0",
       "platform": "Strix Halo"
+    },
+    "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD Ryzen AI Max+ PRO 495 w/ Radeon 8065S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 16.2.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8065S",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.7",
+      "memoryTotalBytes": 201730826240,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
+      "platform": "Gorgon Halo"
     }
   },
   "engines": {
@@ -51,25 +70,57 @@
     }
   },
   "runs": {
-    "gufo-2026-12-04-1947d567-loading": {
+    "gufo-2026-12-19-f87cc9d2-single-ar": {
       "engine": "gufo",
-      "version": "1947d567a3ca73b554ce17a75cf10bac33e607a8",
-      "dirty": true,
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-04",
-      "host": "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "39505",
+        "53399",
         "--sessions",
         "1",
         "llm",
         "--model",
-        "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
         "--context",
-        "262144",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.140 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-single-drafter": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "42371",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "--context",
+        "1048576",
         "--served-model-name",
         "bench",
         "--think",
@@ -79,30 +130,288 @@
         "--speculative",
         "dspark",
         "--dspark-model",
-        "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
       ],
       "notes": [
-        "file cache reset before each launch with the supplied --drop-caches command",
-        "readiness = HTTP 200 on /ready"
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.140 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
       ]
     },
-    "gufo-2026-12-04-1947d567-memory": {
+    "gufo-2026-12-19-f87cc9d2-single-drafter-repetition": {
       "engine": "gufo",
-      "version": "1947d567a3ca73b554ce17a75cf10bac33e607a8",
-      "dirty": true,
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-04",
-      "host": "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "39091",
+        "42371",
         "--sessions",
         "1",
         "llm",
         "--model",
-        "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "--context",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "dspark",
+        "--dspark-model",
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.140 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 51685 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 51685 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar-3": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 51685 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar-4": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 51685 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar-5": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 51685 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-ar": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 36165 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-ar": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 41527 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 49671 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 43723 --sessions 2 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-3": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 47575 --sessions 4 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-4": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 53395 --sessions 6 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-5": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 55985 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 34389 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 45417 --sessions 2 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-3": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 42611 --sessions 4 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-4": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 54199 --sessions 6 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-5": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 38539 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-memory": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "40179",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
         "--context",
         "262144",
         "--served-model-name",
@@ -117,59 +426,449 @@
         "server mode: ar"
       ]
     },
-    "gufo-2026-12-04-1947d567-multi-ar-ar": {
+    "gufo-2026-12-19-f87cc9d2-loading": {
       "engine": "gufo",
-      "version": "1947d567a3ca73b554ce17a75cf10bac33e607a8",
-      "dirty": true,
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
       "build": "nix-release",
-      "date": "2026-12-04",
-      "host": "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab",
-      "notes": [
-        "gufo serve --port 43435 --sessions 8 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
-        "fresh server per concurrency level"
-      ]
-    },
-    "gufo-2026-12-04-1947d567-multi-mixed-dspark": {
-      "engine": "gufo",
-      "version": "1947d567a3ca73b554ce17a75cf10bac33e607a8",
-      "dirty": true,
-      "build": "nix-release",
-      "date": "2026-12-04",
-      "host": "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab",
-      "notes": [
-        "gufo serve --port 41865 --sessions 8 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
-        "fresh server per concurrency level"
-      ]
-    },
-    "gufo-2026-12-04-1947d567-multi-repetition-dspark": {
-      "engine": "gufo",
-      "version": "1947d567a3ca73b554ce17a75cf10bac33e607a8",
-      "dirty": true,
-      "build": "nix-release",
-      "date": "2026-12-04",
-      "host": "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab",
-      "notes": [
-        "gufo serve --port 35233 --sessions 8 llm --model DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
-        "fresh server per concurrency level"
-      ]
-    },
-    "gufo-2026-12-04-1947d567-single-ar": {
-      "engine": "gufo",
-      "version": "1947d567a3ca73b554ce17a75cf10bac33e607a8",
-      "dirty": true,
-      "build": "nix-release",
-      "date": "2026-12-04",
-      "host": "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
       "command": [
         "gufo",
         "serve",
         "--port",
-        "48859",
+        "55465",
         "--sessions",
         "1",
         "llm",
         "--model",
-        "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "--context",
+        "262144",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "dspark",
+        "--dspark-model",
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+      ],
+      "notes": [
+        "file cache reset before each launch with the supplied --drop-caches command",
+        "readiness = HTTP 200 on /ready"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-single-ar-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "39575",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "--context",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.140 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-single-drafter-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "49999",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "--context",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "dspark",
+        "--dspark-model",
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.140 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "49999",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "--context",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "dspark",
+        "--dspark-model",
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.140 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar-6": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 58173 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar-2-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 58173 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar-3-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 58173 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar-4-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 58173 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-ar-5-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 58173 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-ar-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 59553 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-ar-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 45997 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-6": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 45669 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-2-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 42705 --sessions 2 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-3-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 51239 --sessions 4 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-4-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 44273 --sessions 6 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-5-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 34557 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-6": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 58003 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-2-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 37559 --sessions 2 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-3-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 42505 --sessions 4 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-4-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 54529 --sessions 6 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-5-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "notes": [
+        "gufo serve --port 48423 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-memory-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "58469",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "--context",
+        "262144",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8"
+      ],
+      "notes": [
+        "peak device-global hipMemGetInfo used bytes (total - free), sampled every 250 ms during the request; idle_gib is the same counter before the server started",
+        "server mode: ar"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-loading-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "47211",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "--context",
+        "262144",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "dspark",
+        "--dspark-model",
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
+      ],
+      "notes": [
+        "file cache reset before each launch with the supplied --drop-caches command",
+        "readiness = HTTP 200 on /ready"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-single-ar-3": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "36f5ddb7c33158ce501f62bfed22e41b29b02c9abe0f002c0e614641c74a8cf0",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "39609",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
         "--context",
         "133760",
         "--served-model-name",
@@ -180,78 +879,9 @@
         "8"
       ],
       "notes": [
-        "pp2048/tg128; depth is a cached conversation prefix of synthetic text (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
-        "synthetic text: 1.138 tokens/word, template overhead 4 tokens"
-      ]
-    },
-    "gufo-2026-12-04-1947d567-single-dspark": {
-      "engine": "gufo",
-      "version": "1947d567a3ca73b554ce17a75cf10bac33e607a8",
-      "dirty": true,
-      "build": "nix-release",
-      "date": "2026-12-04",
-      "host": "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "51385",
-        "--sessions",
-        "1",
-        "llm",
-        "--model",
-        "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
-        "--context",
-        "133760",
-        "--served-model-name",
-        "bench",
-        "--think",
-        "off",
-        "--max-pending-per-client",
-        "8",
-        "--speculative",
-        "dspark",
-        "--dspark-model",
-        "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
-      ],
-      "notes": [
-        "pp2048/tg128; depth is a cached conversation prefix of synthetic text (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
-        "synthetic text: 1.138 tokens/word, template overhead 4 tokens"
-      ]
-    },
-    "gufo-2026-12-04-1947d567-single-dspark-repetition": {
-      "engine": "gufo",
-      "version": "1947d567a3ca73b554ce17a75cf10bac33e607a8",
-      "dirty": true,
-      "build": "nix-release",
-      "date": "2026-12-04",
-      "host": "de492be50f8763a75871ca886b7fefe6d8db3548211d7dbbd8883618ac4abeab",
-      "command": [
-        "gufo",
-        "serve",
-        "--port",
-        "52507",
-        "--sessions",
-        "1",
-        "llm",
-        "--model",
-        "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
-        "--context",
-        "133760",
-        "--served-model-name",
-        "bench",
-        "--think",
-        "off",
-        "--max-pending-per-client",
-        "8",
-        "--speculative",
-        "dspark",
-        "--dspark-model",
-        "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
-      ],
-      "notes": [
-        "pp2048/tg128; depth is a cached conversation prefix of synthetic text (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
-        "synthetic text: 1.138 tokens/word, template overhead 4 tokens"
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.143 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
       ]
     }
   },
@@ -275,22 +905,31 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "gufo",
+          "engine": "llama.cpp",
           "params": {
             "depth": 0
           },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096
+          },
           "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-ar",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1071.83,
-              "sd": 37.86,
-              "n": 3
+              "value": 942.19,
+              "sd": null,
+              "n": 1
             },
             "decode_tok_s": {
-              "value": 18.48,
-              "sd": 0.79,
-              "n": 3
+              "value": 17.16,
+              "sd": null,
+              "n": 1
             }
           }
         },
@@ -300,148 +939,19 @@
             "depth": 4096
           },
           "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-ar",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
           "metrics": {
             "prefill_tok_s": {
-              "value": 1086.21,
-              "sd": 12.49,
-              "n": 3
+              "value": 1126.98,
+              "sd": null,
+              "n": 1
             },
             "decode_tok_s": {
-              "value": 19.24,
-              "sd": 0.07,
-              "n": 3
+              "value": 20.15,
+              "sd": null,
+              "n": 1
             }
           }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 8192
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1100.04,
-              "sd": 13.51,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 19.28,
-              "sd": 0.13,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 12288
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1023.64,
-              "sd": 64.45,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 19.46,
-              "sd": 0.12,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 16384
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1033.82,
-              "sd": 43.19,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 19.36,
-              "sd": 0.13,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 32768
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 975.88,
-              "sd": 43.1,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 19.29,
-              "sd": 0.22,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 65536
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 934.37,
-              "sd": 49.75,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 18.33,
-              "sd": 0.45,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 131072
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-ar",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 898.97,
-              "sd": 23.46,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 18.75,
-              "sd": 0.08,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "llama.cpp",
-          "params": {
-            "depth": 0
-          },
-          "status": "unsupported",
-          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
-          "declared": true
         },
         {
           "engine": "llama.cpp",
@@ -453,6 +963,46 @@
           "declared": true
         },
         {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1008.99,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 18.6,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1126.47,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 20.06,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
           "engine": "llama.cpp",
           "params": {
             "depth": 8192
@@ -460,6 +1010,46 @@
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1026.3,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 18.9,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1144.54,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.99,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
@@ -471,6 +1061,46 @@
           "declared": true
         },
         {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1019.46,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.12,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1142.83,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.88,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
           "engine": "llama.cpp",
           "params": {
             "depth": 16384
@@ -478,6 +1108,46 @@
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 999.13,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 18.77,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1119.99,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.93,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
@@ -489,6 +1159,46 @@
           "declared": true
         },
         {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 942.91,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 17.74,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-3",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1096.81,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.67,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
           "engine": "llama.cpp",
           "params": {
             "depth": 65536
@@ -498,9 +1208,196 @@
           "declared": true
         },
         {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 904.56,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 18.41,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1033.32,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.18,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
           "engine": "llama.cpp",
           "params": {
             "depth": 131072
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 820.27,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 17.95,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 939.27,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 18.55,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 262144
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 697.79,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 16.61,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 774.5,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 17.1,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 524288
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 555.94,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 14.67,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 616.89,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 15.24,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 1000000
           },
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
@@ -529,342 +1426,6 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "gufo",
-          "params": {
-            "depth": 0,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1041.31,
-              "sd": 36.8,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 26.04,
-              "sd": 1.21,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 0,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1079.36,
-              "sd": 30.66,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 64.57,
-              "sd": 7.07,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 4096,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1075.97,
-              "sd": 6.8,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 26.64,
-              "sd": 0.55,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 4096,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1038.02,
-              "sd": 19.71,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 69.57,
-              "sd": 1.33,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 8192,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1098.1,
-              "sd": 11.96,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 28.33,
-              "sd": 0.92,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 8192,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1056.98,
-              "sd": 14.05,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 71.92,
-              "sd": 0.38,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 12288,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1045.5,
-              "sd": 37.8,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 26.71,
-              "sd": 1.21,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 12288,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1027.1,
-              "sd": 73.01,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 68.85,
-              "sd": 1.51,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 16384,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1032.35,
-              "sd": 34.17,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 28.02,
-              "sd": 0.61,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 16384,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 1004.93,
-              "sd": 43.87,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 67.03,
-              "sd": 0.96,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 32768,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 992.37,
-              "sd": 61.22,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 27.68,
-              "sd": 2.73,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 32768,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 971.4,
-              "sd": 55.96,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 64.1,
-              "sd": 1.3,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 65536,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 910.09,
-              "sd": 28.44,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 21.51,
-              "sd": 1.18,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 65536,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 938.07,
-              "sd": 23.55,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 63.03,
-              "sd": 2.08,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 131072,
-            "workload": "mixed"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 892.16,
-              "sd": 8.94,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 25.83,
-              "sd": 0.34,
-              "n": 3
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "depth": 131072,
-            "workload": "repetitive"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-single-dspark-repetition",
-          "metrics": {
-            "prefill_tok_s": {
-              "value": 923.89,
-              "sd": 25.5,
-              "n": 3
-            },
-            "decode_tok_s": {
-              "value": 61.24,
-              "sd": 3.06,
-              "n": 3
-            }
-          }
-        },
-        {
           "engine": "llama.cpp",
           "params": {
             "depth": 0,
@@ -883,6 +1444,90 @@
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 932.7,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 23.45,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1098.88,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 61.82,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1138.89,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 29.47,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1192.16,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 75.28,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
@@ -905,6 +1550,90 @@
           "declared": true
         },
         {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1023.14,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 30.69,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1085.05,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 65.82,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1133.08,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 34.15,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1180.92,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 73.88,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
           "engine": "llama.cpp",
           "params": {
             "depth": 8192,
@@ -923,6 +1652,90 @@
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1030.33,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 30.53,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1107.28,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 67.72,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1128.65,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 31.23,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1176.98,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 73.85,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
@@ -945,6 +1758,90 @@
           "declared": true
         },
         {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1008.9,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 30.66,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1093.79,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 66.58,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1128.04,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 25.6,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1171.72,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 71.5,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
           "engine": "llama.cpp",
           "params": {
             "depth": 16384,
@@ -963,6 +1860,90 @@
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 997.19,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 27.88,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1054.0,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 66.23,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1104.51,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 27.63,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1143.04,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 71.47,
+              "sd": null,
+              "n": 1
+            }
+          }
         },
         {
           "engine": "llama.cpp",
@@ -985,6 +1966,90 @@
           "declared": true
         },
         {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 937.12,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 17.49,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 998.69,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 56.79,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1064.99,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 22.95,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1109.68,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 67.24,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
           "engine": "llama.cpp",
           "params": {
             "depth": 65536,
@@ -1005,6 +2070,90 @@
           "declared": true
         },
         {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 922.25,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 26.97,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 908.39,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 55.48,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1025.39,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 28.21,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1049.21,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 67.28,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
           "engine": "llama.cpp",
           "params": {
             "depth": 131072,
@@ -1018,6 +2167,318 @@
           "engine": "llama.cpp",
           "params": {
             "depth": 131072,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 826.45,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.87,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 912.78,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 55.04,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 912.12,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 26.28,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 931.33,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 58.28,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 685.68,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 21.11,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 740.13,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 47.61,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 756.56,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 19.9,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 757.52,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 50.08,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 556.73,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 16.15,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 594.19,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 36.56,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000,
+            "workload": "mixed"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 609.38,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 18.22,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000,
+            "workload": "repetitive"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 629.42,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 38.55,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 1000000,
+            "workload": "mixed"
+          },
+          "status": "unsupported",
+          "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
+          "declared": true
+        },
+        {
+          "engine": "llama.cpp",
+          "params": {
+            "depth": 1000000,
             "workload": "repetitive"
           },
           "status": "unsupported",
@@ -1044,76 +2505,6 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 1
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-ar-ar",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 16.8250020419966,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 2
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-ar-ar",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 31.303844789118443,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 4
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-ar-ar",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 53.010022982603566,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 6
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-ar-ar",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 69.4116631715003,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 8
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-ar-ar",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 81.7697556139096,
-              "n": 1
-            }
-          }
-        },
-        {
           "engine": "llama.cpp",
           "params": {
             "concurrency": 1
@@ -1157,6 +2548,146 @@
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 14.870829655275177,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 31.350467273821224,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 58.35671559092083,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 73.4960217052806,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 85.57701016060923,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-6",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 20.36822612628714,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-2-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 34.48378807097872,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-3-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 56.6361899910352,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-4-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 72.53312165297636,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-ar-5-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 83.73880432964079,
+              "n": 1
+            }
+          }
         }
       ]
     },
@@ -1180,166 +2711,6 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 1,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-mixed-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 24.929676459963375,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 1,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-repetition-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 52.96164697223483,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 2,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-mixed-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 42.802764198192776,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 2,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-repetition-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 77.15528785503862,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 4,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-mixed-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 65.17774211335396,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 4,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-repetition-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 95.85429971725708,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 6,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-mixed-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 73.9466859282922,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 6,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-repetition-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 104.89663699481828,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 8,
-            "workload": "mixed",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-mixed-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 85.85233546439923,
-              "n": 1
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "concurrency": 8,
-            "workload": "repetitive",
-            "mode": "drafter"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-multi-repetition-dspark",
-          "metrics": {
-            "aggregate_decode_tok_s": {
-              "value": 105.74911296245445,
-              "n": 1
-            }
-          }
-        },
-        {
           "engine": "llama.cpp",
           "params": {
             "concurrency": 1,
@@ -1448,6 +2819,390 @@
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 14.925022521602456,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 15.27120077252194,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 45.590286079169815,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 45.372377641534584,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 30.176691415916814,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 64.79494982335856,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 51.06122867278316,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 83.32393567211906,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 62.10713179192783,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 97.9908028216237,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 77.5100139466814,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 96.55227889693853,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "ar"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-ar-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 20.380442568488107,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-6",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 27.289548851056686,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "ar"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-ar-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 68.39542380603726,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-6",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 75.66772051859753,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-2-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 43.41240838728978,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-2-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 90.63795586139932,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-3-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 65.39027575262149,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-3-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 103.61017144530668,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-4-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 74.53206269117533,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-4-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 114.41052848567239,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-dspark-5-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 91.18634894684017,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-dspark-5-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 109.12909177049619,
+              "n": 1
+            }
+          }
         }
       ]
     },
@@ -1467,21 +3222,6 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "gufo",
-          "params": {
-            "model_variant": "default"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-loading",
-          "metrics": {
-            "load_ready_s": {
-              "value": 23.45,
-              "sd": null,
-              "n": 1
-            }
-          }
-        },
-        {
           "engine": "llama.cpp",
           "params": {
             "model_variant": "default"
@@ -1489,6 +3229,36 @@
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-loading",
+          "metrics": {
+            "load_ready_s": {
+              "value": 29.448,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "default"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-loading-2",
+          "metrics": {
+            "load_ready_s": {
+              "value": 51.187,
+              "sd": null,
+              "n": 1
+            }
+          }
         }
       ]
     },
@@ -1509,32 +3279,6 @@
       "compare": "llama.cpp",
       "results": [
         {
-          "engine": "gufo",
-          "params": {
-            "workload": "16K prefix, pp4096 + tg128"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-memory",
-          "metrics": {
-            "peak_device_memory_bytes": {
-              "value": 132166881116.16
-            }
-          }
-        },
-        {
-          "engine": "gufo",
-          "params": {
-            "workload": "pp2048 + tg128"
-          },
-          "status": "measured",
-          "run": "gufo-2026-12-04-1947d567-memory",
-          "metrics": {
-            "peak_device_memory_bytes": {
-              "value": 132166881116.16
-            }
-          }
-        },
-        {
           "engine": "llama.cpp",
           "params": {
             "workload": "16K prefix, pp4096 + tg128"
@@ -1551,6 +3295,58 @@
           "status": "unsupported",
           "reason": "llama.cpp 59b716523 (ROCm, gfx1151) aborts on the benchmark prompts: MUL_MAT_ID fails with \"no kernel image is available for execution on the device\" on a 7,800-word prompt. On shorter prompts it runs with -cmoe, mmap and a 90 GiB MoE cache, but prefill stays under 5 tok/s (a 2,048-token prompt unfinished after 7 minutes): the 154 GiB backbone does not fit 128 GiB, and prefill batches read their experts from the SSD.",
           "declared": true
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "16K prefix, pp4096 + tg128"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-memory",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 131726646968.32
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "pp2048 + tg128"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-memory",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 131726646968.32
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "16K prefix, pp4096 + tg128"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-memory-2",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 167997645783.04
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "workload": "pp2048 + tg128"
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-memory-2",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 166838004613.12
+            }
+          }
         }
       ]
     }
