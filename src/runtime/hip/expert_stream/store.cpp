@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -33,6 +34,7 @@
 #include "src/platform/os/os_info.hpp"
 #include "src/platform/os/pages.hpp"
 #include "src/runtime/hip/address_space.hpp"
+#include "src/runtime/hip/admission_query.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -60,7 +62,11 @@ constexpr uint64_t kChunkBytes = 128ull << 20;
  * used. A chunk is a run of pages and owns the slots that end in it.
  * Where the device heap is smaller than host memory, or the device has no
  * virtual memory management, the whole cache is managed memory instead,
- * one allocation per chunk. */
+ * one allocation per chunk, except where device memory is not host memory
+ * and an integrated GPU's dedicated memory exceeds the host's available
+ * memory (Windows with a BIOS carve-out): there each chunk is a hipMalloc
+ * allocation in the dedicated memory, which the cache then grows into
+ * (DedicatedHeap). */
 constexpr uint64_t kPageBytes = 2ull << 20;
 
 struct Chunk {
@@ -139,6 +145,20 @@ bool DevicePagesAvailable(int device) {
     return false;
   }
   return mem::HeapCoversHost(heap_total, host ? host->total_bytes : 0);
+}
+
+/* The integrated GPU's dedicated memory, where device memory is not host
+ * memory and it exceeds the host's available memory
+ * (hip::PrefersDedicatedMemory): the cache grows into it alone, not into the
+ * rest of the device heap, which is host RAM. Nullopt elsewhere. */
+std::optional<uint64_t> DedicatedHeap() {
+  if (platform::DevicePagesUseHostMemory())
+    return std::nullopt;
+  const auto local = gufo::hip::QueryDeviceLocalBudget();
+  if (!local || !gufo::hip::PrefersDedicatedMemory(local->dedicated_bytes,
+                                                   AvailableMemory()))
+    return std::nullopt;
+  return local->dedicated_bytes;
 }
 
 /* Unmaps `mapped_bytes` from `at` and releases `count` page handles. */
@@ -858,6 +878,10 @@ struct Store::Impl {
   int device = 0;
   bool device_pages = false;   // DevicePagesAvailable at Create
   bool pages_refused = false;  // until chunks are freed
+  /* The cache lives in the GPU's dedicated memory, dedicated_bytes of the
+   * device heap (DedicatedHeap at Create). */
+  bool dedicated_heap = false;
+  uint64_t dedicated_bytes = 0;
   /* After a failed remap barrier (stamped settle_failed_at): growth that
    * needs one waits until settle_retry, settle_backoff after the failure. A
    * barrier that succeeds after it, here or elsewhere, ends the back-off. */
@@ -1030,8 +1054,18 @@ struct Store::Impl {
   }
 
   /* Memory the cache may take now: host memory, and with device pages the
-   * device heap too, which they are charged to. */
+   * device heap too, which they are charged to; in the dedicated heap, its
+   * free dedicated memory alone. */
   uint64_t available_memory() const {
+    if (dedicated_heap) {
+      size_t heap_free = 0, heap_total = 0;
+      if (mem::MemGetInfo(&heap_free, &heap_total) != hipSuccess) {
+        (void)hipGetLastError();
+        return 0;
+      }
+      return gufo::hip::DedicatedFreeBytes(heap_free, heap_total,
+                                           dedicated_bytes);
+    }
     const uint64_t host = AvailableMemory();
     if (!device_pages)
       return host;
@@ -1159,11 +1193,18 @@ struct Store::Impl {
       range.used += count * slot_bytes;
     } else {
       void* allocation = nullptr;
-      if (gufo::hip::AllocateManaged(
-              &allocation, count * slot_bytes + read_margin) != hipSuccess)
+      const size_t bytes = count * slot_bytes + read_margin;
+      if (dedicated_heap) {
+        // A full carve-out refuses the chunk: the cache stops growing.
+        if (hipMalloc(&allocation, bytes) != hipSuccess) {
+          (void)hipGetLastError();
+          return false;
+        }
+      } else if (gufo::hip::AllocateManaged(&allocation, bytes) != hipSuccess) {
         return false;
+      }
       chunk.base = static_cast<uint8_t*>(allocation);
-      chunk.bytes = count * slot_bytes + read_margin;
+      chunk.bytes = bytes;
       first = chunk.base;
     }
     const uint64_t bytes = count * slot_bytes;
@@ -1626,6 +1667,18 @@ std::unique_ptr<Store> Store::Create(const Layout& layout,
   }
   store->device = device;
   store->device_pages = DevicePagesAvailable(device);
+  if (const std::optional<uint64_t> dedicated =
+          store->device_pages ? std::nullopt : DedicatedHeap()) {
+    store->dedicated_heap = true;
+    store->dedicated_bytes = *dedicated;
+    gufo::server::Logger::LogFormatted(
+        gufo::server::LogLevel::kInfo, tag,
+        "expert cache in dedicated GPU memory: %.2f of %.2f GiB free there, "
+        "%.2f GiB of host memory available",
+        static_cast<double>(store->available_memory()) / kGiB,
+        static_cast<double>(*dedicated) / kGiB,
+        static_cast<double>(AvailableMemory()) / kGiB);
+  }
   // A cache that lost pages maps new ones at the same addresses, which must
   // wait for the device's work (RemapBarrier), as Gufo's page pool does.
   if (store->device_pages)
@@ -2890,6 +2943,14 @@ uint64_t Store::ReleasedBytes() const {
 
 uint64_t Store::FloorBytes() const {
   return impl_->live_floor();
+}
+
+bool Store::InDeviceMemory() const {
+  return impl_->dedicated_heap;
+}
+
+uint64_t Store::AvailableBytes() const {
+  return impl_->dedicated_heap ? impl_->available_memory() : AvailableMemory();
 }
 
 bool Store::PrefetchIdle() const {

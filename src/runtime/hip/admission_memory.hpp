@@ -57,6 +57,31 @@ namespace gufo::hip {
   return std::max(hip_free, std::min(budget_left, host_left));
 }
 
+/// Whether memory that lasts, such as a streamed model's expert cache, belongs
+/// in the integrated GPU's dedicated memory rather than in host RAM: the
+/// firmware reserved more for the GPU (`dedicated`, 0 when unknown) than the
+/// host has available. A Strix Halo under Windows with 96 GiB of its 128 set
+/// aside for the GPU leaves the host about 17 GiB. Only where device memory
+/// is not host memory (platform::DevicePagesUseHostMemory is false).
+[[nodiscard]] inline bool PrefersDedicatedMemory(
+    std::uint64_t dedicated, std::uint64_t host_available) noexcept {
+  return dedicated > host_available;
+}
+
+/// Free bytes of the device heap's dedicated part. Windows reports a heap of
+/// the dedicated memory plus part of host RAM (`hip_total` above
+/// `dedicated`) and fills the dedicated part first, so the dedicated memory
+/// left is HIP's free figure less that shared part. Without a dedicated size
+/// (0), or one that covers the heap, HIP's figure stands.
+[[nodiscard]] inline std::uint64_t DedicatedFreeBytes(
+    std::uint64_t hip_free, std::uint64_t hip_total,
+    std::uint64_t dedicated) noexcept {
+  if (dedicated == 0 || dedicated >= hip_total)
+    return hip_free;
+  const std::uint64_t shared = hip_total - dedicated;
+  return hip_free > shared ? hip_free - shared : 0;
+}
+
 /// Host RAM kept out of the state capacity on such a GPU. On a Strix Halo under
 /// Windows, a Flash-Next session costs about its state and lazy scratch, so one
 /// admitted at the limit leaves the OS about this much, more than the 4 GiB an

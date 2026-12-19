@@ -160,15 +160,22 @@ free slot of its class, or of a larger one once its class cannot grow.
 
 **Residence.** The cache is mapped from 2 MiB device pages (`hipMemCreate`)
 where the device supports virtual memory management and its heap covers host
-memory (`mem::HeapCoversHost`), and from managed memory elsewhere. On a
-unified-memory device both are host RAM; the difference is that the kernel
-may swap managed pages, turning later hits into page faults and making a
-release under pressure read swapped pages back. Device pages are not
-swapped, and they are what lending through `mem::PageLender` needs. Each
-class's slots lie back to back in one reserved address range, mapped in
-128 MiB chunks as the class grows, so slots may cross pages and no chunk
-leaves a part page unused. The cache grows only while both the host and the
-device heap stay above the floor.
+memory (`mem::HeapCoversHost`), and from managed memory elsewhere, except
+where device memory is not host memory (Windows) and an integrated GPU's
+dedicated memory exceeds the host's available memory: a BIOS carve-out such
+as 96 GiB of Variable Graphics Memory on a 128 GiB Strix Halo, which leaves
+Windows about 17 GiB free. There managed memory is that host RAM, so the
+cache is `hipMalloc` chunks in the dedicated memory instead, and grows only
+into its free part: HIP's heap adds part of host RAM to the carve-out (12 GiB
+there) and fills the carve-out first (gufo-org/gufo#2136). On a
+unified-memory device both device pages and managed memory are host RAM;
+the difference is that the kernel may swap managed pages, turning later hits
+into page faults and making a release under pressure read swapped pages
+back. Device pages are not swapped, and they are what lending through
+`mem::PageLender` needs. Each class's slots lie back to back in one reserved
+address range, mapped in 128 MiB chunks as the class grows, so slots may
+cross pages and no chunk leaves a part page unused. The cache grows only
+while both the host and the device heap stay above the floor.
 
 Releasing and regrowing reuses addresses. Until a barrier has flushed its
 translations, the device keeps reaching the page an address had before it
@@ -245,10 +252,11 @@ struct TextRunnerExpertCacheClaim {
 
 Once the sessions and the prompt cache's backing exist, serving gives the
 prompt cache its budget (`--cache-ram-bytes`, or the share times the
-sessions), then grants the store what it holds plus `HostAvailableBytes()`,
-less the headroom and the prompt-cache budget its backing has not committed
-yet. It calls `Store::Fit(grant)` and logs both budgets
-(`expert_cache_grant`).
+sessions), then grants the store what it holds plus `Store::AvailableBytes()`
+(`HostAvailableBytes()`, or the free dedicated memory where the cache lives
+there), less the headroom and, where both take host memory, the prompt-cache
+budget its backing has not committed yet. It calls `Store::Fit(grant)` and
+logs both budgets (`expert_cache_grant`).
 
 - **A fixed share per session, not a ratio.** What the prompt cache needs
   follows the workload (sessions, context, prefix reuse), not the machine's
@@ -401,8 +409,8 @@ the cache size.
 The header is experimental and carries no compatibility promise; extensions
 declare the API version they need and raise it as the store changes. The
 option names (`--stream-experts`, `--expert-cache-bytes`) belong to the
-extensions. The store is tested on Linux on Strix Halo (`gfx1151`); the
-Windows read path builds through the platform layer but is not run.
+extensions. The store is tested on Linux on Strix Halo (`gfx1151`), and on
+Windows there with a 96 GiB carve-out holding the cache.
 
 One pull request carries two change records: the store (with its HIP test,
 the caller-stream contract and `tools/expert_stream/`), and the serving claim
