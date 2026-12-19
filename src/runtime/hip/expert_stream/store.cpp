@@ -1803,7 +1803,7 @@ namespace {
 bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
              uint32_t n_tokens, const void** tables,
              bool (*overlap)(void*, const Overlap*), void* overlap_context,
-             hipEvent_t routes_ready, hipStream_t stream);
+             hipEvent_t routes_ready, hipStream_t stream, uint32_t route_width);
 bool prefetch(Store::Impl* store, uint32_t layer, const int32_t* experts,
               uint32_t count, bool wide);
 std::array<uint32_t, kMaxPieces> piece_order(const Store::Impl* store,
@@ -2294,13 +2294,16 @@ void trace_snapshot(Store::Impl* store) {
 bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
              uint32_t n_tokens, const void** tables,
              bool (*overlap)(void*, const Overlap*), void* overlap_context,
-             hipEvent_t routes_ready, hipStream_t stream) {
+             hipEvent_t routes_ready, hipStream_t stream,
+             uint32_t route_width) {
   const uint32_t n_expert = store->n_expert;
   const uint32_t n_pieces = store->n_pieces;
   const uint32_t top_k = store->top_k;
   const Policy& policy = store->policy;
   const char* tag = policy.log_tag.c_str();
-  if (layer >= store->n_layer || !routes || !n_tokens || !tables)
+  const uint32_t width = route_width ? route_width : top_k;
+  if (layer >= store->n_layer || !routes || !n_tokens || !tables ||
+      width < top_k)
     return false;
   const auto start = std::chrono::steady_clock::now();
   std::FILE* const trace = store->trace;
@@ -2320,50 +2323,51 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
       store->warm_cv.notify_one();
     }
   }
-  std::vector<int32_t> ids(n_routes);
+  const size_t n_read = static_cast<size_t>(n_tokens) * width;
+  std::vector<int32_t> ids(n_read);
   if (routes_ready) {
     if (!store->routes_stream &&
         hipStreamCreateWithFlags(&store->routes_stream, hipStreamNonBlocking) !=
             hipSuccess)
       return false;
-    if (store->routes_capacity < n_routes) {
+    if (store->routes_capacity < n_read) {
       if (store->routes_host)
         (void)hipHostFree(store->routes_host);
       store->routes_host = nullptr;
       store->routes_capacity = 0;
       if (hipHostMalloc(reinterpret_cast<void**>(&store->routes_host),
-                        n_routes * sizeof(int32_t)) != hipSuccess)
+                        n_read * sizeof(int32_t)) != hipSuccess)
         return false;
-      store->routes_capacity = n_routes;
+      store->routes_capacity = n_read;
     }
     if (hipStreamWaitEvent(store->routes_stream, routes_ready, 0) !=
             hipSuccess ||
-        hipMemcpyAsync(store->routes_host, routes, n_routes * sizeof(int32_t),
+        hipMemcpyAsync(store->routes_host, routes, n_read * sizeof(int32_t),
                        hipMemcpyDeviceToHost,
                        store->routes_stream) != hipSuccess ||
         hipStreamSynchronize(store->routes_stream) != hipSuccess)
       return false;
-    std::copy_n(store->routes_host, n_routes, ids.begin());
+    std::copy_n(store->routes_host, n_read, ids.begin());
   } else if (stream) {
     // Waiting for the copy also finishes the stream's earlier kernels, which
     // may still read the previous tables and stage rows. The routes land in
     // pinned memory and the wait spins: the host queues the experts as soon
     // as the routes exist.
-    if (store->routes_capacity < n_routes) {
+    if (store->routes_capacity < n_read) {
       if (store->routes_host)
         (void)hipHostFree(store->routes_host);
       store->routes_host = nullptr;
       store->routes_capacity = 0;
       if (hipHostMalloc(reinterpret_cast<void**>(&store->routes_host),
-                        n_routes * sizeof(int32_t)) != hipSuccess)
+                        n_read * sizeof(int32_t)) != hipSuccess)
         return false;
-      store->routes_capacity = n_routes;
+      store->routes_capacity = n_read;
     }
     if (!store->routes_done &&
         hipEventCreateWithFlags(&store->routes_done, hipEventDisableTiming) !=
             hipSuccess)
       return false;
-    if (hipMemcpyAsync(store->routes_host, routes, n_routes * sizeof(int32_t),
+    if (hipMemcpyAsync(store->routes_host, routes, n_read * sizeof(int32_t),
                        hipMemcpyDeviceToHost, stream) != hipSuccess ||
         hipEventRecord(store->routes_done, stream) != hipSuccess)
       return false;
@@ -2372,8 +2376,8 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
     }
     if (state != hipSuccess)
       return false;
-    std::copy_n(store->routes_host, n_routes, ids.begin());
-  } else if (hipMemcpy(ids.data(), routes, n_routes * sizeof(int32_t),
+    std::copy_n(store->routes_host, n_read, ids.begin());
+  } else if (hipMemcpy(ids.data(), routes, n_read * sizeof(int32_t),
                        hipMemcpyDeviceToHost) != hipSuccess) {
     return false;
   }
@@ -2382,6 +2386,23 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
           std::chrono::steady_clock::now() - start)
           .count();
   const uint64_t trace_routes = trace ? trace_now() : 0;
+  /* Ranks past top_k only restart their experts' ages, in passes of at most
+   * recent_rows tokens; the routes become the first top_k of each row. */
+  std::vector<int32_t> ranked;
+  for (uint32_t t = 0; width > top_k && t < n_tokens; ++t) {
+    const int32_t* row = ids.data() + static_cast<size_t>(t) * width;
+    for (uint32_t j = top_k; j < width; ++j) {
+      if (row[j] < -1 || row[j] >= static_cast<int32_t>(n_expert)) {
+        gufo::server::Logger::LogFormatted(gufo::server::LogLevel::kError, tag,
+                                           "invalid ranked expert %d", row[j]);
+        return false;
+      }
+      if (row[j] >= 0 && n_tokens <= policy.recent_rows)
+        ranked.push_back(row[j]);
+    }
+    std::copy_n(row, top_k, ids.begin() + static_cast<size_t>(t) * top_k);
+  }
+  ids.resize(n_routes);
   std::vector<uint32_t>& counts = store->counts;
   std::vector<uint32_t>& recent = store->recent;
   std::fill(counts.begin(), counts.end(), 0u);
@@ -2433,6 +2454,16 @@ bool prepare(Store::Impl* store, uint32_t layer, const int32_t* routes,
     admit[e] =
         n_tokens <= policy.recent_rows || recent[e] ||
         counts[e] >= std::max(4u, std::min(n_tokens, policy.narrow_rows) / 32);
+  }
+  for (const int32_t e : ranked) {
+    if (counts[e])
+      continue;
+    Entry& entry = store->entry(layer, static_cast<uint32_t>(e));
+    const double idle = static_cast<double>(now - entry.used_at);
+    entry.uses *= std::exp2(-idle / policy.use_half_life);
+    entry.protect = protect_of(entry.uses, policy.max_class);
+    entry.used_at = now;
+    entry.last = store->tick;
   }
   /* Resolve the background job before planning the phase: the table and the
    * demand reads both need its compact row assignment. */
@@ -2782,9 +2813,9 @@ bool prefetch(Store::Impl* store, uint32_t layer, const int32_t* experts,
 bool Store::Prepare(uint32_t layer, const int32_t* routes, uint32_t n_tokens,
                     const void** tables, bool (*overlap)(void*, const Overlap*),
                     void* overlap_context, hipEvent_t routes_ready,
-                    hipStream_t stream) {
+                    hipStream_t stream, uint32_t route_width) {
   return prepare(impl_.get(), layer, routes, n_tokens, tables, overlap,
-                 overlap_context, routes_ready, stream);
+                 overlap_context, routes_ready, stream, route_width);
 }
 
 bool Store::Prefetch(uint32_t layer, const int32_t* experts, uint32_t count,
