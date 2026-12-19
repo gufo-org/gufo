@@ -1427,53 +1427,41 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
     }
   };
 
-  // Fold: a pair of blocks (one 64-K chunk) as one WMMA chain from zero on
-  // weights pre-scaled by 2^(e - fb) (FoldTablesBias, fb the row's bias),
-  // added to acc in F32: MoeUnit's fold sequence, without a scale FMA per
-  // block; the epilogue multiplies by 2^(fb - 128) (exact).
+  // Fold: weights pre-scaled by 2^(e - fb) (FoldTablesBias, fb the row's bias),
+  // accumulated straight into acc in F32 (exact bit-for-bit match to block2,
+  // but keeping only one 32-value block of A/B fragments live at a time to
+  // cut VGPR pressure and double WGP occupancy on MoE Down).
   int fb = kFoldBias;
-  const auto block2 = [&](int buf, int bb, uint4 q0, uint4 q1, unsigned ex) {
+  const auto block_fold = [&](int buf, int bb, uint4 q, unsigned ex) {
     int aofs = (ln * kStride + bb * 32) * 2;
 #pragma unroll
     for (int m = 0; m < NA; ++m)
       asm volatile("" : "+v"(acc[m].v));
-    asm volatile(""
-                 : "+v"(q0.x), "+v"(q0.y), "+v"(q0.z), "+v"(q0.w), "+v"(q1.x),
-                   "+v"(q1.y), "+v"(q1.z), "+v"(q1.w), "+v"(aofs));
-    const uint2 t0 = FoldTablesBias((ex >> (8 * bb)) & 0xFFu, fb);
-    const uint2 t1 = FoldTablesBias((ex >> (8 * (bb + 1))) & 0xFFu, fb);
-    Frag b0, b1, b2, b3;
-    b0.v = Fp4ToHalfFold(q0, 0, t0);
-    b1.v = Fp4ToHalfFold(q0, 4, t0);
-    b2.v = Fp4ToHalfFold(q1, 0, t1);
-    b3.v = Fp4ToHalfFold(q1, 4, t1);
+    asm volatile("" : "+v"(q.x), "+v"(q.y), "+v"(q.z), "+v"(q.w), "+v"(aofs));
+    const uint2 t = FoldTablesBias((ex >> (8 * bb)) & 0xFFu, fb);
+    Frag b0, b1;
+    b0.v = Fp4ToHalfFold(q, 0, t);
+    b1.v = Fp4ToHalfFold(q, 4, t);
     constexpr int kG = NA % 2 == 0 ? 2 : 1;
 #pragma unroll
     for (int m0 = 0; m0 < NA; m0 += kG) {
       if (Mixed && m0 >= nf)
         break;
-      Frag a[kG][4];
+      Frag a0[kG], a1[kG];
 #pragma unroll
       for (int u = 0; u < kG; ++u) {
         const _Float16* ap = reinterpret_cast<const _Float16*>(
             reinterpret_cast<const char*>(&lds[buf][(m0 + u) * 16 * kStride]) +
             aofs);
-#pragma unroll
-        for (int h = 0; h < 4; ++h)
-          a[u][h].v = *reinterpret_cast<const v16h_a16*>(ap + 16 * h);
+        a0[u].v = *reinterpret_cast<const v16h_a16*>(ap);
+        a1[u].v = *reinterpret_cast<const v16h_a16*>(ap + 16);
       }
 #pragma unroll
       for (int u = 0; u < kG; ++u)
-        acc[m0 + u].v = Wmma(a[u][0].v, b0.v, acc[m0 + u].v);
+        acc[m0 + u].v = Wmma(a0[u].v, b0.v, acc[m0 + u].v);
 #pragma unroll
       for (int u = 0; u < kG; ++u)
-        acc[m0 + u].v = Wmma(a[u][1].v, b1.v, acc[m0 + u].v);
-#pragma unroll
-      for (int u = 0; u < kG; ++u)
-        acc[m0 + u].v = Wmma(a[u][2].v, b2.v, acc[m0 + u].v);
-#pragma unroll
-      for (int u = 0; u < kG; ++u)
-        acc[m0 + u].v = Wmma(a[u][3].v, b3.v, acc[m0 + u].v);
+        acc[m0 + u].v = Wmma(a1[u].v, b1.v, acc[m0 + u].v);
     }
   };
 
@@ -1527,19 +1515,13 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
         {
           const unsigned eo = swap(sl.e);
           const unsigned ex = hi == 0 ? sl.e : eo;
-          if constexpr (Fold) {
 #pragma unroll
-            for (int bb = 0; bb < kCb; bb += 2) {
-              const uint4 o0 = Transpose4(sl.q[bb], tsel), x0 = swap4(o0);
-              const uint4 o1 = Transpose4(sl.q[bb + 1], tsel), x1 = swap4(o1);
-              block2(0, bb, hi == 0 ? o0 : x0, hi == 0 ? o1 : x1, ex);
-            }
-          } else {
-#pragma unroll
-            for (int bb = 0; bb < kCb; ++bb) {
-              const uint4 own = Transpose4(sl.q[bb], tsel), oth = swap4(own);
+          for (int bb = 0; bb < kCb; ++bb) {
+            const uint4 own = Transpose4(sl.q[bb], tsel), oth = swap4(own);
+            if constexpr (Fold)
+              block_fold(0, bb, hi == 0 ? own : oth, ex);
+            else
               block(0, bb, hi == 0 ? own : oth, ex);
-            }
           }
         }
         store_a(1);
@@ -1553,22 +1535,14 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
           const unsigned eo = swap(sl.e);
           const unsigned ex = hi == 1 ? sl.e : eo;
           sl.e = ex_at(nrow, nch);
-          if constexpr (Fold) {
 #pragma unroll
-            for (int bb = 0; bb < kCb; bb += 2) {
-              const uint4 o0 = Transpose4(sl.q[bb], tsel), x0 = swap4(o0);
-              const uint4 o1 = Transpose4(sl.q[bb + 1], tsel), x1 = swap4(o1);
-              sl.q[bb] = q_at(nrow, nch, bb);
-              sl.q[bb + 1] = q_at(nrow, nch, bb + 1);
-              block2(1, bb, hi == 1 ? o0 : x0, hi == 1 ? o1 : x1, ex);
-            }
-          } else {
-#pragma unroll
-            for (int bb = 0; bb < kCb; ++bb) {
-              const uint4 own = Transpose4(sl.q[bb], tsel), oth = swap4(own);
-              sl.q[bb] = q_at(nrow, nch, bb);
+          for (int bb = 0; bb < kCb; ++bb) {
+            const uint4 own = Transpose4(sl.q[bb], tsel), oth = swap4(own);
+            sl.q[bb] = q_at(nrow, nch, bb);
+            if constexpr (Fold)
+              block_fold(1, bb, hi == 1 ? own : oth, ex);
+            else
               block(1, bb, hi == 1 ? own : oth, ex);
-            }
           }
           if (!last)
             store_a(0);
@@ -1584,21 +1558,14 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
         const int nch = last ? 0 : c + 1;
         const unsigned ex = sl.e;
         sl.e = ex_at(nrow, nch);
-        if constexpr (Fold) {
 #pragma unroll
-          for (int bb = 0; bb < kCb; bb += 2) {
-            const uint4 q0 = sl.q[bb], q1 = sl.q[bb + 1];
-            sl.q[bb] = q_at(nrow, nch, bb);
-            sl.q[bb + 1] = q_at(nrow, nch, bb + 1);
-            block2(c & 1, bb, q0, q1, ex);
-          }
-        } else {
-#pragma unroll
-          for (int bb = 0; bb < kCb; ++bb) {
-            const uint4 q = sl.q[bb];
-            sl.q[bb] = q_at(nrow, nch, bb);
+        for (int bb = 0; bb < kCb; ++bb) {
+          const uint4 q = sl.q[bb];
+          sl.q[bb] = q_at(nrow, nch, bb);
+          if constexpr (Fold)
+            block_fold(c & 1, bb, q, ex);
+          else
             block(c & 1, bb, q, ex);
-          }
         }
         if (!last)
           store_a((c + 1) & 1);
