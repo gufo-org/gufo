@@ -294,12 +294,16 @@ private:
   /// y = W x: the prefill GEMM in prompt passes, else the decode GEMV.
   void Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
           float* y, int ldy, int rows, hipk::Epilogue ep);
+  /// Mm of an HC read that holds F16 values when `x_f16` (prompt passes).
+  void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
+              float* y, int ldy, int rows, hipk::Epilogue ep);
   /// Attention mixer of an MQA block on `xa` into sc.upd.
   void MqaMixer(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
                 std::size_t pos0, const float* xa);
-  /// Routed + shared experts into sc.upd (shared on `xf`, routed on `xs`).
+  /// Routed + shared experts into sc.upd (shared on `xf`, F16 values when
+  /// `xf_f16`; routed on `xs`).
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
-              const float* xs);
+              bool xf_f16, const float* xs);
   /// MTP head over `rows` rows from MTP row `mpos0`: tokens (device), trunk
   /// or MTP hidden `h` [rows][3072]. The last row's MTP hidden and logits go
   /// to `hidden_out` / `logits_out` when non-null.

@@ -95,6 +95,12 @@ void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
                    float* proj, int ldp, const float* conv_w, float* hist,
                    float* conv_out, int channels, int norm_channels, int rows,
                    const RowCaptures* cap = nullptr);
+/// The same on F16 activations (rounded once from the F32 ones, rows of ldx
+/// halves): the same values as the F32 call.
+void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
+                   float* proj, int ldp, const float* conv_w, float* hist,
+                   float* conv_out, int channels, int norm_channels, int rows,
+                   const RowCaptures* cap = nullptr);
 
 /// kF16 GemmQ8 on F16 activations (x already rounded to F16 once, rows
 /// 8-byte aligned, ldx a multiple of 4): the same values as the F32 call.

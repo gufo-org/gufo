@@ -2348,10 +2348,12 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
     DispatchQ8<false>(s, g);
 }
 
-void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
-                   float* proj, int ldp, const float* conv_w, float* hist,
-                   float* conv_out, int channels, int norm_channels, int rows,
-                   const RowCaptures* cap) {
+namespace {
+
+void GdpConvGemm(hipStream_t s, const Q8Matrix& w, const void* x, bool xh,
+                 int ldx, float* proj, int ldp, const float* conv_w,
+                 float* hist, float* conv_out, int channels, int norm_channels,
+                 int rows, const RowCaptures* cap) {
   if (rows <= 0)
     return;
   const bool caps = cap != nullptr && cap->n > 0;
@@ -2361,7 +2363,8 @@ void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
   g.n = w.n;
   g.k = w.k;
   g.ldq = w.ldq;
-  g.x = x;
+  g.x = static_cast<const float*>(x);
+  g.xh = xh ? 1 : 0;
   g.ldx = ldx;
   g.y = proj;
   g.ldy = ldp;
@@ -2376,7 +2379,10 @@ void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
     for (int i = 0; i < cap->n; ++i)
       g.cap_rows[i] = cap->rows[i];
   }
-  LaunchQ8RegWX<8, 1, 16, false, true>(s, g);
+  if (xh)
+    LaunchQ8RegWX<8, 1, 16, true, true>(s, g);
+  else
+    LaunchQ8RegWX<8, 1, 16, false, true>(s, g);
   GdpConvFixKernel<<<dim3(channels / 128, Blocks(rows, 128)), 128, 0, s>>>(
       proj, ldp, hist, conv_w, conv_out, channels, norm_channels, rows);
   if (caps)
@@ -2384,6 +2390,24 @@ void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
                                s>>>(proj, ldp, hist, channels, *cap);
   GdpConvHistFromKernel<<<Blocks(channels, 256), 256, 0, s>>>(proj, ldp, hist,
                                                               channels, rows);
+}
+
+}  // namespace
+
+void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
+                   float* proj, int ldp, const float* conv_w, float* hist,
+                   float* conv_out, int channels, int norm_channels, int rows,
+                   const RowCaptures* cap) {
+  GdpConvGemm(s, w, x, false, ldx, proj, ldp, conv_w, hist, conv_out, channels,
+              norm_channels, rows, cap);
+}
+
+void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
+                   float* proj, int ldp, const float* conv_w, float* hist,
+                   float* conv_out, int channels, int norm_channels, int rows,
+                   const RowCaptures* cap) {
+  GdpConvGemm(s, w, x, true, ldx, proj, ldp, conv_w, hist, conv_out, channels,
+              norm_channels, rows, cap);
 }
 
 void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,

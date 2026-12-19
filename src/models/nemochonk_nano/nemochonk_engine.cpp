@@ -797,6 +797,16 @@ void Engine::Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
     hipk::GemvQ8(stream_, w, x, ldx, y, ldy, rows, ep);
 }
 
+void Engine::MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x,
+                    bool x_f16, float* y, int ldy, int rows,
+                    hipk::Epilogue ep) {
+  if (x_f16)
+    hipk::GemmQ8(stream_, w, reinterpret_cast<const _Float16*>(x), kLdE, y, ldy,
+                 rows, ep);
+  else
+    Mm(sc, w, x, kLdE, y, ldy, rows, ep);
+}
+
 void Engine::MqaStoreKv(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
                         int rows, std::size_t pos0, const float* xa,
                         bool with_q) {
@@ -874,7 +884,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
 }
 
 void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
-                    const float* xf, const float* xs) {
+                    const float* xf, bool xf_f16, const float* xs) {
   using C = Config;
   const hipStream_t st = stream_;
   const float eps = config_.rms_eps;
@@ -901,7 +911,8 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
   }
   hipk::RmsNorm(st, sc.lat, C::kLatent, b.routed_norm, sc.latn, kLdLat,
                 C::kLatent, rows, eps);
-  Mm(sc, b.up_shexp, xf, kLdE, sc.hid, kLdHid, rows, hipk::Epilogue::kRelu2);
+  MmRead(sc, b.up_shexp, xf, xf_f16, sc.hid, kLdHid, rows,
+         hipk::Epilogue::kRelu2);
   Mm(sc, b.down_shexp, sc.hid, kLdHid, sc.upd, kLdU, rows,
      hipk::Epilogue::kStore);
   Mm(sc, b.latent_up, sc.latn, kLdLat, sc.upd, kLdU, rows,
@@ -915,10 +926,18 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   const hipStream_t st = stream_;
   const float eps = config_.rms_eps;
   const bool moe = b.kind.ffn == Ffn::kMoe;
+  // HC reads that only prompt-pass GEMMs consume are stored as F16, which
+  // those GEMMs round their inputs to anyway: the projection of a GDP block
+  // (xa) and the FFN's first matrix (xf).
+  const bool f16_reads =
+      sc.prefill && !sc.snap && kPrefillPrecision == hipk::ActPrecision::kF16;
+  const auto xa_f16 = [&](const DeviceBlock& d) {
+    return f16_reads && d.kind.mixer == Mixer::kGdp;
+  };
   if (!sc.hc_read_ready)
     hipk::HcRead(st, sc.streams, rows, b.hc_attn_read, b.attn_norm, sc.xa,
                  moe ? b.hc_moe_read : nullptr, b.pre_exp_norm, sc.xs, eps,
-                 kLdE);
+                 kLdE, xa_f16(b));
   sc.hc_read_ready = false;
   // The block's last write also makes the next block's reads.
   auto write_out = [&](const float* mix, const float* w) {
@@ -930,7 +949,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     const bool nmoe = nb.kind.ffn == Ffn::kMoe;
     hipk::HcWriteRead(st, sc.streams, rows, mix, w, sc.upd, nb.hc_attn_read,
                       nb.attn_norm, sc.xa, nmoe ? nb.hc_moe_read : nullptr,
-                      nb.pre_exp_norm, sc.xs, eps, kLdE, kLdU);
+                      nb.pre_exp_norm, sc.xs, eps, kLdE, kLdU, xa_f16(nb));
     sc.hc_read_ready = true;
   };
   if (b.kind.mixer == Mixer::kGdp) {
@@ -949,8 +968,14 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
       cap.rows[k] = sc.capture_rows[k];
       cap.dst[k] = cp_conv_ + (k * gdp + ord) * kGdpConvFloats;
     }
-    if (sc.prefill && snap == nullptr) {
+    if (xa_f16(b)) {
       // The projection with the conv in its epilogue.
+      hipk::GemmQ8GdpConv(st, b.gdp_proj,
+                          reinterpret_cast<const _Float16*>(sc.xa), kLdE,
+                          sc.proj, Fused::kGdpRows, b.gdp_conv, g.conv, sc.conv,
+                          C::kGdpChannels, C::kGdpQ + C::kGdpK, rows,
+                          sc.captures > 0 ? &cap : nullptr);
+    } else if (sc.prefill && snap == nullptr) {
       hipk::GemmQ8GdpConv(st, b.gdp_proj, sc.xa, kLdE, sc.proj, Fused::kGdpRows,
                           b.gdp_conv, g.conv, sc.conv, C::kGdpChannels,
                           C::kGdpQ + C::kGdpK, rows,
@@ -991,20 +1016,20 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
   if (defer) {
     hipk::HcWriteReadDeferred(st, sc.streams, rows, b.hc_attn_mix,
                               b.hc_attn_write, sc.upd, b.hc_ffn_read,
-                              b.ffn_norm, sc.xf, eps, kLdE, kLdU);
+                              b.ffn_norm, sc.xf, eps, kLdE, kLdU, f16_reads);
     std::swap(sc.upd, sc.upd2);
   } else {
     hipk::HcWriteRead(st, sc.streams, rows, b.hc_attn_mix, b.hc_attn_write,
                       sc.upd, b.hc_ffn_read, b.ffn_norm, sc.xf, nullptr,
-                      nullptr, nullptr, eps, kLdE, kLdU);
+                      nullptr, nullptr, eps, kLdE, kLdU, f16_reads);
   }
   if (b.kind.ffn == Ffn::kDense) {
-    Mm(sc, b.dense_up, sc.xf, kLdE, sc.hid, kLdHid, rows,
-       hipk::Epilogue::kRelu2);
+    MmRead(sc, b.dense_up, sc.xf, f16_reads, sc.hid, kLdHid, rows,
+           hipk::Epilogue::kRelu2);
     Mm(sc, b.dense_down, sc.hid, kLdHid, sc.upd, kLdU, rows,
        hipk::Epilogue::kStore);
   } else {
-    MoeFfn(b, sc, rows, sc.xf, sc.xs);
+    MoeFfn(b, sc, rows, sc.xf, f16_reads, sc.xs);
   }
   if (!defer) {
     write_out(b.hc_ffn_mix, b.hc_ffn_write);
@@ -1016,7 +1041,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                      sc.upd2, b.hc_ffn_mix, b.hc_ffn_write, sc.upd,
                      nb.hc_attn_read, nb.attn_norm, sc.xa,
                      nmoe ? nb.hc_moe_read : nullptr, nb.pre_exp_norm, sc.xs,
-                     eps, kLdE, kLdU);
+                     eps, kLdE, kLdU, xa_f16(nb));
   std::swap(sc.upd, sc.upd2);
   sc.hc_read_ready = true;
 }
@@ -1054,7 +1079,7 @@ void Engine::MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
                 eps);
   hipk::RmsNorm(st, sc.mx, kLdU, b.pre_exp_norm, sc.xs, kLdE, C::kEmbd, rows,
                 eps);
-  MoeFfn(b, sc, rows, sc.xf, sc.xs);
+  MoeFfn(b, sc, rows, sc.xf, false, sc.xs);
   hipk::Add(st, sc.mres, sc.upd, sc.mres, n);
   if (hidden_out == nullptr && logits_out == nullptr)
     return;

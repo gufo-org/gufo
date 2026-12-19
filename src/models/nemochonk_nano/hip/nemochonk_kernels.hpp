@@ -78,10 +78,11 @@ void EmbedQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* ids,
 
 /// Hyper-connection read: out[t] = rmsnorm(sum_s r[s] S[t][s]) * norm. A
 /// second (r2, norm2, out2) read of the same streams is optional. Output rows
-/// have stride ldo.
+/// have stride ldo. With out_f16 (here and in the HcWrite*Read calls) `out`
+/// holds _Float16 values, each the F32 one rounded once, rows of ldo halves.
 void HcRead(hipStream_t s, const float* streams, int rows, const float* r,
             const float* norm, float* out, const float* r2, const float* norm2,
-            float* out2, float eps, int ldo = 3072);
+            float* out2, float eps, int ldo = 3072, bool out_f16 = false);
 
 /// Hyper-connection write: S'[m] = sum_k mix[m][k] S[k] + w[m] u.
 void HcWrite(hipStream_t s, float* streams, int rows, const float* mix,
@@ -93,14 +94,15 @@ void HcWriteRead(hipStream_t s, float* streams, int rows, const float* mix,
                  const float* w, const float* update, const float* r,
                  const float* norm, float* out, const float* r2,
                  const float* norm2, float* out2, float eps, int ldo = 3072,
-                 int ldu = 3072);
+                 int ldu = 3072, bool out_f16 = false);
 
 /// HcWriteRead without storing the written streams: the read of the FFN
 /// input, whose write HcWrite2Read applies again.
 void HcWriteReadDeferred(hipStream_t s, float* streams, int rows,
                          const float* mix, const float* w, const float* update,
                          const float* r, const float* norm, float* out,
-                         float eps, int ldo = 3072, int ldu = 3072);
+                         float eps, int ldo = 3072, int ldu = 3072,
+                         bool out_f16 = false);
 
 /// HcWriteRead after first applying the write (mix0, w0, update0) that
 /// HcWriteReadDeferred did not store, with the same arithmetic as the two
@@ -110,7 +112,7 @@ void HcWrite2Read(hipStream_t s, float* streams, int rows, const float* mix0,
                   const float* w, const float* update, const float* r,
                   const float* norm, float* out, const float* r2,
                   const float* norm2, float* out2, float eps, int ldo = 3072,
-                  int ldu = 3072);
+                  int ldu = 3072, bool out_f16 = false);
 
 /// rmsnorm over rows of `dim` (in place allowed): out = x / sqrt(mean x^2 +
 /// eps) * w.
