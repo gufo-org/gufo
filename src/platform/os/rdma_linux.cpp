@@ -367,8 +367,8 @@ struct Device::Impl {
   // Counts recorded failures, so a wait skips the lock and the event read
   // while nothing failed since its last check.
   std::atomic<std::uint64_t> failures{0};
-  // A work request completed flushed or out of retries, or a queue pair was
-  // not connected (Device::LinkStopped).
+  // A work request completed flushed or out of retries, or a queue pair could
+  // not be created or was not connected (Device::LinkStopped).
   std::atomic<bool> link_stopped{false};
 
   /// Records a verb's errno: ENOTCONN means the driver stopped the link.
@@ -994,7 +994,9 @@ bool CreateQueuePair(QueuePair::Impl& impl, std::uint32_t send_depth,
   attributes.qp_type = kQpTypeRc;
   impl.qp = verbs.create_qp(impl.device->pd, &attributes);
   if (impl.qp == nullptr) {
-    SetError(error, Errno("RDMA queue pair", errno));
+    const int code = errno;
+    impl.device->NoteErrno(code);
+    SetError(error, Errno("RDMA queue pair", code));
     return false;
   }
   {

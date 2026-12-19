@@ -1836,12 +1836,12 @@ and is applied on rank 0 alone. Run both under a supervisor that restarts
 them; a restarted rank pairs again.
 
 A work request that completes flushed (`IBV_WC_WR_FLUSH_ERR`) or out of
-retries (`IBV_WC_RETRY_EXC_ERR`), or a post or connect to a TP queue pair that
-fails with `ENOTCONN`, means the driver stopped the link: the first one fails
-the pair at once, and the reason reads `the RDMA link on <device> stopped
-(...)` with the reload of the driver on both hosts that brings it back. The
-same message ends a pairing that hits a stopped link while it sets up. A
-restart without the reload fails the same way.
+retries (`IBV_WC_RETRY_EXC_ERR`), or creating, posting to or connecting a TP
+queue pair that fails with `ENOTCONN`, means the driver stopped the link: the
+first one fails the pair at once, and the reason reads `the RDMA link on
+<device> stopped (...)` with the reload of the driver on both hosts that
+brings it back. The same message ends a pairing that hits a stopped link
+while it sets up. A restart without the reload fails the same way.
 
 Either rank exits at once on SIGINT or SIGTERM while it pairs or loads. Rank 0
 sends no goodbye when its HTTP server fails to start or throws, or a signal

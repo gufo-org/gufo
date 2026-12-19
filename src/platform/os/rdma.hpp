@@ -100,9 +100,9 @@ public:
   [[nodiscard]] bool CheckEvents(std::string* error);
 
   /// Whether a work request of this device's queues completed flushed or out
-  /// of retries, or posting to or connecting one of its queue pairs found it
-  /// not connected: the driver stopped the link, and only reloading it on
-  /// both hosts brings it back. Any thread may call it.
+  /// of retries, or creating, posting to or connecting one of its queue pairs
+  /// found it not connected: the driver stopped the link, and only reloading it
+  /// on both hosts brings it back. Any thread may call it.
   [[nodiscard]] bool LinkStopped() const noexcept;
 
   struct Impl;

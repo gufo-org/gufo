@@ -55,6 +55,7 @@ struct Hooks {
   int (*complete_receive)(std::uint32_t, int, std::uint32_t, std::uint32_t);
   void (*fail_next_send)(int);
   void (*fail_next_post)(int);
+  void (*fail_next_create)(int);
   void (*set_next_qp_num)(std::uint32_t);
   int (*cq_serial)();
   void (*last_send)(int*, int*, std::uint32_t*);
@@ -81,6 +82,8 @@ Hooks LoadHooks() {
       find("gufo_fake_fail_next_send"));
   hooks.fail_next_post = reinterpret_cast<decltype(hooks.fail_next_post)>(
       find("gufo_fake_fail_next_post"));
+  hooks.fail_next_create = reinterpret_cast<decltype(hooks.fail_next_create)>(
+      find("gufo_fake_fail_next_create"));
   hooks.set_next_qp_num = reinterpret_cast<decltype(hooks.set_next_qp_num)>(
       find("gufo_fake_set_next_qp_num"));
   hooks.cq_serial =
@@ -407,6 +410,21 @@ void Run(bool old) {
     REQUIRE(!qp->PostSend(71, *stopped_region, 0, 8, &posted) &&
                 Contains(posted, "RDMA post send") && stopped->LinkStopped(),
             "ENOTCONN from post_send did not stop the link: " + posted);
+  }
+  {
+    // A queue pair the driver cannot create: EINVAL is not a stopped link,
+    // ENOTCONN (no live rail) is.
+    auto stopped = Made(rdma::Device::Open("fake0", 1, 1, &error),
+                        "Open fake0 for create", error);
+    std::string created;
+    hooks.fail_next_create(EINVAL);
+    REQUIRE(rdma::QueuePair::Create(*stopped, 16, 16, &created) == nullptr &&
+                !stopped->LinkStopped(),
+            "EINVAL from create_qp stopped the link: " + created);
+    hooks.fail_next_create(ENOTCONN);
+    REQUIRE(rdma::QueuePair::Create(*stopped, 16, 16, &created) == nullptr &&
+                Contains(created, "RDMA queue pair") && stopped->LinkStopped(),
+            "ENOTCONN from create_qp did not stop the link: " + created);
   }
 }
 
