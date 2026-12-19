@@ -402,7 +402,8 @@ if (ENGINE_ENABLE_HIP)
   # Experimental: streams mixture-of-experts weights from files into a bounded
   # device cache for extensions (include/gufo/ext/experimental/expert_stream.hpp).
   add_library(gufo_expert_stream_hip STATIC
-    src/runtime/hip/expert_stream/store.cpp)
+    src/runtime/hip/expert_stream/store.cpp
+    src/runtime/hip/expert_stream/store_setup.cpp)
   target_compile_definitions(gufo_expert_stream_hip PRIVATE _GNU_SOURCE
     ENGINE_ENABLE_HIP=1)
   target_link_libraries(gufo_expert_stream_hip PUBLIC gufo_hip_host
