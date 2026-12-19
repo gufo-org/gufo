@@ -353,6 +353,10 @@ g::ToolDialect MakeToolDialect() {
   // ": " in schema order, so whitespace stays allowed and keys unsorted.
   s.values.whitespace = true;
   s.values.sorted_keys = false;
+  // The model writes arguments in its own order (official serving constrains
+  // non-strict arguments to any object): schema order would trap it in wide
+  // schemas, e.g. action, id after a status declared before id.
+  s.values.any_order_root = true;
   s.reasoning_header = true;
   return t;
 }

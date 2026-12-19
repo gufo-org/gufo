@@ -1,5 +1,7 @@
 // Renderer reproducing the model's chat template (Mistral tokenizer v15,
-// tokenizer.chat_template of the GGUF) byte for byte, without a Jinja engine.
+// tokenizer.chat_template of the GGUF) byte for byte, without a Jinja engine,
+// with mistral-common's normalization of string tool-call arguments (the
+// goldens normalize them before rendering).
 // Verified against jinja2 goldens rendered with transformers' semantics
 // (tests/text/goldens/render_cases.json, tests/text/tools/gen_goldens.py).
 //
@@ -43,8 +45,9 @@ inline constexpr std::string_view kSettingsEnd = "[/MODEL_SETTINGS]";
 struct ToolCall {
   std::string id;
   std::string name;
-  /// call.function.arguments: a non-empty string is written as is, any other
-  /// truthy value as json.dumps, a falsy one (null, "", {}) as {}.
+  /// call.function.arguments, written as mistral-common writes them: a JSON
+  /// string is parsed and re-dumped, a non-JSON one dumped as a JSON string,
+  /// any other truthy value as json.dumps, a falsy one (null, "", {}) as {}.
   json::Value arguments;
 };
 

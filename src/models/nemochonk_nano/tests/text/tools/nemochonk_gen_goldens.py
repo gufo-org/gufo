@@ -124,12 +124,33 @@ NOPARAMS = {"type": "function", "function": {"name": "now", "description": "", "
 cases = []
 
 
+def mistral_common_arguments(messages):
+    """mistral-common's normalization of string tool-call arguments (the
+    official tokenizer): json.loads then json.dumps, a non-JSON string dumped
+    as a JSON string, empty as {}. The GGUF template writes strings as is."""
+    out = []
+    for m in messages:
+        calls = m.get("tool_calls") if isinstance(m, dict) else None
+        if calls:
+            m = dict(m, tool_calls=[dict(c) for c in calls])
+            for c in m["tool_calls"]:
+                fn = c.get("function")
+                if isinstance(fn, dict) and isinstance(fn.get("arguments"), str) and fn["arguments"]:
+                    try:
+                        value = json.loads(fn["arguments"])
+                    except json.JSONDecodeError:
+                        value = fn["arguments"]
+                    c["function"] = dict(fn, arguments=json.dumps(value, ensure_ascii=False))
+        out.append(m)
+    return out
+
+
 def case(name, messages, tools=None, tokenize=True, **options):
     entry = {"name": name, "messages": messages}
     if tools is not None:
         entry["tools"] = tools
     entry.update(options)
-    kwargs = dict(messages=messages, tools=tools, bos_token="<s>", eos_token="</s>", add_generation_prompt=True)
+    kwargs = dict(messages=mistral_common_arguments(messages), tools=tools, bos_token="<s>", eos_token="</s>", add_generation_prompt=True)
     kwargs.update(options)
     try:
         entry["expected"] = template.render(**kwargs)
@@ -173,6 +194,8 @@ case("tools_no_user", [S("sys only")], tools=[WEATHER])
 case("tool_call_dict", [U("Weather?"), A(None, tool_calls=[call("get_weather", {"city": "Paris", "days": 3, "threshold": 0.25}, "c1")]),
                         T("{\"temp\": 21}", "c1"), U("thanks")], tools=[WEATHER])
 case("tool_call_string_args", [U("w"), A("", tool_calls=[call("get_weather", "{\"city\":\"Rome\"}", "x")]), T("sunny", "x")], tools=[WEATHER])
+case("tool_call_string_args_respelled", [U("w"), A("", tool_calls=[call("get_weather", "{\"days\":2,\"threshold\":1E-5,\"city\":\"Z\\u00fcrich\"}", "x")]), T("sunny", "x")], tools=[WEATHER])
+case("tool_call_string_args_not_json", [U("w"), A("", tool_calls=[call("get_weather", "city=Rome", "x")]), T("sunny", "x")], tools=[WEATHER])
 case("tool_call_empty_args", [U("p"), A(None, tool_calls=[call("ping", {}, "p1"), call("ping", "", "p2"), call("ping", None, "p3")]),
                               T("pong1", "p1"), T("pong2", "p2"), T("pong3", "p3")], tools=[BARE])
 case("tool_calls_parallel", [U("both"), A("Calling both.", reasoning_content="Two calls needed.",
