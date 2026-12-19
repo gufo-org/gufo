@@ -776,14 +776,22 @@ __global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
   // One 32-value block: t = WMMA(a0, b0); t = WMMA(a1, b1, t);
   // acc = fma(scale, t, acc), for every token fragment.
   const auto block = [&](int buf, int kk, const WB& w) {
+    // Four copies of each scale: VOPD pairs two FMACs only when their scale
+    // operands sit in different VGPR banks, so the copies let LLVM dual-issue
+    // most of them (the values are the same).
+    constexpr int kScaleCopies = 4;
     Frag b0[TN], b1[TN];
-    float sc[TN];
+    float sc[TN][kScaleCopies];
 #pragma unroll
     for (int j = 0; j < TN; ++j) {
       b0[j].v = Q8ToHalf(w.q[j][0]);
       b1[j].v = Q8ToHalf(w.q[j][1]);
-      sc[j] = __half2float(__ushort_as_half(w.s[j]));
-      asm volatile("" : "+v"(sc[j]));  // F32 operand: dual-issue FMACs
+      const float d = __half2float(__ushort_as_half(w.s[j]));
+#pragma unroll
+      for (int c = 0; c < kScaleCopies; ++c) {
+        sc[j][c] = d;
+        asm volatile("" : "+v"(sc[j][c]));
+      }
     }
     // Fragments in pairs: their A loads issue together and their WMMA
     // chains interleave (the latency of one hides behind the other).
@@ -810,8 +818,8 @@ __global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
         for (int u = 0; u < kG; ++u)
 #pragma unroll
           for (int e = 0; e < 8; ++e)
-            acc[m0 + u][j][e] =
-                __builtin_fmaf(sc[j], t[u][e], acc[m0 + u][j][e]);
+            acc[m0 + u][j][e] = __builtin_fmaf(sc[j][e % kScaleCopies], t[u][e],
+                                               acc[m0 + u][j][e]);
       }
     }
   };
