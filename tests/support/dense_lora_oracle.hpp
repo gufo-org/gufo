@@ -4,7 +4,6 @@
 
 #include <algorithm>
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstring>
 #include <iostream>
@@ -71,26 +70,13 @@ inline const hip::DeviceLoraFactor& DeviceFactor(const Adapter& adapter,
 }
 
 inline std::vector<double> OriginalFactor(const core::GgufTensorInfo& tensor) {
-  // GGUF data may be unaligned. Widen float32 subnormals from bits even
-  // under x86 denormals-are-zero.
+  if (tensor.type != core::GgmlType::kF16)
+    return test_fixture::ReadFloatFactor(tensor);
   std::vector<double> values(tensor.ElementCount());
-  if (tensor.type == core::GgmlType::kF16) {
-    std::vector<__half> raw(values.size());
-    std::memcpy(raw.data(), tensor.data, raw.size() * sizeof(__half));
-    std::ranges::transform(raw, values.begin(),
-                           [](__half v) { return __half2float(v); });
-  } else {
-    Require(tensor.type == core::GgmlType::kF32, "unsupported oracle factor");
-    std::vector<float> raw(values.size());
-    std::memcpy(raw.data(), tensor.data, raw.size() * sizeof(float));
-    std::ranges::transform(raw, values.begin(), [](float value) {
-      const auto v = std::bit_cast<std::uint32_t>(value);
-      if (v & 0x7F800000U)
-        return static_cast<double>(value);
-      const double magnitude = std::ldexp(double(v & 0x7FFFFFU), -149);
-      return v >> 31 ? -magnitude : magnitude;
-    });
-  }
+  std::vector<__half> raw(values.size());
+  std::memcpy(raw.data(), tensor.data, raw.size() * sizeof(__half));
+  std::ranges::transform(raw, values.begin(),
+                         [](__half v) { return __half2float(v); });
   return values;
 }
 
@@ -203,8 +189,8 @@ inline double ErrorRatio(
     const auto* tb = adapter.reference->FindTensor(site.name + ".lora_b");
     const auto& pair = DeviceFactor(adapter, site.id);
     const auto a = OriginalFactor(*ta), b = OriginalFactor(*tb);
-    const bool round_a = pair.a.half && ta->type == core::GgmlType::kF32;
-    const bool round_b = pair.b.half && tb->type == core::GgmlType::kF32;
+    const bool round_a = pair.a.half && ta->type != core::GgmlType::kF16;
+    const bool round_b = pair.b.half && tb->type != core::GgmlType::kF16;
     const auto rank = ta->dimensions.at(1);
     const double m =
         adapter.scale *

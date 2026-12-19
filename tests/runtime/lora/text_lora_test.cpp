@@ -1,5 +1,6 @@
 #include "tests/fixtures/text_lora.hpp"
 
+#include <array>
 #include <cassert>
 #include <iostream>
 #include <limits>
@@ -114,6 +115,23 @@ int main(int argc, char** argv) {
     }
     throw std::runtime_error("accepted invalid fixture: " + std::string(why));
   };
+  {
+    const std::array bf16{
+        FactorFixture{"dense.lora_a",
+                      {3, 1},
+                      GgmlType::kBF16,
+                      {},
+                      {1.5F, -0x1p-133F, 0x1p-25F}},
+        FactorFixture{"dense.lora_b", {1, 5}, GgmlType::kBF16, {}, {-2.25F}}};
+    write(meta, bf16);
+    assert(read().pairs.size() == 1);
+    auto file = core::GgufReader::OpenFile(path);
+    assert(file);
+    assert(ReadFloatFactor(*file->FindTensor("dense.lora_a")) ==
+           (std::vector<double>{1.5, -0x1p-133, 0x1p-25}));
+    assert(ReadFloatFactor(*file->FindTensor("dense.lora_b")) ==
+           std::vector<double>(5, -2.25));
+  }
   write(meta, factors);
   budget = std::filesystem::file_size(path) - 1;
   reject("file exceeds available registration staging memory");

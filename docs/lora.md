@@ -71,8 +71,8 @@ Gufo refuses an adapter that touches any tensor not listed for its model.
 | Model | Tensors an adapter may change |
 | --- | --- |
 | [Qwen3.8 27B](models/qwen3.8-27b.md) | Attention `attn_q`, `attn_k`, `attn_v`, `attn_output`; recurrent `attn_qkv`, `attn_gate`, `ssm_alpha`, `ssm_beta`, `ssm_out`; FFN `ffn_gate`, `ffn_up`, `ffn_down` |
-| [Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md) | Attention `attn_q`, `attn_k`, `attn_v`, `attn_output`; GDN `attn_qkv`, `attn_gate`, `ssm_out`; shared expert `ffn_gate_shexp`, `ffn_up_shexp`, `ffn_down_shexp` |
-| [Qwen4 35B-A3B](models/qwen4-35b-a3b.md) | Attention `attn_q`, `attn_k`, `attn_v`, `attn_output`; GDN `attn_qkv_gate`, `ssm_out`; shared expert `ffn_gate_shexp`, `ffn_up_shexp`, `ffn_down_shexp`; routed `ffn_down_exps` |
+| [Qwen3.8 Flash-Next](models/qwen3.8-flash-next.md) | Attention `attn_q`, `attn_k`, `attn_v`, `attn_output`; GDN `attn_qkv`, `attn_gate`, `ssm_out`; shared expert `ffn_gate_shexp`, `ffn_up_shexp`, `ffn_down_shexp`; untied head `output.weight` |
+| [Qwen4 35B-A3B](models/qwen4-35b-a3b.md) | Attention `attn_q`, `attn_k`, `attn_v`, `attn_output`; GDN `attn_qkv_gate`, `ssm_out`; shared expert `ffn_gate_shexp`, `ffn_up_shexp`, `ffn_down_shexp`; routed `ffn_down_exps`; untied head `output.weight` |
 | [Inkling 2 Mini](models/inkling-2-mini.md) | `token_embd`, `attn_output`, routed `ffn_down_exps` |
 | [DeepSeek V4.1 Flash](models/deepseek-v4.1-flash.md) | `attn_output_b`, `ffn_down_shexp`, routed `ffn_down_exps`, `engram_kv` |
 

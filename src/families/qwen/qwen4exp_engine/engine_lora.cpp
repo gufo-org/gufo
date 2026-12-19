@@ -79,6 +79,12 @@ ext::TextLoraRegistration Model::RegisterLora(const std::string& path) {
     if (enabled.routed_down && builtin_traversal_)
       declare(rocm::Executor::kLoraRoutedDown, layer.ffn_down_exps);
   }
+  // A tied head binds token_embd.weight here. Neither name is a site then.
+  const auto& head = weights_->output;
+  if (enabled.output && head.name == "output.weight")
+    sites.push_back({"output.weight",
+                     rocm::Executor::OutputLoraSite(config().num_layers),
+                     lora::TextLayout::Dense, head.cols, head.rows});
   return hip::RegisterDeviceLora(*lora_model_, path, "qwen4exp", sites,
                                  qwen::kHadamardMetadataKeys);
 }
@@ -118,7 +124,7 @@ bool Session::InstallLora(
   // valid only under its own identity.
   if (!hip::DeviceLoraPlan::Install(
           session_->lora_, session_->retired_lora_, *model_->lora_model_,
-          model_->config().num_layers * rocm::Executor::kLoraSlots,
+          rocm::Executor::LoraSiteCount(model_->config().num_layers),
           std::move(selection), session_->lora_scratch_))
     return false;
   // Sync resets the old frontier before comparing tokens.

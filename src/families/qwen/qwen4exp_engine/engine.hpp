@@ -205,7 +205,7 @@ public:
   /// Whether text LoRA can target this model. Custom stages or weight
   /// sources require stages that opt in through kTextAdapters.
   [[nodiscard]] bool SupportsTextLora() const noexcept;
-  /// Uploads a GGUF adapter declaring only the supported trunk sites.
+  /// Uploads a GGUF adapter declaring only the supported sites.
   /// Throws std::invalid_argument for an unsupported model or adapter.
   ext::TextLoraRegistration RegisterLora(const std::string& path);
   /// A control-vector GGUF steering every trunk layer's mixer and MoE
