@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "src/formats/base64/cpp/base64.hpp"
+#include "src/formats/image/image_fetch.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 
@@ -241,6 +242,24 @@ HttpResponse Embed(const HttpRequest& request, EmbeddingService& service,
   // 0 means the model's full width.
   const auto dimensions = static_cast<std::size_t>(decoded.dimensions);
   const std::vector<EmbeddingInput>& inputs = decoder.inputs;
+  // Enforce at the API boundary so extension runners cannot bypass policy.
+  if (!request.allow_remote_media) {
+    for (const auto& input : inputs) {
+      for (const auto& part : input.content) {
+        if (part.type == EmbeddingPart::Type::kText)
+          continue;
+        const bool allow_raw_base64 = part.type != EmbeddingPart::Type::kImage;
+        if (core::IsRemoteMediaUrl(part.value, allow_raw_base64)) {
+          const char* code = part.type == EmbeddingPart::Type::kVideo
+                                 ? "invalid_video_input"
+                             : part.type == EmbeddingPart::Type::kAudio
+                                 ? "invalid_audio_input"
+                                 : "invalid_image_input";
+          return BadRequest(std::string(core::kRemoteMediaDisabledError), code);
+        }
+      }
+    }
+  }
   EmbeddingRequestOptions options;
   options.truncate = decoded.truncate != 0;
   options.image_soft_tokens = decoded.image_soft_tokens;

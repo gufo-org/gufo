@@ -52,6 +52,8 @@ struct HttpRequest {
   /// Encoded bytes all of this request's images may read; the server sets
   /// RequestImageBudgetBytes of its body limit.
   std::size_t image_budget_bytes{core::kMaxEncodedImageBytes};
+  /// When false, refuse remote media URLs and accept only inline data/uploads.
+  bool allow_remote_media{true};
 
   /// URL-decoded value of a query param, or "" if absent.
   std::string query_param(const std::string& key) const;
@@ -118,6 +120,12 @@ struct HttpServerOptions {
   std::size_t max_request_body_bytes{static_cast<std::size_t>(128) * 1024 *
                                      1024};
   std::size_t max_connections{16};
+  /// When false, refuse remote media URLs and accept only inline data/uploads.
+  /// HttpServer enforces this with a per-request thread-local guard; embedders
+  /// running multi-threaded extension handlers should also hold
+  /// `core::ScopedProcessRemoteMediaDisable` (as `ServeLaunchContext::Serve()`
+  /// does).
+  bool allow_remote_media{true};
   std::chrono::milliseconds sse_heartbeat_interval{std::chrono::seconds(15)};
   /// Reuse HTTP/1.1 connections for sequential requests. The CLI enables it;
   /// embedders that assume one request per socket keep the old behavior.

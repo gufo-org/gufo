@@ -24,6 +24,8 @@ struct ChatDecodeEnvironment {
   /// Chat: the name a request without "model" selects when one is optional.
   std::string model_id;
   bool accepts_images{false};
+  /// When false, refuse remote media URLs and accept only inline data URLs.
+  bool allow_remote_media{true};
   /// Encoded bytes all images of the request may read.
   std::size_t image_budget_bytes{core::kMaxEncodedImageBytes};
   std::size_t lora_count{};
