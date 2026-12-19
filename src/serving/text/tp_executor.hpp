@@ -217,6 +217,13 @@ public:
   /// exists, for a `TpExecutor` that sizes its store from it (`peer_budget`).
   /// Zero when the cache committed none.
   void SendCacheBudget() const;
+  /// The most cache backing rank 1's store can commit, which rank 1 sends
+  /// once its slots exist (`TpExecutor` with `peer_budget`). Waits for it at
+  /// most `timeout`; throws when it does not come, or the connection is lost
+  /// first. Rank 0's automatic RAM cache sizes within it, so rank 1 can hold
+  /// what it commits.
+  [[nodiscard]] std::size_t PeerCacheCeiling(
+      std::chrono::milliseconds timeout) const;
 
   [[nodiscard]] TextRunnerDescriptor Descriptor() const override;
   [[nodiscard]] TextRunnerResourceClaim ResourceClaim() const override;
