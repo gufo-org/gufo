@@ -82,7 +82,9 @@ bool StderrIsTerminal() noexcept;
 bool StdinIsTerminal() noexcept;
 
 /// Absolute path of the running executable. Throws std::runtime_error when
-/// the platform cannot report it.
+/// the platform cannot report it. Started through an ELF loader, as the
+/// portable Linux archive runs Gufo, it is the program the loader runs, not
+/// the loader.
 std::filesystem::path ExecutablePath();
 
 /// Minor and major page faults of this process since it started.

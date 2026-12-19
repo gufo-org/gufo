@@ -6,6 +6,8 @@
 #include <system_error>
 #include <vector>
 
+#include "src/platform/os/program_path.hpp"
+
 #if defined(_WIN32)
 // clang-format off: psapi.h and bcrypt.h need the windows.h types above them,
 // and the console and CRT isatty calls need the io and stdio headers.
@@ -16,6 +18,7 @@
 #include <stdio.h>
 // clang-format on
 #else
+#include <errno.h>
 #include <sys/random.h>
 #include <sys/resource.h>
 #include <sys/utsname.h>
@@ -223,6 +226,12 @@ std::filesystem::path ExecutablePath() {
   if (ec)
     throw std::runtime_error("cannot determine the executable path: " +
                              ec.message());
+#if defined(__GLIBC__)
+  // glibc sets program_invocation_name from argv[0], which a directly run
+  // loader points at the program it starts.
+  if (program_invocation_name != nullptr)
+    return ProgramPath(path, program_invocation_name);
+#endif
   return path;
 #endif
 }

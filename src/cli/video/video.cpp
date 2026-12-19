@@ -10,6 +10,7 @@
 #include <iostream>
 #include <optional>
 #include <span>
+#include <stdexcept>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -19,6 +20,8 @@
 #include "gufo/ext/registry.hpp"
 #include "src/ext/video.hpp"
 #include "src/platform/crypto/sha256.hpp"
+#include "src/platform/os/os_info.hpp"
+#include "src/platform/os/program_path.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
 
 #ifndef GUFO_H3_SOURCE_MANIFEST
@@ -193,6 +196,16 @@ std::filesystem::path DefaultH3SourceManifest() {
   std::error_code error;
   if (std::filesystem::is_regular_file(build_path, error)) {
     return build_path;
+  }
+  // Beside the running executable, so a relocated install (the portable
+  // Linux archive) finds it; else the configured install prefix.
+  try {
+    if (auto installed = platform::InstalledData(
+            platform::ExecutablePath(),
+            "models/minimax_h3/MINIMAX_H3_FL2VA_BF16.source-manifest.json")) {
+      return *installed;
+    }
+  } catch (const std::runtime_error&) {
   }
   return GUFO_H3_INSTALLED_SOURCE_MANIFEST;
 }
