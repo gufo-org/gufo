@@ -27,3 +27,5 @@ on gfx1151; every retained change keeps the chunk-invariance dump identical.
 | Loom-style dense numerics (F16 weights, no per-block FMA) | Rejected: slower; WMMA throughput drops on full-mantissa operands. |
 | Int8 activations | Rejected: gfx1151 int8 WMMA (56.9 TOPS) is no faster than F16 (54.9). |
 | F16 hi + lo router | Rejected: KL 9.44e-4 → 9.69e-4 for +0.5%. |
+| Decode MoE reading each expert once for all rows that chose it (verify rows, batched sessions) | Rejected: exact, but 3-row verify Down 233 → 239 µs and Up 211 → 251 µs. Consecutive tokens almost never share one of their 10 of 512 experts. |
+| Decode argmax in 64 blocks per row, the last one combining; MoE down with two rows per wave | **Retained.** Argmax 109 → about 10 µs; MTP 50.2 → 52.3 tok/s, 8 batched sessions 87.4 → 99.5. Up with 2 or 4 rows per lane group is slower (87–89 vs 83.5 µs). |
