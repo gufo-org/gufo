@@ -72,19 +72,23 @@ int main(int argc, char* argv[]) {
     return 0;
   }
 
-  // An ordinary image is the program; a directly run loader runs argv[0].
+  // An ordinary image is the program; a directly run loader runs argv[0],
+  // made absolute (on Windows, on the current drive).
+  const auto absolute = [](const char* path) {
+    return fs::absolute(path).lexically_normal();
+  };
   CHECK(platform::ProgramPath("/opt/gufo/bin/gufo", "gufo") ==
         fs::path("/opt/gufo/bin/gufo"));
   CHECK(platform::ProgramPath(
             "/opt/gufo/runtime/x-glibc-2.44/lib/ld-linux-x86-64.so.2",
             "/opt/gufo/bin/libexec/gufo") ==
-        fs::path("/opt/gufo/bin/libexec/gufo"));
+        absolute("/opt/gufo/bin/libexec/gufo"));
   CHECK(platform::ProgramPath("/lib/ld-musl-x86_64.so.1", "/a/./b/gufo") ==
-        fs::path("/a/b/gufo"));
+        absolute("/a/b/gufo"));
   CHECK(platform::ProgramPath("/lib64/ld-linux-x86-64.so.2", "") ==
         fs::path("/lib64/ld-linux-x86-64.so.2"));
   CHECK(platform::ProgramPath("/lib64/ld-linux-x86-64.so.2", "bin/gufo") ==
-        fs::absolute("bin/gufo"));
+        absolute("bin/gufo"));
 
   // Installed data sits in share/gufo two levels above the executable.
   const auto root =
