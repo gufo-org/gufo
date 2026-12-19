@@ -1027,12 +1027,26 @@ bool CheckPromptSession() {
   options.use_chat_template = true;
   options.system_prompt.clear();
   options.reasoning_mode = "auto";
+  options.reasoning_effort = "low";
+  options.preserve_thinking = "off";
+  gufo::cli::RunPromptSession(backend, options, out);
+  const auto& reasoning = backend.requests.back().reasoning;
+  if (reasoning.enabled != true ||
+      reasoning.effort != gufo::ReasoningEffort::kLow ||
+      reasoning.preserve_thinking != false)
+    return Fail("prompt",
+                "runner must receive reasoning effort and preservation");
+  options.reasoning_effort = "auto";
+  options.preserve_thinking = "auto";
   gufo::cli::RunPromptSession(backend, options, out);
   const auto& text_request = backend.requests.back();
   return text_request.messages.size() == 1 &&
                  text_request.messages[0].content == "Compare" &&
                  text_request.messages[0].images.empty() &&
-                 !text_request.add_vision_id && !text_request.reasoning.enabled
+                 !text_request.add_vision_id &&
+                 !text_request.reasoning.enabled &&
+                 !text_request.reasoning.effort &&
+                 !text_request.reasoning.preserve_thinking
              ? true
              : Fail("prompt", "text-only chat defaults must be retained");
 }
@@ -1043,6 +1057,8 @@ bool CheckChatSession() {
   ChatBackend backend;
   gufo::ext::TextPromptOptions options;
   options.system_prompt = "Be brief.";
+  options.reasoning_effort = "xhigh";
+  options.preserve_thinking = "on";
   ImageFiles images;
   options.image_paths = images.paths;
   options.add_vision_id = true;
@@ -1060,6 +1076,12 @@ bool CheckChatSession() {
       });
   using Role = gufo::ext::ChatRole;
   const auto& requests = backend.requests;
+  for (const auto& request : requests) {
+    if (request.reasoning.enabled != true ||
+        request.reasoning.effort != gufo::ReasoningEffort::kXHigh ||
+        request.reasoning.preserve_thinking != true)
+      return Fail("chat", "every turn must receive the reasoning options");
+  }
   const auto is = [](const gufo::ext::ChatMessage& message, Role role,
                      std::string_view content, std::string_view thought = {}) {
     return message.role == role && message.content == content &&

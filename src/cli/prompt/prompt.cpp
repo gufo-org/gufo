@@ -60,6 +60,15 @@ std::optional<ReasoningEffort> ParseReasoningEffort(std::string_view value) {
 
 }  // namespace
 
+ReasoningOptions PromptReasoningOptions(const PromptOptions& options) {
+  ReasoningOptions reasoning;
+  reasoning.enabled = options.thinking_mode();
+  reasoning.effort = ParseReasoningEffort(options.reasoning_effort);
+  if (options.preserve_thinking != "auto")
+    reasoning.preserve_thinking = options.preserve_thinking == "on";
+  return reasoning;
+}
+
 std::optional<PromptOptions> CheckTextCommandLine(TextCommandLine line,
                                                   ProviderOptions& provider,
                                                   std::string* error_msg) {

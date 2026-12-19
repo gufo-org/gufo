@@ -31,6 +31,11 @@ struct TextCommandLine {
   std::vector<std::string> provider_tokens;
 };
 
+/// Translate the validated prompt and chat flags for a runner-only provider.
+/// Automatic choices stay unset so the model can supply its defaults.
+[[nodiscard]] ReasoningOptions PromptReasoningOptions(
+    const PromptOptions& options);
+
 /// The checks after reading: provider options, sampling, speculative and
 /// reasoning settings, with the deprecation warnings. nullopt after setting
 /// `error_msg`.
