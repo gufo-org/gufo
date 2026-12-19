@@ -4,8 +4,10 @@ Fix a USB4 link that stops, slows down or fails to pair.
 
 - **The pair stops with `the RDMA link on <device> stopped`.** A transfer
   failed (`Work Request Flushed Error`, `retry counter exceeded` or
-  `Transport endpoint is not connected`), and the driver stopped the link:
-  new pairs fail the same way while the ports still show `active`. Stop
+  `Transport endpoint is not connected`). `retry counter exceeded` also
+  means the other machine stopped answering: if it crashed or lost power,
+  restart it and pair again. Otherwise the driver stopped the link, and new
+  pairs fail the same way while the ports still show `active`. Stop
   both ranks, then run `gufo-usb4-reset` on both machines. Without the NixOS
   module, reload the driver by hand:
   `sudo rmmod thunderbolt_ibverbs && sudo modprobe thunderbolt_ibverbs roce_netdev=tbv0`.

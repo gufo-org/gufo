@@ -1840,7 +1840,8 @@ retries (`IBV_WC_RETRY_EXC_ERR`), or creating, posting to or connecting a TP
 queue pair that fails with `ENOTCONN`, means the driver stopped the link: the
 first one fails the pair at once, and the reason reads `the RDMA link on
 <device> stopped (...)` with the reload of the driver on both hosts that
-brings it back. The same message ends a pairing that hits a stopped link
+brings it back. Retry-exceeded is also what a peer host that crashed or lost
+power leaves, so the message names that case too. The same message ends a pairing that hits a stopped link
 while it sets up. A restart without the reload fails the same way.
 
 Either rank exits at once on SIGINT or SIGTERM while it pairs or loads. Rank 0

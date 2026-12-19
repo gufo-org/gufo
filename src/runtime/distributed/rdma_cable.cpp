@@ -169,9 +169,11 @@ std::optional<RdmaDeviceChoice> SelectRdmaDevices(
 std::string RdmaLinkStoppedMessage(const std::string& device,
                                    const std::string& failure) {
   return "the RDMA link on " + device + " stopped (" + failure +
-         "): stop both ranks and reload the RDMA driver on both hosts "
-         "(gufo-usb4-reset, or rmmod and modprobe thunderbolt_ibverbs) before "
-         "pairing again; see docs/two-machines/troubleshooting.md";
+         "): the driver stopped the link, or the peer host stopped answering; "
+         "stop both ranks, restart the peer host if it is down, otherwise "
+         "reload the RDMA driver on both hosts (gufo-usb4-reset, or rmmod and "
+         "modprobe thunderbolt_ibverbs) before pairing again; see "
+         "docs/two-machines/troubleshooting.md";
 }
 
 }  // namespace gufo::distributed

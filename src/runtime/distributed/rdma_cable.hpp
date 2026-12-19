@@ -55,9 +55,10 @@ struct RdmaDeviceChoice {
     std::span<const RdmaDeviceEntry> rank1,
     const std::array<std::string, 2>& names, std::string* error);
 
-/// The failure message of a TP link that the RDMA driver stopped on `device`
-/// (a flushed or retry-exceeded work request, or a queue pair that is not
-/// connected): it says that both hosts need the driver reloaded.
+/// The failure message of a TP link that stopped on `device` (a flushed or
+/// retry-exceeded work request, or a queue pair that is not connected): the
+/// driver stopped it, which only reloading the driver on both hosts undoes,
+/// or the peer host stopped answering (retry-exceeded alone).
 [[nodiscard]] std::string RdmaLinkStoppedMessage(const std::string& device,
                                                  const std::string& failure);
 

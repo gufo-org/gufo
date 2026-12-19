@@ -155,6 +155,7 @@ void TestLinkStopped() {
       Contains(message, "usb4_rdma0") &&
           Contains(message, "Work Request Flushed Error") &&
           Contains(message, "reload the RDMA driver on both hosts") &&
+          Contains(message, "restart the peer host if it is down") &&
           Contains(message, "docs/two-machines/troubleshooting.md"),
       "the stopped-link message names the device and the remedy: " + message);
 }
