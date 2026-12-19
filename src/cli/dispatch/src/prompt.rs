@@ -233,7 +233,7 @@ fn options(command: TextCommand, declared: &[Declared]) -> Options {
     let reasoning_effort = add(
         b"",
         b"--reasoning-effort",
-        b"auto|minimal|low|medium|high",
+        b"auto|minimal|low|medium|high|xhigh|max",
         b"Reasoning effort budget selector (default: auto)",
         b"Reasoning",
         Kind::Bytes,

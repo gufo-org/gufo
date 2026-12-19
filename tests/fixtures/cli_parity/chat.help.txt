@@ -28,7 +28,7 @@ Sampling:
 Reasoning:
       --think <MODE>
           Reasoning mode: on, off, or auto (default: model)
-      --reasoning-effort <auto|minimal|low|medium|high>
+      --reasoning-effort <auto|minimal|low|medium|high|xhigh|max>
           Reasoning effort budget selector (default: auto)
       --preserve-thinking <auto|off|on>
           Preserve thinking trace tokens across turns (default: auto)
