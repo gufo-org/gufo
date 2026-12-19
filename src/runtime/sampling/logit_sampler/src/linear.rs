@@ -177,11 +177,15 @@ fn sample_weights(
     Ok(last as u32)
 }
 
-/// Appends the whole-row softmax weight of every finite logit, in token
-/// order, to `out` and returns their sum, which normalizes them. The first
-/// pass finds the maximum; the second forms each weight from the same
+/// Appends the nonzero whole-row softmax weights of the finite logits, in
+/// token order, to `out` and returns their sum, which normalizes them. The
+/// first pass finds the maximum; the second forms each weight from the same
 /// operands as one pass over stored logits would, and hands them over in
-/// batches, so no row-sized buffer is filled twice.
+/// batches, so no row-sized buffer is filled twice. A zero weight (below the
+/// min-p threshold, or an exp that underflows) is not appended: it adds
+/// nothing to the sum, and `normalize_total` drops it anyway, so the
+/// normalized distribution is the same while large vocabularies under min-p
+/// hand over a few entries instead of one per token.
 pub fn linear_weights(
     logits: &[f32],
     config: &GufoSamplingConfig,
@@ -191,11 +195,40 @@ pub fn linear_weights(
     const BATCH: usize = 512;
     let mut maximum = f64::NEG_INFINITY;
     let mut count = 0usize;
-    let mut cursor = Cursor::new(penalties);
-    for (i, &logit) in logits.iter().enumerate() {
-        if logit.is_finite() {
-            maximum = std_max(maximum, cursor.adjust_finite(config, i, logit)?);
-            count += 1;
+    if penalties.is_empty() {
+        // Without penalties every finite value is its logit widened, so the
+        // maximum is that of the f32 logits; it does not depend on the order
+        // the entries are compared in, so eight independent chains take it
+        // (as in `sample_weights`).
+        const CHAINS: usize = 8;
+        let mut best = [f32::NEG_INFINITY; CHAINS];
+        let mut finite = [0usize; CHAINS];
+        let mut entry = |logit: f32, chain: usize| {
+            let ok = logit.abs() <= f32::MAX;
+            let value = if ok { logit } else { f32::NEG_INFINITY };
+            best[chain] = if value > best[chain] { value } else { best[chain] };
+            finite[chain] += usize::from(ok);
+        };
+        let (chunks, rest) = logits.as_chunks::<CHAINS>();
+        for chunk in chunks {
+            for (chain, &logit) in chunk.iter().enumerate() {
+                entry(logit, chain);
+            }
+        }
+        for &logit in rest {
+            entry(logit, 0);
+        }
+        for chain in 0..CHAINS {
+            maximum = std_max(maximum, f64::from(best[chain]));
+            count += finite[chain];
+        }
+    } else {
+        let mut cursor = Cursor::new(penalties);
+        for (i, &logit) in logits.iter().enumerate() {
+            if logit.is_finite() {
+                maximum = std_max(maximum, cursor.adjust_finite(config, i, logit)?);
+                count += 1;
+            }
         }
     }
     if count == 0 {
@@ -213,6 +246,9 @@ pub fn linear_weights(
         }
         let value = cursor.adjust_finite(config, i, logit)?;
         let weight = if value >= threshold { ((value - maximum) / temperature).exp() } else { 0.0 };
+        if weight == 0.0 {
+            continue;
+        }
         total += weight;
         batch[filled] = GufoSamplingProbability { token: i as u32, value: weight };
         filled += 1;
