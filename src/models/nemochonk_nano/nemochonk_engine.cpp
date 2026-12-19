@@ -397,9 +397,10 @@ struct Engine::Scratch {
   float* hid{};           // [rows][12288]
   float* xh_all{};        // [rows + 1][3072]: h_last, then the head read
   float* xh{};            // head read [rows][3072] (xh_all + 3072)
-  float* mx{};            // MTP eh_proj output [rows][kLdU]
-  float* mres{};          // MTP residual [rows][kLdU]
-  bool snap{false};       // record GDP states (Verify)
+  unsigned char* phase{};  // the mixer's buffers, or else the FFN's
+  float* mx{};             // MTP eh_proj output [rows][kLdU]
+  float* mres{};           // MTP residual [rows][kLdU]
+  bool snap{false};        // record GDP states (Verify)
   // In-pass checkpoints (PrefillThrough): the pass-relative last row of each
   // boundary, ascending.
   int captures{0};
@@ -437,38 +438,68 @@ struct Engine::Scratch {
     xa = Alloc<float>(R * kLdE, "scratch");
     xs = Alloc<float>(R * kLdE, "scratch");
     xf = Alloc<float>(R * kLdE, "scratch");
-    proj = Alloc<float>(R * Fused::kGdpRows, "scratch");
-    conv = Alloc<float>(R * C::kGdpChannels, "scratch");
-    beta = Alloc<float>(R * C::kGdpBeta, "scratch");
-    g = Alloc<float>(R * C::kGdpHeads, "scratch");
-    o = Alloc<float>(R * kLdQ, "scratch");
+    // The mixer's buffers and the FFN's are never live together (a block's
+    // mixer output is in upd before its FFN starts; MTP follows the same
+    // order), so the two sets share one allocation.
+    const auto carve = [&](std::size_t& at, std::size_t bytes) {
+      const std::size_t start = at;
+      at += (bytes + 255) / 256 * 256;
+      return start;
+    };
+    std::size_t m = 0, f = 0;
+    const std::size_t o_proj = carve(m, R * Fused::kGdpRows * 4);
+    const std::size_t o_conv = carve(m, R * C::kGdpChannels * 4);
+    const std::size_t o_beta = carve(m, R * C::kGdpBeta * 4);
+    const std::size_t o_g = carve(m, R * C::kGdpHeads * 4);
+    const std::size_t o_o = carve(m, R * kLdQ * 4);
+    const std::size_t o_idxk = carve(m, R * C::kIdxDim * 4);
+    const std::size_t o_xq = carve(m, R * C::kEmbd * 4);
+    const std::size_t o_iq = carve(m, R * C::kIdxDim * C::kIdxHeads * 4);
+    const std::size_t o_iw = carve(m, R * C::kIdxHeads * 4);
+    const std::size_t o_sel = carve(m, R * C::kIdxTopK * 4);
+    const std::size_t o_count = carve(m, R * 4);
+    // Prefill MoE at kF16 keeps h as F16: half the F32 size.
+    const std::size_t h_floats = R * C::kExpertsUsed * C::kExpertFf;
+    const bool h16 = prefill && kPrefillPrecision != hipk::ActPrecision::kF16x2;
+    const std::size_t o_rlogits = carve(f, R * C::kExperts * 4);
+    const std::size_t o_ids = carve(f, R * C::kExpertsUsed * 4);
+    const std::size_t o_wts = carve(f, R * C::kExpertsUsed * 4);
+    const std::size_t o_lat = carve(f, R * C::kLatent * 4);
+    const std::size_t o_h = carve(f, (h16 ? h_floats / 2 : h_floats) * 4);
+    const std::size_t o_yslot = carve(f, R * C::kExpertsUsed * C::kLatent * 4);
+    const std::size_t o_hid = carve(f, R * kLdHid * 4);
+    const std::size_t o_latn = carve(f, R * kLdLat * 4);
+    phase = Alloc<unsigned char>(std::max(m, f), "scratch");
+    const auto at = [&]<class T>(T*& ptr, std::size_t off) {
+      ptr = reinterpret_cast<T*>(phase + off);
+    };
+    at(proj, o_proj);
+    at(conv, o_conv);
+    at(beta, o_beta);
+    at(g, o_g);
+    at(o, o_o);
+    at(idxk, o_idxk);
+    at(xq, o_xq);
+    at(iq, o_iq);
+    at(iw, o_iw);
+    at(sel, o_sel);
+    at(count, o_count);
+    at(rlogits, o_rlogits);
+    at(ids, o_ids);
+    at(wts, o_wts);
+    at(lat, o_lat);
+    at(h, o_h);
+    at(yslot, o_yslot);
+    at(hid, o_hid);
+    at(latn, o_latn);
     upd = Alloc<float>(R * kLdU, "scratch");
     upd2 = Alloc<float>(R * kLdU, "scratch");
-    idxk = Alloc<float>(R * C::kIdxDim, "scratch");
-    xq = Alloc<float>(R * C::kEmbd, "scratch");
-    iq = Alloc<float>(R * C::kIdxDim * C::kIdxHeads, "scratch");
-    iw = Alloc<float>(R * C::kIdxHeads, "scratch");
     score_cols = max_context;
     // At most 256 MiB of scores at once.
     score_rows = static_cast<int>(std::clamp<std::size_t>(
         (std::size_t{256} << 20) / (score_cols * sizeof(float)), 1, R));
     score = Alloc<float>(static_cast<std::size_t>(score_rows) * score_cols,
                          "scratch");
-    sel = Alloc<std::int32_t>(R * C::kIdxTopK, "scratch");
-    count = Alloc<std::int32_t>(R, "scratch");
-    rlogits = Alloc<float>(R * C::kExperts, "scratch");
-    ids = Alloc<std::int32_t>(R * C::kExpertsUsed, "scratch");
-    wts = Alloc<float>(R * C::kExpertsUsed, "scratch");
-    lat = Alloc<float>(R * C::kLatent, "scratch");
-    // Prefill MoE at kF16 keeps h as F16: half the F32 size.
-    const std::size_t h_floats = R * C::kExpertsUsed * C::kExpertFf;
-    h = Alloc<float>(prefill && kPrefillPrecision != hipk::ActPrecision::kF16x2
-                         ? h_floats / 2
-                         : h_floats,
-                     "scratch");
-    yslot = Alloc<float>(R * C::kExpertsUsed * C::kLatent, "scratch");
-    hid = Alloc<float>(R * kLdHid, "scratch");
-    latn = Alloc<float>(R * kLdLat, "scratch");
     xh_all = Alloc<float>((R + 1) * C::kEmbd, "scratch");
     xh = xh_all + C::kEmbd;
     mx = Alloc<float>(R * kLdU, "scratch");
@@ -480,21 +511,12 @@ struct Engine::Scratch {
     (void)hipEventSynchronize(copied);
     (void)hipEventDestroy(copied);
     (void)hipHostFree(host_tokens);
-    for (void* p : {static_cast<void*>(tokens),  static_cast<void*>(streams),
-                    static_cast<void*>(xa),      static_cast<void*>(xs),
-                    static_cast<void*>(xf),      static_cast<void*>(proj),
-                    static_cast<void*>(conv),    static_cast<void*>(beta),
-                    static_cast<void*>(g),       static_cast<void*>(o),
-                    static_cast<void*>(upd),     static_cast<void*>(idxk),
-                    static_cast<void*>(xq),      static_cast<void*>(iq),
-                    static_cast<void*>(iw),      static_cast<void*>(score),
-                    static_cast<void*>(sel),     static_cast<void*>(count),
-                    static_cast<void*>(rlogits), static_cast<void*>(ids),
-                    static_cast<void*>(wts),     static_cast<void*>(lat),
-                    static_cast<void*>(h),       static_cast<void*>(yslot),
-                    static_cast<void*>(hid),     static_cast<void*>(xh_all),
-                    static_cast<void*>(latn),    static_cast<void*>(mx),
-                    static_cast<void*>(mres),    static_cast<void*>(upd2)})
+    for (void* p : {static_cast<void*>(tokens), static_cast<void*>(streams),
+                    static_cast<void*>(xa), static_cast<void*>(xs),
+                    static_cast<void*>(xf), static_cast<void*>(phase),
+                    static_cast<void*>(upd), static_cast<void*>(upd2),
+                    static_cast<void*>(score), static_cast<void*>(xh_all),
+                    static_cast<void*>(mx), static_cast<void*>(mres)})
       (void)hipFree(p);
   }
 };
