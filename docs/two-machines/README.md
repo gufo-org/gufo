@@ -14,7 +14,7 @@ partial sums, so a reply can differ slightly from one machine's.
 
 ![Rank 0 serves HTTP and holds half of each weight; rank 1 holds the other half; they combine results over two USB4 cables and pair over the ordinary network.](../figures/two-machines-pair.svg)
 
-*Figure 1. Clients reach rank 0 only; the halves meet over USB4, the control messages over the network.*
+*Figure 1. Clients reach rank 0 only; the halves and the control messages meet over USB4, and the ranks pair over the network.*
 
 As of December 17, 2026, with DeepSeek V4.1 Flash `UD-Q2_K_XL` (186 GiB),
 greedy, one user, both machines at the same power limits:
@@ -51,7 +51,7 @@ Other models refuse `--tp-world-size 2` when they load.
   the fork of the `thunderbolt-ibverbs` driver that pairs are tested with. It
   keeps the link up when a machine's memory is nearly full. Gufo loads
   `libibverbs` at run time.
-- An ordinary network between the machines for pairing and control messages.
+- An ordinary network between the machines for pairing.
 
 The slower machine sets the pace. Machines of different makes can ship
 different sustained power limits: one measured pair's firmware held one
@@ -111,16 +111,21 @@ gufo serve llm --model deepseek41-q2 --context 32768 --sessions 1 \
 
 Clients talk to rank 0 only. Rank 0 also listens on ports 29600 to 29602 for
 rank 1. The ranks pair, load, compare their options and model files, and
-refuse to start when they differ. `gufo serve llm --help` lists every `--tp-`
-option.
+refuse to start when they differ. Once paired, ranks given `--tp-rdma-device`
+send their control messages over that RDMA link too; `--tp-transport tcp` on
+both ranks keeps them on the pairing connections. `gufo serve llm --help`
+lists every `--tp-` option.
 
 With USB4 cables, `--tp-rdma-device` may differ between the machines or be
 left out: the ranks compare each device's cable (its `node_desc`) and pick two
 devices on the same cable. The `tp_communicator` log line names both
-(`rdma_device`, `peer_rdma_device`, `rdma_pairing=cable`).
+(`rdma_device`, `peer_rdma_device`, `rdma_pairing=cable`). Without the option,
+control messages stay on TCP, so give it to both ranks or to neither: ranks
+on different transports do not pair.
 
-> **Warning:** the token authenticates the pair, but model inputs cross the
-> pairing address in the clear. Bind it to a network the two machines own.
+> **Warning:** the token authenticates the pair, but frames are not encrypted:
+> with `--tp-transport tcp`, model inputs cross the pairing address in the
+> clear. Bind it to a network the two machines own.
 
 ## Memory
 

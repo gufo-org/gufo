@@ -137,6 +137,25 @@ void ChecksOptions() {
             "the highest port with room for PORT+2 passes");
   }
   {
+    // RDMA when a device is given, TCP without one; --tp-transport wins.
+    Require(TpTransportName(Pair(0)) == "rdma",
+            "a pair with a device defaults to RDMA frames");
+    auto bare = Pair(0);
+    bare.tp_rdma_device.clear();
+    Require(TpTransportName(bare) == "tcp",
+            "a pair without a device defaults to TCP frames");
+    bare.tp_transport = "rdma";
+    Require(TpTransportName(bare) == "rdma", "--tp-transport rdma wins");
+    auto config = Pair(1);
+    config.tp_transport = "tcp";
+    Require(TpTransportName(config) == "tcp", "--tp-transport tcp wins");
+    Require(CheckTpOptions(config).empty(), "a pair may choose TCP frames");
+    TextServeConfig single;
+    single.tp_transport = "tcp";
+    RequireRefused(single, "need --tp-world-size 2",
+                   "TCP frames without a pair");
+  }
+  {
     auto config = Pair(1);
     config.tp_transport = "udp";
     RequireRefused(config, "tcp or rdma", "an unknown transport");

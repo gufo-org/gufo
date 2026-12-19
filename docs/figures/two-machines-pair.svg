@@ -64,5 +64,5 @@
 <path d="M326 259 L432 259" class="fig-dash" marker-end="url(#two-machines-pair-arrow)"/>
 <text x="380" y="252" class="fig-note" text-anchor="middle">network</text>
 <text x="24" y="316" class="fig-note">Each step, both machines compute their half and combine the results over the two USB4 cables.</text>
-<text x="24" y="334" class="fig-note">Pairing and control messages use the ordinary network, where rank 0 listens on ports 29600 to 29602.</text>
+<text x="24" y="334" class="fig-note">Control messages cross USB4 too; the ranks pair over the network, where rank 0 listens on ports 29600 to 29602.</text>
 </svg>

@@ -144,8 +144,8 @@ std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
       .rank = config.tp_rank,
       .bind = config.tp_bind,
       .peer = config.tp_peer,
-      .transport = config.tp_transport == "rdma" ? TpTransport::kRdma
-                                                 : TpTransport::kTcp,
+      .transport = TpTransportName(config) == "rdma" ? TpTransport::kRdma
+                                                     : TpTransport::kTcp,
       .rdma_device = config.tp_rdma_device,
       .rdma_port = static_cast<std::uint8_t>(config.tp_rdma_port),
       .gid_index = config.tp_gid_index,
@@ -292,6 +292,12 @@ std::optional<std::string> ReadTpTokenFile(const std::filesystem::path& path,
   return token;
 }
 
+std::string_view TpTransportName(const TextServeConfig& config) {
+  if (!config.tp_transport.empty())
+    return config.tp_transport;
+  return config.tp_rdma_device.empty() ? "tcp" : "rdma";
+}
+
 std::string CheckTpOptions(const TextServeConfig& config,
                            std::string_view http_host, int http_port) {
   if (config.tp_world_size == 1) {
@@ -300,7 +306,7 @@ std::string CheckTpOptions(const TextServeConfig& config,
     const bool given =
         config.tp_options_given || config.tp_rank != 0 ||
         !config.tp_bind.empty() || !config.tp_peer.empty() ||
-        !config.tp_token_file.empty() || config.tp_transport != "tcp" ||
+        !config.tp_token_file.empty() || !config.tp_transport.empty() ||
         !config.tp_rdma_device.empty() || config.tp_rdma_port != 1 ||
         config.tp_gid_index.has_value();
     return given ? "--tp-* options need --tp-world-size 2" : "";
@@ -339,7 +345,8 @@ std::string CheckTpOptions(const TextServeConfig& config,
 #endif
   if (config.tp_token_file.empty())
     return "TP=2 requires --tp-token-file";
-  if (config.tp_transport != "tcp" && config.tp_transport != "rdma")
+  if (!config.tp_transport.empty() && config.tp_transport != "tcp" &&
+      config.tp_transport != "rdma")
     return "--tp-transport must be tcp or rdma";
   // Without a device the ranks choose a pair on one cable; the RDMA control
   // transport opens its device before they can.
