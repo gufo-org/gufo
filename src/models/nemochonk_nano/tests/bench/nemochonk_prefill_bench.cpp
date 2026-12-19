@@ -27,62 +27,13 @@
 
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_prefill.hpp"
-#include "src/models/nemochonk_nano/tests/bench/nemochonk_moe_wip.hpp"
 
 namespace hipk = gufo::models::nemochonk::hipk;
-namespace hipkw = gufo::models::nemochonk::hipkw;
 
 namespace {
-// --wip: the GEMMs of the WIP copy (tests/bench/nemochonk_moe_wip.hip),
-// checked byte for byte against the in-tree ones.
-bool g_wip = false;
-bool g_xh = false;  // --xh: the WIP dense GEMMs on F16 activations
-bool g_w16 = false;
-bool g_recur = false;
-bool g_pair = false;
-std::vector<std::string>
-    g_routes;  // --route <file>: int32 [4096][10] ids  // --w16: the WIP dense
-               // f16 column (and checks) as kF16W
-// x rounded to F16 once (what the kernels round it to), same layout.
-_Float16* HalfCopy(const float* x, std::size_t n) {
-  std::vector<float> h(n);
-  (void)hipMemcpy(h.data(), x, n * sizeof(float), hipMemcpyDeviceToHost);
-  std::vector<_Float16> v(n);
-  for (std::size_t i = 0; i < n; ++i)
-    v[i] = static_cast<_Float16>(h[i]);
-  _Float16* d = nullptr;
-  (void)hipMalloc(&d, n * sizeof(_Float16));
-  (void)hipMemcpy(d, v.data(), n * sizeof(_Float16), hipMemcpyHostToDevice);
-  return d;
-}
-hipkw::ActPrecision Wip(hipk::ActPrecision p) {
-  return static_cast<hipkw::ActPrecision>(static_cast<int>(p));
-}
-void GemmQ8Sel(bool wip, const hipk::Q8Matrix& w, const float* x, int ldx,
-               float* y, int ldy, int rows, hipk::Epilogue ep,
-               hipk::ActPrecision p) {
-  if (wip)
-    hipkw::GemmQ8(nullptr, w, x, ldx, y, ldy, rows,
-                  static_cast<hipkw::Epilogue>(static_cast<int>(ep)), Wip(p));
-  else
-    hipk::GemmQ8(nullptr, w, x, ldx, y, ldy, rows, ep, p);
-}
-void MoeUpSel(bool wip, const hipk::Mxfp4Experts& w, const float* lat,
-              const std::int32_t* ids, float* h, int rows, void* scratch,
-              hipk::ActPrecision p) {
-  if (wip)
-    hipkw::MoeUpGemm(nullptr, w, lat, ids, h, rows, scratch, Wip(p));
-  else
-    hipk::MoeUpGemm(nullptr, w, lat, ids, h, rows, scratch, p);
-}
-void MoeDownSel(bool wip, const hipk::Mxfp4Experts& w, const float* h,
-                const std::int32_t* ids, const float* wts, float* ys,
-                float* out, int rows, void* scratch, hipk::ActPrecision p) {
-  if (wip)
-    hipkw::MoeDownGemm(nullptr, w, h, ids, wts, ys, out, rows, scratch, Wip(p));
-  else
-    hipk::MoeDownGemm(nullptr, w, h, ids, wts, ys, out, rows, scratch, p);
-}
+// --route <file>: int32 [4096][10] ids of recorded routing for the MoE
+// timings.
+std::vector<std::string> g_routes;
 }  // namespace
 
 namespace {
@@ -349,25 +300,6 @@ void CheckDense(const Shape& sh) {
         which += " " + std::to_string(b);
       }
     }
-    if (g_wip) {
-      HIPC(hipMemset(y, 0xFF, ny * sizeof(float)));
-      GemmQ8Sel(true, w.m, x, sh.k, y, sh.n, tokens, hipk::Epilogue::kStore, p);
-      const bool same = Same(Down(y, ny), full);
-      failures += !same;
-      std::printf("check wip == in-tree %-11s %-5s %s\n", sh.name, ModeName(p),
-                  same ? "PASS" : "FAIL");
-      if (p == hipk::ActPrecision::kF16) {
-        _Float16* xh = HalfCopy(x, hx.size());
-        HIPC(hipMemset(y, 0xFF, ny * sizeof(float)));
-        hipkw::GemmQ8(nullptr, w.m, xh, sh.k, y, sh.n, tokens,
-                      hipk::Epilogue::kStore);
-        const bool sh16 = Same(Down(y, ny), full);
-        failures += !sh16;
-        std::printf("check wip f16 x == in-tree %-11s %s\n", sh.name,
-                    sh16 ? "PASS" : "FAIL");
-        (void)hipFree(xh);
-      }
-    }
     if (!inv)
       ++failures;
     std::printf(
@@ -379,77 +311,6 @@ void CheckDense(const Shape& sh) {
   (void)hipFree(x);
   (void)hipFree(y);
   (void)hipFree(yr);
-  FreeQ8(w);
-}
-
-/// kF16W (WIP): pass invariance (every batch size, f32 and f16 x, every
-/// epilogue) and the error against GemvQ8 next to kF16's.
-void CheckDenseW16(const Shape& sh) {
-  const int tokens = sh.n > 100000 ? 64 : 2 * kTokens;
-  DevQ8 w = MakeQ8(sh.n, sh.k, 1000 + sh.n + sh.k);
-  const std::vector<float> hx = Activations(tokens, sh.k, sh.in, sh.n);
-  float* x = DevAlloc<float>(hx.size());
-  Up(x, hx);
-  _Float16* xh = HalfCopy(x, hx.size());
-  const std::size_t ny = static_cast<std::size_t>(tokens) * sh.n;
-  std::vector<float> base(ny);
-  Rng r(79);
-  for (auto& v : base)
-    v = r.Normal();
-  float* y = DevAlloc<float>(ny);
-  for (hipk::Epilogue ep :
-       {hipk::Epilogue::kStore, hipk::Epilogue::kAdd, hipk::Epilogue::kRelu2}) {
-    if (sh.n > 100000 && ep != hipk::Epilogue::kStore)
-      continue;
-    const auto wep = static_cast<hipkw::Epilogue>(static_cast<int>(ep));
-    Up(y, base);
-    hipk::GemvQ8(nullptr, w.m, x, sh.k, y, sh.n, tokens, ep);
-    const std::vector<float> ref = Down(y, ny);
-    Up(y, base);
-    hipk::GemmQ8(nullptr, w.m, x, sh.k, y, sh.n, tokens, ep,
-                 hipk::ActPrecision::kF16);
-    const ErrStat e16 = Compare(Down(y, ny), ref);
-    Up(y, base);
-    hipkw::GemmQ8(nullptr, w.m, x, sh.k, y, sh.n, tokens, wep,
-                  hipkw::ActPrecision::kF16W);
-    const std::vector<float> full = Down(y, ny);
-    const ErrStat e = Compare(full, ref);
-    bool inv = true;
-    std::string which;
-    for (int b : kBatches) {
-      if (b > tokens)
-        continue;
-      for (int xhv = 0; xhv < 2; ++xhv) {
-        Up(y, base);
-        for (int t0 = 0; t0 < tokens; t0 += b) {
-          const std::size_t o = static_cast<std::size_t>(t0);
-          const int n = std::min(b, tokens - t0);
-          if (xhv)
-            hipkw::GemmQ8(nullptr, w.m, xh + o * sh.k, sh.k, y + o * sh.n, sh.n,
-                          n, wep, hipkw::ActPrecision::kF16W);
-          else
-            hipkw::GemmQ8(nullptr, w.m, x + o * sh.k, sh.k, y + o * sh.n, sh.n,
-                          n, wep, hipkw::ActPrecision::kF16W);
-        }
-        if (!Same(Down(y, ny), full)) {
-          inv = false;
-          which += " " + std::to_string(b) + (xhv ? "h" : "");
-        }
-      }
-    }
-    failures += !inv;
-    const char* en = ep == hipk::Epilogue::kAdd     ? "add"
-                     : ep == hipk::Epilogue::kRelu2 ? "relu2"
-                                                    : "store";
-    std::printf(
-        "check w16 %-11s %-5s invariance %s%s  rms %.3g (f16 %.3g)  rel "
-        "%.3g (f16 %.3g)  abs %.3g (f16 %.3g)\n",
-        sh.name, en, inv ? "PASS" : "FAIL batches", which.c_str(), e.rms_rel,
-        e16.rms_rel, e.max_rel, e16.max_rel, e.max_abs, e16.max_abs);
-  }
-  (void)hipFree(x);
-  (void)hipFree(xh);
-  (void)hipFree(y);
   FreeQ8(w);
 }
 
@@ -482,15 +343,6 @@ void CheckEpilogues() {
                        y + static_cast<std::size_t>(t0) * n, n,
                        std::min(b, tokens - t0), ep, p);
         inv = inv && Same(Down(y, ny), full);
-      }
-      if (g_wip) {
-        Up(y, base);
-        GemmQ8Sel(true, w.m, x, k, y, n, tokens, ep, p);
-        const bool same = Same(Down(y, ny), full);
-        failures += !same;
-        std::printf("check wip == in-tree %-11s %-5s %s\n",
-                    ep == hipk::Epilogue::kAdd ? "ep_add" : "ep_relu2",
-                    ModeName(p), same ? "PASS" : "FAIL");
       }
       if (!inv)
         ++failures;
@@ -627,62 +479,15 @@ void HInput(float* dst, const std::vector<float>& h,
   HIPC(hipMemcpy(dst, raw.data(), nh * 4, hipMemcpyHostToDevice));
 }
 
-/// The WIP fold's row bias: down experts with E8M0 scales 100..103 (below
-/// kFoldMinE, as the real up experts' low rows) give exactly 2^-20 times
-/// the slot outputs of the same nibbles at scales 120..123 (in range): every
-/// weight exact, the same roundings (the in-tree fold clamps these scales).
-void CheckFoldLowE(const DevFp4& up, MoeBufs& b) {
-  DevFp4 lo = MakeFp4(kLatent, kFf, 100, 22),
-         hi = MakeFp4(kLatent, kFf, 120, 22);
-  const hipkw::E8m0Range r = hipkw::Mxfp4ScaleRange(nullptr, lo.m, kExperts);
-  const bool pred = r.FoldExact();
-  {
-    const auto t0 = std::chrono::steady_clock::now();
-    (void)hipkw::Mxfp4ScaleRange(nullptr, up.m, kExperts);
-    const auto t1 = std::chrono::steady_clock::now();
-    (void)hipk::Mxfp4ScaleRange(nullptr, up.m, kExperts);
-    const auto t2 = std::chrono::steady_clock::now();
-    std::printf("scale range up experts: wip %.2f ms, in-tree %.2f ms\n",
-                std::chrono::duration<double, std::milli>(t1 - t0).count(),
-                std::chrono::duration<double, std::milli>(t2 - t1).count());
-  }
-  // One block 30 above its row (outside every bias window) must fail it.
-  std::uint8_t e5 = 0;
-  (void)hipMemcpy(&e5, lo.e + 5, 1, hipMemcpyDeviceToHost);
-  const std::uint8_t bad = static_cast<std::uint8_t>(e5 + 30);
-  (void)hipMemcpy(lo.e + 5, &bad, 1, hipMemcpyHostToDevice);
-  const bool neg = !hipkw::Mxfp4ScaleRange(nullptr, lo.m, kExperts).FoldExact();
-  (void)hipMemcpy(lo.e + 5, &e5, 1, hipMemcpyHostToDevice);
-  failures += !pred + !neg;
-  std::printf(
-      "check fold low-e: blocks [%d, %d], excess %d: exact %s; one block +30: "
-      "inexact %s\n",
-      r.lo, r.hi, r.fold_excess, pred ? "PASS" : "FAIL", neg ? "PASS" : "FAIL");
-  const int tokens = kMoeTokens;
-  const std::vector<std::int32_t> ids = Routing(tokens, false, 5);
-  Up(b.ids, ids);
-  Up(b.wts, RouteWeights(tokens, 6));
-  Up(b.lat, Activations(tokens, kLatent, Dist::kNormal, 7));
-  const std::size_t ns = static_cast<std::size_t>(tokens) * kUsed * kLatent;
-  const auto p = hipk::ActPrecision::kF16Fold;
-  bool ok[2];
-  for (int wip = 1; wip >= 0; --wip) {
-    MoeUpSel(wip, up.m, b.lat, b.ids, b.h, tokens, b.scratch, p);
-    MoeDownSel(wip, hi.m, b.h, b.ids, b.wts, b.ys, b.out, tokens, b.scratch, p);
-    std::vector<float> yh = Down(b.ys, ns);
-    MoeDownSel(wip, lo.m, b.h, b.ids, b.wts, b.ys, b.out, tokens, b.scratch, p);
-    std::vector<float> yl = Down(b.ys, ns);
-    for (float& v : yl)
-      v *= 1048576.0f;
-    ok[wip] = Same(yl, yh);
-  }
-  failures += !ok[1];
-  std::printf(
-      "check fold low-e down: 2^20 y(e 100..103) == y(e 120..123): wip %s "
-      "(in-tree %s)\n",
-      ok[1] ? "PASS" : "FAIL", ok[0] ? "same" : "differs");
-  FreeFp4(lo);
-  FreeFp4(hi);
+/// The decode down GEMV into b.ysr, its fused combine and norm into b.outr.
+void DecodeMoeDown(const DevFp4& down, MoeBufs& b, int tokens) {
+  static float* ones = [] {
+    float* d = DevAlloc<float>(kLatent);
+    Up(d, std::vector<float>(kLatent, 1.0f));
+    return d;
+  }();
+  hipk::MoeDown(nullptr, down.m, b.hr, b.ids, b.wts, b.ysr, ones, b.outr,
+                kLatent, 1e-5f, tokens);
 }
 
 void CheckMoe(const DevFp4& up, const DevFp4& down, MoeBufs& b, bool skewed) {
@@ -694,18 +499,11 @@ void CheckMoe(const DevFp4& up, const DevFp4& down, MoeBufs& b, bool skewed) {
   const std::size_t nh = static_cast<std::size_t>(tokens) * kUsed * kFf;
   const std::size_t no = static_cast<std::size_t>(tokens) * kLatent;
   hipk::MoeUp(nullptr, up.m, b.lat, b.ids, b.hr, tokens);
-  hipk::MoeDown(nullptr, down.m, b.hr, b.ids, b.wts, b.ysr, b.outr, tokens);
+  DecodeMoeDown(down, b, tokens);
+  // MoeDown fuses the combine with the next norm, so the reference rows are
+  // the decode slots combined in slot order.
+  hipk::MoeCombine(nullptr, b.ysr, b.wts, b.outr, tokens);
   const std::vector<float> href = Down(b.hr, nh), oref = Down(b.outr, no);
-  {
-    // The prefill combine reproduces the decode combine's bytes.
-    hipk::MoeCombine(nullptr, b.ysr, b.wts, b.out, tokens);
-    const std::vector<float> oc = Down(b.out, no);
-    const bool same = Same(oc, oref);
-    if (!same)
-      ++failures;
-    std::printf("check moe_combine == decode combine: %s\n",
-                same ? "PASS" : "FAIL");
-  }
   const char* dist = skewed ? "skewed" : "uniform";
   if (!skewed) {
     // The fold mode is exact for these experts' scales.
@@ -722,33 +520,12 @@ void CheckMoe(const DevFp4& up, const DevFp4& down, MoeBufs& b, bool skewed) {
   }
   std::vector<float> h16, o16;  // kF16 outputs, against the fold mode's
   for (hipk::ActPrecision p : kMoeModes) {
-    if (g_wip && p != hipk::ActPrecision::kF16x2) {
-      // The WIP kernels against the in-tree ones, byte for byte, in token
-      // order (the kF16 h layout is per grouping pass, whose size may
-      // differ): up h, and down + combine each from its own h.
-      MoeUpSel(false, up.m, b.lat, b.ids, b.h, tokens, b.scratch, p);
-      const std::vector<float> h0 =
-          HTokenOrder(b.h, ids, tokens, hipk::kMoePassTokens, p);
-      MoeDownSel(false, down.m, b.h, b.ids, b.wts, b.ys, b.out, tokens,
-                 b.scratch, p);
-      const std::vector<float> o0 = Down(b.out, no);
-      MoeUpSel(true, up.m, b.lat, b.ids, b.h, tokens, b.scratch, p);
-      const std::vector<float> h1 =
-          HTokenOrder(b.h, ids, tokens, hipkw::kMoePassTokens, p);
-      MoeDownSel(true, down.m, b.h, b.ids, b.wts, b.ys, b.out, tokens,
-                 b.scratch, p);
-      const std::vector<float> o1 = Down(b.out, no);
-      const bool su = Same(h0, h1), sd = Same(o0, o1);
-      failures += !su + !sd;
-      std::printf("check wip == in-tree %s %-5s up %s down %s\n", dist,
-                  ModeName(p), su ? "PASS" : "FAIL", sd ? "PASS" : "FAIL");
-    }
-    MoeUpSel(g_wip, up.m, b.lat, b.ids, b.h, tokens, b.scratch, p);
+    hipk::MoeUpGemm(nullptr, up.m, b.lat, b.ids, b.h, tokens, b.scratch, p);
     const std::vector<float> hfull = HTokenOrder(b.h, ids, tokens, tokens, p);
     // Down from the decode h, so its error is the down GEMM's own.
     HInput(b.hb, href, ids, tokens, tokens, p);
-    MoeDownSel(g_wip, down.m, b.hb, b.ids, b.wts, b.ys, b.out, tokens,
-               b.scratch, p);
+    hipk::MoeDownGemm(nullptr, down.m, b.hb, b.ids, b.wts, b.ys, b.out, tokens,
+                      b.scratch, p);
     const std::vector<float> ofull = Down(b.out, no);
     const ErrStat eu = Compare(hfull, href), ed = Compare(ofull, oref);
     if (p == hipk::ActPrecision::kF16) {
@@ -776,11 +553,12 @@ void CheckMoe(const DevFp4& up, const DevFp4& down, MoeBufs& b, bool skewed) {
       for (int t0 = 0; t0 < tokens; t0 += bt) {
         const int n = std::min(bt, tokens - t0);
         const std::size_t tt = static_cast<std::size_t>(t0);
-        MoeUpSel(g_wip, up.m, b.lat + tt * kLatent, b.ids + tt * kUsed,
-                 b.h + tt * kUsed * kFf, n, b.scratch, p);
-        MoeDownSel(g_wip, down.m, b.hb + tt * kUsed * kFf, b.ids + tt * kUsed,
-                   b.wts + tt * kUsed, b.ys + tt * kUsed * kLatent,
-                   b.out + tt * kLatent, n, b.scratch, p);
+        hipk::MoeUpGemm(nullptr, up.m, b.lat + tt * kLatent, b.ids + tt * kUsed,
+                        b.h + tt * kUsed * kFf, n, b.scratch, p);
+        hipk::MoeDownGemm(nullptr, down.m, b.hb + tt * kUsed * kFf,
+                          b.ids + tt * kUsed, b.wts + tt * kUsed,
+                          b.ys + tt * kUsed * kLatent, b.out + tt * kLatent, n,
+                          b.scratch, p);
       }
       inv_up = inv_up && Same(HTokenOrder(b.h, ids, tokens, bt, p), hfull);
       inv_down = inv_down && Same(Down(b.out, no), ofull);
@@ -826,151 +604,11 @@ bool g_quick = false;
 // --packed: activation rows at stride k instead of hipk::ActStride(k).
 bool g_packed = false;
 
-/// GemmQ8Pair (down_shexp then latent_up, as in MoeFfn) against GemmQ8
-/// kStore + kAdd: bytes, and time.
-void PairDense(bool bench) {
-  const int n = 3072, k1 = 4096, k2 = 768;
-  const int ld1 = hipk::ActStride(k1), ld2 = hipk::ActStride(k2);
-  const int ldy = hipk::ActStride(n);
-  const int max_rows = 2 * kTokens;
-  DevQ8 w1 = MakeQ8(n, k1, 61), w2 = MakeQ8(n, k2, 62);
-  float* x1 = DevAlloc<float>(static_cast<std::size_t>(max_rows) * ld1);
-  float* x2 = DevAlloc<float>(static_cast<std::size_t>(max_rows) * ld2);
-  Up(x1, Activations(max_rows, ld1, Dist::kRelu2, 63));
-  Up(x2, Activations(max_rows, ld2, Dist::kNormal, 64));
-  const std::size_t ny = static_cast<std::size_t>(max_rows) * ldy;
-  float* y = DevAlloc<float>(ny);
-  float* yr = DevAlloc<float>(ny);
-  const auto two = [&](int rows) {
-    hipk::GemmQ8(nullptr, w1.m, x1, ld1, yr, ldy, rows, hipk::Epilogue::kStore,
-                 hipk::ActPrecision::kF16);
-    hipk::GemmQ8(nullptr, w2.m, x2, ld2, yr, ldy, rows, hipk::Epilogue::kAdd,
-                 hipk::ActPrecision::kF16);
-  };
-  const auto pair = [&](int rows) {
-    hipkw::GemmQ8Pair(nullptr, w1.m, x1, ld1, w2.m, x2, ld2, y, ldy, rows);
-  };
-  for (int rows : {1, 7, 128, 333, 2048, 4096}) {
-    HIPC(hipMemset(y, 0, ny * sizeof(float)));
-    HIPC(hipMemset(yr, 0, ny * sizeof(float)));
-    two(rows);
-    pair(rows);
-    const bool same = Same(Down(y, ny), Down(yr, ny));
-    failures += !same;
-    std::printf("check gemm_q8_pair rows %4d == store + add: %s\n", rows,
-                same ? "PASS" : "FAIL");
-  }
-  if (bench)
-    for (int rows : {4096, 2048, 512}) {
-      double t2 = 0, t1 = 0;
-      for (int r = 0; r < 2; ++r) {
-        t2 = TimeUs([&](int) { two(rows); }, 20);
-        t1 = TimeUs([&](int) { pair(rows); }, 20);
-      }
-      std::printf(
-          "pair rows %4d: store + add %8.1f us, pair %8.1f us (%+.1f)\n", rows,
-          t2, t1, t1 - t2);
-    }
-  FreeQ8(w1);
-  FreeQ8(w2);
-  (void)hipFree(x1);
-  (void)hipFree(x2);
-  (void)hipFree(y);
-  (void)hipFree(yr);
-}
-
-/// GdpRecur: WIP variants against the in-tree kernel (state and out bytes
-/// over chained calls of several sizes), then time per 4096-row layer.
-void RecurCheckBench(bool bench) {
-  constexpr int kH = 24, kKey = 128, kVal = 64, kSteps = 3;
-  constexpr int kCh = kH * kKey * (1 + kSteps) + kSteps * kH * kVal;
-  const int max_rows = 2 * kTokens;
-  Rng r(91);
-  std::vector<float> hc(static_cast<std::size_t>(max_rows) * kCh);
-  for (std::size_t t = 0; t < static_cast<std::size_t>(max_rows); ++t) {
-    float* row = hc.data() + t * kCh;
-    // q, k rows L2-normalized (as GdpConv leaves them), v ~ N(0, 1).
-    for (int rr = 0; rr < kH * (1 + kSteps); ++rr) {
-      float ss = 0;
-      for (int i = 0; i < kKey; ++i) {
-        row[rr * kKey + i] = r.Normal();
-        ss += row[rr * kKey + i] * row[rr * kKey + i];
-      }
-      const float inv = 1.0f / std::sqrt(ss);
-      for (int i = 0; i < kKey; ++i)
-        row[rr * kKey + i] *= inv;
-    }
-    for (int i = kH * kKey * (1 + kSteps); i < kCh; ++i)
-      row[i] = r.Normal();
-  }
-  std::vector<float> hb(static_cast<std::size_t>(max_rows) * kSteps * kH),
-      hg(static_cast<std::size_t>(max_rows) * kH);
-  for (auto& v : hb)
-    v = r.Uniform();
-  for (auto& v : hg)
-    v = -0.2f * r.Uniform();
-  float* conv = DevAlloc<float>(hc.size());
-  float* beta = DevAlloc<float>(hb.size());
-  float* g = DevAlloc<float>(hg.size());
-  Up(conv, hc);
-  Up(beta, hb);
-  Up(g, hg);
-  const std::size_t ns = static_cast<std::size_t>(kH) * kVal * kKey;
-  const std::size_t no = static_cast<std::size_t>(max_rows) * kH * kVal;
-  float *s0 = DevAlloc<float>(ns), *s1 = DevAlloc<float>(ns);
-  float *o0 = DevAlloc<float>(no), *o1 = DevAlloc<float>(no);
-  std::vector<float> hs(ns);
-  for (auto& v : hs)
-    v = 0.1f * r.Normal();
-  for (int variant : {0, 1, 2}) {
-    Up(s0, hs);
-    Up(s1, hs);
-    HIPC(hipMemset(o0, 0, no * 4));
-    HIPC(hipMemset(o1, 0, no * 4));
-    int t0 = 0;
-    for (int n : {1, 7, 333, 2048, 1707}) {
-      const std::size_t off = static_cast<std::size_t>(t0);
-      hipk::GdpRecur(nullptr, s0, conv + off * kCh, beta + off * kSteps * kH,
-                     g + off * kH, o0 + off * kH * kVal, n);
-      hipkw::GdpRecurW(nullptr, variant, s1, conv + off * kCh,
-                       beta + off * kSteps * kH, g + off * kH,
-                       o1 + off * kH * kVal, n, kH * kVal);
-      t0 += n;
-    }
-    const bool same =
-        Same(Down(s0, ns), Down(s1, ns)) && Same(Down(o0, no), Down(o1, no));
-    failures += !same;
-    std::printf("check gdp_recur variant %d == in-tree (%d rows): %s\n",
-                variant, t0, same ? "PASS" : "FAIL");
-  }
-  if (bench)
-    for (int rep = 0; rep < 2; ++rep) {
-      const double ti = TimeUs(
-          [&](int) { hipk::GdpRecur(nullptr, s0, conv, beta, g, o0, 4096); },
-          5);
-      std::printf("gdp_recur 4096 rows: in-tree %8.1f us", ti);
-      for (int variant : {0, 2, 22, 16, 12, 6, 3, 1 + 10}) {
-        const double tw = TimeUs(
-            [&](int) {
-              hipkw::GdpRecurW(nullptr, variant, s1, conv, beta, g, o1, 4096,
-                               kH * kVal);
-            },
-            5);
-        std::printf(" | v%d %8.1f us", variant, tw);
-      }
-      std::printf("\n");
-    }
-  for (float* p : {conv, beta, g, s0, s1, o0, o1})
-    (void)hipFree(p);
-}
-
 void BenchDense() {
   const int max_rows = 2 * kTokens;
   float* x = DevAlloc<float>(static_cast<std::size_t>(max_rows) *
                              hipk::ActStride(12288));
   Up(x, Activations(max_rows, hipk::ActStride(12288), Dist::kNormal, 3));
-  _Float16* xh =
-      HalfCopy(x, static_cast<std::size_t>(max_rows) * hipk::ActStride(12288));
   float* y = DevAlloc<float>(std::max(std::size_t{kTokens} * 262144,
                                       std::size_t{2 * kTokens} * 18528));
   std::printf("\n%-11s %6s %5s %4s | %9s %6s | %9s %6s | %9s %6s\n", "shape",
@@ -1007,17 +645,8 @@ void BenchDense() {
               if (v == 2)
                 hipk::GemvQ8(nullptr, w, x, ldx, y, sh.n, rows,
                              hipk::Epilogue::kStore);
-              else if (g_xh && v == 0)
-                hipkw::GemmQ8(nullptr, w, xh, ldx, y, ldy, rows,
-                              static_cast<hipkw::Epilogue>(ep),
-                              g_w16 ? hipkw::ActPrecision::kF16W
-                                    : hipkw::ActPrecision::kF16);
-              else if (g_w16 && v == 0)
-                hipkw::GemmQ8(nullptr, w, x, ldx, y, ldy, rows,
-                              static_cast<hipkw::Epilogue>(ep),
-                              hipkw::ActPrecision::kF16W);
               else
-                GemmQ8Sel(g_wip, w, x, ldx, y, ldy, rows, ep, kModes[v]);
+                hipk::GemmQ8(nullptr, w, x, ldx, y, ldy, rows, ep, kModes[v]);
             },
             iters);
       }
@@ -1030,7 +659,6 @@ void BenchDense() {
       FreeQ8(w);
   }
   (void)hipFree(x);
-  (void)hipFree(xh);
   (void)hipFree(y);
 }
 
@@ -1063,13 +691,14 @@ void BenchMoeRoutes(const DevFp4& up, const DevFp4& down, MoeBufs& b) {
         continue;
       const double tu = TimeUs(
           [&](int) {
-            MoeUpSel(g_wip, up.m, b.lat, b.ids, b.h, tokens, b.scratch, p);
+            hipk::MoeUpGemm(nullptr, up.m, b.lat, b.ids, b.h, tokens, b.scratch,
+                            p);
           },
           10);
       const double td = TimeUs(
           [&](int) {
-            MoeDownSel(g_wip, down.m, b.h, b.ids, b.wts, b.ys, b.out, tokens,
-                       b.scratch, p);
+            hipk::MoeDownGemm(nullptr, down.m, b.h, b.ids, b.wts, b.ys, b.out,
+                              tokens, b.scratch, p);
           },
           10);
       const double flop = 2.0 * 2.0 * tokens * kUsed * kFf * kLatent;
@@ -1107,20 +736,20 @@ void BenchMoe(const DevFp4& up, const DevFp4& down, MoeBufs& b) {
         const int iters = 10;
         const double tu = TimeUs(
             [&](int) {
-              MoeUpSel(g_wip, up.m, b.lat, b.ids, b.h, tokens, b.scratch, p);
+              hipk::MoeUpGemm(nullptr, up.m, b.lat, b.ids, b.h, tokens,
+                              b.scratch, p);
             },
             iters);
         const double td = TimeUs(
             [&](int) {
-              MoeDownSel(g_wip, down.m, b.h, b.ids, b.wts, b.ys, b.out, tokens,
-                         b.scratch, p);
+              hipk::MoeDownGemm(nullptr, down.m, b.h, b.ids, b.wts, b.ys, b.out,
+                                tokens, b.scratch, p);
             },
             iters);
         const double tdec = TimeUs(
             [&](int) {
               hipk::MoeUp(nullptr, up.m, b.lat, b.ids, b.hr, tokens);
-              hipk::MoeDown(nullptr, down.m, b.hr, b.ids, b.wts, b.ysr, b.outr,
-                            tokens);
+              DecodeMoeDown(down, b, tokens);
             },
             3);
         const double flop = 2.0 * 2.0 * tokens * kUsed * kFf * kLatent;
@@ -1341,7 +970,7 @@ void BenchAttention(AttnBufs& b) {
 
 }  // namespace
 
-// ---- GDP projection + conv (WIP GemmQ8GdpConv) ---------------------------
+// ---- GDP projection + conv (GemmQ8GdpConv) --------------------------------
 
 constexpr int kGdpCh = 16896, kGdpNorm = 12288, kGdpProj = 18528, kGdpK = 3072,
               kGdpTokens = 4096;
@@ -1551,30 +1180,8 @@ int main(int argc, char** argv) {
       dense = attn = false;
     else if (a == "--packed")
       g_packed = true;
-    else if (a == "--wip")
-      g_wip = true;
-    else if (a == "--xh")
-      g_xh = true;
-    else if (a == "--w16")
-      g_w16 = true;
-    else if (a == "--pair") {
-      dense = moe = attn = false;
-      g_pair = true;
-    } else if (a == "--mixed")
-      hipkw::g_moe_mixed = 1;
-    else if (a == "--recur") {
-      dense = moe = attn = false;
-      g_recur = true;
-    } else if (a == "--light")
-      hipkw::g_moe_mixed = 3;
-    else if (a == "--interleave")
-      hipkw::g_moe_interleave = 1;
-    else if (a == "--mixed-down")
-      hipkw::g_moe_mixed = 2;
     else if (a == "--route" && i + 1 < argc)
       g_routes.push_back(argv[++i]);
-    else if (a == "--w16w2")
-      g_w16 = true, hipkw::g_w16_tile = 1;
     else if (a == "--quick")
       g_quick = true;
     else if (a == "--attn")
@@ -1584,20 +1191,13 @@ int main(int argc, char** argv) {
       conv = true;
     }
   }
-  if (check && dense && g_w16) {
-    for (const Shape& sh : kShapes)
-      CheckDenseW16(sh);
-  } else if (check && dense) {
+  if (check && dense) {
     for (const Shape& sh : kShapes)
       CheckDense(sh);
     CheckEpilogues();
   }
   if (bench && dense)
     BenchDense();
-  if (g_pair)
-    PairDense(bench);
-  if (g_recur)
-    RecurCheckBench(bench);
   if (conv) {
     ConvBufs b = MakeConv();
     if (check)
@@ -1624,13 +1224,10 @@ int main(int argc, char** argv) {
     b.wts = DevAlloc<float>(static_cast<std::size_t>(kMoeTokens) * kUsed);
     b.ids =
         DevAlloc<std::int32_t>(static_cast<std::size_t>(kMoeTokens) * kUsed);
-    HIPC(hipMalloc(&b.scratch, std::max(hipk::MoeGemmScratchBytes(),
-                                        hipkw::MoeGemmScratchBytes())));
+    HIPC(hipMalloc(&b.scratch, hipk::MoeGemmScratchBytes()));
     if (check) {
       CheckMoe(up, down, b, false);
       CheckMoe(up, down, b, true);
-      if (g_wip)
-        CheckFoldLowE(up, b);
     }
     if (bench)
       BenchMoe(up, down, b);

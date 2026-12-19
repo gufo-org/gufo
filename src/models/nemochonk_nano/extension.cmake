@@ -138,6 +138,6 @@ gufo_extension_target(
 # kernels, and speed per weight shape.
 gufo_extension_target(
   NAME nemochonk_nano_prefill_bench
-  SOURCES tests/bench/nemochonk_prefill_bench.cpp tests/bench/nemochonk_moe_wip.hip
+  SOURCES tests/bench/nemochonk_prefill_bench.cpp
   LINK_LIBRARIES gufo_nemochonk_nano_hip hip::host
 )
