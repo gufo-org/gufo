@@ -37,6 +37,20 @@ void PrintModelLoadTime(std::chrono::steady_clock::time_point start,
   output << '\n';
 }
 
+// Refuses simultaneous requests unless the benchmark that runs measures them:
+// only a driver whose provider declares `bench_concurrency` does.
+bool RefuseConcurrency(const BenchOptions& opt, std::string_view provider_id,
+                       bool measures_concurrency) {
+  if (measures_concurrency ||
+      std::ranges::all_of(opt.concurrency,
+                          [](std::size_t value) { return value == 1; }))
+    return false;
+  std::cerr << "Error: " << provider_id
+            << " bench supports --concurrency 1 only; use the serving "
+               "benchmark for concurrent requests\n";
+  return true;
+}
+
 }  // namespace
 
 std::optional<BenchOptions> CheckBenchCommandLine(BenchCommandLine line,
@@ -130,6 +144,8 @@ int RunBench(const ext::Registry& registry, BenchCommandLine line,
 
   const auto model_load_start = std::chrono::steady_clock::now();
   const auto run_shared = [&](const ext::TextProvider& provider) {
+    if (RefuseConcurrency(opt, provider.id, false))
+      return 2;
     try {
       opt.provider_options = provider_options.Select(provider.id);
     } catch (const std::invalid_argument& exception) {
@@ -184,6 +200,10 @@ int RunBench(const ext::Registry& registry, BenchCommandLine line,
     std::cerr << "Error: unsupported model architecture for benchmark\n";
     PrintModelLoadTime(model_load_start, false);
     return 1;
+  }
+  if (RefuseConcurrency(opt, provider->id, provider->bench_concurrency)) {
+    PrintModelLoadTime(model_load_start, false);
+    return 2;
   }
   try {
     opt.provider_options = provider_options.Select(provider->id);
