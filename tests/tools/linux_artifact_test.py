@@ -207,6 +207,26 @@ class ArtifactTest(unittest.TestCase):
                     if path.is_dir():
                         path.chmod(0o755)
 
+    def test_server_alias_runs_gufo_under_its_own_name(self):
+        # Gufo serves every argument when argv[0] names gufo-server, and the
+        # loader passes the program path it runs as argv[0].
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'bin/libexec').mkdir(parents=True)
+            (root / 'bin/libexec/gufo').write_text('')
+            (root / 'runtime').mkdir()
+            loader = root / 'runtime/ld.so'
+            loader.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\n')
+            loader.chmod(0o755)
+            artifact.server_alias(root / 'bin', 'runtime/ld.so', ['runtime/lib'], {})
+            run = subprocess.run([str(root / 'bin/gufo-server'), '--port', '1'], check=True,
+                                 capture_output=True, text=True)
+            program = run.stdout.splitlines()[2]
+            self.assertEqual(program, f'{root.resolve()}/bin/libexec/gufo-server')
+            self.assertEqual(run.stdout.splitlines()[3:], ['--port', '1'])
+            self.assertEqual(Path(program).resolve(), (root / 'bin/libexec/gufo').resolve())
+            self.assertFalse((root / 'bin/gufo-server').is_symlink())
+
 
 if __name__ == '__main__':
     unittest.main()
