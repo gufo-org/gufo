@@ -20,9 +20,15 @@ Linux 7.3.3. These changes and the AR gains over llama.cpp therefore include
 the compiler and Linux change as well as Gufo's code. The DSpark and loading
 rows keep their November 26 measurement on `1d61903a`: Gufo removed the DSpark
 drafter on December 2, 2026 (`f7bd605e`; DFlash2 is the only drafter), and the
-loading row launches it. All llama.cpp measurements are unchanged. A
-Gorgon Halo host's results are in
-[their own section](#gorgon-halo-gfx1151-radeon-8065s).
+loading row launches it. All llama.cpp measurements are unchanged. On December 19, 2026, `f87cc9d2` (`tools/bench/bench-model.py`, same
+toolchain) re-measured single-user AR from 4,096 to 524,288 tokens and
+measured single-user DFlash2 for the first time. The AR rows up to 131,072
+tokens are within -0.6% to +0.5% of the December 18 rows; 262,144 and
+524,288 tokens are new. Depth 0 is no longer measured and keeps its December
+18 row. The 1,000,000-token rows stay `TODO`: the server keeps at most
+749,568 cached prefix tokens, so the prefix never reaches that depth. The
+multi-user DFlash2 table is not measured yet. A Gorgon Halo host's results are
+in [their own section](#gorgon-halo-gfx1151-radeon-8065s).
 
 ## Single user, autoregressive
 
@@ -32,15 +38,15 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 | Inkling 2 Mini UD-Q4_K_XL AR<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | 2864.53 | 346.56 | +726.6% | 49.62 | 21.95 | +126.1% |
-| 4,096 | 2691.84 | 275.54 | +876.9% | 48.06 | 21.11 | +127.7% |
-| 8,192 | 2609.29 | 236.43 | +1003.6% | 46.65 | 20.26 | +130.3% |
-| 12,288 | 2527.92 | 207.41 | +1118.8% | 45.34 | 19.61 | +131.2% |
-| 16,384 | 2452.03 | 185.51 | +1221.8% | 44.04 | 18.76 | +134.8% |
-| 32,768 | 2187.15 | 129.53 | +1588.5% | 39.70 | 15.88 | +150.0% |
-| 65,536 | 1781.18 | 78.20 | +2177.7% | 33.35 | 12.11 | +175.4% |
-| 131,072 | 1255.34 | 42.46 | +2856.5% | 25.24 | 7.74 | +226.1% |
-| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 4,096 | 2704.49 | 275.54 | +881.5% | 48.09 | 21.11 | +127.8% |
+| 8,192 | 2610.96 | 236.43 | +1004.3% | 46.62 | 20.26 | +130.1% |
+| 12,288 | 2521.90 | 207.41 | +1115.9% | 45.35 | 19.61 | +131.3% |
+| 16,384 | 2448.02 | 185.51 | +1219.6% | 44.02 | 18.76 | +134.6% |
+| 32,768 | 2183.38 | 129.53 | +1585.6% | 39.78 | 15.88 | +150.5% |
+| 65,536 | 1770.78 | 78.20 | +2164.4% | 33.36 | 12.11 | +175.5% |
+| 131,072 | 1257.08 | 42.46 | +2860.6% | 25.24 | 7.74 | +226.1% |
+| 262,144 | 810.41 | TODO | TODO | 16.99 | TODO | TODO |
+| 524,288 | 488.79 | TODO | TODO | 10.31 | TODO | TODO |
 | 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
@@ -49,22 +55,24 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 ## Single user, DFlash2
 
 DFlash2 is the drafter `gufo model install` fetches
-(`Inkling-2-Mini-DFlash2-Q4_K_M.gguf`); these rows are not measured yet.
+(`Inkling-2-Mini-DFlash2-Q4_K_M.gguf`). Measured December 19, 2026 on
+`f87cc9d2`, from 4,096 to 524,288 tokens. Decode is 1.40–2.50x the AR rows at
+the same depth (more at depth), and prefill is 1.2–4.7% slower than AR.
 bench.json names no llama.cpp DFlash2 setup for Inkling, so its column is AR.
 
 <!-- bench:single-drafter -->
 | Inkling 2 Mini UD-Q4_K_XL DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | Gufo tg mixed (tok/s) | llama.cpp AR tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp AR tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | TODO | TODO | 21.95 | TODO | TODO | 21.95 | TODO |
-| 4,096 | TODO | TODO | 21.11 | TODO | TODO | 21.11 | TODO |
-| 8,192 | TODO | TODO | 20.26 | TODO | TODO | 20.26 | TODO |
-| 12,288 | TODO | TODO | 19.61 | TODO | TODO | 19.61 | TODO |
-| 16,384 | TODO | TODO | 18.76 | TODO | TODO | 18.76 | TODO |
-| 32,768 | TODO | TODO | 15.88 | TODO | TODO | 15.88 | TODO |
-| 65,536 | TODO | TODO | 12.11 | TODO | TODO | 12.11 | TODO |
-| 131,072 | TODO | TODO | 7.74 | TODO | TODO | 7.74 | TODO |
-| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
-| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 4,096 | 2665.61 | 70.03 | 21.11 | +231.7% | 75.66 | 21.11 | +258.4% |
+| 8,192 | 2573.72 | 71.38 | 20.26 | +252.3% | 65.49 | 20.26 | +223.2% |
+| 12,288 | 2482.11 | 77.22 | 19.61 | +293.8% | 76.74 | 19.61 | +291.3% |
+| 16,384 | 2385.67 | 68.91 | 18.76 | +267.3% | 64.91 | 18.76 | +246.0% |
+| 32,768 | 2111.61 | 64.66 | 15.88 | +307.2% | 60.82 | 15.88 | +283.0% |
+| 65,536 | 1705.25 | 60.11 | 12.11 | +396.4% | 59.76 | 12.11 | +393.5% |
+| 131,072 | 1230.43 | 55.05 | 7.74 | +611.2% | 51.92 | 7.74 | +570.8% |
+| 262,144 | 800.75 | 36.78 | TODO | TODO | 38.13 | TODO | TODO |
+| 524,288 | 481.67 | 22.30 | TODO | TODO | 25.78 | TODO | TODO |
 | 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
@@ -386,22 +394,48 @@ memory is 12% lower, but this host's counter read 0.00 GiB before the server
 started against 3.97 GiB on the Strix Halo host; without that, the peaks
 agree within 0.1 GiB.
 
+The single-user AR rows from 4,096 tokens and the single-user DFlash2 rows
+were measured on December 19, 2026 on `f87cc9d2`, as on the Strix Halo host.
+AR rows up to 131,072 tokens are within -0.6% to +2.7% of the December 18
+rows. Against the December 19 Strix Halo rows, AR decode is 3.0–3.8% faster
+and AR prefill 1.7–8.2% faster (most from 131,072 tokens up); DFlash2 decode
+is 0.1–7.4% faster and DFlash2 prefill
+within -0.2% to +9.4%.
+
 ### Single user, autoregressive
 
 <!-- bench:single-ar@gorgon-halo -->
 | Inkling 2 Mini UD-Q4_K_XL AR<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain | Gufo tg (tok/s) | llama.cpp tg (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | 2911.07 | TODO | TODO | 51.15 | TODO | TODO |
-| 4,096 | 2731.21 | TODO | TODO | 49.57 | TODO | TODO |
-| 8,192 | 2649.81 | TODO | TODO | 48.06 | TODO | TODO |
-| 12,288 | 2519.55 | TODO | TODO | 46.73 | TODO | TODO |
-| 16,384 | 2451.91 | TODO | TODO | 45.39 | TODO | TODO |
-| 32,768 | 2181.63 | TODO | TODO | 40.94 | TODO | TODO |
-| 65,536 | 1820.51 | TODO | TODO | 34.48 | TODO | TODO |
-| 131,072 | 1342.55 | TODO | TODO | 26.14 | TODO | TODO |
-| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO |
-| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 4,096 | 2751.74 | TODO | TODO | 49.55 | TODO | TODO |
+| 8,192 | 2654.62 | TODO | TODO | 48.09 | TODO | TODO |
+| 12,288 | 2582.72 | TODO | TODO | 46.75 | TODO | TODO |
+| 16,384 | 2504.32 | TODO | TODO | 45.37 | TODO | TODO |
+| 32,768 | 2239.47 | TODO | TODO | 41.02 | TODO | TODO |
+| 65,536 | 1810.36 | TODO | TODO | 34.46 | TODO | TODO |
+| 131,072 | 1335.31 | TODO | TODO | 26.12 | TODO | TODO |
+| 262,144 | 876.84 | TODO | TODO | 17.60 | TODO | TODO |
+| 524,288 | 517.96 | TODO | TODO | 10.70 | TODO | TODO |
 | 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO |
+<!-- /bench -->
+
+### Single user, DFlash2
+
+<!-- bench:single-drafter@gorgon-halo -->
+| Inkling 2 Mini UD-Q4_K_XL DFlash2<br>Depth (tokens) | Gufo pp (tok/s) | Gufo tg mixed (tok/s) | llama.cpp AR tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp AR tg repetitive (tok/s) | Gain repetitive |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 0 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 4,096 | 2725.36 | 73.41 | TODO | TODO | 77.01 | TODO | TODO |
+| 8,192 | 2606.69 | 72.63 | TODO | TODO | 67.74 | TODO | TODO |
+| 12,288 | 2525.70 | 78.14 | TODO | TODO | 78.32 | TODO | TODO |
+| 16,384 | 2411.58 | 69.86 | TODO | TODO | 66.04 | TODO | TODO |
+| 32,768 | 2186.75 | 66.82 | TODO | TODO | 65.31 | TODO | TODO |
+| 65,536 | 1814.09 | 61.50 | TODO | TODO | 61.38 | TODO | TODO |
+| 131,072 | 1341.81 | 56.50 | TODO | TODO | 52.90 | TODO | TODO |
+| 262,144 | 875.33 | 37.63 | TODO | TODO | 39.01 | TODO | TODO |
+| 524,288 | 526.83 | 22.85 | TODO | TODO | 25.81 | TODO | TODO |
+| 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ### Multiple users, autoregressive
