@@ -20,6 +20,15 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # These gates read only the source tree and finish in seconds, so a pull
+      # request that breaks one fails here instead of after the CPU build.
+      # `nix flake check` runs them again.
+      - name: Run source-tree gates
+        run: |
+          python3 tools/ci/check-source-layout.py
+          python3 tools/ci/check-docs.py --root .
+          python3 tools/ci/check-dependencies.py
+
       - name: Run functional harness tests
         run: |
           python3 -m unittest discover -s tests/functional -p test_impact.py

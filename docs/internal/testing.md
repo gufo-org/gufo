@@ -452,6 +452,9 @@ three rules under `src/`, with exceptions recorded in
   limit. Existing large files are capped at their length; `src/models/` is
   exempt.
 
+`checks.yml` runs the script before anything else, so a pull request that
+breaks a rule fails in seconds rather than after the CPU build.
+
 A moved file fails at its new path until its entry in the baseline names it.
 After files shrink, merge or disappear, run
 `python3 tools/ci/check-source-layout.py --tighten` to lower caps and drop
