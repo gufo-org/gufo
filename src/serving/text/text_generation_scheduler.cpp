@@ -41,6 +41,7 @@ using detail::kNoSession;
 using detail::OutputBudget;
 using detail::OutputPiece;
 using detail::PromptBudget;
+using detail::RecordDecodeStepDrafts;
 using detail::ScheduledRequest;
 using detail::SessionTable;
 
@@ -103,32 +104,6 @@ void RecordSessionTime(ScheduledRequest& request) noexcept {
          slot != nullptr ? &slot->prefill_seconds : nullptr);
   record(request.live_decode_ms, request.result.decode_ms,
          slot != nullptr ? &slot->decode_seconds : nullptr);
-}
-
-/// Adds one decode step's speculative counts to the request's result, to the
-/// copies `/slots` reads, and to the aggregate and session counters, so all of
-/// them advance while the request runs.
-void RecordDecodeStepDrafts(ScheduledRequest& request,
-                            const TextDecodeStep& step) noexcept {
-  auto& result = request.result;
-  result.draft_rounds += step.draft_rounds;
-  result.draft_tokens += step.draft_tokens;
-  result.draft_accepted_tokens += step.draft_accepted_tokens;
-  result.lookup_tokens += step.lookup_tokens;
-  result.lookup_accepted_tokens += step.lookup_accepted_tokens;
-  request.live_draft_rounds.store(result.draft_rounds,
-                                  std::memory_order_relaxed);
-  request.live_draft_tokens.store(result.draft_tokens,
-                                  std::memory_order_relaxed);
-  request.live_draft_accepted_tokens.store(result.draft_accepted_tokens,
-                                           std::memory_order_relaxed);
-  RecordDraftMetrics(step.draft_rounds, step.draft_tokens,
-                     step.draft_accepted_tokens, step.lookup_tokens,
-                     step.lookup_accepted_tokens);
-  if (request.slot_metrics) {
-    request.slot_metrics->draft_tokens.Add(step.draft_tokens);
-    request.slot_metrics->draft_accepted_tokens.Add(step.draft_accepted_tokens);
-  }
 }
 
 bool IsTerminal(const std::shared_ptr<ScheduledRequest>& request) noexcept {
