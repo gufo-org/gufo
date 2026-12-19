@@ -158,6 +158,12 @@ bool Executor::AllocateBatch(std::string* error) const {
 static_assert(kBatchSessions == Executor::kAttentionBatchSessions &&
                   kBatchSessions * kDecodeRows <= Executor::kAttentionBatchRows,
               "batched attention tables cover every decode batch");
+// TargetHead updates every packed head row in the SmallRows regime, which
+// stages rows * rank floats in the session's adapter scratch.
+static_assert(std::size_t{kBatchSessions} * kDecodeRows *
+                      hip::kLowRankMaxRank <=
+                  hip::kLoraScratchFloats,
+              "packed output-head adapter rows fit the adapter scratch");
 
 bool Executor::HcMixBatch(const DeviceMixer& m, const float* res, bool normed,
                           float* mixed, float* inject, std::uint32_t rows,
