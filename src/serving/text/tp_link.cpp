@@ -705,8 +705,11 @@ bool Establish(std::uint8_t rank, net::Socket socket,
   bool ok = rank == 0 ? receive() && send() : send() && receive();
   if (!ok && error != nullptr) {
     // A peer on TCP frames never sends its link description, so this rank
-    // times out here while the peer waits for the next connection.
-    *error += " (RDMA link setup; both ranks need the same --tp-transport)";
+    // times out here while the peer waits for the next connection. Without
+    // --tp-transport, a rank with no --tp-rdma-device is on TCP frames.
+    *error +=
+        " (RDMA link setup; both ranks need the same --tp-transport, or "
+        "--tp-rdma-device on both)";
   }
   ok = ok && link->Connect(peer, error);
   std::array<std::uint8_t, 1> ready{1};

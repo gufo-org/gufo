@@ -79,10 +79,9 @@ struct TextServeConfig {
   std::string tp_peer;
   /// The pair's shared secret: the whole file, at least 32 random bytes.
   std::filesystem::path tp_token_file;
-  /// How the control and bulk connections carry their frames: tcp or rdma.
-  /// The tensor exchanges need an RDMA device anyway, and frames over it
-  /// avoid the TCP control link's stalls.
-  std::string tp_transport = "rdma";
+  /// How the control and bulk connections carry their frames: tcp, rdma, or
+  /// empty when `--tp-transport` was not given (see TpTransportName).
+  std::string tp_transport;
   std::string tp_rdma_device;
   std::uint32_t tp_rdma_port = 1;
   std::optional<std::uint32_t> tp_gid_index;
@@ -106,6 +105,11 @@ std::optional<ServeResult> LaunchTextServer(ServeLaunchContext& context,
 [[nodiscard]] std::string CheckTpOptions(const TextServeConfig& config,
                                          std::string_view http_host = {},
                                          int http_port = 0);
+
+/// The transport the pair's control and bulk connections use: `--tp-transport`
+/// when given, otherwise rdma when `--tp-rdma-device` names a device (frames
+/// over it avoid the TCP control link's stalls) and tcp without one.
+[[nodiscard]] std::string_view TpTransportName(const TextServeConfig& config);
 
 /// Reads the pair's token from `path` (`--tp-token-file`). Like ssh with a
 /// private key, it refuses a file another user owns or with any group or

@@ -167,7 +167,7 @@ call every message up to 1 MiB at the longest such length the call has sent
 (`ScopeLengths` in `src/runtime/distributed/tp_exchange_protocol.hpp`).
 The ranks pair over TCP on another network, then send their control and
 cache-notice frames over an RDMA queue pair on the same device
-(`--tp-transport rdma`, the default). Measured
+(`--tp-transport rdma`, the default when `--tp-rdma-device` is given). Measured
 with `distributed_tp_exchange_bench`: a 10 KiB exchange takes 21 µs at p50,
 and bulk copies reach 6.8-8.0 GB/s per direction device to device. The
 driver's tuning parameters stay at their defaults (`dmabuf_poll_us` 0,

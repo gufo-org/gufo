@@ -111,14 +111,17 @@ gufo serve llm --model deepseek41-q2 --context 32768 --sessions 1 \
 
 Clients talk to rank 0 only. Rank 0 also listens on ports 29600 to 29602 for
 rank 1. The ranks pair, load, compare their options and model files, and
-refuse to start when they differ. Once paired, they send their control
-messages over the RDMA link too; `--tp-transport tcp` on both ranks keeps them
-on the pairing connections. `gufo serve llm --help` lists every `--tp-` option.
+refuse to start when they differ. Once paired, ranks given `--tp-rdma-device`
+send their control messages over that RDMA link too; `--tp-transport tcp` on
+both ranks keeps them on the pairing connections. `gufo serve llm --help`
+lists every `--tp-` option.
 
 With USB4 cables, `--tp-rdma-device` may differ between the machines or be
 left out: the ranks compare each device's cable (its `node_desc`) and pick two
 devices on the same cable. The `tp_communicator` log line names both
-(`rdma_device`, `peer_rdma_device`, `rdma_pairing=cable`).
+(`rdma_device`, `peer_rdma_device`, `rdma_pairing=cable`). Without the option,
+control messages stay on TCP, so give it to both ranks or to neither: ranks
+on different transports do not pair.
 
 > **Warning:** the token authenticates the pair, but frames are not encrypted:
 > with `--tp-transport tcp`, model inputs cross the pairing address in the
