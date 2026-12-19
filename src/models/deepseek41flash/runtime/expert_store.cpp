@@ -4,18 +4,14 @@
  * ranking that warms the cache and histogram files. */
 #include "expert_store.h"
 
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
-#include <fstream>
 #include <gufo/ext/host_budget.hpp>
 #include <memory>
-#include <sstream>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "model.h"
@@ -70,13 +66,9 @@ using gufo::expert_stream::Ranked;
 std::vector<Ranked> default_ranking(const ds41_expert_store& store,
                                     const char** source) {
   std::vector<Ranked> ranked;
-  if (store.n_expert == DS41_MAX_EXPERT) {
-    ranked.reserve(kDefaultExpertRank.size());
-    for (size_t i = 0; i < kDefaultExpertRank.size(); ++i)
-      ranked.push_back({kDefaultExpertRank[i] / DS41_MAX_EXPERT,
-                        kDefaultExpertRank[i] % DS41_MAX_EXPERT,
-                        static_cast<uint64_t>(kDefaultExpertRank.size() - i)});
-  }
+  if (store.n_expert == DS41_MAX_EXPERT)
+    ranked = gufo::expert_stream::RankingFromOrder(
+        kDefaultExpertRank.data(), kDefaultExpertRank.size(), DS41_MAX_EXPERT);
   *source = ranked.empty() ? "no ranking for this expert-pruned build"
                            : "built-in V4.1 ranking";
   return ranked;
@@ -87,35 +79,8 @@ std::vector<Ranked> default_ranking(const ds41_expert_store& store,
  * when it is malformed. */
 bool histogram_ranking(const ds41_expert_store& store, const char* path,
                        std::vector<Ranked>* out) {
-  std::ifstream in(path);
-  std::string magic;
-  if (!std::getline(in, magic) || magic != "DS41_EXPERT_HISTOGRAM_V1")
-    return false;
-  std::array<std::array<bool, DS41_MAX_EXPERT>, DS41_N_LAYER> seen{};
-  std::vector<Ranked> ranked;
-  std::string line;
-  while (std::getline(in, line)) {
-    uint32_t layer = 0, expert = 0;
-    uint64_t count = 0;
-    std::string extra;
-    std::istringstream row(line);
-    if (!(row >> layer >> expert >> count) || (row >> extra))
-      return false;
-    if (layer >= DS41_N_LAYER || expert >= store.n_expert || !count ||
-        seen[layer][expert])
-      return false;
-    seen[layer][expert] = true;
-    ranked.push_back({layer, expert, count});
-  }
-  if (!in.eof())
-    return false;
-  std::sort(ranked.begin(), ranked.end(), [](const Ranked& a, const Ranked& b) {
-    if (a.count != b.count)
-      return a.count > b.count;
-    return a.layer != b.layer ? a.layer < b.layer : a.expert < b.expert;
-  });
-  *out = std::move(ranked);
-  return true;
+  return gufo::expert_stream::ReadHistogramRanking(
+      path, "DS41_EXPERT_HISTOGRAM_V1", DS41_N_LAYER, store.n_expert, out);
 }
 
 }  // namespace
@@ -144,26 +109,19 @@ ds41_expert_store* ds41_expert_store_create(const ds41_model* model,
   layout.max_batch_tokens = DS41_WIDE_PREFILL_BATCH;
   layout.table_experts = DS41_MAX_EXPERT;  // kernels index a fixed-width table
   layout.layers.resize(DS41_N_LAYER);
+  std::array<gufo::expert_stream::Shard, DS41_MAX_SHARDS> shards{};
+  for (uint32_t s = 0; s < model->n_shards; ++s)
+    shards[s] = {model->shard_fd[s], model->shard_offset[s],
+                 model->shard_size[s]};
   for (uint32_t layer = 0; layer < DS41_N_LAYER; ++layer) {
     const auto& w = weights->layer[layer];
     const ds41_tensor* tensors[] = {w.ffn_gate_exps, w.ffn_up_exps,
                                     w.ffn_down_exps};
     for (const ds41_tensor* t : tensors) {
-      if (!t || !t->bytes || t->bytes % owner->n_expert)
-        return nullptr;
       gufo::expert_stream::Piece piece;
-      piece.bytes = t->bytes / owner->n_expert;
-      for (uint32_t s = 0; s < model->n_shards; ++s) {
-        const uint64_t start = model->shard_offset[s];
-        if (t->abs_offset >= start &&
-            t->abs_offset - start <= model->shard_size[s] &&
-            t->bytes <= model->shard_size[s] - (t->abs_offset - start)) {
-          piece.file = model->shard_fd[s];
-          piece.offset = t->abs_offset - start;
-          break;
-        }
-      }
-      if (piece.file == gufo::platform::kInvalidFile)
+      if (!t || !gufo::expert_stream::FindPiece(shards.data(), model->n_shards,
+                                                t->abs_offset, t->bytes,
+                                                owner->n_expert, &piece))
         return nullptr;
       layout.layers[layer].push_back(piece);
     }
@@ -218,12 +176,9 @@ gufo::expert_stream::Store* ds41_expert_store_handle(ds41_expert_store* store) {
 }
 
 bool ds41_expert_store_fit_available(ds41_expert_store* store) {
-  if (!store)
-    return false;
-  const uint64_t available = store->store->AvailableBytes();
-  const uint64_t cached = store->store->GetStats().cache_bytes;
-  return store->store->Fit(
-      cached + (available > store->headroom ? available - store->headroom : 0));
+  return store && gufo::expert_stream::FitAvailable(
+                      store->store.get(), store->store->AvailableBytes(),
+                      store->headroom);
 }
 
 bool ds41_expert_store_prepare(
