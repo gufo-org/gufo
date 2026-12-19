@@ -5,6 +5,7 @@
     "name": "MiniMax H3",
     "short": "MiniMax H3",
     "category": "video",
+    "class": "studio",
     "summary": "MiniMax H3 text-to-video with audio (FL2VA); the qualified end-to-end timing matrix is TODO, only loading is measured.",
     "format": "BF16 safetensors",
     "sources": [

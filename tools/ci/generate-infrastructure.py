@@ -297,6 +297,56 @@ def generate_models_readme(root: Path, manifests: List[Dict[str, Any]]) -> str:
     )
 
 
+def format_memory(span: Tuple[float, float] | None) -> str:
+    """A peak-memory range as the README shows it: whole GiB from 10 GiB, one decimal below."""
+    if span is None:
+        return "Not measured"
+    def gib(value: float) -> str:
+        v = value / 2**30
+        return f"{v:.0f}" if v >= 10 else f"{v:.1f}"
+    low, high = gib(span[0]), gib(span[1])
+    return f"{high} GiB" if low == high else f"{low}-{high} GiB"
+
+
+README_MODEL_LINK = re.compile(r"^\| \[[^\]]+\]\(docs/models/([a-z0-9._-]+)\.md(?:#([a-z0-9-]+))?\) \|")
+
+
+def generate_readme_memory(root: Path) -> str:
+    """Fill the Memory column of the README model table from each model's benchmarks.json.
+
+    A row's model page names its benchmarks directory; an anchor naming a variant
+    (`#qwen-image-21-turbo` -> `turbo`) selects that variant's memory suite."""
+    sys.path.insert(0, str(root / "tools"))
+    from gufo.benchmarks import core  # noqa: E402
+
+    path = root / "README.md"
+    content = path.read_text(encoding="utf-8")
+    start, end = "<!-- BEGIN GENERATED README MODELS -->", "<!-- END GENERATED README MODELS -->"
+    block = re.search(re.escape(start) + r"\n(.*?)\n" + re.escape(end), content, re.DOTALL)
+    if block is None:
+        raise ValueError(f"Markers '{start}' ... '{end}' not found in README.md")
+    rows = block.group(1).split("\n")
+    header = [c.strip() for c in rows[0].strip("|").split("|")]
+    column = header.index("Memory")
+    out = []
+    for row in rows:
+        match = README_MODEL_LINK.match(row)
+        if match:
+            bench = root / "docs/internal/models" / match.group(1) / "benchmarks.json"
+            cells = row.strip("|").split("|")
+            value = "Not measured"
+            if bench.is_file():
+                document = json.loads(bench.read_text(encoding="utf-8"))
+                variants = (document.get("model") or {}).get("variants") or {}
+                anchor = match.group(2) or ""
+                variant = next((v for v in variants if anchor.endswith(f"-{v}")), None)
+                value = format_memory(core.peak_memory_range(document, variant))
+            cells[column] = f" {value} "
+            row = "|" + "|".join(cells) + "|"
+        out.append(row)
+    return replace_marked_block(content, start, end, "\n".join(out))
+
+
 def generate_devlab_registry(root: Path, manifests: List[Dict[str, Any]]) -> str:
     """Merge tests/functional/devlab.core.json and model fragments into devlab.json."""
     core_path = root / "tests/functional/devlab.core.json"
@@ -510,6 +560,7 @@ def get_generated_targets(
         root / "tools/ci/check-format.py": generate_check_format(root, manifests),
         root / "tools/ci/check-docs.py": generate_check_docs(root, manifests),
         root / "docs/models/README.md": generate_models_readme(root, manifests),
+        root / "README.md": generate_readme_memory(root),
         root / "tests/functional/devlab.json": generate_devlab_registry(root, manifests),
         root / "tests/functional/impact.json": generate_impact_registry(root, manifests),
     }

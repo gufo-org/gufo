@@ -5,6 +5,7 @@
     "name": "Qwen-Image-2.1",
     "short": "Qwen-Image",
     "category": "image",
+    "class": "studio",
     "summary": "Qwen-Image-2.1 and its eight-step Turbo weights: wall time per complete image plus prompt, denoising and VAE time for generation and editing.",
     "format": "BF16 checkpoint",
     "sources": [

@@ -70,6 +70,14 @@
         "default_variant": {
           "description": "The variant every highlight shows (a key of variants); the first listed when absent.",
           "$ref": "#/$defs/key"
+        },
+        "class": {
+          "description": "The model's class, a key of `classes` in benchmark-metrics.json: its size and architecture, and so how much of a machine it leaves for other models. Absent when the file covers models of several classes.",
+          "$ref": "#/$defs/key"
+        },
+        "max_nodes": {
+          "description": "The most machines one instance of the model is served across with tensor parallelism; 1 when absent.",
+          "type": "integer", "minimum": 1
         }
       },
       "not": {"required": ["highlights"]}

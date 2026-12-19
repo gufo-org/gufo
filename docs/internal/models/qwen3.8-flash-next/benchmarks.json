@@ -5,6 +5,8 @@
     "name": "Qwen3.8 Flash-Next",
     "short": "Flash-Next",
     "category": "llm",
+    "class": "large-moe",
+    "max_nodes": 2,
     "summary": "Qwen3.8 Flash-Next, a hybrid DeltaNet/attention mixture of experts, served by Gufo with its DFlash2 drafter by default (MTP optional), against llama.cpp on the same weights; the measured drafter tables are MTP, and DFlash2 is TODO.",
     "format": "Unsloth UD-Q4_K_XL GGUF, shared-Q8_0 MTP sidecar",
     "max_context": 262144,

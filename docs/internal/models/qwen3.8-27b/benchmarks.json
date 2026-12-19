@@ -5,6 +5,7 @@
     "name": "Qwen3.8 27B",
     "short": "27B",
     "category": "llm",
+    "class": "medium-dense",
     "summary": "The dense Qwen3.8 27B served by Gufo with its DFlash2 drafter, at Q4 and Q8, against llama.cpp on the same targets and draft.",
     "format": "Unsloth UD-Q4_K_XL and UD-Q8_K_XL GGUF, Q4_K_M DFlash2 draft",
     "max_context": 262144,

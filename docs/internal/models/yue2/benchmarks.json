@@ -5,6 +5,7 @@
     "name": "YuE2",
     "short": "YuE2",
     "category": "music",
+    "class": "studio",
     "summary": "YuE2 song generation (semantic codec tokens, acoustic flow, audio decode) from style, lyrics and a score; the measurements so far are before/after pairs kept in BENCHMARKS.md.",
     "format": "BF16 safetensors",
     "sources": [
