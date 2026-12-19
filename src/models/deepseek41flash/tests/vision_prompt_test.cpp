@@ -255,6 +255,26 @@ void TestPromptContext() {
   auto grid = bytes;
   grid[first + 8] ^= 1;  // the padded width no longer matches its patches
   Expect(refused(grid), "inconsistent image grid");
+  // A grid whose 32-bit products wrap: 2^31 patches wide is 0 pixels wide,
+  // and its token count wraps to 10, so only bounds refuse it.
+  vision::Prompt wrapped;
+  wrapped.tokens.assign(12, image);
+  wrapped.tokens.front() = 1;
+  wrapped.tokens.back() = 2;
+  wrapped.cache_identity.assign(32, 7);
+  auto empty = std::make_shared<gufo::core::Image>();
+  empty->height = 18 * vision::kPatchSize;
+  wrapped.images.push_back({.pixels = std::move(empty),
+                            .grid = {.width = 0,
+                                     .height = 18 * vision::kPatchSize,
+                                     .vit_width = 1U << 31,
+                                     .vit_height = 18,
+                                     .llm_width = ((1U << 31) + 2) / 3,
+                                     .llm_height = 6},
+                            .offset = 1,
+                            .rendered_offset = 1});
+  Expect(wrapped.images[0].grid.Tokens() == 10, "wrapped grid fixture");
+  Expect(refused(vision::EncodePrompt(wrapped)), "grid whose sizes wrap");
 }
 
 int main() {
