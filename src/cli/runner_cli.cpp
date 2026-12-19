@@ -23,6 +23,16 @@
 namespace gufo::cli {
 namespace {
 
+// Keep automatic choices unset so the model supplies its defaults.
+ReasoningOptions PromptReasoningOptions(const PromptOptions& options) {
+  ReasoningOptions reasoning;
+  reasoning.enabled = options.thinking_mode();
+  reasoning.effort = ParseReasoningEffort(options.reasoning_effort);
+  if (options.preserve_thinking != "auto")
+    reasoning.preserve_thinking = options.preserve_thinking == "on";
+  return reasoning;
+}
+
 double Seconds(std::chrono::steady_clock::time_point start) {
   return std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
       .count();
