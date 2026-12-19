@@ -44,6 +44,10 @@ prediction head instead, an optional file (`gufo model install` with
 To accept images, add `--mmproj <path>` with the image projector path that
 `gufo model install` printed.
 
+## Text adapters
+
+Use [`--lora`](../lora.md#text-adapters) to register a GGUF adapter. You can target the [trunk projections](../internal/models/qwen4-35b-a3b/README.md#text-adapters) and the language model head (`output.weight`) when it is separate from `token_embd.weight`. MTP and DFlash2 keep their original weights. The adapted model verifies their proposals.
+
 ## Thinking
 
 Thinking is on by default. Requests choose how much the model thinks with

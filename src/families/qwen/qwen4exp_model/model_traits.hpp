@@ -98,16 +98,17 @@ struct ContinuationTags {
   std::string_view chat_template;
 };
 
-/// The trunk projections request adapters may target, in every trunk layer.
+/// The projections request adapters may target.
 struct LoraSites {
   bool mixer_in{false};        ///< attention Q/K/V or GDN QKV/gate
   bool mixer_out{false};       ///< attn_output.weight or ssm_out.weight
   bool shared_gate_up{false};  ///< ffn_gate_shexp.weight, ffn_up_shexp.weight
   bool shared_down{false};     ///< ffn_down_shexp.weight
   bool routed_down{false};     ///< ffn_down_exps.weight, every routed expert
+  bool output{false};          ///< separate output.weight, once per model
   [[nodiscard]] bool Any() const noexcept {
     return mixer_in || mixer_out || shared_gate_up || shared_down ||
-           routed_down;
+           routed_down || output;
   }
 };
 

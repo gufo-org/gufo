@@ -24,6 +24,34 @@ struct FactorFixture {
   // of two. Each must be exact in the tensor's type.
   std::vector<float> values{};
 };
+// F32 and BF16 share an exponent. Widen subnormals from bits even under
+// x86 denormals-are-zero. GGUF tensor data may be unaligned.
+inline std::vector<double> ReadFloatFactor(const core::GgufTensorInfo& tensor) {
+  const bool bf16 = tensor.type == core::GgmlType::kBF16;
+  if (!bf16 && tensor.type != core::GgmlType::kF32)
+    throw std::invalid_argument("unsupported oracle factor");
+  const auto* data = static_cast<const std::uint8_t*>(tensor.data);
+  std::vector<double> values(tensor.ElementCount());
+  for (auto& value : values) {
+    std::uint32_t bits;
+    if (bf16) {
+      std::uint16_t high;
+      std::memcpy(&high, data, sizeof(high));
+      bits = std::uint32_t(high) << 16;
+      data += sizeof(high);
+    } else {
+      std::memcpy(&bits, data, sizeof(bits));
+      data += sizeof(bits);
+    }
+    if (bits & 0x7F800000U)
+      value = std::bit_cast<float>(bits);
+    else {
+      const double magnitude = std::ldexp(double(bits & 0x7FFFFFU), -149);
+      value = bits >> 31 ? -magnitude : magnitude;
+    }
+  }
+  return values;
+}
 // The bits of a value exact in IEEE half.
 inline std::uint16_t ExactHalfBits(float value) {
   const auto sign = static_cast<std::uint16_t>(std::signbit(value) ? 0x8000 : 0);

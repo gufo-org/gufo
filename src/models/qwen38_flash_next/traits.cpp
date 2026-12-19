@@ -119,7 +119,8 @@ public:
     return {.mixer_in = true,
             .mixer_out = true,
             .shared_gate_up = true,
-            .shared_down = true};
+            .shared_down = true,
+            .output = true};
   }
 };
 
