@@ -1637,7 +1637,10 @@ and keeps its half of rank 0's checkpoints. Other models refuse
   result one host computes, and greedy output matches one host's. With
   `--speculative dspark` the drafter loads on the rank with more memory left,
   which logs `tp_drafter_placement`; the pair fails to start when it fits
-  neither. Image input (`--mmproj`) is refused.
+  neither. With `--mmproj` on both ranks, rank 0 sends each request's
+  expanded prompt (tokens and padded pixels) with the request, and each rank
+  encodes the images with its own encoder; the pair compares the sidecars'
+  digests at load.
 
 ```sh
 (umask 077; head -c 32 /dev/urandom > tp.token)
