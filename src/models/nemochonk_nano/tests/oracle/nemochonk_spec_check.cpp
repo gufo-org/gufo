@@ -2,7 +2,7 @@
 //
 //   nemochonk_nano_spec_check --model GGUF --mtp MTP_GGUF --ids IDS
 //                             [--prompt N] [--gen G] [--depth D]
-//                             [--chunk C] [--draft-vocab V] [--gate P]
+//                             [--chunk C] [--gate P] [--joint 1]
 //                             [--fast 1]
 //
 // Prefills the first N ids, then generates G greedy tokens twice: one Decode
@@ -92,8 +92,7 @@ Run Ar(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen) {
 }
 
 Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
-         int depth, std::size_t chunk, float* verify_logits, int vocab,
-         float gate) {
+         int depth, std::size_t chunk, float* verify_logits, float gate) {
   Run r;
   auto s = e.NewSession();
   Prefill(e, *s, prompt, chunk);
@@ -112,7 +111,7 @@ Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
     std::vector<std::int32_t> rows{t};
     float joint = 1.0f;
     for (int d = 0; d < depth; ++d) {
-      const auto pick = e.MtpDraftGreedy(*s, rows.back(), d, vocab);
+      const auto pick = e.MtpDraftGreedy(*s, rows.back(), d);
       rows.push_back(pick.token);
       r.drafts.push_back(pick.token);
       joint *= pick.prob;
@@ -163,7 +162,7 @@ Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
 int main(int argc, char** argv) {
   std::string model, mtp, ids_path;
   std::size_t prompt = 512, gen = 128, chunk = 77;
-  int depth = 2, vocab = Engine::kDraftVocab;
+  int depth = 2;
   float gate = 0.0f;
   for (int i = 1; i + 1 < argc; i += 2) {
     const std::string a = argv[i], v = argv[i + 1];
@@ -181,8 +180,6 @@ int main(int argc, char** argv) {
       depth = std::atoi(v.c_str());
     else if (a == "--chunk")
       chunk = std::strtoull(v.c_str(), nullptr, 10);
-    else if (a == "--draft-vocab")
-      vocab = std::atoi(v.c_str());
     else if (a == "--joint")
       g_joint = v == "1";
     else if (a == "--gate")
@@ -218,8 +215,8 @@ int main(int argc, char** argv) {
   if (hipMalloc(&vl, kV * 4 * Engine::kMaxVerifyRows) != hipSuccess)
     return 1;
   const Run ar = Ar(*e, p, gen);
-  const Run sp = Spec(*e, p, gen, depth, Engine::kPassRows, vl, vocab, gate);
-  const Run sc = Spec(*e, p, gen, depth, chunk, vl, vocab, gate);
+  const Run sp = Spec(*e, p, gen, depth, Engine::kPassRows, vl, gate);
+  const Run sc = Spec(*e, p, gen, depth, chunk, vl, gate);
   int bad = 0;
   for (std::size_t i = 0; i < gen; ++i)
     if (ar.tokens[i] != sp.tokens[i] ||

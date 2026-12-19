@@ -86,6 +86,7 @@ if(TARGET gufo_nemochonk_nano_hip)
   # result independent of the rows sharing its launch.
   gufo_extension_hip_sources(gufo_nemochonk_nano_hip
     SOURCES
+      hip/nemochonk_draft_head.hip
       hip/nemochonk_kernels.hip
       hip/nemochonk_prefill.hip
   )

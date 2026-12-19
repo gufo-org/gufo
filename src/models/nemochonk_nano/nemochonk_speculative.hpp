@@ -132,9 +132,9 @@ private:
 
 /// Up to Engine::kDraftDepth MTP drafts, a further one only after one the
 /// head gives at least Engine::kDraftGate probability. Sampled requests
-/// sample each draft from the head's tempered distribution over its
-/// kSampledCandidates most likely tokens, the exact sparse rows lossless
-/// rejection sampling needs.
+/// sample each draft from the head's tempered distribution over the
+/// kSampledCandidates most likely tokens of its shortlist, the exact sparse
+/// rows lossless rejection sampling needs.
 class NemoChonkMtpDraftBackend final : public speculative::IDraftBackend {
 public:
   static constexpr std::size_t kSampledCandidates = 32;

@@ -403,17 +403,17 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
       if (token < 0 || static_cast<std::size_t>(token) >= vocab)
         break;
     } else {
-      // The kSampledCandidates best draft logits, best first (larger logit,
-      // then lower id), selected on the device: the same rows as a host
-      // std::partial_sort of the copied row with that comparator.
-      const std::size_t n = std::min<std::size_t>(Engine::kDraftVocab, vocab);
-      const auto k = std::min<std::size_t>(kSampledCandidates, n);
+      // The kSampledCandidates best logits of the draft's shortlist, best
+      // first, selected on the device.
+      constexpr std::size_t k = kSampledCandidates;
       std::int32_t top[kSampledCandidates];
       float topv[kSampledCandidates];
-      e.MtpDraftTop(s, last, d, static_cast<int>(n), static_cast<int>(k), top,
-                    topv);
+      e.MtpDraftTop(s, last, d, static_cast<int>(k), top, topv);
       const float best = topv[0];
-      if (!std::isfinite(best) || k < kSampledCandidates)
+      if (!std::isfinite(best) ||
+          std::any_of(std::begin(top), std::end(top), [&](std::int32_t id) {
+            return id < 0 || static_cast<std::size_t>(id) >= vocab;
+          }))
         break;
       double weights[kSampledCandidates];
       double total = 0.0;

@@ -34,16 +34,6 @@ struct Q8Matrix {
   return k % 1024 == 0 ? k + 256 : k;
 }
 
-/// A lossy 4-bit copy of a Q8 matrix for MTP drafting only (every draft is
-/// verified against the full-precision head): per 32 values a symmetric
-/// int4 (stored + 8) and an F16 scale.
-struct Q4Matrix {
-  const std::uint8_t* qs{nullptr};  // [n][k / 2]
-  const __half* d{nullptr};         // [n][k / 32]
-  int n{0};
-  int k{0};
-};
-
 /// Repacked MXFP4 experts are stored chunk-major: block b (32 values) of
 /// row `row` of expert e sits at Mxfp4Index(e, row, b, n, kb), so each
 /// 128-value chunk of all an expert's rows is one contiguous plane (a GEMM
@@ -99,11 +89,6 @@ struct CopyList {
 };
 void CopyRegions(hipStream_t s, const CopyList& list);
 
-/// One-row y[r] = sum w[r] x over the 4-bit copy.
-void GemvQ4(hipStream_t s, const Q4Matrix& w, const float* x, float* y);
-/// The 4-bit copy of rows [0, w.n) of `src` (its k).
-void RequantQ4(hipStream_t s, const Q8Matrix& src, std::uint8_t* qs, __half* d,
-               int n);
 void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
                float* y, int ldy, int rows);
 

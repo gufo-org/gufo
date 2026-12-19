@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
 
@@ -157,11 +158,6 @@ public:
   static constexpr int kNarrowPassRows = 4096;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 4;
-  /// Draft head rows: the 131072 most frequent tokens (merge-rank order).
-  /// Measured at depth 2: the same acceptance as the full head on wikitext
-  /// and code (64.1% / 63.4%) for half its 855 MB read; 65536 already loses
-  /// acceptance. Verification always uses the full head.
-  static constexpr int kDraftVocab = 131072;
   /// Greedy MTP policy: up to kDraftDepth drafts, a further draft only after
   /// one the MTP head gives at least kDraftGate probability. Measured (600
   /// prompt tokens, 256 generated, wikitext / code): depth 2 54.0 / 51.2
@@ -280,12 +276,10 @@ public:
   /// position() - 1 from h_last and `token`, the next token the session
   /// will run; that row is exact and stays. Step i > 0 runs row
   /// position() - 1 + i from step i - 1's MTP hidden and `token`, step i -
-  /// 1's draft; it is scratch until Accept recomputes it. Returns the
-  /// step's device logits, valid until the next step i: of the first
-  /// `vocab` tokens only (the output head's rows are in merge-rank order, so
-  /// a prefix is the most frequent tokens; verification always uses all).
-  [[nodiscard]] const float* MtpDraft(Session& s, std::int32_t token, int step,
-                                      int vocab = Config::kVocab);
+  /// 1's draft; it is scratch until Accept recomputes it. The signs of the
+  /// output head rank the whole vocabulary; the best kShortlist rows (the
+  /// best kShortlist / 128 of each 2048 ids) get their Q8 logits.
+  void MtpDraft(Session& s, std::int32_t token, int step);
   /// Runs `tokens` (at most kMaxVerifyRows) like Decode, recording the
   /// recurrent state after each row so that Accept can keep any prefix.
   /// Logits of every row go to `logits_out` [rows][vocab]. Accept must
@@ -305,20 +299,24 @@ public:
   /// Argmax of each of `rows` logits rows to the host (synchronizes).
   void ArgmaxHost(const float* logits, int rows, std::int32_t* ids);
 
-  /// A greedy draft step: MtpDraft, then its argmax among the first `vocab`
-  /// tokens and that token's probability under the draft (synchronizes).
+  /// Rows the shortlist head rescores exactly.
+  static constexpr int kShortlist = 1536;
+  /// A greedy draft step: MtpDraft, then the shortlist's best token (lower
+  /// position on ties) and its probability under the softmax of the
+  /// shortlist's logits (synchronizes).
   struct DraftPick {
     std::int32_t token;
     float prob;
   };
   [[nodiscard]] DraftPick MtpDraftGreedy(Session& s, std::int32_t token,
-                                         int step, int vocab = kDraftVocab);
+                                         int step);
   /// Most candidates MtpDraftTop returns.
   static constexpr int kMaxDraftTop = 64;
   /// A sampled draft step: MtpDraft, then the `k` (at most kMaxDraftTop)
-  /// largest of its logits among the first `vocab` tokens, best first (larger
-  /// logit, then lower id), to `ids` and `logits` on the host (synchronizes).
-  void MtpDraftTop(Session& s, std::int32_t token, int step, int vocab, int k,
+  /// largest shortlist logits, best first (larger logit, then lower
+  /// position), their ids to `ids` and logits to `logits` on the host
+  /// (synchronizes).
+  void MtpDraftTop(Session& s, std::int32_t token, int step, int k,
                    std::int32_t* ids, float* logits);
 
 private:
@@ -389,11 +387,10 @@ private:
   void MoeFfn(const DeviceBlock& b, Scratch& sc, int rows, const float* xf,
               bool xf_f16, const float* xs);
   /// MTP head over `rows` rows from MTP row `mpos0`: tokens (device), trunk
-  /// or MTP hidden `h` [rows][3072]. The last row's MTP hidden and logits go
-  /// to `hidden_out` / `logits_out` when non-null.
+  /// or MTP hidden `h` [rows][3072]. The last row's normed MTP hidden goes
+  /// to `hidden_out` when non-null.
   void MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
                const float* h, int rows, std::size_t mpos0, float* hidden_out,
-               float* logits_out, int vocab = Config::kVocab,
                bool kv_only = false);
   /// After a pass of sc rows at `pos0` that keeps `keep` rows: runs the MTP
   /// rows up to position pos0 + keep - 2 and saves h_last.
@@ -426,11 +423,14 @@ private:
   const float* mtp_head_norm_{};
   void* mtp_arena_{nullptr};
   std::size_t mtp_bytes_{0};
-  float* mtp_logits_{};  // [kMaxVerifyRows][vocab]
-  /// The draft head: a 4-bit copy of the first kDraftVocab output rows.
-  std::uint8_t* draft_qs_{};
-  __half* draft_d_{};
-  hipk::Q4Matrix draft_head_{};
+  /// The shortlist head: signs of every output row rank the vocabulary,
+  /// the Q8 rows rescore the best kShortlist.
+  std::uint32_t* sign_bits_{};
+  float* sign_scale_{};
+  hipk::SignMatrix sign_head_{};
+  float* sl_scores_{};        // [kVocab]
+  std::int32_t* sl_ids_{};    // [kShortlist]
+  float* sl_logits_{};        // [kShortlist]
   float* mtp_hidden_{};       // [kMaxVerifyRows][3072]
   std::int32_t* pick_ids_{};  // [kMaxVerifyRows] device argmax results
   float* pick_prob_{};        // [kMaxVerifyRows]
