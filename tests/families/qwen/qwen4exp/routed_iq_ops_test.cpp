@@ -786,6 +786,11 @@ int main() {
   // Q4_K keeps its existing paths.
   ok &= TestVec(kQ4K, 1, gate_up, ++seed);
   ok &= TestVec(kQ4K, 8, down, ++seed);
+  // A down projection whose last 32 rows are 16 whole rows and 7 more, at an
+  // odd M: every other output row starts on two bytes.
+  const Case odd_down{311, 256, 12, 4};
+  for (const int type : {kIQ2XXS, kIQ2XS, kIQ2S, kIQ3XXS, kIQ3S, kIQ4XS})
+    ok &= TestMatrixDown(type, 400, odd_down, ++seed);
   std::printf(ok ? "routed IQ ops: PASS\n" : "routed IQ ops: FAIL\n");
   return ok ? 0 : 1;
 }
