@@ -233,9 +233,13 @@
               "AGENTS.md"
               "docs/internal/releasing.md"
               "docs/models/README.md"
+              "README.md"
               "tools/prof/prof.py"
               "tools/bench/speculative-corpus.py"
             ];
+            # The README memory column the infrastructure generator checks
+            # comes from each model's benchmarks.json.
+            patterns = [ "docs(/internal(/models(/[^/]+(/benchmarks\\.json)?)?)?)?" ];
           };
 
           benchmarksSource = mkFilteredSource {
