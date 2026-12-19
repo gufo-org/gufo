@@ -80,7 +80,7 @@ class ArtifactTest(unittest.TestCase):
             artifact.launcher(tests, 'ds41_quality_test', 'runtime/ld.so', ['runtime/lib'],
                               {'ROCBLAS_TENSILE_LIBPATH': 'runtime/rocblas'}, depth=2)
             text = (tests / 'ds41_quality_test').read_text()
-        self.assertIn('root=$(CDPATH= cd -- "$here/../.." && pwd -P)', text)
+        self.assertIn('root=$(CDPATH= cd -P -- "$here/../.." && pwd -P)', text)
         self.assertIn('exec "$root/runtime/ld.so" --library-path "$root/runtime/lib" '
                       '"$here/libexec/ds41_quality_test" "$@"', text)
 
@@ -104,10 +104,16 @@ class ArtifactTest(unittest.TestCase):
             (links / 'gufo').symlink_to('absolute')
             (links / 'relative').symlink_to('../gufo-vX/bundle/bin/gufo')
             (base / 'dir').symlink_to(root / 'bin')
+            # A relative link inside a directory reached through a link, as
+            # GNU Stow lays out ~/.local/bin: its target counts from real/.
+            (base / 'real').mkdir()
+            (base / 'real/gufo').symlink_to('../gufo-vX/bundle/bin/gufo')
+            (links / 'stow').symlink_to('../real')
             resolved = root.resolve()
             expected = [f'{resolved}/bin/ffmpeg', '--library-path', f'{resolved}/runtime/lib',
                         f'{resolved}/bin/libexec/gufo', 'diagnose', 'two words']
-            for start in (root / 'bin/gufo', links / 'gufo', links / 'relative', base / 'dir/gufo'):
+            for start in (root / 'bin/gufo', links / 'gufo', links / 'relative', base / 'dir/gufo',
+                          links / 'stow/gufo'):
                 with self.subTest(start=start.relative_to(base)):
                     run = subprocess.run(['/bin/sh', '-c', '"$0" diagnose "two words"', str(start)],
                                          check=True, capture_output=True, text=True)

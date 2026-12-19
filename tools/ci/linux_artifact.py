@@ -93,8 +93,10 @@ def launcher(directory, name, loader, libraries, environment, depth=1):
     text += '  link=$(readlink "$self")\n'
     text += '  case $link in /*) self=$link ;; *) self=${self%/*}/$link ;; esac\n'
     text += 'done\n'
-    text += 'here=$(CDPATH= cd -- "${self%/*}" && pwd -P)\n'
-    text += f'root=$(CDPATH= cd -- "$here/{"/".join([".."] * depth)}" && pwd -P)\n'
+    # cd -P: a relative link target counts from the link's real directory,
+    # also when that directory is reached through a symbolic link.
+    text += 'here=$(CDPATH= cd -P -- "${self%/*}" && pwd -P)\n'
+    text += f'root=$(CDPATH= cd -P -- "$here/{"/".join([".."] * depth)}" && pwd -P)\n'
     text += 'unset LD_LIBRARY_PATH\n'
     for key, value in environment.items():
         text += f'export {key}="$root/{value}"\n'
