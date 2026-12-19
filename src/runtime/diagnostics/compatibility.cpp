@@ -78,7 +78,8 @@ CompatibilityReport EvaluateCompatibility(const SystemInventory& inventory,
       gpu_item.verdict = CompatibilityVerdict::kUnsupported;
       gpu_item.remediation_hint =
           "gufo requires an AMD RDNA 3.5 integrated GPU: gfx1151 (Strix "
-          "Halo, Radeon 8060S/8050S) or gfx1150 (Strix Point, Radeon 890M). "
+          "Halo, Radeon 8060S/8050S; Gorgon Halo, Radeon 8065S) or gfx1150 "
+          "(Strix Point or Gorgon Point, Radeon 890M/880M). "
           "Detected: " +
           inventory.gpu.architecture;
       overall = CompatibilityVerdict::kUnsupported;

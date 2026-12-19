@@ -1271,6 +1271,11 @@ endfunction()
   add_test(NAME admission_memory_test COMMAND admission_memory_test)
   set_tests_properties(admission_memory_test PROPERTIES LABELS "cpu;hip;core")
 
+  add_executable(arch_product_test tests/runtime/hip/arch_product_test.cpp)
+  target_link_libraries(arch_product_test PRIVATE gufo_core)
+  add_test(NAME arch_product_test COMMAND arch_product_test)
+  set_tests_properties(arch_product_test PROPERTIES LABELS "cpu;hip;core")
+
   add_executable(sampling_test tests/runtime/sampling/sampling_test.cpp)
   target_link_libraries(sampling_test PRIVATE gufo_core)
   add_test(NAME sampling_test COMMAND sampling_test)

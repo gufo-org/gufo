@@ -31,6 +31,7 @@ set(gufo_pr_targets
   http_request_test multipart_test chat_request_test embedding_request_test speech_request_test image_request_test
   heap_placement_test
   admission_memory_test
+  arch_product_test
   platform_publish_test platform_prefault_test platform_mapped_file_test
   platform_fs_test platform_executable_path_test platform_cpu_topology_test
   platform_library_test
