@@ -55,6 +55,11 @@ void Prefill(Engine& e, Session& s, std::span<const std::int32_t> p,
 }
 
 bool g_hash = true;  // --fast: compare tokens only, no logits copies
+bool g_joint = false;
+double g_draft_ms = 0, g_accept_ms = 0;
+double g_verify_ms[Engine::kMaxVerifyRows + 1] = {};
+int g_verify_n[Engine::kMaxVerifyRows + 1] =
+    {};  // --joint 1: gate on the product of the draft probabilities
 
 Run Ar(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen) {
   Run r;
@@ -103,21 +108,33 @@ Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
   }
   const auto t0 = std::chrono::steady_clock::now();
   while (r.tokens.size() < gen) {
+    const auto td0 = std::chrono::steady_clock::now();
     std::vector<std::int32_t> rows{t};
+    float joint = 1.0f;
     for (int d = 0; d < depth; ++d) {
       const auto pick = e.MtpDraftGreedy(*s, rows.back(), d, vocab);
       rows.push_back(pick.token);
       r.drafts.push_back(pick.token);
-      if (pick.prob < gate)
+      joint *= pick.prob;
+      if ((g_joint ? joint : pick.prob) < gate)
         break;
     }
+    const auto td1 = std::chrono::steady_clock::now();
     e.Verify(*s, rows, verify_logits);
     std::int32_t best[Engine::kMaxVerifyRows];
     e.ArgmaxHost(verify_logits, static_cast<int>(rows.size()), best);
+    const auto td2 = std::chrono::steady_clock::now();
     int keep = 1;
     while (keep < static_cast<int>(rows.size()) && best[keep - 1] == rows[keep])
       ++keep;
     e.Accept(*s, keep);
+    (void)hipStreamSynchronize(e.stream());
+    const auto td3 = std::chrono::steady_clock::now();
+    using D = std::chrono::duration<double, std::milli>;
+    g_draft_ms += D(td1 - td0).count();
+    g_verify_ms[rows.size()] += D(td2 - td1).count();
+    ++g_verify_n[rows.size()];
+    g_accept_ms += D(td3 - td2).count();
     ++r.steps;
     r.drafted += rows.size() - 1;
     r.accepted += keep - 1;
@@ -166,6 +183,8 @@ int main(int argc, char** argv) {
       chunk = std::strtoull(v.c_str(), nullptr, 10);
     else if (a == "--draft-vocab")
       vocab = std::atoi(v.c_str());
+    else if (a == "--joint")
+      g_joint = v == "1";
     else if (a == "--gate")
       gate = std::strtof(v.c_str(), nullptr);
     else if (a == "--fast")
@@ -215,6 +234,20 @@ int main(int argc, char** argv) {
                            sp.hashes == sc.hashes;
   std::printf("drafts per step %.2f\n",
               static_cast<double>(sp.drafted) / sp.steps);
+  {
+    int steps = 0;
+    for (int n : g_verify_n)
+      steps += n;
+    std::printf(
+        "per step: drafting %.2f ms (%.2f ms per draft), accept %.2f ms\n",
+        g_draft_ms / steps,
+        g_draft_ms / (2.0 * static_cast<double>(sp.drafted)),
+        g_accept_ms / steps);
+    for (int r = 1; r <= Engine::kMaxVerifyRows; ++r)
+      if (g_verify_n[r])
+        std::printf("  verify %d rows: %d x %.2f ms\n", r, g_verify_n[r],
+                    g_verify_ms[r] / g_verify_n[r]);
+  }
   std::printf("AR   %zu tokens %.2f s = %.1f tok/s\n", gen, ar.seconds,
               gen / ar.seconds);
   std::printf(

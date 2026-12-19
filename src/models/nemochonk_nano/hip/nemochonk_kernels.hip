@@ -1526,6 +1526,148 @@ __device__ inline float MoeRowDot(const std::uint8_t* __restrict__ qs,
 
 constexpr int kMoeUpWaves = 2, kMoeDownWaves = 16;
 
+/// Most (row, slot) entries of one expert a grouped MoE block runs.
+constexpr int kMoeGroup = 8;
+
+/// The entries of ids[0..n) a grouped MoE block runs, to `entry` (LDS):
+/// block `y` leads when entry y is occurrence 0, kMoeGroup, 2 kMoeGroup, ...
+/// of its expert, and then takes that occurrence and the next ones of the
+/// expert (at most kMoeGroup, ascending). Returns their count, 0 when y
+/// does not lead (uniform across the block).
+__device__ inline int MoeGroupEntries(const std::int32_t* __restrict__ ids,
+                                      int n, int y, int* entry, int* count) {
+  if (threadIdx.x == 0) {
+    const int e = ids[y];
+    int occ = 0;
+    for (int j = 0; j < y; ++j)
+      occ += ids[j] == e;
+    int m = 0;
+    if (occ % kMoeGroup == 0)
+      for (int j = y; j < n && m < kMoeGroup; ++j)
+        if (ids[j] == e)
+          entry[m++] = j;
+    *count = m;
+  }
+  __syncthreads();
+  return *count;
+}
+
+/// MoeRowDot of one expert for the `m` (<= kMoeGroup) inputs x[p]: each
+/// output has the arithmetic of its own MoeRowDot (Mxfp4Dot's FMA order,
+/// the same chunk and wave sums), the weights read and decoded once.
+template<int kRows, int kK, int kWaves>
+__device__ inline void MoeRowDotGroup(const std::uint8_t* __restrict__ qs,
+                                      const std::uint8_t* __restrict__ ex,
+                                      int e, int row0,
+                                      const float* const* x, int m,
+                                      float* v) {
+  constexpr int kb = kK / 32, nc = kb / 4;
+  static_assert(nc % kWaves == 0, "chunks split evenly across waves");
+  __shared__ float part[kWaves][kMoeGroup][kWave];
+  const int lane = threadIdx.x % kWave;
+  const int wave = __builtin_amdgcn_readfirstlane(threadIdx.x / kWave);
+  const int row = row0 + lane;
+  float acc[kMoeGroup] = {};
+  for (int c = wave; c < nc; c += kWaves) {
+    const std::size_t i = Mxfp4Index(e, row, 4 * c, kRows, kb);
+    const uint4* q = reinterpret_cast<const uint4*>(qs + i * 16);
+    const unsigned eb = *reinterpret_cast<const unsigned*>(ex + i);
+    uint4 qv[4];
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+      qv[j] = q[j];
+#pragma unroll
+    for (int j = 0; j < 4; ++j) {
+      const std::uint32_t w4[4] = {qv[j].x, qv[j].y, qv[j].z, qv[j].w};
+      float wv[32];
+#pragma unroll
+      for (int t = 0; t < 16; ++t) {
+        const std::uint32_t byte = (w4[t / 4] >> (8 * (t % 4))) & 0xFFu;
+        wv[t] = Fp4(byte & 15u);
+        wv[16 + t] = Fp4(byte >> 4);
+      }
+      const float scale = E8m0Half((eb >> (8 * j)) & 0xFFu);
+#pragma unroll
+      for (int p = 0; p < kMoeGroup; ++p) {
+        if (p >= m)
+          break;
+        const float* xp = x[p] + (4 * c + j) * 32;
+        float sum = 0.0f;
+#pragma unroll
+        for (int t = 0; t < 32; ++t)
+          sum = fmaf(wv[t], xp[t], sum);
+        acc[p] += sum * scale;
+      }
+    }
+  }
+#pragma unroll
+  for (int p = 0; p < kMoeGroup; ++p)
+    part[wave][p][lane] = acc[p];
+  __syncthreads();
+#pragma unroll
+  for (int p = 0; p < kMoeGroup; ++p) {
+    float s = part[0][p][lane];
+#pragma unroll
+    for (int w = 1; w < kWaves; ++w)
+      s += part[w][p][lane];
+    v[p] = s;
+  }
+}
+
+/// MoeUpKernel over the entries grouped by expert: grid (4096 / 32,
+/// rows * 10), block y the group MoeGroupEntries gives it.
+__global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpGroupKernel(
+    const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
+    const float* __restrict__ latent, const std::int32_t* __restrict__ ids,
+    int n, float* __restrict__ h) {
+  __shared__ int entry[kMoeGroup];
+  __shared__ int count;
+  const int m = MoeGroupEntries(ids, n, blockIdx.y, entry, &count);
+  if (m == 0)
+    return;
+  const float* x[kMoeGroup];
+#pragma unroll
+  for (int p = 0; p < kMoeGroup; ++p)
+    x[p] = latent + static_cast<std::size_t>(__builtin_amdgcn_readfirstlane(
+                        entry[p < m ? p : 0] / kUsed)) *
+                        kLatent;
+  const int row0 = blockIdx.x * kWave;
+  float v[kMoeGroup];
+  MoeRowDotGroup<kExpertFf, kLatent, kMoeUpWaves>(qs, ex, ids[blockIdx.y],
+                                                  row0, x, m, v);
+  if (threadIdx.x < kWave)
+    for (int p = 0; p < m; ++p)
+      h[static_cast<std::size_t>(entry[p]) * kExpertFf + row0 + threadIdx.x] =
+          Relu2(v[p]);
+}
+
+/// MoeDownKernel over the entries grouped by expert: grid (768 / 32,
+/// rows * 10).
+__global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownGroupKernel(
+    const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
+    const float* __restrict__ h, const std::int32_t* __restrict__ ids, int n,
+    float* __restrict__ yslot) {
+  __shared__ int entry[kMoeGroup];
+  __shared__ int count;
+  const int m = MoeGroupEntries(ids, n, blockIdx.y, entry, &count);
+  if (m == 0)
+    return;
+  const float* x[kMoeGroup];
+#pragma unroll
+  for (int p = 0; p < kMoeGroup; ++p)
+    x[p] = h + static_cast<std::size_t>(
+                   __builtin_amdgcn_readfirstlane(entry[p < m ? p : 0])) *
+                   kExpertFf;
+  const int row0 = blockIdx.x * kWave;
+  float v[kMoeGroup];
+  MoeRowDotGroup<kLatent, kExpertFf, kMoeDownWaves>(qs, ex, ids[blockIdx.y],
+                                                    row0, x, m, v);
+  if (threadIdx.x < kWave)
+    for (int p = 0; p < m; ++p)
+      yslot[static_cast<std::size_t>(entry[p]) * kLatent + row0 +
+            threadIdx.x] = v[p];
+}
+
 /// grid (4096 / 32, 10, rows), kMoeUpWaves waves.
 __global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpKernel(
     const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
@@ -2151,10 +2293,14 @@ void RouterSelect(hipStream_t s, const float* logits, const float* bias,
 
 void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
            const std::int32_t* ids, float* h, int rows) {
-  if (rows > 0)
+  if (rows == 1)
     MoeUpKernel<<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
                   s>>>(
         up.qs, up.e, latent, ids, h);
+  else if (rows > 1)
+    MoeUpGroupKernel<<<dim3(kExpertFf / kWave, kUsed * rows),
+                       kMoeUpWaves * kWave, 0, s>>>(up.qs, up.e, latent, ids,
+                                                    kUsed * rows, h);
 }
 
 void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
@@ -2162,9 +2308,13 @@ void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
              const float* norm_w, float* latn, int ldo, float eps, int rows) {
   if (rows <= 0)
     return;
-  MoeDownKernel<<<dim3(kLatent / kWave, kUsed, rows),
-                  kMoeDownWaves * kWave, 0, s>>>(down.qs, down.e,
-                                                               h, ids, yslot);
+  if (rows == 1)
+    MoeDownKernel<<<dim3(kLatent / kWave, kUsed, rows), kMoeDownWaves * kWave,
+                    0, s>>>(down.qs, down.e, h, ids, yslot);
+  else
+    MoeDownGroupKernel<<<dim3(kLatent / kWave, kUsed * rows),
+                         kMoeDownWaves * kWave, 0, s>>>(
+        down.qs, down.e, h, ids, kUsed * rows, yslot);
   MoeCombineNormKernel<<<rows, 256, 0, s>>>(yslot, weights, norm_w, latn, ldo,
                                              eps);
 }
