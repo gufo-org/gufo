@@ -36,8 +36,10 @@ gufo serve llm --model qwen4-35b-a3b-q4 \
 tokens ahead and the model checks every guess, so the answers are exactly the
 ones the model would give on its own, only faster.
 
-Without the drafter, `--speculative mtp` uses the model's own built-in
-predictor. It needs no extra file and is still faster than plain generation.
+`--speculative mtp --mtp-model <path>` uses the model's own multi-token
+prediction head instead, an optional file (`gufo model install` with
+`--component mtp`). It is also faster than plain generation; see
+[speculative decoding](../speculative.md).
 
 To accept images, add `--mmproj <path>` with the image projector path that
 `gufo model install` printed.
@@ -54,7 +56,7 @@ efforts to `xhigh`.
 As of December 7, 2026, Q4 on Strix Halo, short chat answers (code, JSON,
 math, SQL and prose), tokens per second for all users together:
 
-| Users | Built-in MTP | DFlash2 |
+| Users | MTP | DFlash2 |
 | ---: | ---: | ---: |
 | 1 | 125 | 135 |
 | 2 | 157 | 171 |
@@ -66,5 +68,13 @@ document (30,000 tokens or more) and ask for a summary, MTP is about 15%
 faster. Gufo reads prompts at about 3,300 tokens per second (Q4).
 
 For how these numbers were measured, and comparisons with llama.cpp, see the
-[benchmarks](../internal/models/qwen4-35b-a3b/BENCHMARKS.md); for output
-quality, the [quality notes](../internal/models/qwen4-35b-a3b/QUALITY.md).
+[benchmarks](https://gufo.blog/benchmarks/qwen4-35b-a3b).
+
+## Quality
+
+As of December 6, 2026, Gufo's next-token predictions are closer to an F32 CPU
+reference than llama.cpp's (mean KL 0.0251 against 0.0410, same top token 94.9%
+of the time against 93.8%), and MTP's greedy output is byte-identical to AR.
+On a short tool prompt with thinking off, Gufo can start with prose where the
+reference starts a tool call. The [quality notes](../internal/models/qwen4-35b-a3b/QUALITY.md)
+have the evidence.

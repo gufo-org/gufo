@@ -28,7 +28,7 @@ curl -sS http://127.0.0.1:8080/v1/rerank \
 The server answers at `POST /v1/rerank`, `/v1/reranking`, `/rerank`,
 `/reranking` and `/v2/rerank`. Results come sorted by `relevance_score`, from
 most to least relevant, and `top_n` keeps the first ones. The request and
-response formats are in the [server reference](../internal/server.md#reranking).
+response formats are in the [server reference](../server/retrieval.md#reranking).
 
 ## Requests
 
@@ -90,6 +90,9 @@ A request for another model ID returns 404 `model_not_found`;
 
 As of December 2026, on Strix Halo, one request of 40 documents of about 1,070
 tokens each (42,765 tokens) takes **1.24 s** over HTTP, **34.4k tokens/s**.
-Scores stay within 0.10 of an FP32 reference on the test sets, with the same
-top results. See the [benchmarks](../internal/models/qwen3-reranker-0.6b/BENCHMARKS.md)
+Scores stay within 0.10 of an FP32 reference on the test sets (mean 0.015 to
+0.018), with the same top result on every query, and a document gets the same
+score bit for bit however you batch, order or split the request. On 100 SciFact
+queries, the model itself scores nDCG@10 0.739, level with three smaller
+rerankers (0.738 to 0.753). See the [benchmarks](https://gufo.blog/benchmarks/qwen3-reranker-0-6b)
 and the [quality report](../internal/models/qwen3-reranker-0.6b/QUALITY.md).

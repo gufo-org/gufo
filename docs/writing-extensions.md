@@ -232,10 +232,10 @@ Model weights have their own licenses: document them, and don't bundle weights y
 
 Your README should name a maintainer and list the supported Gufo revisions,
 platforms, weight files and how to get them, quality gaps and release history.
-The [catalogue](https://gufo.blog/extensions) lists GitHub repositories that
-a search for `gufo-extension` finds, so put that in your repository's name or
-description. To appear in `gufo extension install`, ask for a review in the
-[extension registry](https://github.com/gufo-org/gufo-extension).
+To appear in `gufo extension install` and the
+[catalogue](https://gufo.blog/extensions), ask for a review in the
+[extension registry](https://github.com/gufo-org/gufo-extension). Each release
+needs a `benchmarks.json`; the template's README shows how to measure it.
 
 For each Gufo update:
 

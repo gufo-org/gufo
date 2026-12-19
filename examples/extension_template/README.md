@@ -21,6 +21,13 @@ extension_template/
 ├── flake.lock            # Pinned transitive inputs
 ├── extension.json        # Extension metadata manifest
 ├── extension.cmake       # Gufo build manifest
+├── .github/workflows/
+│   └── check.yml         # Checks docs/benchmarks.json the way the registry does
+├── docs/
+│   ├── BENCHMARKS.md     # Benchmark tables, rendered from benchmarks.json
+│   ├── QUALITY.md        # Correctness evidence and known gaps
+│   └── artifacts/
+│       └── bench.json    # What model-bench measures
 └── src/
     └── template_model.cpp # Extension registration entrypoint
 ```
@@ -89,6 +96,47 @@ The serving helper reads the overridden package's manifests automatically; see
 [Nix serving from extension metadata](../../docs/internal/nix-serving.md)
 for provider validation, draft paths, voices and lock selection.
 
+## Publish to the registry
+
+`gufo extension install` lists the releases of the
+[extension registry](https://github.com/gufo-org/gufo-extension). Its CI
+rejects a release unless:
+
+- `extension.json` at the release commit has the `version`, `api_version` and
+  `platforms` the entry lists, and the tree matches the entry's `digest`;
+- the entry's `base_model`, `quantization`, `drafting` and `image_input`
+  describe what the release serves, and `drafting` lists every `speculative`
+  method a provider declares;
+- the release lists a `benchmarks.json` that gufo's validator accepts, measured
+  by Gufo serving this extension on a `gfx1151` host.
+
+Measure from a gufo checkout. `docs/artifacts/bench.json` describes the
+tables; change its points, model id and labels to match your model:
+
+```sh
+python3 tools/bench/model-bench.py --model template-model \
+  --bench-dir /path/to/extension/docs --weights /path/to/weights \
+  --gufo result/bin/gufo \
+  --extension template_model=0.1.0@<40-character commit> run
+python3 tools/bench/model-bench.py --model template-model \
+  --bench-dir /path/to/extension/docs render
+```
+
+The first run creates `docs/benchmarks.json`; fill in its `model` fields (name,
+class, summary, format) and leave out `model.sources`. The measured commit may
+differ from the release only in Markdown files, the benchmarks files, the
+`artifacts/bench.json` and `samples/` beside them, and the `version` of
+`extension.json`, so you can commit the results after measuring. Before
+tagging, run the check `check.yml` runs on every push:
+
+```sh
+python3 /path/to/gufo-extension/tools/registry.py benchmarks \
+  docs/benchmarks.json template_model 0.1.0
+```
+
+Then follow the registry README to compute the digest, add the entry and open
+the pull request.
+
 ## Windows Packaging (ZIP Recipe)
 
 Third-party Windows extension distributions package:
@@ -101,5 +149,5 @@ This is a source ZIP. For an executable ZIP, follow the dependency, installation
 runtime closure and fresh-extraction checks in the distribution guide above.
 To package the source ZIP from PowerShell:
 ```powershell
-Compress-Archive -Path extension.json, extension.cmake, src, README.md, LICENSE, flake.nix, flake.lock -DestinationPath template_extension-windows.zip
+Compress-Archive -Path extension.json, extension.cmake, src, docs, README.md, LICENSE, flake.nix, flake.lock -DestinationPath template_extension-windows.zip
 ```

@@ -86,19 +86,23 @@ aliases. Speech synthesis runs as a separate server, `gufo serve tts`.
 
 `GET /metrics` returns Prometheus `gufo_asr_*` metrics: requests by outcome,
 audio seconds transcribed, request latency, real-time factor, requests in
-flight and open live sessions. See [Metrics](../server.md#metrics).
+flight and open live sessions. See [Metrics](../server/operations.md#prometheus-metrics).
 
 ## Performance
 
 As of September 21, 2026, on Strix Halo, transcription runs at **15.27×
 real time** once the model is loaded. As of December 2026, eight 10-second
 requests at once finish in 1.56 s, 3.0× faster than one after another. See the
-[full benchmarks](../internal/models/qwen3-asr/BENCHMARKS.md) and the
-[quality report](../internal/models/qwen3-asr/QUALITY.md).
+[full benchmarks](https://gufo.blog/benchmarks/qwen3-asr).
+
+As of September 21, 2026, on a 15-second English recording, Gufo produces the
+same 49 tokens and transcript as the official implementation. Word-error rates
+on other languages and on long recordings haven't been measured
+([quality report](../internal/models/qwen3-asr/QUALITY.md)).
 
 ## On the NPU
 
 `--npu` (on `gufo serve asr` and `gufo transcribe`) runs the model on the
 XDNA NPU with the GPU off, at about half the GPU's speed: a 10-second
 recording takes about 1.3 s. See the
-[NPU benchmarks](../internal/models/qwen3-asr/BENCHMARKS.md#npu).
+[NPU benchmarks](https://gufo.blog/benchmarks/qwen3-asr).

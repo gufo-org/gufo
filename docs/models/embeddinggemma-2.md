@@ -53,8 +53,7 @@ names none. Changing the prefix changes every vector, so rebuild the index.
 
 ## Images, audio and video
 
-Each input can mix text with media parts, as in llama.cpp. One `content` list
-produces one vector:
+Inputs can mix text and media parts, as in llama.cpp; one `content` list is one vector:
 
 ```json
 {"model": "embeddinggemma-2", "input": [{"content": [
@@ -75,16 +74,14 @@ an `input_audio` part to embed sound.
 | Per item | 32 megapixels, 32,768 px per side | 30 s, 8 channels, 8–192 kHz | 300 s, 4,096 frames, 4 megapixels per frame |
 | Per request | 32 images | 32 clips | 32 clips, 64 sampled frames |
 
-All media in a request share 20 MiB and 15 seconds of downloading, and their
-tokens count toward the 8,192-token limit. Truncation never cuts a media item
-in half.
+All media in a request share 20 MiB and 15 seconds of downloading; their tokens
+count toward the 8,192-token limit, and truncation never cuts one in half.
 
 An image takes up to 280 tokens by default. `"mm_processor_kwargs":
-{"max_soft_tokens": N}` with N of 70, 140, 280, 560 or 1120 trades detail for
-speed and memory. Videos are sampled at 1 frame per second, up to 32 frames, at
-140 tokens per frame; `video_options` changes `fps`, `max_frames`,
-`overflow_strategy` (`uniform` or `truncate`), `add_timestamps` and
-`max_soft_tokens`.
+{"max_soft_tokens": N}` with N of 70, 140, 280, 560 or 1120 trades detail for speed
+and memory. Videos are sampled at 1 frame per second, up to 32 frames, at 140 tokens
+per frame; `video_options` changes `fps`, `max_frames`, `overflow_strategy`
+(`uniform` or `truncate`), `add_timestamps` and `max_soft_tokens`.
 
 Gufo resizes images like the original model, not like llama.cpp: re-embed a
 llama.cpp image index before switching.
@@ -116,5 +113,8 @@ As of October 23, 2026, on Strix Halo, Gufo embeds up to **41.5k tokens/s**
 over HTTP and answers a 404-token request in **13.0 ms**; `--npu` embeds text,
 images, audio and video on the XDNA NPU with the GPU off, at about 30% of that
 throughput for text. The CPU decodes media and runs the norms and softmax.
-See the [benchmarks](../internal/models/embeddinggemma-2/BENCHMARKS.md#npu) and the
-[quality report](../internal/models/embeddinggemma-2/QUALITY.md).
+See the [benchmarks](https://gufo.blog/benchmarks/embeddinggemma-2).
+
+As of October 2026, vectors match the official float32 model at cosine 0.999985
+or better for text, 0.999957 for images, 0.9999687 for audio and 0.99997998 for
+video. Gufo hasn't re-measured Google's published retrieval accuracy ([quality report](../internal/models/embeddinggemma-2/QUALITY.md)).

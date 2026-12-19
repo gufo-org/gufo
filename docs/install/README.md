@@ -30,3 +30,5 @@ machine's memory.
    - [Windows](windows.md): the release ZIP, a development target.
 3. [Install a model](../models/README.md#model-files) after `gufo diagnose`
    reports a working setup.
+4. [Upgrade and uninstall](upgrade.md) when a new release comes out, or to
+   remove Gufo and its data.

@@ -494,4 +494,4 @@ On gfx1151 in the balanced power profile, a UD-Q4_K_XL release build with the 51
 | electroglyph uncensored (PEFT F32, rank 100, 24 attention outputs) | 832.6 (+1.4%) | 902.1 (+1.5%) | +0.56 / +0.74 |
 | Synthetic rank 512 at token embedding and the first two routed down stacks | 1005.2 (+22.4%) | 1106.3 (+24.5%) | +1.18 / +1.35 |
 
-The uncensored adapter was converted from PEFT to GGUF. Under the [storage cutoff](../../../cli.md#text-models), 20 values in 14 tensors round to zero. All 48 tensors are stored as F16 and all 24 pairs take the tile. Resident factors take 25,804,800 bytes.
+The uncensored adapter was converted from PEFT to GGUF. Under the [storage cutoff](../../../cli/text.md), 20 values in 14 tensors round to zero. All 48 tensors are stored as F16 and all 24 pairs take the tile. Resident factors take 25,804,800 bytes.

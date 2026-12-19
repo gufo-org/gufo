@@ -1092,7 +1092,7 @@ in RAM only: nothing it captures is written or staged for the disk tier, so
 they are lost on eviction or restart. It still reads disk checkpoints, and it
 does not stop a later request without the flag from persisting the same
 prefix. `null` keeps the default, `true`. Responses echo the applied value as
-a top-level `cache_persist`; see [the server guide](../server.md).
+a top-level `cache_persist`; see [the server guide](../server/README.md).
 
 `cache_capture: false` on the same endpoints makes a request read-only with
 respect to the cache: it still restores matching RAM or disk checkpoints from its adapter selection when

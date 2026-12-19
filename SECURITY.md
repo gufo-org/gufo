@@ -29,7 +29,7 @@ In scope:
 Out of scope, because these are documented limits:
 
 - anyone who can reach the server's port using it: Gufo has no
-  authentication; see [the server warning](docs/server.md);
+  authentication; see [the server warning](docs/server/README.md);
 - community extensions doing harm: an extension is native code that runs with
   your permissions; see [extensions](docs/extensions.md). Report those to the
   extension's author.

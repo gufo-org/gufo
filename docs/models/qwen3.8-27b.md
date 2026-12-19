@@ -48,17 +48,12 @@ most when the answer repeats code or text the model has already seen.
 With greedy decoding, DFlash2 produces exactly the AR output. With sampling,
 both modes follow the same distribution, but the same seed gives different
 text. Thinking and sampling defaults are set per request; see
-[reasoning controls](../server.md#reasoning-controls).
+[reasoning controls](../server/text.md#reasoning).
 
 ## Text adapters
 
-Load a GGUF LoRA with `gufo serve llm --model "$MODEL" --lora adapter.gguf`. Add `--lora-init-without-apply` to start with stock defaults. A request can then select the first file with `"lora":[{"id":0,"scale":1}]`. Multiple files may contribute to the same projection. The server applies them in registration order. [Request and default scales](../internal/server.md#text-adapters)
-
-Both Q4 and Q8 accept dense factors for attention (`attn_q`, `attn_k`, `attn_v`, `attn_output`), recurrent layers (`attn_qkv`, `attn_gate`, `ssm_alpha`, `ssm_beta`, `ssm_out`) and the FFN (`ffn_gate`, `ffn_up`, `ffn_down`). Gufo applies gate and up updates before SwiGLU. Layers with either update run those projections separately from the activation, which [costs extra time](../internal/models/qwen3.8-27b/BENCHMARKS.md#text-lora-at-ffn-gate-and-up-december-12-2026).
-
-Use the base GGUF's tensor layout, as in llama.cpp. In `attn_q`, each head's query and output gate are interleaved. The recurrent value heads use the ordinary converter's tiled order. Gufo rejects files that target other tensors, including draft layers. It also rejects Hadamard-folded checkpoints because they require a different basis.
-
-Each registered file occupies device memory for its factors, even at scale zero. When a [tensor fits](../cli.md#text-models), Gufo rounds every F32 value to the nearest F16 value (ties to even). Adapted output can differ slightly from using FP32 factors. F16 files are stored exactly. Active requests use eager execution with immutable target and draft weights.
+Both Q4 and Q8 take GGUF LoRA adapters and steering vectors:
+[LoRA and steering](../lora.md).
 
 ## Images
 
@@ -71,7 +66,7 @@ gufo prompt --model "$MODEL" --image photo.jpg \
 ```
 
 Over HTTP, send images as `image_url` parts of a chat message; the
-[server guide](../server.md#images) lists the accepted formats and limits.
+[server guide](../server/text.md#images-in-requests) lists the accepted formats and limits.
 Images count toward the context. `detail: low` scales an image to fit 512 × 512
 pixels and uses at most 256 image tokens; `auto` (the default), `high` and
 `original` allow 64 to 16,384.
@@ -89,7 +84,15 @@ As of October 19, 2026, on Strix Halo with the Q4 target:
 | Decode, one user, DFlash2 | up to 71.55 tokens/s |
 | Decode, 8 concurrent users, DFlash2 | 128.42 tokens/s in total |
 
-The [full benchmarks](../internal/models/qwen3.8-27b/BENCHMARKS.md) compare
-with llama.cpp at every depth and include Q8. The
-[quality report](../internal/models/qwen3.8-27b/QUALITY.md) covers text and
-vision accuracy.
+The [full benchmarks](https://gufo.blog/benchmarks/qwen3-8-27b) compare
+with llama.cpp at every depth and include Q8.
+
+## Quality
+
+As of October 2026, Q4 and Q8 pick the same top token as Gufo's BF16 build on
+all 27 positions checked (mean KL 0.001650 and 0.00006537 nats), and DFlash2 matches
+AR on all 160 greedy requests measured. Agreement with the original checkpoint
+and the GGUF conversion is unqualified, and on Q4 a conversation with images
+prefilled from scratch doesn't match the same conversation continued from
+its decoded history. The [quality report](../internal/models/qwen3.8-27b/QUALITY.md)
+has the evidence.

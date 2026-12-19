@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="344" viewBox="0 0 760 344" role="img" aria-labelledby="cache-tiers-title">
+<title id="cache-tiers-title">A conversation's state lives in a GPU session, is captured into RAM checkpoints and written to disk when idle, and is restored from either tier into a session.</title>
+<style>
+/* Canonical figure style. Every SVG under docs/ embeds this block verbatim
+   inside its style element; tools/ci/check-docs.py compares it. Colors match the
+   website (gufo.blog) tokens and the blog figure palette. Fonts read the
+   site's variables when the SVG is inlined there and fall back to system
+   fonts inside a GitHub image. */
+.fig-bg { fill: #eceee6; stroke: #c0c5b8; stroke-width: 1; }
+.fig-panel { fill: #f7f8f3; stroke: #c0c5b8; stroke-width: 1; }
+.fig-head { font: 10.5px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); letter-spacing: 0.06em; text-transform: uppercase; fill: #737a72; }
+.fig-title { font: 11px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); fill: #141714; }
+.fig-sub { font: italic 10.5px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #545a54; }
+.fig-note { font: italic 11px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #3a3f3a; }
+.fig-flow { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-opacity: 0.6; }
+.fig-dash { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-dasharray: 5 3; }
+.fig-arrowhead { fill: #545a54; }
+.fig-box { stroke-width: 1.4; }
+.fig-green { fill: #e8efea; stroke: #3f7a4f; }
+.fig-blue { fill: #eaf0f6; stroke: #4f86b8; }
+.fig-teal { fill: #e8f1f1; stroke: #3d8a8a; }
+.fig-amber { fill: #f8efe6; stroke: #c27a2c; }
+.fig-plum { fill: #f3ebf1; stroke: #9a5c8a; }
+.fig-rose { fill: #f6e7ed; stroke: #b8336a; }
+.fig-muted { fill: #e2e5db; stroke: #c0c5b8; }
+</style>
+<defs>
+  <marker id="cache-tiers-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M0 0 L8 4 L0 8 z" class="fig-arrowhead"/>
+  </marker>
+</defs>
+<rect x="0.5" y="0.5" width="759" height="343" rx="10" class="fig-bg"/>
+
+<text x="24" y="64" class="fig-head">GPU memory</text>
+<rect x="164" y="36" width="240" height="48" rx="8" class="fig-box fig-blue"/>
+<text x="284" y="56" class="fig-title" text-anchor="middle">session</text>
+<text x="284" y="73" class="fig-sub" text-anchor="middle">state at the end of the last turn</text>
+<text x="452" y="56" class="fig-note">The next turn continues here.</text>
+<text x="452" y="72" class="fig-note">Nothing is restored.</text>
+
+<path d="M224 88 L224 132" class="fig-flow" marker-end="url(#cache-tiers-arrow)"/>
+<text x="234" y="114" class="fig-note">capture</text>
+<path d="M344 132 L344 88" class="fig-flow" marker-end="url(#cache-tiers-arrow)"/>
+<text x="354" y="114" class="fig-note">restore</text>
+
+<text x="24" y="164" class="fig-head">Host RAM</text>
+<rect x="164" y="136" width="240" height="48" rx="8" class="fig-box fig-green"/>
+<text x="284" y="156" class="fig-title" text-anchor="middle">checkpoints</text>
+<text x="284" y="173" class="fig-sub" text-anchor="middle">--cache-ram-bytes, lost on restart</text>
+<text x="452" y="152" class="fig-note">When full, the least useful</text>
+<text x="452" y="168" class="fig-note">checkpoints leave RAM; with</text>
+<text x="452" y="184" class="fig-note">--cache-disk they stay on disk.</text>
+
+<path d="M224 188 L224 232" class="fig-dash" marker-end="url(#cache-tiers-arrow)"/>
+<text x="234" y="214" class="fig-note">written when idle</text>
+<path d="M404 260 L432 260 L432 60 L408 60" class="fig-dash" marker-end="url(#cache-tiers-arrow)"/>
+<text x="444" y="214" class="fig-note">restore from disk</text>
+
+<text x="24" y="264" class="fig-head">Disk, optional</text>
+<rect x="164" y="236" width="240" height="48" rx="8" class="fig-box fig-green"/>
+<text x="284" y="256" class="fig-title" text-anchor="middle">checkpoints</text>
+<text x="284" y="273" class="fig-sub" text-anchor="middle">--cache-disk, survive restarts</text>
+<text x="452" y="252" class="fig-note">When full, superseded history</text>
+<text x="452" y="268" class="fig-note">leaves first; --cache-disk-max-age</text>
+<text x="452" y="284" class="fig-note">removes checkpoints left unused.</text>
+
+<text x="24" y="320" class="fig-note">An edit resumes from the last checkpoint before it and prefills everything after it again.</text>
+</svg>

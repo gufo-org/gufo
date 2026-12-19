@@ -25,10 +25,10 @@ concatenated in order, including whitespace; the server adds no task prefix.
 
 This is the request form used by Frigate 0.19's development client. Frigate
 0.18 uses llama.cpp's non-OpenAI `POST /embeddings`, which the same process
-also serves; see [Embeddings](../../../server.md#embeddings).
+also serves; see [Embeddings](../../../server/retrieval.md#embeddings).
 
 Images may be PNG, JPEG, or WebP, supplied as base64 data URLs or public HTTPS
-URLs. Shared [image read limits](../../../server.md#embeddings) apply: at most 20 MiB
+URLs. Shared [image read limits](../../../server/retrieval.md#embeddings) apply: at most 20 MiB
 of encoded images across a request, 32 megapixels per decoded image, and a
 15-second read budget. Embedding images additionally have a 32,768-pixel side
 limit and a maximum of 32 images per request. The HTTP request-body limit also
@@ -204,4 +204,4 @@ The first image or audio request uploads that modality's tower and projector; su
 
 One device batch of up to 8,192 tokens runs at a time.  Text requests that wait for the device share a batch, oldest first, and a lone request runs at once.  A request with images or audio runs in a batch of its own, in arrival order, and its soft tokens count toward the batch.  A request that fits in one batch never spans two.  A larger request is split, and after each of its batches the requests that arrived meanwhile go first, so a short request waits for at most one batch of a long one.  A device failure that a probe confirms answers 503 `device_lost` and shuts the server down for its supervisor to restart, as the text server does.  Attention is bidirectional, so there is no cache to reuse between requests.  Gufo checks for cancellation before each batch that would take a request's inputs, so a cancelled request does not use the device again.  `--served-model-name` sets the public model ID (repeatable; extra names are accepted aliases).  Gufo supports only BF16 safetensors, not GGUF or quantized variants.
 
-See [server limits](../../../server.md) and [quality gaps](QUALITY.md).
+See [server limits](../../../server/README.md) and [quality gaps](QUALITY.md).
