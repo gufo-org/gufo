@@ -41,8 +41,8 @@ Reasoning:
           Preserve thinking trace tokens across turns (default: auto)
 
 Speculative:
-      --speculative <none|mtp|dflash2|dspark>
-          Speculative decoding backend (default: none)
+      --speculative <off|none|mtp|dflash2|dspark>
+          Omit to use --dflash-model, --dspark-model or the model default. Use off or none to disable drafting.
       --mtp-model <PATH>
           Path to the MTP draft GGUF (Qwen3.8-Flash-Next: mtp-...-shared-*.gguf). Omit it when the --model GGUF carries its own MTP block, as Qwen4-35B-A3B does: the model then drafts from itself.
       --dflash-model <PATH>

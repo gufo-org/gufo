@@ -88,8 +88,8 @@ impl DraftOptions {
             speculative: add(
                 b"",
                 b"--speculative",
-                b"none|mtp|dflash2|dspark",
-                b"Speculative decoding backend (default: none)",
+                b"off|none|mtp|dflash2|dspark",
+                b"Omit to use --dflash-model, --dspark-model or the model default. Use off or none to disable drafting.",
                 GROUP,
                 Kind::Custom,
             ),
