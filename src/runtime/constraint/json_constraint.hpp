@@ -48,6 +48,10 @@ public:
     bool whitespace{true};
     // Object members in sorted key order instead of schema order.
     bool sorted_keys{false};
+    // The root object of a closed schema (a tool's parameters) with its
+    // members in any order, each at most once, instead of schema order:
+    // for models that write arguments in their own order.
+    bool any_order_root{false};
     // The root object as keyword arguments, `k='v', n=3`, without braces.
     // Root strings, booleans and null may also use Python's spelling; nested
     // values stay JSON. Property names must be identifiers.

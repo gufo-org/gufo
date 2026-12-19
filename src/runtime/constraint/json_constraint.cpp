@@ -839,6 +839,53 @@ private:
     return suffix(suffix, 0);
   }
 
+  // A closed object's members in any order, each at most once, the required
+  // ones all present: one member, then the others each after a comma. Up to
+  // 10 members the subsets are rules shared by every first member; wider
+  // objects use request-local argument sets (one without each first member).
+  std::uint32_t AnyOrderMembers(const std::vector<std::uint32_t>& members,
+                                const std::vector<std::string>& names,
+                                const std::set<std::string>& required) {
+    const std::size_t n = members.size();
+    std::vector<std::uint32_t> later(n);
+    for (std::size_t i = 0; i < n; ++i)
+      later[i] = Seq({ws_, Byte(','), ws_, members[i]});
+    Rule choices;
+    if (required.empty())
+      choices.push_back({});
+    if (n > 10) {
+      for (std::size_t i = 0; i < n; ++i) {
+        std::vector<std::pair<std::string, std::uint32_t>> rest;
+        for (std::size_t j = 0; j < n; ++j)
+          if (j != i)
+            rest.emplace_back(names[j], later[j]);
+        std::set<std::string> needed = required;
+        needed.erase(names[i]);
+        choices.push_back({members[i], Arguments(rest, needed)});
+      }
+      return New(std::move(choices));
+    }
+    unsigned needed = 0;
+    for (std::size_t i = 0; i < n; ++i)
+      if (required.contains(names[i]))
+        needed |= 1U << i;
+    std::map<unsigned, std::uint32_t> suffixes;
+    auto suffix = [&](auto&& self, unsigned used) -> std::uint32_t {
+      if (auto found = suffixes.find(used); found != suffixes.end())
+        return found->second;
+      Rule alternatives;
+      for (unsigned i = 0; i < n; ++i)
+        if (!(used & (1U << i)))
+          alternatives.push_back({later[i], self(self, used | (1U << i))});
+      if ((used & needed) == needed)
+        alternatives.push_back({});
+      return suffixes[used] = New(std::move(alternatives));
+    };
+    for (unsigned i = 0; i < n; ++i)
+      choices.push_back({members[i], suffix(suffix, 1U << i)});
+    return New(std::move(choices));
+  }
+
   std::uint32_t OpenToolParameter(const JsonConstraint::TaggedArguments& tags,
                                   const json::Value& properties) {
     const bool qwen = tags.raw_value_open == tags.typed_value_open;
@@ -2250,6 +2297,7 @@ private:
       suffix = {Optional(Seq({member, tail})), tail};
     }
     std::vector<std::uint32_t> members;
+    std::vector<std::string> names;
     std::vector<std::size_t> required_at;
     for (const auto& [key, value] : Members(*properties)) {
       CountStrings(key);
@@ -2257,10 +2305,13 @@ private:
         required_at.push_back(members.size());
       if (keywords && !IsIdentifier(key))
         Invalid("property name cannot be written as a keyword argument");
+      names.push_back(key);
       members.push_back(Seq(
           {KeyLiteral(key, keywords), keywords ? Seq({}) : ws_, Byte(assign),
            keywords ? Seq({}) : ws_, Visit(*value, depth + 1)}));
     }
+    if (values_.any_order_root && depth == 0 && closed && !keywords)
+      return braces(AnyOrderMembers(members, names, required));
     // Index 0 starts the object; index 1 follows a member and needs a comma.
     using Next = std::array<std::uint32_t, 2>;
     const auto step = [&](unsigned comma, std::uint32_t member,
