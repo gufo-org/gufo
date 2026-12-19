@@ -156,12 +156,27 @@ def main():
     # emitted at the debug tier before the model file is opened, so these all
     # fail at the named file and differ only in what they logged.
     check(["serve", "--help"], 0, "--log-level")
+    check(["serve", "--help"], 0, "--no-remote-media")
     load = ["serve", "llm", "--model", "missing.gguf"]
     assert "event=options" not in run(load).stderr
     for spelling in (["-v"], ["--verbose"], ["--log-level", "debug"]):
         result = run(load + spelling)
         assert "[DEBUG] [server] event=options" in result.stderr, spelling
+        assert "remote_media=enabled" in result.stderr, spelling
         assert "log_level=debug" in result.stderr, spelling
+    for remote_args in (
+        ["serve", "--no-remote-media", "--model", "missing.gguf", "-v"],
+        ["serve", "--no-remote-media", "llm", "--model", "missing.gguf", "-v"],
+        ["serve", "llm", "--no-remote-media", "--model", "missing.gguf", "-v"],
+        ["serve", "--no-remote-media", "embedding", "--model", "/missing", "-v"],
+        ["serve", "embedding", "--no-remote-media", "--model", "/missing", "-v"],
+    ):
+        result = run(remote_args)
+        assert result.returncode == 1, (remote_args, result.stderr)
+        assert "remote_media=disabled" in result.stderr, (
+            remote_args, result.stderr)
+    check(["serve", "llm", "--no-remote-media=true", "--model", "missing.gguf"],
+          2, "unexpected value")
     for level in ("info", "warn", "error"):
         assert "event=options" not in run(
             load + ["--log-level", level]).stderr, level

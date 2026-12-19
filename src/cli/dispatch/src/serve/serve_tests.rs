@@ -200,8 +200,38 @@ fn modality_defaults_set_by_the_command_line() {
 fn overview_lists_every_modality() {
     let text = String::from_utf8(overview()).unwrap();
     assert!(text.contains("Usage: gufo serve [OPTIONS] [COMMAND]\n"), "{text}");
+    assert!(text.contains("--no-remote-media"), "{text}");
     assert!(text.contains("--log-level <LEVEL>"), "{text}");
     assert!(text.contains("\n  embedding          Serve EmbeddingGemma 2"), "{text}");
     assert!(text.contains("\n  frame-postprocess  Serve upscaling"), "{text}");
     assert!(text.contains("-h, --help"), "{text}");
+}
+
+#[test]
+fn no_remote_media_flag_parses_across_modalities() {
+    let (default_server, _, _) =
+        text::parse(&args(&["-m", "a.gguf"]), &[], &float).unwrap().unwrap();
+    assert!(!default_server.no_remote_media);
+    assert!(!default_server.ffi().no_remote_media);
+
+    let (text_server, _, _) =
+        text::parse(&args(&["--no-remote-media", "-m", "a.gguf"]), &[], &float).unwrap().unwrap();
+    assert!(text_server.no_remote_media);
+    assert!(text_server.ffi().no_remote_media);
+
+    let (embed_server, _, _) =
+        embedding::parse(&args(&["--no-remote-media", "-m", "/dir"]), &[], &float)
+            .unwrap()
+            .unwrap();
+    assert!(embed_server.no_remote_media);
+
+    let (rerank_server, _, _) =
+        rerank::parse(&args(&["--no-remote-media", "-m", "/dir"]), &[], &float).unwrap().unwrap();
+    assert!(rerank_server.no_remote_media);
+
+    let (decision_server, _, _) =
+        decision::parse(&args(&["--no-remote-media", "-m", "/dir"]), &[], &float).unwrap().unwrap();
+    assert!(decision_server.no_remote_media);
+
+    assert!(text::parse(&args(&["--no-remote-media=true", "-m", "a.gguf"]), &[], &float).is_err());
 }

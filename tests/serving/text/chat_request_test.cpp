@@ -1041,12 +1041,91 @@ void TestFragments() {
         "  user content=unchanged");
 }
 
+void TestRemoteMediaDisabled() {
+  const auto run_case = [](ChatApi api, std::string_view body,
+                           bool accepts_images, bool allow_remote_media) {
+    Fixture fixture(
+        Setting{.images = accepts_images, .defaults = {}, .provider = false});
+    fixture.environment.allow_remote_media = allow_remote_media;
+    gufo::server::DecodedChatRequest decoded;
+    const auto rejection =
+        DecodeChatRequest(api, body, fixture.environment, &decoded);
+    std::ostringstream out;
+    for (const auto& entry : fixture.log)
+      out << "call " << entry << '\n';
+    if (rejection)
+      out << Describe(*rejection);
+    else
+      out << "accepted images=" << decoded.chat.messages.back().images.size();
+    return out.str();
+  };
+  constexpr std::string_view kChatRemote =
+      R"({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/x.png"}}]}]})";
+  constexpr std::string_view kChatHttp =
+      R"({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"http://example.invalid/x.png"}}]}]})";
+  constexpr std::string_view kChatFile =
+      R"({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"file:///etc/passwd"}}]}]})";
+  constexpr std::string_view kChatToolRemote =
+      R"({"messages":[{"role":"user","content":"hi"},{"role":"tool","tool_call_id":"c1","content":[{"type":"image_url","image_url":{"url":"https://example.invalid/x.png"}}]}]})";
+  constexpr std::string_view kChatData =
+      R"({"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,AQID"}}]}]})";
+  constexpr std::string_view kResponsesRemote =
+      R"({"input":[{"role":"user","content":[{"type":"input_image","image_url":"https://example.invalid/x.png"}]}]})";
+  constexpr std::string_view kMessagesRemote =
+      R"({"messages":[{"role":"user","content":[{"type":"image","source":{"type":"url","url":"https://example.invalid/x.png"}}]}]})";
+
+  constexpr std::string_view kChatRejected =
+      "call model:m\n"
+      "rejected 400 Bad Request {\"error\":{\"message\":\"remote media URLs "
+      "are disabled; use inline base64 or a data "
+      "URL\",\"type\":\"invalid_request_error\",\"code\":\"invalid_"
+      "messages\"}}";
+
+  // Remote URLs are rejected before calling the image reader hook.
+  Check("remote disabled: chat",
+        run_case(ChatApi::kChat, kChatRemote, true, false), kChatRejected);
+  Check("remote disabled: chat http",
+        run_case(ChatApi::kChat, kChatHttp, true, false), kChatRejected);
+  Check("remote disabled: chat file",
+        run_case(ChatApi::kChat, kChatFile, true, false), kChatRejected);
+  Check("remote disabled: chat tool result",
+        run_case(ChatApi::kChat, kChatToolRemote, true, false), kChatRejected);
+  Check("remote disabled: responses",
+        run_case(ChatApi::kResponses, kResponsesRemote, true, false),
+        "call compatibility:responses:-\n"
+        "rejected 400 Bad Request {\"error\":{\"message\":\"remote media URLs "
+        "are disabled; use inline base64 or a data "
+        "URL\",\"type\":\"invalid_request_error\",\"code\":\"invalid_request\"}"
+        "}");
+  Check("remote disabled: messages",
+        run_case(ChatApi::kMessages, kMessagesRemote, true, false),
+        "call compatibility:messages:-\n"
+        "rejected 400 Bad Request {\"error\":{\"message\":\"remote media URLs "
+        "are disabled; use inline base64 or a data "
+        "URL\",\"type\":\"invalid_request_error\",\"code\":\"invalid_request\"}"
+        "}");
+  // Inline data URLs still reach the image reader.
+  Check(
+      "remote disabled: chat data url",
+      run_case(ChatApi::kChat, kChatData, true, false),
+      "call model:m\ncall image:data:image/png;base64,AQID\naccepted images=1");
+  // Text-only models keep their model-capability rejection.
+  Check("remote disabled: text-only precedence",
+        run_case(ChatApi::kChat, kChatRemote, false, false),
+        "call model:m\ncall image:https://example.invalid/x.png\n"
+        "rejected 400 Bad Request {\"error\":{\"message\":\"model does not "
+        "support image "
+        "input\",\"type\":\"invalid_request_error\",\"code\":\"invalid_"
+        "messages\"}}");
+}
+
 }  // namespace
 
 int main() {
   try {
     TestDecoding();
     TestFragments();
+    TestRemoteMediaDisabled();
   } catch (const std::exception& error) {
     std::fprintf(stderr, "%s\n", error.what());
     return 1;

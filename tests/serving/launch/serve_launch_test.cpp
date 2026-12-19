@@ -8,9 +8,13 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 
 #include "gufo/ext/registry.hpp"
+#include "src/ext/decision.hpp"
+#include "src/formats/image/image.hpp"
+#include "src/formats/image/image_fetch.hpp"
 #include "src/serving/launch/provider_option_selection.hpp"
 
 namespace {
@@ -151,6 +155,49 @@ void TestProviderOptions() {
   Require(outcome.error.starts_with("Error: "), "unknown provider option");
 }
 
+void TestRemoteMediaLaunchPolicy() {
+  Require(core::RemoteMediaAllowed(), "remote media allowed before RunServer");
+  static bool saw_main_disabled = false;
+  static bool saw_worker_disabled = false;
+  static bool saw_fetch_blocked = false;
+  ext::RegisterDecisionProvider(ext::DecisionProvider{
+      .id = "remote-media-probe",
+      .probe =
+          [](std::string_view root) {
+            return root == "__remote_media_probe__";
+          },
+      .resolve = [](std::string_view, std::string*) { return true; },
+      .create = [](const ext::DecisionRunnerOptions&,
+                   std::string* error) -> std::unique_ptr<ext::DecisionRunner> {
+        saw_main_disabled = !core::RemoteMediaAllowed();
+        std::jthread([&] {
+          saw_worker_disabled = !core::RemoteMediaAllowed();
+          try {
+            (void)core::ReadImageUrl("https://example.invalid/x.png");
+          } catch (const std::invalid_argument& err) {
+            saw_fetch_blocked =
+                std::string_view(err.what()) == core::kRemoteMediaDisabledError;
+          }
+        }).join();
+        if (error)
+          *error = "probe complete";
+        return nullptr;
+      },
+  });
+  auto config = Config<server::DecisionServeConfig>([](auto& c) {
+    c.model = "__remote_media_probe__";
+    c.context = 1024;
+  });
+  config.server.allow_remote_media = false;
+  const auto outcome = Run(std::move(config));
+  Require(outcome.result.exit_code == 1, "probe provider returns exit 1");
+  Require(saw_main_disabled, "RunServer disables remote media on main thread");
+  Require(saw_worker_disabled,
+          "RunServer disables remote media on worker threads");
+  Require(saw_fetch_blocked, "RunServer blocks ReadImageUrl on worker thread");
+  Require(core::RemoteMediaAllowed(), "remote media restored after RunServer");
+}
+
 }  // namespace
 
 int main() {
@@ -158,6 +205,7 @@ int main() {
   TestModalityErrors();
   TestTextErrors();
   TestProviderOptions();
+  TestRemoteMediaLaunchPolicy();
   std::cout << "serve_launch_test passed\n";
   return 0;
 }
