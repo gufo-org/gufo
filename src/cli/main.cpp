@@ -25,6 +25,7 @@
 #include "src/cli/transcribe/transcribe.hpp"
 #include "src/cli/video/video.hpp"
 #include "src/ext/extension_host/extension_host.hpp"
+#include "src/platform/os/os_info.hpp"
 #include "src/serving/launch/serve_launch.hpp"
 
 #ifndef GUFO_RELEASE_VERSION
@@ -49,6 +50,18 @@ constexpr std::string_view kGufoReleaseVersion = GUFO_RELEASE_VERSION;
 constexpr std::string_view kGufoRevision = GUFO_REVISION;
 constexpr std::string_view kEvalSourceData = GUFO_EVAL_SOURCE_DATA;
 constexpr std::string_view kEvalInstalledData = GUFO_EVAL_INSTALLED_DATA;
+
+// The installed suite beside the running executable, so a relocated install
+// (the portable Linux archive) finds it; else the configured install prefix.
+std::string EvalInstalledData() {
+  try {
+    if (auto installed = gufo::platform::InstalledData(
+            gufo::platform::ExecutablePath(), "eval/antirez-ds4.json"))
+      return installed->string();
+  } catch (const std::runtime_error&) {
+  }
+  return std::string(kEvalInstalledData);
+}
 
 GufoCliBytes Bytes(std::string_view text) {
   return {reinterpret_cast<const std::uint8_t*>(text.data()), text.size()};
@@ -284,11 +297,12 @@ int main(int argc, char* argv[]) {
     args.push_back(Bytes(arg));
   const gufo::ext::extension_host::Config extension_config;
   const gufo::ext::extension_host::Host extension_host(extension_config);
+  const std::string eval_installed_data = EvalInstalledData();
   const GufoCliHost host{
       .release_version = Bytes(kGufoReleaseVersion),
       .revision = Bytes(kGufoRevision),
       .eval_source_data = Bytes(kEvalSourceData),
-      .eval_installed_data = Bytes(kEvalInstalledData),
+      .eval_installed_data = Bytes(eval_installed_data),
       .print_banner = PrintBanner,
       .print_extension_diagnostics = PrintExtensionDiagnostics,
       .prompt = Prompt,

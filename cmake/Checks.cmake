@@ -32,7 +32,8 @@ set(gufo_pr_targets
   heap_placement_test
   admission_memory_test
   platform_publish_test platform_prefault_test platform_mapped_file_test
-  platform_fs_test platform_cpu_topology_test platform_library_test
+  platform_fs_test platform_executable_path_test platform_cpu_topology_test
+  platform_library_test
   platform_storage_medium_test
   platform_rdma_test platform_rdma_abi_test platform_rdma_events_test npu_test npu_host_ops_test
   logit_sampler_test ggml_dequant_test
