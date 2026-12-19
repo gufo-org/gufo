@@ -39,7 +39,7 @@ struct MoeWeights {
   Tensor router_bias;             // F32 [512]
   Tensor latent_down, latent_up;  // Q8_0
   Tensor routed_norm;             // F32 [768]
-  Tensor pre_exp_norm;            // F32 [3072] (optional in the MTP block)
+  Tensor pre_exp_norm;            // F32 [3072]
   Tensor up_exps, down_exps;      // MXFP4
   Tensor up_shexp, down_shexp;    // Q8_0
 };
