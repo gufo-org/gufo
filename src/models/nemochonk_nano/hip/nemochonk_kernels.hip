@@ -86,22 +86,23 @@ constexpr int kGemvTokensWide = 8;
 /// Lane l reads 16 consecutive values of each 512-value stripe; per stripe
 /// it forms the 16-term dot in order, scales it by the block scale and adds
 /// it to its accumulator; the wave then sums its lanes in a fixed tree.
-template<int kTokens>
-__global__ __launch_bounds__(256) void GemvQ8Kernel(
+template<int kTokens, int kRows = kGemvRowsPerWave, int kWaves = kGemvWaves,
+         bool kExact = false>
+__global__ __launch_bounds__(kWaves* kWave) void GemvQ8Kernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k, int ldq, const float* __restrict__ x, int ldx, float* __restrict__ y,
     int ldy, int rows, int ep) {
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
-  const int row0 = (blockIdx.x * kGemvWaves + wave) * kGemvRowsPerWave;
+  const int row0 = (blockIdx.x * kWaves + wave) * kRows;
   const int t0 = blockIdx.y * kTokens;
-  const int nt = min(kTokens, rows - t0);
+  const int nt = kExact ? kTokens : min(kTokens, rows - t0);
   const int kb = k / 32;
-  float acc[kGemvRowsPerWave][kTokens] = {};
+  float acc[kRows][kTokens] = {};
   for (int off = lane * 16; off < k; off += 512) {
-    int4 q[kGemvRowsPerWave];
-    float sc[kGemvRowsPerWave];
+    int4 q[kRows];
+    float sc[kRows];
 #pragma unroll
-    for (int r = 0; r < kGemvRowsPerWave; ++r) {
+    for (int r = 0; r < kRows; ++r) {
       const int row = min(row0 + r, n - 1);
       q[r] = *reinterpret_cast<const int4*>(
           qs + static_cast<std::size_t>(row) * ldq + off);
@@ -109,8 +110,10 @@ __global__ __launch_bounds__(256) void GemvQ8Kernel(
     }
 #pragma unroll
     for (int tt = 0; tt < kTokens; ++tt) {
-      if (tt >= nt)
-        break;
+      if constexpr (!kExact) {
+        if (tt >= nt)
+          break;
+      }
       const float4* xp = reinterpret_cast<const float4*>(
           x + static_cast<std::size_t>(t0 + tt) * ldx + off);
       float xv[16];
@@ -123,7 +126,7 @@ __global__ __launch_bounds__(256) void GemvQ8Kernel(
         xv[4 * i + 3] = v.w;
       }
 #pragma unroll
-      for (int r = 0; r < kGemvRowsPerWave; ++r) {
+      for (int r = 0; r < kRows; ++r) {
         const int w4[4] = {q[r].x, q[r].y, q[r].z, q[r].w};
         float s = 0.0f;
 #pragma unroll
@@ -137,12 +140,12 @@ __global__ __launch_bounds__(256) void GemvQ8Kernel(
     }
   }
 #pragma unroll
-  for (int r = 0; r < kGemvRowsPerWave; ++r) {
+  for (int r = 0; r < kRows; ++r) {
     const int row = row0 + r;
 #pragma unroll
     for (int tt = 0; tt < kTokens; ++tt) {
       const float v = WaveSum(acc[r][tt]);
-      if (lane == 0 && row < n && tt < nt) {
+      if (lane == 0 && row < n && (kExact || tt < nt)) {
         float* out = y + static_cast<std::size_t>(t0 + tt) * ldy + row;
         if (ep == static_cast<int>(Epilogue::kAdd))
           *out = *out + v;
@@ -2072,16 +2075,38 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep) {
   if (rows <= 0)
     return;
-  const auto run = [&]<int kTokens>() {
-    const dim3 grid(Blocks(w.n, kGemvWaves * kGemvRowsPerWave),
-                    Blocks(rows, kTokens));
-    GemvQ8Kernel<kTokens><<<grid, 256, 0, s>>>(
+  const auto run = [&]<int kTokens, int kRows, int kWaves, bool kExact>() {
+    const dim3 grid(Blocks(w.n, kWaves * kRows), Blocks(rows, kTokens));
+    GemvQ8Kernel<kTokens, kRows, kWaves, kExact><<<grid, kWaves * kWave, 0, s>>>(
         w.qs, w.d, w.n, w.k, w.ldq, x, ldx, y, ldy, rows, static_cast<int>(ep));
   };
-  if (rows <= kGemvTokens)
-    run.template operator()<kGemvTokens>();
-  else
-    run.template operator()<kGemvTokensWide>();
+  const bool one_row = w.n >= 3072 && w.n <= 4736;
+  const auto dispatch_small = [&]<int kTokens, bool kExact>() {
+    if (one_row)
+      run.template operator()<kTokens, 1, 8, kExact>();
+    else
+      run.template operator()<kTokens, 2, 8, kExact>();
+  };
+  switch (rows) {
+    case 1:
+      dispatch_small.template operator()<1, true>();
+      break;
+    case 2:
+      dispatch_small.template operator()<2, true>();
+      break;
+    case 3:
+      if (one_row)
+        run.template operator()<3, 1, 8, true>();
+      else
+        run.template operator()<4, 2, 8, false>();
+      break;
+    case 4:
+      dispatch_small.template operator()<4, true>();
+      break;
+    default:
+      run.template operator()<8, 2, 8, false>();
+      break;
+  }
 }
 
 void GemmBf16Split(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
