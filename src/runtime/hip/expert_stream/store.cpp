@@ -35,6 +35,7 @@
 #include "src/platform/os/pages.hpp"
 #include "src/runtime/hip/address_space.hpp"
 #include "src/runtime/hip/admission_query.hpp"
+#include "src/runtime/hip/expert_stream/file_reads.hpp"
 #include "src/runtime/hip/managed_alloc.hpp"
 #include "src/runtime/hip/remap_barrier_device.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -250,7 +251,6 @@ constexpr uint64_t kReadBytes = 1ull << 20;
  * seed and prefetch keep 1 MiB and its fewer uploads. */
 constexpr uint64_t kBurstReadBytes = 512ull << 10;
 constexpr uint64_t kBurstBytes = 128ull << 20;
-constexpr uint64_t kDirectAlign = 4096;
 constexpr uint32_t kReadWorkers = 32;
 
 constexpr uint32_t kNoSlot = std::numeric_limits<uint32_t>::max();
@@ -380,54 +380,6 @@ struct PrefetchJob {
   bool wide = false;
   size_t taken = 0;  // tasks already handed to workers
 };
-
-/* One positional read, retried when interrupted; 0 on failure or EOF. */
-size_t read_at(platform::PlatformFile file, uint8_t* dst, uint64_t bytes,
-               uint64_t offset) {
-  std::error_code ec;
-  for (;;) {
-    const size_t got =
-        platform::ReadAt(file, offset, dst, static_cast<size_t>(bytes), ec);
-    if (got || ec != std::errc::interrupted)
-      return got;
-  }
-}
-
-bool read_all(platform::PlatformFile file, uint8_t* dst, uint64_t bytes,
-              uint64_t offset) {
-  while (bytes) {
-    const size_t got = read_at(file, dst, bytes, offset);
-    if (!got)
-      return false;
-    dst += got;
-    offset += static_cast<uint64_t>(got);
-    bytes -= static_cast<uint64_t>(got);
-  }
-  return true;
-}
-
-/* Direct reads need aligned buffers and ranges. The last read can end at an
- * unaligned EOF, provided it contains the entire requested tensor span. */
-bool read_direct(platform::PlatformFile file, uint8_t* dst, uint64_t bytes,
-                 uint64_t offset, uint64_t* skip) {
-  if (!platform::FileValid(file))
-    return false;
-  const uint64_t aligned = offset / kDirectAlign * kDirectAlign;
-  *skip = offset - aligned;
-  const uint64_t need = *skip + bytes;
-  const uint64_t length =
-      (need + kDirectAlign - 1) / kDirectAlign * kDirectAlign;
-  uint64_t done = 0;
-  while (done < need) {
-    const size_t got = read_at(file, dst + done, length - done, aligned + done);
-    if (!got)
-      return false;
-    done += static_cast<uint64_t>(got);
-    if (done < need && static_cast<uint64_t>(got) % kDirectAlign)
-      return false;
-  }
-  return true;
-}
 
 /* The queue is sorted before dispatch. Workers read independent ranges into
  * their own pinned buffers and upload on their own streams, so the copies
