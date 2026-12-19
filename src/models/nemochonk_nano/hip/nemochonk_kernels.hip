@@ -155,6 +155,82 @@ __global__ __launch_bounds__(256) void GemvQ8Kernel(
   }
 }
 
+/// grid (n / 16), 256 threads: two rows per wave; lane l takes 32-value
+/// blocks l, l + 32, ... of each row (16 bytes of nibbles each).
+__global__ __launch_bounds__(256) void GemvQ4Kernel(
+    const std::uint8_t* __restrict__ qs, const __half* __restrict__ d, int n,
+    int k, const float* __restrict__ x, float* __restrict__ y) {
+  const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
+  const int row0 = (blockIdx.x * kGemvWaves + wave) * 2;
+  const int kb = k / 32;
+  float acc[2] = {};
+  for (int b = lane; b < kb; b += kWave) {
+    uint4 q[2];
+    float sc[2];
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      const int row = min(row0 + r, n - 1);
+      q[r] = *reinterpret_cast<const uint4*>(
+          qs + (static_cast<std::size_t>(row) * kb + b) * 16);
+      sc[r] = __half2float(d[static_cast<std::size_t>(row) * kb + b]);
+    }
+    const float4* xp = reinterpret_cast<const float4*>(x + b * 32);
+    float xv[32];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      const float4 v = xp[i];
+      xv[4 * i] = v.x;
+      xv[4 * i + 1] = v.y;
+      xv[4 * i + 2] = v.z;
+      xv[4 * i + 3] = v.w;
+    }
+#pragma unroll
+    for (int r = 0; r < 2; ++r) {
+      const std::uint32_t w4[4] = {q[r].x, q[r].y, q[r].z, q[r].w};
+      float s = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 32; ++i) {
+        const int nib =
+            static_cast<int>((w4[i / 8] >> (4 * (i % 8))) & 15u) - 8;
+        s = fmaf(static_cast<float>(nib), xv[i], s);
+      }
+      acc[r] = fmaf(sc[r], s, acc[r]);
+    }
+  }
+#pragma unroll
+  for (int r = 0; r < 2; ++r) {
+    const float v = WaveSum(acc[r]);
+    if (lane == 0 && row0 + r < n)
+      y[row0 + r] = v;
+  }
+}
+
+/// One thread per 32-value block: q4 = round(q8 * 7 / max|q8|).
+__global__ void RequantQ4Kernel(const std::int8_t* __restrict__ q8,
+                                const __half* __restrict__ d8, int k, int ldq,
+                                std::uint8_t* __restrict__ qs,
+                                __half* __restrict__ d, std::size_t blocks) {
+  const std::size_t i = blockIdx.x * static_cast<std::size_t>(blockDim.x) +
+                        threadIdx.x;
+  if (i >= blocks)
+    return;
+  const int kb = k / 32;
+  const std::size_t row = i / kb, b = i % kb;
+  const std::int8_t* src = q8 + row * ldq + b * 32;
+  int amax = 0;
+  for (int j = 0; j < 32; ++j)
+    amax = max(amax, abs(static_cast<int>(src[j])));
+  const float scale = amax > 0 ? 7.0f / static_cast<float>(amax) : 0.0f;
+  std::uint32_t w[4] = {};
+  for (int j = 0; j < 32; ++j) {
+    const int q = max(-7, min(7, static_cast<int>(rintf(src[j] * scale))));
+    w[j / 8] |= static_cast<std::uint32_t>(q + 8) << (4 * (j % 8));
+  }
+  *reinterpret_cast<uint4*>(qs + i * 16) = make_uint4(w[0], w[1], w[2], w[3]);
+  d[i] = __float2half(__half2float(d8[row * kb + b]) *
+                      (static_cast<float>(amax) / 7.0f));
+}
+
 /// Dense rows (F32 or BF16, exact BF16 copies give the same bytes): lane l
 /// reads 8 consecutive values of each 256-value stripe.
 template<bool kBf16, int kTokens>
@@ -1642,6 +1718,18 @@ unsigned Blocks(std::size_t n, unsigned per) {
 }
 
 }  // namespace
+
+void GemvQ4(hipStream_t s, const Q4Matrix& w, const float* x, float* y) {
+  GemvQ4Kernel<<<Blocks(w.n, kGemvWaves * 2), 256, 0, s>>>(w.qs, w.d, w.n, w.k,
+                                                          x, y);
+}
+
+void RequantQ4(hipStream_t s, const Q8Matrix& src, std::uint8_t* qs,
+               __half* d, int n) {
+  const std::size_t blocks = static_cast<std::size_t>(n) * (src.k / 32);
+  RequantQ4Kernel<<<Blocks(blocks, 256), 256, 0, s>>>(src.qs, src.d, src.k,
+                                                      src.ldq, qs, d, blocks);
+}
 
 void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep) {

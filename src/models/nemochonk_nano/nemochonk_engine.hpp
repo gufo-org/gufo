@@ -417,7 +417,11 @@ private:
   const float* mtp_head_norm_{};
   void* mtp_arena_{nullptr};
   std::size_t mtp_bytes_{0};
-  float* mtp_logits_{};       // [kMaxVerifyRows][vocab]
+  float* mtp_logits_{};  // [kMaxVerifyRows][vocab]
+  /// The draft head: a 4-bit copy of the first kDraftVocab output rows.
+  std::uint8_t* draft_qs_{};
+  __half* draft_d_{};
+  hipk::Q4Matrix draft_head_{};
   float* mtp_hidden_{};       // [kMaxVerifyRows][3072]
   std::int32_t* pick_ids_{};  // [kMaxVerifyRows] device argmax results
   float* pick_prob_{};        // [kMaxVerifyRows]

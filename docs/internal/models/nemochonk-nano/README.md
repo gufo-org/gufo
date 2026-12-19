@@ -43,6 +43,8 @@ stay F32. Checkpoints inside a pass are captured in place.
   (`Engine::Verify` / `Accept`, and `Engine::VerifyBatch` for several
   sessions in one pass) and the MTP head its draft backend. Up to three
   drafts a step, a further one only after one the head gives at least 0.7.
+  Drafting reads a 4-bit copy of the first 131,072 output rows; the Q8 head
+  verifies.
   Sampled requests draft from the head's tempered top-32 and verify by
   rejection sampling.
 - Several sessions decode in one pass (`AdvanceBatch`, `DecodeBatch`; up to

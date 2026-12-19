@@ -618,6 +618,7 @@ Engine::~Engine() {
   for (void* p :
        {static_cast<void*>(pick_ids_), static_cast<void*>(pick_prob_),
         static_cast<void*>(mtp_logits_), static_cast<void*>(mtp_hidden_),
+        static_cast<void*>(draft_qs_), static_cast<void*>(draft_d_),
         static_cast<void*>(snap_), static_cast<void*>(cp_state_),
         static_cast<void*>(cp_conv_), static_cast<void*>(cp_logits_),
         static_cast<void*>(cp_h_last_), static_cast<void*>(batch_logits_),
@@ -728,6 +729,18 @@ std::unique_ptr<Engine> Engine::Load(
           static_cast<std::size_t>(kMaxVerifyRows) * C::kVocab, "MTP logits");
       e->mtp_hidden_ = Alloc<float>(
           static_cast<std::size_t>(kMaxVerifyRows) * C::kEmbd, "MTP hidden");
+      // Drafting reads the 4-bit copy of the head: half the bytes of the
+      // Q8 rows; every draft is still verified against the Q8 head.
+      const auto draft_blocks =
+          static_cast<std::size_t>(kDraftVocab) * (C::kEmbd / 32);
+      e->draft_qs_ = Alloc<std::uint8_t>(draft_blocks * 16, "draft head");
+      e->draft_d_ = Alloc<__half>(draft_blocks, "draft head");
+      hipk::RequantQ4(e->stream_, e->output_, e->draft_qs_, e->draft_d_,
+                      kDraftVocab);
+      Check(hipStreamSynchronize(e->stream_), "draft head");
+      e->draft_head_ = {e->draft_qs_, e->draft_d_, kDraftVocab,
+                        static_cast<int>(C::kEmbd)};
+      e->mtp_bytes_ += draft_blocks * (16 + sizeof(__half));
       e->mtp_loaded_ = true;
     }
     e->pick_ids_ = Alloc<std::int32_t>(kMaxBatchRows, "argmax");
@@ -1307,7 +1320,9 @@ void Engine::MtpRows(Session& s, Scratch& sc, const std::int32_t* tokens,
   float* hid = hidden_out != nullptr ? hidden_out : sc.xa;
   hipk::RmsNorm(st, last, C::kEmbd, mtp_head_norm_, hid, C::kEmbd, C::kEmbd, 1,
                 eps);
-  if (logits_out != nullptr) {
+  if (logits_out != nullptr && vocab == kDraftVocab) {
+    hipk::GemvQ4(st, draft_head_, hid, logits_out);
+  } else if (logits_out != nullptr) {
     hipk::Q8Matrix head = output_;
     head.n = std::clamp(vocab, 1, static_cast<int>(C::kVocab));
     Mm(sc, head, hid, C::kEmbd, logits_out, C::kVocab, 1,
