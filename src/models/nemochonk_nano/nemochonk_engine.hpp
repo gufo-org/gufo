@@ -21,6 +21,7 @@
 #include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_head_screen.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_sparse_gemv.hpp"
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
 
 namespace gufo::core {
@@ -68,6 +69,9 @@ struct DeviceBlock {
   /// The expert scales keep the folded F16 weights exact (per matrix).
   bool fold_up{false}, fold_down{false};
   hipk::Q8Matrix up_shexp{}, down_shexp{};
+  /// Column copies of the relu2 FFNs' down matrices (decode skips zero
+  /// inputs): down_shexp's in MoE blocks, dense_down's in dense blocks.
+  hipk::ColQ8Matrix down_col{};
 };
 
 /// Offsets inside the fused projections.
@@ -462,6 +466,13 @@ private:
   /// Q4 screen of the output head (greedy verification; with a drafter).
   hipk::ScreenMatrix screen_head_{};
   void* screen_scratch_{nullptr};
+  float* col_scratch_{nullptr};  // ColGemvQ8 partial sums
+  /// Device buffers of derived weights (screen head, column copies).
+  std::vector<void*> owned_;
+  /// The down projection of a relu2 FFN: decode's column GEMV (zero inputs
+  /// skipped) when it applies, else Mm.
+  void Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
+            int rows);
   float* sl_scores_{};        // [kVocab]
   std::int32_t* sl_ids_{};    // [kShortlist]
   float* sl_logits_{};        // [kShortlist]

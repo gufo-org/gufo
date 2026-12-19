@@ -651,6 +651,8 @@ Engine::~Engine() {
         mtp_arena_})
     if (p != nullptr)
       (void)hipFree(p);
+  for (void* p : owned_)
+    (void)hipFree(p);
   if (arena_ != nullptr)
     (void)hipFree(arena_);
   if (stream_ != nullptr)
@@ -781,6 +783,7 @@ std::unique_ptr<Engine> Engine::Load(
         e->screen_head_ = {qs, d, c, n, k};
         const std::size_t scratch = hipk::ScreenScratchBytes(n, kMaxVerifyRows);
         e->screen_scratch_ = Alloc<std::byte>(scratch, "screen scratch");
+        e->owned_.insert(e->owned_.end(), {qs, d, c, e->screen_scratch_});
         Check(hipStreamSynchronize(e->stream_), "screen head");
         e->mtp_bytes_ += hipk::ScreenBytes(n, k) + scratch;
       }
@@ -838,6 +841,30 @@ std::unique_ptr<Engine> Engine::Load(
     }
     e->decode_scratch_ =
         std::make_unique<Scratch>(kMaxBatchRows, e->max_context_, false);
+    // Column copies of the relu2 down matrices for decode.
+    for (auto& b : e->blocks_) {
+      const hipk::Q8Matrix* down = b.kind.ffn == Ffn::kMoe     ? &b.down_shexp
+                                   : b.kind.ffn == Ffn::kDense ? &b.dense_down
+                                                               : nullptr;
+      if (down == nullptr || down->qs == nullptr)
+        continue;
+      auto* qs = Alloc<std::int8_t>(static_cast<std::size_t>(down->n) * down->k,
+                                    "column down");
+      auto* d = Alloc<__half>(
+          static_cast<std::size_t>(down->n) * (down->k / 32), "column down");
+      e->owned_.insert(e->owned_.end(), {qs, d});
+      hipk::BuildColQ8(e->stream_, *down, qs, d);
+      b.down_col = {qs, d, down->n, down->k};
+      e->weight_bytes_ += hipk::ColQ8Bytes(down->n, down->k);
+      if (e->col_scratch_ == nullptr) {
+        const std::size_t bytes =
+            hipk::ColGemvScratchBytes(static_cast<int>(Config::kEmbd));
+        e->col_scratch_ = Alloc<float>(bytes / 4, "column scratch");
+        e->owned_.push_back(e->col_scratch_);
+        e->weight_bytes_ += bytes;
+      }
+    }
+    Check(hipStreamSynchronize(e->stream_), "column down");
     for (auto& ev : e->cancel_ev_)
       Check(hipEventCreateWithFlags(&ev, hipEventDisableTiming),
             "cancel events");
@@ -945,6 +972,17 @@ void Engine::Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
     hipk::GemmQ8(stream_, w, x, ldx, y, ldy, rows, ep, kPrefillPrecision);
   else
     hipk::GemvQ8(stream_, w, x, ldx, y, ldy, rows, ep);
+}
+
+void Engine::Down(Scratch& sc, const DeviceBlock& b, const hipk::Q8Matrix& w,
+                  int rows) {
+  if (!sc.prefill && b.down_col.qs != nullptr && rows <= hipk::kColGemvTokens &&
+      b.down_col.n == w.n) {
+    hipk::ColGemvQ8(stream_, b.down_col, sc.hid, kLdHid, sc.upd, kLdU, rows,
+                    col_scratch_);
+    return;
+  }
+  Mm(sc, w, sc.hid, kLdHid, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
 }
 
 void Engine::Head(Scratch& sc, const float* x, float* logits, int rows,
@@ -1171,8 +1209,7 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
   } else {
     MmRead(sc, b.up_shexp, xf, xf_f16, kLdE, sc.hid, kLdHid, rows,
            hipk::Epilogue::kRelu2);
-    Mm(sc, b.down_shexp, sc.hid, kLdHid, sc.upd, kLdU, rows,
-       hipk::Epilogue::kStore);
+    Down(sc, b, b.down_shexp, rows);
   }
   MmRead(sc, b.latent_up, sc.latn, latn_f16, kLdLat, sc.upd, kLdU, rows,
          hipk::Epilogue::kAdd);
@@ -1322,8 +1359,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
     } else {
       MmRead(sc, b.dense_up, sc.xf, f16_reads, kLdE, sc.hid, kLdHid, rows,
              hipk::Epilogue::kRelu2);
-      Mm(sc, b.dense_down, sc.hid, kLdHid, sc.upd, kLdU, rows,
-         hipk::Epilogue::kStore);
+      Down(sc, b, b.dense_down, rows);
     }
   } else {
     MoeFfn(b, sc, rows, sc.xf, f16_reads, sc.xs);

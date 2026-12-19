@@ -90,6 +90,7 @@ if(TARGET gufo_nemochonk_nano_hip)
       hip/nemochonk_head_screen.hip
       hip/nemochonk_kernels.hip
       hip/nemochonk_prefill.hip
+      hip/nemochonk_sparse_gemv.hip
   )
   target_compile_options(gufo_nemochonk_nano_hip PRIVATE
     $<$<COMPILE_LANGUAGE:HIP>:${GUFO_CLANG_OPTION}-O3;-Wno-unused-command-line-argument>)
