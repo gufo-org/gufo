@@ -164,7 +164,6 @@ private:
 
   NemoChonkVerifyShared* shared_;
   NemoChonkSlot* slot_;
-  std::vector<float> host_;
 };
 
 /// The verifier options of the MTP policy: a fixed depth of `max_drafts`

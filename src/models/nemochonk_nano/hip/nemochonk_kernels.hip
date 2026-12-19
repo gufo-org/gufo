@@ -1594,6 +1594,156 @@ __global__ __launch_bounds__(256) void MoeCombineNormKernel(
 
 // ---- misc ----------------------------------------------------------------
 
+/// Ordered key of a value: larger value, larger key; -0 and +0 share a key
+/// (they compare equal).
+__device__ __forceinline__ std::uint32_t TopKey(float v) {
+  std::uint32_t u = __float_as_uint(v == 0.0f ? 0.0f : v);
+  return (u & 0x80000000u) ? ~u : (u | 0x80000000u);
+}
+
+/// The k (<= 64) largest of one row of n values, best first (larger value,
+/// then lower index), as std::partial_sort with that comparator orders them;
+/// NaN is never picked. Radix select of the k-th largest key (four 8-bit
+/// histogram passes), then one pass gathers the keys above it and the ties
+/// at it, of which the lowest indices are kept. One block of 1024 threads.
+__global__ __launch_bounds__(1024) void TopRowKernel(
+    const float* __restrict__ x, int n, int k, std::int32_t* __restrict__ ids,
+    float* __restrict__ vals) {
+  constexpr int kTieCap = 4096;
+  __shared__ unsigned hist[256];
+  __shared__ std::uint32_t s_prefix, s_mask;
+  __shared__ int s_remaining, s_short;
+  __shared__ float a_v[64];
+  __shared__ int a_i[64];
+  __shared__ int a_n;
+  __shared__ int t_i[kTieCap];
+  __shared__ int t_n;
+  if (threadIdx.x == 0) {
+    s_prefix = 0;
+    s_mask = 0;
+    s_remaining = k;
+    s_short = 0;
+    a_n = 0;
+    t_n = 0;
+  }
+  __syncthreads();
+  for (int shift = 24; shift >= 0; shift -= 8) {
+    for (int b = threadIdx.x; b < 256; b += blockDim.x)
+      hist[b] = 0;
+    __syncthreads();
+    const std::uint32_t prefix = s_prefix, mask = s_mask;
+    for (int i = threadIdx.x; i < n; i += blockDim.x) {
+      const float v = x[i];
+      if (v != v)
+        continue;
+      const std::uint32_t key = TopKey(v);
+      if ((key & mask) == prefix)
+        atomicAdd(&hist[(key >> shift) & 255u], 1u);
+    }
+    __syncthreads();
+    if (threadIdx.x == 0) {
+      int remaining = s_remaining;
+      unsigned cum = 0;
+      int chosen = -1;
+      for (int b = 255; b >= 0; --b) {
+        if (cum + hist[b] >= static_cast<unsigned>(remaining)) {
+          chosen = b;
+          remaining -= static_cast<int>(cum);
+          break;
+        }
+        cum += hist[b];
+      }
+      if (chosen < 0) {  // fewer than k values: take all of them
+        s_short = 1;
+        chosen = 0;
+        remaining = 0;
+        for (int b = 0; b < 256; ++b)
+          if (hist[b] != 0) {
+            chosen = b;
+            break;
+          }
+      }
+      s_prefix = prefix | (static_cast<std::uint32_t>(chosen) << shift);
+      s_mask = mask | (255u << shift);
+      s_remaining = remaining;
+    }
+    __syncthreads();
+    if (s_short)
+      break;
+  }
+  const std::uint32_t kth = s_prefix;
+  const bool all = s_short != 0;
+  // Keys above the k-th (fewer than k of them), and the ties at it.
+  for (int i = threadIdx.x; i < n; i += blockDim.x) {
+    const float v = x[i];
+    if (v != v)
+      continue;
+    const std::uint32_t key = TopKey(v);
+    if (key > kth || (all && key == kth)) {
+      const int slot = atomicAdd(&a_n, 1);
+      if (slot < 64) {
+        a_v[slot] = v;
+        a_i[slot] = i;
+      }
+    } else if (!all && key == kth) {
+      const int slot = atomicAdd(&t_n, 1);
+      if (slot < kTieCap)
+        t_i[slot] = i;
+    }
+  }
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    int m = min(a_n, 64);
+    int need = all ? 0 : min(s_remaining, k - m);
+    if (need > 0) {
+      if (t_n <= kTieCap) {
+        // The `need` lowest indices among the ties, in increasing order.
+        int last = -1;
+        for (int j = 0; j < need; ++j) {
+          int best = 0x7FFFFFFF;
+          for (int t = 0; t < t_n; ++t)
+            if (t_i[t] > last && t_i[t] < best)
+              best = t_i[t];
+          if (best == 0x7FFFFFFF)
+            break;
+          a_v[m] = x[best];
+          a_i[m] = best;
+          ++m;
+          last = best;
+        }
+      } else {
+        // Very many equal values at the cut: scan the row in index order.
+        for (int i = 0; i < n && need > 0; ++i) {
+          const float v = x[i];
+          if (v == v && TopKey(v) == kth) {
+            a_v[m] = v;
+            a_i[m] = i;
+            ++m;
+            --need;
+          }
+        }
+      }
+    }
+    // Best first: larger value, then lower index (insertion sort, m <= 64).
+    for (int p = 1; p < m; ++p) {
+      const float v = a_v[p];
+      const int id = a_i[p];
+      int q = p - 1;
+      while (q >= 0 && (a_v[q] < v || (a_v[q] == v && a_i[q] > id))) {
+        a_v[q + 1] = a_v[q];
+        a_i[q + 1] = a_i[q];
+        --q;
+      }
+      a_v[q + 1] = v;
+      a_i[q + 1] = id;
+    }
+    for (int r = 0; r < k; ++r) {
+      ids[r] = r < m ? a_i[r] : 0x7FFFFFFF;
+      vals[r] = r < m ? a_v[r] : -INFINITY;
+    }
+  }
+}
+
 /// Argmax (and the softmax probability of the winner) of each row, in
 /// kArgParts blocks per row: block b takes the row's b-th stretch and
 /// stores its best (value, index, sum of exp(x - value)); the row's last
@@ -2025,6 +2175,12 @@ void ArgmaxRows(hipStream_t s, const float* x, int ld, int n, int rows,
     throw std::logic_error("nemochonk: argmax rows out of range");
   if (rows > 0)
     ArgmaxKernel<<<dim3(kArgParts, rows), 256, 0, s>>>(x, ld, n, out, prob);
+}
+
+void TopRow(hipStream_t s, const float* x, int n, int k, std::int32_t* ids,
+            float* vals) {
+  if (k > 0 && n > 0)
+    TopRowKernel<<<1, 1024, 0, s>>>(x, n, k, ids, vals);
 }
 
 void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,

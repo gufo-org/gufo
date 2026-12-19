@@ -624,6 +624,7 @@ Engine::~Engine() {
   decode_scratch_.reset();
   for (void* p :
        {static_cast<void*>(pick_ids_), static_cast<void*>(pick_prob_),
+        static_cast<void*>(top_ids_), static_cast<void*>(top_vals_),
         static_cast<void*>(mtp_logits_), static_cast<void*>(mtp_hidden_),
         static_cast<void*>(draft_qs_), static_cast<void*>(draft_d_),
         static_cast<void*>(snap_), static_cast<void*>(cp_state_),
@@ -752,6 +753,8 @@ std::unique_ptr<Engine> Engine::Load(
     }
     e->pick_ids_ = Alloc<std::int32_t>(kMaxBatchRows, "argmax");
     e->pick_prob_ = Alloc<float>(kMaxVerifyRows, "argmax");
+    e->top_ids_ = Alloc<std::int32_t>(kMaxDraftTop, "draft top");
+    e->top_vals_ = Alloc<float>(kMaxDraftTop, "draft top");
     e->batch_logits_ =
         Alloc<float>(static_cast<std::size_t>(kMaxBatchRows) * Config::kVocab,
                      "batch logits");
@@ -1862,6 +1865,23 @@ Engine::DraftPick Engine::MtpDraftGreedy(Session& s, std::int32_t token,
         "draft pick");
   Check(hipStreamSynchronize(stream_), "draft pick");
   return p;
+}
+
+void Engine::MtpDraftTop(Session& s, std::int32_t token, int step, int vocab,
+                         int k, std::int32_t* ids, float* logits) {
+  if (k < 1 || k > kMaxDraftTop)
+    throw std::logic_error("nemochonk: draft top count out of range");
+  const float* row = MtpDraft(s, token, step, vocab);
+  hipk::TopRow(stream_, row,
+               std::clamp(vocab, 1, static_cast<int>(Config::kVocab)), k,
+               top_ids_, top_vals_);
+  Check(hipMemcpyAsync(ids, top_ids_, k * sizeof(std::int32_t),
+                       hipMemcpyDeviceToHost, stream_),
+        "draft top");
+  Check(hipMemcpyAsync(logits, top_vals_, k * sizeof(float),
+                       hipMemcpyDeviceToHost, stream_),
+        "draft top");
+  Check(hipStreamSynchronize(stream_), "draft top");
 }
 
 void Engine::ArgmaxHost(const float* logits, int rows, std::int32_t* ids) {

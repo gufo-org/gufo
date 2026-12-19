@@ -281,6 +281,13 @@ void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
 void ArgmaxRows(hipStream_t s, const float* x, int ld, int n, int rows,
                 std::int32_t* out, float* prob = nullptr);
 
+/// The `k` (at most 64) largest of the row's `n` values, best first: larger
+/// value, then lower index on ties (std::partial_sort with that comparator;
+/// -0 equals +0). NaN is never picked; with fewer than `k` non-NaN values the
+/// rest are -inf at index 0x7FFFFFFF. One block, radix select.
+void TopRow(hipStream_t s, const float* x, int n, int k, std::int32_t* ids,
+            float* vals);
+
 /// Repacks raw Q8_0 blocks (34 bytes: F16 scale, 32 int8) into a Q8Matrix's
 /// arrays (lossless).
 /// Repacks `blocks` Q8_0 blocks (whole rows of k columns) into qs (row

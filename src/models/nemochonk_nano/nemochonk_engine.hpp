@@ -313,6 +313,13 @@ public:
   };
   [[nodiscard]] DraftPick MtpDraftGreedy(Session& s, std::int32_t token,
                                          int step, int vocab = kDraftVocab);
+  /// Most candidates MtpDraftTop returns.
+  static constexpr int kMaxDraftTop = 64;
+  /// A sampled draft step: MtpDraft, then the `k` (at most kMaxDraftTop)
+  /// largest of its logits among the first `vocab` tokens, best first (larger
+  /// logit, then lower id), to `ids` and `logits` on the host (synchronizes).
+  void MtpDraftTop(Session& s, std::int32_t token, int step, int vocab, int k,
+                   std::int32_t* ids, float* logits);
 
 private:
   struct Scratch;
@@ -427,6 +434,8 @@ private:
   float* mtp_hidden_{};       // [kMaxVerifyRows][3072]
   std::int32_t* pick_ids_{};  // [kMaxVerifyRows] device argmax results
   float* pick_prob_{};        // [kMaxVerifyRows]
+  std::int32_t* top_ids_{};   // [kMaxDraftTop] device MtpDraftTop results
+  float* top_vals_{};         // [kMaxDraftTop]
   float* batch_logits_{};     // [kMaxBatchRows][vocab]
   float* batch_snap_{};       // lanes 1.. of VerifyBatch (lane 0: snap_)
   float* lane_h_{};           // [kMaxVerifyRows][3072]: a lane's xh_all

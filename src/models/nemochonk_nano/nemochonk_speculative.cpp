@@ -5,7 +5,6 @@
 #include <algorithm>
 #include <cmath>
 #include <gufo/ext/experimental/device_error.hpp>
-#include <numeric>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -404,28 +403,22 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
       if (token < 0 || static_cast<std::size_t>(token) >= vocab)
         break;
     } else {
-      const float* logits = e.MtpDraft(s, last, d, Engine::kDraftVocab);
+      // The kSampledCandidates best draft logits, best first (larger logit,
+      // then lower id), selected on the device: the same rows as a host
+      // std::partial_sort of the copied row with that comparator.
       const std::size_t n = std::min<std::size_t>(Engine::kDraftVocab, vocab);
-      host_.resize(n);
-      Hip(hipMemcpyAsync(host_.data(), logits, n * sizeof(float),
-                         hipMemcpyDeviceToHost, e.stream()),
-          "draft logits");
-      Hip(hipStreamSynchronize(e.stream()), "draft logits");
-      std::vector<std::uint32_t> top(n);
-      std::iota(top.begin(), top.end(), 0U);
       const auto k = std::min<std::size_t>(kSampledCandidates, n);
-      std::partial_sort(
-          top.begin(), top.begin() + static_cast<std::ptrdiff_t>(k), top.end(),
-          [&](std::uint32_t a, std::uint32_t b) {
-            return host_[a] > host_[b] || (host_[a] == host_[b] && a < b);
-          });
-      const float best = host_[top[0]];
+      std::int32_t top[kSampledCandidates];
+      float topv[kSampledCandidates];
+      e.MtpDraftTop(s, last, d, static_cast<int>(n), static_cast<int>(k), top,
+                    topv);
+      const float best = topv[0];
       if (!std::isfinite(best) || k < kSampledCandidates)
         break;
       double weights[kSampledCandidates];
       double total = 0.0;
       for (std::size_t i = 0; i < k; ++i) {
-        const float v = host_[top[i]];
+        const float v = topv[i];
         weights[i] = std::isfinite(v)
                          ? std::exp(static_cast<double>(v - best) / temperature)
                          : 0.0;
@@ -445,7 +438,8 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
       token = static_cast<std::int32_t>(top[chosen]);
       prob = static_cast<float>(weights[chosen] / total);
       for (std::size_t i = 0; i < k; ++i) {
-        proposal.candidate_ids.push_back(top[i]);
+        proposal.candidate_ids.push_back(
+            static_cast<sampling::TokenId>(top[i]));
         proposal.candidate_probabilities.push_back(
             static_cast<float>(weights[i] / total));
       }
