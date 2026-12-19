@@ -2944,8 +2944,8 @@ constexpr uint32_t kAttnPartial = 512 + 4;
 __global__ __launch_bounds__(512) void attention_split_kernel(
     const float* q, const float* ring, const float* chunk, uint32_t window,
     uint32_t floor, ds41_fp4_rows comp, const uint32_t* all_idx, uint32_t k,
-    uint32_t ratio, float* partial, uint32_t pos0, uint32_t heads,
-    float scale) {
+    uint32_t ratio, float* partial, uint32_t pos0, uint32_t heads, float scale,
+    const float* inv_freq) {
   typedef _Float16 half2_t __attribute__((ext_vector_type(2)));
   constexpr uint32_t DIM = 512, STAGE = 16;
   const uint32_t token = blockIdx.z;
@@ -2973,8 +2973,26 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
 
   const float4* q4 = reinterpret_cast<const float4*>(
       q + ((uint64_t)token * heads + head) * DIM);
-  const float4 q0 = q4[lane], q1 = q4[lane + 32], q2 = q4[lane + 64],
-               q3 = q4[lane + 96];
+  const float4 q0 = q4[lane], q1 = q4[lane + 32], q2 = q4[lane + 64];
+  float4 q3 = q4[lane + 96];
+  /* With inv_freq, rope_tail's rotation of the last kAttnRope dimensions
+   * (lanes 16-31 of q3), its expressions and contraction; the empty asm
+   * keeps the score sums from reassociating with it. */
+  if (inv_freq && lane >= 16) {
+    const uint32_t pair0 = 2 * lane - 32;
+    float* v = &q3.x;
+#pragma unroll
+    for (uint32_t k = 0; k < 2; k++) {
+      const float angle = (float)p * inv_freq[pair0 + k];
+      const float c = cosf(angle);
+      const float sn = sinf(angle);
+      const float re = v[2 * k];
+      const float im = v[2 * k + 1];
+      v[2 * k] = __builtin_fmaf(re, c, -(im * sn));
+      v[2 * k + 1] = __builtin_fmaf(im, c, re * sn);
+    }
+  }
+  __asm__ volatile("" : "+v"(q3.x), "+v"(q3.y), "+v"(q3.z), "+v"(q3.w));
   float m = -INFINITY, l = 0.0f;
   float4 o0 = make_float4(0.0f, 0.0f, 0.0f, 0.0f), o1 = o0, o2 = o0, o3 = o0;
   auto dot4 = [](const float4& a, const float4& b) {
@@ -3093,12 +3111,33 @@ __global__ __launch_bounds__(512) void attention_split_kernel(
  * and applies rope_fp8_block's inverse rotation and FP8 rounding (block maximum
  * over 8 lanes) to the values ds41_v41_rope_fp8 would read back. 128 threads.
  */
+/* Row t of chunk into slot (pos0 + t) % window of ring: the window ring's
+ * newest rows, stored once the attention has read the ring. */
+__device__ __forceinline__ void store_ring_row(float* ring, const float* chunk,
+                                               uint32_t window, uint32_t pos0,
+                                               uint32_t t) {
+  const float4* src =
+      reinterpret_cast<const float4*>(chunk + (uint64_t)t * 512);
+  float4* dst =
+      reinterpret_cast<float4*>(ring + (uint64_t)((pos0 + t) % window) * 512);
+  for (uint32_t i = threadIdx.x; i < 128; i += blockDim.x)
+    dst[i] = src[i];
+}
+
+__global__ void store_ring_kernel(float* ring, const float* chunk,
+                                  uint32_t window, uint32_t pos0) {
+  store_ring_row(ring, chunk, window, pos0, blockIdx.x);
+}
+
 __global__ void attention_combine_kernel(const float* partial,
                                          const float* sinks, float* out,
                                          uint32_t heads, const float* inv_freq,
-                                         uint32_t pos0) {
+                                         uint32_t pos0, float* ring_store,
+                                         const float* chunk, uint32_t window) {
   const uint32_t head = blockIdx.x;
   const uint32_t token = blockIdx.y;
+  if (ring_store && head == 0)
+    store_ring_row(ring_store, chunk, window, pos0, token);
   const float* part =
       partial + ((uint64_t)token * heads + head) * kAttnSplits * kAttnPartial;
   float m = sinks[head];
@@ -3578,6 +3617,86 @@ __global__ void __launch_bounds__(1024)
   }
   if (threadIdx.x == 0)
     tokens[index] = id_map && best_i[0] >= 0 ? id_map[best_i[0]] : best_i[0];
+}
+
+/* argmax_bias_kernel's selection (bias-free) over a row in kArgmaxBlocks
+ * blocks: block b of row r leaves its best finite (value, lowest index) in
+ * g_argmax_v/i[r][b], and the row's last block merges them by the same
+ * order, so the token is the one block's. */
+constexpr uint32_t kArgmaxBlocks = 64, kArgmaxRows = 64;
+__device__ float g_argmax_v[kArgmaxRows][kArgmaxBlocks];
+__device__ int32_t g_argmax_i[kArgmaxRows][kArgmaxBlocks];
+__device__ uint32_t g_argmax_done[kArgmaxRows];
+
+__device__ __forceinline__ bool argmax_better(float ov, int32_t oi, float v,
+                                              int32_t i) {
+  return oi >= 0 && (i < 0 || ov > v || (ov == v && oi < i));
+}
+
+__global__ void __launch_bounds__(256)
+    argmax_wide_kernel(const float* x, uint32_t n, int32_t* tokens) {
+  const uint32_t row = blockIdx.y;
+  x += (uint64_t)row * n;
+  __shared__ float best_v[256];
+  __shared__ int32_t best_i[256];
+  __shared__ bool last;
+  const uint32_t stride = gridDim.x * blockDim.x;
+  float v = -INFINITY;
+  int32_t at = -1;
+  for (uint32_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+    const float s = x[i];
+    if (isfinite(s) && (at < 0 || s > v)) {
+      v = s;
+      at = (int32_t)i;
+    }
+  }
+  best_v[threadIdx.x] = v;
+  best_i[threadIdx.x] = at;
+  __syncthreads();
+  for (uint32_t step = blockDim.x / 2; step > 0; step >>= 1) {
+    if (threadIdx.x < step &&
+        argmax_better(best_v[threadIdx.x + step], best_i[threadIdx.x + step],
+                      best_v[threadIdx.x], best_i[threadIdx.x])) {
+      best_v[threadIdx.x] = best_v[threadIdx.x + step];
+      best_i[threadIdx.x] = best_i[threadIdx.x + step];
+    }
+    __syncthreads();
+  }
+  if (threadIdx.x == 0) {
+    g_argmax_v[row][blockIdx.x] = best_v[0];
+    g_argmax_i[row][blockIdx.x] = best_i[0];
+    __threadfence();
+    last = atomicAdd(&g_argmax_done[row], 1u) == gridDim.x - 1;
+  }
+  __syncthreads();
+  if (!last || threadIdx.x >= 32)
+    return;
+  __threadfence();
+  /* One warp merges the blocks: lane l takes blocks l and l + 32. */
+  float bv = -INFINITY;
+  int32_t bi = -1;
+  for (uint32_t b = threadIdx.x; b < gridDim.x; b += 32) {
+    const float ov = __hip_atomic_load(&g_argmax_v[row][b], __ATOMIC_RELAXED,
+                                       __HIP_MEMORY_SCOPE_AGENT);
+    const int32_t oi = __hip_atomic_load(&g_argmax_i[row][b], __ATOMIC_RELAXED,
+                                         __HIP_MEMORY_SCOPE_AGENT);
+    if (argmax_better(ov, oi, bv, bi)) {
+      bv = ov;
+      bi = oi;
+    }
+  }
+  for (uint32_t off = 16; off > 0; off >>= 1) {
+    const float ov = __shfl_xor(bv, off, 32);
+    const int32_t oi = __shfl_xor(bi, off, 32);
+    if (argmax_better(ov, oi, bv, bi)) {
+      bv = ov;
+      bi = oi;
+    }
+  }
+  if (threadIdx.x == 0) {
+    tokens[row] = bi;
+    g_argmax_done[row] = 0;
+  }
 }
 
 /* Markov rows fused with their selection: block b owns tokens
@@ -4504,11 +4623,20 @@ extern "C" int ds41_v41_attention(
     uint32_t ratio, const float* sinks, float* out, uint16_t* out_half,
     float* partial, uint32_t pos0, uint32_t n, uint32_t heads,
     uint32_t head_dim, float scale, const float* inv_freq, uint32_t rope_dim,
-    float* rope_scratch) {
+    float* rope_scratch, float* ring_store) {
   static_assert(DS41_V41_ATTN_PARTIAL_PER_HEAD == kAttnSplits * kAttnPartial,
                 "partial layout");
   if (inv_freq && (rope_dim % 32 != 0 || rope_dim > head_dim))
     return 1;
+  if (ring_store && (head_dim != 512 || n > window))
+    return 1;
+  /* The other forms store the ring rows after their attention. */
+  const auto store = [&]() {
+    if (!ring_store)
+      return 0;
+    store_ring_kernel<<<n, 128>>>(ring_store, chunk, window, pos0);
+    return launch_ok("store ring");
+  };
   /* The split form gives each row its own blocks, so every row keeps the
    * arithmetic of a single-row launch. */
   const bool split = partial && n <= DS41_V41_ATTN_SPLIT_MAX_TOKENS &&
@@ -4530,26 +4658,26 @@ extern "C" int ds41_v41_attention(
     attention_f16_kernel<false><<<dim3(n, heads / 32), 256>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out,
         reinterpret_cast<_Float16*>(out_half), pos0, heads, scale, rope);
-    return launch_ok("attention");
+    return launch_ok("attention") || store();
   }
   if (out_half)
     return 1;
   if (split) {
-    /* The combine applies the output rotation and FP8 rounding itself. (A
-     * rotation of q in the split kernel's registers reassociated its score
-     * sums: q keeps its own pass.) */
+    /* The split kernel rotates q in its registers, and the combine applies
+     * the output rotation and FP8 rounding itself. */
     const float* freq = inv_freq && rope_dim == kAttnRope ? inv_freq : nullptr;
-    if (inv_freq && ds41_v41_rope_tail(q, n * heads, head_dim, rope_dim,
-                                       inv_freq, pos0, heads, 1, 0))
+    if (inv_freq && !freq &&
+        ds41_v41_rope_tail(q, n * heads, head_dim, rope_dim, inv_freq, pos0,
+                           heads, 1, 0))
       return 1;
     attention_split_kernel<<<dim3(heads / kAttnSplitHeads, kAttnSplits, n),
                              32 * kAttnSplitHeads>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, partial, pos0,
-        heads, scale);
+        heads, scale, freq);
     if (launch_ok("attention split"))
       return 1;
-    attention_combine_kernel<<<dim3(heads, n), 128>>>(partial, sinks, out,
-                                                      heads, freq, pos0);
+    attention_combine_kernel<<<dim3(heads, n), 128>>>(
+        partial, sinks, out, heads, freq, pos0, ring_store, chunk, window);
     if (launch_ok("attention combine"))
       return 1;
     if (freq)
@@ -4564,7 +4692,7 @@ extern "C" int ds41_v41_attention(
     attention_kernel<<<dim3(heads, n), kThreads, shared>>>(
         q, ring, chunk, window, floor, comp, idx, k, ratio, sinks, out, pos0,
         heads, head_dim, scale);
-    if (launch_ok("attention"))
+    if (launch_ok("attention") || store())
       return 1;
   }
   return inv_freq ? ds41_v41_rope_fp8(out, n * heads, head_dim, rope_dim,
@@ -4746,7 +4874,10 @@ extern "C" int ds41_v41_argmax_rows(const float* x, uint32_t n, uint32_t rows,
                                     int32_t* tokens) {
   if (rows == 0)
     return 0;
-  argmax_bias_kernel<<<rows, 1024>>>(x, nullptr, n, tokens, 0);
+  if (rows <= kArgmaxRows)
+    argmax_wide_kernel<<<dim3(kArgmaxBlocks, rows), 256>>>(x, n, tokens);
+  else
+    argmax_bias_kernel<<<rows, 1024>>>(x, nullptr, n, tokens, 0);
   return launch_ok("argmax rows");
 }
 
@@ -4763,6 +4894,87 @@ namespace {
  * Computes the exact same per-stream expanded values as hc_expand_kernel /
  * hc_expand_sum_kernel, stores them to `out`, and immediately folds them into
  * the RMSNorm collapse without reading `out` back from memory. */
+/* One column i of token t: the expand of the attention or summed FFN rows
+ * into the four HC streams (stored to ot) and their collapse with pre, which
+ * it returns. */
+template<bool kSum, uint32_t kRows>
+__device__ __forceinline__ float hc_expand_column(
+    const float* x, const float* extra, uint32_t rows, const float* rt,
+    const float (&post_t)[4], const float (&comb_t)[16],
+    const float (&pre_t)[4], float* ot, uint64_t t, uint32_t dim, uint32_t i) {
+  float yt;
+  if constexpr (kSum) {
+    yt = extra ? extra[t * dim + i] : 0.0f;
+    if constexpr (kRows > 0) {
+      /* All rows load before the first add, which keep their order. */
+      float xr[kRows];
+#pragma unroll
+      for (uint32_t r = 0; r < kRows; r++)
+        xr[r] = x[(t * kRows + r) * dim + i];
+#pragma unroll
+      for (uint32_t r = 0; r < kRows; r++)
+        yt += xr[r];
+    } else {
+      for (uint32_t r = 0; r < rows; r++)
+        yt += x[(t * rows + r) * dim + i];
+    }
+  } else {
+    yt = x[t * dim + i];
+  }
+  float r0 = rt[i];
+  float r1 = rt[(uint64_t)dim + i];
+  float r2 = rt[(uint64_t)2 * dim + i];
+  float r3 = rt[(uint64_t)3 * dim + i];
+  float cacc = 0.0f;
+  {
+#pragma clang fp reassociate(off)
+#pragma unroll
+    for (uint32_t b = 0; b < 4; b++) {
+      float acc = post_t[b] * yt;
+      acc = __builtin_fmaf(comb_t[0 * 4 + b], r0, acc);
+      acc = __builtin_fmaf(comb_t[1 * 4 + b], r1, acc);
+      acc = __builtin_fmaf(comb_t[2 * 4 + b], r2, acc);
+      acc = __builtin_fmaf(comb_t[3 * 4 + b], r3, acc);
+      ot[(uint64_t)b * dim + i] = acc;
+      cacc = __builtin_fmaf(pre_t[b], acc, cacc);
+    }
+  }
+  return cacc;
+}
+
+/* Token t's post, pre and comb coefficients. */
+__device__ __forceinline__ void hc_coefficients(
+    const float* post, const float* pre, const float* comb, uint64_t t,
+    float (&post_t)[4], float (&pre_t)[4], float (&comb_t)[16]) {
+#pragma unroll
+  for (uint32_t b = 0; b < 4; b++) {
+    post_t[b] = post[t * 4 + b];
+    pre_t[b] = pre[t * 4 + b];
+  }
+#pragma unroll
+  for (uint32_t k = 0; k < 16; k++)
+    comb_t[k] = comb[t * 16 + k];
+}
+
+/* The collapsed row's norm: thread tid's sum of squares over its columns
+ * tid + j * kCollapseThreads in j order, the block sum, and the stores of
+ * xn. */
+__device__ __forceinline__ void hc_collapse_store(
+    const float (&v)[kCollapsePer], const float* norm_w, float* xn, uint64_t t,
+    uint32_t dim, float eps) {
+  float ss = 0.0f;
+#pragma unroll
+  for (uint32_t j = 0; j < kCollapsePer; j++)
+    ss += v[j] * v[j];
+  const float scale = rsqrtf(block_sum(ss) / (float)dim + eps);
+#pragma unroll
+  for (uint32_t j = 0; j < kCollapsePer; j++) {
+    const uint32_t i = threadIdx.x + j * kCollapseThreads;
+    if (i < dim)
+      xn[t * dim + i] = norm_w[i] * (v[j] * scale);
+  }
+}
+
 template<bool kSum, uint32_t kRows = 0>
 __global__ void __launch_bounds__(kCollapseThreads)
     hc_expand_collapse_norm_kernel(const float* x, const float* extra,
@@ -4772,72 +4984,67 @@ __global__ void __launch_bounds__(kCollapseThreads)
                                    const float* norm_w, float* xn, uint32_t dim,
                                    float eps) {
   const uint64_t t = blockIdx.x;
-  const float* rt = residual + t * 4 * dim;
-  const float* ct = comb + t * 16;
-  float* ot = out + t * 4 * dim;
   float post_t[4], pre_t[4], comb_t[16];
-#pragma unroll
-  for (uint32_t b = 0; b < 4; b++) {
-    post_t[b] = post[t * 4 + b];
-    pre_t[b] = pre[t * 4 + b];
-  }
-#pragma unroll
-  for (uint32_t k = 0; k < 16; k++)
-    comb_t[k] = ct[k];
+  hc_coefficients(post, pre, comb, t, post_t, pre_t, comb_t);
   float v[kCollapsePer];
-  float ss = 0.0f;
 #pragma unroll
   for (uint32_t j = 0; j < kCollapsePer; j++) {
     const uint32_t i = threadIdx.x + j * kCollapseThreads;
-    float cacc = 0.0f;
-    if (i < dim) {
-      float yt;
-      if constexpr (kSum) {
-        yt = extra ? extra[t * dim + i] : 0.0f;
-        if constexpr (kRows > 0) {
-          /* All rows load before the first add, which keep their order. */
-          float xr[kRows];
-#pragma unroll
-          for (uint32_t r = 0; r < kRows; r++)
-            xr[r] = x[(t * kRows + r) * dim + i];
-#pragma unroll
-          for (uint32_t r = 0; r < kRows; r++)
-            yt += xr[r];
-        } else {
-          for (uint32_t r = 0; r < rows; r++)
-            yt += x[(t * rows + r) * dim + i];
-        }
-      } else {
-        yt = x[t * dim + i];
-      }
-      float r0 = rt[i];
-      float r1 = rt[(uint64_t)dim + i];
-      float r2 = rt[(uint64_t)2 * dim + i];
-      float r3 = rt[(uint64_t)3 * dim + i];
-      {
-#pragma clang fp reassociate(off)
-#pragma unroll
-        for (uint32_t b = 0; b < 4; b++) {
-          float acc = post_t[b] * yt;
-          acc = __builtin_fmaf(comb_t[0 * 4 + b], r0, acc);
-          acc = __builtin_fmaf(comb_t[1 * 4 + b], r1, acc);
-          acc = __builtin_fmaf(comb_t[2 * 4 + b], r2, acc);
-          acc = __builtin_fmaf(comb_t[3 * 4 + b], r3, acc);
-          ot[(uint64_t)b * dim + i] = acc;
-          cacc = __builtin_fmaf(pre_t[b], acc, cacc);
-        }
-      }
-    }
-    v[j] = cacc;
-    ss += cacc * cacc;
+    v[j] = i < dim ? hc_expand_column<kSum, kRows>(
+                         x, extra, rows, residual + t * 4 * dim, post_t, comb_t,
+                         pre_t, out + t * 4 * dim, t, dim, i)
+                   : 0.0f;
   }
-  const float scale = rsqrtf(block_sum(ss) / (float)dim + eps);
-#pragma unroll
-  for (uint32_t j = 0; j < kCollapsePer; j++) {
-    const uint32_t i = threadIdx.x + j * kCollapseThreads;
-    if (i < dim)
-      xn[t * dim + i] = norm_w[i] * (v[j] * scale);
+  hc_collapse_store(v, norm_w, xn, t, dim, eps);
+}
+
+/* Small batches: workgroup (j, t) expands token t's columns
+ * j * kCollapseThreads + tid and leaves their collapse in g_collapse_v; the
+ * token's last workgroup (g_collapse_done, which it resets) runs
+ * hc_collapse_store over them, so every value matches the kernel above. */
+constexpr uint32_t kCollapseSplitTokens = 16;
+constexpr uint32_t kCollapseSplitDim = kCollapseThreads * kCollapsePer;
+__device__ uint32_t g_collapse_done[kCollapseSplitTokens];
+__device__ float g_collapse_v[kCollapseSplitTokens][kCollapseSplitDim];
+
+template<bool kSum, uint32_t kRows = 0>
+__global__ void __launch_bounds__(kCollapseThreads)
+    hc_expand_collapse_norm_split_kernel(const float* x, const float* extra,
+                                         uint32_t rows, const float* residual,
+                                         const float* post, const float* comb,
+                                         float* out, const float* pre,
+                                         const float* norm_w, float* xn,
+                                         uint32_t dim, float eps) {
+  const uint64_t t = blockIdx.y;
+  const uint32_t j = blockIdx.x;
+  float post_t[4], pre_t[4], comb_t[16];
+  hc_coefficients(post, pre, comb, t, post_t, pre_t, comb_t);
+  const uint32_t i = threadIdx.x + j * kCollapseThreads;
+  if (i < dim)
+    g_collapse_v[t][i] = hc_expand_column<kSum, kRows>(
+        x, extra, rows, residual + t * 4 * dim, post_t, comb_t, pre_t,
+        out + t * 4 * dim, t, dim, i);
+  __shared__ bool last;
+  __syncthreads();
+  if (threadIdx.x == 0) {
+    __threadfence();
+    last = atomicAdd(&g_collapse_done[t], 1u) == gridDim.x - 1;
   }
+  __syncthreads();
+  if (!last)
+    return;
+  __threadfence();
+  float v[kCollapsePer];
+#pragma unroll
+  for (uint32_t c = 0; c < kCollapsePer; c++) {
+    const uint32_t k = threadIdx.x + c * kCollapseThreads;
+    v[c] = k < dim ? __hip_atomic_load(&g_collapse_v[t][k], __ATOMIC_RELAXED,
+                                       __HIP_MEMORY_SCOPE_AGENT)
+                   : 0.0f;
+  }
+  if (threadIdx.x == 0)
+    g_collapse_done[t] = 0;
+  hc_collapse_store(v, norm_w, xn, t, dim, eps);
 }
 
 __device__ uint32_t g_router_done[1];
@@ -5084,8 +5291,14 @@ extern "C" int ds41_v41_hc_expand_collapse_norm(
     return 1;
   if (n == 0)
     return 0;
-  hc_expand_collapse_norm_kernel<false><<<n, kCollapseThreads>>>(
-      y, nullptr, 0, residual, post, comb, out, pre, norm_w, xn, dim, eps);
+  if (n <= kCollapseSplitTokens)
+    hc_expand_collapse_norm_split_kernel<false>
+        <<<dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
+           kCollapseThreads>>>(y, nullptr, 0, residual, post, comb, out, pre,
+                               norm_w, xn, dim, eps);
+  else
+    hc_expand_collapse_norm_kernel<false><<<n, kCollapseThreads>>>(
+        y, nullptr, 0, residual, post, comb, out, pre, norm_w, xn, dim, eps);
   return launch_ok("hc expand collapse norm");
 }
 
@@ -5098,7 +5311,12 @@ extern "C" int ds41_v41_hc_expand_sum_collapse_norm(
     return 1;
   if (n == 0)
     return 0;
-  if (rows == kCollapseRows)
+  if (rows == kCollapseRows && n <= kCollapseSplitTokens)
+    hc_expand_collapse_norm_split_kernel<true, kCollapseRows>
+        <<<dim3((dim + kCollapseThreads - 1) / kCollapseThreads, n),
+           kCollapseThreads>>>(x, extra, rows, residual, post, comb, out, pre,
+                               norm_w, xn, dim, eps);
+  else if (rows == kCollapseRows)
     hc_expand_collapse_norm_kernel<true, kCollapseRows>
         <<<n, kCollapseThreads>>>(x, extra, rows, residual, post, comb, out,
                                   pre, norm_w, xn, dim, eps);

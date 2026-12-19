@@ -268,8 +268,8 @@ struct LayerState {
   float* pool_score = nullptr;
 };
 
-/* Batch capacity: up to the engine's prefill batch (2048 tokens by default,
- * where the routed expert tiles average 32 rows per expert), fewer when the
+/* Batch capacity: up to the engine's prefill batch (4096 tokens by default,
+ * where the routed expert tiles average 64 rows per expert), fewer when the
  * activations (about 0.6 MiB per token) would leave less than kDeviceReserve
  * of device memory free. On gfx1151 the
  * reported free memory runs about 1 GiB below MemAvailable, so this keeps
@@ -1832,6 +1832,8 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
         float* partial = m < DS41_V41_ATTN_SPLIT_TOKENS || m <= e->decode_rows
                              ? e->attn_partial
                              : nullptr;
+        /* The attention stores its rows in the ring itself. */
+        const bool ring_store = !q_rope && !e->spec_eval && m <= DS41_N_SWA;
         /* q_rope holds a single batch: m is n, so partial is null. */
         const int attn_rc =
             q_rope ? ds41_v41_attention_qrope(
@@ -1845,13 +1847,15 @@ bool attention(ds41_decoder* d, uint32_t il, uint32_t n, const Joint* joint) {
                          e->topk, DS41_N_INDEXER_TOP_K, ratio, sinks, e->o,
                          o_half ? reinterpret_cast<uint16_t*>(e->o) : nullptr,
                          partial, e->pos, m, heads, kHeadDim,
-                         1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope);
+                         1.0f / sqrtf((float)kHeadDim), freq, kRot, e->rope,
+                         ring_store ? s.window : nullptr);
         return attn_rc == 0 &&
                (e->spec_eval
                     ? (windows.add(spec_rows(e, e->spec_window, il, 0), e->kvn,
                                    (uint64_t)m * kHeadDim),
                        true)
-                    : (queue_window(windows, s, e->kvn, e->pos, m), true));
+                    : (ring_store ||
+                       (queue_window(windows, s, e->kvn, e->pos, m), true)));
       }) ||
       !windows.flush())
     return false;
@@ -3404,6 +3408,26 @@ uint32_t ds41_decoder_batch_capacity(const ds41_decoder* d) {
   return d && d->shared ? d->shared->views.capacity : 0;
 }
 
+uint32_t ds41_decoder_first_batch(const ds41_decoder* d) {
+  const uint32_t cap = ds41_decoder_batch_capacity(d);
+  if (!d || !d->shared)
+    return cap;
+  const EngramAhead& ahead = d->shared->ahead;
+  if (ahead.tickets[0] != 0 && ahead.owner == d && ahead.pos == d->pos)
+    return cap;
+  /* As WidePrefill's measure: measured narrow passes reading at least this
+   * much per row. */
+  constexpr uint64_t kMinMeasuredRows = 256;
+  constexpr uint64_t kManyReadBytesPerRow = uint64_t{12} << 20;
+  if (d->engine && d->engine->expert_store) {
+    const auto stats = ds41_expert_store_get_stats(d->engine->expert_store);
+    if (stats.narrow_tokens >= kMinMeasuredRows &&
+        stats.narrow_bytes_read >= kManyReadBytesPerRow * stats.narrow_tokens)
+      return cap;
+  }
+  return std::min(cap, DS41_FIRST_PREFILL_BATCH);
+}
+
 uint64_t ds41_decoder_wide_bytes(const ds41_decoder* d, uint64_t rows) {
   return d && d->shared ? wide_extra_bytes(*d->shared, rows) : 0;
 }
@@ -4467,6 +4491,17 @@ bool ds41_decoder_softmax_totals(ds41_decoder* d, uint32_t row,
   return d->sample_scratch &&
          ds41_v41_softmax_totals(logits, DS41_N_VOCAB, temperature,
                                  d->sample_scratch, maximum, sum) == 0;
+}
+
+bool ds41_decoder_argmax(ds41_decoder* d, uint32_t row, int32_t* token) {
+  if (!d || !token || row >= d->resident_logits ||
+      d->logits_gen != d->shared->logits_gen || !ensure_row_argmax(d))
+    return false;
+  const float* logits =
+      d->shared->views.logits + (uint64_t)(d->logits_row0 + row) * DS41_N_VOCAB;
+  return ds41_v41_argmax_rows(logits, DS41_N_VOCAB, 1, d->row_argmax) == 0 &&
+         hipMemcpy(token, d->row_argmax, sizeof(int32_t),
+                   hipMemcpyDeviceToHost) == hipSuccess;
 }
 
 bool ds41_decoder_copy_logits(ds41_decoder* d, uint32_t row, float* out) {

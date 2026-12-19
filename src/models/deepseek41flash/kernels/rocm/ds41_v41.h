@@ -462,7 +462,9 @@ int ds41_v41_topk(const float* score, uint64_t score_stride, uint32_t* out,
  * its own blocks, with the arithmetic of a single-row launch. Without it,
  * batches from DS41_V41_ATTN_SPLIT_TOKENS rows take the matrix cores; only
  * that form takes out_half, which then receives the output rows as FP16 in
- * place of out (returns 1 for out_half on a batch of another form). */
+ * place of out (returns 1 for out_half on a batch of another form).
+ * With ring_store (ring, writable; n <= window, head_dim 512), chunk's rows
+ * then go to their slots, as the window ring's newest rows. */
 #define DS41_V41_ATTN_SPLIT_TOKENS 8u
 #define DS41_V41_ATTN_SPLIT_MAX_TOKENS 16u
 #define DS41_V41_ATTN_PARTIAL_PER_HEAD (10u * 516u)
@@ -473,7 +475,7 @@ int ds41_v41_attention(float* q, const float* ring, const float* chunk,
                        float* partial, uint32_t pos0, uint32_t n,
                        uint32_t heads, uint32_t head_dim, float scale,
                        const float* inv_freq, uint32_t rope_dim,
-                       float* rope_scratch);
+                       float* rope_scratch, float* ring_store);
 /* ds41_v41_attention's matrix-core form (n >= DS41_V41_ATTN_SPLIT_TOKENS,
  * D512, 64 rope dimensions) taking q as DS41_V41_DENSE_OUT_QROPE heads: the
  * same results as the FP32 rows, with 44% fewer Q bytes. */

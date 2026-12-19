@@ -29,6 +29,10 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Prefill | A batch served by the Engram read-ahead skips hashing its tokens; the read-ahead hashes from the history's last two entries instead of a copy of it, serves a batch shorter than it covered, and pool workers claim four rows at a time | Bit-identical; host-side only, no measurable change on 1.5K-26K prompts |
 | Prefill | Routed FP16 matrix-core products take their operands as words (inline `v_wmma_f32_16x16x16_f16`): through the builtin's `half16`, each fragment word was copied by a `v_bfi_b32` (256 per kernel body without real-true16) | Same outputs (every format's errors unchanged); 2048 tokens: IQ1_S 19.72 → 18.61 ms gate+up, IQ2_XXS 20.34 → 19.70, IQ2_S 21.73 → 21.19, downs 1-5% faster |
 | Prefill | Routed and dense FP16 kernels store activation rows unpadded in LDS, each row's 16-byte chunks permuted by its row (`chunk ^ (row & 7)`): with rows padded by 16 bytes, the two half-waves reading a tile's 16 rows at columns c and c + 8 hit the same banks (the LDS serves lanes 0-7 and 16-23 together), and the conflicts took half the routed kernel's LDS cycles. `IQ3_XXS` and `IQ3_S`, which read one column per lane, keep the padded rows (4% slower permuted) | Same bytes in every format. 8,192 tokens, gate+up: `IQ2_XXS` 60.6 → 59.2 ms, `IQ2_S` / `IQ2_XS` / `IQ1_S` -2.2 to -2.4%, `IQ1_M` -4.0%, `MXFP4` -0.4%; dense 4096 × 5120 with FP16 inputs: `Q8_0` -1.9%, `Q6_K` -2.0%, `Q5_K` -0.9%, FP32 inputs unchanged. TP pair, warm requests, alternated: 1,727 / 2,087 / 2,106 → 1,761 / 2,111 / 2,137 tok/s; one host unchanged within its streaming noise |
+| Prefill | Dense FP16 products read each half-wave's whole activation fragment from LDS (two 16-byte reads) instead of half of it and four `permlanex16`s per product, which shared the SIMD with the products; `Q8_0` loads its 256-value blocks in halves, as `Q6_K` does, to keep the registers for it | Bit-identical (`mmq_typed`; same `ds41_f16_bench` hashes; greedy hash `b5eec71e` after pp8192). Standalone at 2,048 tokens: `Q8_0` 37-40 → 41-44 TOPS on every model shape (`attn_q_b` 4.46 → 4.05 ms), `Q6_K` 39-42 → 41-44; full-block `Q8_0` with the second read 31.5 TOPS. `UD-Q2_K_XL` pp2048 1,343/1,350 → 1,420/1,400 tok/s, pp8192 1,500/1,492 → 1,545/1,528 |
+| Scheduling | Passes beside other sessions (the scheduling profile's `pass_tokens`, which also bounds a lone prompt while a free session could admit an arrival) stay at 2,048 rows (`DS41_SHARED_PREFILL_BATCH`); a prompt that nobody can join keeps the 4,096-row passes, and TP2 its own width | With `pass_tokens` at the 4,096-row default, `prefill-scheduling`'s short arrival waited 3,687 ms for its first token instead of 2,038, and `batch_c4`'s concurrent short replies 5-35% longer. Restored: 1,989 ms; `batch_c4` within noise. Same replies in every functional suite (`long-context`, `cache`, `cache-depth`, `cache-edits`, `prefill-scheduling`, `state-edges`, `conversation`, `batch`), median prefill time 0.99-1.00 of the previous branch head in either run order |
+| Prefill | A prompt step's first pass keeps 2,048 rows only when no pass before it read its Engram rows ahead and the expert store has not measured default passes reading 12 MiB or more per row (WidePrefill's bound); the store's narrow counters and prefill admission follow the 4,096-row default (`Policy::narrow_rows`). Server steps call the session once per 4,096 tokens, so each step had restarted at 2,048 + 2,048, and a streamed `UD-Q4_K_XL` 3-4K-token prompt read every uncached expert in two passes | `UD-Q4_K_XL` server, rested drive (5-6.6 ms reads), ~3-4K-token real-text prompts: first prompt (nothing measured) 27.1/27.3 s, later ones 25.4 → 18.8, 25.3 → 18.9, 21.3 → 17.0 s. `UD-Q2_K_XL` bench unchanged (pp8192 1,581 → 1,593, same hash `b5eec71e`) |
+| Prefill | 4,096-row default passes (was 2,048), except a prompt's first, which stays at 2,048 rows: it waits for its own Engram rows from the drive (0.45-0.5 s at 2,048 rows on fresh text), and the later passes' rows are read during the pass before them. Routed experts per row and layer, `ds41_f16_bench` IQ2_XXS/IQ3_XXS: 14.7 us at 2,048 rows, 11.4 at 4,096 | Same greedy hash (`b5eec71e`; batch-invariant sums, E114). `UD-Q2_K_XL` pp8192 1,536/1,529 → 1,591/1,583 tok/s (all passes at 4,096: 1,646/1,650), pp2048 and tg64 unchanged; a fresh 9,513-token server prompt at 0.58 ms drive reads 7.37 s, only the first pass waiting (452 ms). Costs 1.2 GiB more batch scratch. Fresh-text server prefill is bound by the drive: ~30 random Engram reads per token, and after ~400K reads the drive throttles to 3-4 ms per read (3K-token prompts 2.8-3.7 s → 7-13 s) |
 | Prefill | Matrix-core attention at six waves per SIMD (`amdgpu_waves_per_eu(6)`: 235 VGPRs instead of 253), so two blocks share a compute unit and hide each other's barrier phases. The hint first changed every output by about 1 ulp: fast math had left the softmax denominator's update order to the compiler, whose choice moved with the register budget. The kernel now writes the order the compiler had chosen, `fmaf(den, factor, last exchange) + partial` | Kernel at 32 heads, window 128, top-512, 20K history: 8,192 rows 18.0 → 14.5 ms, `QRope` with rotation 17.6 → 15.1, 2,048 rows 4.99 → 3.71; bit-identical on the plain, rope and `QRope` paths, 9-8,192 rows, 32 and 64 heads. `deepseek41flash.attention` prints the same errors. One host, 29,257-token prompt, alternated: 951 / 862 → 884 / 866 tok/s (that host streams experts; inconclusive). TP2 pair, second request per size, over the router-only build: 2,820 / 7,942 / 28,501 tokens 1,725 / 2,053 / 2,092 → 1,738 / 2,085 / 2,103 tok/s |
 | Prefill | Matrix-core indexer scores at ten waves per SIMD (`amdgpu_waves_per_eu(10)`: 144 VGPRs instead of 224, no scratch), two 16-wave blocks per WGP | 8,192 tokens over a 20K history 22.4 → 15.2 ms, over 120K 122.5 → 75.8, 2,048 tokens 4.94 → 3.36; masked form 22.1 → 15.2; bit-identical scores. Six waves: no change, seven 23.1, eight 16.4, twelve 18.2 ms. The same hint left the dense `Q8_0` kernels (37.5 TFLOPS) and the routed FP16 kernels (limited by shared memory) unchanged. TP2 pair over the attention build: 1,738 / 2,085 / 2,103 → 1,740 / 2,105 / 2,126 tok/s at 2,820 / 7,942 / 28,501 tokens. The router, attention and indexer changes together, against the build before them, warm requests alternated: 1,730-1,731 → 1,745-1,750 / 2,075-2,086 → 2,099-2,115 / 2,099 → 2,129-2,135 tok/s, AR decode unchanged (median 27.02 → 26.97 / 26.88) |
 | Prefill | `MXFP4` routed experts: FP16 high-byte decode, sub-block words picked by mask (a conditional pick spilled the shared sub-blocks to scratch) | 2048 tokens: gate+up 40.71 → 25.80 ms, down 19.75 → 12.69 ms; check errors unchanged |
@@ -47,6 +51,9 @@ decisions that shape the current engine. `E<n>` numbers refer to that log.
 | Decode | The GEMV body adds its slice partials in a written order (`fp reassociate(off)`): fast math reordered the sum when the body was inlined into the chained kernel, which changed outputs by an ulp | All 276 kernel variants hash as before |
 | Engram | Pool workers claim one row of a decode step's 24 instead of four: a row the page cache lacks is one drive read, and four in a row on one worker outlasted the layer they hide behind | Layer 1 wait per token 390-540 → 35-75 us (85% → 15-30% of tokens waited); submitting costs 26 us more |
 | Decode | A step asks the OS for its tokens' embedding rows (`WILLNEED`) before dequantizing them: a row that left the page cache then arrives as one read instead of a fault per page with the GPU idle | Token start 240-480 → 58-250 us, depending on the page cache's state |
+| Decode | The split attention rotates q's rope dimensions in its registers (rope_tail's fused multiply-adds, behind an empty asm so the score sums keep their order), and its combine stores the token's KV row in the window ring once the split has read it: two launches fewer per layer | Bit-identical (`attention_test` fused rotation and ring store; greedy hash `126bbc77`). `UD-Q2_K_XL` attention stretch after q_b 24 → 17 us; profiled token 49.20 → 48.93 ms; tg256 20.33/20.34 → 20.39/20.42 tok/s |
+| Decode | A greedy session's next single-token evaluation finds its argmax on the device (64 blocks, then the last block merges them) before the evaluation's one sync, and the selection reads that token instead of downloading the 0.5 MB logits row and scanning it on the host | Token identical to the host scan (`attention_test` ties, NaN/inf, none finite; greedy hash `126bbc77`). `UD-Q2_K_XL` head end to next token's first kernel 200 → 80 us; tg256 19.90/19.91 → 20.34/20.32 tok/s |
+| Decode | Up to 16 tokens' HC expand + collapse-norm (after the attention and after the routed sum) run in five 1024-thread workgroups per token instead of one: each expands a fifth of the columns, and the token's last workgroup rebuilds every thread's sum of squares in its column order before the block sum | Bit-identical (`hc_state_pass` at 1-17 tokens, greedy hash `126bbc77`). `UD-Q2_K_XL` per call 6.35 → 5.70 us (attention) and 6.54 → 5.25 us (routed sum); profiled token 49.42 → 49.29 ms; tg256 19.82/20.22 → 20.24/20.26 tok/s, within noise |
 
 With all four on `UD-Q2_K_XL` (192 GiB host, December 2026): six chat requests
 of 256 tokens over HTTP 19.07 → 19.65 tok/s on an alternated pair with a
@@ -324,6 +331,60 @@ Rejected or not taken:
   5.2K-prompt code chat (current rule 104 MiB read per decode row, Belady's
   optimum 57): a TinyLFU admission filter, decayed LFU and hyperbolic
   ordering all read as much or more.
+- Altas's expert cache (gaetan-puleo/altas `unhit_decay`), replayed with
+  `evict_sim.py 'altas:...'` on a `UD-Q4_K_XL` trace of 36 mixed chat
+  requests over three sessions (92.85% route hits, 49.9 MiB read per token;
+  the replay reproduces 96.3% of the recorded hits). Against the store's rule
+  (`classlru`: 2.14% decode misses, 625 GiB decode and 781 GiB prefill
+  reads, 588 s modelled stall): `freq * exp(-age / tau)` with never-hit seeds
+  evicted first and the previous prepare's experts protected misses 1.99% at
+  tau 128 tokens but reads 848 GiB in prefill (598 s), 2.40% at 256 and
+  3.83% at 2048; its two-hit ghost admission for batches raised decode
+  misses to 2.35%, and a 512-expert prompt admission budget to 2.10%.
+  Belady's optimum misses 1.05%. Of the 80.5K missed experts only 5.3K had
+  never been seeded or routed, so a calibrated seed ranking (altas's
+  largest gain) has little to recover here.
+- A screened greedy head after altas's exact 6-bit head: a Q4_K copy of
+  the Q6_K output head (372 MB) bounds each row's logit by Cauchy-Schwarz
+  (`|q6 . x - q4 . x| <= |q6 - q4| |x|` plus summation error), and only the
+  4-row workgroups that may reach the largest lower bound run the head's row
+  code, the rest -inf: bit-identical (same greedy hash, tested on ties and
+  nonfinite inputs), but the bound kept 0.1-20% of the workgroups on real
+  text and about a third in `gufo bench`, so screen and rescore took 1514 +
+  748 us against the head's 2239 (tg256 20.29/20.23 against 20.18/19.81,
+  within noise). Against a 6.56-bit head a 4-bit screen leaves too little;
+  altas screens a BF16 head. Offline, on 384 real normed rows of four
+  greedy prompts, tighter bounds help little: per 32-value group
+  (`sum_g |dw_g| |x_g|`) the searched Q4_K copy keeps a median of 738 rows
+  (p90 11,184), and the head's own top 4 of 6 bits, which a split-plane
+  layout could screen without a copy, 630 (p90 10,069, max 76,522); 3 bits
+  keep nearly every row. Screening 4.56 bits per weight costs 1.56 ms, so
+  even a free rescore saves at most 0.6 ms of a 49 ms greedy token.
+- Prefill HC state passes over four tokens per 640-thread block (each
+  token's sums in the same order, `fn` reread once per four tokens instead of
+  every one or two): bit-identical, but pp2048's state passes took 118 ms
+  against 110, so the 2 MiB `fn` reads from the cache did not bound them.
+  BF16 matrix-core operands read whole from LDS instead of half and four
+  `permlanex16`s (as the dense FP16 kernel now does): 52 → 72 ms per pp2048,
+  as the padded 40-value rows make the second read conflict.
+- Dense FP16 waves of 32 weight rows (two B fragments per activation
+  fragment, halving LDS reads per product): bit-identical, but 128-token
+  tiles spill (256 VGPRs) and 64-token tiles ran 33-41 TOPS against 41-44.
+  Routed FP16 halves holding their own projection (gate in half 0, up in
+  half 1; each half computes its own output rows), dropping the half-select
+  of the shared sub-block words: 0.3-1.9% faster, and `MXFP4` changed bits.
+  64 Engram read workers instead of 32: drive read latency 0.55 → 1.15 ms
+  at the same throughput, fresh 2.5-3K-token prompts unchanged.
+- More row tiles per expert workgroup (`kTiles` 2-4 for every format's
+  gate/up and down, amortizing the IQ grid's staging and the tail): within
+  noise of 1 for IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/MXFP4 single tokens.
+- IQ2_XXS grid points as floats and its 128 sign patterns as 8 masks in LDS
+  (12 KB), so a weight is one xor and one FMA instead of a byte conversion,
+  a shift and an and-or: bit-identical, but four random 16-byte LDS reads
+  per 8 weights cut the gate/up pass from 212 to 72 GB/s.
+- The model drive's random-read ceiling under `fio` (io_uring, direct):
+  1.30 GB/s at 1 MiB queue depth 8, 1.03 at depth 32, 1.99 at 512 KiB with
+  two jobs, 1.87 at 4 MiB with two (encrypted root, AES-XTS).
 - Prefetching decode misses from the router alone: the next layer's
   predicted top 6, one layer ahead, named 23% of the experts that then
   missed, and 20% of what it named was needed.
@@ -345,6 +406,52 @@ Rejected or not taken:
   chain's 357) and the profiled token stayed at 50.26 ms. The chain holds
   both formats' registers (199-222 VGPRs against 144), and `IQ2_S`/`IQ2_XS`
   gate/up lost even standalone.
+- The HC expand + collapse-norm after the attention as the `o_a`/`o_b`
+  chain's third stage (bit-identical: its 256-thread workgroups expand
+  256-column chunks once every `o_b` tile is stored, and the last one rebuilds
+  the 1024-thread kernel's sums of squares, reciprocal and products in their
+  emitted order): the chain took 351 against 341 us and the gap after it
+  stayed at 9 us, with the mix joined before it (+4 us): 360 against 360 us
+  for chain, gap and kernel.
+- The gap after the `o_a`/`o_b` chain (8.3 us, 2.4 after the shared expert's,
+  whose 208 VGPRs leave 8 of its 48 workgroups waiting): 60 KB of LDS per
+  workgroup gave 4.7 us but a 344 us chain (339); 48 extra workgroups that
+  sleep until every `o_b` tile is claimed gave 4.7 us and 342 us (Q8_0) and
+  left Q6_K's gap at 9.4 us. Either way the chain's end moves, not the token.
+- `IQ2_S` gate/up loading 4 blocks ahead in the model: 220 → 199 GB/s.
+- The q/kv norm in one token's `q_a`/`kv` pair launch (bit-identical: the
+  last two workgroups to store their rows norm kv and q as the norm kernel's
+  blocks do): the pair took 49.7 us and the profiled token 48.97 against
+  48.93 ms, because the norming workgroups wait for every row.
+- The HC mix inline instead of on its side stream: 49.30 against 48.93 ms per
+  profiled token.
+- Host time at a decode token's start: 3.6 us from the argmax's return to the
+  next evaluation, 24 us to the engram hashes and 47 us to `init_hc`; the rest
+  of the 80 us gap is the device copy and launch.
+- Reading the next projection's first 2-24 MB on a side stream while the small
+  kernels before it run (after q_b for `o_a`, after `o_b` for the shared
+  expert, after the experts for the next q_a/kv), started by an event behind
+  the previous projection: the projections then read 15-17 us faster from the
+  last level cache, but the small kernels beside the prefetch slow by more
+  (`attention_split` 8 → 11 us at 40 workgroups, 32 us at 640), and each
+  event adds about 3 us to the main stream's gap. Token 49.29 → 49.38 ms at
+  40 workgroups, 50.45 at 640.
+- One launch for one token's q_a/kv pair, both norms and q_b, chained as
+  `o_a`/`o_b` are (bit-identical, Q8_0 and Q6_K): 250 against 238 us for the
+  three launches at the chain's 48 workgroups. q_b's 1280-wide rows make
+  4,096 short tiles, and a resident workgroup claiming them one at a time
+  reads slower than a 4,096-block grid. The best of 48-640 workgroups and
+  1-8 tiles per claim (96, 8) took 234.6 against 237.3 us standalone on Q8_0
+  and nothing on Q6_K; in the model 243 + 2 against 247 us (Q8_0) and 197 + 2
+  against 197 us (Q6_K). A launch boundary here costs about 2 us, so chaining
+  short GEMVs gains no more than that.
+- The kernel after a chained launch starts 6.6 us after it ends, against
+  1.9-2.0 us after a grid GEMV, and a bridge behind the chain does not help:
+  with fewer workgroups than the device holds, the anyorder bridge runs as the
+  chain starts instead of at its tail. Launching more workgroups than fit (96
+  at 192 VGPRs) brings the gap to 1.9 us, but slows `o_a`/`o_b` themselves
+  (Q8_0 339.6 → 346.6 us, Q6_K 262 → 282) more than it saves. The shared
+  expert's chain (208 VGPRs, 40 resident of 48) already has the short gap.
 - Other decode attempts on `UD-Q2_K_XL`, none faster: holding the routed down
   projection behind the next layer (DSpark 29.75 → 29.42 tok/s); a host
   cache of dequantized embedding rows (the page cache already serves repeats;

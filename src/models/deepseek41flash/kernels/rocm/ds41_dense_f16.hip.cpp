@@ -24,7 +24,9 @@
  * the other from the opposite half with permlanex16, so half 1 holds every
  * step with its groups swapped and reads its activation fragment swapped to
  * match (each half of the wave computes its output rows from its own operand
- * copy). */
+ * copy). Each half reads its whole activation fragment from LDS rather than
+ * half of it plus four permlanex16s per product, which shared the SIMD with
+ * the products (Q8_0 and Q6_K 4-10% faster). */
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -174,7 +176,6 @@ __device__ __forceinline__ void q4_decode8(const Q4Lane& q, int j, int part,
  * scale word, and eight weights of part `part` of sub-block j as four half2. */
 struct Q4K {
   static constexpr int kBlockBytes = 144;  // d, dmin, scales[12], qs[128]
-  static constexpr bool kWide = false;
   static constexpr bool kHalfBlock = false;
   using Lane = Q4Lane;
   static __device__ __forceinline__ Lane load(const uint8_t* b, int h,
@@ -193,7 +194,6 @@ struct Q4K {
 
 struct Q2S64 {
   static constexpr int kBlockBytes = DS41_V41_Q2S64_BLOCK_BYTES;
-  static constexpr bool kWide = false;
   static constexpr bool kHalfBlock = false;
   struct Lane {
     uint2 scales;
@@ -244,7 +244,6 @@ struct Q2S64 {
 struct Q5K {
   static constexpr int kBlockBytes =
       176;  // d, dmin, scales[12], qh[32], qs[128]
-  static constexpr bool kWide = false;
   static constexpr bool kHalfBlock = false;
   using Lane = Q5Lane;
   static __device__ __forceinline__ Lane load(const uint8_t* b, int h,
@@ -279,7 +278,6 @@ struct Q6Half {
 
 struct Q6K {
   static constexpr int kBlockBytes = 210;  // ql[128], qh[64], scales[16], d
-  static constexpr bool kWide = false;
   static constexpr bool kHalfBlock = true;
   using Lane = Q6Half;
   static __device__ __forceinline__ Lane load(const uint8_t* b, int h, int n) {
@@ -338,37 +336,37 @@ struct Q6K {
   }
 };
 
-/* Eight Q8_0 blocks (d, qs[32]) as one 256-value block: sub-block j is
- * Q8_0 block j. A half-wave keeps the value bytes 8 h .. 8 h + 7 and
- * 16 + 8 h .. 16 + 8 h + 7 of each, and the eight scales two per word.
- * Blocks are 34 bytes, so these loads are only 2-byte aligned. */
+/* Eight Q8_0 blocks (d, qs[32]) as one 256-value block, taken in halves of
+ * four (n in {0, 1}): sub-block j = 4 n + i is Q8_0 block j. A half-wave
+ * keeps the value bytes 8 h .. 8 h + 7 and 16 + 8 h .. 16 + 8 h + 7 of each,
+ * and the four scales two per word. Blocks are 34 bytes, so these loads are
+ * only 2-byte aligned. */
 struct Q8Lane {
-  uint2 qs[8][2];  // [j][part]
-  uint32_t d[4];
+  uint2 qs[4][2];  // [i][part]
+  uint32_t d[2];
 };
 
 struct Q8 {
   static constexpr int kBlockBytes = 8 * 34;
-  static constexpr bool kWide = true;
-  static constexpr bool kHalfBlock = false;
+  static constexpr bool kHalfBlock = true;
   using Lane = Q8Lane;
-  static __device__ __forceinline__ Lane load(const uint8_t* b, int h,
-                                              int = 0) {
+  static __device__ __forceinline__ Lane load(const uint8_t* b, int h, int n) {
     Lane q;
+    b += 4 * 34 * n;
 #pragma unroll
-    for (int j = 0; j < 8; ++j)
+    for (int j = 0; j < 4; ++j)
 #pragma unroll
       for (int part = 0; part < 2; ++part)
         q.qs[j][part] =
             *reinterpret_cast<const uint2*>(b + 34 * j + 2 + 16 * part + 8 * h);
 #pragma unroll
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 2; ++i)
       q.d[i] = *reinterpret_cast<const uint16_t*>(b + 68 * i) |
                (uint32_t)*reinterpret_cast<const uint16_t*>(b + 68 * i + 34)
                    << 16;
     return q;
   }
-  /* d of sub-block j in both halves. */
+  /* d of sub-block i of the half in both halves of a word. */
   static __device__ __forceinline__ uint32_t affine(const Lane& q, int j) {
     const uint32_t d = (q.d[j / 2] >> (16 * (j % 2))) & 0xffffu;
     return d | d << 16;
@@ -473,9 +471,7 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
    * is of vector types: arrays of uint4 went to scratch memory. */
   constexpr int kPer = kStageK * kTile / kThreads;
   constexpr int kVec = kPer * sizeof(X) / 16;  // 16-byte loads per stage
-  /* Wide formats hold more weight bytes per lane; a shorter ring keeps them
-   * at two workgroups per WGP (192 VGPRs). */
-  constexpr int kAhead = (sizeof(X) == 2 ? 4 : 2) / (F::kWide ? 2 : 1);
+  constexpr int kAhead = sizeof(X) == 2 ? 4 : 2;
   const uint32_t st = tid % kTile, sh = tid / kTile;
   const X* xs = kFull || t0 + st < n
                     ? x + (t0 + st) * x_stride + (uint64_t)z * k + kPer * sh
@@ -558,15 +554,15 @@ __global__ __launch_bounds__(kThreads) void dense_f16_kernel(
             words[4 + i] = other_half(words[i]);
           const half16 b = __builtin_bit_cast(half16, words);
           const int kk = jj * 32 + e * 16;
-          /* Half h reads values 8 h .. 8 h + 7 of its token row and takes
-           * the other eight from the opposite half. */
+          /* Half h reads values 8 h .. 8 h + 7 of its token row, then the
+           * other eight. */
           const auto frag = [&](int t) {
             const uint4 own = *reinterpret_cast<const uint4*>(
                 act[g & 1] + act_at(t * 16 + lane % 16, kk + 8 * h));
-            uint32_t v[8] = {own.x, own.y, own.z, own.w};
-#pragma unroll
-            for (int i = 0; i < 4; ++i)
-              v[4 + i] = other_half(v[i]);
+            const uint4 oth = *reinterpret_cast<const uint4*>(
+                act[g & 1] + act_at(t * 16 + lane % 16, kk + 8 * (1 - h)));
+            const uint32_t v[8] = {own.x, own.y, own.z, own.w,
+                                   oth.x, oth.y, oth.z, oth.w};
             return __builtin_bit_cast(half16, v);
           };
 #pragma unroll

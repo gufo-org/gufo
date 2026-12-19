@@ -176,6 +176,10 @@ bool ds41_decoder_softmax_totals(ds41_decoder* d, uint32_t row,
                                  float temperature, double* maximum,
                                  double* sum);
 /* Copy resident logit row `row` to `out` (DS41_N_VOCAB floats). */
+/* The first finite maximum of row `row` of the last evaluation's resident
+ * logits (as ds41_sample_argmax finds it, -1 when none), found on the device
+ * without downloading the row. */
+bool ds41_decoder_argmax(ds41_decoder* d, uint32_t row, int32_t* token);
 bool ds41_decoder_copy_logits(ds41_decoder* d, uint32_t row, float* out);
 /* ds41_decoder_eval of `n` tokens with optional device argmax and optional
  * host logits download (logits may be NULL when logit_rows <= 64). */

@@ -68,7 +68,15 @@ struct ds41_engine_options {
 };
 
 inline constexpr uint32_t DS41_MIN_PREFILL_BATCH = 16;
-inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 2048;
+/* Wider passes cut the routed experts' cost per row (pp8192 +7% at 4,096
+ * rows), but a prompt's first pass waits for its Engram rows from the drive,
+ * so it keeps DS41_FIRST_PREFILL_BATCH rows. */
+inline constexpr uint32_t DS41_DEFAULT_PREFILL_BATCH = 4096;
+inline constexpr uint32_t DS41_FIRST_PREFILL_BATCH = 2048;
+/* Rows of a pass beside other sessions (the scheduling profile's pass): the
+ * wider default passes held a short arrival's first token behind 2.6 s of
+ * prefill instead of 1.4 s (prefill-scheduling). */
+inline constexpr uint32_t DS41_SHARED_PREFILL_BATCH = 2048;
 inline constexpr uint32_t DS41_MAX_PREFILL_BATCH = 4096;
 /* Rows of a streamed engine's wide prefill passes (ds41_decoder_map_wide).
  * Every pass reads each uncached expert its rows route to, so fewer, wider
@@ -325,6 +333,11 @@ typedef void (*ds41_decoder_layer_fn)(void* ctx, uint32_t layer,
 ds41_decoder* ds41_decoder_create(ds41_engine* engine, uint32_t context);
 void ds41_decoder_destroy(ds41_decoder* decoder);
 uint32_t ds41_decoder_batch_capacity(const ds41_decoder* decoder);
+/* Rows of a prompt's next batch at the decoder's position: the batch
+ * capacity, or DS41_FIRST_PREFILL_BATCH when no batch before it read its
+ * Engram rows ahead and its routed experts are mostly cached (a streamed
+ * engine that reads many per row would read them again in one more pass). */
+uint32_t ds41_decoder_first_batch(const ds41_decoder* decoder);
 /* Wide prefill rows. A streamed engine at the default batch reserves its
  * batch scratch for DS41_MAX_PREFILL_BATCH rows and backs the rows past the
  * default batch, and their pinned Engram and embedding rows, only between
