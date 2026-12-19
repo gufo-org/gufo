@@ -331,12 +331,6 @@ int RunQwen4expBenchmarkImpl(
                  "with its MTP block\n";
     return 1;
   }
-  if (options.concurrency != std::vector<std::size_t>{1}) {
-    std::cerr << "Error: " << name
-              << " bench supports C1; use the serving "
-                 "benchmark for concurrent requests\n";
-    return 1;
-  }
   if ((mtp || dflash) && options.min_draft_tokens != 1) {
     std::cerr << "Error: " << name
               << " MTP and DFlash2 require "

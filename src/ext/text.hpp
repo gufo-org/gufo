@@ -1241,6 +1241,10 @@ struct TextProvider {
   bool accepts_unsized_tensors = false;
   /// Draft settings per speculative backend the provider supports.
   std::vector<TextSpeculativeDefaults> speculative_defaults{};
+  /// Whether `bench_driver` measures simultaneous requests: values above 1 in
+  /// `TextBenchOptions::concurrency`. Without it, `gufo bench` refuses them
+  /// before loading weights, for the driver and for the shared runner alike.
+  bool bench_concurrency = false;
 };
 
 void RegisterTextProvider(TextProvider provider);
