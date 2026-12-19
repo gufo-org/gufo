@@ -1394,7 +1394,8 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
   };
 
   v8f zero = v8f{0, 0, 0, 0, 0, 0, 0, 0};
-  asm volatile("" : "+v"(zero));
+  if constexpr (!Fold)
+    asm volatile("" : "+v"(zero));
   struct Acc {
     v8f v;
   } acc[NA];    // a struct per fragment (see Frag)
@@ -1480,24 +1481,18 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
         for (int h = 0; h < 4; ++h)
           a[u][h].v = *reinterpret_cast<const v16h_a16*>(ap + 16 * h);
       }
-      Acc t[kG];
 #pragma unroll
       for (int u = 0; u < kG; ++u)
-        t[u].v = Wmma(a[u][0].v, b0.v, zero);
+        acc[m0 + u].v = Wmma(a[u][0].v, b0.v, acc[m0 + u].v);
 #pragma unroll
       for (int u = 0; u < kG; ++u)
-        t[u].v = Wmma(a[u][1].v, b1.v, t[u].v);
+        acc[m0 + u].v = Wmma(a[u][1].v, b1.v, acc[m0 + u].v);
 #pragma unroll
       for (int u = 0; u < kG; ++u)
-        t[u].v = Wmma(a[u][2].v, b2.v, t[u].v);
+        acc[m0 + u].v = Wmma(a[u][2].v, b2.v, acc[m0 + u].v);
 #pragma unroll
       for (int u = 0; u < kG; ++u)
-        t[u].v = Wmma(a[u][3].v, b3.v, t[u].v);
-#pragma unroll
-      for (int u = 0; u < kG; ++u)
-#pragma unroll
-        for (int e = 0; e < 8; ++e)
-          acc[m0 + u].v[e] += t[u].v[e];
+        acc[m0 + u].v = Wmma(a[u][3].v, b3.v, acc[m0 + u].v);
     }
   };
 
