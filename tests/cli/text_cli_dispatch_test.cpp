@@ -537,6 +537,7 @@ bool CheckRunnerSpeculative(std::string_view command,
     std::uint32_t max;
     std::uint32_t min;
     std::string_view policy;
+    bool off = false;
   };
   const std::vector<Case> cases = {
       {{"--speculative", "mtp", "--mtp-model", "mtp.gguf", "--dflash-model",
@@ -565,10 +566,18 @@ bool CheckRunnerSpeculative(std::string_view command,
        1,
        ""},
       {{}, Backend::kDisabled, "", 7, 1, ""},
+      {{"--speculative", "off"}, Backend::kDisabled, "", 7, 1, "", true},
+      {{"--speculative", "none", "--dflash-model", "ignored.gguf"},
+       Backend::kDisabled,
+       "",
+       7,
+       1,
+       "",
+       true},
   };
   const auto matches = [](const gufo::ext::TextSpeculativeConfig& received,
                           const Case& entry) {
-    return received.backend == entry.backend &&
+    return received.backend == entry.backend && received.off == entry.off &&
            received.draft_model_path == entry.draft_model &&
            received.max_draft_tokens == entry.max &&
            received.min_draft_tokens == entry.min &&

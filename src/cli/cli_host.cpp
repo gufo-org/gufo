@@ -195,6 +195,10 @@ template<typename Line, typename Options>
 void SetDraft(const GufoCliDraft& draft, Line* line, Options* options) {
   line->speculative_given = draft.speculative.set;
   Set(draft.speculative, &options->speculative_backend);
+  // The dispatcher encodes both "none" and "off" as a present, empty
+  // backend. Runners need to distinguish that from an omitted option.
+  if (line->speculative_given && options->speculative_backend.empty())
+    options->speculative_backend = "off";
   options->mtp_model_path = Native(draft.mtp_model);
   options->dflash_model_path = Native(draft.dflash_model);
   options->dspark_model_path = Native(draft.dspark_model);

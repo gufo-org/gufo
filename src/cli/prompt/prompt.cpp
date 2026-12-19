@@ -85,7 +85,8 @@ std::optional<PromptOptions> CheckTextCommandLine(TextCommandLine line,
         opt.dflash_model_path, opt.dspark_model_path);
   }
 
-  if (opt.force_cpu && !opt.speculative_backend.empty()) {
+  if (opt.force_cpu && !opt.speculative_backend.empty() &&
+      opt.speculative_backend != "off") {
     if (error_msg != nullptr) {
       *error_msg =
           "speculative decoding requires the ROCm backend; remove --cpu";
@@ -163,6 +164,9 @@ bool PrepareForProvider(const ProviderOptions& provider,
   try {
     opt->provider_options = provider.Select(selected.id);
     if (driver) {
+      // Model-specific drivers use an empty backend for autoregression.
+      if (opt->speculative_backend == "off")
+        opt->speculative_backend.clear();
       server::RequireDraftModel(opt->speculative_backend, opt->mtp_model_path,
                                 opt->dflash_model_path, opt->dspark_model_path);
       // The model's own driver sizes its context and never reads --context.

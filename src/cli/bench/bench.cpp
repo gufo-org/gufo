@@ -187,6 +187,9 @@ int RunBench(const ext::Registry& registry, BenchCommandLine line,
   }
   try {
     opt.provider_options = provider_options.Select(provider->id);
+    // Model-specific drivers use an empty backend for autoregression.
+    if (opt.speculative_backend == "off")
+      opt.speculative_backend.clear();
     // The driver reads the draft model from the command line; a checkpoint
     // with its own MTP block drafts from itself, as under `gufo serve`.
     opt.mtp_model_path = server::DefaultMtpModelPath(
