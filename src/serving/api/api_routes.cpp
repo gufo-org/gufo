@@ -31,6 +31,7 @@
 #include <utility>
 
 #include "src/families/qwen/text/chat_template.hpp"
+#include "src/formats/image/image_fetch.hpp"
 #include "src/formats/json/cpp/json.hpp"
 #include "src/formats/utf8/utf8.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
@@ -949,6 +950,7 @@ std::optional<HttpResponse> DecodeCompatibilityChat(
     DecodedChatRequest* decoded) {
   auto environment = ChatEnvironment(b);
   environment.image_budget_bytes = req.image_budget_bytes;
+  environment.allow_remote_media = req.allow_remote_media;
   environment.compatibility =
       [&b](ChatApi api, const json::Value& body, std::optional<bool> thinking,
            std::size_t* max_tokens, sampling::SamplingConfig* sampling) {
@@ -1939,6 +1941,11 @@ void HttpServer::dispatch_request(const GufoHttpRequestView& view,
   req.request_id = "r" + std::to_string(next_request.fetch_add(1) + 1);
   req.image_budget_bytes =
       RequestImageBudgetBytes(options_.max_request_body_bytes);
+  req.allow_remote_media = options_.allow_remote_media;
+  std::optional<core::ScopedThreadRemoteMediaDisable> remote_media_guard;
+  if (!options_.allow_remote_media) {
+    remote_media_guard.emplace();
+  }
   bool traced = false;
   std::string traced_stream;
   std::mutex traced_mutex;

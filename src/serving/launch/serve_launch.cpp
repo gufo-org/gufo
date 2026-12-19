@@ -4,11 +4,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <iostream>
+#include <optional>
 #include <stdexcept>
 #include <string_view>
 #include <utility>
 
 #include "gufo/ext/options.hpp"
+#include "src/formats/image/image_fetch.hpp"
 #include "src/platform/os/shutdown_signal.hpp"
 #include "src/runtime/diagnostics/gpu_queues.hpp"
 #include "src/runtime/logging/logging.hpp"
@@ -141,12 +143,21 @@ bool ServeLaunchContext::PrepareServerOptions(
       " port=" + std::to_string(server_.port) +
       " max_connections=" + std::to_string(server_.max_connections) +
       " max_request_bytes=" + std::to_string(server_.max_request_body_bytes) +
+      " remote_media=" +
+      std::string(server_.allow_remote_media ? "enabled" : "disabled") +
       " log_level=" + std::string(LogLevelName(resolved));
   Logger::Debug("server", options_line);
   return true;
 }
 
 ServeResult ServeLaunchContext::Serve() {
+  // Process-wide guard complements HttpServer's per-request thread-local guard
+  // so background threads spawned by extensions cannot bypass
+  // --no-remote-media.
+  std::optional<core::ScopedProcessRemoteMediaDisable> remote_media_guard;
+  if (!server_.allow_remote_media) {
+    remote_media_guard.emplace();
+  }
   // run() joins every request thread, so no hook call outlives it.
   std::atomic<bool> device_lost{false};
   HttpServer server(
@@ -155,6 +166,7 @@ ServeResult ServeLaunchContext::Serve() {
       HttpServerOptions{
           .max_request_body_bytes = server_.max_request_body_bytes,
           .max_connections = server_.max_connections,
+          .allow_remote_media = server_.allow_remote_media,
           .keep_alive = true,
           .on_device_lost =
               [&device_lost] {
@@ -218,6 +230,10 @@ void PrepareServeProcess() {
 }
 
 ServeResult RunServer(const ext::Registry& registry, ServeConfig config) {
+  std::optional<core::ScopedProcessRemoteMediaDisable> remote_media_guard;
+  if (!config.server.allow_remote_media) {
+    remote_media_guard.emplace();
+  }
   ServeLaunchContext context(registry, std::move(config.server),
                              std::move(config.provider_options));
   if (const auto result = std::visit(

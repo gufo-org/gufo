@@ -17,6 +17,7 @@ Server:
   -p, --port <N>               Port to listen on
       --max-connections <N>    Maximum simultaneous HTTP connections
       --max-request-bytes <N>  Maximum HTTP request body bytes
+      --no-remote-media        Refuse remote media URLs; accept only inline data URLs and uploads
 
 Logging:
       --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)

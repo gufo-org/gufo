@@ -130,6 +130,7 @@ pub struct GufoCliServeServer {
     pub session_count: GufoCliUnsigned,
     pub max_connections: GufoCliUnsigned,
     pub max_request_bytes: GufoCliUnsigned,
+    pub no_remote_media: bool,
     pub verbose: bool,
     /// `--log-level`, already checked.
     pub log_level: GufoCliString,
@@ -153,6 +154,7 @@ pub(crate) struct Server {
     pub session_count: Option<u64>,
     pub max_connections: Option<u64>,
     pub max_request_bytes: Option<u64>,
+    pub no_remote_media: bool,
     pub verbose: bool,
     pub log_level: Option<Vec<u8>>,
 }
@@ -165,6 +167,7 @@ impl Server {
             session_count: unsigned(self.session_count),
             max_connections: unsigned(self.max_connections),
             max_request_bytes: unsigned(self.max_request_bytes),
+            no_remote_media: self.no_remote_media,
             verbose: self.verbose,
             log_level: string(&self.log_level),
         }
@@ -221,6 +224,7 @@ pub(crate) struct ServerOptions {
     session_count: Option<usize>,
     max_connections: usize,
     max_request_bytes: usize,
+    no_remote_media: usize,
     log_level: usize,
     verbose: usize,
 }
@@ -255,6 +259,14 @@ pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerO
         b"Server",
         Kind::Unsigned,
     );
+    let no_remote_media = parser.add(
+        b"",
+        b"--no-remote-media",
+        b"",
+        b"Refuse remote media URLs; accept only inline data URLs and uploads",
+        b"Server",
+        Kind::Flag,
+    );
     let log_level =
         parser.add(b"", b"--log-level", b"LEVEL", LOG_LEVEL_HELP, b"Logging", Kind::Custom);
     let verbose = parser.add(b"-v", b"--verbose", b"", VERBOSE_HELP, b"Logging", Kind::Flag);
@@ -264,6 +276,7 @@ pub(crate) fn add_server_options(parser: &mut Parser, sessions: bool) -> ServerO
         session_count,
         max_connections,
         max_request_bytes,
+        no_remote_media,
         log_level,
         verbose,
     }
@@ -294,6 +307,7 @@ impl ServerOptions {
             session_count: self.session_count.and_then(|index| parsed.unsigned(index)),
             max_connections: parsed.unsigned(self.max_connections),
             max_request_bytes: parsed.unsigned(self.max_request_bytes),
+            no_remote_media: parsed.flag(self.no_remote_media),
             verbose: parsed.flag(self.verbose),
             log_level: parsed.bytes(self.log_level),
         }

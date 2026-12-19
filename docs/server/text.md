@@ -149,7 +149,8 @@ Vision models accept `image_url` parts (Chat), `input_image` (Responses) and
 `image` blocks (Messages), also inside tool results, but not in assistant or
 system messages. Send PNG, JPEG or WebP as a data URL or a public HTTPS URL;
 private and loopback addresses are refused, as are arithmetic-coded and
-lossless JPEG files.
+lossless JPEG files. Pass `--no-remote-media` to refuse remote URLs before DNS
+resolution while keeping data URLs enabled.
 
 All images in a request share 3/4 of `--max-request-bytes` (96 MiB by
 default, at least 20 MiB) and 15 seconds of downloading; each can have up to

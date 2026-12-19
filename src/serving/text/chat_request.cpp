@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <utility>
 
+#include "src/formats/image/image_fetch.hpp"
 #include "src/platform/ffi/cpp/rust_callback.hpp"
 #include "src/runtime/constraint/json_constraint.hpp"
 #include "src/serving/api/responses_logprobs.hpp"
@@ -180,6 +181,12 @@ struct Decoder {
 
   int ReadImage(std::string_view url, std::uint32_t* id,
                 const GufoChatMessage* error) {
+    if (!environment.allow_remote_media && budget.accepts_images &&
+        core::IsRemoteMediaUrl(url)) {
+      error->set(error->state, Bytes(core::kRemoteMediaDisabledError),
+                 core::kRemoteMediaDisabledError.size());
+      return 1;
+    }
     try {
       auto bytes = std::make_shared<const std::vector<std::uint8_t>>(
           environment.read_image(url, budget));

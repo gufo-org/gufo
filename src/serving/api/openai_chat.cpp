@@ -327,6 +327,7 @@ std::optional<HttpResponse> ParseRequest(const HttpRequest& request,
   DecodedChatRequest decoded;
   auto environment = ChatEnvironment(backend);
   environment.image_budget_bytes = request.image_budget_bytes;
+  environment.allow_remote_media = request.allow_remote_media;
   if (auto error = DecodeChatRequest(ChatApi::kChat, request.body, environment,
                                      &decoded))
     return error;

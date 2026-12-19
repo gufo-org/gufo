@@ -23,6 +23,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/formats/image/image.hpp"
 #include "src/platform/os/env.hpp"
 #include "src/platform/os/net.hpp"
 #include "src/platform/os/os_info.hpp"
@@ -4818,6 +4819,209 @@ void TestEmbeddingService() {
   }
 }
 
+void TestNoRemoteMedia() {
+  struct ScopedStop {
+    HttpServer& server;
+    std::jthread& worker;
+    ~ScopedStop() {
+      server.stop();
+      if (worker.joinable())
+        worker.join();
+    }
+  };
+  RunningServer disabled(
+      gufo::server::HttpServerOptions{.allow_remote_media = false});
+  disabled.backend->image_support = true;
+  disabled.backend->rendered_prompt = "<rendered>";
+  RunningServer enabled(
+      gufo::server::HttpServerOptions{.allow_remote_media = true});
+  enabled.backend->image_support = true;
+
+  const std::string chat_remote =
+      R"({"messages":[{"role":"user","content":[{"type":"image_url",)"
+      R"("image_url":{"url":"https://127.0.0.1:9/x.png"}}]}]})";
+  const std::string chat_http =
+      R"({"messages":[{"role":"user","content":[{"type":"image_url",)"
+      R"("image_url":{"url":"http://example.invalid/x.png"}}]}]})";
+  const std::string chat_file =
+      R"({"messages":[{"role":"user","content":[{"type":"image_url",)"
+      R"("image_url":{"url":"file:///etc/passwd"}}]}]})";
+  const std::string chat_data =
+      R"({"messages":[{"role":"user","content":[{"type":"image_url",)"
+      R"("image_url":{"url":"data:image/png;base64,AQID"}}]}]})";
+  const std::string responses_remote =
+      R"({"input":[{"role":"user","content":[{"type":"input_image",)"
+      R"("image_url":"https://127.0.0.1:9/x.png"}]}]})";
+  const std::string responses_data =
+      R"({"input":[{"role":"user","content":[{"type":"input_image",)"
+      R"("image_url":"data:image/png;base64,AQID"}]}]})";
+  const std::string messages_remote =
+      R"({"max_tokens":8,"messages":[{"role":"user","content":[)"
+      R"({"type":"image","source":{"type":"url",)"
+      R"("url":"https://127.0.0.1:9/x.png"}}]}]})";
+  const std::string messages_data =
+      R"({"max_tokens":8,"messages":[{"role":"user","content":[)"
+      R"({"type":"image","source":{"type":"base64","media_type":"image/png",)"
+      R"("data":"AQID"}}]}]})";
+
+  for (const auto& [path, body] :
+       {std::pair<std::string, std::string>{"/v1/chat/completions",
+                                            chat_remote},
+        {"/v1/chat/completions", chat_http},
+        {"/v1/chat/completions", chat_file},
+        {"/v1/chat/completions/input_tokens", chat_remote},
+        {"/apply-template", chat_remote},
+        {"/v1/responses", responses_remote},
+        {"/v1/responses/input_tokens", responses_remote},
+        {"/v1/messages", messages_remote},
+        {"/v1/messages/count_tokens", messages_remote}}) {
+    const auto rejected = disabled.Post(path, body);
+    ExpectStatus(rejected, 400);
+    assert(rejected.find("remote media URLs are disabled") !=
+           std::string::npos);
+  }
+  for (const auto& [path, body] :
+       {std::pair<std::string, std::string>{"/v1/chat/completions", chat_data},
+        {"/apply-template", chat_data},
+        {"/v1/responses", responses_data},
+        {"/v1/messages", messages_data}}) {
+    ExpectStatus(disabled.Post(path, body), 200);
+  }
+
+  // A concurrent server with remote media enabled keeps normal fetch errors.
+  const auto enabled_reply = enabled.Post("/v1/messages", messages_remote);
+  ExpectStatus(enabled_reply, 400);
+  assert(enabled_reply.find("cannot download image within size/time limits") !=
+         std::string::npos);
+
+  // Text-only backends still report missing image support first.
+  disabled.backend->image_support = false;
+  const auto unsupported = disabled.Post("/v1/messages", messages_remote);
+  ExpectStatus(unsupported, 400);
+  assert(unsupported.find("does not support image input") != std::string::npos);
+
+  // Embeddings and rerank reject remote URLs while accepting inline data.
+  {
+    auto service = MakeEmbeddingService(true);
+    HttpServer server(
+        "127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+        gufo::server::HttpServerOptions{.allow_remote_media = false}, nullptr,
+        service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const ScopedStop stop{server, worker};
+    const int port = server.port();
+    const auto img_rejected = EmbeddingPost(
+        port, R"({"model":"embedding-test","input":[{"content":[)"
+              R"({"type":"image_url",)"
+              R"("image_url":{"url":"https://example.invalid/x.png"}}]}]})");
+    ExpectStatus(img_rejected, 400);
+    assert(img_rejected.find("remote media URLs are disabled") !=
+           std::string::npos);
+    assert(img_rejected.find("\"code\":\"invalid_image_input\"") !=
+           std::string::npos);
+    for (const auto* audio_url :
+         {"https://example.invalid/x.wav", "HTTPS://example.invalid/x.wav",
+          "http://example.invalid/x.wav", "file:///etc/passwd",
+          "ftp://example.invalid/x.wav"}) {
+      const auto audio_rejected = EmbeddingPost(
+          port, std::string(R"({"model":"embedding-test","input":[{"content":[)"
+                            R"({"type":"input_audio","input_audio":{"url":")") +
+                    audio_url + R"(","format":"wav"}}]}]})");
+      ExpectStatus(audio_rejected, 400);
+      assert(audio_rejected.find("remote media URLs are disabled") !=
+             std::string::npos);
+      assert(audio_rejected.find("\"code\":\"invalid_audio_input\"") !=
+             std::string::npos);
+    }
+    const auto video_rejected = EmbeddingPost(
+        port, R"({"model":"embedding-test","input":[{"content":[)"
+              R"({"type":"input_video",)"
+              R"("input_video":{"url":"HTTPS://example.invalid/x.mp4"}}]}]})");
+    ExpectStatus(video_rejected, 400);
+    assert(video_rejected.find("remote media URLs are disabled") !=
+           std::string::npos);
+    assert(video_rejected.find("\"code\":\"invalid_video_input\"") !=
+           std::string::npos);
+    ExpectStatus(
+        EmbeddingPost(
+            port, R"({"model":"embedding-test","input":[{"content":[)"
+                  R"({"type":"image_url",)"
+                  R"("image_url":{"url":"data:image/png;base64,AQID"}},)"
+                  R"({"type":"input_audio","input_audio":{"data":"//uQAA==",)"
+                  R"("format":"mp3"}},)"
+                  R"({"type":"input_video","input_video":{"data":)"
+                  R"("data:video/mp4;base64,AQID"}}]}]})"),
+        200);
+  }
+  {
+    auto service = MakeRerankService(true);
+    HttpServer server(
+        "127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+        gufo::server::HttpServerOptions{.allow_remote_media = false}, nullptr,
+        nullptr, nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const ScopedStop stop{server, worker};
+    const int port = server.port();
+    for (
+        const auto* body :
+        {R"({"model":"rerank-test","query":"q","documents":[{"image":"https://example.invalid/x.png"}]})",
+         R"({"model":"rerank-test","query":{"image":"https://example.invalid/q.png"},"documents":["d"]})",
+         R"({"model":"rerank-test","query":"q","documents":[{"content":[{"type":"video_url","video_url":{"url":"HTTPS://example.invalid/v.mp4"}}]}]})",
+         R"({"model":"rerank-test","query":"q","documents":[{"content":[{"type":"input_audio","input_audio":{"url":"file:///etc/passwd"}}]}]})"}) {
+      const auto rejected = EmbeddingPost(port, body, {}, "/v1/rerank");
+      ExpectStatus(rejected, 400);
+      assert(rejected.find("remote media URLs are disabled") !=
+             std::string::npos);
+      assert(rejected.find("\"code\":\"invalid_input\"") != std::string::npos);
+    }
+    ExpectStatus(
+        EmbeddingPost(port,
+                      R"({"model":"rerank-test","query":"q","documents":[)"
+                      R"({"image":"data:image/png;base64,AQID"}]})",
+                      {}, "/v1/rerank"),
+        200);
+  }
+  // Opaque extension handlers (e.g. DecisionRunner) are protected by the
+  // per-request ScopedThreadRemoteMediaDisable guard in dispatch_request.
+  {
+    auto service = std::make_shared<gufo::server::DecisionService>();
+    service->model_id = "d1-test";
+    service->multimodal = true;
+    service->decide = [](const gufo::json::Value& body) -> gufo::json::Value {
+      const std::string url = body.member_str("url");
+      (void)gufo::core::ReadImageUrl(url);
+      return gufo::json::parse(R"({"answers":{}})");
+    };
+    HttpServer server(
+        "127.0.0.1", 0, nullptr, nullptr, nullptr, nullptr,
+        gufo::server::HttpServerOptions{.allow_remote_media = false}, nullptr,
+        nullptr, service);
+    std::string error;
+    assert(server.start(&error));
+    std::jthread worker([&] { server.run(false); });
+    const ScopedStop stop{server, worker};
+    const int port = server.port();
+    const auto rejected = EmbeddingPost(
+        port,
+        R"({"model":"d1-test","url":"https://example.invalid/x.png",)"
+        R"("questions":{"q":{}}})",
+        {}, "/v1/systemone");
+    ExpectStatus(rejected, 400);
+    assert(rejected.find("remote media URLs are disabled") !=
+           std::string::npos);
+    ExpectStatus(EmbeddingPost(
+                     port,
+                     R"({"model":"d1-test","url":"data:image/png;base64,Zm9v",)"
+                     R"("questions":{"q":{}}})",
+                     {}, "/v1/systemone"),
+                 200);
+  }
+}
+
 int main() {
   // The log assertions below match "[LEVEL] [component]" text written to a
   // redirected stderr sink, so the real stderr's TTY state must not add ANSI
@@ -4847,6 +5051,7 @@ int main() {
   TestCompatibilityRequests();
   TestTextOnlyBackendRefusesImagesBeforeReading();
   TestImageUrlsRefuseLoopback();
+  TestNoRemoteMedia();
   TestResponsesToolImages();
   TestModelInputModalities();
   TestServedModelNames();

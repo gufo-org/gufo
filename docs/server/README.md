@@ -137,7 +137,9 @@ allow any CORS origin, so browser clients work.
 
 Gufo never logs prompts or replies, and never runs tool calls, commands or
 generated code. Only the opt-in [`--trace`](../troubleshooting.md#content-trace)
-file records content.
+file records content. Pass `--no-remote-media` to refuse remote media URLs
+before DNS resolution while keeping inline data URLs, base64 payloads and
+uploads enabled.
 
 Gufo keeps HTTP/1.1 connections open for sequential requests, so a reverse proxy
 can reuse upstream connections. An HTTP/1.0 request or `Connection: close` closes

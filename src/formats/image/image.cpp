@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 #include <limits>
@@ -20,6 +21,9 @@
 
 namespace gufo::core {
 namespace {
+
+std::atomic<int> g_process_remote_media_disable_depth{0};
+thread_local int g_thread_remote_media_disable_depth = 0;
 
 void ValidateDimensions(std::uint32_t width, std::uint32_t height) {
   if (width == 0 || height == 0 ||
@@ -348,9 +352,42 @@ static std::vector<std::uint8_t> ReadMediaUrl(std::string_view url,
   return FetchMediaUrl(url, budget, IsPublicImageAddress);
 }
 
+bool IsRemoteMediaUrl(std::string_view url, bool allow_raw_base64) noexcept {
+  if (url.starts_with("data:"))
+    return false;
+  if (!allow_raw_base64)
+    return true;
+  return url.find(':') != std::string_view::npos;
+}
+
+bool RemoteMediaAllowed() noexcept {
+  return g_thread_remote_media_disable_depth == 0 &&
+         g_process_remote_media_disable_depth.load(std::memory_order_acquire) ==
+             0;
+}
+
+ScopedThreadRemoteMediaDisable::ScopedThreadRemoteMediaDisable() noexcept {
+  ++g_thread_remote_media_disable_depth;
+}
+
+ScopedThreadRemoteMediaDisable::~ScopedThreadRemoteMediaDisable() noexcept {
+  --g_thread_remote_media_disable_depth;
+}
+
+ScopedProcessRemoteMediaDisable::ScopedProcessRemoteMediaDisable() noexcept {
+  g_process_remote_media_disable_depth.fetch_add(1, std::memory_order_acq_rel);
+}
+
+ScopedProcessRemoteMediaDisable::~ScopedProcessRemoteMediaDisable() noexcept {
+  g_process_remote_media_disable_depth.fetch_sub(1, std::memory_order_acq_rel);
+}
+
 std::vector<std::uint8_t> FetchMediaUrl(std::string_view url,
                                         ImageReadBudget& budget,
                                         AddressFilter allow) {
+  if (!RemoteMediaAllowed()) {
+    throw std::invalid_argument(std::string(kRemoteMediaDisabledError));
+  }
   if (!url.starts_with("https://") || url.size() > 8192) {
     throw std::invalid_argument(
         "image URL must use HTTPS or a base64 data URL");

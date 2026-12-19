@@ -10,6 +10,7 @@
 #include <utility>
 #include <vector>
 
+#include "src/formats/image/image_fetch.hpp"
 #include "src/formats/json/cpp/json.hpp"
 
 namespace gufo::server {
@@ -402,6 +403,31 @@ HttpResponse Rerank(const HttpRequest& request, RerankService& service) {
                         "invalid_parameter_type");
     }
     options.truncate = value->as_bool();
+  }
+
+  // Enforce at the API boundary so extension runners cannot bypass policy.
+  if (!request.allow_remote_media) {
+    const auto has_remote_media = [](const std::vector<EmbeddingPart>& parts) {
+      for (const auto& part : parts) {
+        if (part.type == EmbeddingPart::Type::kText)
+          continue;
+        if (core::IsRemoteMediaUrl(part.value,
+                                   part.type != EmbeddingPart::Type::kImage)) {
+          return true;
+        }
+      }
+      return false;
+    };
+    bool rejected = has_remote_media(query.content);
+    for (const auto& doc : documents) {
+      if (rejected)
+        break;
+      rejected = has_remote_media(doc.content);
+    }
+    if (rejected) {
+      return BadRequest(std::string(core::kRemoteMediaDisabledError),
+                        "invalid_input");
+    }
   }
 
   RerankScores scores;
