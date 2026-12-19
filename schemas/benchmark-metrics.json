@@ -350,6 +350,36 @@
       "description": "Named quality or speed preset of a generator."
     }
   },
+  "classes": {
+    "frontier": {
+      "label": "Frontier",
+      "description": "The largest open text models one machine can serve. One fills a 128 GiB machine, streaming experts from SSD, and leaves no room for another model; 192 GiB or two machines hold more of it in memory."
+    },
+    "large-moe": {
+      "label": "Large MoE",
+      "description": "Large mixtures of experts that read a few billion parameters per token. One takes most of a 128 GiB machine and leaves room for companions."
+    },
+    "medium-dense": {
+      "label": "Medium dense",
+      "description": "Dense text models that fit in 64 GiB. Every weight is read for every token, so they decode slower than a mixture of experts of the same size. A 128 GiB machine holds a second medium or small model beside one, with companions."
+    },
+    "medium-moe": {
+      "label": "Medium MoE",
+      "description": "Mixtures of experts that fit in 64 GiB and read a few billion parameters per token, so they decode faster than a medium dense model. They leave the same room as a medium dense model."
+    },
+    "small": {
+      "label": "Small",
+      "description": "Dense models and mixtures of experts of a few billion parameters, for 32 GiB machines or for several instances on one larger machine."
+    },
+    "companion": {
+      "label": "Companion",
+      "description": "Embedding, reranking, speech recognition, speech synthesis and decision models of a few GiB, run beside a text model to add search, voice or decisions. Each task (embedding, reranking, speech to text, text to speech, decision) is a slot of at most two models."
+    },
+    "studio": {
+      "label": "Studio",
+      "description": "Image, video, music and 3D generation: long jobs that take a large share of memory while they run, usually on a machine of their own. Each task (image, video, music, 3D) is a slot of at most two models."
+    }
+  },
   "profiles": {
     "llm": {
       "label": "Text generation",

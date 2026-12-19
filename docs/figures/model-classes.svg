@@ -1,0 +1,155 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="676" viewBox="0 0 760 676" role="img" aria-labelledby="model-classes-title">
+<title id="model-classes-title">Gufo runs on five AMD machines with 32 to 192 GiB of memory; its models fall into classes, each class has slots of at most two models, and the class decides what one machine can run at once.</title>
+<style>
+/* Canonical figure style. Every SVG under docs/ embeds this block verbatim
+   inside its style element; tools/ci/check-docs.py compares it. Colors match the
+   website (gufo.blog) tokens and the blog figure palette. Fonts read the
+   site's variables when the SVG is inlined there and fall back to system
+   fonts inside a GitHub image. */
+.fig-bg { fill: #eceee6; stroke: #c0c5b8; stroke-width: 1; }
+.fig-panel { fill: #f7f8f3; stroke: #c0c5b8; stroke-width: 1; }
+.fig-head { font: 10.5px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); letter-spacing: 0.06em; text-transform: uppercase; fill: #737a72; }
+.fig-title { font: 11px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); fill: #141714; }
+.fig-sub { font: italic 10.5px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #545a54; }
+.fig-note { font: italic 11px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #3a3f3a; }
+.fig-flow { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-opacity: 0.6; }
+.fig-dash { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-dasharray: 5 3; }
+.fig-arrowhead { fill: #545a54; }
+.fig-box { stroke-width: 1.4; }
+.fig-green { fill: #e8efea; stroke: #3f7a4f; }
+.fig-blue { fill: #eaf0f6; stroke: #4f86b8; }
+.fig-teal { fill: #e8f1f1; stroke: #3d8a8a; }
+.fig-amber { fill: #f8efe6; stroke: #c27a2c; }
+.fig-plum { fill: #f3ebf1; stroke: #9a5c8a; }
+.fig-rose { fill: #f6e7ed; stroke: #b8336a; }
+.fig-muted { fill: #e2e5db; stroke: #c0c5b8; }
+</style>
+<defs>
+  <marker id="model-classes-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M0 0 L8 4 L0 8 z" class="fig-arrowhead"/>
+  </marker>
+</defs>
+<rect x="0.5" y="0.5" width="759" height="675" rx="10" class="fig-bg"/>
+<rect x="290" y="18" width="180" height="42" rx="8" class="fig-box fig-green"/>
+<text x="380" y="35.5" class="fig-title" text-anchor="middle">gufo</text>
+<text x="380" y="50.5" class="fig-sub" text-anchor="middle">one binary, OpenAI APIs</text>
+<text x="24" y="36" class="fig-head">Machines</text>
+<text x="24" y="52" class="fig-sub">32 to 192 GiB of memory</text>
+<rect x="24" y="100" width="136" height="58" rx="8" class="fig-box fig-blue"/>
+<text x="92" y="118" class="fig-title" text-anchor="middle">Strix Halo</text>
+<text x="92" y="133" class="fig-sub" text-anchor="middle">gfx1151</text>
+<text x="92" y="148" class="fig-sub" text-anchor="middle">up to 128 GiB</text>
+<path d="M92.0 100 L308.0 63" class="fig-flow" marker-end="url(#model-classes-arrow)"/>
+<rect x="168" y="100" width="136" height="58" rx="8" class="fig-box fig-blue"/>
+<text x="236" y="118" class="fig-title" text-anchor="middle">Gorgon Halo</text>
+<text x="236" y="133" class="fig-sub" text-anchor="middle">gfx1151</text>
+<text x="236" y="148" class="fig-sub" text-anchor="middle">up to 192 GiB</text>
+<path d="M236.0 100 L344.0 63" class="fig-flow" marker-end="url(#model-classes-arrow)"/>
+<rect x="312" y="100" width="136" height="58" rx="8" class="fig-box fig-blue"/>
+<text x="380" y="125.5" class="fig-title" text-anchor="middle">Strix Point</text>
+<text x="380" y="140.5" class="fig-sub" text-anchor="middle">gfx1150</text>
+<path d="M380.0 100 L380.0 63" class="fig-flow" marker-end="url(#model-classes-arrow)"/>
+<rect x="456" y="100" width="136" height="58" rx="8" class="fig-box fig-blue"/>
+<text x="524" y="125.5" class="fig-title" text-anchor="middle">Gorgon Point</text>
+<text x="524" y="140.5" class="fig-sub" text-anchor="middle">gfx1150</text>
+<path d="M524.0 100 L416.0 63" class="fig-flow" marker-end="url(#model-classes-arrow)"/>
+<rect x="600" y="100" width="136" height="58" rx="8" class="fig-box fig-muted"/>
+<text x="668" y="118" class="fig-title" text-anchor="middle">Krackan Point</text>
+<text x="668" y="133" class="fig-sub" text-anchor="middle">gfx1152</text>
+<text x="668" y="148" class="fig-sub" text-anchor="middle">in progress</text>
+<path d="M668.0 100 L452.0 63" class="fig-flow" marker-end="url(#model-classes-arrow)"/>
+<text x="24" y="190" class="fig-head">Text classes · one slot each</text>
+<text x="736" y="190" class="fig-sub" text-anchor="end">filled: a model in Gufo · hollow: a free slot</text>
+<rect x="24" y="200" width="232" height="64" rx="8" class="fig-box fig-rose"/>
+<text x="140" y="221" class="fig-title" text-anchor="middle">Frontier</text>
+<text x="140" y="236" class="fig-sub" text-anchor="middle">DeepSeek V4.1 Flash</text>
+<circle cx="134" cy="248" r="4" class="fig-arrowhead"/>
+<circle cx="146" cy="248" r="4" class="fig-box fig-muted"/>
+<rect x="264" y="200" width="232" height="64" rx="8" class="fig-box fig-amber"/>
+<text x="380" y="221" class="fig-title" text-anchor="middle">Large MoE</text>
+<text x="380" y="236" class="fig-sub" text-anchor="middle">Qwen3.8 Flash-Next</text>
+<circle cx="374" cy="248" r="4" class="fig-arrowhead"/>
+<circle cx="386" cy="248" r="4" class="fig-box fig-muted"/>
+<rect x="504" y="200" width="232" height="64" rx="8" class="fig-box fig-blue"/>
+<text x="620" y="221" class="fig-title" text-anchor="middle">Medium dense</text>
+<text x="620" y="236" class="fig-sub" text-anchor="middle">Qwen3.8 27B</text>
+<circle cx="614" cy="248" r="4" class="fig-arrowhead"/>
+<circle cx="626" cy="248" r="4" class="fig-box fig-muted"/>
+<rect x="24" y="272" width="352" height="64" rx="8" class="fig-box fig-blue"/>
+<text x="200" y="293" class="fig-title" text-anchor="middle">Medium MoE</text>
+<text x="200" y="308" class="fig-sub" text-anchor="middle">Inkling 2 Mini · Qwen4 35B-A3B</text>
+<circle cx="194" cy="320" r="4" class="fig-arrowhead"/>
+<circle cx="206" cy="320" r="4" class="fig-arrowhead"/>
+<rect x="384" y="272" width="352" height="64" rx="8" class="fig-box fig-muted"/>
+<text x="560" y="293" class="fig-title" text-anchor="middle">Small</text>
+<text x="560" y="308" class="fig-sub" text-anchor="middle">dense or MoE · in progress</text>
+<circle cx="554" cy="320" r="4" class="fig-box fig-muted"/>
+<circle cx="566" cy="320" r="4" class="fig-box fig-muted"/>
+<text x="24" y="370" class="fig-head">Companion · a slot per task</text>
+<rect x="24" y="380" width="136" height="64" rx="8" class="fig-box fig-teal"/>
+<text x="92" y="401" class="fig-title" text-anchor="middle">Embedding</text>
+<text x="92" y="416" class="fig-sub" text-anchor="middle">EmbeddingGemma 2</text>
+<circle cx="86" cy="428" r="4" class="fig-arrowhead"/>
+<circle cx="98" cy="428" r="4" class="fig-box fig-muted"/>
+<rect x="168" y="380" width="136" height="64" rx="8" class="fig-box fig-teal"/>
+<text x="236" y="393.5" class="fig-title" text-anchor="middle">Reranking</text>
+<text x="236" y="408.5" class="fig-sub" text-anchor="middle">Qwen3-Reranker</text>
+<text x="236" y="423.5" class="fig-sub" text-anchor="middle">0.6B</text>
+<circle cx="230" cy="435.5" r="4" class="fig-arrowhead"/>
+<circle cx="242" cy="435.5" r="4" class="fig-box fig-muted"/>
+<rect x="312" y="380" width="136" height="64" rx="8" class="fig-box fig-teal"/>
+<text x="380" y="401" class="fig-title" text-anchor="middle">Speech to text</text>
+<text x="380" y="416" class="fig-sub" text-anchor="middle">Qwen3-ASR 1.7B</text>
+<circle cx="374" cy="428" r="4" class="fig-arrowhead"/>
+<circle cx="386" cy="428" r="4" class="fig-box fig-muted"/>
+<rect x="456" y="380" width="136" height="64" rx="8" class="fig-box fig-teal"/>
+<text x="524" y="401" class="fig-title" text-anchor="middle">Text to speech</text>
+<text x="524" y="416" class="fig-sub" text-anchor="middle">Qwen3-TTS 1.7B</text>
+<circle cx="518" cy="428" r="4" class="fig-arrowhead"/>
+<circle cx="530" cy="428" r="4" class="fig-box fig-muted"/>
+<rect x="600" y="380" width="136" height="64" rx="8" class="fig-box fig-muted"/>
+<text x="668" y="401" class="fig-title" text-anchor="middle">Decision</text>
+<text x="668" y="416" class="fig-sub" text-anchor="middle">in progress</text>
+<circle cx="662" cy="428" r="4" class="fig-box fig-muted"/>
+<circle cx="674" cy="428" r="4" class="fig-box fig-muted"/>
+<text x="24" y="470" class="fig-head">Studio · a slot per task</text>
+<rect x="24" y="480" width="172" height="64" rx="8" class="fig-box fig-plum"/>
+<text x="110" y="501" class="fig-title" text-anchor="middle">Image</text>
+<text x="110" y="516" class="fig-sub" text-anchor="middle">Qwen-Image-2.1</text>
+<circle cx="104" cy="528" r="4" class="fig-arrowhead"/>
+<circle cx="116" cy="528" r="4" class="fig-box fig-muted"/>
+<rect x="204" y="480" width="172" height="64" rx="8" class="fig-box fig-plum"/>
+<text x="290" y="501" class="fig-title" text-anchor="middle">Video</text>
+<text x="290" y="516" class="fig-sub" text-anchor="middle">MiniMax H3</text>
+<circle cx="284" cy="528" r="4" class="fig-arrowhead"/>
+<circle cx="296" cy="528" r="4" class="fig-box fig-muted"/>
+<rect x="384" y="480" width="172" height="64" rx="8" class="fig-box fig-plum"/>
+<text x="470" y="501" class="fig-title" text-anchor="middle">Music</text>
+<text x="470" y="516" class="fig-sub" text-anchor="middle">YuE2 3B</text>
+<circle cx="464" cy="528" r="4" class="fig-arrowhead"/>
+<circle cx="476" cy="528" r="4" class="fig-box fig-muted"/>
+<rect x="564" y="480" width="172" height="64" rx="8" class="fig-box fig-muted"/>
+<text x="650" y="501" class="fig-title" text-anchor="middle">3D</text>
+<text x="650" y="516" class="fig-sub" text-anchor="middle">in progress</text>
+<circle cx="644" cy="528" r="4" class="fig-box fig-muted"/>
+<circle cx="656" cy="528" r="4" class="fig-box fig-muted"/>
+<text x="24" y="570" class="fig-head">Ways to run</text>
+<rect x="24" y="580" width="136" height="52" rx="8" class="fig-box fig-green"/>
+<text x="92" y="602.5" class="fig-title" text-anchor="middle">Solo</text>
+<text x="92" y="617.5" class="fig-sub" text-anchor="middle">one frontier model</text>
+<rect x="168" y="580" width="136" height="52" rx="8" class="fig-box fig-green"/>
+<text x="236" y="595" class="fig-title" text-anchor="middle">With companions</text>
+<text x="236" y="610" class="fig-sub" text-anchor="middle">an LLM with voice</text>
+<text x="236" y="625" class="fig-sub" text-anchor="middle">or search</text>
+<rect x="312" y="580" width="136" height="52" rx="8" class="fig-box fig-green"/>
+<text x="380" y="602.5" class="fig-title" text-anchor="middle">Pair</text>
+<text x="380" y="617.5" class="fig-sub" text-anchor="middle">two medium models</text>
+<rect x="456" y="580" width="136" height="52" rx="8" class="fig-box fig-muted"/>
+<text x="524" y="602.5" class="fig-title" text-anchor="middle">Fleet</text>
+<text x="524" y="617.5" class="fig-sub" text-anchor="middle">small instances</text>
+<rect x="600" y="580" width="136" height="52" rx="8" class="fig-box fig-green"/>
+<text x="668" y="595" class="fig-title" text-anchor="middle">Cluster</text>
+<text x="668" y="610" class="fig-sub" text-anchor="middle">one model on</text>
+<text x="668" y="625" class="fig-sub" text-anchor="middle">two machines</text>
+<text x="24" y="658" class="fig-note">Each slot holds at most two models. Grey: in progress. Memory per model: docs/models.</text>
+</svg>

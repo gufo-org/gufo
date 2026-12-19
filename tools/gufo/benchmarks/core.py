@@ -446,6 +446,32 @@ def result_platform(document: dict[str, Any], result: dict[str, Any]) -> str:
     return host_platform(host) or default_platform(document)
 
 
+MEMORY_METRICS = ("peak_device_memory_bytes", "peak_resident_bytes")
+
+
+def peak_memory_range(document: dict[str, Any], variant: str | None = None) -> tuple[float, float] | None:
+    """The subject's measured peak memory (bytes) on the model's default platform, lowest and highest
+    over the memory suite's workloads: the suite of `variant`, else of the default variant, else `memory`.
+    None when nothing is measured."""
+    model = document.get("model") or {}
+    variants = list((model.get("variants") or {}).keys())
+    wanted = variant or model.get("default_variant") or (variants[0] if variants else None)
+    suites = [s for s in document.get("suites", []) if isinstance(s, dict) and str(s.get("id", "")).startswith("memory")]
+    chosen = [s for s in suites if s.get("variant") == wanted] or [s for s in suites if s.get("id") == "memory"]
+    engines = document.get("engines") or {}
+    subject = next((e for e, info in engines.items() if isinstance(info, dict) and info.get("role") == "subject"), "gufo")
+    platform = default_platform(document)
+    values = [
+        metric["value"]
+        for suite in chosen for result in suite.get("results", [])
+        if result.get("engine") == subject and result.get("status") == "measured"
+        and result_platform(document, result) == platform
+        for name, metric in (result.get("metrics") or {}).items()
+        if name in MEMORY_METRICS and isinstance(metric, dict) and isinstance(metric.get("value"), (int, float))
+    ]
+    return (min(values), max(values)) if values else None
+
+
 def platform_results(document: dict[str, Any], suite: dict[str, Any], platform: str) -> list[dict[str, Any]]:
     return [r for r in suite.get("results", []) if isinstance(r, dict)
             and result_platform(document, r) == platform]
@@ -524,6 +550,14 @@ def validate_registry(registry: Any) -> list[str]:
         if "values" in parameter and (not isinstance(parameter["values"], list) or not parameter["values"]
                                       or not all(_typed(v, parameter.get("type", "")) for v in parameter["values"])):
             problems.append(f"{where}: values must be a non-empty list of the parameter's type")
+    classes = registry.get("classes", {})
+    if not isinstance(classes, dict):
+        problems.append("registry: classes must be an object")
+        classes = {}
+    for key, cls in classes.items():
+        if not KEY_RE.fullmatch(key) or not isinstance(cls, dict) or not all(
+                _text(cls.get(field)) for field in ("label", "description")):
+            problems.append(f"registry classes.{key}: needs a key id, a label and a description")
     for key, profile in registry["profiles"].items():
         where = f"registry profiles.{key}"
         if not isinstance(profile, dict):
@@ -726,6 +760,10 @@ def validate(document: Any, registry: dict[str, Any], *, model_dir: str | None =
         problems.append(f"model.id: {model['id']!r} must equal its directory {model_dir!r}")
     if not _in(model.get("category"), registry["profiles"]):
         problems.append(f"model.category: unknown profile {model.get('category')!r}")
+    if "class" in model and not _in(model["class"], registry.get("classes", {})):
+        problems.append(f"model.class: unknown class {model['class']!r}")
+    if "max_nodes" in model and not (_count(model["max_nodes"]) and model["max_nodes"] >= 1):
+        problems.append("model.max_nodes: must be a positive integer (machines)")
     sources = model.get("sources")
     if sources is None:
         if require_sources:

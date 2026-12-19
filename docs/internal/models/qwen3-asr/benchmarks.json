@@ -5,6 +5,7 @@
     "name": "Qwen3-ASR",
     "short": "Qwen3-ASR",
     "category": "asr",
+    "class": "companion",
     "summary": "Qwen3-ASR 1.7B speech recognition: one fixed English recording, concurrent HTTP requests with batched decoding, and the NPU path.",
     "format": "BF16 safetensors",
     "sources": [

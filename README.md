@@ -1,4 +1,4 @@
-# Gufo: The ***Open Source*** Strix Halo AI engine
+# Gufo: The ***Open Source*** AMD Ryzen AI engine
 
 <p align="center">
   <img src="assets/gufo-logo.jpg" alt="Gufo logo" width="180">
@@ -17,36 +17,59 @@
   <a href="https://x.com/gufoengine"><img alt="Follow on X" src="https://img.shields.io/badge/follow-%40gufoengine-2f5d3a?logo=x&amp;logoColor=white&amp;style=flat&amp;labelColor=141714"></a>
 </p>
 
-Gufo is an open-source inference engine for one machine: AMD Strix Halo, the
-Ryzen AI MAX+ 395 with its Radeon 8060S (`gfx1151`) and up to 128 GiB of
-unified memory. It serves text, embedding, speech, image and video models over
-OpenAI-compatible APIs, from a single binary with kernels tuned for that chip.
-It runs on Linux, where releases are built and tested, and natively on
-Windows.
+Gufo is an open-source inference engine for AMD Ryzen AI machines with
+unified memory: Strix Halo, Gorgon Halo, Strix Point and Gorgon Point, from
+32 GiB to 192 GiB. It serves text, embedding, speech, image, video and music
+models over OpenAI-compatible APIs, from a single binary with kernels tuned
+for RDNA 3.5. It runs on Linux, where releases are built and tested, and
+natively on Windows.
 
-Gufo supports one model per use case, the best that fits, and checks each one
-against the original before optimizing it. Its cache is built for coding agents
-that resend long conversations, and extensions let you bring your own model.
-A model can also run across [two Strix Halo machines](docs/two-machines.md)
-joined by USB4.
+Gufo supports at most two models per slot of each class, the best that fit,
+and checks each one against the original before optimizing it. Its cache is built for coding agents that
+resend long conversations, and extensions let you bring your own model. Large
+models can also run across [two machines](docs/two-machines.md) joined by USB4.
+
+## Choose a model
+
+<p align="center">
+  <img src="docs/figures/model-classes.svg" alt="Gufo runs on five AMD machines with 32 to 192 GiB of memory; its models fall into classes, each class has slots of at most two models, and the class decides what one machine can run at once." width="760">
+</p>
+
+<p align="center"><em>The machine sets the memory; the class sets what fits in it.</em></p>
+
+A model's **class** is its size and architecture: dense models read every
+weight for every token, mixtures of experts (MoE) only a few billion. The class
+decides its speed and how much memory it leaves for other models, such as a
+**companion** that adds voice or search to a text model. Each class has slots
+of at most two models: one for a text class, one per task for companions
+(embedding, reranking, speech to text, text to speech, and decision, which is
+in progress) and studio models
+(image, video, music, and 3D, which is in progress).
+
+[Models](docs/models/README.md#choose-a-model) defines each class and what fits
+beside it; the table below gives each model's peak memory.
 
 ## Models
 
-| Model | What it does | Weights license |
-| --- | --- | --- |
-| [Qwen3.8 Flash-Next](docs/models/qwen3.8-flash-next.md) | Text and images | [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE) |
-| [Qwen3.8 27B](docs/models/qwen3.8-27b.md) | Text and images | Apache 2.0 |
-| [Qwen4 35B-A3B](docs/models/qwen4-35b-a3b.md) | Text and images | Apache 2.0 |
-| [DeepSeek V4.1 Flash](docs/models/deepseek-v4.1-flash.md) | Text and images, experts streamed from SSD | MIT |
-| [Inkling 2 Mini](docs/models/inkling-2-mini.md) | Text and images | Apache 2.0 |
-| [EmbeddingGemma 2](docs/models/embeddinggemma-2.md) | Embeddings for text, images, audio and video | Apache 2.0 |
-| [Qwen3-Reranker 0.6B](docs/models/qwen3-reranker-0.6b.md) | Reranking search results | Apache 2.0 |
-| [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | Apache 2.0 |
-| [Qwen3-TTS 1.7B](docs/models/qwen3-tts.md) | Text to speech and voice cloning | Apache 2.0 |
-| [Qwen-Image-2.1](docs/models/qwen-image-2.1.md) | Image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE), non-commercial |
-| [Qwen-Image-2.1-Turbo](docs/models/qwen-image-2.1.md#qwen-image-21-turbo) | Eight-step image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE), non-commercial |
-| [MiniMax H3](docs/models/minimax-h3.md) | Video with sound | [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) |
-| [Loom packages](docs/models/loom.md) | Every [loom-fun](https://huggingface.co/loom-fun) text package on AMD Loom kernels | Each model's own |
+<!-- BEGIN GENERATED README MODELS -->
+| Model | Class | Memory | What it does | Weights license |
+| --- | --- | ---: | --- | --- |
+| [DeepSeek V4.1 Flash](docs/models/deepseek-v4.1-flash.md) | Frontier | 123 GiB | Text and images, experts streamed from SSD | MIT |
+| [Qwen3.8 Flash-Next](docs/models/qwen3.8-flash-next.md) | Large MoE | 91-96 GiB | Text and images | [Qwen Community License 1.0](https://huggingface.co/Qwen/Qwen3.8-Flash-Next/blob/main/LICENSE) |
+| [Qwen3.8 27B](docs/models/qwen3.8-27b.md) | Medium dense | 35-38 GiB | Text and images | Apache 2.0 |
+| [Qwen4 35B-A3B](docs/models/qwen4-35b-a3b.md) | Medium MoE | 35-39 GiB | Text and images | Apache 2.0 |
+| [Inkling 2 Mini](docs/models/inkling-2-mini.md) | Medium MoE | 32-34 GiB | Text and images | Apache 2.0 |
+| [EmbeddingGemma 2](docs/models/embeddinggemma-2.md) | Embedding | Not measured | Embeddings for text, images, audio and video | Apache 2.0 |
+| [Qwen3-Reranker 0.6B](docs/models/qwen3-reranker-0.6b.md) | Reranking | Not measured | Reranking search results | Apache 2.0 |
+| [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | Not measured | Speech to text | Apache 2.0 |
+| [Qwen3-TTS 1.7B](docs/models/qwen3-tts.md) | Text to speech | Not measured | Text to speech and voice cloning | Apache 2.0 |
+| Work in progress | Decision | | Typed answers about text and media | |
+| [Qwen-Image-2.1](docs/models/qwen-image-2.1.md) | Image | Not measured | Image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE), non-commercial |
+| [Qwen-Image-2.1-Turbo](docs/models/qwen-image-2.1.md#qwen-image-21-turbo) | Image | Not measured | Eight-step image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE), non-commercial |
+| [MiniMax H3](docs/models/minimax-h3.md) | Video | Not measured | Video with sound | [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) |
+| [YuE2 3B](docs/models/yue2.md) | Music | Not measured | Songs from a style and lyrics | CC BY-NC 4.0, non-commercial |
+| Work in progress | 3D | | 3D objects from text or images | |
+<!-- END GENERATED README MODELS -->
 
 Each model page lists the files to download, the modes and the measured speed.
 Gufo's own code is MIT; the weights keep their publishers' terms.
@@ -62,6 +85,11 @@ gufo extension install lfm3
 [Extensions](docs/extensions.md) explains what that runs and how to trust it;
 the [catalogue](https://gufo.blog/extensions) lists the official and community
 extensions.
+
+Gufo also runs [Loom packages](docs/models/loom.md): every
+[loom-fun](https://huggingface.co/loom-fun) text package, on AMD's Loom
+kernels, served through the same APIs. Each package keeps its own model's
+license.
 
 ## Quickstart
 
@@ -128,11 +156,13 @@ list what changed.
 
 ## Principles
 
-- **One machine.** Every kernel is tuned for Strix Halo with 128 GiB. Smaller
-  memory configurations work for the models that fit.
-- **The best model per use case.** Fewer models means less code to maintain and
-  more time to optimize and test each one. Each model keeps its own kernels, so
-  a change to one can't break another.
+- **Unified memory.** Every kernel is written for AMD's unified-memory APUs and
+  tuned on Strix Halo. The memory decides which classes fit; two machines
+  together serve what one can't hold.
+- **The best models per slot.** Each slot of a class holds at most two models.
+  Fewer models means less code to maintain and more time to optimize and test
+  each one. Each model keeps its own kernels, so a change to one can't break
+  another.
 - **Quality before speed.** Every model has a quality report that compares it
   with an independent reference; an optimization that changes the output isn't
   one.
@@ -143,7 +173,7 @@ list what changed.
 
 ## Contributing
 
-Contributions are welcome: Gufo needs the Strix Halo community to keep
+Contributions are welcome: Gufo needs the Ryzen AI community to keep
 improving. [CONTRIBUTING.md](CONTRIBUTING.md) explains what belongs in Gufo
 and what belongs in an extension. To add a model without changing Gufo,
 [write an extension](docs/writing-extensions.md).

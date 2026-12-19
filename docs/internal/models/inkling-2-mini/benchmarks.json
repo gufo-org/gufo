@@ -5,6 +5,7 @@
     "name": "Inkling 2 Mini",
     "short": "Inkling 2 Mini",
     "category": "llm",
+    "class": "medium-moe",
     "summary": "Inkling 2 Mini served by Gufo with its DFlash2 drafter, against llama.cpp on the same weights; llama.cpp cannot load the drafter, so speculative comparisons are N/A. The DSpark results are retired history.",
     "format": "Unsloth UD-Q4_K_XL GGUF, Q8_0 DSpark drafter",
     "max_context": 1048576,

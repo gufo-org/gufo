@@ -5,6 +5,8 @@
     "name": "DeepSeek V4.1 Flash",
     "short": "DS4.1 Flash",
     "category": "llm",
+    "class": "frontier",
+    "max_nodes": 2,
     "summary": "DeepSeek V4.1 Flash with routed experts streamed from NVMe, served by Gufo with the DSpark drafter; llama.cpp cannot run this build here, so its cells are N/A.",
     "format": "Unsloth UD-IQ2_XXS GGUF with Q5_K Engram, Q2_K/Q4_K DSpark drafter",
     "max_context": 1048576,

@@ -5,6 +5,7 @@
     "name": "Qwen3-TTS",
     "short": "Qwen3-TTS",
     "category": "tts",
+    "class": "companion",
     "summary": "Qwen3-TTS CustomVoice, VoiceDesign and Base ICL on one 37-word paragraph: loading, buffered and streamed requests, transports, batched concurrency and the NPU path.",
     "format": "BF16 safetensors",
     "sources": [

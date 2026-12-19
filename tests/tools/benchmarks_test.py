@@ -76,6 +76,23 @@ class RegistryTest(unittest.TestCase):
         self.assertEqual(set(REGISTRY["profiles"]),
                          {"llm", "embedding", "reranker", "asr", "tts", "music", "image", "video", "3d"})
 
+    def test_peak_memory_uses_the_subject_on_the_default_platform(self):
+        document = json.loads((ROOT / "docs/internal/models/qwen3.8-flash-next/benchmarks.json").read_text(encoding="utf-8"))
+        low, high = bench.peak_memory_range(document)
+        suite = next(s for s in document["suites"] if s["id"] == "memory")
+        expected = [r["metrics"]["peak_device_memory_bytes"]["value"] for r in suite["results"]
+                    if r["engine"] == "gufo" and bench.result_platform(document, r) == "Strix Halo"]
+        self.assertEqual((low, high), (min(expected), max(expected)))
+        unmeasured = json.loads((ROOT / "docs/internal/models/yue2/benchmarks.json").read_text(encoding="utf-8"))
+        self.assertIsNone(bench.peak_memory_range(unmeasured))
+
+    def test_every_in_tree_model_names_a_known_class(self):
+        for path in sorted((ROOT / "docs/internal/models").glob("*/benchmarks.json")):
+            model = json.loads(path.read_text(encoding="utf-8"))["model"]
+            with self.subTest(model=model["id"]):
+                if model["id"] != "loom":  # its packages span classes
+                    self.assertIn(model.get("class"), REGISTRY["classes"])
+
     def test_profile_hints_name_required_suites(self):
         for key, profile in REGISTRY["profiles"].items():
             self.assertTrue(set(profile["required"]) <= set(profile.get("suites", {})), key)
@@ -121,6 +138,8 @@ class ValidateTest(unittest.TestCase):
             (lambda d: d["model"].update(notes="text"), "model.notes"),
             (lambda d: d["model"].update(highlights=[]), "model.highlights"),
             (lambda d: d["model"].update(max_context=0), "model.max_context"),
+            (lambda d: d["model"].update(**{"class": "huge"}), "model.class"),
+            (lambda d: d["model"].update(max_nodes=0), "model.max_nodes"),
             (lambda d: d["suites"][0].update(retired={}), "retired"),
         ]
         for mutate, fragment in cases:

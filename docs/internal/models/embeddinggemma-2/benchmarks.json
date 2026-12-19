@@ -5,6 +5,7 @@
     "name": "EmbeddingGemma 2",
     "short": "EmbeddingGemma 2",
     "category": "embedding",
+    "class": "companion",
     "summary": "EmbeddingGemma 2 text, image and audio embeddings through `gufo serve embedding` on loopback HTTP; the llama.cpp comparison is TODO.",
     "format": "BF16 safetensors",
     "sources": [

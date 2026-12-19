@@ -5,6 +5,7 @@
     "name": "Qwen3-Reranker-0.6B",
     "short": "Reranker 0.6B",
     "category": "reranker",
+    "class": "companion",
     "summary": "Qwen3-Reranker-0.6B scoring one query against 40 documents through `gufo serve rerank`; the llama.cpp comparison is N/A until the pinned reference builds.",
     "format": "Official BF16 safetensors (revision e61197ed)",
     "sources": [

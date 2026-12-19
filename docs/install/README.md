@@ -1,7 +1,18 @@
 # Install
 
-Gufo runs on Linux x86-64 with an AMD RDNA 3.5 GPU: `gfx1151` (Strix Halo) or
-`gfx1150` (Strix Point). Prepare the host, then pick one install method.
+Gufo runs on Linux x86-64 with an AMD RDNA 3.5 GPU and 32 GiB to 192 GiB of
+unified memory. Prepare the host, then pick one install method.
+
+| Machine | Processors | GPU target | Status |
+| --- | --- | --- | --- |
+| Strix Halo | Ryzen AI Max 300 | `gfx1151` | Supported; kernels are tuned here |
+| Gorgon Halo | Ryzen AI Max 400 | `gfx1151` | Supported |
+| Strix Point | Ryzen AI 9 300 | `gfx1150` | Supported |
+| Gorgon Point | Ryzen AI 400 | `gfx1150` | Supported |
+| Krackan Point | Ryzen AI 5 and 7 300 | `gfx1152` | Work in progress |
+
+[Models](../models/README.md#choose-a-model) shows which models fit your
+machine's memory.
 
 1. [Prepare the host](host.md): kernel and firmware, device groups, GPU memory
    (GTT) and locked memory, NPU power.
