@@ -316,7 +316,9 @@ def generate_readme_memory(root: Path) -> str:
 
     A row's model page names its benchmarks directory; an anchor naming a variant
     (`#qwen-image-21-turbo` -> `turbo`) selects that variant's memory suite."""
-    sys.path.insert(0, str(root / "tools"))
+    # The benchmarks library ships beside this script; `root` may be a
+    # fixture tree without tools/.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     from gufo.benchmarks import core  # noqa: E402
 
     path = root / "README.md"
