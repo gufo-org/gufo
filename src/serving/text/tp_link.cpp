@@ -664,11 +664,22 @@ bool Prove(TpChannelId channel, std::uint8_t rank, RawIo& io,
   return true;
 }
 
-/// Moves a proven connection onto its transport. Owns `socket` from the call
-/// on, and has closed it when it returns false.
+/// Moves a proven connection onto its transport, once `settle` (when set)
+/// had its say over it. Owns `socket` from the call on, and has closed it
+/// when it returns false.
 bool Establish(std::uint8_t rank, net::Socket socket,
-               const TpLinkOptions& options, TpPairing* pairing,
+               const TpLinkOptions& given, TpPairing* pairing,
                std::string* error) {
+  TpLinkOptions options = given;
+  if (options.settle) {
+    TcpLink proven(socket, options.proof_timeout, /*owned=*/false);
+    proven.SetReceiveTimeout(options.proof_timeout);
+    if (!options.settle(proven, pairing->session, options, error) ||
+        !CheckOptions(options, error)) {
+      net::CloseSocket(socket);
+      return false;
+    }
+  }
   if (options.transport == TpTransport::kTcp) {
     pairing->link = std::make_unique<TcpLink>(socket, options.send_timeout);
     return true;
@@ -704,12 +715,7 @@ bool Establish(std::uint8_t rank, net::Socket socket,
   };
   bool ok = rank == 0 ? receive() && send() : send() && receive();
   if (!ok && error != nullptr) {
-    // A peer on TCP frames never sends its link description, so this rank
-    // times out here while the peer waits for the next connection. Without
-    // --tp-transport, a rank with no --tp-rdma-device is on TCP frames.
-    *error +=
-        " (RDMA link setup; both ranks need the same --tp-transport, or "
-        "--tp-rdma-device on both)";
+    *error += " (RDMA link setup)";
   }
   ok = ok && link->Connect(peer, error);
   std::array<std::uint8_t, 1> ready{1};

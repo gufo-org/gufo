@@ -31,6 +31,9 @@ enum class TpTransport : std::uint8_t {
   kRdma,
 };
 
+class TpLink;
+class TpSession;
+
 /// Where and how one connection of a TP=2 pair is made.
 struct TpLinkOptions {
   /// Rank 0: the local address to listen on. Required: listening on every
@@ -70,6 +73,14 @@ struct TpLinkOptions {
   /// traffic has its own communicator.
   std::uint32_t rdma_slots{16};
   std::uint32_t rdma_slot_bytes{64U << 10};
+  /// Runs once on the connection when the ranks proved the token, over that
+  /// TCP connection and under its frame keys, before the connection moves to
+  /// its transport: it may set `transport` and the `rdma_*` fields of the
+  /// options it gets, which the connection then uses. The pairing fails with
+  /// `error` when it returns false. Unset: the options as given.
+  std::function<bool(TpLink& proven, TpSession& session, TpLinkOptions& options,
+                     std::string* error)>
+      settle;
 };
 
 /// A paired connection's byte stream. One thread may send while another

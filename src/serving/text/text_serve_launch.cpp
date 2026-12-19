@@ -137,6 +137,15 @@ void StopTpWorker(int signal) noexcept {
   std::_Exit(status);
 }
 
+/// `--tp-transport` as given; unset without it, for rank 0 to choose while
+/// the ranks pair (DecideTpTransport): rdma when they select an RDMA device
+/// pair, named or by cable, so control frames avoid the TCP link's stalls.
+std::optional<TpTransport> TpTransportRequested(const TextServeConfig& config) {
+  if (config.tp_transport.empty())
+    return std::nullopt;
+  return config.tp_transport == "rdma" ? TpTransport::kRdma : TpTransport::kTcp;
+}
+
 /// Pairs this rank with its peer; null after reporting why.
 std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
   TpServeOptions options{
@@ -144,8 +153,7 @@ std::shared_ptr<TpServePair> PairTp(const TextServeConfig& config) {
       .rank = config.tp_rank,
       .bind = config.tp_bind,
       .peer = config.tp_peer,
-      .transport = TpTransportName(config) == "rdma" ? TpTransport::kRdma
-                                                     : TpTransport::kTcp,
+      .transport = TpTransportRequested(config),
       .rdma_device = config.tp_rdma_device,
       .rdma_port = static_cast<std::uint8_t>(config.tp_rdma_port),
       .gid_index = config.tp_gid_index,
@@ -292,12 +300,6 @@ std::optional<std::string> ReadTpTokenFile(const std::filesystem::path& path,
   return token;
 }
 
-std::string_view TpTransportName(const TextServeConfig& config) {
-  if (!config.tp_transport.empty())
-    return config.tp_transport;
-  return config.tp_rdma_device.empty() ? "tcp" : "rdma";
-}
-
 std::string CheckTpOptions(const TextServeConfig& config,
                            std::string_view http_host, int http_port) {
   if (config.tp_world_size == 1) {
@@ -348,10 +350,6 @@ std::string CheckTpOptions(const TextServeConfig& config,
   if (!config.tp_transport.empty() && config.tp_transport != "tcp" &&
       config.tp_transport != "rdma")
     return "--tp-transport must be tcp or rdma";
-  // Without a device the ranks choose a pair on one cable; the RDMA control
-  // transport opens its device before they can.
-  if (config.tp_transport == "rdma" && config.tp_rdma_device.empty())
-    return "--tp-transport rdma requires --tp-rdma-device";
   if (config.tp_rdma_port == 0 || config.tp_rdma_port > 255)
     return "--tp-rdma-port must be between 1 and 255";
   if (config.tp_gid_index.has_value() && *config.tp_gid_index > 255)
