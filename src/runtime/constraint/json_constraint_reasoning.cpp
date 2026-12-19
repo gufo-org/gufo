@@ -12,13 +12,12 @@
 #include <vector>
 
 #include "src/runtime/constraint/json_constraint.hpp"
+#include "src/runtime/constraint/json_constraint_limits.hpp"
 #include "src/runtime/constraint/json_schema_lexeme.hpp"
 
 namespace gufo::sampling {
-namespace {
-constexpr std::uint32_t kTerminal = 1U << 31;
-constexpr std::uint32_t kLexeme = 1U << 30;
-}  // namespace
+using detail::kLexeme;
+using detail::kTerminal;
 
 std::shared_ptr<const JsonConstraint> JsonConstraint::WithReasoning(
     std::shared_ptr<const JsonConstraint> answer, std::string_view close,
