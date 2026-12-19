@@ -75,22 +75,27 @@ __device__ inline float Fp4(std::uint32_t nib) {
 
 constexpr int kGemvWaves = 8;
 constexpr int kGemvRowsPerWave = 2;
+/// Tokens per block: 4, or 8 when more rows would make a second token
+/// block re-read the weights. Each (row, token) result is computed the same
+/// way at either width.
 constexpr int kGemvTokens = 4;
+constexpr int kGemvTokensWide = 8;
 
 /// One wave computes kGemvRowsPerWave rows for up to kGemvTokens tokens.
 /// Lane l reads 16 consecutive values of each 512-value stripe; per stripe
 /// it forms the 16-term dot in order, scales it by the block scale and adds
 /// it to its accumulator; the wave then sums its lanes in a fixed tree.
+template<int kTokens>
 __global__ __launch_bounds__(256) void GemvQ8Kernel(
     const std::int8_t* __restrict__ qs, const __half* __restrict__ d, int n,
     int k, int ldq, const float* __restrict__ x, int ldx, float* __restrict__ y,
     int ldy, int rows, int ep) {
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
   const int row0 = (blockIdx.x * kGemvWaves + wave) * kGemvRowsPerWave;
-  const int t0 = blockIdx.y * kGemvTokens;
-  const int nt = min(kGemvTokens, rows - t0);
+  const int t0 = blockIdx.y * kTokens;
+  const int nt = min(kTokens, rows - t0);
   const int kb = k / 32;
-  float acc[kGemvRowsPerWave][kGemvTokens] = {};
+  float acc[kGemvRowsPerWave][kTokens] = {};
   for (int off = lane * 16; off < k; off += 512) {
     int4 q[kGemvRowsPerWave];
     float sc[kGemvRowsPerWave];
@@ -102,7 +107,7 @@ __global__ __launch_bounds__(256) void GemvQ8Kernel(
       sc[r] = __half2float(d[static_cast<std::size_t>(row) * kb + off / 32]);
     }
 #pragma unroll
-    for (int tt = 0; tt < kGemvTokens; ++tt) {
+    for (int tt = 0; tt < kTokens; ++tt) {
       if (tt >= nt)
         break;
       const float4* xp = reinterpret_cast<const float4*>(
@@ -134,7 +139,7 @@ __global__ __launch_bounds__(256) void GemvQ8Kernel(
   for (int r = 0; r < kGemvRowsPerWave; ++r) {
     const int row = row0 + r;
 #pragma unroll
-    for (int tt = 0; tt < kGemvTokens; ++tt) {
+    for (int tt = 0; tt < kTokens; ++tt) {
       const float v = WaveSum(acc[r][tt]);
       if (lane == 0 && row < n && tt < nt) {
         float* out = y + static_cast<std::size_t>(t0 + tt) * ldy + row;
@@ -151,16 +156,16 @@ __global__ __launch_bounds__(256) void GemvQ8Kernel(
 
 /// Dense rows (F32 or BF16, exact BF16 copies give the same bytes): lane l
 /// reads 8 consecutive values of each 256-value stripe.
-template<bool kBf16>
+template<bool kBf16, int kTokens>
 __global__ __launch_bounds__(256) void GemvDenseKernel(
     const void* __restrict__ w, int n, int k, const float* __restrict__ x,
     int ldx, float* __restrict__ y, int ldy, int rows) {
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
   const int row = blockIdx.x * kGemvWaves + wave;
-  const int t0 = blockIdx.y * kGemvTokens;
-  const int nt = min(kGemvTokens, rows - t0);
+  const int t0 = blockIdx.y * kTokens;
+  const int nt = min(kTokens, rows - t0);
   const int rr = min(row, n - 1);
-  float acc[kGemvTokens] = {};
+  float acc[kTokens] = {};
   for (int off = lane * 8; off < k; off += 256) {
     float wv[8];
     if constexpr (kBf16) {
@@ -188,7 +193,7 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
       wv[7] = b.w;
     }
 #pragma unroll
-    for (int tt = 0; tt < kGemvTokens; ++tt) {
+    for (int tt = 0; tt < kTokens; ++tt) {
       if (tt >= nt)
         break;
       const float4* xp = reinterpret_cast<const float4*>(
@@ -203,7 +208,7 @@ __global__ __launch_bounds__(256) void GemvDenseKernel(
     }
   }
 #pragma unroll
-  for (int tt = 0; tt < kGemvTokens; ++tt) {
+  for (int tt = 0; tt < kTokens; ++tt) {
     const float v = WaveSum(acc[tt]);
     if (lane == 0 && row < n && tt < nt)
       y[static_cast<std::size_t>(t0 + tt) * ldy + row] = v;
@@ -1240,16 +1245,29 @@ __global__ __launch_bounds__(256) void AttentionKernel(
 #pragma unroll
   for (int i = 0; i < 8; ++i)
     qv[i] = qr[lane * 8 + i];
-  for (int j = wave; j < n; j += 8) {
-    const int key = ids != nullptr ? ids[j] : j;
-    const __half* kr = kc + static_cast<std::size_t>(key) * kHeadDim + lane * 8;
-    float dot = 0.0f;
+  // Each key's dot as one in-order chain; kQkKeys keys per wave in flight.
+  constexpr int kQkKeys = 4;
+  for (int j0 = wave; j0 < n; j0 += 8 * kQkKeys) {
+    uint4 kv[kQkKeys];
 #pragma unroll
-    for (int i = 0; i < 8; ++i)
-      dot = fmaf(qv[i], __half2float(kr[i]), dot);
-    dot = WaveSum(dot);
-    if (lane == 0)
-      p[j] = dot * (1.0f / 16.0f);
+    for (int u = 0; u < kQkKeys; ++u) {
+      const int j = min(j0 + 8 * u, n - 1);
+      const int key = ids != nullptr ? ids[j] : j;
+      kv[u] = *reinterpret_cast<const uint4*>(
+          kc + static_cast<std::size_t>(key) * kHeadDim + lane * 8);
+    }
+#pragma unroll
+    for (int u = 0; u < kQkKeys; ++u) {
+      const __half* kr = reinterpret_cast<const __half*>(&kv[u]);
+      float dot = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 8; ++i)
+        dot = fmaf(qv[i], __half2float(kr[i]), dot);
+      dot = WaveSum(dot);
+      const int j = j0 + 8 * u;
+      if (lane == 0 && j < n)
+        p[j] = dot * (1.0f / 16.0f);
+    }
   }
   __syncthreads();
   float m = -INFINITY;
@@ -1275,8 +1293,22 @@ __global__ __launch_bounds__(256) void AttentionKernel(
   __syncthreads();
   const float inv = 1.0f / sum;
   const int dd = threadIdx.x;
+  // In key order; the value loads run kPvKeys keys ahead of the chain.
+  constexpr int kPvKeys = 16;
   float acc = 0.0f;
-  for (int j = 0; j < n; ++j) {
+  int j = 0;
+  for (; j + kPvKeys <= n; j += kPvKeys) {
+    __half v[kPvKeys];
+#pragma unroll
+    for (int u = 0; u < kPvKeys; ++u) {
+      const int key = ids != nullptr ? ids[j + u] : j + u;
+      v[u] = vc[static_cast<std::size_t>(key) * kHeadDim + dd];
+    }
+#pragma unroll
+    for (int u = 0; u < kPvKeys; ++u)
+      acc = fmaf(p[j + u], __half2float(v[u]), acc);
+  }
+  for (; j < n; ++j) {
     const int key = ids != nullptr ? ids[j] : j;
     acc = fmaf(p[j],
                __half2float(vc[static_cast<std::size_t>(key) * kHeadDim + dd]),
@@ -1554,10 +1586,16 @@ void GemvQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx, float* y,
             int ldy, int rows, Epilogue ep) {
   if (rows <= 0)
     return;
-  const dim3 grid(Blocks(w.n, kGemvWaves * kGemvRowsPerWave),
-                  Blocks(rows, kGemvTokens));
-  GemvQ8Kernel<<<grid, 256, 0, s>>>(w.qs, w.d, w.n, w.k, w.ldq, x, ldx, y, ldy,
-                                    rows, static_cast<int>(ep));
+  const auto run = [&]<int kTokens>() {
+    const dim3 grid(Blocks(w.n, kGemvWaves * kGemvRowsPerWave),
+                    Blocks(rows, kTokens));
+    GemvQ8Kernel<kTokens><<<grid, 256, 0, s>>>(
+        w.qs, w.d, w.n, w.k, w.ldq, x, ldx, y, ldy, rows, static_cast<int>(ep));
+  };
+  if (rows <= kGemvTokens)
+    run.template operator()<kGemvTokens>();
+  else
+    run.template operator()<kGemvTokensWide>();
 }
 
 void GemmBf16Split(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
@@ -1579,13 +1617,19 @@ void GemvDense(hipStream_t s, const DenseMatrix& w, const float* x, int ldx,
                float* y, int ldy, int rows) {
   if (rows <= 0)
     return;
-  const dim3 grid(Blocks(w.n, kGemvWaves), Blocks(rows, kGemvTokens));
-  if (w.bf16)
-    GemvDenseKernel<true>
-        <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
+  const auto run = [&]<int kTokens>() {
+    const dim3 grid(Blocks(w.n, kGemvWaves), Blocks(rows, kTokens));
+    if (w.bf16)
+      GemvDenseKernel<true, kTokens>
+          <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
+    else
+      GemvDenseKernel<false, kTokens>
+          <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
+  };
+  if (rows <= kGemvTokens)
+    run.template operator()<kGemvTokens>();
   else
-    GemvDenseKernel<false>
-        <<<grid, 256, 0, s>>>(w.data, w.n, w.k, x, ldx, y, ldy, rows);
+    run.template operator()<kGemvTokensWide>();
 }
 
 void EmbedQ8(hipStream_t s, const Q8Matrix& w, const std::int32_t* ids,
