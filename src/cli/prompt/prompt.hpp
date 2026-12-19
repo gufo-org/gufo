@@ -3,6 +3,7 @@
 
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "gufo/ext/registry.hpp"
@@ -30,6 +31,30 @@ struct TextCommandLine {
   /// The provider option tokens, as `ext::ParseOptions` reads them.
   std::vector<std::string> provider_tokens;
 };
+
+/// Shared by CLI validation and the runner's request builder.
+[[nodiscard]] inline std::optional<ReasoningEffort> ParseReasoningEffort(
+    std::string_view value) {
+  if (value == "minimal") {
+    return ReasoningEffort::kMinimal;
+  }
+  if (value == "low") {
+    return ReasoningEffort::kLow;
+  }
+  if (value == "medium") {
+    return ReasoningEffort::kMedium;
+  }
+  if (value == "high") {
+    return ReasoningEffort::kHigh;
+  }
+  if (value == "xhigh") {
+    return ReasoningEffort::kXHigh;
+  }
+  if (value == "max") {
+    return ReasoningEffort::kMax;
+  }
+  return std::nullopt;
+}
 
 /// The checks after reading: provider options, sampling, speculative and
 /// reasoning settings, with the deprecation warnings. nullopt after setting
