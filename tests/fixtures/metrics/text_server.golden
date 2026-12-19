@@ -6254,3 +6254,11 @@ gufo_slot_generated_tokens_total{slot="1"} 3
 # TYPE gufo_slot_decode_seconds_total counter
 gufo_slot_decode_seconds_total{slot="0"} 0
 gufo_slot_decode_seconds_total{slot="1"} 0.25
+# HELP gufo_slot_draft_tokens_total Draft tokens proposed by each session
+# TYPE gufo_slot_draft_tokens_total counter
+gufo_slot_draft_tokens_total{slot="0"} 0
+gufo_slot_draft_tokens_total{slot="1"} 8
+# HELP gufo_slot_draft_accepted_tokens_total Draft tokens accepted by each session
+# TYPE gufo_slot_draft_accepted_tokens_total counter
+gufo_slot_draft_accepted_tokens_total{slot="0"} 0
+gufo_slot_draft_accepted_tokens_total{slot="1"} 6

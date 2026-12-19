@@ -166,6 +166,11 @@ public:
     /// counted by the session's `/metrics` series.
     double prefill_ms{0.0};
     double decode_ms{0.0};
+    /// Speculative verification rounds and proposed and accepted draft
+    /// tokens of the current request so far, as its log line reports them.
+    std::size_t draft_rounds{0};
+    std::size_t draft_tokens{0};
+    std::size_t draft_accepted_tokens{0};
   };
 
   enum class FinishReason : std::uint8_t {
