@@ -34,6 +34,7 @@ gufo::ext::ParsedOptions dispatched_options;
 std::size_t dispatched_draft_tokens = 0;
 std::size_t dispatched_min_draft_tokens = 0;
 std::string dispatched_draft_policy;
+std::string dispatched_backend;
 std::string dispatched_mtp_model;
 bool invalid_defaults = false;
 // What the runner-only providers' factories last received and answered.
@@ -77,6 +78,7 @@ int Dispatch(std::string_view command, const gufo::core::GgufReader& reader,
   dispatched_draft_tokens = driver_options.draft_tokens;
   dispatched_min_draft_tokens = driver_options.min_draft_tokens;
   dispatched_draft_policy = driver_options.draft_policy;
+  dispatched_backend = driver_options.speculative_backend;
   dispatched_mtp_model = driver_options.mtp_model_path;
   const std::string_view architecture =
       reader.GetMetadataString("general.architecture").value_or("");
@@ -349,6 +351,20 @@ bool CheckProviderOptions(std::string_view command, const std::string& model,
 bool CheckSpeculativeDefaults(std::string_view command,
                               const std::string& model,
                               const std::string& other) {
+  // Drivers use an empty backend for autoregression, even when a draft
+  // path would otherwise select a backend.
+  if (Run(command, model, {"--speculative", "off"}) != 42 ||
+      !dispatched_backend.empty() ||
+      Run(command, model,
+          {"--speculative", "none", "--dflash-model", "ignored"}) != 42 ||
+      !dispatched_backend.empty())
+    return Fail(command, "explicit off and none must disable driver drafting");
+  if (command != "bench" &&
+      (Run(command, model, {"--cpu", "--speculative", "off"}) != 42 ||
+       !dispatched_backend.empty() ||
+       Run(command, model, {"--cpu", "--dflash-model", "draft"}) != 2))
+    return Fail(command, "CPU must accept off and reject implied drafting");
+
   struct Case {
     const std::string* model;
     std::vector<const char*> flags;
