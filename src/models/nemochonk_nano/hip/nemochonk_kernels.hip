@@ -435,7 +435,7 @@ __global__ __launch_bounds__(256) void HcWriteKernel(
   }
 }
 
-/// Reads the streams as HcReadOne reads them, from registers.
+/// Reads the streams as HcReadOne reads them, from registers (float4 groups).
 __device__ inline void HcReadRegs(const float (&s)[kStreams][kPerThread],
                                   const float* r, const float* norm, float* out,
                                   float eps, float* red, bool f16 = false) {
@@ -452,10 +452,22 @@ __device__ inline void HcReadRegs(const float (&s)[kStreams][kPerThread],
   }
   ss = BlockSum(ss, red);
   const float scale = 1.0f / sqrtf(ss / kEmbd + eps);
+  using v4h = _Float16 __attribute__((ext_vector_type(4)));
+  const auto* n4 = reinterpret_cast<const float4*>(norm);
 #pragma unroll
-  for (int j = 0; j < kPerThread; ++j) {
-    const int i = threadIdx.x + j * 256;
-    HcStore(out, f16, i, (v[j] * scale) * norm[i]);
+  for (int g = 0; g < kPerThread / 4; ++g) {
+    const int i4 = threadIdx.x + g * 256;
+    const float4 nw = n4[i4];
+    const float o0 = (v[4 * g + 0] * scale) * nw.x;
+    const float o1 = (v[4 * g + 1] * scale) * nw.y;
+    const float o2 = (v[4 * g + 2] * scale) * nw.z;
+    const float o3 = (v[4 * g + 3] * scale) * nw.w;
+    if (f16)
+      reinterpret_cast<v4h*>(out)[i4] =
+          v4h{static_cast<_Float16>(o0), static_cast<_Float16>(o1),
+              static_cast<_Float16>(o2), static_cast<_Float16>(o3)};
+    else
+      reinterpret_cast<float4*>(out)[i4] = float4{o0, o1, o2, o3};
   }
 }
 
@@ -473,11 +485,17 @@ __global__ __launch_bounds__(256) void HcWriteReadKernel(
     float* __restrict__ out2, float eps, int ldo, int ldu, int out_f16) {
   __shared__ float red[32];
   const int t = blockIdx.x;
-  float* s = streams + static_cast<std::size_t>(t) * kStreams * kEmbd;
-  const float* ur = u + static_cast<std::size_t>(t) * ldu;
+  float4* s4 = reinterpret_cast<float4*>(
+      streams + static_cast<std::size_t>(t) * kStreams * kEmbd);
+  const float4* ur4 =
+      reinterpret_cast<const float4*>(u + static_cast<std::size_t>(t) * ldu);
+  const float4* u04 =
+      kPending ? reinterpret_cast<const float4*>(
+                     u0 + static_cast<std::size_t>(t) * ldu)
+               : nullptr;
   float n[kStreams][kPerThread];
-  auto write = [](const float* mx, const float* wm, float s0, float s1,
-                  float s2, float uv, float (&o)[kStreams]) {
+  auto write = [](const float (&mx)[9], const float (&wm)[3], float s0,
+                  float s1, float s2, float uv, float (&o)[kStreams]) {
 #pragma unroll
     for (int m = 0; m < kStreams; ++m) {
       float a = mx[m * 3] * s0;
@@ -486,25 +504,61 @@ __global__ __launch_bounds__(256) void HcWriteReadKernel(
       o[m] = fmaf(wm[m], uv, a);
     }
   };
+  float mx[9], wm[3], mx0[9], wm0[3];
 #pragma unroll
-  for (int j = 0; j < kPerThread; ++j) {
-    const int i = threadIdx.x + j * 256;
-    float v[kStreams] = {s[i], s[kEmbd + i], s[2 * kEmbd + i]};
-    if constexpr (kPending) {
-      float p[kStreams];
-      write(mix0, w0, v[0], v[1], v[2],
-            u0[static_cast<std::size_t>(t) * ldu + i], p);
+  for (int i = 0; i < 9; ++i)
+    mx[i] = mix[i];
+#pragma unroll
+  for (int i = 0; i < 3; ++i)
+    wm[i] = w[i];
+  if constexpr (kPending) {
+#pragma unroll
+    for (int i = 0; i < 9; ++i)
+      mx0[i] = mix0[i];
+#pragma unroll
+    for (int i = 0; i < 3; ++i)
+      wm0[i] = w0[i];
+  }
+  constexpr int kE4 = kEmbd / 4;
+#pragma unroll
+  for (int g = 0; g < kPerThread / 4; ++g) {
+    const int i4 = threadIdx.x + g * 256;
+    const float4 a0 = s4[i4];
+    const float4 a1 = s4[kE4 + i4];
+    const float4 a2 = s4[2 * kE4 + i4];
+    const float4 uv = ur4[i4];
+    float4 uv0 = {};
+    if constexpr (kPending)
+      uv0 = u04[i4];
+    const float v0[4] = {a0.x, a0.y, a0.z, a0.w};
+    const float v1[4] = {a1.x, a1.y, a1.z, a1.w};
+    const float v2[4] = {a2.x, a2.y, a2.z, a2.w};
+    const float uf[4] = {uv.x, uv.y, uv.z, uv.w};
+    const float u0f[4] = {uv0.x, uv0.y, uv0.z, uv0.w};
+    float o0[4], o1[4], o2[4];
+#pragma unroll
+    for (int c = 0; c < 4; ++c) {
+      float vv[kStreams] = {v0[c], v1[c], v2[c]};
+      if constexpr (kPending) {
+        float p[kStreams];
+        write(mx0, wm0, vv[0], vv[1], vv[2], u0f[c], p);
+#pragma unroll
+        for (int m = 0; m < kStreams; ++m)
+          vv[m] = p[m];
+      }
+      float o[kStreams];
+      write(mx, wm, vv[0], vv[1], vv[2], uf[c], o);
 #pragma unroll
       for (int m = 0; m < kStreams; ++m)
-        v[m] = p[m];
+        n[m][4 * g + c] = o[m];
+      o0[c] = o[0];
+      o1[c] = o[1];
+      o2[c] = o[2];
     }
-    float o[kStreams];
-    write(mix, w, v[0], v[1], v[2], ur[i], o);
-#pragma unroll
-    for (int m = 0; m < kStreams; ++m) {
-      n[m][j] = o[m];
-      if constexpr (kStore)
-        s[m * kEmbd + i] = o[m];
+    if constexpr (kStore) {
+      s4[i4] = float4{o0[0], o0[1], o0[2], o0[3]};
+      s4[kE4 + i4] = float4{o1[0], o1[1], o1[2], o1[3]};
+      s4[2 * kE4 + i4] = float4{o2[0], o2[1], o2[2], o2[3]};
     }
   }
   HcReadRegs(n, r, norm, HcRow(out, out_f16 != 0, t, ldo), eps, red,
