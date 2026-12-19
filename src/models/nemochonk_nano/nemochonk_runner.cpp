@@ -137,6 +137,10 @@ public:
     c.final_token_advance_required = false;
     // MTP: several verified tokens per DecodeStep.
     c.multi_token_decode = access_->engine->has_mtp();
+    // Several MTP sessions decode one token each in one pass (DecodeBatch).
+    c.batched_multi_token_decode = c.multi_token_decode;
+    c.batched_multi_token_decode_max_width =
+        static_cast<std::size_t>(Engine::kMaxDecodeBatch);
     // The streamed pieces are the text (PieceOf()), Decode() included.
     c.incremental_text_is_exact = true;
     c.prefix_reuse = true;
@@ -183,12 +187,10 @@ public:
       const override {
     std::vector<g::TextExecutionPlan> plans{
         {.kind = g::TextExecutionPlanKind::kSerial, .physical_width = 1}};
-    // Plain decoding runs several sessions' tokens in one pass (AdvanceBatch);
-    // MTP steps run one session at a time.
-    if (!access_->engine->has_mtp())
-      for (int w = 2; w <= Engine::kMaxDecodeBatch; ++w)
-        plans.push_back({.kind = g::TextExecutionPlanKind::kBatched,
-                         .physical_width = static_cast<std::size_t>(w)});
+    // Several sessions' tokens run in one pass (AdvanceBatch, DecodeBatch).
+    for (int w = 2; w <= Engine::kMaxDecodeBatch; ++w)
+      plans.push_back({.kind = g::TextExecutionPlanKind::kBatched,
+                       .physical_width = static_cast<std::size_t>(w)});
     return plans;
   }
 
@@ -382,7 +384,7 @@ public:
   void AdvanceBatch(
       std::span<const g::TextRunnerAdvance> advances) const override {
     auto& e = *access_->engine;
-    if (advances.size() < 2 || e.has_mtp() ||
+    if (advances.size() < 2 ||
         advances.size() > static_cast<std::size_t>(Engine::kMaxDecodeBatch)) {
       g::TextModelRunner::AdvanceBatch(advances);
       return;
@@ -430,6 +432,50 @@ public:
     }
     for (auto* st : states)
       st->slot().has_logits = true;
+  }
+
+  /// Several MTP sessions at once: each selects its token as SelectNext
+  /// would and all advance in one pass (no drafts), so each step is that of
+  /// plain decoding.
+  [[nodiscard]] std::vector<g::TextDecodeStep> DecodeBatch(
+      std::span<const g::TextRunnerDecode> decodes) const override {
+    if (decodes.size() < 2 ||
+        decodes.size() > static_cast<std::size_t>(Engine::kMaxDecodeBatch))
+      return g::TextModelRunner::DecodeBatch(decodes);
+    std::vector<g::TextDecodeStep> steps(decodes.size());
+    std::vector<std::exception_ptr> failures(decodes.size());
+    std::vector<g::TextRunnerAdvance> advances;
+    std::vector<std::size_t> lanes;
+    for (std::size_t i = 0; i < decodes.size(); ++i) {
+      const auto& d = decodes[i];
+      if (d.max_tokens == 0)
+        continue;
+      try {
+        auto selection = SelectNext(d.state.get(), d.sampler.get());
+        steps[i].stop = selection.stop;
+        if (selection.stop) {
+          steps[i].terminal_logprobs = std::move(selection.logprobs);
+          continue;
+        }
+        const auto token = selection.token;
+        steps[i].selections.push_back(std::move(selection));
+        advances.push_back(
+            {.state = d.state, .token = token, .failure = &failures[i]});
+        lanes.push_back(i);
+      } catch (...) {
+        steps[i].failure = std::current_exception();
+      }
+    }
+    if (!advances.empty())
+      AdvanceBatch(advances);
+    const g::TextExecutionPlan plan{.kind = g::TextExecutionPlanKind::kBatched,
+                                    .physical_width = advances.size()};
+    for (std::size_t i : lanes) {
+      if (failures[i])
+        steps[i].failure = failures[i];
+      steps[i].execution_plan = plan;
+    }
+    return steps;
   }
 
   /// MTP decoding: the step's first token (a pending selection, or one

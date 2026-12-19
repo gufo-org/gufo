@@ -1382,8 +1382,6 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
   const int rows = static_cast<int>(sessions.size());
   if (rows < 1 || rows > kMaxDecodeBatch || tokens.size() != sessions.size())
     throw std::logic_error("nemochonk: decode batch size");
-  if (mtp_loaded_)
-    throw std::logic_error("nemochonk: batched decode with an MTP head");
   for (int r = 0; r < rows; ++r) {
     for (int q = 0; q < r; ++q)
       if (sessions[q] == sessions[r])
@@ -1416,8 +1414,24 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
     throw;
   }
   sc.batch = nullptr;
-  for (Session* s : sessions)
-    ++s->pos_;
+  // Each session's MTP rows follow its row as after a one-row Decode
+  // (MtpFollow with keep 1): MTP row pos - 1 from h_last and the row's
+  // token, unless a draft already ran it; then h_last is the row's head read.
+  for (int r = 0; r < rows; ++r) {
+    Session& s = *sessions[r];
+    const std::size_t pos0 = s.pos_;
+    if (mtp_loaded_) {
+      if (pos0 > 0 && s.mtp_rows_ < pos0)
+        MtpRows(s, sc, sc.tokens + r, s.h_last_, 1, pos0 - 1, nullptr, nullptr,
+                C::kVocab, true);
+      s.mtp_rows_ = std::max(s.mtp_rows_, pos0);
+      Check(hipMemcpyAsync(
+                s.h_last_, sc.xh + static_cast<std::size_t>(r) * C::kEmbd,
+                C::kEmbd * sizeof(float), hipMemcpyDeviceToDevice, stream_),
+            "h_last");
+    }
+    s.pos_ = pos0 + 1;
+  }
 }
 
 const float* Engine::MtpDraft(Session& s, std::int32_t token, int step,

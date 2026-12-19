@@ -235,8 +235,8 @@ public:
   /// One token for each of `sessions` (distinct, at most kMaxDecodeBatch) in
   /// one pass: row r is token r of session r, and its logits go to that
   /// session's logits(). The weights are read once for all rows; each row's
-  /// bytes are those of a Decode of that session alone. Not with an MTP
-  /// head loaded (its rows follow one session's pass).
+  /// bytes are those of a Decode of that session alone, MTP rows and h_last
+  /// included.
   void DecodeBatch(std::span<Session* const> sessions,
                    std::span<const std::int32_t> tokens);
   /// One MTP draft step (not synchronized). Step 0 runs MTP row

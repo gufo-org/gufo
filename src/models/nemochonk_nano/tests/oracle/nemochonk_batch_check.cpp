@@ -1,14 +1,16 @@
 // Batched decode check for the NemoChonk engine.
 //
-//   nemochonk_nano_batch_check --model GGUF --ids IDS [--batch B] [--gen G]
-//                              [--lengths L1,L2,...]
+//   nemochonk_nano_batch_check --model GGUF --ids IDS [--mtp MTP_GGUF]
+//                              [--batch B] [--gen G] [--lengths L1,L2,...]
 //
 // Prefills B sessions with prompts of different lengths (prefixes of IDS),
 // then generates G greedy tokens for each twice: one Decode per session and
 // token, and one DecodeBatch of all B sessions per step. Every session's
 // logits must be bit-identical at every step. The default lengths put
 // sessions on both sides of the indexer's top-k threshold (2048 keys) and
-// one across it during generation. Prints both decode rates.
+// one across it during generation. With --mtp, each session's MTP rows and
+// h_last must also match: its next draft (token and probability) after the
+// last step is compared. Prints both decode rates.
 #include <hip/hip_runtime.h>
 
 #include <algorithm>
@@ -16,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <fstream>
 #include <memory>
 #include <span>
@@ -62,7 +65,7 @@ std::uint64_t HashLogits(Engine& e, const Session& s, std::vector<float>& h) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string model, ids_path;
+  std::string model, ids_path, mtp;
   std::size_t gen = 32;
   int batch = Engine::kMaxDecodeBatch;
   std::vector<std::size_t> lengths{300, 2040, 2047, 2100,
@@ -71,6 +74,8 @@ int main(int argc, char** argv) {
     const std::string a = argv[i], v = argv[i + 1];
     if (a == "--model") {
       model = v;
+    } else if (a == "--mtp") {
+      mtp = v;
     } else if (a == "--ids") {
       ids_path = v;
     } else if (a == "--gen") {
@@ -109,7 +114,7 @@ int main(int argc, char** argv) {
     return 2;
   }
   std::string err;
-  auto e = Engine::Load(model, longest + gen + 16, &err);
+  auto e = Engine::Load(model, longest + gen + 16, &err, mtp);
   if (!e) {
     std::fprintf(stderr, "load: %s\n", err.c_str());
     return 1;
@@ -120,6 +125,20 @@ int main(int argc, char** argv) {
 
   // One Decode per session and token.
   Trace serial(b), batched(b);
+  // With MTP: each session's next draft after the last step, as bits.
+  std::vector<std::uint64_t> serial_draft(b), batched_draft(b);
+  const auto draft = [&](Session& s) -> std::uint64_t {
+    if (!e->has_mtp())
+      return 0;
+    std::int32_t t = 0;
+    e->ArgmaxHost(s.logits(), 1, &t);
+    const auto pick = e->MtpDraftGreedy(s, t, 0);
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, &pick.prob, sizeof bits);
+    return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(pick.token))
+            << 32) |
+           bits;
+  };
   std::vector<std::vector<std::int32_t>> toks(b);
   double serial_s = 0;
   {
@@ -138,6 +157,7 @@ int main(int argc, char** argv) {
       serial_s +=
           std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
               .count();
+      serial_draft[i] = draft(*ss[i]);
     }
   }
   // One DecodeBatch of all sessions per step.
@@ -162,6 +182,8 @@ int main(int argc, char** argv) {
           std::chrono::duration<double>(std::chrono::steady_clock::now() - t0)
               .count();
     }
+    for (std::size_t i = 0; i < b; ++i)
+      batched_draft[i] = draft(*ss[i]);
   }
   std::size_t mismatches = 0;
   for (std::size_t i = 0; i < b; ++i) {
@@ -171,10 +193,15 @@ int main(int argc, char** argv) {
         first = std::min(first, k);
         ++mismatches;
       }
-    std::printf("session %zu (prompt %zu): %s", i, lengths[i],
-                first == gen ? "identical\n" : "DIFFERS");
+    if (serial_draft[i] != batched_draft[i])
+      ++mismatches;
+    std::printf(
+        "session %zu (prompt %zu): %s%s", i, lengths[i],
+        first == gen ? "identical" : "DIFFERS",
+        serial_draft[i] != batched_draft[i] ? ", MTP draft DIFFERS" : "");
     if (first != gen)
-      std::printf(" from step %zu\n", first);
+      std::printf(" from step %zu", first);
+    std::printf("\n");
   }
   const double n = static_cast<double>(b * gen);
   std::printf("serial %.1f tok/s, batched %.1f tok/s aggregate (x%.2f)\n",
