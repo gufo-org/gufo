@@ -397,15 +397,8 @@ bool Executor::MtpForwardBatch(std::span<const MtpBatchItem> items,
       // same invariant projections, then stop before queries, attention,
       // the output projection and FFN whose residual would be discarded.
       const MixerHeads& heads = l.heads;
-      auto kv = l.attn_qkv;
-      const TensorRef layout{.type = kv.type, .cols = kv.cols};
-      kv.data = static_cast<std::uint8_t*>(kv.data) +
-                std::size_t{2} * heads.AttentionQDim() * layout.RowBytes();
-      kv.rows = 2 * heads.AttentionKvDim();
-      // The 12.25-bit copy holds the packed rows from Q: the slice takes
-      // its F16 rows.
-      kv.c12 = nullptr;
-      kv.c12_side = nullptr;
+      const DeviceTensor kv = l.attn_qkv.Slice(2 * heads.AttentionQDim(),
+                                               2 * heads.AttentionKvDim());
       if (!DenseBatch(kv, base.mixed, base.qg, rows, error) ||
           !DenseBatch(l.indexer_k, base.mixed, base.ik, rows, error))
         return false;
@@ -873,6 +866,8 @@ bool Executor::DenseBatch(const DeviceTensor& w, const float* x, float* out,
   }
   if (!QuantizeBatch(x, rows, w.cols, error))
     return false;
+  if (w.stored != nullptr)
+    return Dense(w, Q8Input{x, s_.x_q8t, rows, w.cols}, out, error);
   const auto project = [&](std::uint32_t first, std::uint32_t count) {
     const auto* input = static_cast<const std::uint8_t*>(s_.x_q8t) +
                         qwen4exp_mmq_q8_1_bytes(first, w.cols);

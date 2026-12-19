@@ -38,6 +38,18 @@ struct Format {
       return {256, 176};
     case GgmlType::kQ6_K:
       return {256, 210};
+    case GgmlType::kIQ2_XXS:
+      return {256, 66};
+    case GgmlType::kIQ2_XS:
+      return {256, 74};
+    case GgmlType::kIQ2_S:
+      return {256, 82};
+    case GgmlType::kIQ3_XXS:
+      return {256, 98};
+    case GgmlType::kIQ3_S:
+      return {256, 110};
+    case GgmlType::kIQ4_XS:
+      return {256, 136};
     default:
       return {0, 0};
   }
@@ -146,17 +158,26 @@ struct Binder {
     HcMixer m;
     const std::uint64_t hc_dim = c.HcDim();
     // Q5_K / Q6_K (the model file's own MTP block) are re-encoded as Q8_0 at
-    // upload, as is a BF16 down projection (UD-Q8_K_XL's MTP block).
-    const auto mixer_types = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                              GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    // upload, as is a BF16 down projection (UD-Q8_K_XL's MTP block). Q4_K
+    // trunk mixers (Unsloth's UD-IQ2_XXS) are re-encoded too; a Q4_K draft
+    // block is not run (#1933: the Q8_0 MTP sidecar is the supported draft).
+    const std::initializer_list<GgmlType> trunk_mixer_types = {
+        GgmlType::kQ8_0, GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
+        GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    const std::initializer_list<GgmlType> mtp_mixer_types = {
+        GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
+        GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    const auto mixer_types = mtp_block ? mtp_mixer_types : trunk_mixer_types;
     m.norm = Get(prefix + "_norm.weight", hc_dim, 1, 1, {GgmlType::kF32});
     // Newer converters write [down | inject] as one weight, since both read
     // the same normalized streams.
     if (with_inject &&
         reader.FindTensor(prefix + "_down_inject.weight") != nullptr) {
+      // The inject slice is widened to F32 at upload, which has no Q4_K
+      // path; the low-bit files store this weight in Q8_0.
       const TensorRef fused =
           Get(prefix + "_down_inject.weight", hc_dim,
-              std::uint64_t{c.hc_low_rank} + c.hc_count, 1, mixer_types);
+              std::uint64_t{c.hc_low_rank} + c.hc_count, 1, mtp_mixer_types);
       m.down = Slice(fused, 0, c.hc_low_rank);
       m.inject = Slice(fused, c.hc_low_rank, c.hc_count);
     } else {
@@ -179,12 +200,28 @@ struct Binder {
     const std::string p = "blk." + std::to_string(il) + ".";
     const std::uint64_t hidden = c.hidden_size;
     const std::uint64_t hc_dim = c.HcDim();
-    const auto dense = {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                        GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    // Q4_K trunk tensors (UD-IQ2_XXS) are re-encoded as Q8_0 at upload, as
+    // Q5_K / Q6_K; not in the MTP draft block (#1933, see Mixer).
+    const std::initializer_list<GgmlType> trunk_dense = {
+        GgmlType::kQ8_0, GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
+        GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    const std::initializer_list<GgmlType> mtp_dense = {
+        GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
+        GgmlType::kBF16, GgmlType::kF16,  GgmlType::kF32};
+    const auto dense = mtp_block ? mtp_dense : trunk_dense;
     // BF16 routed experts (UD-Q8_K_XL ships them in its MTP block) are
-    // re-encoded as Q8_0 at upload, in any layer.
-    const auto experts = {GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
-                          GgmlType::kQ5_1, GgmlType::kQ8_0, GgmlType::kBF16};
+    // re-encoded as Q8_0 at upload, in any layer. The IQ formats of the
+    // 2-bit trunks (UD-IQ2_XXS, UD-Q2_K_XL) run as stored;
+    // the draft block keeps the sidecar's formats.
+    const std::initializer_list<GgmlType> trunk_experts = {
+        GgmlType::kQ4_K,    GgmlType::kQ5_K,   GgmlType::kQ6_K,
+        GgmlType::kQ5_1,    GgmlType::kQ8_0,   GgmlType::kBF16,
+        GgmlType::kIQ2_XXS, GgmlType::kIQ2_XS, GgmlType::kIQ2_S,
+        GgmlType::kIQ3_XXS, GgmlType::kIQ3_S,  GgmlType::kIQ4_XS};
+    const std::initializer_list<GgmlType> mtp_experts = {
+        GgmlType::kQ4_K, GgmlType::kQ5_K, GgmlType::kQ6_K,
+        GgmlType::kQ5_1, GgmlType::kQ8_0, GgmlType::kBF16};
+    const auto experts = mtp_block ? mtp_experts : trunk_experts;
 
     l.hc_attn = Mixer(p + "hc_attn", c, true);
     l.hc_ffn = Mixer(p + "hc_ffn", c, true);
@@ -325,8 +362,6 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
   w.config = *config;
   w.hadamard_folded = HasHadamardMetadata(reader);
   const Config& c = w.config;
-  const auto dense = {GgmlType::kQ8_0, GgmlType::kQ6_K, GgmlType::kBF16,
-                      GgmlType::kF16, GgmlType::kF32};
 
   {
     // The vocabulary is the embedding row count; no metadata key carries it.
@@ -340,8 +375,12 @@ std::optional<ModelWeights> ModelWeights::Bind(const core::GgufReader& reader,
   w.token_embd = b.Get("token_embd.weight", c.hidden_size, c.vocab_size, 1,
                        {GgmlType::kQ8_0, GgmlType::kIQ4_NL, GgmlType::kQ6_K,
                         GgmlType::kBF16, GgmlType::kF16, GgmlType::kF32});
-  w.output =
-      b.Get("output.weight", c.hidden_size, c.vocab_size, 1, dense, false);
+  // Low-bit Unsloth files (UD-IQ2_XXS) store the head as Q5_K; the upload
+  // re-encodes it as Q8_0 (DeviceModel CopyAsQ8_0).
+  w.output = b.Get("output.weight", c.hidden_size, c.vocab_size, 1,
+                   {GgmlType::kQ8_0, GgmlType::kQ5_K, GgmlType::kQ6_K,
+                    GgmlType::kBF16, GgmlType::kF16, GgmlType::kF32},
+                   false);
   if (w.output.empty()) {
     w.output = w.token_embd;
   }

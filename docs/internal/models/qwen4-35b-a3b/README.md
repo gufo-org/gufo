@@ -64,6 +64,39 @@ Attention, indexer, DeltaNet head and PLE n-gram shapes are the same.
   launches and an F16 SwiGLU.
 - The model file's MTP block of UD-Q8_K_XL is BF16, routed experts and HC
   mixers too; those are re-encoded as Q8_0 at upload.
+- **UD-IQ2_XXS** (Unsloth's 2-bit file) stores routed experts in IQ2_XXS,
+  IQ2_XS, IQ2_S and IQ3_XXS, chosen per layer; **UD-Q2_K_XL** stores IQ3_XXS
+  gate and up with IQ3_S and IQ4_XS down projections. They run as stored.
+  Decode takes `qwen4exp_mmq_moe_vec` and `qwen4exp_mmq_moe_gated_vec`, and
+  decode-time batches of more than 32 rows the tiled
+  `qwen4exp_mmq_iq_moe_raw`. Prefill takes the F16 matrix cores over the
+  128-token tiles of the Q4_K pair (`kernels_routed_iq.hip.cpp`):
+  `RoutedIqGatedGemm` pairs gate and up rows of one type (IQ2_XXS, IQ2_XS,
+  IQ2_S or IQ3_XXS) and applies SwiGLU, and `RoutedIqGemm` is the down
+  projection (those, IQ3_S and IQ4_XS). Each weight decodes to F16 with its
+  sub-block scale folded in, from codebooks held in LDS at magnitude / 64:
+  the files' block scales are near the bottom of F16's normal range, and
+  below it for IQ4_XS. A row's outputs do not depend on its tile, so a
+  resumed prompt keeps the rows of one whole pass. The trunk's Q4_K `attn_qkv_gate`
+  and HC `up` mixers are re-encoded as Q8_0 at upload, like Q5_K and Q6_K,
+  and so is the Q5_K output head (the Q6_K head of the other files is kept as
+  stored). Both files' MTP blocks are Q4_K, which the draft path does not run:
+  MTP needs `--mtp-model` with the Q8_0 MTP sidecar.
+- Decode reads a K-quant trunk projection as stored. A single-expert Q4_K,
+  Q5_K or Q6_K projection with a width that is a multiple of 256 and a row
+  count that is a multiple of 16 (the stacked linear-attention and attention
+  inputs, their output projections, a Q4_K or Q5_K head) is uploaded twice:
+  the Q8_0 re-encoding, which prefill reads, and the stored rows
+  (`DeviceTensor::stored`), which every decode and verification pass reads.
+  The draft block keeps the re-encoding alone, so a stock file's Q5_K and
+  Q6_K block runs as before.
+  `Executor::Dense` turns the pass's Q8_1 rows into int8 WMMA tiles
+  (`d2::QuantizedRows`) and runs `d2::GemvK`'s row-invariant launches, up to
+  64 rows each, so a row's outputs do not depend on the batch width. Decode
+  is bound by memory bandwidth and the stored rows are 0.53 to 0.77 of the
+  Q8_0 bytes; UD-IQ2_XXS holds 1.2 GiB more on the device for them. A view of
+  some rows (`DeviceTensor::Slice`) keeps the stored rows of that range, and
+  a view of other rows (`Table`) drops them.
 - The Q6_K output head is kept as stored: every head row runs
   `qwen4exp_mmq_q6_K_dense_vec_preq` in launches of up to eight rows, so a row's
   logits do not depend on the batch width. A Q8_0 re-encoding of it feeds

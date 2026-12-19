@@ -62,15 +62,20 @@ void F2H(float f, std::uint8_t* p) {
 }
 
 int BlockBytes(int type) {
-  return type == 12 ? 144 : type == 14 ? 210 : type == 10 ? 84 : 34;
+  return type == 12   ? 144
+         : type == 13 ? 176
+         : type == 14 ? 210
+         : type == 10 ? 84
+                      : 34;
 }
 
 // ggml's dequantization of one 256-value block (Q8_0: 32 values).
 void Decode(int type, const std::uint8_t* b, float* y) {
-  if (type == 12) {  // Q4_K
+  if (type == 12 || type == 13) {  // Q4_K; Q5_K: a fifth bit per value
     const float d = H2F(b), dmin = H2F(b + 2);
     const std::uint8_t* s = b + 4;
-    const std::uint8_t* q = b + 16;
+    const std::uint8_t* fifth = type == 13 ? b + 16 : nullptr;
+    const std::uint8_t* q = b + (type == 13 ? 48 : 16);
     for (int j = 0; j < 8; ++j) {
       int sc, m;
       if (j < 4) {
@@ -82,7 +87,9 @@ void Decode(int type, const std::uint8_t* b, float* y) {
       }
       for (int l = 0; l < 32; ++l) {
         const int byte = q[32 * (j / 2) + l];
-        y[32 * j + l] = d * sc * ((j % 2) ? byte >> 4 : byte & 15) - dmin * m;
+        const int high = fifth != nullptr ? ((fifth[l] >> j) & 1) << 4 : 0;
+        y[32 * j + l] =
+            d * sc * (((j % 2) ? byte >> 4 : byte & 15) + high) - dmin * m;
       }
     }
   } else if (type == 14) {  // Q6_K
@@ -129,8 +136,8 @@ std::vector<std::uint8_t> RandomBlocks(int type, int m, int k,
     x = static_cast<std::uint8_t>(rng());
   std::uniform_real_distribution<float> scale(0.002f, 0.02f);
   for (std::size_t o = 0; o < w.size(); o += bb) {
-    if (type == 12 || type == 10) {
-      const int at = type == 12 ? 0 : 80;
+    if (type == 12 || type == 13 || type == 10) {
+      const int at = type == 10 ? 80 : 0;
       F2H(scale(rng), &w[o + at]);
       F2H(scale(rng), &w[o + at + 2]);
     } else {
@@ -299,6 +306,88 @@ int CheckGemvPasses(int type, int m, int k, std::mt19937& rng,
   (void)hipFree(dx);
   (void)hipFree(dy);
   return bad;
+}
+
+// GemvK over rows already quantized as block_q8_1 (d2::QuantizedRows: the
+// input of the target's decode projections) against the CPU product of the
+// decoded weights and the activations, in one pass and in narrower ones:
+// returns the relative error, or 1 when a row's outputs depend on the pass.
+double CheckQuantizedRows(int type, int m, int k, std::mt19937& rng,
+                          const Scratch& sc) {
+  constexpr int kRows = 40;  // three 16-row tiles, the last one partial
+  constexpr std::size_t kBlock = 36;  // F16 scale, F16 scale x code sum, codes
+  const auto w = RandomBlocks(type, m, k, rng);
+  const auto wf = Dequant(type, w, m, k);
+  // A longer row stride than its blocks, as a padded row has.
+  const std::size_t stride = (static_cast<std::size_t>(k) / 32 + 3) * kBlock;
+  std::normal_distribution<float> nd(0.f, 1.f);
+  std::vector<float> x(static_cast<std::size_t>(kRows) * k);
+  for (auto& v : x)
+    v = nd(rng);
+  std::vector<std::uint8_t> q(kRows * stride, 0x5A);
+  for (int r = 0; r < kRows; ++r)
+    for (int b = 0; b < k / 32; ++b) {
+      const float* v = &x[static_cast<std::size_t>(r) * k + 32 * b];
+      float amax = 0.f;
+      for (int i = 0; i < 32; ++i)
+        amax = std::max(amax, std::fabs(v[i]));
+      std::uint8_t* block = &q[r * stride + b * kBlock];
+      const float d = amax / 127.f;
+      int sum = 0;
+      for (int i = 0; i < 32; ++i) {
+        const auto code = static_cast<std::int8_t>(std::lround(v[i] / d));
+        block[4 + i] = static_cast<std::uint8_t>(code);
+        sum += code;
+      }
+      F2H(d, block);
+      F2H(d * static_cast<float>(sum), block + 2);
+    }
+  std::vector<double> ref(static_cast<std::size_t>(kRows) * m, 0.0);
+  for (int r = 0; r < kRows; ++r)
+    for (int i = 0; i < m; ++i) {
+      double a = 0;
+      for (int c = 0; c < k; ++c)
+        a += static_cast<double>(wf[static_cast<std::size_t>(i) * k + c]) *
+             x[static_cast<std::size_t>(r) * k + c];
+      ref[static_cast<std::size_t>(r) * m + i] = a;
+    }
+  void *dw, *dq;
+  float* dy;
+  Hip(hipMalloc(&dw, w.size()));
+  Hip(hipMalloc(&dq, q.size()));
+  Hip(hipMalloc(reinterpret_cast<void**>(&dy), ref.size() * 4));
+  Hip(hipMemcpy(dw, w.data(), w.size(), hipMemcpyHostToDevice));
+  Hip(hipMemcpy(dq, q.data(), q.size(), hipMemcpyHostToDevice));
+  const void* wp = dw;
+  const auto run = [&](std::initializer_list<int> passes) {
+    int row = 0;
+    while (row < kRows)
+      for (int n : passes) {
+        n = std::min(n, kRows - row);
+        if (n == 0)
+          break;
+        float* y = dy + static_cast<std::size_t>(row) * m;
+        d2::QuantizedRows(nullptr,
+                          static_cast<const std::uint8_t*>(dq) + row * stride,
+                          stride, n, k, sc.qa, sc.qs, sc.xs);
+        d2::GemvK(nullptr, type, 1, &wp, &m, k, nullptr, &y, n, sc.qa, sc.qs,
+                  sc.xs, sc.xs16, true, true);
+        row += n;
+      }
+    std::vector<float> y(ref.size());
+    Hip(hipMemcpy(y.data(), dy, y.size() * 4, hipMemcpyDeviceToHost));
+    return y;
+  };
+  const auto whole = run({kRows});
+  bool alike = true;
+  for (const auto& passes :
+       {run({1}), run({3, 5}), run({8}), run({7, 9}), run({16}), run({17, 23})})
+    alike = alike &&
+            std::memcmp(passes.data(), whole.data(), whole.size() * 4) == 0;
+  (void)hipFree(dw);
+  (void)hipFree(dq);
+  (void)hipFree(dy);
+  return alike ? RelErr(whole, ref) : 1.0;
 }
 
 // d2::Attn against double-precision attention of every block row over the
@@ -739,8 +828,8 @@ int main() {
           Mat{d2::kRank, d.embd}, Mat{d.embd, d.feat()}})
       if (std::find(shapes.begin(), shapes.end(), t) == shapes.end())
         shapes.push_back(t);
-  for (const int type : {12, 14, 10})
-    for (const auto& s : shapes)
+  const auto gemv = [&](int type, const std::vector<Mat>& mats) {
+    for (const auto& s : mats)
       for (const int rows : {1, 8, 12, 40}) {
         const double e = CheckGemv(type, s.m, s.k, rows, rng, sc);
         std::printf("gemv type %d %dx%d rows %d: rel err %.2e\n", type, s.m,
@@ -748,12 +837,35 @@ int main() {
         REQUIRE(e < 2e-2, "type %d %dx%d rows %d: %.3e", type, s.m, s.k, rows,
                 e);
       }
+  };
   // Passes of up to 8 rows and row-invariant ones round each row alike.
-  for (const int type : {12, 14, 10})
-    for (const auto& s : shapes) {
+  const auto passes = [&](int type, const std::vector<Mat>& mats) {
+    for (const auto& s : mats) {
       const int bad = CheckGemvPasses(type, s.m, s.k, rng, sc);
       REQUIRE(bad == 0, "type %d %dx%d: %d outputs depend on the pass", type,
               s.m, s.k, bad);
+    }
+  };
+  for (const int type : {12, 14, 10})
+    gemv(type, shapes);
+  for (const int type : {12, 14, 10})
+    passes(type, shapes);
+  // The target's decode projections read their stored Q4_K, Q5_K and Q6_K
+  // rows through the same GEMV (the linear-attention and attention inputs,
+  // the output projections, and an odd count of row tiles and of 256-value
+  // blocks): Q5_K, which no drafter stores, and rows the target quantized
+  // (block_q8_1), which give the same agreement and each row the same
+  // outputs in a pass of any width.
+  const std::vector<Mat> target = {
+      {12288, 2048}, {9216, 2048}, {2048, 4096}, {272, 2304}};
+  gemv(13, target);
+  passes(13, target);
+  for (const int type : {12, 13, 14})
+    for (const auto& s : target) {
+      const double e = CheckQuantizedRows(type, s.m, s.k, rng, sc);
+      std::printf("gemv type %d %dx%d of Q8_1 rows: rel err %.2e\n", type, s.m,
+                  s.k, e);
+      REQUIRE(e < 2e-2, "type %d %dx%d of Q8_1 rows: %.3e", type, s.m, s.k, e);
     }
 
   // The Q2_K head copy: its own decode matches the GEMV, and it stays close
