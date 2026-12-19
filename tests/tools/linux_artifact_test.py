@@ -6,6 +6,7 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -79,9 +80,48 @@ class ArtifactTest(unittest.TestCase):
             artifact.launcher(tests, 'ds41_quality_test', 'runtime/ld.so', ['runtime/lib'],
                               {'ROCBLAS_TENSILE_LIBPATH': 'runtime/rocblas'}, depth=2)
             text = (tests / 'ds41_quality_test').read_text()
-        self.assertIn('root=$(CDPATH= cd -- "$here/../.." && pwd -P)', text)
+        self.assertIn('root=$(CDPATH= cd -P -- "$here/../.." && pwd -P)', text)
         self.assertIn('exec "$root/runtime/ld.so" --library-path "$root/runtime/lib" '
                       '"$here/libexec/ds41_quality_test" "$@"', text)
+
+    def test_launcher_runs_through_symbolic_links(self):
+        # A fake loader prints what the launcher hands it; the launcher is
+        # reached through a chain of relative and absolute links, a renamed
+        # link and a directory link, as a PATH entry or service would use it.
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            root = base / 'gufo-vX/bundle'
+            (root / 'bin/libexec').mkdir(parents=True)
+            (root / 'runtime').mkdir()
+            loader = root / 'runtime/ld.so'
+            loader.write_text('#!/bin/sh\nprintf "%s\\n" "$GUFO_FFMPEG" "$@"\n')
+            loader.chmod(0o755)
+            artifact.launcher(root / 'bin', 'gufo', 'runtime/ld.so', ['runtime/lib'],
+                              {'GUFO_FFMPEG': 'bin/ffmpeg'})
+            links = base / 'links'
+            links.mkdir()
+            (links / 'absolute').symlink_to(root / 'bin/gufo')
+            (links / 'gufo').symlink_to('absolute')
+            (links / 'relative').symlink_to('../gufo-vX/bundle/bin/gufo')
+            (base / 'dir').symlink_to(root / 'bin')
+            # A relative link inside a directory reached through a link, as
+            # GNU Stow lays out ~/.local/bin: its target counts from real/.
+            (base / 'real').mkdir()
+            (base / 'real/gufo').symlink_to('../gufo-vX/bundle/bin/gufo')
+            (links / 'stow').symlink_to('../real')
+            resolved = root.resolve()
+            expected = [f'{resolved}/bin/ffmpeg', '--library-path', f'{resolved}/runtime/lib',
+                        f'{resolved}/bin/libexec/gufo', 'diagnose', 'two words']
+            for start in (root / 'bin/gufo', links / 'gufo', links / 'relative', base / 'dir/gufo',
+                          links / 'stow/gufo'):
+                with self.subTest(start=start.relative_to(base)):
+                    run = subprocess.run(['/bin/sh', '-c', '"$0" diagnose "two words"', str(start)],
+                                         check=True, capture_output=True, text=True)
+                    self.assertEqual(run.stdout.splitlines(), expected)
+            # Run as `sh gufo` from bin/, $0 has no directory.
+            run = subprocess.run(['/bin/sh', 'gufo', 'x'], cwd=root / 'bin', check=True,
+                                 capture_output=True, text=True)
+            self.assertEqual(run.stdout.splitlines()[-1], 'x')
 
     def test_missing_library_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:

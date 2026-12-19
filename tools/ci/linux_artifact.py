@@ -83,9 +83,20 @@ def launcher(directory, name, loader, libraries, environment, depth=1):
     # Use shell builtins only before invoking the bundled ELF loader. The
     # loader's --library-path applies to Gufo and dlopen, without leaking a
     # newer libc through LD_LIBRARY_PATH into host programs spawned by Gufo.
+    # Started through a symbolic link (~/.local/bin/gufo -> bin/gufo), the
+    # launcher follows the link chain to find the bundle; only then does it
+    # run the host's readlink.
     text = '#!/bin/sh\nset -eu\n'
-    text += 'here=$(CDPATH= cd -- "${0%/*}" && pwd -P)\n'
-    text += f'root=$(CDPATH= cd -- "$here/{"/".join([".."] * depth)}" && pwd -P)\n'
+    text += 'self=$0\n'
+    text += 'case $self in */*) ;; *) self=./$self ;; esac\n'
+    text += 'while [ -L "$self" ]; do\n'
+    text += '  link=$(readlink "$self")\n'
+    text += '  case $link in /*) self=$link ;; *) self=${self%/*}/$link ;; esac\n'
+    text += 'done\n'
+    # cd -P: a relative link target counts from the link's real directory,
+    # also when that directory is reached through a symbolic link.
+    text += 'here=$(CDPATH= cd -P -- "${self%/*}" && pwd -P)\n'
+    text += f'root=$(CDPATH= cd -P -- "$here/{"/".join([".."] * depth)}" && pwd -P)\n'
     text += 'unset LD_LIBRARY_PATH\n'
     for key, value in environment.items():
         text += f'export {key}="$root/{value}"\n'
