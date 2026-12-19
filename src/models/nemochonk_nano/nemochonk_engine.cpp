@@ -1088,7 +1088,7 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
   else
     hipk::Attention(st, sc.proj, Fused::kMqaRows, m.k, m.v, p0, rows,
                     sparse ? sc.sel : nullptr, sparse ? sc.count : nullptr,
-                    C::kIdxTopK, sc.o, kLdQ);
+                    C::kIdxTopK, sc.o, kLdQ, sc.score);
   Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
 }
 
@@ -1154,7 +1154,7 @@ void Engine::BatchMixer(const DeviceBlock& b, int il, Scratch& sc, int rows) {
                     m.k, m.v, p0, L.rows,
                     sparse ? row(sc.sel, L.row0, C::kIdxTopK) : nullptr,
                     sparse ? sc.count + L.row0 : nullptr, C::kIdxTopK,
-                    row(sc.o, L.row0, kLdQ), kLdQ);
+                    row(sc.o, L.row0, kLdQ), kLdQ, sc.score);
   }
   Mm(sc, b.mqa_out, sc.o, kLdQ, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
 }

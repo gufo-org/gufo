@@ -1364,6 +1364,188 @@ __global__ __launch_bounds__(256) void AttentionKernel(
   out[static_cast<std::size_t>(t) * ldo + h * kHeadDim + dd] = acc * inv;
 }
 
+/// Split-KV GQA-16 decode attention: each block covers ALL 16 query heads
+/// for a slice of the token's keys, reading each K and V row ONCE (16x less
+/// KV traffic than AttentionKernel). Tiles of 16 keys, online softmax.
+constexpr int kAttnSplitTile = 16;
+constexpr int kAttnSplitStride = kHeadDim + 2;  // m, l, acc[256]
+
+__global__ __launch_bounds__(256) void AttentionSplitKernel(
+    const float* __restrict__ q, int ldq, const __half* __restrict__ kc,
+    const __half* __restrict__ vc, int pos0,
+    const std::int32_t* __restrict__ sel,
+    const std::int32_t* __restrict__ count, int sel_ld, int splits, int rows,
+    float* __restrict__ part) {
+  __shared__ __attribute__((aligned(16))) __half ks[kAttnSplitTile]
+                                                   [kHeadDim + 8];
+  __shared__ float scores[kHeads][kAttnSplitTile + 1];
+  __shared__ int key_s[kAttnSplitTile];
+  __shared__ float m_s[kHeads];
+  __shared__ float l_s[kHeads];
+  __shared__ float corr_s[kHeads];
+
+  const int sp = blockIdx.x, t = blockIdx.y;
+  const int tid = threadIdx.x;
+  const int lane = tid % kWave, wave = tid / kWave;
+  const int n = sel != nullptr ? count[t] : pos0 + t + 1;
+  const int chunk = max(64, (n + splits - 1) / splits);
+  const int j_begin = sp * chunk;
+  const int j_end = min(n, j_begin + chunk);
+  float* out_base = part + (static_cast<std::size_t>(sp) * rows + t) * kHeads *
+                               kAttnSplitStride;
+
+  if (j_begin >= j_end) {
+    if (tid < kHeads) {
+      out_base[tid * kAttnSplitStride] = -INFINITY;
+      out_base[tid * kAttnSplitStride + 1] = 0.0f;
+    }
+#pragma unroll
+    for (int h = 0; h < kHeads; ++h)
+      out_base[h * kAttnSplitStride + 2 + tid] = 0.0f;
+    return;
+  }
+
+  const std::int32_t* ids =
+      sel != nullptr ? sel + static_cast<std::size_t>(t) * sel_ld : nullptr;
+  const float* qr = q + static_cast<std::size_t>(t) * ldq;
+  // Each wave (0..7) holds 2 query heads for QK; lane l owns dims l*8..l*8+7.
+  float qv[2][8];
+#pragma unroll
+  for (int hi = 0; hi < 2; ++hi) {
+    const float* qh = qr + (2 * wave + hi) * kHeadDim + lane * 8;
+#pragma unroll
+    for (int i = 0; i < 8; ++i)
+      qv[hi][i] = qh[i];
+  }
+  if (tid < kHeads) {
+    m_s[tid] = -INFINITY;
+    l_s[tid] = 0.0f;
+  }
+  float acc[kHeads] = {};
+  const int row_k = tid / 32;        // 0..7
+  const int col_d = (tid % 32) * 8;  // 0, 8, ..., 248
+
+  for (int j0 = j_begin; j0 < j_end; j0 += kAttnSplitTile) {
+    const int u_count = min(kAttnSplitTile, j_end - j0);
+    if (tid < u_count) {
+      const int j = j0 + tid;
+      key_s[tid] = ids != nullptr ? ids[j] : j;
+    }
+    __syncthreads();
+    if (row_k < u_count)
+      *reinterpret_cast<uint4*>(&ks[row_k][col_d]) =
+          *reinterpret_cast<const uint4*>(
+              kc + static_cast<std::size_t>(key_s[row_k]) * kHeadDim + col_d);
+    if (row_k + 8 < u_count)
+      *reinterpret_cast<uint4*>(&ks[row_k + 8][col_d]) =
+          *reinterpret_cast<const uint4*>(
+              kc + static_cast<std::size_t>(key_s[row_k + 8]) * kHeadDim +
+              col_d);
+    __syncthreads();
+
+    for (int u = 0; u < u_count; ++u) {
+      const uint4 kv = *reinterpret_cast<const uint4*>(&ks[u][lane * 8]);
+      const __half* kh = reinterpret_cast<const __half*>(&kv);
+      float d0 = 0.0f, d1 = 0.0f;
+#pragma unroll
+      for (int i = 0; i < 8; ++i) {
+        const float kf = __half2float(kh[i]);
+        d0 = fmaf(qv[0][i], kf, d0);
+        d1 = fmaf(qv[1][i], kf, d1);
+      }
+      d0 = WaveSum(d0);
+      d1 = WaveSum(d1);
+      if (lane == 0) {
+        scores[2 * wave][u] = d0 * (1.0f / 16.0f);
+        scores[2 * wave + 1][u] = d1 * (1.0f / 16.0f);
+      }
+    }
+    __syncthreads();
+
+    if (tid < kHeads) {
+      float mt = -INFINITY;
+      for (int u = 0; u < u_count; ++u)
+        mt = fmaxf(mt, scores[tid][u]);
+      const float m_old = m_s[tid];
+      const float m_new = fmaxf(m_old, mt);
+      const float corr = m_old == -INFINITY ? 0.0f : expf(m_old - m_new);
+      float ls = 0.0f;
+      for (int u = 0; u < u_count; ++u) {
+        const float p = expf(scores[tid][u] - m_new);
+        scores[tid][u] = p;
+        ls += p;
+      }
+      corr_s[tid] = corr;
+      m_s[tid] = m_new;
+      l_s[tid] = l_s[tid] * corr + ls;
+    }
+    __syncthreads();
+
+#pragma unroll
+    for (int h = 0; h < kHeads; ++h)
+      acc[h] *= corr_s[h];
+    for (int u = 0; u < u_count; ++u) {
+      const float vf = __half2float(
+          vc[static_cast<std::size_t>(key_s[u]) * kHeadDim + tid]);
+#pragma unroll
+      for (int h = 0; h < kHeads; ++h)
+        acc[h] = fmaf(scores[h][u], vf, acc[h]);
+    }
+    __syncthreads();
+  }
+
+  if (tid < kHeads) {
+    out_base[tid * kAttnSplitStride] = m_s[tid];
+    out_base[tid * kAttnSplitStride + 1] = l_s[tid];
+  }
+#pragma unroll
+  for (int h = 0; h < kHeads; ++h)
+    out_base[h * kAttnSplitStride + 2 + tid] = acc[h];
+}
+
+__global__ __launch_bounds__(256) void AttentionCombineKernel(
+    const float* __restrict__ part, int splits, int rows,
+    float* __restrict__ out, int ldo) {
+  __shared__ float ms[32];
+  __shared__ float ls[32];
+  __shared__ float ws[32];
+  const int h = blockIdx.x, t = blockIdx.y, dd = threadIdx.x;
+  if (dd < splits) {
+    const float* p = part + (static_cast<std::size_t>(dd) * rows + t) * kHeads *
+                                kAttnSplitStride +
+                     h * kAttnSplitStride;
+    ms[dd] = p[0];
+    ls[dd] = p[1];
+  }
+  __syncthreads();
+  if (dd == 0) {
+    float mm = -INFINITY;
+    for (int s = 0; s < splits; ++s)
+      mm = fmaxf(mm, ms[s]);
+    float tot = 0.0f;
+    for (int s = 0; s < splits; ++s) {
+      const float w = (mm == -INFINITY || ms[s] == -INFINITY)
+                          ? 0.0f
+                          : expf(ms[s] - mm);
+      ws[s] = w;
+      tot += ls[s] * w;
+    }
+    ms[0] = tot > 0.0f ? 1.0f / tot : 0.0f;
+  }
+  __syncthreads();
+  float acc = 0.0f;
+  for (int s = 0; s < splits; ++s) {
+    const float w = ws[s];
+    if (w == 0.0f)
+      continue;
+    const float* p = part + (static_cast<std::size_t>(s) * rows + t) * kHeads *
+                                kAttnSplitStride +
+                     h * kAttnSplitStride;
+    acc = fmaf(p[2 + dd], w, acc);
+  }
+  out[static_cast<std::size_t>(t) * ldo + h * kHeadDim + dd] = acc * ms[0];
+}
+
 // ---- MoE -------------------------------------------------------------------
 
 constexpr int kExperts = 512, kUsed = 10, kLatent = 768, kExpertFf = 4096;
@@ -2360,10 +2542,22 @@ std::size_t TopKScratchBytes(int, int) {
 void Attention(hipStream_t s, const float* q, int ldq, const __half* k_cache,
                const __half* v_cache, int pos0, int rows,
                const std::int32_t* sel, const std::int32_t* count, int sel_ld,
-               float* out, int ldo) {
-  if (rows > 0)
-    AttentionKernel<<<dim3(kHeads, rows), 256, 0, s>>>(
-        q, ldq, k_cache, v_cache, pos0, sel, count, sel_ld, out, ldo);
+               float* out, int ldo, float* scratch) {
+  if (rows <= 0)
+    return;
+  if (scratch != nullptr && pos0 + rows >= 256 && rows <= 16) {
+    // Fixed split count independent of `rows` so AR (rows=1), verify
+    // (rows=2..4) and batched lanes produce bit-identical logits.
+    constexpr int splits = 32;
+    AttentionSplitKernel<<<dim3(splits, rows), 256, 0, s>>>(
+        q, ldq, k_cache, v_cache, pos0, sel, count, sel_ld, splits, rows,
+        scratch);
+    AttentionCombineKernel<<<dim3(kHeads, rows), 256, 0, s>>>(scratch, splits,
+                                                              rows, out, ldo);
+    return;
+  }
+  AttentionKernel<<<dim3(kHeads, rows), 256, 0, s>>>(
+      q, ldq, k_cache, v_cache, pos0, sel, count, sel_ld, out, ldo);
 }
 
 void RouterSelect(hipStream_t s, const float* logits, const float* bias,
