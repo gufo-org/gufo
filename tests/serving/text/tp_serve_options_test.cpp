@@ -137,6 +137,17 @@ void ChecksOptions() {
             "the highest port with room for PORT+2 passes");
   }
   {
+    // RDMA by default; TCP stays available.
+    Require(Pair(0).tp_transport == "rdma", "a pair defaults to RDMA frames");
+    auto config = Pair(1);
+    config.tp_transport = "tcp";
+    Require(CheckTpOptions(config).empty(), "a pair may choose TCP frames");
+    TextServeConfig single;
+    single.tp_transport = "tcp";
+    RequireRefused(single, "need --tp-world-size 2",
+                   "TCP frames without a pair");
+  }
+  {
     auto config = Pair(1);
     config.tp_transport = "udp";
     RequireRefused(config, "tcp or rdma", "an unknown transport");

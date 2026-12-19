@@ -110,7 +110,8 @@ gufo serve llm --model deepseek41-q2 --context 32768 --sessions 1 \
 ```
 
 Clients talk to rank 0 only. Rank 0 also listens on ports 29600 to 29602 for
-rank 1. The ranks pair, load, compare their options and model files, and
+rank 1. Once paired, the ranks send their control messages over the RDMA link
+too; `--tp-transport tcp` on both keeps them on TCP. The ranks pair, load, compare their options and model files, and
 refuse to start when they differ. `gufo serve llm --help` lists every `--tp-`
 option.
 

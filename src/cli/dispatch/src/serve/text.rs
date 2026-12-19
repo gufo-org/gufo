@@ -557,7 +557,7 @@ or 0400)",
                 b"--tp-transport",
                 b"MODE",
                 b"How the pair's control and cache connections carry frames: tcp or rdma \
-(default: tcp)",
+(default: rdma)",
                 TP,
                 Kind::Bytes,
             ),

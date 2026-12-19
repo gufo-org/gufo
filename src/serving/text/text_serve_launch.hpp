@@ -80,7 +80,9 @@ struct TextServeConfig {
   /// The pair's shared secret: the whole file, at least 32 random bytes.
   std::filesystem::path tp_token_file;
   /// How the control and bulk connections carry their frames: tcp or rdma.
-  std::string tp_transport = "tcp";
+  /// The tensor exchanges need an RDMA device anyway, and frames over it
+  /// avoid the TCP control link's stalls.
+  std::string tp_transport = "rdma";
   std::string tp_rdma_device;
   std::uint32_t tp_rdma_port = 1;
   std::optional<std::uint32_t> tp_gid_index;
