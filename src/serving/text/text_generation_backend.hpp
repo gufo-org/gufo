@@ -311,6 +311,9 @@ public:
     /// runner's ToolGrammarSyntax spells `<parameter=K>V</parameter>`), so
     /// the response parsers keep every byte of a value.
     [[nodiscard]] virtual bool QwenVerbatimValues() const { return false; }
+    /// The model's grammar ends reasoning at the compact Qwen call header
+    /// (QwenCompactCallHeader in text_model_runner.hpp).
+    [[nodiscard]] virtual bool QwenCompactCallHeader() const { return false; }
     /// Reasoning delimiters the response parsers use for this admitted
     /// request. Backends without this metadata retain `<think>`/`</think>`.
     [[nodiscard]] virtual ReasoningMarkup ReasoningDelimiters() const {

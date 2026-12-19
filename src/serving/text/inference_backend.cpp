@@ -115,6 +115,7 @@ struct TextSubmission {
   std::optional<sampling::JsonConstraint::ToolFormat> tool_format;
   std::string tool_dialect;
   bool qwen_verbatim_values{false};
+  bool qwen_compact_call_header{false};
 #if defined(GUFO_HAS_TP2)
   std::optional<TpConstraintSource> constraint_source;
 #endif
@@ -297,12 +298,14 @@ struct InferenceBackend::Impl {
         TextGenerationScheduler::Request scheduled_request,
         InitialOutputState initial = InitialOutputState::kContent,
         std::optional<sampling::JsonConstraint::ToolFormat> tool_format = {},
-        std::string tool_dialect = {}, bool qwen_verbatim_values = false)
+        std::string tool_dialect = {}, bool qwen_verbatim_values = false,
+        bool qwen_compact_call_header = false)
         : state_(std::move(model_state)),
           request_(std::move(scheduled_request)),
           tool_format_(tool_format),
           tool_dialect_(std::move(tool_dialect)),
           qwen_verbatim_values_(qwen_verbatim_values),
+          qwen_compact_call_header_(qwen_compact_call_header),
           initial_(initial),
           reasoning_(state_->scheduler->runner().ReasoningDelimiters()) {}
 
@@ -380,12 +383,17 @@ struct InferenceBackend::Impl {
 
     bool QwenVerbatimValues() const override { return qwen_verbatim_values_; }
 
+    bool QwenCompactCallHeader() const override {
+      return qwen_compact_call_header_;
+    }
+
   private:
     std::shared_ptr<const State> state_;
     TextGenerationScheduler::Request request_;
     const std::optional<sampling::JsonConstraint::ToolFormat> tool_format_;
     const std::string tool_dialect_;
     const bool qwen_verbatim_values_;
+    const bool qwen_compact_call_header_;
     const InitialOutputState initial_;
     const ext::ReasoningMarkup reasoning_;
     std::unique_ptr<TpRequest> tp_;
@@ -416,7 +424,8 @@ struct InferenceBackend::Impl {
         std::move(metadata));
     return std::make_shared<ScheduledGenerationRequest>(
         state, std::move(scheduled), submission.initial, submission.tool_format,
-        std::move(submission.tool_dialect), submission.qwen_verbatim_values);
+        std::move(submission.tool_dialect), submission.qwen_verbatim_values,
+        submission.qwen_compact_call_header);
   }
 
 #if defined(GUFO_HAS_TP2)
@@ -538,7 +547,7 @@ struct InferenceBackend::Impl {
       auto request = std::make_shared<ScheduledGenerationRequest>(
           state, std::move(scheduled), submission.initial,
           submission.tool_format, std::move(submission.tool_dialect),
-          submission.qwen_verbatim_values);
+          submission.qwen_verbatim_values, submission.qwen_compact_call_header);
       // Only once nothing else can throw, so the catch below still owns it.
       request->AttachTp(std::move(tp));
       return request;
@@ -1404,6 +1413,8 @@ InferenceBackend::start_chat(const ChatRequest& request, std::size_t max_tokens,
       .tool_dialect = std::move(tool_dialect),
       .qwen_verbatim_values =
           QwenVerbatimValues(state->scheduler->runner(), effective_request),
+      .qwen_compact_call_header =
+          QwenCompactCallHeader(state->scheduler->runner(), effective_request),
   };
 #if defined(GUFO_HAS_TP2)
   if (state->control != nullptr) {

@@ -363,6 +363,13 @@ GenerationMarkup RequestMarkup(
     const TextGenerationBackend::GenerationRequest& generation) {
   auto markup = SelectGenerationMarkup(generation.ToolDialectId());
   markup.qwen_verbatim_values = generation.QwenVerbatimValues();
+  // The runner's grammar ends reasoning at its compact header, so the parser
+  // must too, or the call stays in the reasoning.
+  static constexpr std::array<std::string_view, 2> compact_headers{
+      tokenization::QwenToolSyntax::kNativeCallOpen,
+      tokenization::QwenToolSyntax::kCompactCallOpen};
+  if (markup.qwen_calls && markup.native && generation.QwenCompactCallHeader())
+    markup.reasoning_markers = compact_headers;
   return markup;
 }
 

@@ -94,20 +94,21 @@ class ProgressRequest final
 public:
   using Backend = gufo::server::TextGenerationBackend;
 
-  ProgressRequest(std::shared_ptr<GenerationRequest> inner,
-                  std::vector<Backend::PromptProgress> progress,
-                  std::optional<gufo::sampling::JsonConstraint::ToolFormat>
-                      tool_format = {},
-                  gufo::ext::ReasoningMarkup reasoning = {"<think>",
-                                                          "</think>"},
-                  std::optional<std::string> tool_dialect = {},
-                  bool qwen_verbatim_values = false)
+  ProgressRequest(
+      std::shared_ptr<GenerationRequest> inner,
+      std::vector<Backend::PromptProgress> progress,
+      std::optional<gufo::sampling::JsonConstraint::ToolFormat> tool_format =
+          {},
+      gufo::ext::ReasoningMarkup reasoning = {"<think>", "</think>"},
+      std::optional<std::string> tool_dialect = {},
+      bool qwen_verbatim_values = false, bool qwen_compact_call_header = false)
       : inner_(std::move(inner)),
         progress_(std::move(progress)),
         tool_format_(tool_format),
         reasoning_(std::move(reasoning)),
         tool_dialect_(std::move(tool_dialect)),
-        qwen_verbatim_values_(qwen_verbatim_values) {}
+        qwen_verbatim_values_(qwen_verbatim_values),
+        qwen_compact_call_header_(qwen_compact_call_header) {}
 
   Backend::Result Wait(const Backend::TokenCallback& on_token,
                        const Backend::ProgressCallback& on_progress,
@@ -132,6 +133,9 @@ public:
     return tool_dialect_ ? tool_dialect_ : GenerationRequest::ToolDialectId();
   }
   bool QwenVerbatimValues() const override { return qwen_verbatim_values_; }
+  bool QwenCompactCallHeader() const override {
+    return qwen_compact_call_header_;
+  }
 
 private:
   std::shared_ptr<GenerationRequest> inner_;
@@ -140,6 +144,7 @@ private:
   const gufo::ext::ReasoningMarkup reasoning_;
   const std::optional<std::string> tool_dialect_;
   const bool qwen_verbatim_values_;
+  const bool qwen_compact_call_header_;
 };
 
 class FakeBackend final : public gufo::server::TextGenerationBackend {
@@ -256,7 +261,8 @@ public:
     return std::make_shared<ProgressRequest>(
         TextGenerationBackend::start_chat(request, max_tokens, sampling,
                                           is_cancelled, stream_output),
-        progress, tool_format, reasoning, tool_dialect, qwen_verbatim_values);
+        progress, tool_format, reasoning, tool_dialect, qwen_verbatim_values,
+        qwen_compact_call_header);
   }
 
   [[nodiscard]] std::size_t count_tokens(std::string_view text) const override {
@@ -287,6 +293,7 @@ public:
   // Selects the parsers by identity instead of tool_format.
   std::optional<std::string> tool_dialect;
   bool qwen_verbatim_values{false};
+  bool qwen_compact_call_header{false};
   void Use(Dialect dialect) {
     using Format = gufo::sampling::JsonConstraint::ToolFormat;
     tool_format.reset();
@@ -4263,6 +4270,81 @@ void TestNativeToolImplicitReasoningEnd() {
   }
 }
 
+// MiMo's grammar ends reasoning at its compact header <tool_call><function=,
+// and the model calls tools from inside the thought without </think>, as
+// vLLM's and SGLang's Qwen3 reasoning parsers allow. The response parsers end
+// reasoning at the same header; Qwen's own grammar never ends it there, so a
+// compact call in a Qwen thought stays reasoning.
+void TestQwenCompactCallHeaderEndsReasoning() {
+  const std::string thought = "Let me look at both files.\n";
+  const std::string call =
+      "<tool_call><function=read><parameter=path>a.txt</parameter>"
+      "</function></tool_call>";
+  for (const bool compact : {false, true})
+    for (const bool stream : {false, true}) {
+      auto body = gufo::json::parse(R"({
+        "model":"test-model","messages":[{"role":"user","content":"read a"}],
+        "reasoning_effort":"high",
+        "tools":[{"type":"function","function":{"name":"read","parameters":{
+          "type":"object","properties":{"path":{"type":"string"}},
+          "required":["path"]}}}]})");
+      body["stream"] = stream;
+      FakeBackend backend;
+      backend.Use(Dialect::kQwen);
+      backend.qwen_verbatim_values = compact;
+      backend.qwen_compact_call_header = compact;
+      // MiMo opens its own thought.
+      backend.initial_output_state_override =
+          FakeBackend::InitialOutputState::kAuto;
+      for (const char byte : "<think>" + thought + call)
+        backend.pieces.emplace_back(1, byte);
+      const auto response =
+          gufo::server::HandleOpenAiChat(Request(body.dump()), backend);
+      Expect(response.status == 200, "compact header request succeeds");
+      std::string reasoning, arguments, finish;
+      if (!stream) {
+        const auto result = gufo::json::parse(response.body);
+        const auto& choice = result.find("choices")->items()[0];
+        finish = choice.member_str("finish_reason");
+        const auto& message = *choice.find("message");
+        reasoning = message.member_str("reasoning_content");
+        if (const auto* tools = message.find("tool_calls"))
+          for (const auto& tool : tools->items())
+            arguments += tool.find("function")->member_str("arguments");
+      } else {
+        response.streaming_body([&](std::string_view piece) {
+          if (piece == "data: [DONE]\n\n")
+            return true;
+          const auto event =
+              gufo::json::parse(piece.substr(piece.find("data: ") + 6));
+          if (const auto* choices = event.find("choices"))
+            for (const auto& choice : choices->items()) {
+              if (!choice.member_str("finish_reason").empty())
+                finish = choice.member_str("finish_reason");
+              if (const auto* delta = choice.find("delta")) {
+                reasoning += delta->member_str("reasoning_content");
+                if (const auto* tools = delta->find("tool_calls"))
+                  for (const auto& tool : tools->items())
+                    arguments += tool.find("function")->member_str("arguments");
+              }
+            }
+          return true;
+        });
+      }
+      if (compact) {
+        Expect(finish == "tool_calls" &&
+                   gufo::json::parse(arguments).member_str("path") == "a.txt",
+               "a compact call header ends a compact runner's reasoning");
+        Expect(reasoning == thought,
+               "the compact call is not left in the reasoning");
+      } else {
+        Expect(finish == "stop" && arguments.empty() &&
+                   reasoning == thought + call,
+               "a compact header in a Qwen thought stays reasoning");
+      }
+    }
+}
+
 void TestToolMarkersInsideConstrainedReasoning() {
   using gufo::json::Value;
   using Finish = gufo::server::TextGenerationBackend::FinishReason;
@@ -8190,6 +8272,7 @@ int main() {
   TestResponsesPromptProgress();
   TestToolMarkersInsideConstrainedReasoning();
   TestNativeToolImplicitReasoningEnd();
+  TestQwenCompactCallHeaderEndsReasoning();
   TestToolMarkersWhenToolsDisabled();
   TestBracketDenseContent();
   TestStopSequencesAndDefaultFields();

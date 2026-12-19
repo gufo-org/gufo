@@ -1978,6 +1978,8 @@ void TestProviderToolDialectSelection() {
     raw.syntax_ = Constraint::Syntax(Constraint::ToolFormat::kQwen);
     Expect(!gufo::server::QwenVerbatimValues(raw, request),
            "Qwen's own spelling frames values with newlines");
+    Expect(!gufo::server::QwenCompactCallHeader(raw, request),
+           "Qwen's own header ends reasoning after a newline");
     raw.syntax_.name_prefix = "<function=";
     raw.syntax_.name_suffix = ">";
     raw.syntax_.close = "</function></tool_call>";
@@ -1986,6 +1988,11 @@ void TestProviderToolDialectSelection() {
     raw.syntax_.tagged->value_close = "</parameter>";
     Expect(gufo::server::QwenVerbatimValues(raw, request),
            "a compact Qwen spelling writes values verbatim");
+    Expect(gufo::server::QwenCompactCallHeader(raw, request),
+           "a compact Qwen header ends reasoning without a newline");
+    raw.syntax_.reasoning_header = false;
+    Expect(!gufo::server::QwenCompactCallHeader(raw, request),
+           "a grammar whose headers never end reasoning has none to parse");
   }
   // Under the ban, a grammar close that extends the parser's is strict, the
   // thought is required and the parser's close ends the answer: Inkling's

@@ -52,6 +52,9 @@ struct QwenToolSyntax {
   /// The exact canonical opener the renderer writes. Requests constrained to
   /// the native dialect admit this spelling as an implicit reasoning boundary.
   static constexpr std::string_view kNativeCallOpen = "<tool_call>\n<function=";
+  /// The opener of a runner whose ToolGrammarSyntax drops the newline, as
+  /// MiMo's template does; its grammar ends reasoning at this header.
+  static constexpr std::string_view kCompactCallOpen = "<tool_call><function=";
 };
 
 /// One parameter exactly as the model wrote it, before the API surface decides
