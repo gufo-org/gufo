@@ -308,6 +308,9 @@ constexpr int kCompletionSend = 0;
 constexpr int kCompletionWrite = 1;
 constexpr int kCompletionReceive = 1 << 7;
 constexpr int kCompletionReceiveWriteWithImmediate = kCompletionReceive + 1;
+// enum ibv_wc_status
+constexpr int kStatusWorkRequestFlushed = 5;
+constexpr int kStatusRetryExceeded = 12;
 // enum ibv_wc_flags
 constexpr unsigned kCompletionWithImmediate = 1U << 1;
 // enum ibv_send_flags

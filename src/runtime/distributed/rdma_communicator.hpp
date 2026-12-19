@@ -40,7 +40,10 @@ struct RdmaCommunicatorConfig {
   std::uint32_t rank{0};
   /// HIP device of this rank.
   int hip_device{0};
-  /// The verbs device and port, for example usb4_rdma0 and 1.
+  /// The verbs device and port, for example usb4_rdma0 and 1. The ranks
+  /// choose a pair of devices on one cable from their node descriptions when
+  /// the device is empty on either rank or the two are not on one cable
+  /// (SelectRdmaDevices).
   std::string rdma_device;
   std::uint8_t rdma_port{1};
   /// The GID table entry; unset uses 0 on InfiniBand and on RoCE the port's

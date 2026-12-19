@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <iostream>
@@ -32,7 +33,9 @@ constexpr int kEventDeviceFatal = 8;
 constexpr int kEventPortActive = 9;
 constexpr int kEventPortError = 10;
 constexpr int kReceiveWriteWithImmediate = (1 << 7) + 1;
+constexpr int kStatusWorkRequestFlushed = 5;
 constexpr int kStatusRemoteAccess = 10;
+constexpr int kStatusRetryExceeded = 12;
 
 // A macro, so that `message`, which often reads an error the condition just
 // set, is built after the condition.
@@ -51,6 +54,8 @@ struct Hooks {
   int (*push_async_event)(int, std::uint32_t);
   int (*complete_receive)(std::uint32_t, int, std::uint32_t, std::uint32_t);
   void (*fail_next_send)(int);
+  void (*fail_next_post)(int);
+  void (*fail_next_create)(int);
   void (*set_next_qp_num)(std::uint32_t);
   int (*cq_serial)();
   void (*last_send)(int*, int*, std::uint32_t*);
@@ -75,6 +80,10 @@ Hooks LoadHooks() {
       find("gufo_fake_complete_receive"));
   hooks.fail_next_send = reinterpret_cast<decltype(hooks.fail_next_send)>(
       find("gufo_fake_fail_next_send"));
+  hooks.fail_next_post = reinterpret_cast<decltype(hooks.fail_next_post)>(
+      find("gufo_fake_fail_next_post"));
+  hooks.fail_next_create = reinterpret_cast<decltype(hooks.fail_next_create)>(
+      find("gufo_fake_fail_next_create"));
   hooks.set_next_qp_num = reinterpret_cast<decltype(hooks.set_next_qp_num)>(
       find("gufo_fake_set_next_qp_num"));
   hooks.cq_serial =
@@ -335,6 +344,8 @@ void Run(bool old) {
           "the failure does not name the status: " + failed);
   REQUIRE(ordered->Poll(completion, 16, &error) == -1,
           "a failed queue polled clean again");
+  REQUIRE(!device->LinkStopped(),
+          "a remote access error is not a stopped link");
 
   // 11. DMA-BUF registration needs rdma-core 34.
   const int fd = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
@@ -355,6 +366,66 @@ void Run(bool old) {
           "a fatal device error was not reported: " + error);
   RequireWait(*fresh, 0, rdma::Wait::kError,
               "Await after a fatal device error");
+
+  // 13. A flushed or retry-exceeded work request, or a queue pair that is
+  // not connected, is a link the driver stopped: each fails and marks its
+  // device, and only its device.
+  for (const int status : {kStatusWorkRequestFlushed, kStatusRetryExceeded}) {
+    auto stopped = Made(rdma::Device::Open("fake0", 1, 1, &error),
+                        "Open fake0 again", error);
+    auto other = Made(rdma::Device::Open("fake0", 1, 1, &error),
+                      "Open fake0 once more", error);
+    auto cq = Made(rdma::CompletionQueue::Create(*stopped, 16, &error),
+                   "stopped completion queue", error);
+    auto qp = Made(rdma::QueuePair::Create(*stopped, *cq, *cq, 16, 16, &error),
+                   "stopped queue pair", error);
+    auto stopped_region = Made(
+        rdma::Region::Register(*stopped, 4096, false, &error), "region", error);
+    REQUIRE(!stopped->LinkStopped(), "a fresh device reports a stopped link");
+    hooks.fail_next_send(status);
+    REQUIRE(qp->PostSend(60, *stopped_region, 0, 8, &error),
+            "PostSend failed: " + error);
+    std::string flushed;
+    REQUIRE(cq->Poll(completion, 16, &flushed) == -1 &&
+                Contains(flushed, "work request 60") &&
+                Contains(flushed, "status " + std::to_string(status)),
+            "the injected completion error was not reported: " + flushed);
+    REQUIRE(stopped->LinkStopped(),
+            "status " + std::to_string(status) + " did not stop the link");
+    REQUIRE(!other->LinkStopped(), "another device reports a stopped link");
+  }
+  {
+    auto stopped = Made(rdma::Device::Open("fake0", 1, 1, &error),
+                        "Open fake0 for ENOTCONN", error);
+    auto qp = Made(rdma::QueuePair::Create(*stopped, 16, 16, &error),
+                   "ENOTCONN queue pair", error);
+    auto stopped_region = Made(
+        rdma::Region::Register(*stopped, 4096, false, &error), "region", error);
+    hooks.fail_next_post(EINVAL);
+    std::string posted;
+    REQUIRE(!qp->PostSend(70, *stopped_region, 0, 8, &posted) &&
+                !stopped->LinkStopped(),
+            "EINVAL from post_send stopped the link: " + posted);
+    hooks.fail_next_post(ENOTCONN);
+    REQUIRE(!qp->PostSend(71, *stopped_region, 0, 8, &posted) &&
+                Contains(posted, "RDMA post send") && stopped->LinkStopped(),
+            "ENOTCONN from post_send did not stop the link: " + posted);
+  }
+  {
+    // A queue pair the driver cannot create: EINVAL is not a stopped link,
+    // ENOTCONN (no live rail) is.
+    auto stopped = Made(rdma::Device::Open("fake0", 1, 1, &error),
+                        "Open fake0 for create", error);
+    std::string created;
+    hooks.fail_next_create(EINVAL);
+    REQUIRE(rdma::QueuePair::Create(*stopped, 16, 16, &created) == nullptr &&
+                !stopped->LinkStopped(),
+            "EINVAL from create_qp stopped the link: " + created);
+    hooks.fail_next_create(ENOTCONN);
+    REQUIRE(rdma::QueuePair::Create(*stopped, 16, 16, &created) == nullptr &&
+                Contains(created, "RDMA queue pair") && stopped->LinkStopped(),
+            "ENOTCONN from create_qp did not stop the link: " + created);
+  }
 }
 
 /// After every object is gone: libibverbs waits in destroy for events that

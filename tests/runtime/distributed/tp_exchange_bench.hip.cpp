@@ -5,9 +5,12 @@
 // first:
 //
 //   distributed_tp_exchange_bench --rank 0 --bind ADDR:29620 --token-file T \
-//       --rdma DEV
+//       [--rdma DEV]
 //   distributed_tp_exchange_bench --rank 1 --peer ADDR:29620 --token-file T \
-//       --rdma DEV
+//       [--rdma DEV]
+//
+// Without --rdma, or with names on different cables, the ranks pick two
+// devices on one cable (see RdmaCommunicatorConfig::rdma_device).
 //
 // The bootstrap and the bench's barriers run over the authenticated TP=2
 // link of the serving layer (TCP, tagged frames, not encrypted); T holds the
@@ -834,7 +837,7 @@ int main(int argc, char** argv) {
       std::fprintf(
           stderr,
           "usage: %s --rank 0|1 (--bind ADDR:PORT | --peer HOST:PORT) "
-          "--token-file PATH --rdma DEVICE [--rdma-port N] [--gid N] "
+          "--token-file PATH [--rdma DEVICE] [--rdma-port N] [--gid N] "
           "[--hip-device N] "
           "[--host-windows] [--window-mib N] [--iterations N] [--bulk-mib N] "
           "[--pipeline-work-us US[,US...]] "
@@ -844,13 +847,12 @@ int main(int argc, char** argv) {
     }
   }
   options.config.rank = options.rank;
-  if (options.config.rdma_device.empty() || options.rank > 1 ||
-      options.token_file.empty() ||
+  if (options.rank > 1 || options.token_file.empty() ||
       (options.rank == 0 && options.bind.empty()) ||
       (options.rank == 1 && options.peer.empty())) {
     std::fprintf(stderr,
-                 "--rdma and --token-file are required, with --bind for "
-                 "rank 0 and --peer for rank 1\n");
+                 "--token-file is required, with --bind for rank 0 and "
+                 "--peer for rank 1\n");
     return 2;
   }
   return Run(options);

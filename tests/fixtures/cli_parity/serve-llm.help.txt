@@ -71,7 +71,7 @@ Tensor Parallel (TP=2):
       --tp-peer <HOST:PORT>    Rank 1: rank 0's --tp-bind
       --tp-token-file <PATH>   File holding the pair's shared secret, 32 to 4096 random bytes; both ranks read the same contents. It must belong to the serving user and be private to it (mode 0600 or 0400)
       --tp-transport <MODE>    How the pair's control and cache connections carry frames: tcp or rdma (default: tcp)
-      --tp-rdma-device <NAME>  RDMA device of the tensor exchanges (required with --tp-world-size 2)
+      --tp-rdma-device <NAME>  RDMA device of the tensor exchanges (default: a device on the same cable as the peer's, from node_desc; required with --tp-transport rdma)
       --tp-rdma-port <N>       RDMA device port (default: 1)
       --tp-gid-index <N>       RDMA GID index (default: 0 on InfiniBand, the port's RoCE v2 GID on RoCE)
 

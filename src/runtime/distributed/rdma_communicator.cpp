@@ -14,6 +14,7 @@
 
 #include "src/platform/os/cpu_topology.hpp"
 #include "src/platform/os/rdma.hpp"
+#include "src/runtime/distributed/rdma_cable.hpp"
 #include "src/runtime/distributed/rdma_gid.hpp"
 #include "src/runtime/distributed/tp_exchange_kernels.hpp"
 #include "src/runtime/distributed/tp_exchange_protocol.hpp"
@@ -25,7 +26,7 @@ namespace rdma = platform::rdma;
 using Clock = std::chrono::steady_clock;
 
 constexpr std::uint32_t kMagic = 0x47555443U;  // "GUTC"
-constexpr std::uint32_t kVersion = 2;
+constexpr std::uint32_t kVersion = 3;
 constexpr std::uint32_t kReady = 0x47555244U;  // "GURD"
 // Exchanges use the windows in turn. Three, because the add reading an
 // overlapped exchange's partial may still be queued when the exchange after
@@ -63,13 +64,54 @@ constexpr auto kGpuWaitMargin = std::chrono::minutes(1);
 // How long closing the communicator waits for its abort to leave: destroying
 // the queue pair flushes a send still queued.
 constexpr auto kAbortDrain = std::chrono::milliseconds(100);
+// Part of every RdmaLinkStoppedMessage, so a message is wrapped once.
+constexpr std::string_view kLinkStoppedMarker =
+    "docs/two-machines/troubleshooting.md";
 
-// The bootstrap runs three rounds: placement, link and ready. A rank that
-// fails between rounds still sends the next round, marked failed, so the
+// The bootstrap runs four rounds: devices, placement, link and ready. A rank
+// that fails between rounds still sends the next round, marked failed, so the
 // peer stops there instead of waiting for a message that never comes.
-constexpr int kSetupRounds = 3;
+constexpr int kSetupRounds = 4;
 constexpr std::uint32_t kSetupOk = 0;
 constexpr std::uint32_t kSetupFailed = 1;
+
+// Verbs device names and node descriptions are at most 64 bytes with their
+// terminator (IB_DEVICE_NAME_MAX, IB_DEVICE_NODE_DESC_MAX).
+constexpr std::size_t kNameBytes = 64;
+constexpr std::size_t kMaxDevices = 16;
+
+struct DeviceEntry {
+  char name[kNameBytes]{};
+  char node_desc[kNameBytes]{};
+  std::uint32_t active{0};
+  std::uint32_t reserved{0};
+};
+
+/// A rank's verbs devices that have the TP port, and the device it was
+/// given, for the ranks to choose a pair on one cable (SelectRdmaDevices).
+struct DevicesMessage {
+  std::uint32_t magic{kMagic};
+  std::uint32_t version{kVersion};
+  std::uint32_t status{kSetupOk};
+  std::uint32_t rank{0};
+  std::uint32_t count{0};
+  std::uint32_t reserved{0};
+  char requested[kNameBytes]{};
+  DeviceEntry devices[kMaxDevices]{};
+};
+
+/// Copies `text` into a fixed field, cut to leave its terminator.
+template<std::size_t N>
+void CopyName(char (&field)[N], const std::string& text) {
+  const std::size_t bytes = std::min(text.size(), N - 1);
+  std::memcpy(field, text.data(), bytes);
+  field[bytes] = '\0';
+}
+
+template<std::size_t N>
+std::string ReadName(const char (&field)[N]) {
+  return std::string(field, strnlen(field, N));
+}
 
 struct PlacementMessage {
   std::uint32_t magic{kMagic};
@@ -195,12 +237,18 @@ void FailSetup(TpBootstrap& bootstrap, const SetupRounds& rounds) {
   std::string ignored;
   switch (rounds.next) {
     case 0: {
+      DevicesMessage remote;
+      (void)ExchangeMessage(bootstrap, DevicesMessage{.status = kSetupFailed},
+                            &remote, &ignored);
+      break;
+    }
+    case 1: {
       PlacementMessage remote;
       (void)ExchangeMessage(bootstrap, PlacementMessage{.status = kSetupFailed},
                             &remote, &ignored);
       break;
     }
-    case 1: {
+    case 2: {
       LinkMessage remote;
       (void)ExchangeMessage(bootstrap, LinkMessage{.status = kSetupFailed},
                             &remote, &ignored);
@@ -294,6 +342,9 @@ public:
       initialized_ = true;
       return true;
     }
+    if (error != nullptr && device_ != nullptr && device_->LinkStopped()) {
+      *error = RdmaLinkStoppedMessage(config_.rdma_device, *error);
+    }
     FailSetup(bootstrap, rounds);
     return false;
   }
@@ -316,6 +367,8 @@ public:
   }
   [[nodiscard]] std::string Describe() const override {
     return "rdma_device=" + config_.rdma_device +
+           " peer_rdma_device=" + peer_rdma_device_ +
+           " rdma_pairing=" + (paired_by_cable_ ? "cable" : "names") +
            " port=" + std::to_string(config_.rdma_port) + " link=" +
            (link_layer_ == rdma::LinkLayer::kEthernet ? "roce_v2"
                                                       : "infiniband") +
@@ -680,6 +733,9 @@ private:
       return false;
     }
     UseBlockingSync();
+    if (!ChooseDevice(bootstrap, rounds, error)) {
+      return false;
+    }
     std::uint32_t gid_index = 0;
     if (!SelectGid(config_, &link_layer_, &gid_index, error)) {
       return false;
@@ -806,6 +862,66 @@ private:
     return true;
   }
 
+  /// The first bootstrap round: the ranks describe their devices and choose
+  /// a pair on one cable unless the configured names already are one. Sets
+  /// `config_.rdma_device` to this rank's choice.
+  [[nodiscard]] bool ChooseDevice(TpBootstrap& bootstrap, SetupRounds* rounds,
+                                  std::string* error) {
+    std::vector<rdma::DeviceInfo> listed;
+    if (!rdma::ListDevices(&listed, error)) {
+      return false;
+    }
+    DevicesMessage local{.rank = config_.rank};
+    CopyName(local.requested, config_.rdma_device);
+    std::vector<RdmaDeviceEntry> mine;
+    for (const auto& device : listed) {
+      const auto port = std::find_if(device.ports.begin(), device.ports.end(),
+                                     [&](const rdma::PortInfo& info) {
+                                       return info.number == config_.rdma_port;
+                                     });
+      if (!device.error.empty() || port == device.ports.end() ||
+          device.name.size() >= kNameBytes || mine.size() == kMaxDevices) {
+        continue;
+      }
+      DeviceEntry& entry = local.devices[mine.size()];
+      CopyName(entry.name, device.name);
+      CopyName(entry.node_desc, device.node_desc);
+      entry.active = port->active ? 1U : 0U;
+      mine.push_back({.name = device.name,
+                      .node_desc = ReadName(entry.node_desc),
+                      .active = port->active});
+    }
+    local.count = static_cast<std::uint32_t>(mine.size());
+    DevicesMessage remote;
+    if (!SetupRound(bootstrap, rounds, local, &remote, error)) {
+      return false;
+    }
+    if (remote.rank != 1U - config_.rank || remote.count > kMaxDevices) {
+      SetError(error,
+               "TP RDMA peer disagrees on rank or lists too many devices");
+      return false;
+    }
+    std::vector<RdmaDeviceEntry> theirs;
+    for (std::uint32_t at = 0; at < remote.count; ++at) {
+      theirs.push_back({.name = ReadName(remote.devices[at].name),
+                        .node_desc = ReadName(remote.devices[at].node_desc),
+                        .active = remote.devices[at].active != 0});
+    }
+    std::array<std::string, 2> names;
+    names[config_.rank] = config_.rdma_device;
+    names[1U - config_.rank] = ReadName(remote.requested);
+    const auto& rank0 = config_.rank == 0 ? mine : theirs;
+    const auto& rank1 = config_.rank == 0 ? theirs : mine;
+    const auto choice = SelectRdmaDevices(rank0, rank1, names, error);
+    if (!choice.has_value()) {
+      return false;
+    }
+    config_.rdma_device = choice->device[config_.rank];
+    peer_rdma_device_ = choice->device[1U - config_.rank];
+    paired_by_cable_ = choice->by_cable;
+    return true;
+  }
+
   struct Job {
     hipEvent_t ready{nullptr};
     const float* data{nullptr};
@@ -849,6 +965,11 @@ private:
   /// caller to tell the peer over its control channel. Any thread; under no
   /// lock but its own.
   void Poison(std::string* error, std::string message) {
+    // A stopped link fails every later exchange too: say what brings it back.
+    if (device_ != nullptr && device_->LinkStopped() &&
+        message.find(kLinkStoppedMarker) == std::string::npos) {
+      message = RdmaLinkStoppedMessage(config_.rdma_device, message);
+    }
     {
       std::lock_guard lock(error_mutex_);
       if (first_error_.empty()) {
@@ -1526,6 +1647,9 @@ private:
 
   RdmaCommunicatorConfig config_;
   net::Socket watch_;
+  // The peer's device, and whether the pair was chosen by cable.
+  std::string peer_rdma_device_;
+  bool paired_by_cable_{false};
   rdma::LinkLayer link_layer_{rdma::LinkLayer::kUnspecified};
   std::unique_ptr<rdma::Device> device_;
   std::unique_ptr<rdma::CompletionQueue> cq_;

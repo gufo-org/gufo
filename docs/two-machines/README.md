@@ -114,6 +114,11 @@ rank 1. The ranks pair, load, compare their options and model files, and
 refuse to start when they differ. `gufo serve llm --help` lists every `--tp-`
 option.
 
+With USB4 cables, `--tp-rdma-device` may differ between the machines or be
+left out: the ranks compare each device's cable (its `node_desc`) and pick two
+devices on the same cable. The `tp_communicator` log line names both
+(`rdma_device`, `peer_rdma_device`, `rdma_pairing=cable`).
+
 > **Warning:** the token authenticates the pair, but model inputs cross the
 > pairing address in the clear. Bind it to a network the two machines own.
 

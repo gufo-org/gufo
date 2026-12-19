@@ -2295,6 +2295,24 @@ endfunction()
     set_tests_properties(platform_rdma_events_old_test PROPERTIES
       LABELS "cpu;platform" TIMEOUT 30 ENVIRONMENT
       "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_old>")
+    # The TP communicator's fatal path when the driver stops the link,
+    # against the same fake (injected flushed completion and ENOTCONN).
+    if(TARGET gufo_distributed_hip)
+      add_executable(distributed_rdma_link_stop_test
+        tests/runtime/distributed/rdma_link_stop_test.cpp)
+      set_source_files_properties(
+        tests/runtime/distributed/rdma_link_stop_test.cpp
+        PROPERTIES LANGUAGE HIP)
+      target_link_libraries(distributed_rdma_link_stop_test PRIVATE
+        gufo_distributed_hip hip::host ${CMAKE_DL_LIBS})
+      add_dependencies(distributed_rdma_link_stop_test
+        platform_rdma_fake_verbs_current)
+      add_test(NAME distributed_rdma_link_stop_test
+        COMMAND distributed_rdma_link_stop_test)
+      set_tests_properties(distributed_rdma_link_stop_test PROPERTIES
+        LABELS "distributed;hip;gpu;rdna35" TIMEOUT 60 ENVIRONMENT
+        "LD_LIBRARY_PATH=$<TARGET_FILE_DIR:platform_rdma_fake_verbs_current>")
+    endif()
   endif()
 
   add_library(npu_dispatch_fixture SHARED tests/platform/npu/npu_dispatch_fixture.cpp)

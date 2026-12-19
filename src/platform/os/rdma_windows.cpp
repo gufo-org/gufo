@@ -71,6 +71,10 @@ bool Device::CheckEvents(std::string* error) {
   return Unavailable(error);
 }
 
+bool Device::LinkStopped() const noexcept {
+  return false;
+}
+
 std::unique_ptr<Device> Device::Open(const std::string&, std::uint8_t, int,
                                      std::string* error) {
   (void)Unavailable(error);
