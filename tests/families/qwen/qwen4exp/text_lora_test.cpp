@@ -2580,8 +2580,22 @@ void CheckPrefillBoundaries(q::Model& m, const Selection& selected) {
   Require(restored->Sync(std::span(prompt).first(1025), &error), error);
   Require(BitEqual(restored->Logits(), through->Logits()),
           "adapted in-pass checkpoint continuation differs");
+  // A pass with fewer rows than its checkpoints plus its tail projects each
+  // checkpoint's head row on its own. The last one ends the pass, so its
+  // logits are the tail row's.
+  auto short_pass = make(selected), short_restored = make(selected);
+  std::vector<std::unique_ptr<q::SessionSnapshot>> ends;
+  const std::uint32_t short_boundaries[] = {101, 102, 103};
+  Require(short_pass->Sync(std::span(prompt).first(100), &error) &&
+              short_pass->SyncThrough(std::span(prompt).first(103),
+                                      short_boundaries, &ends, &error) &&
+              ends.size() == 3 &&
+              short_restored->RestoreSnapshot(*ends.back(), &error),
+          error);
+  Require(BitEqual(short_restored->Logits(), short_pass->Logits()),
+          "adapted checkpoint of a short pass differs from its tail");
   std::cout << "prefill of 1023/1024/1025 rows split-invariant; checkpoint "
-               "and continuation exact\n";
+               "and continuation exact; short-pass checkpoint exact\n";
 }
 
 // The middle of three equally wide MTP lanes starts a third into the rows.
