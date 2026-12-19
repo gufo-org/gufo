@@ -118,6 +118,12 @@ struct HttpServerOptions {
   std::size_t max_request_body_bytes{static_cast<std::size_t>(128) * 1024 *
                                      1024};
   std::size_t max_connections{16};
+  /// CORS `Access-Control-Allow-Origin` policy: `*` (default), `none` (omit
+  /// `Access-Control-*` headers), or a single `<scheme>://<host>[:<port>]`
+  /// origin. When not `*`, non-`OPTIONS` browser requests carrying a
+  /// disallowed `Origin` header (including WebSocket upgrades and
+  /// CORS-safelisted POSTs) are rejected with 403 `forbidden_origin`.
+  std::string cors_origin{"*"};
   std::chrono::milliseconds sse_heartbeat_interval{std::chrono::seconds(15)};
   /// Reuse HTTP/1.1 connections for sequential requests. The CLI enables it;
   /// embedders that assume one request per socket keep the old behavior.
@@ -138,6 +144,13 @@ struct HttpServerOptions {
 /// True for a numeric IPv4 or IPv6 literal `HttpServer` can bind. Host names
 /// are not resolved; IPv6 link-local literals may carry a `%<interface>` scope.
 bool IsListenAddress(const std::string& host);
+
+/// True for a valid `--cors-origin` value: `*`, `none`, or
+/// `<scheme>://<host>[:<port>]` with lowercase RFC 6454 scheme/host, valid
+/// port (1..=65535, omitting default `:80` for `http` and `:443` for `https`),
+/// and no path, query, fragment, userinfo, whitespace, or control bytes (at
+/// most 256 bytes).
+[[nodiscard]] bool IsValidCorsOrigin(std::string_view origin) noexcept;
 
 /// True once SIGINT or SIGTERM asked a running `HttpServer` (with
 /// `handle_signals`) to stop: its graceful shutdown has started.

@@ -20,6 +20,7 @@ Server:
   -j, --sessions <N>           Preallocated GPU request sessions
       --max-connections <N>    Maximum simultaneous HTTP connections
       --max-request-bytes <N>  Maximum HTTP request body bytes
+      --cors-origin <ORIGIN>   CORS Access-Control-Allow-Origin: *, none, or scheme://host[:port] (default: *)
 
 Logging:
       --log-level <LEVEL>  Log verbosity: error, warn, info or debug (default: info)

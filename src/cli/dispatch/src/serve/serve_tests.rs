@@ -200,8 +200,98 @@ fn modality_defaults_set_by_the_command_line() {
 fn overview_lists_every_modality() {
     let text = String::from_utf8(overview()).unwrap();
     assert!(text.contains("Usage: gufo serve [OPTIONS] [COMMAND]\n"), "{text}");
+    assert!(text.contains("--cors-origin <ORIGIN>"), "{text}");
     assert!(text.contains("--log-level <LEVEL>"), "{text}");
     assert!(text.contains("\n  embedding          Serve EmbeddingGemma 2"), "{text}");
     assert!(text.contains("\n  frame-postprocess  Serve upscaling"), "{text}");
     assert!(text.contains("-h, --help"), "{text}");
+}
+
+#[test]
+fn cors_origin_validates_and_reaches_server_config() {
+    let (plain, _, _) = text::parse(&args(&["-m", "a.gguf"]), &[], &float).unwrap().unwrap();
+    assert_eq!(plain.cors_origin, None);
+    assert!(!plain.ffi().cors_origin.set);
+
+    let exact_max = format!("https://{}.test", "a".repeat(243));
+    assert_eq!(exact_max.len(), 256);
+    for valid in [
+        "*",
+        "none",
+        "http://localhost:3000",
+        "https://app.example.com",
+        "http://[::1]:8080",
+        "https://[::1]",
+        "http://[::ffff:127.0.0.1]:8080",
+        "onlyoffice://plugin",
+        "chrome-extension://abcdefghijklmnop",
+        exact_max.as_str(),
+    ] {
+        let (server, _, _) =
+            text::parse(&args(&["--cors-origin", valid, "-m", "a.gguf"]), &[], &float)
+                .unwrap()
+                .unwrap();
+        assert_eq!(server.cors_origin.as_deref(), Some(valid.as_bytes()), "{valid}");
+        assert!(server.ffi().cors_origin.set, "{valid}");
+    }
+    let (embed_server, _, _) =
+        embedding::parse(&args(&["--cors-origin=none", "-m", "/dir"]), &[], &float)
+            .unwrap()
+            .unwrap();
+    assert_eq!(embed_server.cors_origin.as_deref(), Some(&b"none"[..]));
+
+    let too_long = format!("https://{}.test", "a".repeat(244));
+    assert_eq!(too_long.len(), 257);
+    for invalid in [
+        "",
+        "NONE",
+        "null",
+        "HTTPS://app.example.com",
+        "https://App.Example.com",
+        "http://example.com:80",
+        "https://example.com:443",
+        "http://[::1]:80",
+        "https://[::1]:443",
+        "http://:8080",
+        "http://host:",
+        "http://host:0",
+        "http://host:08080",
+        "http://host:65536",
+        "http://host:abc",
+        "http://[]",
+        "http://[:]",
+        "http://[:::]",
+        "http://[::1",
+        "http://[::1]extra",
+        "http://[1234]",
+        "http://[1:2:3:4:5:6:7:8:9]",
+        "http://[...:]/",
+        "http://[not-ipv6]",
+        "http://-",
+        "http://-a.test",
+        "http://a-.test",
+        "http://a.test.",
+        "http://host;evil=1",
+        "http://<script>",
+        "http://.example.com",
+        "http://example..com",
+        "http://localhost:3000/",
+        "https://app.example.com/path",
+        "https://app.example.com?q=1",
+        "https://app.example.com#frag",
+        "https://user@app.example.com",
+        "https://*.example.com",
+        "https://a.example.com,https://b.example.com",
+        "https://a.example.com\r\nX-Test: 1",
+        "https://a.example.com ",
+        "1http://a.example.com",
+        "https://",
+        too_long.as_str(),
+    ] {
+        assert_eq!(
+            error(text::parse(&args(&["--cors-origin", invalid, "-m", "a.gguf"]), &[], &float)),
+            "--cors-origin must be *, none, or an origin (scheme://host[:port])",
+            "{invalid:?}"
+        );
+    }
 }
