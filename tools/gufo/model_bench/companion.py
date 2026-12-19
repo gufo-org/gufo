@@ -411,6 +411,7 @@ class Session:
         document, run_id = apply_record(
             document, record, bench.load_registry(bench.registry_path(self.root)), model_id=self.config.model,
             source=self.source, fingerprint=self.fingerprint, patch_id=self.patch_id,
+            extension=getattr(self.config, "extension", None),
             today=dt.date.today().isoformat(), check_dir=self.config.model_dir_override is None)
         bench.write(path, document, evidence_dir)
         print(f"{table.id}: {len(results)} results in {path} (run {run_id})")
@@ -437,21 +438,23 @@ class Session:
         print(f"sample {sample['id']}: {self.manifest_path}")
 
     def captions(self, pcm: bytes, rate: int, tag: str) -> dict[str, Any]:
-        """Live captions of a recording: Qwen3-ASR's realtime deltas, timed as a listener sees them.
+        """Live captions of a recording: realtime deltas, timed as a listener sees them.
 
         The audio streams over `/v1/realtime?intent=transcription` at its own
         pace in 100 ms chunks; each word takes the time its delta arrived,
-        from the start of the audio. Needs Qwen3-ASR (`--asr PATH`).
+        from the start of the audio. A recognition model captions its own
+        recording; other models need Qwen3-ASR (`--asr PATH`).
         """
-        weights = self.asr_weights
-        if weights is None and self.config.category == "asr":
-            weights = self.config.file("weights", None)
-        if weights is None:
-            raise SystemExit("captions need Qwen3-ASR: pass --asr PATH")
         log = self.log_dir / f"captions-{tag}.log"
         server = Server([], "/ready", log)
-        server.command = [str(self.gufo_binary), "serve", "--port", str(server.port), "asr", "--model", str(weights),
-                          "--served-model-name", MODEL_ALIAS]
+        if self.config.category == "asr":
+            # A recognition model captions its own sample, with its own arguments.
+            server.command = self.command(None, server.port)
+        elif self.asr_weights is not None:
+            server.command = [str(self.gufo_binary), "serve", "--port", str(server.port), "asr", "--model",
+                              str(self.asr_weights), "--served-model-name", MODEL_ALIAS]
+        else:
+            raise SystemExit("captions need Qwen3-ASR: pass --asr PATH")
         audio = resample(pcm, rate, 24000)
         words: list[dict[str, Any]] = []
         with server:
