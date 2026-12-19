@@ -189,6 +189,11 @@ struct loom_text_embed_request_t {
   size_t close_end;
   bool reasoned;
   bool closed;
+  // The tool calls output_tools parsed, kept until they are read whole; a
+  // parse the package's program rejected leaves them empty.
+  iree_string_builder_t tools;
+  bool parsed;
+  bool unparsed;
 };
 
 static const loom_serve_model_configuration_t* loom_text_embed_config(
@@ -764,6 +769,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
   request->embed = embed;
   request->serial = embed->request_serial + 1;
   iree_string_builder_initialize(embed->allocator, &request->response);
+  iree_string_builder_initialize(embed->allocator, &request->tools);
   request->body = (char*)(request + 1);
   memcpy(request->body, body, body_size);
   request->body[body_size] = 0;
@@ -843,6 +849,7 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_chat_prepare(
       loom_serve_text_chat_deinitialize(&request->chat);
     }
     iree_string_builder_deinitialize(&request->response);
+    iree_string_builder_deinitialize(&request->tools);
     iree_allocator_free(embed->allocator, request);
     EMBED_RETURN(embed, status);
   }
@@ -871,6 +878,7 @@ LOOM_TEXT_EMBED_EXPORT void loom_text_embed_request_free(
                                        request->embed->allocator);
   }
   iree_string_builder_deinitialize(&request->response);
+  iree_string_builder_deinitialize(&request->tools);
   loom_serve_text_chat_deinitialize(&request->chat);
   iree_allocator_free(request->embed->allocator, request);
 }
@@ -1489,35 +1497,63 @@ LOOM_TEXT_EMBED_EXPORT int loom_text_embed_output_close(
                        request->close_end - request->close_begin)));
 }
 
+// Copies text to out when it fits; *size is its full size either way, so a
+// caller with too little room calls again with more.
+static void loom_text_embed_copy_out(char* out, size_t capacity, size_t* size,
+                                     iree_string_view_t text) {
+  *size = text.size;
+  if (out && text.size <= capacity) memcpy(out, text.data, text.size);
+}
+
 LOOM_TEXT_EMBED_EXPORT int loom_text_embed_output_tools(
     loom_text_embed_request_t* request, int truncated, char* json,
     size_t capacity, size_t* out_size) {
   loom_text_embed_t* embed = request->embed;
   *out_size = 0;
   request->finished = true;
-  loom_serve_text_tool_calls_t calls;
-  loom_serve_text_tool_calls_initialize(embed->allocator, &calls);
-  loom_serve_text_chat_scratch_t scratch;
-  loom_serve_text_chat_scratch_initialize(embed->allocator, &scratch);
-  loom_serve_text_chat_completion_t completion = {0};
-  iree_status_t status = loom_serve_text_chat_complete(
-      &request->chat, iree_string_builder_view(&request->response),
-      truncated != 0, request->serial, &calls, &scratch, embed->allocator,
-      &completion);
-  iree_string_builder_t builder;
-  iree_string_builder_initialize(embed->allocator, &builder);
-  if (iree_status_is_ok(status) && calls.count) {
-    status = loom_serve_text_tool_calls_write_json(&calls, false, &builder);
+  if (!request->parsed) {
+    request->parsed = true;
+    loom_serve_text_tool_calls_t calls;
+    loom_serve_text_tool_calls_initialize(embed->allocator, &calls);
+    loom_serve_text_chat_scratch_t scratch;
+    loom_serve_text_chat_scratch_initialize(embed->allocator, &scratch);
+    loom_serve_text_chat_completion_t completion = {0};
+    iree_status_t status = loom_serve_text_chat_complete(
+        &request->chat, iree_string_builder_view(&request->response),
+        truncated != 0, request->serial, &calls, &scratch, embed->allocator,
+        &completion);
+    if (iree_status_is_ok(status) && calls.count) {
+      status =
+          loom_serve_text_tool_calls_write_json(&calls, false, &request->tools);
+    }
+    loom_serve_text_chat_completion_deinitialize(&completion);
+    loom_serve_text_chat_scratch_deinitialize(&scratch);
+    loom_serve_text_tool_calls_deinitialize(&calls);
+    if (!iree_status_is_ok(status)) {
+      iree_string_builder_reset(&request->tools);
+      request->unparsed = true;
+      EMBED_RETURN(embed, status);
+    }
   }
-  if (iree_status_is_ok(status)) {
-    status = loom_text_embed_append(json, capacity, out_size,
-                                    iree_string_builder_view(&builder));
+  if (request->unparsed) {
+    EMBED_RETURN(embed, iree_make_status(IREE_STATUS_FAILED_PRECONDITION,
+                                         "the tool calls did not parse"));
   }
-  iree_string_builder_deinitialize(&builder);
-  loom_serve_text_chat_completion_deinitialize(&completion);
-  loom_serve_text_chat_scratch_deinitialize(&scratch);
-  loom_serve_text_tool_calls_deinitialize(&calls);
-  EMBED_RETURN(embed, status);
+  loom_text_embed_copy_out(json, capacity, out_size,
+                           iree_string_builder_view(&request->tools));
+  return 0;
+}
+
+LOOM_TEXT_EMBED_EXPORT int loom_text_embed_output_withheld(
+    loom_text_embed_request_t* request, char* out, size_t capacity,
+    size_t* out_size) {
+  const iree_string_view_t response =
+      iree_string_builder_view(&request->response);
+  loom_text_embed_copy_out(
+      out, capacity, out_size,
+      iree_string_view_substr(response, request->chat.output.cursor,
+                              IREE_HOST_SIZE_MAX));
+  return 0;
 }
 
 LOOM_TEXT_EMBED_EXPORT int loom_text_embed_row_pin(
