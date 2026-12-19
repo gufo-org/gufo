@@ -21,6 +21,8 @@ struct ServeServerConfig {
   std::size_t max_connections = 16;
   std::size_t max_request_body_bytes =
       static_cast<std::size_t>(128) * 1024 * 1024;
+  /// CORS `Access-Control-Allow-Origin` policy: `*`, `none`, or an origin.
+  std::string cors_origin = "*";
   /// `-v/--verbose`: shorthand for `--log-level=debug`.
   bool verbose = false;
   /// `--log-level`, when given. Together with `verbose` it is a conflict.

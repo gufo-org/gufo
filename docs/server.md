@@ -239,9 +239,9 @@ because loading and reading the disk cache take a while.
 > before changing `--host`, put a reverse proxy with TLS and access control in
 > front.
 
-Gufo never logs prompts or replies, and never runs tool calls, commands or
-generated code. Only the opt-in [`--trace`](troubleshooting.md#content-trace)
-file records content.
+Gufo never logs prompts or replies and never runs tools or code; only opt-in
+[`--trace`](troubleshooting.md#content-trace) records content. Pass
+`--cors-origin none` (or a single origin) to restrict browser access.
 
 Gufo keeps HTTP/1.1 connections open for sequential requests, so a reverse proxy
 can reuse upstream connections. An HTTP/1.0 request or `Connection: close` closes

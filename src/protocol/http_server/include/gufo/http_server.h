@@ -62,8 +62,8 @@ typedef int (*GufoHttpDeviceLostFn)(void* context);
    buffer with this and the application refuses to answer rather than truncate,
    so the two numbers must move together: the Rust side mirrors it as
    LIVENESS_REPLY_MAX in src/protocol/http_server/src/connection.rs. Today's
-   largest reply - the device-lost 503 with its CORS headers - needs well under
-   a third of it. */
+   largest reply - the device-lost 503 with a 256-byte `--cors-origin` and
+   `Vary: Origin` - is near 660 bytes. */
 #define GUFO_HTTP_LIVENESS_REPLY_MAX 1024
 
 /* Writes the whole health answer - status line, the application's shared

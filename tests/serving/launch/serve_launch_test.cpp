@@ -77,6 +77,15 @@ void TestServerOptions() {
   config.server.max_connections = 0;
   RequireError(config, 2, "Error: server limits must be positive\n");
   config.server.max_connections = 1;
+  config.server.cors_origin = "null";
+  RequireError(config, 2,
+               "Error: --cors-origin must be *, none, or an origin "
+               "(scheme://host[:port])\n");
+  config.server.cors_origin = "http://localhost:3000/";
+  RequireError(config, 2,
+               "Error: --cors-origin must be *, none, or an origin "
+               "(scheme://host[:port])\n");
+  config.server.cors_origin = "none";
   config.server.verbose = true;
   config.server.log_level = server::LogLevel::kWarn;
   RequireError(config, 2, "it cannot combine with --log-level\n");
