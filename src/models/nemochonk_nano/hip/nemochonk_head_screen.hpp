@@ -45,8 +45,10 @@ void BuildScreen(hipStream_t s, const Q8Matrix& src, std::uint8_t* qs,
 
 /// logits[t][0..n) for t < rows (row stride ldy): the screened head of rows
 /// x[t] (stride ldx) against the Q8 head `w` (same n, k) and its screen.
+/// `margin` (<= 0) widens the candidates to every row that can come within
+/// it of the row's maximum (0: those that can be the maximum).
 void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
                 const float* x, int ldx, float* logits, int ldy, int rows,
-                void* scratch);
+                void* scratch, float margin);
 
 }  // namespace gufo::models::nemochonk::hipk

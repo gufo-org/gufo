@@ -288,7 +288,7 @@ public:
   /// session must follow, in any order, before any other pass.
   void VerifyBatch(std::span<Session* const> sessions,
                    std::span<const std::span<const std::int32_t>> tokens,
-                   float* logits_out, bool screen = false);
+                   float* logits_out, std::optional<float> screen = {});
   /// Drops the verifications not yet accepted (their sessions are then
   /// invalid).
   void AbandonVerify() noexcept;
@@ -304,11 +304,12 @@ public:
   /// recurrent state after each row so that Accept can keep any prefix.
   /// Logits of every row go to `logits_out` [rows][vocab]. Accept must
   /// follow before any other call on this engine.
-  /// With `screen` (greedy verification of an engine with a drafter), the
-  /// rows' logits are screened (hipk::ScreenHead): their argmax and the
-  /// values of every row that can win are the full head's.
+  /// With `screen` (an engine with a drafter), the rows' logits are screened
+  /// (hipk::ScreenHead with that margin): the values of every row that can
+  /// come within it of the row's maximum are the full head's, the others
+  /// -inf (0: greedy verification, the argmax).
   void Verify(Session& s, std::span<const std::int32_t> tokens,
-              float* logits_out, bool screen = false);
+              float* logits_out, std::optional<float> screen = {});
   /// Makes `row` (logits of the session's frontier, as Verify left them) the
   /// session's logits; `screened` as Verify's `screen`.
   void SetFrontierLogits(Session& s, const float* row, bool screened);
@@ -406,7 +407,7 @@ private:
   /// Mm of an HC read that holds F16 values when `x_f16` (prompt passes).
   /// Logits of `rows` rows of x (kEmbd floats each) into `logits`.
   void Head(Scratch& sc, const float* x, float* logits, int rows,
-            bool screen = false);
+            std::optional<float> screen = {});
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
   /// Attention mixer of an MQA block on `xa` into sc.upd.

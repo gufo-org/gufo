@@ -204,14 +204,16 @@ NemoChonkTargetExecutor::ForwardVerificationChunk(
   std::vector<std::int32_t> ids(candidate_tokens.begin(),
                                 candidate_tokens.end());
   auto& e = shared_->engine();
-  // Greedy verification reads only each row's argmax: a screened head.
-  const bool screen = !capture_logits;
+  // Greedy verification reads only each row's argmax, sampled rows only
+  // the tokens their filters can keep: a screened head.
+  const std::optional<float> screen =
+      capture_logits ? sampled_screen_ : std::optional<float>(0.0F);
   e.Verify(session(), ids, shared_->verify_logits(), screen);
   pending_ = Pending{.pos0 = start_pos,
                      .rows = static_cast<int>(rows),
                      .row0 = 0,
                      .keep = 0,
-                     .screened = screen};
+                     .screened = screen.has_value()};
   shared_->pending_.push_back(this);
   last_row0_ = 0;
   speculative::VerificationChunkResult result;
@@ -273,9 +275,15 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
   }
   for (const auto& v : ids)
     spans.emplace_back(v);
-  const bool screen =
-      std::none_of(items.begin(), items.end(),
-                   [](const auto& it) { return it.capture_logits; });
+  // One margin for the pass: the widest of its sessions' (every session's
+  // rows stay exact for its own).
+  std::optional<float> screen = 0.0F;
+  for (std::size_t i = 0; i < items.size() && screen; ++i) {
+    if (!items[i].capture_logits)
+      continue;
+    const auto m = executors[i]->sampled_screen_;
+    screen = m ? std::optional<float>(std::min(*screen, *m)) : std::nullopt;
+  }
   shared_->engine().VerifyBatch(sessions, spans, shared_->verify_logits(),
                                 screen);
   speculative::TargetVerificationBatch result;
@@ -289,8 +297,8 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
         .rows = n,
         .row0 = row0,
         .keep = 0,
-        .screened =
-            screen && rows <= static_cast<std::size_t>(Engine::kMaxVerifyRows)};
+        .screened = screen.has_value() &&
+                    rows <= static_cast<std::size_t>(Engine::kMaxVerifyRows)};
     x->last_row0_ = row0;
     shared_->pending_.push_back(x);
     auto& chunk = result.chunks.emplace_back();

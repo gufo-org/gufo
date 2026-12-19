@@ -430,11 +430,11 @@ struct Engine::Scratch {
   float* hid{};           // [rows][12288]
   float* xh_all{};        // [rows + 1][3072]: h_last, then the head read
   float* xh{};            // head read [rows][3072] (xh_all + 3072)
-  unsigned char* phase{};  // the mixer's buffers, or else the FFN's
-  float* mx{};             // MTP eh_proj output [rows][kLdU]
-  float* mres{};           // MTP residual [rows][kLdU]
-  bool snap{false};        // record GDP states (Verify)
-  bool screen{false};      // screened head (greedy Verify)
+  unsigned char* phase{};       // the mixer's buffers, or else the FFN's
+  float* mx{};                  // MTP eh_proj output [rows][kLdU]
+  float* mres{};                // MTP residual [rows][kLdU]
+  bool snap{false};             // record GDP states (Verify)
+  std::optional<float> screen;  // screened head margin (Verify)
   // DecodeBatch / VerifyBatch: the pass's rows, lane by lane (null: one
   // session).
   const Lane* lanes{nullptr};
@@ -948,10 +948,10 @@ void Engine::Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
 }
 
 void Engine::Head(Scratch& sc, const float* x, float* logits, int rows,
-                  bool screen) {
+                  std::optional<float> screen) {
   if (screen && screen_head_.qs != nullptr && rows <= kMaxVerifyRows) {
     hipk::ScreenHead(stream_, output_, screen_head_, x, Config::kEmbd, logits,
-                     Config::kVocab, rows, screen_scratch_);
+                     Config::kVocab, rows, screen_scratch_, *screen);
     return;
   }
   // A request's logits (its last row, in-pass checkpoint rows) read the
@@ -1739,7 +1739,7 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
 
 void Engine::VerifyBatch(std::span<Session* const> sessions,
                          std::span<const std::span<const std::int32_t>> tokens,
-                         float* logits_out, bool screen) {
+                         float* logits_out, std::optional<float> screen) {
   const int n = static_cast<int>(sessions.size());
   if (n < 1 || n > kMaxVerifyBatch || tokens.size() != sessions.size())
     throw std::logic_error("nemochonk: verify batch size");
@@ -1764,14 +1764,14 @@ void Engine::VerifyBatch(std::span<Session* const> sessions,
     row0 += rows;
   }
   Scratch& sc = *decode_scratch_;
-  sc.screen = screen && row0 <= kMaxVerifyRows;
+  sc.screen = row0 <= kMaxVerifyRows ? screen : std::nullopt;
   try {
     LanesPass(lanes, all, logits_out);
   } catch (...) {
-    sc.screen = false;
+    sc.screen.reset();
     throw;
   }
-  sc.screen = false;
+  sc.screen.reset();
   verify_lanes_ = std::move(lanes);
 }
 
@@ -1781,7 +1781,7 @@ void Engine::AbandonVerify() noexcept {
 }
 
 void Engine::Verify(Session& s, std::span<const std::int32_t> tokens,
-                    float* logits_out, bool screen) {
+                    float* logits_out, std::optional<float> screen) {
   const int rows = static_cast<int>(tokens.size());
   if (rows < 1 || rows > kMaxVerifyRows)
     throw std::logic_error("nemochonk: verify rows out of range");
@@ -1797,12 +1797,12 @@ void Engine::Verify(Session& s, std::span<const std::int32_t> tokens,
     Pass(s, sc, tokens.data(), rows, rows, logits_out, nullptr, false);
   } catch (...) {
     sc.snap = false;
-    sc.screen = false;
+    sc.screen.reset();
     verify_session_ = nullptr;
     throw;
   }
   sc.snap = false;
-  sc.screen = false;
+  sc.screen.reset();
 }
 
 void Engine::SetFrontierLogits(Session& s, const float* row, bool screened) {

@@ -77,6 +77,12 @@ public:
   ~NemoChonkTargetExecutor() override;
 
   void Reset() noexcept override {}
+  /// The screen margin of the next verifications' captured (sampled) rows:
+  /// every row that can come within it of its row's maximum keeps its
+  /// logit (NemoChonkSampledScreen); none: captured rows are whole.
+  void SetSampledScreen(std::optional<float> margin) noexcept {
+    sampled_screen_ = margin;
+  }
   [[nodiscard]] sampling::TokenId ForwardPromptBatch(
       std::span<const sampling::TokenId> prompt_tokens) override;
   [[nodiscard]] sampling::TokenId ForwardToken(sampling::TokenId token_id,
@@ -113,7 +119,7 @@ private:
     int rows{0};
     int row0{0};           // first row in the shared verification logits
     int keep{0};           // rows to keep (0: all)
-    bool screened{false};  // screened logits (greedy)
+    bool screened{false};  // screened logits
   };
   [[nodiscard]] Session& session() const;
   /// Starts a verification pass of `rows` rows from the session's position.
@@ -127,6 +133,7 @@ private:
   NemoChonkVerifyShared* shared_;
   NemoChonkSlot* slot_;
   std::optional<Pending> pending_;
+  std::optional<float> sampled_screen_;
   int last_row0_{0};  // the last pass's first row (CopyVerificationLogits)
   std::vector<float> host_;
 };

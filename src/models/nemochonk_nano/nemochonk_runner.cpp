@@ -106,11 +106,31 @@ public:
   std::optional<g::TextDecodeSelection> pending;
   /// The core speculative verifier over this session (engine with MTP).
   std::unique_ptr<speculative::SpeculativeVerifier> verifier;
+  /// The verifier's target (owned by it).
+  NemoChonkTargetExecutor* executor{nullptr};
 
 private:
   NemoChonkSlot* slot_;
   NemoChonkCacheAdapter* adapter_;
 };
+
+/// The screen margin of a sampled verification under `sampler`: with
+/// penalties, a grammar, a forced token, top-p, min_keep or logprobs every
+/// logit can matter (none); otherwise min-p keeps only tokens within
+/// T ln(min_p) of the maximum (the sampler's threshold, in f64), with slack
+/// for its rounding.
+std::optional<float> NemoChonkSampledScreen(
+    const sampling::SamplerState& sampler) {
+  const auto& c = sampler.config();
+  if (c.temperature <= 0.0F || c.logprobs || c.min_p <= 0.0F ||
+      c.top_p < 1.0F || c.min_keep > 1 || c.penalties_enabled() ||
+      c.constraint != nullptr || sampler.ForcedToken())
+    return std::nullopt;
+  const float d = c.temperature * std::log(c.min_p);
+  if (!std::isfinite(d))
+    return std::nullopt;
+  return d - 1e-3F * (1.0F + std::fabs(d));
+}
 
 NemoChonkState& Require(g::TextRunnerState& s) {
   auto* st = dynamic_cast<NemoChonkState*>(&s);
@@ -316,10 +336,13 @@ public:
     auto& a = dynamic_cast<NemoChonkCacheAdapter&>(adapter);
     auto& s = a.AsSlot(slot);
     auto state = std::make_unique<NemoChonkState>(s, a);
-    if (spec_)
+    if (spec_) {
+      auto target = std::make_unique<NemoChonkTargetExecutor>(*spec_, s);
+      state->executor = target.get();
       state->verifier = std::make_unique<speculative::SpeculativeVerifier>(
-          std::make_unique<NemoChonkTargetExecutor>(*spec_, s),
+          std::move(target),
           std::make_unique<NemoChonkMtpDraftBackend>(*spec_, s), spec_options_);
+    }
     return state;
   }
   void ReconcileComponentState(g::TextRunnerState& state,
@@ -556,6 +579,7 @@ public:
       std::vector<speculative::SpeculativeVerifier::StepRequest> requests;
       for (const std::size_t i : group) {
         auto& st = Require(decodes[i].state.get());
+        st.executor->SetSampledScreen(NemoChonkSampledScreen(working[i]));
         requests.push_back({*st.verifier, current[i],
                             static_cast<std::uint32_t>(st.session().position()),
                             current[i][0], tok_->eos_id(),
@@ -620,6 +644,7 @@ public:
         speculative::SpeculativeVerifier::StepResult result;
         try {
           const std::lock_guard lock(access_->mutex);
+          st.executor->SetSampledScreen(NemoChonkSampledScreen(working));
           result = st.verifier->VerifyStep(
               current, static_cast<std::uint32_t>(st.session().position()),
               current[0], tok_->eos_id(), static_cast<std::uint32_t>(budget),

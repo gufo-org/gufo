@@ -311,7 +311,7 @@ __global__ __launch_bounds__(256) void ScreenPeakKernel(
 /// candidates; every other logit is -inf.
 __global__ __launch_bounds__(256) void ScreenSelectKernel(
     const float* __restrict__ c, int n, float* __restrict__ y, int ldy,
-    Scratch* __restrict__ sc, std::int32_t* __restrict__ list) {
+    Scratch* __restrict__ sc, std::int32_t* __restrict__ list, float margin) {
   // The threshold is an exact logit of the row: the row's maximum is at
   // least that, and a row whose upper bound stays below it cannot win.
   const int i = blockIdx.x * blockDim.x + threadIdx.x;
@@ -321,7 +321,7 @@ __global__ __launch_bounds__(256) void ScreenSelectKernel(
   float* p = y + static_cast<std::size_t>(t) * ldy + i;
   const float a = *p;
   const float hi = a + c[i] * sc->nx[t] + kBoundMargin * (1.0f + fabsf(a));
-  if (hi >= Unkey(sc->lmax[t]))
+  if (hi >= Unkey(sc->lmax[t]) + margin)
     list[atomicAdd(&sc->count, 1)] = t * n + i;
   else
     *p = -INFINITY;
@@ -375,7 +375,7 @@ std::size_t ScreenScratchBytes(int n, int rows) {
 
 void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
                 const float* x, int ldx, float* logits, int ldy, int rows,
-                void* scratch) {
+                void* scratch, float margin) {
   if (rows < 1 || rows > kScreenTokens || screen.n != w.n || screen.k != w.k)
     throw std::invalid_argument("nemochonk: screened head shape");
   auto* sc = static_cast<Scratch*>(scratch);
@@ -394,7 +394,7 @@ void ScreenHead(hipStream_t s, const Q8Matrix& w, const ScreenMatrix& screen,
   ScreenPeakKernel<<<dim3(Blocks(shards, 256 / kWave), rows), 256, 0, s>>>(
       w.qs, w.d, w.k, w.ldq, x, ldx, best, blocks, sc);
   ScreenSelectKernel<<<dim3(Blocks(w.n, 256), rows), 256, 0, s>>>(
-      screen.c, w.n, logits, ldy, sc, list);
+      screen.c, w.n, logits, ldy, sc, list, margin);
   ScreenExactKernel<<<kExactBlocks, 256, 0, s>>>(w.qs, w.d, w.n, w.k, w.ldq, x,
                                                  ldx, logits, ldy, sc, list);
 }
