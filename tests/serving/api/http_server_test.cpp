@@ -1028,7 +1028,8 @@ void TestLlamaSlotsAndMetrics() {
            slot.find("id_task")->as_double());
     for (const char* key :
          {"n_prompt_tokens", "n_prompt_tokens_cache",
-          "n_prompt_tokens_processed", "prompt_ms", "predicted_ms"}) {
+          "n_prompt_tokens_processed", "prompt_ms", "predicted_ms",
+          "draft_rounds", "draft_proposed", "draft_accepted"}) {
       assert(slot.find(key)->is_number());
     }
     assert(slot.find("prompt")->is_string() &&
@@ -1070,6 +1071,9 @@ void TestLlamaSlotsAndMetrics() {
       .remaining_tokens = 5,
       .prefill_ms = 12.5,
       .decode_ms = 30.25,
+      .draft_rounds = 2,
+      .draft_tokens = 7,
+      .draft_accepted_tokens = 5,
   };
   slots = gufo::json::parse(get("/v1/slots"));
   assert(slots.size() == 2);
@@ -1082,8 +1086,12 @@ void TestLlamaSlotsAndMetrics() {
          busy.member_size("n_prompt_tokens_cache") == 8 &&
          busy.member_size("n_prompt_tokens_processed") == 2 &&
          busy.find("prompt_ms")->as_double() == 12.5 &&
-         busy.find("predicted_ms")->as_double() == 30.25);
-  assert(slots.items()[0].find("predicted_ms")->as_double() == 0.0);
+         busy.find("predicted_ms")->as_double() == 30.25 &&
+         busy.member_size("draft_rounds") == 2 &&
+         busy.member_size("draft_proposed") == 7 &&
+         busy.member_size("draft_accepted") == 5);
+  assert(slots.items()[0].find("predicted_ms")->as_double() == 0.0 &&
+         slots.items()[0].member_size("draft_proposed", 99) == 0);
   const auto& token = busy.find("next_token")->items().front();
   assert(token.member_size("n_remain") == 5 &&
          token.member_size("n_decoded") == 3);

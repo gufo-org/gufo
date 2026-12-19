@@ -202,9 +202,9 @@ speeds, queue depth and speculative acceptance. `gufo_request_queue_seconds`
 tracks the wait for admission (`queue_ms` in the request log), and
 `gufo_time_to_first_token_seconds` tracks time to the first generated token.
 `gufo_decode_submission_rows` shows the batch sizes sent for decoding.
-`gufo_slot_*` counters split tokens and prefill and decode seconds by session
-([details](internal/server.md#metrics)). `/slots` shows what each session is
-doing, `/props` which model, build and settings are running, and
+`gufo_slot_*` counters split tokens, prefill and decode seconds and draft
+tokens by session ([details](internal/server.md#metrics)). `/slots` shows what
+each session is doing, including the running request's draft acceptance, `/props` which model, build and settings are running, and
 `POST /apply-template` the prompt a chat request becomes.
 See the [GPUStack Grafana setup](../examples/gpustack/README.md) for model dashboards and [troubleshooting](troubleshooting.md) for logs.
 

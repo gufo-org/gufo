@@ -105,6 +105,32 @@ void RecordSessionTime(ScheduledRequest& request) noexcept {
          slot != nullptr ? &slot->decode_seconds : nullptr);
 }
 
+/// Adds one decode step's speculative counts to the request's result, to the
+/// copies `/slots` reads, and to the aggregate and session counters, so all of
+/// them advance while the request runs.
+void RecordDecodeStepDrafts(ScheduledRequest& request,
+                            const TextDecodeStep& step) noexcept {
+  auto& result = request.result;
+  result.draft_rounds += step.draft_rounds;
+  result.draft_tokens += step.draft_tokens;
+  result.draft_accepted_tokens += step.draft_accepted_tokens;
+  result.lookup_tokens += step.lookup_tokens;
+  result.lookup_accepted_tokens += step.lookup_accepted_tokens;
+  request.live_draft_rounds.store(result.draft_rounds,
+                                  std::memory_order_relaxed);
+  request.live_draft_tokens.store(result.draft_tokens,
+                                  std::memory_order_relaxed);
+  request.live_draft_accepted_tokens.store(result.draft_accepted_tokens,
+                                           std::memory_order_relaxed);
+  RecordDraftMetrics(step.draft_rounds, step.draft_tokens,
+                     step.draft_accepted_tokens, step.lookup_tokens,
+                     step.lookup_accepted_tokens);
+  if (request.slot_metrics) {
+    request.slot_metrics->draft_tokens.Add(step.draft_tokens);
+    request.slot_metrics->draft_accepted_tokens.Add(step.draft_accepted_tokens);
+  }
+}
+
 bool IsTerminal(const std::shared_ptr<ScheduledRequest>& request) noexcept {
   return request->phase.load(std::memory_order_acquire) ==
          TextRequestPhase::kTerminal;
@@ -710,6 +736,12 @@ struct TextGenerationScheduler::Impl {
       state.prefill_ms =
           request->live_prefill_ms.load(std::memory_order_relaxed);
       state.decode_ms = request->live_decode_ms.load(std::memory_order_relaxed);
+      state.draft_rounds =
+          request->live_draft_rounds.load(std::memory_order_relaxed);
+      state.draft_tokens =
+          request->live_draft_tokens.load(std::memory_order_relaxed);
+      state.draft_accepted_tokens =
+          request->live_draft_accepted_tokens.load(std::memory_order_relaxed);
       state.remaining_tokens =
           request->token_limit - std::min(generated, request->token_limit);
     }
@@ -1897,11 +1929,7 @@ struct TextGenerationScheduler::Impl {
           request->token_limit - request->result.tokens.size() +
           (request->preview_token.has_value() ? 1 : 0);
       const auto step = request->runner_request.DecodeStep(remaining);
-      request->result.draft_rounds += step.draft_rounds;
-      request->result.draft_tokens += step.draft_tokens;
-      request->result.draft_accepted_tokens += step.draft_accepted_tokens;
-      request->result.lookup_tokens += step.lookup_tokens;
-      request->result.lookup_accepted_tokens += step.lookup_accepted_tokens;
+      RecordDecodeStepDrafts(*request, step);
 
       CheckPreviewResult(request, step);
       for (const auto& selection : step.selections) {
@@ -2214,12 +2242,7 @@ struct TextGenerationScheduler::Impl {
                 : (runner_pool->capacity() == 1 ? "serial-c1"
                                                 : "serial-fallback");
       }
-      item.request->result.draft_rounds += step.draft_rounds;
-      item.request->result.draft_tokens += step.draft_tokens;
-      item.request->result.draft_accepted_tokens += step.draft_accepted_tokens;
-      item.request->result.lookup_tokens += step.lookup_tokens;
-      item.request->result.lookup_accepted_tokens +=
-          step.lookup_accepted_tokens;
+      RecordDecodeStepDrafts(*item.request, step);
 
       bool published = true;
       try {

@@ -141,6 +141,8 @@ int main() {
   slots[1].prefill_seconds.Add(0.5);
   slots[1].generated_tokens.Add(3);
   slots[1].decode_seconds.Add(0.25);
+  slots[1].draft_tokens.Add(8);
+  slots[1].draft_accepted_tokens.Add(6);
   scrape("two session slots, the second used");
   assert(gufo::server::Metrics().Slots(1).size() == 1);
 

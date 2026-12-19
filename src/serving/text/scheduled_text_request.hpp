@@ -206,6 +206,9 @@ struct ScheduledRequest {
   std::atomic<std::size_t> live_cached_prompt_tokens{0};
   std::atomic<std::size_t> live_prefill_tokens{0};
   std::atomic<std::size_t> live_generated_tokens{0};
+  std::atomic<std::size_t> live_draft_rounds{0};
+  std::atomic<std::size_t> live_draft_tokens{0};
+  std::atomic<std::size_t> live_draft_accepted_tokens{0};
   // Timed prefill and decode work already added to the session's counters;
   // `/slots` reads them too. Only the scheduler worker writes them.
   std::atomic<double> live_prefill_ms{0.0};
