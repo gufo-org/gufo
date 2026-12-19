@@ -57,6 +57,11 @@ constexpr std::string_view kModelId = "nemochonk-nano-95b-a7b-q4";
 constexpr std::string_view kStateAbi = "nemochonk-hip-v1";
 /// Layer groups a pass may be split into (40 trunk blocks).
 constexpr std::size_t kMaxLayerGroups = 8;
+/// Prompt tokens of a pass while another request could join or decodes: an
+/// arrival waits for at most one such pass (about 0.9 s). Prefill runs as fast
+/// in these passes as in Engine::kPassRows ones (2,346 against 2,341 tok/s on
+/// a 30,000-token prompt).
+constexpr std::size_t kSharedPassTokens = 2048;
 /// Most sessions of one batched decode step that draft (DecodeBatch).
 constexpr std::size_t kDraftBatchSessions = 2;
 
@@ -170,11 +175,11 @@ public:
     v.top_p = 1.0F;
     v.min_p = 0.005F;
     d.sampling_defaults = sampling::TextSamplingDefaults{v, v, v};
-    // One engine pass (Engine::kPassRows rows), split by blocks so another
+    // Shared passes of kSharedPassTokens, split by blocks so another
     // session's decode step can run between groups (serial: one session a
     // step).
     d.scheduling = g::TextSchedulingProfile{
-        .pass_tokens = static_cast<std::size_t>(Engine::kPassRows),
+        .pass_tokens = kSharedPassTokens,
         .max_layer_groups = kMaxLayerGroups,
         .max_yield_decode_width =
             static_cast<std::size_t>(Engine::kMaxDecodeBatch)};
@@ -267,6 +272,8 @@ public:
     p.tokens.assign(pt.ids.begin(), pt.ids.end());
     // System prompts and tools: the prefix other conversations share.
     p.shared_prefix_tokens = pt.shared_prefix_tokens;
+    // The last user turn is mutable framing: a following user turn joins it.
+    p.cache_prefix_tokens = pt.stable_prefix_tokens;
     return p;
   }
   [[nodiscard]] std::optional<std::size_t> CountPromptTokens(

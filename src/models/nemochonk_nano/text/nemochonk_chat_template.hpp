@@ -119,6 +119,11 @@ struct PromptTokens {
   std::vector<TokenId> ids;
   /// Tokens of Rendered::shared_prefix_items.
   std::size_t shared_prefix_tokens{0};
+  /// Tokens before the last [INST] when the prompt ends with that user turn's
+  /// [/INST], else 0. A following user turn merges into the same block (as
+  /// mistral-common joins consecutive user messages), so only the tokens
+  /// before it are a prefix of the next prompt.
+  std::size_t stable_prefix_tokens{0};
 };
 /// Control items as their tokens, text items as plain text.
 [[nodiscard]] bool Tokenize(const Tokenizer& tokenizer,

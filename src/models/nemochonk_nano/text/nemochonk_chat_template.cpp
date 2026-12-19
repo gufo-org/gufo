@@ -424,10 +424,14 @@ bool Tokenize(const Tokenizer& tokenizer, const Rendered& rendered,
               PromptTokens* out, std::string* error) {
   out->ids.clear();
   out->shared_prefix_tokens = 0;
+  out->stable_prefix_tokens = 0;
+  std::size_t last_inst = 0;
   for (std::size_t i = 0; i < rendered.items.size(); ++i) {
     if (i == rendered.shared_prefix_items)
       out->shared_prefix_tokens = out->ids.size();
     const auto& it = rendered.items[i];
+    if (it.control && it.text == "[INST]")
+      last_inst = out->ids.size();
     if (it.control) {
       const auto id = tokenizer.FindSpecial(it.text);
       if (!id) {
@@ -442,6 +446,9 @@ bool Tokenize(const Tokenizer& tokenizer, const Rendered& rendered,
   }
   if (rendered.shared_prefix_items == rendered.items.size())
     out->shared_prefix_tokens = out->ids.size();
+  if (!rendered.items.empty() && rendered.items.back().control &&
+      rendered.items.back().text == "[/INST]")
+    out->stable_prefix_tokens = last_inst;
   return true;
 }
 
