@@ -20,6 +20,8 @@ machine's memory.
    - [Container](container.md): the `gufo-runtime` image, with everything Gufo
      needs. Works on any distribution and on both GPUs.
    - [Debian package](debian.md): an APT repository for Debian 13.
+   - [Linux archive](linux-archive.md): the release `.tar.gz` with every
+     library bundled. Runs on any glibc-based distribution.
    - [Arch Linux](arch.md): the community AUR package, Strix Halo only.
    - [Nix](nix.md): the flake with prebuilt packages, plus NixOS modules for
      scheduled model downloads and the USB4 link.
