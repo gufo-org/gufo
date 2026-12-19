@@ -94,10 +94,8 @@ turns it off and `--reasoning-effort low` shortens it; the
 
 ## Limits
 
-- Linux is tested. On Windows, a Strix Halo (128 GiB) with its BIOS Variable
-  Graphics Memory at 96 GiB keeps the expert cache in that GPU memory (about
-  77 GiB of it beside the dense weights and the DSpark drafter), not in the
-  RAM Windows keeps.
+- Linux is tested. On Windows, a Strix Halo with 96 GiB of BIOS Variable
+  Graphics Memory keeps the expert cache there (77 GiB), not in Windows' RAM.
 - A streaming server's first requests are slower while the expert cache warms up.
 - Prompts run the decoder layers only over their last 140 tokens, as DeepSeek's
   own inference engine does; the

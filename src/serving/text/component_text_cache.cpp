@@ -718,12 +718,10 @@ struct ComponentTextCache::Impl {
   cache::ResourceCharge metadata;
 
   // Sizes a streamed model's expert cache once the sessions exist and the
-  // prompt cache committed its backing: what the cache holds plus the memory
-  // it may grow into now (the host's, or the GPU's dedicated memory where the
-  // cache lives there: Store::AvailableBytes), less the runner's headroom and,
-  // where both take host memory, the prompt-cache budget still to commit
-  // (`backing_bytes` beyond what was prepared). The backing may hold less than
-  // it prepares: the log reports what it committed.
+  // prompt cache committed its backing: what the cache holds plus the memory it
+  // may grow into (Store::AvailableBytes), less the runner's headroom and, in
+  // host memory, the prompt-cache budget still to commit (`pending`, logged
+  // with what the backing committed, which may be less than it prepared).
   void FitExpertCache(const TextRunnerExpertCacheClaim& claim,
                       std::size_t backing_bytes) const {
     if (!claim.store)

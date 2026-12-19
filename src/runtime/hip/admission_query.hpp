@@ -76,6 +76,18 @@ QueryDeviceLocalBudget() {
   return platform::QueryGpuLocalBudget(luid, *node);
 }
 
+/// The current integrated GPU's dedicated memory, where it exceeds
+/// `host_available` (PrefersDedicatedMemory): there a cache grows into it
+/// alone, not into the rest of the device heap, which is host RAM. Nullopt
+/// elsewhere, and where DXGI does not answer.
+[[nodiscard]] inline std::optional<std::uint64_t> QueryDedicatedMemory(
+    std::uint64_t host_available) {
+  const auto local = QueryDeviceLocalBudget();
+  if (!local || !PrefersDedicatedMemory(local->dedicated_bytes, host_available))
+    return std::nullopt;
+  return local->dedicated_bytes;
+}
+
 /// Reads the memory a state-capacity check admits against, on the current
 /// device. Returns nullopt only when hipMemGetInfo fails, as the check did
 /// before; a later failure leaves HIP's own figure in `free_bytes`.
