@@ -359,3 +359,140 @@ The runs used built-in MTP and the gufo-org Q4_K_M DFlash2 drafter on UD-Q4_K_XL
 | AntiSlop whole | 208.4 (−0.1%) | 598.3 (+1.7%) | 1180.9 (+2.5%) | 17.93 (+0.62) | 9.74 (−0.02) | 82/90 (91.1%) | 7.09 (+0.11) | 100/102 (98.0%) |
 
 Paired in each leg, whole minus stripped Elia was +3.3% and +3.1% of prefill at 4,096 tokens, +0.84 and +0.87 ms/token in AR, +0.23 in MTP in both legs and +0.23 and +0.17 in DFlash2. For AntiSlop it was +2.1% and +1.7%, +0.38 and +0.49, −0.10 and −0.03, and +0.05 and +0.09. Each selection returned the same choices, top-5 logprobs included, in both legs and all three modes. AntiSlop kept stock's greedy tokens on this prompt and changed the top-5 logprobs.
+
+## UD-IQ2_XXS on Strix Point, December 17, 2026
+
+Ryzen AI 9 HX 375 (Radeon 890M, gfx1150), 32 GB, on AC. Gufo branch build
+`102081b` with Unsloth's two UD-IQ2_XXS files and
+`--speculative mtp --mtp-model MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` (load RSS
+15.5 GB). llama.cpp 1.1.1-dev (build 1, commit 88405c1) Vulkan, same first file,
+`-fa on --spec-type draft-mtp --spec-draft-n-max 2`, run back to back.
+Single requests through each server's chat API, thinking off, greedy. Energy
+is the APU's package power (amdgpu `power1_input`, sampled every 0.5 s) minus
+its idle power measured for 30 s before each mode, times the request time.
+
+| Mode | Engine | Decode tok/s (400 out) | Net J/token | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K | Net J, 8K request |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| power-saver | Gufo | 39.5 | 0.40 | 31.8 / 44.6 | 653 / 640 | 241 |
+| power-saver | llama.cpp | 36.3 | 0.42 | 33.9 / 32.5 | 316 / 310 | 363 |
+| performance | Gufo | 45.6 | 0.81 | 41.1 / 37.6 | 839 / 778 | 546 |
+| performance | llama.cpp | 39.6 | 1.19 | 35.8 / 38.8 | 349 / 398 | 921 |
+
+Draft acceptance on the 400-token answer: Gufo 269 of 452, llama.cpp 237 of
+323. Decode is memory-bound and moves little between modes; prefill doubles
+llama.cpp's in both, so an 8K request costs Gufo about a third less energy.
+Short answers after a prompt vary with draft acceptance, request by request.
+
+### Swift Q2_K_XL
+
+The same day, ukisai's Swift-Qwen4-35B-A3B Q2_K_XL (a fine-tune with
+UD-Q2_K_XL's layout: IQ3_XXS gate and up, IQ3_S and IQ4_XS down experts;
+16.2 GB first file), power-saver. Gufo needs `--cache-ram-bytes off` on this
+32 GB machine (RSS 17.6 GB). llama.cpp cannot hold the file in the 15.7 GB GPU
+window: with every layer on the GPU it fails to load (`ErrorDeviceLost`),
+and with layers 36 to 39's experts on the CPU the 8K request fails the same
+way, so it runs with layers 32 to 39's routed experts on the CPU.
+
+| Engine | Decode tok/s (400 out) | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K |
+| --- | ---: | ---: | ---: |
+| Gufo | 40.3 | 43.1 / 47.9 | 769 / 749 |
+| llama.cpp, experts of layers 32 to 39 on the CPU | 17 | 17.2 / 15.9 | 293 / 302 |
+
+### Swift IQ2_XXS
+
+ukisai's Swift-Qwen4-35B-A3B IQ2_XXS (UD-IQ2_XXS's layout; its second file is
+the same engram file as Unsloth's), same session, power-saver. Gufo loads it at
+RSS 14.9 GB with `--served-model-name Qwen4-35B-A3B`, because the file names
+its model "Src". llama.cpp holds it on the GPU. Idle APU power was 4.7 W.
+
+| Engine | Decode tok/s (400 out) | Net J/token | tok/s after 2K / 8K prompt | Prefill tok/s 2K / 8K | Net J, 8K request |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Gufo | 37.7 | 0.96 | 39.2 / 50.6 | 835 / 791 | 570 |
+| llama.cpp | 42.4 | 0.84 | 34.0 / 38.7 | 394 / 411 | 951 |
+
+Draft acceptance on the 400-token answer: Gufo 220 of 420, llama.cpp 242 of
+313, which is why llama.cpp decodes this short answer faster. On AC with a
+full battery, the APU drew 40 to 51 W under load even in power-saver, so
+these energy numbers do not compare with the table above.
+
+## Long prompts and a coding session on Strix Point, December 18, 2026
+
+Same machine, with the GPU memory window (TTM `pages_limit`) raised from
+15.3 to 26 GiB. Same server settings as above, MTP on both engines, thinking
+off, greedy.
+
+A 152,735-token prompt (160K context), power-saver, mostly on battery
+(about 17 W):
+
+| File | Engine | Prefill tok/s | Prefill time | tok/s after | Net kJ |
+| --- | --- | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | Gufo | 592 | 4.3 min | 34.8 | 5.7 |
+| UD-IQ2_XXS | llama.cpp | 181 | 14.1 min | 27.0 | 11.2 |
+| Swift IQ2_XXS | Gufo | 491 | 5.2 min | 34.8 | 4.1 |
+| Swift IQ2_XXS | llama.cpp | 169 | 15.1 min | 21.5 | 11.7 |
+| Swift Q2_K_XL | Gufo | 489 | 5.3 min | 31.8 | 4.1 |
+| Swift Q2_K_XL | llama.cpp | 160 | 15.9 min | 26.5 | 12.0 |
+
+The Gufo UD-IQ2_XXS run was on AC. Under the performance profile Gufo
+prefills the same prompt at 646 to 665 tok/s, llama.cpp at 231 to 236 tok/s.
+
+A coding session at 64K context, with the machine otherwise idle, on AC in
+power-saver, where the firmware held the APU at 17 to 20 W (idle 4.5 to 5.0 W): write an LRU cache with tests (108-token prompt, 800
+tokens out), review 51.5K tokens of this repository's C++ (512 out), then two
+follow-up turns that resend the conversation (512 out each). Gufo runs with
+`--cache-ram-bytes off`, llama.cpp with `-np 1`.
+
+| File | Engine | Write tok/s | Review prefill | Review tok/s | Follow-up TTFT | Session | Peak GTT |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| UD-IQ2_XXS | Gufo | 47.0 | 601 tok/s, 86 s | 47.3 | 0.3 s | 138 s | 18.1 GiB |
+| UD-IQ2_XXS | llama.cpp | 43.9 | 252 tok/s, 204 s | 33.0 | 0.6 to 0.8 s | 270 s | 14.7 GiB |
+| Swift IQ2_XXS | Gufo | 44.9 | 569 tok/s, 91 s | 37.6 | 0.3 s | 145 s | 18.4 GiB |
+| Swift IQ2_XXS | llama.cpp | 39.9 | 240 tok/s, 215 s | 32.2 | 0.6 to 0.7 s | 282 s | 14.7 GiB |
+| Swift Q2_K_XL | Gufo | 45.7 | 597 tok/s, 86 s | 36.7 | 0.3 s | 143 s | 22.1 GiB |
+| Swift Q2_K_XL | llama.cpp | 37.4 | 234 tok/s, 220 s | 28.1 | 0.6 to 0.7 s | 293 s | 18.6 GiB |
+
+Peak GTT includes about 1.2 GiB used by the desktop. Gufo's resident set is
+about 1.0 GiB, llama.cpp's 2.8 GiB. Draft acceptance on the code turns is 67
+to 74% for Gufo (up to 7 drafts) and 80 to 88% for llama.cpp (2 drafts).
+
+## Stored K-quant decode rows on Strix Point, December 18, 2026
+
+Same machine, performance profile, on AC. Paired runs of the branch at
+`4c7d17a` and of the same tree with decode reading the trunk's K-quant
+projections [as stored](EXPERIMENTS.md). MTP uses the Q8_0 sidecar; thinking
+off, greedy. The tables above predate the change.
+
+Decode without drafts, `gufo bench -p 2048 -n 256` (prefill is 826 to 910
+tok/s in both):
+
+| File | Before, tok/s | After, tok/s |
+| --- | ---: | ---: |
+| UD-IQ2_XXS | 25.8 | 31.3 |
+| Swift IQ2_XXS | 25.8 | 31.3 |
+| Swift Q2_K_XL | 26.1 | 28.1 |
+
+Served chat requests at 64K context. The bench's MTP figure follows the text
+its synthetic prompt continues with, which any numeric change moves, so MTP is
+compared on served prompts:
+
+| File and load | Before, tok/s | After, tok/s | Drafts kept, before and after |
+| --- | ---: | ---: | --- |
+| UD-IQ2_XXS, MTP, 8 prompts × 384 tokens | 49.6, 50.8 | 56.5 | 1,895 of 2,741; 1,913 of 2,842 |
+| Swift IQ2_XXS, MTP, 4 prompts × 256 tokens | 49.0 | 57.6 | 703 of 1,111; 710 of 1,037 |
+| UD-IQ2_XXS, two sessions at once, no drafts | 42.2 | 49.7 | |
+| UD-IQ2_XXS, two sessions at once, MTP | 54.0 | 65.9 | 278 of 353; 306 of 386 |
+
+The two-session rows are the total over both requests (256 tokens each). The
+device holds 1,234 MiB more: 18,225 → 19,459 MiB of GTT with two sessions,
+19,844 → 21,079 with the MTP sidecar, the desktop's 1,185 MiB included.
+
+One launch on rotating cold weights (`qwen4exp_dense_gemm_bench 1 8 kdec`),
+µs. Q8_0 is the vector kernel at 1 and 8 rows; the stored rows are the int8
+WMMA GEMV at 1, 8 and 16 rows:
+
+| Projection | Q8_0 | Q4_K | Q5_K | Q6_K |
+| --- | ---: | ---: | ---: | ---: |
+| 12,288 × 2,048 | 287 / 321 | 189 / 192 / 211 | 212 / 222 / 260 | 250 / 257 / 274 |
+| 9,216 × 2,048 | 224 / 243 | 144 / 147 / 134 | 143 / 168 / 193 | 194 / 206 / 211 |
+| 2,048 × 4,096 | 110 / 117 | 80 / 83 / 79 | 85 / 89 / 111 | 102 / 103 / 104 |
+| 248,320 × 2,048 (head) | 5,500 / 5,849 | 3,037 / 3,159 / 3,346 | 4,247 / 3,960 / 4,103 | 4,377 / 4,596 / 4,791 |

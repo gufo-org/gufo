@@ -1,8 +1,9 @@
 # Qwen4 35B-A3B
 
 Qwen4 35B-A3B is a mixture-of-experts model that reads text and images and
-writes text. Gufo runs it in two sizes, Q4 and Q8, and speeds up generation
-with a small helper model called a drafter.
+writes text. Gufo installs it in two sizes, Q4 and Q8, also runs a smaller
+2-bit file, and speeds up generation with a small helper model called a
+drafter.
 
 ## Install
 
@@ -37,10 +38,30 @@ tokens ahead and the model checks every guess, so the answers are exactly the
 ones the model would give on its own, only faster.
 
 Without the drafter, `--speculative mtp` uses the model's own built-in
-predictor. It needs no extra file and is still faster than plain generation.
+predictor. It needs no extra file (except with the 2-bit file, below) and is
+still faster than plain generation.
 
 To accept images, add `--mmproj <path>` with the image projector path that
 `gufo model install` printed.
+
+## Smaller 2-bit file
+
+Gufo also runs Unsloth's 2-bit `UD-IQ2_XXS` files from the same repository,
+which `gufo model install` does not download. As of December 2026 the first
+file is 12 GB and Gufo holds the model in about 15.5 GB of memory, so it runs
+on 32 GB machines where Q4 does not fit. It is less accurate than Q4; use it
+when Q4 does not fit.
+
+The 2-bit file's built-in predictor can't be used for MTP. Pass the separate
+predictor file `MTP/mtp-Qwen4-35B-A3B-Q8_0.gguf` from the same repository:
+
+```sh
+gufo serve llm --model <UD-IQ2_XXS first file> \
+  --speculative mtp --mtp-model <path to mtp-Qwen4-35B-A3B-Q8_0.gguf>
+```
+
+On a Radeon 890M laptop with 32 GB, it generates about 40 tokens per second
+and reads prompts at 640 to 840 tokens per second.
 
 ## Thinking
 

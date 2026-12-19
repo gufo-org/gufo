@@ -31,7 +31,9 @@ int qwen4exp_mmq_q4_K_moe_pair_unique(const void* W_a, const void* W_b,
                                  int n_tokens, int n_experts, int n_expert_used,
                                  hipStream_t stream);
 
-// Routed vector projection for GGML Q4_K/Q5_K/Q5_1/Q8_0. Optional paired
+// Routed vector projection for GGML Q4_K/Q5_K/Q5_1/Q6_K/Q8_0 and the
+// IQ2_XXS/IQ2_XS/IQ2_S/IQ3_XXS/IQ3_S/IQ4_XS experts of low-bit
+// Qwen4-35B-A3B files. Optional paired
 // weights use the same shape, routing and quantized input; both outputs are
 // [n_tokens][n_expert_used][M]. W_b and out_b must be supplied together.
 int qwen4exp_mmq_moe_vec(int weight_type, const void* W, const float* X_f32,
@@ -172,6 +174,15 @@ int qwen4exp_mmq_q6_K_moe_raw(
 int qwen4exp_mmq_q5_K_moe_raw(
     const void * W, const float * X_f32, const int32_t * ids, float * out,
     int M, int K, int n_tokens, int n_experts, int n_expert_used,
+    hipStream_t stream);
+
+// The tiled routed projection (as qwen4exp_mmq_q4_K_moe_raw) for the
+// IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S and IQ4_XS experts of low-bit
+// Qwen4-35B-A3B files; weight_type is the ggml type id. Other types return
+// -1.
+int qwen4exp_mmq_iq_moe_raw(
+    int weight_type, const void * W, const float * X_f32, const int32_t * ids,
+    float * out, int M, int K, int n_tokens, int n_experts, int n_expert_used,
     hipStream_t stream);
 
 }

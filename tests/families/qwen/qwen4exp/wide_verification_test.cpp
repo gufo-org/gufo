@@ -817,12 +817,42 @@ void InvalidRouterChecks(Executor& exec, const rocm::DeviceModel& model) {
   RequireExact(expected, actual, "routing failure changed subsequent logits");
 }
 
+// A slice of a tensor's rows takes the same rows of its stored copy, and a
+// table of other rows takes none of the copies that mirror the tensor's own.
+void CheckRowViews() {
+  constexpr std::uint32_t kRows = 8, kCols = 256;
+  std::vector<std::uint8_t> q8(kRows * 8 * 34), stored(kRows * 210), other(64);
+  rocm::DeviceTensor t;
+  t.data = q8.data();
+  t.type = gufo::core::GgmlType::kQ8_0;
+  t.cols = kCols;
+  t.rows = kRows;
+  t.c12 = other.data();
+  t.c12_side = other.data();
+  t.stored = stored.data();
+  t.stored_type = gufo::core::GgmlType::kQ6_K;
+  const rocm::DeviceTensor slice = t.Slice(2, 3);
+  if (slice.rows != 3 || slice.cols != kCols || slice.type != t.type ||
+      slice.data != q8.data() + 2 * 8 * 34 ||
+      slice.stored != stored.data() + 2 * 210 ||
+      slice.stored_type != t.stored_type || slice.c12 != nullptr ||
+      slice.c12_side != nullptr)
+    throw std::runtime_error("a row slice does not slice its stored rows");
+  const rocm::DeviceTensor table = t.Table(other.data(), 5);
+  if (table.rows != 5 || table.cols != kCols || table.type != t.type ||
+      table.data != other.data() || table.stored != nullptr ||
+      table.c12 != nullptr || table.c12_side != nullptr)
+    throw std::runtime_error("a row table kept the copies of other rows");
+}
+
 // Regression for #1796 and #1818: upload a synthetic Qwen4-35B-A3B-geometry
 // model through DeviceModel::Upload() whose ple_key/ple_value and routed
 // ffn_gate_exps/ffn_up_exps/ffn_down_exps are Q6_K, verify that PLE weights
 // re-encode to Q8_0 while routed experts stay Q6_K, and run decode (1),
 // verify (4), batch (12), and wide prefill (1024) with finite logits.
-void CheckQ6KUploadAndExecution() {
+// `trunk`: the SSM projections are Q6_K as well (a low-bit file's), so
+// decode rows read their stored rows.
+void CheckQ6KUploadAndExecution(bool trunk) {
   qfn::Config c;
   c.num_layers = 1;
   c.num_layers_all = 1;
@@ -983,8 +1013,12 @@ void CheckQ6KUploadAndExecution() {
   l.linear = true;
   l.hc_attn = make_mixer(true, "hc_attn");
   l.hc_ffn = make_mixer(true, "hc_ffn");
-  l.ssm_qkv = make_q8(c.SsmConvChannels(), c.hidden_size, "ssm_qkv");
-  l.ssm_gate = make_q8(c.SsmValueDim(), c.hidden_size, "ssm_gate");
+  const auto projection = [&](std::uint64_t rows, std::uint64_t cols,
+                              std::string_view name) {
+    return trunk ? make_q6k(rows, cols, 1, name) : make_q8(rows, cols, name);
+  };
+  l.ssm_qkv = projection(c.SsmConvChannels(), c.hidden_size, "ssm_qkv");
+  l.ssm_gate = projection(c.SsmValueDim(), c.hidden_size, "ssm_gate");
   l.ssm_conv1d =
       make_f32(c.SsmConvChannels(), c.ssm_conv_kernel, 0.0F, 0.2F, "ssm_conv");
   l.ssm_alpha =
@@ -994,7 +1028,7 @@ void CheckQ6KUploadAndExecution() {
   l.ssm_dt = make_f32(1, c.ssm_num_v_heads, 0.5F, 0.2F, "ssm_dt");
   l.ssm_a = make_f32(1, c.ssm_num_v_heads, -1.25F, 0.2F, "ssm_a");
   l.ssm_norm = make_f32(1, c.ssm_head_dim, 1.0F, 0.05F, "ssm_norm");
-  l.ssm_out = make_q8(c.hidden_size, c.SsmValueDim(), "ssm_out");
+  l.ssm_out = projection(c.hidden_size, c.SsmValueDim(), "ssm_out");
   l.ple_key = make_q6k(c.HcDim(), c.PleEmbeddingDim(), 1, "ple_key");
   l.ple_value = make_q6k(c.hidden_size, c.PleEmbeddingDim(), 1, "ple_value");
   l.ple_norm_key = make_f32(1, c.HcDim(), 1.0F, 0.05F, "ple_nk");
@@ -1026,6 +1060,43 @@ void CheckQ6KUploadAndExecution() {
       model->layers()[0].ffn_up_exps.type != gufo::core::GgmlType::kQ6_K ||
       model->layers()[0].ffn_down_exps.type != gufo::core::GgmlType::kQ6_K)
     throw std::runtime_error("Q6_K routed experts did not stay Q6_K");
+  for (const auto* w :
+       {&model->layers()[0].ssm_in, &model->layers()[0].ssm_out}) {
+    if (w->type != gufo::core::GgmlType::kQ8_0)
+      throw std::runtime_error("an SSM projection is not Q8_0 on the device");
+    if (trunk != (w->stored != nullptr) ||
+        (trunk && w->stored_type != gufo::core::GgmlType::kQ6_K))
+      throw std::runtime_error("the stored rows of a Q6_K SSM projection");
+  }
+
+  if (trunk) {
+    // The draft block keeps its re-encoding alone: its catch-up runs a
+    // prompt's rows through the projections the trunk decodes with.
+    qfn::MtpWeights mtp;
+    mtp.config = c;
+    mtp.block.attn_q =
+        make_q6k(c.num_heads * 2 * c.head_dim, c.hidden_size, 1, "mtp_attn_q");
+    mtp.block.attn_k =
+        make_q6k(c.num_kv_heads * c.head_dim, c.hidden_size, 1, "mtp_attn_k");
+    mtp.block.attn_v =
+        make_q6k(c.num_kv_heads * c.head_dim, c.hidden_size, 1, "mtp_attn_v");
+    mtp.block.attn_out =
+        make_q6k(c.hidden_size, c.num_heads * c.head_dim, 1, "mtp_attn_out");
+    mtp.block.router = l.router;
+    mtp.block.shexp_gate_inp = l.shexp_gate_inp;
+    auto drafting = rocm::DeviceModel::Upload(w, &mtp, source, &error);
+    if (!drafting)
+      Throw("Q6_K draft block upload", error);
+    const auto& block = drafting->mtp();
+    if (block.attn_qkv.type != gufo::core::GgmlType::kQ8_0 ||
+        block.attn_out.type != gufo::core::GgmlType::kQ8_0 ||
+        block.attn_qkv.empty() || block.attn_out.empty())
+      throw std::runtime_error("the draft block's Q6_K projections");
+    if (block.attn_qkv.stored != nullptr || block.attn_out.stored != nullptr)
+      throw std::runtime_error("the draft block keeps stored rows");
+    if (drafting->layers()[0].ssm_in.stored == nullptr)
+      throw std::runtime_error("a trunk beside a draft block lost stored rows");
+  }
 
   TemporaryDirectory temp("qfn-q6k-upload");
   const auto path = temp.path() / "ngram.bin";
@@ -1116,7 +1187,76 @@ void CheckQ6KUploadAndExecution() {
   if (!exec->SelectBatchLogits(11, 1, logits.data(), &error))
     Throw("Q6_K 12-token batch logits", error);
   check_finite(logits, "Q6_K 12-token batch");
-  std::cout << "Q6_K PLE upload and Q6_K gate/up/down execution: ok\n";
+  // Every width gives a row its one-row projection, from Q8_0 and from
+  // stored rows alike: a four-row verification and a two-session batch
+  // return the logits of the same tokens decoded one at a time.
+  const std::array<std::int32_t, 16> opening{3, 1, 4, 1, 5, 9, 2, 6,
+                                             5, 3, 5, 8, 9, 7, 9, 3};
+  const auto opened = [&] {
+    auto s = exec->CreateSession(gufo::core::SessionMode::kAutoregressive, 2048,
+                                 &error);
+    if (!s || !exec->Forward(*s, opening, 1, logits.data(),
+                             Executor::ForwardMode::kPrefill, &error))
+      Throw("Q6_K width session", error);
+    return s;
+  };
+  const auto decoded = [&](std::span<const std::int32_t> tokens) {
+    auto s = opened();
+    std::vector<float> rows(tokens.size() * c.vocab_size);
+    for (std::size_t i = 0; i < tokens.size(); ++i) {
+      if (!exec->Forward(*s, tokens.subspan(i, 1), 1,
+                         rows.data() + i * c.vocab_size,
+                         Executor::ForwardMode::kDecode, &error))
+        Throw("Q6_K one-row decode", error);
+    }
+    return rows;
+  };
+  {
+    const auto expected = decoded(four);
+    auto s = opened();
+    std::vector<float> rows(four.size() * c.vocab_size);
+    if (!exec->Forward(*s, four, four.size(), rows.data(),
+                       Executor::ForwardMode::kVerify, &error))
+      Throw("Q6_K four-row verification", error);
+    RequireExact(expected, rows,
+                 "a four-row verification differs from one-row decodes");
+  }
+  {
+    const auto expected = decoded(six_b);
+    auto a = opened();
+    auto b = opened();
+    const std::array<Executor::BatchItem, 2> pair{
+        Executor::BatchItem{a.get(), six_a, false},
+        Executor::BatchItem{b.get(), six_b, false},
+    };
+    if (!exec->ForwardBatch(pair, &error) ||
+        !exec->SelectBatchLogits(11, 1, logits.data(), &error))
+      Throw("Q6_K width batch", error);
+    RequireExact(std::span(expected).last(c.vocab_size), logits,
+                 "a two-session batch differs from one-row decodes");
+  }
+  if (trunk) {
+    // Decode reads the stored rows and prefill the re-encoding: with the
+    // stored input projection zeroed, a decode row changes and a prefill row
+    // does not. Last, because it leaves the model without that projection.
+    const std::array<std::int32_t, 1> next{21};
+    const auto prefilled = [&] {
+      const auto s = opened();
+      return std::vector<float>(logits.begin(), logits.end());
+    };
+    const auto prefill_before = prefilled();
+    const auto decode_before = decoded(next);
+    const auto& in = model->layers()[0].ssm_in;
+    if (hipMemset(in.stored, 0, std::size_t{in.rows} * (in.cols / 256) * 210) !=
+        hipSuccess)
+      throw std::runtime_error("zeroing the stored rows");
+    RequireExact(prefill_before, prefilled(), "prefill read the stored rows");
+    if (decoded(next) == decode_before)
+      throw std::runtime_error("decode did not read the stored rows");
+  }
+  std::cout << (trunk
+                    ? "Q6_K SSM projections decode from their stored rows: ok\n"
+                    : "Q6_K PLE upload and Q6_K gate/up/down execution: ok\n");
 }
 
 }  // namespace
@@ -1187,7 +1327,9 @@ int main(int argc, char** argv) {
       DecodeGraphChecks(*exec);
       return 0;
     }
-    CheckQ6KUploadAndExecution();
+    CheckRowViews();
+    CheckQ6KUploadAndExecution(false);
+    CheckQ6KUploadAndExecution(true);
     if (WideChecks(*exec) != 0)
       return 1;
     std::cout << "wide verification matches eight-row passes\n";
