@@ -142,7 +142,7 @@ private:
 class Engine {
 public:
   /// Most rows one prefill pass runs; longer prompts take several passes.
-  static constexpr int kPassRows = 16384;
+  static constexpr int kPassRows = 32768;
   /// Most rows one Verify runs (the token plus its drafts).
   static constexpr int kMaxVerifyRows = 4;
   /// Draft head rows: the 131072 most frequent tokens (merge-rank order).

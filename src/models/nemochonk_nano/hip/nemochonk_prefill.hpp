@@ -121,7 +121,7 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
 
 /// Tokens per MoE grouping pass: MoeUpGemm / MoeDownGemm calls of up to
 /// this many tokens read each expert's weights once.
-inline constexpr int kMoePassTokens = 16384;
+inline constexpr int kMoePassTokens = 32768;
 
 /// Device scratch for MoeUpGemm / MoeDownGemm. Any rows: up to kMoePassTokens
 /// tokens are grouped and streamed in one pass (each expert's weights are read
