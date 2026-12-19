@@ -113,6 +113,12 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
 void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
             _Float16* y, int ldy, int rows);
 
+/// kF16 GemmQ8 from F16 x to F16 y, kStore or kRelu2: y[t*ldy + r] is the
+/// F32 call's value rounded to F16 once. For a GEMM whose only consumer
+/// rounds its input to F16 (up_shexp / dense_up into the down GEMM).
+void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
+            _Float16* y, int ldy, int rows, Epilogue ep);
+
 /// Tokens per MoE grouping pass: MoeUpGemm / MoeDownGemm calls of up to
 /// this many tokens read each expert's weights once.
 inline constexpr int kMoePassTokens = 16384;

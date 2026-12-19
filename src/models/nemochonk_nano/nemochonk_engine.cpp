@@ -51,6 +51,18 @@ constexpr std::size_t kGdpConvFloats =
     static_cast<std::size_t>(Config::kGdpConv - 1) * Config::kGdpChannels;
 constexpr std::size_t kGdpSnapFloats = kGdpStateFloats + kGdpConvFloats;
 
+/// A prompt pass's relu2 FFN pair on F16 x: up writes hid as F16, which the
+/// down GEMM rounds its input to anyway (the same values, half the hid
+/// traffic, and the down's 192-token F16-x tile).
+void UpDownF16(hipStream_t st, const hipk::Q8Matrix& up,
+               const hipk::Q8Matrix& down, const float* x, float* hid, float* y,
+               int rows) {
+  _Float16* h16 = reinterpret_cast<_Float16*>(hid);
+  hipk::GemmQ8(st, up, reinterpret_cast<const _Float16*>(x), kLdE, h16, kLdHid,
+               rows, hipk::Epilogue::kRelu2);
+  hipk::GemmQ8(st, down, h16, kLdHid, y, kLdU, rows, hipk::Epilogue::kStore);
+}
+
 std::size_t Q8Bytes(std::size_t n, std::size_t k) {
   const std::size_t ldq =
       static_cast<std::size_t>(hipk::Q8RowStride(static_cast<int>(k)));
@@ -920,10 +932,14 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
       sc.prefill && kPrefillPrecision == hipk::ActPrecision::kF16;
   hipk::RmsNorm(st, sc.lat, C::kLatent, b.routed_norm, sc.latn, kLdLat,
                 C::kLatent, rows, eps, latn_f16);
-  MmRead(sc, b.up_shexp, xf, xf_f16, kLdE, sc.hid, kLdHid, rows,
-         hipk::Epilogue::kRelu2);
-  Mm(sc, b.down_shexp, sc.hid, kLdHid, sc.upd, kLdU, rows,
-     hipk::Epilogue::kStore);
+  if (xf_f16) {
+    UpDownF16(st, b.up_shexp, b.down_shexp, xf, sc.hid, sc.upd, rows);
+  } else {
+    MmRead(sc, b.up_shexp, xf, xf_f16, kLdE, sc.hid, kLdHid, rows,
+           hipk::Epilogue::kRelu2);
+    Mm(sc, b.down_shexp, sc.hid, kLdHid, sc.upd, kLdU, rows,
+       hipk::Epilogue::kStore);
+  }
   MmRead(sc, b.latent_up, sc.latn, latn_f16, kLdLat, sc.upd, kLdU, rows,
          hipk::Epilogue::kAdd);
 }
@@ -1038,10 +1054,14 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                       nullptr, nullptr, eps, kLdE, kLdU, f16_reads);
   }
   if (b.kind.ffn == Ffn::kDense) {
-    MmRead(sc, b.dense_up, sc.xf, f16_reads, kLdE, sc.hid, kLdHid, rows,
-           hipk::Epilogue::kRelu2);
-    Mm(sc, b.dense_down, sc.hid, kLdHid, sc.upd, kLdU, rows,
-       hipk::Epilogue::kStore);
+    if (f16_reads) {
+      UpDownF16(st, b.dense_up, b.dense_down, sc.xf, sc.hid, sc.upd, rows);
+    } else {
+      MmRead(sc, b.dense_up, sc.xf, f16_reads, kLdE, sc.hid, kLdHid, rows,
+             hipk::Epilogue::kRelu2);
+      Mm(sc, b.dense_down, sc.hid, kLdHid, sc.upd, kLdU, rows,
+         hipk::Epilogue::kStore);
+    }
   } else {
     MoeFfn(b, sc, rows, sc.xf, f16_reads, sc.xs);
   }

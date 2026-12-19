@@ -905,7 +905,8 @@ __global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
         if constexpr (YH) {
           reinterpret_cast<_Float16*>(
               g.y)[static_cast<std::size_t>(t0 + tl) * g.ldy + col] =
-              static_cast<_Float16>(v);
+              static_cast<_Float16>(
+                  g.ep == static_cast<int>(Epilogue::kRelu2) ? Relu2(v) : v);
           continue;
         }
         float* out = g.y + static_cast<std::size_t>(t0 + tl) * g.ldy + col;
@@ -1881,10 +1882,11 @@ void LaunchQ8RegW(hipStream_t s, const GemmArgs& g) {
 /// kF16: 192 tokens a tile read each weight block for 1.5x the tokens; that
 /// wins for long K (k >= 4096: -3..-10% on n 3072) and for n 4736 at >= 8192
 /// rows (-17%), else 128 tokens (n 12288 / 18528 or k 1536 lose 2..12%).
+/// F16 x: long K only (k >= 4096 on n 3072: -1..-9% against 128 tokens).
 /// Every tile gives the same values (the block sequence per output is fixed).
 inline bool RegW192(const GemmArgs& g) {
   if (g.xh)
-    return false;
+    return g.k >= 4096;
   return g.k >= 4096 || (g.rows >= 8192 && g.n < 8192 && g.n % 256 != 0);
 }
 
@@ -1892,6 +1894,8 @@ template<bool Split>
 void DispatchQ8(hipStream_t s, const GemmArgs& g) {
   if constexpr (Split)
     LaunchQ8<true, 2, 2, 2, 32, 8>(s, g);
+  else if (RegW192(g) && g.xh)
+    LaunchQ8RegWX<12, 1, 16, true>(s, g);
   else if (RegW192(g))
     LaunchQ8RegWX<12, 1, 16>(s, g);  // 192 tokens x 256 rows, 16 waves
   else
@@ -2466,6 +2470,26 @@ void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
   g.rows = rows;
   g.ep = static_cast<int>(ep);
   DispatchQ8<false>(s, g);
+}
+
+void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
+            _Float16* y, int ldy, int rows, Epilogue ep) {
+  if (rows <= 0)
+    return;
+  GemmArgs g{};
+  g.wq = reinterpret_cast<const std::uint8_t*>(w.qs);
+  g.ws = reinterpret_cast<const std::uint8_t*>(w.d);
+  g.n = w.n;
+  g.k = w.k;
+  g.ldq = w.ldq;
+  g.x = reinterpret_cast<const float*>(x);
+  g.xh = 1;
+  g.ldx = ldx;
+  g.y = reinterpret_cast<float*>(y);
+  g.ldy = ldy;
+  g.rows = rows;
+  g.ep = static_cast<int>(ep);
+  LaunchQ8RegWX<8, 1, 16, true, false, true>(s, g);
 }
 
 std::size_t MoeGemmScratchBytes() {
