@@ -298,6 +298,12 @@ cache::Completion NemoChonkCacheAdapter::CapturePrivatePiece(
   const auto& c = layout_.Component(id);
   if (c.descriptor.kind != cache::ComponentKind::kPrivateState)
     throw std::invalid_argument("component is not private state");
+  if (c.part == Part::kLogits && s.boundary == nullptr && s.has_logits &&
+      s.session().logits_screened()) {
+    // Greedy verification left screened logits: the cache keeps whole ones.
+    const std::lock_guard lock(access_->mutex);
+    access_->engine->FullLogits(s.session());
+  }
   SettleEngine();
   return Submit(stream, [&](hip::TransferStream* transfer) {
     CapturePrivateInto(s, c, offset, bytes, transfer);

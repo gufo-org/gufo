@@ -15,6 +15,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -43,7 +44,9 @@ struct Run {
   std::vector<std::int32_t> tokens;   // emitted
   std::vector<std::uint64_t> hashes;  // logits that chose each token
   std::vector<std::int32_t> drafts;   // every draft proposed
+  std::vector<float> values;          // the chosen logit (screened runs)
   std::size_t steps = 0, drafted = 0, accepted = 0;
+  std::size_t candidates = 0, rows = 0;  // finite screened logits
   double seconds = 0;
 };
 
@@ -54,7 +57,8 @@ void Prefill(Engine& e, Session& s, std::span<const std::int32_t> p,
               i + chunk >= p.size());
 }
 
-bool g_hash = true;  // --fast: compare tokens only, no logits copies
+bool g_hash = true;    // --fast: compare tokens only, no logits copies
+bool g_values = true;  // screened check: copy the chosen logits (not --fast)
 bool g_joint = false;
 double g_draft_ms = 0, g_accept_ms = 0;
 double g_verify_ms[Engine::kMaxVerifyRows + 1] = {};
@@ -92,7 +96,8 @@ Run Ar(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen) {
 }
 
 Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
-         int depth, std::size_t chunk, float* verify_logits, float gate) {
+         int depth, std::size_t chunk, float* verify_logits, float gate,
+         bool screen = false) {
   Run r;
   auto s = e.NewSession();
   Prefill(e, *s, prompt, chunk);
@@ -119,9 +124,23 @@ Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
         break;
     }
     const auto td1 = std::chrono::steady_clock::now();
-    e.Verify(*s, rows, verify_logits);
+    e.Verify(*s, rows, verify_logits, screen);
     std::int32_t best[Engine::kMaxVerifyRows];
     e.ArgmaxHost(verify_logits, static_cast<int>(rows.size()), best);
+    if (g_values && (screen || !g_hash)) {
+      // The chosen logit of each row (and, screened, its finite count).
+      (void)hipMemcpy(host.data(), verify_logits, rows.size() * kV * 4,
+                      hipMemcpyDeviceToHost);
+      for (std::size_t i = 0; i < rows.size(); ++i) {
+        const float* row = host.data() + i * kV;
+        if (screen) {
+          for (std::size_t j = 0; j < kV; ++j)
+            r.candidates += std::isfinite(row[j]) ? 1 : 0;
+          ++r.rows;
+        }
+        r.values.push_back(row[best[i]]);
+      }
+    }
     const auto td2 = std::chrono::steady_clock::now();
     int keep = 1;
     while (keep < static_cast<int>(rows.size()) && best[keep - 1] == rows[keep])
@@ -137,7 +156,7 @@ Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
     ++r.steps;
     r.drafted += rows.size() - 1;
     r.accepted += keep - 1;
-    if (g_hash)
+    if (g_hash && !screen)
       (void)hipMemcpy(host.data(), verify_logits, rows.size() * kV * 4,
                       hipMemcpyDeviceToHost);
     r.tokens.push_back(t);
@@ -185,7 +204,7 @@ int main(int argc, char** argv) {
     else if (a == "--gate")
       gate = std::strtof(v.c_str(), nullptr);
     else if (a == "--fast")
-      g_hash = v == "0";
+      g_hash = g_values = v == "0";
     else {
       std::fprintf(stderr, "unknown option %s\n", a.c_str());
       return 2;
@@ -217,6 +236,21 @@ int main(int argc, char** argv) {
   const Run ar = Ar(*e, p, gen);
   const Run sp = Spec(*e, p, gen, depth, Engine::kPassRows, vl, gate);
   const Run sc = Spec(*e, p, gen, depth, chunk, vl, gate);
+  const bool saved_hash = g_hash;
+  g_hash = false;
+  const Run full = Spec(*e, p, gen, depth, Engine::kPassRows, vl, gate);
+  const Run scr = Spec(*e, p, gen, depth, Engine::kPassRows, vl, gate, true);
+  g_hash = saved_hash;
+  const bool screened_same =
+      scr.tokens == ar.tokens && scr.drafts == full.drafts &&
+      scr.tokens == full.tokens && scr.values.size() == full.values.size() &&
+      std::memcmp(scr.values.data(), full.values.data(),
+                  scr.values.size() * sizeof(float)) == 0;
+  std::printf(
+      "screened head: %.1f candidates per row, %.1f tok/s (full %.1f), "
+      "tokens and chosen logits == full: %s\n",
+      scr.rows ? static_cast<double>(scr.candidates) / scr.rows : 0.0,
+      gen / scr.seconds, gen / full.seconds, screened_same ? "yes" : "NO");
   int bad = 0;
   for (std::size_t i = 0; i < gen; ++i)
     if (ar.tokens[i] != sp.tokens[i] ||
@@ -260,5 +294,5 @@ int main(int argc, char** argv) {
   std::printf("spec == AR: %s; chunk %zu drafts == chunk 512: %s\n",
               bad == 0 ? "yes" : "NO", chunk, same_drafts ? "yes" : "NO");
   (void)hipFree(vl);
-  return bad == 0 && same_drafts ? 0 : 1;
+  return bad == 0 && same_drafts && screened_same ? 0 : 1;
 }

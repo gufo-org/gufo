@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "src/models/nemochonk_nano/hip/nemochonk_draft_head.hpp"
+#include "src/models/nemochonk_nano/hip/nemochonk_head_screen.hpp"
 #include "src/models/nemochonk_nano/hip/nemochonk_kernels.hpp"
 #include "src/models/nemochonk_nano/nemochonk_config.hpp"
 
@@ -102,8 +103,11 @@ public:
   void set_position(std::size_t p) { pos_ = p; }
   [[nodiscard]] std::shared_ptr<mem::StateAccount> account() const;
   [[nodiscard]] std::size_t allocated_bytes() const { return bytes_; }
-  /// Device logits of the last row that asked for them.
+  /// Device logits of the last row that asked for them. When
+  /// logits_screened(), only the rows that can be the maximum hold their
+  /// values (the others are -inf): Engine::FullLogits recomputes the row.
   [[nodiscard]] float* logits() const { return logits_; }
+  [[nodiscard]] bool logits_screened() const { return logits_screened_; }
 
   struct Mqa {
     __half* k{};
@@ -160,6 +164,7 @@ private:
   std::size_t bytes_{0};
   std::size_t pos_{0};
   float* logits_{};
+  bool logits_screened_{false};
 };
 
 class Engine {
@@ -283,7 +288,7 @@ public:
   /// session must follow, in any order, before any other pass.
   void VerifyBatch(std::span<Session* const> sessions,
                    std::span<const std::span<const std::int32_t>> tokens,
-                   float* logits_out);
+                   float* logits_out, bool screen = false);
   /// Drops the verifications not yet accepted (their sessions are then
   /// invalid).
   void AbandonVerify() noexcept;
@@ -299,8 +304,17 @@ public:
   /// recurrent state after each row so that Accept can keep any prefix.
   /// Logits of every row go to `logits_out` [rows][vocab]. Accept must
   /// follow before any other call on this engine.
+  /// With `screen` (greedy verification of an engine with a drafter), the
+  /// rows' logits are screened (hipk::ScreenHead): their argmax and the
+  /// values of every row that can win are the full head's.
   void Verify(Session& s, std::span<const std::int32_t> tokens,
-              float* logits_out);
+              float* logits_out, bool screen = false);
+  /// Makes `row` (logits of the session's frontier, as Verify left them) the
+  /// session's logits; `screened` as Verify's `screen`.
+  void SetFrontierLogits(Session& s, const float* row, bool screened);
+  /// Recomputes a screened session's logits with the full head (from
+  /// h_last); no-op otherwise.
+  void FullLogits(Session& s);
   /// Keeps the first `keep` (1..rows) rows of the last Verify: the session
   /// stands after them, as if Decode had run just those tokens.
   void Accept(Session& s, int keep);
@@ -391,7 +405,8 @@ private:
           float* y, int ldy, int rows, hipk::Epilogue ep);
   /// Mm of an HC read that holds F16 values when `x_f16` (prompt passes).
   /// Logits of `rows` rows of x (kEmbd floats each) into `logits`.
-  void Head(Scratch& sc, const float* x, float* logits, int rows);
+  void Head(Scratch& sc, const float* x, float* logits, int rows,
+            bool screen = false);
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
   /// Attention mixer of an MQA block on `xa` into sc.upd.
@@ -443,6 +458,9 @@ private:
   std::uint32_t* sign_bits_{};
   float* sign_scale_{};
   hipk::SignMatrix sign_head_{};
+  /// Q4 screen of the output head (greedy verification; with a drafter).
+  hipk::ScreenMatrix screen_head_{};
+  void* screen_scratch_{nullptr};
   float* sl_scores_{};        // [kVocab]
   std::int32_t* sl_ids_{};    // [kShortlist]
   float* sl_logits_{};        // [kShortlist]

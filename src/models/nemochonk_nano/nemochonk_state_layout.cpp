@@ -289,6 +289,7 @@ void SessionStateAccess::PrivateIn(Session& s, const StateComponent& c,
 
 void SessionStateAccess::PrepareRestore(Session& s, std::size_t rows) {
   std::string error;
+  s.logits_screened_ = false;  // a restore writes whole logits
   for (const auto& region : s.regions_)
     (void)region->Restore({}, rows);
   if (!s.regions_.empty() && !s.regions_.front()->SettleRemaps(&error))

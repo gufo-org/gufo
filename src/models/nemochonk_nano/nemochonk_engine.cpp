@@ -434,6 +434,7 @@ struct Engine::Scratch {
   float* mx{};             // MTP eh_proj output [rows][kLdU]
   float* mres{};           // MTP residual [rows][kLdU]
   bool snap{false};        // record GDP states (Verify)
+  bool screen{false};      // screened head (greedy Verify)
   // DecodeBatch / VerifyBatch: the pass's rows, lane by lane (null: one
   // session).
   const Lane* lanes{nullptr};
@@ -767,6 +768,22 @@ std::unique_ptr<Engine> Engine::Load(
       e->sl_logits_ = Alloc<float>(kShortlist, "shortlist");
       Check(hipStreamSynchronize(e->stream_), "sign head");
       e->mtp_bytes_ += sign_words * 4 + C::kVocab * 8 + kShortlist * 8;
+      // Greedy verification screens the head with its Q4 copy.
+      {
+        const int n = static_cast<int>(C::kVocab),
+                  k = static_cast<int>(C::kEmbd);
+        const std::size_t q4 = static_cast<std::size_t>(n) * (k / 2);
+        const std::size_t d4 = static_cast<std::size_t>(n) * (k / 32);
+        auto* qs = Alloc<std::uint8_t>(q4, "screen head");
+        auto* d = Alloc<__half>(d4, "screen head");
+        auto* c = Alloc<float>(C::kVocab, "screen head");
+        hipk::BuildScreen(e->stream_, e->output_, qs, d, c);
+        e->screen_head_ = {qs, d, c, n, k};
+        const std::size_t scratch = hipk::ScreenScratchBytes(n, kMaxVerifyRows);
+        e->screen_scratch_ = Alloc<std::byte>(scratch, "screen scratch");
+        Check(hipStreamSynchronize(e->stream_), "screen head");
+        e->mtp_bytes_ += hipk::ScreenBytes(n, k) + scratch;
+      }
       e->mtp_loaded_ = true;
     }
     e->pick_ids_ = Alloc<std::int32_t>(kMaxBatchRows, "argmax");
@@ -930,7 +947,13 @@ void Engine::Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
     hipk::GemvQ8(stream_, w, x, ldx, y, ldy, rows, ep);
 }
 
-void Engine::Head(Scratch& sc, const float* x, float* logits, int rows) {
+void Engine::Head(Scratch& sc, const float* x, float* logits, int rows,
+                  bool screen) {
+  if (screen && screen_head_.qs != nullptr && rows <= kMaxVerifyRows) {
+    hipk::ScreenHead(stream_, output_, screen_head_, x, Config::kEmbd, logits,
+                     Config::kVocab, rows, screen_scratch_);
+    return;
+  }
   // A request's logits (its last row, in-pass checkpoint rows) read the
   // head once per few rows: the GEMV, as in decode. Only whole-prompt logit
   // dumps (tests) take the GEMM.
@@ -1437,7 +1460,9 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   if (logit_rows > 0) {
     const int r0 = rows - logit_rows;
     Head(sc, sc.xh + static_cast<std::size_t>(r0) * C::kEmbd, logits_out,
-         logit_rows);
+         logit_rows, sc.screen);
+    if (logits_out == s.logits_)
+      s.logits_screened_ = false;
   }
   // In-pass checkpoints: the logits (and h_last) of each boundary's last row,
   // as a pass ending there makes them. The head's rows do not depend on how
@@ -1644,8 +1669,7 @@ void Engine::LanesPass(std::span<const Lane> lanes,
       Block(*lanes[0].s, sc, il, rows, 0);
     hipk::HcRead(stream_, sc.streams, rows, hc_head_read_, output_norm_, sc.xh,
                  nullptr, nullptr, nullptr, config_.rms_eps);
-    Mm(sc, output_, sc.xh, C::kEmbd, logits, C::kVocab, rows,
-       hipk::Epilogue::kStore);
+    Head(sc, sc.xh, logits, rows, sc.screen);
   } catch (...) {
     sc.lanes = nullptr;
     sc.nlanes = 0;
@@ -1705,6 +1729,7 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
               batch_logits_ + static_cast<std::size_t>(L.row0) * C::kVocab,
               C::kVocab * sizeof(float), hipMemcpyDeviceToDevice, stream_),
           "batch logits");
+    L.s->logits_screened_ = false;
     // As after a one-row Decode (MtpFollow with keep 1).
     if (mtp_loaded_)
       LaneFollow(L, 1);
@@ -1714,7 +1739,7 @@ void Engine::DecodeBatch(std::span<Session* const> sessions,
 
 void Engine::VerifyBatch(std::span<Session* const> sessions,
                          std::span<const std::span<const std::int32_t>> tokens,
-                         float* logits_out) {
+                         float* logits_out, bool screen) {
   const int n = static_cast<int>(sessions.size());
   if (n < 1 || n > kMaxVerifyBatch || tokens.size() != sessions.size())
     throw std::logic_error("nemochonk: verify batch size");
@@ -1738,7 +1763,15 @@ void Engine::VerifyBatch(std::span<Session* const> sessions,
     all.insert(all.end(), tokens[l].begin(), tokens[l].end());
     row0 += rows;
   }
-  LanesPass(lanes, all, logits_out);
+  Scratch& sc = *decode_scratch_;
+  sc.screen = screen && row0 <= kMaxVerifyRows;
+  try {
+    LanesPass(lanes, all, logits_out);
+  } catch (...) {
+    sc.screen = false;
+    throw;
+  }
+  sc.screen = false;
   verify_lanes_ = std::move(lanes);
 }
 
@@ -1748,7 +1781,7 @@ void Engine::AbandonVerify() noexcept {
 }
 
 void Engine::Verify(Session& s, std::span<const std::int32_t> tokens,
-                    float* logits_out) {
+                    float* logits_out, bool screen) {
   const int rows = static_cast<int>(tokens.size());
   if (rows < 1 || rows > kMaxVerifyRows)
     throw std::logic_error("nemochonk: verify rows out of range");
@@ -1759,14 +1792,33 @@ void Engine::Verify(Session& s, std::span<const std::int32_t> tokens,
   verify_rows_ = rows;
   verify_session_ = &s;
   sc.snap = snap_ != nullptr;
+  sc.screen = screen;
   try {
     Pass(s, sc, tokens.data(), rows, rows, logits_out, nullptr, false);
   } catch (...) {
     sc.snap = false;
+    sc.screen = false;
     verify_session_ = nullptr;
     throw;
   }
   sc.snap = false;
+  sc.screen = false;
+}
+
+void Engine::SetFrontierLogits(Session& s, const float* row, bool screened) {
+  Check(hipMemcpyAsync(s.logits_, row, Config::kVocab * sizeof(float),
+                       hipMemcpyDeviceToDevice, stream_),
+        "frontier logits");
+  s.logits_screened_ = screened && screen_head_.qs != nullptr;
+}
+
+void Engine::FullLogits(Session& s) {
+  if (!s.logits_screened_)
+    return;
+  // A screened row's head input is the frontier's trunk hidden (h_last).
+  hipk::GemvQ8(stream_, output_, s.h_last_, Config::kEmbd, s.logits_,
+               Config::kVocab, 1, hipk::Epilogue::kStore);
+  s.logits_screened_ = false;
 }
 
 void Engine::Accept(Session& s, int keep) {

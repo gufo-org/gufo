@@ -812,6 +812,10 @@ private:
           sampler.CanSelectArgmax(static_cast<sampling::TokenId>(id)))
         return Selection(st, static_cast<g::TextRunnerToken>(id), {});
     }
+    // Screened session logits (greedy verification) hold only the rows that
+    // can be the maximum: the sampler reads whole ones.
+    if (logits == st.session().logits())
+      e.FullLogits(st.session());
     const auto host = HostLogits(st, logits);
     const auto token = static_cast<g::TextRunnerToken>(sampler.Sample(host));
     return Selection(

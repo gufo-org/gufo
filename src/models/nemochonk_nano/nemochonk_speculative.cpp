@@ -177,6 +177,7 @@ void NemoChonkTargetExecutor::RestoreState() {
 
 std::span<const float> NemoChonkTargetExecutor::CopyLastLogits() {
   Settle();
+  shared_->engine().FullLogits(session());
   return HostRow(session().logits());
 }
 
@@ -203,9 +204,14 @@ NemoChonkTargetExecutor::ForwardVerificationChunk(
   std::vector<std::int32_t> ids(candidate_tokens.begin(),
                                 candidate_tokens.end());
   auto& e = shared_->engine();
-  e.Verify(session(), ids, shared_->verify_logits());
-  pending_ = Pending{
-      .pos0 = start_pos, .rows = static_cast<int>(rows), .row0 = 0, .keep = 0};
+  // Greedy verification reads only each row's argmax: a screened head.
+  const bool screen = !capture_logits;
+  e.Verify(session(), ids, shared_->verify_logits(), screen);
+  pending_ = Pending{.pos0 = start_pos,
+                     .rows = static_cast<int>(rows),
+                     .row0 = 0,
+                     .keep = 0,
+                     .screened = screen};
   shared_->pending_.push_back(this);
   last_row0_ = 0;
   speculative::VerificationChunkResult result;
@@ -267,15 +273,24 @@ NemoChonkTargetExecutor::ForwardVerificationBatch(
   }
   for (const auto& v : ids)
     spans.emplace_back(v);
-  shared_->engine().VerifyBatch(sessions, spans, shared_->verify_logits());
+  const bool screen =
+      std::none_of(items.begin(), items.end(),
+                   [](const auto& it) { return it.capture_logits; });
+  shared_->engine().VerifyBatch(sessions, spans, shared_->verify_logits(),
+                                screen);
   speculative::TargetVerificationBatch result;
   result.physical_width = items.size();
   int row0 = 0;
   for (std::size_t i = 0; i < items.size(); ++i) {
     auto* x = executors[i];
     const int n = static_cast<int>(items[i].tokens.size());
-    x->pending_ =
-        Pending{.pos0 = items[i].position, .rows = n, .row0 = row0, .keep = 0};
+    x->pending_ = Pending{
+        .pos0 = items[i].position,
+        .rows = n,
+        .row0 = row0,
+        .keep = 0,
+        .screened =
+            screen && rows <= static_cast<std::size_t>(Engine::kMaxVerifyRows)};
     x->last_row0_ = row0;
     shared_->pending_.push_back(x);
     auto& chunk = result.chunks.emplace_back();
@@ -327,12 +342,11 @@ void NemoChonkTargetExecutor::Settle() {
   Session& s = session();
   e.Accept(s, keep);
   // The frontier's logits: SelectNext's and the cache's.
-  Hip(hipMemcpyAsync(
-          s.logits(),
-          shared_->verify_logits() +
-              static_cast<std::size_t>(p.row0 + keep - 1) * kVocabRow,
-          kVocabRow * sizeof(float), hipMemcpyDeviceToDevice, e.stream()),
-      "frontier logits");
+  e.SetFrontierLogits(
+      s,
+      shared_->verify_logits() +
+          static_cast<std::size_t>(p.row0 + keep - 1) * kVocabRow,
+      p.screened);
   slot_->has_logits = true;
 }
 

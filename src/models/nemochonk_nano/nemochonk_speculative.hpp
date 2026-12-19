@@ -111,8 +111,9 @@ private:
   struct Pending {
     std::size_t pos0{0};
     int rows{0};
-    int row0{0};  // first row in the shared verification logits
-    int keep{0};  // rows to keep (0: all)
+    int row0{0};           // first row in the shared verification logits
+    int keep{0};           // rows to keep (0: all)
+    bool screened{false};  // screened logits (greedy)
   };
   [[nodiscard]] Session& session() const;
   /// Starts a verification pass of `rows` rows from the session's position.
