@@ -81,6 +81,7 @@ gufo_extension_target(
     gufo_ext_hip
     roc::hipblas
     roc::hipblaslt
+    ICU::uc
     Threads::Threads
     ${CMAKE_DL_LIBS}
 )

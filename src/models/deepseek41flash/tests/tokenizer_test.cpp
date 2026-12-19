@@ -10,6 +10,7 @@
 #include <iterator>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "runtime/native_internal.h"
@@ -220,6 +221,30 @@ int main() {
 
   const std::string_view text = "A\0B\0\0C"sv;
   Expect(plain(text) == Bytes(text), "plain text tokenizes past a NUL");
+
+  // Pieces follow the official pre-tokenizer (tokenizer.json, checked with
+  // its pre_tokenize_str): a symbol or punctuation run keeps its newlines,
+  // numbers split by three, and the classes are Unicode's. Each case is the
+  // byte offset where the last piece starts.
+  constexpr std::pair<std::string_view, std::size_t> kLastPiece[] = {
+      {"x 🦉\n\n"sv, 1},               // "x", " 🦉\n\n"
+      {"café 東京 🦉\n\nName"sv, 19},  // ..., " 🦉\n\n", "Name"
+      {"x 中文。\n\n"sv, 8},           // "x", " ", "中文", "。\n\n"
+      {"a1234"sv, 4},                  // "a", "123", "4"
+      {"a  b"sv, 2},                   // "a", " ", " b"
+      {"a\n\n  b"sv, 4},               // "a", "\n\n", " ", " b"
+      {"東京タワー・ア"sv, 18},        // "東京タワー", "・", "ア"
+      {"١٢٣٤"sv, 6},                   // "١٢٣", "٤"
+      {"x²³"sv, 1},                    // "x", "²³"
+      {"a\u00a0\u00a0b"sv, 3},         // "a", NBSP, NBSP "b"
+      {"e\u0301\u0301x"sv, 0},         // marks join the letters
+      {"\0\0a"sv, 1},                  // NUL, NUL "a"
+      {"end.\r\n\r\n"sv, 3},           // "end", ".\r\n\r\n"
+  };
+  for (const auto& [piece_text, start] : kLastPiece)
+    Expect(ds41_last_piece_start(piece_text.data(), piece_text.size()) == start,
+           "the last piece of \"" + std::string(piece_text) + "\" starts at " +
+               std::to_string(start));
 
   std::vector<int> chat = {kUser};
   for (int b : Bytes("x\0y"sv))

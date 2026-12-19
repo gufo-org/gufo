@@ -1,30 +1,30 @@
 {
   "assets": {
     "deepseek41": {
-      "repo": "unsloth/DeepSeek-V4.1-Flash-1017-GGUF",
-      "revision": "dfcee0ec8d6b874c6663eca0fc55d90ab32534c8",
+      "repo": "unsloth/DeepSeek-V4.1-Flash-1214-GGUF",
+      "revision": "d84dcdef7b153330554f89c54070152486b12b8f",
       "patterns": [
         "UD-IQ2_XXS/*.gguf",
         "mmproj-BF16.gguf"
       ],
       "required": [
-        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
-        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00002-of-00006.gguf",
-        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00003-of-00006.gguf",
-        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00004-of-00006.gguf",
-        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00005-of-00006.gguf",
-        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00006-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00002-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00003-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00004-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00005-of-00006.gguf",
+        "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00006-of-00006.gguf",
         "mmproj-BF16.gguf"
       ]
     },
     "deepseek41-dspark": {
-      "repo": "Lucebox/DeepSeek-V4.1-Flash-1017-ROCMFP-GGUF",
-      "revision": "ba58445f0818edfc69e680390bc9b4873af8a621",
+      "repo": "Lucebox/DeepSeek-V4.1-Flash-1214-ROCMFP-GGUF",
+      "revision": "8b218357ba980f6f20a235683ab4084b402a58a3",
       "patterns": [
-        "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
       ],
       "required": [
-        "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf"
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf"
       ]
     }
   },
@@ -33,10 +33,10 @@
       "title": "DeepSeek V4.1 Flash",
       "category": "llm",
       "asset": "deepseek41",
-      "target": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf",
+      "target": "UD-IQ2_XXS/DeepSeek-V4.1-Flash-1214-UD-IQ2_XXS-00001-of-00006.gguf",
       "projector": "mmproj-BF16.gguf",
       "draft_asset": "deepseek41-dspark",
-      "draft": "DeepSeek-V4.1-Flash-1017-DSpark-draft-Q2K-Q4K.gguf",
+      "draft": "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
       "draft_option": "--dspark-model",
       "mode": "dspark",
       "sampling": "deepseek41",

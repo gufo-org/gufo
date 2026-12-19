@@ -138,7 +138,7 @@ def check_messages_count_tokens(client, model, checks, context):
 
 
 def check_messages_image_counts(client, model, checks, context, image_content,
-                                input_modalities):
+                                input_modalities, sampling_preset=None):
     """Image counts must agree with generation and with model capabilities."""
     import openai
     from discovery import assert_model_listing
@@ -232,12 +232,18 @@ def check_messages_image_counts(client, model, checks, context, image_content,
                 "type": "base64", "media_type": media, "data": payload}
             generate(name + "_generated", body, count(name, body), "red")
 
-        body = {"model": model, **deepcopy(red[0][1])}
+        # The answer must come from the second image. DeepSeek V4.1 1214 names
+        # blue for the last of blue, red (the official forward over the same
+        # weights does too) but the last of red, blue reliably, so it gets the
+        # colors the other way round (#2064).
+        first, last = ("red", "blue") if sampling_preset == "deepseek41" else ("blue", "red")
+        body = {"model": model, **deepcopy(
+            messages_color_requests(image_content(last)["image_url"]["url"])[0][1])}
         parts = body["messages"][0]["content"]
-        blue = messages_color_requests(image_content("blue")["image_url"]["url"])[0][1]
-        parts[:0] = [{"type": "text", "text": "café 東京 🦉"}, blue["messages"][0]["content"][0]]
+        earlier = messages_color_requests(image_content(first)["image_url"]["url"])[0][1]
+        parts[:0] = [{"type": "text", "text": "café 東京 🦉"}, earlier["messages"][0]["content"][0]]
         parts[-1]["text"] = "Name the color of the LAST image. Reply with one lowercase English color name only."
-        generate("multi_image_generated", body, count("multi_image", body), "red")
+        generate("multi_image_generated", body, count("multi_image", body), last)
 
         oversized = {"model": model, **deepcopy(red[0][1])}
         oversized["messages"][0]["content"].append({
