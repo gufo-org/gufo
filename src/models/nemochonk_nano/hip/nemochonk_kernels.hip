@@ -1479,87 +1479,71 @@ __device__ inline float Mxfp4Dot(uint4 u, std::uint32_t e, const float* x) {
   return s * E8m0Half(e);
 }
 
-/// Rows of an expert matrix each lane group of the decode MoE kernels owns:
-/// bigger blocks keep more loads in flight per launch.
-constexpr int kMoeUpRows = 1, kMoeDownRows = 2;
+/// Decode MoE over the chunk-major experts (Mxfp4Index): lane l of each of
+/// the block's kWaves waves takes row row0 + l, and wave w the chunks w,
+/// w + kWaves, ... (a wave's loads of one chunk: 32 rows' 64 contiguous
+/// bytes each, 2 KiB); every lane reads the same x. The waves' partial sums
+/// are added in wave order. Every decode path (one token, verify rows,
+/// batched sessions) runs these.
+template<int kRows, int kK, int kWaves>
+__device__ inline float MoeRowDot(const std::uint8_t* __restrict__ qs,
+                                  const std::uint8_t* __restrict__ ex, int e,
+                                  int row0, const float* __restrict__ x) {
+  constexpr int kb = kK / 32, nc = kb / 4;
+  static_assert(nc % kWaves == 0, "chunks split evenly across waves");
+  __shared__ float part[kWaves][kWave];
+  const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
+  const int row = row0 + lane;
+  float acc = 0.0f;
+#pragma unroll
+  for (int c = wave; c < nc; c += kWaves) {
+    const std::size_t i = Mxfp4Index(e, row, 4 * c, kRows, kb);
+    const uint4* q = reinterpret_cast<const uint4*>(qs + i * 16);
+    const unsigned eb = *reinterpret_cast<const unsigned*>(ex + i);
+#pragma unroll
+    for (int j = 0; j < 4; ++j)
+      acc += Mxfp4Dot(q[j], (eb >> (8 * j)) & 0xFFu, x + (4 * c + j) * 32);
+  }
+  part[wave][lane] = acc;
+  __syncthreads();
+  float v = part[0][lane];
+#pragma unroll
+  for (int w = 1; w < kWaves; ++w)
+    v += part[w][lane];
+  return v;
+}
 
-/// grid (4096 / (16 * kMoeUpRows), 10, rows), 128 threads: groups of 8
-/// lanes own kMoeUpRows rows; lane l of a group takes blocks l, l + 8,
-/// l + 16 of each row's 24.
-__global__ __launch_bounds__(128) void MoeUpKernel(
+constexpr int kMoeUpWaves = 2, kMoeDownWaves = 16;
+
+/// grid (4096 / 32, 10, rows), kMoeUpWaves waves.
+__global__ __launch_bounds__(kMoeUpWaves* kWave) void MoeUpKernel(
     const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
     const float* __restrict__ latent, const std::int32_t* __restrict__ ids,
     float* __restrict__ h) {
   const int t = blockIdx.z, slot = blockIdx.y;
-  const int sub = threadIdx.x % 8;
   const int e = ids[t * kUsed + slot];
-  constexpr int kb = kLatent / 32, kPer = kb / 8;
-  const float* x = latent + static_cast<std::size_t>(t) * kLatent;
-  // Every row's weights are loaded before any is used.
-  uint4 w[kMoeUpRows][kPer];
-  std::uint32_t sc[kMoeUpRows][kPer];
-#pragma unroll
-  for (int r = 0; r < kMoeUpRows; ++r) {
-    const int row = (blockIdx.x * kMoeUpRows + r) * 16 + threadIdx.x / 8;
-    const std::size_t rbase = static_cast<std::size_t>(e) * kExpertFf + row;
-#pragma unroll
-    for (int j = 0; j < kPer; ++j) {
-      const int b = sub + 8 * j;
-      w[r][j] = *reinterpret_cast<const uint4*>(qs + (rbase * kb + b) * 16);
-      sc[r][j] = ex[rbase * kb + b];
-    }
-  }
-#pragma unroll
-  for (int r = 0; r < kMoeUpRows; ++r) {
-    const int row = (blockIdx.x * kMoeUpRows + r) * 16 + threadIdx.x / 8;
-    float acc = 0.0f;
-#pragma unroll
-    for (int j = 0; j < kPer; ++j)
-      acc += Mxfp4Dot(w[r][j], sc[r][j], x + (sub + 8 * j) * 32);
-    acc = GroupSum<8>(acc);
-    if (sub == 0)
-      h[(static_cast<std::size_t>(t) * kUsed + slot) * kExpertFf + row] =
-          Relu2(acc);
-  }
+  const int row0 = blockIdx.x * kWave;
+  const float v = MoeRowDot<kExpertFf, kLatent, kMoeUpWaves>(
+      qs, ex, e, row0, latent + static_cast<std::size_t>(t) * kLatent);
+  if (threadIdx.x < kWave)
+    h[(static_cast<std::size_t>(t) * kUsed + slot) * kExpertFf + row0 +
+      threadIdx.x] = Relu2(v);
 }
 
-/// grid (768 / (8 * kMoeDownRows), 10, rows), 256 threads: a wave per
-/// kMoeDownRows rows, lane l takes blocks l, l + 32, l + 64, l + 96 of each
-/// row's 128.
-__global__ __launch_bounds__(256) void MoeDownKernel(
+/// grid (768 / 32, 10, rows), kMoeDownWaves waves.
+__global__ __launch_bounds__(kMoeDownWaves* kWave) void MoeDownKernel(
     const std::uint8_t* __restrict__ qs, const std::uint8_t* __restrict__ ex,
     const float* __restrict__ h, const std::int32_t* __restrict__ ids,
     float* __restrict__ yslot) {
   const int t = blockIdx.z, slot = blockIdx.y;
-  const int lane = threadIdx.x % kWave;
   const int e = ids[t * kUsed + slot];
-  constexpr int kb = kExpertFf / 32, kPer = kb / 32;
-  const float* x = h + (static_cast<std::size_t>(t) * kUsed + slot) * kExpertFf;
-  uint4 w[kMoeDownRows][kPer];
-  std::uint32_t sc[kMoeDownRows][kPer];
-#pragma unroll
-  for (int r = 0; r < kMoeDownRows; ++r) {
-    const int row = (blockIdx.x * kMoeDownRows + r) * 8 + threadIdx.x / kWave;
-    const std::size_t rbase = static_cast<std::size_t>(e) * kLatent + row;
-#pragma unroll
-    for (int j = 0; j < kPer; ++j) {
-      const int b = lane + 32 * j;
-      w[r][j] = *reinterpret_cast<const uint4*>(qs + (rbase * kb + b) * 16);
-      sc[r][j] = ex[rbase * kb + b];
-    }
-  }
-#pragma unroll
-  for (int r = 0; r < kMoeDownRows; ++r) {
-    const int row = (blockIdx.x * kMoeDownRows + r) * 8 + threadIdx.x / kWave;
-    float acc = 0.0f;
-#pragma unroll
-    for (int j = 0; j < kPer; ++j)
-      acc += Mxfp4Dot(w[r][j], sc[r][j], x + (lane + 32 * j) * 32);
-    acc = WaveSum(acc);
-    if (lane == 0)
-      yslot[(static_cast<std::size_t>(t) * kUsed + slot) * kLatent + row] =
-          acc;
-  }
+  const int row0 = blockIdx.x * kWave;
+  const float v = MoeRowDot<kLatent, kExpertFf, kMoeDownWaves>(
+      qs, ex, e, row0,
+      h + (static_cast<std::size_t>(t) * kUsed + slot) * kExpertFf);
+  if (threadIdx.x < kWave)
+    yslot[(static_cast<std::size_t>(t) * kUsed + slot) * kLatent + row0 +
+          threadIdx.x] = v;
 }
 
 __global__ __launch_bounds__(256) void MoeCombineKernel(
@@ -1684,18 +1668,21 @@ __global__ void RepackQ8Kernel(const std::uint8_t* __restrict__ raw,
     qs[row * ldq + col + i] = static_cast<std::int8_t>(src[2 + i]);
 }
 
+/// GGUF order (expert, row, block) to Mxfp4Index order.
 __global__ void RepackMxfp4Kernel(const std::uint8_t* __restrict__ raw,
                                   std::uint8_t* __restrict__ qs,
                                   std::uint8_t* __restrict__ e,
-                                  std::size_t blocks) {
+                                  std::size_t blocks, int n, int kb) {
   const std::size_t b =
       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
   if (b >= blocks)
     return;
+  const std::size_t rows = b / kb, blk = b % kb;
+  const std::size_t o = Mxfp4Index(rows / n, rows % n, blk, n, kb);
   const std::uint8_t* src = raw + b * 17;
-  e[b] = src[0];
+  e[o] = src[0];
   for (int i = 0; i < 16; ++i)
-    qs[b * 16 + i] = src[1 + i];
+    qs[o * 16 + i] = src[1 + i];
 }
 
 __global__ void ToBf16Kernel(const float* __restrict__ x,
@@ -1982,7 +1969,7 @@ void RouterSelect(hipStream_t s, const float* logits, const float* bias,
 void MoeUp(hipStream_t s, const Mxfp4Experts& up, const float* latent,
            const std::int32_t* ids, float* h, int rows) {
   if (rows > 0)
-    MoeUpKernel<<<dim3(kExpertFf / (16 * kMoeUpRows), kUsed, rows), 128, 0,
+    MoeUpKernel<<<dim3(kExpertFf / kWave, kUsed, rows), kMoeUpWaves * kWave, 0,
                   s>>>(
         up.qs, up.e, latent, ids, h);
 }
@@ -1992,8 +1979,8 @@ void MoeDown(hipStream_t s, const Mxfp4Experts& down, const float* h,
              float* out, int rows) {
   if (rows <= 0)
     return;
-  MoeDownKernel<<<dim3(kLatent / (8 * kMoeDownRows), kUsed, rows), 256, 0,
-                  s>>>(down.qs, down.e,
+  MoeDownKernel<<<dim3(kLatent / kWave, kUsed, rows),
+                  kMoeDownWaves * kWave, 0, s>>>(down.qs, down.e,
                                                                h, ids, yslot);
   const int total = rows * kLatent;
   MoeCombineKernel<<<Blocks(total, 256), 256, 0, s>>>(yslot, weights, out,
@@ -2016,10 +2003,12 @@ void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,
 }
 
 void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,
-                 std::uint8_t* e, std::size_t blocks) {
+                 std::uint8_t* e, std::size_t blocks, int n, int k) {
+  if (k % 128 != 0)
+    throw std::logic_error("nemochonk: MXFP4 rows are whole 128-value chunks");
   if (blocks > 0)
     RepackMxfp4Kernel<<<Blocks(blocks, 256), 256, 0, s>>>(
-        static_cast<const std::uint8_t*>(raw), qs, e, blocks);
+        static_cast<const std::uint8_t*>(raw), qs, e, blocks, n, k / 32);
 }
 
 void ToBf16(hipStream_t s, const float* x, std::uint16_t* y, std::size_t n,

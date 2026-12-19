@@ -193,7 +193,7 @@ struct DevFp4 {
 /// gives 2^(e - 128)).
 DevFp4 MakeFp4(int n, int k, int ebase, std::uint64_t seed) {
   DevFp4 f;
-  const std::size_t blocks = static_cast<std::size_t>(kExperts) * n * (k / 32);
+  const std::size_t blocks = hipk::Mxfp4Blocks(kExperts, n, k / 32);
   f.qs = DevAlloc<std::uint8_t>(blocks * 16);
   f.e = DevAlloc<std::uint8_t>(blocks);
   Rng r(seed);

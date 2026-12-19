@@ -78,6 +78,12 @@ std::size_t Q8Bytes(std::size_t n, std::size_t k) {
 
 /// The device layout of the weights: sizes first (to place them once with
 /// hip::WeightAllocator), then the upload that fills them.
+/// Blocks a repacked MXFP4 tensor (k, n, experts) occupies (Mxfp4Blocks).
+std::size_t Mxfp4Stored(Tensor t) {
+  const std::size_t kb = t->dimensions[0] / 32, n = t->dimensions[1];
+  return hipk::Mxfp4Blocks(t->size_bytes / 17 / (n * kb), n, kb);
+}
+
 class WeightLoader {
 public:
   WeightLoader(const core::GgufReader& reader, hipStream_t s)
@@ -142,12 +148,13 @@ public:
     m.k = static_cast<int>(t->dimensions[0]);
     m.n = static_cast<int>(t->dimensions[1]);
     const std::size_t blocks = t->size_bytes / 17;
-    auto* qs = static_cast<std::uint8_t*>(Take(blocks * 16));
-    auto* e = static_cast<std::uint8_t*>(Take(blocks));
+    const std::size_t stored = Mxfp4Stored(t);
+    auto* qs = static_cast<std::uint8_t*>(Take(stored * 16));
+    auto* e = static_cast<std::uint8_t*>(Take(stored));
     m.qs = qs;
     m.e = e;
     Stage(t, [=, this](const void* raw) {
-      hipk::RepackMxfp4(s_, raw, qs, e, blocks);
+      hipk::RepackMxfp4(s_, raw, qs, e, blocks, m.n, m.k);
     });
     return m;
   }
@@ -308,9 +315,9 @@ void LoadBlock(WeightLoader& L, const BlockWeights& w, bool plan,
   };
   auto mx = [&](Tensor t) -> hipk::Mxfp4Experts {
     if (plan) {
-      const std::size_t blocks = t->size_bytes / 17;
-      L.PlanBytes(blocks * 16);
-      L.PlanBytes(blocks);
+      const std::size_t stored = Mxfp4Stored(t);
+      L.PlanBytes(stored * 16);
+      L.PlanBytes(stored);
       return {};
     }
     return L.Mxfp4(t);
@@ -902,6 +909,18 @@ void Engine::Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
     hipk::GemvQ8(stream_, w, x, ldx, y, ldy, rows, ep);
 }
 
+void Engine::Head(Scratch& sc, const float* x, float* logits, int rows) {
+  // A request's logits (its last row, in-pass checkpoint rows) read the
+  // head once per few rows: the GEMV, as in decode. Only whole-prompt logit
+  // dumps (tests) take the GEMM.
+  if (rows <= kMaxBatchRows)
+    hipk::GemvQ8(stream_, output_, x, Config::kEmbd, logits, Config::kVocab,
+                 rows, hipk::Epilogue::kStore);
+  else
+    Mm(sc, output_, x, Config::kEmbd, logits, Config::kVocab, rows,
+       hipk::Epilogue::kStore);
+}
+
 void Engine::MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x,
                     bool x_f16, int ldx, float* y, int ldy, int rows,
                     hipk::Epilogue ep) {
@@ -1404,8 +1423,8 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   }
   if (logit_rows > 0) {
     const int r0 = rows - logit_rows;
-    Mm(sc, output_, sc.xh + static_cast<std::size_t>(r0) * C::kEmbd, C::kEmbd,
-       logits_out, C::kVocab, logit_rows, hipk::Epilogue::kStore);
+    Head(sc, sc.xh + static_cast<std::size_t>(r0) * C::kEmbd, logits_out,
+         logit_rows);
   }
   // In-pass checkpoints: the logits (and h_last) of each boundary's last row,
   // as a pass ending there makes them. The head's rows do not depend on how
@@ -1425,8 +1444,7 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
           "checkpoint h_last");
   }
   if (sc.captures > 0)
-    Mm(sc, output_, cp_h_last_, C::kEmbd, cp_logits_, C::kVocab, sc.captures,
-       hipk::Epilogue::kStore);
+    Head(sc, cp_h_last_, cp_logits_, sc.captures);
   if (mtp_loaded_ && pos0 > 0)
     Check(hipMemcpyAsync(sc.xh_all, s.h_last_, C::kEmbd * sizeof(float),
                          hipMemcpyDeviceToDevice, stream_),

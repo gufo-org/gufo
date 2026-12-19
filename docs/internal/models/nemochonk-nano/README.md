@@ -15,6 +15,9 @@ models.
   that keeps the top 2,048 keys per query).
 - FFNs: dense, or MoE with a 768-wide latent, MXFP4 routed experts and a
   shared expert.
+- MXFP4 experts are repacked chunk-major at load (`hipk::Mxfp4Index`):
+  each 128-value chunk of an expert's rows is one contiguous plane, which
+  prompt-pass GEMMs stream.
 - One MTP layer predicts the next tokens for speculative decoding.
 
 ## Files

@@ -370,6 +370,8 @@ private:
   void Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
           float* y, int ldy, int rows, hipk::Epilogue ep);
   /// Mm of an HC read that holds F16 values when `x_f16` (prompt passes).
+  /// Logits of `rows` rows of x (kEmbd floats each) into `logits`.
+  void Head(Scratch& sc, const float* x, float* logits, int rows);
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
               int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
   /// Attention mixer of an MQA block on `xa` into sc.upd.

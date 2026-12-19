@@ -1052,18 +1052,22 @@ __device__ __forceinline__ void MoeUnit(const GemmArgs& g,
 #pragma unroll
     for (int q = 0; q < TQ; ++q) {
       const std::size_t r = min(row_of(grp, q), g.n - 1);
-      const uint4* wp =
-          reinterpret_cast<const uint4*>(wq + (r * kb + blk + hi * QB) * 16);
+      // Within the expert's block (Mxfp4Index order): QB <= 4 blocks from
+      // a multiple of QB stay inside one 4-block chunk.
+      static_assert(QB <= 4 && kSlot % 2 == 0, "slot within chunks");
+      const uint4* wp = reinterpret_cast<const uint4*>(
+          wq + Mxfp4Index(0, r, blk + hi * QB, g.n, kb) * 16);
 #pragma unroll
       for (int i = 0; i < QB; ++i)
         ring[u][q].q[i] = wp[i];
-      const std::uint8_t* ep = ws + r * kb + blk;
       if constexpr (kSlot == 2)
-        ring[u][q].e[0] = *reinterpret_cast<const unsigned short*>(ep);
+        ring[u][q].e[0] = *reinterpret_cast<const unsigned short*>(
+            ws + Mxfp4Index(0, r, blk, g.n, kb));
       else
 #pragma unroll
         for (int i = 0; i < kSlot / 4; ++i)
-          ring[u][q].e[i] = reinterpret_cast<const unsigned*>(ep)[i];
+          ring[u][q].e[i] = *reinterpret_cast<const unsigned*>(
+              ws + Mxfp4Index(0, r, blk + 4 * i, g.n, kb));
     }
   };
   const auto swap_halves = [](unsigned v) {
@@ -1250,11 +1254,17 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
     return Unit{td.y, td.z, col, static_cast<unsigned>(td.x * g.n + col)};
   };
   // Chunk c of a row: its kCb blocks and their exponents.
+  // `row` counts the rows of all experts (Mxfp4Index order).
+  const auto at = [&](unsigned row, int c) {
+    const unsigned e = row / g.n;
+    return static_cast<unsigned>(
+        Mxfp4Index(e, row - e * g.n, c * kCb, g.n, kb));
+  };
   const auto wq_at = [&](unsigned row, int c) {
-    return reinterpret_cast<const uint4*>(g.wq) + row * kb + c * kCb;
+    return reinterpret_cast<const uint4*>(g.wq) + at(row, c);
   };
   const auto ex_at = [&](unsigned row, int c) {
-    const std::uint8_t* p = g.ws + row * kb + c * kCb;
+    const std::uint8_t* p = g.ws + at(row, c);
     if constexpr (kCb == 4)
       return *reinterpret_cast<const unsigned*>(p);
     else
@@ -2282,17 +2292,21 @@ namespace {
 /// atomic per value (atomics on the reduction only; no GEMM value uses them).
 __global__ __launch_bounds__(256) void E8m0RangeKernel(
     const uint4* __restrict__ qs, const std::uint8_t* __restrict__ e,
-    std::size_t blocks, int bpr, int* out) {
+    std::size_t blocks, int bpr, int n, int* out) {
   // Stored negated where the reduction is a min: all five reduce by max.
   int v5[5] = {-255, 0, -255, 0, -255};
   for (std::size_t b = blockIdx.x * std::size_t{256} + threadIdx.x; b < blocks;
        b += std::size_t{256} * gridDim.x) {
-    const std::size_t b0 = b - b % static_cast<unsigned>(bpr);
+    // b counts the blocks in (expert, row, block) order; the row's first
+    // two exponents set its fold bias.
+    const std::size_t rows = b / bpr, ex = rows / n, row = rows % n;
+    const std::size_t i = Mxfp4Index(ex, row, b % bpr, n, bpr);
+    const std::size_t b0 = Mxfp4Index(ex, row, 0, n, bpr);
     const int fb = FoldRowBias(e[b0], e[b0 + 1]);
-    const uint4 q = qs[b];
+    const uint4 q = qs[i];
     // A nibble is +-0 when its 3 magnitude bits are zero.
     const bool nz = ((q.x | q.y | q.z | q.w) & 0x77777777u) != 0;
-    const int v = e[b];
+    const int v = e[i];
     v5[2] = max(v5[2], -v);
     v5[3] = max(v5[3], v);
     if (nz) {
@@ -2336,7 +2350,7 @@ E8m0Range Mxfp4ScaleRange(hipStream_t s, const Mxfp4Experts& w, int experts) {
   (void)hipMemcpyAsync(dev, init, sizeof(init), hipMemcpyHostToDevice, s);
   const int bpr = w.k / 32;
   E8m0RangeKernel<<<1024, 256, 0, s>>>(reinterpret_cast<const uint4*>(w.qs),
-                                       w.e, blocks, bpr, dev);
+                                       w.e, blocks, bpr, w.n, dev);
   (void)hipMemcpyAsync(host, dev, sizeof(host), hipMemcpyDeviceToHost, s);
   (void)hipStreamSynchronize(s);
   (void)hipFree(dev);

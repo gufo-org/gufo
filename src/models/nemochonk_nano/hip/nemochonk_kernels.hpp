@@ -44,6 +44,25 @@ struct Q4Matrix {
   int k{0};
 };
 
+/// Repacked MXFP4 experts are stored chunk-major: block b (32 values) of
+/// row `row` of expert e sits at Mxfp4Index(e, row, b, n, kb), so each
+/// 128-value chunk of all an expert's rows is one contiguous plane (a GEMM
+/// streams it instead of touching every 2 KiB row at once). Planes are
+/// kMxfp4PlanePad blocks longer than their rows, so that one row's chunks
+/// do not all start on the same DRAM channel. qs holds 16 bytes per block,
+/// e one exponent.
+inline constexpr std::size_t kMxfp4PlanePad = 16;
+[[nodiscard]] __host__ __device__ constexpr std::size_t Mxfp4Index(
+    std::size_t e, std::size_t row, std::size_t b, std::size_t n,
+    std::size_t kb) {
+  return (e * (kb / 4) + b / 4) * (n * 4 + kMxfp4PlanePad) + row * 4 + b % 4;
+}
+/// Blocks a repack of `experts` x n x kb blocks occupies.
+[[nodiscard]] __host__ __device__ constexpr std::size_t Mxfp4Blocks(
+    std::size_t experts, std::size_t n, std::size_t kb) {
+  return experts * (kb / 4) * (n * 4 + kMxfp4PlanePad);
+}
+
 struct Mxfp4Experts {
   const std::uint8_t* qs{nullptr};
   const std::uint8_t* e{nullptr};
@@ -258,7 +277,7 @@ void RepackQ8(hipStream_t s, const void* raw, std::int8_t* qs, __half* d,
               std::size_t blocks, int k, int ldq);
 /// Repacks raw MXFP4 blocks (17 bytes: E8M0, 16 nibble bytes) into SoA.
 void RepackMxfp4(hipStream_t s, const void* raw, std::uint8_t* qs,
-                 std::uint8_t* e, std::size_t blocks);
+                 std::uint8_t* e, std::size_t blocks, int n, int k);
 /// F32 -> BF16 (round to nearest even); sets *inexact when any value changes.
 void ToBf16(hipStream_t s, const float* x, std::uint16_t* y, std::size_t n,
             int* inexact);
