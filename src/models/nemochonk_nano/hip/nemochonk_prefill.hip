@@ -789,30 +789,18 @@ __global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
 #pragma unroll
     for (int j = 0; j < TN; ++j)
       acc[m][j] = v8f{0, 0, 0, 0, 0, 0, 0, 0};
-  // Opaque, so the zero C operand stays in registers instead of being
-  // rematerialized before every chain.
-  v8f zero = v8f{0, 0, 0, 0, 0, 0, 0, 0};
-  asm volatile("" : "+v"(zero));
+
 
   // One 32-value block: t = WMMA(a0, b0); t = WMMA(a1, b1, t);
   // acc = fma(scale, t, acc), for every token fragment.
   const auto block = [&](int buf, int kk, const WB& w) {
-    // Four copies of each scale: VOPD pairs two FMACs only when their scale
-    // operands sit in different VGPR banks, so the copies let LLVM dual-issue
-    // most of them (the values are the same).
-    constexpr int kScaleCopies = 4;
     Frag b0[TN], b1[TN];
-    float sc[TN][kScaleCopies];
 #pragma unroll
     for (int j = 0; j < TN; ++j) {
-      b0[j].v = Q8ToHalf(w.q[j][0]);
-      b1[j].v = Q8ToHalf(w.q[j][1]);
-      const float d = __half2float(__ushort_as_half(w.s[j]));
-#pragma unroll
-      for (int c = 0; c < kScaleCopies; ++c) {
-        sc[j][c] = d;
-        asm volatile("" : "+v"(sc[j][c]));
-      }
+      const _Float16 d = static_cast<_Float16>(__ushort_as_half(w.s[j]));
+      const v16h dv = {d, d, d, d, d, d, d, d, d, d, d, d, d, d, d, d};
+      b0[j].v = Q8ToHalf(w.q[j][0]) * dv;
+      b1[j].v = Q8ToHalf(w.q[j][1]) * dv;
     }
     // Fragments in pairs: their A loads issue together and their WMMA
     // chains interleave (the latency of one hides behind the other).
@@ -828,19 +816,12 @@ __global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
       }
 #pragma unroll
       for (int j = 0; j < TN; ++j) {
-        v8f t[kG];
 #pragma unroll
         for (int u = 0; u < kG; ++u)
-          t[u] = Wmma(a0[u].v, b0[j].v, zero);
+          acc[m0 + u][j] = Wmma(a0[u].v, b0[j].v, acc[m0 + u][j]);
 #pragma unroll
         for (int u = 0; u < kG; ++u)
-          t[u] = Wmma(a1[u].v, b1[j].v, t[u]);
-#pragma unroll
-        for (int u = 0; u < kG; ++u)
-#pragma unroll
-          for (int e = 0; e < 8; ++e)
-            acc[m0 + u][j][e] = __builtin_fmaf(sc[j][e % kScaleCopies], t[u][e],
-                                               acc[m0 + u][j][e]);
+          acc[m0 + u][j] = Wmma(a1[u].v, b1[j].v, acc[m0 + u][j]);
       }
     }
   };
@@ -1882,8 +1863,7 @@ bool OneBlockPerWgp(int k, int blocks) {
     (void)hipDeviceGetAttribute(&n, hipDeviceAttributeMultiprocessorCount, dev);
     return n;
   }();
-  if (k >= 6144)
-    return true;
+  (void)k;
   const auto eff = [&](int per) {
     const int slots = wgps * per;
     return static_cast<double>(blocks) /
@@ -1959,11 +1939,7 @@ void LaunchQ8RegW(hipStream_t s, const GemmArgs& g) {
 /// rows (-17%), else 128 tokens (n 12288 / 18528 or k 1536 lose 2..12%).
 /// F16 x: long K only (k >= 4096 on n 3072: -1..-9% against 128 tokens).
 /// Every tile gives the same values (the block sequence per output is fixed).
-inline bool RegW192(const GemmArgs& g) {
-  if (g.xh)
-    return g.k >= 4096;
-  return g.k >= 4096 || (g.rows >= 8192 && g.n < 8192 && g.n % 256 != 0);
-}
+inline bool RegW192(const GemmArgs&) { return false; }
 
 template<bool Split>
 void DispatchQ8(hipStream_t s, const GemmArgs& g) {
