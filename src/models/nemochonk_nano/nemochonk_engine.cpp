@@ -593,6 +593,13 @@ std::shared_ptr<mem::StateAccount> Session::account() const {
   return state_ ? state_->account() : nullptr;
 }
 
+void Session::Record(std::size_t pos0, const std::int32_t* tokens, int rows) {
+  if (history_.size() < pos0)
+    return;
+  history_.resize(pos0);
+  history_.insert(history_.end(), tokens, tokens + rows);
+}
+
 void Session::BackRows(std::size_t first, std::size_t end) {
   std::string error;
   for (const auto& region : regions_)
@@ -1381,6 +1388,7 @@ void Engine::Pass(Session& s, Scratch& sc, const std::int32_t* tokens_host,
   if (pos0 + static_cast<std::size_t>(rows) > max_context_)
     throw std::runtime_error("nemochonk: context full");
   s.BackRows(pos0, pos0 + static_cast<std::size_t>(rows));
+  s.Record(pos0, tokens_host, rows);
   sc.CopyTokens(stream_, tokens_host, rows);
   hipk::EmbedQ8(stream_, token_embd_, sc.tokens, rows, sc.streams);
   sc.hc_read_ready = false;
@@ -1622,8 +1630,10 @@ void Engine::LanesPass(std::span<const Lane> lanes,
   }
   if (next != rows)
     throw std::logic_error("nemochonk: batch lanes");
-  for (const Lane& L : lanes)
+  for (const Lane& L : lanes) {
     L.s->BackRows(L.pos0, L.pos0 + static_cast<std::size_t>(L.rows));
+    L.s->Record(L.pos0, tokens.data() + L.row0, L.rows);
+  }
   sc.lanes = lanes.data();
   sc.nlanes = static_cast<int>(lanes.size());
   try {
@@ -1770,6 +1780,8 @@ void Engine::Accept(Session& s, int keep) {
     if (keep < L.rows)
       Rollback(s, L.snap, keep);
     s.pos_ = L.pos0 + static_cast<std::size_t>(keep);
+    if (s.history_.size() > s.pos_)
+      s.history_.resize(s.pos_);
     if (mtp_loaded_)
       LaneFollow(L, keep);
     return;
@@ -1780,6 +1792,8 @@ void Engine::Accept(Session& s, int keep) {
   if (keep < verify_rows_)
     Rollback(s, snap_, keep);
   s.pos_ = verify_pos0_ + static_cast<std::size_t>(keep);
+  if (s.history_.size() > s.pos_)
+    s.history_.resize(s.pos_);
   if (mtp_loaded_)
     MtpFollow(s, *decode_scratch_, verify_pos0_, keep);
 }

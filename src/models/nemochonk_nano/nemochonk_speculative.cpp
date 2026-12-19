@@ -373,6 +373,50 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::ProposeSampled(
   return Run(prompt_tokens, current_pos, max_tokens, temperature, rng_state);
 }
 
+namespace {
+
+/// Context lookup: the shortest and longest suffix of the context that a
+/// lookup matches, and how far back it searches.
+constexpr std::size_t kLookupMinMatch = 8, kLookupMaxMatch = 32;
+constexpr std::size_t kLookupWindow = 16384;
+
+/// The `depth` tokens that followed the earlier occurrence of the longest
+/// suffix of `ctx` (kLookupMinMatch..kLookupMaxMatch tokens, the latest of
+/// equal ones), or none. Model-free drafts: exact verification keeps the
+/// output that of plain decoding.
+std::vector<sampling::TokenId> LookupDrafts(
+    std::span<const sampling::TokenId> ctx, std::size_t depth) {
+  std::vector<sampling::TokenId> out;
+  const std::size_t n = ctx.size();
+  if (depth == 0 || n < kLookupMinMatch + depth + 1)
+    return out;
+  // Occurrence ending at i (exclusive) with depth tokens after it: i <= n -
+  // depth; the suffix itself ends at n.
+  const std::size_t lo = n > kLookupWindow ? n - kLookupWindow : 0;
+  std::size_t best_len = 0, best_end = 0;
+  for (std::size_t i = n - depth; i > lo + kLookupMinMatch - 1; --i) {
+    if (i == n || ctx[i - 1] != ctx[n - 1])
+      continue;
+    std::size_t len = 0;
+    const std::size_t limit = std::min({kLookupMaxMatch, i - lo});
+    while (len < limit && ctx[i - 1 - len] == ctx[n - 1 - len])
+      ++len;
+    if (len >= kLookupMinMatch && len > best_len) {
+      best_len = len;
+      best_end = i;
+      if (len == kLookupMaxMatch)
+        break;
+    }
+  }
+  if (best_len == 0)
+    return out;
+  out.assign(ctx.begin() + static_cast<std::ptrdiff_t>(best_end),
+             ctx.begin() + static_cast<std::ptrdiff_t>(best_end + depth));
+  return out;
+}
+
+}  // namespace
+
 speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
     std::span<const sampling::TokenId> prompt_tokens, std::uint32_t current_pos,
     std::uint32_t max_tokens, float temperature, std::uint64_t* rng_state) {
@@ -393,6 +437,21 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
   if (sampled)
     proposal.candidates_per_token = kSampledCandidates;
   auto last = static_cast<std::int32_t>(prompt_tokens.back());
+  // A context lookup hit drafts without the MTP head (greedy).
+  if (!sampled) {
+    // The session's known context and the current token.
+    const auto hist = s.history();
+    std::vector<sampling::TokenId> hit;
+    if (hist.size() == current_pos) {
+      std::vector<sampling::TokenId> ctx(hist.begin(), hist.end());
+      ctx.push_back(prompt_tokens.back());
+      hit = LookupDrafts(ctx, static_cast<std::size_t>(depth));
+    }
+    if (!hit.empty()) {
+      proposal.tokens = hit;
+      return proposal;
+    }
+  }
   for (int d = 0; d < depth; ++d) {
     std::int32_t token = -1;
     float prob = 0.0F;

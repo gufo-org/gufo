@@ -122,6 +122,15 @@ public:
   /// hidden of position n - 1 (h_last), unless a draft already ran row n - 1.
   Mqa mtp;
   [[nodiscard]] std::size_t mtp_rows() const { return mtp_rows_; }
+  /// Tokens of positions [0, history().size()) when known (the context a
+  /// draft lookup searches): set from a prompt (SetHistory), extended by
+  /// every pass that runs from its end, cut back by Accept.
+  [[nodiscard]] std::span<const std::int32_t> history() const {
+    return history_;
+  }
+  void SetHistory(std::span<const std::int32_t> tokens) {
+    history_.assign(tokens.begin(), tokens.end());
+  }
   void set_mtp_rows(std::size_t rows) { mtp_rows_ = rows; }
   /// Device trunk hidden of position position() - 1 [3072].
   [[nodiscard]] float* h_last() const { return h_last_; }
@@ -143,6 +152,10 @@ private:
   std::vector<std::shared_ptr<mem::Region>> regions_;
   std::vector<std::shared_ptr<mem::Region>> mtp_regions_;
   std::size_t mtp_rows_{0};
+  std::vector<std::int32_t> history_;
+  /// Records `rows` tokens run from position pos0 (history known only
+  /// while contiguous).
+  void Record(std::size_t pos0, const std::int32_t* tokens, int rows);
   float* h_last_{};
   std::size_t bytes_{0};
   std::size_t pos_{0};

@@ -737,6 +737,11 @@ private:
           !e0.CanCaptureInPass(offset, n, boundaries[i]))
         throw std::logic_error("invalid NemoChonk in-pass checkpoint boundary");
     const bool last = offset + n == prompt.size();
+    // The prompt up to this pass is the session's context (draft lookups).
+    if (session.history().size() != offset) {
+      std::vector<std::int32_t> known(prompt.begin(), prompt.begin() + offset);
+      session.SetHistory(known);
+    }
     st.pending.reset();
     const std::vector<std::int32_t> ids(prompt.begin() + offset,
                                         prompt.begin() + offset + n);
