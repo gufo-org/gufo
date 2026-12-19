@@ -246,8 +246,8 @@ __global__ __launch_bounds__(256) void GemmBf16SplitKernel(
     const std::uint16_t* __restrict__ w, int n, int k,
     const float* __restrict__ x, int ldx, float* __restrict__ y, int ldy,
     int rows) {
-  __shared__
-      __attribute__((aligned(16))) std::uint16_t sa[3][16 * kSplitM][kSplitLds];
+  __shared__ __attribute__((aligned(16)))
+  std::uint16_t sa[2][2][16 * kSplitM][kSplitLds];
   const int lane = threadIdx.x % kWave, wave = threadIdx.x / kWave;
   const int ln = lane & 15, hi = lane >> 4;
   const int t0 = blockIdx.y * 16 * kSplitM;
@@ -260,78 +260,56 @@ __global__ __launch_bounds__(256) void GemmBf16SplitKernel(
 #pragma unroll
   for (int f = 0; f < kSplitCols; ++f)
     wr[f] = w + static_cast<std::size_t>(min(c0 + f * 16 + ln, n - 1)) * k;
-  // The matrix cores' internal additions are not round-to-nearest: each
-  // 64-column chunk sums from zero in them, and the chunks add in F32.
+  using v16s_a16 = short __attribute__((ext_vector_type(16), aligned(16)));
   v8f acc[kSplitM][kSplitCols] = {};
-  for (int kc = 0; kc < k; kc += kSplitChunk) {
-    {
-      const float4 v0 = *reinterpret_cast<const float4*>(xs + kc);
-      const float4 v1 = *reinterpret_cast<const float4*>(xs + kc + 4);
-      const float vv[8] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w};
-      std::uint16_t p[3][8];
+  const auto load_x = [&](int kc, int buf) {
+    const float4 v0 = *reinterpret_cast<const float4*>(xs + kc);
+    const float4 v1 = *reinterpret_cast<const float4*>(xs + kc + 4);
+    const float vv[8] = {v0.x, v0.y, v0.z, v0.w, v1.x, v1.y, v1.z, v1.w};
+    std::uint16_t p[2][8];
 #pragma unroll
-      for (int i = 0; i < 8; ++i) {
-        // x = p0 + p1 + p2 exactly: each part keeps the next 8 bits.
-        const std::uint32_t b0 = __float_as_uint(vv[i]) & 0xFFFF0000u;
-        const float r1 = vv[i] - __uint_as_float(b0);
-        const std::uint32_t b1 = __float_as_uint(r1) & 0xFFFF0000u;
-        const float r2 = r1 - __uint_as_float(b1);
-        const std::uint32_t b2 = __float_as_uint(r2) & 0xFFFF0000u;
-        p[0][i] = static_cast<std::uint16_t>(b0 >> 16);
-        p[1][i] = static_cast<std::uint16_t>(b1 >> 16);
-        p[2][i] = static_cast<std::uint16_t>(b2 >> 16);
-      }
-#pragma unroll
-      for (int part = 0; part < 3; ++part)
-        *reinterpret_cast<uint4*>(&sa[part][st][sc]) =
-            *reinterpret_cast<const uint4*>(p[part]);
+    for (int i = 0; i < 8; ++i) {
+      // x ~= p0 + p1 (16 bits of mantissa, wider than F16).
+      const std::uint32_t b0 = __float_as_uint(vv[i]) & 0xFFFF0000u;
+      const float r1 = vv[i] - __uint_as_float(b0);
+      const std::uint32_t b1 = __float_as_uint(r1) & 0xFFFF0000u;
+      p[0][i] = static_cast<std::uint16_t>(b0 >> 16);
+      p[1][i] = static_cast<std::uint16_t>(b1 >> 16);
     }
-    __syncthreads();
-    v8f tmp[kSplitM][kSplitCols] = {};
+#pragma unroll
+    for (int part = 0; part < 2; ++part)
+      *reinterpret_cast<uint4*>(&sa[buf][part][st][sc]) =
+          *reinterpret_cast<const uint4*>(p[part]);
+  };
+  load_x(0, 0);
+  asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory");
+  for (int kc = 0; kc < k; kc += kSplitChunk) {
+    const int buf = (kc / kSplitChunk) & 1;
+    const int next_kc = kc + kSplitChunk;
+    if (next_kc < k)
+      load_x(next_kc, buf ^ 1);
 #pragma unroll
     for (int k1 = 0; k1 < kSplitChunk; k1 += 16) {
-      v16s a[kSplitM][3];
+      v16s a[kSplitM][2];
 #pragma unroll
       for (int m = 0; m < kSplitM; ++m)
 #pragma unroll
-        for (int part = 0; part < 3; ++part) {
-          const uint4* q =
-              reinterpret_cast<const uint4*>(&sa[part][m * 16 + ln][k1]);
-          const uint4 q0 = q[0], q1 = q[1];
-          const std::uint32_t qq[8] = {q0.x, q0.y, q0.z, q0.w,
-                                       q1.x, q1.y, q1.z, q1.w};
-#pragma unroll
-          for (int i = 0; i < 8; ++i) {
-            a[m][part][2 * i] = static_cast<short>(qq[i] & 0xFFFFu);
-            a[m][part][2 * i + 1] = static_cast<short>(qq[i] >> 16);
-          }
-        }
+        for (int part = 0; part < 2; ++part)
+          a[m][part] = *reinterpret_cast<const v16s_a16*>(
+              &sa[buf][part][m * 16 + ln][k1]);
 #pragma unroll
       for (int f = 0; f < kSplitCols; ++f) {
-        const uint4* p = reinterpret_cast<const uint4*>(wr[f] + kc + k1);
-        const uint4 u0 = p[0], u1 = p[1];
-        const std::uint32_t uu[8] = {u0.x, u0.y, u0.z, u0.w,
-                                     u1.x, u1.y, u1.z, u1.w};
-        v16s b;
+        const v16s b = *reinterpret_cast<const v16s_a16*>(wr[f] + kc + k1);
 #pragma unroll
-        for (int i = 0; i < 8; ++i) {
-          b[2 * i] = static_cast<short>(uu[i] & 0xFFFFu);
-          b[2 * i + 1] = static_cast<short>(uu[i] >> 16);
+        for (int m = 0; m < kSplitM; ++m) {
+          acc[m][f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[m][0], b,
+                                                                  acc[m][f]);
+          acc[m][f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(a[m][1], b,
+                                                                  acc[m][f]);
         }
-#pragma unroll
-        for (int m = 0; m < kSplitM; ++m)
-#pragma unroll
-          for (int part = 0; part < 3; ++part)
-            tmp[m][f] = __builtin_amdgcn_wmma_f32_16x16x16_bf16_w32(
-                a[m][part], b, tmp[m][f]);
       }
     }
-#pragma unroll
-    for (int m = 0; m < kSplitM; ++m)
-#pragma unroll
-      for (int f = 0; f < kSplitCols; ++f)
-        acc[m][f] += tmp[m][f];
-    __syncthreads();
+    asm volatile("s_waitcnt lgkmcnt(0)\n\ts_barrier" ::: "memory");
   }
   if (c0 >= n)
     return;
