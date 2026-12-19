@@ -17,8 +17,9 @@ void nemochonk_nano_provider_register(gufo::ext::Registry& registry) {
       // The MTP layer was trained for three steps: up to three drafts a
       // round, each after one the head gives >= Engine::kDraftGate (the
       // measured policy, Engine::kDraftDepth).
+      // A long context match drafts up to Engine::kLookupDepth.
       .speculative_defaults = {{.backend = "mtp",
-                                .max_draft_tokens = 3,
+                                .max_draft_tokens = 7,
                                 .min_draft_tokens = 1,
                                 .draft_policy = {},
                                 .draft_policies = {}}},

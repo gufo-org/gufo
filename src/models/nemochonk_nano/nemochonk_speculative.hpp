@@ -167,7 +167,8 @@ private:
 };
 
 /// The verifier options of the MTP policy: a fixed depth of `max_drafts`
-/// (clamped to 1..Engine::kDraftDepth), gated in Propose.
+/// (clamped to 1..Engine::kLookupDepth; MTP chains stop at
+/// Engine::kDraftDepth), gated in Propose.
 [[nodiscard]] speculative::SpeculativeOptions NemoChonkSpeculativeOptions(
     std::uint32_t max_drafts, std::uint32_t min_drafts);
 

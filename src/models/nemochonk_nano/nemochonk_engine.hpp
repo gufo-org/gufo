@@ -170,13 +170,15 @@ public:
   /// transient ScratchArena set (PrefillPassRows).
   static constexpr int kNarrowPassRows = 4096;
   /// Most rows one Verify runs (the token plus its drafts).
-  static constexpr int kMaxVerifyRows = 4;
+  static constexpr int kMaxVerifyRows = 8;
   /// Greedy MTP policy: up to kDraftDepth drafts, a further draft only after
   /// one the MTP head gives at least kDraftGate probability. Measured (600
   /// prompt tokens, 256 generated, wikitext / code): depth 2 54.0 / 51.2
   /// tok/s, depth 3 ungated 51.8 / -, gated 0.5 54.3 / 51.6, 0.7 55.6 /
   /// 52.8, 0.85 55.4 / 52.2.
   static constexpr int kDraftDepth = 3;
+  /// Most drafts a long context match proposes (NemoChonkMtpDraftBackend).
+  static constexpr int kLookupDepth = kMaxVerifyRows - 1;
   static constexpr float kDraftGate = 0.7f;
   /// Most boundaries one PrefillThrough captures inside its pass.
   static constexpr int kMaxPassCheckpoints = hipk::RowCaptures::kMax;

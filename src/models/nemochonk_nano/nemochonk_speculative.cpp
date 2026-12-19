@@ -379,13 +379,17 @@ namespace {
 /// lookup matches, and how far back it searches.
 constexpr std::size_t kLookupMinMatch = 8, kLookupMaxMatch = 32;
 constexpr std::size_t kLookupWindow = 16384;
+/// A match of at least kLookupLong tokens drafts up to `long_depth` tokens,
+/// a shorter one `depth`.
+constexpr std::size_t kLookupLong = 16;
 
 /// The `depth` tokens that followed the earlier occurrence of the longest
 /// suffix of `ctx` (kLookupMinMatch..kLookupMaxMatch tokens, the latest of
 /// equal ones), or none. Model-free drafts: exact verification keeps the
 /// output that of plain decoding.
 std::vector<sampling::TokenId> LookupDrafts(
-    std::span<const sampling::TokenId> ctx, std::size_t depth) {
+    std::span<const sampling::TokenId> ctx, std::size_t depth,
+    std::size_t long_depth) {
   std::vector<sampling::TokenId> out;
   const std::size_t n = ctx.size();
   if (depth == 0 || n < kLookupMinMatch + depth + 1)
@@ -410,8 +414,10 @@ std::vector<sampling::TokenId> LookupDrafts(
   }
   if (best_len == 0)
     return out;
+  const std::size_t take =
+      std::min(best_len >= kLookupLong ? long_depth : depth, n - best_end);
   out.assign(ctx.begin() + static_cast<std::ptrdiff_t>(best_end),
-             ctx.begin() + static_cast<std::ptrdiff_t>(best_end + depth));
+             ctx.begin() + static_cast<std::ptrdiff_t>(best_end + take));
   return out;
 }
 
@@ -446,7 +452,10 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
     if (hist.size() == current_pos) {
       std::vector<sampling::TokenId> ctx(hist.begin(), hist.end());
       ctx.push_back(prompt_tokens.back());
-      hit = LookupDrafts(ctx, static_cast<std::size_t>(depth));
+      hit = LookupDrafts(
+          ctx, static_cast<std::size_t>(depth),
+          std::min<std::size_t>({static_cast<std::size_t>(Engine::kLookupDepth),
+                                 max_tokens, room}));
     }
     if (!hit.empty()) {
       proposal.tokens = hit;
@@ -522,7 +531,7 @@ speculative::DraftProposal NemoChonkMtpDraftBackend::Run(
 
 speculative::SpeculativeOptions NemoChonkSpeculativeOptions(
     std::uint32_t max_drafts, std::uint32_t min_drafts) {
-  const auto depth = static_cast<std::uint32_t>(Engine::kDraftDepth);
+  const auto depth = static_cast<std::uint32_t>(Engine::kLookupDepth);
   speculative::SpeculativeOptions o;
   o.max_draft_tokens = std::clamp<std::uint32_t>(max_drafts, 1, depth);
   o.min_draft_tokens =
