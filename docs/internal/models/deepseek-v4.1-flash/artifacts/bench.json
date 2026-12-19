@@ -4,7 +4,8 @@
   "model": {
     "id": "DeepSeek-V4.1-Flash-1017",
     "docs": "deepseek-v4.1-flash",
-    "label": "DS4.1 Flash UD-IQ2_XXS"
+    "label": "DS4.1 Flash UD-IQ2_XXS",
+    "tp2_label": "DS4.1 Flash UD-Q2_K_XL"
   },
   "files": {
     "gguf": "DeepSeek-V4.1-Flash-1017-UD-IQ2_XXS-00001-of-00006.gguf (the Q5_K Engram as the sixth shard)",

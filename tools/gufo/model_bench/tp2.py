@@ -48,6 +48,13 @@ def _drafter_config(config: BenchConfig) -> BenchConfig:
     return config if spec is None else config.for_table(TableSpec(key, key, None, spec))
 
 
+def _model_label(config: BenchConfig, table: TableSpec) -> str:
+    """The table's model label, with bench.json's `model.tp2_label` when the pair serves other weights."""
+    label = model_label(config, table)
+    model = config.data.get("model", {})
+    return label.replace(model["label"], model["tp2_label"], 1) if model.get("tp2_label") else label
+
+
 def tables(config: BenchConfig) -> dict[str, str | None]:
     """The TP=2 table ids of a model and the one-host table each compares (None: the Q8 tables)."""
     single, multi = drafter_table(config, "single"), drafter_table(config, "multi")
@@ -103,7 +110,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
     if table_id == "single-ar-tp2":
         base = config.table("single-ar")
         one, two = _one_host(config, base), store.legacy_artifact(config, base, TP2)
-        header = [f"{model_label(config, base)}<br>Depth (tokens)",
+        header = [f"{_model_label(config, base)}<br>Depth (tokens)",
                   "Gufo pp (tok/s)", f"{RDMA} pp (tok/s)", "Gain",
                   "Gufo tg (tok/s)", f"{RDMA} tg (tok/s)", "Gain"]
         rows = [[_depth_label(d), *_pair(_stat(one, d, "pp"), _stat(two, d, "pp"), _one_host_depth(base, d, one)),
@@ -115,7 +122,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
         workloads = base.workload_tables()
         reports = [(_one_host(config, w), store.legacy_artifact(config, w, TP2))
                    for w in workloads]
-        header = [f"{model_label(config, base)}<br>Depth (tokens)",
+        header = [f"{_model_label(config, base)}<br>Depth (tokens)",
                   "Gufo pp (tok/s)", f"{RDMA} pp (tok/s)", "Gain pp"]
         for workload in workloads:
             label = workload.spec["label"]
@@ -133,7 +140,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
     if table_id == "multi-ar-tp2":
         base = config.table("multi-ar")
         one, two = _one_host(config, base, "ar"), store.legacy_artifact(config, base, TP2, "ar")
-        header = [f"{model_label(config, base)}<br>Users",
+        header = [f"{_model_label(config, base)}<br>Users",
                   "Gufo AR (tok/s)", f"{RDMA} AR (tok/s)", "Gain"]
         rows = [[str(c), *_pair(_rate(one, c), _rate(two, c))] for c in base.spec["concurrency"]]
         return _table(header, rows)
@@ -143,7 +150,7 @@ def render_table(config: BenchConfig, table_id: str) -> str:
         workloads = base.workload_tables()
         reports = [(_one_host(config, w, mode), store.legacy_artifact(config, w, TP2, mode))
                    for w in workloads]
-        header = [f"{model_label(config, base)}<br>Users"]
+        header = [f"{_model_label(config, base)}<br>Users"]
         for workload in workloads:
             label = workload.spec["label"]
             header += [f"Gufo {label} (tok/s)", f"{RDMA} {label} (tok/s)", "Gain"]
@@ -220,7 +227,7 @@ def chart_rdma(config: BenchConfig, table_id: str, rows: dict[str, dict[str, str
             ax.set_title(metric if metric.isupper() else metric.capitalize())
             ax.set_xlabel("concurrent users")
             ax.legend(loc="upper left")
-    title = f"{model_label(config, base)} · {base.spec.get('title', base.id)} · one host and RDMA"
+    title = f"{_model_label(config, base)} · {base.spec.get('title', base.id)} · one host and RDMA"
     fig.suptitle(title, x=0.01, ha="left", fontsize=10, color=TEXT)
     fig.tight_layout()
     path.parent.mkdir(parents=True, exist_ok=True)
