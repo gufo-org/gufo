@@ -819,9 +819,28 @@ bool InferenceBackend::load(std::shared_ptr<ext::TextModelRunner> runner,
       Logger::Info("loader",
                    "event=runner_capability "
                    "constrained_multi_token_decode=on");
+    // Rank 1 keeps half of every checkpoint rank 0's cache retains: an
+    // automatic size stays within what rank 1's store can hold.
+    std::function<std::size_t()> automatic_ram_limit;
+#if defined(GUFO_HAS_TP2)
+    if (tp_runner != nullptr) {
+      automatic_ram_limit = [tp_runner,
+                             timeout = impl_->tp_pair->link.load_timeout] {
+        const auto ceiling = tp_runner->PeerCacheCeiling(timeout);
+        if (ceiling == 0)
+          throw std::runtime_error(
+              "rank 1 has no free host memory for its half of the prompt "
+              "cache: free memory on rank 1, or run both ranks with "
+              "--cache-ram-bytes off");
+        Logger::Info("tp", "event=tp_peer_cache_ceiling bytes=" +
+                               std::to_string(ceiling));
+        return ceiling;
+      };
+    }
+#endif
     auto runner_pool = std::make_shared<TextRunnerPool>(
         std::move(runner), session_count, std::move(runner_disk_cache),
-        ram_cache_config);
+        ram_cache_config, std::move(automatic_ram_limit));
     new_state->scheduler = std::make_shared<TextGenerationScheduler>(
         std::move(runner_pool), scheduler_policy);
 #if defined(GUFO_HAS_TP2)

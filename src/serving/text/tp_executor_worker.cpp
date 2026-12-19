@@ -202,6 +202,15 @@ public:
       throw std::runtime_error("TP bulk hello failed: " + error);
     }
   }
+  /// The most backing this rank's store can commit, for rank 0's automatic
+  /// cache size (`TpBulkKind::kCeiling`).
+  void SendCeiling(std::size_t ceiling) {
+    std::string error;
+    if (!socket_->Send({.kind = TpBulkKind::kCeiling, .first = ceiling}, {},
+                       &error)) {
+      throw std::runtime_error("TP bulk cache ceiling failed: " + error);
+    }
+  }
   void Start() {
     in_ = std::thread([this] { ReceiveLoop(); });
   }
@@ -683,32 +692,35 @@ TpExecutor::TpExecutor(
     states_.push_back(std::move(state));
   }
   choices_.resize(states_.size());
-  // Rank 0 commits its cache's backing once its slots exist too.
-  std::vector<EarlyNotice> early;
-  if (peer_budget) {
-    store.ram_bytes = bulk_->ReceiveBudget(&early, budget_timeout);
-  }
   // As rank 0's cache does: backing is sized and committed once the slots
   // exist, from what the host still holds then.
-  {
+  const auto ceiling = [&] {
     const auto claim = runner_->ResourceClaim();
     const auto measured = claim.retained_snapshot_capacity_bytes.value_or(0);
-    const auto ceiling =
-        claim.retained_snapshot_ceiling_bytes.value_or(measured);
-    // Only the host's ceiling bounds it here: in automatic mode rank 0 uses
-    // its measured size, so the caller passes rank 0's resolved RAM size, or
-    // rank 1 could commit up to the ceiling while rank 0 keeps less. A store
-    // smaller than rank 0's cache would drop halves rank 0 still holds, and
-    // refuse stashes while its copies are being written, which breaks the
-    // pair under load: refuse to start instead.
-    if (store.ram_bytes > ceiling) {
-      throw std::runtime_error(
-          "rank 1 can hold " + std::to_string(ceiling) +
-          " bytes of cache backing, less than the " +
-          std::to_string(store.ram_bytes) +
-          " bytes rank 0's cache committed: give rank 0 a smaller RAM cache "
-          "or rank 1 more free host memory");
-    }
+    return claim.retained_snapshot_ceiling_bytes.value_or(measured);
+  }();
+  // Rank 0 commits its cache's backing once its slots exist too; in
+  // automatic mode it sizes that backing within this ceiling.
+  std::vector<EarlyNotice> early;
+  if (peer_budget) {
+    bulk_->SendCeiling(ceiling);
+    store.ram_bytes = bulk_->ReceiveBudget(&early, budget_timeout);
+  }
+  // Only the host's ceiling bounds it here: in automatic mode rank 0 uses
+  // its measured size, so the caller passes rank 0's resolved RAM size, or
+  // rank 1 could commit up to the ceiling while rank 0 keeps less. A store
+  // smaller than rank 0's cache would drop halves rank 0 still holds, and
+  // refuse stashes while its copies are being written, which breaks the
+  // pair under load: refuse to start instead. Only an explicit RAM cache
+  // size on rank 0 can exceed it.
+  if (store.ram_bytes > ceiling) {
+    throw std::runtime_error(
+        "rank 1 can hold " + std::to_string(ceiling) +
+        " bytes of cache backing, less than the " +
+        std::to_string(store.ram_bytes) +
+        " bytes rank 0's cache committed: give rank 0 a smaller "
+        "--cache-ram-bytes, leave it automatic, or give rank 1 more free host "
+        "memory");
   }
   if (resources_->commit_backing && store.ram_bytes != 0) {
     resources_->commit_backing(store.ram_bytes);

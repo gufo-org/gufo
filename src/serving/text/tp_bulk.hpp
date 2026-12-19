@@ -31,6 +31,10 @@ enum class TpBulkKind : std::uint32_t {
   /// Rank 0's committed cache backing in `first`, without a payload: rank 1
   /// sizes its store's RAM from it (`TpMirroredRunner::SendCacheBudget`).
   kBudget = 8,
+  /// Rank 1's cache ceiling in `first`, without a payload, once its slots
+  /// exist: the most backing its store can commit. Rank 0's automatic RAM
+  /// cache sizes within it (`TpMirroredRunner::PeerCacheCeiling`).
+  kCeiling = 9,
 };
 
 struct TpBulkHeader {

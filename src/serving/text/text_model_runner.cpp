@@ -382,7 +382,8 @@ private:
 struct TextRunnerPool::Impl {
   Impl(std::shared_ptr<TextModelRunner> model_runner, std::size_t state_count,
        std::optional<TextRunnerDiskCacheOptions> disk_cache_options,
-       TextRunnerRamCacheOptions ram_cache_options)
+       TextRunnerRamCacheOptions ram_cache_options,
+       std::function<std::size_t()> automatic_ram_limit)
       : validated(ValidateRunner(std::move(model_runner), state_count)),
         shared_state_cap(validated.shared_state, state_count,
                          validated.descriptor.max_context) {
@@ -421,7 +422,8 @@ struct TextRunnerPool::Impl {
             validated.runner, state_count, std::min(requested, ceiling),
             disk_cache_options, !ram_cache_options.capacity_bytes,
             std::max(ceiling, ComponentTextCache::kOffMetadataBytes),
-            ram_cache_options.enabled, validated.resources.expert_cache);
+            ram_cache_options.enabled, validated.resources.expert_cache,
+            std::move(automatic_ram_limit));
       } catch (const cache::ResourceExhausted&) {
         Logger::Warn("cache",
                      "schema=component-cache-v1 event=ram_cache_refused "
@@ -1842,9 +1844,11 @@ void TextRunnerPool::Request::Invalidate() noexcept {
 TextRunnerPool::TextRunnerPool(
     std::shared_ptr<TextModelRunner> runner, std::size_t state_count,
     std::optional<TextRunnerDiskCacheOptions> disk_cache,
-    TextRunnerRamCacheOptions ram_cache)
+    TextRunnerRamCacheOptions ram_cache,
+    std::function<std::size_t()> automatic_ram_limit)
     : impl_(std::make_unique<Impl>(std::move(runner), state_count,
-                                   std::move(disk_cache), ram_cache)) {}
+                                   std::move(disk_cache), ram_cache,
+                                   std::move(automatic_ram_limit))) {}
 
 TextRunnerPool::~TextRunnerPool() = default;
 
