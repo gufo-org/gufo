@@ -21,6 +21,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -124,7 +125,8 @@ Run Spec(Engine& e, std::span<const std::int32_t> prompt, std::size_t gen,
         break;
     }
     const auto td1 = std::chrono::steady_clock::now();
-    e.Verify(*s, rows, verify_logits, screen);
+    e.Verify(*s, rows, verify_logits,
+             screen ? std::optional<float>(0.0F) : std::nullopt);
     std::int32_t best[Engine::kMaxVerifyRows];
     e.ArgmaxHost(verify_logits, static_cast<int>(rows.size()), best);
     if (g_values && (screen || !g_hash)) {
