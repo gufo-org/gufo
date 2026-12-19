@@ -5,7 +5,9 @@
 // exchange's send then completes with an injected Work Request Flushed
 // error, or its post fails with ENOTCONN; the exchange must fail at once
 // with a message naming the device and the reload of both hosts' drivers,
-// and every later exchange must fail the same way instead of waiting.
+// and every later exchange must fail the same way instead of waiting. A
+// pairing whose queue pair cannot connect (ENOTCONN on ready-to-receive)
+// fails the same way.
 
 #include <dlfcn.h>
 #include <hip/hip_runtime.h>
@@ -29,6 +31,7 @@ namespace {
 namespace distributed = gufo::distributed;
 
 constexpr int kStatusWorkRequestFlushed = 5;
+constexpr int kStateReadyToReceive = 2;  // enum ibv_qp_state
 
 bool Contains(const std::string& text, const std::string& part) {
   return text.find(part) != std::string::npos;
@@ -66,6 +69,7 @@ public:
 struct Hooks {
   void (*fail_next_send)(int);
   void (*fail_next_post)(int);
+  void (*fail_next_modify)(int, int);
 };
 
 bool LoadHooks(Hooks* hooks) {
@@ -77,9 +81,12 @@ bool LoadHooks(Hooks* hooks) {
       dlsym(library, "gufo_fake_fail_next_send"));
   hooks->fail_next_post = reinterpret_cast<void (*)(int)>(
       dlsym(library, "gufo_fake_fail_next_post"));
-  return Check(
-      hooks->fail_next_send != nullptr && hooks->fail_next_post != nullptr,
-      "libibverbs.so.1 is not the fake (check LD_LIBRARY_PATH)");
+  hooks->fail_next_modify = reinterpret_cast<void (*)(int, int)>(
+      dlsym(library, "gufo_fake_fail_next_modify"));
+  return Check(hooks->fail_next_send != nullptr &&
+                   hooks->fail_next_post != nullptr &&
+                   hooks->fail_next_modify != nullptr,
+               "libibverbs.so.1 is not the fake (check LD_LIBRARY_PATH)");
 }
 
 /// Pairs, injects the failure and checks the exchange and the next one.
@@ -134,6 +141,31 @@ bool RunCase(const std::string& what, const std::string& device,
       what + ": a later exchange does not fail the same way: " + later);
 }
 
+/// A pairing whose queue pair is not connected fails with the remedy.
+bool RunSetupCase(const Hooks& hooks) {
+  EchoBootstrap bootstrap;
+  std::string error;
+  hooks.fail_next_modify(kStateReadyToReceive, ENOTCONN);
+  auto communicator = distributed::CreateRdmaCommunicator(
+      {.rank = 0,
+       .hip_device = 0,
+       .rdma_device = "fake0",
+       .rdma_port = 1,
+       .gid_index = 1,
+       .window_bytes = 64U << 10,
+       .device_windows = false,
+       .exchange_timeout = std::chrono::seconds(20)},
+      bootstrap, &error);
+  return Check(communicator == nullptr,
+               "ENOTCONN connect: pairing succeeded") &&
+         Check(Contains(error, "the RDMA link on fake0 stopped") &&
+                   Contains(error, "RDMA queue pair ready-to-receive") &&
+                   Contains(error, "reload the RDMA driver on both hosts"),
+               "ENOTCONN connect: the failure does not name the device and "
+               "remedy: " +
+                   error);
+}
+
 }  // namespace
 
 int main() {
@@ -163,6 +195,7 @@ int main() {
            "RDMA post send: " + std::string(std::strerror(ENOTCONN)), data,
            stream) &&
        ok;
+  ok = RunSetupCase(hooks) && ok;
   (void)hipStreamDestroy(stream);
   (void)hipFree(data);
   if (ok) {

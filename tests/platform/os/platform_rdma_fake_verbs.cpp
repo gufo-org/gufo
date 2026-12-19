@@ -6,8 +6,9 @@
 // GIDs, fake1 that cannot be opened), completion queues whose channels signal
 // an eventfd once armed, queue pairs whose sends complete at once, and an
 // asynchronous event pipe. Control hooks (gufo_fake_*) let the test queue
-// events, completions and failed posts. Built with GUFO_FAKE_VERBS_OLD it lacks
-// the verbs rdma-core added in 32 and 34, as an old host's library does.
+// events, completions, failed posts and failed state changes. Built with
+// GUFO_FAKE_VERBS_OLD it lacks the verbs rdma-core added in 32 and 34, as an
+// old host's library does.
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -84,6 +85,9 @@ int g_cq_serial = 0;
 std::uint32_t g_next_qp_num = 100;
 int g_fail_next_send = 0;
 int g_fail_next_post = 0;
+// The queue pair state whose next change fails, and the errno it fails with.
+int g_fail_modify_state = -1;
+int g_fail_modify_code = 0;
 abi::ibv_send_wr g_last_send{};
 // Queue pairs and completion queues destroyed with events unacknowledged,
 // where libibverbs would hang.
@@ -229,6 +233,14 @@ void gufo_fake_fail_next_send(int status) {
 void gufo_fake_fail_next_post(int code) {
   std::lock_guard lock(g_mutex);
   g_fail_next_post = code;
+}
+
+/// The next change of a queue pair to `state` (enum ibv_qp_state) fails with
+/// errno `code`.
+void gufo_fake_fail_next_modify(int state, int code) {
+  std::lock_guard lock(g_mutex);
+  g_fail_modify_state = state;
+  g_fail_modify_code = code;
 }
 
 /// Queue pairs and completion queues destroyed with events unacknowledged.
@@ -466,9 +478,14 @@ int ibv_destroy_qp(abi::ibv_qp* qp) {
   return 0;
 }
 
-int ibv_modify_qp(abi::ibv_qp* /*qp*/, abi::ibv_qp_attr* /*attributes*/,
+int ibv_modify_qp(abi::ibv_qp* /*qp*/, abi::ibv_qp_attr* attributes,
                   int /*mask*/) {
-  return 0;
+  std::lock_guard lock(g_mutex);
+  if (attributes->qp_state != g_fail_modify_state) {
+    return 0;
+  }
+  g_fail_modify_state = -1;
+  return std::exchange(g_fail_modify_code, 0);
 }
 
 #ifndef GUFO_FAKE_VERBS_OLD
