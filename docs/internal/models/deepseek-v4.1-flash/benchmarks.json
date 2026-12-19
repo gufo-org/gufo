@@ -15,6 +15,10 @@
     "variants": {
       "default": {
         "label": "UD-IQ2_XXS"
+      },
+      "q2-k-xl": {
+        "label": "UD-Q2_K_XL",
+        "description": "Unsloth UD-Q2_K_XL with Q5_K Engram, every expert resident on a TP=2 pair"
       }
     }
   },
@@ -882,6 +886,384 @@
         "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
         "synthetic text: 1.143 tokens/word, template overhead 4 tokens",
         "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-single-ar-tp2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "57041",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf",
+        "--context",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--tp-world-size",
+        "2",
+        "--tp-rank",
+        "0",
+        "--tp-bind",
+        "<private>",
+        "--tp-token-file=<private>",
+        "--tp-rdma-device=usb4_rdma0",
+        "--tp-gid-index=1",
+        "--cache-ram-bytes=6442450944"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.140 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)",
+        "TP=2 pair: rank 0 serves HTTP here, rank 1 runs the same command on a second host; the rank options' addresses and token are not recorded",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-single-drafter-tp2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "54125",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf",
+        "--context",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "dspark",
+        "--dspark-model",
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "--tp-world-size",
+        "2",
+        "--tp-rank",
+        "0",
+        "--tp-bind",
+        "<private>",
+        "--tp-token-file=<private>",
+        "--tp-rdma-device=usb4_rdma0",
+        "--tp-gid-index=1",
+        "--cache-ram-bytes=6442450944"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.140 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)",
+        "TP=2 pair: rank 0 serves HTTP here, rank 1 runs the same command on a second host; the rank options' addresses and token are not recorded",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "54125",
+        "--sessions",
+        "1",
+        "llm",
+        "--model",
+        "DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf",
+        "--context",
+        "1048576",
+        "--served-model-name",
+        "bench",
+        "--think",
+        "off",
+        "--max-pending-per-client",
+        "8",
+        "--speculative",
+        "dspark",
+        "--dspark-model",
+        "DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf",
+        "--tp-world-size",
+        "2",
+        "--tp-rank",
+        "0",
+        "--tp-bind",
+        "<private>",
+        "--tp-token-file=<private>",
+        "--tp-rdma-device=usb4_rdma0",
+        "--tp-gid-index=1",
+        "--cache-ram-bytes=6442450944"
+      ],
+      "notes": [
+        "pp2048/tg128; depth is a cached conversation prefix of synthetic text, one text cut at every depth (8-token reply); measured turn task is recorded per row; tolerance max(32, 0.500%) on cache_n and prompt_n; actual counts per sample in rows",
+        "synthetic text: 1.140 tokens/word, template overhead 4 tokens",
+        "warm-up: 1 discarded request(s) of the timed shape at each depth before its 1 timed repetition(s)",
+        "TP=2 pair: rank 0 serves HTTP here, rank 1 runs the same command on a second host; the rank options' addresses and token are not recorded",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 33483 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 33483 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar-3": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 33483 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar-4": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 33483 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar-5": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 33483 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-ar": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 51655 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-ar": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 55589 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "one server for every concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 56153 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 33095 --sessions 2 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark-3": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 48795 --sessions 4 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark-4": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 33487 --sessions 6 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark-5": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 58873 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 44699 --sessions 1 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C1 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark-2": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 51985 --sessions 2 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C2 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark-3": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 47625 --sessions 4 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C4 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark-4": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 40811 --sessions 6 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C6 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
+      ]
+    },
+    "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark-5": {
+      "engine": "gufo",
+      "version": "f87cc9d221487bfa3d10c136e46f82ad083e2450",
+      "dirty": false,
+      "build": "nix-release",
+      "date": "2026-12-19",
+      "host": "3d1e98858b80067bff3a2e3637a480ccc1fc3e3a4b10c34852e0fa8a6c08c4e9",
+      "notes": [
+        "gufo serve --port 36149 --sessions 8 llm --model DeepSeek-V4.1-Flash-1214-UD-Q2_K_XL-00001-of-00007.gguf --context 4096 --served-model-name bench --think off --max-pending-per-client 8 --speculative dspark --dspark-model DeepSeek-V4.1-Flash-1214-DSpark-draft-Q2K-Q4K.gguf --tp-world-size 2 --tp-rank 0 --tp-bind <private> --tp-token-file=<private> --tp-rdma-device=usb4_rdma0 --tp-gid-index=1 --cache-ram-bytes=6442450944",
+        "fresh server per concurrency level",
+        "warm-up: 1 discarded round(s) of C8 on this server before timing, each prepared like the timed cohort",
+        "the pair runs gufo f87cc9d2 through a wrapper that puts the usb4_rdma libibverbs provider first; both ranks cap the RAM cache at 6 GiB (--cache-ram-bytes 6442450944)"
       ]
     }
   },
@@ -3345,6 +3727,1021 @@
           "metrics": {
             "peak_device_memory_bytes": {
               "value": 166838004613.12
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-ar-tp2",
+      "title": "Single user, autoregressive, one host and RDMA",
+      "variant": "q2-k-xl",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "ar"
+      },
+      "axes": [
+        "depth",
+        "tp_ranks"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1446.78,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 25.87,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1488.26,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 25.83,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1422.82,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 25.48,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1485.46,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 25.26,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1470.57,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 25.05,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1390.61,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 24.8,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1305.02,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 22.4,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1147.73,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 23.24,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 913.55,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 21.1,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-ar-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 669.39,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 18.21,
+              "sd": null,
+              "n": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "single-drafter-tp2",
+      "title": "Single user, DSpark, one host and RDMA",
+      "variant": "q2-k-xl",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "concurrency": 1,
+        "mode": "drafter",
+        "drafter": "dspark"
+      },
+      "axes": [
+        "depth",
+        "workload",
+        "tp_ranks"
+      ],
+      "metrics": [
+        "prefill_tok_s",
+        "decode_tok_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1535.94,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 34.12,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 4096,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1670.0,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 94.12,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1518.37,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 34.28,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 8192,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1442.85,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 101.9,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1521.35,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 38.93,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 12288,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1633.52,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 98.31,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1520.42,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 35.78,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 16384,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1633.91,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 95.43,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1464.12,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 32.58,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 32768,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1365.97,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 95.03,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1367.96,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 28.96,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 65536,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1457.38,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 87.99,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1271.49,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 29.58,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 131072,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1357.52,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 85.19,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1146.57,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 28.88,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 262144,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 1203.08,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 73.77,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 891.33,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 24.19,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 524288,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 953.19,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 57.69,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000,
+            "workload": "mixed",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 659.5,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 22.8,
+              "sd": null,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "depth": 1000000,
+            "workload": "repetitive",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-single-drafter-repetition-tp2",
+          "metrics": {
+            "prefill_tok_s": {
+              "value": 691.46,
+              "sd": null,
+              "n": 1
+            },
+            "decode_tok_s": {
+              "value": 42.8,
+              "sd": null,
+              "n": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "multi-ar-tp2",
+      "title": "Multiple users, autoregressive, one host and RDMA",
+      "variant": "q2-k-xl",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "context": 4096,
+        "mode": "ar"
+      },
+      "axes": [
+        "concurrency",
+        "tp_ranks"
+      ],
+      "metrics": [
+        "aggregate_decode_tok_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 25.91114256495297,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 53.35692215854384,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 106.23529390291483,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 157.2545504462774,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-ar-tp2-ar-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 211.49928401626966,
+              "n": 1
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "multi-drafter-tp2",
+      "title": "Multiple users, DSpark, one host and RDMA",
+      "variant": "q2-k-xl",
+      "fixed": {
+        "prompt_tokens": 2048,
+        "output_tokens": 128,
+        "context": 4096,
+        "drafter": "dspark"
+      },
+      "axes": [
+        "concurrency",
+        "workload",
+        "mode",
+        "tp_ranks"
+      ],
+      "metrics": [
+        "aggregate_decode_tok_s"
+      ],
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "ar",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 26.375618709244037,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "mixed",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 33.943667146223326,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "ar",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-ar",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 26.297946949257206,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 1,
+            "workload": "repetitive",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 92.33490919856084,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "mixed",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 68.0816643632192,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 2,
+            "workload": "repetitive",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark-2",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 193.13789075250995,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "mixed",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 137.09557172281248,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 4,
+            "workload": "repetitive",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark-3",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 397.3687543188314,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "mixed",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 200.6839150524012,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 6,
+            "workload": "repetitive",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark-4",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 596.8283427937191,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "mixed",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-mixed-tp2-dspark-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 272.9589665239,
+              "n": 1
+            }
+          }
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "concurrency": 8,
+            "workload": "repetitive",
+            "mode": "drafter",
+            "tp_ranks": 2
+          },
+          "status": "measured",
+          "run": "gufo-2026-12-19-f87cc9d2-multi-repetition-tp2-dspark-5",
+          "metrics": {
+            "aggregate_decode_tok_s": {
+              "value": 796.6819647616289,
+              "n": 1
             }
           }
         }

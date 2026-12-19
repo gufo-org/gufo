@@ -1288,6 +1288,13 @@ class ComparisonTest(unittest.TestCase):
         self.assertEqual(one_host["status"], "unsupported")
         self.assertIn("One host cannot hold", one_host["reason"])
 
+    def test_tp2_tables_name_the_pairs_own_weights(self):
+        from gufo.model_bench.tp2 import render_table
+
+        config = load_config(ROOT, "deepseek-v4.1-flash")
+        self.assertTrue(render_table(config, "single-ar-tp2").startswith("| DS4.1 Flash UD-Q2_K_XL AR<br>"))
+        self.assertTrue(render_table(config, "multi-drafter-tp2").startswith("| DS4.1 Flash UD-Q2_K_XL DSpark<br>"))
+
     def test_a_served_drafter_needs_drafter_suites(self):
         document = minimal()
         document["model"]["drafter"] = "dflash2"

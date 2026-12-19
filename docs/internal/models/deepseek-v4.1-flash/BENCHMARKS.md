@@ -172,6 +172,89 @@ platform profile) draws 109 W ([EXPERIMENTS.md](EXPERIMENTS.md#tp2-pair));
 with the raised limits it draws 97-115 W under the same load. Every reply is
 compared by hash with one host's ([exactness](QUALITY.md#tp2-exactness)).
 
+The tables below are from December 19, 2026, measured with the model-bench
+harness of this page's main tables: Gufo `f87cc9d2` (release build), the same
+pair and `UD-Q2_K_XL` weights, the DSpark drafter, thinking off, pp2048/tg128
+after a cached prefix at each depth, one discarded warm-up and one timed
+request per cell. Rank 0 serves HTTP and rank 1 runs the same command on the
+second host. Both ranks cap their RAM cache with `--cache-ram-bytes
+6442450944`: rank 1 must back as much cache as rank 0 commits, and with the
+default rank 0 committed more than rank 1 had free. Both ranks load the USB4
+RDMA `libibverbs` provider from `LD_LIBRARY_PATH`, because the package carries
+only the stock `rdma-core`. Rank 0 peaked at 101-104 °C during the single-user
+tables (median 2,667-2,700 MHz). The one-host columns read TODO: one host
+streaming the `UD-Q2_K_XL` experts was not measured with this harness, and the
+December 16 one-host rows above used a different workload. Single-user depths
+reach 1,000,000 tokens; at that depth the pair prefills 669 tok/s and decodes
+18.2 tok/s (AR), against 556 / 14.7 tok/s for one host with `UD-IQ2_XXS` in
+[Single user, autoregressive](#single-user-autoregressive).
+
+### Single user, autoregressive, to 1M
+
+<!-- bench:single-ar-tp2 -->
+| DS4.1 Flash UD-Q2_K_XL AR<br>Depth (tokens) | Gufo pp (tok/s) | Gufo RDMA pp (tok/s) | Gain | Gufo tg (tok/s) | Gufo RDMA tg (tok/s) | Gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,096 | TODO | 1446.78 | TODO | TODO | 25.87 | TODO |
+| 8,192 | TODO | 1488.26 | TODO | TODO | 25.83 | TODO |
+| 12,288 | TODO | 1422.82 | TODO | TODO | 25.48 | TODO |
+| 16,384 | TODO | 1485.46 | TODO | TODO | 25.26 | TODO |
+| 32,768 | TODO | 1470.57 | TODO | TODO | 25.05 | TODO |
+| 65,536 | TODO | 1390.61 | TODO | TODO | 24.80 | TODO |
+| 131,072 | TODO | 1305.02 | TODO | TODO | 22.40 | TODO |
+| 262,144 | TODO | 1147.73 | TODO | TODO | 23.24 | TODO |
+| 524,288 | TODO | 913.55 | TODO | TODO | 21.10 | TODO |
+| 1,000,000 | TODO | 669.39 | TODO | TODO | 18.21 | TODO |
+<!-- /bench -->
+
+![Single user, autoregressive, one host and RDMA](artifacts/charts/single-ar-tp2.svg)
+
+### Single user, DSpark, to 1M
+
+<!-- bench:single-drafter-tp2 -->
+| DS4.1 Flash UD-Q2_K_XL DSpark<br>Depth (tokens) | Gufo pp (tok/s) | Gufo RDMA pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | Gufo RDMA tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | Gufo RDMA tg repetitive (tok/s) | Gain repetitive |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 4,096 | TODO | 1670.00 | TODO | TODO | 34.12 | TODO | TODO | 94.12 | TODO |
+| 8,192 | TODO | 1518.37 | TODO | TODO | 34.28 | TODO | TODO | 101.90 | TODO |
+| 12,288 | TODO | 1633.52 | TODO | TODO | 38.93 | TODO | TODO | 98.31 | TODO |
+| 16,384 | TODO | 1633.91 | TODO | TODO | 35.78 | TODO | TODO | 95.43 | TODO |
+| 32,768 | TODO | 1464.12 | TODO | TODO | 32.58 | TODO | TODO | 95.03 | TODO |
+| 65,536 | TODO | 1457.38 | TODO | TODO | 28.96 | TODO | TODO | 87.99 | TODO |
+| 131,072 | TODO | 1357.52 | TODO | TODO | 29.58 | TODO | TODO | 85.19 | TODO |
+| 262,144 | TODO | 1203.08 | TODO | TODO | 28.88 | TODO | TODO | 73.77 | TODO |
+| 524,288 | TODO | 953.19 | TODO | TODO | 24.19 | TODO | TODO | 57.69 | TODO |
+| 1,000,000 | TODO | 691.46 | TODO | TODO | 22.80 | TODO | TODO | 42.80 | TODO |
+<!-- /bench -->
+
+![Single user, DSpark, one host and RDMA](artifacts/charts/single-drafter-tp2.svg)
+
+### Multiple users, autoregressive
+
+<!-- bench:multi-ar-tp2 -->
+| DS4.1 Flash UD-Q2_K_XL AR<br>Users | Gufo AR (tok/s) | Gufo RDMA AR (tok/s) | Gain |
+| ---: | ---: | ---: | ---: |
+| 1 | TODO | 25.91 | TODO |
+| 2 | TODO | 53.36 | TODO |
+| 4 | TODO | 106.24 | TODO |
+| 6 | TODO | 157.25 | TODO |
+| 8 | TODO | 211.50 | TODO |
+<!-- /bench -->
+
+![Multiple users, autoregressive, one host and RDMA](artifacts/charts/multi-ar-tp2.svg)
+
+### Multiple users, DSpark
+
+<!-- bench:multi-drafter-tp2 -->
+| DS4.1 Flash UD-Q2_K_XL DSpark<br>Users | Gufo mixed (tok/s) | Gufo RDMA mixed (tok/s) | Gain | Gufo repetitive (tok/s) | Gufo RDMA repetitive (tok/s) | Gain |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | TODO | 33.94 | TODO | TODO | 92.33 | TODO |
+| 2 | TODO | 68.08 | TODO | TODO | 193.14 | TODO |
+| 4 | TODO | 137.10 | TODO | TODO | 397.37 | TODO |
+| 6 | TODO | 200.68 | TODO | TODO | 596.83 | TODO |
+| 8 | TODO | 272.96 | TODO | TODO | 796.68 | TODO |
+<!-- /bench -->
+
+![Multiple users, DSpark, one host and RDMA](artifacts/charts/multi-drafter-tp2.svg)
+
 ## Text LoRA overhead
 
 As of December 16, 2026, on Strix Halo: the 1214 `UD-IQ2_XXS`, streamed, one
