@@ -261,21 +261,28 @@ def generate_models_readme(root: Path, manifests: List[Dict[str, Any]]) -> str:
     content = path.read_text(encoding="utf-8")
 
     rows = []
-    rows.append("| Model | Weights / supported inputs | Guide |")
-    rows.append("| --- | --- | --- |")
+    rows.append("| Model | Class | Weights / supported inputs | Guide |")
+    rows.append("| --- | --- | --- | --- |")
 
-    # Order by model name or title
-    model_docs = []
+    # A model's class comes from its benchmarks.json, labelled by the classes
+    # registry; models without one (Loom packages) list last, as "Other".
+    registry = root / "schemas/benchmark-metrics.json"
+    classes: Dict[str, Any] = {}
+    if registry.is_file():
+        classes = json.loads(registry.read_text(encoding="utf-8")).get("classes") or {}
+    order = list(classes)
+
+    def model_class(slug: str) -> str:
+        bench = root / "docs/internal/models" / slug / "benchmarks.json"
+        if bench.is_file():
+            return (json.loads(bench.read_text(encoding="utf-8")).get("model") or {}).get("class") or ""
+        return ""
+
+    entries = []
     for manifest in manifests:
         docs = manifest.get("docs")
-        if docs:
-            model_docs.append(docs)
-
-    model_docs.sort(key=lambda d: d.get("title", ""))
-
-    for docs in model_docs:
-        title = docs["title"]
-        inputs = docs["inputs"]
+        if not docs:
+            continue
         guide = docs["guide"]
         parts = Path(guide).parts
         if len(parts) == 3 and parts[0] == "docs" and parts[1] == "models":
@@ -284,8 +291,18 @@ def generate_models_readme(root: Path, manifests: List[Dict[str, Any]]) -> str:
         else:
             slug = Path(guide).stem
             rel_guide = guide
+        key = model_class(slug)
+        rank = order.index(key) if key in order else len(order)
+        label = (classes.get(key) or {}).get("label", "Other")
+        entries.append((rank, docs.get("title", ""), docs, slug, rel_guide, label))
+
+    # By class, in registry order, then by title.
+    entries.sort(key=lambda e: (e[0], e[1]))
+
+    for _, title, docs, slug, rel_guide, class_label in entries:
+        inputs = docs["inputs"]
         label = GUIDE_LABELS.get(slug, "Usage")
-        rows.append(f"| {title} | {inputs} | [{label}]({rel_guide}) |")
+        rows.append(f"| {title} | {class_label} | {inputs} | [{label}]({rel_guide}) |")
 
     block = "\n".join(rows)
 

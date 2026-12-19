@@ -14,17 +14,25 @@ faster than it (1.286 s against 1.312 s median over 20 alternating requests).
 One request of one query and 40 documents, each a 600-word section of Gufo's
 `docs/*.md` at `194db882`, which the template and tokenizer turn into 42,765
 prompt tokens (about 1,069 per pair). Query: "how do I enable prefix caching and what does
-it cost in memory". `gufo serve rerank` over HTTP: one 4-document warm-up,
-then 3 timed requests of 40 documents; the table shows the median of the two
-warm requests. Time is the HTTP round trip of the whole request. The GPU is
-dedicated to the run.
+it cost in memory". The 8-document rows use the first eight sections.
+`gufo serve rerank` over HTTP: one warm-up, then three timed requests per row,
+median; at C = 4, four identical requests per burst, median over every request.
+Time is the HTTP round trip of the whole request. The GPU is dedicated to the
+run.
+
+The served-request, loading and memory tables are from 2026-12-19, Linux
+gfx1151 (Strix Halo), the Nix `release` build of main `ad4b485e`, measured with
+`nix develop -c tools/bench/bench-model.py qwen3-reranker-0.6b` (see
+[benchmark methodology](../../benchmarks.md#model-benchmark-driver)).
 
 ## Served request
 
 <!-- bench:requests -->
 | Documents per request | Concurrent requests | Gufo Total (s) | llama.cpp Total (s) | Gain | Gufo Input throughput (ktok/s) | llama.cpp Input throughput (ktok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 40 | 1 | 1.24 | N/A | N/A | 34.4 | N/A | N/A |
+| 8 | 1 | 0.282 | TODO | TODO | 31 | TODO | TODO |
+| 8 | 4 | 0.704 | TODO | TODO | 31 | TODO | TODO |
+| 40 | 1 | 1.266 | N/A | N/A | 34 | N/A | N/A |
 <!-- /bench -->
 
 Gufo runs the BF16 weights, llama.cpp Q8_0. The reference is to run with the
@@ -65,3 +73,21 @@ so `norm` is layer 0's input norm only.
 With the shared prefix off (every pair recomputes its 70 to 80 prefix tokens)
 the same request took 1.32 s with the same margins (extension build,
 November 28, 2026; not re-measured).
+
+## Loading and memory
+
+Loading is HTTP readiness with the model's files dropped from the page cache.
+Memory is the peak device-global HIP memory in use (`hipMemGetInfo` total minus
+free, every 100 ms) over three requests of the 40-document workload, minus the use before the server started.
+
+<!-- bench:loading -->
+| Variant | Ready (s) |
+| --- | ---: |
+| BF16 | 1.47 |
+<!-- /bench -->
+
+<!-- bench:memory -->
+| Workload | Peak device memory (GiB) |
+| --- | ---: |
+| 40 documents | 2.97 |
+<!-- /bench -->

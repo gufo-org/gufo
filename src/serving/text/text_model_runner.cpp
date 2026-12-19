@@ -64,6 +64,14 @@ bool QwenVerbatimValues(const TextModelRunner& runner,
          !tagged.raw_value_open.ends_with('\n');
 }
 
+bool QwenCompactCallHeader(const TextModelRunner& runner,
+                           const ChatRequest& request) {
+  const auto syntax = runner.ToolGrammarSyntax(request);
+  return syntax && syntax->reasoning_header &&
+         syntax->open + syntax->name_prefix ==
+             tokenization::QwenToolSyntax::kCompactCallOpen;
+}
+
 std::optional<ChatRequest> ConstrainChatRequest(
     const ChatRequest& request, const TextModelRunner& runner,
     sampling::SamplingConfig* sampling,

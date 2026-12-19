@@ -27,7 +27,7 @@ gufo extension list
 An extension can also serve a kind of model Gufo itself has none of: music and
 sound effects, upscaling and frame interpolation, or 3D objects. These run under
 `gufo serve audio-generation`, `frame-postprocess` and `object-generation`, on
-[experimental routes](server.md#other-model-services).
+[experimental routes](server/README.md#endpoints).
 
 There are two ways to add one: install it as a module into the Gufo you
 already have, or compile it into your own Gufo build.
@@ -48,6 +48,21 @@ gufo extension remove lfm3
 
 As of November 2026, modules are experimental: the commands and the store
 layout may still change.
+
+**What install does.** For a registry name, `install` picks the newest
+reviewed release for your platform and extension API, or the version you
+named, and reads its source URL, revision and digest. It clones the source,
+checks out that revision and hashes the tree; the SHA-256 must match the
+registry's digest. It then checks for conflicts and missing dependencies,
+builds the module with the SDK against your Gufo's extension API, and loads it
+once to check that it registers its providers. The pinned source and the
+module, named by its build ID, go to `<store>/<name>/` in the
+[store](#where-modules-live). Every later `gufo` command, such as
+`gufo serve`, loads the module and registers its providers.
+
+![gufo extension install resolves a registry release, fetches its pinned revision, checks the digest and conflicts, builds and verifies a module, stores it, and later gufo commands such as gufo serve load it.](figures/extension-install.svg)
+
+*Figure 1. A registry module builds only from source that matches its reviewed digest, and is verified before it's stored.*
 
 **Reviewed releases.** A name, with or without `@version`, comes from the
 [extension registry](https://github.com/gufo-org/gufo-extension), which lists

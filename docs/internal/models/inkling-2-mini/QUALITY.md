@@ -36,7 +36,7 @@ python3 src/models/inkling2/tests/oracle/compare_dumps.py ref.bin ours.bin 1024 
 
 ### Text adapters
 
-On December 12, 2026, the updated [factor storage rule](../../../cli.md#text-models) put all 98 AtomicChat Uncensored tensors in F16, with two values rounding to zero in two tensors. On the rank-512 build, `inkling2_dflash2_lora_test` accepted 22 of 30 greedy and 18 of 27 sampled drafts with AtomicChat, and 8 of 26 greedy and 10 of 27 sampled drafts with the converted rank-100 electroglyph adapter. The 49-site generated test reached 7.61e-8 maximum absolute error. Earlier results below used the previous cutoff.
+On December 12, 2026, the updated [factor storage rule](../../../cli/text.md) put all 98 AtomicChat Uncensored tensors in F16, with two values rounding to zero in two tensors. On the rank-512 build, `inkling2_dflash2_lora_test` accepted 22 of 30 greedy and 18 of 27 sampled drafts with AtomicChat, and 8 of 26 greedy and 10 of 27 sampled drafts with the converted rank-100 electroglyph adapter. The 49-site generated test reached 7.61e-8 maximum absolute error. Earlier results below used the previous cutoff.
 
 On December 12, 2026, the indexed tile build before the revised F16 storage cutoff passed `inkling2_text_lora_test` with rank 16 at the first routed down projection and the first attention output. Across 49 sites, the small-row oracle measured at most 7.613e-8 absolute error for FP32 outputs and combines; F16 pair rows passed their separate rounding bound. The 520-token prefill matched across 511/512 splits, and a checkpoint at token 300 of 600 matched a prefill stopped there. With AtomicChat Uncensored (rank 1), `inkling2_dflash2_lora_test` accepted 21 of 35 greedy and 19 of 27 sampled drafts on the adapted target.
 

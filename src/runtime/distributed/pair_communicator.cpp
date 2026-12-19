@@ -43,9 +43,6 @@ std::shared_ptr<TpCommunicator> CreatePairCommunicator(
   if (pair.world_size != 2 || pair.rank > 1 || pair.bootstrap == nullptr) {
     return fail("TP runs two ranks over an RDMA communicator");
   }
-  if (pair.rdma_device.empty()) {
-    return fail("TP=2 requires --tp-rdma-device");
-  }
   int device = 0;
   if (hipGetDevice(&device) != hipSuccess) {
     return fail("TP=2: no current HIP device");

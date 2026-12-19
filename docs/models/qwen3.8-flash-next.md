@@ -33,7 +33,7 @@ gufo serve llm --model flash-next-q4 --speculative dflash2 \
   --dflash-model "$DFLASH" --sessions 2 --context 32768
 ```
 
-With the MTP head instead; two machines can also share the model ([two machines](../two-machines.md)):
+With the MTP head instead; two machines can also share the model ([two machines](../two-machines/README.md)):
 
 ```sh
 MTP=~/.local/share/gufo/models/flash-next-q4/MTP/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf
@@ -56,8 +56,8 @@ each confidence are accepted. Greedy requests decoding together share one
 draft pass, and the checked tokens go to the requests most likely to keep
 them. In tool calls and JSON, it drafts only tokens the grammar admits.
 
-MTP adapts how many tokens it proposes, up to seven. When
-proposals keep failing, a request falls back to AR for a while.
+MTP adapts how many tokens it proposes, up to seven. When proposals keep
+failing, a request falls back to AR for a while.
 
 Both modes also propose copies of earlier text from the same conversation, which
 speeds up answers that repeat code, tool output or a previous reply. A request
@@ -73,24 +73,22 @@ not its prompt comes from the cache and whatever else decodes beside it.
 
 Thinking is on by default, with `xhigh` effort, and earlier reasoning is kept
 in the conversation. Change this per request with the
-[reasoning controls](../server.md#reasoning-controls).
+[reasoning controls](../server/text.md#reasoning).
 
 ## Long context
 
-The model's native context is 262,144 tokens. To go further, start the server
-with `--enable-yarn` and a larger `--context`; without the flag, Gufo refuses a
-`--context` above 262,144. The flag is an error at or below 262,144, where it
-would change nothing.
+The model's native context is 262,144 tokens. For a larger `--context`, start
+the server with `--enable-yarn`; without it Gufo refuses, and at or below
+262,144 the flag is an error, since it would change nothing.
 
 **YaRN** stretches the model's position encoding to cover more tokens. Requests that stay within 262,144 tokens run unchanged; longer ones use the smallest whole stretch factor that fits, up to context / 262,144 (1.5625 for `--context 409600`). Larger factors change the output more. As of October 2026, multiple-choice accuracy stayed within noise from factor 1.5625 to 3.875.
 
-Memory grows with the context in use: about 27.5 KiB per token with MTP. Gufo
-reserves the configured capacity when it starts. DFlash2 adds a fixed 62 MiB
-per session, whatever the context.
+Gufo reserves memory for the configured context at startup: about 27.5 KiB per token
+with MTP. DFlash2 adds a fixed 62 MiB per session, whatever the context.
 
 ## Text adapters
 
-Register a GGUF LoRA with `--lora adapter.gguf`, adding `--lora-init-without-apply` to keep stock defaults, then select it per request with the server's `lora` field, for example `"lora":[{"id":0,"scale":1}]` ([request and default scales](../internal/server.md#text-adapters)). Use the base GGUF's tensor names and row order. If an extension supplies stages or weights, its stages must opt in to text LoRA with `kTextAdapters` and apply every shared-expert update active in the pass. Flash-Next accepts `attn_q` (interleaved query and gate), `attn_k`, `attn_v` and `attn_output` on full-attention layers, `attn_qkv`, `attn_gate` and `ssm_out` on GDN layers, and `ffn_gate_shexp`, `ffn_up_shexp` and `ffn_down_shexp` on all 48 trunk layers. Gufo rejects the whole adapter if it targets other tensors, including GDN alpha or beta or any routed expert. Shared-expert gate and up updates land before SwiGLU, so a layer with one runs its shared projections and activation as separate launches in decode and verification. The MTP head and the DFlash2 drafter keep their original weights. The adapted target verifies their proposals, so greedy output still equals AR. Prism (Hadamard-folded) bases are refused, as are adapters whose metadata declares that basis. Adapted targets run without decode graphs, and requests with different selections decode in separate passes. Each registered file keeps its factors in device memory, even at scale zero. When a [tensor fits](../cli.md#text-models), Gufo rounds every F32 value to the nearest F16 value (ties to even). Adapted output can differ slightly from using FP32 factors. F16 files are stored exactly.
+Flash-Next takes GGUF LoRA adapters and steering vectors ([LoRA and steering](../lora.md)).
 
 ## Images
 
@@ -114,7 +112,9 @@ sampling and 10–22% faster for four or eight users; on a 30K shared context
 it matches MTP. MTP stays ahead on follow-up turns that rework earlier
 answers (4% in a third "summarize" turn).
 
-The [full benchmarks](../internal/models/qwen3.8-flash-next/BENCHMARKS.md)
-compare with llama.cpp. The
-[quality report](../internal/models/qwen3.8-flash-next/QUALITY.md) covers
-accuracy against the reference and between modes.
+The [benchmarks](https://gufo.blog/benchmarks/qwen3-8-flash-next) compare
+with llama.cpp. As of November 4, 2026, on four prose and code texts (2,479
+positions), Gufo picks the same next token as an independent F32 reference 95.1%
+of the time (mean KL 0.03409). Agreement with the original unquantized model is
+unqualified, and on a test image the image encoder is 6.47% from the Transformers
+BF16 encoder, above the 5% limit ([quality report](../internal/models/qwen3.8-flash-next/QUALITY.md)).

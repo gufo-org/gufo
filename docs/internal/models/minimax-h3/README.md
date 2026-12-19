@@ -96,7 +96,7 @@ conflicting preset/model selections are rejected.
 
 One worker executes H3 jobs, with one additional queued job; excess admissions
 receive HTTP 429. Status, progress, cancellation, content ranges, expiry, and
-restart recovery are described in [the server guide](../../../server.md).
+restart recovery are described in [the server guide](../../../server/README.md).
 `DELETE /v1/videos/{id}` cancels work through every phase and reclaims its
 artifacts. Parameter reports retain prompt hashes and generation controls;
 persisted status omits prompt text and private paths.

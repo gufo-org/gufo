@@ -1,0 +1,68 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="352" viewBox="0 0 760 352" role="img" aria-labelledby="two-machines-pair-title">
+<title id="two-machines-pair-title">Rank 0 serves HTTP and holds half of each weight; rank 1 holds the other half; they combine results over two USB4 cables and pair over the ordinary network.</title>
+<style>
+/* Canonical figure style. Every SVG under docs/ embeds this block verbatim
+   inside its style element; tools/ci/check-docs.py compares it. Colors match the
+   website (gufo.blog) tokens and the blog figure palette. Fonts read the
+   site's variables when the SVG is inlined there and fall back to system
+   fonts inside a GitHub image. */
+.fig-bg { fill: #eceee6; stroke: #c0c5b8; stroke-width: 1; }
+.fig-panel { fill: #f7f8f3; stroke: #c0c5b8; stroke-width: 1; }
+.fig-head { font: 10.5px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); letter-spacing: 0.06em; text-transform: uppercase; fill: #737a72; }
+.fig-title { font: 11px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); fill: #141714; }
+.fig-sub { font: italic 10.5px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #545a54; }
+.fig-note { font: italic 11px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #3a3f3a; }
+.fig-flow { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-opacity: 0.6; }
+.fig-dash { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-dasharray: 5 3; }
+.fig-arrowhead { fill: #545a54; }
+.fig-box { stroke-width: 1.4; }
+.fig-green { fill: #e8efea; stroke: #3f7a4f; }
+.fig-blue { fill: #eaf0f6; stroke: #4f86b8; }
+.fig-teal { fill: #e8f1f1; stroke: #3d8a8a; }
+.fig-amber { fill: #f8efe6; stroke: #c27a2c; }
+.fig-plum { fill: #f3ebf1; stroke: #9a5c8a; }
+.fig-rose { fill: #f6e7ed; stroke: #b8336a; }
+.fig-muted { fill: #e2e5db; stroke: #c0c5b8; }
+</style>
+<defs>
+  <marker id="two-machines-pair-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M0 0 L8 4 L0 8 z" class="fig-arrowhead"/>
+  </marker>
+</defs>
+<rect x="0.5" y="0.5" width="759" height="351" rx="10" class="fig-bg"/>
+<text x="24" y="32" class="fig-head">Client</text>
+<rect x="24" y="42" width="300" height="40" rx="8" class="fig-box fig-muted"/>
+<text x="174" y="59" class="fig-title" text-anchor="middle">OpenAI-compatible client</text>
+<text x="174" y="75" class="fig-sub" text-anchor="middle">talks to rank 0 only</text>
+<path d="M174 86 L174 114" class="fig-flow" marker-end="url(#two-machines-pair-arrow)"/>
+<text x="186" y="104" class="fig-note">HTTP, port 8080</text>
+<rect x="24" y="118" width="300" height="172" rx="10" class="fig-panel"/>
+<text x="38" y="138" class="fig-head">Rank 0</text>
+<rect x="436" y="118" width="300" height="172" rx="10" class="fig-panel"/>
+<text x="450" y="138" class="fig-head">Rank 1</text>
+<rect x="38" y="148" width="272" height="38" rx="8" class="fig-box fig-blue"/>
+<text x="174" y="164" class="fig-title" text-anchor="middle">HTTP server and scheduler</text>
+<text x="174" y="180" class="fig-sub" text-anchor="middle">decides every model call</text>
+<rect x="38" y="194" width="272" height="38" rx="8" class="fig-box fig-amber"/>
+<text x="174" y="210" class="fig-title" text-anchor="middle">half of every large weight</text>
+<text x="174" y="226" class="fig-sub" text-anchor="middle">computes its half of each result</text>
+<rect x="38" y="240" width="272" height="38" rx="8" class="fig-box fig-green"/>
+<text x="174" y="256" class="fig-title" text-anchor="middle">prompt cache</text>
+<text x="174" y="272" class="fig-sub" text-anchor="middle">sized from its free memory</text>
+<rect x="450" y="148" width="272" height="38" rx="8" class="fig-box fig-muted"/>
+<text x="586" y="164" class="fig-title" text-anchor="middle">no HTTP server</text>
+<text x="586" y="180" class="fig-sub" text-anchor="middle">runs each call rank 0 makes</text>
+<rect x="450" y="194" width="272" height="38" rx="8" class="fig-box fig-amber"/>
+<text x="586" y="210" class="fig-title" text-anchor="middle">other half of every weight</text>
+<text x="586" y="226" class="fig-sub" text-anchor="middle">computes its half of each result</text>
+<rect x="450" y="240" width="272" height="38" rx="8" class="fig-box fig-green"/>
+<text x="586" y="256" class="fig-title" text-anchor="middle">its half of each checkpoint</text>
+<text x="586" y="272" class="fig-sub" text-anchor="middle">needs room for rank 0's cache size</text>
+<path d="M326 207 L432 207" class="fig-flow" marker-end="url(#two-machines-pair-arrow)"/>
+<path d="M434 219 L328 219" class="fig-flow" marker-end="url(#two-machines-pair-arrow)"/>
+<text x="380" y="200" class="fig-note" text-anchor="middle">USB4 RDMA</text>
+<path d="M326 259 L432 259" class="fig-dash" marker-end="url(#two-machines-pair-arrow)"/>
+<text x="380" y="252" class="fig-note" text-anchor="middle">network</text>
+<text x="24" y="316" class="fig-note">Each step, both machines compute their half and combine the results over the two USB4 cables.</text>
+<text x="24" y="334" class="fig-note">Control messages cross USB4 too; the ranks pair over the network, where rank 0 listens on ports 29600 to 29602.</text>
+</svg>

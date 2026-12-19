@@ -37,14 +37,13 @@ curl -sS http://127.0.0.1:8080/v1/audio/speech \
 
 With the Base variant, `--voice NAME=WAV` registers a voice from a recording.
 `--voice-text NAME=TEXT` gives its transcript, as text or a file; without it,
-Gufo reads a `.txt` file next to the recording. With a transcript, the clone
-learns from the recording and its words together, which gives the closest
-match; without one, it copies only the speaker's voice.
+Gufo reads a `.txt` file next to the recording. A transcript gives the closest
+match; without one, the clone copies only the speaker's voice.
 `--voice-lang NAME=LANGUAGE` sets the voice's default language.
 
 A request can also bring its own `reference_audio` and `reference_text`. Gufo
 keeps the last reference ready, so repeated requests with the same voice start
-faster; switching voices replaces it. The [audio API](../server.md#other-model-services)
+faster; switching voices replaces it. The [audio API](../server/README.md#endpoints)
 lists accepted formats and limits.
 
 ## Sampling
@@ -60,8 +59,11 @@ controls:
 | `greedy: true` turns sampling off for both | `subtalker_dosample` overrides the predictor alone |
 
 `top_k: 0` turns that filter off, and `seed` makes a request repeatable. Greedy
-generation can fail to stop, so cap it with `max_new_tokens`; see the
-[known limitations](../internal/models/qwen3-tts/QUALITY.md#known-limitations).
+generation can fail to stop, so cap it with `max_new_tokens`. The same seed
+gives different speech in Gufo and in the official PyTorch code, which use
+different random generators. Multilingual quality, voice similarity and long
+speech, including Base references longer than the encoder's 250-frame window,
+are unqualified ([known limitations](../internal/models/qwen3-tts/QUALITY.md#known-limitations)).
 
 ## Streaming
 
@@ -96,16 +98,14 @@ Each segment returns `audio.start`, binary PCM frames and `audio.done`.
 Base, `ref_audio`, `ref_text` and `x_vector_only_mode` pick the voice.
 
 `split_granularity` decides when speech starts. The default, `none`, waits for
-`input.done`; `sentence` and `clause` start at each boundary. Splitting starts
-sooner but can change the intonation compared with speaking the whole text. A
-client that stops reading cancels the generation.
+`input.done`; `sentence` and `clause` start at each boundary, sooner, but can
+change the intonation. A client that stops reading cancels the generation.
 
 ## Serving
 
 `--context` sets token capacity and `--served-model-name` the model ID; repeat
-it to accept aliases. Speech recognition runs as a separate server,
-`gufo serve asr`; [llama-swap](../server.md#llama-swap) can put both behind
-one URL.
+it to accept aliases. Speech recognition runs as a separate server, `gufo serve
+asr`; [llama-swap](../server/README.md#llama-swap) can put both behind one URL.
 
 ## Performance
 
@@ -113,5 +113,8 @@ As of September 20, 2026, on Strix Halo, CustomVoice speaks at up to **2.54×
 real time** and starts playing after **201 ms**; `gufo serve tts --npu` runs
 every variant on the XDNA NPU and four CPU threads with the GPU off, at about
 1.5× real time (1.7B Base, December 8, 2026). See
-the [benchmarks](../internal/models/qwen3-tts/BENCHMARKS.md#npu) and the
-[quality report](../internal/models/qwen3-tts/QUALITY.md).
+the [benchmarks](https://gufo.blog/benchmarks/qwen3-tts).
+
+As of September 21, 2026, the decoder matches the official one within its
+limits, and Qwen3-ASR heard 0 to 2.70% word errors in one seeded English
+paragraph from each variant ([quality report](../internal/models/qwen3-tts/QUALITY.md)).

@@ -23,6 +23,7 @@ EXPORTS
   loom_text_embed_output_close
   loom_text_embed_output_feed
   loom_text_embed_output_tools
+  loom_text_embed_output_withheld
   loom_text_embed_query_gpu
   loom_text_embed_request_free
   loom_text_embed_request_logits

@@ -1651,7 +1651,7 @@ void TestRequestTotalsDoNotNeedAConsumer() {
     Expect(metrics::TotalDraftRounds() - rounds_before == 2 &&
                metrics::TotalDraftTokens() - drafts_before == 7 &&
                metrics::TotalDraftAcceptedTokens() - accepted_before == 5,
-           "draft totals count at completion");
+           "draft totals count once without a consumer");
   }
 }
 
@@ -1804,6 +1804,12 @@ void TestModelOwnedBatchMetrics() {
              SlotSample("gufo_slot_generated_tokens_total", 1);
     };
     const auto slot_before = slot_tokens();
+    const auto drafts_before = metrics::TotalDraftTokens();
+    const auto slot_drafts = [] {
+      return SlotSample("gufo_slot_draft_tokens_total", 0) +
+             SlotSample("gufo_slot_draft_tokens_total", 1);
+    };
+    const auto slot_drafts_before = slot_drafts();
     auto control = std::make_shared<FakeControl>();
     control->multi_token_decode = true;
     control->batched_multi_token_decode = true;
@@ -1829,7 +1835,10 @@ void TestModelOwnedBatchMetrics() {
     Expect(metrics::TotalPromptTokens() - prompt_before == 2 &&
                metrics::TotalGenTokens() - generated_before == 24 &&
                metrics::TotalDraftRounds() - rounds_before == 8 &&
-               slot_tokens() - slot_before == 24,
+               slot_tokens() - slot_before == 24 &&
+               slot_drafts() - slot_drafts_before ==
+                   static_cast<double>(metrics::TotalDraftTokens() -
+                                       drafts_before),
            "speculative batches and HTTP completion count each token once");
   }
   // Two requests, four multi-token steps each, for both runner widths.
@@ -1890,6 +1899,58 @@ void TestSessionMetrics() {
   Expect(scheduler->SessionStates()[0].decode_ms == 0.0 &&
              scheduler->SessionStates()[1].prefill_ms == 0.0,
          "idle sessions report no request time");
+}
+
+// #2148: draft counts advance per decode step in /slots, in the session
+// counters and in the aggregate counters, and end equal to the result's.
+void TestSessionDraftsLive() {
+  namespace metrics = gufo::server::testing;
+  auto control = std::make_shared<FakeControl>();
+  control->incremental_prefill = false;
+  control->multi_token_decode = true;
+  control->prefix_reuse = false;
+  // The fake drafts three tokens per step; block in the second step.
+  control->block_advance_label = 1;
+  control->block_advance_at = 3;
+  auto scheduler = MakeScheduler(control, 1);
+  const auto slot = [] {
+    return std::pair{SlotSample("gufo_slot_draft_tokens_total", 0),
+                     SlotSample("gufo_slot_draft_accepted_tokens_total", 0)};
+  };
+  const auto slot_before = slot();
+  const auto rounds_before = metrics::TotalDraftRounds();
+  const auto drafts_before = metrics::TotalDraftTokens();
+  const auto accepted_before = metrics::TotalDraftAcceptedTokens();
+
+  auto request = scheduler->Submit({1}, 5, 0.0F);
+  control->WaitForAdvance(1);
+  const auto live = scheduler->SessionStates()[0];
+  const auto slot_live = slot();
+  Expect(live.processing && live.draft_rounds == 1 && live.draft_tokens == 4 &&
+             live.draft_accepted_tokens == 3,
+         "/slots reports the running request's draft totals");
+  Expect(metrics::TotalDraftRounds() - rounds_before == 1 &&
+             metrics::TotalDraftTokens() - drafts_before == 4 &&
+             metrics::TotalDraftAcceptedTokens() - accepted_before == 3 &&
+             slot_live.first - slot_before.first == 4 &&
+             slot_live.second - slot_before.second == 3,
+         "draft counters advance before the request ends");
+  control->ReleaseAdvance();
+  const auto result = request.Wait();
+
+  const auto slot_after = slot();
+  Expect(result.draft_rounds == 2 && result.draft_tokens == 7 &&
+             result.draft_accepted_tokens == 5 &&
+             metrics::TotalDraftRounds() - rounds_before == 2 &&
+             metrics::TotalDraftTokens() - drafts_before == 7 &&
+             metrics::TotalDraftAcceptedTokens() - accepted_before == 5 &&
+             slot_after.first - slot_before.first == 7 &&
+             slot_after.second - slot_before.second == 5,
+         "live draft counters end at the request's totals");
+  const auto idle = scheduler->SessionStates()[0];
+  Expect(!idle.processing && idle.draft_rounds == 0 && idle.draft_tokens == 0 &&
+             idle.draft_accepted_tokens == 0,
+         "idle sessions report no draft counts");
 }
 
 void TestSessionSecondsLiveAndOnFailure() {
@@ -6352,6 +6413,7 @@ int main() {
   TestModelOwnedBatchMetrics();
   TestSessionMetrics();
   TestSessionSecondsLiveAndOnFailure();
+  TestSessionDraftsLive();
   TestRequestLatencyMetrics();
   TestRequestDistributionMetrics();
   TestBatchFailureIsolation();

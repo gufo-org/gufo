@@ -81,15 +81,14 @@ gufo serve --host 127.0.0.1 --port 8080 video \
 
 Pass `--first-frame FILE`, `--last-frame FILE` or both to `gufo video`, or
 `first_frame` and `last_frame` to `POST /v1/videos` as multipart file parts or
-base64 `data:` URLs. The server never fetches remote URLs. PNG, JPEG and WebP
-work.
+base64 `data:` URLs, in PNG, JPEG or WebP. The server never fetches remote URLs.
 
 The first frame (or a lone last frame) sets the video's aspect ratio, between
 1:4 and 4:1; the preset sets its size. A 1664 × 928 frame gives a 1376 × 768
 video with `exact-1344x768` and 672 × 384 with `exact`. A last frame next to a
 first one is cropped to fit. With `dev`, keyframes far from square are refused
-because the video would be too small. `fast` and `aggressive` follow the frames less
-closely than `exact`.
+because the video would be too small. `fast` and `aggressive` follow the frames
+less closely than `exact`.
 
 ## Limits
 
@@ -103,13 +102,18 @@ closely than `exact`.
 - The server runs one video at a time and queues one more; further requests
   get HTTP 429.
 
-Video jobs run in the background. The [server guide](../server.md#videos)
+Video jobs run in the background. The [server guide](../server/media.md#video-jobs)
 explains status, progress, downloads, cancellation and expiry.
 `DELETE /v1/videos/{id}` cancels a job at any stage and deletes its files.
 Saved job status keeps a hash of the prompt, never the prompt itself.
 
-## Performance
+## Performance and quality
 
 As of November 2026, complete-video timings are still being measured. See the
-[benchmarks and memory notes](../internal/models/minimax-h3/BENCHMARKS.md) and
-the [quality report](../internal/models/minimax-h3/QUALITY.md).
+[benchmarks and memory notes](https://gufo.blog/benchmarks/minimax-h3).
+
+With the released schedule, each stage, from prompt encoder to audio and video
+decoders, matches the reference Diffusers implementation within its limits at
+256 × 256 and 512 × 512. Prompt adherence, temporal consistency, perceptual
+quality and audio-video sync of complete videos haven't been measured ([quality
+report](../internal/models/minimax-h3/QUALITY.md)).

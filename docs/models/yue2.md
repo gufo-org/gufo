@@ -77,15 +77,20 @@ The job's `gufo.phase` is `plan`, `semantic`, `acoustic` or `decode`;
 model hit a token budget reports `gufo.finish: "truncated"`; its audio still
 plays. `GET /v1/models` lists the fields and options the model accepts. The
 other request and job fields are in the
-[server reference](../internal/server.md#experimental-media-routes).
+[server reference](../server/media.md#media-jobs).
 
 ## How it runs
 
 The four upstream stages run on the GPU: planning and semantic tokens on the
 autoregressive half of the model, a 32-step midpoint flow-matching solve on its
 non-autoregressive half, and the FP32 Oobleck decoder. Each stage is checked
-against the upstream CPU reference; see
-[the implementation notes](../internal/models/yue2/README.md).
+against the upstream CPU reference: as of December 12, 2026, the planning and
+semantic logits match it at cosine 0.99989 or better with the same top token,
+the acoustic latents within 1.016% relative error and the decoder within 6.1e-7. A seed
+repeats Gufo's own song, not upstream's, because sampling uses a different
+random generator. These checks measure agreement with upstream, not musical
+quality; see the [implementation notes](../internal/models/yue2/README.md) and
+[quality report](../internal/models/yue2/QUALITY.md).
 
 ## Performance
 
@@ -93,4 +98,4 @@ As of December 12, 2026, on Strix Halo under Linux, a 43.6-second song from a
 supplied 227-token score takes 24.0 s: 12.6 s for the semantic tokens, 10.4 s
 for the acoustic solve and 0.8 s for the decoder. Planning a score first adds
 the planning stage, about 20 s for a 930-token score. See the
-[benchmarks](../internal/models/yue2/BENCHMARKS.md).
+[benchmarks](https://gufo.blog/benchmarks/yue2).

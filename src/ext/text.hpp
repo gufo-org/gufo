@@ -733,10 +733,13 @@ public:
   /// For a runner that publishes ToolDialectId() and ReasoningDelimiters()
   /// markup but whose model writes another spelling: the spelling grammars
   /// must constrain. std::nullopt (the default) uses the published one.
-  /// Parsing follows the published dialect, except that a Qwen spelling
-  /// whose values carry no framing newlines (`parameter_open` "<parameter=",
-  /// `raw_value_open` without a final '\n', `value_close` "</parameter>")
-  /// makes Qwen calls keep every byte of a value up to its "</parameter>".
+  /// Parsing follows the published dialect, with two exceptions for a Qwen
+  /// spelling. Values without framing newlines (`parameter_open`
+  /// "<parameter=", `raw_value_open` without a final '\n', `value_close`
+  /// "</parameter>") make Qwen calls keep every byte of a value up to its
+  /// "</parameter>". With `reasoning_header`, a compact header (`open` +
+  /// `name_prefix` "<tool_call><function=") ends reasoning in the parsers
+  /// where the grammar ends it, instead of "<tool_call>\n<function=".
   [[nodiscard]] virtual std::optional<sampling::JsonConstraint::ToolSyntax>
   ToolGrammarSyntax(const ChatRequest&) const {
     return std::nullopt;

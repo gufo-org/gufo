@@ -439,8 +439,12 @@ void TestRawCalls() {
         scripted(static_cast<int>(prompt->tokens.size()), "ok " + call);
     const auto run = f.Generate(0, {}, 200, request);
     if (!tools) {
-      // Without tools the package's reader keeps its say: calls withheld.
-      CHECK(run.text == "ok ", "no tools, no raw calls: " + run.text);
+      // Without tools the package's reader keeps its say: the call is
+      // withheld to the end, where it stays text when no call parsed.
+      CHECK(!run.pieces.empty() &&
+                run.text.substr(
+                    0, run.text.size() - run.pieces.back().size()) == "ok ",
+            "no tools, no raw calls: " + run.text);
       continue;
     }
     CHECK(run.text == "ok " + call, "the call once, raw: " + run.text);
@@ -1757,7 +1761,10 @@ void TestScannedInkling2() {
                                     "ok " + thought + call + call);
     const auto run = f.Generate(0, {}, 400, request);
     if (!tools) {
-      CHECK(run.text == "ok ", "no tools, no raw calls: " + run.text);
+      CHECK(!run.pieces.empty() &&
+                run.text.substr(
+                    0, run.text.size() - run.pieces.back().size()) == "ok ",
+            "no tools, no raw calls: " + run.text);
       continue;
     }
     CHECK(run.text == "ok " + call + call,
@@ -1801,6 +1808,65 @@ void TestCheckpointRelease() {
   }
   CHECK(order.size() == 3 && fake::state().released.size() == 3,
         "nothing is released twice at close");
+  fake::reset();
+}
+
+void TestParsedCallsWhole() {
+  std::cerr << "parsed calls: any size reaches Gufo; withheld text no call "
+               "took stays content\n";
+  const auto scripted = [](int base, std::string plan) {
+    return [base, plan](int last, int position, float* out) {
+      PeakScript(last, position, out);
+      const int index = position - base;
+      if (index < 0)
+        return;
+      for (int v = 0; v < fake::kBytes; ++v)
+        out[v] = -20.0F;
+      out[index < static_cast<int>(plan.size())
+              ? static_cast<unsigned char>(plan[index])
+              : fake::kEos] = 5.0F;
+    };
+  };
+  const std::string plan = "ok <tool_call> spelled in prose.";
+  // Larger than the 64 KiB first read.
+  const std::string big(200000, 'a');
+  enum class Parse { kCall, kNone, kRejected, kTruncated };
+  for (const Parse parse :
+       {Parse::kCall, Parse::kNone, Parse::kRejected, Parse::kTruncated}) {
+    fake::reset();
+    fake::state().withhold_calls = true;
+    if (parse == Parse::kRejected)
+      fake::state().tools_error = "INVALID_ARGUMENT; no function name";
+    else if (parse == Parse::kCall)
+      fake::state().tools_json =
+          R"([{"id":"c0","type":"function","function":{"name":"write",)"
+          R"("arguments":"{\"text\":\")" +
+          big + R"(\"}"}}])";
+    Fixture f(false, 2);
+    const auto prompt = f.runner->PreparePrompt(Fixture::DefaultRequest());
+    CHECK(prompt.has_value());
+    fake::state().script =
+        scripted(static_cast<int>(prompt->tokens.size()), plan);
+    const auto run = f.Generate(0, {}, parse == Parse::kTruncated ? 20 : 200);
+    switch (parse) {
+      case Parse::kCall:
+        CHECK(run.stopped, "the response ends at EOS");
+        CHECK(run.text.starts_with("ok "), "the content first");
+        CHECK(run.text.find(big) != std::string::npos,
+              "the whole call: " + std::to_string(run.text.size()) + " bytes");
+        CHECK(run.text.find("spelled") == std::string::npos,
+              "the parsed text stays out");
+        break;
+      case Parse::kNone:
+      case Parse::kRejected:
+        CHECK(run.text == plan, "the withheld text as content: " + run.text);
+        break;
+      case Parse::kTruncated:
+        // An unfinished call at the token limit is dropped, as before.
+        CHECK(run.text == "ok ", "a cut call stays out: " + run.text);
+        break;
+    }
+  }
   fake::reset();
 }
 
@@ -1904,6 +1970,7 @@ int main() {
   TestToolChoiceNone();
   TestLazyGrammarStaysOnDevice();
   TestRawCalls();
+  TestParsedCallsWhole();
   TestDialectGating();
   TestBatchMix();
   TestExecutionPlan();

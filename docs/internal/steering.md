@@ -1,7 +1,7 @@
 # Steering vectors
 
 How run-time steering vectors are loaded, selected and applied in the text
-runners. The user-facing flags are in [the CLI page](../cli.md); the
+runners. The user-facing flags are in [the CLI page](../cli/README.md); the
 selection API is in [the server reference](server.md#text-adapters).
 
 ## Format and registration

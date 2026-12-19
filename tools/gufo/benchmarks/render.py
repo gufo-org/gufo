@@ -28,14 +28,13 @@ from __future__ import annotations
 import re
 from typing import Any, Callable
 
-from .core import (PLATFORMS, default_platform, display_unit, platform_results, platform_slug, suite_platforms,
-                   unit_factor)
+from .core import (PLATFORMS, RATIO_STYLES, default_platform, display_unit, platform_results, platform_slug,
+                   suite_platforms, unit_factor)
 
 TODO = "TODO"
 NA = "N/A"
 MARKER_RE = re.compile(r"<!-- bench:(?P<id>[\w-]+(?:@[\w-]+)?) -->\n(?P<body>.*?)<!-- /bench -->", re.DOTALL)
 
-RATIO_STYLES = ("percent", "times")
 
 
 def gain(subject: float | None, reference: float | None, better: str, unavailable: bool = False) -> str:

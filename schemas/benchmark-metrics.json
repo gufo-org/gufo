@@ -191,6 +191,19 @@
       "better": "lower",
       "description": "VAE decode of the generated latents."
     },
+    "first_text_s": {
+      "label": "First text",
+      "unit": "s",
+      "better": "lower",
+      "description": "Request start to the first transcript text received, client side, on a streamed request.",
+      "display_unit": "ms"
+    },
+    "request_realtime_speed_x": {
+      "label": "Real-time speed per request",
+      "unit": "x",
+      "better": "higher",
+      "description": "Seconds of audio per wall second of one request: how much faster than real time each request finishes."
+    },
     "adapter_switch_s": {
       "label": "Adapter switch",
       "unit": "s",
@@ -431,27 +444,29 @@
     "asr": {
       "label": "Speech recognition",
       "required": ["single-request", "multi-request", "loading", "memory"],
-      "description": "Tracks single-request wall time, real-time factor and encoder/text stage times for fixed clips, concurrent request latency with extra GTT, loading time and peak memory, on GPU and NPU where supported. Re-measure when the encoder, decoder, audio decode or batching change. Measured over HTTP on release binaries. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
+      "description": "Tracks single-request wall time, time to first text, real-time factor and encoder/text stage times for a fixed clip, concurrent request latency, first text and real-time speed (per request and together) with extra GTT, loading time and peak memory, on GPU and NPU where supported. Re-measure when the encoder, decoder, audio decode or batching change. Measured over HTTP on release binaries. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
       "suites": {
-        "single-request": {"axes": ["audio_s"], "metrics": ["request_median_s", "rtf", "realtime_speed_x", "audio_encode_s", "text_generation_s"], "fixed": {"concurrency": 1}, "grid": {"audio_s": [15.05125]}},
-        "multi-request": {"axes": ["concurrency"], "metrics": ["request_median_s", "gtt_peak_extra_bytes", "gtt_idle_extra_bytes"], "fixed": {"audio_s": 10.0}, "grid": {"concurrency": [1, 2, 4, 8]}},
+        "single-request": {"axes": ["audio_s"], "metrics": ["request_median_s", "rtf", "realtime_speed_x", "first_text_s", "audio_encode_s", "text_generation_s"], "fixed": {"concurrency": 1}, "grid": {"audio_s": [10.0]}},
+        "multi-request": {"axes": ["concurrency"], "metrics": ["request_median_s", "first_text_s", "request_realtime_speed_x", "realtime_speed_x"], "fixed": {"audio_s": 10.0}, "grid": {"concurrency": [1, 2, 4, 8]}},
         "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"], "grid": {"model_variant": "$variants"}},
-        "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"], "grid": {"workload": ["15 s clip"]}}
+        "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"], "grid": {"workload": ["10 s clip"]}}
       },
       "highlights": [
-        {"suite": "single-request", "metric": "rtf", "params": {"audio_s": 15.05125}, "label": "Real-time factor, 15 s clip"},
-        {"suite": "multi-request", "metric": "request_median_s", "params": {"concurrency": 8}, "label": "8 concurrent requests"}
+        {"suite": "single-request", "metric": "first_text_s", "params": {"audio_s": 10.0}, "label": "First text, 10 s clip"},
+        {"suite": "single-request", "metric": "realtime_speed_x", "params": {"audio_s": 10.0}, "label": "Faster than real time"},
+        {"suite": "multi-request", "metric": "realtime_speed_x", "params": {"concurrency": 8}, "label": "8 requests together"}
       ]
     },
     "tts": {
       "label": "Speech synthesis",
       "required": ["single-request", "multi-request", "loading", "memory"],
-      "description": "Tracks per-variant loading, buffered and streamed request time, real-time factor and first audio per transport, concurrent wall time and aggregate real-time speed with extra GTT, and peak memory. Re-measure when the talker, code predictor, codec decoder, streaming or batching change. Measured over HTTP on release binaries. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
+      "description": "Tracks per-variant loading, buffered and streamed request time, real-time factor and first audio per transport, concurrent wall time and aggregate real-time speed with extra GTT, first audio and real-time speed (per request and together) of concurrent streamed requests, and peak memory. Re-measure when the talker, code predictor, codec decoder, streaming or batching change. Measured over HTTP on release binaries. Memory is peak device-global HIP memory in use (`peak_device_memory_bytes`): one resident server process owns the model, and on unified memory device-global use is the footprint that competes with other processes.",
       "suites": {
         "single-request": {"axes": ["model_variant"], "metrics": ["wall_s", "rtf"], "fixed": {"frames": 64, "transport": "WAV", "concurrency": 1}, "grid": {"model_variant": "$variants"}},
         "streaming": {"axes": ["model_variant"], "metrics": ["first_audio_s", "wall_s"], "fixed": {"frames": 64, "transport": "PCM HTTP", "concurrency": 1}, "grid": {"model_variant": "$variants"}},
         "transports": {"axes": ["transport"], "metrics": ["first_audio_s", "wall_s"], "fixed": {"frames": 64, "concurrency": 1}, "grid": {"transport": ["PCM HTTP", "SSE", "WebSocket"]}},
         "multi-request": {"axes": ["model_variant", "concurrency"], "metrics": ["wall_s", "realtime_speed_x"], "fixed": {"frames": 64}, "grid": {"model_variant": "$variants", "concurrency": [1, 2, 4, 8]}},
+        "concurrent-streaming": {"axes": ["model_variant", "concurrency"], "metrics": ["first_audio_s", "wall_s", "request_realtime_speed_x", "realtime_speed_x"], "fixed": {"frames": 64, "transport": "PCM HTTP"}, "grid": {"model_variant": "$variants", "concurrency": [1, 2, 4, 8]}},
         "gtt": {"axes": ["concurrency"], "metrics": ["gtt_peak_extra_bytes", "gtt_idle_extra_bytes"], "fixed": {"frames": 64}, "grid": {"concurrency": [1, 2, 4, 8]}},
         "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"], "grid": {"model_variant": "$variants"}},
         "memory": {"axes": ["workload"], "metrics": ["peak_device_memory_bytes"], "grid": {"workload": ["64 frames"]}}
@@ -459,7 +474,8 @@
       "highlights": [
         {"suite": "single-request", "metric": "rtf", "params": {"model_variant": "$variant"}, "label": "Real-time factor"},
         {"suite": "streaming", "metric": "first_audio_s", "params": {"model_variant": "$variant"}, "label": "First audio"},
-        {"suite": "multi-request", "metric": "realtime_speed_x", "params": {"model_variant": "$variant", "concurrency": 8}, "label": "8 users"}
+        {"suite": "multi-request", "metric": "realtime_speed_x", "params": {"model_variant": "$variant", "concurrency": 8}, "label": "8 users"},
+        {"suite": "concurrent-streaming", "metric": "first_audio_s", "params": {"model_variant": "$variant", "concurrency": 8}, "label": "First audio, 8 users"}
       ]
     },
     "music": {
@@ -478,11 +494,11 @@
     "image": {
       "label": "Image generation",
       "required": ["single-request", "loading", "memory"],
-      "description": "Tracks prompt, denoising, VAE and total time of single generation and edit requests over output size, loading time and peak memory. Steps stay a per-model setting: each image model is compared at its recommended steps (an axis of its suites, not of the canonical cells). Re-measure when the DiT, text encoder, VAE kernels or scheduling change. Measured over HTTP on release binaries with a fixed seed. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
+      "description": "Tracks prompt, denoising, VAE and total time of single generation and edit requests over output sizes (512² to 1344², landscape and portrait), loading time and peak memory per output size, per variant. Steps stay a per-model setting: each image model is compared at its recommended steps (an axis of its suites, not of the canonical cells). Re-measure when the DiT, text encoder, VAE kernels or scheduling change. Measured over HTTP on release binaries with a fixed seed. Memory is the server's peak resident memory, host and device (`peak_resident_bytes`): a generator loads and releases components per phase and maps weights from files, so device-global use alone misses its footprint.",
       "suites": {
-        "single-request": {"axes": ["task", "width", "height"], "metrics": ["prompt_encode_s", "denoise_s", "vae_s", "wall_s"], "fixed": {"concurrency": 1}, "points": [{"task": "Generation", "width": 1024, "height": 1024}, {"task": "Edit, one reference", "width": 1024, "height": 1024}]},
+        "single-request": {"axes": ["task", "width", "height"], "metrics": ["prompt_encode_s", "denoise_s", "vae_s", "wall_s"], "fixed": {"concurrency": 1}, "points": [{"task": "Generation", "width": 512, "height": 512}, {"task": "Generation", "width": 1024, "height": 1024}, {"task": "Generation", "width": 1344, "height": 1344}, {"task": "Generation", "width": 1664, "height": 928}, {"task": "Generation", "width": 928, "height": 1664}, {"task": "Edit, one reference", "width": 1024, "height": 1024}]},
         "loading": {"axes": ["model_variant"], "metrics": ["load_ready_s"], "grid": {"model_variant": "$variants"}},
-        "memory": {"axes": ["workload"], "metrics": ["peak_resident_bytes"], "grid": {"workload": ["1024×1024 generation"]}}
+        "memory": {"axes": ["width", "height"], "metrics": ["peak_resident_bytes"], "points": [{"width": 512, "height": 512}, {"width": 1024, "height": 1024}, {"width": 1344, "height": 1344}, {"width": 1664, "height": 928}, {"width": 928, "height": 1664}]}
       },
       "highlights": [
         {"suite": "single-request", "metric": "wall_s", "params": {"task": "Generation", "width": 1024, "height": 1024}, "label": "1024×1024 generation"}

@@ -1,0 +1,86 @@
+{
+  "schema": "gufo-model-bench/1",
+  "category": "reranker",
+  "model": {
+    "id": "Qwen3-Reranker-0.6B",
+    "docs": "qwen3-reranker-0.6b",
+    "label": "Qwen3-Reranker 0.6B"
+  },
+  "files": {
+    "weights": "Qwen/Qwen3-Reranker-0.6B snapshot directory"
+  },
+  "variants": {
+    "default": {
+      "label": "BF16",
+      "requires": [
+        "weights"
+      ]
+    }
+  },
+  "gufo": {
+    "service": "rerank",
+    "readiness": "/ready"
+  },
+  "tables": {
+    "requests": {
+      "title": "Served request",
+      "fixed": {},
+      "axes": [
+        "documents",
+        "concurrency"
+      ],
+      "metrics": [
+        "wall_s",
+        "input_tok_s"
+      ],
+      "points": [
+        {
+          "documents": 40,
+          "concurrency": 1
+        },
+        {
+          "documents": 8,
+          "concurrency": 1
+        },
+        {
+          "documents": 8,
+          "concurrency": 4
+        }
+      ],
+      "query": "how do I enable prefix caching and what does it cost in memory",
+      "corpus": {
+        "revision": "194db882",
+        "path": "docs",
+        "words": 600
+      }
+    },
+    "loading": {
+      "title": "Loading time",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ]
+    },
+    "memory": {
+      "title": "Memory occupation",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "workload": "40 documents",
+      "documents": 40,
+      "query": "how do I enable prefix caching and what does it cost in memory",
+      "corpus": {
+        "revision": "194db882",
+        "path": "docs",
+        "words": 600
+      }
+    }
+  }
+}

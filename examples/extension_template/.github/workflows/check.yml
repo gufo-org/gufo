@@ -1,0 +1,39 @@
+name: Extension checks
+
+on:
+  pull_request:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmarks:
+    name: Check benchmarks for the registry
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the extension
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out the registry
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: gufo-org/gufo-extension
+          path: .registry
+          persist-credentials: false
+
+      # The registry rejects a new release without benchmarks.json, and this
+      # is the check its CI runs on the file, against gufo main's validator.
+      - name: Check docs/benchmarks.json
+        run: |
+          set -euo pipefail
+          if [[ ! -f docs/benchmarks.json ]]; then
+            echo "::warning::docs/benchmarks.json is missing; the registry needs it for a release"
+            exit 0
+          fi
+          name=$(python3 -c 'import json; print(json.load(open("extension.json"))["name"])')
+          version=$(python3 -c 'import json; print(json.load(open("extension.json"))["version"])')
+          python3 .registry/tools/registry.py benchmarks docs/benchmarks.json "$name" "$version"

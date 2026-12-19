@@ -28,6 +28,12 @@ the `<!-- bench:<id> -->` markers from it. Workloads and table layouts are
 declared in `docs/internal/models/<model>/artifacts/bench.json`; the
 `benchmark-model` skill in `.agents/skills` describes the procedure.
 
+Companion and studio models (ASR, TTS, image, embedding, reranking) run
+through the same driver with `--weights` set to their snapshot directories,
+for Gufo only; `tools/bench/bench-model.py <model>` finds the weights, unloads
+llama-swap, waits for the GPU to cool and contains each table. Their tables
+also write [samples](#samples).
+
 Reference runtimes are explicitly selected Nix packages, excluded from Gufo,
 the normal development shell and hosted checks:
 
@@ -73,6 +79,32 @@ sets both counts; 0 times cold starts, for experiments only. Each run's notes
 record the count. Cells stay the mean (± sd above one repetition): once the
 cold sample is excluded the repetitions are warm, and at the default single
 repetition mean and median are the same sample.
+
+## Samples
+
+A companion or studio model's run also writes what it produced, so readers
+can hear and see the output the numbers belong to. They live in
+`docs/internal/models/<model>/samples/`, beside `benchmarks.json`, and the
+website syncs both from `main`:
+
+- `samples.json` (`"schema": "gufo-benchmark-samples/1"`) lists each sample:
+  its `id`, `kind` (`transcription`, `speech` or `image`), file (`audio` or
+  `image`), what produced it (input text, prompt, seed, steps, size, variant)
+  and its timings.
+- Audio is Opus (32 kb/s for a recording, 48 kb/s for generated speech) and
+  images WebP at quality 82, so a model's samples stay under 2 MiB.
+- `words` are live captions: each word with the time, from the start of the
+  audio, that Qwen3-ASR's live transcription (`/v1/realtime`) sent it while
+  the audio streamed at its own pace. They show what a listener reading live
+  captions sees, delay included. Generated speech is captioned the same way,
+  which also shows whether it says its input. Qwen3-ASR returns no word
+  timestamps, so no caption is aligned after the fact.
+
+Only recordings the repository may publish are used: the ASR sample is
+`tests/functional/fixtures/audio/clear-english-voice.wav`, and the TTS Base
+voice is cloned from it. `python3 tools/ci/check-benchmarks.py` checks that
+every listed file exists, no other file is in `samples/`, and the directory
+stays within its size budget.
 
 ## Results file
 
@@ -415,7 +447,7 @@ NLL/perplexity, top-1 agreement, and top-k overlap as applicable. Aggregates
 are over scored positions. A changed tokenizer, template, suite, or history
 changes the comparison identity.
 
-Capability evaluation is separate: [gufo eval](../cli.md#measuring) grades free-running
+Capability evaluation is separate: [gufo eval](../cli/measure.md) grades free-running
 answers through the OpenAI-compatible server.
 
 ## Focused kernel measurements

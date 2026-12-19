@@ -112,6 +112,7 @@ def check_model(root: Path, model_dir: Path, registry: dict, bench, render_model
         return [f"{rel}: {problem}" for problem in problems], []
     problems, drafter_notices = drafter_problems(root, model_dir, document)
     problems += bench_config_problems(model_dir, document, registry, bench)
+    problems += samples_problems(model_dir)
     if problems:
         return [f"{rel}: {problem}" for problem in problems], []
     notices = [f"{rel}: {notice}" for notice in drafter_notices + bench.notices(document, registry)]
@@ -135,6 +136,58 @@ def check_model(root: Path, model_dir: Path, registry: dict, bench, render_model
         errors.append(f"{markdown_path.relative_to(root)}: tables out of date; run "
                       f"`python3 tools/bench/model-bench.py --model {model_dir.name} render`")
     return errors, notices
+
+
+SAMPLES_SCHEMA = "gufo-benchmark-samples/1"
+SAMPLE_KINDS = {"transcription": "audio", "speech": "audio", "image": "image"}
+SAMPLE_SUFFIXES = {"audio": ".opus", "image": ".webp"}
+# A model's samples are published with the site: keep them small.
+SAMPLES_BUDGET = 4 << 20
+
+
+def samples_problems(model_dir: Path) -> list[str]:
+    """samples/: a valid samples.json naming every file there, compressed, within the size budget."""
+    folder = model_dir / "samples"
+    if not folder.exists():
+        return []
+    manifest_path = folder / "samples.json"
+    if not manifest_path.exists():
+        return ["samples/: no samples.json"]
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except ValueError as error:
+        return [f"samples/samples.json: not JSON: {error}"]
+    if manifest.get("schema") != SAMPLES_SCHEMA:
+        return [f"samples/samples.json: schema must be {SAMPLES_SCHEMA!r}"]
+    problems, named, ids = [], set(), set()
+    for index, sample in enumerate(manifest.get("samples") or []):
+        at = f"samples/samples.json samples[{index}]"
+        field = SAMPLE_KINDS.get(sample.get("kind"))
+        if field is None:
+            problems.append(f"{at}.kind: one of {sorted(SAMPLE_KINDS)}")
+            continue
+        if not isinstance(sample.get("id"), str) or sample["id"] in ids:
+            problems.append(f"{at}.id: a unique string")
+        ids.add(sample.get("id"))
+        name = sample.get(field)
+        if not isinstance(name, str) or "/" in name or not name.endswith(SAMPLE_SUFFIXES[field]):
+            problems.append(f"{at}.{field}: a file name in samples/ ending {SAMPLE_SUFFIXES[field]}")
+            continue
+        named.add(name)
+        if not (folder / name).is_file():
+            problems.append(f"{at}.{field}: samples/{name} does not exist")
+        words = sample.get("words", [])
+        if field == "audio" and not (isinstance(words, list) and all(
+                isinstance(w, dict) and isinstance(w.get("text"), str) and isinstance(w.get("t"), (int, float))
+                for w in words)):
+            problems.append(f"{at}.words: a list of {{text, t}} captions")
+    extra = sorted(p.name for p in folder.iterdir() if p.name != "samples.json" and p.name not in named)
+    if extra:
+        problems.append(f"samples/: files no sample names: {', '.join(extra)}")
+    size = sum(p.stat().st_size for p in folder.iterdir() if p.is_file())
+    if size > SAMPLES_BUDGET:
+        problems.append(f"samples/: {size / 2 ** 20:.1f} MiB, over the {SAMPLES_BUDGET >> 20} MiB budget")
+    return problems
 
 
 def bench_config_problems(model_dir: Path, document: dict, registry: dict, bench) -> list[str]:
@@ -169,7 +222,8 @@ def render_model(root: Path, model_dir: Path, document: dict, registry: dict, ma
     """BENCHMARKS.md as `model-bench render` would write it (without charts)."""
     from gufo import benchmarks as bench
 
-    if (model_dir / "artifacts" / "bench.json").exists():
+    config = model_dir / "artifacts" / "bench.json"
+    if config.exists() and json.loads(config.read_text(encoding="utf-8")).get("category") == "llm":
         from gufo.model_bench.config import load_config
         from gufo.model_bench.render import render_document
 

@@ -308,7 +308,7 @@ On gfx1151 in the balanced power profile, a UD-Q4_K_XL release build with the 51
 | OS-Software Uncensored Heretic, rank 200 at 40 dense sites | 540.2 (+4.2%) | 603.1 (+3.6%) | +0.73 / +0.88 |
 | OS-Software Heretic v2 Japanese fix, ranks 200–265, rank-2 routed down, `output.weight` removed | 560.1 (+8.0%) | 629.4 (+8.1%) | +0.80 / +0.97 |
 
-Both files are F32. Under the [factor storage rule](../../../cli.md#text-models), 386 values in 65 Heretic tensors and 484 values in 65 Japanese fix tensors round to zero. All 80 and 98 tensors respectively are stored as F16, using 69,632,000 and 117,596,160 bytes. All 40 and 35 dense pairs take the tile. The Japanese fix’s 14 routed pairs keep the original kernel at rank 2.
+Both files are F32. Under the [factor storage rule](../../../cli/text.md), 386 values in 65 Heretic tensors and 484 values in 65 Japanese fix tensors round to zero. All 80 and 98 tensors respectively are stored as F16, using 69,632,000 and 117,596,160 bytes. All 40 and 35 dense pairs take the tile. The Japanese fix’s 14 routed pairs keep the original kernel at rank 2.
 
 ## Attention and GDN input adapters (December 12, 2026)
 

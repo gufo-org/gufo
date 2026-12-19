@@ -6,8 +6,9 @@
 // GIDs, fake1 that cannot be opened), completion queues whose channels signal
 // an eventfd once armed, queue pairs whose sends complete at once, and an
 // asynchronous event pipe. Control hooks (gufo_fake_*) let the test queue
-// events and completions. Built with GUFO_FAKE_VERBS_OLD it lacks the verbs
-// rdma-core added in 32 and 34, as an old host's library does.
+// events, completions and failed creations, posts and state changes. Built with
+// GUFO_FAKE_VERBS_OLD it lacks the verbs rdma-core added in 32 and 34, as an
+// old host's library does.
 
 #include <arpa/inet.h>
 #include <fcntl.h>
@@ -83,6 +84,11 @@ std::vector<FakeQp*> g_qps;
 int g_cq_serial = 0;
 std::uint32_t g_next_qp_num = 100;
 int g_fail_next_send = 0;
+int g_fail_next_post = 0;
+// The queue pair state whose next change fails, and the errno it fails with.
+int g_fail_modify_state = -1;
+int g_fail_modify_code = 0;
+int g_fail_next_create = 0;
 abi::ibv_send_wr g_last_send{};
 // Queue pairs and completion queues destroyed with events unacknowledged,
 // where libibverbs would hang.
@@ -122,6 +128,10 @@ int ReqNotifyCq(abi::ibv_cq* cq, int /*solicited_only*/) {
 
 int PostSend(abi::ibv_qp* qp, abi::ibv_send_wr* wr, abi::ibv_send_wr** bad) {
   std::lock_guard lock(g_mutex);
+  if (const int code = std::exchange(g_fail_next_post, 0); code != 0) {
+    *bad = wr;
+    return code;
+  }
   *bad = nullptr;
   g_last_send = *wr;
   abi::ibv_wc wc{};
@@ -218,6 +228,26 @@ int gufo_fake_complete_receive(std::uint32_t qp_num, int opcode,
 void gufo_fake_fail_next_send(int status) {
   std::lock_guard lock(g_mutex);
   g_fail_next_send = status;
+}
+
+/// The next post_send fails with errno `code` and posts nothing.
+void gufo_fake_fail_next_post(int code) {
+  std::lock_guard lock(g_mutex);
+  g_fail_next_post = code;
+}
+
+/// The next change of a queue pair to `state` (enum ibv_qp_state) fails with
+/// errno `code`.
+void gufo_fake_fail_next_modify(int state, int code) {
+  std::lock_guard lock(g_mutex);
+  g_fail_modify_state = state;
+  g_fail_modify_code = code;
+}
+
+/// The next queue pair creation fails with errno `code`.
+void gufo_fake_fail_next_create(int code) {
+  std::lock_guard lock(g_mutex);
+  g_fail_next_create = code;
 }
 
 /// Queue pairs and completion queues destroyed with events unacknowledged.
@@ -434,6 +464,10 @@ void ibv_ack_cq_events(abi::ibv_cq* cq, unsigned int events) {
 
 abi::ibv_qp* ibv_create_qp(abi::ibv_pd* pd, abi::ibv_qp_init_attr* attributes) {
   std::lock_guard lock(g_mutex);
+  if (const int code = std::exchange(g_fail_next_create, 0); code != 0) {
+    errno = code;
+    return nullptr;
+  }
   auto* qp = new FakeQp{};
   qp->base.context = pd->context;
   qp->base.pd = pd;
@@ -455,9 +489,14 @@ int ibv_destroy_qp(abi::ibv_qp* qp) {
   return 0;
 }
 
-int ibv_modify_qp(abi::ibv_qp* /*qp*/, abi::ibv_qp_attr* /*attributes*/,
+int ibv_modify_qp(abi::ibv_qp* /*qp*/, abi::ibv_qp_attr* attributes,
                   int /*mask*/) {
-  return 0;
+  std::lock_guard lock(g_mutex);
+  if (attributes->qp_state != g_fail_modify_state) {
+    return 0;
+  }
+  g_fail_modify_state = -1;
+  return std::exchange(g_fail_modify_code, 0);
 }
 
 #ifndef GUFO_FAKE_VERBS_OLD

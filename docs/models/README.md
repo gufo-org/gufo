@@ -61,10 +61,10 @@ long jobs.
   a voice assistant, or embedding and reranking for search.
 - **Pair:** two medium models, such as a coding model and a fast helper.
 - **Fleet:** several instances of a small model (work in progress).
-- **Cluster:** one model across [two machines](../two-machines.md), for
+- **Cluster:** one model across [two machines](../two-machines/README.md), for
   DeepSeek V4.1 Flash and Qwen3.8 Flash-Next.
 
-Each model runs in its own `gufo serve` process; [the server](../server.md)
+Each model runs in its own `gufo serve` process; [the server](../server/README.md)
 explains how to put several behind one URL.
 
 ## Memory
@@ -94,22 +94,22 @@ On Gorgon Halo, DeepSeek V4.1 Flash `UD-Q2_K_XL` peaks at 156 GiB. The
 ## All models
 
 <!-- BEGIN GENERATED MODEL TABLE -->
-| Model | Weights / supported inputs | Guide |
-| --- | --- | --- |
-| DeepSeek V4.1 Flash | Flash 1214 UD-IQ2_XXS or UD-Q2_K_XL GGUF, streamed experts; text and images | [Usage](deepseek-v4.1-flash.md) |
-| EmbeddingGemma 2 | BF16 safetensors; text/image to embeddings | [Usage](embeddinggemma-2.md) |
-| Inkling 2 Mini | Unsloth UD-Q4_K_XL GGUF; text/images | [Usage](inkling-2-mini.md) |
-| Loom packages | loom-fun packages: GGUF models on AMD Loom kernels | [Usage](loom.md) |
-| MiniMax H3 FL2VA | Pinned safetensors; text to audiovisual output | [Presets and usage](minimax-h3.md) |
-| NemoChonk Nano 95B-A7B | Sharded UD-Q4_K_XL GGUF + MTP Q8_0 sidecar; text | [Usage](nemochonk-nano.md) |
-| Qwen-Image-2.1 | BF16 safetensors; generation and image editing | [Usage](qwen-image-2.1.md) |
-| Qwen3-ASR 1.7B | BF16 safetensors; audio to text | [Usage](qwen3-asr.md) |
-| Qwen3-Reranker 0.6B | BF16 safetensors; query and text documents to relevance scores | [Usage](qwen3-reranker-0.6b.md) |
-| Qwen3-TTS 12Hz 1.7B | BF16 safetensors; text/reference audio to speech | [Voice modes](qwen3-tts.md) |
-| Qwen3.8 27B | Q4/Q8 GGUF; text/images | [Usage and modes](qwen3.8-27b.md) |
-| Qwen3.8 Flash-Next | Sharded Q4 GGUF; text/images | [Usage and modes](qwen3.8-flash-next.md) |
-| Qwen4 35B-A3B | Sharded Q4/Q8 GGUF; text/images | [Usage](qwen4-35b-a3b.md) |
-| YuE2 3B | BF16 safetensors and an FP32 Oobleck decoder; style and lyrics to a 48 kHz stereo song with an ABC score | [Usage](yue2.md) |
+| Model | Class | Weights / supported inputs | Guide |
+| --- | --- | --- | --- |
+| DeepSeek V4.1 Flash | Frontier | Flash 1214 UD-IQ2_XXS or UD-Q2_K_XL GGUF, streamed experts; text and images | [Usage](deepseek-v4.1-flash.md) |
+| NemoChonk Nano 95B-A7B | Large MoE | Sharded UD-Q4_K_XL GGUF + MTP Q8_0 sidecar; text | [Usage](nemochonk-nano.md) |
+| Qwen3.8 Flash-Next | Large MoE | Sharded Q4 GGUF; text/images | [Usage and modes](qwen3.8-flash-next.md) |
+| Qwen3.8 27B | Medium dense | Q4/Q8 GGUF; text/images | [Usage and modes](qwen3.8-27b.md) |
+| Inkling 2 Mini | Medium MoE | Unsloth UD-Q4_K_XL GGUF; text/images | [Usage](inkling-2-mini.md) |
+| Qwen4 35B-A3B | Medium MoE | Sharded Q4/Q8 GGUF; text/images | [Usage](qwen4-35b-a3b.md) |
+| EmbeddingGemma 2 | Companion | BF16 safetensors; text/image to embeddings | [Usage](embeddinggemma-2.md) |
+| Qwen3-ASR 1.7B | Companion | BF16 safetensors; audio to text | [Usage](qwen3-asr.md) |
+| Qwen3-Reranker 0.6B | Companion | BF16 safetensors; query and text documents to relevance scores | [Usage](qwen3-reranker-0.6b.md) |
+| Qwen3-TTS 12Hz 1.7B | Companion | BF16 safetensors; text/reference audio to speech | [Voice modes](qwen3-tts.md) |
+| MiniMax H3 FL2VA | Studio | Pinned safetensors; text to audiovisual output | [Presets and usage](minimax-h3.md) |
+| Qwen-Image-2.1 | Studio | BF16 safetensors; generation and image editing | [Usage](qwen-image-2.1.md) |
+| YuE2 3B | Studio | BF16 safetensors and an FP32 Oobleck decoder; style and lyrics to a 48 kHz stereo song with an ABC score | [Usage](yue2.md) |
+| Loom packages | Other | loom-fun packages: GGUF models on AMD Loom kernels | [Usage](loom.md) |
 <!-- END GENERATED MODEL TABLE -->
 
 Install a model's weights with `gufo model install <id>`, as each page shows;
@@ -153,4 +153,4 @@ store it once.
 A Hugging Face token is optional. Set `HF_TOKEN`, or run `hf auth login`, for
 gated models and higher rate limits; Gufo sends it only to Hugging Face, never
 to the download servers it redirects to. `HF_ENDPOINT` selects a mirror; see
-[proxies and certificates](../cli.md#proxies-and-certificates).
+[proxies and certificates](../cli/models.md#proxies-and-certificates).

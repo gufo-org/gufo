@@ -90,7 +90,7 @@ inference needs:
 Install or build the extension in a separate step, with network access but no
 devices or models, and pin an exact commit. Gufo has no authentication, so
 remote clients need a reverse proxy with TLS and access control; see
-[exposure](../server.md#exposure).
+[exposure](../server/README.md#exposure).
 
 > **Warning:** This limits what an extension can reach; it isn't a sandbox. The
 > process still drives the GPU, reads every mounted model and sees every

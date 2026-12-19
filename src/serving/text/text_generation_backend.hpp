@@ -166,6 +166,11 @@ public:
     /// counted by the session's `/metrics` series.
     double prefill_ms{0.0};
     double decode_ms{0.0};
+    /// Speculative verification rounds and proposed and accepted draft
+    /// tokens of the current request so far, as its log line reports them.
+    std::size_t draft_rounds{0};
+    std::size_t draft_tokens{0};
+    std::size_t draft_accepted_tokens{0};
   };
 
   enum class FinishReason : std::uint8_t {
@@ -311,6 +316,9 @@ public:
     /// runner's ToolGrammarSyntax spells `<parameter=K>V</parameter>`), so
     /// the response parsers keep every byte of a value.
     [[nodiscard]] virtual bool QwenVerbatimValues() const { return false; }
+    /// The model's grammar ends reasoning at the compact Qwen call header
+    /// (QwenCompactCallHeader in text_model_runner.hpp).
+    [[nodiscard]] virtual bool QwenCompactCallHeader() const { return false; }
     /// Reasoning delimiters the response parsers use for this admitted
     /// request. Backends without this metadata retain `<think>`/`</think>`.
     [[nodiscard]] virtual ReasoningMarkup ReasoningDelimiters() const {

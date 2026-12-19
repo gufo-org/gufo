@@ -320,6 +320,12 @@ private:
 [[nodiscard]] bool QwenVerbatimValues(const TextModelRunner& runner,
                                       const ChatRequest& request);
 
+/// Whether `runner`'s grammar ends reasoning at the compact Qwen header
+/// QwenToolSyntax::kCompactCallOpen for `request` (MiMo's
+/// `<tool_call><function=`), so the response parsers must end it there too.
+[[nodiscard]] bool QwenCompactCallHeader(const TextModelRunner& runner,
+                                         const ChatRequest& request);
+
 /// Build output constraints and attach server-authored instructions as framing,
 /// preserving client message content and the model's native prompt layout.
 /// `tool_format` receives the built-in format the request was constrained

@@ -2,8 +2,9 @@
 # communicator over src/platform/os/rdma, its exchange protocol, GID choice
 # and the GPU side of queued exchanges.
 
-# HIP-free parts: RDMA GID selection and the exchange protocol.
+# HIP-free parts: RDMA device and GID selection and the exchange protocol.
 add_library(gufo_distributed_host STATIC EXCLUDE_FROM_ALL
+  rdma_cable.cpp
   rdma_gid.cpp
   tp_exchange_protocol.cpp)
 set_target_properties(gufo_distributed_host PROPERTIES

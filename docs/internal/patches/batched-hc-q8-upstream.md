@@ -70,7 +70,7 @@ speed claim is made by the upstream port.
 sources, exact commands/environments, raw score/state hashes, logs and failed
 attempts. It excludes weights, binaries, object files and multi-gigabyte snapshots.
 [Manifest](batched-hc-q8-upstream-data/archive.json) lists every member's size/hash.
-Run `python3 docs/patches/batched-hc-q8-upstream-data/check.py` for archive integrity
+Run `python3 docs/internal/patches/batched-hc-q8-upstream-data/check.py` for archive integrity
 and recorded-coverage checks; this does not rerun the GPU test.
 
 The bundle's `configure-v3.json` records the canonical CMake configuration. Build

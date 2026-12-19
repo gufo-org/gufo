@@ -1278,6 +1278,9 @@ HttpResponse LlamaSlots(const HttpRequest&, TextGenerationBackend& b) {
     slot["n_prompt_tokens_processed"] = session.processed_prompt_tokens;
     slot["prompt_ms"] = session.prefill_ms;
     slot["predicted_ms"] = session.decode_ms;
+    slot["draft_rounds"] = session.draft_rounds;
+    slot["draft_proposed"] = session.draft_tokens;
+    slot["draft_accepted"] = session.draft_accepted_tokens;
     slot["prompt"] = "";
     slot["next_token"] = json::Value::array();
     slot["next_token"].push_back(std::move(next_token));

@@ -48,6 +48,9 @@ struct PortInfo {
 
 struct DeviceInfo {
   std::string name;
+  /// The device's node description (sysfs `node_desc`), which the USB4 RDMA
+  /// driver uses to name the device's cable; empty when the OS does not say.
+  std::string node_desc;
   std::vector<PortInfo> ports;
   /// Why the device could not be opened or queried (for example
   /// /dev/infiniband permissions); empty when its ports are listed.
@@ -95,6 +98,12 @@ public:
   /// waits read them too, so a waiting transport learns of a dead link
   /// without polling of its own. Any thread may call it.
   [[nodiscard]] bool CheckEvents(std::string* error);
+
+  /// Whether a work request of this device's queues completed flushed or out
+  /// of retries, or creating, posting to or connecting one of its queue pairs
+  /// found it not connected: the driver stopped the link, and only reloading it
+  /// on both hosts brings it back. Any thread may call it.
+  [[nodiscard]] bool LinkStopped() const noexcept;
 
   struct Impl;
   [[nodiscard]] Impl& impl() const noexcept { return *impl_; }

@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="760" height="366" viewBox="0 0 760 366" role="img" aria-labelledby="server-processes-title">
+<title id="server-processes-title">A client reaches one gufo serve process per model, directly or through llama-swap, which routes each request by its model name.</title>
+<style>
+/* Canonical figure style. Every SVG under docs/ embeds this block verbatim
+   inside its style element; tools/ci/check-docs.py compares it. Colors match the
+   website (gufo.blog) tokens and the blog figure palette. Fonts read the
+   site's variables when the SVG is inlined there and fall back to system
+   fonts inside a GitHub image. */
+.fig-bg { fill: #eceee6; stroke: #c0c5b8; stroke-width: 1; }
+.fig-panel { fill: #f7f8f3; stroke: #c0c5b8; stroke-width: 1; }
+.fig-head { font: 10.5px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); letter-spacing: 0.06em; text-transform: uppercase; fill: #737a72; }
+.fig-title { font: 11px var(--font-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); fill: #141714; }
+.fig-sub { font: italic 10.5px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #545a54; }
+.fig-note { font: italic 11px var(--font-sans, ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif); fill: #3a3f3a; }
+.fig-flow { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-opacity: 0.6; }
+.fig-dash { fill: none; stroke: #545a54; stroke-width: 1.2; stroke-dasharray: 5 3; }
+.fig-arrowhead { fill: #545a54; }
+.fig-box { stroke-width: 1.4; }
+.fig-green { fill: #e8efea; stroke: #3f7a4f; }
+.fig-blue { fill: #eaf0f6; stroke: #4f86b8; }
+.fig-teal { fill: #e8f1f1; stroke: #3d8a8a; }
+.fig-amber { fill: #f8efe6; stroke: #c27a2c; }
+.fig-plum { fill: #f3ebf1; stroke: #9a5c8a; }
+.fig-rose { fill: #f6e7ed; stroke: #b8336a; }
+.fig-muted { fill: #e2e5db; stroke: #c0c5b8; }
+</style>
+<defs>
+  <marker id="server-processes-arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto">
+    <path d="M0 0 L8 4 L0 8 z" class="fig-arrowhead"/>
+  </marker>
+</defs>
+<rect x="0.5" y="0.5" width="759" height="365" rx="10" class="fig-bg"/>
+<text x="24" y="32" class="fig-head">Client</text>
+<text x="212" y="32" class="fig-head">Optional</text>
+<text x="440" y="32" class="fig-head">One process per model</text>
+<rect x="24" y="150" width="160" height="44" rx="8" class="fig-box fig-muted"/>
+<text x="104" y="169" class="fig-title" text-anchor="middle">your client</text>
+<text x="104" y="185" class="fig-sub" text-anchor="middle">OpenAI SDK, agent</text>
+<rect x="212" y="150" width="190" height="44" rx="8" class="fig-box fig-teal"/>
+<text x="307" y="169" class="fig-title" text-anchor="middle">llama-swap</text>
+<text x="307" y="185" class="fig-sub" text-anchor="middle">routes by model name</text>
+<path d="M186 172 L208 172" class="fig-flow" marker-end="url(#server-processes-arrow)"/>
+<rect x="440" y="44" width="296" height="50" rx="8" class="fig-box fig-blue"/>
+<text x="588" y="66" class="fig-title" text-anchor="middle">gufo serve llm</text>
+<text x="588" y="82" class="fig-sub" text-anchor="middle">chat, responses, messages</text>
+<path d="M404 172 L436 69" class="fig-flow" marker-end="url(#server-processes-arrow)"/>
+<rect x="440" y="110" width="296" height="50" rx="8" class="fig-box fig-green"/>
+<text x="588" y="132" class="fig-title" text-anchor="middle">gufo serve embedding</text>
+<text x="588" y="148" class="fig-sub" text-anchor="middle">/v1/embeddings</text>
+<path d="M404 172 L436 135" class="fig-flow" marker-end="url(#server-processes-arrow)"/>
+<rect x="440" y="176" width="296" height="50" rx="8" class="fig-box fig-amber"/>
+<text x="588" y="198" class="fig-title" text-anchor="middle">gufo serve asr</text>
+<text x="588" y="214" class="fig-sub" text-anchor="middle">transcriptions, realtime</text>
+<path d="M404 172 L436 201" class="fig-flow" marker-end="url(#server-processes-arrow)"/>
+<rect x="440" y="242" width="296" height="50" rx="8" class="fig-box fig-plum"/>
+<text x="588" y="264" class="fig-title" text-anchor="middle">gufo serve image</text>
+<text x="588" y="280" class="fig-sub" text-anchor="middle">images, /sdapi/v1</text>
+<path d="M404 172 L436 267" class="fig-flow" marker-end="url(#server-processes-arrow)"/>
+<text x="24" y="328" class="fig-note">Each process loads one model and answers its own routes; every one also answers</text>
+<text x="24" y="346" class="fig-note">/health, /ready and /v1/models. llama-swap starts them on demand behind one URL.</text>
+</svg>

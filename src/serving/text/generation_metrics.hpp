@@ -27,6 +27,8 @@ struct SlotMetrics {
   core::metrics::FloatCounter prefill_seconds;
   core::metrics::Counter generated_tokens;
   core::metrics::FloatCounter decode_seconds;
+  core::metrics::Counter draft_tokens;
+  core::metrics::Counter draft_accepted_tokens;
 };
 
 /// Schedulers add their own deltas to the request gauges, so a draining
@@ -109,6 +111,8 @@ private:
     core::metrics::Family<core::metrics::FloatCounter> prefill_seconds;
     core::metrics::Family<core::metrics::Counter> generated_tokens;
     core::metrics::Family<core::metrics::FloatCounter> decode_seconds;
+    core::metrics::Family<core::metrics::Counter> draft_tokens;
+    core::metrics::Family<core::metrics::Counter> draft_accepted_tokens;
   };
   std::optional<SlotFamilies> slot_families_;
   std::mutex slots_mutex_;
@@ -294,6 +298,10 @@ inline TextMetrics::TextMetrics() {
       registry.AddFamily<FloatCounter>(
           "gufo_slot_decode_seconds_total",
           "Timed decode work of each session's requests"),
+      registry.AddFamily<Counter>("gufo_slot_draft_tokens_total",
+                                  "Draft tokens proposed by each session"),
+      registry.AddFamily<Counter>("gufo_slot_draft_accepted_tokens_total",
+                                  "Draft tokens accepted by each session"),
   });
 }
 
@@ -305,7 +313,9 @@ inline std::vector<SlotMetrics> TextMetrics::Slots(std::size_t count) {
     slots_.push_back({families.prompt_tokens.Add({{"slot", slot}}),
                       families.prefill_seconds.Add({{"slot", slot}}),
                       families.generated_tokens.Add({{"slot", slot}}),
-                      families.decode_seconds.Add({{"slot", slot}})});
+                      families.decode_seconds.Add({{"slot", slot}}),
+                      families.draft_tokens.Add({{"slot", slot}}),
+                      families.draft_accepted_tokens.Add({{"slot", slot}})});
   }
   return {slots_.begin(), slots_.begin() + static_cast<std::ptrdiff_t>(count)};
 }
@@ -323,6 +333,19 @@ inline double PrefillTokensPerSecond(
                                  : 0.0;
 }
 
+/// Adds speculative work to the aggregate counters: the scheduler once per
+/// decode step, other backends once when a request ends.
+inline void RecordDraftMetrics(std::size_t rounds, std::size_t tokens,
+                               std::size_t accepted, std::size_t lookup_tokens,
+                               std::size_t lookup_accepted) {
+  TextMetrics& metrics = Metrics();
+  metrics.draft_rounds.Add(rounds);
+  metrics.draft_tokens.Add(tokens);
+  metrics.draft_accepted_tokens.Add(accepted);
+  metrics.lookup_tokens.Add(lookup_tokens);
+  metrics.lookup_accepted_tokens.Add(lookup_accepted);
+}
+
 /// Adds one finished request to the request totals and speed gauges. The
 /// scheduler calls this when a request ends, whether or not its client reads
 /// the result; failed requests are not added.
@@ -334,11 +357,6 @@ inline void RecordRequestMetrics(const TextGenerationBackend::Result& result) {
   metrics.gen_seconds.Add(result.decode_ms / 1000.0);
   metrics.max_sequence_tokens.Observe(result.prompt_tokens +
                                       result.completion_tokens);
-  metrics.draft_rounds.Add(result.draft_rounds);
-  metrics.draft_tokens.Add(result.draft_tokens);
-  metrics.draft_accepted_tokens.Add(result.draft_accepted_tokens);
-  metrics.lookup_tokens.Add(result.lookup_tokens);
-  metrics.lookup_accepted_tokens.Add(result.lookup_accepted_tokens);
   const double prompt_per_second = PrefillTokensPerSecond(result);
   const double tok_per_sec =
       (result.decode_ms > 0.0 && result.completion_tokens > 0)

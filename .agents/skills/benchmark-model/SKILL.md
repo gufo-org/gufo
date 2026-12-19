@@ -11,8 +11,9 @@ Fill or refresh `docs/internal/models/<model>/BENCHMARKS.md` and its
 `benchmarks.json` for one model. Which suites are required, how they are
 measured and which external project is the comparison baseline depend on the
 model category (`model.category`, a profile of
-`schemas/benchmark-metrics.json`): LLMs use the model-bench driver below, the
-other categories their own tools and `model-bench record`. Read the model's `README.md`, `BENCHMARKS.md` and
+`schemas/benchmark-metrics.json`): LLM, ASR, TTS, image, embedding and
+reranker models with an `artifacts/bench.json` run through the model-bench
+driver below; video, music and 3D use their own tools and `model-bench record`. Read the model's `README.md`, `BENCHMARKS.md` and
 `QUALITY.md` first, then [docs/internal/benchmarks.md](../../../docs/internal/benchmarks.md)
 for methodology. Follow the user's machine, time and Git instructions.
 
@@ -199,9 +200,10 @@ The first `run` creates `benchmarks.json`; fill in its `model.name`,
 `max_context` and, when it serves one by default, `drafter` by hand.
 Highlights derive from the category profile.
 
-Starting a non-LLM model: copy `assets/record-template.json`, fill in
-`model`, the suites and the first results, and `record` it (see
-[Other categories](#other-categories-measure-then-record)); then put
+Starting a non-LLM model: write its `artifacts/bench.json` from a sibling of
+its category when the runner covers it, or copy `assets/record-template.json`,
+fill in `model`, the suites and the first results, and `record` it (see
+[companion and studio models](#companion-and-studio-models-run-or-measure-then-record)); then put
 `<!-- bench:<suite-id> -->` / `<!-- /bench -->` marker pairs in
 `BENCHMARKS.md` and `render`.
 
@@ -209,8 +211,13 @@ Extension models use the same driver from the extension's repository:
 `--bench-dir <dir>` names the directory holding `BENCHMARKS.md`, `bench.json`
 (directly or under `artifacts/`) and `benchmarks.json`, and
 `--extension NAME=VERSION@REVISION` records the release on every Gufo run and
-drops `model.sources`. The extension registry is designed to read the file at
-the release revision; that reader is added separately.
+drops `model.sources`, for LLM and companion models alike. A file describes
+one model in one category, so an extension that serves several (LFM3 text,
+LFM3-Audio recognition and synthesis) keeps one `--bench-dir` per model and
+category and lists every file in its registry release. A new file starts with
+`model` and every suite its category requires, as `todo` results; each table
+run then replaces its rows. A recognition model captions its own sample;
+other models need `--asr` for Qwen3-ASR.
 The template mirrors
 the Qwen3.8-Flash-Next card, including which prose belongs next to each
 table.
@@ -525,11 +532,43 @@ Single-user, loading and memory results keep each row's actual
 `cache_n`/`prompt_n` counts, completion hashes and server command as evidence.
 TP=2 pair runs land in the `<table>-tp2` suites with a `tp_ranks` axis.
 
-## Other categories: measure, then `record`
+## Companion and studio models: `run`, or measure then `record`
 
-`model-bench run` measures LLMs only. Every other category measures with the
+ASR, TTS, image, embedding and reranking models with an `artifacts/bench.json`
+run through the same wrapper as the LLMs, Gufo only. Run it in the dev shell,
+whose ffmpeg encodes the samples:
+
+```sh
+nix develop -c tools/bench/bench-model.py qwen3-asr --llama-swap http://127.0.0.1:11435
+nix develop -c tools/bench/bench-model.py qwen-image-2.1 --tables single-request-turbo,loading
+```
+
+The wrapper finds the weights under the models directory by the names in its
+`WEIGHTS` table and skips a variant whose directory is missing; a new model
+needs an entry there and a `bench.json` copied from a sibling of its category
+(`tools/gufo/model_bench/companion.py` dispatches by `model.category`). Each
+table starts a fresh server, times its suite and files the results as
+`record` would: a suite whose fixed settings, axes or metrics changed is
+replaced, and `todo` placeholders give way to the measurement. The wrapper
+writes into a copy of the model directory under `--out`; copy
+`benchmarks.json` and `samples/` back, `render`, and run
+`check-benchmarks.py`.
+
+**Samples.** The same run writes the website's samples to `samples/`
+(`samples.json`, `gufo-benchmark-samples/1`): Opus audio and WebP images,
+4 MiB per model at most, file names the manifest does not list are deleted.
+ASR transcribes a published recording and TTS speaks the table's text; their
+captions are the deltas of a real-time `/v1/realtime` transcription, streamed
+at the audio's own pace, so each word carries the time a live reader saw it
+(Qwen3-ASR returns no word timestamps). TTS captions therefore need Qwen3-ASR
+(`--asr`, set by the wrapper). Image samples are the timed table's images.
+Only use inputs the repository may publish (the functional-test fixtures with
+a stated license); `--no-samples` after `--` skips them. See
+[samples](../../../docs/internal/benchmarks.md#samples).
+
+Video, music and 3D models, and any table the runner lacks, measure with the
 model's own tools over HTTP on the release binary (Gufo-only stage times from
-`usage.gufo`), then records the numbers and renders them:
+`usage.gufo`), then record the numbers and render them:
 
 ```sh
 nix develop -c python3 tools/bench/model-bench.py --model <model> record --input results.json   # --dry-run checks only
@@ -585,17 +624,23 @@ metadata-only readiness); **memory** is the peak during the suite's workload,
 the metric the profile requires: `peak_device_memory_bytes` for one resident
 server process (LLM, embedding, reranker, ASR, TTS), `peak_resident_bytes`
 for generators that load components per phase (music, image, video, 3D).
+The companion runner records `peak_device_memory_bytes` as the server's own
+footprint, the peak device-global use minus the use before the server started
+(the run's note gives that idle value); LLM rows are the absolute peak.
 Record values in base units (seconds, bytes) with the decimals they were
 reported with as `digits`; the registry's `display_unit` (or a suite's
 `display.units`) shows them as ms, MiB or GiB. Measure one warmup and three timed requests per point (median)
-unless the workload says otherwise, with a fresh server per concurrency point.
+unless the workload or the `bench.json` table says otherwise
+(`repetitions`, `warmup`), with a fresh server per concurrency point.
 
 ### Embedding
 
 `requests`: axes `concurrency`, `inputs`, `input_words`, `input_tokens`;
-metrics `request_median_s`, `request_p95_s`, `input_tok_s`, from
-`tools/models/embedding_gemma2/http_bench.py` (60 requests per row, two
-passes, mean of the medians). Image, audio and video inputs are separate
+metrics `request_median_s`, `request_p95_s`, `input_tok_s`, on the inputs of
+`tools/models/embedding_gemma2/http_bench.py` (distinct `word<N>` words, the
+same each request); `input_tokens` is the request's `usage.prompt_tokens`. The
+runner times one warm-up and 20 bursts of C requests per row; throughput is C
+requests' tokens over the burst's wall time, median over bursts. Image, audio and video inputs are separate
 suites (`image-requests`, `audio-requests`) with a `workload` axis. The
 reference is a llama.cpp build with the model and the matching GGUF, same
 texts, ratio per row.
@@ -604,8 +649,9 @@ texts, ratio per row.
 
 `requests`: axes `documents`, `concurrency`; metrics `wall_s` (HTTP round
 trip of the whole request), `input_tok_s` (shown as ktok/s), optionally
-`documents_per_s`. One query and the documented 40-document payload, one
-warm-up, three timed requests. Reference: llama.cpp `--reranking` on the same
+`documents_per_s`. The documented query and the first N 600-word sections of
+`docs/*.md` at `194db882` (the table's `query` and `corpus`, read with `git`),
+one warm-up, three timed requests per row. Reference: llama.cpp `--reranking` on the same
 payload with a ubatch that holds a whole pair; Q8_0 weights are stated in the
 prose.
 
@@ -615,15 +661,21 @@ Reference: **audio.cpp** server (`qwen3_asr` model spec, ROCm),
 `/v1/audio/transcriptions`, same WAV, greedy; both transcripts are compared
 with the official reference transcript in `QUALITY.md`.
 
-1. `single-request`: axis `audio_s` (the 15.05 s recording); metrics
-   `request_median_s`, `rtf`, `realtime_speed_x`, `audio_encode_s`,
-   `text_generation_s` (stage times Gufo-only, never summed into a headline).
-2. `multi-request`: axis `concurrency` (1, 2, 4, 8) on the 10 s clip; metrics
-   `request_median_s`, `gtt_peak_extra_bytes`, `gtt_idle_extra_bytes`
+1. `single-request`: axis `audio_s` (the 10 s
+   `tests/functional/fixtures/audio/clear-english-voice.wav`); metrics
+   `request_median_s`, `rtf`, `realtime_speed_x` (JSON request), `first_text_s`
+   (separate `stream=true` request to its first `transcript.text.delta`),
+   `audio_encode_s` (features plus encoder), `text_generation_s`, both from
+   `Server-Timing` (stage times Gufo-only, never summed into a headline).
+2. `multi-request`: axis `concurrency` (1, 2, 4, 8), C streamed requests per
+   burst on the same clip; metrics `request_median_s`, `first_text_s`,
+   `request_realtime_speed_x` (clip over median request), `realtime_speed_x`
+   (C clips over the burst), `gtt_peak_extra_bytes`, `gtt_idle_extra_bytes`
    (`mem_info_gtt_used` over the warm server).
 3. `npu`: axes `workload`, `device` with `display.columns: device` and a
    `NPU / GPU` ratio; transcripts must match the GPU.
-4. Long-form (over ten minutes) wall time and RTF, and the profile from
+4. Sample: `transcription.opus`, the clip with live captions.
+5. Long-form (over ten minutes) wall time and RTF, and the profile from
    `tools/prof/prof.py --stages qwen-asr`, stay prose until they have suites.
 
 ### TTS (text and reference audio to speech)
@@ -643,7 +695,12 @@ VoiceDesign / Base ICL); variants audio.cpp does not expose are `N/A`.
    model_variant`); `wall_s` per request and the group's `realtime_speed_x`; extra
    GTT in `gtt`. Requests batch frame by frame up to eight slots; report
    queueing beyond them honestly.
-6. `npu`: axes `model_variant`, `device`, metric `rtf`, ratio `NPU speed / GPU`.
+6. `concurrent-streaming`: the same, streamed over PCM HTTP; `first_audio_s`,
+   `wall_s`, `request_realtime_speed_x`, `realtime_speed_x` per variant.
+7. `npu`: axes `model_variant`, `device`, metric `rtf`, ratio `NPU speed / GPU`.
+8. Sample: `speech-<variant>.opus`, the `streaming` table's `sample` text after
+   one warm-up request, captioned by Qwen3-ASR. Base clones the published ASR
+   fixture's voice (`--voice`/`--voice-text` in the variant's `args`).
 
 Natural-EOS duration and intelligibility belong to `QUALITY.md`; profiles
 (`tools/prof/prof.py --stages qwen-tts`) stay prose.
@@ -667,8 +724,14 @@ scheduler and guidance.
 
 `single-request` (per variant: `single-request-<variant>`): axes `task`,
 `width`, `height`, `steps`; metrics `prompt_encode_s`, `denoise_s`, `vae_s`,
-`wall_s`; 1024×1024 at the default steps, seed 42, generation and edit with
-one reference, C1 (requests are queued, not batched). A two-step control is a
+`wall_s`; the canonical points are generation at 512×512, 1024×1024,
+1344×1344, 1664×928 and 928×1664 plus an edit with one reference at
+1024×1024, default steps, seed 42, C1 (requests are queued, not batched).
+Gufo accepts sides that are multiples of 32. Stage times come from the
+server log's `prompt_ms`/`denoise_ms`/`vae_ms`. `memory-<variant>`: axes
+`width`, `height`, `peak_resident_bytes` (anonymous and shared RSS plus device
+memory over idle) per size, from the same requests. Samples:
+`image-<variant>-WxH.webp`, one per size. A two-step control is a
 separate suite for kernel iteration, never the headline. GPU splits come from
 a separate request-only profile and stay prose. Image quality is measured in
 `QUALITY.md`.

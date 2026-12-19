@@ -19,15 +19,16 @@
 
 Gufo is an open-source inference engine for AMD Ryzen AI machines with
 unified memory: Strix Halo, Gorgon Halo, Strix Point and Gorgon Point, from
-32 GiB to 192 GiB. It serves text, embedding, speech, image, video and music
-models over OpenAI-compatible APIs, from a single binary with kernels tuned
+32 GiB to 192 GiB. It serves language and vision, embedding, reranking, speech
+recognition, speech synthesis, image, video and music models over
+OpenAI-compatible APIs, from a single binary with kernels tuned
 for RDNA 3.5. It runs on Linux, where releases are built and tested, and
 natively on Windows.
 
 Gufo supports at most two models per slot of each class, the best that fit,
 and checks each one against the original before optimizing it. Its cache is built for coding agents that
 resend long conversations, and extensions let you bring your own model. Large
-models can also run across [two machines](docs/two-machines.md) joined by USB4.
+models can also run across [two machines](docs/two-machines/README.md) joined by USB4.
 
 ## Choose a model
 
@@ -60,13 +61,13 @@ beside it; the table below gives each model's peak memory.
 | [Qwen3.8 27B](docs/models/qwen3.8-27b.md) | Medium dense | 35-38 GiB | Text and images | Apache 2.0 |
 | [Qwen4 35B-A3B](docs/models/qwen4-35b-a3b.md) | Medium MoE | 35-39 GiB | Text and images | Apache 2.0 |
 | [Inkling 2 Mini](docs/models/inkling-2-mini.md) | Medium MoE | 32-34 GiB | Text and images | Apache 2.0 |
-| [EmbeddingGemma 2](docs/models/embeddinggemma-2.md) | Embedding | Not measured | Embeddings for text, images, audio and video | Apache 2.0 |
-| [Qwen3-Reranker 0.6B](docs/models/qwen3-reranker-0.6b.md) | Reranking | Not measured | Reranking search results | Apache 2.0 |
-| [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | Not measured | Speech to text | Apache 2.0 |
-| [Qwen3-TTS 1.7B](docs/models/qwen3-tts.md) | Text to speech | Not measured | Text to speech and voice cloning | Apache 2.0 |
+| [EmbeddingGemma 2](docs/models/embeddinggemma-2.md) | Embedding | 1.1 GiB | Embeddings for text, images, audio and video | Apache 2.0 |
+| [Qwen3-Reranker 0.6B](docs/models/qwen3-reranker-0.6b.md) | Reranking | 3.0 GiB | Reranking search results | Apache 2.0 |
+| [Qwen3-ASR 1.7B](docs/models/qwen3-asr.md) | Speech to text | 5.1 GiB | Speech to text | Apache 2.0 |
+| [Qwen3-TTS 1.7B](docs/models/qwen3-tts.md) | Text to speech | 6.5 GiB | Text to speech and voice cloning | Apache 2.0 |
 | Work in progress | Decision | | Typed answers about text and media | |
-| [Qwen-Image-2.1](docs/models/qwen-image-2.1.md) | Image | Not measured | Image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE), non-commercial |
-| [Qwen-Image-2.1-Turbo](docs/models/qwen-image-2.1.md#qwen-image-21-turbo) | Image | Not measured | Eight-step image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE), non-commercial |
+| [Qwen-Image-2.1](docs/models/qwen-image-2.1.md) | Image | 30-35 GiB | Image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1/blob/main/LICENSE), non-commercial |
+| [Qwen-Image-2.1-Turbo](docs/models/qwen-image-2.1.md#qwen-image-21-turbo) | Image | 30-35 GiB | Eight-step image generation and editing | [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE), non-commercial |
 | [MiniMax H3](docs/models/minimax-h3.md) | Video | Not measured | Video with sound | [MiniMax H3 Community License](https://huggingface.co/MiniMaxAI/MiniMax-H3/blob/main/LICENSE) |
 | [YuE2 3B](docs/models/yue2.md) | Music | Not measured | Songs from a style and lyrics | CC BY-NC 4.0, non-commercial |
 | Work in progress | 3D | | 3D objects from text or images | |
@@ -144,7 +145,7 @@ The documentation is on [gufo.blog/docs](https://gufo.blog/docs), one version
 per release, and in [`docs/`](docs/README.md) for the development version.
 
 - **Get started:** [install](docs/install/README.md), [models](docs/models/README.md),
-  [command line](docs/cli.md), [server API](docs/server.md).
+  [command line](docs/cli/README.md), [server API](docs/server/README.md).
 - **Run it well:** [cache](docs/cache.md),
   [troubleshooting](docs/troubleshooting.md), [benchmarks](docs/benchmarks.md),
   [versions](docs/versions.md).

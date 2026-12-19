@@ -12,7 +12,7 @@ from gufo.serving_bench import load_fingerprint, source_identity
 
 from .config import TARGETS, BenchConfig, load_config, parse_file_args
 
-FILE_ROLES = ("gguf", "draft", "mtp", "dspark", "mmproj")
+FILE_ROLES = ("gguf", "draft", "mtp", "dspark", "mmproj", "weights", "asr")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -68,6 +68,8 @@ def build_parser() -> argparse.ArgumentParser:
                      help="store Gufo results as this topology instead: gufo-onehost for the one-host "
                           "run of the build a pair measures, gufo-tp2-q8 for the Q8 model on a pair")
     run.add_argument("--base", default="origin/main", help="merge base of the Gufo run's code patch-id")
+    run.add_argument("--no-samples", action="store_true",
+                     help="companion and studio models: measure without writing samples/")
     run.add_argument("--context", type=int, default=None,
                      help="override the single-user tables' context capacity (e.g. to fit a reference server in RAM)")
 
@@ -129,6 +131,11 @@ def _evidence_dir(args: argparse.Namespace) -> Path:
 
 def cmd_tables(config: BenchConfig) -> int:
     from . import store
+
+    if config.category != "llm":  # companion and studio tables: one suite each, Gufo only
+        for table in config.tables():
+            print(f"{table.id:28} {table.base:14} {table.spec.get('suite', table.id)}")
+        return 0
 
     for table in config.tables():
         sources = table.workload_tables() or [table]
@@ -212,7 +219,7 @@ def _patch_id(root: Path, base: str) -> str | None:
 
 def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
     if config.category != "llm":
-        raise SystemExit(f"category {config.category!r} is not implemented yet")
+        return cmd_run_companion(config, args)
     from . import llm
 
     root = config.root
@@ -250,6 +257,34 @@ def cmd_run(config: BenchConfig, args: argparse.Namespace) -> int:
     for table in tables:
         print(f"== {table.id} ({args.target})")
         llm.run_table(session, table)
+    return 0
+
+
+def cmd_run_companion(config: BenchConfig, args: argparse.Namespace) -> int:
+    """`run` for a companion or studio model (ASR, TTS, image, embedding, reranking): Gufo only."""
+    from . import companion
+
+    if args.target != "gufo":
+        raise SystemExit(f"{config.category}: model-bench measures Gufo only; record reference runs with `record`")
+    root = config.root
+    gufo_binary = args.gufo if args.gufo.is_absolute() else (root / args.gufo)
+    if not gufo_binary.exists():
+        raise SystemExit(f"Gufo binary not found: {gufo_binary} (run `nix build .#release`)")
+    revision, dirty = source_identity(root)
+    fingerprint = load_fingerprint(None, gufo_binary)
+    session = companion.Session(
+        config, gufo_binary=gufo_binary,
+        source={"revision": revision, "dirty": dirty, "buildMode": "windows-release" if sys.platform == "win32" else "nix-release"},
+        fingerprint=fingerprint, log_dir=_log_dir(args), patch_id=_patch_id(root, args.base),
+        repetitions=args.repetitions, warmup=args.warmup, drop_caches=args.drop_caches,
+        samples=not args.no_samples, asr_weights=config.files.get("asr", {}).get("*") or config.files.get("asr", {}).get("default"))
+    wanted = _table_ids(args.table)
+    unknown = wanted - {t.id for t in config.tables()}
+    if unknown:
+        raise SystemExit(f"unknown tables: {', '.join(sorted(unknown))}")
+    for table in [t for t in config.tables() if not wanted or t.id in wanted]:
+        print(f"== {table.id} (gufo)")
+        companion.run_table(session, table)
     return 0
 
 
@@ -361,6 +396,16 @@ def main(argv: list[str] | None = None) -> int:
     generic = _generic_dir(args)
     if generic is not None and args.command == "render":
         return cmd_render_generic(generic, args)
+    if args.command == "render" and generic is None and not args.config:
+        # Companion and studio models have a runner but the generic tables.
+        model_dir = args.bench_dir.resolve() if args.bench_dir else _root() / "docs" / "internal" / "models" / args.model
+        config_path = model_dir / "artifacts" / "bench.json"
+        if not config_path.exists():
+            config_path = model_dir / "bench.json"
+        import json
+
+        if json.loads(config_path.read_text(encoding="utf-8")).get("category") != "llm":
+            return cmd_render_generic(model_dir, args)
     if generic is not None:
         raise SystemExit(f"{args.model} has no bench.json: model-bench has no runner for it; "
                          "measure with the model's tools and use `record`, then `render`")

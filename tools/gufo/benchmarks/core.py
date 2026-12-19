@@ -1023,10 +1023,13 @@ def _validate_compare_platforms(suite: dict[str, Any], where: str, engines: dict
     return problems
 
 
+# How a display ratio is shown; render.py formats them. Kept here because the
+# extension registry loads this file alone, without its package.
+RATIO_STYLES = ("percent", "times")
+
+
 def _validate_display(display: Any, where: str, axes: list[str], metrics: list[str],
                       metrics_registry: dict[str, Any]) -> list[str]:
-    from .render import RATIO_STYLES
-
     if not isinstance(display, dict):
         return [f"{where}: must be an object"]
     problems = []

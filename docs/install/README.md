@@ -20,6 +20,8 @@ machine's memory.
    - [Container](container.md): the `gufo-runtime` image, with everything Gufo
      needs. Works on any distribution and on both GPUs.
    - [Debian package](debian.md): an APT repository for Debian 13.
+   - [Linux archive](linux-archive.md): the release `.tar.gz` with every
+     library bundled. Runs on any glibc-based distribution.
    - [Arch Linux](arch.md): the community AUR package, Strix Halo only.
    - [Nix](nix.md): the flake with prebuilt packages, plus NixOS modules for
      scheduled model downloads and the USB4 link.
@@ -28,3 +30,5 @@ machine's memory.
    - [Windows](windows.md): the release ZIP, a development target.
 3. [Install a model](../models/README.md#model-files) after `gufo diagnose`
    reports a working setup.
+4. [Upgrade and uninstall](upgrade.md) when a new release comes out, or to
+   remove Gufo and its data.

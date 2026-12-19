@@ -1,0 +1,110 @@
+{
+  "schema": "gufo-model-bench/1",
+  "category": "embedding",
+  "model": {
+    "id": "EmbeddingGemma-2",
+    "docs": "embeddinggemma-2",
+    "label": "EmbeddingGemma 2"
+  },
+  "files": {
+    "weights": "google/embeddinggemma-2 snapshot directory"
+  },
+  "variants": {
+    "default": {
+      "label": "BF16",
+      "requires": [
+        "weights"
+      ]
+    }
+  },
+  "gufo": {
+    "service": "embedding",
+    "readiness": "/ready"
+  },
+  "tables": {
+    "requests": {
+      "title": "Text requests",
+      "description": "Each input is a run of distinct `word<N>` words; token counts are the server's.",
+      "fixed": {},
+      "axes": [
+        "concurrency",
+        "inputs",
+        "input_words",
+        "input_tokens"
+      ],
+      "metrics": [
+        "request_median_s",
+        "request_p95_s",
+        "input_tok_s"
+      ],
+      "points": [
+        {
+          "concurrency": 1,
+          "inputs": 1,
+          "input_words": 16
+        },
+        {
+          "concurrency": 1,
+          "inputs": 1,
+          "input_words": 128
+        },
+        {
+          "concurrency": 1,
+          "inputs": 1,
+          "input_words": 512
+        },
+        {
+          "concurrency": 1,
+          "inputs": 8,
+          "input_words": 128
+        },
+        {
+          "concurrency": 1,
+          "inputs": 32,
+          "input_words": 128
+        },
+        {
+          "concurrency": 4,
+          "inputs": 1,
+          "input_words": 128
+        },
+        {
+          "concurrency": 4,
+          "inputs": 8,
+          "input_words": 128
+        },
+        {
+          "concurrency": 16,
+          "inputs": 1,
+          "input_words": 128
+        },
+        {
+          "concurrency": 16,
+          "inputs": 8,
+          "input_words": 128
+        }
+      ]
+    },
+    "loading": {
+      "title": "Loading time",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ]
+    },
+    "memory": {
+      "title": "Memory occupation",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "workload": "text"
+    }
+  }
+}

@@ -212,7 +212,7 @@ class GenerateInfrastructureTest(unittest.TestCase):
 
             # Generate README.md
             readme = GEN.generate_models_readme(root, manifests)
-            self.assertIn("| Full Model | SafeTensors | [Usage](full-model.md) |", readme)
+            self.assertIn("| Full Model | Other | SafeTensors | [Usage](full-model.md) |", readme)
 
     def test_drift_detection_detects_changes(self):
         """Simulate drift in a managed file and verify check_targets flags it."""

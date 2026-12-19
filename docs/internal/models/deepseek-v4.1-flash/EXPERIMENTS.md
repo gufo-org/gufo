@@ -143,6 +143,7 @@ setup is in [ROCM.md](ROCM.md#tp2-pair).
 | Prefill | The routed mid gather in parts of the expert-sorted rows: `ds41_v41_routed_f16_range` runs the tiles holding a range of the plan's rows and stores the gate/up rows in plan order, so each part's gather leaves while the next part's gate/up runs, and the down projection runs per part as its rows arrive. Same tiles and products as one launch, so results are unchanged. The ranged, sorted kernel is its own template build: a first version that shared one build with the full-range launch prefilled the 12,024-token prompt 4-5% slower on one host (642-646 against 668-680 tok/s); with separate builds one host gave 663-688 against 666-669, alternated | 1,540 / 1,858 / 1,867 → 1,584-1,594 / 1,915-1,924 / 1,921-1,927 tok/s; rank 1's exchange waits at ~30K tokens 3.8 → 2.85 s |
 | Decode | The shared expert's gate and up split 1,152 + 1,152 rows (was 1,280 + 1,024): rank 0's larger share made it ~12 us late at every gate/up exchange (shared GEMV 66.8 against 54.4 us). The dense FP16 kernel runs the ranks' 1,152 prefill rows with a 128-row last block, whose other waves store nothing | Hashes unchanged (12 AR and DSpark replies, long greedy replies equal one host's). Alternated, 12 prompts: AR 26.82 / 26.70 / 26.86 → 27.03 / 26.95 / 27.04 tok/s (medians, +0.6%); DSpark 44.54 → 44.65 (+1.1% per prompt); warm prefill unchanged |
 | Link | Each rank moves its process, at communicator setup, off the CPUs that take its verbs devices' interrupts (`effective_affinity_list` of the PCI function's `msi_irqs`) and their SMT siblings: a Gufo thread on such a CPU delayed the driver's completion work by a scheduler slice, a 1-3 ms stall | AR median 24.12 → 26.27, DSpark 39.24 → 41.43 tok/s (12 prompts each, identical hashes), prefill unchanged in 4 alternated servers; sends over 1 ms 1.4 → 0.5 per token, `tx_wr` p99 2.05 → 0.48 ms. The worker thread alone: 24.41, no gain. An outside `taskset` to the same CPUs: 25.13 |
+| Link | Control and cache-notice frames over the RDMA queue pair by default (`--tp-transport rdma`) | December 18: +0.5% plain, +0.6% DSpark. December 19, alternated tcp/rdma/tcp/rdma, 4 warm greedy requests per start: plain 26.53 / 25.26 / 24.94 / 25.88, DSpark 41.12 / 42.06 / 42.57 / 41.54 tok/s, within the 5% spread between starts. One TCP start ran at 20.66-21.35 tok/s throughout, the control link's stall; no RDMA start did. Hashes equal on all |
 
 Rejected or not taken:
 
@@ -216,6 +217,39 @@ Rejected or not taken:
   ~0, so there is nothing to hide it behind. Sharing the block device to
   device instead of through the host: both ranks need the tokens on the host
   (embedding rows, Engram hashes and reads) before verifying.
+
+### Slowdowns after long prompts and after decode requests
+
+Measured December 19, 2026 on the same pair (Gufo `97717a48`, release build,
+`--cache-ram-bytes` 4 GiB unless noted), greedy, per request. Two slowdowns
+reported on December 16 (decode 19-20 tok/s after a 28K prompt against ~24;
+prefill 2.5-5% slower after 12 decode requests than on a fresh pair) have
+three causes, none of them an engine defect. No code change.
+
+| Effect | Cause | Evidence |
+| --- | --- | --- |
+| Decode at depth | Context length: the indexer scores and the sparse attention read more rows per token. Both ranks score the full indexer (it is replicated); attention is split by heads. One host pays the same work | Streamed requests, 5 alternated pairs, up to 400 tokens: a 26,087-token prompt restored from the cache decodes at p50 37.9-38.6 ms/token against 36.8-37.4 for its short neighbours (p10 37.3-37.5 / 36.0-36.2), +1.0-1.4 ms (~3%). A decode right after the cold prefill runs as fast as one after a cache restore (23.84 / 23.80 tok/s). Kernels per token on one GPU, positions 445 → 26,087: indexer score, candidate mask and top-512 on the 8 index layers 0.165 → 0.761 ms; sparse attention on all 40 layers 0.777 → 0.929 ms at 32 heads (one rank), 0.945 → 1.240 ms at 64 (one host). The December 16 19-20 tok/s no longer reproduces: 23.0-25.8 tok/s at 26K |
+| Decode stalls | Tokens of 60-140 ms, as often in short requests as at depth | Tokens over 60 ms per 400: short 1-16, 26K 1-27 per request; they move a request's rate between 23 and 26 tok/s, so single-request rates do not show the depth cost |
+| Prefill after decode, cache off | Heat: the 3-minute (174 s) decode set warms both hosts, and the first prefills after it run at lower clocks on rank 0 | 7,943 / 28,502 tokens, warm: fresh 2,091 / 2,132; after 200 s idle 2,093 / 2,154; after the decode set 2,021-2,026 / 2,067-2,092 (-3%), rank 0 GPU clock p50 2,460 against 2,771 MHz, peak 102 against 97 °C; after another 150 s idle 2,097-2,098 / 2,147-2,155 |
+| Prefill with the prompt cache on | Rank 1's Engram row reads from its SSD (causal with the cache off; with it on, inferred from the reads below). The 125.89 GiB Engram table is read one 176-byte row (one 4 KiB page) at a time on both ranks; rank 0's host keeps this prompt set's pages in its page cache, while rank 1's host has 7.2-8.0 GiB available with the cache on (9.9-10.2 GiB off), so its pages get evicted and reread | Per request, rank 1 read 0.2-3.8 GiB from disk and rank 0 none (2 servers sampled). The second 7,943-token request was slow on 9 of 12 cache-on servers (1,854-1,931 tok/s against 1,981-2,098 on the other three and 2,078-2,124 with the cache off), with identical cache ledgers on all of them. Dropping only rank 1's page cache of the Engram file (`posix_fadvise` `DONTNEED`), cache off, prompts of 7,650 and 29,258 tokens: 2,077-2,109 → 1,919-1,927 tok/s (-8%, 663-725 MiB read) and 2,129-2,171 → 2,077-2,093 (-3%, 2.7-3.1 GiB) |
+
+The prompt cache's own work is small: rank 1 ran 748 stash copies for six
+prefills in 33 ms in all (8.5 ms at most), rank 0's snapshot took 2-10 ms per
+request, and the grid stops that split a 28.5K prompt into six chunks (two with
+the cache off) leave it within 2% once the Engram pages are warm (2,083-2,138
+against 2,124-2,166 tok/s).
+
+Exact options not taken, pending a decision:
+
+- **Engram reads split across the ranks**: each rank reads half of a pass's
+  distinct rows and the pair exchanges the raw rows (176 bytes, about 35 per
+  token, ~6 KB per token, ~170 MB for a 28.5K prompt). The bytes stay the
+  same, so the output does too; it halves each rank's SSD reads when both
+  are cold and removes the asymmetric case above. Multi-day: the reads run on
+  host threads ahead of the GPU, outside the communicator's exchanges.
+- **Indexer split by positions**: each rank scores half of the compressed rows
+  and the pair merges per-rank top-512 lists. It saves at most ~0.3 ms per
+  token at 26K and adds 8 exchanges per token (~0.25 ms): below noise.
 
 ## Rejected
 
