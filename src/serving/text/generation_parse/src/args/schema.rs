@@ -250,6 +250,109 @@ fn string_only_at(
     Ok(false)
 }
 
+/// The deepest reference, union or intersection `may_be_string` follows,
+/// as llama.cpp's `COMMON_RECURSIVE_LIMIT`; deeper schemas are not strings.
+const MAY_BE_STRING_DEPTH: usize = 64;
+
+/// `schema` may be a string, as llama.cpp's `common_chat_schema::
+/// may_be_string` (common/json-schema.cpp at 1579b025) classifies it: a
+/// string type, a string `const`, an `enum` listing a string, a union with
+/// such an alternative, or an intersection whose constraining parts all are.
+/// An unconstrained schema (`{}`) and a reference cycle are not.
+pub fn may_be_string(root: &Value, schema: &Value) -> bool {
+    may_be_string_at(root, schema, None, 0)
+}
+
+/// The string formats llama.cpp's schema reader knows.
+fn string_format(schema: &Value) -> bool {
+    schema.get("format").and_then(Value::as_str).is_some_and(|format| {
+        matches!(format, "date" | "time" | "date-time" | "uuid")
+            || (format.len() == 5
+                && format.starts_with("uuid")
+                && matches!(format.as_bytes()[4], b'1'..=b'5'))
+    })
+}
+
+/// `schema` as llama.cpp reads it with no constraint at all.
+fn unconstrained(schema: &Value) -> bool {
+    match schema {
+        Value::Bool(true) => true,
+        Value::Object(_) => {
+            ["$ref", "oneOf", "anyOf", "type", "const", "enum", "properties", "allOf", "items"]
+                .iter()
+                .chain(&["prefixItems", "pattern", "minLength", "maxLength"])
+                .all(|key| schema.get(key).is_none())
+                && schema
+                    .get("additionalProperties")
+                    .is_none_or(|extra| extra.as_bool() == Some(true))
+                && !string_format(schema)
+        }
+        _ => false,
+    }
+}
+
+/// `schema`, or with `kind` one alternative of its `type` list.
+fn may_be_string_at(root: &Value, schema: &Value, kind: Option<&str>, depth: usize) -> bool {
+    if depth > MAY_BE_STRING_DEPTH || !matches!(schema, Value::Object(_)) {
+        return false;
+    }
+    if kind.is_none() {
+        if schema.get("$ref").is_some() {
+            return resolve(root, schema)
+                .is_some_and(|target| may_be_string_at(root, target, None, depth + 1));
+        }
+        if let Some(choices) = schema.get("oneOf").or_else(|| schema.get("anyOf")) {
+            return choices.as_array().is_some_and(|choices| {
+                choices.iter().any(|choice| may_be_string_at(root, choice, None, depth + 1))
+            });
+        }
+        if let Some(Value::Array(kinds)) = schema.get("type") {
+            return kinds.iter().any(|kind| {
+                kind.as_str()
+                    .is_some_and(|kind| may_be_string_at(root, schema, Some(kind), depth + 1))
+            });
+        }
+    }
+    if let Some(constant) = schema.get("const") {
+        return matches!(constant, Value::String(_));
+    }
+    if let Some(values) = schema.get("enum") {
+        return values
+            .as_array()
+            .is_some_and(|values| values.iter().any(|value| matches!(value, Value::String(_))));
+    }
+    let kind = kind.or_else(|| schema.get("type").and_then(Value::as_str));
+    let parts = || {
+        let mut any = false;
+        for part in schema.get("allOf").and_then(Value::as_array).into_iter().flatten() {
+            if unconstrained(part) {
+                continue;
+            }
+            if !may_be_string_at(root, part, None, depth + 1) {
+                return false;
+            }
+            any = true;
+        }
+        any
+    };
+    let has_properties = schema.get("properties").is_some()
+        || schema.get("additionalProperties").is_some_and(|extra| extra.as_bool() != Some(true));
+    match kind {
+        Some("string") => schema.get("allOf").is_none() || parts(),
+        Some("object") => !has_properties && schema.get("allOf").is_some() && parts(),
+        Some(_) => false,
+        None if has_properties => false,
+        None if schema.get("allOf").is_some() => parts(),
+        None if schema.get("items").is_some() || schema.get("prefixItems").is_some() => false,
+        None => {
+            schema.get("pattern").is_some()
+                || schema.get("minLength").is_some()
+                || schema.get("maxLength").is_some()
+                || string_format(schema)
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -299,6 +402,37 @@ mod tests {
         assert!(accepted(&root, &json(r#"{"additionalProperties":true}"#), &json("1"),));
         assert!(string_only(&root, &json(r#"{"enum":["a","b"]}"#)).unwrap());
         assert!(!string_only(&root, &json(r#"{"enum":[]}"#)).unwrap());
+    }
+
+    #[test]
+    fn may_be_string_classifies_as_llama_cpp() {
+        let root = json(
+            r##"{"$defs":{"s":{"type":"string"},"loop":{"$ref":"#/$defs/loop"}},"properties":{}}"##,
+        );
+        for (schema, string) in [
+            (r#"{"type":"string"}"#, true),
+            (r#"{"type":["integer","string"]}"#, true),
+            (r#"{"type":["integer","null"]}"#, false),
+            (r#"{"anyOf":[{"type":"object"},{"type":"string"}]}"#, true),
+            (r#"{"enum":["42",17]}"#, true),
+            (r#"{"enum":[1,2]}"#, false),
+            (r#"{"const":"x"}"#, true),
+            (r#"{"type":"integer","enum":["a"]}"#, true),
+            (r#"{"pattern":"^a"}"#, true),
+            (r#"{"format":"uuid4"}"#, true),
+            (r#"{"format":"email"}"#, false),
+            (r#"{"allOf":[{},{"type":"string"}]}"#, true),
+            (r#"{"allOf":[{}]}"#, false),
+            (r#"{"allOf":[{"type":"string"},{"type":"integer"}]}"#, false),
+            (r##"{"$ref":"#/$defs/s"}"##, true),
+            (r##"{"$ref":"#/$defs/loop"}"##, false),
+            (r#"{}"#, false),
+            (r#"{"description":"anything"}"#, false),
+            (r#"{"type":"object"}"#, false),
+            (r#"{"items":{"type":"string"}}"#, false),
+        ] {
+            assert_eq!(may_be_string(&root, &json(schema)), string, "{schema}");
+        }
     }
 
     /// The recursion before memoisation, kept to show it gives the same

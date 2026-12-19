@@ -10,7 +10,8 @@ use crate::stream::Stream;
 use crate::text::{NPOS, find};
 
 /// A JSON-form Qwen scanner (`<tool_call>{json}</tool_call>`) and a toy
-/// dialect: `<call:NAME>key=«value»;...</call>`.
+/// dialect: `<call:NAME>key=«value»;...</call>`, where a key spelled `key:`
+/// reports its value as JSON text rather than a string.
 struct Stub;
 
 impl Host for Stub {
@@ -87,19 +88,18 @@ impl Host for Stub {
                         // value only grows.
                         let value = &text[value_begin..];
                         let value = value.strip_suffix("»".as_bytes()).unwrap_or(value);
-                        call.unfinished = Some(ScannedArgument {
-                            name: text[at..equals].to_vec(),
-                            value: value.to_vec(),
-                            is_string: true,
-                        });
+                        let (name, is_string) = key(&text[at..equals]);
+                        call.unfinished =
+                            Some(ScannedArgument { name, value: value.to_vec(), is_string });
                         scan.calls.push(call);
                     }
                     return Ok(scan);
                 }
+                let (name, is_string) = key(&text[at..equals]);
                 call.arguments.push(ScannedArgument {
-                    name: text[at..equals].to_vec(),
+                    name,
                     value: text[value_begin..close].to_vec(),
-                    is_string: true,
+                    is_string,
                 });
                 at = close + "»;".len();
             }
@@ -108,6 +108,14 @@ impl Host for Stub {
 
     fn grammar_accepts(&mut self, _tool: usize, _arguments: &[u8]) -> Result<bool, Error> {
         Ok(true)
+    }
+}
+
+/// The toy dialect's argument name and whether it reports a string.
+fn key(spelled: &[u8]) -> (Vec<u8>, bool) {
+    match spelled.strip_suffix(b":") {
+        Some(name) => (name.to_vec(), false),
+        None => (spelled.to_vec(), true),
     }
 }
 
@@ -131,6 +139,7 @@ fn config(initial: Initial, choice: ToolChoice, dialect: bool) -> Config {
             qwen_calls: !dialect,
             native: dialect,
             dialect,
+            untyped_values: false,
             reasoning_separator: b"\r\n".to_vec(),
             qwen_open: b"<tool_call>".to_vec(),
             envelope: Envelope {
@@ -946,5 +955,78 @@ fn dialect_strings_outside_their_schema_take_its_json_type() {
         let (streamed, error) = run(&config, &bytes, false);
         assert_eq!(error, None);
         assert_eq!(streamed, whole);
+    }
+}
+
+#[test]
+fn the_schema_reads_dialect_values_that_carry_no_type_marker() {
+    // MiniMax's tags carry no type, so its scanner guesses; the schema
+    // decides as llama.cpp's MiniMax-M3 parser does (#2177), streamed and
+    // not: a schema that may be a string reads the text, any other the JSON.
+    let mut config = config(Initial::Content, ToolChoice::Auto, true);
+    config.markup.untyped_values = true;
+    config.tools = vec![
+        Tool::new(
+            "t".to_owned(),
+            br#"{"type":"object","properties":{"content":{"type":"string"},"days":{"type":"integer"},"either":{"type":["object","string"]},"edits":{"type":"array"},"e":{"enum":["42",17]},"any":{}}}"#,
+        )
+        .unwrap(),
+    ];
+    for (text, arguments) in [
+        (
+            r#"<call:t>content:=«{"name": "kvparse"}»;</call>"#,
+            r#"{\"content\":\"{\\\"name\\\": \\\"kvparse\\\"}\"}"#,
+        ),
+        ("<call:t>content:=« [1, »;</call>", r#"{\"content\":\" [1, \"}"#),
+        ("<call:t>days=«3»;</call>", r#"{\"days\":3}"#),
+        ("<call:t>days=« 3 »;content=«x»;</call>", r#"{\"days\":3,\"content\":\"x\"}"#),
+        // A union admitting a string, or an enum listing one, reads the text.
+        (r#"<call:t>either:=«{"a":1}»;</call>"#, r#"{\"either\":\"{\\\"a\\\":1}\"}"#),
+        ("<call:t>e:=«17»;</call>", r#"{\"e\":\"17\"}"#),
+        (r#"<call:t>edits:=«[{"a":1}]»;</call>"#, r#"{\"edits\":[{\"a\":1}]}"#),
+        // An unconstrained schema is not a string: its JSON reading wins.
+        ("<call:t>any=«3»;</call>", r#"{\"any\":3}"#),
+        // A string no reading fits stays as written.
+        ("<call:t>days=«three»;</call>", r#"{\"days\":\"three\"}"#),
+        ("<call:t>any=«hello»;</call>", r#"{\"any\":\"hello\"}"#),
+    ] {
+        let (whole, error) = run(&config, &[text.as_bytes()], false);
+        assert_eq!(error, None, "{text}");
+        assert_eq!(whole[2], format!(r#"tools [("t", "{arguments}", true)]"#), "{text}");
+        let bytes: Vec<&[u8]> = text.as_bytes().chunks(1).collect();
+        let (streamed, error) = run(&config, &bytes, false);
+        assert_eq!(error, None, "{text}");
+        assert_eq!(streamed, whole, "{text}");
+    }
+    // JSON text that fits no reading still rejects the call, which never
+    // completes.
+    for text in ["<call:t>days:=«three»;</call>", "<call:t>edits:=«{}»;</call>"] {
+        let (whole, _) = run(&config, &[text.as_bytes()], false);
+        assert_eq!(whole[2], r#"tools [("t", "{", false)]"#, "{text}");
+        assert!(!whole.iter().any(|event| event.starts_with("final call")), "{text}");
+    }
+}
+
+#[test]
+fn a_typed_dialect_keeps_its_string_flags() {
+    // DeepSeek's `string="true"` is authoritative: without untyped values the
+    // schema neither retypes a string nor rescues refused JSON text.
+    let mut config = config(Initial::Content, ToolChoice::Auto, true);
+    config.tools = vec![
+        Tool::new(
+            "t".to_owned(),
+            br#"{"type":"object","properties":{"content":{"type":"string"},"days":{"type":"integer"}}}"#,
+        )
+        .unwrap(),
+    ];
+    for (text, arguments, complete) in [
+        ("<call:t>days=«3»;</call>", r#"{\"days\":\"3\"}"#, true),
+        (r#"<call:t>content:=«{"a":1}»;</call>"#, "{", false),
+        ("<call:t>days:=«3»;</call>", r#"{\"days\":3}"#, true),
+    ] {
+        // A rejected call never completes, so its streamed prefix is unsafe.
+        let (whole, error) = run(&config, &[text.as_bytes()], false);
+        assert_eq!(error.is_none(), complete, "{text}");
+        assert_eq!(whole[2], format!(r#"tools [("t", "{arguments}", {complete})]"#), "{text}");
     }
 }

@@ -130,6 +130,7 @@ pub const GUFO_GENERATION_DIALECT: u32 = 4;
 pub const GUFO_GENERATION_TRACK_SPANS: u32 = 8;
 pub const GUFO_GENERATION_BUFFERED: u32 = 16;
 pub const GUFO_GENERATION_REASONING_REPEATS: u32 = 32;
+pub const GUFO_GENERATION_UNTYPED_VALUES: u32 = 64;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
@@ -248,7 +249,8 @@ unsafe fn decode(raw: &GufoGenerationConfig) -> Result<Config, Error> {
         | GUFO_GENERATION_DIALECT
         | GUFO_GENERATION_TRACK_SPANS
         | GUFO_GENERATION_BUFFERED
-        | GUFO_GENERATION_REASONING_REPEATS;
+        | GUFO_GENERATION_REASONING_REPEATS
+        | GUFO_GENERATION_UNTYPED_VALUES;
     if raw.flags & !known != 0 {
         return Err(Error::Internal);
     }
@@ -262,6 +264,7 @@ unsafe fn decode(raw: &GufoGenerationConfig) -> Result<Config, Error> {
                 qwen_calls: raw.flags & GUFO_GENERATION_QWEN_CALLS != 0,
                 native: raw.flags & GUFO_GENERATION_NATIVE != 0,
                 dialect: raw.flags & GUFO_GENERATION_DIALECT != 0,
+                untyped_values: raw.flags & GUFO_GENERATION_UNTYPED_VALUES != 0,
                 reasoning_separator: copy_bytes(raw.reasoning_separator)?,
                 qwen_open: copy_bytes(raw.qwen_open)?,
                 envelope: Envelope {
