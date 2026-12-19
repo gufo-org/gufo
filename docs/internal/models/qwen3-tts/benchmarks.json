@@ -28,12 +28,32 @@
       "base": {
         "label": "Base ICL"
       }
-    }
+    },
+    "default_variant": "base"
   },
   "hosts": {
     "gfx1151-linux": {
       "gpuArchitecture": "gfx1151",
       "osName": "Linux",
+      "platform": "Strix Halo"
+    },
+    "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 16.2.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.7",
+      "memoryTotalBytes": 134304509952,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
       "platform": "Strix Halo"
     }
   },
@@ -109,6 +129,144 @@
         "The doc records no Gufo commit for this run; `version` is what the doc says.",
         "Buffered WAV; GPU and NPU on the same build, the NPU with HIP_VISIBLE_DEVICES=-1."
       ]
+    },
+    "gufo-2026-12-19-ad4b485e-single-request": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "9a88dc7342c56c3baeeb05735853306509a615db",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "46927",
+        "tts",
+        "--model",
+        "qwen3-tts",
+        "--served-model-name",
+        "bench",
+        "--voice",
+        "clear-english-voice.wav",
+        "--voice-text",
+        "clear-english-voice.txt"
+      ],
+      "notes": [
+        "64 codec frames per request (max_new_tokens), buffered WAV, seed 42 + request index, sampling {\"temperature\": 0.7, \"top_k\": 20, \"top_p\": 0.85, \"subtalker_temperature\": 0.8, \"subtalker_top_k\": 30, \"subtalker_top_p\": 0.9}; 1 warm-up burst then 3 timed per level",
+        "wall time = the complete WAV response, client side"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+    },
+    "gufo-2026-12-19-ad4b485e-streaming": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "9a88dc7342c56c3baeeb05735853306509a615db",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "32853",
+        "tts",
+        "--model",
+        "qwen3-tts",
+        "--served-model-name",
+        "bench",
+        "--voice",
+        "clear-english-voice.wav",
+        "--voice-text",
+        "clear-english-voice.txt"
+      ],
+      "notes": [
+        "64 codec frames per request (max_new_tokens), streamed PCM over HTTP, seed 42 + request index, sampling {\"temperature\": 0.7, \"top_k\": 20, \"top_p\": 0.85, \"subtalker_temperature\": 0.8, \"subtalker_top_k\": 30, \"subtalker_top_p\": 0.9}; 1 warm-up burst then 3 timed per level",
+        "first audio = first PCM bytes, client side; real-time speed together = audio of the burst / its wall time"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+    },
+    "gufo-2026-12-19-ad4b485e-concurrent-streaming": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "9a88dc7342c56c3baeeb05735853306509a615db",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "43277",
+        "tts",
+        "--model",
+        "qwen3-tts",
+        "--served-model-name",
+        "bench",
+        "--voice",
+        "clear-english-voice.wav",
+        "--voice-text",
+        "clear-english-voice.txt"
+      ],
+      "notes": [
+        "64 codec frames per request (max_new_tokens), streamed PCM over HTTP, seed 42 + request index, sampling {\"temperature\": 0.7, \"top_k\": 20, \"top_p\": 0.85, \"subtalker_temperature\": 0.8, \"subtalker_top_k\": 30, \"subtalker_top_p\": 0.9}; 1 warm-up burst then 3 timed per level",
+        "first audio = first PCM bytes, client side; real-time speed together = audio of the burst / its wall time"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+    },
+    "gufo-2026-12-19-ad4b485e-memory": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "9a88dc7342c56c3baeeb05735853306509a615db",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "59205",
+        "tts",
+        "--model",
+        "qwen3-tts",
+        "--served-model-name",
+        "bench",
+        "--voice",
+        "clear-english-voice.wav",
+        "--voice-text",
+        "clear-english-voice.txt"
+      ],
+      "notes": [
+        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the 2.38 GiB in use before the server started"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+    },
+    "gufo-2026-12-19-ad4b485e-loading": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "9a88dc7342c56c3baeeb05735853306509a615db",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "44829",
+        "tts",
+        "--model",
+        "qwen3-tts",
+        "--served-model-name",
+        "bench",
+        "--voice",
+        "clear-english-voice.wav",
+        "--voice-text",
+        "clear-english-voice.txt"
+      ],
+      "notes": [
+        "file cache dropped before each launch; readiness = HTTP 200 on /ready"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
     }
   },
   "suites": [
@@ -157,12 +315,13 @@
             "model_variant": "base"
           },
           "status": "measured",
-          "run": "gufo-2026-09-21-8e4ba46f-loading",
           "metrics": {
             "load_ready_s": {
-              "value": 1.84
+              "value": 2.031976,
+              "digits": 2
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-loading"
         }
       ]
     },
@@ -225,17 +384,17 @@
             "model_variant": "base"
           },
           "status": "measured",
-          "run": "gufo-2026-09-20-8e4ba46f",
           "metrics": {
             "wall_s": {
-              "value": 2.234,
+              "value": 1.974439,
               "digits": 3
             },
             "rtf": {
-              "value": 0.436,
+              "value": 0.385633,
               "digits": 3
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-single-request"
         }
       ]
     },
@@ -298,17 +457,17 @@
             "model_variant": "base"
           },
           "status": "measured",
-          "run": "gufo-2026-09-20-8e4ba46f",
           "metrics": {
-            "first_audio_s": {
-              "value": 0.345,
+            "wall_s": {
+              "value": 1.991366,
               "digits": 3
             },
-            "wall_s": {
-              "value": 2.247,
+            "first_audio_s": {
+              "value": 0.088344,
               "digits": 3
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-streaming"
         }
       ]
     },
@@ -706,8 +865,142 @@
           "params": {
             "workload": "64 frames"
           },
-          "status": "todo",
-          "reason": "Not measured yet."
+          "status": "measured",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 7000367104.0
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-memory"
+        }
+      ]
+    },
+    {
+      "id": "concurrent-streaming",
+      "title": "Concurrent streamed requests",
+      "fixed": {
+        "frames": 64,
+        "transport": "PCM HTTP"
+      },
+      "axes": [
+        "model_variant",
+        "concurrency"
+      ],
+      "metrics": [
+        "first_audio_s",
+        "wall_s",
+        "request_realtime_speed_x",
+        "realtime_speed_x"
+      ],
+      "description": "C streamed 64-frame requests at once: first audio and real-time speed of each request, and of the group together.",
+      "results": [
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "base",
+            "concurrency": 1
+          },
+          "status": "measured",
+          "metrics": {
+            "wall_s": {
+              "value": 1.993794,
+              "digits": 3
+            },
+            "first_audio_s": {
+              "value": 0.087997,
+              "digits": 3
+            },
+            "request_realtime_speed_x": {
+              "value": 2.567969,
+              "digits": 2
+            },
+            "realtime_speed_x": {
+              "value": 2.567403,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-concurrent-streaming"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "base",
+            "concurrency": 2
+          },
+          "status": "measured",
+          "metrics": {
+            "wall_s": {
+              "value": 2.306543,
+              "digits": 3
+            },
+            "first_audio_s": {
+              "value": 0.113575,
+              "digits": 3
+            },
+            "request_realtime_speed_x": {
+              "value": 2.219773,
+              "digits": 2
+            },
+            "realtime_speed_x": {
+              "value": 4.412092,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-concurrent-streaming"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "base",
+            "concurrency": 4
+          },
+          "status": "measured",
+          "metrics": {
+            "wall_s": {
+              "value": 2.884991,
+              "digits": 3
+            },
+            "first_audio_s": {
+              "value": 0.180292,
+              "digits": 3
+            },
+            "request_realtime_speed_x": {
+              "value": 1.774703,
+              "digits": 2
+            },
+            "realtime_speed_x": {
+              "value": 6.961571,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-concurrent-streaming"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "model_variant": "base",
+            "concurrency": 8
+          },
+          "status": "measured",
+          "metrics": {
+            "wall_s": {
+              "value": 4.292699,
+              "digits": 3
+            },
+            "first_audio_s": {
+              "value": 0.305975,
+              "digits": 3
+            },
+            "request_realtime_speed_x": {
+              "value": 1.192723,
+              "digits": 2
+            },
+            "realtime_speed_x": {
+              "value": 9.336324,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-concurrent-streaming"
         }
       ]
     }

@@ -7,6 +7,7 @@ on:
     branches: [main]
     paths:
       - 'docs/internal/models/*/benchmarks.json'
+      - 'docs/internal/models/*/samples/**'
       - 'schemas/benchmark*.json'
   workflow_dispatch:
 

@@ -1,0 +1,70 @@
+{
+  "schema": "gufo-benchmark-samples/1",
+  "samples": [
+    {
+      "id": "image-turbo-1024x1024",
+      "kind": "image",
+      "variant": "turbo",
+      "title": "1024 × 1024",
+      "image": "image-turbo-1024x1024.webp",
+      "width": 1024,
+      "height": 1024,
+      "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
+      "seed": 42,
+      "steps": 8,
+      "wall_s": 18.669943
+    },
+    {
+      "id": "image-turbo-1344x1344",
+      "kind": "image",
+      "variant": "turbo",
+      "title": "1344 × 1344",
+      "image": "image-turbo-1344x1344.webp",
+      "width": 1344,
+      "height": 1344,
+      "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
+      "seed": 42,
+      "steps": 8,
+      "wall_s": 40.559505
+    },
+    {
+      "id": "image-turbo-1664x928",
+      "kind": "image",
+      "variant": "turbo",
+      "title": "1664 × 928",
+      "image": "image-turbo-1664x928.webp",
+      "width": 1664,
+      "height": 928,
+      "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
+      "seed": 42,
+      "steps": 8,
+      "wall_s": 32.522905
+    },
+    {
+      "id": "image-turbo-512x512",
+      "kind": "image",
+      "variant": "turbo",
+      "title": "512 × 512",
+      "image": "image-turbo-512x512.webp",
+      "width": 512,
+      "height": 512,
+      "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
+      "seed": 42,
+      "steps": 8,
+      "wall_s": 3.682158
+    },
+    {
+      "id": "image-turbo-928x1664",
+      "kind": "image",
+      "variant": "turbo",
+      "title": "928 × 1664",
+      "image": "image-turbo-928x1664.webp",
+      "width": 928,
+      "height": 1664,
+      "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
+      "seed": 42,
+      "steps": 8,
+      "wall_s": 33.114786
+    }
+  ]
+}

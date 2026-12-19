@@ -1,0 +1,90 @@
+{
+  "schema": "gufo-model-bench/1",
+  "category": "asr",
+  "model": {
+    "id": "Qwen3-ASR-1.7B",
+    "docs": "qwen3-asr",
+    "label": "Qwen3-ASR 1.7B"
+  },
+  "files": {
+    "weights": "Qwen/Qwen3-ASR-1.7B snapshot directory"
+  },
+  "variants": {
+    "default": {
+      "label": "BF16",
+      "requires": [
+        "weights"
+      ]
+    }
+  },
+  "gufo": {
+    "service": "asr",
+    "readiness": "/ready"
+  },
+  "tables": {
+    "single-request": {
+      "title": "Single request",
+      "description": "The 10 s English fixture; wall time of the JSON response, first text from a streamed request, stage times from Server-Timing.",
+      "fixed": {
+        "concurrency": 1
+      },
+      "axes": [
+        "audio_s"
+      ],
+      "metrics": [
+        "request_median_s",
+        "rtf",
+        "realtime_speed_x",
+        "first_text_s",
+        "audio_encode_s",
+        "text_generation_s"
+      ],
+      "repetitions": 5
+    },
+    "multi-request": {
+      "title": "Concurrent requests",
+      "description": "C streamed requests of the 10 s clip at once; GTT is `mem_info_gtt_used` over the warm server.",
+      "fixed": {
+        "audio_s": 10.0
+      },
+      "axes": [
+        "concurrency"
+      ],
+      "concurrency": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "metrics": [
+        "request_median_s",
+        "first_text_s",
+        "request_realtime_speed_x",
+        "realtime_speed_x",
+        "gtt_peak_extra_bytes",
+        "gtt_idle_extra_bytes"
+      ]
+    },
+    "loading": {
+      "title": "Loading time",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ]
+    },
+    "memory": {
+      "title": "Memory occupation",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "workload": "10 s clip"
+    }
+  }
+}

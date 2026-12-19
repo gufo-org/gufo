@@ -1535,5 +1535,68 @@ class PatchIdTest(unittest.TestCase):
         self.assertEqual(listed, {"src/a.cpp", "tools/bench/x.py", "testsuite/x.cpp", "src/models/m/tools.cpp",
                                   "src/models/tools/x.cpp", "src/families/f/reference/r.cpp"})
 
+
+def _check_benchmarks():
+    spec = importlib.util.spec_from_file_location("check_benchmarks", ROOT / "tools/ci/check-benchmarks.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class CompanionRunnerTest(unittest.TestCase):
+    """CPU-only parts of the companion and studio runner and its samples check."""
+
+    def test_server_timing_and_image_stages(self):
+        from gufo.model_bench import companion
+
+        self.assertEqual(companion.server_timing({"server-timing": "features;dur=12.5, text_decoder;dur=400"}),
+                         {"features": 0.0125, "text_decoder": 0.4})
+        with tempfile.TemporaryDirectory() as scratch:
+            log = Path(scratch) / "server.log"
+            log.write_text("old prompt_ms=1 denoise_ms=2 vae_ms=3 total_ms=6\n"
+                           "req prompt_ms=86 denoise_ms=17780 vae_ms=410 total_ms=18300\n")
+            stages = companion.image_stages(log, 0)
+            self.assertAlmostEqual(stages["denoise_s"], 17.78)
+            self.assertEqual(companion.image_stages(log, log.stat().st_size), {})
+
+    def test_every_in_tree_bench_json_has_a_runner(self):
+        from gufo.model_bench import companion
+
+        for path in sorted((ROOT / "docs/internal/models").glob("*/artifacts/bench.json")):
+            config = json.loads(path.read_text(encoding="utf-8"))
+            if config["category"] != "llm":
+                self.assertIn(config["category"], companion.RUNNERS, path)
+                for table, spec in config["tables"].items():
+                    self.assertTrue({"title", "axes", "metrics"} <= set(spec), f"{path}: {table}")
+
+    def test_samples_check(self):
+        check = _check_benchmarks()
+        with tempfile.TemporaryDirectory() as scratch:
+            model = Path(scratch)
+            self.assertEqual(check.samples_problems(model), [])
+            folder = model / "samples"
+            folder.mkdir()
+            (folder / "a.opus").write_bytes(b"x")
+            (folder / "stray.wav").write_bytes(b"x")
+            manifest = {"schema": check.SAMPLES_SCHEMA, "samples": [
+                {"id": "a", "kind": "transcription", "audio": "a.opus", "words": [{"text": "It", "t": 1.2}]},
+                {"id": "b", "kind": "image", "image": "missing.webp"},
+                {"id": "c", "kind": "speech", "audio": "c.wav"}]}
+            (folder / "samples.json").write_text(json.dumps(manifest))
+            problems = "\n".join(check.samples_problems(model))
+            self.assertIn("samples/missing.webp does not exist", problems)
+            self.assertIn("ending .opus", problems)
+            self.assertIn("stray.wav", problems)
+            manifest["samples"] = manifest["samples"][:1]
+            (folder / "stray.wav").unlink()
+            (folder / "samples.json").write_text(json.dumps(manifest))
+            self.assertEqual(check.samples_problems(model), [])
+
+    def test_in_tree_samples_are_valid(self):
+        check = _check_benchmarks()
+        for model in sorted((ROOT / "docs/internal/models").glob("*/samples")):
+            self.assertEqual(check.samples_problems(model.parent), [], model)
+
+
 if __name__ == "__main__":
     unittest.main()
