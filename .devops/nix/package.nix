@@ -57,9 +57,14 @@
 let
   # Keep SVM available for managed model/state allocations, but prevent
   # compaction of ROCr's queue save areas and HIP's runtime-owned buffers from
-  # suspending inference.
+  # suspending inference. Before amdgpu DRM 3.64 (Linux 6.16), GEM_VA ignores
+  # the VM timeline fields, so waiting on them hangs every VMM map; backport
+  # of ROCm/rocm-systems#9821 (issue #2042).
   rocmRuntime = rocmPackages.rocm-runtime.overrideAttrs (old: {
-    patches = (old.patches or [ ]) ++ [ ./patches/rocr-fixed-cwsr-rocm10.patch ];
+    patches = (old.patches or [ ]) ++ [
+      ./patches/rocr-fixed-cwsr-rocm10.patch
+      ./patches/rocr-vm-timeline-drm364-rocm10.patch
+    ];
   });
   # The CI timing baseline builds an older revision with this definition; before
   # the Cargo workspace, the lockfile sat next to the PNG decoder.
