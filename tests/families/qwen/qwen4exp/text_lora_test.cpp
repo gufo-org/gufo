@@ -25,8 +25,7 @@
 // that a failed or cancelled lane leaves its neighbours' logits and drafter
 // context intact. A model without a DFlash2 drafter takes DFLASH2 as "-": the
 // MTP pass then checks the lanes with MTP drafts. ADAPTER adds its own FP64
-// site checks: the dense one for an F32 file covering all dense or all dense
-// output sites, the routed one for its expert stacks.
+// site checks for dense pairs with adapter.lora.alpha and routed stacks.
 
 #include <algorithm>
 #include <array>
@@ -165,8 +164,39 @@ struct ExecutorTestAccess {
       const std::shared_ptr<const ext::TextLoraSelection>& selected) {
     hip::DeviceLoraPlan::Install(
         s.lora_, s.retired_lora_, model.LoraModel(),
-        model.config().num_layers * Executor::kLoraSlots, selected,
+        Executor::LoraSiteCount(model.config().num_layers), selected,
         s.lora_scratch_);
+  }
+  static std::vector<float> HeadInput(const Executor& exec) {
+    std::vector<float> x(exec.config().hidden_size);
+    HIP_CHECK(hipMemcpy(x.data(), exec.s_.mixed, x.size() * sizeof(float),
+                        hipMemcpyDeviceToHost));
+    return x;
+  }
+  // Target verification can hide a changed draft. Project the same residual
+  // through the full MTP head with and without the target's head-only plan.
+  static void CheckMtpHead(const Executor& exec, const Session& adapted) {
+    using namespace test::dense_lora;
+    Generator gen(1965);
+    std::vector<float> x(exec.config().HcDim());
+    for (auto& v : x)
+      v = gen.Next();
+    test::DeviceBuffer<float> residual(x);
+    const auto run = [&](const hip::DeviceLoraPlan* plan) {
+      const Executor::PassLora active(exec, plan);
+      std::string error;
+      Require(
+          exec.DefaultMtpHead(exec.model_->mtp().nextn_head, residual.data(),
+                              false, true, nullptr, &error),
+          error);
+      HIP_CHECK(hipStreamSynchronize(exec.stream()));
+      return *exec.mtp_candidates_host_;
+    };
+    Require(adapted.lora_ != nullptr, "missing head-only plan");
+    const auto stock = run(nullptr), bound = run(adapted.lora_.get());
+    Require(stock.ids == bound.ids && BitEqual(stock.logits, bound.logits),
+            "output.weight changed full-head MTP candidates");
+    std::cout << stock.size << " full-head MTP candidates byte-identical\n";
   }
   // Adapted updates so far that read F16 projection rows.
   static std::uint32_t LoraHalfAdds(const Executor& exec) {
@@ -207,7 +237,7 @@ struct ExecutorTestAccess {
       }
       DeviceBuffer<float> da(a), db(b);
       hip::DeviceLoraPlan plan({scratch.data(), scratch.size()});
-      plan.sites.resize(c.num_layers * Executor::kLoraSlots);
+      plan.sites.resize(Executor::LoraSiteCount(c.num_layers));
       const auto site = Executor::LoraSite(il, slot);
       plan.sites[site].push_back({{{.single = da.data()},
                                    {.single = db.data()},
@@ -357,7 +387,7 @@ struct ExecutorTestAccess {
     const auto make_plan = [&](Pick pick) {
       auto plan = std::make_unique<hip::DeviceLoraPlan>(
           std::span(scratch.data(), scratch.size()));
-      plan->sites.resize(c.num_layers * Executor::kLoraSlots);
+      plan->sites.resize(Executor::LoraSiteCount(c.num_layers));
       const auto put = [&](bool on, Executor::LoraSlot slot, const float* a,
                            const float* b, std::uint32_t in, std::uint32_t out,
                            std::uint32_t r, float multiplier) {
@@ -583,7 +613,7 @@ struct ExecutorTestAccess {
     const auto site =
         Executor::LoraSite(c.num_layers - 1, Executor::kLoraSharedDown);
     hip::DeviceLoraPlan plan;
-    plan.sites.resize(c.num_layers * Executor::kLoraSlots);
+    plan.sites.resize(Executor::LoraSiteCount(c.num_layers));
     plan.sites[site].push_back({{{.single = da.data()},
                                  {.single = db.data()},
                                  site,
@@ -746,8 +776,8 @@ struct ExecutorTestAccess {
                          alpha == 0
                              ? adapter.scale
                              : double(adapter.scale) * alpha / double(rank),
-                         pair.a.half && ta->type == core::GgmlType::kF32,
-                         pair.b.half && tb->type == core::GgmlType::kF32,
+                         pair.a.half && ta->type != core::GgmlType::kF16,
+                         pair.b.half && tb->type != core::GgmlType::kF16,
                          pair.a.half && pair.b.half});
       }
       if (terms.empty())
@@ -956,6 +986,8 @@ std::vector<Site> Sites(const q::Config& c) {
     input(Exec::kLoraSharedGate, "ffn_gate_shexp", c.shared_expert_ff);
     input(Exec::kLoraSharedUp, "ffn_up_shexp", c.shared_expert_ff);
   }
+  sites.push_back({"output.weight", c.num_layers, c.hidden_size, c.vocab_size,
+                   false, false, Exec::OutputLoraSite(c.num_layers)});
   return sites;
 }
 
@@ -989,7 +1021,7 @@ std::unique_ptr<hip::DeviceLoraPlan> DensePlan(
     std::span<const Adapter> adapters, DeviceBuffer<float>& scratch) {
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
-                               model.config().num_layers * Exec::kLoraSlots,
+                               Exec::LoraSiteCount(model.config().num_layers),
                                Select(adapters),
                                {scratch.data(), scratch.size()});
   decltype(plan->sites) dense;
@@ -1019,6 +1051,56 @@ void CheckSiteOracle(q::Model& model, std::span<const Site> sites,
   CheckSites(*DensePlan(model, sites, adapters, scratch), sites, adapters);
 }
 
+// Only the head differs. Read the actual normalized row left by AR decode
+// and compare every updated logit with the original GGUF factors in FP64.
+void CheckHead(q::Model& m, const Site& head, std::span<const Adapter> file) {
+  std::string error;
+  auto stock = m.CreateSession(Mode::kAutoregressive, 2048, &error);
+  auto adapted = m.CreateSession(Mode::kAutoregressive, 2048, &error);
+  Require(stock && adapted, error);
+  const auto prompt = m.Tokenize("Name three rivers that cross a border.");
+  const auto selection = Select(file);
+  // Serving drops zero-scale terms. Even a directly installed head pair
+  // with multiplier zero must leave the stock projection unchanged.
+  auto zero = std::make_shared<ext::TextLoraSelection>(*selection);
+  zero->front().scale = 0;
+  zero->front().multipliers.front() = 0;
+  adapted->InstallLora(zero);
+  Require(stock->Sync(prompt, &error) && adapted->Sync(prompt, &error), error);
+  Require(BitEqual(stock->Logits(), adapted->Logits()),
+          "zero-scale output.weight changed prefill logits");
+  Require(stock->Evaluate(42, &error) && adapted->Evaluate(42, &error), error);
+  Require(BitEqual(stock->Logits(), adapted->Logits()),
+          "zero-scale output.weight changed decode logits");
+  adapted->InstallLora(selection);
+  Require(adapted->Sync(prompt, &error) && adapted->Evaluate(42, &error),
+          error);
+  const auto x =
+      q::rocm::ExecutorTestAccess::HeadInput(q::LoraTestAccess::Executor(m));
+  const auto ratio =
+      ErrorRatio(head, file, x, stock->Logits(), adapted->Logits());
+  Require(ratio <= 1, "output.weight decode delta differs from FP64");
+  q::rocm::ExecutorTestAccess::CheckMtpHead(q::LoraTestAccess::Executor(m),
+                                            q::LoraTestAccess::State(*adapted));
+  auto snapshot = adapted->SaveSnapshot(&error);
+  Require(bool(snapshot), error);
+  Require(!stock->RestoreSnapshot(*snapshot, &error),
+          "stock restored head-adapted logits");
+  auto scaled = std::make_shared<ext::TextLoraSelection>(*selection);
+  scaled->front().scale *= 2;
+  for (auto& multiplier : scaled->front().multipliers)
+    multiplier *= 2;
+  stock->InstallLora(scaled);
+  Require(!stock->RestoreSnapshot(snapshot->bytes(), &error),
+          "restored head-adapted logits at another scale");
+  stock->InstallLora(selection);
+  Require(stock->RestoreSnapshot(*snapshot, &error) &&
+              BitEqual(stock->Logits(), adapted->Logits()),
+          error);
+  std::cout << "output.weight decode FP64 worst=" << ratio
+            << " limit=1; snapshot isolated by selection and scale\n";
+}
+
 void CheckRoutedOracle(q::Model& model, std::span<const Adapter> adapters) {
   // Serving's multipliers: the scale alone for an adapter without alpha.
   auto selection = std::make_shared<ext::TextLoraSelection>();
@@ -1033,7 +1115,7 @@ void CheckRoutedOracle(q::Model& model, std::span<const Adapter> adapters) {
   }
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
-                               model.config().num_layers * Exec::kLoraSlots,
+                               Exec::LoraSiteCount(model.config().num_layers),
                                std::move(selection), {});
   q::rocm::ExecutorTestAccess::CheckRoutedRoutes(
       q::LoraTestAccess::Executor(model), *plan, adapters);
@@ -1046,7 +1128,7 @@ void CheckInactiveSlot(q::Model& model, std::span<const Adapter> adapters) {
   const auto& c = model.config();
   std::unique_ptr<hip::DeviceLoraPlan> plan, retired;
   hip::DeviceLoraPlan::Install(plan, retired, model.LoraModel(),
-                               c.num_layers * Exec::kLoraSlots,
+                               Exec::LoraSiteCount(c.num_layers),
                                Select(adapters), {});
   const auto site = Exec::LoraSite(0, Exec::kLoraRoutedDown);
   const std::array<int, 2> experts{-1, 17};
@@ -1080,20 +1162,6 @@ void CheckInactiveSlot(q::Model& model, std::span<const Adapter> adapters) {
                           c.hidden_size * sizeof(__half)) != 0,
           "the slot beside an inactive one lost its update");
   std::cout << "inactive routed slot kept its rows; its neighbour updated\n";
-}
-
-// Whether the shared dense oracle can read `adapter`: F32 factors at every
-// site and a nonzero adapter.lora.alpha (it reads no other alpha form).
-bool DenseOracleReads(const core::GgufReader& adapter,
-                      std::span<const Site> sites) {
-  if (adapter.GetMetadataFloat32("adapter.lora.alpha").value_or(0) == 0)
-    return false;
-  return std::ranges::all_of(sites, [&](const Site& site) {
-    const auto* a = adapter.FindTensor(site.name + ".lora_a");
-    const auto* b = adapter.FindTensor(site.name + ".lora_b");
-    return a && b && a->type == core::GgmlType::kF32 &&
-           b->type == core::GgmlType::kF32;
-  });
 }
 
 void CheckRecurrentBasis(q::Model& model, std::span<const Site> sites,
@@ -1313,7 +1381,7 @@ void CheckHookInputs(const std::string& path) {
     const auto plan = [&](float multiplier) {
       auto result = std::make_unique<hip::DeviceLoraPlan>(
           std::span(scratch.data(), scratch.size()));
-      result->sites.resize(c.num_layers * Exec::kLoraSlots);
+      result->sites.resize(Exec::LoraSiteCount(c.num_layers));
       result->sites[site].push_back({{{.single = da.data()},
                                       {.single = db.data()},
                                       site,
@@ -1482,7 +1550,8 @@ void CheckWide(q::Model& m, const Selection& selected,
 }
 
 void CheckPacked(q::Model& m, const Selection& selected,
-                 std::span<const std::int32_t> rollback_prefix = {});
+                 std::span<const std::int32_t> rollback_prefix = {},
+                 bool zero_b = false);
 
 void CheckReplay(q::Model& m, const Selection& selected) {
   std::string error;
@@ -1634,7 +1703,7 @@ void CheckReplay(q::Model& m, const Selection& selected) {
 }
 
 void CheckPacked(q::Model& m, const Selection& selected,
-                 std::span<const std::int32_t> rollback_prefix) {
+                 std::span<const std::int32_t> rollback_prefix, bool zero_b) {
   std::string error;
   std::array<std::vector<std::int32_t>, 3> proposals{
       {{64, 78}, {925, 8154, 543, 11, 24, 156, 399}, {8270, 371, 911, 17}}};
@@ -1650,7 +1719,7 @@ void CheckPacked(q::Model& m, const Selection& selected,
     auto& lane =
         lanes.emplace_back(m.CreateSession(Mode::kSpeculative, 2048, &error));
     Require(ref && lane, error);
-    ref->InstallLora(selected);
+    ref->InstallLora(zero_b ? nullptr : selected);
     lane->InstallLora(selected);
     Require(ref->Sync(prompt, &error) && lane->Sync(prompt, &error), error);
     for (auto token : proposals[i]) {
@@ -1999,9 +2068,10 @@ void CheckMarkedAdapter(q::Model& m, std::span<const Site> sites,
 void CheckUnsupportedInputs(q::Model& m, const std::filesystem::path& dir) {
   const auto& c = m.config();
   const auto refused = dir / "fixture-unsupported.gguf";
-  const auto reject = [&](std::string role, unsigned width,
+  const auto reject = [&](std::string name, unsigned width,
                           bool experts = false) {
-    const auto name = "blk.0." + role + ".weight";
+    if (!name.ends_with(".weight"))
+      name = "blk.0." + name + ".weight";
     test_fixture::FactorFixture pair[] = {
         {name + ".lora_a", {c.hidden_size, 1}}, {name + ".lora_b", {1, width}}};
     if (experts)
@@ -2030,13 +2100,21 @@ void CheckUnsupportedInputs(q::Model& m, const std::filesystem::path& dir) {
   reject("ssm_beta_alpha", 2 * c.ssm_num_v_heads);
   for (const auto* role : {"ffn_gate_exps", "ffn_up_exps"})
     reject(role, c.expert_ff, true);
-  std::cout << "unsupported input names refused\n";
+  // Mirror the binder's fallback when output.weight is absent.
+  auto& w = q::LoraTestAccess::Weights(m);
+  const auto head = w.output;
+  w.output = w.token_embd;
+  reject("output.weight", c.vocab_size);
+  reject("token_embd.weight", c.vocab_size);
+  w.output = head;
+  std::cout << "tied head and unsupported input names refused\n";
 }
 
 Selection CheckZeroB(q::Model& m, std::span<const Site> inputs,
                      const std::filesystem::path& dir) {
   // Unit scale and zero B exercise the adapted routes without changing
-  // any projection. Compare every logit after prefill and one decode step.
+  // any projection. An exact -0.0 logit could become +0.0 on addition;
+  // require byte equality for all logits on these prompts.
   const std::filesystem::path files[] = {dir / "fixture-zero.gguf"};
   std::vector<test_fixture::FactorFixture> factors;
   for (const auto& site : inputs) {
@@ -2071,6 +2149,7 @@ Selection CheckZeroB(q::Model& m, std::span<const Site> inputs,
     std::cout << "zero B at " << inputs.size() << " sites: " << n
               << " rows and decode exact\n";
   }
+  CheckPacked(m, selected, {}, true);
   return selected;
 }
 
@@ -2094,6 +2173,12 @@ public:
   bool BindTrunk(q::ModelWeights* w, std::string* error) override {
     if (!source_->BindTrunk(w, error))
       return false;
+    if (w->output.type != core::GgmlType::kQ8_0) {
+      if (error)
+        *error = "adapter fixture requires a Q8_0 head";
+      return false;
+    }
+    w->output.format_state = &w->output.type;
     for (auto& l : w->layers)
       for (auto* t :
            {&l.ssm_qkv, &l.ssm_gate, &l.ssm_out, &l.attn_q, &l.attn_k,
@@ -2109,6 +2194,12 @@ public:
           }
           t->format_state = &t->type;
         }
+    return true;
+  }
+  bool DraftHead(const fn::Tensor& output, fn::Tensor* head,
+                 std::string*) override {
+    *head = {output.data(), core::GgmlType::kQ8_0, output.cols(),
+             output.rows()};
     return true;
   }
   bool BindMtp(const q::Config& c, q::MtpWeights* mtp,
@@ -2280,11 +2371,12 @@ void CheckOptedInStages(const std::string& base, const std::string& mtp,
   Require(stock->Evaluate(42, &error), error);
   for (const auto* role :
        {"attn_q", "attn_k", "attn_v", "attn_qkv", "attn_gate", "attn_output",
-        "ssm_out", "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp"}) {
-    const auto suffix = "." + std::string(role) + ".weight";
+        "ssm_out", "ffn_gate_shexp", "ffn_up_shexp", "ffn_down_shexp",
+        "output"}) {
+    const auto suffix = std::string(role) + ".weight";
     std::vector<Site> subset;
     for (const auto& site : sites)
-      if (site.name.ends_with(suffix))
+      if (site.name == suffix || site.name.ends_with("." + suffix))
         subset.push_back(site);
     Require(!subset.empty(), "missing stage fixture site");
     const auto& name = subset.front().name;
@@ -3078,8 +3170,13 @@ int main(int argc, char** argv) {
     std::string error;
     auto reader = core::GgufReader::OpenFile(base, &error);
     Require(bool(reader), error);
-    const auto config = q::Config::FromGguf(*reader, true, &error);
+    auto config = q::Config::FromGguf(*reader, true, &error);
     Require(config.has_value(), error);
+    // Vocabulary size comes from the embedding rows, not GGUF metadata.
+    const auto* embedding = reader->FindTensor("token_embd.weight");
+    Require(embedding && embedding->dimensions.size() == 2,
+            "missing token_embd.weight");
+    config->vocab_size = static_cast<std::uint32_t>(embedding->dimensions[1]);
     reader.reset();
     const auto sites = Sites(*config);
     const std::filesystem::path dir = argv[write_only ? 3 : 4];
@@ -3101,6 +3198,11 @@ int main(int argc, char** argv) {
       CheckUnsupportedInputs(*model, dir);
       const auto zero =
           CheckZeroB(*model, std::span(sites).subspan(outputs), dir);
+      const std::array head_file{dir / "fixture-head.gguf"};
+      WriteDenseFixture("qwen4exp", std::span(sites).last(1), head_file[0],
+                        4103, 37);
+      CheckHead(*model, sites.back(),
+                Register(*model, head_file, std::array{0.75F}));
       auto adapters = Register(*model, files, scales);
       CheckSteeredInputs(*model, zero, sites, dir);
       const bool routed =
@@ -3114,11 +3216,19 @@ int main(int argc, char** argv) {
         const std::filesystem::path real[] = {argv[5]};
         const float unit[] = {1.0F};
         const auto file = Register(*model, real, unit);
-        const auto covered = DenseOracleReads(*file[0].reference, sites)
-                                 ? std::span(sites)
-                                 : std::span(sites).first(outputs);
-        if (DenseOracleReads(*file[0].reference, covered))
-          CheckSiteOracle(*model, covered, file);
+        const auto& original = *file[0].reference;
+        if (original.GetMetadataFloat32("adapter.lora.alpha").value_or(0) !=
+            0) {
+          std::vector<Site> covered;
+          for (const auto& site : sites)
+            if (original.FindTensor(site.name + ".lora_a"))
+              covered.push_back(site);
+          if (!covered.empty())
+            CheckSiteOracle(*model, covered, file);
+          if (file[0].registration.ranks.size() == 1 && !covered.empty() &&
+              covered.front().name == "output.weight")
+            CheckHead(*model, covered.front(), file);
+        }
         if (routed && std::ranges::any_of(
                           file[0].reference->GetTensors(), [](const auto& t) {
                             return t.name.find(".ffn_down_exps.") !=
