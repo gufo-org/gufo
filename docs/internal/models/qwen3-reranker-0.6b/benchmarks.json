@@ -18,10 +18,23 @@
     }
   },
   "hosts": {
-    "gfx1151-linux-rocm10.1": {
+    "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 16.2.0",
       "gpuArchitecture": "gfx1151",
-      "osName": "Linux",
-      "rocmVersion": "10.1",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.7",
+      "memoryTotalBytes": 134304509952,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
       "platform": "Strix Halo"
     }
   },
@@ -37,21 +50,74 @@
     }
   },
   "runs": {
-    "gufo-2026-12-01-9ed257a7": {
+    "gufo-2026-12-19-ad4b485e-requests": {
       "engine": "gufo",
-      "version": "9ed257a7",
-      "build": "cmake-release",
-      "date": "2026-12-01",
-      "host": "gfx1151-linux-rocm10.1",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "e64f31e78f5a290b71538738a6795fa68306ce76",
+      "build": "nix-release",
       "command": [
         "gufo",
         "serve",
-        "rerank"
+        "--port",
+        "48541",
+        "rerank",
+        "--model",
+        "qwen3-reranker-0.6b",
+        "--served-model-name",
+        "bench"
       ],
       "notes": [
-        "Short commit as the doc gives it; `cmake --preset release` (BUILD_TESTING=OFF) in the Nix dev shell.",
-        "One 4-document warm-up, then 3 timed 40-document requests; the median of the two warm ones. Time is the HTTP round trip of the whole request."
-      ]
+        "query 'how do I enable prefix caching and what does it cost in memory' and the first N 600-word sections of docs/*.md at 194db882; 1 warm-up then 3 timed rounds per cell"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+    },
+    "gufo-2026-12-19-ad4b485e-memory": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "e64f31e78f5a290b71538738a6795fa68306ce76",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "57851",
+        "rerank",
+        "--model",
+        "qwen3-reranker-0.6b",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the 2.38 GiB in use before the server started"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+    },
+    "gufo-2026-12-19-ad4b485e-loading": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "e64f31e78f5a290b71538738a6795fa68306ce76",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "37085",
+        "rerank",
+        "--model",
+        "qwen3-reranker-0.6b",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "file cache dropped before each launch; readiness = HTTP 200 on /ready"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
     }
   },
   "suites": [
@@ -82,16 +148,17 @@
             "concurrency": 1
           },
           "status": "measured",
-          "run": "gufo-2026-12-01-9ed257a7",
           "metrics": {
             "wall_s": {
-              "value": 1.24
+              "value": 1.266421,
+              "digits": 3
             },
             "input_tok_s": {
-              "value": 34400.0,
-              "digits": 1
+              "value": 33761.272216,
+              "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         },
         {
           "engine": "llama.cpp",
@@ -101,6 +168,44 @@
           },
           "status": "unsupported",
           "reason": "`.#llama-cpp-reference` did not build at 9ed257a7 on this host: its hipblaslt-10.1 dependency stops in postPatch."
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "documents": 8,
+            "concurrency": 1
+          },
+          "status": "measured",
+          "metrics": {
+            "wall_s": {
+              "value": 0.281725,
+              "digits": 3
+            },
+            "input_tok_s": {
+              "value": 31299.469339,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
+        },
+        {
+          "engine": "gufo",
+          "params": {
+            "documents": 8,
+            "concurrency": 4
+          },
+          "status": "measured",
+          "metrics": {
+            "wall_s": {
+              "value": 0.704172,
+              "digits": 3
+            },
+            "input_tok_s": {
+              "value": 31332.58342,
+              "digits": 0
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         }
       ]
     },
@@ -120,8 +225,14 @@
           "params": {
             "model_variant": "default"
           },
-          "status": "todo",
-          "reason": "Not measured yet."
+          "status": "measured",
+          "metrics": {
+            "load_ready_s": {
+              "value": 1.4744,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-loading"
         }
       ]
     },
@@ -141,8 +252,13 @@
           "params": {
             "workload": "40 documents"
           },
-          "status": "todo",
-          "reason": "Not measured yet."
+          "status": "measured",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 3191427072.0
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-memory"
         }
       ]
     }

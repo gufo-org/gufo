@@ -1,0 +1,152 @@
+{
+  "schema": "gufo-model-bench/1",
+  "category": "tts",
+  "model": {
+    "id": "Qwen3-TTS-12Hz-1.7B",
+    "docs": "qwen3-tts",
+    "label": "Qwen3-TTS 1.7B"
+  },
+  "files": {
+    "weights": "the variant's Qwen/Qwen3-TTS-12Hz-1.7B-<Variant> snapshot directory"
+  },
+  "variants": {
+    "customvoice": {
+      "label": "CustomVoice",
+      "requires": [
+        "weights"
+      ],
+      "request": {
+        "voice": "Ryan"
+      },
+      "voice_note": "the checkpoint's Ryan speaker"
+    },
+    "voicedesign": {
+      "label": "VoiceDesign",
+      "requires": [
+        "weights"
+      ],
+      "request": {
+        "instructions": "A calm, clear male voice reading at an even pace."
+      },
+      "voice_note": "described as a calm, clear male voice"
+    },
+    "base": {
+      "label": "Base ICL",
+      "requires": [
+        "weights"
+      ],
+      "args": [
+        "--voice",
+        "narrator=tests/functional/fixtures/audio/clear-english-voice.wav",
+        "--voice-text",
+        "narrator=tests/functional/fixtures/audio/clear-english-voice.txt"
+      ],
+      "request": {
+        "voice": "narrator"
+      },
+      "voice_note": "cloned from the 10 s English recording the ASR sample transcribes"
+    }
+  },
+  "sampling": {
+    "temperature": 0.7,
+    "top_k": 20,
+    "top_p": 0.85,
+    "subtalker_temperature": 0.8,
+    "subtalker_top_k": 30,
+    "subtalker_top_p": 0.9
+  },
+  "gufo": {
+    "service": "tts",
+    "readiness": "/ready"
+  },
+  "tables": {
+    "single-request": {
+      "title": "Single request, buffered WAV",
+      "fixed": {
+        "frames": 64,
+        "audio_s": 5.12,
+        "transport": "WAV",
+        "concurrency": 1
+      },
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "wall_s",
+        "rtf"
+      ],
+      "text": "When the first light reaches the harbor, speak gently, with quiet confidence and a warm, resonant tone. The boats are still resting beside the old wooden pier, and the town is slowly waking to another bright morning.",
+      "frames": 64
+    },
+    "streaming": {
+      "title": "Single request, streamed PCM",
+      "fixed": {
+        "frames": 64,
+        "audio_s": 5.12,
+        "transport": "PCM HTTP",
+        "concurrency": 1
+      },
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "first_audio_s",
+        "wall_s"
+      ],
+      "text": "When the first light reaches the harbor, speak gently, with quiet confidence and a warm, resonant tone. The boats are still resting beside the old wooden pier, and the town is slowly waking to another bright morning.",
+      "frames": 64,
+      "sample": "Gufo runs speech models on your own machine. This voice was generated on the computer that measured the numbers on this page."
+    },
+    "concurrent-streaming": {
+      "title": "Concurrent streamed requests",
+      "description": "C streamed 64-frame requests at once: first audio and real-time speed of each request, and of the group together.",
+      "fixed": {
+        "frames": 64,
+        "transport": "PCM HTTP"
+      },
+      "axes": [
+        "model_variant",
+        "concurrency"
+      ],
+      "concurrency": [
+        1,
+        2,
+        4,
+        8
+      ],
+      "metrics": [
+        "first_audio_s",
+        "wall_s",
+        "request_realtime_speed_x",
+        "realtime_speed_x"
+      ],
+      "text": "When the first light reaches the harbor, speak gently, with quiet confidence and a warm, resonant tone. The boats are still resting beside the old wooden pier, and the town is slowly waking to another bright morning.",
+      "frames": 64
+    },
+    "loading": {
+      "title": "Loading time",
+      "fixed": {
+        "context": 4096
+      },
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ]
+    },
+    "memory": {
+      "title": "Memory occupation",
+      "fixed": {},
+      "axes": [
+        "workload"
+      ],
+      "metrics": [
+        "peak_device_memory_bytes"
+      ],
+      "workload": "64 frames",
+      "text": "When the first light reaches the harbor, speak gently, with quiet confidence and a warm, resonant tone. The boats are still resting beside the old wooden pier, and the town is slowly waking to another bright morning.",
+      "frames": 64
+    }
+  }
+}

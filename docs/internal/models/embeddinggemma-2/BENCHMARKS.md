@@ -1,6 +1,6 @@
 # EmbeddingGemma 2 benchmarks
 
-Measured on 2026-10-23 on Linux with a Radeon 8060S GPU of architecture gfx1151, using BF16 safetensors, a resident model, and the production `gufo` from a Nix container image.  The baseline build is #700 at its current head, which includes the device turns.  Each build ran its rows in two passes on one node, the only GPU pod on it, with passes of builds from the sibling changes between them.  Each row is 60 requests per pass, the table shows the mean of the two passes' medians, and token counts include `<bos>` and `<eos>`.
+The comparison with #700 was measured on 2026-10-23 on Linux with a Radeon 8060S GPU of architecture gfx1151, using BF16 safetensors, a resident model, and the production `gufo` from a Nix container image.  The baseline build is #700 at its current head, which includes the device turns.  Each build ran its rows in two passes on one node, the only GPU pod on it, with passes of builds from the sibling changes between them.  Each row is 60 requests per pass, the table shows the mean of the two passes' medians, and token counts include `<bos>` and `<eos>`.
 
 This build's first pass stopped at the 16 × 1 × 16 row with one HTTP 503 that the server never logged.  That is a race in the HTTP server's connection limit and is unrelated to this change, so the pass left one sample for the 4 × 8 × 128 and 16 × 8 × 128 rows.  Those two rows come from a second pod on the same node after a reboot, with three passes per build.  The [record](artifacts/gfx1151-2026-10-23-gemm-ab.json) holds both builds' rows, and the [earlier #700 record](artifacts/gfx1151-2026-10-23-nix.json) holds #700's own measurement.
 
@@ -10,23 +10,41 @@ Model load takes **2.2 s**, against 0.53 s for the baseline build.  The baseline
 
 ## HTTP
 
-These rows time `gufo serve embedding` on loopback with [`http_bench.py`](../../../../tools/models/embedding_gemma2/http_bench.py).  Each input is a run of distinct `word<N>` words.
+The text, loading and memory tables are from 2026-12-19, Linux gfx1151 (Strix Halo), the Nix `release` build of main `ad4b485e`, measured with `nix develop -c tools/bench/bench-model.py embeddinggemma-2` (see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)).  They time `gufo serve embedding` on loopback with the inputs of [`http_bench.py`](../../../../tools/models/embedding_gemma2/http_bench.py): each input is a run of distinct `word<N>` words, the same every request.  Each row is one warm-up and 20 bursts of C concurrent requests; latency is the median and p95 over every request, throughput is the burst's tokens over its wall time, median over the bursts.  Token counts are the server's `usage.prompt_tokens` per request and include `<bos>` and `<eos>`.
 
 <!-- bench:requests -->
 | Concurrent requests | Inputs per request | Words per input | Tokens per request | Median request (ms) | p95 request (ms) | Input throughput (tok/s) |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 1 | 16 | 40 | 6.69 | 7.54 | 5,805 |
-| 1 | 1 | 128 | 404 | 20.45 | 21.49 | 19,507 |
-| 1 | 1 | 512 | 1,940 | 147.96 | 151.34 | 13,101 |
-| 1 | 8 | 128 | 3,495 | 149.16 | 150.31 | 23,371 |
-| 1 | 32 | 128 | 15,670 | 708.58 | 711.57 | 22,088 |
-| 4 | 1 | 128 | 404 | 78.93 | 80.81 | 20,337 |
-| 4 | 8 | 128 | 3,495 | 584.30 | 588.65 | 23,896 |
-| 16 | 1 | 128 | 404 | 313.23 | 317.89 | 20,462 |
-| 16 | 8 | 128 | 3,495 | 2,342.86 | 2,346.70 | 23,840 |
+| 1 | 1 | 16 | 40 | 6.45 | 6.60 | 5,984 |
+| 1 | 1 | 128 | 404 | 12.89 | 12.98 | 30,810 |
+| 1 | 1 | 512 | 1,940 | 57.38 | 57.99 | 33,593 |
+| 1 | 8 | 128 | 3,495 | 86.39 | 87.25 | 40,290 |
+| 1 | 32 | 128 | 15,670 | 372.95 | 374.07 | 41,962 |
+| 4 | 1 | 128 | 404 | 46.36 | 47.44 | 33,968 |
+| 4 | 8 | 128 | 3,495 | 250.85 | 336.22 | 41,604 |
+| 16 | 1 | 128 | 404 | 155.54 | 157.69 | 40,707 |
+| 16 | 8 | 128 | 3,495 | 738.15 | 1,309.42 | 42,529 |
 <!-- /bench -->
 
-Against #700, this build is 1.5 to 2.3 times faster at the median on every row of this table, and the record lists each speedup.  Concurrent requests share one device and take turns one batch at a time, so concurrency adds queueing time but not throughput.  A long request yields the device after each batch, so a short request queued behind it waits for one batch instead of the whole request.  The record keeps each pass's median.
+When #700's follow-up was measured (2026-10-23), it was 1.5 to 2.3 times faster than #700 at the median on every row, and the [record](artifacts/gfx1151-2026-10-23-gemm-ab.json) lists each speedup.  Concurrent requests share one device and take turns one batch at a time, so concurrency adds queueing time but not throughput.  A long request yields the device after each batch, so a short request queued behind it waits for one batch instead of the whole request.  The record keeps each pass's median.
+
+## Loading and memory
+
+Loading is HTTP readiness with the model's files dropped from the page cache.
+Memory is the peak device-global HIP memory in use (`hipMemGetInfo` total minus
+free, every 100 ms) over three requests of 32 inputs of 128 words, minus the use before the server started.
+
+<!-- bench:loading -->
+| Variant | Ready (s) |
+| --- | ---: |
+| BF16 | 2.23 |
+<!-- /bench -->
+
+<!-- bench:memory -->
+| Workload | Peak device memory (GiB) |
+| --- | ---: |
+| text | 1.12 |
+<!-- /bench -->
 
 ## GEMM benchmark
 

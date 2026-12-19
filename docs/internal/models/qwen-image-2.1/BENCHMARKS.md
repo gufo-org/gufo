@@ -11,7 +11,17 @@ first 256×256/two-step generation **8.83 s**, subsequent identical request
 Vision and VAE-encoder weights load only for editing. These short controls
 measure loading and replay, not normal 40-step generation quality.
 
-<!-- bench:single-request -->
+HTTP readiness with the model's files dropped from the page cache (Turbo,
+2026-12-19); components load on the first request:
+
+<!-- bench:loading -->
+| Variant | Ready (s) |
+| --- | ---: |
+| Qwen-Image-2.1 | 0.27 |
+| Qwen-Image-2.1-Turbo | 0.26 |
+<!-- /bench -->
+
+<!-- bench:single-request-base -->
 | Task | Width (px) | Height (px) | Steps | Prompt (s) | Denoising (s) | VAE (s) | Total (s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | Generation | 1,024 | 1,024 | 40 | 0.086 | 89.03 | 0.77 | 89.89 |
@@ -22,20 +32,53 @@ Median of three warm C1 runs, ROCm 10.1, seed 42, 2026-11-01.
 
 ## Qwen-Image-2.1-Turbo
 
-Same host, build and method; separate Turbo weights with eight steps.
+Separate Turbo weights with eight steps. The 1024×1024 edit rows and the
+1920×1088 row are from the same host, build and method as above. The
+generation rows at 512×512, 1024×1024, 1344×1344, 1664×928 and 928×1664 are
+from 2026-12-19, Linux gfx1151 (Strix Halo), the Nix `release` build of main
+`ad4b485e`, measured with
+`nix develop -c tools/bench/bench-model.py qwen-image-2.1 --tables single-request-turbo,loading`
+(see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)):
+prompt "A watercolor owl perched on a mossy branch at dawn, soft light through
+a pine forest", seed 42, C1, one warm-up and three timed requests per size,
+stage times from the server log. The same run wrote the
+[image samples](samples/samples.json).
+The GPU edge reached 104 °C during the 9-minute sweep; the 1024×1024
+generation still matches 2026-11-01 (18.67 s against 18.63 s).
 
 <!-- bench:single-request-turbo -->
 | Task | Width (px) | Height (px) | Steps | Prompt (s) | Denoising (s) | VAE (s) | Total (s) |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Generation | 1,024 | 1,024 | 8 | 0.088 | 17.78 | 0.76 | 18.63 |
+| Generation | 1,024 | 1,024 | 8 | 0.093 | 17.751 | 0.768 | 18.67 |
 | Edit, one reference | 1,024 | 1,024 | 8 | 2.99 | 27.16 | 0.77 | 30.93 |
 | Edit, original plus mask | 1,024 | 1,024 | 8 | 5.01 | 35.37 | 0.77 | 41.16 |
 | Generation | 1,920 | 1,088 | 8 | 0.091 | 47.97 | 2.57 | 50.63 |
+| Generation | 512 | 512 | 8 | 0.090 | 3.361 | 0.194 | 3.68 |
+| Generation | 1,344 | 1,344 | 8 | 0.099 | 38.951 | 1.430 | 40.56 |
+| Generation | 1,664 | 928 | 8 | 0.098 | 31.197 | 1.161 | 32.52 |
+| Generation | 928 | 1,664 | 8 | 0.099 | 31.640 | 1.308 | 33.11 |
 <!-- /bench -->
 
 At 1024×1024 Turbo generates 4.8× and edits with one reference 4.2× faster
 than the base model. Resident weights match the base model (28.5 GiB; 29.8 GiB with the editing
 vision encoder).
+
+### Memory by output size
+
+Peak of the server's anonymous and shared resident memory plus the
+device-global memory in use over its value before the server started, sampled
+every 100 ms during the timed requests. Mapped weight files are left out, and
+host memory the device also maps may be counted twice:
+
+<!-- bench:memory-turbo -->
+| Width (px) | Height (px) | Peak memory (GiB) |
+| ---: | ---: | ---: |
+| 512 | 512 | 29.66 |
+| 928 | 1,664 | 33.89 |
+| 1,024 | 1,024 | 32.24 |
+| 1,344 | 1,344 | 34.74 |
+| 1,664 | 928 | 33.89 |
+<!-- /bench -->
 
 ### Inpainting
 

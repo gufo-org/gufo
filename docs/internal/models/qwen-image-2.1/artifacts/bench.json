@@ -1,0 +1,130 @@
+{
+  "schema": "gufo-model-bench/1",
+  "category": "image",
+  "model": {
+    "id": "Qwen-Image-2.1",
+    "docs": "qwen-image-2.1",
+    "label": "Qwen-Image-2.1"
+  },
+  "files": {
+    "weights": "the variant's Diffusers snapshot directory (Qwen/Qwen-Image-2.1 or its Turbo weights)"
+  },
+  "variants": {
+    "base": {
+      "label": "Qwen-Image-2.1",
+      "requires": [
+        "weights"
+      ]
+    },
+    "turbo": {
+      "label": "Qwen-Image-2.1-Turbo",
+      "requires": [
+        "weights"
+      ]
+    }
+  },
+  "gufo": {
+    "service": "image",
+    "readiness": "/ready"
+  },
+  "tables": {
+    "single-request-base": {
+      "suite": "single-request-base",
+      "variant": "base",
+      "title": "Generation and edit",
+      "fixed": {
+        "concurrency": 1
+      },
+      "axes": [
+        "task",
+        "width",
+        "height",
+        "steps"
+      ],
+      "metrics": [
+        "prompt_encode_s",
+        "denoise_s",
+        "vae_s",
+        "wall_s"
+      ],
+      "steps": 40,
+      "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
+      "seed": 42,
+      "sizes": [
+        "512x512",
+        "1024x1024",
+        "1344x1344",
+        "1664x928",
+        "928x1664"
+      ],
+      "repetitions": 1,
+      "memory": {
+        "suite": "memory-base",
+        "variant": "base",
+        "title": "Memory by output size",
+        "fixed": {},
+        "axes": [
+          "width",
+          "height"
+        ],
+        "metrics": [
+          "peak_resident_bytes"
+        ]
+      }
+    },
+    "single-request-turbo": {
+      "suite": "single-request-turbo",
+      "variant": "turbo",
+      "title": "Generation and edit",
+      "fixed": {
+        "concurrency": 1
+      },
+      "axes": [
+        "task",
+        "width",
+        "height",
+        "steps"
+      ],
+      "metrics": [
+        "prompt_encode_s",
+        "denoise_s",
+        "vae_s",
+        "wall_s"
+      ],
+      "steps": 8,
+      "prompt": "A watercolor owl perched on a mossy branch at dawn, soft light through a pine forest",
+      "seed": 42,
+      "sizes": [
+        "512x512",
+        "1024x1024",
+        "1344x1344",
+        "1664x928",
+        "928x1664"
+      ],
+      "memory": {
+        "suite": "memory-turbo",
+        "variant": "turbo",
+        "title": "Memory by output size",
+        "fixed": {},
+        "axes": [
+          "width",
+          "height"
+        ],
+        "metrics": [
+          "peak_resident_bytes"
+        ]
+      }
+    },
+    "loading": {
+      "title": "Loading time",
+      "fixed": {},
+      "axes": [
+        "model_variant"
+      ],
+      "metrics": [
+        "load_ready_s"
+      ],
+      "description": "Metadata readiness with a cold file cache; components load on the first request."
+    }
+  }
+}

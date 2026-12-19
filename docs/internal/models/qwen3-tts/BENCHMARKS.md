@@ -1,21 +1,30 @@
 # Qwen3-TTS benchmarks
 
-2026-09-20, Linux gfx1151, BF16, Nix production build
-`8e4ba46f9dd0` (binary SHA-256 prefix). Resident models; ASR 1.7B loaded but idle.
+CustomVoice and VoiceDesign rows: 2026-09-20, Linux gfx1151, BF16, Nix
+production build `8e4ba46f9dd0` (binary SHA-256 prefix). Base ICL rows of the
+loading, single-request, streaming, concurrent-streaming and memory tables:
+2026-12-19, Linux gfx1151 (Strix Halo), the Nix `release` build of main
+`ad4b485e`, over HTTP with
+`nix develop -c tools/bench/bench-model.py qwen3-tts`
+(see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)),
+which also wrote the [speech sample](samples/samples.json).
 The same [37-word paragraph](QUALITY.md) is used for all three variants:
 seed 42, automatic language, talker T 0.7 / top-k 20 / top-p 0.85,
-predictor T 0.8 / top-k 30 / top-p 0.9.
+predictor T 0.8 / top-k 30 / top-p 0.9. Base clones the 10-second
+`tests/functional/fixtures/audio/clear-english-voice.wav` with its transcript
+(`--voice narrator=... --voice-text narrator=...`).
 
 ## Loading
 
-2026-09-21, one cold-file-cache launch to HTTP readiness at context 4096:
+One cold-file-cache launch to HTTP readiness at context 4096 (CustomVoice and
+VoiceDesign 2026-09-21):
 
 <!-- bench:loading -->
 | Variant | Ready (s) |
 | --- | ---: |
 | CustomVoice | 1.59 |
 | VoiceDesign | 1.48 |
-| Base ICL | 1.84 |
+| Base ICL | 2.03 |
 <!-- /bench -->
 
 Short seed-42 control, “Hello from Gufo.”: warm complete WAV latency is
@@ -39,7 +48,7 @@ RTF = request time / generated audio duration, lower is better.
 | --- | ---: | ---: |
 | CustomVoice | 2.018 | 0.394 |
 | VoiceDesign | 2.024 | 0.395 |
-| Base ICL | 2.234 | 0.436 |
+| Base ICL | 1.974 | 0.386 |
 <!-- /bench -->
 
 Streamed PCM, first audio and the complete request:
@@ -49,12 +58,11 @@ Streamed PCM, first audio and the complete request:
 | --- | ---: | ---: |
 | CustomVoice | 0.201 | 2.059 |
 | VoiceDesign | 0.201 | 2.065 |
-| Base ICL | 0.345 | 2.247 |
+| Base ICL | 0.088 | 1.991 |
 <!-- /bench -->
 
 All three variants return identical buffered/streamed PCM and repeat their
-seeded waveforms exactly. Base uses a cached 15.05-second reference clip with
-its complete transcript. Encoder features and waveform-reference state are
+seeded waveforms exactly. Base's reference clip and transcript are cached. Encoder features and waveform-reference state are
 cached; reference-code talker prefill remains part of each request.
 Its latency is not directly comparable to text-only CustomVoice/VoiceDesign.
 
@@ -110,6 +118,32 @@ when the worker returns to idle. At the HTTP default `max_new_tokens = 3000`
 **+0 MiB** once idle. Queued requests beyond the 8 active slots remain capped
 at 16 and cancellable immediately while queued. NPU execution remains
 serialized.
+
+Streamed concurrently over PCM HTTP, C identical 64-frame requests per burst
+(one warm-up burst, three timed), medians over every request. First audio is
+each request's first PCM bytes; real-time speed per request is the 5.12 s of
+audio over the median request, together it is the burst's audio over its wall
+time:
+
+<!-- bench:concurrent-streaming -->
+| Variant | Concurrent requests | First audio (s) | Total (s) | Real-time speed per request (x) | Real-time speed (x) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Base ICL | 1 | 0.088 | 1.994 | 2.57 | 2.57 |
+| Base ICL | 2 | 0.114 | 2.307 | 2.22 | 4.41 |
+| Base ICL | 4 | 0.180 | 2.885 | 1.77 | 6.96 |
+| Base ICL | 8 | 0.306 | 4.293 | 1.19 | 9.34 |
+<!-- /bench -->
+
+## Memory
+
+Peak device-global HIP memory in use (`hipMemGetInfo` total minus free, every
+100 ms) over three 64-frame requests, minus the use before the server started:
+
+<!-- bench:memory -->
+| Workload | Peak device memory (GiB) |
+| --- | ---: |
+| 64 frames | 6.52 |
+<!-- /bench -->
 
 ## Profile and reproduction
 

@@ -23,6 +23,25 @@
       "osName": "Linux",
       "gpuName": "AMD Radeon 8060S Graphics",
       "platform": "Strix Halo"
+    },
+    "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6": {
+      "cppStandard": "C++20",
+      "cpuArchitecture": "x86_64",
+      "cpuLogicalCores": 32,
+      "cpuModel": "AMD RYZEN AI MAX+ 395 w/ Radeon 8060S",
+      "cpuPhysicalCores": 16,
+      "cxxCompiler": "GCC 16.2.0",
+      "gpuArchitecture": "gfx1151",
+      "gpuComputeUnits": 40,
+      "gpuDriver": "amdgpu",
+      "gpuName": "AMD Radeon 8060S Graphics",
+      "gpuPciId": "1002:1586",
+      "kernelRelease": "7.3.7",
+      "memoryTotalBytes": 134304509952,
+      "memoryType": "LPDDR5X (Unified)",
+      "rocmVersion": "10.1.0",
+      "schemaVersion": "1.0.0",
+      "platform": "Strix Halo"
     }
   },
   "engines": {
@@ -32,22 +51,6 @@
     }
   },
   "runs": {
-    "gufo-2026-10-23-5215bcf9": {
-      "engine": "gufo",
-      "version": "5215bcf9",
-      "build": "nix-container",
-      "date": "2026-10-23",
-      "host": "gfx1151-linux",
-      "command": [
-        "gufo",
-        "serve",
-        "embedding"
-      ],
-      "notes": [
-        "The doc names the build only; the short commit is commits.gemm of the linked record artifacts/gfx1151-2026-10-23-gemm-ab.json.",
-        "http_bench.py on loopback; 60 requests per pass, the mean of two passes' medians; the 4 × 8 × 128 and 16 × 8 × 128 rows come from a second pod after a reboot, three passes."
-      ]
-    },
     "gufo-2026-10-24-2430ca42": {
       "engine": "gufo",
       "version": "2430ca4292112aba1d0bc251a54b0cc100bf1e5b",
@@ -79,13 +82,83 @@
         "Short commit as the doc and artifacts/gfx1151-2026-10-26-audio.json give it.",
         "Loopback HTTP C1 server durations of the first three requests after start; the first audio request includes lazy tower/projector loading."
       ]
+    },
+    "gufo-2026-12-19-ad4b485e-requests": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "9a88dc7342c56c3baeeb05735853306509a615db",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "35015",
+        "embedding",
+        "--model",
+        "embeddinggemma-2",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "inputs are tools/models/embedding_gemma2/http_bench.py's runs of distinct `word<N>` words; tokens per request are the server's usage.prompt_tokens, `<bos>` and `<eos>` included; 1 warm-up then 20 timed rounds per cell",
+        "input throughput = C x tokens of one request / round wall time"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+    },
+    "gufo-2026-12-19-ad4b485e-memory": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "e64f31e78f5a290b71538738a6795fa68306ce76",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "58263",
+        "embedding",
+        "--model",
+        "embeddinggemma-2",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "peak device-global hipMemGetInfo used (total - free), sampled every 100 ms, minus the 2.38 GiB in use before the server started"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
+    },
+    "gufo-2026-12-19-ad4b485e-loading": {
+      "engine": "gufo",
+      "version": "ad4b485e542c6da31b68afa6160def7b4c51c31e",
+      "dirty": true,
+      "patch_id": "e64f31e78f5a290b71538738a6795fa68306ce76",
+      "build": "nix-release",
+      "command": [
+        "gufo",
+        "serve",
+        "--port",
+        "50667",
+        "embedding",
+        "--model",
+        "embeddinggemma-2",
+        "--served-model-name",
+        "bench"
+      ],
+      "notes": [
+        "file cache dropped before each launch; readiness = HTTP 200 on /ready"
+      ],
+      "date": "2026-12-19",
+      "host": "7f965b419004259d44489a42e2c3af01698901a1c2e82c7aae360b1c57673df6"
     }
   },
   "suites": [
     {
       "id": "requests",
       "title": "Text requests",
-      "description": "Each input is a run of distinct `word<N>` words; token counts include `<bos>` and `<eos>`.",
+      "description": "Each input is a run of distinct `word<N>` words; token counts are the server's.",
       "fixed": {},
       "axes": [
         "concurrency",
@@ -108,19 +181,19 @@
             "input_tokens": 40
           },
           "status": "measured",
-          "run": "gufo-2026-10-23-5215bcf9",
           "metrics": {
             "request_median_s": {
-              "value": 0.00669
+              "value": 0.006449
             },
             "request_p95_s": {
-              "value": 0.00754
+              "value": 0.006599
             },
             "input_tok_s": {
-              "value": 5805,
+              "value": 5983.53627,
               "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         },
         {
           "engine": "gufo",
@@ -131,19 +204,19 @@
             "input_tokens": 404
           },
           "status": "measured",
-          "run": "gufo-2026-10-23-5215bcf9",
           "metrics": {
             "request_median_s": {
-              "value": 0.02045
+              "value": 0.012895
             },
             "request_p95_s": {
-              "value": 0.02149
+              "value": 0.012981
             },
             "input_tok_s": {
-              "value": 19507,
+              "value": 30809.584774,
               "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         },
         {
           "engine": "gufo",
@@ -154,19 +227,19 @@
             "input_tokens": 1940
           },
           "status": "measured",
-          "run": "gufo-2026-10-23-5215bcf9",
           "metrics": {
             "request_median_s": {
-              "value": 0.14796
+              "value": 0.05738
             },
             "request_p95_s": {
-              "value": 0.15134
+              "value": 0.057993
             },
             "input_tok_s": {
-              "value": 13101,
+              "value": 33593.411629,
               "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         },
         {
           "engine": "gufo",
@@ -177,19 +250,19 @@
             "input_tokens": 3495
           },
           "status": "measured",
-          "run": "gufo-2026-10-23-5215bcf9",
           "metrics": {
             "request_median_s": {
-              "value": 0.14916
+              "value": 0.086391
             },
             "request_p95_s": {
-              "value": 0.15031
+              "value": 0.087248
             },
             "input_tok_s": {
-              "value": 23371,
+              "value": 40290.378983,
               "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         },
         {
           "engine": "gufo",
@@ -200,19 +273,19 @@
             "input_tokens": 15670
           },
           "status": "measured",
-          "run": "gufo-2026-10-23-5215bcf9",
           "metrics": {
             "request_median_s": {
-              "value": 0.70858
+              "value": 0.372954
             },
             "request_p95_s": {
-              "value": 0.71157
+              "value": 0.374069
             },
             "input_tok_s": {
-              "value": 22088,
+              "value": 41962.069135,
               "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         },
         {
           "engine": "gufo",
@@ -223,19 +296,19 @@
             "input_tokens": 404
           },
           "status": "measured",
-          "run": "gufo-2026-10-23-5215bcf9",
           "metrics": {
             "request_median_s": {
-              "value": 0.07893
+              "value": 0.046358
             },
             "request_p95_s": {
-              "value": 0.08081
+              "value": 0.047437
             },
             "input_tok_s": {
-              "value": 20337,
+              "value": 33968.305763,
               "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         },
         {
           "engine": "gufo",
@@ -246,19 +319,19 @@
             "input_tokens": 404
           },
           "status": "measured",
-          "run": "gufo-2026-10-23-5215bcf9",
           "metrics": {
             "request_median_s": {
-              "value": 0.31323
+              "value": 0.155544
             },
             "request_p95_s": {
-              "value": 0.31789
+              "value": 0.15769
             },
             "input_tok_s": {
-              "value": 20462,
+              "value": 40706.604973,
               "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         },
         {
           "engine": "gufo",
@@ -269,19 +342,19 @@
             "input_tokens": 3495
           },
           "status": "measured",
-          "run": "gufo-2026-10-23-5215bcf9",
           "metrics": {
             "request_median_s": {
-              "value": 0.5843
+              "value": 0.250854
             },
             "request_p95_s": {
-              "value": 0.58865
+              "value": 0.336216
             },
             "input_tok_s": {
-              "value": 23896,
+              "value": 41603.605254,
               "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         },
         {
           "engine": "gufo",
@@ -292,19 +365,19 @@
             "input_tokens": 3495
           },
           "status": "measured",
-          "run": "gufo-2026-10-23-5215bcf9",
           "metrics": {
             "request_median_s": {
-              "value": 2.34286
+              "value": 0.738149
             },
             "request_p95_s": {
-              "value": 2.3467
+              "value": 1.309418
             },
             "input_tok_s": {
-              "value": 23840,
+              "value": 42529.250059,
               "digits": 0
             }
-          }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-requests"
         }
       ]
     },
@@ -560,8 +633,14 @@
           "params": {
             "model_variant": "default"
           },
-          "status": "todo",
-          "reason": "Cold readiness not measured; the 2.2 s model load in BENCHMARKS.md includes the hipBLASLt warm-up with warm files."
+          "status": "measured",
+          "metrics": {
+            "load_ready_s": {
+              "value": 2.227205,
+              "digits": 2
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-loading"
         }
       ]
     },
@@ -581,8 +660,13 @@
           "params": {
             "workload": "text"
           },
-          "status": "todo",
-          "reason": "Not measured yet."
+          "status": "measured",
+          "metrics": {
+            "peak_device_memory_bytes": {
+              "value": 1205088256.0
+            }
+          },
+          "run": "gufo-2026-12-19-ad4b485e-memory"
         }
       ]
     }

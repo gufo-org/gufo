@@ -1,52 +1,61 @@
 # Qwen3-ASR benchmarks
 
-2026-09-21, Linux gfx1151, BF16, Nix production binary `ce73ab914d06`
-(SHA-256 prefix). Resident model; one warmup and three timed requests.
-RTF = request time / input duration, lower is better.
+The single-request, concurrency, loading and memory tables are from
+2026-12-19, Linux gfx1151 (Strix Halo), BF16, the Nix `release` build of main
+`ad4b485e`, measured over HTTP with
+`nix develop -c tools/bench/bench-model.py qwen3-asr`
+(see [benchmark methodology](../../benchmarks.md#model-benchmark-driver)).
+The same run wrote the [live-caption sample](samples/samples.json). RTF =
+request time / input duration, lower is better; real-time speed is its
+inverse.
 
-Warm-file-cache CLI model setup: **0.37 s**. Cold HTTP readiness after dependency
-removal: **TODO**. The decoder excludes the audio tower's weights, saving
-**606 MiB** of device storage; the complete 49-token transcript still passes.
+The decoder excludes the audio tower's weights, saving **606 MiB** of device
+storage; the complete transcript still passes.
 
 ## Single request
 
-15.05125-second English recording, 49 greedy output tokens matching the official
-reference. Timings include audio decoding, features, encoder and text generation;
-model loading is excluded.
+The 10-second English recording `tests/functional/fixtures/audio/clear-english-voice.wav`,
+language `en`, median of five warm requests after one warm-up. Median request
+is the wall time of a JSON response; first text is a separate streamed request
+(`stream=true`) to its first `transcript.text.delta`. Stage times come from the
+response's `Server-Timing`; the encoder column is features plus audio encoder.
+Model loading is excluded.
 
 <!-- bench:single-request -->
-| Audio length (s) | Median request (ms) | Real-time factor (x) | Real-time speed (x) | Audio encoder (ms) | Text prefill and generation (ms) |
-| ---: | ---: | ---: | ---: | ---: | ---: |
-| 15.05 | 985.67 | 0.0655 | 15.27 | 33.25 | 944.25 |
+| Audio length (s) | Median request (ms) | Real-time factor (x) | Real-time speed (x) | First text (ms) | Audio encoder (ms) | Text prefill and generation (ms) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 10.00 | 537.44 | 0.0537 | 18.6 | 103.91 | 28.11 | 507.36 |
 <!-- /bench -->
 
 Stage medians are measured separately; do not sum them into another headline.
-Native convolutions remove MIOpen and improve the encoder by 8.2% in the matched
-control. Complete-request latency remains about 0.99 s because text generation
-dominates; no substantial whole-model gain is claimed.
+Text generation dominates the request. Native convolutions remove MIOpen and
+improved the encoder by 8.2% in the matched control of 2026-09-21; no
+substantial whole-model gain is claimed.
 See [quality](QUALITY.md) and the
 [measurement record](artifacts/native-convolution.json).
 
 ## Concurrent HTTP and live transcription
 
-2026-12-08, Linux gfx1151, ROCm 10.1, BF16 `release` builds of main `3f661654`
-and PR #1812 after review, one toolchain. `gufo serve asr` at its defaults
-(`--context 1024`, 256 tokens per piece) with the 10 s
-`clear-english-voice.wav`, C identical requests per burst. One warmup, three
-bursts per C, two alternating legs per binary; medians, both legs agreed within
-1%. GTT is the device's `mem_info_gtt_used` over the warm server.
+`gufo serve asr` at its defaults (`--context 1024`, 256 tokens per piece) with
+the same clip, C identical streamed requests per burst: one warm-up burst and
+three timed bursts per C, medians over every request. First text is each
+request's first `transcript.text.delta`; real-time speed per request is the
+clip's length over the median request, and together it is C clips over the
+burst's wall time. GTT is the device's `mem_info_gtt_used` over the warm
+server.
 
 <!-- bench:multi-request -->
-| Concurrent requests | Median request (ms) | Extra GTT peak (MiB) | Extra GTT idle (MiB) |
-| ---: | ---: | ---: | ---: |
-| 1 | 590 | 0 | 0 |
-| 2 | 696 | 58 | 2 |
-| 4 | 896 | 174 | 2 |
-| 8 | 1,558 | 400 | 2 |
+| Concurrent requests | Median request (ms) | First text (ms) | Real-time speed per request (x) | Real-time speed (x) | Extra GTT peak (MiB) | Extra GTT idle (MiB) |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 538.56 | 104.94 | 18.6 | 18.5 | 72 | 72 |
+| 2 | 643.94 | 156.25 | 15.5 | 31.0 | 130 | 74 |
+| 4 | 844.62 | 259.80 | 11.8 | 47.3 | 246 | 74 |
+| 8 | 1,470.58 | 448.02 | 6.8 | 54.2 | 472 | 74 |
 <!-- /bench -->
 
-Main `3f661654` took 589, 1,172, 2,331 and 4,651 ms at C = 1, 2, 4 and 8: the
-PR is 1.00x, 1.68x, 2.60x and 2.98x as fast. Every transcript equals main's.
+When batching landed (2026-12-08, PR #1812 against main `3f661654`, JSON
+requests), main took 589, 1,172, 2,331 and 4,651 ms at C = 1, 2, 4 and 8, and
+the PR was 1.00x, 1.68x, 2.60x and 2.98x as fast. Every transcript equals main's.
 Up to eight pieces decode together in batched
 GEMV steps; each admitted piece is prefilled alone, because a shared prefill
 changes the GEMM shapes and with them the rounding (see
@@ -67,6 +76,25 @@ file. The final pass verifies the last hypothesis as drafts with a transformer p
 GEMM (and batched decode GEMV for `lm_head`), so a near tie can still resolve
 differently than offline decoding (seen with a forced German translation of the
 English test clip). NPU execution remains serialized.
+
+## Loading and memory
+
+Loading is HTTP readiness of `gufo serve asr` with the model's files dropped
+from the page cache. Memory is the peak device-global HIP memory in use
+(`hipMemGetInfo` total minus free, every 100 ms) over three requests of the
+clip, minus the use before the server started.
+
+<!-- bench:loading -->
+| Variant | Ready (s) |
+| --- | ---: |
+| 1.7B BF16 | 1.28 |
+<!-- /bench -->
+
+<!-- bench:memory -->
+| Workload | Peak device memory (GiB) |
+| --- | ---: |
+| 10 s clip | 5.12 |
+<!-- /bench -->
 
 ## Profile and reproduction
 
