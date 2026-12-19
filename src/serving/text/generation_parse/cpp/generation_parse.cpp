@@ -131,6 +131,11 @@ struct GenerationStream::Host {
       flags |= GUFO_GENERATION_NATIVE;
     if (dialect != nullptr && dialect->scan_tool_calls != nullptr)
       flags |= GUFO_GENERATION_DIALECT;
+    // Equal openers carry no type, so the schema settles each value.
+    if (dialect != nullptr && dialect->syntax && dialect->syntax->tagged &&
+        dialect->syntax->tagged->raw_value_open ==
+            dialect->syntax->tagged->typed_value_open)
+      flags |= GUFO_GENERATION_UNTYPED_VALUES;
     if (setup.track_spans)
       flags |= GUFO_GENERATION_TRACK_SPANS;
     if (setup.buffered)

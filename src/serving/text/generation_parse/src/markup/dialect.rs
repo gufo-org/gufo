@@ -2,7 +2,7 @@
 //! the declared schemas.
 
 use crate::args::json_out::{partial_string, prefix};
-use crate::args::schema::{accepts, resolve};
+use crate::args::schema::{accepts, may_be_string, resolve};
 use crate::args::{Argument, Call};
 use crate::config::{Error, Host, Markup, ScannedArgument, Tool};
 use crate::text::{trim, try_parse_json, utf8};
@@ -47,10 +47,20 @@ fn lists(root: &Value, property: &Value, value: &Value) -> Option<bool> {
 /// DeepSeek may still flag it a string (#1715). Other strings and unknown
 /// parameters stay as the dialect wrote them, so `null` under a nullable
 /// string stays `"null"`, as in llama.cpp.
+///
+/// With `untyped`, the dialect's tags carry no type marker (MiniMax writes
+/// `<days>3</days>`), so its scanner only guesses and a declared property's
+/// schema decides, as llama.cpp's MiniMax-M3 parser (common/parsers/
+/// minimax-m3.cpp at 1579b025) does (#2177): a schema that may be a string
+/// reads the text, so a `.json` file's content under `content: string`
+/// stays text; any other reads the JSON value it accepts, so `3` under
+/// `days: integer` is 3. A value llama.cpp would not parse keeps a string
+/// guess and rejects a JSON one.
 fn read_arguments(
     tools: &[Tool],
     name: &[u8],
     arguments: &[ScannedArgument],
+    untyped: bool,
 ) -> Result<Vec<Argument>, Error> {
     let schema = declared(tools, name);
     let mut converted = Vec::new();
@@ -61,7 +71,20 @@ fn read_arguments(
         if let Some((root, properties)) = schema
             && let Some(property) = property(properties, &argument.name)
         {
-            if !is_string {
+            if untyped {
+                if may_be_string(root, property) {
+                    is_string = true;
+                } else {
+                    match try_parse_json(trim(value))? {
+                        Some(parsed) if accepts(root, property, &parsed)? => {
+                            is_string = false;
+                            value = trim(value);
+                        }
+                        _ if is_string => {}
+                        _ => return Ok(converted),
+                    }
+                }
+            } else if !is_string {
                 match try_parse_json(trim(value))? {
                     Some(parsed) if accepts(root, property, &parsed)? => {}
                     _ => return Ok(converted),
@@ -81,11 +104,24 @@ fn read_arguments(
 }
 
 /// An unfinished string streams unless its `const`/`enum` lists a JSON value
-/// that may replace it once complete.
-fn streams_unfinished(tools: &[Tool], name: &[u8], argument: &ScannedArgument) -> bool {
-    let Some(schema) = declared(tools, name).and_then(|(root, properties)| {
-        property(properties, &argument.name).and_then(|property| resolve(root, property))
-    }) else {
+/// that may replace it once complete. With `untyped`, a declared property
+/// streams only a string the scanner reports while its schema may be a
+/// string, the only reading that keeps the text.
+fn streams_unfinished(
+    tools: &[Tool],
+    name: &[u8],
+    argument: &ScannedArgument,
+    untyped: bool,
+) -> bool {
+    let Some((root, property)) = declared(tools, name)
+        .and_then(|(root, properties)| Some((root, property(properties, &argument.name)?)))
+    else {
+        return true;
+    };
+    if untyped {
+        return argument.is_string && may_be_string(root, property);
+    }
+    let Some(schema) = resolve(root, property) else {
         return true;
     };
     let typed = |value: &Value| !matches!(value, Value::String(_));
@@ -125,7 +161,8 @@ pub fn parse_calls(
     spans.try_reserve(scanned.spans.len())?;
     spans.extend_from_slice(&scanned.spans);
     for invocation in scanned.calls {
-        let arguments = read_arguments(tools, &invocation.name, &invocation.arguments)?;
+        let arguments =
+            read_arguments(tools, &invocation.name, &invocation.arguments, markup.untyped_values)?;
         let schema_valid = arguments.len() == invocation.arguments.len();
         let valid = invocation.valid && schema_valid;
         if valid && invocation.complete {
@@ -139,7 +176,7 @@ pub fn parse_calls(
         let mut call = Call { name: utf8(&invocation.name)?, arguments, partial_arguments: None };
         if let Some(unfinished) = &invocation.unfinished
             && schema_valid
-            && streams_unfinished(tools, &invocation.name, unfinished)
+            && streams_unfinished(tools, &invocation.name, unfinished, markup.untyped_values)
         {
             partial_string(&mut call, &utf8(&unfinished.name)?, &utf8(&unfinished.value)?)?;
         }

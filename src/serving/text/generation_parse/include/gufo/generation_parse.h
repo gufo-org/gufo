@@ -144,6 +144,9 @@ typedef enum GufoGenerationToolChoice {
 #define GUFO_GENERATION_BUFFERED 16u
 /* Unconstrained output may open further thoughts after content. */
 #define GUFO_GENERATION_REASONING_REPEATS 32u
+/* The dialect's tagged values carry no type: the declared schema settles
+   each is_string. */
+#define GUFO_GENERATION_UNTYPED_VALUES 64u
 
 /* Every pointer is read during gufo_generation_new or gufo_generation_parse
    only; the callbacks and context stay in use until the handle is freed. */

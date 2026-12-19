@@ -30,6 +30,7 @@
 #include <map>
 #include <optional>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -273,6 +274,102 @@ void RegisterLedgerToolDialect() {
       .scan_tool_calls = &ScanLedgerToolCalls,
       .id = "ledger",
       .syntax = LedgerSyntax(),
+  });
+}
+
+// A tagged dialect whose values carry no type, as MiniMax-M3.1's
+// `<days>3</days>`: <<tag:NAME>><KEY>VALUE</KEY>...<</tag>>. Its scanner
+// guesses as such an extension does: a value that parses whole as JSON is
+// JSON, anything else a string. The declared schema then decides.
+constexpr std::string_view kTagOpen = "<<tag:";
+constexpr std::string_view kTagClose = "<</tag>>";
+
+void ScanTaggedToolCalls(
+    std::string_view text, std::span<const std::string_view> markers,
+    std::vector<gufo::ext::ScannedToolCall>* calls,
+    std::vector<std::pair<std::size_t, std::size_t>>* spans, bool partial) {
+  Expect(markers.size() == 1 && markers.front() == kTagOpen,
+         "the scanner receives its own markers");
+  const auto guess = [](std::string name, std::string value) {
+    bool json = true;
+    try {
+      (void)gufo::json::parse(value);
+    } catch (const std::exception&) {
+      json = false;
+    }
+    return gufo::ext::ScannedToolArgument{
+        .name = std::move(name), .value = std::move(value), .is_string = !json};
+  };
+  std::size_t cursor = 0;
+  while ((cursor = text.find(kTagOpen, cursor)) != std::string_view::npos) {
+    const auto begin = cursor;
+    const auto name_end = text.find(">>", begin + kTagOpen.size());
+    if (name_end == std::string_view::npos)
+      return;
+    gufo::ext::ScannedToolCall call;
+    call.name = std::string(text.substr(begin + kTagOpen.size(),
+                                        name_end - begin - kTagOpen.size()));
+    auto at = name_end + 2;
+    while (true) {
+      const auto rest = text.substr(at);
+      if (rest.starts_with(kTagClose)) {
+        call.valid = call.complete = true;
+        cursor = at + kTagClose.size();
+        if (spans)
+          spans->emplace_back(begin, cursor);
+        calls->push_back(std::move(call));
+        break;
+      }
+      const auto key_end = rest.find('>');
+      if (rest.empty() || kTagClose.starts_with(rest) || rest.front() != '<' ||
+          key_end == std::string_view::npos) {
+        // A call later text could still complete is reported unfinished.
+        if (partial && (rest.empty() || rest.front() == '<'))
+          calls->push_back(std::move(call));
+        return;
+      }
+      const auto key = std::string(rest.substr(1, key_end - 1));
+      const auto closer = "</" + key + ">";
+      const auto value_end = rest.find(closer, key_end + 1);
+      if (value_end == std::string_view::npos) {
+        if (partial) {
+          // Hold back a closer that may be arriving, so the value only grows.
+          auto value = rest.substr(key_end + 1);
+          value = value.substr(0, value.find('<'));
+          call.unfinished = gufo::ext::ScannedToolArgument{
+              .name = key, .value = std::string(value), .is_string = true};
+          calls->push_back(std::move(call));
+        }
+        return;
+      }
+      call.arguments.push_back(guess(
+          key, std::string(rest.substr(key_end + 1, value_end - key_end - 1))));
+      at += value_end + closer.size();
+    }
+  }
+}
+
+void RegisterTaggedToolDialect() {
+  gufo::ext::RegisterToolDialect({
+      .markers = {kTagOpen},
+      .closers = {kTagClose},
+      .scan_tool_calls = &ScanTaggedToolCalls,
+      .id = "tagged",
+      .syntax =
+          gufo::sampling::JsonConstraint::ToolSyntax{
+              .open = std::string(kTagOpen),
+              .name_suffix = ">>",
+              .close = std::string(kTagClose),
+              .name_delimiters = ">",
+              .tagged =
+                  gufo::sampling::JsonConstraint::TaggedArguments{
+                      .parameter_open = "<",
+                      .raw_value_open = ">",
+                      .typed_value_open = ">",
+                      .value_close_prefix = "</",
+                      .value_close_suffix = ">",
+                  },
+          },
   });
 }
 
@@ -930,6 +1027,7 @@ int main(int argc, char** argv) {
   Expect(argc >= 2,
          "usage: generation_parse_test CORPUS [--exhaustive | --write]");
   RegisterLedgerToolDialect();
+  RegisterTaggedToolDialect();
   const std::string_view mode = argc > 2 ? argv[2] : "";
   exhaustive = mode == "--exhaustive";
   const bool write = mode == "--write";

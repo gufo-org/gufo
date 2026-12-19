@@ -54,6 +54,10 @@ pub struct Markup {
     pub native: bool,
     /// A registered dialect scans the other markers.
     pub dialect: bool,
+    /// The dialect's tagged values carry no type marker (its `raw_value_open`
+    /// equals `typed_value_open`), so the declared schema settles each
+    /// `is_string`.
+    pub untyped_values: bool,
     /// Whitespace after an explicit end of reasoning that is framing.
     pub reasoning_separator: Vec<u8>,
     /// The Qwen call opener (`QwenToolSyntax::kCallOpen`).
