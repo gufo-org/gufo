@@ -203,6 +203,15 @@ public:
   /* Free memory below which the cache stops growing
    * (Policy::live_floor_bytes). */
   uint64_t FloorBytes() const;
+  /* Whether the cache lives in device memory the host does not share: an
+   * integrated GPU's dedicated memory where it exceeds the host's available
+   * memory (Windows with a BIOS carve-out). Host memory pressure then does
+   * not concern it. */
+  bool InDeviceMemory() const;
+  /* Memory the cache may grow into now, as a grant counts it: the free
+   * dedicated memory when InDeviceMemory, else the host memory available
+   * (gufo::ext::HostAvailableBytes). */
+  uint64_t AvailableBytes() const;
 
   /* Routes are device [n_tokens][top_k]; -1 marks a dropped row. On success
    * tables[0..pieces) hold the layer's device tables, valid until the next

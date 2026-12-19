@@ -718,11 +718,10 @@ struct ComponentTextCache::Impl {
   cache::ResourceCharge metadata;
 
   // Sizes a streamed model's expert cache once the sessions exist and the
-  // prompt cache committed its backing: what the cache holds plus the host
-  // memory available now, less the runner's headroom and the prompt-cache
-  // budget still to commit (`backing_bytes` beyond what was prepared). The
-  // backing may hold less than it prepares: the log reports what it
-  // committed.
+  // prompt cache committed its backing: what the cache holds plus the memory it
+  // may grow into (Store::AvailableBytes), less the runner's headroom and, in
+  // host memory, the prompt-cache budget still to commit (`pending`, logged
+  // with what the backing committed, which may be less than it prepared).
   void FitExpertCache(const TextRunnerExpertCacheClaim& claim,
                       std::size_t backing_bytes) const {
     if (!claim.store)
@@ -750,8 +749,9 @@ struct ComponentTextCache::Impl {
                                         ? resources->committed_backing_bytes()
                                         : prepared;
     const std::uint64_t cached = claim.store->GetStats().cache_bytes;
-    const std::uint64_t available = ext::HostAvailableBytes();
-    const std::uint64_t keep = claim.headroom_bytes + pending;
+    const std::uint64_t available = claim.store->AvailableBytes();
+    const std::uint64_t keep =
+        claim.headroom_bytes + (claim.store->InDeviceMemory() ? 0 : pending);
     const std::uint64_t grant =
         available > keep ? cached + (available - keep)
                          : cached - std::min(cached, keep - available);

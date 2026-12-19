@@ -94,7 +94,8 @@ turns it off and `--reasoning-effort low` shortens it; the
 
 ## Limits
 
-- Linux is tested; Windows builds but hasn't been run with this model.
+- Linux is tested. On Windows, a Strix Halo with 96 GiB of BIOS Variable
+  Graphics Memory keeps the expert cache there (77 GiB), not in Windows' RAM.
 - A streaming server's first requests are slower while the expert cache warms up.
 - Prompts run the decoder layers only over their last 140 tokens, as DeepSeek's
   own inference engine does; the

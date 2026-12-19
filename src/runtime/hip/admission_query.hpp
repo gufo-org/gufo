@@ -46,10 +46,13 @@ namespace detail {
   return false;
 }
 
+}  // namespace detail
+
 /// The OS video-memory budget of the current device, read only on an integrated
 /// GPU, whose memory is system RAM. Any failure reads as no budget.
 [[nodiscard]] inline std::optional<platform::GpuLocalBudget>
 QueryDeviceLocalBudget() {
+  using detail::HipSucceeded;
   int device = 0;
   int integrated = 0;
   hipDeviceProp_t properties{};
@@ -73,7 +76,17 @@ QueryDeviceLocalBudget() {
   return platform::QueryGpuLocalBudget(luid, *node);
 }
 
-}  // namespace detail
+/// The current integrated GPU's dedicated memory, where it exceeds
+/// `host_available` (PrefersDedicatedMemory): there a cache grows into it
+/// alone, not into the rest of the device heap, which is host RAM. Nullopt
+/// elsewhere, and where DXGI does not answer.
+[[nodiscard]] inline std::optional<std::uint64_t> QueryDedicatedMemory(
+    std::uint64_t host_available) {
+  const auto local = QueryDeviceLocalBudget();
+  if (!local || !PrefersDedicatedMemory(local->dedicated_bytes, host_available))
+    return std::nullopt;
+  return local->dedicated_bytes;
+}
 
 /// Reads the memory a state-capacity check admits against, on the current
 /// device. Returns nullopt only when hipMemGetInfo fails, as the check did
@@ -85,7 +98,7 @@ QueryDeviceLocalBudget() {
     return std::nullopt;
   AdmissionMemory memory;
   memory.hip_free_bytes = free_bytes;
-  memory.local = detail::QueryDeviceLocalBudget();
+  memory.local = QueryDeviceLocalBudget();
   if (memory.local.has_value()) {
     if (const auto host = platform::QueryHostMemory())
       memory.host_available_bytes = mem::LessOutstanding(host->available_bytes);

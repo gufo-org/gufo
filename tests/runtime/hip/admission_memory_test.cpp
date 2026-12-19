@@ -164,5 +164,40 @@ int main() {
     }
   }
 
+  // The expert cache's placement. A Strix Halo under Windows with 96 GiB of
+  // Variable Graphics Memory: 95.8 GiB dedicated, about 17 GiB of host RAM
+  // free; with the default 2 GiB, host RAM is the larger.
+  using gufo::hip::DedicatedFreeBytes;
+  using gufo::hip::PrefersDedicatedMemory;
+  Expect(PrefersDedicatedMemory(95 * kGiB, 17 * kGiB),
+         "a carve-out above the host's free RAM holds the cache");
+  Expect(!PrefersDedicatedMemory(2 * kGiB, 100 * kGiB),
+         "a small carve-out leaves the cache in host RAM");
+  Expect(!PrefersDedicatedMemory(17 * kGiB, 17 * kGiB),
+         "equal sizes leave the cache in host RAM");
+  Expect(!PrefersDedicatedMemory(0, 0), "an unknown carve-out never holds it");
+
+  // As measured there: HIP's 107.9 GiB heap is the 95.8 GiB carve-out plus
+  // 12.0 GiB of host RAM, which allocations take only once the carve-out is
+  // full.
+  constexpr std::uint64_t kTotal = 115822067712;
+  constexpr std::uint64_t kDedicated = 102895403008;
+  constexpr std::uint64_t kShared = kTotal - kDedicated;
+  Expect(DedicatedFreeBytes(kTotal, kTotal, kDedicated) == kDedicated,
+         "an empty heap leaves the whole carve-out");
+  Expect(DedicatedFreeBytes(29745573888, kTotal, kDedicated) ==
+             29745573888 - kShared,
+         "the shared part is not dedicated memory");
+  Expect(DedicatedFreeBytes(kShared, kTotal, kDedicated) == 0,
+         "a full carve-out leaves nothing");
+  Expect(DedicatedFreeBytes(kShared - 1, kTotal, kDedicated) == 0,
+         "an overdrawn carve-out must not wrap around");
+  Expect(DedicatedFreeBytes(8 * kGiB, 16 * kGiB, 0) == 8 * kGiB,
+         "without a dedicated size HIP's free bytes stand");
+  Expect(DedicatedFreeBytes(8 * kGiB, 16 * kGiB, 24 * kGiB) == 8 * kGiB,
+         "a dedicated size covering the heap leaves HIP's free bytes");
+  Expect(DedicatedFreeBytes(kMax, kMax, kMax - 1) == kMax - 1,
+         "large figures do not overflow");
+
   std::cout << "Admission memory checks passed.\n";
 }

@@ -220,7 +220,7 @@ gufo::expert_stream::Store* ds41_expert_store_handle(ds41_expert_store* store) {
 bool ds41_expert_store_fit_available(ds41_expert_store* store) {
   if (!store)
     return false;
-  const uint64_t available = gufo::ext::HostAvailableBytes();
+  const uint64_t available = store->store->AvailableBytes();
   const uint64_t cached = store->store->GetStats().cache_bytes;
   return store->store->Fit(
       cached + (available > store->headroom ? available - store->headroom : 0));

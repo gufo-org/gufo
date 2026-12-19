@@ -11,6 +11,11 @@ namespace gufo::platform {
 struct GpuLocalBudget {
   std::uint64_t budget_bytes{0};
   std::uint64_t usage_bytes{0};
+  /// The adapter's dedicated video memory (DXGI's DedicatedVideoMemory): on
+  /// an integrated GPU, the RAM the firmware reserves for it (a BIOS carve-out
+  /// such as Variable Graphics Memory), which the host does not see. 0 when
+  /// unknown.
+  std::uint64_t dedicated_bytes{0};
 };
 
 /// Budget and current usage of the local memory segment group of the GPU

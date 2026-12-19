@@ -459,11 +459,14 @@ struct TextRunnerPool::Impl {
   // A streamed model's expert cache fills the host down to its own floor on
   // purpose, so below the host reserve is its steady state, not pressure.
   // Below that floor (or the free CMA pages), another process took the
-  // memory. Missing without streaming: the host reserve applies.
+  // memory. Missing without streaming, and for a cache in the GPU's dedicated
+  // memory, which leaves the host alone and frees none of it: the host
+  // reserve applies.
   std::optional<std::uint64_t> ExpertReserve(
       const ext::HostMemorySample& sample) const {
 #if defined(ENGINE_ENABLE_HIP)
-    if (const auto* store = validated.resources.expert_cache.store)
+    if (const auto* store = validated.resources.expert_cache.store;
+        store && !store->InDeviceMemory())
       return std::max<std::uint64_t>(sample.cma_free, store->FloorBytes());
 #endif
     (void)sample;
