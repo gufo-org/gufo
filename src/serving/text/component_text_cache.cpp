@@ -45,38 +45,6 @@ thread_local const ComponentTextCache::DiskClockTesting* disk_clock_testing{};
 // The checkpoint DiscardRetiredWrites is discarding on this thread: its
 // completion runs inside DiscardPending, here, only when it was discarded.
 thread_local std::uint64_t discarding_checkpoint{};
-// The terms behind a claimed host ceiling (the last ceiling sample), with the
-// sample's own ceiling when the claim differs: a runner clamped or raised it,
-// or a later call sampled again (docs/internal/cache.md).
-std::string CeilingTermsText(std::optional<std::size_t> claimed) {
-  const auto sample = ext::LastSnapshotCeilingSample();
-  if (!claimed || !sample)
-    return {};
-  std::string text = " " + ext::DescribeHostCeilingTerms(*sample);
-  if (const auto own = ext::SnapshotCeilingBytes(*sample); own != *claimed)
-    text += " sample_ceiling_bytes=" + std::to_string(own);
-  return text;
-}
-
-// The backing a refused capture had and what stopped it growing: a refusal
-// far below the budget is the host's reserve, not the budget (#1898). The
-// committed bytes include those given back under host pressure, and the
-// payload capacity sits below the budget by the metadata share.
-std::string BackingFields(const cache::ComponentCacheResources& resources) {
-  if (!resources.committed_backing_bytes)
-    return {};
-  const char* limit =
-      resources.backing_limit ? resources.backing_limit() : nullptr;
-  const auto bytes = [](const std::function<std::size_t()>& field) {
-    return std::to_string(field ? field() : 0);
-  };
-  return " backing_committed_bytes=" +
-         std::to_string(resources.committed_backing_bytes()) +
-         " backing_surrendered_bytes=" +
-         bytes(resources.surrendered_backing_bytes) +
-         " backing_capacity_bytes=" + bytes(resources.backing_capacity_bytes) +
-         " backing_limited=" + (limit ? limit : "none");
-}
 }  // namespace
 struct ComponentTextCache::Impl {
   struct Entry {
