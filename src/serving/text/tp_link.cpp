@@ -703,6 +703,11 @@ bool Establish(std::uint8_t rank, net::Socket socket,
                  message, "TP RDMA link", error);
   };
   bool ok = rank == 0 ? receive() && send() : send() && receive();
+  if (!ok && error != nullptr) {
+    // A peer on TCP frames never sends its link description, so this rank
+    // times out here while the peer waits for the next connection.
+    *error += " (RDMA link setup; both ranks need the same --tp-transport)";
+  }
   ok = ok && link->Connect(peer, error);
   std::array<std::uint8_t, 1> ready{1};
   RawIo io{socket, Clock::now() + options.proof_timeout};
