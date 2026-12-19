@@ -107,6 +107,12 @@ void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
 void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
             float* y, int ldy, int rows, Epilogue ep);
 
+/// kF16 GemmQ8, kStore, with F16 outputs: y[t*ldy + r] is the F32 call's
+/// value rounded to F16 once (rows of ldy halves). For a GEMM whose only
+/// consumer rounds its input to F16 (latent_down into MoeUpGemm).
+void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
+            _Float16* y, int ldy, int rows);
+
 /// Tokens per MoE grouping pass: MoeUpGemm / MoeDownGemm calls of up to
 /// this many tokens read each expert's weights once.
 inline constexpr int kMoePassTokens = 16384;
@@ -124,6 +130,12 @@ inline constexpr int kMoePassTokens = 16384;
 /// intermediate layout (per pass of kMoePassTokens tokens, the F16 values down
 /// rounds h to, in bucket order), not to be read by anything else.
 void MoeUpGemm(hipStream_t s, const Mxfp4Experts& up, const float* latent,
+               const std::int32_t* ids, float* h, int rows, void* scratch,
+               ActPrecision p = ActPrecision::kF16);
+
+/// MoeUpGemm on an F16 latent (each value the F32 latent rounded once, rows
+/// of up.k halves): the same h as the F32 call, kF16 / kF16Fold only.
+void MoeUpGemm(hipStream_t s, const Mxfp4Experts& up, const _Float16* latent,
                const std::int32_t* ids, float* h, int rows, void* scratch,
                ActPrecision p = ActPrecision::kF16);
 

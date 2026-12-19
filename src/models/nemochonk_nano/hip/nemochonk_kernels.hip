@@ -518,7 +518,7 @@ __global__ __launch_bounds__(256) void HcWriteReadKernel(
 
 __global__ __launch_bounds__(256) void RmsNormKernel(
     const float* __restrict__ x, int ldx, const float* __restrict__ w,
-    float* __restrict__ out, int ldo, int dim, float eps) {
+    float* __restrict__ out, int ldo, int dim, float eps, int out_f16) {
   __shared__ float red[32];
   const float* xr = x + static_cast<std::size_t>(blockIdx.x) * ldx;
   float ss = 0.0f;
@@ -526,9 +526,9 @@ __global__ __launch_bounds__(256) void RmsNormKernel(
     ss = fmaf(xr[i], xr[i], ss);
   ss = BlockSum(ss, red);
   const float scale = 1.0f / sqrtf(ss / dim + eps);
-  float* o = out + static_cast<std::size_t>(blockIdx.x) * ldo;
+  float* o = HcRow(out, out_f16 != 0, blockIdx.x, ldo);
   for (int i = threadIdx.x; i < dim; i += blockDim.x)
-    o[i] = (xr[i] * scale) * w[i];
+    HcStore(o, out_f16 != 0, i, (xr[i] * scale) * w[i]);
 }
 
 __global__ __launch_bounds__(256) void LayerNormKernel(
@@ -834,7 +834,7 @@ __global__ __launch_bounds__(kRecurThreads) void GdpRecurKernel(
 /// grid (heads, rows), one wave: o * silu(gate), per-head rmsnorm, * norm.
 __global__ __launch_bounds__(32) void GdpGateNormKernel(
     float* __restrict__ o, int ldo, const float* __restrict__ gate, int ld_gate,
-    const float* __restrict__ norm, float eps) {
+    const float* __restrict__ norm, float eps, _Float16* __restrict__ out16) {
   const int h = blockIdx.x, t = blockIdx.y, lane = threadIdx.x;
   float* row = o + static_cast<std::size_t>(t) * ldo + h * kGdpValue;
   const float* gr =
@@ -848,9 +848,18 @@ __global__ __launch_bounds__(32) void GdpGateNormKernel(
   }
   ss = WaveSum(ss);
   const float scale = 1.0f / sqrtf(ss / kGdpValue + eps);
+  _Float16* row16 =
+      out16 != nullptr
+          ? out16 + static_cast<std::size_t>(t) * ldo + h * kGdpValue
+          : nullptr;
 #pragma unroll
-  for (int j = 0; j < 2; ++j)
-    row[lane + 32 * j] = (v[j] * scale) * norm[h * kGdpValue + lane + 32 * j];
+  for (int j = 0; j < 2; ++j) {
+    const float y = (v[j] * scale) * norm[h * kGdpValue + lane + 32 * j];
+    if (row16 != nullptr)
+      row16[lane + 32 * j] = static_cast<_Float16>(y);
+    else
+      row[lane + 32 * j] = y;
+  }
 }
 
 // ---- attention -------------------------------------------------------------
@@ -1637,9 +1646,10 @@ void HcWrite(hipStream_t s, float* streams, int rows, const float* mix,
 }
 
 void RmsNorm(hipStream_t s, const float* x, int ldx, const float* w, float* out,
-             int ldo, int dim, int rows, float eps) {
+             int ldo, int dim, int rows, float eps, bool out_f16) {
   if (rows > 0)
-    RmsNormKernel<<<rows, 256, 0, s>>>(x, ldx, w, out, ldo, dim, eps);
+    RmsNormKernel<<<rows, 256, 0, s>>>(x, ldx, w, out, ldo, dim, eps,
+                                       out_f16 ? 1 : 0);
 }
 
 void LayerNorm(hipStream_t s, const float* x, int ldx, const float* w,
@@ -1713,10 +1723,11 @@ void GdpRecur(hipStream_t s, float* state, const float* conv_out,
 }
 
 void GdpGateNorm(hipStream_t s, float* o, const float* gate, int ld_gate,
-                 const float* norm, int rows, float eps, int ldo) {
+                 const float* norm, int rows, float eps, int ldo,
+                 _Float16* out16) {
   if (rows > 0)
-    GdpGateNormKernel<<<dim3(kGdpHeads, rows), 32, 0, s>>>(o, ldo, gate,
-                                                           ld_gate, norm, eps);
+    GdpGateNormKernel<<<dim3(kGdpHeads, rows), 32, 0, s>>>(
+        o, ldo, gate, ld_gate, norm, eps, out16);
 }
 
 void StoreF16Rows(hipStream_t s, const float* x, int ldx, __half* cache,

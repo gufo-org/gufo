@@ -117,7 +117,7 @@ void HcWrite2Read(hipStream_t s, float* streams, int rows, const float* mix0,
 /// rmsnorm over rows of `dim` (in place allowed): out = x / sqrt(mean x^2 +
 /// eps) * w.
 void RmsNorm(hipStream_t s, const float* x, int ldx, const float* w, float* out,
-             int ldo, int dim, int rows, float eps);
+             int ldo, int dim, int rows, float eps, bool out_f16 = false);
 
 /// LayerNorm with weight and bias over rows of `dim`.
 void LayerNorm(hipStream_t s, const float* x, int ldx, const float* w,
@@ -172,9 +172,11 @@ void GdpRecur(hipStream_t s, float* state, const float* conv_out,
 void Add(hipStream_t s, const float* a, const float* b, float* out,
          std::size_t n);
 
-/// out = rmsnorm_per_head64(o * silu(gate)) * norm, in place on o.
+/// out = rmsnorm_per_head64(o * silu(gate)) * norm, in place on o; or, with
+/// out16, into out16 as F16 (rounded once, rows of ldo halves; o is only read).
 void GdpGateNorm(hipStream_t s, float* o, const float* gate, int ld_gate,
-                 const float* norm, int rows, float eps, int ldo = 1536);
+                 const float* norm, int rows, float eps, int ldo = 1536,
+                 _Float16* out16 = nullptr);
 
 /// Stores one F32 row per token as F16 at cache rows [pos0, pos0 + rows).
 void StoreF16Rows(hipStream_t s, const float* x, int ldx, __half* cache,

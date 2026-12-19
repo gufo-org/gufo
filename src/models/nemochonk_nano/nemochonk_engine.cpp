@@ -798,13 +798,13 @@ void Engine::Mm(Scratch& sc, const hipk::Q8Matrix& w, const float* x, int ldx,
 }
 
 void Engine::MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x,
-                    bool x_f16, float* y, int ldy, int rows,
+                    bool x_f16, int ldx, float* y, int ldy, int rows,
                     hipk::Epilogue ep) {
   if (x_f16)
-    hipk::GemmQ8(stream_, w, reinterpret_cast<const _Float16*>(x), kLdE, y, ldy,
+    hipk::GemmQ8(stream_, w, reinterpret_cast<const _Float16*>(x), ldx, y, ldy,
                  rows, ep);
   else
-    Mm(sc, w, x, kLdE, y, ldy, rows, ep);
+    Mm(sc, w, x, ldx, y, ldy, rows, ep);
 }
 
 void Engine::MqaStoreKv(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
@@ -894,29 +894,38 @@ void Engine::MoeFfn(const DeviceBlock& b, Scratch& sc, int rows,
     hipk::GemvDense(st, b.router, xs, kLdE, sc.rlogits, C::kExperts, rows);
   hipk::RouterSelect(st, sc.rlogits, b.router_bias,
                      config_.expert_weights_scale, sc.ids, sc.wts, rows);
-  Mm(sc, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
-     hipk::Epilogue::kStore);
   if (sc.prefill) {
     const auto fold = [](bool exact) {
       return exact ? hipk::ActPrecision::kF16Fold : kPrefillPrecision;
     };
-    hipk::MoeUpGemm(st, b.up_exps, sc.lat, sc.ids, sc.h, rows, sc.moe_scratch,
+    // The latent's only consumer (up) rounds it to F16: store it as F16 in
+    // hid (free until up_shexp; down then writes the combine into lat).
+    static_assert(kPrefillPrecision != hipk::ActPrecision::kF16x2,
+                  "F16 latent: up at kF16 / kF16Fold");
+    _Float16* lat16 = reinterpret_cast<_Float16*>(sc.hid);
+    hipk::GemmQ8(st, b.latent_down, xs, kLdE, lat16, C::kLatent, rows);
+    hipk::MoeUpGemm(st, b.up_exps, lat16, sc.ids, sc.h, rows, sc.moe_scratch,
                     fold(b.fold_up));
     hipk::MoeDownGemm(st, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot, sc.lat,
                       rows, sc.moe_scratch, fold(b.fold_down));
   } else {
+    Mm(sc, b.latent_down, xs, kLdE, sc.lat, C::kLatent, rows,
+       hipk::Epilogue::kStore);
     hipk::MoeUp(st, b.up_exps, sc.lat, sc.ids, sc.h, rows);
     hipk::MoeDown(st, b.down_exps, sc.h, sc.ids, sc.wts, sc.yslot, sc.lat,
                   rows);
   }
+  // The normed latent only feeds latent_up: F16 in prompt passes.
+  const bool latn_f16 =
+      sc.prefill && kPrefillPrecision == hipk::ActPrecision::kF16;
   hipk::RmsNorm(st, sc.lat, C::kLatent, b.routed_norm, sc.latn, kLdLat,
-                C::kLatent, rows, eps);
-  MmRead(sc, b.up_shexp, xf, xf_f16, sc.hid, kLdHid, rows,
+                C::kLatent, rows, eps, latn_f16);
+  MmRead(sc, b.up_shexp, xf, xf_f16, kLdE, sc.hid, kLdHid, rows,
          hipk::Epilogue::kRelu2);
   Mm(sc, b.down_shexp, sc.hid, kLdHid, sc.upd, kLdU, rows,
      hipk::Epilogue::kStore);
-  Mm(sc, b.latent_up, sc.latn, kLdLat, sc.upd, kLdU, rows,
-     hipk::Epilogue::kAdd);
+  MmRead(sc, b.latent_up, sc.latn, latn_f16, kLdLat, sc.upd, kLdU, rows,
+         hipk::Epilogue::kAdd);
 }
 
 void Engine::Block(Session& s, Scratch& sc, int il, int rows,
@@ -999,9 +1008,14 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                   Fused::kGdpBeta, b.gdp_a, b.gdp_dt_bias, sc.beta, sc.g, rows);
     hipk::GdpRecur(st, g.state, sc.conv, sc.beta, sc.g, sc.o, rows, snap,
                    kLdGdp, sc.captures > 0 ? &cap : nullptr);
+    // In prompt passes the gated norm goes to xf as F16 (xf is free until
+    // the FFN read): only gdp_out reads it, which rounds it to F16 anyway.
+    float* o16 = f16_reads ? sc.xf : nullptr;
     hipk::GdpGateNorm(st, sc.o, sc.proj + Fused::kGdpGate, Fused::kGdpRows,
-                      b.gdp_norm, rows, eps, kLdGdp);
-    Mm(sc, b.gdp_out, sc.o, kLdGdp, sc.upd, kLdU, rows, hipk::Epilogue::kStore);
+                      b.gdp_norm, rows, eps, kLdGdp,
+                      reinterpret_cast<_Float16*>(o16));
+    MmRead(sc, b.gdp_out, o16 != nullptr ? o16 : sc.o, o16 != nullptr, kLdGdp,
+           sc.upd, kLdU, rows, hipk::Epilogue::kStore);
   } else {
     MqaMixer(b, s.mqa[il], sc, rows, pos0, sc.xa);
   }
@@ -1024,7 +1038,7 @@ void Engine::Block(Session& s, Scratch& sc, int il, int rows,
                       nullptr, nullptr, eps, kLdE, kLdU, f16_reads);
   }
   if (b.kind.ffn == Ffn::kDense) {
-    MmRead(sc, b.dense_up, sc.xf, f16_reads, sc.hid, kLdHid, rows,
+    MmRead(sc, b.dense_up, sc.xf, f16_reads, kLdE, sc.hid, kLdHid, rows,
            hipk::Epilogue::kRelu2);
     Mm(sc, b.dense_down, sc.hid, kLdHid, sc.upd, kLdU, rows,
        hipk::Epilogue::kStore);

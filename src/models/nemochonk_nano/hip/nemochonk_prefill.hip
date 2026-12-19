@@ -707,8 +707,10 @@ __global__ __launch_bounds__(256) void GdpConvHistFromKernel(
 /// is unrolled without per-fragment branches. The per-output arithmetic is
 /// GemmQ8Kernel's (verified byte-identical), so values do not change.
 template<int TMW, int TN, int NW, int NA, bool Occ1 = false, bool XH = false,
-         bool Conv = false>
+         bool Conv = false, bool YH = false>
 __global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
+  // YH: y holds F16 (ldy halves), each value stored once rounded (kStore).
+  static_assert(!(YH && Conv), "F16 output: plain epilogue");
   // Occ1: claim all 256 VGPRs, so one block per WGP (the code is the same).
   if constexpr (Occ1)
     asm volatile("" ::: "v255");
@@ -899,8 +901,14 @@ __global__ __launch_bounds__(NW* kWave) void GemmQ8RegWKernel(GemmArgs g) {
         const int tl = m * 16 + 2 * e + hi;
         if (tl >= count)
           continue;
-        float* out = g.y + static_cast<std::size_t>(t0 + tl) * g.ldy + col;
         const float v = acc[m][j][e];
+        if constexpr (YH) {
+          reinterpret_cast<_Float16*>(
+              g.y)[static_cast<std::size_t>(t0 + tl) * g.ldy + col] =
+              static_cast<_Float16>(v);
+          continue;
+        }
+        float* out = g.y + static_cast<std::size_t>(t0 + tl) * g.ldy + col;
         if (g.ep == static_cast<int>(Epilogue::kAdd))
           *out = *out + v;
         else if (g.ep == static_cast<int>(Epilogue::kRelu2))
@@ -1206,8 +1214,9 @@ __device__ __forceinline__ void MoeUnit(const GemmArgs& g,
 constexpr int kMoeRegWNa = 6;  // fragments of the largest tile (96 tokens)
 
 template<int NA, bool Up, int NW, int KC, bool Pair, bool Fold = false,
-         bool Mixed = false>
+         bool Mixed = false, bool XH = false>
 __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
+  // XH: up's latent already F16 (the values staging rounds F32 to).
   constexpr int kThreads = NW * kWave, kUnitRows = 16 * NW;
   constexpr int kKc = KC, kStride = kKc + 8;  // halves
   constexpr int kCb = KC / 32;                // blocks per chunk
@@ -1259,7 +1268,8 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
     unsigned e;
   };
 
-  using Elem = std::conditional_t<Up, float4, v4h>;
+  constexpr bool kXf32 = Up && !XH;  // x in F32, rounded at staging
+  using Elem = std::conditional_t<kXf32, float4, v4h>;
   int src[kPf];
   Elem av[kPf];
   const auto set_src = [&](const Unit& un) {
@@ -1277,7 +1287,7 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
     for (int p = 0; p < kPf; ++p) {
       const unsigned at = static_cast<unsigned>(src[p] * g.ldx) +
                           ((tid + p * kThreads) % (kKc / 4)) * 4 + c * kKc;
-      if constexpr (Up)
+      if constexpr (kXf32)
         av[p] = *reinterpret_cast<const float4*>(g.x + at);
       else
         av[p] = *reinterpret_cast<const v4h*>(
@@ -1289,7 +1299,7 @@ __global__ __launch_bounds__(NW* kWave) void MoeRegWKernel(GemmArgs g) {
     for (int p = 0; p < kPf; ++p) {
       const int f = tid + p * kThreads;
       v4h h;
-      if constexpr (Up)
+      if constexpr (kXf32)
         h = v4h{static_cast<_Float16>(av[p].x), static_cast<_Float16>(av[p].y),
                 static_cast<_Float16>(av[p].z), static_cast<_Float16>(av[p].w)};
       else
@@ -1806,14 +1816,15 @@ bool OneBlockPerWgp(int k, int blocks) {
   return eff(1) > 1.1 * eff(2);
 }
 
-template<int TMW, int TN, int NW, bool XH, bool Conv = false, int NA = TMW>
+template<int TMW, int TN, int NW, bool XH, bool Conv = false, bool YH = false,
+         int NA = TMW>
 void LaunchQ8RegWTail(hipStream_t s, const GemmArgs& g, int na) {
   if constexpr (NA > 0) {
     if (na != NA)
-      return LaunchQ8RegWTail<TMW, TN, NW, XH, Conv, NA - 1>(s, g, na);
+      return LaunchQ8RegWTail<TMW, TN, NW, XH, Conv, YH, NA - 1>(s, g, na);
     GemmArgs a = g;
     a.panel = 1;
-    GemmQ8RegWKernel<TMW, TN, NW, NA, false, XH, Conv>
+    GemmQ8RegWKernel<TMW, TN, NW, NA, false, XH, Conv, YH>
         <<<Blocks(g.n, NW * 16 * TN), NW * kWave, 0, s>>>(a);
   }
 }
@@ -1821,7 +1832,8 @@ void LaunchQ8RegWTail(hipStream_t s, const GemmArgs& g, int na) {
 /// Whole token tiles in one launch (all fragments live), a partial last tile
 /// in a second launch with only its live fragments: the same per-output
 /// arithmetic, so the split changes no value.
-template<int TMW, int TN, int NW, bool XH = false, bool Conv = false>
+template<int TMW, int TN, int NW, bool XH = false, bool Conv = false,
+         bool YH = false>
 void LaunchQ8RegWX(hipStream_t s, const GemmArgs& g) {
   constexpr int kBm = 16 * TMW, kBn = NW * 16 * TN;
   const int full = g.rows / kBm, rem = g.rows % kBm;
@@ -1831,10 +1843,10 @@ void LaunchQ8RegWX(hipStream_t s, const GemmArgs& g) {
     a.panel = PanelTiles(a, kBm);
     // Long K: one block per WGP.
     if (OneBlockPerWgp(g.k, full * Blocks(g.n, kBn)))
-      GemmQ8RegWKernel<TMW, TN, NW, TMW, true, XH, Conv>
+      GemmQ8RegWKernel<TMW, TN, NW, TMW, true, XH, Conv, YH>
           <<<full * Blocks(g.n, kBn), NW * kWave, 0, s>>>(a);
     else
-      GemmQ8RegWKernel<TMW, TN, NW, TMW, false, XH, Conv>
+      GemmQ8RegWKernel<TMW, TN, NW, TMW, false, XH, Conv, YH>
           <<<full * Blocks(g.n, kBn), NW * kWave, 0, s>>>(a);
   }
   if (rem > 0) {
@@ -1845,12 +1857,16 @@ void LaunchQ8RegWX(hipStream_t s, const GemmArgs& g) {
           reinterpret_cast<const _Float16*>(g.x) + off * g.ldx);
     else
       a.x += off * g.ldx;
-    a.y += off * g.ldy;
+    if constexpr (YH)
+      a.y = reinterpret_cast<float*>(reinterpret_cast<_Float16*>(g.y) +
+                                     off * g.ldy);
+    else
+      a.y += off * g.ldy;
     if (a.cout != nullptr)
       a.cout += off * g.cch;
     a.row0 += static_cast<int>(off);
     a.rows = rem;
-    LaunchQ8RegWTail<TMW, TN, NW, XH, Conv>(s, a, Blocks(rem, 16));
+    LaunchQ8RegWTail<TMW, TN, NW, XH, Conv, YH>(s, a, Blocks(rem, 16));
   }
 }
 
@@ -2176,15 +2192,16 @@ void LaunchMoe(hipStream_t s, const GemmArgs& g) {
 }
 
 /// kF16: one Reg-W launch per tile class, the largest tiles first.
-template<bool Up, bool Fold = false, int NA = kMoeRegWNa>
+template<bool Up, bool Fold = false, bool XH = false, int NA = kMoeRegWNa>
 void LaunchMoeRegW(hipStream_t s, const GemmArgs& g) {
   if constexpr (NA > 0) {
     constexpr int kNw = 16, kKc = 128;
     // Down rows are 2 KiB long: whole lines per load (Pair).
-    constexpr auto kernel = MoeRegWKernel<NA, Up, kNw, kKc, !Up, Fold>;
+    constexpr auto kernel =
+        MoeRegWKernel<NA, Up, kNw, kKc, !Up, Fold, false, XH>;
     static const int grid = PersistentGrid(kernel, kNw * kWave);
     kernel<<<grid, kNw * kWave, 0, s>>>(g);
-    LaunchMoeRegW<Up, Fold, NA - 1>(s, g);
+    LaunchMoeRegW<Up, Fold, XH, NA - 1>(s, g);
   }
 }
 
@@ -2200,7 +2217,7 @@ void LaunchMoeRegWMixed(hipStream_t s, const GemmArgs& g) {
 
 void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
              float* y, int ldy, int rows, int in_div, int ep,
-             const MoeScratch& m, ActPrecision p) {
+             const MoeScratch& m, ActPrecision p, bool xh = false) {
   GemmArgs g{};
   g.wq = w.qs;
   g.ws = w.e;
@@ -2223,10 +2240,12 @@ void MoeGemm(hipStream_t s, const Mxfp4Experts& w, const float* x, int ldx,
     else
       LaunchMoe<true, false>(s, g);
   } else if (up) {
+    // xh: x holds F16 (kF16 / kF16Fold only).
     if (p == ActPrecision::kF16Fold)
-      LaunchMoeRegW<true, true>(s, g);
+      xh ? LaunchMoeRegW<true, true, true>(s, g)
+         : LaunchMoeRegW<true, true>(s, g);
     else
-      LaunchMoeRegW<true>(s, g);
+      xh ? LaunchMoeRegW<true, false, true>(s, g) : LaunchMoeRegW<true>(s, g);
   } else {
     // Down: all classes in one launch (the tail classes' short launches
     // under-fill the device; measured -1 ms per layer on real routing).
@@ -2410,6 +2429,25 @@ void GemmQ8GdpConv(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
               norm_channels, rows, cap);
 }
 
+void GemmQ8(hipStream_t s, const Q8Matrix& w, const float* x, int ldx,
+            _Float16* y, int ldy, int rows) {
+  if (rows <= 0)
+    return;
+  GemmArgs g{};
+  g.wq = reinterpret_cast<const std::uint8_t*>(w.qs);
+  g.ws = reinterpret_cast<const std::uint8_t*>(w.d);
+  g.n = w.n;
+  g.k = w.k;
+  g.ldq = w.ldq;
+  g.x = x;
+  g.ldx = ldx;
+  g.y = reinterpret_cast<float*>(y);
+  g.ldy = ldy;
+  g.rows = rows;
+  g.ep = static_cast<int>(Epilogue::kStore);
+  LaunchQ8RegWX<8, 1, 16, false, false, true>(s, g);
+}
+
 void GemmQ8(hipStream_t s, const Q8Matrix& w, const _Float16* x, int ldx,
             float* y, int ldy, int rows, Epilogue ep) {
   if (rows <= 0)
@@ -2445,6 +2483,21 @@ void MoeUpGemm(hipStream_t s, const Mxfp4Experts& up, const float* latent,
     MoeGemm(s, up, latent + static_cast<std::size_t>(t0) * up.k, up.k,
             h + static_cast<std::size_t>(t0) * kUsed * up.n, up.n, n * kUsed,
             kUsed, static_cast<int>(Epilogue::kRelu2), m, p);
+  }
+}
+
+void MoeUpGemm(hipStream_t s, const Mxfp4Experts& up, const _Float16* latent,
+               const std::int32_t* ids, float* h, int rows, void* scratch,
+               ActPrecision p) {
+  const MoeScratch m = Carve(scratch);
+  for (int t0 = 0; t0 < rows; t0 += kGroupTokens) {
+    const int n = std::min(kGroupTokens, rows - t0);
+    Group(s, ids + static_cast<std::size_t>(t0) * kUsed, n, m, p, true);
+    MoeGemm(s, up,
+            reinterpret_cast<const float*>(latent +
+                                           static_cast<std::size_t>(t0) * up.k),
+            up.k, h + static_cast<std::size_t>(t0) * kUsed * up.n, up.n,
+            n * kUsed, kUsed, static_cast<int>(Epilogue::kRelu2), m, p, true);
   }
 }
 

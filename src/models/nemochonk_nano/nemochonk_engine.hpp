@@ -296,7 +296,7 @@ private:
           float* y, int ldy, int rows, hipk::Epilogue ep);
   /// Mm of an HC read that holds F16 values when `x_f16` (prompt passes).
   void MmRead(Scratch& sc, const hipk::Q8Matrix& w, const float* x, bool x_f16,
-              float* y, int ldy, int rows, hipk::Epilogue ep);
+              int ldx, float* y, int ldy, int rows, hipk::Epilogue ep);
   /// Attention mixer of an MQA block on `xa` into sc.upd.
   void MqaMixer(const DeviceBlock& b, Session::Mqa& kv, Scratch& sc, int rows,
                 std::size_t pos0, const float* xa);
