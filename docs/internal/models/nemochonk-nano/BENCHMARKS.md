@@ -20,6 +20,9 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 | 32,768 | TODO | TODO | TODO | TODO | TODO | TODO |
 | 65,536 | TODO | TODO | TODO | TODO | TODO | TODO |
 | 131,072 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ## Single user, speculative
@@ -27,7 +30,7 @@ pp2048 / tg128; depth is the cached prefix in tokens.
 One table per quantization: shared pp, separate mixed/repetitive tg and gains.
 pp is the highest measured rate per engine and depth across both text types.
 
-<!-- bench:single-mtp -->
+<!-- bench:single-drafter -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL MTP<br>Depth (tokens) | Gufo pp (tok/s) | llama.cpp pp (tok/s) | Gain pp | Gufo tg mixed (tok/s) | llama.cpp tg mixed (tok/s) | Gain mixed | Gufo tg repetitive (tok/s) | llama.cpp tg repetitive (tok/s) | Gain repetitive |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 0 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
@@ -38,6 +41,9 @@ pp is the highest measured rate per engine and depth across both text types.
 | 32,768 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 | 65,536 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 | 131,072 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 262,144 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 524,288 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
+| 1,000,000 | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO | TODO |
 <!-- /bench -->
 
 ## Multiple users, autoregressive
@@ -61,7 +67,7 @@ Same pp2048 mixed/repetitive prompts as single-user d0, tg128. C1 directly
 cross-checks that row. Prefill every session before timed decoding.
 One table and figure per quantization.
 
-<!-- bench:multi-mtp -->
+<!-- bench:multi-drafter -->
 | NemoChonk-Nano-95B-A7B UD-Q4_K_XL MTP<br>Users | Gufo mixed (tok/s) | llama.cpp mixed (tok/s) | Gain | Gufo repetitive (tok/s) | llama.cpp repetitive (tok/s) | Gain |
 | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
 | 1 | TODO | TODO | TODO | TODO | TODO | TODO |
