@@ -931,6 +931,9 @@ __global__ __launch_bounds__(256) void IndexerScoreMmaKernel(
   const int tid = threadIdx.x, lane = tid % kWave, wave = tid / kWave;
   const int ln = lane & 15, hi = lane >> 4;
   const int t0 = blockIdx.y * 16;
+  const int last_key = pos0 + min(t0 + 15, rows - 1);
+  if (static_cast<int>(blockIdx.x) * kIdxTileKeys > last_key)
+    return;
   for (int i = tid; i < 16 * kIdxHeads * kIdxDim; i += 256) {
     const int tt = i / (kIdxHeads * kIdxDim), d = i % (kIdxHeads * kIdxDim);
     const float v = q[static_cast<std::size_t>(min(t0 + tt, rows - 1)) *
@@ -949,7 +952,9 @@ __global__ __launch_bounds__(256) void IndexerScoreMmaKernel(
     wt[h] = w[min(t, rows - 1) * kIdxHeads + h] * w_scale;
   for (int tile = 0; tile < kIdxTileKeys / 16 / 8; ++tile) {
     const int k0 = blockIdx.x * kIdxTileKeys + (tile * 8 + wave) * 16;
-    if (k0 >= n_kv)
+    // Keys after the block's last token are never read (TopK reads key
+    // < pos0 + t + 1): tiles wholly past it are skipped.
+    if (k0 >= n_kv || k0 > last_key)
       break;
     const __half* kr =
         keys + static_cast<std::size_t>(min(k0 + ln, n_kv - 1)) * kIdxDim;

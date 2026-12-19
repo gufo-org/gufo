@@ -378,8 +378,7 @@ T* Alloc(std::size_t count, const char* what) {
 /// Activations of one pass of up to `rows` rows.
 struct Engine::Scratch {
   int rows{0};
-  std::size_t score_cols{0};  // indexer score columns per row
-  int score_rows{0};          // rows scored at once
+  std::size_t score_floats{0};  // indexer score buffer size
   std::int32_t* tokens{};
   float* streams{};       // [rows][3][3072]
   float* xa{};            // attention read
@@ -396,7 +395,7 @@ struct Engine::Scratch {
   float* xq{};            // [rows][3072]
   float* iq{};            // [rows][512]
   float* iw{};            // [rows][4]
-  float* score{};         // [score_rows][score_cols]
+  float* score{};         // [rows][keys] for the rows scored at once
   std::int32_t* sel{};    // [rows][2048]
   std::int32_t* count{};  // [rows]
   float* rlogits{};       // [rows][512]
@@ -506,12 +505,10 @@ struct Engine::Scratch {
     at(latn, o_latn);
     upd = Alloc<float>(R * kLdU, "scratch");
     upd2 = Alloc<float>(R * kLdU, "scratch");
-    score_cols = max_context;
-    // At most 256 MiB of scores at once.
-    score_rows = static_cast<int>(std::clamp<std::size_t>(
-        (std::size_t{256} << 20) / (score_cols * sizeof(float)), 1, R));
-    score = Alloc<float>(static_cast<std::size_t>(score_rows) * score_cols,
-                         "scratch");
+    // At most 256 MiB of scores at once, and at least one context row.
+    score_floats = std::max<std::size_t>(
+        (std::size_t{256} << 20) / sizeof(float), max_context);
+    score = Alloc<float>(score_floats, "scratch");
     xh_all = Alloc<float>((R + 1) * C::kEmbd, "scratch");
     xh = xh_all + C::kEmbd;
     mx = Alloc<float>(R * kLdU, "scratch");
@@ -864,21 +861,24 @@ void Engine::MqaMixer(const DeviceBlock& b, Session::Mqa& m, Scratch& sc,
     hipk::GemvDense(st, b.idx_proj, xa, kLdE, sc.iw, C::kIdxHeads, rows);
     const float w_scale =
         1.0f / std::sqrt(static_cast<float>(C::kIdxDim * C::kIdxHeads));
-    for (int r0 = 0; r0 < rows; r0 += sc.score_rows) {
-      const int nr = std::min(sc.score_rows, rows - r0);
+    // Score rows of the pass's longest key range (not the context's), as
+    // many as the buffer holds: a few large launches instead of many small.
+    const std::size_t ld = n_kv;
+    const int chunk = static_cast<int>(std::clamp<std::size_t>(
+        sc.score_floats / ld, 1, static_cast<std::size_t>(rows)));
+    for (int r0 = 0; r0 < rows; r0 += chunk) {
+      const int nr = std::min(chunk, rows - r0);
       const int kv = p0 + r0 + nr;
       const float* iq =
           sc.iq + static_cast<std::size_t>(r0) * C::kIdxDim * C::kIdxHeads;
       if (sc.prefill)
         hipk::IndexerScoresMma(st, iq, sc.iw + r0 * C::kIdxHeads, w_scale,
                                m.idx, kv, p0 + r0, nr, sc.score,
-                               static_cast<int>(sc.score_cols));
+                               static_cast<int>(ld));
       else
         hipk::IndexerScores(st, iq, sc.iw + r0 * C::kIdxHeads, w_scale, m.idx,
-                            kv, p0 + r0, nr, sc.score,
-                            static_cast<int>(sc.score_cols));
-      hipk::TopK(st, sc.score, static_cast<int>(sc.score_cols), p0 + r0, nr,
-                 C::kIdxTopK,
+                            kv, p0 + r0, nr, sc.score, static_cast<int>(ld));
+      hipk::TopK(st, sc.score, static_cast<int>(ld), p0 + r0, nr, C::kIdxTopK,
                  sc.sel + static_cast<std::size_t>(r0) * C::kIdxTopK,
                  sc.count + r0, nullptr);
     }
